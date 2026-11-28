@@ -1450,8 +1450,7 @@ fn curtain(
     let mut reach_o = vec![0.0f32; nx * ny];
     let mut skin = vec![0.0f32; nx * ny];
     let mut thick_v = vec![0.0f32; nx * ny];
-    for i in 0..nx {
-        let th = cols[i];
+    for (i, &th) in cols.iter().enumerate() {
         let side = th.to_degrees().abs() / reach.max(1.0);
         let d = Vec3::new(th.sin(), 0.0, th.cos());
         // Towards the face the hair starts lower (in front of the ears it
@@ -2066,18 +2065,17 @@ mod tests {
     #[test]
     fn the_pieces_are_deterministic() {
         for fit in [Fit::Helmet, Fit::Bare] {
-            for k in 0..PIECES.len() {
+            for (k, name) in PIECES.iter().enumerate() {
                 let (a, b) = (style_parts(k, fit), style_parts(k, fit));
                 let (a, b) = (shape(&a), shape(&b));
-                assert_eq!(a.positions, b.positions, "{}", PIECES[k]);
-                assert_eq!(a.colors, b.colors, "{}", PIECES[k]);
-                assert_eq!(a.indices, b.indices, "{}", PIECES[k]);
+                assert_eq!(a.positions, b.positions, "{name}");
+                assert_eq!(a.colors, b.colors, "{name}");
+                assert_eq!(a.indices, b.indices, "{name}");
                 assert!(a.positions.iter().all(|p| p.is_finite()));
                 assert!(a.normals.iter().all(|n| n.is_finite()));
                 assert!(
                     a.colors.iter().flatten().all(|c| (0.0..=1.0).contains(c)),
-                    "{}",
-                    PIECES[k]
+                    "{name}"
                 );
                 assert_eq!(a.colors.len(), a.positions.len());
             }
