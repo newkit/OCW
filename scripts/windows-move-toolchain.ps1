@@ -85,7 +85,11 @@ if ($busy.Count -and -not $Force) { Write-Error 'cargo, rustc, a linker or sccac
 
 # sccache's server holds its cache dir: stop it (the next build starts it again).
 $sc = Join-Path $env:USERPROFILE '.local\bin\sccache.exe'
-if (Test-Path -LiteralPath $sc) { & $sc --stop-server 2>$null | Out-Null }
+# (it may not be running: its "couldn't connect" on stderr must not stop the script)
+if (Test-Path -LiteralPath $sc) {
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $sc --stop-server 2>&1 | Out-Null } catch { } finally { $ErrorActionPreference = $eap }
+}
 
 $saved = @{}
 foreach ($n in 'CARGO_HOME', 'RUSTUP_HOME', 'SCCACHE_DIR', 'Path') { $saved[$n] = UserEnv $n }
