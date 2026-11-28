@@ -80,29 +80,53 @@ impl TunnelMeshes {
 }
 
 /// One point of a tunnel's axis: the road surface's centre, the right
-/// unit vector (x, z) and the road width.
+/// unit vector (x, z), the road width and its lanes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AxisPoint {
     pub s: f64,
     pub pos: Vec3,
     pub right: Vec2,
     pub width: f64,
+    /// Lanes of the road ([`tn::lamp_lanes`]); 0: unknown, from the width
+    /// alone (two from 5.5 m, as the tube's centre line).
+    pub lanes: u8,
 }
 
 impl AxisPoint {
     /// From a sample of [`ocw_world::tunnels::probe`]; `lift` raises the
     /// road surface (the drawn road lies above the profile).
-    pub fn from_sample(x: &AxisSample, width: f64, lift: f32) -> Self {
+    pub fn from_sample(x: &AxisSample, width: f64, lanes: u8, lift: f32) -> Self {
         Self {
             s: x.s,
             pos: Vec3::new(x.p[0] as f32, x.road_y as f32 + lift, x.p[1] as f32),
             right: Vec2::new(-x.dir[1] as f32, x.dir[0] as f32),
             width,
+            lanes,
         }
     }
 
     fn half(&self) -> f32 {
         tn::half_width(self.width) as f32
+    }
+
+    /// The lanes of the road here (at least one).
+    pub fn lane_count(&self) -> u8 {
+        if self.lanes > 0 {
+            self.lanes
+        } else if self.width + 1e-9 >= 2.0 * tn::MIN_LANE_M {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The lamp rows: lateral offsets (m, right positive) from the road
+    /// centre – the centre of a one-lane road, else each lane's centre.
+    pub fn lamp_rows(&self) -> Vec<f32> {
+        tn::lane_centres(self.width, self.lane_count())
+            .into_iter()
+            .map(|l| l as f32)
+            .collect()
     }
 
     /// The point at lateral `l` (right positive) and height `h`.
@@ -335,6 +359,154 @@ fn vault_colour(l: f32, h: f32, half: f32, road_half: f32) -> [f32; 4] {
     [v * 1.02, v, v * 0.96, 1.0]
 }
 
+/// Height of the tube's drawn ceiling above the road at lateral `l` (m):
+/// the vault (or the box's flat roof) of [`vault_profile`] as meshed – its
+/// chords, which lie a little under the true arch of
+/// [`tn::roof_height`], so what hangs from it hangs from what is seen.
+pub fn ceiling_height(l: f32, half: f32, boxed: bool) -> f32 {
+    let prof = vault_profile(half, boxed);
+    let l = l.clamp(-half, half);
+    prof.windows(2)
+        .filter(|w| (w[1].0 - w[0].0).abs() > 1e-6)
+        .filter(|w| l >= w[0].0.min(w[1].0) && l <= w[0].0.max(w[1].0))
+        .map(|w| {
+            let t = (l - w[0].0) / (w[1].0 - w[0].0);
+            w[0].1 + (w[1].1 - w[0].1) * t
+        })
+        .fold(f32::MIN, f32::max)
+}
+
+/// Gap between a lamp's top and the ceiling it is mounted on (m).
+pub const LAMP_MOUNT_GAP_M: f32 = 0.02;
+/// A lamp's half sizes (m): along the road, its body's height, across.
+pub const LAMP_HALF_ALONG_M: f32 = 0.6;
+pub const LAMP_HALF_THICK_M: f32 = 0.04;
+pub const LAMP_HALF_ACROSS_M: f32 = 0.11;
+/// Lamps under a gallery's roof every this many metres.
+pub const GALLERY_LAMP_STEP_M: f64 = 15.0;
+
+/// One tunnel lamp (a box): its centre and half-extent vectors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lamp {
+    /// Distance along the axis and lateral offset from the road centre.
+    pub s: f64,
+    pub lateral: f32,
+    pub centre: Vec3,
+    /// Half extents: along the road (with its grade), up (out of the
+    /// ceiling's face) and across (along the ceiling's slope).
+    pub along: Vec3,
+    pub up: Vec3,
+    pub across: Vec3,
+}
+
+impl Lamp {
+    /// The four corners of the face towards the ceiling.
+    pub fn top_corners(&self) -> [Vec3; 4] {
+        let t = self.centre + self.up;
+        [
+            t - self.along - self.across,
+            t - self.along + self.across,
+            t + self.along - self.across,
+            t + self.along + self.across,
+        ]
+    }
+}
+
+/// The point of `axis` at `s` (interpolated).
+fn axis_point_at(axis: &[AxisPoint], s: f64) -> AxisPoint {
+    let i = axis.partition_point(|p| p.s < s).clamp(1, axis.len() - 1);
+    let (a, b) = (axis[i - 1], axis[i]);
+    let t = ((s - a.s) / (b.s - a.s).max(1e-9)).clamp(0.0, 1.0) as f32;
+    AxisPoint {
+        s,
+        pos: a.pos.lerp(b.pos, t),
+        right: a.right.lerp(b.right, t).normalize_or_zero(),
+        width: a.width,
+        lanes: a.lanes,
+    }
+}
+
+/// A lamp at `s`, `l` (lateral) under a ceiling `ceiling(l)` (height
+/// above the road): its top face's two edges across [`LAMP_MOUNT_GAP_M`]
+/// under the ceiling, tilted with it (on the arch's slope over a lane),
+/// along the road's grade.
+fn mount_lamp(axis: &[AxisPoint], s: f64, l: f32, ceiling: &dyn Fn(f32) -> f32) -> Lamp {
+    let p = axis_point_at(axis, s);
+    let hw = LAMP_HALF_ACROSS_M;
+    let (c0, c1) = (
+        ceiling(l - hw) - LAMP_MOUNT_GAP_M,
+        ceiling(l + hw) - LAMP_MOUNT_GAP_M,
+    );
+    // In the cross-section (lateral, height): the top face from (l − hw,
+    // c0) to (l + hw, c1), its downward normal `nd`.
+    let t = Vec2::new(2.0 * hw, c1 - c0).normalize();
+    let nd = Vec2::new(t.y, -t.x);
+    let r = Vec3::new(p.right.x, 0.0, p.right.y);
+    let th = LAMP_HALF_THICK_M;
+    let top = Vec2::new(l, (c0 + c1) / 2.0);
+    let c = top + nd * th;
+    // Along the road: from the axis behind to the axis ahead (grade, bend).
+    let (pa, pb) = (
+        axis_point_at(axis, s - f64::from(LAMP_HALF_ALONG_M)),
+        axis_point_at(axis, s + f64::from(LAMP_HALF_ALONG_M)),
+    );
+    let along = (pb.pos - pa.pos).normalize_or_zero() * LAMP_HALF_ALONG_M;
+    Lamp {
+        s,
+        lateral: l,
+        centre: p.at(c.x, c.y),
+        along,
+        up: -(r * nd.x + Vec3::Y * nd.y) * th,
+        across: r * hw + Vec3::Y * (c1 - c0) / 2.0,
+    }
+}
+
+/// The lamps of a tunnel (spec 3.2 *Tunnels*, *Lamps over the road*):
+/// on the ceiling of its bored and box sections ([`lamp_positions`]) and
+/// under its galleries' roofs (every [`GALLERY_LAMP_STEP_M`]), one row
+/// over the road's centre, or one over each lane's centre
+/// ([`AxisPoint::lamp_rows`]), following the road's centreline.
+pub fn tunnel_lamps(axis: &[AxisPoint], sections: &[tn::Section]) -> Vec<Lamp> {
+    let mut out = Vec::new();
+    if axis.len() < 2 {
+        return out;
+    }
+    for sec in sections {
+        let positions: Vec<f64> = match sec.kind {
+            SectionKind::Bored | SectionKind::Box => lamp_positions(sec.from, sec.to),
+            SectionKind::Gallery { .. } => {
+                let k0 = (sec.from / GALLERY_LAMP_STEP_M).ceil() as i64;
+                let k1 = (sec.to / GALLERY_LAMP_STEP_M).floor() as i64;
+                (k0..=k1)
+                    .map(|k| k as f64 * GALLERY_LAMP_STEP_M)
+                    .filter(|&s| s > sec.from + 1.0 && s < sec.to - 1.0)
+                    .collect()
+            }
+            SectionKind::Open => continue,
+        };
+        // The ceiling's height above the road at lateral `l`.
+        let ceiling = |l: f32, half: f32| match sec.kind {
+            SectionKind::Gallery { .. } => GALLERY_ROOF_M as f32,
+            kind => ceiling_height(l, half, kind == SectionKind::Box),
+        };
+        for s in positions {
+            let p = axis_point_at(axis, s);
+            let half = p.half();
+            for l in p.lamp_rows() {
+                out.push(mount_lamp(axis, s, l, &|x| ceiling(x, half)));
+            }
+        }
+    }
+    out
+}
+
+/// Light across the tube at lateral `l` (factor): full under a lamp row,
+/// a little less towards the walls.
+fn row_light(l: f32, rows: &[f32], half: f32) -> f32 {
+    let d = rows.iter().map(|r| (l - r).abs()).fold(f32::MAX, f32::min);
+    1.0 - 0.12 * (d / half.max(0.5)).min(1.0)
+}
+
 /// Builds the meshes of one tunnel: its axis points (every
 /// [`tn::STEP_M`], from the edge's start) and its sections.
 pub fn tunnel_meshes(axis: &[AxisPoint], sections: &[tn::Section], seed: u64) -> TunnelMeshes {
@@ -404,37 +576,21 @@ pub fn tunnel_meshes_with(
             }
         }
     }
-    let point_at = |s: f64| -> AxisPoint {
-        let i = axis.partition_point(|p| p.s < s).clamp(1, axis.len() - 1);
-        let (a, b) = (axis[i - 1], axis[i]);
-        let t = ((s - a.s) / (b.s - a.s).max(1e-9)).clamp(0.0, 1.0) as f32;
-        AxisPoint {
-            s,
-            pos: a.pos.lerp(b.pos, t),
-            right: a.right.lerp(b.right, t).normalize_or_zero(),
-            width: a.width,
-        }
-    };
+    let point_at = |s: f64| axis_point_at(axis, s);
     // Fittings along the roofed stretches.
     for &(from, to, boxed) in &bored {
         let len = to - from;
-        let roof = |l: f32, half: f32| -> f32 {
-            if boxed {
-                BOX_ROOF_M as f32
-            } else {
-                tn::roof_height(f64::from(l), f64::from(half)) as f32
-            }
-        };
         let mut fit = Builder {
             m: &mut out.fittings,
         };
-        // The cable tray along the vault, left of the crown.
+        // The cable tray along the vault over the left walkway (clear of
+        // the lamp rows over the lanes).
         let mut s = from;
         while s < to {
             let e = (s + tn::STEP_M * 4.0).min(to);
             let (p, q) = (point_at(s), point_at(e));
-            let l = -0.35 * p.half();
-            let h = roof(l, p.half()) - 0.18;
+            let l = -(p.half() - tn::SIDE_M as f32 / 2.0);
+            let h = ceiling_height(l, p.half(), boxed) - 0.18;
             let c = (p.at(l, h) + q.at(l, h)) / 2.0;
             let ax = (q.at(l, h) - p.at(l, h)) / 2.0;
             let r = Vec3::new(p.right.x, 0.0, p.right.y);
@@ -448,7 +604,7 @@ pub fn tunnel_meshes_with(
                 let p = point_at(s);
                 for side in [-1.0f32, 1.0] {
                     let l = side * 0.42 * p.half();
-                    let h = tn::roof_height(f64::from(l), f64::from(p.half())) as f32 - 0.95;
+                    let h = ceiling_height(l, p.half(), false) - 0.95;
                     fit.cylinder(p.at(l, h), p.forward(), 0.55, 1.8, grey(0.36), grey(0.06));
                 }
                 s += FAN_STEP_M;
@@ -462,21 +618,9 @@ pub fn tunnel_meshes_with(
             fit.panel(c, p.forward(), Vec3::Y, 0.7, 1.05, grey(0.09));
             s += NICHE_STEP_M;
         }
-        // Glowing: lamps, SOS signs over the niches, reflectors.
+        // Glowing: SOS signs over the niches, reflectors (the lamps
+        // below, with the galleries').
         let mut glow = Builder { m: &mut out.glow };
-        for &s in lamps.iter().filter(|&&s| s >= from && s <= to) {
-            let p = point_at(s);
-            let l = -0.35 * p.half();
-            let h = roof(l, p.half()) - 0.27;
-            let r = Vec3::new(p.right.x, 0.0, p.right.y);
-            glow.cuboid(
-                p.at(l, h),
-                p.forward() * 0.6,
-                Vec3::Y * 0.04,
-                r * 0.11,
-                [1.0, 0.88, 0.66, 1.0],
-            );
-        }
         let mut s = from + NICHE_STEP_M / 2.0;
         while s < to - 20.0 {
             let p = point_at(s);
@@ -529,6 +673,17 @@ pub fn tunnel_meshes_with(
                 }
             }
         }
+    }
+    // The lamps on the ceilings, over the road's centre or its lanes.
+    let mut glow = Builder { m: &mut out.glow };
+    for lamp in tunnel_lamps(axis, sections) {
+        glow.cuboid(
+            lamp.centre,
+            lamp.along,
+            lamp.up,
+            lamp.across,
+            [1.0, 0.88, 0.66, 1.0],
+        );
     }
     out
 }
@@ -591,16 +746,19 @@ fn road_surface(
         strip(&mut bl, -rh - 0.3, -0.5, -rh, 0.0, kerb);
         strip(&mut bl, rh, 0.0, rh + 0.3, -0.5, kerb);
     }
-    // Markings: edge lines, a dashed centre line on two-lane roads.
+    // Markings: edge lines, dashed lines between the lanes (the lamp
+    // rows hang over the lanes' centres).
     let white = [0.82, 0.82, 0.80, 1.0];
     let lift = 0.006;
     for l in [-rh + 0.3, rh - 0.3] {
         strip(&mut bl, l - 0.075, lift, l + 0.075, lift, white);
     }
-    if a.width >= 5.5 {
-        let dash = (a.s / 9.0).fract() < 0.34;
-        if dash {
-            strip(&mut bl, -0.06, lift, 0.06, lift, white);
+    let lanes = a.lane_count();
+    if lanes >= 2 && (a.s / 9.0).fract() < 0.34 {
+        let w = (a.width / f64::from(lanes)) as f32;
+        for k in 1..lanes {
+            let l = -rh + w * f32::from(k);
+            strip(&mut bl, l - 0.06, lift, l + 0.06, lift, white);
         }
     }
 }
@@ -654,9 +812,10 @@ fn tube_segment(
             c1 = [0.16, 0.16, 0.17, 1.0];
             c0b = c1;
         }
-        // Light: the lamps hang left of the crown, so the left wall and
-        // the road get more than the right.
-        let side = |l: f32| 1.0 - 0.12 * (l / half);
+        // Light: most under the lamp rows (over the lanes), a little
+        // less towards the walls.
+        let rows = a.lamp_rows();
+        let side = |l: f32| row_light(l, &rows, half);
         let v = [a.at(l0, h0), a.at(l1, h1), b.at(l0, h0), b.at(l1, h1)];
         let uv = [
             [a.s as f32 / tm, arc[k] / tm],
@@ -796,17 +955,7 @@ fn gallery_segment(
     let par = (b.pos - a.pos) / 2.0;
     let c = (a.at(pl, 0.55) + b.at(pl, 0.55)) / 2.0;
     bl.cuboid(c, par, Vec3::Y * 0.45, r * 0.15, scale(ca, 0.85));
-    // Lamps under the slab every 15 m.
-    if (a.s / 15.0).floor() < (b.s / 15.0).floor() {
-        let mut g = Builder { m: &mut out.glow };
-        g.cuboid(
-            a.at(0.0, roof - 0.06),
-            a.forward() * 0.5,
-            Vec3::Y * 0.04,
-            r * 0.12,
-            [1.0, 0.9, 0.7, 1.0],
-        );
-    }
+    // The lamps under the slab: [`tunnel_lamps`].
 }
 
 fn open_segment(out: &mut TunnelMeshes, a: AxisPoint, b: AxisPoint) {
@@ -1131,6 +1280,7 @@ mod tests {
                     pos: Vec3::new(s as f32, 100.0, 0.0),
                     right: Vec2::new(0.0, 1.0),
                     width: 7.0,
+                    lanes: 0,
                 }
             })
             .collect()
@@ -1498,5 +1648,217 @@ mod tests {
         assert_eq!(a.tube.colors, b.tube.colors);
         assert_eq!(a.lit.positions, b.lit.positions);
         assert_eq!(tunnel_texture_pixels(), tunnel_texture_pixels());
+    }
+
+    // --- Lamps over the road (spec 3.2 *Tunnels*, *Lamps over the road*) ---
+
+    /// An axis of `len` m, `width` wide with `lanes`, bending by
+    /// `radius` (0: straight along +x) and climbing by `grade`.
+    fn axis_of(len: f64, width: f64, lanes: u8, radius: f64, grade: f64) -> Vec<AxisPoint> {
+        let step = 1.0;
+        let n = (len / step) as usize;
+        (0..=n)
+            .map(|i| {
+                let s = i as f64 * step;
+                let (x, z, dir) = if radius > 0.0 {
+                    // A bend round (0, −radius).
+                    let a = s / radius;
+                    (
+                        radius * a.sin(),
+                        -radius + radius * a.cos(),
+                        Vec2::new(a.cos() as f32, -a.sin() as f32),
+                    )
+                } else {
+                    (s, 0.0, Vec2::X)
+                };
+                AxisPoint {
+                    s,
+                    pos: Vec3::new(x as f32, (100.0 + grade * s) as f32, z as f32),
+                    right: Vec2::new(-dir.y, dir.x),
+                    width,
+                    lanes,
+                }
+            })
+            .collect()
+    }
+
+    /// A world point seen from the axis: (lateral offset from the road
+    /// centre, height above the road), by the nearest axis segment.
+    fn local(axis: &[AxisPoint], q: Vec3) -> (f32, f32) {
+        let mut best = (f32::MAX, 0.0f32, 0.0f32);
+        for w in axis.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let ab = b.pos.xz() - a.pos.xz();
+            let t = ((q.xz() - a.pos.xz()).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+            let foot = a.pos.lerp(b.pos, t);
+            let d = foot.xz().distance(q.xz());
+            if d < best.0 {
+                let r = a.right.lerp(b.right, t).normalize();
+                best = (d, (q.xz() - foot.xz()).dot(r), q.y - foot.y);
+            }
+        }
+        (best.1, best.2)
+    }
+
+    /// Every lamp's top face is [`LAMP_MOUNT_GAP_M`] under `ceiling` (no
+    /// more, never into it) and its lateral offset one of `rows`.
+    fn check_lamps(axis: &[AxisPoint], lamps: &[Lamp], rows: &[f32], ceiling: &dyn Fn(f32) -> f32) {
+        assert!(!lamps.is_empty());
+        for lamp in lamps {
+            let (l, h) = local(axis, lamp.centre);
+            assert!(
+                rows.iter().any(|r| (l - r).abs() < 0.05),
+                "lamp at s {} lateral {l}, rows {rows:?}",
+                lamp.s
+            );
+            assert!(h < ceiling(l), "lamp body under the ceiling");
+            for q in lamp.top_corners() {
+                let (l, h) = local(axis, q);
+                let gap = ceiling(l) - h;
+                assert!(
+                    (LAMP_MOUNT_GAP_M - 0.005..=LAMP_MOUNT_GAP_M + 0.015).contains(&gap),
+                    "s {} corner lateral {l}: gap {gap}",
+                    lamp.s
+                );
+            }
+        }
+    }
+
+    fn bored(len: f64) -> [Section; 1] {
+        [Section {
+            from: 0.0,
+            to: len,
+            kind: SectionKind::Bored,
+        }]
+    }
+
+    #[test]
+    fn one_lane_lamps_hang_over_the_road_centre_on_the_ceiling() {
+        // The lamps hung 35 % of the half width left of the crown (under a
+        // cable tray): off the road's centre (2026-11-28).
+        let ax = axis_of(300.0, 5.0, 1, 0.0, 0.0);
+        let lamps = tunnel_lamps(&ax, &bored(300.0));
+        let half = ax[0].half();
+        check_lamps(&ax, &lamps, &[0.0], &|l| ceiling_height(l, half, false));
+        // One per position, at the bored section's spacing.
+        assert_eq!(lamps.len(), lamp_positions(0.0, 300.0).len());
+        // Width alone (no lanes known): one lane below 5.5 m.
+        let ax = axis_of(100.0, 5.0, 0, 0.0, 0.0);
+        let lamps = tunnel_lamps(&ax, &bored(100.0));
+        check_lamps(&ax, &lamps, &[0.0], &|l| ceiling_height(l, half, false));
+    }
+
+    #[test]
+    fn two_lane_lamps_hang_over_each_lane_centre() {
+        let ax = axis_of(300.0, 7.0, 2, 0.0, 0.0);
+        let lamps = tunnel_lamps(&ax, &bored(300.0));
+        let half = ax[0].half();
+        check_lamps(&ax, &lamps, &[-1.75, 1.75], &|l| {
+            ceiling_height(l, half, false)
+        });
+        assert_eq!(lamps.len(), 2 * lamp_positions(0.0, 300.0).len());
+        for side in [-1.75f32, 1.75] {
+            assert!(lamps.iter().any(|m| (m.lateral - side).abs() < 1e-4));
+        }
+        // Three lanes: three rows, the middle over the centre.
+        let ax = axis_of(100.0, 10.5, 3, 0.0, 0.0);
+        let half = ax[0].half();
+        let lamps = tunnel_lamps(&ax, &bored(100.0));
+        check_lamps(&ax, &lamps, &[-3.5, 0.0, 3.5], &|l| {
+            ceiling_height(l, half, false)
+        });
+        // Spacing along each row as the section's.
+        let row: Vec<f64> = lamps
+            .iter()
+            .filter(|m| m.lateral.abs() < 0.01)
+            .map(|m| m.s)
+            .collect();
+        assert_eq!(row, lamp_positions(0.0, 100.0));
+    }
+
+    #[test]
+    fn lamps_follow_the_road_through_a_bend_and_up_a_grade() {
+        for (lanes, rows) in [(1u8, vec![0.0f32]), (2, vec![-1.75, 1.75])] {
+            let ax = axis_of(250.0, 7.0, lanes, 60.0, 0.07);
+            let half = ax[0].half();
+            let lamps = tunnel_lamps(&ax, &bored(250.0));
+            check_lamps(&ax, &lamps, &rows, &|l| ceiling_height(l, half, false));
+        }
+    }
+
+    #[test]
+    fn box_lamps_sit_under_the_flat_roof() {
+        let ax = axis_of(120.0, 7.0, 2, 80.0, 0.0);
+        let secs = [Section {
+            from: 0.0,
+            to: 120.0,
+            kind: SectionKind::Box,
+        }];
+        let lamps = tunnel_lamps(&ax, &secs);
+        check_lamps(&ax, &lamps, &[-1.75, 1.75], &|_| BOX_ROOF_M as f32);
+        assert_eq!(ceiling_height(1.75, ax[0].half(), true), BOX_ROOF_M as f32);
+    }
+
+    #[test]
+    fn gallery_lamps_hang_over_the_lanes_under_the_roof() {
+        // The gallery's profile is lopsided (a wall on the hill side,
+        // pillars on the valley side); the lamps still hang over the road.
+        for hill_right in [true, false] {
+            for (lanes, rows) in [(1u8, vec![0.0f32]), (2, vec![-1.75, 1.75])] {
+                let ax = axis_of(90.0, 7.0, lanes, 70.0, 0.03);
+                let secs = [Section {
+                    from: 0.0,
+                    to: 90.0,
+                    kind: SectionKind::Gallery { hill_right },
+                }];
+                let lamps = tunnel_lamps(&ax, &secs);
+                check_lamps(&ax, &lamps, &rows, &|_| GALLERY_ROOF_M as f32);
+                assert_eq!(lamps.len() / rows.len(), 5, "15, 30, 45, 60, 75");
+                // In the mesh.
+                let m = tunnel_meshes(&ax, &secs, 4);
+                assert!(m.glow.positions.len() >= lamps.len() * 24);
+            }
+        }
+    }
+
+    #[test]
+    fn the_drawn_ceiling_is_the_vault_as_meshed() {
+        let half = 4.5;
+        // On the crown and at the walls' tops as the arch …
+        assert!((ceiling_height(0.0, half, false) - CROWN_M as f32).abs() < 1e-4);
+        assert!((ceiling_height(half, half, false) - WALL_M as f32).abs() < 1e-4);
+        // … never above the true arch, a few cm under it between the
+        // profile's points.
+        for k in -40..=40 {
+            let l = half * k as f32 / 40.0;
+            let c = ceiling_height(l, half, false);
+            let arch = tn::roof_height(f64::from(l), f64::from(half)) as f32;
+            assert!(c <= arch + 1e-4 && c > arch - 0.1, "{l}: {c} {arch}");
+        }
+    }
+
+    #[test]
+    fn the_tube_marks_the_lanes_the_lamps_hang_over() {
+        // A dashed line between the lanes: none on one lane, one on two.
+        let lines = |lanes: u8| {
+            let ax = axis_of(30.0, 7.0, lanes, 0.0, 0.0);
+            let mut m = MeshArrays::default();
+            let half = ax[0].half();
+            road_surface(&mut m, ax[0], ax[1], half, [1.0, 1.0], true, false);
+            m.positions
+                .iter()
+                .filter(|p| p[2].abs() < 0.1 && p[1] > 100.003)
+                .count()
+        };
+        assert_eq!(lines(1), 0);
+        assert!(lines(2) > 0);
+    }
+
+    #[test]
+    fn the_lit_pools_are_strongest_under_the_lamp_rows() {
+        let rows = [-1.75f32, 1.75];
+        assert!((row_light(1.75, &rows, 4.5) - 1.0).abs() < 1e-6);
+        assert!(row_light(0.0, &rows, 4.5) < 1.0);
+        assert!((row_light(-4.5, &rows, 4.5) - row_light(4.5, &rows, 4.5)).abs() < 1e-6);
     }
 }

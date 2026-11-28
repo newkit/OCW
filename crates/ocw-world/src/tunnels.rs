@@ -91,6 +91,37 @@ pub fn roof_height(l: f64, half: f64) -> f64 {
     WALL_M + (CROWN_M - WALL_M) * (1.0 - t * t).max(0.0).sqrt()
 }
 
+/// The narrowest lane a tunnel road is split into for its lamp rows (m):
+/// half the width from which a road gets a centre line
+/// ([`crate::road_dress::CENTRE_LINE_MIN_WIDTH_M`], 5.5 m), so a road
+/// with one row of lamps per lane is one that shows its lanes.
+pub const MIN_LANE_M: f64 = crate::road_dress::CENTRE_LINE_MIN_WIDTH_M as f64 / 2.0;
+
+/// The lanes of a tunnel road for its lamps (spec 3.2 *Tunnels*, *Lamps
+/// over the road*, 2026-11-28): the motor lanes of the edge's traffic
+/// rules (`tagged`: section `TRFC`, OSM `lanes`, `lanes:forward` /
+/// `backward`) or, without them, the road dress's class default
+/// ([`crate::road_dress::RoadDress::of_class`]: main roads from 5.5 m two
+/// lanes); never more than fit at [`MIN_LANE_M`] each, at least one.
+pub fn lamp_lanes(class: crate::graph::RoadClass, width: f64, tagged: Option<[u8; 2]>) -> u8 {
+    let n =
+        tagged.unwrap_or_else(|| crate::road_dress::RoadDress::of_class(class, width as f32).lanes);
+    let n = u32::from(n[0]) + u32::from(n[1]);
+    let fit = (width / MIN_LANE_M + 1e-9).floor().max(1.0) as u32;
+    n.clamp(1, fit) as u8
+}
+
+/// Lateral offsets (m, right positive) of the lane centres of a road
+/// `width` wide with `lanes` lanes of equal width (one lane: the road's
+/// centre).
+pub fn lane_centres(width: f64, lanes: u8) -> Vec<f64> {
+    let n = lanes.max(1);
+    let w = width / f64::from(n);
+    (0..n)
+        .map(|i| -width / 2.0 + (f64::from(i) + 0.5) * w)
+        .collect()
+}
+
 /// Lateral offsets (fractions of the half width) where the roof's cover
 /// is measured.
 const ROOF_PROBES: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
@@ -766,6 +797,32 @@ mod tests {
             osm_way: 7,
             profile: vec![100.0; n + 1],
         }
+    }
+
+    #[test]
+    fn lamp_lanes_come_from_osm_lanes_or_the_class_default_and_fit_the_width() {
+        // OSM / TRFC lanes.
+        assert_eq!(lamp_lanes(RoadClass::Primary, 7.5, Some([1, 1])), 2);
+        assert_eq!(lamp_lanes(RoadClass::Primary, 11.0, Some([2, 2])), 4);
+        assert_eq!(lamp_lanes(RoadClass::Primary, 7.0, Some([1, 0])), 1);
+        // Not more than fit at 2.75 m: a 5 m street is one lane.
+        assert_eq!(lamp_lanes(RoadClass::Residential, 5.0, Some([1, 1])), 1);
+        assert_eq!(lamp_lanes(RoadClass::Primary, 7.5, Some([3, 3])), 2);
+        // Class defaults: main roads from 5.5 m two lanes, else one.
+        assert_eq!(lamp_lanes(RoadClass::Secondary, 6.5, None), 2);
+        assert_eq!(lamp_lanes(RoadClass::Tertiary, 5.5, None), 2);
+        assert_eq!(lamp_lanes(RoadClass::Residential, 6.0, None), 1);
+        assert_eq!(lamp_lanes(RoadClass::Service, 3.5, None), 1);
+        assert_eq!(lamp_lanes(RoadClass::Primary, 3.0, Some([0, 0])), 1);
+    }
+
+    #[test]
+    fn lane_centres_split_the_road_evenly_about_its_centre() {
+        assert_eq!(lane_centres(6.0, 1), vec![0.0]);
+        assert_eq!(lane_centres(6.0, 0), vec![0.0]);
+        assert_eq!(lane_centres(7.0, 2), vec![-1.75, 1.75]);
+        let c = lane_centres(12.0, 4);
+        assert_eq!(c, vec![-4.5, -1.5, 1.5, 4.5]);
     }
 
     #[test]
