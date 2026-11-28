@@ -86,11 +86,13 @@ pub mod opt {
     pub const HAIR_LONG: &str = "hair_long";
     pub const HAIR_TAIL: &str = "hair_tail";
     pub const HAIR_BUN: &str = "hair_bun";
-    // The hair catalogue of spec §14 Phase 4, 4N N5: every shape lies
-    // under every helmet's shell; tails, braids and buns leave below its
-    // rim at the back (`crate::helmet` checks it).
+    // The hair catalogue of spec §14 Phase 4, 4N N5 – since 4N *Hair*
+    // one piece per style (`crate::hair`): every piece lies under every
+    // helmet; tails, braids and buns leave below its rim at the back
+    // (`crate::hair` and `crate::helmet` check it).
     pub const HAIR_SHAVED: &str = "hair_shaved";
-    pub const HAIR_FRINGE: &str = "hair_fringe";
+    pub const HAIR_CREW_CUT: &str = "hair_crew_cut";
+    pub const HAIR_PIXIE: &str = "hair_pixie";
     pub const HAIR_TEXTURED: &str = "hair_textured";
     pub const HAIR_SIDE_PART: &str = "hair_side_part";
     pub const HAIR_CURLS: &str = "hair_curls";
@@ -869,23 +871,18 @@ pub fn optional() -> Vec<&'static str> {
             KIT_SASH,
             POCKETS,
             POCKET_BAND,
-            opt::HAIR_CAP,
-            opt::HAIR_BUZZ,
-            opt::HAIR_LONG,
-            opt::HAIR_TAIL,
-            opt::HAIR_BUN,
             opt::GLASSES_SPORT,
             opt::GLASSES_ROUND,
             opt::FACE_JAW,
         ])
-        .chain(HAIR_EXTRA)
+        .chain(crate::hair::PIECES.iter().copied())
         .chain(opt::MOUSTACHE)
         .chain(opt::BEARD)
         .chain(opt::SHOULDERS)
         .chain(opt::CHEST)
         .chain(opt::FACE_LINES)
         .chain(opt::HIP_NUMBER)
-        .chain(HAIR_BARE.iter().map(|(_, b, _)| *b))
+        .chain(HAIR_BARE.iter().map(|(_, b)| *b))
         .collect();
     v.sort_unstable();
     v.dedup();
@@ -899,35 +896,33 @@ pub fn optional() -> Vec<&'static str> {
 pub const HELMET_OFF: &str = "helmet-off";
 
 /// Every hair piece and its bare-head shape (not pressed under a helmet:
-/// fuller, as the hair falls without one).
-pub const HAIR_BARE: [(&str, &str, f32); 19] = [
-    (opt::HAIR_CAP, "hair_cap_bare", 1.08),
-    (opt::HAIR_BUZZ, "hair_buzz_bare", 1.02),
-    (opt::HAIR_LONG, "hair_long_bare", 1.05),
-    (opt::HAIR_TAIL, "hair_tail_bare", 1.03),
-    (opt::HAIR_BUN, "hair_bun_bare", 1.04),
-    (opt::HAIR_SHAVED, "hair_shaved_bare", 1.01),
-    (opt::HAIR_FRINGE, "hair_fringe_bare", 1.07),
-    (opt::HAIR_TEXTURED, "hair_textured_bare", 1.13),
-    (opt::HAIR_SIDE_PART, "hair_side_part_bare", 1.09),
-    (opt::HAIR_CURLS, "hair_curls_bare", 1.16),
-    (opt::HAIR_AFRO, "hair_afro_bare", 1.38),
-    (opt::HAIR_MID, "hair_mid_bare", 1.08),
-    (opt::HAIR_LONG_CURLY, "hair_long_curly_bare", 1.11),
-    (opt::HAIR_TAIL_LOW, "hair_tail_low_bare", 1.03),
-    (opt::HAIR_BRAID, "hair_braid_bare", 1.03),
-    (opt::HAIR_BRAIDS, "hair_braids_bare", 1.03),
-    (opt::HAIR_BUN_LOW, "hair_bun_low_bare", 1.04),
-    (opt::HAIR_LOCS, "hair_locs_bare", 1.07),
-    (opt::HAIR_ROWS, "hair_cornrows_bare", 1.02),
+/// its full volume; `crate::hair`, [`crate::hair::Fit::Bare`]).
+pub const HAIR_BARE: [(&str, &str); 20] = [
+    (opt::HAIR_CAP, "hair_cap_bare"),
+    (opt::HAIR_BUZZ, "hair_buzz_bare"),
+    (opt::HAIR_LONG, "hair_long_bare"),
+    (opt::HAIR_TAIL, "hair_tail_bare"),
+    (opt::HAIR_BUN, "hair_bun_bare"),
+    (opt::HAIR_SHAVED, "hair_shaved_bare"),
+    (opt::HAIR_CREW_CUT, "hair_crew_cut_bare"),
+    (opt::HAIR_TEXTURED, "hair_textured_bare"),
+    (opt::HAIR_SIDE_PART, "hair_side_part_bare"),
+    (opt::HAIR_CURLS, "hair_curls_bare"),
+    (opt::HAIR_AFRO, "hair_afro_bare"),
+    (opt::HAIR_PIXIE, "hair_pixie_bare"),
+    (opt::HAIR_MID, "hair_mid_bare"),
+    (opt::HAIR_LONG_CURLY, "hair_long_curly_bare"),
+    (opt::HAIR_TAIL_LOW, "hair_tail_low_bare"),
+    (opt::HAIR_BRAID, "hair_braid_bare"),
+    (opt::HAIR_BRAIDS, "hair_braids_bare"),
+    (opt::HAIR_BUN_LOW, "hair_bun_low_bare"),
+    (opt::HAIR_LOCS, "hair_locs_bare"),
+    (opt::HAIR_ROWS, "hair_cornrows_bare"),
 ];
 
 /// The bare-head shape of hair piece `piece`.
 pub fn bare_of(piece: &str) -> Option<&'static str> {
-    HAIR_BARE
-        .iter()
-        .find(|(p, _, _)| *p == piece)
-        .map(|(_, b, _)| *b)
+    HAIR_BARE.iter().find(|(p, _)| *p == piece).map(|(_, b)| *b)
 }
 
 /// The nodes of hair style `i` without a helmet.
@@ -935,50 +930,18 @@ pub fn hair_nodes_bare(i: u8) -> Vec<&'static str> {
     hair_nodes(i).iter().filter_map(|n| bare_of(n)).collect()
 }
 
-/// The hair nodes of the 4N catalogue.
-const HAIR_EXTRA: [&str; 14] = [
-    opt::HAIR_SHAVED,
-    opt::HAIR_FRINGE,
-    opt::HAIR_TEXTURED,
-    opt::HAIR_SIDE_PART,
-    opt::HAIR_CURLS,
-    opt::HAIR_AFRO,
-    opt::HAIR_MID,
-    opt::HAIR_LONG_CURLY,
-    opt::HAIR_TAIL_LOW,
-    opt::HAIR_BRAID,
-    opt::HAIR_BRAIDS,
-    opt::HAIR_BUN_LOW,
-    opt::HAIR_LOCS,
-    opt::HAIR_ROWS,
-];
-
-/// The nodes of hair style `i` (`ocw_core::character::HAIR_STYLES`).
+/// The nodes of hair style `i` (`ocw_core::character::HAIR_STYLES`): its
+/// one piece (`crate::hair::piece`; none for *Bald*).
 pub fn hair_nodes(i: u8) -> &'static [&'static str] {
-    use opt::*;
-    match i {
-        0 => &[HAIR_CAP],
-        1 => &[HAIR_BUZZ],
-        2 => &[HAIR_CAP, HAIR_LONG],
-        3 => &[HAIR_CAP, HAIR_TAIL],
-        4 => &[HAIR_CAP, HAIR_BUN],
-        5 => &[],
-        6 => &[HAIR_SHAVED],
-        7 => &[HAIR_BUZZ, HAIR_FRINGE],
-        8 => &[HAIR_CAP, HAIR_TEXTURED],
-        9 => &[HAIR_CAP, HAIR_SIDE_PART],
-        10 => &[HAIR_CAP, HAIR_CURLS],
-        11 => &[HAIR_CAP, HAIR_AFRO],
-        12 => &[HAIR_CAP, HAIR_FRINGE, HAIR_TEXTURED],
-        13 => &[HAIR_CAP, HAIR_MID],
-        14 => &[HAIR_CAP, HAIR_LONG_CURLY],
-        15 => &[HAIR_CAP, HAIR_TAIL_LOW],
-        16 => &[HAIR_CAP, HAIR_BRAID],
-        17 => &[HAIR_CAP, HAIR_BRAIDS],
-        18 => &[HAIR_CAP, HAIR_BUN_LOW],
-        19 => &[HAIR_CAP, HAIR_LOCS],
-        20 => &[HAIR_BUZZ, HAIR_ROWS],
-        _ => &[HAIR_CAP],
+    match crate::hair::piece(i) {
+        None => &[],
+        Some(p) => {
+            let k = crate::hair::PIECES
+                .iter()
+                .position(|q| *q == p)
+                .expect("a piece");
+            std::slice::from_ref(&crate::hair::PIECES[k])
+        }
     }
 }
 
@@ -1616,202 +1579,8 @@ fn pockets(detail: Detail) -> (Parts, Parts, [(Vec3, Vec3); 3]) {
 /// back; the facial hair lies on the face under the straps
 /// (`crate::helmet` checks both).
 fn hair_and_face(m: &mut Model, head: usize, skull: Vec3, detail: Detail) {
-    use std::f32::consts::PI;
     let hi = detail == Detail::High;
     let n = detail.sides();
-    let bands = |h: u32, l: u32| if hi { h } else { l };
-    // A point on the back of the head below the rim: angle `a` (0 the
-    // back, ±π/2 the sides) at height `y` and radius scale `k`.
-    let round = |a: f32, y: f32, k: f32| {
-        skull + Vec3::new(0.079 * k * a.sin(), y, 0.012 + 0.087 * k * a.cos())
-    };
-    let bumps = |p: &mut Parts, at: &[Vec3], r: f32| {
-        for c in at {
-            p.slot("hair")
-                .ellipsoid(*c, Vec3::splat(r), Quat::IDENTITY, 3, 4);
-        }
-    };
-    opt_node(m, opt::HAIR_SHAVED, head, |p| {
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(0.0, 0.004, 0.01),
-            Vec3::new(0.0788, 0.0995, 0.0868),
-            Quat::from_rotation_x(-0.2),
-            bands(4, 3),
-            n,
-        )
-    });
-    opt_node(m, opt::HAIR_FRINGE, head, |p| {
-        // A short fringe over the forehead, under the helmet's brow.
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(0.0, 0.03, -0.083),
-            Vec3::new(0.05, 0.014, 0.014),
-            Quat::from_rotation_x(0.35),
-            bands(3, 3),
-            n,
-        )
-    });
-    opt_node(m, opt::HAIR_TEXTURED, head, |p| {
-        let at: Vec<Vec3> = (0..4)
-            .map(|k| {
-                round(
-                    (k as f32 - 1.5) * 0.6,
-                    -0.035 - 0.006 * ((k % 2) as f32),
-                    0.98,
-                )
-            })
-            .collect();
-        bumps(p, &at, 0.014);
-    });
-    opt_node(m, opt::HAIR_SIDE_PART, head, |p| {
-        // The longer side swept over the temple.
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(-0.07, 0.0, -0.045),
-            Vec3::new(0.014, 0.03, 0.034),
-            Quat::from_rotation_z(0.25),
-            bands(3, 3),
-            n,
-        )
-    });
-    opt_node(m, opt::HAIR_CURLS, head, |p| {
-        let mut at: Vec<Vec3> = (0..5)
-            .map(|k| round((k as f32 - 2.0) * 0.5, -0.05, 0.92))
-            .collect();
-        at.extend((0..3).map(|k| round((k as f32 - 1.0) * 0.7, -0.072, 0.9)));
-        bumps(p, &at, 0.015);
-    });
-    opt_node(m, opt::HAIR_AFRO, head, |p| {
-        // Pressed flat by the helmet: the volume below its rim.
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(0.0, -0.062, 0.03),
-            Vec3::new(0.086, 0.05, 0.088),
-            Quat::IDENTITY,
-            bands(4, 3),
-            n,
-        );
-        let at: Vec<Vec3> = (0..4)
-            .map(|k| round((k as f32 - 1.5) * 0.7, -0.085, 1.0))
-            .collect();
-        bumps(p, &at, 0.022);
-    });
-    opt_node(m, opt::HAIR_MID, head, |p| {
-        // To the jaw at the sides and the back.
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(0.0, -0.07, 0.03),
-            Vec3::new(0.086, 0.075, 0.072),
-            Quat::from_rotation_x(0.1),
-            bands(4, 3),
-            n,
-        )
-    });
-    opt_node(m, opt::HAIR_LONG_CURLY, head, |p| {
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(0.0, -0.11, 0.064),
-            Vec3::new(0.09, 0.13, 0.045),
-            Quat::from_rotation_x(0.12),
-            bands(4, 3),
-            n,
-        );
-        let at: Vec<Vec3> = (0..3)
-            .map(|k| {
-                let a = (k as f32 - 1.0) * 0.7;
-                let y = -0.08 - 0.035 * k as f32;
-                skull + Vec3::new(0.075 * a.sin(), y, 0.075 + 0.025 * a.cos())
-            })
-            .collect();
-        bumps(p, &at, 0.02);
-    });
-    opt_node(m, opt::HAIR_TAIL_LOW, head, |p| {
-        p.slot("hair").sweep(
-            &[
-                skull + Vec3::new(0.0, -0.075, 0.088),
-                skull + Vec3::new(0.0, -0.12, 0.112),
-                skull + Vec3::new(0.0, -0.215, 0.118),
-            ],
-            &[0.022, 0.022, 0.009],
-            bands(6, 4),
-            true,
-        )
-    });
-    // A braid: a chain of beads, narrowing.
-    let braid = |p: &mut Parts, top: Vec3, bottom: Vec3, beads: u32| {
-        for k in 0..beads {
-            let t = k as f32 / (beads - 1) as f32;
-            p.slot("hair").ellipsoid(
-                top + (bottom - top) * t,
-                Vec3::new(0.017, 0.022, 0.015) * (1.0 - 0.35 * t),
-                Quat::IDENTITY,
-                3,
-                4,
-            );
-        }
-    };
-    let beads = if hi { 4 } else { 3 };
-    opt_node(m, opt::HAIR_BRAID, head, |p| {
-        braid(
-            p,
-            skull + Vec3::new(0.0, -0.07, 0.095),
-            skull + Vec3::new(0.0, -0.25, 0.11),
-            beads,
-        )
-    });
-    opt_node(m, opt::HAIR_BRAIDS, head, |p| {
-        for s in [-1.0f32, 1.0] {
-            braid(
-                p,
-                skull + Vec3::new(s * 0.055, -0.07, 0.07),
-                skull + Vec3::new(s * 0.075, -0.24, 0.085),
-                beads,
-            );
-        }
-    });
-    opt_node(m, opt::HAIR_BUN_LOW, head, |p| {
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(0.0, -0.075, 0.105),
-            Vec3::new(0.04, 0.034, 0.034),
-            Quat::IDENTITY,
-            bands(4, 3),
-            n,
-        )
-    });
-    opt_node(m, opt::HAIR_LOCS, head, |p| {
-        // Locs gathered at the nape and tied back.
-        let tie = skull + Vec3::new(0.0, -0.065, 0.1);
-        for k in 0..4 {
-            let a = (k as f32 - 1.5) * 0.55;
-            p.slot("hair")
-                .tube(round(a, -0.04, 1.0), tie, 0.007, 0.009, 4, false);
-        }
-        for k in 0..3 {
-            let x = (k as f32 - 1.0) * 0.014;
-            p.slot("hair").tube(
-                tie + Vec3::new(x, 0.0, 0.0),
-                tie + Vec3::new(1.4 * x, -0.17, 0.02),
-                0.008,
-                0.006,
-                4,
-                true,
-            );
-        }
-    });
-    opt_node(m, opt::HAIR_ROWS, head, |p| {
-        // Rows from the hairline to the nape, close on the scalp (over the
-        // buzz cut, inside every helmet).
-        for k in 0..2 {
-            let x = (k as f32 - 0.5) * 0.034;
-            let side = (1.0 - (x / 0.08).powi(2)).max(0.0).sqrt();
-            let path: Vec<Vec3> = (0..7)
-                .map(|j| {
-                    let t = -0.35 * PI + j as f32 / 6.0 * 1.25 * PI;
-                    let r = Vec3::new(0.0, 0.1, 0.088) * 1.012;
-                    skull
-                        + Vec3::new(0.0, 0.006, 0.012)
-                        + Vec3::new(x, r.y * t.cos() * side, r.z * t.sin() * side)
-                })
-                .collect();
-            let radii = vec![0.0045; path.len()];
-            p.slot("hair").sweep(&path, &radii, 3, false);
-        }
-    });
     // Moustaches (4N N6), in the facial hair's colour.
     let lip = skull + Vec3::new(0.0, -0.038, -0.094);
     let tash = |p: &mut Parts, r: Vec3| {
@@ -2340,85 +2109,30 @@ pub fn build(detail: Detail) -> Model {
     let skull = skull_centre();
     skull_skin(p.slot("skin"), skull, detail);
     p.attach(&mut m, head);
-    // Hair styles (spec 4C: generated, own work).
-    let hb = if hi { 6 } else { 3 };
-    opt_node(&mut m, opt::HAIR_CAP, head, |p| {
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(0.0, 0.0, 0.02),
-            Vec3::new(0.081, 0.1, 0.09),
-            Quat::from_rotation_x(-0.2),
-            hb,
-            n,
-        )
-    });
-    opt_node(&mut m, opt::HAIR_BUZZ, head, |p| {
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(0.0, 0.006, 0.012),
-            Vec3::new(0.0795, 0.1, 0.088),
-            Quat::from_rotation_x(-0.2),
-            hb,
-            n,
-        )
-    });
-    opt_node(&mut m, opt::HAIR_LONG, head, |p| {
-        // Down the back of the head to the shoulders.
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(0.0, -0.1, 0.062),
-            Vec3::new(0.083, 0.13, 0.04),
-            Quat::from_rotation_x(0.12),
-            if hi { 5 } else { 3 },
-            n,
-        );
-    });
-    opt_node(&mut m, opt::HAIR_TAIL, head, |p| {
-        // Out under the helmet's rim at the back (spec §2.6).
-        p.slot("hair").sweep(
-            &[
-                skull + Vec3::new(0.0, -0.02, 0.084),
-                skull + Vec3::new(0.0, -0.07, 0.112),
-                skull + Vec3::new(0.0, -0.165, 0.122),
-            ],
-            &[0.022, 0.024, 0.01],
-            if hi { 6 } else { 4 },
-            true,
-        );
-    });
-    opt_node(&mut m, opt::HAIR_BUN, head, |p| {
-        p.slot("hair").ellipsoid(
-            skull + Vec3::new(0.0, 0.045, 0.095),
-            Vec3::new(0.042, 0.038, 0.04),
-            Quat::IDENTITY,
-            if hi { 4 } else { 3 },
-            n,
-        )
-    });
+    // Hair styles (spec 4C: generated, own work; 4N *Hair*: one piece a
+    // style, `crate::hair`; the far model keeps the first shapes).
+    for (k, name) in crate::hair::PIECES.iter().enumerate() {
+        opt_node(&mut m, name, head, |p| {
+            if hi {
+                *p = crate::hair::set().under[k].clone();
+            } else {
+                crate::hair::far::piece(p, k, skull, detail, false);
+            }
+        });
+    }
     // The face (eyes, brows, ears, lips, chin).
     opt_node_face(&mut m, head, detail);
     hair_and_face(&mut m, head, skull, detail);
-    // The bare-head hair (Q28): each piece as it falls without a helmet,
-    // fuller about the skull.
-    {
-        let head_at = Vec3::from(m.world(head).translation);
-        let centre = skull - head_at;
-        for (piece, name, k) in HAIR_BARE {
-            let Some(i) = m.node(piece) else { continue };
-            let mut node = Node::new(name, Some(head), m.nodes[i].translation);
-            let off = m.nodes[i].translation;
-            node.primitives = m.nodes[i]
-                .primitives
-                .iter()
-                .map(|p| {
-                    let mut q = p.clone();
-                    for v in &mut q.positions {
-                        let at = Vec3::from(*v) + off;
-                        let out = centre + (at - centre) * k - off;
-                        *v = out.to_array();
-                    }
-                    q
-                })
-                .collect();
-            m.add(node);
-        }
+    // The bare-head hair (Q28): each piece with its full volume, as it
+    // falls without a helmet.
+    for (k, (_, name)) in HAIR_BARE.iter().enumerate() {
+        opt_node(&mut m, name, head, |p| {
+            if hi {
+                *p = crate::hair::set().bare[k].clone();
+            } else {
+                crate::hair::far::piece(p, k, skull, detail, true);
+            }
+        });
     }
     // Glasses (free): the sport wrap and round frames.
     opt_node(&mut m, opt::GLASSES_SPORT, head, |p| {
@@ -2877,7 +2591,18 @@ mod tests {
         // shapes since the handshake grip, Q31).
         // (With the sculpted face and the seven beards on it, 4N *Faces*;
         // v2: the beards' soft edges, one ring of cells more each.)
-        assert!(m.triangles() < 22_500, "all variants: {}", m.triangles());
+        // (The hair's pieces, one per style and bare, 4N *Hair*: each
+        // within its file's budget, `rider_split`.)
+        let hair: usize = crate::hair::PIECES
+            .iter()
+            .chain(HAIR_BARE.iter().map(|(_, b)| b))
+            .map(|n| triangles(&m, &[m.node(n).unwrap()]))
+            .sum();
+        assert!(
+            m.triangles() - hair < 22_500,
+            "all variants: {} ({hair} of them hair)",
+            m.triangles()
+        );
         let low = build(Detail::Low);
         let low_tris = triangles(&low, &base_only(&low));
         assert!(low_tris * 2 < tris, "far LOD {low_tris} vs {tris}");
@@ -3442,11 +3167,40 @@ mod tests {
                     "{i}: {u} under the helmet"
                 );
                 assert!(off.contains(b) && !off.contains(u), "{i}: {b} bare");
-                assert!(size(b) >= size(u), "{b} as full as {u}");
+                // (A tied style's tail or bun sits elsewhere bare: on the
+                // crown, not below the helmet's rim.)
+                let tied = [
+                    opt::HAIR_TAIL,
+                    opt::HAIR_TAIL_LOW,
+                    opt::HAIR_BUN,
+                    opt::HAIR_BUN_LOW,
+                    opt::HAIR_BRAID,
+                    opt::HAIR_BRAIDS,
+                    opt::HAIR_LOCS,
+                ];
+                // (The long hair's ragged ends differ by a centimetre.)
+                assert!(
+                    tied.contains(u) || size(b) >= size(u) - 0.012,
+                    "{b} as full as {u}: {} < {}",
+                    size(b),
+                    size(u)
+                );
             }
         }
+        // Under a helmet the afro is pressed flat on top; bare it stands
+        // high.
+        let top = |n: &str| {
+            let i = m.node(n).unwrap();
+            let w = m.world(i);
+            m.nodes[i]
+                .primitives
+                .iter()
+                .flat_map(|p| p.positions.iter())
+                .map(|v| w.transform_point3(Vec3::from(*v)).y)
+                .fold(f32::MIN, f32::max)
+        };
         assert!(
-            size("hair_afro_bare") > size(opt::HAIR_AFRO) * 1.3,
+            top("hair_afro_bare") > top(opt::HAIR_AFRO) + 0.02,
             "the afro unpressed"
         );
     }

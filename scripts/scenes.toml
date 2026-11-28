@@ -7135,3 +7135,737 @@ riders = "active = \"Lou Rouleur\"\n[[rider]]\nname = \"Lou Rouleur\"\nweight_kg
 at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.6=hearts.grant 2000", "0.8=workshop.buy helmet.tt.top", "1.5=character --body a --shape normal --age 50s --hair short-textured --hair-colour #3B2A20 --skin 10 --beard full --moustache classic --glasses 1", "1.6=kit.design --pattern stripes --jersey #3949AB --second #F2F2EE --helmet #E53935", "4=camera.closeup face 90 0 0.42"]
 shot = 9
 pick = false
+
+# Hair (4N Hair, 2026-11-28: the haircuts rebuilt): one look per style,
+# under the helmet from the front / three-quarter / behind, the editor's
+# bare-head close-up, and a group at riding distance. Made-up rider names
+# only. Written by scripts/hair-scenes.py.
+
+[[scene]]
+name = "hair-short-front"
+description = "Hair (4N): Ada Rider, from the front - base body A, 30s, light skin, short brown hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 30s --hair short --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #E53935", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-short-threeq"
+description = "Hair (4N): Ada Rider, three-quarter - base body A, 30s, light skin, short brown hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 30s --hair short --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #E53935", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-short-back"
+description = "Hair (4N): Ada Rider, from behind (three-quarter) - base body A, 30s, light skin, short brown hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 30s --hair short --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #E53935", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-short-bare"
+description = "Hair (4N): Ada Rider, the helmet off in the character editor's face close-up - base body A, 30s, light skin, short brown hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-buzz-front"
+description = "Hair (4N): Bo Climber, from the front - base body A, 40s, dark skin, black buzz cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Bo Climber\"\n[[rider]]\nname = \"Bo Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 40s --hair buzz-cut --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-buzz-threeq"
+description = "Hair (4N): Bo Climber, three-quarter - base body A, 40s, dark skin, black buzz cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Bo Climber\"\n[[rider]]\nname = \"Bo Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 40s --hair buzz-cut --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-buzz-back"
+description = "Hair (4N): Bo Climber, from behind (three-quarter) - base body A, 40s, dark skin, black buzz cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Bo Climber\"\n[[rider]]\nname = \"Bo Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 40s --hair buzz-cut --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-buzz-bare"
+description = "Hair (4N): Bo Climber, the helmet off in the character editor's face close-up - base body A, 40s, dark skin, black buzz cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Bo Climber\"\n[[rider]]\nname = \"Bo Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 40s --hair buzz-cut --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-long-front"
+description = "Hair (4N): Cara Tourer, from the front - base body B, 20s, fair skin, long auburn hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Cara Tourer\"\n[[rider]]\nname = \"Cara Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #1E88E5", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-long-threeq"
+description = "Hair (4N): Cara Tourer, three-quarter - base body B, 20s, fair skin, long auburn hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Cara Tourer\"\n[[rider]]\nname = \"Cara Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #1E88E5", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-long-back"
+description = "Hair (4N): Cara Tourer, from behind (three-quarter) - base body B, 20s, fair skin, long auburn hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Cara Tourer\"\n[[rider]]\nname = \"Cara Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #1E88E5", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-long-bare"
+description = "Hair (4N): Cara Tourer, the helmet off in the character editor's face close-up - base body B, 20s, fair skin, long auburn hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Cara Tourer\"\n[[rider]]\nname = \"Cara Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-tail-front"
+description = "Hair (4N): Dee Sprinter, from the front - base body B, 30s, tan skin, dark-brown ponytail"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Dee Sprinter\"\n[[rider]]\nname = \"Dee Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 30s --hair ponytail --hair-colour #3B2A20 --skin 9 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #212121", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-tail-threeq"
+description = "Hair (4N): Dee Sprinter, three-quarter - base body B, 30s, tan skin, dark-brown ponytail"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Dee Sprinter\"\n[[rider]]\nname = \"Dee Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 30s --hair ponytail --hair-colour #3B2A20 --skin 9 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #212121", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-tail-back"
+description = "Hair (4N): Dee Sprinter, from behind (three-quarter) - base body B, 30s, tan skin, dark-brown ponytail"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Dee Sprinter\"\n[[rider]]\nname = \"Dee Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 30s --hair ponytail --hair-colour #3B2A20 --skin 9 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #212121", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-tail-bare"
+description = "Hair (4N): Dee Sprinter, the helmet off in the character editor's face close-up - base body B, 30s, tan skin, dark-brown ponytail"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Dee Sprinter\"\n[[rider]]\nname = \"Dee Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 30s --hair ponytail --hair-colour #3B2A20 --skin 9 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-bun-front"
+description = "Hair (4N): Elin Gravel, from the front - base body B, 50s, light skin, greying blond bun"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Elin Gravel\"\n[[rider]]\nname = \"Elin Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 50s --hair bun --hair-colour #D8B27A --skin 7 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #43A047", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-bun-threeq"
+description = "Hair (4N): Elin Gravel, three-quarter - base body B, 50s, light skin, greying blond bun"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Elin Gravel\"\n[[rider]]\nname = \"Elin Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 50s --hair bun --hair-colour #D8B27A --skin 7 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #43A047", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-bun-back"
+description = "Hair (4N): Elin Gravel, from behind (three-quarter) - base body B, 50s, light skin, greying blond bun"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Elin Gravel\"\n[[rider]]\nname = \"Elin Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 50s --hair bun --hair-colour #D8B27A --skin 7 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #43A047", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-bun-bare"
+description = "Hair (4N): Elin Gravel, the helmet off in the character editor's face close-up - base body B, 50s, light skin, greying blond bun"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Elin Gravel\"\n[[rider]]\nname = \"Elin Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 50s --hair bun --hair-colour #D8B27A --skin 7 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-shaved-front"
+description = "Hair (4N): Gil Puncheur, from the front - base body A, 30s, very dark skin, shaved head"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gil Puncheur\"\n[[rider]]\nname = \"Gil Puncheur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 30s --hair shaved --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #FDD835", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-shaved-threeq"
+description = "Hair (4N): Gil Puncheur, three-quarter - base body A, 30s, very dark skin, shaved head"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gil Puncheur\"\n[[rider]]\nname = \"Gil Puncheur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 30s --hair shaved --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #FDD835", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-shaved-back"
+description = "Hair (4N): Gil Puncheur, from behind (three-quarter) - base body A, 30s, very dark skin, shaved head"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gil Puncheur\"\n[[rider]]\nname = \"Gil Puncheur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 30s --hair shaved --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #FDD835", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-shaved-bare"
+description = "Hair (4N): Gil Puncheur, the helmet off in the character editor's face close-up - base body A, 30s, very dark skin, shaved head"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Gil Puncheur\"\n[[rider]]\nname = \"Gil Puncheur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair shaved --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-crew-front"
+description = "Hair (4N): Hugo Rouleur, from the front - base body A, 60s, light skin, greying crew cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Hugo Rouleur\"\n[[rider]]\nname = \"Hugo Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 60s --hair crew-cut --hair-colour #A0703F --skin 4 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #3949AB", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-crew-threeq"
+description = "Hair (4N): Hugo Rouleur, three-quarter - base body A, 60s, light skin, greying crew cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Hugo Rouleur\"\n[[rider]]\nname = \"Hugo Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 60s --hair crew-cut --hair-colour #A0703F --skin 4 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #3949AB", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-crew-back"
+description = "Hair (4N): Hugo Rouleur, from behind (three-quarter) - base body A, 60s, light skin, greying crew cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Hugo Rouleur\"\n[[rider]]\nname = \"Hugo Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 60s --hair crew-cut --hair-colour #A0703F --skin 4 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #3949AB", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-crew-bare"
+description = "Hair (4N): Hugo Rouleur, the helmet off in the character editor's face close-up - base body A, 60s, light skin, greying crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Hugo Rouleur\"\n[[rider]]\nname = \"Hugo Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 60s --hair crew-cut --hair-colour #A0703F --skin 4 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-textured-front"
+description = "Hair (4N): Ivo Baroudeur, from the front - base body C, 20s, olive skin, short textured dark-brown hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ivo Baroudeur\"\n[[rider]]\nname = \"Ivo Baroudeur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 20s --hair short-textured --hair-colour #3B2A20 --skin 10 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F4511E", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-textured-threeq"
+description = "Hair (4N): Ivo Baroudeur, three-quarter - base body C, 20s, olive skin, short textured dark-brown hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ivo Baroudeur\"\n[[rider]]\nname = \"Ivo Baroudeur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 20s --hair short-textured --hair-colour #3B2A20 --skin 10 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F4511E", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-textured-back"
+description = "Hair (4N): Ivo Baroudeur, from behind (three-quarter) - base body C, 20s, olive skin, short textured dark-brown hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Ivo Baroudeur\"\n[[rider]]\nname = \"Ivo Baroudeur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 20s --hair short-textured --hair-colour #3B2A20 --skin 10 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F4511E", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-textured-bare"
+description = "Hair (4N): Ivo Baroudeur, the helmet off in the character editor's face close-up - base body C, 20s, olive skin, short textured dark-brown hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Ivo Baroudeur\"\n[[rider]]\nname = \"Ivo Baroudeur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 20s --hair short-textured --hair-colour #3B2A20 --skin 10 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-side-front"
+description = "Hair (4N): Jon Climber, from the front - base body C, 50s, fair skin, greying brown side part"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jon Climber\"\n[[rider]]\nname = \"Jon Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 50s --hair side-part --hair-colour #6B4426 --skin 3 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #D81B60", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-side-threeq"
+description = "Hair (4N): Jon Climber, three-quarter - base body C, 50s, fair skin, greying brown side part"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jon Climber\"\n[[rider]]\nname = \"Jon Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 50s --hair side-part --hair-colour #6B4426 --skin 3 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #D81B60", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-side-back"
+description = "Hair (4N): Jon Climber, from behind (three-quarter) - base body C, 50s, fair skin, greying brown side part"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Jon Climber\"\n[[rider]]\nname = \"Jon Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 50s --hair side-part --hair-colour #6B4426 --skin 3 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #D81B60", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-side-bare"
+description = "Hair (4N): Jon Climber, the helmet off in the character editor's face close-up - base body C, 50s, fair skin, greying brown side part"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Jon Climber\"\n[[rider]]\nname = \"Jon Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 50s --hair side-part --hair-colour #6B4426 --skin 3 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-curly-front"
+description = "Hair (4N): Kofi Sprinter, from the front - base body C, 30s, brown skin, short black curls"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Kofi Sprinter\"\n[[rider]]\nname = \"Kofi Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 30s --hair short-curly --hair-colour #15110F --skin 12 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-curly-threeq"
+description = "Hair (4N): Kofi Sprinter, three-quarter - base body C, 30s, brown skin, short black curls"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Kofi Sprinter\"\n[[rider]]\nname = \"Kofi Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 30s --hair short-curly --hair-colour #15110F --skin 12 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-curly-back"
+description = "Hair (4N): Kofi Sprinter, from behind (three-quarter) - base body C, 30s, brown skin, short black curls"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Kofi Sprinter\"\n[[rider]]\nname = \"Kofi Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 30s --hair short-curly --hair-colour #15110F --skin 12 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-curly-bare"
+description = "Hair (4N): Kofi Sprinter, the helmet off in the character editor's face close-up - base body C, 30s, brown skin, short black curls"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Kofi Sprinter\"\n[[rider]]\nname = \"Kofi Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 30s --hair short-curly --hair-colour #15110F --skin 12 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-afro-front"
+description = "Hair (4N): Lena Tourer, from the front - base body B, 20s, dark skin, black afro"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Lena Tourer\"\n[[rider]]\nname = \"Lena Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair afro --hair-colour #15110F --skin 15 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #7E57C2", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-afro-threeq"
+description = "Hair (4N): Lena Tourer, three-quarter - base body B, 20s, dark skin, black afro"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Lena Tourer\"\n[[rider]]\nname = \"Lena Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair afro --hair-colour #15110F --skin 15 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #7E57C2", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-afro-back"
+description = "Hair (4N): Lena Tourer, from behind (three-quarter) - base body B, 20s, dark skin, black afro"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Lena Tourer\"\n[[rider]]\nname = \"Lena Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair afro --hair-colour #15110F --skin 15 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #7E57C2", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-afro-bare"
+description = "Hair (4N): Lena Tourer, the helmet off in the character editor's face close-up - base body B, 20s, dark skin, black afro"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Lena Tourer\"\n[[rider]]\nname = \"Lena Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair afro --hair-colour #15110F --skin 15 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-pixie-front"
+description = "Hair (4N): Mia Gravel, from the front - base body B, 40s, very fair skin, red pixie cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Mia Gravel\"\n[[rider]]\nname = \"Mia Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 40s --hair pixie --hair-colour #B3482A --skin 1 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #00897B", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-pixie-threeq"
+description = "Hair (4N): Mia Gravel, three-quarter - base body B, 40s, very fair skin, red pixie cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Mia Gravel\"\n[[rider]]\nname = \"Mia Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 40s --hair pixie --hair-colour #B3482A --skin 1 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #00897B", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-pixie-back"
+description = "Hair (4N): Mia Gravel, from behind (three-quarter) - base body B, 40s, very fair skin, red pixie cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Mia Gravel\"\n[[rider]]\nname = \"Mia Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 40s --hair pixie --hair-colour #B3482A --skin 1 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #00897B", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-pixie-bare"
+description = "Hair (4N): Mia Gravel, the helmet off in the character editor's face close-up - base body B, 40s, very fair skin, red pixie cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Mia Gravel\"\n[[rider]]\nname = \"Mia Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 40s --hair pixie --hair-colour #B3482A --skin 1 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-mid-front"
+description = "Hair (4N): Nora Rider, from the front - base body B, 20s, light-tan skin, blond mid-length hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Nora Rider\"\n[[rider]]\nname = \"Nora Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair mid-length --hair-colour #D8B27A --skin 8 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #212121", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-mid-threeq"
+description = "Hair (4N): Nora Rider, three-quarter - base body B, 20s, light-tan skin, blond mid-length hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Nora Rider\"\n[[rider]]\nname = \"Nora Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair mid-length --hair-colour #D8B27A --skin 8 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #212121", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-mid-back"
+description = "Hair (4N): Nora Rider, from behind (three-quarter) - base body B, 20s, light-tan skin, blond mid-length hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Nora Rider\"\n[[rider]]\nname = \"Nora Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair mid-length --hair-colour #D8B27A --skin 8 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #212121", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-mid-bare"
+description = "Hair (4N): Nora Rider, the helmet off in the character editor's face close-up - base body B, 20s, light-tan skin, blond mid-length hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Nora Rider\"\n[[rider]]\nname = \"Nora Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair mid-length --hair-colour #D8B27A --skin 8 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-longcurly-front"
+description = "Hair (4N): Oda Climber, from the front - base body B, 30s, dark skin, long dark-brown curls"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Oda Climber\"\n[[rider]]\nname = \"Oda Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 30s --hair long-curly --hair-colour #3B2A20 --skin 14 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #FB8C00", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-longcurly-threeq"
+description = "Hair (4N): Oda Climber, three-quarter - base body B, 30s, dark skin, long dark-brown curls"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Oda Climber\"\n[[rider]]\nname = \"Oda Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 30s --hair long-curly --hair-colour #3B2A20 --skin 14 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #FB8C00", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-longcurly-back"
+description = "Hair (4N): Oda Climber, from behind (three-quarter) - base body B, 30s, dark skin, long dark-brown curls"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Oda Climber\"\n[[rider]]\nname = \"Oda Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 30s --hair long-curly --hair-colour #3B2A20 --skin 14 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #FB8C00", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-longcurly-bare"
+description = "Hair (4N): Oda Climber, the helmet off in the character editor's face close-up - base body B, 30s, dark skin, long dark-brown curls"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Oda Climber\"\n[[rider]]\nname = \"Oda Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 30s --hair long-curly --hair-colour #3B2A20 --skin 14 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-lowtail-front"
+description = "Hair (4N): Pia Rouleur, from the front - base body B, 60s, brown skin, greying black low ponytail"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Pia Rouleur\"\n[[rider]]\nname = \"Pia Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 60s --hair low-ponytail --hair-colour #15110F --skin 11 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-lowtail-threeq"
+description = "Hair (4N): Pia Rouleur, three-quarter - base body B, 60s, brown skin, greying black low ponytail"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Pia Rouleur\"\n[[rider]]\nname = \"Pia Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 60s --hair low-ponytail --hair-colour #15110F --skin 11 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-lowtail-back"
+description = "Hair (4N): Pia Rouleur, from behind (three-quarter) - base body B, 60s, brown skin, greying black low ponytail"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Pia Rouleur\"\n[[rider]]\nname = \"Pia Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 60s --hair low-ponytail --hair-colour #15110F --skin 11 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-lowtail-bare"
+description = "Hair (4N): Pia Rouleur, the helmet off in the character editor's face close-up - base body B, 60s, brown skin, greying black low ponytail"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Pia Rouleur\"\n[[rider]]\nname = \"Pia Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 60s --hair low-ponytail --hair-colour #15110F --skin 11 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-braid-front"
+description = "Hair (4N): Quin Puncheur, from the front - base body B, 20s, light skin, copper braid"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Quin Puncheur\"\n[[rider]]\nname = \"Quin Puncheur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair single-braid --hair-colour #C0682E --skin 4 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #3949AB", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-braid-threeq"
+description = "Hair (4N): Quin Puncheur, three-quarter - base body B, 20s, light skin, copper braid"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Quin Puncheur\"\n[[rider]]\nname = \"Quin Puncheur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair single-braid --hair-colour #C0682E --skin 4 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #3949AB", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-braid-back"
+description = "Hair (4N): Quin Puncheur, from behind (three-quarter) - base body B, 20s, light skin, copper braid"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Quin Puncheur\"\n[[rider]]\nname = \"Quin Puncheur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair single-braid --hair-colour #C0682E --skin 4 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #3949AB", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-braid-bare"
+description = "Hair (4N): Quin Puncheur, the helmet off in the character editor's face close-up - base body B, 20s, light skin, copper braid"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Quin Puncheur\"\n[[rider]]\nname = \"Quin Puncheur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair single-braid --hair-colour #C0682E --skin 4 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-braids-front"
+description = "Hair (4N): Rae Sprinter, from the front - base body B, 30s, very dark skin, two black braids"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Rae Sprinter\"\n[[rider]]\nname = \"Rae Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 30s --hair two-braids --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #E53935", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-braids-threeq"
+description = "Hair (4N): Rae Sprinter, three-quarter - base body B, 30s, very dark skin, two black braids"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Rae Sprinter\"\n[[rider]]\nname = \"Rae Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 30s --hair two-braids --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #E53935", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-braids-back"
+description = "Hair (4N): Rae Sprinter, from behind (three-quarter) - base body B, 30s, very dark skin, two black braids"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Rae Sprinter\"\n[[rider]]\nname = \"Rae Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 30s --hair two-braids --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #E53935", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-braids-bare"
+description = "Hair (4N): Rae Sprinter, the helmet off in the character editor's face close-up - base body B, 30s, very dark skin, two black braids"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Rae Sprinter\"\n[[rider]]\nname = \"Rae Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 30s --hair two-braids --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-lowbun-front"
+description = "Hair (4N): Sol Tourer, from the front - base body B, 70+, light skin, grey low bun"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Sol Tourer\"\n[[rider]]\nname = \"Sol Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 70+ --hair low-bun --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #43A047", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-lowbun-threeq"
+description = "Hair (4N): Sol Tourer, three-quarter - base body B, 70+, light skin, grey low bun"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Sol Tourer\"\n[[rider]]\nname = \"Sol Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 70+ --hair low-bun --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #43A047", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-lowbun-back"
+description = "Hair (4N): Sol Tourer, from behind (three-quarter) - base body B, 70+, light skin, grey low bun"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Sol Tourer\"\n[[rider]]\nname = \"Sol Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 70+ --hair low-bun --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #43A047", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-lowbun-bare"
+description = "Hair (4N): Sol Tourer, the helmet off in the character editor's face close-up - base body B, 70+, light skin, grey low bun"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Sol Tourer\"\n[[rider]]\nname = \"Sol Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 70+ --hair low-bun --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-locs-front"
+description = "Hair (4N): Tam Gravel, from the front - base body A, 30s, dark skin, dark-brown locs tied back"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Tam Gravel\"\n[[rider]]\nname = \"Tam Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 30s --hair locs-tied-back --hair-colour #3B2A20 --skin 15 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #FDD835", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-locs-threeq"
+description = "Hair (4N): Tam Gravel, three-quarter - base body A, 30s, dark skin, dark-brown locs tied back"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Tam Gravel\"\n[[rider]]\nname = \"Tam Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 30s --hair locs-tied-back --hair-colour #3B2A20 --skin 15 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #FDD835", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-locs-back"
+description = "Hair (4N): Tam Gravel, from behind (three-quarter) - base body A, 30s, dark skin, dark-brown locs tied back"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Tam Gravel\"\n[[rider]]\nname = \"Tam Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 30s --hair locs-tied-back --hair-colour #3B2A20 --skin 15 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #FDD835", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-locs-bare"
+description = "Hair (4N): Tam Gravel, the helmet off in the character editor's face close-up - base body A, 30s, dark skin, dark-brown locs tied back"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Tam Gravel\"\n[[rider]]\nname = \"Tam Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair locs-tied-back --hair-colour #3B2A20 --skin 15 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-rows-front"
+description = "Hair (4N): Uli Baroudeur, from the front - base body A, 20s, dark skin, black cornrows"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Uli Baroudeur\"\n[[rider]]\nname = \"Uli Baroudeur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 20s --hair cornrows --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 180 2 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-rows-threeq"
+description = "Hair (4N): Uli Baroudeur, three-quarter - base body A, 20s, dark skin, black cornrows"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Uli Baroudeur\"\n[[rider]]\nname = \"Uli Baroudeur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 20s --hair cornrows --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 140 -4 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-rows-back"
+description = "Hair (4N): Uli Baroudeur, from behind (three-quarter) - base body A, 20s, dark skin, black cornrows"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Uli Baroudeur\"\n[[rider]]\nname = \"Uli Baroudeur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 20s --hair cornrows --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "1.6=kit.design --pattern plain --jersey #5D4037 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 25 -10 0.42"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-rows-bare"
+description = "Hair (4N): Uli Baroudeur, the helmet off in the character editor's face close-up - base body A, 20s, dark skin, black cornrows"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Uli Baroudeur\"\n[[rider]]\nname = \"Uli Baroudeur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 20s --hair cornrows --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-ride"
+description = "Hair (4N): riding distance - Cara Tourer (base body B, 20s, fair skin, long auburn hair) on the Hills route with six bots in their own looks (orbit camera 4 m behind): the hair at the distance of a ride, the frame-rate overlay on"
+args = ["--route", "hills", "--bots", "6", "--power", "220"]
+riders = "active = \"Cara Tourer\"\n[[rider]]\nname = \"Cara Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "4=camera.orbit 20 8 4"]
+shot = 12
+pick = false

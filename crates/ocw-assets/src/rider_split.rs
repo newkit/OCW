@@ -35,28 +35,8 @@ pub struct PartFile {
     pub node: &'static str,
 }
 
-/// The hair pieces (every node a hair style uses).
-pub const HAIR_PIECES: [&str; 19] = [
-    opt::HAIR_CAP,
-    opt::HAIR_BUZZ,
-    opt::HAIR_LONG,
-    opt::HAIR_TAIL,
-    opt::HAIR_BUN,
-    opt::HAIR_SHAVED,
-    opt::HAIR_FRINGE,
-    opt::HAIR_TEXTURED,
-    opt::HAIR_SIDE_PART,
-    opt::HAIR_CURLS,
-    opt::HAIR_AFRO,
-    opt::HAIR_MID,
-    opt::HAIR_LONG_CURLY,
-    opt::HAIR_TAIL_LOW,
-    opt::HAIR_BRAID,
-    opt::HAIR_BRAIDS,
-    opt::HAIR_BUN_LOW,
-    opt::HAIR_LOCS,
-    opt::HAIR_ROWS,
-];
+/// The hair pieces (one per style, 4N *Hair*; `crate::hair::PIECES`).
+pub static HAIR_PIECES: &[&str] = &crate::hair::PIECES;
 
 /// Triangle budgets of the part files (N8): a hair piece, a beard, a
 /// moustache, a base body's part.
@@ -80,7 +60,7 @@ pub fn part_files() -> Vec<PartFile> {
             node: n,
         })
         // The bare-head shapes (4N Q28).
-        .chain(crate::rider::HAIR_BARE.iter().map(|(p, b, _)| PartFile {
+        .chain(crate::rider::HAIR_BARE.iter().map(|(p, b)| PartFile {
             file: format!("wear/hair-bare-{}.glb", stem(p, "hair_")),
             node: b,
         }));
@@ -114,8 +94,7 @@ pub fn budget(node: &str) -> usize {
         MOUSTACHE_BUDGET
     } else if opt::BEARD.contains(&node) {
         BEARD_BUDGET
-    } else if HAIR_PIECES.contains(&node)
-        || crate::rider::HAIR_BARE.iter().any(|(_, b, _)| *b == node)
+    } else if HAIR_PIECES.contains(&node) || crate::rider::HAIR_BARE.iter().any(|(_, b)| *b == node)
     {
         HAIR_BUDGET
     } else if crate::rider::hand::of_node(node).is_some() {
@@ -386,7 +365,7 @@ mod tests {
         let full = build(Detail::High);
         let base = strip(&full);
         let files = part_files();
-        assert_eq!(files.len(), 19 + 19 + 5 + 7 + 5 + 12);
+        assert_eq!(files.len(), 20 + 20 + 5 + 7 + 5 + 12);
         let mut seen = std::collections::BTreeSet::new();
         for p in &files {
             assert!(seen.insert(p.file.clone()), "{} twice", p.file);
