@@ -2006,8 +2006,19 @@ computer.
 
 **Steering** (spec §5.2.1; HUD shows the mode and the surface)
 
-- **Autodrive** (default, key A): the rider keeps to the middle of the road by
-  itself and leans through the bends; ← / → (or the stick) move its line.
+- **Autodrive** (default, key A): the rider keeps to the riding line by itself
+  and leans through the bends; ← / → (or the stick) move its line, as an
+  offset from the riding line. **The riding line** (spec 5.2.1, as the user
+  decided on 2026-11-28) is on the driving side: on a two-lane road the
+  middle of the right lane (7 m road: 1.75 m right of the centre; on wide
+  roads the kerb lane, never the overtaking lane), on smaller roads a bit
+  right of the centre (4 m lane: 0.6 m), on one-way streets the right lane
+  or right of the centre, on two-way cycle paths the right half, on
+  one-way ones the middle. It eases over ~30 m where the road changes, and
+  bots, the start formation and group rides use it too; overtaking goes on
+  the left and back. In a left-hand traffic world (UK, Japan; from the
+  world's time zone) everything mirrors; all current worlds drive on the
+  right.
 - **Manual** (autodrive off): ← / → lean the rider into a curve; the lean stays
   until you straighten up with the other key. Nobody steers the road's bends
   for you: miss one and the rider drifts to the edge, where it scrapes along

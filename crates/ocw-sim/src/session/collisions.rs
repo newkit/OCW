@@ -221,11 +221,13 @@ impl Session {
         self.riders.get(&id)?.crash?.view(self.tick)
     }
 
-    /// Sets a rider's road state (tests, staged contacts).
+    /// Sets a rider's road state (tests, staged contacts); a passing line
+    /// (or the start place autodrive was leaving) is dropped.
     pub fn set_rider_state(&mut self, id: RiderId, state: RiderState) -> bool {
         match self.riders.get_mut(&id) {
             Some(r) => {
                 r.state = state;
+                r.avoid = AvoidState::default();
                 true
             }
             None => false,
@@ -595,7 +597,11 @@ impl Session {
             heading,
             turn_curvature: 0.0,
         };
-        r.steering = Steering::Auto(lateral);
+        // On a route the line is the same everywhere (its one width).
+        if let Some(p) = &r.path {
+            r.line_m = crate::ride::line(p, distance);
+        }
+        r.steering = Steering::Auto(lateral - r.line_m);
         r.avoid = AvoidState::default();
         r.mistake_until = tick + (MISTAKE_S / SIM_DT) as u64;
         r.mistake_drift = 0.0;
@@ -728,9 +734,7 @@ fn start_crash(r: &mut Rider, hit: Hit, tick: u64) {
     r.bump = None;
     r.avoid = AvoidState::default();
     r.mistake_until = 0;
-    if let Steering::Auto(_) = r.steering {
-        r.steering = Steering::Auto(r.state.lateral_offset);
-    }
+    r.hold_line();
 }
 
 /// One tick of a crashed rider (12C): sliding to a stop while falling,
@@ -761,9 +765,7 @@ pub(super) fn crash_tick(r: &mut Rider, tick: u64, limit: f64) -> bool {
         None => {
             r.crash = None;
             r.state.speed = 0.0;
-            if let Steering::Auto(_) = r.steering {
-                r.steering = Steering::Auto(r.state.lateral_offset);
-            }
+            r.hold_line();
             false
         }
     }
@@ -813,6 +815,9 @@ mod tests {
     }
 
     fn put(s: &mut Session, id: RiderId, distance: f64, lateral: f64, speed: f64) {
+        // Held at `lateral` across the road: autodrive's offset from the
+        // riding line there.
+        let line = crate::ride::line(s.track(id), distance);
         let r = s.riders.get_mut(&id).unwrap();
         r.state = RiderState {
             distance,
@@ -820,8 +825,9 @@ mod tests {
             speed,
             ..Default::default()
         };
+        r.line_m = line;
         if let Steering::Auto(_) = r.steering {
-            r.steering = Steering::Auto(lateral);
+            r.steering = Steering::Auto(lateral - line);
         }
         r.avoid = AvoidState::default();
     }
@@ -1544,7 +1550,7 @@ mod world_tests {
         for id in [road, edge] {
             let r = s.riders.get_mut(&id).unwrap();
             r.wild = false;
-            r.steering = Steering::Auto(r.state.lateral_offset);
+            r.steering = Steering::Auto(r.state.lateral_offset - r.line_m);
         }
         let through = wild_rider(&mut s, 280.0, 0.0, 0.0, 10.0);
         ride(&mut s, 3.0);
@@ -1780,6 +1786,9 @@ mod grip_tests {
     }
 
     fn put(s: &mut Session, id: RiderId, distance: f64, lateral: f64, speed: f64) {
+        // Held at `lateral` across the road: autodrive's offset from the
+        // riding line there.
+        let line = crate::ride::line(s.track(id), distance);
         let r = s.riders.get_mut(&id).unwrap();
         r.state = RiderState {
             distance,
@@ -1787,8 +1796,9 @@ mod grip_tests {
             speed,
             ..Default::default()
         };
+        r.line_m = line;
         if let Steering::Auto(_) = r.steering {
-            r.steering = Steering::Auto(lateral);
+            r.steering = Steering::Auto(lateral - line);
         }
         r.avoid = AvoidState::default();
     }

@@ -238,10 +238,8 @@ pub(super) fn damage_tick(
     if out != TickOut::Nothing {
         r.damage_changed = true;
     }
-    if let TickOut::StopStarted(StopKind::SpareBike | StopKind::Medical) = out
-        && let Steering::Auto(_) = r.steering
-    {
-        r.steering = Steering::Auto(r.state.lateral_offset);
+    if let TickOut::StopStarted(StopKind::SpareBike | StopKind::Medical) = out {
+        r.hold_line();
     }
     (out == TickOut::Abandon).then(|| {
         if r.damage.broken() {

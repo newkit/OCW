@@ -712,7 +712,7 @@ fn bot_bike_command() -> Command {
                 .long("lane")
                 .allow_negative_numbers(true)
                 .value_parser(value_parser!(f32))
-                .help("Fixed lane (m right of the road's centre)"),
+                .help("Fixed lane (m right of the riding line, spec 5.2.1)"),
         )
         .arg(Arg::new("name").long("name").help("A new name tag"))
 }

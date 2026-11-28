@@ -291,6 +291,8 @@ mod ride_tests {
         };
         let mut scraping = false;
         let mut bumps = Vec::new();
+        // Held at `lateral` across the road: the offset from the line.
+        let hold = lateral - ride::line(&path, 0.0);
         for _ in 0..(60 * 50) {
             let before = s;
             ride::tick(
@@ -298,7 +300,7 @@ mod ride_tests {
                 &profile,
                 220.0,
                 Controls {
-                    steering: physics::Steering::Auto(lateral),
+                    steering: physics::Steering::Auto(hold),
                     ..Default::default()
                 },
                 &mut scraping,
