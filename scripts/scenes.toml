@@ -6876,3 +6876,84 @@ args = ["--world", "{world}", "--free-ride", "--start", "-5032,1879", "--bots", 
 riders = "active = \"Wen Tailwind\"\n[[rider]]\nname = \"Wen Tailwind\"\nweight_kg = 66.0\nheight_cm = 172.0\nbike = \"road\"\nframe_color = \"#43A047\"\njersey_color = \"#EC407A\"\nhelmet_color = \"#FAFAFA\"\nkit = \"sash\"\n"
 at = ["0.5=time pause", "0.5=time 2026-07-02 12:30", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair pixie --hair-colour #111111 --skin 14"]
 shot = 12
+
+# --- The riding line (spec 5.2.1 *Riding line*, v7.28) ----------------------
+# Riders on the driving side: the middle of the right lane of a two-lane road
+# (Black Forest, Schauinslandstraße 6.5 m: 1.62 m right of the centre), a bit
+# right of the centre on a narrow lane (Andorra, Carretera de la Gonarda 5 m:
+# 0.75 m), right of the centre on a one-way street (Black Forest, Heimatstraße
+# 5 m: 0.75 m); chase camera and from above; a video of a group overtaking
+# with road traffic passing. Starts found with `cargo run -p ocw-world
+# --example line-probe -- PKG --find KIND`. A different made-up rider, kit and
+# bike in every scene; bots on other bikes.
+
+[[scene]]
+name = "line-twolane-chase"
+description = "Riding line: a rider and a small group in the middle of the right lane of the two-lane Schauinslandstraße (Black Forest, 6.5 m, the line 1.6 m right of the centre line), chase camera; a rider in a teal sash kit on a white road bike"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-6157,520", "--bots", "3", "--power", "230"]
+riders = "active = \"Kai Tandem\"\n[[rider]]\nname = \"Kai Tandem\"\nweight_kg = 72.0\nheight_cm = 180.0\nbike = \"road\"\nframe_color = \"#FAFAFA\"\njersey_color = \"#00897B\"\nhelmet_color = \"#212121\"\nkit = \"sash\"\n"
+at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #3B2A1E --skin 7 --glasses 1", "1=dev.bot_bike 1 --bike gravel --power 225", "1=dev.bot_bike 2 --bike road-aero --power 235", "1=dev.bot_bike 3 --bike mtb --power 230", "1=camera.orbit 0 14 11"]
+shot = 26
+pick = false
+
+[[scene]]
+name = "line-twolane-above"
+description = "Riding line from above: the group on the two-lane Schauinslandstraße (Black Forest) right of the dashed centre line, in the middle of the right lane; a rider in a red band kit on a black gravel bike"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-6157,520", "--bots", "3", "--power", "230"]
+riders = "active = \"Lu Sprint\"\n[[rider]]\nname = \"Lu Sprint\"\nweight_kg = 60.0\nheight_cm = 165.0\nbike = \"gravel\"\nframe_color = \"#212121\"\njersey_color = \"#C62828\"\nhelmet_color = \"#FAFAFA\"\nkit = \"band\"\n"
+at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #C49A6C --skin 3", "1=dev.bot_bike 1 --bike road --power 225", "1=dev.bot_bike 2 --bike tt --power 235", "1=dev.bot_bike 3 --bike gravel --power 230", "1=camera.orbit 0 72 26"]
+shot = 26
+pick = false
+
+[[scene]]
+name = "line-narrow-chase"
+description = "Riding line on a narrow lane: the Carretera de la Gonarda above Andorra (5 m, no centre line) ridden 0.75 m right of the centre, chase camera; a rider in a yellow chevron kit on a blue road bike, two bots"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "-6151,-254", "--bots", "2", "--power", "220"]
+riders = "active = \"Mo Breeze\"\n[[rider]]\nname = \"Mo Breeze\"\nweight_kg = 85.0\nheight_cm = 190.0\nbike = \"road\"\nframe_color = \"#1565C0\"\njersey_color = \"#FDD835\"\nhelmet_color = \"#E53935\"\nkit = \"chevron\"\n"
+at = ["0.5=time pause", "0.5=time 2026-09-22 15:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body c --hair short --hair-colour #111111 --skin 12 --beard 2", "1=dev.bot_bike 1 --bike mtb --power 215", "1=dev.bot_bike 2 --bike road-climbing --power 225", "1=camera.orbit 0 14 10"]
+shot = 26
+pick = false
+
+[[scene]]
+name = "line-narrow-above"
+description = "Riding line on a narrow lane from above: the riders a bit right of the centre of the 5 m Carretera de la Gonarda (Andorra); a rider in a purple plain kit on an orange MTB"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "-6151,-254", "--bots", "2", "--power", "220"]
+riders = "active = \"Nia Gear\"\n[[rider]]\nname = \"Nia Gear\"\nweight_kg = 54.0\nheight_cm = 158.0\nbike = \"mtb\"\nframe_color = \"#FF6F00\"\njersey_color = \"#6A1B9A\"\nhelmet_color = \"#FFB300\"\nkit = \"plain\"\n"
+at = ["0.5=time pause", "0.5=time 2026-09-22 15:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair bun --hair-colour #B3482A --skin 2 --glasses 2", "1=dev.bot_bike 1 --bike road --power 215", "1=dev.bot_bike 2 --bike gravel --power 225", "1=camera.orbit 0 72 22"]
+shot = 26
+pick = false
+
+[[scene]]
+name = "line-oneway-chase"
+description = "Riding line on a one-way street: the Heimatstraße (Black Forest, 5 m, one way) ridden right of the centre, cars may pass on the left; chase camera; a rider in a green stripes kit on a grey TT bike"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-10124,-4790", "--bots", "2", "--power", "200"]
+riders = "active = \"Oli Crank\"\n[[rider]]\nname = \"Oli Crank\"\nweight_kg = 76.0\nheight_cm = 183.0\nbike = \"tt\"\nframe_color = \"#616161\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#FAFAFA\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-05-12 10:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair afro --hair-colour #2B1B14 --skin 15", "1=dev.bot_bike 1 --bike road --power 195", "1=dev.bot_bike 2 --bike mtb --power 205", "1=camera.orbit 0 14 10"]
+shot = 24
+pick = false
+
+[[scene]]
+name = "line-oneway-above"
+description = "Riding line on a one-way street from above: the riders right of the centre of the Heimatstraße (Black Forest); a rider in a pink sash kit on a green road bike"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-10124,-4790", "--bots", "2", "--power", "200"]
+riders = "active = \"Pia Wheel\"\n[[rider]]\nname = \"Pia Wheel\"\nweight_kg = 62.0\nheight_cm = 170.0\nbike = \"road\"\nframe_color = \"#2E7D32\"\njersey_color = \"#EC407A\"\nhelmet_color = \"#1565C0\"\nkit = \"sash\"\n"
+at = ["0.5=time pause", "0.5=time 2026-05-12 10:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair long --hair-colour #D8B26E --skin 4", "1=dev.bot_bike 1 --bike gravel --power 195", "1=dev.bot_bike 2 --bike road-aero --power 205", "1=camera.orbit 0 72 22"]
+shot = 24
+pick = false
+
+[[scene]]
+name = "line-overtake-traffic"
+description = "Video: a group on a two-lane primary road near the Rhine (Black Forest, 7.5 m, line 1.9 m right of the centre): a pair side by side inside the right lane, the rider behind on the line, a van passing them through the other lane; then a strong bot (raised to 560 W at 24 s) comes up from behind to pass on the left; road traffic busy; seen from ahead; a rider in an orange band kit on a red road bike"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-8773,-14837", "--bots", "3", "--power", "190"]
+riders = "active = \"Rae Climb\"\n[[rider]]\nname = \"Rae Climb\"\nweight_kg = 68.0\nheight_cm = 174.0\nbike = \"road\"\nframe_color = \"#C62828\"\njersey_color = \"#FB8C00\"\nhelmet_color = \"#212121\"\nkit = \"band\"\n"
+at = ["0.3=set --temp traffic.road busy", "0.3=set --temp traffic.manners mostly_polite", "0.5=time pause", "0.5=time 2026-07-15 16:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body c --hair short --hair-colour #8D5524 --skin 9", "1=dev.bot_bike 1 --bike gravel --power 185", "1=dev.bot_bike 2 --bike mtb --power 195", "1=dev.bot_bike 3 --bike road-aero --power 60", "1=camera.orbit 165 24 22", "24=dev.bot_bike 3 --bike road-aero --power 560"]
+warmup = 22
+video = 20
+pick = false

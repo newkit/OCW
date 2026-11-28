@@ -382,6 +382,8 @@ fn the_prediction_rides_the_leaves_as_the_server() {
     let mut p = crate::Predictor::new(RiderProfile::default(), start);
     p.set_weather(Some(weather(1.0)));
     p.set_leaves(Some(g));
+    // The riding line, as the server (alone: from its place at once).
+    p.set_lateral_target(0.0);
     p.reconcile(&route, start, 0.0, 300.0);
     let mut worst = (0.0f64, 0.0f64);
     for _ in 0..500 {

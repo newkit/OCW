@@ -229,6 +229,33 @@ fn implied_limits_de_ch_li_es_ad() {
     assert_eq!(r.speed_source, SpeedSource::Default);
 }
 
+/// The driving side per world (spec 5.2.1 *Riding line*): every world so
+/// far drives on the right; a UK or Japan world would drive on the left.
+#[test]
+fn driving_side_by_time_zone() {
+    for zone in [
+        "Europe/Vaduz",
+        "Europe/Berlin",
+        "Atlantic/Canary",
+        "Europe/Andorra",
+        "Europe/Paris",
+        "Europe/Gibraltar",
+        "America/New_York",
+    ] {
+        assert!(!drives_left_in_zone(zone), "{zone}");
+    }
+    for zone in [
+        "Europe/London",
+        "Asia/Tokyo",
+        "Australia/Sydney",
+        "Pacific/Auckland",
+        "Africa/Johannesburg",
+        "Asia/Kolkata",
+    ] {
+        assert!(drives_left_in_zone(zone), "{zone}");
+    }
+}
+
 #[test]
 fn countries_from_codes_and_zones() {
     assert_eq!(Country::from_code("li"), Country::Li);

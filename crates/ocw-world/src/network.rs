@@ -315,7 +315,19 @@ impl RoadNetwork {
     /// country of its time zone ([`crate::traffic::RoadRules::of`]).
     pub fn with_traffic_of(self, package: &crate::WorldPackage) -> Self {
         let country = crate::traffic::RoadRules::of(package).country;
-        self.with_traffic(package.traffic.clone(), country)
+        self.with_driving_side_of(package)
+            .with_traffic(package.traffic.clone(), country)
+    }
+
+    /// The same network with the driving side of its package's world
+    /// ([`crate::traffic::drives_left`], from its time zone): sets
+    /// [`Self::keep_left`], which mirrors the riding line, the overtaking
+    /// side, the default exit and the road traffic's lanes. Every client
+    /// sets it (the browser too, which skips `TRFC`), so they agree with
+    /// the server.
+    pub fn with_driving_side_of(mut self, package: &crate::WorldPackage) -> Self {
+        self.keep_left = crate::traffic::drives_left(package);
+        self
     }
 
     /// The same network with these traffic rules (`None`: implied by class

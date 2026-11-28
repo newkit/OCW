@@ -45,6 +45,12 @@ pub const PASS_CLEARANCE_M: f64 = 0.4;
 pub const LINE_CLEARANCE_M: f64 = 0.25;
 /// Roads narrower than this may be passed on either side (m).
 pub const NARROW_ROAD_M: f64 = 4.5;
+/// From this width a road has two lanes (m; the riding line's rule)…
+pub const TWO_LANE_ROAD_M: f64 = ocw_world::riding_line::TWO_LANE_MIN_WIDTH_M;
+/// … and a passing line goes at most this far over its centreline (m):
+/// riders ride on their side, passing on the inside of the own lane; a
+/// third abreast may reach over the line, no further.
+pub const FAR_SIDE_M: f64 = 1.0;
 /// How long a change of line takes, for riders closing from behind (s).
 pub const CHANGE_S: f64 = 2.0;
 
@@ -164,7 +170,8 @@ fn within(o: &Other, me: &Me, from: f64, to: f64, horizon: f64) -> bool {
 
 /// Whether `o` is in the line at `lane` (by where it is or where it goes).
 fn in_line(o: &Other, lane: f64, extra: f64) -> bool {
-    let clear = half_w() + o.half_width + extra;
+    // (1e-6: a rider exactly a clearance away is not in the line.)
+    let clear = half_w() + o.half_width + extra - 1e-6;
     (o.lateral_m - lane).abs() < clear || (o.target_m - lane).abs() < clear
 }
 
@@ -187,6 +194,63 @@ fn free(lane: f64, me: &Me, others: &[Other], ahead_m: f64) -> bool {
         in_lane || beside
     })
 }
+
+/// Whether a rider may go back to its own line at `lane` (after a pass,
+/// or from its start place to the riding line, spec 5.2.1): nobody closing
+/// on it there from just behind, nobody beside between here and there or
+/// alongside near it, and anyone ahead in it far enough and not so slow
+/// that it would have to pass again at once (a rider riding the line
+/// ahead at the same pace does not keep the others out of it).
+fn free_to_return(lane: f64, me: &Me, others: &[Other], caution: f64) -> bool {
+    if lane.abs() > me.limit_m + 1e-9 || alongside_near(lane, me, others) {
+        return false;
+    }
+    let (lo, hi) = (me.lateral_m.min(lane), me.lateral_m.max(lane));
+    !others.iter().any(|o| {
+        let reach = half_l() + o.half_length;
+        let clear = half_w() + o.half_width + LINE_CLEARANCE_M;
+        let beside = o.lateral_m > lo - clear
+            && o.lateral_m < hi + clear
+            && within(o, me, -(reach + 0.25), reach + 0.25, 1.0);
+        if beside {
+            return true;
+        }
+        if !in_line(o, lane, LINE_CLEARANCE_M) {
+            return false;
+        }
+        if o.ahead_m <= reach {
+            // Level or behind: closing within the lane change.
+            return within(o, me, -(reach + 1.0), reach, CHANGE_S);
+        }
+        let gap = o.ahead_m - reach;
+        let ttc = if me.speed > o.speed {
+            gap / (me.speed - o.speed)
+        } else {
+            f64::INFINITY
+        };
+        gap < HOLD_GAP_M + RETURN_GAP_M || ttc < TTC_S * caution * 1.5
+    })
+}
+
+/// Going back to the own line, keep at least this much more than the
+/// wheel gap to a rider ahead in it (m).
+pub const RETURN_GAP_M: f64 = 4.0;
+
+/// Whether someone rides alongside (within a bike length) closer to `lane`
+/// than a rider's width plus [`RETURN_ROOM_M`], wherever they are across
+/// the road: then a rider does not go back to its line yet.
+fn alongside_near(lane: f64, me: &Me, others: &[Other]) -> bool {
+    others.iter().any(|o| {
+        let reach = half_l() + o.half_length;
+        let near = half_w() + o.half_width + LINE_CLEARANCE_M + RETURN_ROOM_M;
+        ((o.lateral_m - lane).abs() < near || (o.target_m - lane).abs() < near)
+            && within(o, me, -(reach + 0.25), reach + 0.25, 1.0)
+    })
+}
+
+/// The extra room beside the own line a rider needs free alongside before
+/// going back to it (m; [`plan`]).
+pub const RETURN_ROOM_M: f64 = 1.0;
 
 /// One tick of autodrive avoidance for `me` among `others`.
 pub fn plan(me: &Me, others: &[Other], overtake_left: bool, state: &mut AvoidState) -> Plan {
@@ -224,9 +288,14 @@ pub fn plan(me: &Me, others: &[Other], overtake_left: bool, state: &mut AvoidSta
                 sides.push(-preferred);
             }
             let shift = half_w() + b.half_width + PASS_CLEARANCE_M;
+            // On a two-lane road a pass stays near the own half: at most
+            // FAR_SIDE_M over the centreline (spec 5.2.1 *Riding line*).
+            let far = me.road_width_m >= TWO_LANE_ROAD_M;
             let chosen = sides
                 .into_iter()
-                .map(|side| b.lateral_m + side * shift)
+                .map(|side| (side, b.lateral_m + side * shift))
+                .filter(|(side, lane)| !far || side * lane <= FAR_SIDE_M)
+                .map(|(_, lane)| lane)
                 .find(|lane| free(*lane, me, others, ahead_m));
             match chosen {
                 Some(lane) => state.pass_m = Some(lane),
@@ -234,8 +303,10 @@ pub fn plan(me: &Me, others: &[Other], overtake_left: bool, state: &mut AvoidSta
             }
         }
         None => {
-            // Past: back to the own line when it is free.
-            if state.pass_m.is_some() && free(me.lane_m, me, others, ahead_m) {
+            // Past: back to the own line when it is free and nobody rides
+            // alongside near it (on either side: two riders leaving their
+            // start places for the riding line at once, spec 5.2.1).
+            if state.pass_m.is_some() && free_to_return(me.lane_m, me, others, k) {
                 state.pass_m = None;
             }
         }
@@ -367,6 +438,53 @@ mod tests {
         );
         assert_eq!(p.target_m, 0.0, "{p:?}");
         assert_eq!(st.pass_m, None);
+    }
+
+    /// Back to the own line (spec 5.2.1 *Riding line*: bots leave their
+    /// start places for the riding line this way): not while someone rides
+    /// alongside near it on either side, but a rider following at the wheel
+    /// gap or one riding the line ahead at the same pace does not keep the
+    /// rider out of it.
+    #[test]
+    fn goes_back_to_its_line_when_nobody_is_alongside() {
+        let me = Me {
+            lateral_m: 2.6,
+            lane_m: 1.75,
+            limit_m: 2.9,
+            road_width_m: 7.0,
+            ..me(2.6, 8.0)
+        };
+        let back = |others: &[Other]| {
+            let mut st = AvoidState { pass_m: Some(2.6) };
+            plan(&me, others, true, &mut st);
+            st.pass_m.is_none()
+        };
+        assert!(back(&[]));
+        // A row neighbour level on the other side of the line: wait.
+        assert!(!back(&[Other::rider(0.3, 0.2, 0.2, 8.0)]));
+        // On the line beside: wait.
+        assert!(!back(&[Other::rider(-1.0, 1.75, 1.75, 8.0)]));
+        // A follower at the wheel gap, a rider on the line 20 m ahead at
+        // the same pace: back.
+        let follower = Other::rider(-(1.75 + HOLD_GAP_M), 2.6, 2.6, 8.0);
+        let ahead = Other::rider(20.0, 1.75, 1.75, 8.0);
+        assert!(back(&[follower, ahead]));
+        // … but not 4 m behind a slower one there.
+        assert!(!back(&[Other::rider(1.75 + 3.0, 1.75, 1.75, 6.0)]));
+    }
+
+    /// A pass on a two-lane road reaches at most 1 m over the centreline:
+    /// passing a rider already left of it is refused (hold back).
+    #[test]
+    fn a_pass_stays_near_the_own_half() {
+        let slow = Other::rider(6.0, 0.0, 0.0, 6.0);
+        let mut st = AvoidState::default();
+        let p = plan(&me(0.0, 9.0), &[slow], true, &mut st);
+        assert!((p.target_m + 0.9).abs() < 1e-9, "{p:?}");
+        let far = Other::rider(6.0, -0.5, -0.5, 6.0);
+        let mut st = AvoidState::default();
+        let p = plan(&me(-0.5, 9.0), &[far], true, &mut st);
+        assert!(p.holding, "{p:?}");
     }
 
     #[test]

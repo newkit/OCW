@@ -16,7 +16,7 @@ pub const MIN_PROPULSION_SPEED: f64 = 1.0;
 /// Fastest sideways movement when steering across the road, in m/s.
 pub const MAX_LATERAL_SPEED: f64 = 1.5;
 /// Distance kept from the road edge when steering, in metres.
-pub const EDGE_MARGIN_M: f64 = 0.6;
+pub const EDGE_MARGIN_M: f64 = ocw_world::riding_line::EDGE_MARGIN_M;
 
 /// Largest lateral offset (either side) a rider may steer to on a road.
 pub fn lateral_limit(road_width_m: f64) -> f64 {
@@ -36,8 +36,12 @@ pub fn steer(current: f64, target: f64, dt: f64) -> f64 {
 /// keeping on it needs steering.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Steering {
-    /// Autodrive: an autopilot leans the rider to hold this lateral offset
-    /// (m, positive = right; 0 = the middle of the road), through curves.
+    /// Autodrive: an autopilot leans the rider to hold a line, through
+    /// curves. In a rider's controls (the server, the prediction, the
+    /// intents) it is the offset from the riding line (m, positive =
+    /// right; 0 = the line, spec 5.2.1 *Riding line*);
+    /// [`crate::ride::tick_in`] adds the line, so [`apply_steering`] gets
+    /// the lateral offset across the road (0 = the centreline).
     Auto(f64),
     /// Manual: lean by this angle (rad, positive = right) and ride the
     /// curve it gives, κ = g·tan(lean)/v². The road's own curves have to be

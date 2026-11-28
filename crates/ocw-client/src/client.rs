@@ -1242,21 +1242,30 @@ impl ClientCore {
                 own_seen = true;
                 self.hearts = self.hearts.max(u.hearts);
                 self.event.on_own_snapshot(s.server_tick, state.distance);
-                if self.lateral_target.is_none() {
-                    // Start steering from the lane the server assigned.
-                    self.lateral_target = Some(state.lateral_offset);
-                    self.predictor.set_lateral_target(state.lateral_offset);
+                if self.lateral_target.is_none()
+                    && let Some(offset) = self.hold_offset(&state)
+                {
+                    // Autodrive rides the riding line (spec 5.2.1): from
+                    // the place the server assigned, as the end of a pass
+                    // (avoidance goes back to the line once it is free;
+                    // the server's rule, `Session::start_steering`).
+                    self.lateral_target = Some(0.0);
+                    self.avoid.pass_m = Some(state.lateral_offset);
+                    self.predictor.set_lateral_target(offset);
                 }
                 // Down after a crash (spec §14 Phase 12C): the server's state
                 // (a crash is only shown when the server says so).
                 // Stopped by the road (a repair, a medical stop, spec §14
                 // Phase 12E) counts the same.
                 let down = self.collisions.crash(id, now_s).is_some() || self.damage.held(Some(id));
-                if self.was_down && !down {
+                if self.was_down
+                    && !down
+                    && let Some(offset) = self.hold_offset(&state)
+                {
                     // Riding again: autodrive's line where the rider got up.
-                    self.lateral_target = Some(state.lateral_offset);
+                    self.lateral_target = Some(offset);
                     if self.lean.is_none() {
-                        self.predictor.set_lateral_target(state.lateral_offset);
+                        self.predictor.set_lateral_target(offset);
                     }
                     self.avoid = Default::default();
                 }
@@ -1389,13 +1398,32 @@ impl ClientCore {
         }
     }
 
-    /// Sets the steering target (lateral offset in metres), within the road.
+    /// The riding line at the own rider (m from the centreline, positive
+    /// = right; spec 5.2.1 *Riding line*): what autodrive's target is an
+    /// offset from.
+    pub fn riding_line(&self) -> f64 {
+        ocw_sim::ride::line(self.track(), self.predictor.state().distance)
+    }
+
+    /// Autodrive's offset from the riding line that holds `state` where it
+    /// is; `None` in a free ride while the own path is not known yet (the
+    /// line would be the wrong road's).
+    fn hold_offset(&self, state: &RiderState) -> Option<f64> {
+        let unknown = self.predictor.off_road().is_none()
+            && self.free.as_ref().is_some_and(|f| f.own.is_none());
+        (!unknown).then(|| ocw_sim::ride::hold_offset(self.track(), state))
+    }
+
+    /// Sets the steering target: the offset in metres from the riding line
+    /// (spec 5.2.1 *Riding line*; 0 = the line, positive = right), kept
+    /// within the road.
     pub fn steer_to(&mut self, target_m: f64) {
         if self.rider_id.is_none() {
             return;
         }
         let limit = self.lateral_limit();
-        let t = target_m.clamp(-limit, limit);
+        let line = self.riding_line();
+        let t = (line + target_m).clamp(-limit, limit) - line;
         self.lateral_target = Some(t);
         self.lean = None;
         self.predictor.set_lateral_target(t);
@@ -1418,14 +1446,15 @@ impl ClientCore {
         self.lean
     }
 
-    /// Autodrive: the rider keeps to its line (the middle of the road
+    /// Autodrive: the rider keeps to its line (the riding line, spec 5.2.1,
     /// unless moved) by itself; otherwise the rider steers by leaning.
     pub fn autodrive(&self) -> bool {
         self.lean.is_none()
     }
 
-    /// Switches autodrive on (to the middle of the road) or off (upright,
-    /// steering by leaning from now on).
+    /// Switches autodrive on (to the riding line: the middle of the lane
+    /// on the driving side, spec 5.2.1) or off (upright, steering by
+    /// leaning from now on).
     pub fn set_autodrive(&mut self, on: bool) {
         if on {
             self.steer_to(0.0);
@@ -1434,8 +1463,8 @@ impl ClientCore {
         }
     }
 
-    /// The autodrive line (m from the road's middle, positive = right),
-    /// once it was set.
+    /// The autodrive line as its offset from the riding line (m, positive
+    /// = right; 0 = the riding line, spec 5.2.1), once it was set.
     pub fn line_target(&self) -> Option<f64> {
         self.lateral_target
     }
@@ -1486,8 +1515,9 @@ impl ClientCore {
         } else {
             // Back within the road for the autodrive line.
             let limit = self.lateral_limit();
+            let line = self.riding_line();
             if let Some(t) = self.lateral_target {
-                self.lateral_target = Some(t.clamp(-limit, limit));
+                self.lateral_target = Some((line + t).clamp(-limit, limit) - line);
             }
         }
     }
@@ -1509,8 +1539,9 @@ impl ClientCore {
             self.set_wild(false);
         }
         if !self.autodrive() {
-            let line = self.predictor.state().lateral_offset;
-            self.steer_to(line);
+            let state = self.predictor.state();
+            let here = ocw_sim::ride::hold_offset(self.track(), &state);
+            self.steer_to(here);
         }
         self.clear_exit();
     }
@@ -2223,7 +2254,10 @@ impl ClientCore {
     /// code as the server's): its line and virtual brake from the others'
     /// last known positions; manual riders get no help.
     fn avoid_step(&mut self, me: &RiderState) {
-        let base = self.lateral_target.unwrap_or(me.lateral_offset);
+        // Autodrive's offset from the riding line (spec 5.2.1); avoidance
+        // works across the road, from the line plus it.
+        let line = ocw_sim::ride::line(self.track(), me.distance);
+        let base = self.lateral_target.unwrap_or(me.lateral_offset - line);
         if !self.collisions.mode().on() || self.lean.is_some() || self.wild {
             self.predictor.set_speed_cap(None);
             if self.lean.is_none() && self.avoid.pass_m.take().is_some() {
@@ -2270,7 +2304,7 @@ impl ClientCore {
             &ocw_sim::avoid::Me {
                 lateral_m: me.lateral_offset,
                 speed: me.speed,
-                lane_m: base,
+                lane_m: line + base,
                 limit_m: ocw_sim::physics::lateral_limit(width),
                 road_width_m: width,
                 grip: ocw_sim::weather::grip(self.predictor.weather(), self.track(), me),
@@ -2279,7 +2313,7 @@ impl ClientCore {
             ocw_sim::avoid::overtake_left(left),
             &mut self.avoid,
         );
-        self.predictor.set_lateral_target(plan.target_m);
+        self.predictor.set_lateral_target(plan.target_m - line);
         self.predictor.set_speed_cap(plan.speed_cap);
     }
 
@@ -4315,20 +4349,25 @@ mod tests {
     fn steering_is_predicted_and_applied_by_the_server() {
         let mut h = Harness::new(0, false);
         h.ride(200.0, 1.0);
-        let start = h.client.state().lateral_offset;
-        assert_eq!(h.client.lateral_target(), Some(start));
+        // The target is the offset from the riding line (spec 5.2.1: the
+        // middle of the right lane, 1.75 m on the 7 m test road).
+        let line = h.client.riding_line();
+        assert!((line - 1.75).abs() < 1e-9, "{line}");
+        // Autodrive rides the riding line from the start (its offset 0).
+        let off = h.client.lateral_target().expect("set");
+        assert_eq!(off, 0.0);
         // The first intent is sent once; unchanged targets are not resent.
         let first = h.client.steer_message(h.time_s).expect("initial intent");
         h.send(&first);
         assert!(h.client.steer_message(h.time_s + 1.0).is_none());
-        h.client.steer_to(start + 1.5);
+        h.client.steer_to(off - 1.5);
         let msg = h.client.steer_message(h.time_s + 0.1).expect("changed");
         match ocw_protocol::decode_client(&msg).unwrap() {
-            C::Steer(s) => assert_eq!(s.lateral_target_cm, ((start + 1.5) * 100.0).round() as i32),
+            C::Steer(s) => assert_eq!(s.lateral_target_cm, ((off - 1.5) * 100.0).round() as i32),
             other => panic!("unexpected {other:?}"),
         }
         // Rate limited: a further change right away waits.
-        h.client.steer_to(start + 1.6);
+        h.client.steer_to(off - 1.6);
         assert!(h.client.steer_message(h.time_s + 0.11).is_none());
         let msg = h
             .client
@@ -4339,13 +4378,14 @@ mod tests {
         let own = h.client.rider_id().unwrap();
         let server = h.server.session().rider_state(own).unwrap().lateral_offset;
         // Autodrive steers there smoothly (it leans over, it does not slide).
-        assert!((server - (start + 1.6)).abs() < 0.1, "server {server}");
+        assert!((server - (line - 1.6)).abs() < 0.1, "server {server}");
         assert!((h.client.state().lateral_offset - server).abs() < 0.05);
         // Never off the road.
         h.client.steer_to(100.0);
-        assert_eq!(
-            h.client.lateral_target(),
-            Some(ocw_sim::physics::lateral_limit(7.0))
+        let t = h.client.lateral_target().unwrap();
+        assert!(
+            (t + line - ocw_sim::physics::lateral_limit(7.0)).abs() < 1e-9,
+            "{t}"
         );
     }
 
@@ -4391,14 +4431,15 @@ mod tests {
             "{server:?}"
         );
         assert!((h.client.state().lateral_offset - server.lateral_offset).abs() < 0.3);
-        // Autodrive brings it back to the middle.
+        // Autodrive brings it back to the riding line (spec 5.2.1: the
+        // middle of the right lane, 1.75 m on the 7 m loop).
         h.client.set_autodrive(true);
         assert_eq!(h.client.lean(), None);
         let msg = h.client.steer_message(h.time_s + 2.0).expect("autodrive");
         h.send(&msg);
         h.ride(250.0, 10.0);
         let server = h.server.session().rider_state(own).unwrap();
-        assert!(server.lateral_offset.abs() < 0.3, "{server:?}");
+        assert!((server.lateral_offset - 1.75).abs() < 0.3, "{server:?}");
     }
 
     /// Regression: leaning hard into the road edge, then holding the other
@@ -4408,7 +4449,12 @@ mod tests {
     #[test]
     fn steered_into_the_edge_the_rider_steers_back_out() {
         let mut h = Harness::new(0, false);
-        h.ride(250.0, 8.0);
+        // From the middle of the road, as before the riding line (5.2.1).
+        h.ride(250.0, 0.5);
+        h.client.steer_to(-h.client.riding_line());
+        let msg = h.client.steer_message(h.time_s).expect("to the middle");
+        h.send(&msg);
+        h.ride(250.0, 7.5);
         let own = h.client.rider_id().unwrap();
         let limit = ocw_sim::physics::lateral_limit(7.0);
         let mut lean = -ocw_sim::physics::MAX_STEER_LEAN;
@@ -5331,11 +5377,8 @@ mod tests {
             "{} at {line}",
             st.distance
         );
-        assert_eq!(
-            h.client.lateral_target(),
-            Some(0.0),
-            "steers from its place"
-        );
+        // From its place in the formation to the riding line (offset 0).
+        assert_eq!(h.client.lateral_target(), Some(0.0), "steers to the line");
         let v = h.client.event_view(h.time_s).unwrap();
         assert_eq!(v.countdown.as_deref(), Some("3"));
         assert_eq!(v.title, "Race - 0.3 km");
