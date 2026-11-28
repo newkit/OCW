@@ -114,6 +114,12 @@ def layout_problem(hud, size, insets):
         other = hud.get(name)
         if other and overlap(panel, other):
             return f"the panel {panel} overlaps {name} {other}"
+    # The touch controls (spec 3.2.3 *The on-screen controls*): the menu and
+    # hide buttons at the top left and the chevrons stay clear of the panel.
+    for name in ("buttons", "chevrons"):
+        for other in hud.get(name) or []:
+            if overlap(panel, other):
+                return f"the panel {panel} overlaps the touch {name[:-1]} {other}"
     return None
 
 
@@ -197,6 +203,9 @@ def run_view(tw, web_ui_test, a, base, httpd, label, size, phone, insets, summar
             problem = layout_problem(got, (w, h), insets)
             check(f"{state}: under the top-right lines, right-aligned, inside the window",
                   problem is None, problem or got.get("voice_panel"))
+            if phone:
+                check(f"{state}: the touch menu and hide buttons show (top left, clear of the panel)",
+                      len(got.get("buttons") or []) == 2, got.get("buttons"))
             ui.pump(1.2)
             dev = devices_box()
             check(f"{state}: the page's Devices panel keeps clear of it",
