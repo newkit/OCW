@@ -24,6 +24,9 @@ use crate::tunnel::{TUBE_CROWN_M, TUBE_SIDE_M, TUBE_WALL_M};
 
 /// At most this many pieces are cut at a time (the nearest to the rider).
 pub const MAX_CUT_PIECES: usize = 64;
+/// In front of a bored section's portals the tube's profile is cut over
+/// this length too (m): the camera follows the rider there.
+pub const PORTAL_APPROACH_M: f64 = 6.0;
 /// Length of a piece along the track (m); pieces overlap a little.
 pub const CUT_STEP_M: f64 = 2.0;
 /// Pieces are cut where the terrain beside or above the road is less than
@@ -166,6 +169,114 @@ pub fn cut_pieces(
     out.into_iter().map(|(_, p)| p).collect()
 }
 
+/// Pieces of a straight run are joined up to this length (m), so a long
+/// gallery fits into [`MAX_CUT_PIECES`].
+pub const MAX_PIECE_M: f64 = 24.0;
+
+/// The pieces to cut for the package's tunnels near the rider at `at`
+/// (each its axis samples and sections, [`ocw_world::tunnels`]): where a
+/// bored stretch's terrain beside or over the road is less than
+/// [`CUT_COVER_M`] above the crown (the portals) and along galleries;
+/// straight runs joined up to [`MAX_PIECE_M`], the nearest
+/// [`MAX_CUT_PIECES`] to the rider.
+pub fn structure_cut_pieces<'a>(
+    structures: impl Iterator<
+        Item = (
+            &'a [ocw_world::tunnels::AxisSample],
+            &'a [ocw_world::tunnels::Section],
+        ),
+    >,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+    at: [f64; 2],
+) -> Vec<CutPiece> {
+    use ocw_world::tunnels::SectionKind;
+    let mut out: Vec<(f64, CutPiece)> = Vec::new();
+    for (samples, sections) in structures {
+        let kind = |s: f64| {
+            sections
+                .iter()
+                .find(|k| s >= k.from - 1e-6 && s <= k.to + 1e-6)
+                .map_or(SectionKind::Open, |k| k.kind)
+        };
+        let bored: Vec<(f64, f64)> = sections
+            .iter()
+            .filter(|k| k.kind == SectionKind::Bored)
+            .map(|k| (k.from, k.to))
+            .collect();
+        // In front of a portal: the camera behind a rider entering or
+        // leaving the tube is there, and the mound's slope reaches into
+        // the tube's profile (the Arcalís portal, 2026-11-28: it hid the
+        // rider for half a second).
+        let approach = |s: f64| {
+            bored.iter().any(|&(a, b)| {
+                (s >= a - PORTAL_APPROACH_M && s < a) || (s > b && s <= b + PORTAL_APPROACH_M)
+            })
+        };
+        let low_cover = |x: &ocw_world::tunnels::AxisSample| {
+            let low = [-x.half, 0.0, x.half]
+                .into_iter()
+                .filter_map(|l| {
+                    let q = x.at(l);
+                    ground(q[0], q[1]).map(|h| h - x.road_y)
+                })
+                .fold(f64::INFINITY, f64::min);
+            low < TUBE_CROWN_M + CUT_COVER_M
+        };
+        let wanted: Vec<bool> = samples
+            .iter()
+            .map(|x| match kind(x.s) {
+                SectionKind::Gallery { .. } => true,
+                // Boxes lie under laid terrain (cities, road embankments):
+                // cutting the tube's arch would open the ground over them.
+                SectionKind::Box => false,
+                SectionKind::Open => approach(x.s),
+                SectionKind::Bored => low_cover(x),
+            })
+            .collect();
+        let mut i = 0;
+        while i + 1 < samples.len() {
+            if !(wanted[i] || wanted[i + 1]) {
+                i += 1;
+                continue;
+            }
+            // Extend while straight and wanted.
+            let a = samples[i];
+            let mut j = i + 1;
+            while j + 1 < samples.len()
+                && (wanted[j] || wanted[j + 1])
+                && samples[j + 1].s - a.s <= MAX_PIECE_M
+                && a.dir[0] * samples[j + 1].dir[0] + a.dir[1] * samples[j + 1].dir[1] > 0.9998
+            {
+                j += 1;
+            }
+            let b = samples[j];
+            let len = (b.p[0] - a.p[0]).hypot(b.p[1] - a.p[1]).max(1e-6);
+            let dir = Vec2::new(
+                ((b.p[0] - a.p[0]) / len) as f32,
+                ((b.p[1] - a.p[1]) / len) as f32,
+            );
+            let centre = Vec3::new(
+                ((a.p[0] + b.p[0]) / 2.0) as f32,
+                ((a.road_y + b.road_y) / 2.0) as f32 + crate::ROAD_SURFACE_LIFT_M,
+                ((a.p[1] + b.p[1]) / 2.0) as f32,
+            );
+            let piece = CutPiece {
+                centre,
+                direction: dir,
+                half_length: (len / 2.0 + 0.1) as f32,
+                half_width: (a.half + CUT_MARGIN_M) as f32,
+                grade: ((b.road_y - a.road_y) / len) as f32,
+            };
+            let dist = (f64::from(centre.x) - at[0]).hypot(f64::from(centre.z) - at[1]);
+            out.push((dist, piece));
+            i = j;
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.truncate(MAX_CUT_PIECES);
+    out.into_iter().map(|(_, p)| p).collect()
+}
+
 pub struct TunnelCutPlugin;
 
 impl Plugin for TunnelCutPlugin {
@@ -266,6 +377,65 @@ mod tests {
         // No tunnel, nothing cut.
         assert!(cut_pieces(&r, &slope, &[], 790.0).is_empty());
         assert!(!inside(Vec3::new(805.0, 101.0, 0.0), &TunnelCut::default()));
+    }
+
+    /// Regression (the Arcalís portal, 2026-11-28): the mound's slope in
+    /// front of a portal reached into the tube's profile where the camera
+    /// follows the rider in, and hid the rider for half a second. The
+    /// profile is cut over [`PORTAL_APPROACH_M`] in front of the portal too,
+    /// not further out.
+    #[test]
+    fn the_mound_in_front_of_a_portal_is_cut_where_the_camera_follows() {
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, VertexId};
+        use ocw_world::tunnels::{Section, SectionKind};
+        let e = Edge {
+            id: EdgeId(1),
+            from: VertexId(0),
+            to: VertexId(1),
+            points: vec![[0.0, 0.0], [300.0, 0.0]],
+            class: RoadClass::Secondary,
+            name: None,
+            width_m: 6.0,
+            bridge: false,
+            tunnel: true,
+            dead_end_m: None,
+            boundary: false,
+            oneway: Oneway::No,
+            osm_way: 7,
+            profile: vec![100.0; 61],
+        };
+        // Laid under the road, the mound rising at 1:1.5 from x 92 to the
+        // portal at 100, the hill beyond.
+        let ground = |x: f64, _z: f64| {
+            Some(if x < 92.0 {
+                99.7
+            } else {
+                (100.0 + (x - 92.0) / 1.5).max(99.7)
+            })
+        };
+        let samples = ocw_world::tunnels::probe(&e, &ground);
+        let secs = [
+            Section {
+                from: 0.0,
+                to: 100.0,
+                kind: SectionKind::Open,
+            },
+            Section {
+                from: 100.0,
+                to: 300.0,
+                kind: SectionKind::Bored,
+            },
+        ];
+        let pieces = structure_cut_pieces(
+            std::iter::once((&samples[..], &secs[..])),
+            &ground,
+            [97.0, 0.0],
+        );
+        let cut = TunnelCut::new(&pieces);
+        // The slope 3 m in front of the portal, 2 m over the road: cut.
+        assert!(inside(Vec3::new(97.0, 102.0, 0.0), &cut), "{pieces:?}");
+        // 20 m out on the open road: nothing cut.
+        assert!(!inside(Vec3::new(80.0, 101.0, 0.0), &cut));
     }
 
     #[test]
