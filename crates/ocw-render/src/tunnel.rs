@@ -251,6 +251,8 @@ pub fn track_axis(track: &dyn Track, from: f64, to: f64) -> Vec<crate::tunnel_me
                 pos: to_vec3(s.position) + Vec3::Y * crate::ROAD_SURFACE_LIFT_M,
                 right: Vec2::new(r[0] as f32, r[1] as f32),
                 width: track.road_width_at(d),
+                // Unknown: from the width (a route without a package).
+                lanes: 0,
             }
         })
         .collect()
@@ -556,6 +558,8 @@ type NearTunnel = (
     bool,
     // Roads crossing over its open stretches (home metres): decks.
     Vec<ocw_world::tunnels::OverCrossing>,
+    // The road's lanes for the lamp rows (`ocw_world::tunnels::lamp_lanes`).
+    u8,
 );
 
 /// The package's tunnels near `at` (home metres): (member, edge index)
@@ -620,7 +624,15 @@ fn package_tunnels_near(
                     c
                 })
                 .collect();
-            out.push(((mi, ei), samples, sections, roads_drawn, decks));
+            // Lamps over each lane: the edge's OSM lanes (section TRFC),
+            // else the class default the road dress uses.
+            let tagged = pkg
+                .traffic
+                .as_ref()
+                .and_then(|t| t.get(e.id))
+                .map(|r| if r.single_track { [1, 0] } else { r.lanes });
+            let lanes = ocw_world::tunnels::lamp_lanes(e.class, e.width_m, tagged);
+            out.push(((mi, ei), samples, sections, roads_drawn, decks, lanes));
         }
     }
     out
@@ -736,7 +748,7 @@ fn update_tunnels(
             }
             keep
         });
-        for (key, samples, sections, roads_drawn, decks) in
+        for (key, samples, sections, roads_drawn, decks, lanes) in
             package_tunnels_near(&pkg.set, here2, NEAR_M, &tunnels.structures)
         {
             let width = samples
@@ -745,7 +757,12 @@ fn update_tunnels(
             let axis: Vec<crate::tunnel_mesh::AxisPoint> = samples
                 .iter()
                 .map(|x| {
-                    crate::tunnel_mesh::AxisPoint::from_sample(x, width, crate::ROAD_SURFACE_LIFT_M)
+                    crate::tunnel_mesh::AxisPoint::from_sample(
+                        x,
+                        width,
+                        lanes,
+                        crate::ROAD_SURFACE_LIFT_M,
+                    )
                 })
                 .collect();
             let seed = (key.0 as u64) << 32 | key.1 as u64;
