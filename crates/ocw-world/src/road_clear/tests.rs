@@ -166,3 +166,69 @@ fn a_planted_violation_is_found_with_its_place_and_source() {
     assert!((c.at[1] - 300.0).abs() < 1e-9);
     assert!(c.by_m > 3.0);
 }
+
+#[test]
+fn the_open_and_gallery_stretches_of_a_tunnel_are_road_the_bored_ones_not() {
+    let mut pkg = world();
+    let key = TileKey { x: 0, z: 0 };
+    let y = f64::from(FLAT_Y);
+    let lime = PlantShape::of(Species::Lime, 1.0);
+    // Without the section: the whole tunnel is left out, as before.
+    super::fixture::with_tunnel(&mut pkg);
+    let tunnels = pkg.look.tunnels.take();
+    let space = RoadSpace::for_tile(&pkg, key);
+    assert!(space.clear([175.0, y, 500.5], &lime));
+    pkg.look.tunnels = tunnels;
+    let space = RoadSpace::for_tile(&pkg, key);
+    let at = |x: f64, z: f64| space.conflict([x, y, z], &lime);
+    // A tree on the open stretch's lane and on the road under the gallery.
+    let c = at(175.0, 500.5).expect("on the open stretch");
+    assert_eq!(c.surface, OnSurface::Road(RoadClass::Secondary));
+    assert_eq!(c.part, Part::Trunk);
+    assert!(at(525.0, 499.0).is_some(), "under the gallery");
+    // Above the bored stretch and the box the terrain is free.
+    assert!(at(350.0, 500.0).is_none(), "above the bore");
+    assert!(at(650.0, 500.0).is_none(), "above the box");
+    // The ends of the spans: on the open stretch just before the portal.
+    assert!(at(245.0, 500.0).is_some());
+    assert!(at(260.0, 500.0).is_none());
+}
+
+#[test]
+fn the_check_finds_a_tree_on_a_tunnels_open_road() {
+    let mut pkg = world();
+    super::fixture::with_tunnel(&mut pkg);
+    let key = TileKey { x: 0, z: 0 };
+    let tree = |x: f32, z: f32| PlantedTree {
+        pos: [x, z],
+        species: Species::Lime,
+        height_m: 0.0,
+        source: crate::vegetation::TreeSource::Tree,
+    };
+    let veg = pkg.look.vegetation.as_mut().unwrap();
+    veg.tiles.get_mut(&key).unwrap().trees = vec![
+        tree(175.0, 500.5), // open stretch
+        tree(525.0, 499.0), // the gallery's road
+        tree(350.0, 500.0), // above the bore: fine
+        tree(650.0, 500.0), // above the box: fine
+    ];
+    let r = check_package(&pkg);
+    let mut at: Vec<[f32; 2]> = r
+        .violations
+        .iter()
+        .filter(|v| v.plant.source == Source::StoredTree)
+        .map(|v| [v.plant.foot[0] as f32, v.plant.foot[2] as f32])
+        .collect();
+    at.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(
+        at,
+        vec![[175.0, 500.5], [525.0, 499.0]],
+        "{:#?}",
+        r.violations
+    );
+    // The placement leaves both out and keeps the two above the tunnel.
+    let mapped = crate::plantings::mapped_trees(&pkg, key);
+    let mut feet: Vec<[f32; 2]> = mapped.iter().map(|(f, _)| [f[0], f[2]]).collect();
+    feet.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(feet, vec![[350.0, 500.0], [650.0, 500.0]]);
+}

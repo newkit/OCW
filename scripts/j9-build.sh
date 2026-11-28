@@ -5,7 +5,9 @@
 # condition`), the junctions (`world-builder junctions`: J8's, with the
 # clusters that no star-shaped outline holds drawn as one simple polygon),
 # the light terrain smoothing (`world-builder smooth-terrain`), the
-# tunnels shaped into the terrain and checked (`world-builder tunnels`) and the
+# tunnels shaped into the terrain and checked (`world-builder tunnels`), the
+# plants placed anew off the tunnels' open stretches (`world-builder
+# vegetation`) and the
 # street lamps mapped in OSM (`world-builder street-lamps`). The manifests
 # and the route files beside them; the lint of the new package next to the
 # J8 one's (data/j8-build, its lint as J8's build wrote it). The live
@@ -45,6 +47,13 @@ for p in "${pkgs[@]}"; do
     exit 1
   fi
   grep -E "^(tunnels shaped|tunnel check)" "$OUT/$p.tunnels.log" || true
+  # The plants again after the shaping: the tunnels' open and gallery
+  # stretches are road surface (spec 4.6.1 *Rule: no plant on a road*), so
+  # VEGE and OBST are placed anew off them.
+  veg=("${pbf[@]}")
+  [ -f "$D/$dir/crops/index.json" ] && veg+=(--crops "$D/$dir/crops")
+  "$WB" vegetation --world "$OUT/$p.ocwpkg" "${veg[@]}" > "$OUT/$p.vegetation.log" 2>&1
+  grep -E "mapped trees|obstacles" "$OUT/$p.vegetation.log" | tail -2 || true
   "$WB" street-lamps --world "$OUT/$p.ocwpkg" --out "$OUT/$p.ocwpkg" "${pbf[@]}" > "$OUT/$p.lamps.log" 2>&1
   grep -E "street lamps|mapped street lamps" "$OUT/$p.lamps.log" || tail -3 "$OUT/$p.lamps.log"
   # No plant on a road (the world-building rule of 2026-11-28): fails the

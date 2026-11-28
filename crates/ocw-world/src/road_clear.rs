@@ -18,8 +18,12 @@
 //! roundabout rings, hairpins and ramps as their strips are drawn (after
 //! the junction smoothing), bridges at their deck's height; and the
 //! junction surfaces as the section `JNCT` stores their outlines (spec
-//! 4.8.8: patches, clusters). Tunnels have no strips (the terrain above is
-//! free). Sidewalks are not road surface: street trees may stand on them,
+//! 4.8.8: patches, clusters). Of a tunnel edge, the open and gallery
+//! stretches the package's section `TUNL` lists
+//! ([`crate::tunnels::TunnelSections::surface_spans`]) are road surface too –
+//! the client draws them as road strips on the shaped terrain
+//! ([`crate::tunnels::surface_strips`]); its bored and box stretches are not
+//! (they run underground: the terrain above is free). Sidewalks are not road surface: street trees may stand on them,
 //! as in every town.
 //!
 //! **The rule** (for each surface piece, at the height of the road there):
@@ -286,6 +290,8 @@ struct Patch {
 #[derive(Debug, Default)]
 struct GraphIndex {
     tile_size: f64,
+    /// [`tunnels_print`] of the package's tunnel sections it was built with.
+    tunnels: u64,
     segs: Vec<Seg>,
     patches: Vec<Patch>,
     /// Per tile: the segments and patches within [`MAX_REACH_M`] of it.
@@ -305,18 +311,76 @@ fn graph_index(pkg: &WorldPackage) -> Option<Arc<GraphIndex>> {
         (Some(w), Some(a)) => std::ptr::eq(w.as_ptr(), Arc::as_ptr(a)),
         _ => false,
     };
+    let tunnels = tunnels_print(pkg.look.tunnels.as_ref());
     if let Some((_, _, ix)) = cache.iter().find(|(w, j, ix)| {
-        std::ptr::eq(w.as_ptr(), Arc::as_ptr(g)) && same_j(j) && ix.tile_size == tile_size
+        std::ptr::eq(w.as_ptr(), Arc::as_ptr(g))
+            && same_j(j)
+            && ix.tile_size == tile_size
+            && ix.tunnels == tunnels
     }) {
         return Some(ix.clone());
     }
-    let ix = Arc::new(build_index(g, pkg.junctions.as_deref(), pkg, tile_size));
+    let mut ix = build_index(g, pkg.junctions.as_deref(), pkg, tile_size);
+    ix.tunnels = tunnels;
+    let ix = Arc::new(ix);
     cache.push((
         Arc::downgrade(g),
         pkg.junctions.as_ref().map(Arc::downgrade),
         ix.clone(),
     ));
     Some(ix)
+}
+
+/// A fingerprint of the tunnel sections (the world builder changes them
+/// while the graph stays: shaping, then the plant passes).
+fn tunnels_print(t: Option<&crate::tunnels::TunnelSections>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let Some(t) = t else { return 0 };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (id, secs) in &t.edges {
+        id.hash(&mut h);
+        for s in secs {
+            s.from.to_bits().hash(&mut h);
+            s.to.to_bits().hash(&mut h);
+            s.kind.hash(&mut h);
+        }
+    }
+    h.finish() | 1
+}
+
+/// The road surface of tunnel edge `e`: its open and gallery stretches
+/// ([`crate::tunnels::TunnelSections::surface_spans`]), sampled like the
+/// strips the client draws there ([`crate::tunnels::surface_strips`]) at
+/// the edge's profile heights.
+fn tunnel_surface(e: &crate::graph::Edge, t: &crate::tunnels::TunnelSections) -> Vec<Seg> {
+    let mut out = Vec::new();
+    let len = e.length_m();
+    let half = e.width_m / 2.0 + EDGE_M;
+    for (from, to) in t.surface_spans(e.id.0) {
+        let (from, to) = (from.clamp(0.0, len), to.clamp(0.0, len));
+        if to - from < 0.5 {
+            continue;
+        }
+        let n = ((to - from) / crate::graph::PROFILE_STEP_M).ceil().max(1.0) as usize;
+        let at = |s: f64| {
+            let (p, _) = crate::tunnels::point_dir(&e.points, s);
+            (p, e.height_at(s).unwrap_or(f64::NAN))
+        };
+        let mut prev = at(from);
+        for k in 1..=n {
+            let next = at(from + (to - from) * k as f64 / n as f64);
+            out.push(Seg {
+                a: prev.0,
+                b: next.0,
+                ya: prev.1,
+                yb: next.1,
+                half,
+                class: e.class,
+            });
+            prev = next;
+        }
+    }
+    out
 }
 
 fn build_index(
@@ -340,8 +404,20 @@ fn build_index(
             }
         }
     };
+    let tunnels = pkg.look.tunnels.as_ref();
     for e in &g.edges {
-        if e.tunnel || e.points.len() < 2 {
+        if e.points.len() < 2 {
+            continue;
+        }
+        if e.tunnel {
+            // Only its open and gallery stretches: drawn road strips.
+            for s in tunnels.map(|t| tunnel_surface(e, t)).unwrap_or_default() {
+                let lo = [s.a[0].min(s.b[0]) - s.half, s.a[1].min(s.b[1]) - s.half];
+                let hi = [s.a[0].max(s.b[0]) + s.half, s.a[1].max(s.b[1]) + s.half];
+                let id = ix.segs.len() as u32;
+                ix.segs.push(s);
+                enter(&mut ix, lo, hi, id, false);
+            }
             continue;
         }
         let half = e.width_m / 2.0 + EDGE_M;

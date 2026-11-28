@@ -251,3 +251,37 @@ pub fn world() -> WorldPackage {
     });
     pkg
 }
+
+/// Along z = 500 from x = 100 to 700: a tunnel edge (the road level with the
+/// ground) whose section `TUNL` splits it into an open stretch (x 100 …
+/// 250), a bored one (250 … 450), a gallery (450 … 600) and a box (600 …
+/// 700).
+pub fn with_tunnel(pkg: &mut WorldPackage) {
+    use crate::tunnels::{Section, SectionKind, TunnelSections};
+    let g = Arc::make_mut(pkg.graph.as_mut().expect("graph"));
+    let v = g.vertices.len() as u32;
+    g.vertices.extend([[100.0, 500.0], [700.0, 500.0]]);
+    let mut e = edge(
+        9,
+        v,
+        v + 1,
+        &[[100.0, 500.0], [700.0, 500.0]],
+        RoadClass::Secondary,
+        7.0,
+        f64::from(FLAT_Y + 0.3),
+    );
+    e.tunnel = true;
+    g.edges.push(e);
+    let sec = |from, to, kind| Section { from, to, kind };
+    pkg.look.tunnels = Some(TunnelSections {
+        edges: BTreeMap::from([(
+            9,
+            vec![
+                sec(0.0, 150.0, SectionKind::Open),
+                sec(150.0, 350.0, SectionKind::Bored),
+                sec(350.0, 500.0, SectionKind::Gallery { hill_right: true }),
+                sec(500.0, 600.0, SectionKind::Box),
+            ],
+        )]),
+    });
+}
