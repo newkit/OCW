@@ -150,6 +150,7 @@ impl Plugin for ConsoleCorePlugin {
             .init_resource::<CameraMode>()
             .init_resource::<CameraOrbit>()
             .init_resource::<crate::camera::SkyLook>()
+            .init_resource::<crate::camera::CameraLens>()
             .init_resource::<CameraTilt>()
             .init_resource::<crate::drone_camera::DroneCamera>()
             .add_systems(Update, (run_tab_request, run_pending_commands).chain());
@@ -628,6 +629,22 @@ fn candidate_list(ui: &mut egui::Ui, candidates: &[String], selected: Option<usi
                 }
             });
         });
+}
+
+/// `camera.fov`'s argument: degrees within [`crate::camera::LENS_FOV_DEG`]
+/// (radians out), or `default` (`None`: the default 45°).
+fn parse_lens_fov(v: &str) -> Result<Option<f32>, String> {
+    if v == "default" {
+        return Ok(None);
+    }
+    let deg: f32 = v
+        .parse()
+        .map_err(|_| format!("'{v}': degrees or 'default'"))?;
+    let (lo, hi) = crate::camera::LENS_FOV_DEG;
+    if !(lo..=hi).contains(&deg) {
+        return Err(format!("{deg}°: the field of view is {lo}-{hi}°"));
+    }
+    Ok(Some(deg.to_radians()))
 }
 
 fn register_builtin_commands(app: &mut App) {
@@ -1143,6 +1160,34 @@ fn register_builtin_commands(app: &mut App) {
     ))
     .console_command(ConsoleCommand::new(
         User,
+        Command::new("camera.fov")
+            .about("The ride camera's vertical field of view in degrees (10-120; a photo's, to repeat it), or 'default' (45)")
+            .arg(Arg::new("degrees").required(true)),
+        |world, m| {
+            let v = m.get_one::<String>("degrees").expect("required");
+            let mut lens = world.resource_mut::<crate::camera::CameraLens>();
+            lens.fov_y = parse_lens_fov(v)?;
+            Ok(format!("camera field of view {:.1}° (vertical)", lens.fov().to_degrees()))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        User,
+        Command::new("camera.aim")
+            .about("Turn the chase camera's view off the rider, in degrees: yaw (right +) and pitch (up +), to frame the rider like a photo; 'camera.aim 0 0' looks at the rider again")
+            .arg(Arg::new("yaw").required(true).allow_negative_numbers(true).value_parser(value_parser!(f32)))
+            .arg(Arg::new("pitch").allow_negative_numbers(true).value_parser(value_parser!(f32))),
+        |world, m| {
+            let max = crate::camera::LENS_AIM_MAX_DEG;
+            let yaw = m.get_one::<f32>("yaw").copied().unwrap_or(0.0).clamp(-max, max);
+            let pitch = m.get_one::<f32>("pitch").copied().unwrap_or(0.0).clamp(-max, max);
+            let mut lens = world.resource_mut::<crate::camera::CameraLens>();
+            lens.aim_yaw = yaw.to_radians();
+            lens.aim_pitch = pitch.to_radians();
+            Ok(format!("camera aim yaw {yaw:.1}°, pitch {pitch:.1}°"))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        User,
         Command::new("camera.look")
             .about("Look at the sky from just behind the rider: azimuth (0 = north, 90 = east) and elevation in degrees; 'camera.look off' returns to the chase camera")
             .arg(Arg::new("azimuth").required(true).allow_negative_numbers(true))
@@ -1405,6 +1450,37 @@ mod tests {
         assert!((o.yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5 && o.distance == 12.0);
         run(&mut app, "camera.orbit -45 200");
         assert_eq!(app.world().resource::<CameraOrbit>().pitch, MAX_PITCH);
+        // camera.fov and camera.aim set the lens (photo matching); limits
+        // and bad values are errors, 'default' and 0 0 undo them.
+        {
+            use crate::camera::{CameraLens, DEFAULT_FOV};
+            assert_eq!(*app.world().resource::<CameraLens>(), CameraLens::default());
+            assert!(run(&mut app, "camera.fov 67")[1].starts_with("camera field of view 67.0°"));
+            let fov = app.world().resource::<CameraLens>().fov();
+            assert!((fov - 67f32.to_radians()).abs() < 1e-5);
+            assert!(run(&mut app, "camera.fov 5")[1].starts_with("error:"));
+            assert!(run(&mut app, "camera.fov wide")[1].starts_with("error:"));
+            assert!(
+                (app.world().resource::<CameraLens>().fov() - fov).abs() < 1e-6,
+                "kept"
+            );
+            assert!(run(&mut app, "camera.aim -9.5 1.5")[1].starts_with("camera aim yaw -9.5°"));
+            let lens = *app.world().resource::<CameraLens>();
+            assert!((lens.aim_yaw + 9.5f32.to_radians()).abs() < 1e-6);
+            assert!((lens.aim_pitch - 1.5f32.to_radians()).abs() < 1e-6);
+            run(&mut app, "camera.aim 300 -300");
+            let lens = *app.world().resource::<CameraLens>();
+            assert!((lens.aim_yaw - 60f32.to_radians()).abs() < 1e-6, "clamped");
+            assert!(
+                (lens.aim_pitch + 60f32.to_radians()).abs() < 1e-6,
+                "clamped"
+            );
+            run(&mut app, "camera.fov default");
+            run(&mut app, "camera.aim 0 0");
+            let lens = *app.world().resource::<CameraLens>();
+            assert_eq!(lens, CameraLens::default());
+            assert_eq!(lens.fov(), DEFAULT_FOV);
+        }
         // hud.profile toggles or sets the elevation profile.
         assert!(app.world().resource::<ShowProfile>().0, "on by default");
         assert!(run(&mut app, "hud.profile")[1].ends_with("off"));

@@ -14,10 +14,10 @@
 # Presets are per building kind (other, house, apartments, commercial,
 # industrial, farm, religious, public, small) or finer use (chalet,
 # farmhouse, barn, garage, shed, church, chapel, greenhouse, canopy, hut,
-# hotel, retail, terrace). Every field is optional and is looked up in order:
-# the style's use, the style's kind, the default style's use (a garage stays a
-# garage everywhere), the style's `other`, the default style's kind, the
-# default style's `other`.
+# hotel, retail, terrace, chimney). Every field is optional and is looked up
+# in order: the style's use, the style's kind, the default style's use (a
+# garage stays a garage everywhere), the style's `other`, the default style's
+# kind, the default style's `other`.
 #
 #   roofs          mix of roof shapes for untagged pitched roofs (gabled,
 #                  hipped, half-hipped, pyramidal, skillion, mansard, gambrel;
@@ -280,6 +280,17 @@ overhang_m = 0.0
 roof_materials = { metal = 1.0 }
 window = "none"
 
+# Industrial chimneys (building=chimney, man_made=chimney): a plain concrete
+# shaft with a flat top, no windows, no parapet or eaves.
+[style.kind.chimney]
+roofs = { flat = 1.0 }
+walls = { concrete = 1.0 }
+roof_materials = { concrete = 1.0 }
+window = "none"
+parapet_m = 0.0
+overhang_m = 0.0
+chimney = 0.0
+
 # --- Alpine Liechtenstein and Switzerland above the valley (Triesenberg,
 # Malbun): low-pitch gable roofs with wide eaves, timber upper floors,
 # shutters, slate / dark tiles / metal roofs ----------------------------------
@@ -338,6 +349,17 @@ chimney = 0.0
 walls = { metal = 0.5, timber = 0.5 }
 upper = { timber = 0.0 }
 window = "industrial"
+chimney = 0.0
+
+# Chimneys stay plain concrete shafts here too (the style's kinds would
+# come before the default style's chimney preset).
+[style.kind.chimney]
+roofs = { flat = 1.0 }
+walls = { concrete = 1.0 }
+roof_materials = { concrete = 1.0 }
+window = "none"
+parapet_m = 0.0
+overhang_m = 0.0
 chimney = 0.0
 
 # --- Black Forest uplands: the farmhouse with the huge hipped or half-hipped
@@ -400,6 +422,17 @@ pitch = 0.5
 walls = { metal = 0.5, timber = 0.5 }
 upper = { timber = 0.0 }
 window = "industrial"
+
+# Chimneys stay plain concrete shafts here too (the style's kinds would
+# come before the default style's chimney preset).
+[style.kind.chimney]
+roofs = { flat = 1.0 }
+walls = { concrete = 1.0 }
+roof_materials = { concrete = 1.0 }
+window = "none"
+parapet_m = 0.0
+overhang_m = 0.0
+chimney = 0.0
 
 # --- Canary Islands (Tenerife): whitewashed and ochre houses with flat roofs
 # and parapets (terraces), some tiled roofs in the old towns, stone walls on
@@ -469,6 +502,17 @@ window = "none"
 
 [style.kind.garage]
 roofs = { flat = 1.0 }
+
+# Chimneys stay plain concrete shafts here too (the style's kinds would
+# come before the default style's chimney preset).
+[style.kind.chimney]
+roofs = { flat = 1.0 }
+walls = { concrete = 1.0 }
+roof_materials = { concrete = 1.0 }
+window = "none"
+parapet_m = 0.0
+overhang_m = 0.0
+chimney = 0.0
 
 # --- Andorra (the eastern Pyrenees): rubble-stone walls of grey granite and
 # schist, dark slate roofs with low gables and wide eaves, timber balconies
@@ -541,4 +585,15 @@ pitch = 0.5
 walls = { stone = 0.3, metal = 0.4, concrete = 0.3 }
 upper = { stone = 0.0 }
 window = "industrial"
+chimney = 0.0
+
+# Chimneys stay plain concrete shafts here too (the style's kinds would
+# come before the default style's chimney preset).
+[style.kind.chimney]
+roofs = { flat = 1.0 }
+walls = { concrete = 1.0 }
+roof_materials = { concrete = 1.0 }
+window = "none"
+parapet_m = 0.0
+overhang_m = 0.0
 chimney = 0.0

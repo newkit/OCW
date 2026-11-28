@@ -45,15 +45,26 @@ pub fn parse_length(s: &str) -> Option<f64> {
 }
 
 /// The footprints of an extract: closed ways and multipolygons tagged
-/// `building` (not `building:part`, which overlaps its building); each
-/// outer ring of a multipolygon becomes one footprint with the inner rings
-/// inside it.
+/// `building` (not `building:part`, which overlaps its building), and
+/// industrial chimneys mapped as an outline without `building`
+/// (`man_made=chimney`, read as `building=chimney`); each outer ring of a
+/// multipolygon becomes one footprint with the inner rings inside it.
 pub fn footprints(data: &AreaData, proj: &LocalProjection) -> Vec<Footprint> {
     let mut out = Vec::new();
     for a in data.areas() {
-        if a.tags.get("building").is_none_or(|v| v == "no") {
+        let bare_chimney = is_chimney(a.tags)
+            && !a.tags.contains_key("building")
+            && !a.tags.contains_key("building:part");
+        if a.tags.get("building").is_none_or(|v| v == "no") && !bare_chimney {
             continue;
         }
+        let tags = if bare_chimney {
+            let mut t = a.tags.clone();
+            t.insert("building".into(), "chimney".into());
+            t
+        } else {
+            a.tags.clone()
+        };
         let project = |ring: &Vec<(f64, f64)>| -> Vec<[f64; 2]> {
             ring.iter()
                 .map(|&(lat, lon)| proj.project(lat, lon))
@@ -69,7 +80,7 @@ pub fn footprints(data: &AreaData, proj: &LocalProjection) -> Vec<Footprint> {
                 .collect();
             out.push(Footprint {
                 id: a.id,
-                tags: a.tags.clone(),
+                tags: tags.clone(),
                 outer,
                 holes,
             });
@@ -78,7 +89,23 @@ pub fn footprints(data: &AreaData, proj: &LocalProjection) -> Vec<Footprint> {
     out
 }
 
+/// An industrial chimney: `man_made=chimney` or `building=chimney`.
+pub fn is_chimney(tags: &Tags) -> bool {
+    tags.get("man_made").is_some_and(|v| v == "chimney")
+        || tags.get("building").is_some_and(|v| v == "chimney")
+}
+
+/// The height of a chimney OSM gives no height for: 12 × the diameter of
+/// its footprint (a 15 m shaft 180 m, a 3 m one 36 m), 10 – 150 m.
+pub fn default_chimney_m(area_m2: f64) -> f64 {
+    let diameter = 2.0 * (area_m2.max(0.0) / std::f64::consts::PI).sqrt();
+    (12.0 * diameter).clamp(10.0, 150.0)
+}
+
 pub fn building_kind(tags: &Tags) -> BuildingKind {
+    if is_chimney(tags) {
+        return BuildingKind::Industrial;
+    }
     match tags.get("building").map(String::as_str).unwrap_or("yes") {
         "house" | "detached" | "semidetached_house" | "terrace" | "bungalow" | "residential"
         | "chalet" => BuildingKind::House,
@@ -239,7 +266,11 @@ pub fn osm_facts(tags: &Tags) -> BuildingTags {
             .map(|l| l.round() as u8)
     };
     BuildingTags {
-        building_use: tag("building").and_then(BuildingUse::from_osm),
+        building_use: if is_chimney(tags) {
+            Some(BuildingUse::Chimney)
+        } else {
+            tag("building").and_then(BuildingUse::from_osm)
+        },
         levels: count("building:levels", 100.0).filter(|l| *l > 0),
         roof_levels: count("roof:levels", 20.0),
         wall: tag("building:material")
@@ -343,6 +374,7 @@ pub fn shape_with(fp: &Footprint, part: bool) -> Shaped {
     let mut wall = match (height, levels) {
         (Some(h), _) => h,
         (None, Some(l)) => (l * LEVEL_M).max(LEVEL_M),
+        _ if is_chimney(&fp.tags) => default_chimney_m(area),
         _ => default_wall_m(kind, area),
     };
     // A tagged roof height: roof:height, else roof:angle over the span,
@@ -1012,6 +1044,114 @@ mod tests {
             .roof,
             Roof::Gabled { .. }
         ));
+    }
+
+    /// Industrial chimneys (made-up outlines): `man_made=chimney` without
+    /// `building` becomes a footprint too; chimneys are industrial, of the
+    /// use `chimney`, flat-topped, as tall as tagged, else 12 × their
+    /// diameter; a `building:part` chimney stays a part; other untagged
+    /// outlines are no buildings.
+    #[test]
+    fn chimneys_are_tall_plain_shafts() {
+        use crate::osm::Way;
+        let proj = LocalProjection::new(49.0, 8.3);
+        let mut d = AreaData::default();
+        let mut nid = 1i64;
+        let octagon = |cx: f64, cz: f64, r: f64| -> Vec<[f64; 2]> {
+            (0..8)
+                .map(|i| {
+                    let a = f64::from(i) * std::f64::consts::FRAC_PI_4;
+                    [cx + r * a.cos(), cz + r * a.sin()]
+                })
+                .collect()
+        };
+        let mut ring = |d: &mut AreaData, id: i64, pts: Vec<[f64; 2]>, t: Tags| {
+            let mut ids: Vec<i64> = pts
+                .iter()
+                .map(|p| {
+                    d.nodes.insert(nid, proj.unproject(*p));
+                    nid += 1;
+                    nid - 1
+                })
+                .collect();
+            ids.push(ids[0]);
+            d.ways.insert(
+                id,
+                Way {
+                    id,
+                    nodes: ids,
+                    tags: t,
+                },
+            );
+        };
+        ring(
+            &mut d,
+            1,
+            octagon(0.0, 0.0, 8.0),
+            tags(&[("man_made", "chimney"), ("height", "210")]),
+        );
+        ring(
+            &mut d,
+            2,
+            octagon(100.0, 0.0, 9.0),
+            tags(&[("building", "chimney"), ("height", "234")]),
+        );
+        ring(
+            &mut d,
+            3,
+            octagon(200.0, 0.0, 1.5),
+            tags(&[("man_made", "chimney")]),
+        );
+        ring(
+            &mut d,
+            4,
+            octagon(300.0, 0.0, 7.0),
+            tags(&[("building", "yes"), ("man_made", "chimney")]),
+        );
+        ring(
+            &mut d,
+            5,
+            octagon(400.0, 0.0, 6.0),
+            tags(&[("building:part", "chimney"), ("man_made", "chimney")]),
+        );
+        ring(
+            &mut d,
+            6,
+            octagon(500.0, 0.0, 6.0),
+            tags(&[("man_made", "tower")]),
+        );
+        let mut fps = footprints(&d, &proj);
+        fps.sort_by_key(|f| f.id);
+        assert_eq!(
+            fps.iter().map(|f| f.id).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4]
+        );
+        assert_eq!(
+            fps[0].tags.get("building").map(String::as_str),
+            Some("chimney")
+        );
+        for f in &fps {
+            let s = shape(f);
+            assert_eq!(building_kind(&f.tags), BuildingKind::Industrial, "{}", f.id);
+            assert_eq!(s.tags.building_use, Some(BuildingUse::Chimney), "{}", f.id);
+            assert_eq!(s.roof, Roof::Flat, "{}", f.id);
+            assert_eq!(s.tags.skeleton_roof_m, None, "{}", f.id);
+        }
+        assert_eq!(shape(&fps[0]).wall, 210.0);
+        assert_eq!(shape(&fps[1]).wall, 234.0);
+        // Untagged: 12 × the diameter (a 3 m shaft about 34 m; a 13 m one
+        // capped at 150 m).
+        let small = shape(&fps[2]).wall;
+        assert!((30.0..40.0).contains(&small), "{small}");
+        assert_eq!(shape(&fps[3]).wall, 150.0);
+        assert_eq!(default_chimney_m(0.0), 10.0);
+        assert_eq!(default_chimney_m(1e6), 150.0);
+        // Not chimneys: kinds as before.
+        assert!(!is_chimney(&tags(&[("building", "industrial")])));
+        assert_eq!(
+            osm_facts(&tags(&[("building", "barn")])).building_use,
+            Some(BuildingUse::Barn)
+        );
     }
 
     #[test]
