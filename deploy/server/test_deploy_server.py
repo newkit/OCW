@@ -240,6 +240,10 @@ class RenderTests(Tmp):
         c.mkdir()
         (c / "secrets.toml").write_text('[netcup]\ncustomer_number = "12345"\napi_key = "k" \n')
         self.assertEqual(ds.netcup_from_config(c), [("NC_Apikey", "k"), ("NC_CID", "12345")])
+        # With an API password it is a legacy CCP key: sent as NC_Apikey and NC_Apikey_Legacy.
+        (c / "secrets.toml").write_text('[netcup]\ncustomer_number = "12345"\napi_key = "k"\napi_password = "p"\n')
+        self.assertEqual(ds.netcup_from_config(c),
+                         [("NC_Apikey", "k"), ("NC_Apipw", "p"), ("NC_CID", "12345"), ("NC_Apikey_Legacy", "k")])
         with self.assertRaises(ds.ConfigError):
             ds.netcup_from_config(self.tmp)
 

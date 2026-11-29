@@ -1178,7 +1178,18 @@ def netcup_from_config(config_dir: Path) -> list:
             m = re.match(r'^([A-Za-z_]+)\s*=\s*"([^"]*)"\s*(?:#.*)?$', line) if here else None
             if m:
                 sec[m.group(1)] = m.group(2)
-    return [(name, str(sec[k]).strip()) for k, name in NETCUP_KEYS if str(sec.get(k) or "").strip()]
+    pairs = [(name, str(sec[k]).strip()) for k, name in NETCUP_KEYS if str(sec.get(k) or "").strip()]
+    # A key with an API password is a legacy CCP key: acme.sh's dns_netcup
+    # reads it as NC_Apikey_Legacy (NC_Apikey is the new REST key, which
+    # cannot manage domains on netcup's classic DNS; 2026-11-29).
+    names = {n for n, _ in pairs}
+    # acme.sh 3.1.6 reads it as NC_Apikey_Legacy in one path and NC_Apikey in
+    # another (the production run failed with only the first), so it gets both.
+    if "NC_Apipw" in names and "NC_Apikey_Legacy" not in names:
+        key = dict(pairs).get("NC_Apikey")
+        if key:
+            pairs = pairs + [("NC_Apikey_Legacy", key)]
+    return pairs
 
 
 def cmd_set_secret(d: Deploy, a) -> int:
