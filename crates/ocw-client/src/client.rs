@@ -192,6 +192,9 @@ pub struct ClientCore {
     /// Hearts the server credited the own rider in this session.
     hearts: u32,
     braking: bool,
+    /// The power source and the brake's release by pedalling
+    /// ([`crate::power_source`]).
+    power_gate: crate::power_source::PowerGate,
     /// The own ride is paused (spec 14 Phase 10, 10D.2: the desktop shares
     /// its trainer with a browser, whose ride counts): no power reaches the
     /// server, the brake holds the rider, no hearts.
@@ -350,6 +353,7 @@ impl ClientCore {
             virtual_device: false,
             hearts: 0,
             braking: false,
+            power_gate: Default::default(),
             paused: false,
             last_sample_us: 0,
             seq: 0,
@@ -673,6 +677,19 @@ impl ClientCore {
             | DeviceEvent::Calibration(_) => return None,
         };
         self.power_w = watts;
+        // A trainer or power meter's power always counts (spec 3.2
+        // *Power source and the power keys*): no keyboard power on top,
+        // and pedalling releases the brake.
+        if self
+            .power_gate
+            .on_power(watts, timestamp, self.virtual_device, self.braking)
+        {
+            self.braking = false;
+            self.predictor.set_braking(self.paused);
+        }
+        if self.power_gate.measured() {
+            self.key_power_w = 0.0;
+        }
         self.cadence_rpm = match self.sensor_cadence {
             Some(sensor) => sensor,
             None => cadence_rpm,
@@ -723,12 +740,57 @@ impl ClientCore {
             return None;
         }
         self.braking = braking;
+        self.power_gate.brake_changed();
         self.predictor.set_braking(braking || self.paused);
         Some(self.sample())
     }
 
     pub fn braking(&self) -> bool {
         self.braking
+    }
+
+    /// ↓ is held this frame (`input::KeyThrottle`): with a trainer the
+    /// brake holds while it is, whatever the power; let go, pedalling
+    /// rides on (spec 3.2 *Power source and the power keys*).
+    pub fn hold_brake(&mut self, held: bool) {
+        self.power_gate.hold_brake(held);
+    }
+
+    /// Whether a trainer or power meter's measured power counts now (the
+    /// keys then only brake and ride on).
+    pub fn measured_power(&self) -> bool {
+        self.power_gate.measured()
+    }
+
+    /// Where the rider's power comes from now.
+    pub fn power_source(&self) -> crate::power_source::PowerSource {
+        self.power_gate.source(self.virtual_device)
+    }
+
+    /// The trainer or power meter stopped sending (disconnected or
+    /// failed, and no other power device sends): its last power no longer
+    /// counts – the power is 0 and the keys set it again until a device
+    /// sends. Returns the sample to send at once.
+    pub fn power_source_lost(&mut self) -> Option<Vec<u8>> {
+        if !self.power_gate.measured() {
+            return None;
+        }
+        self.power_gate.lost();
+        self.power_w = 0.0;
+        self.rider_id?;
+        Some(self.sample())
+    }
+
+    /// The HUD's power source and brake note (" | power: trainer | BRAKE
+    /// (pedal or up: ride on)"); `compact`: a phone's short HUD.
+    pub fn power_status(&self, compact: bool) -> String {
+        let source = self.power_source();
+        let mut s = format!(" | {}", source.label());
+        if self.braking {
+            s.push_str(" | ");
+            s.push_str(source.brake_note(compact));
+        }
+        s
     }
 
     /// Pauses or resumes the own ride (spec 14 Phase 10, 10D.2: while the
@@ -3139,6 +3201,9 @@ impl ClientCore {
         if self.paused {
             return 0.0;
         }
+        if self.power_gate.measured() {
+            return self.power_w;
+        }
         self.power_w + self.key_power_w
     }
 
@@ -3165,7 +3230,7 @@ impl ClientCore {
     /// Whether the power sent is virtual: the virtual trainer, or keyboard
     /// power on top of a real device.
     pub fn virtual_power(&self) -> bool {
-        self.virtual_device || self.key_power_w > 0.0
+        self.virtual_device || (self.key_power_w > 0.0 && !self.power_gate.measured())
     }
 
     /// Hearts the server credited the own rider in this session so far
@@ -3237,9 +3302,14 @@ impl ClientCore {
     }
 
     /// Sets the keyboard power; returns a sample to send when it changed
-    /// (the next device sample may be 250 ms away).
+    /// (the next device sample may be 250 ms away). With a trainer or
+    /// power meter sending there is none (its power counts alone).
     pub fn set_key_power(&mut self, watts: f64) -> Option<Vec<u8>> {
-        let watts = watts.max(0.0);
+        let watts = if self.power_gate.measured() {
+            0.0
+        } else {
+            watts.max(0.0)
+        };
         if (watts - self.key_power_w).abs() < 1e-9 {
             return None;
         }
@@ -4724,26 +4794,210 @@ mod tests {
         assert_eq!(h.client.power_w(), 400.0);
     }
 
-    /// ↑ adds power on top of the device (e.g. a real trainer nobody pedals).
+    /// A trainer's power always counts (spec 3.2 *Power source and the
+    /// power keys*): the keys add nothing on top of it, keyboard power left
+    /// from before ends when it sends, and with no power device the keys
+    /// alone set the power.
     #[test]
-    fn keyboard_power_adds_to_the_device_power() {
+    fn a_trainers_power_counts_alone_and_the_keys_add_nothing() {
+        use crate::power_source::PowerSource;
         let mut h = Harness::new(0, false);
-        h.ride(0.0, 1.0); // device reports 0 W
-        assert_eq!(h.client.power_w(), 0.0);
+        // No power device yet: the keyboard power alone.
+        assert_eq!(h.client.power_source(), PowerSource::Keys);
         let msg = h.client.set_key_power(250.0).expect("sent at once");
         match ocw_protocol::decode_client(&msg).unwrap() {
             C::Sample(s) => assert_eq!(s.power_w, Some(250.0)),
             other => panic!("unexpected {other:?}"),
         }
         assert!(h.client.set_key_power(250.0).is_none(), "unchanged");
-        h.send(&msg);
-        // Device samples keep 0 W, the keyboard's 250 W stay on top.
-        h.ride(0.0, 10.0);
         assert_eq!(h.client.power_w(), 250.0);
-        let own = h.client.rider_id().unwrap();
-        assert!(h.server.session().rider_state(own).unwrap().speed > 5.0);
-        assert!(h.client.set_key_power(-5.0).is_some());
+        // The trainer sends 0 W: its power counts, the keyboard's ended.
+        h.ride(0.0, 1.0);
+        assert_eq!(h.client.power_source(), PowerSource::Trainer);
+        assert_eq!(h.client.power_w(), 0.0);
         assert_eq!(h.client.key_power_w(), 0.0);
+        // ↑ adds nothing now.
+        assert!(h.client.set_key_power(100.0).is_none());
+        h.ride(180.0, 1.0);
+        assert_eq!(h.client.power_w(), 180.0);
+        assert!(
+            !h.client.virtual_power(),
+            "the trainer's power earns hearts"
+        );
+    }
+
+    /// The user's ride of 2026-11-29: after ↑ / ↓ the trainer's power was
+    /// ignored (↓ latched the brake until ↑, ↑ added keyboard power on
+    /// top). Now ↑ / ↓ then pedalling rides with the trainer's power, and
+    /// braked at 0 W, pedalling 150 W starts the ride – no key needed.
+    #[test]
+    fn braked_at_0_w_pedalling_150_w_starts_the_ride() {
+        use crate::input::{KeyThrottle, ThrottleKeys};
+        let mut h = Harness::new(0, false);
+        let mut keys = KeyThrottle::default();
+        h.ride(200.0, 10.0);
+        let own = h.client.rider_id().unwrap();
+        // ↑ a few times: no extra power on the trainer's.
+        let up = ThrottleKeys {
+            up_pressed: true,
+            up_held: true,
+            ..ThrottleKeys::default()
+        };
+        for i in 0..4 {
+            let (msgs, _) = keys.update(&mut h.client, up, 0.1, 10.0 + f64::from(i));
+            for m in msgs {
+                h.send(&m);
+            }
+        }
+        h.ride(200.0, 1.0);
+        assert_eq!(h.client.power_w(), 200.0);
+        assert_eq!(keys.watts, 0.0);
+        // ↓ tapped (pressed one frame, let go): the brake; the trainer
+        // goes to 0 W and the rider stops.
+        let down = ThrottleKeys {
+            down_pressed: true,
+            down_held: true,
+            ..ThrottleKeys::default()
+        };
+        let (msgs, _) = keys.update(&mut h.client, down, 0.02, 20.0);
+        for m in msgs {
+            h.send(&m);
+        }
+        keys.update(&mut h.client, ThrottleKeys::default(), 0.02, 20.02);
+        assert!(h.client.braking());
+        h.ride(0.0, 10.0);
+        assert_eq!(h.server.session().rider_state(own).unwrap().speed, 0.0);
+        assert!(h.client.power_status(false).contains("BRAKE (pedal"));
+        // A coasting flywheel's 15 W never rides on.
+        h.ride(15.0, 3.0);
+        assert!(h.client.braking());
+        // Pedalling 150 W: the brake ends after a second, the ride starts
+        // with the trainer's power.
+        h.ride(150.0, 1.5);
+        assert!(!h.client.braking(), "pedalling released the brake");
+        h.ride(150.0, 5.0);
+        assert_eq!(h.client.power_w(), 150.0);
+        let server = h.server.session().rider_state(own).unwrap();
+        assert!(server.speed > 2.0, "riding on the server: {}", server.speed);
+        assert!(h.client.state().speed > 2.0);
+    }
+
+    /// ↓ held while pedalling: the brake holds (the rider stays at the
+    /// stop) as long as it is held; let go, a second of pedalling rides
+    /// on. ↑ rides on at once.
+    #[test]
+    fn a_held_brake_holds_while_pedalling_and_up_rides_on() {
+        use crate::input::{KeyThrottle, ThrottleKeys};
+        let mut h = Harness::new(0, false);
+        let mut keys = KeyThrottle::default();
+        h.ride(250.0, 10.0);
+        let own = h.client.rider_id().unwrap();
+        let held = ThrottleKeys {
+            down_held: true,
+            ..ThrottleKeys::default()
+        };
+        let pressed = ThrottleKeys {
+            down_pressed: true,
+            ..held
+        };
+        let (msgs, _) = keys.update(&mut h.client, pressed, 0.02, 10.0);
+        for m in msgs {
+            h.send(&m);
+        }
+        for i in 0..40 {
+            keys.update(&mut h.client, held, 0.25, 10.0 + f64::from(i) * 0.25);
+            h.ride(200.0, 0.25);
+        }
+        assert!(h.client.braking(), "held: the brake holds");
+        assert_eq!(h.server.session().rider_state(own).unwrap().speed, 0.0);
+        // Let go: pedalling rides on.
+        keys.update(&mut h.client, ThrottleKeys::default(), 0.02, 21.0);
+        h.ride(250.0, 1.5);
+        assert!(!h.client.braking());
+        // Braked again, ↑ rides on without pedalling.
+        let (msgs, _) = keys.update(&mut h.client, pressed, 0.02, 30.0);
+        for m in msgs {
+            h.send(&m);
+        }
+        keys.update(&mut h.client, ThrottleKeys::default(), 0.02, 30.02);
+        h.ride(0.0, 2.0);
+        assert!(h.client.braking());
+        let up = ThrottleKeys {
+            up_pressed: true,
+            up_held: true,
+            ..ThrottleKeys::default()
+        };
+        let (msgs, _) = keys.update(&mut h.client, up, 0.02, 33.0);
+        assert!(!h.client.braking());
+        assert_eq!(h.client.key_power_w(), 0.0, "↑ adds nothing");
+        for m in msgs {
+            h.send(&m);
+        }
+    }
+
+    /// The trainer switched off mid-ride: its last power no longer counts
+    /// and the keys set the power; switched on again, its power counts and
+    /// the keyboard power ends. The HUD says which source rides.
+    #[test]
+    fn switching_the_trainer_off_and_on_mid_ride() {
+        use crate::input::{KeyThrottle, ThrottleKeys};
+        use crate::power_source::PowerSource;
+        let mut h = Harness::new(0, false);
+        let mut keys = KeyThrottle::default();
+        h.ride(200.0, 5.0);
+        assert!(h.client.power_status(false).contains("power: trainer"));
+        let msg = h.client.power_source_lost().expect("sent at once");
+        match ocw_protocol::decode_client(&msg).unwrap() {
+            C::Sample(s) => assert_eq!(s.power_w, Some(0.0)),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(h.client.power_source_lost().is_none(), "once");
+        assert_eq!(h.client.power_source(), PowerSource::Keys);
+        assert!(h.client.power_status(false).contains("power: keys"));
+        // The keys work as without a trainer.
+        let up = ThrottleKeys {
+            up_pressed: true,
+            ..ThrottleKeys::default()
+        };
+        let (msgs, _) = keys.update(&mut h.client, up, 0.0, 6.0);
+        assert!(!msgs.is_empty());
+        assert_eq!(h.client.power_w(), crate::input::POWER_STEP_W);
+        // The trainer is back: its power alone.
+        h.ride(120.0, 1.0);
+        assert_eq!(h.client.power_source(), PowerSource::Trainer);
+        assert_eq!(h.client.power_w(), 120.0);
+        keys.update(&mut h.client, ThrottleKeys::default(), 0.02, 8.0);
+        assert_eq!(keys.watts, 0.0);
+        // The virtual trainer instead: virtual power and the keys.
+        h.client.set_virtual_device(true);
+        h.ride(200.0, 1.0);
+        assert_eq!(h.client.power_source(), PowerSource::Virtual);
+        assert!(h.client.power_status(false).contains("virtual"));
+        keys.update(&mut h.client, up, 0.0, 9.0);
+        assert_eq!(h.client.power_w(), 200.0 + crate::input::POWER_STEP_W);
+    }
+
+    /// With the virtual trainer the keys stay as they were: ↓ brakes until
+    /// ↑, however much virtual power there is (the kiosk's show mode).
+    #[test]
+    fn the_virtual_trainers_brake_waits_for_up() {
+        use crate::input::{KeyThrottle, ThrottleKeys};
+        let mut h = Harness::new(0, false);
+        let mut keys = KeyThrottle::default();
+        h.client.set_virtual_device(true);
+        h.ride(500.0, 2.0);
+        let down = ThrottleKeys {
+            down_pressed: true,
+            ..ThrottleKeys::default()
+        };
+        let (msgs, stop) = keys.update(&mut h.client, down, 0.02, 2.0);
+        assert!(stop);
+        for m in msgs {
+            h.send(&m);
+        }
+        h.ride(500.0, 5.0);
+        assert!(h.client.braking());
+        assert!(h.client.power_status(true).contains("BRAKE (+ or up"));
     }
 
     /// A 4 × 4 grid of crossroads 300 m apart (vertex 4·row + col at

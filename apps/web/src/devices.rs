@@ -322,6 +322,7 @@ impl WebDevices {
     /// events) in order; connects and drops go to the console.
     pub fn poll(&mut self, client: &mut ClientCore) -> Vec<Vec<u8>> {
         let mut samples = Vec::new();
+        let mut lost_power = false;
         for d in &mut self.devices {
             let events: Vec<DeviceEvent> =
                 d.events.lock().expect("not poisoned").try_iter().collect();
@@ -357,6 +358,7 @@ impl WebDevices {
                             d.state = LinkState::Reconnecting;
                         }
                         d.power_w = None;
+                        lost_power |= d.delivers_power();
                     }
                     DeviceEvent::Failed { reason } => {
                         if d.state != LinkState::Failed(reason.text()) {
@@ -368,6 +370,7 @@ impl WebDevices {
                         }
                         d.state = LinkState::Failed(reason.text());
                         d.power_w = None;
+                        lost_power |= d.delivers_power();
                     }
                     DeviceEvent::Power { watts, .. } => {
                         d.power_w = Some(watts);
@@ -389,6 +392,18 @@ impl WebDevices {
                     samples.push(s);
                 }
             }
+        }
+        // The trainer or power meter is gone and no other one sends: its
+        // last power no longer counts (spec 3.2 *Power source and the power
+        // keys*).
+        if lost_power
+            && !self
+                .devices
+                .iter()
+                .any(|d| d.delivers_power() && d.power_w.is_some())
+            && let Some(s) = client.power_source_lost()
+        {
+            samples.push(s);
         }
         samples
     }

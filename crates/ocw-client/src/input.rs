@@ -148,6 +148,9 @@ pub struct ThrottleKeys {
     pub up_held: bool,
     /// ↓ went down this frame: stop.
     pub down_pressed: bool,
+    /// ↓ is down: with a trainer the brake holds while it is (pedalling
+    /// does not release it).
+    pub down_held: bool,
     /// +10 W / −10 W: no key changes the power by 10 W since v5.18 (Page
     /// Up / Page Down were, spec 3.2.5); the touch − button did until
     /// the screen zones replaced it ([`Self::slower_pressed`]).
@@ -169,6 +172,7 @@ impl ThrottleKeys {
             up_pressed: self.up_pressed || o.up_pressed,
             up_held: self.up_held || o.up_held,
             down_pressed: self.down_pressed || o.down_pressed,
+            down_held: self.down_held || o.down_held,
             plus_10: self.plus_10 || o.plus_10,
             minus_10: self.minus_10 || o.minus_10,
             slower_pressed: self.slower_pressed || o.slower_pressed,
@@ -177,9 +181,13 @@ impl ThrottleKeys {
     }
 }
 
-/// Keyboard power (↑ / ↓; the touch zones' steps): added to the rider's device
-/// power (virtual or real trainer), so the keys work with any device. The
-/// same rules in the desktop and the browser app.
+/// Keyboard power (↑ / ↓; the touch zones' steps; the gamepad's triggers):
+/// added to the virtual trainer's power, or the power alone without a
+/// power device. With a trainer or power meter sending, its power counts
+/// alone and the keys only brake (↓, held: holds) and ride on (↑); pedalling
+/// rides on too (spec 3.2 *Power source and the power keys*,
+/// [`crate::power_source`]). The same rules in the desktop and the browser
+/// app.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct KeyThrottle {
     pub watts: f64,
@@ -200,6 +208,19 @@ impl KeyThrottle {
         now: f64,
     ) -> (Vec<Vec<u8>>, bool) {
         let mut out = Vec::new();
+        client.hold_brake(keys.down_held || keys.down_pressed);
+        if client.measured_power() {
+            // A trainer's power counts alone: ↓ brakes, ↑ rides on, no
+            // keyboard power (any left from before ends).
+            self.watts = 0.0;
+            if keys.down_pressed {
+                out.extend(client.set_brake(true));
+            } else if keys.up_pressed {
+                out.extend(client.set_brake(false));
+            }
+            out.extend(client.set_key_power(0.0));
+            return (out, keys.down_pressed);
+        }
         // The bottom zone's tap: a step down; with no keyboard power left
         // it is ↓ (stop) – "slower" ends in a stop.
         let mut stop = keys.down_pressed;

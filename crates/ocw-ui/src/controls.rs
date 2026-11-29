@@ -83,9 +83,11 @@ pub fn pressed<'a>(
 /// the steering stick, the buttons pressed this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PadRide {
-    /// "Faster" is held / went down this frame; "stop" went down.
+    /// "Faster" is held / went down this frame; "stop" is held / went
+    /// down.
     pub up: bool,
     pub up_pressed: bool,
+    pub down: bool,
     pub down_pressed: bool,
     /// The left stick's X with the largest deflection (−1 … 1).
     pub stick_x: f32,
@@ -146,6 +148,7 @@ impl RidePads {
         let out = PadRide {
             up,
             up_pressed: up && !self.was.0,
+            down,
             down_pressed: down && !self.was.1,
             stick_x,
         };
@@ -168,6 +171,7 @@ pub fn throttle_keys(
         up_pressed: b.key_just_pressed(Action::Faster, keys) || pad.up_pressed,
         up_held: b.key_pressed(Action::Faster, keys) || pad.up,
         down_pressed: b.key_just_pressed(Action::Stop, keys) || pad.down_pressed,
+        down_held: b.key_pressed(Action::Stop, keys) || pad.down,
         plus_10: false,
         minus_10: false,
         slower_pressed: false,
@@ -255,7 +259,13 @@ mod tests {
         pad.digital_mut().release(GamepadButton::DPadDown);
         pad.analog_mut().set(GamepadAxis::LeftStickY, -0.9);
         let r = pads.read([(e, &pad)]);
-        assert!(!r.up && r.down_pressed, "the stick stops");
+        assert!(!r.up && r.down_pressed && r.down, "the stick stops");
+        // Held down: the brake holds (with a trainer, pedalling does not
+        // release it while it is held).
+        let r = pads.read([(e, &pad)]);
+        assert!(r.down && !r.down_pressed, "held");
+        let t = throttle_keys(&crate::bindings::ActiveBindings::default(), &keys(&[]), &r);
+        assert!(t.down_held && !t.down_pressed);
     }
 
     /// Spec 3.2 Q6 (2026-11-19: "yes, the zoom on a d-pad direction"):

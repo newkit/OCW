@@ -1212,8 +1212,8 @@ keys new-signing`.
 | Action | Keyboard | Gamepad |
 |---|---|---|
 | Menu (Resume, Ride, World, Workshop, Navi, Settings, Quit) | Esc | Start / Menu (☰, Options) |
-| Faster: +25 W per press, more while held | ↑ | D-pad up, left stick up or right trigger (RT / R2) |
-| Stop: no power, brake | ↓ | left stick down or left trigger (LT / L2) |
+| Faster: +25 W per press, more while held (with a trainer: ride on after the brake, no extra power) | ↑ | D-pad up, left stick up or right trigger (RT / R2) |
+| Stop: no power, brake (with a trainer: the brake – held, it holds; pedalling rides on) | ↓ | left stick down or left trigger (LT / L2) |
 | Steer (autodrive: move the line; manual: lean into a curve) | ← / → | left stick (left/right) |
 | Autodrive on/off (on at the start) | A | South button (A / ✕) |
 | Wild mode on/off (leave the road; on also switches autodrive off) | W | West button (X / □) |
@@ -1237,6 +1237,16 @@ keys new-signing`.
 
 ← / → only steer; Page Up and Page Down no longer change the power (spec
 3.2.5): the keyboard's power is ↑ / ↓.
+
+**A trainer's power always counts** (spec 3.2 *Power source and the power
+keys*): while a trainer or power meter sends power, the rider rides with
+its power alone – ↑ adds nothing to it, and keyboard power from before
+ends. ↓ is then the brake: it holds the rider while held and stays on
+(*BRAKE (pedal or up: ride on)* in the HUD) until you **pedal – more than
+20 W for a second** – or press ↑. Without a trainer (the virtual trainer,
+or no power device) ↑ / ↓ set the power as before and ↓ brakes until ↑.
+The HUD's status line says which source rides: *power: trainer*, *power:
+virtual + keys* or *power: keys*.
 
 **Input mapping** (spec 3.2.5): every key and gamepad button of the table
 above except the menu (Esc, Enter, the arrows in the menu; Start, A / B in
@@ -2571,8 +2581,10 @@ package is installed only when all its files match the manifest.
 - Trainer control: **SIM** (default; the trainer simulates the road's
   gradient, scaled by `trainer.difficulty`, default 50 %), **ERG** (holds a
   power: `erg.target 200`), or `trainer.mode off`.
-- ↑ adds power on top of any device (25 W per press), ↓ stops (power 0 and
-  brake).
+- ↑ adds power on top of the virtual trainer (25 W per press), ↓ stops
+  (power 0 and brake). With a trainer or power meter its power counts
+  alone: ↓ brakes, pedalling (> 20 W for 1 s) or ↑ rides on (see
+  [Controls](#controls)).
 
 **The ANT+ network key – how to add it** (desktop app on Windows, Linux and
 macOS, and the browser app)
