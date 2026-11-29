@@ -685,9 +685,10 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         wide: matches!(page, Page::ConfirmTrust | Page::ConfirmPatch),
         title: def.title.into(),
         emphasis,
+        // The top page has no status line (user, 2026-11-29): the HUD
+        // shows power, speed, trainer and autodrive.
         status: match (page, world.get_resource::<RideView>(), weather) {
             _ if !trust_status.is_empty() => trust_status,
-            (Page::Top, Some(r), _) => ocw_client::menu::status_line(r),
             // The weather now and who sets it (spec §14 Phase 9, S5).
             (Page::Sub(p), _, Some(w)) if p.is_weather_page() => {
                 ocw_client::menu::weather::status(p, w, menu.focus())
