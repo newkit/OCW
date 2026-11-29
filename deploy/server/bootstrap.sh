@@ -155,6 +155,7 @@ while read -r path fmode owner group flag; do
     /etc/systemd/journald.conf.d/*) echo journald >>"$kit/.changed" ;;
     /etc/systemd/*) echo systemd >>"$kit/.changed" ;;
     /etc/fail2ban/*) echo fail2ban >>"$kit/.changed" ;;
+    /etc/sysctl.d/*) echo sysctl >>"$kit/.changed" ;;
   esac
 done <"$kit/files.list"
 
@@ -268,6 +269,7 @@ if ! skipped services && [ "$mode" != close-old-ports ]; then
   changed() { [ -f "$kit/.changed" ] && grep -qx "$1" "$kit/.changed"; }
   if [ "$plan" = 0 ]; then
     if changed systemd; then systemctl daemon-reload; fi
+    if changed sysctl; then sysctl --system >/dev/null || echo "sysctl --system failed: the limits apply after the next boot" >&2; fi
     if changed journald; then systemctl restart systemd-journald || echo "journald did not restart: its limits apply after the next boot" >&2; fi
     if [ "${OCW_ACME_CHALLENGE:-http}" = dns-netcup ] && ! /usr/local/lib/ocw/ocw-acme ready >/dev/null 2>&1; then
       # No certificate yet: nothing to validate it with, and Caddy stays

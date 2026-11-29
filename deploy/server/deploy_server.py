@@ -32,6 +32,8 @@ tested on the deploy server – binaries come from a build machine.
                                   into worlds/live (the old ones kept as
                                   .prev), --use: the session's world
     rollback-world MACHINE NAME   the .prev of a package back
+    livekit-keys MACHINE          fixed LiveKit keys for voice = "livekit", made
+                                  on the server into secrets.env (never shown)
     session MACHINE               the entry's world, server_args, route and
                                   public_host into config/server.env, restart
     set-secret MACHINE NAME|--from-config
@@ -593,8 +595,11 @@ Wants=network-online.target
 [Service]
 User={svc}
 Group={svc}
+EnvironmentFile=/etc/ocw/site.env
 EnvironmentFile=/etc/ocw/secrets.env
-ExecStart=/bin/sh -c 'LIVEKIT_KEYS="$OCW_LIVEKIT_API_KEY: $OCW_LIVEKIT_API_SECRET" exec {root}/server/current/livekit-server --config /etc/ocw/livekit.yaml'
+# The keys reach livekit-server by its environment (LIVEKIT_KEYS), never
+# on a command line ({LIB}/ocw-livekit).
+ExecStart={LIB}/ocw-livekit
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes
@@ -608,16 +613,20 @@ WantedBy=multi-user.target
     return u
 
 
-LIVEKIT_YAML = """# LiveKit for OCW (machines.toml voice = "livekit"; spec 11.6 Q2). Keys come
-# from /etc/ocw/secrets.env (LIVEKIT_KEYS, set by livekit.service).
-port: 7880
-rtc:
-  tcp_port: 7881
-  udp_port: 7882
-  use_external_ip: true
-logging:
-  level: info
-"""
+def livekit_yaml(d: Deploy) -> str:
+    """The separate LiveKit's config (voice = "livekit"; spec 11.6 Q2 (b)):
+    the bundled one's settings (services/server/src/voice/launcher.rs
+    config_yaml) – the public address for media when public_host is given
+    (else STUN), the LAN address too, no TURN, rooms kept 5 min when empty."""
+    rtc = (('  use_external_ip: false\n  node_ip: "%s"\n' % d.public_host) if d.public_host
+           else "  use_external_ip: true\n")
+    return ("# LiveKit for OCW (machines.toml voice = \"livekit\"; spec 11.6 Q2 (b)), rendered by\n"
+            "# scripts/deploy-server.sh. Keys: OCW_LIVEKIT_API_KEY / _SECRET of /etc/ocw/secrets.env\n"
+            "# (LIVEKIT_KEYS, set by /usr/local/lib/ocw/ocw-livekit). Signalling on 7880 (behind\n"
+            "# Caddy as wss://GAME_DOMAIN through the join endpoint), ICE TCP 7881, media UDP 7882.\n"
+            "port: 7880\nrtc:\n  tcp_port: 7881\n  udp_port: 7882\n" + rtc +
+            "  advertise_internal_ip: true\nturn:\n  enabled: false\nroom:\n  empty_timeout: 300\n"
+            "logging:\n  level: info\n")
 
 
 def other_files(d: Deploy, ssh_ports: list) -> dict:
@@ -640,6 +649,10 @@ def other_files(d: Deploy, ssh_ports: list) -> dict:
         "Unattended-Upgrade::Remove-Unused-Dependencies \"true\";\n"
         % ("true" if reboot else "false",
            ("Unattended-Upgrade::Automatic-Reboot-Time \"%s\";\n" % d.auto_reboot) if reboot else ""))
+    f["/etc/sysctl.d/60-ocw-voice.conf"] = (
+        "# OCW deploy server (spec 11.6): UDP buffers for the voice server's media on\n"
+        "# UDP 7882 (LiveKit warns below 5 MB: \"UDP receive buffer is too small\").\n"
+        "net.core.rmem_max = 5000000\nnet.core.wmem_max = 5000000\n")
     f["/etc/systemd/journald.conf.d/ocw.conf"] = (
         "# OCW deploy server (spec 11.6): the journal keeps at most 1 GB, a month.\n"
         "[Journal]\nSystemMaxUse=1G\nMaxRetentionSec=1month\n")
@@ -693,12 +706,13 @@ def render(d: Deploy, out: Path, old_ports: list | None = None, pubkey: str | No
     if d.acme_challenge == "dns-netcup":
         entries.append(("/etc/ocw/acme.env", ACME_ENV, "0600", "root", "root", True))
     for name in ("ocw-start", "ocw-backup", "ocw-health", "ocw-secret") + (
-            ("ocw-acme",) if d.acme_challenge == "dns-netcup" else ()):
+            ("ocw-acme",) if d.acme_challenge == "dns-netcup" else ()) + (
+            ("ocw-livekit",) if d.voice == "livekit" else ()):
         entries.append(("%s/%s" % (LIB, name), (KIT / name).read_text(encoding="utf-8"), "0755", "root", "root", False))
     for name, text in units(d).items():
         entries.append(("/etc/systemd/system/" + name, text, "0644", "root", "root", False))
     if d.voice == "livekit":
-        entries.append(("/etc/ocw/livekit.yaml", LIVEKIT_YAML, "0644", "root", "root", False))
+        entries.append(("/etc/ocw/livekit.yaml", livekit_yaml(d), "0644", "root", "root", False))
     entries.append(("/etc/caddy/Caddyfile", caddyfile(d), "0644", "root", "root", False))
     for path, text in other_files(d, ssh_ports).items():
         entries.append((path, text, "0440" if path.startswith("/etc/sudoers.d/") else "0644", "root", "root", False))
@@ -1218,6 +1232,26 @@ def cmd_set_secret(d: Deploy, a) -> int:
     return rc
 
 
+# Made on the server: the values stay in shell variables there and reach
+# ocw-secret on stdin (printf is a shell builtin: never a process argument).
+LIVEKIT_KEYS_SNIPPET = (
+    "set -eu; k=OCW$(openssl rand -hex 6); s=$(openssl rand -hex 32); "
+    "printf '%%s\\n' \"$k\" | sudo -n %(lib)s/ocw-secret OCW_LIVEKIT_API_KEY --no-restart; "
+    "printf '%%s\\n' \"$s\" | sudo -n %(lib)s/ocw-secret OCW_LIVEKIT_API_SECRET --no-restart; "
+    "unset k s")
+
+
+def cmd_livekit_keys(d: Deploy, a) -> int:
+    """Fixed keys for the separate LiveKit (voice = "livekit"): a key
+    (OCW + 12 hex digits) and a 64-hex-digit secret, made on the server and
+    stored in /etc/ocw/secrets.env – never printed, never on deb. Nothing
+    is restarted (bootstrap / a restart of livekit and ocw-server uses them)."""
+    usable(d)
+    r = ssh(d, LIVEKIT_KEYS_SNIPPET % {"lib": LIB}, check=False)
+    print(masker(d)((r.stdout + r.stderr).strip()))
+    return r.returncode
+
+
 def cmd_certs(d: Deploy, a) -> int:
     """The DNS challenge's certificate (acme_challenge = "dns-netcup"):
     --staging tries Let's Encrypt's staging CA (nothing installed), else
@@ -1447,6 +1481,7 @@ COMMANDS = {
     "deploy-world": cmd_deploy_world, "rollback-world": cmd_rollback_world, "set-secret": cmd_set_secret,
     "art-sync": cmd_art_sync, "publish-release": cmd_publish_release, "publish-worlds": cmd_publish_worlds,
     "status": cmd_status, "backup": cmd_backup, "certs": cmd_certs, "session": cmd_session,
+    "livekit-keys": cmd_livekit_keys,
 }
 
 

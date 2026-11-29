@@ -267,6 +267,21 @@ class RenderTests(Tmp):
         self.assertIn('Automatic-Reboot "true"', uu)
         self.assertIn('Automatic-Reboot-Time "04:30"', uu)
         self.assertIn('OCW_SSH_OLD_PORTS=""', (out / "site.env").read_text())
+        # Q2 (b): the separate LiveKit gets its keys by its environment from
+        # ocw-livekit (no secret in the unit), the bundled one's settings.
+        unit = (out / "files/etc/systemd/system/livekit.service").read_text()
+        self.assertIn("ExecStart=/usr/local/lib/ocw/ocw-livekit", unit)
+        self.assertNotIn("$OCW_LIVEKIT", unit)
+        self.assertIn("/usr/local/lib/ocw/ocw-livekit", {l.split()[0] for l in lines})
+        y = (out / "files/etc/ocw/livekit.yaml").read_text()
+        for want in ("port: 7880", "tcp_port: 7881", "udp_port: 7882", "use_external_ip: true",
+                     "advertise_internal_ip: true", "empty_timeout: 300"):
+            self.assertIn(want, y)
+        y = ds.livekit_yaml(self.deploy(voice="livekit", public_host="203.0.113.10"))
+        self.assertIn('use_external_ip: false\n  node_ip: "203.0.113.10"', y)
+        # The keys are made on the server: no value in the command sent.
+        self.assertNotIn("echo", ds.LIVEKIT_KEYS_SNIPPET)
+        self.assertIn("--no-restart", ds.LIVEKIT_KEYS_SNIPPET)
 
     def test_render_refuses_a_bad_entry(self):
         with self.assertRaises(ds.ConfigError):
@@ -743,6 +758,37 @@ class ShellTests(Tmp):
         self.assertIn("wss://play.example.test:44433", args)
         i = args.index("--route")
         self.assertEqual(args[i + 1], "Puerto de la Cruz - Teide")
+        # voice = "livekit": the separate LiveKit by the public wss:// URL
+        # (the grants name it for every rider), the keys by the environment.
+        env.update(OCW_VOICE="livekit", OCW_LIVEKIT_API_KEY="OCWkey", OCW_LIVEKIT_API_SECRET="lk-secret-value")
+        r = subprocess.run(["sh", str(HERE / "kit/ocw-start")], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = (self.tmp / "args").read_text().split("\n")
+        i = args.index("--livekit-url")
+        self.assertEqual(args[i + 1], "wss://play.example.test:44433")
+        envs = (self.tmp / "env").read_text()
+        self.assertIn("OCW_LIVEKIT_API_SECRET=lk-secret-value", envs)
+        self.assertNotIn("lk-secret-value", "\n".join(args) + r.stderr)
+
+    def test_livekit_start_keeps_the_keys_off_the_command_line(self):
+        """ocw-livekit: LIVEKIT_KEYS by the environment, every other
+        variable dropped, no key in an argument."""
+        root = self.tmp / "srv"
+        (root / "server/current").mkdir(parents=True)
+        fake = root / "server/current/livekit-server"
+        fake.write_text("#!/bin/sh\nenv > %s/lkenv\nprintf '%%s\\n' \"$@\" > %s/lkargs\n" % (self.tmp, self.tmp))
+        fake.chmod(0o755)
+        env = {"PATH": os.environ["PATH"], "OCW_DATA_ROOT": str(root), "OCW_LIVEKIT_API_KEY": "OCWabc",
+               "OCW_LIVEKIT_API_SECRET": "s3cret-of-the-test", "OTHER": "x"}
+        r = subprocess.run(["sh", str(HERE / "kit/ocw-livekit")], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        envs = (self.tmp / "lkenv").read_text()
+        self.assertIn("LIVEKIT_KEYS=OCWabc: s3cret-of-the-test", envs)
+        for gone in ("OCW_LIVEKIT_API_SECRET", "OCW_DATA_ROOT", "OTHER="):
+            self.assertNotIn(gone, envs)
+        args = (self.tmp / "lkargs").read_text()
+        self.assertEqual(args.split(), ["--config", "/etc/ocw/livekit.yaml"])
+        self.assertNotIn("s3cret", args + r.stderr + r.stdout)
 
 
 if __name__ == "__main__":

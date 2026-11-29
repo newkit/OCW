@@ -167,6 +167,7 @@ CloudDNS in the CCP makes the REST key enough.
 | `deploy-world MACHINE PKG... [--use NAME]` | Sends packages with their manifest and the route files the manifest names to `incoming/`, checks them there, moves them into `worlds/live/` (a replaced file stays as `NAME.prev`); `--use` makes it the session's world (`config/server.env` `OCW_WORLD`) and restarts. |
 | `rollback-world MACHINE NAME` | The `.prev` files of a package back in place, restarts. |
 | `set-secret MACHINE NAME\|--from-config` | Reads a value without echo and writes it into `/etc/ocw/secrets.env` through the root helper `ocw-secret` (only `OCW_ADSB_LOL_KEY`, `OCW_LIVEKIT_API_KEY`, `OCW_LIVEKIT_API_SECRET`); restarts what uses it. `NC_Apikey`, `NC_Apipw`, `NC_CID`, `NC_Apikey_Legacy` (netcup's DNS API) go to `/etc/ocw/acme.env` (root 0600) instead; `--from-config` sends those set in deb's `config/secrets.toml [netcup]`. The value is never on a command line or printed. |
+| `livekit-keys MACHINE` | With `voice = "livekit"`: fixed LiveKit keys made on the server into `/etc/ocw/secrets.env` (never shown); restart `livekit` and `ocw-server` afterwards. |
 | `session MACHINE` | The entry's `world`, `server_args`, `route` and `public_host` into the server's `config/server.env` (the bootstrap writes it only once), then a restart that waits for `/join.json`. |
 | `certs MACHINE [--staging\|--status]` | With `acme_challenge = "dns-netcup"`: the certificate for all the machine's names by the DNS challenge (`ocw-acme`): `--staging` against Let's Encrypt's staging CA (a test, nothing installed), else the real one, installed for Caddy, which starts then; `--status` its state. |
 | `art-sync MACHINE [--art DIR] [--no-pictures] [--no-site] [--dry-run]` | From OCW-ART (`../OCW-ART`, `OCW_ART_DIR`): every zip and video of `build-history/SHA256SUMS` to `www/art/files/`, the built gallery (`build-history/.work/gallery/site/`, `--delete`) to `www/art/site/`, and the day folders' pictures and videos **that are in OCW-ART's Git LFS** (so only what is already public – withheld files never reach LFS; the LFS oid is their SHA-256) to `www/art/pictures/`. |
@@ -278,11 +279,29 @@ days, renewed by the server, and pages learn its hash from `/join.json`.
 
 **Voice:** `voice = "bundled"` (default, as on Fly): the game server starts
 the bundled `livekit-server` (in the bundle, next to `ocw-server`) with fresh
-keys at every start – no secret anywhere. `voice = "livekit"`: a
-`livekit.service` of its own (`/etc/ocw/livekit.yaml`, the keys in
-`secrets.env`), the game server joins it with `--livekit-url
-ws://127.0.0.1:7880` – for when more servers share one voice server (spec
-11.6 Q2).
+keys at every start – no secret anywhere. `voice = "livekit"` (spec 11.6
+Q2 (b), what `ocw` runs): a `livekit.service` of its own with **fixed keys**:
+
+- `scripts/deploy-server.sh livekit-keys MACHINE` makes them **on the server**
+  (`openssl rand`: a key `OCW` + 12 hex digits, a 64-hex-digit secret), kept
+  in shell variables and handed to `ocw-secret` on stdin – never printed,
+  never on a command line, never on deb – into `/etc/ocw/secrets.env`
+  (`OCW_LIVEKIT_API_KEY`, `OCW_LIVEKIT_API_SECRET`). Run it once, then
+  restart `livekit` and `ocw-server` (`ocw-secret --no-restart` leaves that
+  to you, so the game server restarts only once).
+- `/usr/local/lib/ocw/ocw-livekit` starts the bundle's pinned
+  `livekit-server` (1.13.10) with the keys in its environment
+  (`LIVEKIT_KEYS`, every other variable dropped) and `/etc/ocw/livekit.yaml`:
+  signalling TCP 7880, ICE TCP 7881, media UDP 7882, the public address for
+  media (`node_ip` = `public_host`, else STUN), the LAN address too, no TURN,
+  rooms kept 5 min when empty – the bundled one's settings.
+- The game server joins it with `--livekit-url` = the **public** voice URL
+  (`wss://GAME_DOMAIN[:public_https_port]`): an external LiveKit has one URL
+  for every grant, so it must be the one riders from the internet reach;
+  Caddy and the join endpoint pass `/rtc` on to 127.0.0.1:7880 as before.
+- `/etc/sysctl.d/60-ocw-voice.conf` raises the UDP buffers to 5 MB (LiveKit
+  warns below that).
+
 
 ## The art site and the downloads
 

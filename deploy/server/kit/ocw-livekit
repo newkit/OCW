@@ -1,0 +1,24 @@
+#!/bin/sh
+# Starts the separate LiveKit of the OCW deploy server (machines.toml
+# voice = "livekit"; spec 11.6 Q2 (b)): livekit.service runs it as the
+# service user with /etc/ocw/site.env and /etc/ocw/secrets.env. The fixed
+# keys (OCW_LIVEKIT_API_KEY / _SECRET, made on the server by
+# `scripts/deploy-server.sh livekit-keys MACHINE`) reach livekit-server by
+# its environment (LIVEKIT_KEYS), never on a command line; every other
+# variable is dropped. The binary is the pinned one of the server bundle.
+set -eu
+root=${OCW_DATA_ROOT:?OCW_DATA_ROOT missing (/etc/ocw/site.env)}
+bin=$root/server/current/livekit-server
+[ -x "$bin" ] || { echo "no livekit-server in $root/server/current yet: scripts/deploy-server.sh deploy MACHINE" >&2; sleep 30; exit 1; }
+if [ -z "${OCW_LIVEKIT_API_KEY:-}" ] || [ -z "${OCW_LIVEKIT_API_SECRET:-}" ]; then
+  echo "no LiveKit keys in /etc/ocw/secrets.env yet: scripts/deploy-server.sh livekit-keys MACHINE" >&2
+  sleep 30; exit 1
+fi
+# Exported, not passed as `env NAME=VALUE` (that would be a command line);
+# every other variable is unset by name.
+LIVEKIT_KEYS="$OCW_LIVEKIT_API_KEY: $OCW_LIVEKIT_API_SECRET"
+for name in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u); do
+  case "$name" in PATH|HOME|LIVEKIT_KEYS) ;; *) unset "$name" 2>/dev/null || true ;; esac
+done
+export LIVEKIT_KEYS PATH=/usr/bin:/bin
+exec "$bin" --config /etc/ocw/livekit.yaml

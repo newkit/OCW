@@ -62,7 +62,10 @@ done
 voice_args=""
 keep_env='OCW_ADSB_LOL_KEY OCW_LIVE_AIR_OFFLINE'
 if [ "${OCW_VOICE:-bundled}" = livekit ]; then
-  voice_args="--livekit-url ws://127.0.0.1:7880"
+  # The grants name this URL for every rider (an external LiveKit has no
+  # per-rider address): the public wss:// one through Caddy and the join
+  # endpoint (which passes /rtc on to 127.0.0.1:7880), else the local one.
+  voice_args="--livekit-url ${voice_url:-ws://127.0.0.1:7880}"
   keep_env="$keep_env OCW_LIVEKIT_API_KEY OCW_LIVEKIT_API_SECRET"
 fi
 
