@@ -5,7 +5,9 @@
 //! stderr is not a terminal, the log goes to
 //! `~/Library/Logs/OCW/ocw-desktop.log` instead (Console.app lists it under
 //! "Log Reports"); the previous run's log is kept as `ocw-desktop.old.log`.
-//! Everywhere else (Linux, Windows, a terminal) the log stays on stderr.
+//! On Windows the same for a start from Explorer, whose console window the
+//! app closes (`winconsole`): `%LOCALAPPDATA%\OCW\Logs\ocw-desktop.log`.
+//! Everywhere else (Linux, a terminal) the log stays on stderr.
 
 use bevy::log::BoxedFmtLayer;
 use bevy::prelude::*;
@@ -33,7 +35,24 @@ pub fn fmt_layer(_app: &mut App) -> Option<BoxedFmtLayer> {
     ))
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows: the log file when the app closed the console window of a start
+/// from Explorer (`winconsole`): `%LOCALAPPDATA%\OCW\Logs\ocw-desktop.log`;
+/// started from a terminal the log stays on stderr.
+#[cfg(windows)]
+pub fn fmt_layer(_app: &mut App) -> Option<BoxedFmtLayer> {
+    if !crate::winconsole::log_to_file() {
+        return None;
+    }
+    let path = dirs::data_local_dir()?.join("OCW/Logs/ocw-desktop.log");
+    let file = std::sync::Arc::new(open_log(&path).ok()?);
+    Some(Box::new(
+        bevy::log::tracing_subscriber::fmt::Layer::default()
+            .with_ansi(false)
+            .with_writer(file),
+    ))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn fmt_layer(_app: &mut App) -> Option<BoxedFmtLayer> {
     None
 }
@@ -53,7 +72,7 @@ fn bundle_log_path(exe: &std::path::Path, home: &std::path::Path) -> Option<std:
 
 /// Creates the log file (and its directory), keeping the previous one as
 /// `*.old.log`.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

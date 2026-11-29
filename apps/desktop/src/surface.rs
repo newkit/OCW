@@ -129,6 +129,14 @@ pub fn restart_adapter() -> Option<String> {
     RESTART_ADAPTER.lock().ok().and_then(|a| a.clone())
 }
 
+/// Asks `main` to start the app again on `adapter` once it has exited
+/// (the check below; `--relaunch-test adapter` on any platform).
+pub fn request_restart(adapter: String) {
+    if let Ok(mut a) = RESTART_ADAPTER.lock() {
+        *a = Some(adapter);
+    }
+}
+
 pub struct SurfaceGuardPlugin;
 
 impl Plugin for SurfaceGuardPlugin {
@@ -196,9 +204,7 @@ fn check_new_windows(
         match &v {
             Verdict::Restart { adapter } => {
                 error!("restarting on graphics adapter '{adapter}' (WGPU_ADAPTER_NAME)");
-                if let Ok(mut a) = RESTART_ADAPTER.lock() {
-                    *a = Some(adapter.clone());
-                }
+                request_restart(adapter.clone());
             }
             Verdict::Fail { reason } => error!("cannot show the window: {reason}"),
             Verdict::Supported | Verdict::Headless { .. } => {}

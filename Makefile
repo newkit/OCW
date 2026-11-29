@@ -93,7 +93,7 @@ VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 .DEFAULT_GOAL := help
 .PHONY: help test-accounts test-web-account test-web-trust test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
-	test test-unit test-wasm test-web-build test-web test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-web-unicorn test-web-multiplayer test-web-ant test-web-ble test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-livekit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
+	test test-unit test-wasm test-web-build test-web test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-web-unicorn test-web-multiplayer test-web-ant test-web-ble test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-livekit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-relaunch test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado \
 	wasm screenshot screenshot-wayland smoke video video-wayland
 
@@ -523,7 +523,10 @@ test-screenshot: ## Headless smoke test on X11 (Xvfb); writes $(SCREENSHOT)
 test-screenshot-wayland: ## Headless smoke test on Wayland (weston); writes $(SCREENSHOT_WAYLAND)
 	.claude/skills/run-ocw/drive.sh shot-wayland $(SCREENSHOT_WAYLAND)
 
-test-smoke: test-screenshot test-screenshot-wayland ## Both desktop smoke tests (X11 and Wayland)
+test-smoke: test-screenshot test-screenshot-wayland test-relaunch ## Both desktop smoke tests (X11 and Wayland) and the relaunch test
+
+test-relaunch: ## The desktop app stays in the foreground across its restarts (adapter retry, R): same process, exit code, Ctrl+C, no leftover (X11, Xvfb; spec 3.2 *Launch and restart*)
+	scripts/test-relaunch.sh
 
 test-video: ## Record a smooth 6 s test ride (X11, frame capture); writes $(VIDEO)
 	.claude/skills/run-ocw/drive.sh video $(VIDEO)

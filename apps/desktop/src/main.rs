@@ -42,6 +42,7 @@ mod video;
 mod voice;
 mod vr;
 mod weather;
+mod winconsole;
 mod workout;
 mod workshop;
 mod worlds;
@@ -302,6 +303,12 @@ pub struct Args {
     /// the photographer or the drone is in the rider's view (every 3 s).
     #[arg(long, value_name = "DIR", hide = true)]
     pub photo_chase_shots: Option<PathBuf>,
+    /// Test runs (spec 3.2 *Launch and restart*): start N does step N of
+    /// this list one second after the start: `reset`, `adapter` (the
+    /// graphics adapter check's restart) or `exit:CODE`
+    /// (`scripts/test-relaunch.sh`).
+    #[arg(long, value_name = "STEPS", hide = true, value_parser = restart::parse_test_steps)]
+    pub relaunch_test: Option<restart::TestSteps>,
     /// Start the ride in real weather (spec §14 Phase 9, S7: the local
     /// server fetches it for the place and the clock's moment). Default:
     /// the setting `weather.real` (on), except for --screenshot / --capture
@@ -442,12 +449,22 @@ pub fn build_id() -> &'static str {
 }
 
 fn main() -> AppExit {
+    // Windows: a start from Explorer gets no console window (one from a
+    // terminal keeps the terminal's).
+    winconsole::hide_own_console();
     let (argv, defaults) = argsfile::args_os();
     if let Some(msg) = &defaults {
         eprintln!("{msg}");
     }
     let matches = Args::command().get_matches_from(argv);
     let mut args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    if args.relaunch_test.is_some() || restart::launch_index() > 0 {
+        eprintln!(
+            "ocw-desktop: process {}, start {}",
+            std::process::id(),
+            restart::launch_index()
+        );
+    }
     if args.install_udev_rule {
         std::process::exit(ant_access::cli(args.replace_udev_rule));
     }
@@ -627,6 +644,9 @@ fn main() -> AppExit {
         let line = ride::choice::RideChoice::from_args(&args).to_line();
         let msg = ocw_ui::trust::ask(app.world_mut(), request, Some(line), None, false);
         eprintln!("{msg}");
+    }
+    if let Some(steps) = &args.relaunch_test {
+        app.insert_resource(steps.clone());
     }
     let exit = app.run();
     let surface_adapter = surface::restart_adapter();
@@ -900,6 +920,21 @@ mod tests {
         ));
         assert_eq!(a.world.as_deref(), Some("other.ocwpkg"));
         assert_eq!(a.name, "Kiosk");
+    }
+
+    #[test]
+    fn relaunch_test_option_parses() {
+        // Regression: clap's type for the option must be the parser's.
+        let args =
+            Args::try_parse_from(["ocw-desktop", "--relaunch-test", "reset,exit:7"]).unwrap();
+        assert_eq!(
+            args.relaunch_test,
+            Some(restart::TestSteps(vec![
+                restart::TestStep::Reset,
+                restart::TestStep::Exit(7)
+            ]))
+        );
+        assert!(Args::try_parse_from(["ocw-desktop", "--relaunch-test", "fork"]).is_err());
     }
 
     #[test]

@@ -7068,6 +7068,7 @@ dependencies = [
  "tracing",
  "ureq",
  "wgpu",
+ "win32job",
  "winit",
 ]
 
