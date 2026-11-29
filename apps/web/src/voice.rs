@@ -630,7 +630,7 @@ mod tests {
     fn echo_and_settings_commands() {
         let mem = MemoryStore::default();
         let mut a = app(Shared::default(), mem.clone());
-        assert!(run(&mut a, "voice.echo on").contains("echo test on (300 ms)"));
+        assert!(run(&mut a, "voice.echo on").contains("echo test on (2000 ms)"));
         assert!(run(&mut a, "voice.echo delay 500").contains("500 ms"));
         assert!(run(&mut a, "voice.echo").contains("delay 500 ms"));
         assert!(run(&mut a, "voice.echo here").contains("not connected"));

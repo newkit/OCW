@@ -1258,8 +1258,9 @@ fn update_map(
         cache.arrow_shade = Some(shade);
         i.data = Some(rider_arrow(ICON_PX, [255, 120, 30, 255]));
     }
-    // Other riders as dots.
-    let others: Vec<[f32; 2]> = view
+    // Other riders as dots; the own Echo rider's in its cyan (spec 7
+    // *Echo bot*).
+    let others: Vec<([f32; 2], bool)> = view
         .riders
         .iter()
         .filter(|r| !r.is_local)
@@ -1267,20 +1268,28 @@ fn update_map(
             let s = view.track(r.id).sample(r.state.distance);
             let p = s.offset_position(r.state.lateral_offset);
             let sp = nview.to_screen([p[0], p[2]]);
-            nview.inside(sp, 5.0, 9.0).then_some(sp)
+            nview
+                .inside(sp, 5.0, 9.0)
+                .then_some((sp, Some(r.id) == view.echo))
         })
         .take(DOTS)
         .collect();
     let dot = pal.rider_dot;
     let dot_colour = Color::srgb_u8(dot[0], dot[1], dot[2]);
+    let echo_colour = Color::srgb_u8(
+        (ocw_core::ECHO_CYAN.0 >> 16) as u8,
+        (ocw_core::ECHO_CYAN.0 >> 8) as u8,
+        ocw_core::ECHO_CYAN.0 as u8,
+    );
     for (Dot(i), mut node, mut bg) in &mut parts.p1() {
         match others.get(*i) {
-            Some(s) => {
+            Some((s, echo)) => {
                 node.display = Display::Flex;
                 node.left = px(s[0] - 5.0);
                 node.top = px(s[1] - 5.0);
-                if bg.0 != dot_colour {
-                    bg.0 = dot_colour;
+                let c = if *echo { echo_colour } else { dot_colour };
+                if bg.0 != c {
+                    bg.0 = c;
                 }
             }
             None => {

@@ -18,6 +18,9 @@ use ocw_voice::spatial::{Peer, SpatialConfig};
 use ocw_voice::{EchoStatus, MuteState, Switch, VoiceController, VoiceSettings};
 
 const ECHO: RiderId = RiderId(9);
+/// The rig's delay (the default is 2 s, [`DEFAULT_DELAY_MS`]): short, so the
+/// runs stay short.
+const RIG_DELAY_MS: u32 = 300;
 const SR: f64 = VOICE_RATE as f64;
 
 struct Rig {
@@ -41,6 +44,7 @@ impl Rig {
         c.new_session(false);
         c.set_echo(true);
         c.set_echo_rider(Some(ECHO));
+        c.set_echo_delay(RIG_DELAY_MS);
         Self {
             c,
             b,
@@ -110,9 +114,8 @@ fn near_the_echo_rider_the_tone_comes_back_delayed_and_placed() {
     let (left, right) = (r.left(), r.right());
     let onset = first_loud(&right).expect("the echo is heard");
     let input_onset = first_loud(&(0..r.t).map(&mic).collect::<Vec<_>>()).unwrap();
-    // Sample-exact: the default 300 ms after the input.
-    assert_eq!(onset - input_onset, delay_samples(DEFAULT_DELAY_MS));
-    assert_eq!(DEFAULT_DELAY_MS, 300);
+    // Sample-exact: the rig's 300 ms after the input.
+    assert_eq!(onset - input_onset, delay_samples(RIG_DELAY_MS));
     // Level and pan: the spatial placement of a rider at that spot.
     let pl = SpatialConfig::echo().place(&Peer {
         rider: ECHO,
@@ -194,6 +197,8 @@ fn mute_switches_silence_the_echo() {
 #[test]
 fn no_drift_and_no_growing_buffers_over_minutes() {
     let mut r = Rig::new();
+    // The rig's delay reaches the loop with the first step.
+    r.step(5.0, 0.0, &|_| 0.0);
     let cap = r.b.lock().unwrap().echo().line().capacity();
     let mic = sine(250.0, 0.3);
     for _ in 0..3 * 60 * 100 {
@@ -211,7 +216,7 @@ fn no_drift_and_no_growing_buffers_over_minutes() {
     // Still exactly 300 ms behind after 3 minutes: the last output sample
     // is the input of 14 400 samples before.
     let last = r.out[r.out.len() - 2];
-    let want = mic(r.t - 1 - delay_samples(DEFAULT_DELAY_MS));
+    let want = mic(r.t - 1 - delay_samples(RIG_DELAY_MS));
     assert!(
         (last - want * pan_gains(0.0).0).abs() < 1e-3,
         "{last} vs {want}"
@@ -229,6 +234,27 @@ fn the_delay_can_be_changed() {
     let onset = first_loud(&r.left()).unwrap();
     let input_onset = first_loud(&(0..r.t).map(&mic).collect::<Vec<_>>()).unwrap();
     assert_eq!(onset - input_onset, 48_000);
+}
+
+/// The default delay is 2 s (user, 2026-11-29): a burst comes back exactly
+/// 96 000 samples later.
+#[test]
+fn the_default_echo_comes_back_after_two_seconds() {
+    let mut r = Rig::new();
+    r.c.set_echo_delay(DEFAULT_DELAY_MS);
+    assert_eq!(r.c.echo_delay_ms(), 2000);
+    let mic = burst(0.2, 0.4);
+    r.run(3.0, 2.0, 0.0, &mic);
+    let onset = first_loud(&r.left()).unwrap();
+    let input_onset = first_loud(&(0..r.t).map(&mic).collect::<Vec<_>>()).unwrap();
+    assert_eq!(onset - input_onset, 96_000);
+    // A fresh controller starts with it.
+    let c = VoiceController::new(
+        Box::new(Arc::new(Mutex::new(LoopbackBackend::new()))),
+        VoiceSettings::default(),
+        MuteState::default(),
+    );
+    assert_eq!(c.echo_delay_ms(), DEFAULT_DELAY_MS);
 }
 
 /// A synthetic voice: a buzzing pitch (110–150 Hz) through two formants,

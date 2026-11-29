@@ -54,16 +54,53 @@ enum Control {
     /// Server-side test rider with a gently varying power around
     /// `base_power_w` (`steady`: exactly that power, for comparisons).
     Bot { base_power_w: f64, steady: bool },
-    /// The echo test's rider (spec §7 *Echo bot*): stands still where it
-    /// was put, out of the physics, drafting, events and standings.
+    /// The echo test's rider (spec 7 *Echo bot*): one per rider who turned
+    /// the echo test on ([`Rider::echo_of`]), riding beside its owner
+    /// ([`Session::place_echo`]), out of the physics, drafting, collisions,
+    /// events and standings.
     Echo,
 }
 
-/// How far ahead of the asker the Echo rider is put (m).
-pub const ECHO_AHEAD_M: f64 = 20.0;
-/// The Echo rider stands this far right of the road's centre (m; less on
-/// narrow roads), so riders pass it on its left.
-pub const ECHO_LATERAL_M: f64 = 1.5;
+/// How far behind its owner an Echo rider rides (m, front wheel to front
+/// wheel; spec 7 *Echo bot*): beside, a little back, so it never blocks.
+pub const ECHO_BEHIND_M: f64 = 1.0;
+/// How far an Echo rider rides from its owner across the road (m): on the
+/// overtaking side (towards the road's centre), else on the other.
+pub const ECHO_SIDE_M: f64 = 1.5;
+/// Where the road is too narrow to ride [`ECHO_MIN_SIDE_M`] beside, the
+/// Echo rider rides this far behind instead (m), still in voice range.
+pub const ECHO_BEHIND_NARROW_M: f64 = 3.0;
+/// The least sideways gap for riding beside (m).
+pub const ECHO_MIN_SIDE_M: f64 = 1.0;
+
+/// Where an owner's Echo rider rides (spec 7 *Echo bot*): (metres behind
+/// the owner, lateral offset) for an owner at `owner_lateral` on a road
+/// `width_m` wide – [`ECHO_SIDE_M`] to the overtaking side, the other
+/// side if that is off the road, and on a road too narrow for either
+/// [`ECHO_BEHIND_NARROW_M`] behind on the roomier side.
+pub fn echo_place(owner_lateral: f64, width_m: f64, overtake_left: bool) -> (f64, f64) {
+    let limit = physics::lateral_limit(width_m);
+    let toward = if overtake_left { -1.0 } else { 1.0 };
+    let first = owner_lateral + toward * ECHO_SIDE_M;
+    let other = owner_lateral - toward * ECHO_SIDE_M;
+    for side in [first, other] {
+        if side.abs() <= limit {
+            return (ECHO_BEHIND_M, side);
+        }
+    }
+    let a = first.clamp(-limit, limit);
+    let b = other.clamp(-limit, limit);
+    let side = if (a - owner_lateral).abs() >= (b - owner_lateral).abs() {
+        a
+    } else {
+        b
+    };
+    if (side - owner_lateral).abs() >= ECHO_MIN_SIDE_M {
+        (ECHO_BEHIND_M, side)
+    } else {
+        (ECHO_BEHIND_NARROW_M, side)
+    }
+}
 
 #[derive(Debug, Clone)]
 struct Rider {
@@ -89,6 +126,9 @@ struct Rider {
     input: RiderInput,
     last_input_seq: u32,
     control: Control,
+    /// An Echo rider's owner (spec 7 *Echo bot*): the rider it rides
+    /// beside and echoes; `None` for everyone else.
+    echo_of: Option<RiderId>,
     /// How the rider steers (autodrive in their lane until a client says
     /// otherwise; bots always) and whether they are in wild mode.
     /// Autodrive's value is the offset from the riding line (spec 5.2.1
@@ -856,6 +896,7 @@ impl Session {
                 input: RiderInput::default(),
                 last_input_seq: 0,
                 control,
+                echo_of: None,
                 steering: steer,
                 line_m: line,
                 wild: false,
@@ -1114,91 +1155,136 @@ impl Session {
         }
     }
 
+    /// Takes a rider off the road – and its Echo rider with it (spec 7
+    /// *Echo bot*).
     pub fn remove_rider(&mut self, id: RiderId) -> bool {
+        self.remove_echo(id);
         self.riders.remove(&id).is_some()
     }
 
-    /// The session's Echo rider (spec §7 *Echo bot*), if one is on the road.
-    pub fn echo_rider(&self) -> Option<RiderId> {
+    /// The Echo rider of `owner` (spec 7 *Echo bot*), if it has one.
+    pub fn echo_of(&self, owner: RiderId) -> Option<RiderId> {
         self.riders
             .iter()
-            .find(|(_, r)| r.control == Control::Echo)
+            .find(|(_, r)| r.control == Control::Echo && r.echo_of == Some(owner))
             .map(|(id, _)| *id)
     }
 
-    /// Puts the Echo rider on the road (there is at most one): standing
-    /// [`ECHO_AHEAD_M`] ahead of `near` on their track (in free ride on
-    /// their path, which it gets a copy of), [`ECHO_LATERAL_M`] right of
-    /// the centre; without `near` (or an unknown rider) at the start, or
-    /// where it already is. Returns its id.
-    pub fn place_echo(&mut self, name: &str, near: Option<RiderId>) -> RiderId {
-        let id = match self.echo_rider() {
-            Some(id) => id,
-            None => {
-                let id = self.insert(name.into(), RiderProfile::default(), Control::Echo);
-                let start = self.riders[&id].state.distance;
-                self.stand_echo(id, None, start);
-                id
-            }
-        };
-        let Some(asker) = near.and_then(|n| self.riders.get(&n)) else {
-            return id;
-        };
-        let distance = asker.state.distance + ECHO_AHEAD_M;
-        let path = asker.path.clone();
-        self.stand_echo(id, path, distance);
-        id
+    /// Whose Echo rider `id` is (`None`: not an Echo rider).
+    pub fn echo_owner(&self, id: RiderId) -> Option<RiderId> {
+        self.riders
+            .get(&id)
+            .filter(|r| r.control == Control::Echo)
+            .and_then(|r| r.echo_of)
     }
 
-    /// Stands the Echo rider at `distance` (on `path` in free ride).
-    fn stand_echo(&mut self, id: RiderId, path: Option<RidePath>, distance: f64) {
-        let finish = self.route.finish();
-        let route_width = self.route.road_width_m();
-        let Some(r) = self.riders.get_mut(&id) else {
-            return;
-        };
-        let (distance, width) = match path {
-            Some(mut p) => {
-                p.extend(distance, &mut |j| j.default);
-                let w = p.road_width_at(distance);
-                r.path = Some(p);
-                r.path_reset = true;
-                r.path_changed = None;
-                (distance, w)
-            }
-            None if r.path.is_some() => {
-                let w = r
-                    .path
-                    .as_ref()
-                    .map_or(route_width, |p| p.road_width_at(distance));
-                (distance, w)
-            }
-            None => (
-                finish.map_or(distance, |end| distance.min(end)),
-                route_width,
-            ),
-        };
-        let lateral = ECHO_LATERAL_M.min((physics::lateral_limit(width) - 0.3).max(0.0));
-        r.state = RiderState {
-            distance,
-            lateral_offset: lateral,
-            ..Default::default()
-        };
-        // It stands where it is: autodrive's offset from the line there.
-        let line = match &r.path {
-            Some(p) => ride::line(p, distance),
-            None => ride::line(&self.route, distance),
-        };
-        r.line_m = line;
-        r.steering = Steering::Auto(lateral - line);
-        r.input = RiderInput::default();
+    /// Every Echo rider with its owner: (echo, owner).
+    pub fn echoes(&self) -> Vec<(RiderId, RiderId)> {
+        self.riders
+            .iter()
+            .filter(|(_, r)| r.control == Control::Echo)
+            .filter_map(|(id, r)| Some((*id, r.echo_of?)))
+            .collect()
     }
 
-    /// Takes the Echo rider off the road; whether there was one.
-    pub fn remove_echo(&mut self) -> bool {
-        match self.echo_rider() {
-            Some(id) => self.remove_rider(id),
+    /// Puts `owner`'s Echo rider on the road (one per owner; spec 7 *Echo
+    /// bot*): it rides beside its owner ([`echo_place`]) from now on, with
+    /// the fixed Echo look ([`RiderLook::echo`]). Asked again it stays.
+    /// Returns its id; `None` for an unknown owner or an Echo rider.
+    pub fn place_echo(&mut self, name: &str, owner: RiderId) -> Option<RiderId> {
+        let o = self.riders.get(&owner)?;
+        if o.control == Control::Echo {
+            return None;
+        }
+        if let Some(id) = self.echo_of(owner) {
+            return Some(id);
+        }
+        let id = self.insert(name.into(), RiderProfile::default(), Control::Echo);
+        let r = self.riders.get_mut(&id).expect("just inserted");
+        r.echo_of = Some(owner);
+        // Set directly: the look is no build change anyone is told of.
+        r.look = RiderLook::echo();
+        r.solid = false;
+        r.path = None;
+        r.path_reset = false;
+        self.follow_echoes();
+        Some(id)
+    }
+
+    /// Takes `owner`'s Echo rider off the road; whether there was one.
+    pub fn remove_echo(&mut self, owner: RiderId) -> bool {
+        match self.echo_of(owner) {
+            Some(id) => self.riders.remove(&id).is_some(),
             None => false,
+        }
+    }
+
+    /// Every Echo rider rides beside its owner (spec 7 *Echo bot*): the
+    /// owner's state [`echo_place`] behind and beside, its speed, heading
+    /// and pedalling, on a copy of its free-ride path (copied again when
+    /// the owner's changes). So it follows a teleport or a restart at once
+    /// and stops when the owner stops. An owner off the road or flying
+    /// leaves it waiting where it is.
+    fn follow_echoes(&mut self) {
+        let overtake_left = self.overtake_left();
+        for (echo, owner) in self.echoes() {
+            let Some(o) = self.riders.get(&owner) else {
+                continue;
+            };
+            if o.off_road.is_some() || o.god.is_some() {
+                if let Some(e) = self.riders.get_mut(&echo) {
+                    e.state.speed = 0.0;
+                }
+                continue;
+            }
+            let state = o.state;
+            let restarts = o.restarts;
+            let power = o.input.power_w;
+            let cadence = o.input.cadence_rpm;
+            let width = match &o.path {
+                Some(p) => p.road_width_at(state.distance),
+                None => self.route.road_width_at(state.distance),
+            };
+            let (behind, lateral) = echo_place(state.lateral_offset, width, overtake_left);
+            let reset = o.path.is_some() && o.path_reset;
+            let changed = o.path_changed;
+            let path = o.path.clone();
+            let distance = (state.distance - behind).max(0.0);
+            let line = match &path {
+                Some(p) => ride::line(p, distance),
+                None => ride::line(&self.route, distance),
+            };
+            let Some(e) = self.riders.get_mut(&echo) else {
+                continue;
+            };
+            match path {
+                Some(p) => {
+                    if reset || e.path.is_none() {
+                        e.path_reset = true;
+                        e.path_changed = None;
+                        e.path = Some(p);
+                    } else if let Some(i) = changed {
+                        e.path_changed = Some(e.path_changed.map_or(i, |c| c.min(i)));
+                        e.path = Some(p);
+                    }
+                }
+                None => e.path = None,
+            }
+            e.state = RiderState {
+                distance,
+                lateral_offset: lateral,
+                ..state
+            };
+            e.line_m = line;
+            // A restart of the owner is one of its Echo rider too: the
+            // clients draw both at the start at once (spec 6.1).
+            e.restarts = restarts;
+            e.steering = Steering::Auto(lateral - line);
+            e.input = RiderInput {
+                power_w: power,
+                cadence_rpm: cadence,
+                ..RiderInput::default()
+            };
         }
     }
 
@@ -1654,8 +1740,7 @@ impl Session {
         for (id, rider) in &mut self.riders {
             let d = rider.state.distance;
             if rider.control == Control::Echo {
-                // The Echo rider stands where it was put.
-                rider.state.speed = 0.0;
+                // The Echo rider follows its owner after the loop.
                 continue;
             }
             if rider.god.is_some() {
@@ -2078,6 +2163,8 @@ impl Session {
                 r.off_road = Some(crate::offroad::normalize(&mut r.state, &t));
             }
         }
+        // The Echo riders beside their owners, where the step left them.
+        self.follow_echoes();
         if let Some(ev) = &mut self.event {
             let progress: Vec<Progress> = before
                 .iter()
@@ -3060,32 +3147,64 @@ mod tests {
         }
     }
 
-    /// The echo test's rider (spec §7 *Echo bot*): stands ahead of the
-    /// asker, takes no start slot, is no bot, in no event or standings.
+    /// The echo test's rider (spec 7 *Echo bot*): one per owner, beside
+    /// its owner, no start slot, no bot, in no event or standings, gone
+    /// with its owner.
     #[test]
-    fn the_echo_rider_stands_apart() {
+    fn an_echo_rider_rides_beside_its_owner() {
         let mut s = Session::new(Route::test_loop()).with_start(100.0);
         let bot = s.add_bot("bot", 200.0);
         let me = s.add_rider("me", RiderProfile::default());
-        pedal(&mut s, me, 200.0);
-        steps(&mut s, 5.0);
-        assert_eq!(s.echo_rider(), None);
-        let echo = s.place_echo("Echo", Some(me));
-        assert_eq!(s.echo_rider(), Some(echo));
-        let at = s.rider_state(me).unwrap().distance;
-        let st = s.rider_state(echo).unwrap();
-        assert!((st.distance - (at + ECHO_AHEAD_M)).abs() < 1e-9);
-        assert_eq!(st.lateral_offset, ECHO_LATERAL_M);
-        // It stands; the others ride on.
-        steps(&mut s, 5.0);
-        assert_eq!(s.rider_state(echo).unwrap().distance, st.distance);
-        assert_eq!(s.rider_state(echo).unwrap().speed, 0.0);
+        let other = s.add_rider("other", RiderProfile::default());
+        assert_eq!(s.echo_of(me), None);
+        let echo = s.place_echo("Echo", me).expect("placed");
+        assert_eq!(s.echo_of(me), Some(echo));
+        assert_eq!(s.echo_of(other), None, "only its owner has one");
+        assert_eq!(s.echo_owner(echo), Some(me));
+        assert_eq!(s.echoes(), vec![(echo, me)]);
+        assert_eq!(s.place_echo("Echo", me), Some(echo), "one per owner");
+        assert_eq!(s.place_echo("Echo", echo), None, "no echo of an echo");
+        assert_eq!(s.look(echo), Some(RiderLook::echo()));
+        assert!(s.take_build_changes().iter().all(|id| *id != echo));
+        pedal(&mut s, me, 250.0);
+        // Over a ride: always beside, at the owner's speed.
+        let mut worst: f64 = 0.0;
+        for _ in 0..(60 * 50) {
+            s.step();
+            let o = s.rider_state(me).unwrap();
+            let e = s.rider_state(echo).unwrap();
+            let along = o.distance - e.distance;
+            let across = e.lateral_offset - o.lateral_offset;
+            assert!((0.5..=3.5).contains(&along), "{along} m behind");
+            assert!(across.abs() >= 0.9 || along >= 2.5, "{across} m beside");
+            assert!((e.speed - o.speed).abs() < 1e-9);
+            worst = worst.max(along.hypot(across));
+        }
+        assert!(worst < 4.0, "within voice range: {worst} m");
+        assert!(s.rider_state(me).unwrap().speed > 5.0);
         assert_eq!(s.bots(), vec![bot], "not a bot");
-        // Placed again ("here"): the same rider, moved.
-        let at = s.rider_state(me).unwrap().distance;
-        assert_eq!(s.place_echo("Echo", Some(me)), echo);
-        assert!((s.rider_state(echo).unwrap().distance - (at + ECHO_AHEAD_M)).abs() < 1e-9);
-        // A new bot still gets its own slot in the formation.
+        // A teleport: it is beside at once.
+        s.teleport(me, 900.0).unwrap();
+        s.step();
+        let o = s.rider_state(me).unwrap();
+        let e = s.rider_state(echo).unwrap();
+        assert!(
+            (o.distance - e.distance - ECHO_BEHIND_M).abs() < 1e-6,
+            "{o:?} {e:?}"
+        );
+        // The owner stops: so does it.
+        s.apply_input(
+            me,
+            2,
+            RiderInput {
+                power_w: 0.0,
+                brake: true,
+                ..Default::default()
+            },
+        );
+        steps(&mut s, 8.0);
+        assert_eq!(s.rider_state(me).unwrap().speed, 0.0);
+        assert_eq!(s.rider_state(echo).unwrap().speed, 0.0);
         let ev = s
             .start_event(EventSpec::Race {
                 laps: None,
@@ -3093,23 +3212,61 @@ mod tests {
             })
             .unwrap();
         assert!(ev.entrants.iter().all(|e| e.id != echo), "not an entrant");
-        assert_eq!(ev.entrants.len(), 2);
+        assert_eq!(ev.entrants.len(), 3);
         assert!(s.event_standings().iter().all(|r| r.id != echo));
-        assert!(s.remove_echo());
-        assert!(!s.remove_echo());
-        assert_eq!(s.echo_rider(), None);
+        assert!(s.remove_echo(me));
+        assert!(!s.remove_echo(me));
+        assert_eq!(s.echo_of(me), None);
+        // The owner leaves: its Echo rider goes with it.
+        let echo = s.place_echo("Echo", me).unwrap();
+        assert!(s.remove_rider(me));
+        assert!(s.rider_state(echo).is_none());
+        assert!(s.echoes().is_empty());
+    }
+
+    /// Where it rides: the overtaking side, the other side on the road's
+    /// edge, further back where the road is too narrow.
+    #[test]
+    fn the_echo_place_keeps_to_the_road() {
+        // Right-hand traffic, a rider on the line of a 7 m road.
+        assert_eq!(
+            echo_place(1.75, 7.0, true),
+            (ECHO_BEHIND_M, 1.75 - ECHO_SIDE_M)
+        );
+        // Left-hand traffic mirrors it.
+        assert_eq!(
+            echo_place(-1.75, 7.0, false),
+            (ECHO_BEHIND_M, -1.75 + ECHO_SIDE_M)
+        );
+        // On the left edge: the other side.
+        let limit = physics::lateral_limit(4.0);
+        let (b, l) = echo_place(-limit + 0.2, 4.0, true);
+        assert_eq!(b, ECHO_BEHIND_M);
+        assert!((l - (-limit + 0.2 + ECHO_SIDE_M)).abs() < 1e-9);
+        // A 2 m path: no room beside, so behind.
+        let (b, l) = echo_place(0.0, 2.0, true);
+        assert_eq!(b, ECHO_BEHIND_NARROW_M);
+        assert!(l.abs() <= physics::lateral_limit(2.0));
     }
 
     #[test]
     fn the_echo_rider_takes_no_start_slot() {
         let mut s = Session::new(Route::test_loop()).with_start(100.0);
-        let echo = s.place_echo("Echo", None);
+        let me = s.add_rider("me", RiderProfile::default());
+        let mine = s.rider_state(me).unwrap();
+        s.place_echo("Echo", me).unwrap();
         let b = s.add_bot("b", 100.0);
-        // The bot gets the first bot slot, as without the Echo rider.
+        let alone = {
+            let mut t = Session::new(Route::test_loop()).with_start(100.0);
+            t.add_rider("me", RiderProfile::default());
+            let b = t.add_bot("b", 100.0);
+            t.rider_state(b).unwrap()
+        };
+        // The bot gets the slot it gets without the Echo rider.
         let st = s.rider_state(b).unwrap();
-        assert_eq!(st.distance, 100.0);
-        assert!((st.lateral_offset - 0.2).abs() < 1e-9, "{st:?}");
-        assert_eq!(s.rider_state(echo).unwrap().lateral_offset, ECHO_LATERAL_M);
+        assert_eq!(st.distance, alone.distance);
+        assert_eq!(st.lateral_offset, alone.lateral_offset);
+        assert_eq!(s.rider_state(me).unwrap(), mine);
     }
 
     #[test]
@@ -3119,22 +3276,28 @@ mod tests {
         pedal(&mut s, me, 250.0);
         steps(&mut s, 10.0);
         s.take_path_changes();
-        let echo = s.place_echo("Echo", Some(me));
-        let d = s.rider_state(echo).unwrap().distance;
-        let p = s.path(echo).expect("its own copy of the path");
-        let mine = s.path(me).unwrap();
-        let a = p.sample(d).position;
-        let b = mine.sample(d).position;
-        assert!(
-            (a[0] - b[0]).hypot(a[2] - b[2]) < 1e-6,
-            "on the asker's road ahead"
-        );
+        let echo = s.place_echo("Echo", me).unwrap();
         // The clients learn its path.
         assert!(
             s.take_path_changes()
                 .iter()
                 .any(|c| c.rider == echo && c.reset)
         );
+        for _ in 0..(90 * 50) {
+            s.step();
+            let d = s.rider_state(echo).unwrap().distance;
+            let p = s.path(echo).expect("its own copy of the path");
+            let mine = s.path(me).unwrap();
+            let a = p.sample(d).position;
+            let b = mine.sample(d).position;
+            assert!(
+                (a[0] - b[0]).hypot(a[2] - b[2]) < 1e-6,
+                "on the owner's road"
+            );
+            let o = s.rider_state(me).unwrap();
+            assert!(o.distance - d <= ECHO_BEHIND_NARROW_M + 1e-6);
+            let _ = s.take_path_changes();
+        }
     }
 
     #[test]

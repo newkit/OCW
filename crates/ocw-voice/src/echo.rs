@@ -21,16 +21,19 @@ use std::sync::{Arc, Mutex};
 use crate::backend::{BackendCommand, BackendEvent, Levels, VoiceBackend};
 use crate::mix::{FRAME_SAMPLES, Meter, Mixer, VOICE_RATE, to_i16};
 
-/// The echo's delay unless set otherwise: long enough to hear the echo
-/// apart from the own voice (a "couple of ms" would sound like a comb
-/// filter, not an echo), short enough for a quick check.
-pub const DEFAULT_DELAY_MS: u32 = 300;
+/// The echo's delay unless set otherwise: 2 s (user, 2026-11-29: "make the
+/// default delay for echo bot 2 seconds") – a whole short phrase comes
+/// back after it is spoken, clearly apart from the own voice (a "couple
+/// of ms" would sound like a comb filter, not an echo); 20 ms – 3 s
+/// (`audio.echo_delay_ms`).
+pub const DEFAULT_DELAY_MS: u32 = 2000;
 pub const MIN_DELAY_MS: u32 = 20;
 pub const MAX_DELAY_MS: u32 = 3000;
 /// The mixer voice of the local loopback.
 pub const ECHO_IDENTITY: &str = "echo";
-/// The Echo rider's display name.
-pub const ECHO_NAME: &str = "Echo";
+/// The Echo rider's display name (the game server's
+/// `ocw_server::ECHO_NAME`).
+pub const ECHO_NAME: &str = "Echo (voice test)";
 
 /// Samples of `ms` milliseconds at [`VOICE_RATE`].
 pub fn delay_samples(ms: u32) -> usize {
@@ -384,7 +387,8 @@ mod tests {
 
     #[test]
     fn delay_is_sample_exact_and_bounded() {
-        let d = delay_samples(DEFAULT_DELAY_MS);
+        assert_eq!(delay_samples(DEFAULT_DELAY_MS), 96_000, "2 s at 48 kHz");
+        let d = delay_samples(300);
         assert_eq!(d, 14_400, "300 ms at 48 kHz");
         let mut line = DelayLine::new(d);
         let cap = line.capacity();

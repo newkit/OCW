@@ -25,6 +25,9 @@ pub struct Entry {
     pub down: bool,
     /// The damage dot (12F): amber or red; `None` when fine or damage off.
     pub dot: Option<Status>,
+    /// The own Echo rider (spec 7 *Echo bot*): marked with its speaker,
+    /// "voice test", and not counted as a rider.
+    pub echo: bool,
 }
 
 /// One row of the list.
@@ -38,6 +41,8 @@ pub struct Row {
     pub detail: String,
     pub flying: bool,
     pub dot: Option<Status>,
+    /// The own Echo rider (its speaker before the label).
+    pub echo: bool,
 }
 
 fn metres(m: f64) -> String {
@@ -73,7 +78,9 @@ pub fn rows(entries: &[Entry], free: bool) -> Vec<Row> {
     let mut out = Vec::new();
     let mut push = |e: &Entry, place: String| {
         let mut detail = place;
-        if e.flying {
+        if e.echo {
+            detail = format!("voice test, {detail}");
+        } else if e.flying {
             detail = format!("flying, {detail}");
         } else if e.down {
             detail = format!("down, {detail}");
@@ -88,6 +95,7 @@ pub fn rows(entries: &[Entry], free: bool) -> Vec<Row> {
             detail,
             flying: e.flying,
             dot: e.dot,
+            echo: e.echo,
         });
     };
     if let Some(m) = me {
@@ -130,25 +138,27 @@ pub fn entries(view: &ocw_render::RideView, dot: impl Fn(RiderId) -> Option<Stat
                 flying: unicorn.is_some(),
                 down: r.crash.is_some(),
                 dot: dot(r.id),
+                echo: Some(r.id) == view.echo,
             }
         })
         .collect()
 }
 
-/// The list's heading: "5 riders, 1 flying, 1 hurt".
+/// The list's heading: "5 riders, 1 flying, 1 hurt" (the own Echo rider
+/// is no rider: "+ your Echo").
 pub fn summary(rows: &[Row]) -> String {
     let flying = rows.iter().filter(|r| r.flying).count();
     let hurt = rows.iter().filter(|r| r.dot.is_some()).count();
-    let mut s = format!(
-        "{} rider{}",
-        rows.len(),
-        if rows.len() == 1 { "" } else { "s" }
-    );
+    let riders = rows.iter().filter(|r| !r.echo).count();
+    let mut s = format!("{} rider{}", riders, if riders == 1 { "" } else { "s" });
     if flying > 0 {
         s.push_str(&format!(", {flying} flying"));
     }
     if hurt > 0 {
         s.push_str(&format!(", {hurt} damaged"));
+    }
+    if rows.iter().any(|r| r.echo) {
+        s.push_str(" + your Echo");
     }
     s
 }
@@ -180,6 +190,7 @@ impl RiderListInfo {
         let r = self.rows.get(i)?;
         Some(ocw_render::menu::RowMark {
             unicorn: r.flying,
+            echo: r.echo,
             dot: r.dot.map(|s| (s.icon().to_owned(), s.rgb())),
         })
     }
@@ -204,6 +215,7 @@ mod tests {
             flying: false,
             down: false,
             dot: None,
+            echo: false,
         }
     }
 
@@ -285,6 +297,7 @@ mod tests {
                     detail: "km 1.2".into(),
                     flying: false,
                     dot: None,
+                    echo: false,
                 },
                 Row {
                     id: RiderId(2),
@@ -292,6 +305,7 @@ mod tests {
                     detail: "flying, 40 m ahead".into(),
                     flying: true,
                     dot: Some(Status::Critical),
+                    echo: false,
                 },
             ],
         };
@@ -305,5 +319,26 @@ mod tests {
         assert_eq!(m.dot, Some(("■".into(), Status::Critical.rgb())));
         assert_eq!(info.mark(2), None);
         assert_eq!(info.summary(), "2 riders, 1 flying, 1 damaged");
+    }
+
+    /// The own Echo rider (spec 7 *Echo bot*): "voice test", its speaker
+    /// mark, not counted as a rider.
+    #[test]
+    fn the_echo_rider_is_marked_and_not_counted() {
+        let me = Entry {
+            is_local: true,
+            ..entry(1, "Nils", 1_000.0)
+        };
+        let echo = Entry {
+            echo: true,
+            ..entry(9, "Echo (voice test)", 999.0)
+        };
+        let r = rows(&[me, echo], false);
+        assert_eq!(r[1].detail, "voice test, 1 m behind");
+        assert!(r[1].echo && !r[0].echo);
+        assert_eq!(summary(&r), "1 rider + your Echo");
+        let info = RiderListInfo { rows: r };
+        assert!(info.mark(1).unwrap().echo);
+        assert!(!info.mark(0).unwrap().echo);
     }
 }

@@ -18,8 +18,10 @@ kill_timeout = "10s"
   # The world the session rides (on the volume) and more server options
   # (`ocw-server --help`): `--bots N` server bots riding the roads at
   # different strengths (85 – 280 W, BOT_POWERS_W; the server's default is
-  # 10, so 0 must be given explicitly), `--echo-bot` the Echo rider for the
-  # voice echo test. No bots for now (the user, 2026-11-29: "remove the bots
+  # 10, so 0 must be given explicitly), `--echo-bot` allows echo bots for
+  # the voice echo test (on by default since v7.36: each rider whose echo
+  # test is on gets an own Echo rider beside them; `--echo-bot false`: off).
+  # No bots for now (the user, 2026-11-29: "remove the bots
   # for now"; with 10 bots, image main-d081862c ran out of memory after
   # 2.5 h). Was: "--bots 10 --echo-bot".
   # Liechtenstein on the route Vaduz – Malbun (the user, 2026-11-29: "a ride
@@ -30,7 +32,7 @@ kill_timeout = "10s"
   #
   # Where everyone starts (spec 6.1 *One start place on a server*): every
   # rider of the free ride starts at the server's one start place, in the
-  # start formation, the Echo rider too. Default: a proper road (never a
+  # start formation (an own Echo rider beside its owner). Default: a proper road (never a
   # service road or track) picked from `--seed N` (default 1, the same after
   # every start). `--start X,Z` puts it on the road nearest that point of
   # the package instead: local metres east (X) and south (Z) of its origin,

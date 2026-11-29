@@ -104,10 +104,57 @@ shot = 7
 
 [[scene]]
 name = "menu-audio-voice"
-description = "In-game menu: Settings -> Audio, voice -> Voice -> Devices and options -> Volume and echo test with the voice echo test (spec 7, Echo bot: on, 300 ms delay) and the Echo rider standing ahead"
+description = "In-game menu: Settings -> Audio, voice -> Voice -> Devices and options -> Volume and echo test with the voice echo test (spec 7, Echo bot: on, 2000 ms delay) and the own Echo rider riding beside"
 args = ["--route", "hills", "--bots", "0", "--echo-bot"]
 at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu down", "3.6=menu down", "4=menu down", "4.4=menu select", "4.8=menu down", "5.2=menu down", "5.6=menu down", "6=menu select", "6.4=menu down", "6.8=menu down", "7.2=menu down", "7.6=menu select", "8.0=menu down", "8.3=menu down", "8.6=menu down", "8.9=menu down", "9.2=menu down", "9.6=menu select", "10.0=menu down", "10.3=menu down", "10.6=menu down", "10.9=menu down", "11.2=menu down", "11.6=menu select"]
 shot = 13.5
+
+[[scene]]
+name = "echo-beside-chase"
+description = "The voice echo test (spec 7 Echo bot, v7.36): the rider's own Echo rider - cyan kit with black chevrons, yellow frame, the speaker label 'Echo (voice test)' - riding beside the rider, chase camera; the HUD's echo test line"
+args = ["--route", "hills", "--bots", "2", "--echo-bot", "--power", "230"]
+riders = """
+active = "Mira Valley"
+
+[[rider]]
+name = "Mira Valley"
+weight_kg = 64.0
+ftp_w = 230
+bike = "road"
+frame_color = "#8E24AA"
+jersey_color = "#F2F2EE"
+helmet_color = "#212121"
+kit = "band"
+"""
+at = ["0.5=time pause", "0.5=time 2026-07-02 12:30"]
+shot = 12
+
+[[scene]]
+name = "echo-beside-side"
+description = "The voice echo test (spec 7 Echo bot, v7.36): the own Echo rider beside the rider from the side camera - cyan chevron kit and helmet, yellow frame, its speaker label"
+args = ["--route", "hills", "--bots", "0", "--echo-bot", "--power", "230"]
+riders = """
+active = "Tomas Ridge"
+
+[[rider]]
+name = "Tomas Ridge"
+weight_kg = 81.0
+ftp_w = 260
+bike = "gravel"
+frame_color = "#FF8F00"
+jersey_color = "#3949AB"
+helmet_color = "#F2F2EE"
+kit = "stripes"
+"""
+at = ["0.5=time pause", "0.5=time 2026-07-02 12:30", "3=camera.mode side"]
+shot = 12
+
+[[scene]]
+name = "echo-rider-list"
+description = "Navi -> Riders with the voice echo test on (spec 7 Echo bot, v7.36): the own Echo rider with its speaker before the name, 'voice test, 1 m behind', not counted as a rider ('+ your Echo')"
+args = ["--route", "hills", "--bots", "2", "--echo-bot"]
+at = ["0.5=time pause", "0.5=time 2026-07-02 12:30", "5=menu riders"]
+shot = 8
 
 [[scene]]
 name = "menu-voice-rows"

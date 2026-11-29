@@ -25,10 +25,10 @@
 //! - **no block** between them in either direction (Q9) – a block always
 //!   wins, also over a selection.
 //!
-//! The Echo rider (spec §7 *Echo bot*) has no connection: it listens to
-//! everybody and is heard by all nearby, like a rider with the defaults
-//! *Everybody* / *All nearby*; the speakers' own *Who hears me* still
-//! decides whether it hears them.
+//! An Echo rider (spec 7 *Echo bot*) has no connection and belongs to one
+//! rider, its owner: it hears only its owner and only its owner hears it
+//! ([`Audience::echo`]) – the owner's own test, so neither side's
+//! settings keep them apart, and no other rider is ever echoed.
 //!
 //! Distances: on a route the gap along it (the shorter way round on a
 //! loop); in free ride the straight-line distance of the riders' places –
@@ -84,6 +84,9 @@ pub struct Audience {
     pub heard_by: HeardBy,
     pub listen: Listen,
     pub selected: voice_block::Blocks,
+    /// An Echo rider's owner (spec 7 *Echo bot*): it hears and is heard
+    /// by this rider only. `None` for riders.
+    pub owner: Option<RiderId>,
 }
 
 impl Audience {
@@ -104,15 +107,18 @@ impl Audience {
                 account_ids: a.selected_account_ids.clone(),
                 names: a.selected_names.clone(),
             }),
+            owner: None,
         }
     }
 
-    /// The Echo rider's: hears everybody, heard by all nearby.
-    pub fn echo() -> Self {
+    /// The Echo rider's of `owner`: hears its owner, heard by its owner,
+    /// nobody else either way.
+    pub fn echo(owner: RiderId) -> Self {
         Self {
             heard_by: HeardBy::Nearby,
             listen: Listen::Everybody,
             selected: Default::default(),
+            owner: Some(owner),
         }
     }
 
@@ -232,9 +238,19 @@ pub fn hearing<K: Ord + Copy>(
             if s.who.rider == l.who.rider {
                 continue;
             }
+            // An Echo rider pairs with its owner only, whatever their
+            // settings say (spec 7 *Echo bot*: the owner's own test).
+            let own_echo = match (s.audience.owner, l.audience.owner) {
+                (Some(o), _) if o != l.who.rider => continue,
+                (_, Some(o)) if o != s.who.rider => continue,
+                (Some(_), _) | (_, Some(_)) => true,
+                (None, None) => false,
+            };
             let kept_apart = apart_of(s).is_some_and(|a| a.contains(&l.who.rider))
                 || apart_of(l).is_some_and(|a| a.contains(&s.who.rider));
-            if kept_apart || !s.audience.lets_hear(&l.who) || !l.audience.listens_to(&s.who) {
+            if !own_echo
+                && (kept_apart || !s.audience.lets_hear(&l.who) || !l.audience.listens_to(&s.who))
+            {
                 continue;
             }
             if !l.audience.always_hears(&s.who) {
@@ -383,6 +399,7 @@ mod tests {
             heard_by: HeardBy::Nearby,
             listen: Listen::Selected,
             selected: selecting(&["Bea Climber"]),
+            owner: None,
         };
         let mut members = vec![
             member(1, "Ada Rider", 0.0, ada),
@@ -468,6 +485,7 @@ mod tests {
                     heard_by: HeardBy::Nearby,
                     listen: Listen::Selected,
                     selected: selecting(&["Bea Climber"]),
+                    owner: None,
                 },
             ),
             member(2, "Bea Climber", 5.0, nearby()),
@@ -491,6 +509,7 @@ mod tests {
                     heard_by: HeardBy::Selected,
                     listen: Listen::Selected,
                     selected: selecting(&["Bea Climber", "Cleo Sprinter"]),
+                    owner: None,
                 },
             ),
             member(2, "Bea Climber", 5.0, nearby()),
@@ -508,37 +527,47 @@ mod tests {
         assert_eq!(hearing(&members, &one, &BTreeMap::new(), None), h);
     }
 
-    /// The Echo rider listens to everybody and is heard by all nearby; the
-    /// speaker's *Who hears me* still decides.
+    /// An Echo rider hears its owner only and only its owner hears it –
+    /// whatever the owner's *Who hears me* says; nobody else, however near
+    /// or open, is echoed or hears it (spec 7 *Echo bot*).
     #[test]
-    fn the_echo_rider_hears_whom_the_speakers_allow() {
+    fn an_echo_rider_pairs_with_its_owner_only() {
         let none = BTreeMap::new();
         let echo = Member {
             key: None,
-            who: who(9, "Echo"),
-            place: Place::Route(20.0),
-            audience: Audience::echo(),
+            who: who(9, "Echo (voice test)"),
+            place: Place::Route(1.0),
+            audience: Audience::echo(RiderId(2)),
         };
         let members = vec![
             member(1, "Ada Rider", 0.0, nearby()),
-            member(2, "Bea Climber", 5.0, Audience::default()),
+            member(2, "Bea Climber", 2.0, Audience::default()),
             echo,
         ];
         let h = hearing(&members, &none, &BTreeMap::new(), None);
         assert_eq!(
-            ids(&h[&1].heard_by),
-            [2, 9],
-            "Bea and the Echo rider 20 m away (its own, wider range)"
+            ids(&h[&2].heard_by),
+            [9],
+            "Bea's own Echo, not Ada (no one)"
         );
-        assert_eq!(ids(&h[&1].may_hear), [9], "Bea is heard by no one");
         assert_eq!(ids(&h[&2].may_hear), [1, 9]);
-        assert!(h[&2].heard_by.is_empty(), "not even by the Echo rider");
+        assert_eq!(ids(&h[&1].heard_by), [2], "Ada is not echoed");
+        assert_eq!(
+            ids(&h[&1].may_hear),
+            Vec::<u32>::new(),
+            "nor hears Bea's Echo"
+        );
         assert_eq!(h.len(), 2, "the Echo rider gets no answer");
+        // A block between Bea and someone does not matter to her own Echo.
+        let apart: BTreeMap<u8, BTreeSet<RiderId>> = [(2, [RiderId(1)].into())].into();
+        let h = hearing(&members, &apart, &BTreeMap::new(), None);
+        assert_eq!(ids(&h[&2].heard_by), [9]);
+        assert_eq!(ids(&h[&2].may_hear), [9]);
         // Its range ends at 310 m (kept to 340 m).
         let mut members = members;
-        members[2].place = Place::Route(311.0);
+        members[2].place = Place::Route(313.0);
         let h = hearing(&members, &none, &BTreeMap::new(), None);
-        assert_eq!(ids(&h[&1].heard_by), [2]);
+        assert!(h[&2].heard_by.is_empty());
     }
 
     /// *I hear: nobody* (spec §7.1.7 Q16): the rider receives no voice,

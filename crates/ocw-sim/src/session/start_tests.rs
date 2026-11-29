@@ -1,8 +1,8 @@
 //! One start place per server (spec 6.1 *One start place*) and the
 //! restart on a server (*Restart on a server*): riders joining at once
 //! line up in the start formation at the session's start, later joiners
-//! too – never on top of someone standing there, nor on the Echo rider –
-//! and a restart puts a rider back there, standing, on a new path.
+//! too – never on top of someone standing there – and a restart puts a
+//! rider back there, standing, on a new path (an own Echo rider with it).
 
 use super::tests::free_session;
 use super::*;
@@ -100,21 +100,25 @@ fn later_joiners_start_there_too_and_never_on_someone_standing_there() {
     assert_apart(&s, &standing);
 }
 
+/// An own Echo rider (spec 7 *Echo bot*) rides beside its owner from the
+/// start, takes no formation place from anybody, and goes back to the
+/// start with its owner on a restart (its restart count with it).
 #[test]
-fn nobody_starts_on_the_echo_rider() {
+fn an_echo_rider_starts_and_restarts_with_its_owner() {
     let mut s = free_session();
-    let echo = s.place_echo("Echo", None);
     let me = s.add_rider("Ada Rider", RiderProfile::default());
-    assert!(
-        dist(xz(&s, echo), START) < 3.0,
-        "the Echo rider at the start"
-    );
-    assert!(dist(xz(&s, me), START) < 10.0);
-    assert_apart(&s, &[echo, me]);
-    // Also while the ride runs.
-    ride(&mut s, 1.0);
+    let echo = s.place_echo("Echo", me).expect("an Echo rider");
+    assert!(dist(xz(&s, echo), START) < 10.0, "beside its owner at the start");
+    pedal(&mut s, me, 1, 300.0);
+    ride(&mut s, 30.0);
     let bea = s.add_rider("Bea Climber", RiderProfile::default());
-    assert_apart(&s, &[echo, me, bea]);
+    assert_apart(&s, &[me, bea]);
+    assert!(dist(xz(&s, echo), START) > 100.0, "it rode along");
+    s.restart_rider(me).unwrap();
+    ride(&mut s, 0.1);
+    assert!(dist(xz(&s, echo), START) < 10.0, "back with its owner");
+    assert!(dist(xz(&s, echo), xz(&s, me)) < 6.0);
+    assert_eq!(s.restarts(echo), s.restarts(me));
 }
 
 #[test]

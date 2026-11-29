@@ -593,7 +593,7 @@ mod tests {
         c.update(0.0, &[near]);
         let echo = fake.page().echo.clone().expect("told");
         assert_eq!(echo["active"], true);
-        assert_eq!(echo["delay_ms"], 300);
+        assert_eq!(echo["delay_ms"], 2000, "the default 2 s");
         assert_eq!(echo["record_gain"], 1.0);
         assert!(
             fake.page()

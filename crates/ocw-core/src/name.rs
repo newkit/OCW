@@ -105,7 +105,8 @@ pub fn chars(name: &str) -> usize {
     name.graphemes(true).count()
 }
 
-/// The reserved names (refused for riders): "Echo" (the echo bot),
+/// The reserved names (refused for riders): "Echo" (the echo bot; its
+/// full name "Echo (voice test)" has a character no rider's name may),
 /// "Host", "Server", "OCW", "Rider" followed only by digits (the
 /// server's fallback [`fallback`], "Rider" alone too) and the server
 /// bots' "Bot N". Compared by [`key`].

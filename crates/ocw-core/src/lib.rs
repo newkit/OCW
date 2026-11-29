@@ -11,7 +11,9 @@ pub mod name;
 pub mod timestamp;
 pub mod traffic;
 
-pub use bike::{BikeType, KitPattern, PhysicsProfile, ProfileId, Rgb, RiderLook};
+pub use bike::{
+    BikeType, ECHO_CYAN, ECHO_FRAME, KitPattern, PhysicsProfile, ProfileId, Rgb, RiderLook,
+};
 pub use character::{Age, BaseBody, BodyBuild, BodyShape, Character};
 pub use kit::{Finish, KitDesign};
 

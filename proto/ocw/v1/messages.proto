@@ -187,13 +187,15 @@ enum CollisionMode {
   COLLISION_MODE_FULL = 3;
 }
 
-// The echo test (spec §7 *Echo bot*): puts the session's Echo rider on the
-// road (on = true; here = true: 20 m ahead of the asker, else where it is
-// or ahead of the asker if it was not there) or takes it away (on =
-// false). The Echo rider stands still, is marked RiderUpdate.echo, is in
-// no event or standings and earns nothing. Allowed where Welcome.echo_bot
-// says so (the local servers; `ocw-server --echo-bot`); answered with a
-// DevCommandResult. Reliable.
+// The echo test (spec 7 *Echo bot*): on = true puts the asker's own Echo
+// rider on the road (one per rider; it rides beside its owner, and only
+// the owner's snapshots carry it), on = false takes it away; it also goes
+// when the owner leaves. Sent by clients whose echo test is on. `here` is
+// ignored since Welcome.own_echo (it moved the old shared Echo rider 20 m
+// ahead). The Echo rider is marked RiderUpdate.echo, out of the physics,
+// in no event or standings and earns nothing. Allowed where
+// Welcome.echo_bot says so (the local servers; `ocw-server --echo-bot`,
+// on by default); answered with a DevCommandResult. Reliable.
 message EchoRequest {
   bool on = 1;
   bool here = 2;
@@ -1391,6 +1393,11 @@ message Welcome {
   // on a server*). Older servers leave it false: the client then tells the
   // rider to leave and join again.
   bool ride_restart = 26;
+  // Every rider who asks gets an own Echo rider (EchoRequest, spec 7 *Echo
+  // bot*): it rides beside its owner and only the owner sees and hears it.
+  // Absent / false from older servers (their one Echo rider stood still
+  // for everyone): the client then says the server has no echo test.
+  bool own_echo = 29;
 }
 
 enum ClockMode {
@@ -1628,8 +1635,9 @@ message RiderUpdate {
   RiderMode mode = 13;
   // The unicorn's pose while in god mode.
   GodPose god = 14;
-  // The session's Echo rider (the echo test, spec §7 *Echo bot*): a test
-  // rider standing still, never in standings, earning nothing.
+  // The rider's own Echo rider (the echo test, spec 7 *Echo bot*): a test
+  // rider beside its owner, sent only to the owner, never in standings,
+  // earning nothing (older servers: one standing still, sent to all).
   bool echo = 15;
   // A crash under way (spec §14 Phase 12C); absent: riding.
   CrashState crash = 16;

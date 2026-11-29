@@ -676,15 +676,20 @@ impl VoiceDriver {
                 out.send.push(m);
             }
             c.set_hearing(client.voice_hearing().cloned());
-            // The echo test: ask the server for the Echo rider once per
-            // session while it is on and none is on the road; take it away
-            // when turned off.
+            // The echo test: ask the server for the own Echo rider once
+            // per session and rider (a restart's new rider asks again)
+            // while it is on and none is on the road; take it away when
+            // turned off.
             let joined = client.rider_id().is_some();
             let present = client.echo_rider().is_some();
-            match self.echo_ask.next(c.echo_on(), self.seen, joined, present) {
-                Some(true) if !client.echo_bot_allowed() => out.console.push(
-                    "echo test: this server has no Echo rider (ocw-server --echo-bot)".into(),
-                ),
+            let key = self.seen.map(|(k, j)| {
+                let rider = client.rider_id().map_or(0, |r| u64::from(r.0));
+                (k ^ (rider << 32), j)
+            });
+            match self.echo_ask.next(c.echo_on(), key, joined, present) {
+                Some(true) if !client.echo_bot_allowed() => {
+                    out.console.push(format!("echo test: {NO_ECHO_TEST}"))
+                }
                 Some(on) => out.send.push(ClientCore::echo_request_message(on, false)),
                 None => {}
             }
@@ -777,6 +782,10 @@ impl VoiceDriver {
                 ocw_voice::device::Choice::Default { missing: Some(_) }
             )
         };
+        // The echo test on, but this server has none (spec 7 *Echo bot*:
+        // `ocw-server --echo-bot false`, or an older server).
+        let no_echo_test = c.echo_on()
+            && client.is_some_and(|cl| cl.rider_id().is_some() && !cl.echo_bot_allowed());
         out.menu = VoiceMenuInfo {
             status: text.clone(),
             input_missing: missing(&s.input, &inputs),
@@ -784,7 +793,11 @@ impl VoiceDriver {
             inputs,
             outputs,
             participants,
-            echo: echo_short(&c.echo_status()),
+            echo: if no_echo_test {
+                NO_ECHO_TEST.into()
+            } else {
+                echo_short(&c.echo_status())
+            },
             blocked: ocw_voice::riders::blocked_list(c.rider_prefs())
                 .into_iter()
                 .map(|(key, name)| BlockedRider { key, name })
@@ -815,7 +828,14 @@ impl VoiceDriver {
                 .filter(|r| Some(*r) != own)
                 .collect(),
             speaking_names: names,
-            echo: echo_hud(&c.echo_status(), c.levels(), c.echo_delay_ms()),
+            echo: if no_echo_test {
+                Some(EchoHud {
+                    text: format!("echo test: {NO_ECHO_TEST}"),
+                    ..Default::default()
+                })
+            } else {
+                echo_hud(&c.echo_status(), c.levels(), c.echo_delay_ms())
+            },
             signs: voice_signs(c, client.is_some_and(ClientCore::voice_offered)),
             room: room_text(c),
             notice,
@@ -1027,7 +1047,13 @@ pub fn nobody_hears_you(c: &VoiceController, own: Option<RiderId>, others: bool)
     })
 }
 
-/// What `voice.echo here` sends: the Echo rider 20 m ahead.
+/// What the echo test says on a server without it (spec 7 *Echo bot*):
+/// `ocw-server --echo-bot false`, or an older server whose one Echo rider
+/// stood still for everyone.
+pub const NO_ECHO_TEST: &str = "this server has no echo test";
+
+/// What `voice.echo here` sends (older servers moved their Echo rider 20 m
+/// ahead; now the own Echo rider rides beside the rider anyway).
 pub fn echo_here_message() -> Vec<u8> {
     ClientCore::echo_request_message(true, true)
 }
@@ -1050,7 +1076,7 @@ pub fn echo_command(
             Ok((
                 if on {
                     format!(
-                        "echo test on ({} ms): ride to the Echo rider and speak{note}",
+                        "echo test on ({} ms): your Echo rider rides beside you - speak{note}",
                         c.echo_delay_ms()
                     )
                 } else {
@@ -1066,7 +1092,7 @@ pub fn echo_command(
                 return Err("not connected to a game server".into());
             }
             Ok((
-                format!("echo test on: the Echo rider comes 20 m ahead{note}"),
+                format!("echo test on: your Echo rider rides beside you{note}"),
                 Some(echo_here_message()),
             ))
         }
@@ -1486,10 +1512,10 @@ mod tests {
         );
         let (s, _) = Settings::parse("[audio]\necho_bot = true\necho_delay_ms = 500\n").unwrap();
         assert_eq!(echo_of(&s, false), (true, 500));
-        assert_eq!(echo_of(&Settings::default(), false), (false, 300));
+        assert_eq!(echo_of(&Settings::default(), false), (false, 2000));
         assert_eq!(
             echo_of(&Settings::default(), true),
-            (true, 300),
+            (true, 2000),
             "--echo-bot"
         );
     }
@@ -1898,6 +1924,15 @@ mod tests {
 
     impl Trio {
         fn new() -> Self {
+            Self::build(false)
+        }
+
+        /// With echo bots allowed (`ocw-server --echo-bot`, spec 7).
+        fn with_echo() -> Self {
+            Self::build(true)
+        }
+
+        fn build(echo: bool) -> Self {
             let mut server = ocw_server::GameServer::new(
                 ocw_world::Route::test_loop(),
                 ocw_server::ServerConfig {
@@ -1907,6 +1942,7 @@ mod tests {
                         "secret-secret-secret-secret-0000",
                     )),
                     allow_dev_commands: true,
+                    allow_echo_bot: echo,
                     ..Default::default()
                 },
             );
@@ -2073,6 +2109,48 @@ mod tests {
     /// server, the server tells A and B, and neither subscribes to the
     /// other nor lets the other subscribe; C hears both and may be heard
     /// by both. Unblocking restores everything.
+    /// The echo test end to end (spec 7 *Echo bot*): Ada turns it on,
+    /// her driver asks, the server gives her an own Echo rider beside her;
+    /// Bea and Cleo never see it, and the server lets only Ada and her
+    /// Echo hear each other – nobody else is echoed. Turned off, it goes.
+    /// A server without echo bots: the menu and the HUD say so.
+    #[test]
+    fn the_echo_test_gives_only_its_rider_an_echo() {
+        let mut w = Trio::with_echo();
+        w.run(30);
+        assert!(w.server.session().echoes().is_empty(), "nobody asked");
+        w.sides[0].c.set_echo(true);
+        w.run(30);
+        let echo = w.sides[0].client.echo_rider().expect("Ada's Echo rider");
+        assert_eq!(w.server.session().echo_owner(echo), Some(w.ids[0]));
+        for i in 1..3 {
+            assert_eq!(w.sides[i].client.echo_rider(), None);
+            let t = w.t;
+            assert!(w.sides[i].client.view(t, 1.0).iter().all(|r| r.id != echo));
+        }
+        let ada = w.server.voice_hearing(w.sides[0].conn);
+        assert!(ada.may_hear.contains(&echo), "{ada:?}");
+        assert!(ada.heard_by.contains(&echo), "{ada:?}");
+        for i in 1..3 {
+            let h = w.server.voice_hearing(w.sides[i].conn);
+            assert!(!h.may_hear.contains(&echo) && !h.heard_by.contains(&echo));
+        }
+        w.sides[0].c.set_echo(false);
+        w.run(30);
+        assert_eq!(w.sides[0].client.echo_rider(), None);
+        assert!(w.server.session().echoes().is_empty());
+        // A server without echo bots.
+        let mut w = Trio::new();
+        w.run(5);
+        w.sides[0].c.set_echo(true);
+        let t = w.t;
+        let a = &mut w.sides[0];
+        let f = a.d.frame(&mut a.c, Some(&a.client), 1, Vec::new(), None, t);
+        assert_eq!(f.menu.echo, NO_ECHO_TEST);
+        assert!(f.hud.echo.unwrap().text.contains(NO_ECHO_TEST));
+        assert!(w.server.session().echoes().is_empty());
+    }
+
     #[test]
     fn three_riders_block_both_ways() {
         let mut w = Trio::new();
