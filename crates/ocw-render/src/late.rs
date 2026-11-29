@@ -19,6 +19,16 @@ use bevy::prelude::*;
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SceneGeneration(pub u64);
 
+/// Holds the finished background builds of the ground detail and the far
+/// terrain on their tasks while present: their systems leave a done task
+/// in place instead of taking its result. Only tests insert it, to see a
+/// build in flight without racing the task pool (a build that finished
+/// before its system polled it in the same frame was taken at once and
+/// never seen in flight under load: the flaky
+/// `a_world_switch_drops_the_results_still_in_flight`, spec 11.4).
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct HoldResults;
+
 /// The current scene generation (0 before the first switch, or without the
 /// resource in a bare test app).
 pub fn generation(world: &World) -> u64 {

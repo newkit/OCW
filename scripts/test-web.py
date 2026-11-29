@@ -151,6 +151,10 @@ MB = r"([\d.]+) (MB|kB)"
 # address space on Tenerife; a ride needs a few hundred MB). --max-wasm-mb
 # changes it, 0 turns the check off.
 WORLD_WASM_LIMIT_MB = 1500.0
+# A later visit (the reload from the OPFS cache) stops as soon as the rider
+# has moved; it may wait this much longer than --seconds for that (s): the
+# first ride frames can stand still for seconds on a slow or busy machine.
+LATER_VISIT_GRACE_S = 30.0
 
 
 def mb(value, unit):
@@ -273,10 +277,14 @@ def visit(cdp, url, a, base, lines, label, world, stats):
             # moved (> 5 m, the "rode" rule below) – 3 s from the first tick
             # were not always enough from a standstill (2026-11-15: the live
             # preview's world checks failed at 16.7 km/h, 2-4 m ridden) – or
-            # after `seconds` at the latest.
+            # after `seconds` + LATER_VISIT_GRACE_S at the latest: the ride's
+            # first frames build the first tiles on the page's thread, and
+            # on a slow or busy machine they took most of `seconds` (marge,
+            # 2026-11-28: 12 s, the rider still at 0 m when the cached visit
+            # stopped; spec 11.4 *The world ride test*). It still has to move.
             moved = float(last.get("distance_m", 0) or 0) > 5.0
             if (label != "first" and world and ready is not None and now >= first_tick + 3
-                    and (moved or now >= first_tick + max(a.seconds, 3))) or \
+                    and (moved or now >= first_tick + max(a.seconds, 3) + LATER_VISIT_GRACE_S)) or \
                (label == "first" and now >= done_at and (not a.teleport or teleported)):
                 break
         if errors and first_tick is None and not world:
