@@ -109,6 +109,7 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             glasses: Some(u32::from(c.glasses)),
             eye_colour: (c.eyes != 0).then_some(u32::from(c.eyes)),
             face_shape: (c.face != 0).then_some(u32::from(c.face)),
+            hairline: c.hairline.map(ocw_core::Hairline::wire),
             body_type: Some(c.base.wire()),
             appearance_age: Some(c.age.wire()),
             moustache: Some(u32::from(c.moustache)),
@@ -208,6 +209,7 @@ pub fn character(l: &v1::RiderLook) -> ocw_core::Character {
         facial_hair_colour: l.facial_hair_rgb.map(ocw_core::Rgb::from_wire),
         glasses: small(l.glasses, d.glasses),
         eyes: small(l.eye_colour, d.eyes),
+        hairline: l.hairline.and_then(ocw_core::Hairline::from_wire),
     }
     .validated()
 }
@@ -2787,5 +2789,112 @@ mod tests {
         let old_bytes = prost::Message::encode_to_vec(&bearded);
         let back = <v1::RiderLook as prost::Message>::decode(old_bytes.as_slice()).unwrap();
         assert_eq!(back.face_shape, None);
+    }
+
+    /// The hairline (4N Q36 (c)) crosses the wire in `hairline` (37) only
+    /// when it was picked by hand; a look without the field – an older
+    /// app's, or one following the age – shows the age's proposal, and an
+    /// unknown number does too. The fullest look stays in the size limit.
+    #[test]
+    fn the_hairline_round_trips_and_older_looks_follow_the_age() {
+        use ocw_core::character::{Age, Hairline};
+        for h in Hairline::ALL.map(Some).into_iter().chain([None]) {
+            let look = ocw_core::RiderLook {
+                character: ocw_core::Character {
+                    hairline: h,
+                    age: Age::Sixties,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let wire: v1::RiderLook = look.into();
+            assert_eq!(wire.hairline, h.map(Hairline::wire));
+            let back = character(&wire);
+            assert_eq!(back.hairline, h);
+            assert_eq!(back, look.character.validated());
+            let bytes = prost::Message::encode_to_vec(&wire);
+            let decoded = <v1::RiderLook as prost::Message>::decode(bytes.as_slice()).unwrap();
+            assert_eq!(character(&decoded).hairline, h);
+        }
+        // An older app's look (no field): the age's proposal, body A in
+        // the 50s receding.
+        let old = v1::RiderLook {
+            hair: Some(0),
+            appearance_age: Some(Age::Fifties.wire()),
+            ..Default::default()
+        };
+        let c = character(&old);
+        assert_eq!(c.hairline, None);
+        assert_eq!(c.hairline_shown(), Hairline::Receding);
+        let odd = v1::RiderLook {
+            hairline: Some(42),
+            ..Default::default()
+        };
+        assert_eq!(character(&odd).hairline, None);
+        // An older app ignores the field: the rest of the look decodes the
+        // same without it.
+        let full: v1::RiderLook = ocw_core::RiderLook {
+            character: ocw_core::Character {
+                hairline: Some(Hairline::Both),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into();
+        let without = v1::RiderLook {
+            hairline: None,
+            ..full
+        };
+        assert_eq!(
+            ocw_core::Character {
+                hairline: None,
+                ..character(&full)
+            },
+            character(&without)
+        );
+        // The fullest look a new app sends stays in the server's limit.
+        let rgb = Some(ocw_core::Rgb(0xFE_DC_BA));
+        let fullest = ocw_core::RiderLook {
+            frame: ocw_core::Rgb(0xFF_FF_FF),
+            jersey: ocw_core::Rgb(0xFF_FF_FE),
+            helmet: ocw_core::Rgb(0xFF_FE_FF),
+            pattern: ocw_core::KitPattern::Gradient,
+            character: ocw_core::Character {
+                height_cm: 205,
+                base: ocw_core::BaseBody::C,
+                shape: ocw_core::BodyShape::Obese,
+                age: Age::Seventies,
+                skin: 15,
+                hair: 20,
+                hair_colour: ocw_core::Rgb(0xFE_FE_FE),
+                greying: false,
+                moustache: 5,
+                beard: 7,
+                facial_hair_colour: rgb,
+                glasses: 2,
+                eyes: 6,
+                hairline: Some(Hairline::Both),
+                face: (ocw_core::character::FACES.len() - 1) as u8,
+            },
+            design: ocw_core::KitDesign {
+                second: rgb,
+                third: rgb,
+                number: 999,
+                helmet_pattern: true,
+                shorts: rgb,
+                socks: rgb,
+                shoes: rgb,
+                gloves: rgb,
+                helmet_finish: ocw_core::Finish::Matte,
+                shoe_finish: ocw_core::Finish::Matte,
+            },
+        };
+        let wire: v1::RiderLook = fullest.into();
+        let n = prost::Message::encoded_len(&wire);
+        assert!(n <= MAX_LOOK_BYTES, "{n} bytes");
+        assert_eq!(
+            look_from_client(&wire).character.hairline,
+            Some(Hairline::Both)
+        );
     }
 }
