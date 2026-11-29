@@ -453,7 +453,7 @@ above.
 
 **When the connection drops** (a few seconds without network, the server
 restarting), the ride goes on: a drop of a few seconds is ridden out without
-any notice (QUIC waits 30 s), a longer one shows **Reconnecting …** under the
+any notice (QUIC waits 30 s), a longer one shows **Game server: reconnecting …** under the
 bike computer while you ride on alone offline, and the app (desktop and
 browser) tries again after 1, 2, 4, 8, 16, then every 30 s. It fetches the
 public server's join info again each time (a restarted server may have a new

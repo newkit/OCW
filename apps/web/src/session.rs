@@ -1311,7 +1311,9 @@ pub(crate) mod tests {
             "{notices:?}"
         );
         assert!(
-            s.link_notice().unwrap().starts_with("Reconnecting"),
+            s.link_notice()
+                .unwrap()
+                .starts_with("Game server: reconnecting"),
             "{:?}",
             s.link_notice()
         );
@@ -1338,7 +1340,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             s.link_notice().as_deref(),
-            Some("Rejoined: riding on where you were")
+            Some("Game server: rejoined where you were")
         );
         ride(&mut s, ocw_client::reconnect::REJOINED_SHOWN_S, &mut now);
         assert_eq!(s.link_notice(), None);
@@ -1443,7 +1445,7 @@ pub(crate) mod tests {
         assert!(
             s.link_notice()
                 .unwrap()
-                .starts_with("Riding alone (offline)")
+                .starts_with("Game server: offline, riding alone")
         );
         assert_eq!(s.reconnect_command("stop"), Err("not reconnecting".into()));
         assert!(s.reconnect_command("now").is_ok(), "tries again on request");

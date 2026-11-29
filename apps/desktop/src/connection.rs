@@ -1133,7 +1133,7 @@ pub(crate) mod tests {
         assert!(
             notice
                 .as_deref()
-                .is_some_and(|n| n.starts_with("Reconnecting to the game server")),
+                .is_some_and(|n| n.starts_with("Game server: reconnecting")),
             "{notice:?}"
         );
         let log = app.world().resource::<ConsoleState>().log().to_vec();

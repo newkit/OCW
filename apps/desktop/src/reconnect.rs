@@ -725,7 +725,7 @@ mod tests {
         assert!(
             notice
                 .as_deref()
-                .is_some_and(|n| n.starts_with("Reconnecting")),
+                .is_some_and(|n| n.starts_with("Game server: reconnecting")),
             "{notice:?}"
         );
         assert!(app.world().resource::<Rejoin>().flow.offline());
@@ -749,7 +749,7 @@ mod tests {
             .notice
             .as_deref()
             .is_some_and(
-                |n| n.starts_with("Rejoined at the server's start")
+                |n| n.starts_with("Game server: rejoined at its start")
             )));
         server.stop();
         let _ = std::fs::remove_dir_all(&dir);
@@ -823,7 +823,7 @@ mod tests {
                 .resource::<RideView>()
                 .notice
                 .as_deref()
-                .is_some_and(|n| n.starts_with("Riding alone (offline)"))
+                .is_some_and(|n| n.starts_with("Game server: offline, riding alone"))
         );
         // No more tries.
         let n = fetched.load(Ordering::SeqCst);

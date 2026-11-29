@@ -28,7 +28,7 @@
 pub const MAX_BACKOFF_S: f64 = 30.0;
 /// How long one try waits for the server's `Welcome` (s): the join's.
 pub const TRY_TIMEOUT_S: f64 = crate::join::CONNECT_TIMEOUT_S;
-/// How long the "Rejoined …" line stays on the HUD (s).
+/// How long the "Game server: rejoined …" line stays on the HUD (s).
 pub const REJOINED_SHOWN_S: f64 = 6.0;
 
 /// Seconds before try `attempt` (1, 2, …): 1, 2, 4, 8, 16, then 30.
@@ -222,14 +222,16 @@ impl Reconnector {
                 let (at, resumed, _) = self.rejoined?;
                 (now_s - at < REJOINED_SHOWN_S).then(|| rejoined_line(resumed))
             }
+            // Short (at most 36 characters): one line on a phone, clear of
+            // the Devices panel on a wide screen; the console says more.
             Phase::Waiting { at_s, .. } => Some(format!(
-                "Reconnecting to the game server … next try in {:.0} s (riding on offline)",
+                "Game server: reconnecting in {:.0} s",
                 (at_s - now_s).max(0.0).ceil()
             )),
-            Phase::Trying { attempt, .. } => Some(format!(
-                "Reconnecting to the game server … try {attempt} (riding on offline)"
-            )),
-            Phase::Stopped { why } => Some(format!("Riding alone (offline): {why}")),
+            Phase::Trying { attempt, .. } => {
+                Some(format!("Game server: reconnecting … (try {attempt})"))
+            }
+            Phase::Stopped { .. } => Some("Game server: offline, riding alone".into()),
         }
     }
 
@@ -266,9 +268,9 @@ impl Reconnector {
 /// The HUD's line after a rejoin.
 pub fn rejoined_line(resumed: bool) -> String {
     if resumed {
-        "Rejoined: riding on where you were".into()
+        "Game server: rejoined where you were".into()
     } else {
-        "Rejoined at the server's start (it did not have your ride any more)".into()
+        "Game server: rejoined at its start".into()
     }
 }
 
@@ -397,7 +399,10 @@ mod tests {
             "the server closed the connection: server shutting down",
             10.0,
         );
-        assert!(r.notice(10.2).unwrap().starts_with("Reconnecting"));
+        assert_eq!(
+            r.notice(10.2).as_deref(),
+            Some("Game server: reconnecting in 1 s")
+        );
         assert_eq!(r.due(11.0), Some(1));
         assert!(!r.timed_out(11.0 + TRY_TIMEOUT_S - 0.1));
         assert!(r.timed_out(11.0 + TRY_TIMEOUT_S + 0.1));
@@ -408,7 +413,7 @@ mod tests {
         assert_eq!(r.rejoins, 1);
         assert_eq!(
             r.notice(35.0).as_deref(),
-            Some("Rejoined at the server's start (it did not have your ride any more)")
+            Some("Game server: rejoined at its start")
         );
         assert_eq!(r.notice(34.0 + REJOINED_SHOWN_S + 0.1), None);
         // Not rejoining: nothing to say.
@@ -431,7 +436,7 @@ mod tests {
         assert_eq!(r.due(1000.0), None, "no more tries");
         assert_eq!(
             r.notice(5.0).as_deref(),
-            Some("Riding alone (offline): you stopped reconnecting")
+            Some("Game server: offline, riding alone")
         );
         assert!(!r.on_lost("again", 6.0), "stopped stays stopped");
         r.try_now(7.0);
