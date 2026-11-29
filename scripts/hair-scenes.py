@@ -160,6 +160,6 @@ name = "hairline-editor-page"
 description = "Hairline (4N Q36): the character editor's hair page with its Hairline row (by age: receding), {n} - {text}"
 args = ["--route", "hills", "--bots", "0"]
 riders = "{riders(n)}"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {character(body, age, skin, hair, colour)} --hairline by-age", {HAIR_PAGE}, "5.4=menu down", "5.8=menu down"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {character(body, age, skin, hair, colour)} --hairline by-age", {HAIR_PAGE}, "5.4=menu down", "5.8=menu down", "6.2=menu down"]
 shot = 9
 pick = false''')

@@ -29,6 +29,9 @@
 set -eu
 
 world=${OCW_WORLD:-/data/worlds/pilot/liechtenstein.ocwpkg}
+# A route of the world package to ride instead of a free ride (its exact
+# name, spaces allowed, e.g. "Puerto de la Cruz - Teide"); empty: free ride.
+route=${OCW_ROUTE:-}
 
 mkdir -p /data/worlds /data/tls /data/home
 chown ocw:ocw /data /data/tls /data/home
@@ -99,6 +102,7 @@ exec env "$@" \
     --join-http 0.0.0.0:8080 \
     --public-stats-file /data/public-stats.json \
     --world "$world" \
+    ${route:+--route "$route"} \
     --voice-public-host "$public" \
     --voice-ports 7880,7881,7882 \
     --no-gso --no-mtu-discovery \

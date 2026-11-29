@@ -861,6 +861,13 @@ pub fn check_model(e: &Entry, m: &Model, bytes: usize) -> Vec<Finding> {
     // Levels of detail and budgets.
     let tris = m.triangles();
     let (near, far) = kind.budget();
+    // A face shape's file (4N Q35 (b): the face with its lips, blink lids,
+    // lines and jaw) has its own budget; a rider wears one.
+    let near = if kind == Kind::Wearable && e.file.starts_with("wear/face-") {
+        crate::rider_split::FACE_BUDGET
+    } else {
+        near
+    };
     let lod1 = m.node(bike_nodes::LOD1);
     if kind.needs_lod1() && lod1.is_none() {
         out.error(

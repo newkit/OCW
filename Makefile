@@ -675,7 +675,7 @@ release-prepare: ## Bump the patch version for the next GitHub release, commit "
 	  git push -q origin main; cur=$$nv; fi; \
 	echo "version: $$cur"; echo "commit:  $$(git rev-parse --short HEAD)  (build the release binaries from this commit)"
 
-release-publish: ## Tag vX.Y.Z and create the GitHub release (pre-release): make release-publish DIR=assets NOTES=notes.md
+release-publish: ## Tag vX.Y.Z, create the GitHub release (pre-release), move the tag `latest` to it and point the README's latest-release link at it: make release-publish DIR=assets NOTES=notes.md
 	@set -e; [ -d "$(DIR)" ] && [ -f "$(NOTES)" ] || { echo "usage: make release-publish DIR=... NOTES=..." >&2; exit 2; }; \
 	cur=$$($(call version_of,.)); last=$$($(latest_release)); $(newer); \
 	if [ -n "$$last" ] && ! n "$$cur" "$$last"; then echo "version $$cur is not above the latest release $$last: make release-prepare first" >&2; exit 1; fi; \
@@ -683,4 +683,8 @@ release-publish: ## Tag vX.Y.Z and create the GitHub release (pre-release): make
 	if git rev-parse -q --verify "refs/tags/$$tag" >/dev/null; then commit=$$(git rev-list -n1 "$$tag"); \
 	else git tag -a "$$tag" -m "Open Cycling World $$cur" "$$commit"; git push -q origin "$$tag"; fi; \
 	(cd "$(DIR)" && sha256sum -- $$(ls | grep -v '^SHA256SUMS$$') > SHA256SUMS); \
-	gh release create "$$tag" -R $(GH_REPO) --target "$$commit" --prerelease --title "Open Cycling World $$cur (development build)" --notes-file "$(NOTES)" "$(DIR)"/*
+	gh release create "$$tag" -R $(GH_REPO) --target "$$commit" --prerelease --title "Open Cycling World $$cur (development build)" --notes-file "$(NOTES)" "$(DIR)"/*; \
+	git tag -f latest "$$commit" && git push -q -f origin refs/tags/latest; \
+	sed -i -E 's#\[latest release \([0-9.]+\)\]\(https://github.com/$(GH_REPO)/releases/tag/v[0-9.]+\)#[latest release ('"$$cur"')](https://github.com/$(GH_REPO)/releases/tag/'"$$tag"')#g' README.md; \
+	if ! git diff --quiet -- README.md; then git commit -q -m "README: the latest release is $$tag" -- README.md && git push -q origin main; fi; \
+	echo "tag latest -> $$tag ($$commit); README links $$tag"

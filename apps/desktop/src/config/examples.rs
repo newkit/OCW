@@ -430,6 +430,20 @@ pub fn hand() -> Vec<Example> {
         ex(
             C,
             rider,
+            "face_shape",
+            s(&ch::list_id(&ch::FACES, 0)),
+            format!(
+                "Face shape; default: {}; {}",
+                ch::list_id(&ch::FACES, 0),
+                (0..ch::FACES.len() as u8)
+                    .map(|i| ch::list_id(&ch::FACES, i))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ),
+        ex(
+            C,
+            rider,
             "hairline",
             s(ch::Hairline::Receding.id()),
             format!(

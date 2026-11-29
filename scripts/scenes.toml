@@ -4677,7 +4677,7 @@ name = "char2-face-glasses-front"
 description = "Character editor face close-up (4N step 2): Face and age -> Glasses tiles, the face straight from the front, round glasses focused"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 50s --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.8=menu down", "5.2=menu down", "5.6=menu down", "6.0=menu select", "6.6=menu right", "7.0=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 50s --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.8=menu down", "5.0=menu down", "5.2=menu down", "5.6=menu down", "6.0=menu select", "6.6=menu right", "7.0=menu right"]
 shot = 30
 pick = false
 
@@ -4731,7 +4731,7 @@ name = "char2-tiles-age"
 description = "Character editor picture tiles (4N step 2): Face and age -> Age as renderings of the face (20s ... 70+)"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair short --hair-colour brown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.8=menu select", "5.4=menu right", "5.8=menu right", "6.2=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair short --hair-colour brown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.6=menu down", "4.8=menu select", "5.4=menu right", "5.8=menu right", "6.2=menu right"]
 shot = 30
 pick = false
 
@@ -4768,7 +4768,7 @@ name = "char2-tiles-skin"
 description = "Skin tone selector (4N, asked 2026-11-17): Face and age -> Skin tone, the 16 tones as swatches light to dark, the focused dark tone on the rider's face close-up"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.8=menu down", "5.2=menu select", "5.8=menu down", "6.2=menu down", "6.6=menu right", "7.0=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.6=menu down", "4.8=menu down", "5.2=menu select", "5.8=menu down", "6.2=menu down", "6.6=menu right", "7.0=menu right"]
 shot = 10
 pick = false
 
@@ -4777,7 +4777,7 @@ name = "char2-tiles-skin-light"
 description = "Skin tone selector (4N): the lightest tone focused on the face close-up"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.8=menu down", "5.2=menu select", "5.8=menu up", "6.2=menu left", "6.6=menu left", "7.0=menu left", "7.4=menu left"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.6=menu down", "4.8=menu down", "5.2=menu select", "5.8=menu up", "6.2=menu left", "6.6=menu left", "7.0=menu left", "7.4=menu left"]
 shot = 10
 pick = false
 
@@ -8901,6 +8901,138 @@ name = "hairline-editor-page"
 description = "Hairline (4N Q36): the character editor's hair page with its Hairline row (by age: receding), Wes Climber - base body A, 50s, dark skin, greying black crew cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --hairline by-age", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.4=menu down", "5.8=menu down"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --hairline by-age", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.4=menu down", "5.8=menu down", "6.2=menu down"]
 shot = 9
+pick = false
+
+# Face shapes (4N Q35 (b), 2026-11-29): every shape from the front and
+# three-quarter, light and dark skin, different ages, beards, glasses and
+# helmets; the face page's shape tiles; blinking (Q33 (b)): a lid half and
+# fully closed and a video of two riders blinking out of step. Made-up
+# rider names only.
+
+[[scene]]
+name = "fshape-classic-front"
+description = "Face shapes (4N Q35): Classic, Ada Rider, from the front - base body B, 30s, fair skin, short textured hair, clean-shaven, no glasses, helmet off in the character editor"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 60.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --face classic --body b --shape slim --age 30s --hair short-textured --hair-colour #6B4426 --skin 2 --glasses 1 --eyes hazel", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-classic-threeq"
+description = "Face shapes (4N Q35): Classic, Ada Rider, three-quarter - base body B, 30s, fair skin, short textured hair, clean-shaven, no glasses, helmet off in the character editor"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 60.0\nheight_cm = 168.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --face classic --body b --shape slim --age 30s --hair short-textured --hair-colour #6B4426 --skin 2 --glasses 1 --eyes hazel", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-fine-front"
+description = "Face shapes (4N Q35): Fine, Bea Climber, from the front - base body B, 20s, medium skin, mid-length hair, round glasses, the lightweight helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 56.0\nheight_cm = 165.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.6=hearts.grant 2000", "0.7=workshop.buy helmet.light.top", "1.5=character --face fine --body b --shape skinny --age 20s --hair mid-length --hair-colour #2B1B14 --skin 9 --glasses 3 --eyes green", "1.6=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-fine-threeq"
+description = "Face shapes (4N Q35): Fine, Bea Climber, three-quarter - base body B, 20s, medium skin, mid-length hair, round glasses, the lightweight helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 56.0\nheight_cm = 165.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.6=hearts.grant 2000", "0.7=workshop.buy helmet.light.top", "1.5=character --face fine --body b --shape skinny --age 20s --hair mid-length --hair-colour #2B1B14 --skin 9 --glasses 3 --eyes green", "1.6=kit.design --pattern plain --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-square-front"
+description = "Face shapes (4N Q35): Square, Cyd Sprinter, from the front - base body A, 40s, dark skin, crew cut, short boxed beard, sport glasses, the road helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 82.0\nheight_cm = 184.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --face square --body a --shape normal --age 40s --hair crew-cut --hair-colour #15110F --skin 14 --beard short-boxed --glasses 2 --eyes dark-brown", "1.6=kit.design --pattern stripes --jersey #E53935 --second #1E1E22 --helmet #1E1E22", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-square-threeq"
+description = "Face shapes (4N Q35): Square, Cyd Sprinter, three-quarter - base body A, 40s, dark skin, crew cut, short boxed beard, sport glasses, the road helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 82.0\nheight_cm = 184.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --face square --body a --shape normal --age 40s --hair crew-cut --hair-colour #15110F --skin 14 --beard short-boxed --glasses 2 --eyes dark-brown", "1.6=kit.design --pattern stripes --jersey #E53935 --second #1E1E22 --helmet #1E1E22", "4=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-round-front"
+description = "Face shapes (4N Q35): Round, Dag Tourer, from the front - base body C, 60s, light skin, grey side part, full beard and classic moustache, round glasses, helmet off in the character editor"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Dag Tourer\"\n[[rider]]\nname = \"Dag Tourer\"\nweight_kg = 92.0\nheight_cm = 176.0\nbike = \"gravel\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --face round --body c --shape ample --age 60s --hair side-part --hair-colour #9C9A96 --skin 6 --beard full --moustache classic --glasses 3 --eyes blue", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-round-threeq"
+description = "Face shapes (4N Q35): Round, Dag Tourer, three-quarter - base body C, 60s, light skin, grey side part, full beard and classic moustache, round glasses, helmet off in the character editor"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Dag Tourer\"\n[[rider]]\nname = \"Dag Tourer\"\nweight_kg = 92.0\nheight_cm = 176.0\nbike = \"gravel\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --face round --body c --shape ample --age 60s --hair side-part --hair-colour #9C9A96 --skin 6 --beard full --moustache classic --glasses 3 --eyes blue", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-long-front"
+description = "Face shapes (4N Q35): Long, Eli Rouleur, from the front - base body A, 50s, very dark skin, buzz cut, goatee, no glasses, the aero road helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Eli Rouleur\"\n[[rider]]\nname = \"Eli Rouleur\"\nweight_kg = 74.0\nheight_cm = 190.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.6=hearts.grant 2000", "0.7=workshop.buy helmet.aero-road.top", "1.5=character --face long --body a --shape slim --age 50s --hair buzz-cut --hair-colour #15110F --skin 16 --beard goatee --glasses 1 --eyes brown", "1.6=kit.design --pattern chevrons --jersey #FDD835 --second #1E1E22 --helmet #FDD835", "4=camera.closeup face 180 0 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-long-threeq"
+description = "Face shapes (4N Q35): Long, Eli Rouleur, three-quarter - base body A, 50s, very dark skin, buzz cut, goatee, no glasses, the aero road helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Eli Rouleur\"\n[[rider]]\nname = \"Eli Rouleur\"\nweight_kg = 74.0\nheight_cm = 190.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "0.6=hearts.grant 2000", "0.7=workshop.buy helmet.aero-road.top", "1.5=character --face long --body a --shape slim --age 50s --hair buzz-cut --hair-colour #15110F --skin 16 --beard goatee --glasses 1 --eyes brown", "1.6=kit.design --pattern chevrons --jersey #FDD835 --second #1E1E22 --helmet #FDD835", "4=camera.closeup face 140 -4 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-tiles"
+description = "Face shapes (4N Q35): the character editor's face page, the Face shape tiles - five renderings, Square focused and shown on the rider - Fay Climber, base body B, 30s, olive skin"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Fay Climber\"\n[[rider]]\nname = \"Fay Climber\"\nweight_kg = 61.0\nheight_cm = 170.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --age 30s --hair low-bun --hair-colour #3B2A20 --skin 8 --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.8=menu select", "5.4=menu right", "5.8=menu right"]
+shot = 30
+pick = false
+
+[[scene]]
+name = "fshape-blink-half"
+description = "Blinking (4N Q33 (b)): the upper lids half closed (held by `blink 0.5`), face close-up from the front - Gus Rider, Round face, base body A, 70+, light skin, bald, grey goatee"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Rider\"\n[[rider]]\nname = \"Gus Rider\"\nweight_kg = 78.0\nheight_cm = 174.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --face round --body a --age 70+ --hair bald --skin 3 --beard goatee --glasses 1 --eyes grey", "3.8=blink 0.5", "4=camera.closeup face 180 0 0.30"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-blink-closed"
+description = "Blinking (4N Q33 (b)): the upper lids closed (held by `blink closed`), face close-up from the front - Gus Rider, Round face, base body A, 70+, light skin, bald, grey goatee"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Gus Rider\"\n[[rider]]\nname = \"Gus Rider\"\nweight_kg = 78.0\nheight_cm = 174.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --face round --body a --age 70+ --hair bald --skin 3 --beard goatee --glasses 1 --eyes grey", "3.8=blink closed", "4=camera.closeup face 180 0 0.30"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "fshape-blink-video"
+description = "Blinking (4N Q33 (b)): two riders side by side blink out of step, every 3 - 6 s each, face close-up from the front - Hana Rider (Fine face, 20s, dark skin) and a bot"
+args = ["--route", "hills", "--bots", "1", "--power", "180"]
+riders = "active = \"Hana Rider\"\n[[rider]]\nname = \"Hana Rider\"\nweight_kg = 60.0\nheight_cm = 167.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --face fine --body b --age 20s --hair cornrows --hair-colour #15110F --skin 13 --glasses 1 --eyes dark-brown", "2=camera.closeup face 165 2 1.1"]
+video = 16
 pick = false

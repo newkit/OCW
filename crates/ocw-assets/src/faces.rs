@@ -24,6 +24,25 @@
 //! the shade of the skin under it, which the hair thins into (v2; 1 on
 //! the brows).
 //!
+//! **Face shapes** (4N Q35 (b)): five sets of forms – *Classic*, *Fine*,
+//! *Square*, *Round*, *Long* ([`CASTS`], the order of
+//! `ocw_core::character::FACES`) – on the same grid, so every eye, lip,
+//! brow, line, beard and moustache is built on each shape's own surface
+//! by the same code and fits by itself. Where the hair lies on the head's
+//! skin (the temples, the sideburns, the forehead's top) every shape is
+//! the Classic face, and under the jaw, where the helmets' straps and
+//! buckle run, no shape stands out of it ([`Cast`], `keep`, `under_straps`):
+//! the hair pieces and the helmets fitted to the Classic face fit every
+//! shape. Each shape's parts are their own model files (`wear/face-<id>`,
+//! `wear/beard-<style>-<id>`, …; `crate::rider_split`), so a rider wears
+//! one shape's triangles.
+//!
+//! **Blinking** (4N Q33 (b)): per eye an upper lid of its own
+//! ([`Set::lids`], nodes `face_lid_l` / `face_lid_r`) – a shell on the
+//! eye's sphere just inside the lids' skin, built closed over the eye and
+//! turned up about the eye's centre by [`LID_OPEN`] into the head at rest;
+//! the renderer turns it down for a blink (`crate::mouth::Blink`).
+//!
 //! Everything here is a pure function of constants: the same bytes on
 //! every machine.
 
@@ -63,6 +82,108 @@ impl Blob {
         k0 * (k0 - 1.0) / k1
     }
 }
+
+/// One face shape's forms where they differ from Classic's (4N Q35 (b);
+/// m, from the skull's centre).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cast {
+    /// Its id (files, nodes, the console) and name.
+    pub id: &'static str,
+    /// The middle of the face (the upper jaw and the cheeks): radii.
+    mid: [f32; 3],
+    /// The lower jaw's half width (Classic: `rider::face::JAW`'s).
+    jaw_x: f32,
+    /// The chin: centre and radii.
+    chin: ([f32; 3], [f32; 3]),
+    /// The jaw's angles either side (a square jaw): centre and radii.
+    angle: Option<([f32; 3], [f32; 3])>,
+    /// The brow ridge: how far further forward (m) and its half height.
+    brow: (f32, f32),
+    /// The cheekbones: centre, radii and fillet.
+    cheek: ([f32; 3], [f32; 3], f32),
+    /// The nose: the size of its tip and wings (1: Classic's), the
+    /// bridge's half width and how much lower its tip lies (m).
+    nose: (f32, f32, f32),
+    /// The lips' fullness (1: Classic's) and the mouth's half width.
+    lips: f32,
+    mouth_half: f32,
+}
+
+/// The face shapes, in the order of `ocw_core::character::FACES`.
+pub const CASTS: [Cast; 5] = [
+    // The face of v7.30.
+    Cast {
+        id: "classic",
+        mid: [0.066, 0.060, 0.068],
+        jaw_x: 0.044,
+        chin: ([0.0, -0.083, -0.083], [0.021, 0.0135, 0.015]),
+        angle: None,
+        brow: (0.0, 0.009),
+        cheek: ([0.045, -0.012, -0.060], [0.019, 0.016, 0.017], 0.016),
+        nose: (1.0, 0.0054, 0.0),
+        lips: 1.0,
+        mouth_half: at::MOUTH_HALF_WIDTH,
+    },
+    // A narrower jaw and chin, fuller lips, a smaller, finer nose, the
+    // cheekbones a little higher.
+    Cast {
+        id: "fine",
+        mid: [0.0610, 0.059, 0.067],
+        jaw_x: 0.0365,
+        chin: ([0.0, -0.0825, -0.0838], [0.0150, 0.0122, 0.0140]),
+        angle: None,
+        brow: (0.0, 0.0080),
+        cheek: ([0.0435, -0.009, -0.061], [0.0175, 0.0145, 0.0165], 0.013),
+        nose: (0.84, 0.0046, -0.0012),
+        lips: 1.28,
+        mouth_half: 0.0243,
+    },
+    // A square jaw with its angles, a broad chin, a strong brow, a
+    // straight nose, thinner lips.
+    Cast {
+        id: "square",
+        mid: [0.068, 0.060, 0.068],
+        jaw_x: 0.049,
+        chin: ([0.0, -0.0835, -0.083], [0.0275, 0.0138, 0.0152]),
+        angle: Some(([0.0465, -0.067, -0.046], [0.016, 0.016, 0.024])),
+        brow: (0.0018, 0.0112),
+        cheek: ([0.047, -0.012, -0.0595], [0.019, 0.016, 0.017], 0.014),
+        nose: (1.05, 0.0063, 0.0006),
+        lips: 0.86,
+        mouth_half: 0.0262,
+    },
+    // Full, low cheeks, a broad soft jaw, a small round chin, a short
+    // nose with a round tip, a soft brow.
+    Cast {
+        id: "round",
+        mid: [0.071, 0.063, 0.069],
+        jaw_x: 0.0485,
+        chin: ([0.0, -0.081, -0.0805], [0.0225, 0.0118, 0.0128]),
+        angle: None,
+        brow: (0.0, 0.0082),
+        cheek: ([0.046, -0.022, -0.062], [0.0235, 0.0205, 0.0195], 0.024),
+        nose: (1.07, 0.0059, -0.0016),
+        lips: 1.06,
+        mouth_half: 0.0250,
+    },
+    // Narrow cheeks with high cheekbones, a narrow jaw, a long nose, a
+    // tall, forward chin.
+    Cast {
+        id: "long",
+        mid: [0.0600, 0.063, 0.067],
+        jaw_x: 0.0395,
+        chin: ([0.0, -0.0880, -0.0860], [0.0185, 0.0170, 0.0152]),
+        angle: None,
+        brow: (0.0006, 0.0092),
+        cheek: ([0.0425, -0.006, -0.0615], [0.0168, 0.0148, 0.016], 0.013),
+        nose: (1.0, 0.0051, 0.0024),
+        lips: 0.95,
+        mouth_half: 0.0250,
+    },
+];
+
+/// The number of face shapes.
+pub const SHAPES: usize = CASTS.len();
 
 /// The measures of the face (m, from the skull's centre; x to the side,
 /// y up, the face towards −z), for the model, the renderer's camera and
@@ -108,8 +229,9 @@ pub mod at {
     pub const CHIN_Y: f32 = -0.097;
 }
 
-/// The forms the face is the smooth union of (from the skull's centre).
-fn forms(s: Vec3) -> Vec<Blob> {
+/// The forms face shape `cast` is the smooth union of (from the skull's
+/// centre).
+fn forms(s: Vec3, cast: &Cast) -> Vec<Blob> {
     let mut out = Vec::new();
     let mut add = |c: [f32; 3], r: [f32; 3], tilt: f32, k: f32, both: bool| {
         let sides: &[f32] = if both { &[-1.0, 1.0] } else { &[1.0] };
@@ -125,24 +247,15 @@ fn forms(s: Vec3) -> Vec<Blob> {
     // The skull as it is (the hair and the helmets are fitted to it).
     add([0.0, 0.0, 0.0], rider::SKULL_RADII, 0.0, 0.01, false);
     // The middle of the face: the upper jaw and the cheeks.
-    add(
-        [0.0, -0.040, -0.028],
-        [0.066, 0.060, 0.068],
-        0.0,
-        0.014,
-        false,
-    );
+    add([0.0, -0.040, -0.028], cast.mid, 0.0, 0.014, false);
     // The lower jaw – the ellipsoid the helmets' straps and buckles are
     // fitted to ([`rider::face::JAW`]) – and the chin on it.
     let (c, r, tilt) = rider::face::JAW;
-    add(c, r, tilt, 0.012, false);
-    add(
-        [0.0, -0.083, -0.083],
-        [0.021, 0.0135, 0.015],
-        0.0,
-        0.020,
-        false,
-    );
+    add(c, [cast.jaw_x, r[1], r[2]], tilt, 0.012, false);
+    add(cast.chin.0, cast.chin.1, 0.0, 0.020, false);
+    if let Some((c, r)) = cast.angle {
+        add(c, r, 0.0, 0.022, true);
+    }
     // The neck under the jaw, leaning forward at its top like the neck
     // as drawn, so the jaw's underside slopes down into the throat (v3,
     // the user's decision of 2026-11-28: it ran level back to the neck and
@@ -156,49 +269,45 @@ fn forms(s: Vec3) -> Vec<Blob> {
         false,
     );
     // The brow ridge and the cheekbones.
+    let (fwd, high) = cast.brow;
     add(
-        [0.030, 0.027, -0.079],
-        [0.022, 0.009, 0.014],
+        [0.030, 0.027, -0.079 - fwd],
+        [0.022, high, 0.014],
         0.0,
         0.008,
         true,
     );
     add(
-        [0.0, 0.026, -0.086],
+        [0.0, 0.026, -0.086 - fwd * 0.6],
         [0.014, 0.010, 0.010],
         0.0,
         0.008,
         false,
     );
-    add(
-        [0.045, -0.012, -0.060],
-        [0.019, 0.016, 0.017],
-        0.0,
-        0.016,
-        true,
-    );
+    add(cast.cheek.0, cast.cheek.1, 0.0, cast.cheek.2, true);
     // The nose: the bridge down to the tip – narrow, so its sides turn
     // away from the light seen from the front –, the tip a little
     // forward of it, and the wings, joined to the tip and the cheeks with
     // a small fillet so a crease runs round them (v2: the first nose read
     // flat from the front).
+    let (size, bridge, drop) = cast.nose;
     add(
-        [0.0, -0.0065, -0.0955],
-        [0.0054, 0.0215, 0.0098],
+        [0.0, -0.0065 - drop * 0.5, -0.0955],
+        [bridge, 0.0215 + drop * 0.5, 0.0098],
         0.46,
         0.004,
         false,
     );
     add(
-        [0.0, -0.0255, -0.1095],
-        [0.0086, 0.0084, 0.0096],
+        [0.0, -0.0255 - drop, -0.1095],
+        [0.0086 * size, 0.0084 * size, 0.0096 * size],
         0.0,
         0.004,
         false,
     );
     add(
-        [0.0126, -0.0294, -0.0978],
-        [0.0074, 0.0068, 0.0090],
+        [0.0126 * size, -0.0294 - drop, -0.0978],
+        [0.0074 * size, 0.0068 * size, 0.0090 * size],
         0.0,
         0.0025,
         true,
@@ -244,6 +353,37 @@ pub const OVER: f32 = 0.0004;
 pub const RIM_UNDER: f32 = 0.0006;
 pub const RIM_UNDER_JAW: f32 = 0.003;
 
+/// The measures a face shape's parts are placed by (m, from the skull's
+/// centre; Classic's are [`at`]'s).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Measures {
+    /// The mouth's half width.
+    pub mouth_half: f32,
+    /// The upper lip's height at the bow's peaks, the lower lip's at the
+    /// middle.
+    pub lip_up: f32,
+    pub lip_down: f32,
+    /// How far the lips swell out of the skin (1: Classic's).
+    pub swell: f32,
+    /// Under the nose (the nose's base) and the size of its tip and
+    /// wings (1: Classic's).
+    pub nose_base: f32,
+    pub nose: f32,
+}
+
+impl Measures {
+    fn of(c: &Cast) -> Measures {
+        Measures {
+            mouth_half: c.mouth_half,
+            lip_up: at::LIP_UP * c.lips,
+            lip_down: at::LIP_DOWN * (1.0 + (c.lips - 1.0) * 0.8),
+            swell: 1.0 + (c.lips - 1.0) * 0.7,
+            nose_base: at::NOSE_BASE_Y - c.nose.2,
+            nose: c.nose.0,
+        }
+    }
+}
+
 /// The sculpted skin of the face: the grid's rays and how far each
 /// reaches.
 #[derive(Debug, Clone)]
@@ -254,6 +394,35 @@ pub struct Face {
     h: Vec<f32>,
     /// The reach of each vertex's ray (row-major: `r[j * a.len() + i]`).
     r: Vec<f32>,
+    /// The face shape (an index into [`CASTS`]) and its measures.
+    shape: usize,
+    m: Measures,
+}
+
+/// Where a face shape is the Classic face (0) or its own (1), at column
+/// angle `a` (rad) and row height `h`: the Classic face where the hair
+/// lies on the head's skin – towards the temples and the sideburns, and
+/// at the forehead's top – so every hair piece fitted to it meets every
+/// shape's skin as it meets Classic's.
+fn keep(a: f32, h: f32) -> f32 {
+    let side =
+        smooth((a.abs() - 54f32.to_radians()) / 14f32.to_radians()) * smooth((h + 0.05) / 0.02);
+    let top = smooth((h - 0.034) / 0.012);
+    (1.0 - side) * (1.0 - top)
+}
+
+/// How much a face shape must stay inside the Classic face at column
+/// angle `a` (rad) and row height `h` (1: never out of it): under the jaw
+/// and up its sides to the straps' splitters, where the helmets' straps
+/// and buckle are fitted to the Classic face (`crate::helmet`).
+fn under_straps(a: f32, h: f32) -> f32 {
+    // (Lowest at the chin's front, where only the buckle lies further
+    // back under it: a long chin may reach down there.)
+    let top = -0.088 + 0.012 * smooth(a.abs() / 50f32.to_radians());
+    let jaw = smooth((top - h) / 0.008);
+    let side =
+        smooth((a.abs() - 58f32.to_radians()) / 10f32.to_radians()) * smooth((-0.048 - h) / 0.012);
+    jaw.max(side)
 }
 
 /// The centres of the two eyes' surfaces and their sides (−1, 1).
@@ -283,19 +452,37 @@ impl Face {
         )
     }
 
-    /// The shared face (built once per process).
+    /// The Classic face (built once per process).
     pub fn get() -> &'static Face {
-        static FACE: OnceLock<Face> = OnceLock::new();
-        FACE.get_or_init(Face::build)
+        Face::of(0)
     }
 
-    fn build() -> Face {
+    /// Face shape `k` (an index into [`CASTS`]; past the list: Classic),
+    /// built once per process.
+    pub fn of(k: usize) -> &'static Face {
+        static FACES: [OnceLock<Face>; SHAPES] = [const { OnceLock::new() }; SHAPES];
+        let k = if k < SHAPES { k } else { 0 };
+        FACES[k].get_or_init(|| Face::build(k))
+    }
+
+    /// Which face shape this is (an index into [`CASTS`]).
+    pub fn shape(&self) -> usize {
+        self.shape
+    }
+
+    /// The measures its parts are placed by.
+    pub fn measures(&self) -> &Measures {
+        &self.m
+    }
+
+    fn build(k: usize) -> Face {
+        let cast = &CASTS[k];
         let skull = rider::skull_centre();
         let mut drawn = Shape::default();
         rider::skull_skin(&mut drawn, skull, Detail::High);
         rider::neck_skin(&mut drawn, Detail::High);
         let drawn: Vec<[Vec3; 3]> = drawn.tris().collect();
-        let forms = forms(skull);
+        let forms = forms(skull, cast);
         let field = |p: Vec3| {
             forms
                 .iter()
@@ -313,7 +500,12 @@ impl Face {
             a,
             h,
             r: Vec::new(),
+            shape: k,
+            m: Measures::of(cast),
         };
+        // The other shapes keep to the Classic face where the hair and the
+        // straps are fitted to it.
+        let classic = (k > 0).then(Face::get);
         let (a_max, h_top, h_bot) = (
             face.a[face.a.len() - 1],
             face.h[0],
@@ -382,7 +574,13 @@ impl Face {
                 let edge = ((side - a.abs()) / 20f32.to_radians())
                     .min((h_top - h) / 0.02)
                     .min((h - h_bot) / 0.02);
-                r.push(over + (form.max(over) - over) * smooth(edge));
+                let mut reach = over + (form.max(over) - over) * smooth(edge);
+                if let Some(c) = classic {
+                    let base = c.r[j * face.a.len() + i];
+                    reach = base + (reach - base) * keep(a, h);
+                    reach -= (reach - base).max(0.0) * under_straps(a, h);
+                }
+                r.push(reach);
             }
         }
         face.r = r;
@@ -590,9 +788,10 @@ fn skin_shade(f: &Face, p: Vec3) -> f32 {
         let d = Vec3::new((q.x - x) / rx, (q.y - y) / ry, 0.0).length();
         1.0 - smooth(d)
     };
-    let under = blob(0.0, at::NOSE_BASE_Y + 0.003, 0.013, 0.006);
-    let creases = blob(-0.018, at::NOSE_BASE_Y + 0.005, 0.006, 0.010)
-        + blob(0.018, at::NOSE_BASE_Y + 0.005, 0.006, 0.010);
+    let (base, size) = (f.m.nose_base, f.m.nose);
+    let under = blob(0.0, base + 0.003, 0.013 * size, 0.006);
+    let creases = blob(-0.018 * size, base + 0.005, 0.006, 0.010)
+        + blob(0.018 * size, base + 0.005, 0.006, 0.010);
     1.0 - 0.16 * under - 0.18 * creases.min(1.0)
 }
 
@@ -769,17 +968,35 @@ fn eyes(f: &Face, p: &mut Parts) {
     }
 }
 
-/// The upper lip's top edge and the line between the lips at `t` (−1 …
-/// 1 across the mouth), as heights (m from the skull's centre): a cupid's
-/// bow, the line dipping at the middle and lifting a little at the
-/// corners.
+/// The Classic face's lip lines ([`Face::lip_lines`]).
 pub fn lip_lines(t: f32) -> (f32, f32, f32) {
-    let taper = (1.0 - t.abs().powf(2.2)).max(0.0).powf(0.8).max(0.06);
-    let bow = 1.0 - 0.24 * (-(t / 0.11).powi(2)).exp();
-    let line = at::MOUTH_Y - 0.0007 * (-(t / 0.25).powi(2)).exp() + 0.0007 * t * t;
-    let top = line + at::LIP_UP * bow * taper;
-    let fall = (1.0 - t * t).max(0.0).powf(0.85).max(0.05);
-    (top, line, line - at::LIP_DOWN * fall)
+    Face::get().lip_lines(t)
+}
+
+impl Face {
+    /// The upper lip's top edge, the line between the lips and the lower
+    /// lip's lower edge at `t` (−1 … 1 across the mouth), as heights (m
+    /// from the skull's centre): a cupid's bow, the line dipping at the
+    /// middle and lifting a little at the corners.
+    pub fn lip_lines(&self, t: f32) -> (f32, f32, f32) {
+        let taper = (1.0 - t.abs().powf(2.2)).max(0.0).powf(0.8).max(0.06);
+        let bow = 1.0 - 0.24 * (-(t / 0.11).powi(2)).exp();
+        let line = at::MOUTH_Y - 0.0007 * (-(t / 0.25).powi(2)).exp() + 0.0007 * t * t;
+        let top = line + self.m.lip_up * bow * taper;
+        let fall = (1.0 - t * t).max(0.0).powf(0.85).max(0.05);
+        (top, line, line - self.m.lip_down * fall)
+    }
+
+    /// How far `q` (from the skull's centre) is from the lips' red (m; 0
+    /// on it), the lower lip dropped by `drop`.
+    pub fn from_lips(&self, q: Vec3, drop: f32) -> f32 {
+        let half = self.m.mouth_half;
+        let t = (q.x / half).clamp(-1.0, 1.0);
+        let (top, _, bottom) = self.lip_lines(t);
+        let dx = (q.x.abs() - half).max(0.0);
+        let dy = (q.y - top).max(bottom - drop - q.y).max(0.0);
+        (dx * dx + dy * dy).sqrt()
+    }
 }
 
 /// The lips (paint slot `lips`; near model): the upper lip and the dark
@@ -793,17 +1010,18 @@ fn lips(f: &Face) -> (Parts, Parts) {
     ];
     let out = |_: usize, _: usize| Vec3::NEG_Z;
     let on = |t: f32, y: f32, swell: f32| {
-        let (p, d) = f.on(t * at::MOUTH_HALF_WIDTH, y);
+        let (p, d) = f.on(t * f.m.mouth_half, y);
         p + d * swell
     };
-    let full = |t: f32| (1.0 - t.abs().powf(2.5)).max(0.0).powf(0.7);
+    let k = f.m.swell;
+    let full = |t: f32| k * (1.0 - t.abs().powf(2.5)).max(0.0).powf(0.7);
     let (mut upper, mut lower) = (Parts::new(), Parts::new());
     grid(
         upper.slot("lips"),
         (T.len(), 4),
         |m, k| {
             let t = T[m];
-            let (top, line, _) = lip_lines(t);
+            let (top, line, _) = f.lip_lines(t);
             let v = k as f32 / 3.0;
             // (At the corners the lip lies flat in the skin.)
             let swell = -0.0005 + [0.0, 0.0018, 0.0023, 0.0010][k] * full(t);
@@ -820,7 +1038,7 @@ fn lips(f: &Face) -> (Parts, Parts) {
         (7, 3),
         |m, k| {
             let t = (m as f32 / 3.0 - 1.0) * 0.62;
-            let (_, line, _) = lip_lines(t);
+            let (_, line, _) = f.lip_lines(t);
             let deep = rider::face::LIP_DROP_M + 0.0008;
             let round = (1.0 - t * t / 0.62f32.powi(2)).max(0.04).sqrt();
             let y = line + 0.0002 - deep * (k as f32 / 2.0) * round;
@@ -834,7 +1052,7 @@ fn lips(f: &Face) -> (Parts, Parts) {
         (T.len(), 5),
         |m, k| {
             let t = T[m];
-            let (_, line, bottom) = lip_lines(t);
+            let (_, line, bottom) = f.lip_lines(t);
             let v = [0.0, 0.3, 0.68, 1.0, 1.0][k];
             // The last row turns back into the head: the lip keeps its
             // lower edge when it drops over the chin.
@@ -879,9 +1097,10 @@ fn brows(f: &Face, s: &mut Shape) {
 /// The nostrils: two dark patches (`eye`) on the underside of the nose.
 fn nostrils(f: &Face, s: &mut Shape) {
     for side in [-1.0f32, 1.0] {
-        let (c, d) = f.on(side * 0.0056, at::NOSE_BASE_Y + 0.0012);
-        let across = Vec3::X * 0.0028;
-        let up = (Vec3::Y - d * d.y).normalize_or(Vec3::Y) * 0.0019;
+        let size = f.m.nose;
+        let (c, d) = f.on(side * 0.0056 * size, f.m.nose_base + 0.0012);
+        let across = Vec3::X * 0.0028 * size;
+        let up = (Vec3::Y - d * d.y).normalize_or(Vec3::Y) * 0.0019 * size;
         let mut fan = vec![c + d * 0.0004];
         fan.extend((0..6).map(|k| {
             let phi = k as f32 / 6.0 * 2.0 * PI;
@@ -1031,27 +1250,17 @@ type Growth = fn(&Face, Vec3, f32, f32) -> (f32, f32);
 /// of both lips, the lower one dropped as far as when speaking.
 pub const LIP_MARGIN: f32 = 0.0015;
 
-/// How far `q` (from the skull's centre) is from the lips' red (m; 0 on
-/// it), the lower lip dropped by `drop`.
-fn from_lips(q: Vec3, drop: f32) -> f32 {
-    let t = (q.x / at::MOUTH_HALF_WIDTH).clamp(-1.0, 1.0);
-    let (top, _, bottom) = lip_lines(t);
-    let dx = (q.x.abs() - at::MOUTH_HALF_WIDTH).max(0.0);
-    let dy = (q.y - top).max(bottom - drop - q.y).max(0.0);
-    (dx * dx + dy * dy).sqrt()
-}
-
 /// 1 where a beard may grow round the mouth, 0 on the closed lips and
 /// [`LIP_MARGIN`] round them.
-fn off_lips(q: Vec3) -> f32 {
-    smooth((from_lips(q, 0.0) - LIP_MARGIN) / 0.003)
+fn off_lips(f: &Face, q: Vec3) -> f32 {
+    smooth((f.from_lips(q, 0.0) - LIP_MARGIN) / 0.003)
 }
 
 /// How much of its length a beard has at `q`: short at the lips – also
 /// where the lower lip drops to while speaking, so the lip stays in
 /// front of it – and full [`LIP_CLEAR`] away.
-fn by_lips(q: Vec3) -> f32 {
-    smooth(from_lips(q, rider::face::LIP_DROP_M) / LIP_CLEAR)
+fn by_lips(f: &Face, q: Vec3) -> f32 {
+    smooth(f.from_lips(q, rider::face::LIP_DROP_M) / LIP_CLEAR)
 }
 
 /// A beard has its full length this far from the lips (m).
@@ -1061,11 +1270,11 @@ pub const LIP_SHORT: f32 = 0.0004;
 
 /// The cheek line: 1 below the line from the sideburn down to beside the
 /// mouth's corner (lifted by `lift`), fading over `soft` above it.
-fn below_cheek_line(q: Vec3, lift: f32, soft: f32) -> f32 {
+fn below_cheek_line(f: &Face, q: Vec3, lift: f32, soft: f32) -> f32 {
     let ax = q.x.abs();
     let cheek = -0.041 + (ax - 0.027).max(0.0) * 0.72 + lift;
     // Under the nose the beard reaches up to the nose's base.
-    let nose = at::NOSE_BASE_Y - 0.003;
+    let nose = f.m.nose_base - 0.003;
     let w = smooth((ax - 0.019) / 0.01);
     smooth((nose + (cheek - nose) * w - q.y) / soft)
 }
@@ -1082,30 +1291,38 @@ fn chin(q: Vec3) -> f32 {
     1.0 - smooth(d - 0.2)
 }
 
-fn stubble(_: &Face, q: Vec3, a: f32, h: f32) -> (f32, f32) {
-    let d = below_cheek_line(q, 0.012, 0.014) * above_neck_line(a, h, -0.116, 0.012) * off_lips(q);
+fn stubble(f: &Face, q: Vec3, a: f32, h: f32) -> (f32, f32) {
+    let d = below_cheek_line(f, q, 0.012, 0.014)
+        * above_neck_line(a, h, -0.116, 0.012)
+        * off_lips(f, q);
     (0.5 * d, 0.0005)
 }
 
-fn short_stubble(_: &Face, q: Vec3, a: f32, h: f32) -> (f32, f32) {
-    let d = below_cheek_line(q, 0.009, 0.010) * above_neck_line(a, h, -0.114, 0.010) * off_lips(q);
+fn short_stubble(f: &Face, q: Vec3, a: f32, h: f32) -> (f32, f32) {
+    let d = below_cheek_line(f, q, 0.009, 0.010)
+        * above_neck_line(a, h, -0.114, 0.010)
+        * off_lips(f, q);
     (0.82 * d, 0.0011)
 }
 
-fn short_boxed(_: &Face, q: Vec3, a: f32, h: f32) -> (f32, f32) {
-    let d = below_cheek_line(q, 0.0, 0.004) * above_neck_line(a, h, -0.106, 0.005) * off_lips(q);
+fn short_boxed(f: &Face, q: Vec3, a: f32, h: f32) -> (f32, f32) {
+    let d =
+        below_cheek_line(f, q, 0.0, 0.004) * above_neck_line(a, h, -0.106, 0.005) * off_lips(f, q);
     (d, 0.0035 + 0.002 * chin(q))
 }
 
-fn full(_: &Face, q: Vec3, a: f32, h: f32) -> (f32, f32) {
-    let d = below_cheek_line(q, 0.006, 0.012) * above_neck_line(a, h, -0.110, 0.008) * off_lips(q);
+fn full(f: &Face, q: Vec3, a: f32, h: f32) -> (f32, f32) {
+    let d = below_cheek_line(f, q, 0.006, 0.012)
+        * above_neck_line(a, h, -0.110, 0.008)
+        * off_lips(f, q);
     (d, 0.006 + 0.005 * chin(q))
 }
 
-fn goatee(_: &Face, q: Vec3, a: f32, h: f32) -> (f32, f32) {
+fn goatee(f: &Face, q: Vec3, a: f32, h: f32) -> (f32, f32) {
     let round = Vec3::new(q.x / 0.022, (q.y + 0.084) / 0.024, 0.0).length();
-    let d =
-        (1.0 - smooth((round - 0.8) / 0.25)) * above_neck_line(a, h, -0.104, 0.006) * off_lips(q);
+    let d = (1.0 - smooth((round - 0.8) / 0.25))
+        * above_neck_line(a, h, -0.104, 0.006)
+        * off_lips(f, q);
     (d, 0.006)
 }
 
@@ -1208,7 +1425,7 @@ fn beard(f: &Face, (grow, hangs): (Growth, bool)) -> Parts {
                 // Thin hair lies nearly in the skin, so a beard's edge is
                 // no step in the light.
                 let short = 0.00015 + (LIP_SHORT - 0.00015) * smooth(dense * 3.0);
-                short + (long - short).max(0.0) * by_lips(q)
+                short + (long - short).max(0.0) * by_lips(f, q)
             } else if near(i, j) && !(i == 0 || j == 0 || i + 1 == nx || j + 1 == ny) {
                 BARE_OVER
             } else {
@@ -1220,7 +1437,7 @@ fn beard(f: &Face, (grow, hangs): (Growth, bool)) -> Parts {
                 // shell from the lower lip down to the hanging hair must
                 // not cut through the chin (v2: it did, and a band of skin
                 // showed across the beard).
-                let fall = hang(q, f.h[j]) * by_lips(q);
+                let fall = hang(q, f.h[j]) * by_lips(f, q);
                 pos.y -= fall;
                 let w = smooth(fall / 0.012);
                 // (The face's foremost point in this column round here.)
@@ -1264,11 +1481,11 @@ fn moustache(f: &Face, style: usize) -> Parts {
         |m, k| {
             let u = m as f32 / (COLS - 1) as f32 * 2.0 - 1.0;
             let x = u * half;
-            let t = (x / at::MOUTH_HALF_WIDTH).clamp(-1.0, 1.0);
-            let top_lip = lip_lines(t).0;
+            let t = (x / f.m.mouth_half).clamp(-1.0, 1.0);
+            let top_lip = f.lip_lines(t).0;
             let bottom = top_lip + 0.0006 - over;
             // Up to under the nose at the middle, lower towards the ends.
-            let roof = at::NOSE_BASE_Y - 0.0015 - 0.006 * u * u;
+            let roof = f.m.nose_base - 0.0015 - 0.006 * u * u;
             let mut top = bottom + (roof - bottom).max(0.0015) * reach;
             let mut low = bottom;
             if style == 2 {
@@ -1339,12 +1556,67 @@ fn ears(f: &Face, s: &mut Shape) {
     }
 }
 
+/// How far the blink lids ([`Set::lids`]) are turned up about the eyes'
+/// centres at rest (rad, about +x: up): into the head, under the upper
+/// lids' skin. A blink turns them down to 0, closed.
+pub const LID_OPEN: f32 = 0.62;
+
+/// The centres of the eyes (the left, −x, first): what the blink lids
+/// turn about (rest-pose model coordinates; the same on every shape).
+pub fn eye_centre(side: usize) -> Vec3 {
+    eye_centres(rider::skull_centre())[side.min(1)].0
+}
+
+/// The upper lids that close for a blink (4N Q33 (b); paint slot `skin`),
+/// one per eye (the left, −x, first), built closed: from just under the
+/// lower lid's edge to just under the upper lid's, on the eye's sphere a
+/// little inside the lids' skin – so it slides out from under the upper
+/// lid and in under the lower one –, the lash line darker along its lower
+/// edge. Model coordinates; the node holding it turns it up by
+/// [`LID_OPEN`] about [`eye_centre`] at rest.
+fn blink_lids(f: &Face) -> [Parts; 2] {
+    const N: usize = 6;
+    eye_centres(f.skull).map(|(c, side)| {
+        let mut p = Parts::new();
+        grid(
+            p.slot("skin"),
+            (N + 1, 4),
+            |m, k| {
+                let t = -1.0 + 2.0 * m as f32 / N as f32;
+                let (up, down) = lid_edges(t);
+                let (lo, hi) = (down - LID_TUCK, up + LID_TUCK + 0.0007);
+                // (Rows close enough that the flat cells stay over the
+                // eye's sphere: the iris and the glint never show
+                // through the closed lid.)
+                let v = [0.0, 0.15, 0.5, 1.0][k];
+                let px = t * (at::EYE_HALF_WIDTH + 0.0008);
+                (
+                    ball(c, side, px, lo + (hi - lo) * v, BLINK_R),
+                    grey([0.45, 0.95, 1.0, 1.0][k]),
+                )
+            },
+            |_, _| Vec3::NEG_Z,
+            |_, _| true,
+        );
+        p
+    })
+}
+
+/// The blink lid's sphere round the eye's centre (m): between the eye's
+/// glint and the lids' skin.
+pub const BLINK_R: f32 = at::BALL + at::LID - 0.0001;
+/// How far the closed blink lid reaches under the lower and the upper
+/// lid's edge (m).
+pub const LID_TUCK: f32 = 0.0009;
+
 /// Every part of the near model's face, in model coordinates.
 #[derive(Debug, Clone)]
 pub struct Set {
     /// The [`rider::FACE`] node: the skin, the eyes, the lids, the brows,
     /// the ears, the nostrils.
     pub face: Parts,
+    /// The blink lids (the left eye's first), closed ([`blink_lids`]).
+    pub lids: [Parts; 2],
     /// The [`rider::LIPS`] node (the upper lip, the mouth's inside) and
     /// the [`rider::LIP_LOWER`] node.
     pub lips: (Parts, Parts),
@@ -1356,11 +1628,18 @@ pub struct Set {
     pub moustaches: Vec<Parts>,
 }
 
-/// The face's parts (built once per process).
+/// The Classic face's parts (built once per process).
 pub fn set() -> &'static Set {
-    static SET: OnceLock<Set> = OnceLock::new();
-    SET.get_or_init(|| {
-        let f = Face::get();
+    set_of(0)
+}
+
+/// Face shape `k`'s parts (an index into [`CASTS`]; past the list:
+/// Classic), built once per process.
+pub fn set_of(k: usize) -> &'static Set {
+    static SETS: [OnceLock<Set>; SHAPES] = [const { OnceLock::new() }; SHAPES];
+    let k = if k < SHAPES { k } else { 0 };
+    SETS[k].get_or_init(|| {
+        let f = Face::of(k);
         let mut face = Parts::new();
         skin(f, face.slot("skin"));
         ears(f, face.slot("skin"));
@@ -1369,6 +1648,7 @@ pub fn set() -> &'static Set {
         nostrils(f, face.slot("eye"));
         Set {
             face,
+            lids: blink_lids(f),
             lips: lips(f),
             lines: [lines(f, false), lines(f, true)],
             soft_jaw: soft_jaw(f),
@@ -1378,10 +1658,16 @@ pub fn set() -> &'static Set {
     })
 }
 
-/// The centre of the mouth on the face's skin (rest-pose model
+/// The centre of the mouth on the Classic face's skin (rest-pose model
 /// coordinates): the origin of the [`rider::LIPS`] node.
 pub fn mouth() -> Vec3 {
-    Face::get().on(0.0, at::MOUTH_Y).0
+    mouth_of(0)
+}
+
+/// The centre of the mouth on face shape `k`'s skin: the origin of its
+/// lips' node.
+pub fn mouth_of(k: usize) -> Vec3 {
+    Face::of(k).on(0.0, at::MOUTH_Y).0
 }
 
 #[cfg(test)]
@@ -1421,7 +1707,7 @@ mod tests {
     /// bit the same; every number finite.
     #[test]
     fn the_face_is_built_the_same_every_time() {
-        let (a, b) = (Face::build(), Face::build());
+        let (a, b) = (Face::build(0), Face::build(0));
         assert_eq!(a.r.len(), a.a.len() * a.h.len());
         assert!(a.r.iter().all(|r| r.is_finite() && *r > 0.02 && *r < 0.16));
         let bits = |f: &Face| f.r.iter().map(|r| r.to_bits()).collect::<Vec<_>>();
@@ -1479,7 +1765,13 @@ mod tests {
     /// fronts in front of the skin of their sockets.
     #[test]
     fn the_faces_skin_is_closed_onto_the_head() {
-        let f = Face::get();
+        for k in 0..SHAPES {
+            closed_onto_the_head(k);
+        }
+    }
+
+    fn closed_onto_the_head(k: usize) {
+        let f = Face::of(k);
         let mut drawn = Shape::default();
         rider::skull_skin(&mut drawn, f.skull, Detail::High);
         rider::neck_skin(&mut drawn, Detail::High);
@@ -1494,7 +1786,7 @@ mod tests {
                     assert!((-RIM_UNDER_JAW - 1e-6..=-RIM_UNDER + 1e-6).contains(&over));
                 } else {
                     assert!(over >= OVER - 1e-6, "({i}, {j}): {over}");
-                    assert!(over < 0.045, "({i}, {j}): {over}");
+                    assert!(over < 0.05, "({i}, {j}): {over}");
                 }
             }
         }
@@ -1513,7 +1805,7 @@ mod tests {
         let foremost = (0..40)
             .map(|k| z(0.0, at::BROW_Y - k as f32 * 0.003))
             .fold(f32::MAX, f32::min);
-        let nose = z(0.0, at::NOSE_BASE_Y + 0.008);
+        let nose = z(0.0, f.m.nose_base + 0.008);
         assert!(
             nose < foremost + 0.002,
             "the nose's tip: {nose} vs {foremost}"
@@ -1538,8 +1830,14 @@ mod tests {
     /// outer vertices under it).
     #[test]
     fn the_eyes_have_whites_irises_pupils_and_lids() {
-        let f = Face::get();
-        let face = &set().face;
+        for k in 0..SHAPES {
+            eyes_of(k);
+        }
+    }
+
+    fn eyes_of(k: usize) {
+        let f = Face::of(k);
+        let face = &set_of(k).face;
         let iris = shape(face, "iris");
         let per_eye = iris.positions.len() / 2;
         for (k, (c, side)) in eye_centres(f.skull).into_iter().enumerate() {
@@ -1594,14 +1892,27 @@ mod tests {
     /// the closed lower lip and reaches as far down as the lip drops.
     #[test]
     fn the_lips_have_a_bow_and_lie_in_the_skin() {
-        let f = Face::get();
-        let (top0, line0, bottom0) = lip_lines(0.0);
-        let (peak, _, _) = lip_lines(0.2);
-        assert!(peak > top0 + 0.0008, "the bow: {peak} vs {top0}");
-        assert!(((line0 - bottom0) - at::LIP_DOWN).abs() < 1e-6);
-        let (corner_top, corner_line, corner_bottom) = lip_lines(1.0);
+        for k in 0..SHAPES {
+            lips_of(k);
+        }
+        // Fine has the fullest lips, Square the thinnest.
+        let height = |k: usize| {
+            let (top, _, bottom) = Face::of(k).lip_lines(0.2);
+            top - bottom
+        };
+        assert!(height(1) > height(0) * 1.15 && height(2) < height(0) * 0.92);
+        assert_eq!(lip_lines(0.3), Face::get().lip_lines(0.3));
+    }
+
+    fn lips_of(k: usize) {
+        let f = Face::of(k);
+        let (top0, line0, bottom0) = f.lip_lines(0.0);
+        let (peak, _, _) = f.lip_lines(0.2);
+        assert!(peak > top0 + 0.0007, "the bow: {peak} vs {top0}");
+        assert!(((line0 - bottom0) - f.m.lip_down).abs() < 1e-6);
+        let (corner_top, corner_line, corner_bottom) = f.lip_lines(1.0);
         assert!(corner_top - corner_bottom < 0.0015 && corner_line > line0);
-        let (upper, lower) = &set().lips;
+        let (upper, lower) = &set_of(k).lips;
         for (lip, swell) in [
             (shape(upper, "lips"), 0.0015),
             (shape(lower, "lips"), 0.002),
@@ -1613,7 +1924,7 @@ mod tests {
                 assert!(over[i] < 0.0009, "an edge {} mm out", over[i] * 1e3);
             }
             assert!(lip.colors.iter().any(|c| c[0] < 0.6), "dark at the line");
-            let wide = at::MOUTH_HALF_WIDTH + 1e-3;
+            let wide = f.m.mouth_half + 1e-3;
             assert!(
                 lip.positions
                     .iter()
@@ -1632,8 +1943,8 @@ mod tests {
             let over = f.over(*p);
             assert!((0.0..0.0004).contains(&over), "{over}");
             let q = *p - f.skull;
-            let t = q.x / at::MOUTH_HALF_WIDTH;
-            let (_, line, bottom) = lip_lines(t);
+            let t = q.x / f.m.mouth_half;
+            let (_, line, bottom) = f.lip_lines(t);
             assert!(q.y < line + 0.0005 && q.y > bottom + 0.0005, "{q}");
         }
     }
@@ -1647,8 +1958,14 @@ mod tests {
     /// each style is what its name says.
     #[test]
     fn the_facial_hair_thins_into_the_skin() {
-        let f = Face::get();
-        let set = set();
+        for k in 0..SHAPES {
+            facial_hair_of(k);
+        }
+    }
+
+    fn facial_hair_of(k: usize) {
+        let f = Face::of(k);
+        let set = set_of(k);
         let hairy = |p: &Parts| -> Vec<(Vec3, f32)> {
             let s = shape(p, "facial_hair");
             assert_eq!(s.colors.len(), s.positions.len());
@@ -1696,14 +2013,14 @@ mod tests {
                 assert!(over < 0.07, "{name}");
                 if beard {
                     assert!(
-                        from_lips(*q, 0.0) >= LIP_MARGIN,
+                        f.from_lips(*q, 0.0) >= LIP_MARGIN,
                         "{name}: on the lips at {q}"
                     );
-                    if from_lips(*q, rider::face::LIP_DROP_M) < 5e-4 {
+                    if f.from_lips(*q, rider::face::LIP_DROP_M) < 5e-4 {
                         assert!(over < LIP_SHORT + 2e-4, "{name}: {over} at the lips");
                     }
                 } else if q.x.abs() < 0.012 {
-                    assert!(q.y < at::NOSE_BASE_Y, "{name}: under the nose");
+                    assert!(q.y < f.m.nose_base, "{name}: under the nose");
                 }
                 // Mirrored.
                 let twin = pts.iter().any(|(o, e)| {
@@ -1760,14 +2077,193 @@ mod tests {
         }
     }
 
+    /// The face shapes (4N Q35 (b)): five, in the order and with the ids
+    /// of `ocw_core::character::FACES`; each its own face (somewhere more
+    /// than 2 mm from Classic's), mirrored; exactly the Classic face where
+    /// the hair lies on the head's skin and never out of it under the jaw,
+    /// where the helmets' straps and buckle are fitted to it; and each
+    /// what its name says – the square jaw the widest, the fine one the
+    /// narrowest, the round face's cheeks the fullest, the long face's
+    /// chin the furthest forward, the fine nose the smallest, the square
+    /// brow the strongest.
+    #[test]
+    fn the_face_shapes_are_their_own_and_keep_to_classic_at_the_hair_and_the_straps() {
+        use ocw_core::character::{FACES, list_id};
+        assert_eq!(SHAPES, FACES.len());
+        for (k, c) in CASTS.iter().enumerate() {
+            assert_eq!(c.id, list_id(&FACES, k as u8));
+            assert_eq!(Face::of(k).shape(), k);
+        }
+        assert_eq!(Face::of(99).shape(), 0, "past the list: Classic");
+        let classic = Face::get();
+        let (nx, ny) = classic.size();
+        for (k, cast) in CASTS.iter().enumerate().skip(1) {
+            let f = Face::of(k);
+            assert_eq!(f.size(), (nx, ny));
+            let mut most = 0.0f32;
+            for j in 0..ny {
+                for i in 0..nx {
+                    let n = j * nx + i;
+                    let d = f.r[n] - classic.r[n];
+                    let (a, h) = (f.a[i], f.h[j]);
+                    most = most.max(d.abs());
+                    if keep(a, h) == 0.0 {
+                        assert_eq!(d, 0.0, "{}: the hair's skin at ({i}, {j})", cast.id);
+                    }
+                    if under_straps(a, h) >= 1.0 {
+                        assert!(d <= 1e-7, "{}: out at the straps ({i}, {j}): {d}", cast.id);
+                    }
+                    let twin = f.r[j * nx + nx - 1 - i];
+                    // (The rim lies under the head as drawn, whose own
+                    // triangles are not mirrored to the micrometre.)
+                    let rim = i == 0 || j == 0 || i + 1 == nx || j + 1 == ny;
+                    assert!(
+                        rim || (twin - f.r[n]).abs() < 1e-5,
+                        "{} mirrored at ({i}, {j}): {twin} {}",
+                        cast.id,
+                        f.r[n]
+                    );
+                }
+            }
+            assert!(most > 0.002, "{}: {most}", cast.id);
+        }
+        let x_at = |k: usize, deg: f32, h: f32| {
+            Face::of(k).surface(deg.to_radians(), h).0.x - classic.skull.x
+        };
+        let z_at = |k: usize, x: f32, y: f32| Face::of(k).on(x, y).0.z - classic.skull.z;
+        let (fine, square, round, long) = (1, 2, 3, 4);
+        let jaw = |k| x_at(k, 52.0, -0.075);
+        assert!(jaw(square) > jaw(0) + 0.002, "{} {}", jaw(square), jaw(0));
+        assert!(jaw(fine) < jaw(0) - 0.0015, "{} {}", jaw(fine), jaw(0));
+        let cheeks = |k| x_at(k, 48.0, -0.025);
+        assert!(
+            cheeks(round) > cheeks(0) + 0.0015,
+            "{} {}",
+            cheeks(round),
+            cheeks(0)
+        );
+        assert!(
+            cheeks(long) < cheeks(0) - 0.001,
+            "{} {}",
+            cheeks(long),
+            cheeks(0)
+        );
+        let chin = |k: usize| Face::of(k).surface(0.0, -0.083).0.z - classic.skull.z;
+        assert!(
+            chin(long) < chin(0) - 0.001,
+            "chin {} {}",
+            chin(long),
+            chin(0)
+        );
+        let nose = |k: usize| z_at(k, 0.0, Face::of(k).m.nose_base + 0.008);
+        assert!(nose(fine) > nose(0) + 0.001, "{} {}", nose(fine), nose(0));
+        let brow = |k| z_at(k, at::EYE[0], at::BROW_Y);
+        assert!(
+            brow(square) < brow(0) - 0.001,
+            "{} {}",
+            brow(square),
+            brow(0)
+        );
+    }
+
+    /// Blinking (4N Q33 (b)): per eye a lid of its own, 36 triangles; built closed it covers the eye's whole opening in front
+    /// of the white, the iris and the glint, and lies inside the lids'
+    /// skin (it slides out from under the upper lid); turned up by
+    /// [`LID_OPEN`] at rest it lies above the upper lid's edge – behind
+    /// the lid's skin – and under the face's skin, so open eyes show
+    /// nothing of it; never near the brows. On every face shape.
+    #[test]
+    fn the_blink_lids_close_over_the_eyes_and_hide_in_the_head_at_rest() {
+        let rest = Quat::from_rotation_x(LID_OPEN);
+        for k in 0..SHAPES {
+            let f = Face::of(k);
+            let set = set_of(k);
+            for (side, lid) in set.lids.iter().enumerate() {
+                let s = shape(lid, "skin");
+                assert!((30..=40).contains(&s.triangles()), "{}", s.triangles());
+                let c = eye_centre(side);
+                let sd = if side == 0 { -1.0 } else { 1.0 };
+                assert_eq!(eye_centres(f.skull)[side].1, sd);
+                let tris: Vec<[Vec3; 3]> = s.tris().collect();
+                // Closed: in front of the eye at every point of the
+                // opening.
+                for m in 0..=10 {
+                    let t = -0.95 + 1.9 * m as f32 / 10.0;
+                    let (up, down) = lid_edges(t);
+                    // (Up to just under the upper lid's edge, which covers
+                    // the rest.)
+                    for v in [0.02, 0.5, 0.9] {
+                        let y = down + (up - down) * v;
+                        let eye = ball(c, sd, t * at::EYE_HALF_WIDTH, y, at::BALL + 0.0006);
+                        let front = tris.iter().find_map(|t| {
+                            let (a, b, cc) = (t[0], t[1], t[2]);
+                            let d = |p: Vec3, q: Vec3| {
+                                (q.x - p.x) * (eye.y - p.y) - (q.y - p.y) * (eye.x - p.x)
+                            };
+                            let (u, v2, w) = (d(a, b), d(b, cc), d(cc, a));
+                            let inside = (u >= 0.0 && v2 >= 0.0 && w >= 0.0)
+                                || (u <= 0.0 && v2 <= 0.0 && w <= 0.0);
+                            // The lid's depth there (barycentric).
+                            let area = u + v2 + w;
+                            inside.then(|| (a.z * v2 + b.z * w + cc.z * u) / area)
+                        });
+                        let z = front.unwrap_or_else(|| panic!("{k} {side}: open at {t}, {v}"));
+                        assert!(
+                            z < eye.z,
+                            "{k} {side}: behind the eye at {t}, {v}: {z} vs {}",
+                            eye.z
+                        );
+                    }
+                }
+                for p in &s.positions {
+                    let r = (*p - c).length();
+                    assert!((r - BLINK_R).abs() < 1e-4, "on its sphere: {r}");
+                    assert!(r < at::BALL + at::LID, "inside the lids' skin");
+                    assert!(
+                        p.y - c.y < at::LID_UP + LID_TUCK + 0.001,
+                        "not at the brows"
+                    );
+                }
+                // At rest: above the upper lid's edge – behind the upper
+                // lid's skin, which runs from its edge over the eye's
+                // sphere and out into the face up to `far` (`eyes`) – and
+                // beyond it under the face's skin.
+                for p in &s.positions {
+                    let q = c + rest * (*p - c);
+                    let local = q - c;
+                    let t = ((sd * local.x - at::BALL_IN) / at::EYE_HALF_WIDTH).clamp(-1.0, 1.0);
+                    let up = lid_edges(t).0;
+                    assert!(
+                        local.y > up + 0.0004,
+                        "{k} {side}: under the lid's edge at {local}"
+                    );
+                    assert!(local.length() < at::BALL + at::LID, "behind the lid");
+                    let far = 0.0125 * (1.0 - (0.72 * t).powi(2)).sqrt();
+                    if local.y > far + 0.0005 {
+                        let over = f.over(q);
+                        assert!(over < 0.0, "{k} {side}: {over} out of the skin at {local}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Every part survives Blender (spec 15P): each triangle has an area
     /// and its vertex normals on its front; vertex colours, where a part
     /// has them, are never over 1.
     #[test]
     fn every_part_has_sound_triangles() {
-        let set = set();
+        for k in 0..SHAPES {
+            sound_triangles(k);
+        }
+    }
+
+    fn sound_triangles(k: usize) {
+        let set = set_of(k);
         let parts = [
             &set.face,
+            &set.lids[0],
+            &set.lids[1],
             &set.lips.0,
             &set.lips.1,
             &set.lines[0],

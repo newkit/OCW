@@ -7,7 +7,11 @@
 //!
 //! `cargo run -p ocw-assets --example face-preview -- OUT_DIR` writes
 //! `face-<n>-<name>.png` per look and prints the triangles of the face's
-//! nodes. Made-up looks only.
+//! nodes; `… -- OUT_DIR shapes` writes every face shape (4N Q35 (b)) with
+//! a few looks – bare, bearded, with glasses, under a helmet, the eyes
+//! closed by a blink (Q33 (b)) – one picture per view
+//! (`shape-<id>-<look>-<front|three-quarter|side>.png`). Made-up looks
+//! only.
 
 use glam::Vec3;
 use ocw_assets::model::Model;
@@ -89,6 +93,20 @@ fn look(
 }
 
 fn triangles(m: &Model, c: &Character, helmet: bool) -> Vec<Tri> {
+    triangles_blink(m, c, helmet, 0.0)
+}
+
+/// [`triangles`] with the blink lids closed by `closed` (0 … 1).
+fn triangles_blink(m: &Model, c: &Character, helmet: bool, closed: f32) -> Vec<Tri> {
+    let mut m = m.clone();
+    for f in rider::all_face_nodes() {
+        for lid in f.lids {
+            if let Some(i) = m.node(lid) {
+                m.nodes[i].rotation = rider::blink_lid_rotation(closed);
+            }
+        }
+    }
+    let m = &m;
     let head = m.node(HEAD).expect("head");
     let variants: &[&str] = if helmet { &[] } else { &[rider::HELMET_OFF] };
     let shown = rider::visible(c, variants);
@@ -243,20 +261,189 @@ fn render(tris: &[Tri], skin: Vec3, yaw: f32, pitch: f32, img: &mut [u8], x0: us
     }
 }
 
+/// One view of `c` as its own picture.
+fn picture(
+    m: &Model,
+    c: &Character,
+    helmet: bool,
+    closed: f32,
+    (yaw, pitch): (f32, f32),
+    path: &str,
+) {
+    let tris = triangles_blink(m, c, helmet, closed);
+    let mut img = vec![0u8; SIZE * SIZE * 3];
+    for px in img.chunks_mut(3) {
+        px.copy_from_slice(&[150, 170, 190]);
+    }
+    render(
+        &tris,
+        linear(c.skin_colour()),
+        (yaw - 180.0).to_radians(),
+        pitch.to_radians(),
+        &mut img,
+        0,
+        SIZE,
+    );
+    image::save_buffer(
+        path,
+        &img,
+        SIZE as u32,
+        SIZE as u32,
+        image::ExtendedColorType::Rgb8,
+    )
+    .expect("the picture");
+    println!("{path}");
+}
+
+/// Every face shape (4N Q35 (b)) with made-up looks of different skin
+/// tones, ages, hair, facial hair, glasses and helmets, one picture per
+/// view.
+fn shapes(m: &Model, dir: &str) {
+    use ocw_core::character::FACES;
+    const FRONT: (f32, f32) = (180.0, 0.0);
+    const THREE_QUARTER: (f32, f32) = (140.0, -4.0);
+    const SIDE: (f32, f32) = (90.0, 0.0);
+    for (k, name) in FACES.iter().enumerate() {
+        let id = name.to_lowercase();
+        let face = k as u8;
+        // Skin tones light to dark, spread over the shapes.
+        let light = [1u8, 3, 0, 2, 4][k];
+        let dark = [13u8, 15, 11, 14, 12][k];
+        let looks = [
+            (
+                "bare",
+                look(
+                    "bare",
+                    Age::Thirties,
+                    light,
+                    "short-textured",
+                    0x6B4426,
+                    "none",
+                    "none",
+                    "hazel",
+                    0,
+                    false,
+                ),
+                0.0,
+            ),
+            (
+                "bare-dark",
+                look(
+                    "bare-dark",
+                    Age::Twenties,
+                    dark,
+                    "cornrows",
+                    0x15110F,
+                    "none",
+                    "none",
+                    "dark-brown",
+                    0,
+                    false,
+                ),
+                0.0,
+            ),
+            (
+                "beard",
+                look(
+                    "beard",
+                    Age::Fifties,
+                    [6u8, 9, 5, 8, 10][k],
+                    "side-part",
+                    0x3B2A20,
+                    "classic",
+                    "full",
+                    "blue",
+                    0,
+                    false,
+                ),
+                0.0,
+            ),
+            (
+                "glasses",
+                look(
+                    "glasses",
+                    Age::Sixties,
+                    [2u8, 12, 7, 14, 4][k],
+                    "mid-length",
+                    0x9C9A96,
+                    "none",
+                    "none",
+                    "green",
+                    2,
+                    false,
+                ),
+                0.0,
+            ),
+            (
+                "helmet",
+                look(
+                    "helmet",
+                    Age::Forties,
+                    [10u8, 4, 15, 1, 13][k],
+                    "crew-cut",
+                    0x15110F,
+                    "none",
+                    "chin-strap",
+                    "brown",
+                    1,
+                    true,
+                ),
+                0.0,
+            ),
+            (
+                "blink",
+                look(
+                    "blink",
+                    Age::Seventies,
+                    [5u8, 14, 3, 11, 8][k],
+                    "bald",
+                    0xC4C2BE,
+                    "pencil",
+                    "goatee",
+                    "grey",
+                    0,
+                    false,
+                ),
+                1.0,
+            ),
+        ];
+        for (what, (_, c, helmet), closed) in looks {
+            let c = Character { face, ..c };
+            for (view, at) in [
+                ("front", FRONT),
+                ("three-quarter", THREE_QUARTER),
+                ("side", SIDE),
+            ] {
+                if view == "side" && what != "helmet" && what != "bare" {
+                    continue;
+                }
+                let path = format!("{dir}/shape-{id}-{what}-{view}.png");
+                picture(m, &c, helmet, closed, at, &path);
+            }
+        }
+    }
+}
+
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| ".".into());
     std::fs::create_dir_all(&dir).expect("the output folder");
     let m = rider::build(Detail::High);
-    for name in ["head", rider::FACE, rider::LIPS, rider::LIP_LOWER]
-        .into_iter()
-        .chain(rider::opt::BEARD)
-        .chain(rider::opt::MOUSTACHE)
-        .chain(rider::opt::FACE_LINES)
-        .chain([rider::opt::FACE_JAW])
-    {
-        let i = m.node(name).expect("node");
-        let tris: usize = m.nodes[i].primitives.iter().map(|p| p.triangles()).sum();
-        println!("{name}: {tris} triangles");
+    for f in rider::all_face_nodes() {
+        for name in [f.features, f.lips, f.lip_lower, f.jaw]
+            .into_iter()
+            .chain(f.lids)
+            .chain(f.beards)
+            .chain(f.moustaches)
+            .chain(f.lines)
+        {
+            let i = m.node(name).expect("node");
+            let tris: usize = m.nodes[i].primitives.iter().map(|p| p.triangles()).sum();
+            println!("{name}: {tris} triangles");
+        }
+    }
+    if std::env::args().nth(2).as_deref() == Some("shapes") {
+        shapes(&m, &dir);
+        return;
     }
     println!(
         "mouth (from the skull's centre): {}",

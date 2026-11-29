@@ -11,7 +11,8 @@
 //!   the trusted keys (spec §4.7 *User keys*), [`devices`] Settings →
 //!   Trainer → Devices (scan, connect, forget), [`start`] the desktop's
 //!   start choice (spec 3.2.4: connect to a server or ride locally),
-//! - [`hint`] and [`status_line`]: the text under and over a page.
+//! - [`hint`]: the text under a page; [`status_line`] the ride status
+//!   strip (the workshop's).
 //!
 //! The Bevy glue (input → model → `ocw_render::menu::MenuView`) is
 //! `ocw_ui::menu`, the same for both apps.
@@ -37,7 +38,8 @@ use ocw_render::RideView;
 
 use model::Page;
 
-/// The status strip of the top page: power, speed, trainer and steering.
+/// The ride status strip (power, speed, trainer and steering), shown in
+/// the workshop; the menu's top page has none (user, 2026-11-29).
 pub fn status_line(view: &RideView) -> String {
     match view.local() {
         Some(r) => format!(

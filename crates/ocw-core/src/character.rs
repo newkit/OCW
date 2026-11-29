@@ -481,8 +481,14 @@ pub fn skin_to_legacy(i: u8) -> u8 {
 }
 
 /// Face shapes (the face's own presets; facial hair is its own choice
-/// since 4N N6).
-pub const FACES: [&str; 1] = ["Classic"];
+/// since 4N N6). Since 4N Q35 (b) five shapes, each its own set of the
+/// sculpted face's forms (`ocw_assets::faces`): *Classic* (the face of
+/// v7.30), *Fine* (a narrower jaw, fuller lips, a smaller nose), *Square*
+/// (a square jaw, a strong brow), *Round* (full cheeks, a soft jaw, a
+/// short nose) and *Long* (narrow cheeks, a long nose, a tall chin). An
+/// index is the wire's `face_shape` and, as a lower-case id, the file's
+/// `face_shape`; riders saved before have none and keep *Classic*.
+pub const FACES: [&str; 5] = ["Classic", "Fine", "Square", "Round", "Long"];
 
 /// The W4 faces, which held the facial hair (migrated, [`legacy_face`]).
 pub const LEGACY_FACES: [&str; 4] = ["Classic", "Beard", "Moustache", "Stubble"];
