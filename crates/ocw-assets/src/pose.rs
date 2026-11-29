@@ -24,8 +24,12 @@ pub struct RiderRig {
     pub torso: Vec3,
     /// Shoulders in the torso frame (left, right).
     pub shoulders: [Vec3; 2],
-    /// Neck (head pivot) in the torso frame.
+    /// The neck's joint (its base, at the last neck vertebra) in the
+    /// torso frame.
     pub neck: Vec3,
+    /// The neck's joint → the head's joint (under the skull) in the neck's
+    /// frame (bug 2026-11-28: the head turns on two joints, [`neck_split`]).
+    pub neck_len: Vec3,
     pub upper_arm: f32,
     /// Elbow → grip (forearm plus hand).
     pub forearm: f32,
@@ -113,6 +117,9 @@ pub mod nodes {
     pub const PELVIS: &str = "pelvis";
     pub const TORSO: &str = "torso";
     pub const HEAD: &str = "head";
+    /// The neck between the torso and the head (bug 2026-11-28): it takes
+    /// [`super::NECK_SHARE`] of the head's turn.
+    pub const NECK: &str = "neck";
     pub const THIGH: [&str; 2] = ["thigh_l", "thigh_r"];
     pub const SHIN: [&str; 2] = ["shin_l", "shin_r"];
     pub const FOOT: [&str; 2] = ["foot_l", "foot_r"];
@@ -131,9 +138,10 @@ pub mod nodes {
     /// Every node a rider file must have (the helmets are not among them:
     /// they are worn from their own files, `wear/helmet-*.glb`, spec 14
     /// Phase 15 M3).
-    pub const REQUIRED: [&str; 23] = [
+    pub const REQUIRED: [&str; 24] = [
         PELVIS,
         TORSO,
+        NECK,
         HEAD,
         THIGH[0],
         THIGH[1],
@@ -247,7 +255,8 @@ impl RiderRig {
             cleat: local(m, CLEAT[0])?,
             torso: local(m, TORSO)?,
             shoulders: pair(UPPER_ARM)?,
-            neck: local(m, HEAD)?,
+            neck: local(m, NECK)?,
+            neck_len: local(m, HEAD)?,
             upper_arm: local(m, FOREARM[0])?.length(),
             forearm: local(m, HAND[0])?.length() + local(m, GRIP[0])?.length(),
             pocket: match (m.node(POCKET_ANCHOR), m.node(TORSO)) {
@@ -270,6 +279,13 @@ impl RiderRig {
         self.thigh + self.shin
     }
 
+    /// The head's joint in the torso's frame with the head turned `head`
+    /// against the torso ([`Pose::head`]): the neck takes its share of the
+    /// turn ([`neck_split`]).
+    pub fn head_joint(&self, head: Quat) -> Vec3 {
+        self.neck + neck_split(head).0 * self.neck_len
+    }
+
     /// The rig of the same model drawn `s` times as large (the body
     /// height, spec §14 Phase 4, 4C: the rigid parts scale together, so
     /// the rig's lengths and joints scale by `s`).
@@ -282,6 +298,7 @@ impl RiderRig {
             torso: self.torso * s,
             shoulders: self.shoulders.map(|h| h * s),
             neck: self.neck * s,
+            neck_len: self.neck_len * s,
             upper_arm: self.upper_arm * s,
             forearm: self.forearm * s,
             pocket: self.pocket * s,
@@ -562,13 +579,28 @@ const REFERENCE_NECK: f32 = 0.5;
 /// Torso lean taken off in the one-handed pose (rad).
 pub const ONE_HAND_UPRIGHT: f32 = 0.12;
 
+/// The share of the head's turn against the torso the neck takes (bug
+/// 2026-11-28; the rest at the head's joint under the skull): a real neck
+/// bends along its length – the lower neck leans, the head tilts on top –
+/// not on one hinge.
+pub const NECK_SHARE: f32 = 0.45;
+
+/// The head's turn against the torso split into the neck's (against the
+/// torso) and the head's (against the neck).
+pub fn neck_split(head: Quat) -> (Quat, Quat) {
+    let neck = Quat::IDENTITY.slerp(head, NECK_SHARE);
+    (neck, (neck.inverse() * head).normalize())
+}
+
 impl Pose {
     /// `(node, local rotation)` for every posed node except the pelvis.
-    pub fn rotations(&self) -> [(&'static str, Quat); 17] {
+    pub fn rotations(&self) -> [(&'static str, Quat); 18] {
         use nodes::*;
+        let (neck, head) = neck_split(self.head);
         [
             (TORSO, self.torso),
-            (HEAD, self.head),
+            (NECK, neck),
+            (HEAD, head),
             (THIGH[0], self.thighs[0]),
             (THIGH[1], self.thighs[1]),
             (SHIN[0], self.shins[0]),
@@ -953,10 +985,21 @@ pub fn pose(rider: &RiderRig, bike: &BikeRig, fit: &Fit, p: &PoseParams) -> Pose
     for s in 0..2 {
         let shoulder = torso_pos + torso_world * rider.shoulders[s];
         let out = if s == 0 { -Vec3::X } else { Vec3::X };
+        // The elbows: out and back (on a flat bar further out, the
+        // riders' "attack position"); on the TT extensions down on the
+        // pads, on its base bar out again as on a drop bar's drops
+        // (2026-11-28, the wrists: a forearm along the bar bends the
+        // wrist to the side).
+        let flat_bar = !bike.aero_bars && bike.hoods == bike.drops;
+        let elbows_out = out
+            * (0.7
+                + FLAT_BAR_ELBOWS_OUT * f32::from(u8::from(flat_bar))
+                + SPRINT_ELBOWS_OUT * sprint)
+            + Vec3::new(0.0, -0.35, 0.6);
         let mut pole = if bike.aero_bars {
-            Vec3::new(0.0, -1.0, 0.25)
+            Vec3::new(0.0, -1.0, 0.25).lerp(elbows_out, (p.tops + p.drops).clamp(0.0, 1.0))
         } else {
-            out * (0.7 + SPRINT_ELBOWS_OUT * sprint) + Vec3::new(0.0, -0.35, 0.6)
+            elbows_out
         };
         let mut grip = grips[s];
         if s == 1 && ph > 0.0 {
@@ -1001,6 +1044,10 @@ pub fn pose(rider: &RiderRig, bike: &BikeRig, fit: &Fit, p: &PoseParams) -> Pose
                 GripStyle {
                     handshake: p.handshake,
                     sprint,
+                    // Where the arm reaching the grip puts the elbow.
+                    elbow: Some(
+                        two_bone(shoulder, grips[s], rider.upper_arm, rider.forearm, pole).0,
+                    ),
                 },
             );
             // A TT bar too far for a short rider: the hand slides back
@@ -1081,7 +1128,8 @@ pub fn pose(rider: &RiderRig, bike: &BikeRig, fit: &Fit, p: &PoseParams) -> Pose
     // The phone in the hand, its screen towards the eyes.
     let phone = (ph >= crate::anim::PHONE_PICK).then(|| {
         let k = rider.neck.length() / REFERENCE_NECK;
-        let eyes = torso_pos + torso_world * rider.neck + head_world * (EYES * k);
+        let head_rel = torso_world.inverse() * head_world;
+        let eyes = torso_pos + torso_world * rider.head_joint(head_rel) + head_world * (EYES * k);
         let to_eyes = (eyes - hand_r).normalize_or(Vec3::Y);
         // The model's front (−Z) to the eyes, its top (+Y) forward-up.
         let up = (Vec3::NEG_Z + Vec3::Y * 0.3).normalize();
@@ -1128,6 +1176,34 @@ pub struct GripStyle {
     pub handshake: f32,
     /// In a sprint (0 … 1).
     pub sprint: f32,
+    /// About where the elbow is (bike frame; 2026-11-28, the wrists in
+    /// the drops): on a bar that runs along the forearm (the drops, the TT
+    /// bars) the hand turns about the bar towards the forearm as far as
+    /// the palm stays turned in ([`ALONG_PALM_TILT`]), so the wrist does
+    /// not bend back. `None`: towards the shoulder.
+    pub elbow: Option<Vec3>,
+}
+
+/// Across the bar (the tops, flat grips) the hand's long axis lies at most
+/// this far (rad) from the forearm's, the wrist bent back.
+pub const ACROSS_BACK_MAX: f32 = 0.55;
+
+/// On a bar along the forearm, how far the hand may turn about the bar
+/// towards the forearm (rad): the palm faces in within this.
+pub const ALONG_PALM_TILT: f32 = 0.44;
+
+/// The hand's long axis (bar → wrist, before the wrap's oblique turn) on
+/// a bar `k` along the forearm, the palm facing `inward`: turned about
+/// the bar from straight up (the palm in) towards the forearm `fore`
+/// (bar → elbow), at most [`ALONG_PALM_TILT`].
+fn along_axis(k: Vec3, fore: Vec3, inward: Vec3) -> Vec3 {
+    let mut up = k.cross(inward).normalize_or(Vec3::Y);
+    if up.y < 0.0 {
+        up = -up;
+    }
+    let f = (fore - k * fore.dot(k)).normalize_or(up);
+    let a = k.dot(up.cross(f)).atan2(up.dot(f));
+    Quat::from_axis_angle(k, a.clamp(-ALONG_PALM_TILT, ALONG_PALM_TILT)) * up
 }
 
 /// [`bar_at`] for a [`GripStyle`]: in a sprint the drops are held further
@@ -1145,7 +1221,7 @@ pub fn bar_at_styled(
         return (HandShape::Wrap, aero_axis(w), grip);
     }
     if flat {
-        return (HandShape::Wrap, Vec3::X, grip);
+        return (HandShape::Wrap, flat_bar_axis(bike, grip), grip);
     }
     let most = (0..3).max_by(|a, b| w[*a].total_cmp(&w[*b])).unwrap_or(0);
     match most {
@@ -1168,6 +1244,21 @@ pub fn bar_at_styled(
     }
 }
 
+/// A flat or swept bar's direction at grip `grip` (2026-11-28, the hands
+/// from the bike's anchors): from its tops anchor (inboard, towards the
+/// stem) out to its grip anchor – straight across on a flat bar, angled
+/// back on a swept-back city bar – so the hand lies across the grip as the
+/// bar runs there; straight across when the two anchors coincide.
+pub fn flat_bar_axis(bike: &BikeRig, grip: Vec3) -> Vec3 {
+    let s = usize::from(grip.x >= 0.0);
+    let along = bike.hoods[s] - bike.tops[s];
+    if along.length() > 0.02 {
+        along.normalize()
+    } else {
+        Vec3::X
+    }
+}
+
 /// The TT bar's direction at the hands (forward; the extensions rise to
 /// their tips by a third, the base bar's ends run level).
 fn aero_axis(w: [f32; 3]) -> Vec3 {
@@ -1186,7 +1277,7 @@ pub const HOOD_BELOW_GRIP: f32 = 0.011;
 
 /// In a sprint the drops are held this much further forward (m), deep in
 /// the hooks, the index finger nearer the lever.
-pub const SPRINT_DROPS_FORWARD: f32 = 0.01;
+pub const SPRINT_DROPS_FORWARD: f32 = 0.015;
 
 /// How far behind the drops' grip anchor the hand holds them at sprint
 /// weight `sprint` (m).
@@ -1202,6 +1293,8 @@ pub const SPRINT_HIP_DROP: f32 = 0.0;
 /// the torso lower; the elbows out by this (the arm's pole).
 pub const SPRINT_ARM_BEND: f32 = 0.05;
 pub const SPRINT_ELBOWS_OUT: f32 = 0.4;
+/// On a flat bar the elbows go this much further out (the arm's pole).
+pub const FLAT_BAR_ELBOWS_OUT: f32 = 0.4;
 /// The sprint's head: lifted this much (rad) – the torso low, the eyes up
 /// the road.
 pub const SPRINT_HEAD_UP: f32 = 0.22;
@@ -1319,16 +1412,27 @@ fn hand_on_bar_plain(
     // - the drops, the TT extensions and base bar ends (along): the palm
     //   inward to the bike, the fingers round the bar from the outside.
     let across = k.x.abs() > 0.7;
+    // Bar → elbow (the forearm, held), else towards the shoulder.
+    let fore = style.elbow.map_or(to_sh, |e| (e - c).normalize_or(to_sh));
     let (y_dir, palm_to) = if shape == HandShape::Hoods && !bike.aero_bars {
         (Vec3::new(0.0, 0.25, 1.0), Vec3::NEG_Y)
     } else if across && !bike.aero_bars {
         let flat = Vec3::new(0.0, 0.3, 1.0).normalize();
-        (
-            (to_sh * TOPS_WRIST_FOLLOW + flat * (1.0 - TOPS_WRIST_FOLLOW)),
-            Vec3::new(0.0, -1.0, 0.3),
-        )
+        let lying = (to_sh * TOPS_WRIST_FOLLOW + flat * (1.0 - TOPS_WRIST_FOLLOW)).normalize();
+        // Bent back no further than ACROSS_BACK_MAX from the forearm (a
+        // steep forearm, standing on a flat bar).
+        let bent = lying.angle_between(fore);
+        let y_dir = if bent > ACROSS_BACK_MAX {
+            Quat::IDENTITY.slerp(
+                Quat::from_rotation_arc(lying, fore),
+                (bent - ACROSS_BACK_MAX) / bent,
+            ) * lying
+        } else {
+            lying
+        };
+        (y_dir, Vec3::new(0.0, -1.0, 0.3))
     } else {
-        (to_sh, inward)
+        (along_axis(k, fore, inward), inward)
     };
     let y = (y_dir - k * y_dir.dot(k)).normalize_or(Vec3::Y);
     let mut nn = k.cross(y).normalize_or(palm_to);
@@ -1336,8 +1440,25 @@ fn hand_on_bar_plain(
         nn = -nn;
     }
     let x = nn * n;
-    let rot = Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y))).normalize();
+    let across_hand = Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y))).normalize();
+    // The wrap's bar runs obliquely across the palm ([`hand::bar_axis`]):
+    // the hand turns about the palm's normal so its bar lies along the
+    // bar, the little finger's side towards the wrist – the hand more
+    // along the forearm.
+    let rot = (across_hand * Quat::from_rotation_arc(Vec3::Z, hand::bar_axis(shape)).inverse())
+        .normalize();
     let scale = hand_len / crate::rider::body::HAND;
+    // That puts the wrist towards the little finger along the bar; across
+    // the bar (the tops, flat grips) the hand slides as much towards the
+    // stem, so the wrist and the arm stay where they were.
+    let c = if across && shape == HandShape::Wrap {
+        let o = hand::oblique(shape);
+        let slide = -hand::BAR_Y * o.sin() * o.cos() * scale;
+        let little = rot * hand::bar_axis(shape);
+        c - little * slide
+    } else {
+        c
+    };
     let b = hand::bar_centre(shape, s).unwrap_or(Vec3::NEG_Y * hand_len) * scale;
     (shape, rot, c - rot * b)
 }
@@ -1496,9 +1617,14 @@ pub const IDLE_WRIST_FLEX: f32 = 0.1;
 /// back they go.
 const CROUCH_DROP: f32 = 0.42;
 const CROUCH_BACK: f32 = 0.14;
-/// The eyes in the head's frame (from the neck pivot), and the camera's
-/// lens in front of them (m).
-pub const EYES: Vec3 = Vec3::new(0.0, 0.11, -0.085);
+/// The eyes in the head's frame (from the head's joint under the skull,
+/// [`crate::rider::HEAD_JOINT`] above the neck's), and the camera's lens in
+/// front of them (m).
+pub const EYES: Vec3 = Vec3::new(
+    0.0,
+    0.11 - crate::rider::HEAD_JOINT[1],
+    -0.085 - crate::rider::HEAD_JOINT[2],
+);
 pub const LENS_AHEAD: f32 = 0.13;
 
 /// What the ride photographer holds (spec §2.11).
@@ -1563,7 +1689,7 @@ pub fn photographer(
     }
     // The head: level with the world (whatever the lean) and pitched.
     let head_world = Quat::from_rotation_x(pitch);
-    let neck = torso_pos + torso_world * rider.neck;
+    let neck = torso_pos + torso_world * rider.head_joint(torso_world.inverse() * head_world);
     let eyes = neck + head_world * EYES;
     let look = head_world * Vec3::NEG_Z;
     let lens = eyes + look * LENS_AHEAD;
@@ -1625,7 +1751,7 @@ pub fn eyes(rider: &RiderRig, p: &Pose) -> Vec3 {
     let head_world = torso_world * p.head;
     let torso_pos = p.pelvis.0 + p.pelvis.1 * rider.torso;
     let k = rider.neck.length() / REFERENCE_NECK;
-    torso_pos + torso_world * rider.neck + head_world * (EYES * k)
+    torso_pos + torso_world * rider.head_joint(p.head) + head_world * (EYES * k)
 }
 
 /// Where a rider's eyes are on a fitted bike (spec 14 Phase 14, 14I Q8):
@@ -1810,6 +1936,108 @@ mod tests {
         // The crank node's rotation carries the right arm (+y at rest) there.
         let arm = crank_rotation(std::f32::consts::FRAC_PI_2) * Vec3::Y;
         assert!(arm.distance(Vec3::NEG_Z) < 1e-5);
+    }
+
+    /// The wrist's bend of a hand turned `hand_rot` against its forearm
+    /// (both along −y at rest), hand `s`: (extension, deviation) in
+    /// degrees – + extension the back of the hand towards the forearm, −
+    /// flexion; + deviation towards the thumb (radial), − towards the
+    /// little finger (ulnar). The forearm's twist is not the wrist's bend.
+    fn wrist_bend(hand_rot: Quat, s: usize) -> (f32, f32) {
+        let f = hand_rot.inverse() * Vec3::NEG_Y;
+        let along = f.dot(Vec3::NEG_Y);
+        let palm = Vec3::X * hand::palm_sign(s);
+        (
+            f.dot(palm).atan2(along).to_degrees(),
+            f.dot(Vec3::Z).atan2(along).to_degrees(),
+        )
+    }
+
+    /// The wrists bend plausibly on every grip at every body height.
+    #[test]
+    fn wrists_bend_plausibly_on_every_grip_and_height() {
+        // 2026-11-28 ("check images on hand position and how riders grab
+        // the handlebar"): on every bike, on the hoods (draped and
+        // handshake), the tops, in the drops and sprinting (the TT bike:
+        // extensions and base bar; the flat bar: its grips), at three body
+        // heights, the wrist bends within what riders' wrists do on a bar:
+        // to the side (towards the thumb or the little finger) under 45°,
+        // bent back (extension) under 40°, bent in (flexion) under 50°;
+        // the forearm's twist apart. Before the wrap's oblique grip
+        // (hand::WRAP_OBLIQUE) the bar crossed the hand straight, so in
+        // the drops and on the TT base bar's horns – a bar running along
+        // the forearm – the wrist bent up to 93°. That the hands hold the
+        // grips is `hands_and_feet_stay_on_the_bike` and
+        // `the_hands_hold_the_grips_on_every_bike_position_and_build`,
+        // that the fingers wrap them without clipping
+        // `fingers_wrap_every_bikes_grips_without_clipping`.
+        const DEVIATION_DEG: f32 = 45.0;
+        const EXTENSION_DEG: f32 = 40.0;
+        const FLEXION_DEG: f32 = 50.0;
+        let rest = crate::rider::build(crate::rider::Detail::High);
+        let rig0 = RiderRig::from_model(&rest).unwrap();
+        let mut worst: std::collections::BTreeMap<&str, (f32, f32, f32)> = Default::default();
+        let mut failed = Vec::new();
+        for profile in ocw_core::ProfileId::ALL {
+            let bike0 = crate::bikes::rig(profile);
+            for scale in [0.85, 1.0, 1.15] {
+                let body = BodyFit::new(&rig0, &bike0, scale);
+                for (what, params) in [
+                    ("hoods", PoseParams::default()),
+                    (
+                        "handshake",
+                        PoseParams {
+                            handshake: 1.0,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "tops",
+                        PoseParams {
+                            tops: 1.0,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "drops",
+                        PoseParams {
+                            drops: 1.0,
+                            tuck: 1.0,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "sprint",
+                        crate::anim::targets(
+                            crate::anim::Riding::Sprinting,
+                            15.0,
+                            0.0,
+                            bike0.aero_bars,
+                        ),
+                    ),
+                ] {
+                    let p = pose(&body.rider, &body.bike, &body.fit, &params);
+                    for s in 0..2 {
+                        let (ext, dev) = wrist_bend(p.hands[s], s);
+                        let e = worst.entry(what).or_insert((0.0, 0.0, 0.0));
+                        *e = (e.0.max(ext), e.1.min(ext), e.2.max(dev.abs()));
+                        if dev.abs() >= DEVIATION_DEG || ext >= EXTENSION_DEG || -ext >= FLEXION_DEG
+                        {
+                            failed.push(format!(
+                                "{profile:?} ×{scale} {what}: wrist {s} extension {ext:.0}°, to the side {dev:.0}°"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for (what, (ext, flex, dev)) in &worst {
+            eprintln!(
+                "{what}: extension up to {ext:.0}°, flexion up to {:.0}°, to the side up to {dev:.0}°",
+                -flex
+            );
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 
     /// The posed rider's feet are on the pedals and the hands on the bars,
@@ -2008,10 +2236,16 @@ mod tests {
                     "{profile:?} {side}: the other foot on its pedal"
                 );
                 for s in 0..2 {
+                    // On the bar at the grip: within 5 cm of it across the
+                    // bar, and along it within 5 cm plus the oblique
+                    // grip's slide towards the stem on a flat bar.
                     let grip = held_point(&rider, &p, s);
+                    let k = bar_at(&bike, bike.hoods[s], [1.0, 0.0, 0.0]).1;
+                    let d = grip - bike.hoods[s];
+                    let (along, off) = (d.dot(k).abs(), (d - k * d.dot(k)).length());
                     assert!(
-                        grip.distance(bike.hoods[s]) < 0.05,
-                        "{profile:?} {side}: hands {grip}"
+                        off < 0.05 && along < 0.085,
+                        "{profile:?} {side}: hands {grip} ({off:.3} off the bar, {along:.3} along it)"
                     );
                 }
                 // Off the saddle, in front of it.
@@ -2291,7 +2525,7 @@ mod phone_tests {
                 assert!(h.distance(ph) < 1e-4, "in the fingers");
                 let bar = 0.5 * (b.tops[0] + b.tops[1]);
                 let torso_w = p.pelvis.1 * p.torso;
-                let head = p.pelvis.0 + p.pelvis.1 * r.torso + torso_w * r.neck;
+                let head = p.pelvis.0 + p.pelvis.1 * r.torso + torso_w * r.head_joint(p.head);
                 let what = format!("{profile:?} {scale}: phone {ph} bar {bar} head {head}");
                 assert!(ph.z > bar.z && ph.z < head.z + 0.05, "{what}");
                 assert!(ph.y > bar.y - 0.02 && ph.y < head.y, "{what}");
@@ -2495,6 +2729,62 @@ mod hand_tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Tuning aid (run by hand with `--ignored`): how far each finger can
+    /// curl round the road hoods without cutting into a hood or a bar.
+    #[test]
+    #[ignore]
+    fn sweep_the_hoods_curl() {
+        let near = build(Detail::High);
+        let rig = RiderRig::from_model(&near).unwrap();
+        let mut cases = Vec::new();
+        for profile in ProfileId::ALL {
+            let bike = crate::shipped::bike_rig(profile);
+            if bike.aero_bars || bike.hoods == bike.drops {
+                continue;
+            }
+            let held = crate::bikes::held_bars(profile);
+            for scale in [0.84, 1.0, 1.15] {
+                let body = BodyFit::new(&rig, &bike, scale);
+                let p = pose(&body.rider, &body.bike, &body.fit, &PoseParams::default());
+                let m = posed(&near, &p, scale);
+                cases.push((m, scale, held.tubes.clone(), held.hoods.clone()));
+            }
+        }
+        for i in 0..4 {
+            let mut best = 0.0;
+            for step in 0..30 {
+                let a = 0.05 * step as f32;
+                let mut curl = hand::HOODS_CURL;
+                curl[i] = [a, 0.6 * a];
+                let mut ok = true;
+                for (m, scale, tubes, hoods) in &cases {
+                    let finger_r = hand::TIP_RADIUS * scale - 0.0015;
+                    for side in 0..2 {
+                        let w = m.world(m.node(nodes::HAND[side]).unwrap());
+                        let d = &hand::fingers_curled(HandShape::Hoods, side, curl)[i];
+                        for q in &d.points {
+                            let q = w.transform_point3(*q);
+                            for (pts, radii) in tubes {
+                                let (dist, r) = to_tube(q, pts, radii);
+                                ok &= dist >= r + finger_r;
+                            }
+                            for (c, radii, rot) in hoods {
+                                let l = rot.inverse() * (q - *c);
+                                ok &= (l / (*radii + Vec3::splat(finger_r))).length() >= 1.03;
+                            }
+                        }
+                    }
+                }
+                if ok {
+                    best = a;
+                } else {
+                    eprintln!("SWEEP finger {i}: {a:.2} clips");
+                }
+            }
+            eprintln!("SWEEP finger {i}: up to {best:.2}");
         }
     }
 
@@ -3092,5 +3382,140 @@ mod hand_tests {
                 }
             }
         }
+    }
+
+    /// The hands on the grips across bikes, positions and builds
+    /// (2026-11-28, "check images on hand position and how riders grab
+    /// the handlebar"): for every bike, on the hoods (draped and
+    /// handshake), the tops, the drops, standing and sprinting, for short,
+    /// default and tall riders of three bases and the skinniest, the normal
+    /// and the heaviest shape, the bar the hand wraps lies on the bike's bar
+    /// (its centre within a little of the bar's centre line, or of the
+    /// hood's body on the hoods), and neither the palm nor a digit cuts
+    /// deep into a bar.
+    #[test]
+    fn the_hands_hold_the_grips_on_every_bike_position_and_build() {
+        use ocw_core::character::{BaseBody, BodyShape, Character};
+        let near = build(Detail::High);
+        let rig0 = RiderRig::from_model(&near).unwrap();
+        let (mut off_bar, mut into) = (f32::MIN, 0.0f32);
+        let mut failed: Vec<String> = Vec::new();
+        for profile in ProfileId::ALL {
+            let held = crate::bikes::held_bars(profile);
+            let bike = crate::shipped::bike_rig(profile);
+            let near_tube = |q: Vec3| {
+                held.tubes
+                    .iter()
+                    .map(|(pts, radii)| to_tube(q, pts, radii))
+                    .min_by(|a, b| (a.0 - a.1).total_cmp(&(b.0 - b.1)))
+                    .expect("a bar")
+            };
+            let positions: [(&str, PoseParams); 6] = [
+                ("hoods", PoseParams::default()),
+                (
+                    "handshake",
+                    PoseParams {
+                        handshake: 1.0,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "tops",
+                    PoseParams {
+                        tops: 1.0,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "drops",
+                    PoseParams {
+                        drops: 1.0,
+                        tuck: 1.0,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "standing",
+                    PoseParams {
+                        stand: 1.0,
+                        rock: 0.1,
+                        crank: 1.0,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "sprint",
+                    crate::anim::targets(crate::anim::Riding::Sprinting, 15.0, 0.0, bike.aero_bars),
+                ),
+            ];
+            for base in BaseBody::ALL {
+                for shape in [BodyShape::SuperSkinny, BodyShape::Normal, BodyShape::Obese] {
+                    for height_cm in [152u16, 178, 203] {
+                        let c = Character {
+                            base,
+                            shape,
+                            height_cm,
+                            ..Default::default()
+                        };
+                        let scale = c.scale();
+                        let body = BodyFit::new(&rig0.for_body(&c), &bike, scale);
+                        for (name, params) in &positions {
+                            let p = pose(&body.rider, &body.bike, &body.fit, params);
+                            let m = posed(&near, &p, scale);
+                            let what =
+                                format!("{profile:?} {name} {base:?} {shape:?} {height_cm} cm");
+                            for side in 0..2 {
+                                let hs = p.hand_shapes[side];
+                                let bar = held_point(&m, &p, side);
+                                // The held bar on the bike's bar.
+                                let gap = if matches!(hs, HandShape::Hoods | HandShape::Handshake) {
+                                    held.hoods
+                                        .iter()
+                                        .map(|(c, _, _)| bar.distance(*c))
+                                        .fold(f32::MAX, f32::min)
+                                        - 0.025
+                                } else {
+                                    let (d, _) = near_tube(bar);
+                                    d - 0.01 * scale
+                                };
+                                off_bar = off_bar.max(gap);
+                                if gap >= 0.0 {
+                                    failed.push(format!(
+                                        "{what} side {side}: {hs:?} held {gap:.4} m off the bar ({bar})"
+                                    ));
+                                }
+                                // Nothing deep in a bar: the palm's
+                                // surface and the digits' surfaces.
+                                let w = m.world(m.node(nodes::HAND[side]).expect("hand"));
+                                let palm = hand::palm(side).0;
+                                let digits = digits(&m, side, hs);
+                                let finger_r = hand::TIP_RADIUS * scale;
+                                let surface = palm
+                                    .iter()
+                                    .map(|q| (w.transform_point3(*q), 0.0))
+                                    .chain(digits.iter().flatten().map(|q| (*q, finger_r)));
+                                for (q, r) in surface {
+                                    let (d, tube_r) = near_tube(q);
+                                    let depth = tube_r + r - d;
+                                    into = into.max(depth);
+                                    if depth >= 0.004 {
+                                        failed.push(format!(
+                                            "{what} side {side}: {hs:?} {depth:.4} m into a bar at {q}"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "the held bar at most {off_bar:.4} m off, the hand at most {into:.4} m into a bar; {} failed",
+            failed.len()
+        );
+        failed.sort();
+        failed.dedup();
+        assert!(failed.is_empty(), "{:#?}", &failed[..failed.len().min(40)]);
     }
 }

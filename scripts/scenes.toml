@@ -6957,3 +6957,475 @@ at = ["0.3=set --temp traffic.road busy", "0.3=set --temp traffic.manners mostly
 warmup = 22
 video = 20
 pick = false
+
+
+# The neck and the jersey (bug 2026-11-28, 4N *Fixed: the neck and the jersey*):
+# close-ups of the base of the neck riding - side, three-quarter from behind
+# and from the front - for varied riders and the poses that lift the head
+# against the torso (hoods, time-trial aero, sprint), one upright rider, and
+# one normal ride picture. The same scenes before / after. Made-up names only.
+
+[[scene]]
+name = "neck-fix-a-side"
+description = "The neck and the jersey (4N, bug 2026-11-28): from the side, riding on the hoods on the road bike (the head lifted against the leaning torso) - base body A, super-skinny, 190 cm, short black hair, light skin, blue kit, red helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "220"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 68.0\nheight_cm = 190.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape super-skinny --age 30s --hair short --hair-colour #1E1E1E --skin 3", "1.6=kit.design --jersey #1E88E5 --second #F2F2EE --helmet #D32F2F --helmet-finish gloss", "4=camera.closeup face 90 0 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-a-back"
+description = "The neck and the jersey (4N, bug 2026-11-28): three-quarter from behind, riding on the hoods on the road bike (the head lifted against the leaning torso) - base body A, super-skinny, 190 cm, short black hair, light skin, blue kit, red helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "220"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 68.0\nheight_cm = 190.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape super-skinny --age 30s --hair short --hair-colour #1E1E1E --skin 3", "1.6=kit.design --jersey #1E88E5 --second #F2F2EE --helmet #D32F2F --helmet-finish gloss", "4=camera.closeup face 35 15 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-a-front"
+description = "The neck and the jersey (4N, bug 2026-11-28): three-quarter from the front, riding on the hoods on the road bike (the head lifted against the leaning torso) - base body A, super-skinny, 190 cm, short black hair, light skin, blue kit, red helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "220"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 68.0\nheight_cm = 190.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape super-skinny --age 30s --hair short --hair-colour #1E1E1E --skin 3", "1.6=kit.design --jersey #1E88E5 --second #F2F2EE --helmet #D32F2F --helmet-finish gloss", "4=camera.closeup face 140 -8 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-b-side"
+description = "The neck and the jersey (4N, bug 2026-11-28): from the side, in the aero position on the time-trial bike (the head lifted most) - base body B, skinny, 165 cm, auburn low bun, medium-dark skin, yellow chevron kit, time-trial helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "330"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 56.0\nheight_cm = 165.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 2000", "1.1=workshop.buy helmet.tt.top", "1.5=character --body b --shape skinny --age 20s --hair low-bun --hair-colour #8D3B1F --skin 8", "1.6=kit.design --pattern chevrons --jersey #FDD835 --second #1E1E22 --helmet #1E1E22", "4=camera.closeup face 90 0 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-b-back"
+description = "The neck and the jersey (4N, bug 2026-11-28): three-quarter from behind, in the aero position on the time-trial bike (the head lifted most) - base body B, skinny, 165 cm, auburn low bun, medium-dark skin, yellow chevron kit, time-trial helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "330"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 56.0\nheight_cm = 165.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 2000", "1.1=workshop.buy helmet.tt.top", "1.5=character --body b --shape skinny --age 20s --hair low-bun --hair-colour #8D3B1F --skin 8", "1.6=kit.design --pattern chevrons --jersey #FDD835 --second #1E1E22 --helmet #1E1E22", "4=camera.closeup face 35 15 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-b-front"
+description = "The neck and the jersey (4N, bug 2026-11-28): three-quarter from the front, in the aero position on the time-trial bike (the head lifted most) - base body B, skinny, 165 cm, auburn low bun, medium-dark skin, yellow chevron kit, time-trial helmet"
+args = ["--route", "hills", "--bots", "0", "--power", "330"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 56.0\nheight_cm = 165.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 2000", "1.1=workshop.buy helmet.tt.top", "1.5=character --body b --shape skinny --age 20s --hair low-bun --hair-colour #8D3B1F --skin 8", "1.6=kit.design --pattern chevrons --jersey #FDD835 --second #1E1E22 --helmet #1E1E22", "4=camera.closeup face 140 -8 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-c-side"
+description = "The neck and the jersey (4N, bug 2026-11-28): from the side, sprinting on the aero road bike (the head up) - base body C, normal, 182 cm, crew cut, dark skin, short boxed beard, green striped kit"
+args = ["--route", "hills", "--bots", "0", "--power", "1100"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 80.0\nheight_cm = 182.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 40s --hair crew-cut --hair-colour #3B2A20 --skin 11 --beard short-boxed --facial-hair-colour #3B2A20", "1.6=kit.design --pattern stripes --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 90 0 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-c-back"
+description = "The neck and the jersey (4N, bug 2026-11-28): three-quarter from behind, sprinting on the aero road bike (the head up) - base body C, normal, 182 cm, crew cut, dark skin, short boxed beard, green striped kit"
+args = ["--route", "hills", "--bots", "0", "--power", "1100"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 80.0\nheight_cm = 182.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 40s --hair crew-cut --hair-colour #3B2A20 --skin 11 --beard short-boxed --facial-hair-colour #3B2A20", "1.6=kit.design --pattern stripes --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 35 15 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-c-front"
+description = "The neck and the jersey (4N, bug 2026-11-28): three-quarter from the front, sprinting on the aero road bike (the head up) - base body C, normal, 182 cm, crew cut, dark skin, short boxed beard, green striped kit"
+args = ["--route", "hills", "--bots", "0", "--power", "1100"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 80.0\nheight_cm = 182.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 40s --hair crew-cut --hair-colour #3B2A20 --skin 11 --beard short-boxed --facial-hair-colour #3B2A20", "1.6=kit.design --pattern stripes --jersey #43A047 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 140 -8 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-d-side"
+description = "The neck and the jersey (4N, bug 2026-11-28): from the side, riding easy, more upright, on the gravel bike - base body A, obese, 70+, bald, grey full beard, orange sash kit"
+args = ["--route", "hills", "--bots", "0", "--power", "140"]
+riders = "active = \"Dag Tourer\"\n[[rider]]\nname = \"Dag Tourer\"\nweight_kg = 104.0\nheight_cm = 176.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape obese --age 70+ --hair bald --skin 5 --beard full --facial-hair-colour #BDBDBD", "1.6=kit.design --pattern sash --jersey #FB8C00 --second #3949AB --helmet #3949AB", "4=camera.closeup face 90 0 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-d-back"
+description = "The neck and the jersey (4N, bug 2026-11-28): three-quarter from behind, riding easy, more upright, on the gravel bike - base body A, obese, 70+, bald, grey full beard, orange sash kit"
+args = ["--route", "hills", "--bots", "0", "--power", "140"]
+riders = "active = \"Dag Tourer\"\n[[rider]]\nname = \"Dag Tourer\"\nweight_kg = 104.0\nheight_cm = 176.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape obese --age 70+ --hair bald --skin 5 --beard full --facial-hair-colour #BDBDBD", "1.6=kit.design --pattern sash --jersey #FB8C00 --second #3949AB --helmet #3949AB", "4=camera.closeup face 35 15 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-d-front"
+description = "The neck and the jersey (4N, bug 2026-11-28): three-quarter from the front, riding easy, more upright, on the gravel bike - base body A, obese, 70+, bald, grey full beard, orange sash kit"
+args = ["--route", "hills", "--bots", "0", "--power", "140"]
+riders = "active = \"Dag Tourer\"\n[[rider]]\nname = \"Dag Tourer\"\nweight_kg = 104.0\nheight_cm = 176.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape obese --age 70+ --hair bald --skin 5 --beard full --facial-hair-colour #BDBDBD", "1.6=kit.design --pattern sash --jersey #FB8C00 --second #3949AB --helmet #3949AB", "4=camera.closeup face 140 -8 0.45"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-fix-ride"
+description = "The neck and the jersey (4N, bug 2026-11-28): a normal ride on the Hills route with six bots in their own looks, three-quarter from the front - Ada Rider (super-skinny, blue kit) in front"
+args = ["--route", "hills", "--bots", "6", "--power", "260"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 68.0\nheight_cm = 190.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud.profile off", "1.5=character --body a --shape super-skinny --age 30s --hair short --hair-colour #1E1E1E --skin 3", "1.6=kit.design --jersey #1E88E5 --second #F2F2EE --helmet #D32F2F --helmet-finish gloss", "6=camera.orbit 150 10 5"]
+shot = 12
+pick = false
+
+# The neck in every riding position (bug 2026-11-28, second step: the neck's
+# shape from riders' side views, one skin; 4N) - side and three-quarter front,
+# light / medium / dark skin and thin / normal / heavy builds - and the hands
+# on the bar per bike and position (the user, 2026-11-28: "check images on
+# hand position and how riders grab the handlebar and improve"). Made-up names.
+
+[[scene]]
+name = "neck-pos-hoods-side"
+description = "The neck (4N, bug 2026-11-28): from the side, on the hoods of the road bike - light skin, skinny body B, blonde ponytail, blue kit"
+args = ["--route", "loop", "--bots", "0", "--power", "220"]
+riders = "active = \"Ida Hoods\"\n[[rider]]\nname = \"Ida Hoods\"\nweight_kg = 62.0\nheight_cm = 170.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "2=dev.grip draped", "1.5=character --body b --shape skinny --age 30s --hair ponytail --hair-colour #E3C27A --skin 2", "1.6=kit.design --jersey #1E88E5 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 90 -5 0.6"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-pos-hoods-front"
+description = "The neck (4N, bug 2026-11-28): three-quarter from the front, on the hoods of the road bike - light skin, skinny body B, blonde ponytail, blue kit"
+args = ["--route", "loop", "--bots", "0", "--power", "220"]
+riders = "active = \"Ida Hoods\"\n[[rider]]\nname = \"Ida Hoods\"\nweight_kg = 62.0\nheight_cm = 170.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "2=dev.grip draped", "1.5=character --body b --shape skinny --age 30s --hair ponytail --hair-colour #E3C27A --skin 2", "1.6=kit.design --jersey #1E88E5 --second #F2F2EE --helmet #F2F2EE", "4=camera.closeup face 145 -5 0.6"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-pos-drops-side"
+description = "The neck (4N, bug 2026-11-28): from the side, sprinting on the drops of the aero road bike - medium skin, normal body C, crew cut, red striped kit"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Jo Sprinter\"\n[[rider]]\nname = \"Jo Sprinter\"\nweight_kg = 84.0\nheight_cm = 184.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 30s --hair crew-cut --hair-colour #1E1E1E --skin 9", "1.6=kit.design --pattern stripes --jersey #E53935 --second #1E1E22 --helmet #1E1E22", "4=camera.closeup face 90 -5 0.6"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-pos-drops-front"
+description = "The neck (4N, bug 2026-11-28): three-quarter from the front, sprinting on the drops of the aero road bike - medium skin, normal body C, crew cut, red striped kit"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Jo Sprinter\"\n[[rider]]\nname = \"Jo Sprinter\"\nweight_kg = 84.0\nheight_cm = 184.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body c --shape normal --age 30s --hair crew-cut --hair-colour #1E1E1E --skin 9", "1.6=kit.design --pattern stripes --jersey #E53935 --second #1E1E22 --helmet #1E1E22", "4=camera.closeup face 145 -5 0.6"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-pos-tops-side"
+description = "The neck (4N, bug 2026-11-28): from the side, climbing with the hands on the tops of the climbing bike - dark skin, heavy body A, short boxed beard, yellow chevron kit"
+args = ["--route", "hills", "--bots", "0", "--power", "260"]
+riders = "active = \"Kai Climber\"\n[[rider]]\nname = \"Kai Climber\"\nweight_kg = 96.0\nheight_cm = 176.0\nbike = \"road-climbing\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape fat --age 50s --hair short --hair-colour #5A4636 --skin 14 --beard short-boxed --facial-hair-colour #3B2A20", "1.6=kit.design --pattern chevrons --jersey #FDD835 --second #1E1E22 --helmet #FDD835", "4=camera.closeup face 90 -5 0.6"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-pos-tops-front"
+description = "The neck (4N, bug 2026-11-28): three-quarter from the front, climbing with the hands on the tops of the climbing bike - dark skin, heavy body A, short boxed beard, yellow chevron kit"
+args = ["--route", "hills", "--bots", "0", "--power", "260"]
+riders = "active = \"Kai Climber\"\n[[rider]]\nname = \"Kai Climber\"\nweight_kg = 96.0\nheight_cm = 176.0\nbike = \"road-climbing\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape fat --age 50s --hair short --hair-colour #5A4636 --skin 14 --beard short-boxed --facial-hair-colour #3B2A20", "1.6=kit.design --pattern chevrons --jersey #FDD835 --second #1E1E22 --helmet #FDD835", "4=camera.closeup face 145 -5 0.6"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-pos-aero-side"
+description = "The neck (4N, bug 2026-11-28): from the side, in the aero position on the time-trial bike - dark skin, slim body A, buzz cut, green kit, time-trial helmet"
+args = ["--route", "loop", "--bots", "0", "--power", "330"]
+riders = "active = \"Lu Tester\"\n[[rider]]\nname = \"Lu Tester\"\nweight_kg = 66.0\nheight_cm = 181.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 2000", "1.1=workshop.buy helmet.tt.top", "1.5=character --body a --shape slim --age 20s --hair buzz-cut --hair-colour #2B2B2B --skin 12", "1.6=kit.design --jersey #43A047 --second #F2F2EE --helmet #43A047", "4=camera.closeup face 90 -5 0.6"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-pos-aero-front"
+description = "The neck (4N, bug 2026-11-28): three-quarter from the front, in the aero position on the time-trial bike - dark skin, slim body A, buzz cut, green kit, time-trial helmet"
+args = ["--route", "loop", "--bots", "0", "--power", "330"]
+riders = "active = \"Lu Tester\"\n[[rider]]\nname = \"Lu Tester\"\nweight_kg = 66.0\nheight_cm = 181.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1=hearts.grant 2000", "1.1=workshop.buy helmet.tt.top", "1.5=character --body a --shape slim --age 20s --hair buzz-cut --hair-colour #2B2B2B --skin 12", "1.6=kit.design --jersey #43A047 --second #F2F2EE --helmet #43A047", "4=camera.closeup face 145 -5 0.6"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-pos-upright-side"
+description = "The neck (4N, bug 2026-11-28): from the side, riding easy and upright on the flat bar of the mountain bike - medium-light skin, heavy body B, long grey hair, purple sash kit"
+args = ["--route", "loop", "--bots", "0", "--power", "150"]
+riders = "active = \"Mo Tourer\"\n[[rider]]\nname = \"Mo Tourer\"\nweight_kg = 110.0\nheight_cm = 168.0\nbike = \"mtb\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape obese --age 60s --hair long --hair-colour #9E9E9E --skin 6", "1.6=kit.design --pattern sash --jersey #8E24AA --second #F2F2EE --helmet #8E24AA", "4=camera.closeup face 90 -5 0.6"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "neck-pos-upright-front"
+description = "The neck (4N, bug 2026-11-28): three-quarter from the front, riding easy and upright on the flat bar of the mountain bike - medium-light skin, heavy body B, long grey hair, purple sash kit"
+args = ["--route", "loop", "--bots", "0", "--power", "150"]
+riders = "active = \"Mo Tourer\"\n[[rider]]\nname = \"Mo Tourer\"\nweight_kg = 110.0\nheight_cm = 168.0\nbike = \"mtb\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape obese --age 60s --hair long --hair-colour #9E9E9E --skin 6", "1.6=kit.design --pattern sash --jersey #8E24AA --second #F2F2EE --helmet #8E24AA", "4=camera.closeup face 145 -5 0.6"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "handfix-road-hoods-out"
+description = "The hands (4N, 2026-11-28): the right hand on the hoods of the road bike (draped grip), from outside - skin 2, mitts gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Ada Grip\"\n[[rider]]\nname = \"Ada Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "2=dev.grip draped", "1.5=character --skin 2", "4=camera.closeup right-hand 100 15 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-road-hoods-top"
+description = "The hands (4N, 2026-11-28): the right hand on the hoods of the road bike (draped grip), three-quarter from the front and above - skin 2, mitts gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Ada Grip\"\n[[rider]]\nname = \"Ada Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "2=dev.grip draped", "1.5=character --skin 2", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-road-handshake-out"
+description = "The hands (4N, 2026-11-28): the right hand on the hoods of the road bike (handshake grip), from outside - skin 9, gel gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Bea Grip\"\n[[rider]]\nname = \"Bea Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.gel.entry", "2=dev.grip handshake", "1.5=character --skin 9", "4=camera.closeup right-hand 100 15 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-road-handshake-top"
+description = "The hands (4N, 2026-11-28): the right hand on the hoods of the road bike (handshake grip), three-quarter from the front and above - skin 9, gel gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Bea Grip\"\n[[rider]]\nname = \"Bea Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.gel.entry", "2=dev.grip handshake", "1.5=character --skin 9", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-road-drops-out"
+description = "The hands (4N, 2026-11-28): the right hand sprinting in the drops of the aero road bike, from outside - skin 14, full gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Cyd Grip\"\n[[rider]]\nname = \"Cyd Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.full.mid", "1.5=character --skin 14", "4=camera.closeup right-hand 100 15 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-road-drops-top"
+description = "The hands (4N, 2026-11-28): the right hand sprinting in the drops of the aero road bike, three-quarter from the front and above - skin 14, full gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Cyd Grip\"\n[[rider]]\nname = \"Cyd Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.full.mid", "1.5=character --skin 14", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-road-tops-out"
+description = "The hands (4N, 2026-11-28): the right hand climbing with the hands on the tops, from outside - skin 6, mitts gloves"
+args = ["--route", "hills", "--bots", "0", "--power", "260"]
+riders = "active = \"Dag Grip\"\n[[rider]]\nname = \"Dag Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road-climbing\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --skin 6", "4=camera.closeup right-hand 100 15 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-road-tops-top"
+description = "The hands (4N, 2026-11-28): the right hand climbing with the hands on the tops, three-quarter from the front and above - skin 6, mitts gloves"
+args = ["--route", "hills", "--bots", "0", "--power", "260"]
+riders = "active = \"Dag Grip\"\n[[rider]]\nname = \"Dag Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road-climbing\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --skin 6", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-tt-extensions-out"
+description = "The hands (4N, 2026-11-28): the right hand on the time-trial bike's extensions, from outside - skin 11, full gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "300"]
+riders = "active = \"Eli Grip\"\n[[rider]]\nname = \"Eli Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.full.mid", "1.5=character --skin 11", "4=camera.closeup right-hand 100 15 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-tt-extensions-top"
+description = "The hands (4N, 2026-11-28): the right hand on the time-trial bike's extensions, three-quarter from the front and above - skin 11, full gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "300"]
+riders = "active = \"Eli Grip\"\n[[rider]]\nname = \"Eli Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.full.mid", "1.5=character --skin 11", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-tt-basebar-out"
+description = "The hands (4N, 2026-11-28): the right hand sprinting on the time-trial bike's base bar, from outside - skin 4, mitts gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Fay Grip\"\n[[rider]]\nname = \"Fay Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --skin 4", "4=camera.closeup right-hand 100 15 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-tt-basebar-top"
+description = "The hands (4N, 2026-11-28): the right hand sprinting on the time-trial bike's base bar, three-quarter from the front and above - skin 4, mitts gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Fay Grip\"\n[[rider]]\nname = \"Fay Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --skin 4", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-mtb-grips-out"
+description = "The hands (4N, 2026-11-28): the right hand on the mountain bike's flat bar grips, from outside - skin 12, winter gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Gus Grip\"\n[[rider]]\nname = \"Gus Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"mtb\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.winter.upper", "1.5=character --skin 12", "4=camera.closeup right-hand 100 15 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-mtb-grips-top"
+description = "The hands (4N, 2026-11-28): the right hand on the mountain bike's flat bar grips, three-quarter from the front and above - skin 12, winter gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Gus Grip\"\n[[rider]]\nname = \"Gus Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"mtb\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.winter.upper", "1.5=character --skin 12", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-gravel-hoods-out"
+description = "The hands (4N, 2026-11-28): the right hand on the hoods of the gravel bike, from outside - skin 7, gel gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Hal Grip\"\n[[rider]]\nname = \"Hal Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.gel.entry", "1.5=character --skin 7", "4=camera.closeup right-hand 100 15 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-gravel-hoods-top"
+description = "The hands (4N, 2026-11-28): the right hand on the hoods of the gravel bike, three-quarter from the front and above - skin 7, gel gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Hal Grip\"\n[[rider]]\nname = \"Hal Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.gel.entry", "1.5=character --skin 7", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-gravel-drops-out"
+description = "The hands (4N, 2026-11-28): the right hand sprinting in the gravel bike's flared drops, from outside - skin 3, mitts gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Ivy Grip\"\n[[rider]]\nname = \"Ivy Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --skin 3", "4=camera.closeup right-hand 100 15 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handfix-gravel-drops-top"
+description = "The hands (4N, 2026-11-28): the right hand sprinting in the gravel bike's flared drops, three-quarter from the front and above - skin 3, mitts gloves"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Ivy Grip\"\n[[rider]]\nname = \"Ivy Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --skin 3", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-cuff-full-hoods"
+description = "The glove cuffs (4N, 2026-11-28): the right wrist on the hoods of the road bike, close, from outside - full gloves, skin 5, slim (skinny shape), 165 cm"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Jon Cuff\"\n[[rider]]\nname = \"Jon Cuff\"\nweight_kg = 72.0\nheight_cm = 165.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.full.mid", "1.5=character --skin 5 --shape skinny", "4=camera.closeup right-hand 110 20 0.3"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-cuff-winter-drops"
+description = "The glove cuffs (4N, 2026-11-28): the right wrist sprinting in the drops of the road bike, close, from outside - winter gloves, skin 10, heavy (fat shape), 190 cm"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Kim Cuff\"\n[[rider]]\nname = \"Kim Cuff\"\nweight_kg = 72.0\nheight_cm = 190.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.winter.upper", "1.5=character --skin 10 --shape fat", "4=camera.closeup right-hand 110 20 0.3"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-cuff-full-drops-top"
+description = "The glove cuffs (4N, 2026-11-28): the right hand sprinting in the drops of the aero road bike, three-quarter from the front and above - full gloves, skin 15, normal"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Lea Cuff\"\n[[rider]]\nname = \"Lea Cuff\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road-aero\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.full.mid", "1.5=character --skin 15", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-cuff-winter-hoods-top"
+description = "The glove cuffs (4N, 2026-11-28): the right hand on the hoods of the gravel bike, three-quarter from the front and above - winter gloves, skin 1, super-skinny"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Max Cuff\"\n[[rider]]\nname = \"Max Cuff\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.winter.upper", "1.5=character --skin 1 --shape super-skinny", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-mtb-far-out"
+description = "The hands (4N, 2026-11-28): the left hand on the mountain bike's flat bar grip, from outside on the left - winter gloves, skin 12 (the far hand of handfix-mtb-grips)"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Gus Grip\"\n[[rider]]\nname = \"Gus Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"mtb\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.winter.upper", "1.5=character --skin 12", "4=camera.closeup left-hand 260 15 0.38"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-mtb-far-top"
+description = "The hands (4N, 2026-11-28): the left hand on the mountain bike's flat bar grip, three-quarter from the front and above - winter gloves, skin 12"
+args = ["--route", "loop", "--bots", "0", "--power", "200"]
+riders = "active = \"Gus Grip\"\n[[rider]]\nname = \"Gus Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"mtb\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.winter.upper", "1.5=character --skin 12", "4=camera.closeup left-hand 210 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-tt-extensions-top"
+description = "The hands (4N, 2026-11-28): the right hand on the time-trial bike's extensions, three-quarter from the front and above - bare hands in the base mitts, skin 8"
+args = ["--route", "loop", "--bots", "0", "--power", "300"]
+riders = "active = \"Ned Grip\"\n[[rider]]\nname = \"Ned Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --skin 8", "4=camera.closeup right-hand 150 35 0.4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-road-drops-side"
+description = "The hands (4N, 2026-11-28): the right hand sprinting in the drops of the road bike, from the side at hand height - the wrist's line, gel gloves, skin 13"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Oda Grip\"\n[[rider]]\nname = \"Oda Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.gel.entry", "1.5=character --skin 13", "4=camera.closeup right-hand 95 -5 0.5"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-tt-basebar-side"
+description = "The hands (4N, 2026-11-28): the right hand sprinting on the time-trial bike's base bar, from the side at hand height - full gloves, skin 2"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Pia Grip\"\n[[rider]]\nname = \"Pia Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.full.mid", "1.5=character --skin 2", "4=camera.closeup right-hand 95 -5 0.5"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-gravel-drops-side"
+description = "The hands (4N, 2026-11-28): the right hand sprinting in the gravel bike's flared drops, from the side at hand height - bare hands in the base mitts, skin 16"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Rui Grip\"\n[[rider]]\nname = \"Rui Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --skin 16", "4=camera.closeup right-hand 95 -5 0.5"]
+shot = 9
+pick = false
