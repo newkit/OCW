@@ -1,7 +1,7 @@
 //! God mode's inspection (spec §14 Phase 13D, milestone G3): the panel
 //! (I: position in package metres, latitude / longitude, tile, local
 //! time), the crosshair that names what it points at (a ray from the
-//! camera into the world, [`ocw_world::inspect`]), and the pins (P: kept
+//! camera into the world, [`ocw_world::inspect`]), and the pins (B: kept
 //! for the ride; `god.pins` lists them with a ready-to-copy `--start X,Z`).
 //!
 //! The texts and the pins are pure ([`panel_lines`], [`Pins`]); the Bevy
@@ -20,7 +20,8 @@ use ocw_world::inspect::{self as world_inspect, Inspection};
 /// The crosshair and the panel are refreshed this often (Hz).
 pub const INSPECT_HZ: f64 = 5.0;
 
-/// A pin (P): where and what was there.
+/// A pin (B; P until the photo key took it, 2026-11-29): where and
+/// what was there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pin {
     pub number: u32,
@@ -148,7 +149,7 @@ pub fn panel_lines(f: &PanelFacts) -> Vec<String> {
         ));
     }
     out.push(format!(
-        "Pins: {} · P: pin · I: hide · god.pins lists them",
+        "Pins: {} · B: pin · I: hide · god.pins lists them",
         f.pins
     ));
     out
@@ -254,7 +255,11 @@ pub fn cast(
     })
 }
 
-/// I toggles the inspection, P puts a pin; a few times a second the ray
+/// The pin key of unicorn flight: B (it was P until P became the photo
+/// key, which also works in flight: 2026-11-29, spec 3.2.5).
+pub const PIN_KEY: KeyCode = KeyCode::KeyB;
+
+/// I toggles the inspection, B puts a pin ([`PIN_KEY`]); a few times a second the ray
 /// and the panel are refreshed.
 pub(crate) fn inspect(world: &mut World) {
     let now = crate::now(world);
@@ -262,7 +267,7 @@ pub(crate) fn inspect(world: &mut World) {
         .then(|| world.get_resource::<ButtonInput<KeyCode>>())
         .flatten();
     let toggle = keys.is_some_and(|k| k.just_pressed(KeyCode::KeyI));
-    let pin = keys.is_some_and(|k| k.just_pressed(KeyCode::KeyP));
+    let pin = keys.is_some_and(|k| k.just_pressed(PIN_KEY));
     let line = world.resource_scope(|world, mut inspector: Mut<Inspector>| {
         let world: &World = world;
         let Some(c) = crate::client(world).filter(|c| c.god().flying()) else {
@@ -361,7 +366,7 @@ pub(crate) fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("god.pins")
-            .about("Unicorn mode: list the pins (P) with coordinates and a ready-to-copy --start X,Z; 'god.pins clear' removes them")
+            .about("Unicorn mode: list the pins (B) with coordinates and a ready-to-copy --start X,Z; 'god.pins clear' removes them")
             .arg(Arg::new("action").value_parser(["list", "clear"]).default_value("list")),
         |world, m| {
             if m.get_one::<String>("action").is_some_and(|a| a == "clear") {
@@ -374,7 +379,7 @@ pub(crate) fn register_commands(app: &mut App) {
     ))
     .console_command(ConsoleCommand::new(
         Permission::User,
-        Command::new("god.pin").about("Unicorn mode: put a pin where the crosshair points (P)"),
+        Command::new("god.pin").about("Unicorn mode: put a pin where the crosshair points (B)"),
         |world, _| {
             if !crate::client(world).is_some_and(|c| c.god().flying()) {
                 return Err("not flying (god on first)".into());

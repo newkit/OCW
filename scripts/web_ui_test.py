@@ -13,8 +13,10 @@ parity), used by scripts/test-web.py after the ride:
   (saved through CDP's download behaviour) are a JPEG with EXIF and a
   FIT file; a short video (MediaRecorder) is a WebM download;
 - unicorn mode (spec §14 Phase 13 G5): G flies, + climbs (by the
-  `KeyboardEvent.key`), I hides / shows the inspection, P puts a pin, Esc
+  `KeyboardEvent.key`), I hides / shows the inspection, B puts a pin, Esc
   opens the menu in flight (World → Unicorn mode), G lands;
+- the photo key: P in the ride downloads a JPEG (as Captures → Screenshot),
+  nothing with the menu open;
 - the changed setting survives a reload (localStorage);
 - the console's Tab completion (spec 3.40): the real Tab / Shift+Tab keys
   complete, list and cycle (`window.ocw.consoleState()`), with the shared
@@ -53,10 +55,12 @@ KEYS = {
     "PageDown": ("PageDown", 34, ""),
     "Delete": ("Delete", 46, ""),
     "u": ("KeyU", 85, "u"),
-    # Unicorn mode (spec §14 Phase 13 G5): G, I, P by position, + by what
+    # Unicorn mode (spec §14 Phase 13 G5): G, I, B by position (P: the
+    # photo key), + by what
     # it types (the US `=` key typing "+": `KeyboardEvent.key`).
     "g": ("KeyG", 71, "g"),
     "i": ("KeyI", 73, "i"),
+    "b": ("KeyB", 66, "b"),
     "p": ("KeyP", 80, "p"),
     "+": ("Equal", 187, "+"),
 }
@@ -457,7 +461,7 @@ class UiTest:
 
     def god_part(self, height=None):
         """Unicorn mode (spec §14 Phase 13 G5): G flies, + climbs, I hides and
-        shows the inspection, P puts a pin, Esc (after the pointer) opens the
+        shows the inspection, B puts a pin, Esc (after the pointer) opens the
         menu with World → Unicorn mode, G lands. `height`: first put the
         unicorn that high above the ground (a dev command; the world test's
         view over the town). Screenshots -unicorn-flight, -unicorn-inspect,
@@ -511,9 +515,9 @@ class UiTest:
                    (panel[:3], g.get("crosshair")))
         self.check("unicorn: the inspection shows latitude / longitude (the package's origin)",
                    any("°" in str(l) and ("N" in str(l) or "S" in str(l)) for l in panel), panel)
-        self.key("p")
+        self.key("b")
         g = self.wait_god(lambda g: g.get("pins", 0) >= 1, timeout=3.0)
-        self.check("unicorn: P puts a pin", g.get("pins", 0) >= 1, g.get("pins"))
+        self.check("unicorn: B puts a pin (P is the photo key)", g.get("pins", 0) >= 1, g.get("pins"))
         self.shot("unicorn-inspect")
         # Esc: the first may only free the pointer (and the browser ends a
         # Pointer Lock itself); then the menu, World → Unicorn mode.
@@ -924,6 +928,29 @@ class UiTest:
         data = open(path, "rb").read() if path else b""
         self.check("fit: the ride is a download", d is not None and d["name"].startswith("ocw-ride-"), d)
         self.check("fit: a FIT file", data[8:12] == b".FIT" and len(data) > 100, f"{len(data)} bytes at {path}")
+        self.close_menu()
+
+        # The photo key (spec 3.2.5, v7.38): P in the ride does what
+        # Captures → Screenshot does – a JPEG download; not with the menu
+        # open.
+        def jpgs():
+            return [d for d in json.loads(self.page_downloads() or "[]") if d["name"].endswith(".jpg")]
+        self.cdp.eval("document.getElementById('ocw-canvas').focus()")
+        before = len(jpgs())
+        self.key("p")
+        end = time.time() + 10.0
+        while time.time() < end and len(jpgs()) <= before:
+            self.pump(0.2)
+        got = jpgs()
+        self.check("photo key: P in the ride downloads a JPEG named OCW-<time>",
+                   len(got) == before + 1 and got[-1]["name"].startswith("OCW-20"), got[-2:])
+        self.shot("photo-key-preview")
+        self.key("Escape")
+        self.wait_menu(lambda m: m.get("open"))
+        before = len(jpgs())
+        self.key("p")
+        self.pump(1.5)
+        self.check("photo key: nothing while the menu is open", len(jpgs()) == before, jpgs()[-2:])
         self.close_menu()
 
         # The simple Strava upload (spec 2.8.1, Q6): only a ride's Strava
