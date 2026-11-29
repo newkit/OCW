@@ -77,6 +77,7 @@ pub mod heap;
 pub mod memory;
 #[cfg(test)]
 mod memory_report;
+pub mod netcheck;
 pub mod netconn;
 pub mod page_config;
 pub mod plugin;
@@ -712,7 +713,7 @@ pub fn app_with_settings(
     .add_plugins(gpu_memory::GpuMemoryPlugin);
     // The browser's WebTransport for a remote server (B3).
     #[cfg(target_arch = "wasm32")]
-    app.insert_resource(plugin::MakeTransport(Box::new(|r| {
+    app.insert_resource(plugin::MakeTransport(std::sync::Arc::new(|r| {
         Box::new(webtransport::WebTransportLink::new(r.clone()))
     })));
     // The page's Web Audio output and the voice shim (B5).
@@ -1283,6 +1284,9 @@ pub fn start() {
     let (page, page_error) = page_config::from_page();
     warnings.extend(page_error);
     page.apply(&mut config, dev_page, &mut warnings);
+    // Riding together (`together=1`): a rejoin fetches the join info again
+    // and checks the world it named (spec 6.2 *Rejoin*).
+    config.join_info = together_info(&query, page.join_info(), &config);
     // The settings read at the start, where the query leaves them out.
     let (settings, settings_warnings) = settings::WebSettings::load(settings::default_store());
     settings::apply_to_config(&settings, &mut config, &settings::query_keys(&query));
@@ -1308,6 +1312,37 @@ pub fn start() {
     }
     browser::start_world(&mut app, world);
     app.run();
+}
+
+/// The join info a page rides together by (`together=1` and a join info
+/// URL in the page configuration), with the world and route index.html
+/// put into the address from it.
+pub fn together_info(
+    query: &str,
+    join_info: Option<&str>,
+    config: &SessionConfig,
+) -> Option<(String, ocw_client::reconnect::InfoWorld)> {
+    let together = query
+        .trim_start_matches('?')
+        .split('&')
+        .any(|kv| kv.split('=').next() == Some("together"));
+    if !together || config.remote.is_none() {
+        return None;
+    }
+    let world = config.world.as_ref().map(|w| w.spec.clone());
+    let route = match &config.world {
+        Some(w) => w.route.clone(),
+        None => Some(config.route.id().to_owned()),
+    };
+    Some((
+        join_info?.to_owned(),
+        ocw_client::reconnect::InfoWorld {
+            world,
+            version: None,
+            sha256: None,
+            route,
+        },
+    ))
 }
 
 /// Development pages (the dev server): only there the page may relax

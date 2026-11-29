@@ -45,9 +45,11 @@
 # packages in OCW_KIOSK_DIR by its SHA-256 (else by the manifest's id and
 # version) and starts the app with --join LINK on that package, with --bots 0
 # and no local ocw-server: the riders are the server's. A dropped connection
-# or a failed join ("Disconnected: …" / "join failed: …" in the app log, e.g.
-# the server restarted with a renewed certificate) restarts the app with
-# freshly fetched join info. When the join info cannot be fetched or has no
+# the app rejoins by itself (spec 6.2 *Rejoin*: "Connection lost: …
+# reconnecting" in its log, then "rejoined …"); only when it gives up
+# ("Disconnected: …", e.g. the server restarted with a renewed certificate
+# the link cannot know, or rides another world) or a join fails ("join
+# failed: …") does the kiosk restart the app with freshly fetched join info. When the join info cannot be fetched or has no
 # link, the kiosk tries again (OCW_KIOSK_REMOTE_TRIES times in a row, 3,
 # after 5, 10, 20 s: OCW_KIOSK_REMOTE_DELAY_S); the same after joins that
 # fail. When that runs out, or at once when the server's world package is not

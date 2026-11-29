@@ -72,6 +72,11 @@ pub enum MarkerKind {
     GodModeEnd = 2,
     /// A crash (spec §14 Phase 12E): one marker per crash, at its start.
     Crash = 3,
+    /// The connection to the shared ride's server was lost (spec 6.2
+    /// *Rejoin*): the rider rode on alone (offline) from here.
+    ConnectionLost = 4,
+    /// Back on the server after a lost connection: the gap ends here.
+    Reconnected = 5,
 }
 
 /// One sample of the ride (typically 1 Hz).

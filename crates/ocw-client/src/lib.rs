@@ -66,6 +66,7 @@ pub mod photographer;
 pub mod power_source;
 pub mod public;
 pub mod quality;
+pub mod reconnect;
 pub mod recording;
 pub mod ride_summary;
 pub mod rider_list;

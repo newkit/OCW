@@ -506,7 +506,12 @@ fn ride_mode(
     mut mode: ResMut<ocw_ui::menu::MenuRideMode>,
 ) {
     use ocw_client::menu::model::RideMode;
-    let m = if session.is_some_and(|s| s.0.is_remote()) {
+    let m = if session
+        .as_ref()
+        .is_some_and(|s| s.0.is_remote() && s.0.rejoin.flow.active())
+    {
+        RideMode::Reconnecting
+    } else if session.is_some_and(|s| s.0.is_remote()) {
         RideMode::Joined
     } else {
         RideMode::Alone
@@ -856,7 +861,12 @@ fn unix_now() -> i64 {
 
 /// Records the ride once a second; FIT laps at workout steps and event
 /// parts (as on the desktop).
-fn record(time: Res<Time>, session: Option<Res<Session>>, mut rec: ResMut<WebRecording>) {
+fn record(
+    time: Res<Time>,
+    session: Option<Res<Session>>,
+    mut rec: ResMut<WebRecording>,
+    mut marks_seen: Local<usize>,
+) {
     let Some(session) = session else { return };
     if !rec.enabled {
         return;
@@ -864,6 +874,15 @@ fn record(time: Res<Time>, session: Option<Res<Session>>, mut rec: ResMut<WebRec
     let s = &session.0;
     let now = time.elapsed_secs_f64();
     observe_client(&mut rec.recorder, &s.client, now, unix_now());
+    // The connection's gaps (spec 6.2 *Rejoin*): FIT markers, one file.
+    let marks = &s.rejoin.marks;
+    if *marks_seen > marks.len() {
+        *marks_seen = 0;
+    }
+    for &(lost, at) in &marks[*marks_seen..] {
+        rec.recorder.mark_connection(lost, at);
+    }
+    *marks_seen = marks.len();
     let n = rec.recorder.records().len();
     let v = s.client.virtual_power();
     rec.virtual_s.truncate(n);

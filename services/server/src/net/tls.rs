@@ -59,6 +59,13 @@ pub fn set_mtu_discovery(on: bool) {
     MTU_DISCOVERY.store(on, Ordering::Relaxed);
 }
 
+/// How long a QUIC connection lives without hearing its peer (both sides;
+/// was 15 s until spec v7.42: a few seconds of lost network dropped the
+/// ride then).
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Keep-alive interval (was 4 s).
+pub const KEEP_ALIVE: Duration = Duration::from_secs(2);
+
 /// QUIC transport settings shared by both sides.
 pub(crate) fn transport(datagrams: bool) -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
@@ -66,12 +73,16 @@ pub(crate) fn transport(datagrams: bool) -> Arc<quinn::TransportConfig> {
     if !MTU_DISCOVERY.load(Ordering::Relaxed) {
         t.mtu_discovery_config(None);
     }
-    // A dead peer is noticed within 15 s; keep-alives keep idle (paused)
-    // connections and NAT bindings open.
+    // A short network drop (Wi-Fi roaming, a DNS / router hiccup of a few
+    // seconds, spec 6.2 *Rejoin*) is ridden out: the connection lives on
+    // through IDLE_TIMEOUT without a packet; keep-alives every
+    // KEEP_ALIVE keep idle (paused) connections and NAT bindings open
+    // and refill the path at once when it is back. The peers take the
+    // shorter of their two idle timeouts.
     t.max_idle_timeout(Some(
-        quinn::IdleTimeout::try_from(Duration::from_secs(15)).expect("valid timeout"),
+        quinn::IdleTimeout::try_from(IDLE_TIMEOUT).expect("valid timeout"),
     ));
-    t.keep_alive_interval(Some(Duration::from_secs(4)));
+    t.keep_alive_interval(Some(KEEP_ALIVE));
     if !datagrams {
         // Tells the peer we accept no datagrams: it falls back to the stream.
         t.datagram_receive_buffer_size(None);

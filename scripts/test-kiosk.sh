@@ -163,6 +163,13 @@ if grep -qE -- "^--(route|world /w)" "$af"; then echo "FAIL: the kiosk's own cou
 echo "2026-11-26T10:00:00Z  INFO ocw_desktop::ride::join: joined 203.0.113.7:47800: kioskworld, free ride" >> "$XDG_STATE_HOME/ocw/app.log"
 wait_for 'grep -q "joined the remote server" "$XDG_STATE_HOME/ocw/kiosk.log"' "joined logged"
 join_json "$fp2" "$sha"
+# The app rejoins by itself first (spec 6.2 *Rejoin*): no restart for that.
+before=$(runs)
+printf '\033[33mWARN\033[0m ocw_desktop::reconnect: game server: connection lost: connection timed out - reconnecting (riding on offline)\n' >> "$XDG_STATE_HOME/ocw/app.log"
+echo "2026-11-26T10:00:05Z  INFO ocw_desktop::reconnect: game server: rejoined 203.0.113.7:47800: riding on where you were after 4 s offline" >> "$XDG_STATE_HOME/ocw/app.log"
+sleep 2
+[ "$(runs)" -eq "$before" ] || { echo "FAIL: the kiosk restarted the app while it rejoined by itself"; fail=1; }
+# It gave up (here: a new certificate it cannot know): the kiosk restarts it.
 printf '\033[33mWARN\033[0m ocw_desktop::connection: Disconnected: the server closed the connection\n' >> "$XDG_STATE_HOME/ocw/app.log"
 wait_for '[ "$(runs)" -ge 2 ]' "app restarted after the dropped connection"
 tail -1 "$t/runs" | grep -q -- "cert=$fp2" || { echo "FAIL: not re-fetched: $(tail -1 "$t/runs")"; fail=1; }

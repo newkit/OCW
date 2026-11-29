@@ -58,6 +58,7 @@ fn hello(name: &str) -> Vec<u8> {
         damage: None,
         access_token: None,
         bot: None,
+        rejoin_token: None,
     })))
 }
 

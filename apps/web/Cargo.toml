@@ -102,6 +102,8 @@ web-sys = { version = "0.3", features = [
     "Headers",
     "Request",
     "RequestInit",
+    # `net check`: the voice server's answer without CORS (spec 6.2).
+    "RequestMode",
     "Response",
     "DomException",
     "StorageManager",

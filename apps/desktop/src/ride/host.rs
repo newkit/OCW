@@ -727,6 +727,7 @@ fn ride_mode(
     hosting: Option<Res<Hosting>>,
     counts: Option<Res<HostCounts>>,
     args: Res<crate::Args>,
+    rejoin: Option<Res<crate::reconnect::Rejoin>>,
     mut mode: ResMut<ocw_ui::menu::MenuRideMode>,
 ) {
     use ocw_client::menu::model::RideMode;
@@ -734,6 +735,8 @@ fn ride_mode(
         RideMode::Hosting {
             riders: counts.map_or(1, |c| c.0.riders.load(Ordering::Relaxed).max(1) as u32),
         }
+    } else if args.server.is_some() && rejoin.is_some_and(|r| r.flow.active()) {
+        RideMode::Reconnecting
     } else if args.server.is_some() {
         RideMode::Joined
     } else {

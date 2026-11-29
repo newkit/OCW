@@ -10,6 +10,11 @@
 use bevy::log::BoxedFmtLayer;
 use bevy::prelude::*;
 
+/// The log levels of the voice libraries (LiveKit's engine, signalling,
+/// API and WebRTC): warnings and errors only.
+pub const VOICE_LIBS_FILTER: &str =
+    "livekit=warn,livekit_api=warn,livekit_signaling=warn,livekit_protocol=warn,libwebrtc=warn";
+
 /// For [`bevy::log::LogPlugin::fmt_layer`]: the log file layer in an app
 /// bundle on macOS, otherwise `None` (Bevy's default stderr layer).
 #[cfg(target_os = "macos")]

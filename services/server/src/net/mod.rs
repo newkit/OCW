@@ -60,7 +60,15 @@ pub mod close_code {
     pub const PROTOCOL: u32 = 1;
     /// The client could not keep up with the server's reliable messages.
     pub const TOO_SLOW: u32 = 2;
+    /// A connection check (`net check`): the client only tested the
+    /// handshake and never said hello.
+    pub const CHECK: u32 = 3;
 }
+
+/// The close reason of a connection check (spec 6.2 *Connection check*):
+/// a server that knows it does not count the connection; an older one sees
+/// a client that closed before its hello.
+pub const CHECK_REASON: &[u8] = b"connection check";
 
 pub use crate::wire::{client_unreliable, oneof_field, server_unreliable};
 

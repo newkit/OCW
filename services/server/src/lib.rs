@@ -420,6 +420,15 @@ pub struct GameServer {
     accounts: BTreeMap<ConnectionId, v1::Account>,
     /// When each connection's rider joined (Unix s; the ride credit).
     joined_at: BTreeMap<ConnectionId, i64>,
+    /// Each joined connection's rejoin token (`Welcome.rejoin_token`, spec
+    /// 6.2 *Rejoin*): a later hello with it takes the rider over.
+    rejoin_tokens: BTreeMap<ConnectionId, String>,
+    /// Connections whose rider a rejoin took over: the transport closes
+    /// them ([`GameServer::take_replaced`]).
+    replaced: Vec<ConnectionId>,
+    /// Rejoin tokens made so far (part of the fallback token where the OS
+    /// random source is missing).
+    tokens_made: u64,
     /// With ownership checked: each signed-in connection's token (to fetch
     /// its garage) and the bike it asked for last (applied again when the
     /// garage arrives).
@@ -657,6 +666,9 @@ impl GameServer {
             real_pressure_y_m: None,
             accounts: BTreeMap::new(),
             joined_at: BTreeMap::new(),
+            rejoin_tokens: BTreeMap::new(),
+            replaced: Vec::new(),
+            tokens_made: 0,
             tokens: BTreeMap::new(),
             asked: BTreeMap::new(),
             photos: BTreeMap::new(),
@@ -1250,6 +1262,87 @@ impl GameServer {
     /// Removes a connection and its rider.
     pub fn disconnect(&mut self, conn: ConnectionId) {
         self.credit_ride(conn);
+        self.forget_connection(conn);
+        if let Some(rider) = self.riders.remove(&conn) {
+            self.statuses.remove(&rider);
+            self.photos.remove(&rider);
+            let name = self
+                .session
+                .snapshot()
+                .into_iter()
+                .find(|r| r.id == rider)
+                .map(|r| r.name.clone())
+                .unwrap_or_default();
+            self.left.push(name);
+            self.session.remove_rider(rider);
+            tracing::info!(%rider, "rider left");
+            self.refresh_voice_apart();
+            self.reset_traffic_without_humans();
+        }
+    }
+
+    /// Connections whose rider a rejoin took over since the last call
+    /// (spec 6.2 *Rejoin*): the transport closes them at once (their
+    /// `disconnect` later is harmless: they have no rider any more).
+    pub fn take_replaced(&mut self) -> Vec<ConnectionId> {
+        std::mem::take(&mut self.replaced)
+    }
+
+    /// The connection holding `token` (another one than `conn`, with a
+    /// rider), for a rejoin.
+    fn rejoin_holder(&self, token: &str, conn: ConnectionId) -> Option<ConnectionId> {
+        if token.is_empty() {
+            return None;
+        }
+        self.rejoin_tokens
+            .iter()
+            .find(|(c, t)| **c != conn && t.as_str() == token && self.riders.contains_key(c))
+            .map(|(c, _)| *c)
+    }
+
+    /// A new rejoin token: 128 random bits as hex (the OS random source;
+    /// without one – the browser's own server – the clock and a count,
+    /// which is enough there: nobody else joins it).
+    fn new_rejoin_token(&mut self) -> String {
+        self.tokens_made += 1;
+        let mut b = [0u8; 16];
+        #[cfg(not(target_arch = "wasm32"))]
+        let random = getrandom::fill(&mut b).is_ok();
+        #[cfg(target_arch = "wasm32")]
+        let random = false;
+        if !random {
+            b[..8].copy_from_slice(&(unix_now_ms() as u64).to_le_bytes());
+            b[8..].copy_from_slice(&(self.tokens_made ^ self.air_seed()).to_le_bytes());
+        }
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// Hands the rider of `old` over to a rejoining connection (spec 6.2
+    /// *Rejoin*): `old`'s bookkeeping goes, its rider stays in the session
+    /// (place, speed, totals) and is returned with the time it joined;
+    /// `old` is closed by the transport.
+    fn take_over(
+        &mut self,
+        old: ConnectionId,
+        new: ConnectionId,
+    ) -> Option<(RiderId, Option<i64>)> {
+        let rider = self.riders.remove(&old)?;
+        let since = self.joined_at.get(&old).copied();
+        // The rider's voice choices go with it (the client sends them
+        // again only for a new rider).
+        if let Some(b) = self.voice_blocks.remove(&old) {
+            self.voice_blocks.insert(new, b);
+        }
+        if let Some(a) = self.voice_audience.remove(&old) {
+            self.voice_audience.insert(new, a);
+        }
+        self.forget_connection(old);
+        self.replaced.push(old);
+        Some((rider, since))
+    }
+
+    /// Everything kept per connection except its rider.
+    fn forget_connection(&mut self, conn: ConnectionId) {
         self.names.remove(&conn);
         self.taken.release(&conn);
         self.accounts.remove(&conn);
@@ -1268,22 +1361,7 @@ impl GameServer {
         self.road_wish.remove(&conn);
         self.directed.retain(|(c, _)| *c != conn);
         self.vehicles.disconnect(conn);
-        if let Some(rider) = self.riders.remove(&conn) {
-            self.statuses.remove(&rider);
-            self.photos.remove(&rider);
-            let name = self
-                .session
-                .snapshot()
-                .into_iter()
-                .find(|r| r.id == rider)
-                .map(|r| r.name.clone())
-                .unwrap_or_default();
-            self.left.push(name);
-            self.session.remove_rider(rider);
-            tracing::info!(%rider, "rider left");
-            self.refresh_voice_apart();
-            self.reset_traffic_without_humans();
-        }
+        self.rejoin_tokens.remove(&conn);
     }
 
     /// Hands a leaving signed-in rider's ride to the credit sink (spec 14
@@ -1573,6 +1651,26 @@ impl GameServer {
         if let Some(a) = &account {
             hello.display_name = a.display_name.clone();
         }
+        // A rejoin (spec 6.2 *Rejoin*): the rider of a connection this
+        // client lost and the server has not dropped yet rides on here –
+        // same id, place and totals; that connection is closed. A signed-in
+        // rider's only for the same account.
+        let taken_over = hello
+            .rejoin_token
+            .as_deref()
+            .and_then(|t| self.rejoin_holder(t, conn))
+            .filter(|old| {
+                self.accounts.get(old).map(|a| &a.account_id)
+                    == account.as_ref().map(|a| &a.account_id)
+            })
+            .and_then(|old| {
+                tracing::info!(
+                    ?conn,
+                    ?old,
+                    "rejoin: taking over the rider of a lost connection"
+                );
+                self.take_over(old, conn)
+            });
         // The name (spec §14 Phase 4, 4N N1, Q8 / Q22): the rules of
         // `ocw_core::name`, unique on this server. A taken name is
         // refused (the rider picks another); an invalid one becomes
@@ -1607,7 +1705,11 @@ impl GameServer {
             profile = ocw_core::RiderProfile::curated(bike, profile.rider_mass_kg);
         }
         hello.parts = parts;
-        let rider = self.session.add_rider(hello.display_name.clone(), profile);
+        let resumed = taken_over.is_some();
+        let rider = match taken_over {
+            Some((rider, _)) => rider,
+            None => self.session.add_rider(hello.display_name.clone(), profile),
+        };
         let name_note = match checked {
             Ok(n) => {
                 hello.display_name = n;
@@ -1633,22 +1735,23 @@ impl GameServer {
             name::key(&hello.display_name),
             hello.display_name.clone(),
         );
-        // The bike's parts (spec §14 Phase 4, 4G): the server's own values.
-        if !hello.parts.is_empty() {
+        // The bike's parts (spec §14 Phase 4, 4G): the server's own values
+        // (a rider taken over keeps its build, look and condition).
+        if !resumed && !hello.parts.is_empty() {
             let build =
                 ocw_sim::build::build(ocw_sim::PartTable::shipped(), profile.bike, &hello.parts);
             self.session.set_bike(rider, profile, Some(build));
         }
         // Cosmetic only (§2.5): validated (at most 128 bytes; spec §14
         // Phase 4, 4N), then passed through.
-        if let Some(look) = &hello.look {
+        if let Some(look) = hello.look.as_ref().filter(|_| !resumed) {
             let look = ocw_protocol::look_from_client(look);
             self.session.set_look(rider, look);
         }
         // The condition from earlier rides (spec §14 Phase 12 Q6): the
         // client keeps it until the backend does (Phase 5); a rider can
         // only claim to be fresher than they are, as a new rider is.
-        if let Some(d) = &hello.damage {
+        if let Some(d) = hello.damage.as_ref().filter(|_| !resumed) {
             let (condition, parts) = ocw_protocol::carried_from_wire(d);
             self.session.carry_damage(rider, condition, parts);
         }
@@ -1656,10 +1759,15 @@ impl GameServer {
         if let Some(a) = &account {
             self.accounts.insert(conn, a.clone());
         }
+        if resumed {
+            // The voice choices moved with the rider: who hears whom anew.
+            self.refresh_voice_apart();
+            self.refresh_voice_hearing();
+        }
         // A new ride unless this connection rode before (a world switch
         // sends everyone through a new hello).
         let bot = hello.bot == Some(true);
-        if !self.joined_at.contains_key(&conn) {
+        if !self.joined_at.contains_key(&conn) && !resumed {
             if bot {
                 self.ride_starts.1 += 1;
             } else {
@@ -1669,11 +1777,18 @@ impl GameServer {
         if bot {
             self.bot_conns.insert(conn);
         }
-        self.joined_at.insert(conn, unix_now_ms() / 1000);
+        let since = taken_over
+            .and_then(|(_, since)| since)
+            .unwrap_or(unix_now_ms() / 1000);
+        self.joined_at.insert(conn, since);
         self.names.insert(conn, hello.display_name.clone());
-        self.joined.push(hello.display_name.clone());
+        if !resumed {
+            self.joined.push(hello.display_name.clone());
+        }
+        let rejoin_token = self.new_rejoin_token();
+        self.rejoin_tokens.insert(conn, rejoin_token.clone());
         let clock = Some(self.clock_message());
-        tracing::info!(%rider, name = %hello.display_name, weight_kg = profile.rider_mass_kg, bike = profile.bike.id(), "rider joined");
+        tracing::info!(%rider, name = %hello.display_name, weight_kg = profile.rider_mass_kg, bike = profile.bike.id(), resumed, "rider joined");
         S::Welcome(v1::Welcome {
             protocol_version: PROTOCOL_VERSION,
             rider_id: rider.0,
@@ -1704,6 +1819,8 @@ impl GameServer {
             hearts_credited: self.config.hearts_credits.is_some(),
             traffic: Some(self.traffic_message()),
             air_seed: self.air_seed(),
+            rejoin_token,
+            resumed,
         })
     }
 
@@ -2805,6 +2922,7 @@ mod tests {
             damage: None,
             access_token: None,
             bot: None,
+            rejoin_token: None,
         })))
     }
 
@@ -2824,6 +2942,7 @@ mod tests {
                 damage: None,
                 access_token: None,
                 bot: None,
+                rejoin_token: None,
             }))),
         );
         match decode_server(&reply[0]).unwrap() {
@@ -5169,6 +5288,7 @@ mod tests {
                 damage: None,
                 access_token: None,
                 bot: None,
+                rejoin_token: None,
             };
             let conn = server.connect();
             let reply = server.handle(conn, &encode(&client_message(C::Hello(hello))));
@@ -6313,6 +6433,108 @@ mod tests {
             }
             assert_eq!(dev.photos_taken(id).len(), 5, "never more than 5");
         }
+    }
+
+    /// A hello as `name` with a rejoin token.
+    fn rejoin_hello(name: &str, token: Option<&str>) -> Vec<u8> {
+        let Ok(C::Hello(mut h)) = decode_client(&hello_as(PROTOCOL_VERSION, None, name)) else {
+            unreachable!()
+        };
+        h.rejoin_token = token.map(str::to_owned);
+        encode(&client_message(C::Hello(h)))
+    }
+
+    fn welcome_of(reply: &[Vec<u8>]) -> v1::Welcome {
+        match decode_server(&reply[0]).unwrap() {
+            S::Welcome(w) => w,
+            other => panic!("expected a welcome, got {other:?}"),
+        }
+    }
+
+    /// Spec 6.2 *Rejoin*: a rider whose connection was lost joins again
+    /// with the last Welcome's token while the server still has the old
+    /// connection (it has not noticed the drop): the new connection takes
+    /// the rider over – same id, place, speed and ride start – the old one
+    /// is handed to the transport to close, and its name does not block
+    /// the rejoin (the "cannot reconnect" of 2026-11-29).
+    #[test]
+    fn a_rejoin_takes_over_the_lost_connections_rider() {
+        let mut server = GameServer::new(Route::test_loop(), ServerConfig::default());
+        let name = tester("Ada Rider");
+        let old = server.connect();
+        let w = welcome_of(&server.handle(old, &rejoin_hello(&name, None)));
+        assert!(!w.resumed);
+        assert_eq!(w.rejoin_token.len(), 32, "128 random bits as hex");
+        server.handle(old, &sample(1, 300.0));
+        for _ in 0..500 {
+            server.tick();
+        }
+        let rider = RiderId(w.rider_id);
+        let before = server.session().rider_state(rider).unwrap();
+        assert!(before.distance > 40.0 && before.speed > 5.0, "{before:?}");
+        let since = server.joined_at[&old];
+        // Without the token the name is still held by the lost connection.
+        let other = server.connect();
+        let reply = server.handle(other, &rejoin_hello(&name, None));
+        assert!(
+            matches!(decode_server(&reply[0]).unwrap(), S::Reject(r) if r.name_taken),
+            "{reply:?}"
+        );
+        // A wrong token is a normal join (here: the name is still taken).
+        let reply = server.handle(other, &rejoin_hello(&name, Some("00ff")));
+        assert!(matches!(decode_server(&reply[0]).unwrap(), S::Reject(_)));
+        // With the token: the same rider, where it was.
+        let new = server.connect();
+        let w2 = welcome_of(&server.handle(new, &rejoin_hello(&name, Some(&w.rejoin_token))));
+        assert!(w2.resumed);
+        assert_eq!(w2.rider_id, w.rider_id);
+        assert_eq!(w2.display_name, name);
+        assert_ne!(
+            w2.rejoin_token, w.rejoin_token,
+            "a new token per connection"
+        );
+        assert_eq!(server.take_replaced(), [old]);
+        assert!(server.take_replaced().is_empty());
+        let after = server.session().rider_state(rider).unwrap();
+        assert!((after.distance - before.distance).abs() < 1e-9);
+        assert_eq!(server.joined_at[&new], since, "the ride goes on");
+        assert_eq!(server.session().rider_count(), 1);
+        assert_eq!(server.ride_starts.0, 1, "no second ride start");
+        // The old connection's messages no longer move the rider; its
+        // disconnect (when the transport closed it) removes nothing.
+        server.handle(old, &sample(2, 0.0));
+        server.disconnect(old);
+        assert_eq!(server.session().rider_count(), 1);
+        assert!(server.left().is_empty());
+        server.handle(new, &sample(2, 300.0));
+        let snap = next_snapshot(&mut server);
+        assert_eq!(snap.riders.len(), 1);
+        assert_eq!(snap.riders[0].rider_id, w.rider_id);
+        // The old token is spent: it no longer takes anything over.
+        let late = server.connect();
+        let reply = server.handle(
+            late,
+            &rejoin_hello(&tester("Bea Climber"), Some(&w.rejoin_token)),
+        );
+        let w3 = welcome_of(&reply);
+        assert!(!w3.resumed);
+        assert_ne!(w3.rider_id, w.rider_id);
+    }
+
+    /// After the server dropped the lost connection (its idle timeout, a
+    /// restart) a rejoin is a new rider at the server's start.
+    #[test]
+    fn a_rejoin_after_the_drop_is_a_new_rider() {
+        let mut server = GameServer::new(Route::test_loop(), ServerConfig::default());
+        let name = tester("Cleo Sprinter");
+        let old = server.connect();
+        let w = welcome_of(&server.handle(old, &rejoin_hello(&name, None)));
+        server.disconnect(old);
+        let new = server.connect();
+        let w2 = welcome_of(&server.handle(new, &rejoin_hello(&name, Some(&w.rejoin_token))));
+        assert!(!w2.resumed);
+        assert!(server.take_replaced().is_empty());
+        assert_eq!(server.session().rider_count(), 1);
     }
 }
 

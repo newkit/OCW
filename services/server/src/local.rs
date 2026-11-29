@@ -436,6 +436,7 @@ mod tests {
                 damage: None,
                 access_token: None,
                 bot: None,
+                rejoin_token: None,
             }))))
             .unwrap();
         let mut welcomed = false;
@@ -472,6 +473,7 @@ mod tests {
             damage: None,
             access_token: None,
             bot: None,
+            rejoin_token: None,
         }))));
         let welcome = s.drain();
         // The welcome, then the bot's look (its kit design, spec §14
@@ -513,6 +515,7 @@ mod tests {
             damage: None,
             access_token: None,
             bot: None,
+            rejoin_token: None,
         })))
     }
 

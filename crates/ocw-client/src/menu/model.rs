@@ -170,6 +170,10 @@ pub enum RideMode {
     Alone,
     /// On another rider's server (Ride → Join, `--server`).
     Joined,
+    /// On another rider's server whose connection was lost: the app
+    /// rejoins by itself (spec 6.2 *Rejoin*); Ride offers *Stop
+    /// reconnecting*.
+    Reconnecting,
     /// On this app's own server, with this many riders (the host too).
     Hosting { riders: u32 },
 }
@@ -180,6 +184,8 @@ pub enum When {
     Always,
     Alone,
     Joined,
+    /// While rejoining after a lost connection.
+    Reconnecting,
     Hosting,
     /// Alone or in a shared ride, not while hosting.
     NotHosting,
@@ -191,7 +197,8 @@ impl When {
             Self::Always => true,
             Self::NotHosting => !matches!(mode, RideMode::Hosting { .. }),
             Self::Alone => mode == RideMode::Alone,
-            Self::Joined => mode == RideMode::Joined,
+            Self::Joined => matches!(mode, RideMode::Joined | RideMode::Reconnecting),
+            Self::Reconnecting => mode == RideMode::Reconnecting,
             Self::Hosting => matches!(mode, RideMode::Hosting { .. }),
         }
     }
@@ -285,6 +292,18 @@ const RIDE_ITEMS: &[Item] = &[
     when(
         When::Alone,
         item("Join a ride", ItemKind::Open(Page::Sub(sub::Page::Join))),
+    ),
+    // The rejoin after a lost connection (spec 6.2 *Rejoin*): ride on
+    // alone (offline) instead of trying again and again.
+    when(
+        When::Reconnecting,
+        item(
+            "Stop reconnecting",
+            ItemKind::Command {
+                line: "net.reconnect stop",
+                close: true,
+            },
+        ),
     ),
     when(
         When::Joined,
@@ -1693,6 +1712,27 @@ mod tests {
         );
         assert_eq!(m.apply(Action::Click(2)), Effect::Command("leave".into()));
         assert!(!m.is_open());
+        // The connection lost: Stop reconnecting first (spec 6.2 *Rejoin*).
+        m.set_ride_mode(RideMode::Reconnecting);
+        m.apply(Action::Open);
+        m.apply(Action::Click(1));
+        assert_eq!(
+            labels(&m),
+            [
+                "Events",
+                "Workouts",
+                "Stop reconnecting",
+                "Leave shared ride",
+                "Strava recording",
+                "Restart",
+                "Back"
+            ]
+        );
+        assert_eq!(
+            m.apply(Action::Click(2)),
+            Effect::Command("net.reconnect stop".into())
+        );
+        m.set_ride_mode(RideMode::Joined);
         // Hosting: the riders, the link, Stop – seven items.
         m.set_ride_mode(RideMode::Hosting { riders: 3 });
         m.apply(Action::Open);
@@ -1970,6 +2010,7 @@ mod tests {
                 for mode in [
                     RideMode::Alone,
                     RideMode::Joined,
+                    RideMode::Reconnecting,
                     RideMode::Hosting { riders: 12 },
                 ] {
                     let n = d

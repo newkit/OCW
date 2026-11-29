@@ -271,6 +271,12 @@ pub struct ClientCore {
     carried: Option<v1::DamageState>,
     /// The signed-in rider's access token for the hello (spec §9.1).
     access_token: Option<String>,
+    /// The last Welcome's rejoin token (spec 6.2 *Rejoin*): the next hello
+    /// carries it, so a rejoin after a lost connection takes the rider
+    /// over while the server still has it.
+    rejoin_token: Option<String>,
+    /// The last Welcome took the rider over (`Welcome.resumed`).
+    resumed: bool,
     /// The other riders' photographer shots (spec §2.11, v4.38).
     photos: crate::photographer::RemoteShots,
     /// Voice blocks (spec §7.1.7 Q9): the server this client rides on
@@ -390,6 +396,8 @@ impl ClientCore {
             damage: Default::default(),
             carried: None,
             access_token: None,
+            rejoin_token: None,
+            resumed: false,
             photos: Default::default(),
             server_scope: ocw_voice::riders::LOCAL_SCOPE.into(),
             accounts: BTreeMap::new(),
@@ -631,7 +639,40 @@ impl ClientCore {
             damage: self.carried.clone(),
             access_token: self.access_token.clone(),
             bot: None,
+            rejoin_token: self.rejoin_token.clone(),
         })))
+    }
+
+    /// Whether the last Welcome took the rider over from a lost connection
+    /// (spec 6.2 *Rejoin*: same rider, place and totals on the server).
+    pub fn resumed(&self) -> bool {
+        self.resumed
+    }
+
+    /// The token the next hello rejoins with (spec 6.2 *Rejoin*).
+    pub fn rejoin_token(&self) -> Option<&str> {
+        self.rejoin_token.as_deref()
+    }
+
+    /// Forgets the rejoin token (a new ride on another server).
+    pub fn clear_rejoin_token(&mut self) {
+        self.rejoin_token = None;
+    }
+
+    /// The link to a remote server was lost (spec 6.2 *Rejoin*): the own
+    /// rider rides on by its prediction (the same physics, no server), the
+    /// others go from the road (they would stand frozen where the last
+    /// snapshot left them) until the server sends them again.
+    pub fn on_link_lost(&mut self) {
+        self.others = SnapshotBuffer::default();
+        self.others_now.clear();
+        self.flying_others.clear();
+        self.off_now.clear();
+        self.vehicles.clear();
+        // A restarted server numbers its riders again: no old build or
+        // look on a new rider (the server sends them all after the Welcome).
+        self.builds.clear();
+        self.build_hashes.clear();
     }
 
     /// The access token for the hello (spec §9.1; `None`: anonymous).
@@ -888,6 +929,18 @@ impl ClientCore {
                 }
                 let id = RiderId(w.rider_id);
                 self.rider_id = Some(id);
+                // A rejoin (spec 6.2 *Rejoin*): the next one uses this token;
+                // a new session's ticks start again (a restarted server), so
+                // its snapshots are not older than the last one seen.
+                self.rejoin_token = Some(w.rejoin_token.clone()).filter(|t| !t.is_empty());
+                self.resumed = w.resumed;
+                self.stats.last_snapshot_tick = 0;
+                // The server's rider has no steering intent or exit choice
+                // yet (a rejoin, a new session): send them again.
+                self.steer_sent = None;
+                if let Some(fr) = &mut self.free {
+                    fr.turn_sent = None;
+                }
                 self.shown_name = Some(w.display_name.clone()).filter(|n| !n.is_empty());
                 self.name_note = w.name_note.clone();
                 self.voice_offered = w.voice;

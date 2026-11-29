@@ -350,6 +350,8 @@ pub fn decode(bytes: &[u8]) -> Result<Activity, DecodeError> {
                         Some(1) => Some(MarkerKind::GodModeStart),
                         Some(2) => Some(MarkerKind::GodModeEnd),
                         Some(3) => Some(MarkerKind::Crash),
+                        Some(4) => Some(MarkerKind::ConnectionLost),
+                        Some(5) => Some(MarkerKind::Reconnected),
                         _ => None,
                     };
                     if let Some(k) = kind {
@@ -446,6 +448,14 @@ mod tests {
                 Marker {
                     elapsed_s: 70.0,
                     kind: MarkerKind::GodModeEnd,
+                },
+                Marker {
+                    elapsed_s: 80.0,
+                    kind: MarkerKind::ConnectionLost,
+                },
+                Marker {
+                    elapsed_s: 95.0,
+                    kind: MarkerKind::Reconnected,
                 },
             ],
             devices: Vec::new(),

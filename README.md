@@ -505,6 +505,46 @@ page rides a world package. The server must ride the same one
 (`ocw-server --world …`), and the browser streams it from the web server as
 above.
 
+**When the connection drops** (a few seconds without network, the server
+restarting), the ride goes on: a drop of a few seconds is ridden out without
+any notice (QUIC waits 30 s), a longer one shows **Game server: reconnecting …** under the
+bike computer while you ride on alone offline, and the app (desktop and
+browser) tries again after 1, 2, 4, 8, 16, then every 30 s. It fetches the
+public server's join info again each time (a restarted server may have a new
+certificate) and rejoins as the same rider: where you were if the server
+still had you, else at its start (the HUD says which). The ride time and the
+FIT file go on (one file, with a marker where the connection was lost and
+where it came back). If the server now rides another world, the app says so
+and you ride on alone. **Ride → Stop reconnecting** (console `net.reconnect
+stop`) rides on alone instead; `net.reconnect` shows where it is.
+
+#### Can't join a server?
+
+Check it without joining: in the console `net check` (the public server, or
+the server you ride on), `net check HOST` (its `https://HOST/join.json`) or
+`net check 'ocw://…'`, or from a terminal
+`ocw-desktop --check-server [HOST]` (exit code 0 when everything answered).
+It prints one line per check with the time it took – the join info, a real
+**UDP/QUIC handshake on port 47800** with the server's certificate, the
+**WebTransport handshake** (UDP 47801) and the voice server – and closes
+again without joining (the server makes no rider for it). The browser's
+console has the same `net check` for the join info, WebTransport and voice.
+In about 10 s you know where it fails, e.g.:
+
+```text
+17:41:02Z net check: join info (https://ocw-server.fly.dev/join.json): ok: liechtenstein@14 [180 ms]
+17:41:07Z net check: game server (UDP/QUIC 203.0.113.7:47800, IPv4): no answer in 5 s – UDP 47800 seems blocked on your network (firewall / VPN?), or the server is down [5003 ms]
+17:41:02Z net check: game server (UDP/WebTransport https://203.0.113.7:47801): ok: the handshake was answered (closed again without joining) [61 ms]
+17:41:02Z net check: voice signalling (wss://ocw-server.fly.dev, LiveKit): ok: the voice server answers (HTTP 404; a call needs a token from the game server) [95 ms]
+```
+
+The log says which connection a line is about: `game server: …` for the
+game (joining, the handshake, a lost connection, the rejoin) and `voice: …`
+for the voice call (LiveKit; its own lines only from warnings on). A join
+that gets no answer says where it went and whether anything came back:
+`game server: no answer from HOST within 20 s: no packet came back … (resolved
+to 203.0.113.7:47800, IPv4, UDP/QUIC)`.
+
 #### Devices in the browser
 
 The **Devices** panel (bottom right, above the navigation map) has **+ Trainer**,
@@ -1119,6 +1159,7 @@ or the server and bot builds, where it needs them). Screenshots, logs and JSON s
 | `make test-web-world` | Liechtenstein streamed from the dev server, a teleport, then a reload from the browser cache |
 | `make test-web-unicorn` | Unicorn mode over Vaduz (Liechtenstein streamed): fly up, the inspection, a pin, the menu row, landing (`--god`) |
 | `make test-web-multiplayer` | `ocw-server` and `ocw-bot` riders, the browser over WebTransport, 30 s |
+| `make test-web-rejoin` | The browser (desktop and phone size) through a server restart: "Reconnecting …" while riding on offline, then it rejoins by itself |
 | `make test-web-ble` | A fake Web Bluetooth trainer and strap: connect, power, SIM / ERG writes, a drop, a reload, no Bluetooth |
 | `make test-web-ant` | ANT+ over WebUSB without hardware: a fake `navigator.usb` speaking the simulated stick's bytes – *Add an ANT+ stick*, the key typed and kept in the page's storage only (no request carries it), a strap and a power meter found and riding, unplug / replug, reload; no WebUSB (`#nousb`, then WebKit): the row says why |
 | `make test-web-ble-emulation` / `test-web-ble-real` | Chromium's own Web Bluetooth with a simulated KICKR / the real trainer in range (`BLE_DEVICE=KICKR`) |
@@ -5209,7 +5250,7 @@ Voice comes from the server: its grants name `wss://ocw-server.fly.dev`, and the
 - If a join fails (`join failed: …` in the app log, e.g. a UDP flow Fly lost), the app is restarted with fresh join info, with the same pauses.
 - If the server's world package is not installed here, or differs from the server's, the kiosk does not retry.
 - In all three cases it then **falls back to the local mode**: its own `ocw-server` with bots, as before. While in that mode it checks the join info every 60 s and switches back once it can join.
-- A dropped connection (`Disconnected: …`, e.g. the server restarted or was deployed) restarts the app after 5 s with freshly fetched join info.
+- A dropped connection the app rejoins by itself (`Connection lost: … reconnecting`, then `rejoined …`); only when it gives up (`Disconnected: …`, e.g. the restarted server has a certificate the link cannot know, or rides another world) does the kiosk restart it after 5 s with freshly fetched join info.
 
 I chose to fall back rather than wait without riding: the screen keeps showing a ride, and the switch back happens by itself.
 
