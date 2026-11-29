@@ -29,7 +29,7 @@ pub const PHYSICS_KEYS: [&str; 8] = [
 /// Triangle budgets (spec §15: many riders on screen; per kind in
 /// [`crate::kinds::Kind::budget`]).
 pub const MAX_TRIANGLES_BIKE: usize = 15_000;
-pub const MAX_TRIANGLES_RIDER: usize = 8_000;
+pub const MAX_TRIANGLES_RIDER: usize = 9_000;
 pub const MAX_TRIANGLES_LOD1: usize = 4_000;
 
 pub use crate::kinds::Kind;

@@ -91,6 +91,9 @@ const KIND_PLASTIC: u32 = 9u;
 const KIND_PAD: u32 = 10u;
 const KIND_FLAKE: u32 = 11u;
 const KIND_HAIR: u32 = 12u;
+// The hair's flow coordinate: the vertex colour's blue × this (m; Rust
+// twin: ocw_assets::hair::FLOW_SPAN).
+const HAIR_FLOW_SPAN: f32 = 0.5;
 
 // Bare carbon's share of the ambient light (Rust: gear::CARBON_AMBIENT):
 // the warm ambient's specular on the dark base made it read grey-brown.
@@ -469,6 +472,38 @@ fn h_rib(q: vec3<f32>, size: f32, strength: f32) -> f32 {
     return sin(q.y / max(size, 1e-4) * 6.2832) * size * 0.03 * strength;
 }
 
+// The hair's strands (hair v2, 4N *Hair*; Rust twin for the pictures:
+// ocw-assets' hair-preview example): 0 … 1 at flow coordinate `s` (m
+// across the strands) and rest point `p`, by texture code – 1 straight,
+// 2 wavy, 3 curly, 4 coily, 5 cropped (single short hairs), 6 locs,
+// 7 braided (the geometry codes the plait's herringbone into `s`).
+fn hair_strand(texture: u32, s: f32, p: vec3<f32>) -> f32 {
+    let along = vec2<f32>(p.y * 25.0 + p.x * 9.0, p.z * 25.0);
+    if texture == 2u {
+        return noise3(vec3<f32>((s + 0.004 * sin(p.y * 180.0)) * 1800.0, along));
+    }
+    if texture == 3u {
+        let wave = 0.006 * sin(p.y * 420.0 + p.x * 300.0);
+        return 0.5 * noise3(vec3<f32>((s + wave) * 1500.0, p.y * 60.0, p.z * 60.0)) + 0.5 * noise3(p * 260.0);
+    }
+    if texture == 4u {
+        return smoothstep(0.25, 0.75, noise3(p * 700.0));
+    }
+    if texture == 5u {
+        return noise3(p * 1600.0);
+    }
+    if texture == 6u {
+        let rope = fract(s / 0.009);
+        let groove = smoothstep(0.0, 0.25, rope) * smoothstep(1.0, 0.75, rope);
+        return groove * (0.4 + 0.6 * noise3(vec3<f32>(s * 1800.0, along)));
+    }
+    if texture == 7u {
+        let plait = smoothstep(0.1, 0.45, abs(fract(s / 0.007) - 0.5) * 2.0);
+        return plait * (0.5 + 0.5 * noise3(vec3<f32>(s * 1500.0, along)));
+    }
+    return noise3(vec3<f32>(s * 1800.0, along));
+}
+
 // Height of `kind`'s detail at q (the twill: its own function).
 fn detail_height(kind: u32, q: vec3<f32>, size: f32, strength: f32) -> f32 {
     if kind == KIND_METAL {
@@ -515,6 +550,12 @@ fn fragment(
     // not along it).
     let dn1 = dpdx(in.world_normal);
     let dn2 = dpdy(in.world_normal);
+    // How the hair's flow coordinate (the vertex colour's blue, hair v2)
+    // changes across the pixel: the strands' bump.
+    var dflow = vec2<f32>(0.0, 0.0);
+@if(VERTEX_COLORS) {
+    dflow = vec2<f32>(dpdx(in.color.b), dpdy(in.color.b));
+}
     let px = max(max(length(f.l1), length(f.l2)), 1e-6);
     let aa = 0.75 * px;
 
@@ -554,16 +595,50 @@ fn fragment(
 @if(VERTEX_COLORS) {
     vc = in.color;
 }
+    var hair_dh = vec2<f32>(0.0, 0.0);
+    let hair_flow = kind == KIND_HAIR && vc.a < 0.995;
     if kind == KIND_HAIR {
         let close = 1.0 - smoothstep(0.0006, 0.0025, px);
-        let strand = noise3(vec3<f32>(p.x * 900.0, p.y * 110.0, p.z * 900.0));
-        let hair = mix(albedo, albedo * (0.72 + 0.56 * strand), close);
         let dens = clamp(vc.r, 0.0, 1.0);
         let dots = noise3(p * 1400.0) * 0.9;
-        let cover = mix(dens, smoothstep(dots, dots + 0.4, dens * 1.3), close);
-        // (Green: the shade of the skin under the hair, v2.)
-        albedo = mix(look.first.rgb * vc.g, hair, cover);
-        rough = mix(0.65, rough, cover);
+        var cover = mix(dens, smoothstep(dots, dots + 0.4, dens * 1.3), close);
+        if hair_flow {
+            // Hair v2: the hairline a narrow, soft band (the density
+            // sharpened to its middle third), broken by single hairs a
+            // quarter of a millimetre fine – only near the edge, and only
+            // while a pixel is smaller than a hair's spacing; from further
+            // the even mix (no speckle, no aliasing).
+            let edge = smoothstep(0.16, 0.84, dens);
+            let fine = 1.0 - smoothstep(0.00015, 0.0006, px);
+            let grain = noise3(p * 4200.0);
+            let broken = smoothstep(0.0, 1.0, (edge * 1.25 - grain * 0.5) / 0.35);
+            cover = mix(edge, broken, fine * (1.0 - edge) * smoothstep(0.0, 0.15, edge) * 2.0);
+            cover = clamp(cover, 0.0, 1.0);
+            // Hair v2 (4N *Hair*): the strands follow the style's flow –
+            // lines of equal blue (× HAIR_FLOW_SPAN m across the strands)
+            // – in the texture the alpha codes (1 − code / 100); the green
+            // shades hair and skin alike (the tie, the curls' hollows).
+            let texture = u32(round((1.0 - vc.a) * 100.0));
+            let s = vc.b * HAIR_FLOW_SPAN;
+            let strand = hair_strand(texture, s, p);
+            let clump = noise3(vec3<f32>(s * 160.0, p.y * 8.0, p.z * 8.0 + p.x * 8.0));
+            let hair = albedo * mix(1.0, (0.72 + 0.56 * strand) * (0.85 + 0.3 * clump), close);
+            albedo = mix(look.first.rgb, hair, cover) * vc.g;
+            rough = mix(0.65, rough * mix(1.0, 0.8 + 0.3 * strand, close), cover);
+            // The strands' relief: a fine bump across them, so the light
+            // runs along the hair (fades out with the strands).
+            let ds = dflow * HAIR_FLOW_SPAN;
+            let h0 = strand;
+            let h1 = hair_strand(texture, s + ds.x, p + f.l1);
+            let h2 = hair_strand(texture, s + ds.y, p + f.l2);
+            hair_dh = vec2<f32>(h1 - h0, h2 - h0) * 0.00012 * close * cover;
+        } else {
+            let strand = noise3(vec3<f32>(p.x * 900.0, p.y * 110.0, p.z * 900.0));
+            let hair = mix(albedo, albedo * (0.72 + 0.56 * strand), close);
+            // (Green: the shade of the skin under the hair, v2.)
+            albedo = mix(look.first.rgb * vc.g, hair, cover);
+            rough = mix(0.65, rough, cover);
+        }
     }
 
     // The detail of the material, fading out as the pixel grows: slopes
@@ -671,6 +746,9 @@ fn fragment(
         albedo = mix(albedo, rainbow * 0.85 + 0.15, g) + vec3<f32>(0.01) * look.second.w * (1.0 - ffade);
         pbr_input.material.metallic = mix(pbr_input.material.metallic, 1.0, g);
         rough = mix(rough, 0.12, g);
+    } else if hair_flow {
+        dhx = hair_dh.x;
+        dhy = hair_dh.y;
     } else if kind != KIND_PLAIN && kind != KIND_PAINT && kind != KIND_PLASTIC && fade > 0.0 {
         let h0 = detail_height(kind, p, size, strength);
         dhx = (detail_height(kind, p + f.l1, size, strength) - h0) * fade;

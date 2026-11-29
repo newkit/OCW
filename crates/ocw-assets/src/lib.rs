@@ -40,6 +40,7 @@ pub mod faces;
 #[cfg(feature = "tools")]
 pub mod fetch;
 pub mod glb;
+pub mod hair;
 pub mod helmet;
 pub mod hips;
 pub mod import;

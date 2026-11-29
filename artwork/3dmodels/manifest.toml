@@ -1618,19 +1618,19 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
-file = "wear/hair-bare-curls.glb"
+file = "wear/hair-bare-crew-cut.glb"
 kind = "wearable"
 anchor = "head"
-generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_curls_bare")'
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_crew_cut_bare")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
-file = "wear/hair-bare-fringe.glb"
+file = "wear/hair-bare-curls.glb"
 kind = "wearable"
 anchor = "head"
-generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_fringe_bare")'
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_curls_bare")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -1667,6 +1667,15 @@ file = "wear/hair-bare-mid.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_mid_bare")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/hair-bare-pixie.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_pixie_bare")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -1780,19 +1789,19 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
-file = "wear/hair-curls.glb"
+file = "wear/hair-crew-cut.glb"
 kind = "wearable"
 anchor = "head"
-generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_curls")'
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_crew_cut")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
-file = "wear/hair-fringe.glb"
+file = "wear/hair-curls.glb"
 kind = "wearable"
 anchor = "head"
-generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_fringe")'
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_curls")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -1829,6 +1838,15 @@ file = "wear/hair-mid.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_mid")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/hair-pixie.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "hair_pixie")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"

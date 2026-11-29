@@ -103,7 +103,7 @@ impl Kind {
     pub fn budget(self) -> (usize, Option<usize>) {
         match self {
             Kind::Bike => (15_000, Some(4_000)),
-            Kind::Rider => (8_000, Some(4_000)),
+            Kind::Rider => (9_000, Some(4_000)),
             // The unicorn (Phase 13C: "about 3k near, 600 far") is 3,014 / 682.
             Kind::Creature => (3_500, Some(800)),
             Kind::Wearable => (1_500, None),
