@@ -796,6 +796,12 @@ mod tests {
         .unwrap()
     }
 
+    /// Autodrive's offset that holds the centreline of `route` (these
+    /// tests compare with a server riding straight down the middle).
+    fn centre(route: &Route) -> f64 {
+        -crate::ride::line(route, 0.0)
+    }
+
     #[test]
     fn set_state_drops_pending_corrections() {
         let route = flat();
@@ -825,6 +831,7 @@ mod tests {
     fn small_errors_are_blended() {
         let route = flat();
         let mut p = Predictor::new(RiderProfile::default(), RiderState::default());
+        p.set_lateral_target(centre(&route));
         for _ in 0..100 {
             p.step(&route, 200.0);
         }
@@ -870,6 +877,7 @@ mod tests {
     fn agreeing_server_causes_no_correction() {
         let route = flat();
         let mut p = Predictor::new(RiderProfile::default(), RiderState::default());
+        p.set_lateral_target(centre(&route));
         let mut server = RiderState::default();
         for tick in 1..=500 {
             p.step(&route, 220.0);
@@ -910,6 +918,7 @@ mod tests {
             );
         }
         let mut p = Predictor::new(profile, server);
+        p.set_lateral_target(centre(&route));
         p.reconcile(&route, old, 0.1, 200.0);
         assert!(p.last_error().abs() < 1e-9, "error {}", p.last_error());
     }
@@ -1084,6 +1093,9 @@ mod tests {
             },
         );
         s.set_lean(me, 1, 0.06);
+        // The other holds its place (autodrive's offset from the riding
+        // line, 5.2.1), so the own rider leans into it.
+        s.set_lateral_target(other, 1, 0.75 - crate::ride::line(&route, 100.3));
         let ids = [me, other];
         let mut p = Predictor::new(RiderProfile::default(), start);
         p.set_collision_mode(Mode::Full);
@@ -1127,7 +1139,7 @@ mod tests {
         let beside = |s: f64, d: f64| vec![Body::on_path(RiderId(7), s, d, 0.0, 8.0, mass)];
         let mut p = Predictor::new(RiderProfile::default(), start);
         p.set_collision_mode(Mode::Full);
-        p.set_lateral_target(0.0);
+        p.set_lateral_target(centre(&route));
         for _ in 0..90 {
             p.set_others(path, beside(p.state().distance, 0.25));
             p.step(&route, 200.0);

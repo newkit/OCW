@@ -2,7 +2,8 @@
 
 **Try it in your browser: <https://newkit.github.io/OCW/>** – ride solo on the
 test routes or in the worlds, or **ride together with everyone on the public
-server** (Liechtenstein, with voice chat), with virtual power or a smart
+server** on Fly.io (Liechtenstein, with voice chat and 10 bots; who is riding:
+<https://ocw-server.fly.dev/>), with virtual power or a smart
 trainer over Bluetooth in Chrome or Edge. It is a development build (spec 14
 Phase 10 B8a, 11.5 *Join info*); sign-in comes with the hosted version.
 
@@ -692,7 +693,48 @@ pressed or held ← / →.
 - **Two fingers move the camera**: drag to orbit, pinch to come closer or
   go further back. One finger only steers.
 - Not steering: the band in the middle (12 % of the width), the band at the
-  top (15 % of the height), 16 px at every edge, the junction fan.
+  top (15 % of the height), 16 px at every edge, the junction fan, the
+  menu and hide buttons – and, without a trainer, the top and bottom
+  quarter of the screen (they are *faster* and *slower*, below).
+
+**The on-screen controls** (spec 3.2.3 *The on-screen controls*):
+
+- **☰ – the menu button**, top left under the bike computer, always there
+  on a touch device: a tap opens the menu (what Esc and the gamepad's
+  Start do), a tap on it over the open menu closes it. In the menu every
+  row is a tap, *Back* goes one page up, the **‹ ›** arrows of a row
+  change its value, and a text field
+  (the link of *Ride → Join a ride*, the ANT+ key) shows a text bar at the
+  top of the page: tap into it and the phone's keyboard comes up.
+- **The eye – hide / show the controls**, beside ☰: hides the chevrons,
+  the faster / slower marks, the tips and the page's Devices button.
+  **Hidden controls are only not drawn – every touch area still works**
+  (the first time a note says so: "Controls hidden – they still work").
+  The two buttons stay; the choice is remembered (*Settings → Controls →
+  Touch and unicorn → Touch controls* `shown` / `hidden`).
+- **Faster / slower: the top and the bottom of the screen** (without a
+  trainer; they replaced the + / − / stop buttons). **Touch the top
+  quarter of the screen for faster, the bottom quarter for slower**; the
+  half between steers, as above.
+  - A **tap at the top** adds 25 W, a **tap at the bottom** takes 10 W
+    away (what + and − did). **Hold** the top and the power keeps rising
+    (250 W a second, as the held ↑ key); hold the bottom and it falls the
+    same way, down to no extra power.
+  - **Stopping:** with no extra power left, one more *tap* at the bottom
+    stops – the brake, no power, as the ↓ key (a hold never brakes). A tap
+    at the top rides on.
+  - Each step shows for a moment at the edge you touched – "▲ 220 W",
+    "▼ 180 W", "▼ stop" – with a glow along that edge, and the bike
+    computer's power follows. Two short marks at each side with "▲ faster"
+    and "▼ slower" show where the zones end (hidden with the eye).
+  - No step by accident: only one finger alone counts – a second finger
+    (the two-finger camera, a pinch) or a drag of 10 px cancels it –, the
+    notch, the home indicator and 16 px at every edge are left out, and
+    the zones are off while the menu, the console, the page log or a text
+    field is open.
+  - With a trainer or power meter connected the zones are off (as the
+    buttons were hidden) and the left / right halves take the whole
+    height again. Keyboard, gamepad and trainers work as before.
 
 **Hints:** faint chevrons ‹ › at the lower left and right show where to
 touch, a glow along the edge of the side you hold, and once per device a
@@ -702,7 +744,8 @@ again when you use a key, the mouse or a gamepad. *Settings → Controls →
 Touch and unicorn*: *Touch steering* `auto` (the default) / `on` (always
 the hints) / `off` (no steering by touch), *Touch zones* `full` (the whole
 height below the top band) / `lower` (only the lower half, so the upper
-half is free for the camera). Console: `set controls.touch_steer on`; page
+half is free for the camera), *Touch controls* `shown` / `hidden` (the eye
+button). Console: `set controls.touch_steer on`; page
 option `?touch=on|off` for one visit.
 
 The desktop app steers the same way on Windows and Linux touch screens
@@ -727,9 +770,11 @@ gradient in two lines at the top, with the weather,
 wind, clock, place and time in a few short lines below; the key help is
 left out while you steer by touch, and the Devices panel starts as a
 small button where nothing can connect (iOS has no Web Bluetooth).
-Without a trainer, the **stop / − / +** buttons on the right
-change the virtual power: + adds 25 W (hold it to keep adding, as ↑ does),
-− takes 10 W away, stop brakes (as ↓ does), + rides on again. A
+Without a trainer, **touch the top of the screen for faster and the bottom
+for slower** (*The on-screen controls* above: a tap at the top adds 25 W,
+hold it to keep adding, as ↑ does; a tap at the bottom takes 10 W away and
+stops once none is left, as ↓ does; the top rides on again). The menu is
+the **☰** button at the top left. A
 larger HUD: *Settings → Display → Accessibility → HUD size*.
 
 #### A slow or broken download on the phone
@@ -1014,6 +1059,7 @@ or the server and bot builds, where it needs them). Screenshots, logs and JSON s
 | `make test-web-gpu` | The page's GPU choice (`ocw-gpu.js`'s rules, pure), then WebGPU failures injected into the real app (a validation error, a refused device, no frame): each ride comes back on WebGL 2 with the note and draws; the remembered failure; `?gpu=webgpu`; a healthy WebGPU ride raises no alarm; Safari on an iPhone 15 takes WebGL 2 |
 | `make test-web-webkit` | WebKit, Safari's engine (Playwright's build, `make deps-webkit`: a venv in `~/.cache/ocw/playwright-venv`, no sudo): an iPhone 15 (portrait and landscape) and Safari on macOS, with Safari 26's `navigator.gpu` faked in – the start page's WebGL 2 box ticked, the ride on WebGL 2 rides and draws; on the iPhone the manifest and its icons, the safe-area insets passed in (`?safe-insets=`), taps on each half steer and taps behind the notch or on the home bar do not, a held side, no full screen (the Add to Home Screen tip), the wake lock missing (tolerated) and present (asked again), no page errors |
 | `make test-web-log` | The page log on phones (Playwright, `make deps-webkit`): WebKit as an iPhone 15 and Chromium as an Android phone – `?log=1` shows the panel before the wasm with the environment header and the page's, the app's (Rust) and the uncaught lines; Copy (the clipboard read back in Chromium), Download, the 2,000-line ring buffer, the load before after a reload and after a load killed without pagehide, five taps on the version stamp, and *Show log* on the too-old, blocked-wasm and no-GPU screens; into `test-output/web-log/` |
+| `make test-web-touch` | The on-screen touch controls (spec 3.2.3; Playwright, `make deps-webkit`): WebKit as an iPhone / iPad and Chromium as an Android phone / tablet (430 × 932, 932 × 430, 820 × 1180, 1180 × 820, touch emulation) on the virtual trainer – the menu and hide buttons, no stop / − / + buttons, the top of the screen is faster and the bottom slower (tap, hold, no step for drags, pinches or the notch), hidden controls are not drawn and still work (remembered over a reload), the menu by touch (Settings and back, the ‹ › arrows, a text field through the page's text bar), the page log switches the zones off; screenshots and a screen video of the phone's touch session into `test-output/web-touch/` |
 | `make test-web-ios` | WebKit with the iPhone 15 profile, a long ride (`IOS_MINUTES`, 5) with the page hidden and shown every minute and the memory every 5 s; then the WebGL context lost while hidden (the app stops, the ride loads again once) and again (a message, no second reload) – the iPhone's restarts of 2026-11-22; `scripts/test-web-ios.py --world ID --route NAME --deaths` rides a world and emulates two kills of the tab (less memory, then a message instead of a restart loop) |
 | `scripts/test-web-safari.py` | The real Safari on a Mac over `safaridriver` (`--gpu webgpu` tries Safari's WebGPU): the GPU the page chose, the watchdog's state, a screenshot. It needs the Mac's desktop logged in and `sudo safaridriver --enable` once |
 | `make test-web-world` | Liechtenstein streamed from the dev server, a teleport, then a reload from the browser cache |
@@ -1960,8 +2006,19 @@ computer.
 
 **Steering** (spec §5.2.1; HUD shows the mode and the surface)
 
-- **Autodrive** (default, key A): the rider keeps to the middle of the road by
-  itself and leans through the bends; ← / → (or the stick) move its line.
+- **Autodrive** (default, key A): the rider keeps to the riding line by itself
+  and leans through the bends; ← / → (or the stick) move its line, as an
+  offset from the riding line. **The riding line** (spec 5.2.1, as the user
+  decided on 2026-11-28) is on the driving side: on a two-lane road the
+  middle of the right lane (7 m road: 1.75 m right of the centre; on wide
+  roads the kerb lane, never the overtaking lane), on smaller roads a bit
+  right of the centre (4 m lane: 0.6 m), on one-way streets the right lane
+  or right of the centre, on two-way cycle paths the right half, on
+  one-way ones the middle. It eases over ~30 m where the road changes, and
+  bots, the start formation and group rides use it too; overtaking goes on
+  the left and back. In a left-hand traffic world (UK, Japan; from the
+  world's time zone) everything mirrors; all current worlds drive on the
+  right.
 - **Manual** (autodrive off): ← / → lean the rider into a curve; the lean stays
   until you straighten up with the other key. Nobody steers the road's bends
   for you: miss one and the rider drifts to the edge, where it scrapes along
@@ -1970,7 +2027,12 @@ computer.
   either side. Switching it on also switches autodrive off (upright, manual
   lean steering), so ← / → steer you off the road; switching it off keeps the
   steering mode (press A for autodrive). The HUD shows "manual | WILD". The
-  camera follows over terrain and trees.
+  camera follows over terrain and trees. You go where you lean at any speed
+  and slope (the road's bends no longer pull you along; leaning up to 40°,
+  a 33 m curve at 60 km/h); riding across a descent is flat, and beside the
+  road its slow-down before hairpins does not brake you. In a free ride,
+  turning further than ~83° to the road (or reaching 60 m) takes you on
+  into the terrain, where you can ride full circles.
 
 **Traffic** (spec 14 Phase 18; *Settings → Traffic*, console `traffic`): the
 switches are built, the vehicles come in the next steps. *Traffic* turns
@@ -2630,6 +2692,11 @@ keeps real time (on the kiosk test machine all 25 images per second are
 new; a slow screenshot readback can lower that elsewhere – `make test-video`
 records with a fixed time step instead). Needs `ffmpeg` (`make deps` installs it).
 
+**The top right corner of the HUD**, from the top: the timestamp, `REC`
+while a video records, app messages, the Strava badge and its notice, the
+FPS counter – then, in a voice call, the **voice status panel** (see *Voice
+chat*) and, for 3 seconds, a photo just saved.
+
 **Timestamp:** the top right corner always shows the local date and time
 with its UTC offset, e.g. `2026-11-12T22:14:05+01:00`, also with `hud off`:
 every screenshot and video frame shows when it was taken (during
@@ -2939,6 +3006,7 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `display.hud` | on / off (on) | at once |
 | `display.units` | metric / imperial (metric) | at once |
 | `display.fps` | on / off (off): FPS counter (top right: the real render rate over the last second and its longest frame, e.g. `58 fps  max 21 ms`) | at once |
+| `display.voice_hud` | off / compact / full (compact): the voice status panel (top right, under the printed lines: the call, my microphone, I hear, who speaks; compact folds to icons when nothing changes) – see *Voice chat* | at once |
 | `display.camera` | chase / side / top (chase) | at once |
 | `display.night_brightness` | 0 to 50 (10): least light at night in % of daylight (0 = realistic darkness); Settings → Display | at once |
 | `display.sky` | atmosphere / simple (atmosphere): Bevy's physically based sky, or one plain colour for weak GPUs | at once |
@@ -3999,9 +4067,33 @@ voice off is both rows off (`voice.off`); you stay in the call. The page
 also has the speaker (**Shift+M** / **R3** mutes all voices, remembered in
 `settings.toml`), the participants with the call's state (mute one rider
 for yourself, a volume, Block) and the devices, the voice volume and
-spatial voice (at most 24 voices at once, those talking first). The HUD's
-voice indicator shows the switches, the connection state, who is talking
-and both rows (`MY VOICE: off (everybody) - I HEAR: everybody`).
+spatial voice (at most 24 voices at once, those talking first).
+
+**The voice status panel** (spec 7.1.13) sits at the **top right of the
+HUD, directly under the printed lines** there (the time stamp, REC, app
+messages, the Strava badge, the FPS counter) – right-aligned with them,
+moving down when they grow, inside the safe area on phones, scaled with
+the HUD size:
+
+| Row | Shows |
+|---|---|
+| the call | `voice: not in a call` (alone; one dim line) · `connecting` · `connected (3)` · `reconnecting` · `failed: server unreachable, retrying` |
+| my microphone | the microphone, `on - everybody` / `on - selected 2`, and three small moving bars while you are heard · the **X mouth**, `off (M) - everybody` |
+| I hear | `everybody` / `selected 2 (1 here)` / `group NAME` · the **headphones** with `nobody` or `muted (Shift+M)` |
+| who speaks | up to three names with the bars (selected riders first, then the nearest), `+2` for more; headphones behind a rider who cannot hear you |
+
+Without voice (a solo ride, a server without voice) there is no panel.
+With `compact` (the default) it folds to three icons – microphone, hearing,
+riders in the call – a few seconds after the last change or word and opens
+again when something changes or somebody speaks; `full` keeps the rows,
+`off` hides it: `hud.voice off|compact|full`, setting `display.voice_hud`,
+*Settings → Accessibility → Voice status*. In the browser the page's
+Devices panel collapses to its button when the voice panel reaches it
+(opened again, it stands left of it). It only shows: **M** / gamepad
+**Select** switch the microphone (a tap on the panel does nothing). The box
+at the lower left keeps the notices (the first call's, "nobody hears you")
+and the echo test. In VR the bike computer's status row says the call in
+one line (`MIC off (3)`).
 Console: `voice.status`, `voice.mute-mic [on|off|toggle]` (My voice off /
 on), `voice.mute-speaker [on|off|toggle]`, `voice.off`, `voice.mute
 RIDER`, `voice.volume RIDER PERCENT`, `voice.block RIDER`, `voice.select

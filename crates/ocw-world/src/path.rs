@@ -1306,6 +1306,21 @@ impl Track for RidePath {
         self.net.edge(self.step_at(distance).edge).width_m
     }
 
+    fn line_layout(&self, distance: f64) -> crate::riding_line::RoadLayout {
+        let s = self.step_at(distance);
+        let e = self.net.edge(s.edge);
+        let mut l = crate::riding_line::RoadLayout::of_edge(e, self.net.keep_left);
+        // A one-way edge ridden against its direction (a U-turn's way
+        // back; `oneway:bicycle=no` edges are two-way in the graph) is
+        // ridden as a two-way road.
+        if let crate::riding_line::WayKind::Road { one_way: true } = l.kind
+            && !e.oneway.allows(s.forward())
+        {
+            l.kind = crate::riding_line::WayKind::Road { one_way: false };
+        }
+        l
+    }
+
     fn surface_height(&self, distance: f64, lateral: f64) -> f64 {
         let q = self.sample(distance).offset_position(lateral);
         self.junction_height_at(distance, [q[0], q[2]])

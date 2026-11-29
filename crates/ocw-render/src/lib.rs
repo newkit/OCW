@@ -55,6 +55,7 @@ pub mod ragdoll;
 pub mod region_look;
 pub mod riders;
 pub mod road_corners;
+pub mod road_holes;
 pub mod road_material;
 pub mod road_mesh;
 pub mod road_style;
@@ -68,6 +69,7 @@ pub mod status_signs;
 pub mod street_lamps;
 pub mod switches;
 pub mod terrain;
+pub mod terrain_shadow;
 pub mod thumbs;
 pub mod touch_hud;
 // Road vehicles: the view type, the models and the debug boxes (spec 18E
@@ -75,10 +77,12 @@ pub mod touch_hud;
 pub mod traffic;
 pub mod tunnel;
 pub mod tunnel_cut;
+pub mod tunnel_mesh;
 pub mod ufo;
 pub mod unicorn;
 pub mod vegetation;
 pub mod voice;
+pub mod voice_panel;
 pub mod water;
 // VR (spec §14 Phase 11 / 14I W2): the bike computer on the bars and the
 // controllers as a gamepad; added by an app only when it has a headset
@@ -608,6 +612,8 @@ impl Plugin for OcwRenderPlugins {
             traffic::TrafficDebugPlugin,
             // The UFOs, their beams, the cow and the crop circles (T9).
             ufo::UfoPlugin,
+            // The mountains' shadows from the height field (spec 4.5).
+            terrain_shadow::TerrainShadowPlugin,
         ));
     }
 }

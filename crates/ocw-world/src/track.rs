@@ -16,6 +16,13 @@ pub trait Track {
     fn surface_at(&self, distance: f64) -> Surface;
     /// Road width at `distance`, in metres.
     fn road_width_at(&self, distance: f64) -> f64;
+    /// The road under `distance` as the riding line needs it (spec 5.2.1
+    /// *Riding line*, [`crate::riding_line`]): by default a two-way road
+    /// of [`Track::road_width_at`] in right-hand traffic; free-ride paths
+    /// give their edge's class, one-way and the world's driving side.
+    fn line_layout(&self, distance: f64) -> crate::riding_line::RoadLayout {
+        crate::riding_line::RoadLayout::two_way(self.road_width_at(distance))
+    }
     /// Highest speed (m/s) a rider should have at `distance`: the automatic
     /// slow-down before sharp turns and U-turns (spec §5.2, §2.2.2), since
     /// a rider on a trainer cannot brake. `None` = no limit.

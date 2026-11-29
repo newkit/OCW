@@ -246,6 +246,22 @@ pub const SETTINGS: &[SettingDef] = &[
         apply: Apply::App,
     },
     SettingDef {
+        key: "controls.touch_controls",
+        kind: Kind::Choice(&["shown", "hidden"]),
+        default: "shown",
+        description: "The on-screen touch controls (the steering chevrons, the faster / slower marks, the tips): shown, or hidden – not drawn, but every touch area still works; the eye button beside the menu button switches it (spec §3.2.3)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: "controls.touch_hidden_hint_seen",
+        kind: Kind::Bool,
+        default: "off",
+        description: "The hint \"Controls hidden – they still work\" was shown on this device (set when the touch controls are hidden the first time)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
         key: "trainer.difficulty",
         kind: Kind::Int {
             min: 0,
@@ -324,6 +340,14 @@ pub const SETTINGS: &[SettingDef] = &[
         description: "Show a photo just saved (screenshot, ride photographer) for 3 seconds in the HUD (top right)",
         scope: Scope::Live,
         apply: Apply::Command("hud.photo_preview {}"),
+    },
+    SettingDef {
+        key: "display.voice_hud",
+        kind: Kind::Choice(&["off", "compact", "full"]),
+        default: "compact",
+        description: "Voice status in the HUD (top right, under the printed lines): the call, my microphone, whom I hear, who speaks - compact (folds to icons when nothing changes), full (always the rows) or off",
+        scope: Scope::Live,
+        apply: Apply::Command("hud.voice {}"),
     },
     SettingDef {
         key: "display.fps",

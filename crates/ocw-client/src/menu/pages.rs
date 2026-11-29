@@ -629,7 +629,7 @@ impl Page {
             ],
             Self::Account => &[crate::account::NOTE],
             Self::UnicornControls => &[
-                "Touch: tap or hold a side to steer. Unicorn: cursor keys and + / -, or the gamepad.",
+                "Touch: sides steer, top faster, bottom slower. Unicorn: cursor keys, + / -, gamepad.",
             ],
             Self::Bindings => &[
                 "One or two keys and a gamepad button per ride action. The menu's keys, the sticks, the triggers and the unicorn's flight keys stay fixed.",
@@ -1405,6 +1405,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         Page::UnicornControls => vec![
             setting_row(settings, "controls.touch_steer", "Touch steering"),
             setting_row(settings, "controls.touch_zones", "Touch zones"),
+            setting_row(settings, "controls.touch_controls", "Touch controls"),
             setting_row(settings, "controls.invert_y", "Unicorn: invert Y"),
             setting_row(settings, "controls.god_flight", "Unicorn: flight"),
         ],
@@ -1433,6 +1434,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             // The 3-second preview of a photo just saved (the Display
             // page is full; a HUD option like the others here).
             setting_row(settings, "display.photo_preview", "Photo preview"),
+            // The voice status panel (spec 7.1.13): off / compact / full.
+            setting_row(settings, "display.voice_hud", "Voice status"),
         ],
         // From the training history (`menu::history`).
         Page::History
@@ -2088,7 +2091,7 @@ mod tests {
         );
         assert_eq!(
             bike.left.as_deref(),
-            Some("riders.edit \"Anna\" --bike mtb")
+            Some("riders.edit \"Anna\" --bike folding")
         );
         assert_eq!(
             row(&b, "Physics").value.as_deref(),

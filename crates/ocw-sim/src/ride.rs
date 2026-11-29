@@ -34,6 +34,28 @@ impl Default for Controls {
 /// speed limit there.
 pub const SLOW_DOWN_DECELERATION_MPS2: f64 = 3.0;
 
+/// The riding line at `distance` (m from the centreline, positive =
+/// right; spec 5.2.1 *Riding line*, [`ocw_world::riding_line`]): the
+/// middle of the lane on the driving side of two-lane roads, a bit off
+/// centre on narrow ones, eased along the road. Autodrive's
+/// [`Steering::Auto`] holds an offset from it.
+pub fn line(track: &dyn Track, distance: f64) -> f64 {
+    ocw_world::riding_line::riding_line(track, distance)
+}
+
+/// Autodrive's offset from the riding line that holds `state` where it
+/// is across the road.
+pub fn hold_offset(track: &dyn Track, state: &RiderState) -> f64 {
+    state.lateral_offset - line(track, state.distance)
+}
+
+/// An offset from the riding line `line` clamped so the target stays on
+/// a road `width_m` wide (within [`physics::lateral_limit`]).
+pub fn clamp_offset(offset: f64, line: f64, width_m: f64) -> f64 {
+    let limit = physics::lateral_limit(width_m);
+    (line + offset).clamp(-limit, limit) - line
+}
+
 /// The surface under a rider: the road's, or grass beside it.
 pub fn surface(track: &dyn Track, state: &RiderState) -> Surface {
     if state.lateral_offset.abs() <= track.road_width_at(state.distance) / 2.0 {
@@ -90,14 +112,25 @@ pub fn tick_in(
     dt: f64,
 ) {
     let d = state.distance;
-    let grade = track.sample(d).grade;
+    let road_curvature = track.curvature(d);
+    // In wild mode's band the road's gradient is felt along the way ridden:
+    // across a descent it is flat, beside a curve's inside steeper (spec
+    // 5.2.1; on the road and off it in 2D this is the road's own).
+    let grade = if controls.wild {
+        track.sample(d).grade
+            * physics::band_progress(state.heading, road_curvature, state.lateral_offset)
+    } else {
+        track.sample(d).grade
+    };
+    // A wild rider beside the road is not bound by its rules: neither its
+    // slow-down before sharp turns nor the U-turn loop's steering.
+    let beside_road = controls.wild && state.lateral_offset.abs() > track.road_width_at(d) / 2.0;
     let here = weather.map(|w| crate::weather::at_rider(w, track, state));
     // Wet roads lower the cornering speed (v² ∝ the grip).
+    let road_limit = track.speed_limit(d).filter(|_| !beside_road);
     let speed_limit = match &here {
-        None => track.speed_limit(d),
-        Some(h) => track
-            .speed_limit(d)
-            .map(|v| crate::weather::corner_speed(v, h.weather.grip)),
+        None => road_limit,
+        Some(h) => road_limit.map(|v| crate::weather::corner_speed(v, h.weather.grip)),
     };
     // Downhill the slow-down also holds against gravity.
     let slow_down = match speed_limit {
@@ -135,8 +168,9 @@ pub fn tick_in(
     };
     // Through a U-turn loop (and on its run-up) the rider is steered along
     // the centreline, also when leaning: the loop is centred on it and only
-    // as wide as the road (spec §2.2.2).
-    let steering = if track.assisted(state.distance) {
+    // as wide as the road (spec §2.2.2). The physics' autodrive target is
+    // across the road: autodrive's offset plus the riding line (5.2.1).
+    let steering = if track.assisted(state.distance) && !beside_road {
         Steering::Auto(0.0)
     } else {
         match (controls.steering, &here) {
@@ -145,6 +179,7 @@ pub fn tick_in(
                 let cap = crate::weather::lean_limit(h.weather.grip);
                 Steering::Lean(l.clamp(-cap, cap))
             }
+            (Steering::Auto(offset), _) => Steering::Auto(line(track, state.distance) + offset),
             (s, _) => s,
         }
     };
@@ -224,7 +259,11 @@ mod tests {
     #[test]
     fn autodrive_takes_the_bend_manual_riders_have_to_steer() {
         let (auto, scraped) = ride(Controls::default(), 40.0);
-        assert!(!scraped && auto.lateral_offset.abs() < 0.3, "{auto:?}");
+        // On the riding line: the middle of the right lane (5.2.1).
+        assert!(
+            !scraped && (auto.lateral_offset - 1.75).abs() < 0.3,
+            "{auto:?}"
+        );
         assert!(auto.distance > 300.0);
         // Hands off (upright, manual): the bend sends the rider to the
         // outside edge (right, for a left bend), where it scrapes.

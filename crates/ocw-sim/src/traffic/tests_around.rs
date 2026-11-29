@@ -532,6 +532,53 @@ fn a_vehicle_waits_for_oncoming_traffic_then_passes() {
     assert!(first_out > 30.0, "pulled out at {first_out:.1} s");
 }
 
+/// Riders on the riding line (spec 5.2.1 *Riding line*: the middle of the
+/// lane on the driving side) are passed with the legal distance, on both
+/// driving sides, and the car goes back into its lane after the pass.
+#[test]
+fn riders_on_the_riding_line_are_passed_with_the_legal_distance() {
+    for class in [
+        RoadClass::Tertiary,
+        RoadClass::Secondary,
+        RoadClass::Primary,
+    ] {
+        for keep_left in [false, true] {
+            let mut net = one_road(straight(3000.0), class, Vec::new());
+            net.keep_left = keep_left;
+            let line =
+                ocw_world::riding_line::RoadLayout::of_edge(&net.graph().edges[0], keep_left)
+                    .line();
+            assert!(line.abs() > 1.4, "{class:?}: the lane's middle, {line}");
+            let (all, track, _, events) = behind_rider(
+                &net,
+                Box::new(ClassRules),
+                DriverManners::Polite,
+                TrafficLevel::Off,
+                3,
+                Rider {
+                    lateral: line,
+                    ..rider_at(300.0)
+                },
+                200.0,
+                &[],
+                120.0,
+            );
+            assert_eq!(all.len(), 1, "{class:?} left {keep_left}: one pass");
+            assert!(
+                all[0].clearance_m >= 2.0 - 1e-9,
+                "{class:?} left {keep_left}: {:?}",
+                all[0]
+            );
+            assert!(contacts(&events).is_empty());
+            // Back in its lane at the end.
+            let (lane, last) = (track[0].1, track.last().expect("car").1);
+            assert!((last - lane).abs() < 0.2, "{class:?}: {lane} → {last}");
+            // The car's lane and the rider's line are on the same side.
+            assert!(lane * line > 0.0, "{class:?}: car {lane}, rider {line}");
+        }
+    }
+}
+
 #[test]
 fn a_narrow_road_is_not_passed_by_polite_drivers() {
     // A service road (3.5 m): no room for 1.5 m beside a rider.

@@ -313,7 +313,10 @@ pub fn world_ride(
             .with_road_feel(road_feel)
             .with_leaves(Some(Arc::new(leaves)))
             .with_ground(Some(ground))
-            .with_woods(Some(woods)),
+            .with_woods(Some(woods))
+            // The world's driving side (spec 5.2.1 *Riding line*): the
+            // same line as the server's, without `TRFC`.
+            .with_driving_side_of(pkg),
     );
     stage("ride: road network");
     let profile = RiderProfile::default();

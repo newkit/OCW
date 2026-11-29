@@ -25,6 +25,8 @@ mod collisions;
 mod damage;
 mod god_mode;
 #[cfg(test)]
+mod line_tests;
+#[cfg(test)]
 mod off_road_tests;
 #[cfg(test)]
 mod woods_tests;
@@ -87,7 +89,13 @@ struct Rider {
     control: Control,
     /// How the rider steers (autodrive in their lane until a client says
     /// otherwise; bots always) and whether they are in wild mode.
+    /// Autodrive's value is the offset from the riding line (spec 5.2.1
+    /// *Riding line*; [`crate::ride::line`]).
     steering: Steering,
+    /// The riding line where the rider was at the last tick (m from the
+    /// centreline): for holding a rider where they are
+    /// ([`Rider::hold_line`]) where the track is not at hand.
+    line_m: f64,
     wild: bool,
     /// Scraped along the road edge in the last tick.
     scraping: bool,
@@ -139,6 +147,17 @@ struct Rider {
     /// the road; changed since the last [`Session::take_damage_changes`].
     damage: crate::damage::Damage,
     damage_changed: bool,
+}
+
+impl Rider {
+    /// Autodrive holds the rider where they are now (after a crash, a
+    /// bump, a stop): the offset from the riding line that is their
+    /// lateral offset. Leaning riders keep leaning.
+    fn hold_line(&mut self) {
+        if let Steering::Auto(_) = self.steering {
+            self.steering = Steering::Auto(self.state.lateral_offset - self.line_m);
+        }
+    }
 }
 
 /// State of one rider as broadcast to clients.
@@ -240,11 +259,20 @@ pub const FORMATION_ROW_MAX: usize = 3;
 /// Lateral offsets of one start-formation row on a road `width_m` wide:
 /// up to [`FORMATION_ROW_MAX`] riders [`FORMATION_SPACING_M`] apart, centre
 /// first, always 0.3 m inside the lateral limit (so nobody starts
-/// scraping the road edge); narrow roads get fewer riders per row.
+/// scraping the road edge); narrow roads get fewer riders per row. The
+/// offsets are from the riding line (spec 5.2.1 *Riding line*);
+/// [`formation_fit`] shifts a row on the road.
 pub fn formation_row(width_m: f64) -> Vec<f64> {
     let limit = (physics::lateral_limit(width_m) - 0.3).max(0.0);
-    let n =
-        ((2.0 * limit / FORMATION_SPACING_M + 1e-9).floor() as usize + 1).min(FORMATION_ROW_MAX);
+    // A two-lane road's rows stay on the driving side's half (spec 5.2.1
+    // *Riding line*): three abreast only where they fit right of the
+    // centre (7 m: 0.2 – 2.6 m), else pairs.
+    let room = if width_m >= ocw_world::riding_line::TWO_LANE_MIN_WIDTH_M {
+        limit
+    } else {
+        2.0 * limit
+    };
+    let n = ((room / FORMATION_SPACING_M + 1e-9).floor() as usize + 1).min(FORMATION_ROW_MAX);
     let s = FORMATION_SPACING_M;
     match n {
         1 => vec![0.0],
@@ -261,6 +289,53 @@ pub fn formation_slot(slot: usize, width_m: f64) -> (f64, f64) {
     let row = formation_row(width_m);
     let back = (slot / row.len()) as f64 * FORMATION_ROW_GAP_M;
     (back, row[slot % row.len()])
+}
+
+/// How a rider starts from its formation place `rel` from the riding line
+/// (`lateral` across the road): riders and bots ride the riding line
+/// itself and leave their places for it the way a pass ends – once the
+/// line is free from behind to the look-ahead and nobody rides alongside
+/// near it (avoidance, 14 Phase 12, 12D; with collisions off at once:
+/// there is nobody to avoid). The client predicts the same
+/// (`ClientCore`: its line 0 and the place as its passing line). A bot
+/// in a fixed lane (`fixed`) and the Echo rider keep their places.
+fn start_steering(
+    control: Control,
+    fixed: bool,
+    rel: f64,
+    lateral: f64,
+) -> (Steering, avoid::AvoidState) {
+    match control {
+        Control::Bot { .. } | Control::Client if !fixed => (
+            Steering::Auto(0.0),
+            avoid::AvoidState {
+                pass_m: Some(lateral),
+            },
+        ),
+        _ => (Steering::Auto(rel), Default::default()),
+    }
+}
+
+/// A formation row's offset `rel` from the riding line `line` on a road
+/// `width_m` wide, as autodrive's offset from the line: the whole row is
+/// shifted towards the centre as far as its outermost rider would be
+/// closer than 0.3 m to the lateral limit, so a row stays on the driving
+/// side where it fits (a pair on a 7 m road in the right lane, a row of
+/// three from just right of the centre to the right lane's edge) and
+/// nobody starts in the edge zone.
+pub fn formation_fit(rel: f64, width_m: f64, line: f64) -> f64 {
+    let bound = (physics::lateral_limit(width_m) - 0.3).max(0.0);
+    let row = formation_row(width_m);
+    let hi = row.iter().fold(f64::MIN, |a, b| a.max(*b)) + line;
+    let lo = row.iter().fold(f64::MAX, |a, b| a.min(*b)) + line;
+    let shift = if hi > bound {
+        (bound - hi).max(-bound - lo)
+    } else if lo < -bound {
+        (-bound - lo).min(bound - hi)
+    } else {
+        0.0
+    };
+    rel + shift
 }
 
 /// One ride: a route (or the road graph) plus the riders on it.
@@ -651,22 +726,29 @@ impl Session {
         }
     }
 
-    /// Puts a bot in a fixed lane (`lateral` m from the road's centre,
-    /// within the road) at once and keeps it there, also in an event's
-    /// start formation. False for non-bots.
+    /// Puts a bot in a fixed lane (`lateral` m from the riding line,
+    /// spec 5.2.1 *Riding line*; within the road) at once and keeps it
+    /// there, also in an event's start formation. False for non-bots.
     pub fn set_bot_lane(&mut self, id: RiderId, lateral: f64) -> bool {
-        let limit = physics::lateral_limit(self.start_width());
-        match self.riders.get_mut(&id) {
-            Some(r) if matches!(r.control, Control::Bot { .. }) => {
-                let lane = lateral.clamp(-limit, limit);
-                r.lane = Some(lane);
-                r.state.lateral_offset = lane;
-                r.state.heading = 0.0;
-                r.steering = Steering::Auto(lane);
-                true
-            }
-            _ => false,
+        let Some(r) = self.riders.get(&id) else {
+            return false;
+        };
+        if !matches!(r.control, Control::Bot { .. }) {
+            return false;
         }
+        let d = r.state.distance;
+        let track = self.track(id);
+        let line = ride::line(track, d);
+        let limit = physics::lateral_limit(track.road_width_at(d));
+        let r = self.riders.get_mut(&id).expect("checked");
+        let lateral_offset = (line + lateral).clamp(-limit, limit);
+        let lane = lateral_offset - line;
+        r.lane = Some(lane);
+        r.line_m = line;
+        r.state.lateral_offset = lateral_offset;
+        r.state.heading = 0.0;
+        r.steering = Steering::Auto(lane);
+        true
     }
 
     /// Sets a bot's base power; `steady`: exactly that power, without the
@@ -703,7 +785,7 @@ impl Session {
             })
             .expect("a free slot");
         let width = self.start_width();
-        let (back, lateral_offset) = formation_slot(slot, width);
+        let (back, rel) = formation_slot(slot, width);
         // Before the ride starts, move the whole formation forward if its
         // last row would start before the road begins.
         if self.tick == 0 && control != Control::Echo {
@@ -729,6 +811,13 @@ impl Session {
             }
         }
         let (path, distance) = self.start_spot(back);
+        let line = match &path {
+            Some(p) => ride::line(p, distance),
+            None => ride::line(&self.route, distance),
+        };
+        let rel = formation_fit(rel, width, line);
+        let lateral_offset = line + rel;
+        let (steer, avoid) = start_steering(control, false, rel, lateral_offset);
         self.riders.insert(
             id,
             Rider {
@@ -748,7 +837,8 @@ impl Session {
                 input: RiderInput::default(),
                 last_input_seq: 0,
                 control,
-                steering: Steering::Auto(lateral_offset),
+                steering: steer,
+                line_m: line,
                 wild: false,
                 scraping: false,
                 last_steer_seq: 0,
@@ -763,7 +853,7 @@ impl Session {
                 off_road: None,
                 crash: None,
                 bump: None,
-                avoid: Default::default(),
+                avoid,
                 skid: Default::default(),
                 leaf_wobble: 0.0,
                 mistake_until: 0,
@@ -922,7 +1012,13 @@ impl Session {
             lateral_offset: lateral,
             ..Default::default()
         };
-        r.steering = Steering::Auto(lateral);
+        // It stands where it is: autodrive's offset from the line there.
+        let line = match &r.path {
+            Some(p) => ride::line(p, distance),
+            None => ride::line(&self.route, distance),
+        };
+        r.line_m = line;
+        r.steering = Steering::Auto(lateral - line);
         r.input = RiderInput::default();
     }
 
@@ -950,21 +1046,24 @@ impl Session {
         }
     }
 
-    /// Steering intent of a client rider: lateral offset to move to, clamped
-    /// to the road (spec §6.1: clients send intents, the server moves the
-    /// rider). Stale sequence numbers and bots are ignored.
+    /// Steering intent of a client rider: the offset from the riding line
+    /// to move to (spec 5.2.1 *Riding line*; 0 = the line), clamped so the
+    /// target stays on the road (spec §6.1: clients send intents, the
+    /// server moves the rider). Stale sequence numbers and bots are
+    /// ignored.
     pub fn set_lateral_target(&mut self, id: RiderId, seq: u32, target_m: f64) -> bool {
-        let Some(r) = self.riders.get_mut(&id) else {
+        let Some(r) = self.riders.get(&id) else {
             return false;
         };
-        let width = match &r.path {
-            Some(p) => p.road_width_at(r.state.distance),
-            None => self.route.road_width_m(),
+        let d = r.state.distance;
+        let (width, line) = match &r.path {
+            Some(p) => (p.road_width_at(d), ride::line(p, d)),
+            None => (self.route.road_width_m(), ride::line(&self.route, d)),
         };
-        let limit = physics::lateral_limit(width);
+        let r = self.riders.get_mut(&id).expect("checked");
         if r.control == Control::Client && seq > r.last_steer_seq {
             r.last_steer_seq = seq;
-            r.steering = Steering::Auto(target_m.clamp(-limit, limit));
+            r.steering = Steering::Auto(ride::clamp_offset(target_m, line, width));
             true
         } else {
             false
@@ -1329,8 +1428,9 @@ impl Session {
                     Some(_) => None,
                     None => r.path.as_ref().and_then(|p| p.locate(r.state.distance)),
                 };
+                // The line it steers to, across the road.
                 let lane = match r.steering {
-                    Steering::Auto(t) => t,
+                    Steering::Auto(t) => r.line_m + t,
                     Steering::Lean(_) => r.state.lateral_offset,
                 };
                 Pos {
@@ -1530,6 +1630,9 @@ impl Session {
                 Some(p) => p,
                 None => &self.route,
             };
+            // The riding line here (spec 5.2.1 *Riding line*): autodrive's
+            // offset is from it; `ride::tick_in` adds it the same way.
+            rider.line_m = ride::line(track, d);
             // Weather physics (spec §14 Phase 9, S6): in a crosswind the
             // shelter behind the others drifts downwind.
             let drift = weather.as_ref().map(|w| {
@@ -1607,16 +1710,19 @@ impl Session {
                     steering = Steering::Auto(lane + rider.mistake_drift);
                 } else {
                     let width = track.road_width_at(d);
+                    // Avoidance works across the road: the own line is
+                    // the riding line plus autodrive's offset from it.
+                    let line = rider.line_m;
                     let me = avoid::Me {
                         lateral_m: rider.state.lateral_offset,
                         speed: rider.state.speed,
-                        lane_m: lane,
+                        lane_m: line + lane,
                         limit_m: physics::lateral_limit(width),
                         road_width_m: width,
                         grip: crate::weather::grip(weather.as_ref(), track, &rider.state),
                     };
                     let plan = avoid::plan(&me, &others, overtake_left, &mut rider.avoid);
-                    steering = Steering::Auto(plan.target_m);
+                    steering = Steering::Auto(plan.target_m - line);
                     cap = plan.speed_cap;
                 }
             }
@@ -1745,7 +1851,12 @@ impl Session {
                 && rider.control == Control::Client
                 && rider.wild
                 && rider.crash.is_none()
-                && crate::offroad::leaves_band(rider.state.lateral_offset, rider.state.heading)
+                && crate::offroad::leaves_band(
+                    rider.state.lateral_offset,
+                    rider.state.heading,
+                    track.curvature(rider.state.distance),
+                    track.road_width_at(rider.state.distance),
+                )
             {
                 let t = crate::offroad::from_band(g.clone(), track, &rider.state);
                 rider.state.lateral_offset = 0.0;
@@ -1964,7 +2075,7 @@ impl Session {
         let Some(r) = self.riders.get_mut(&id) else {
             return;
         };
-        let lateral = r.lane.unwrap_or(lateral);
+        let rel = r.lane.unwrap_or(lateral);
         if let Some((net, plan)) = net_plan {
             let next = r.path.as_ref().map_or(0, RidePath::next_index);
             let mut p = RidePath::on_route(net, plan, 0.0, next);
@@ -1975,12 +2086,24 @@ impl Session {
             r.path_changed = None;
             r.turn = None;
         }
+        // The formation's offsets are from the riding line (spec 5.2.1).
+        let (line, width) = match &r.path {
+            Some(p) => (ride::line(p, distance), p.road_width_at(distance)),
+            None => (ride::line(&self.route, distance), self.route.road_width_m()),
+        };
+        let rel = if r.lane.is_some() {
+            rel
+        } else {
+            formation_fit(rel, width, line)
+        };
         r.state = RiderState {
             distance,
-            lateral_offset: lateral,
+            lateral_offset: line + rel,
             ..Default::default()
         };
-        r.steering = Steering::Auto(lateral);
+        r.line_m = line;
+        // A fixed lane is the bot's own line.
+        let (steering, avoid) = start_steering(r.control, r.lane.is_some(), rel, line + rel);
         r.wild = false;
         r.scraping = false;
         r.slot = slot;
@@ -1990,7 +2113,8 @@ impl Session {
         r.off_road = None;
         r.crash = None;
         r.bump = None;
-        r.avoid = Default::default();
+        r.steering = steering;
+        r.avoid = avoid;
         r.mistake_until = 0;
     }
 
@@ -2174,11 +2298,20 @@ mod tests {
                 (st.distance, st.lateral_offset)
             })
             .collect();
-        // Bots leave the front row's centre to the client rider.
-        assert_eq!(spots, vec![(100.0, -1.2), (100.0, 1.2), (97.0, 0.0)]);
+        // Bots leave the front row's centre to the client rider. The row
+        // stands on the riding line (7 m: the right lane's middle, 1.75 m),
+        // shifted 0.35 m in so its right rider keeps out of the edge zone.
+        let want = [(100.0, 0.2), (100.0, 2.6), (97.0, 1.4)];
+        for (a, b) in spots.iter().zip(want) {
+            assert!(
+                (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9,
+                "{spots:?}"
+            );
+        }
         let me = s.add_rider("me", RiderProfile::default());
         let st = s.rider_state(me).unwrap();
-        assert_eq!((st.distance, st.lateral_offset), (100.0, 0.0));
+        assert_eq!(st.distance, 100.0);
+        assert!((st.lateral_offset - 1.4).abs() < 1e-9, "{st:?}");
     }
 
     /// (distance, lateral offset) of every rider.
@@ -2246,6 +2379,10 @@ mod tests {
     #[test]
     fn narrow_roads_get_fewer_riders_per_row() {
         assert_eq!(formation_row(7.0).len(), 3);
+        // Two-lane roads: pairs where three would reach over the centre.
+        assert_eq!(formation_row(6.5).len(), 2);
+        assert_eq!(formation_row(6.0).len(), 2);
+        assert_eq!(formation_row(5.0).len(), 3);
         assert_eq!(formation_row(3.0).len(), 2);
         assert_eq!(formation_row(2.0), vec![0.0]);
         for w in [1.0, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 7.0, 12.0] {
@@ -2295,7 +2432,8 @@ mod tests {
         let me = s.add_rider("Me", RiderProfile::default());
         let bot = s.add_bot("Bot", 200.0);
         let start = s.rider_state(me).unwrap().lateral_offset;
-        assert!(s.set_lateral_target(me, 1, 2.0));
+        // 2 m across the road: 0.25 m right of the riding line (1.75 m).
+        assert!(s.set_lateral_target(me, 1, 0.25));
         for _ in 0..25 {
             s.step(); // 0.5 s
         }
@@ -2314,16 +2452,23 @@ mod tests {
         // Autodrive leans over to the new line and holds it in the curves.
         let at = s.rider_state(me).unwrap().lateral_offset;
         assert!((at - 2.0).abs() < 0.15, "{at}");
+        // Back to the riding line: 0.
+        assert!(s.set_lateral_target(me, 2, -0.6));
+        for _ in 0..(15 * 50) {
+            s.step();
+        }
+        let at = s.rider_state(me).unwrap().lateral_offset;
+        assert!((at - 1.15).abs() < 0.15, "{at}");
         // Clamped to the road (7 m wide → ±2.9 m).
-        assert!(s.set_lateral_target(me, 2, 10.0));
+        assert!(s.set_lateral_target(me, 3, 10.0));
         for _ in 0..(15 * 50) {
             s.step();
         }
         let at = s.rider_state(me).unwrap().lateral_offset;
         assert!(at <= 2.9 + 1e-9 && at > 2.7, "{at}");
         // Stale intents and bots are ignored.
-        assert!(!s.set_lateral_target(me, 2, -2.0));
-        assert!(!s.set_lateral_target(bot, 3, 0.0));
+        assert!(!s.set_lateral_target(me, 3, -2.0));
+        assert!(!s.set_lateral_target(bot, 4, 0.0));
     }
 
     #[test]
@@ -2503,9 +2648,12 @@ mod tests {
             at.push((o, st.lateral_offset));
         }
         assert_formation(&at, width);
-        // Front row at the start point (50 m), the client in its centre.
-        assert_eq!(at[10], (50.0, 0.0));
-        assert!(at.iter().all(|&(o, _)| (41.0..=50.0).contains(&o)));
+        // Front row at the start point (50 m), the client in its centre:
+        // on the riding line (6 m: 1.5 m) less the row's 0.6 m shift in.
+        assert_eq!(at[10].0, 50.0);
+        assert!((at[10].1 - 0.9).abs() < 1e-9, "{:?}", at[10]);
+        // Pairs on the 6 m road (5.2.1): six rows.
+        assert!(at.iter().all(|&(o, _)| (35.0..=50.0).contains(&o)));
         // They ride off without trouble.
         for _ in 0..(30 * 50) {
             s.step();
@@ -2646,9 +2794,11 @@ mod tests {
         // The route begins at the start point: the rows go forward from
         // it, the client in the front row's centre, everyone on the route.
         assert_eq!(spots.iter().map(|p| p.0).fold(f64::INFINITY, f64::min), 0.0);
-        let front = 3.0 * FORMATION_ROW_GAP_M;
+        // (Ten riders in pairs on the 6 m road: five rows.)
+        let front = 4.0 * FORMATION_ROW_GAP_M;
         let st = s.rider_state(me).unwrap();
-        assert_eq!((st.distance, st.lateral_offset), (front, 0.0));
+        assert_eq!(st.distance, front);
+        assert!((st.lateral_offset - 0.9).abs() < 1e-9, "{st:?}");
         for &id in bots.iter().chain([&me]) {
             let d = s.rider_state(id).unwrap().distance;
             assert!(s.path(id).unwrap().on_route_at(d));
@@ -2785,7 +2935,8 @@ mod tests {
         let b = s.add_bot("b", 100.0);
         // The bot gets the first bot slot, as without the Echo rider.
         let st = s.rider_state(b).unwrap();
-        assert_eq!((st.distance, st.lateral_offset), (100.0, -1.2));
+        assert_eq!(st.distance, 100.0);
+        assert!((st.lateral_offset - 0.2).abs() < 1e-9, "{st:?}");
         assert_eq!(s.rider_state(echo).unwrap().lateral_offset, ECHO_LATERAL_M);
     }
 
@@ -2840,9 +2991,11 @@ mod tests {
         );
         // The client in the front row's centre, the bots beside it.
         let st = s.rider_state(me).unwrap();
-        assert_eq!((st.distance, st.lateral_offset, st.speed), (lap, 0.0, 0.0));
+        assert_eq!((st.distance, st.speed), (lap, 0.0));
+        // On the riding line's row (1.75 m, shifted 0.35 m in).
+        assert!((st.lateral_offset - 1.4).abs() < 1e-9, "{st:?}");
         assert_eq!(s.rider_state(slow).unwrap().distance, lap);
-        assert_eq!(s.rider_state(fast).unwrap().lateral_offset, 1.2);
+        assert!((s.rider_state(fast).unwrap().lateral_offset - 2.6).abs() < 1e-9);
         // Held during the countdown although everyone pedals.
         steps(&mut s, COUNTDOWN_S - 0.5);
         assert_eq!(s.rider_state(me).unwrap().distance, lap);

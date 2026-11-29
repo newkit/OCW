@@ -569,6 +569,13 @@ impl Track for OffRoadTrack {
     fn road_width_at(&self, _distance: f64) -> f64 {
         OFF_ROAD_WIDTH_M
     }
+    fn line_layout(&self, _distance: f64) -> crate::riding_line::RoadLayout {
+        crate::riding_line::RoadLayout {
+            width_m: OFF_ROAD_WIDTH_M,
+            kind: crate::riding_line::WayKind::None,
+            keep_left: false,
+        }
+    }
     fn name_at(&self, distance: f64) -> String {
         format!(
             "off the road ({})",

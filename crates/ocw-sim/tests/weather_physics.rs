@@ -67,9 +67,11 @@ fn power_for(route: &Route, w: Option<&WeatherPhysics>, speed: f64) -> f64 {
 /// Speed (m/s) after riding `seconds` at `watts` on `route` in `w`.
 fn ride_for(route: &Route, w: Option<&WeatherPhysics>, watts: f64, seconds: f64) -> RiderState {
     let profile = RiderProfile::default();
+    // On the riding line (spec 5.2.1), straight along the road.
     let mut s = RiderState {
         distance: 100.0,
         speed: 8.0,
+        lateral_offset: ride::line(route, 100.0),
         ..Default::default()
     };
     let mut scraping = false;

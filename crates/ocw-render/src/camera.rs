@@ -989,9 +989,9 @@ pub(crate) fn follow(
     tilt.rider = Some(rider.translation);
     // In a tunnel the camera follows close behind the rider inside the
     // tube; blended in before the portal and out after the exit.
-    let in_tunnel = tunnels
-        .as_deref()
-        .is_some_and(|t| crate::tunnel::tunnel_camera_wanted(&t.stretches, local.state.distance));
+    let in_tunnel = tunnels.as_deref().is_some_and(|t| {
+        crate::tunnel::tunnel_camera_wanted(&t.camera_stretches(), local.state.distance)
+    });
     let was_in_tunnel = tilt.tunnel > 0.0;
     tilt.tunnel = if jumped {
         if in_tunnel { 1.0 } else { 0.0 }
@@ -1130,7 +1130,18 @@ pub(crate) fn follow(
         tilt.tunnel_eye = Some(eye);
         // Smoothstep: no jerk where the blend starts and ends.
         let u = tilt.tunnel * tilt.tunnel * (3.0 - 2.0 * tilt.tunnel);
-        cam.translation = cam.translation.lerp(eye, u);
+        let blended = cam.translation.lerp(eye, u);
+        // Never in the hill beside or over the tube while blending at a
+        // portal (the chase eye behind and above the rider lies in the
+        // slope there): pulled into the tube's envelope along the road.
+        let at = |x: f32, z: f32| {
+            ground
+                .as_deref()
+                .and_then(|g| (g.0)(f64::from(x), f64::from(z)))
+                .map(|h| h as f32)
+        };
+        cam.translation =
+            crate::tunnel::envelope_eye(blended, eye, rider.translation + Vec3::Y * 1.2, &at);
         target.lerp(inside, u)
     } else {
         tilt.outside_eye = None;

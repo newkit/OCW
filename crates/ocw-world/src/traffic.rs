@@ -178,6 +178,83 @@ impl Country {
     }
 }
 
+/// Time zones of countries that drive on the left (spec 5.2.1 *Riding
+/// line*: the driving side per world). Every world so far – Liechtenstein,
+/// the Black Forest, Tenerife, Andorra – drives on the right; a UK or
+/// Japan world mirrors by this.
+pub const LEFT_HAND_TIME_ZONES: &[&str] = &[
+    "Europe/London",
+    "Europe/Dublin",
+    "Europe/Isle_of_Man",
+    "Europe/Jersey",
+    "Europe/Guernsey",
+    "Europe/Malta",
+    "Asia/Nicosia",
+    "Asia/Famagusta",
+    "Asia/Tokyo",
+    "Asia/Hong_Kong",
+    "Asia/Macau",
+    "Asia/Singapore",
+    "Asia/Kuala_Lumpur",
+    "Asia/Kuching",
+    "Asia/Bangkok",
+    "Asia/Jakarta",
+    "Asia/Makassar",
+    "Asia/Jayapura",
+    "Asia/Dili",
+    "Asia/Brunei",
+    "Asia/Kolkata",
+    "Asia/Calcutta",
+    "Asia/Colombo",
+    "Asia/Dhaka",
+    "Asia/Kathmandu",
+    "Asia/Thimphu",
+    "Asia/Karachi",
+    "Indian/Maldives",
+    "Indian/Mauritius",
+    "Indian/Mahe",
+    "Pacific/Auckland",
+    "Pacific/Chatham",
+    "Pacific/Fiji",
+    "Pacific/Port_Moresby",
+    "Africa/Johannesburg",
+    "Africa/Maseru",
+    "Africa/Mbabane",
+    "Africa/Windhoek",
+    "Africa/Gaborone",
+    "Africa/Harare",
+    "Africa/Lusaka",
+    "Africa/Maputo",
+    "Africa/Blantyre",
+    "Africa/Nairobi",
+    "Africa/Kampala",
+    "Africa/Dar_es_Salaam",
+    "America/Jamaica",
+    "America/Barbados",
+    "America/Port_of_Spain",
+    "America/Nassau",
+    "America/Guyana",
+    "America/Paramaribo",
+    "Atlantic/Bermuda",
+    "Atlantic/Stanley",
+    "Atlantic/St_Helena",
+];
+
+/// Whether traffic drives on the left in a time zone (`Australia/…` all,
+/// and [`LEFT_HAND_TIME_ZONES`]).
+pub fn drives_left_in_zone(zone: &str) -> bool {
+    zone.starts_with("Australia/") || LEFT_HAND_TIME_ZONES.contains(&zone)
+}
+
+/// Whether the world of `package` drives on the left (its time zone;
+/// unknown: right-hand traffic).
+pub fn drives_left(package: &crate::WorldPackage) -> bool {
+    package
+        .time_zone
+        .as_deref()
+        .is_some_and(drives_left_in_zone)
+}
+
 /// Where a road is, for its implied limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Setting {
