@@ -155,6 +155,11 @@ getrandom = "0.3"
 win32job = "2.1"
 # UPnP-IGD port mapping while hosting (spec §7.1.1 *Network*, §7.1.7 Q4; MIT).
 igd-next = { version = "0.16", default-features = false }
+# The game server's allocator on Linux (spec 11.5 *Memory*): jemalloc gives
+# freed memory back to the OS, where glibc's malloc kept a world load's
+# transient hundreds of MB; its background thread purges also arenas that
+# go idle, like a world load's (MIT OR Apache-2.0; jemalloc BSD-2-Clause).
+tikv-jemallocator = { version = "0.5", features = ["background_threads"] }
 
 # QUIC game transport (spec §6.2), only in ocw-server: quinn (MIT OR
 # Apache-2.0) on rustls (Apache-2.0 OR ISC OR MIT) with the *ring* crypto

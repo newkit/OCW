@@ -13,6 +13,11 @@
 # Rust as in rust-toolchain.toml (the file itself stays out of the build
 # context, so rustup does not fetch its extra components and targets).
 FROM rust:1.99.1-slim-trixie AS build
+# `make` for jemalloc, the server's allocator (spec 11.5 *Memory*; the
+# slim image has only gcc and libc6-dev).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends make \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
 # The models are Git LFS files: a checkout without them has pointer files.

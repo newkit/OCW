@@ -17,6 +17,18 @@ use ocw_server::stats::{ServerReport, TickStats};
 use ocw_server::{Course, GameServer, ServerConfig};
 use ocw_world::Route;
 
+/// jemalloc on Linux (spec 11.5 *Memory*): a world load decodes the whole
+/// package and frees most of it again; glibc's malloc kept those hundreds
+/// of MB (and more in the loading thread's own arena at a world switch),
+/// so the 1 GB Fly machine ran out of memory. jemalloc returns freed pages
+/// to the OS within seconds (its background thread, the workspace's
+/// `background_threads` feature, also for arenas that went idle), and keeps
+/// its memory out of transparent huge pages (`thp:never`, built in through
+/// `.cargo/config.toml`).
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 fn parse_time_control(s: &str) -> Result<ocw_server::ClockAccess, String> {
     match s {
         "host" => Ok(ocw_server::ClockAccess::Host),
@@ -618,6 +630,28 @@ fn catalog(
 /// The result of loading a world for a switch.
 type Loaded = Result<(Course, ocw_protocol::v1::WorldChange, (f64, f64)), String>;
 
+/// How often the game loop logs the process's memory (spec 11.5 *Memory*).
+const MEMORY_LOG_EVERY: Duration = Duration::from_secs(300);
+
+/// (RSS, peak RSS) in MB from the text of `/proc/self/status` (Linux).
+fn rss_mb(status: &str) -> Option<(u64, u64)> {
+    let kb = |key: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+    };
+    Some((kb("VmRSS:")? / 1024, kb("VmHWM:")? / 1024))
+}
+
+/// The world package the session rides (`--world` or the last switch):
+/// a switch to the same package keeps its road network.
+#[derive(Clone)]
+struct Ridden {
+    change: ocw_protocol::v1::WorldChange,
+    origin: (f64, f64),
+}
+
 /// A world switch being loaded on its own thread (the session goes on).
 type WorldLoad = (ocw_server::WorldSwitch, std::sync::mpsc::Receiver<Loaded>);
 
@@ -628,6 +662,7 @@ fn pump_world_switch(
     server: &mut GameServer,
     mut net: Option<&mut NetServer>,
     loading: &mut Option<WorldLoad>,
+    ridden: &mut Option<Ridden>,
 ) -> Option<ocw_protocol::v1::WorldChange> {
     let mut tell = |conns: &[ocw_server::ConnectionId], bytes: &[u8]| {
         if let Some(n) = net.as_deref_mut() {
@@ -639,16 +674,32 @@ fn pump_world_switch(
     {
         let started = load_options(args).and_then(|opts| {
             let entries = catalog(args, &opts);
-            let spec = ocw_server::worlds::resolve(&entries, &req.world)?
-                .spec
-                .clone();
+            let entry = ocw_server::worlds::resolve(&entries, &req.world)?;
+            let spec = entry.spec.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             let route = req.route.clone();
             let (neighbours, seed) = (!args.no_neighbours, args.seed);
+            // The package the session rides already (a free ride on the
+            // same file, byte for byte): its road network is used again
+            // instead of a second copy (spec 11.5 *Memory*).
+            let again = match (ridden.as_ref(), server.session().network(), &entry.path) {
+                (Some(r), Some(net), Some(path)) if route.is_none() && r.change.route.is_empty() => {
+                    Some((net.clone(), r.clone(), path.clone()))
+                }
+                _ => None,
+            };
             tracing::info!(%spec, ?route, by = %req.by, "loading world for the switch");
             thread::Builder::new()
                 .name("ocw-world-load".into())
                 .spawn(move || {
+                    if let Some((net, r, path)) = again
+                        && ocw_server::worlds::same_file(&path, &r.change.content_sha256)
+                    {
+                        tracing::info!(world = %r.change.package_id, "the switch keeps the world's road network (same package)");
+                        let course = ocw_server::worlds::free_ride_on(net, seed);
+                        let _ = tx.send(course.map(|c| (c, r.change, r.origin)));
+                        return;
+                    }
                     let r = ocw_server::worlds::load_course_at(
                         &spec,
                         route.as_deref(),
@@ -680,6 +731,10 @@ fn pump_world_switch(
         Ok((course, mut change, origin)) => {
             change.by.clone_from(&req.by);
             switched = Some(change.clone());
+            *ridden = Some(Ridden {
+                change: change.clone(),
+                origin,
+            });
             let (conns, bytes) = server.switch_world(course, change);
             server.set_geo_origin(Some(origin));
             tell(&conns, &bytes);
@@ -710,10 +765,15 @@ fn main() {
     let mut link_world: (Option<String>, Option<String>) = (None, None);
     // What the join info names (--join-http, spec 11.5).
     let mut join_world = JoinWorld::default();
+    let mut ridden = None;
     let course = match (&args.world, &args.route_file) {
         (Some(spec), _) => {
             let (course, origin, change) = free_ride(&args, spec);
             geo_origin = Some(origin);
+            ridden = Some(Ridden {
+                change: change.clone(),
+                origin,
+            });
             join_world = JoinWorld::of(&change);
             link_world = (
                 Some(if change.package_id.starts_with("local/") {
@@ -856,6 +916,8 @@ fn main() {
     let mut public_saved = Instant::now();
     // When the WebTransport certificate was last checked for renewal.
     let mut cert_checked = Instant::now();
+    // When the memory was last logged (spec 11.5 *Memory*).
+    let mut memory_logged: Option<Instant> = None;
     let tick = Duration::from_secs_f64(SIM_DT);
     let mut next = Instant::now();
     // Time spent in the server tick (physics, bots, snapshot encoding) and
@@ -872,7 +934,13 @@ fn main() {
         if let Some(net) = &mut net {
             net.pump(&mut server);
         }
-        let switched = pump_world_switch(&args, &mut server, net.as_mut(), &mut world_load);
+        let switched = pump_world_switch(
+            &args,
+            &mut server,
+            net.as_mut(),
+            &mut world_load,
+            &mut ridden,
+        );
         if let Some(change) = &switched {
             join_world = JoinWorld::of(change);
         }
@@ -914,6 +982,22 @@ fn main() {
             if public_saved.elapsed() >= Duration::from_secs(60) {
                 public_saved = Instant::now();
                 save_public_stats(&args, p);
+            }
+        }
+        // The process's memory every 5 minutes (spec 11.5 *Memory*): an
+        // out-of-memory kill on Fly leaves its curve in the log.
+        if memory_logged.is_none_or(|t| t.elapsed() >= MEMORY_LOG_EVERY) {
+            memory_logged = Some(Instant::now());
+            if let Some((rss, peak)) = std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| rss_mb(&s))
+            {
+                tracing::info!(
+                    rss_mb = rss,
+                    peak_mb = peak,
+                    riders = server.session().rider_count(),
+                    "memory"
+                );
             }
         }
         let session = server.session();
@@ -1520,6 +1604,55 @@ mod tests {
         let a = Args::try_parse_from(["ocw-server", "--listen", "--upnp"]).unwrap();
         assert!(a.upnp);
         assert!(Args::try_parse_from(["ocw-server", "--upnp"]).is_err());
+    }
+
+    /// The memory log line's numbers come from /proc/self/status.
+    #[test]
+    fn memory_is_read_from_the_process_status() {
+        let status = "Name:\tocw-server\nVmHWM:\t  532240 kB\nVmRSS:\t  205464 kB\nThreads:\t4\n";
+        assert_eq!(rss_mb(status), Some((200, 519)));
+        assert_eq!(rss_mb("Name:\tocw-server\n"), None);
+    }
+
+    /// The server gives freed memory back to the OS (spec 11.5 *Memory*:
+    /// glibc's malloc kept a world load's freed hundreds of MB, and the
+    /// 1 GB Fly machine ran out of memory at a world switch). Freed small
+    /// blocks with a few live ones among them – what a world load leaves –
+    /// are returned within jemalloc's decay time; glibc keeps them all.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn freed_memory_goes_back_to_the_os() {
+        fn rss_kb() -> u64 {
+            std::fs::read_to_string("/proc/self/status")
+                .unwrap()
+                .lines()
+                .find_map(|l| l.strip_prefix("VmRSS:"))
+                .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+                .unwrap()
+        }
+        let before = rss_kb();
+        // 256 MB in 4 KB blocks, one in 64 kept.
+        let mut blocks: Vec<Vec<u8>> = (0..65_536).map(|i| vec![i as u8; 4096]).collect();
+        let full = rss_kb();
+        assert!(full > before + 200_000, "{before} → {full} kB");
+        let kept: Vec<Vec<u8>> = blocks.iter_mut().step_by(64).map(std::mem::take).collect();
+        drop(blocks);
+        let deadline = Instant::now() + Duration::from_secs(40);
+        let mut now = rss_kb();
+        while now > before + 60_000 && Instant::now() < deadline {
+            // jemalloc's background thread purges; allocations past the
+            // thread cache (as the game loop makes) would drive it too.
+            for _ in 0..20 {
+                std::hint::black_box(vec![1u8; 64 * 1024]);
+            }
+            thread::sleep(Duration::from_millis(50));
+            now = rss_kb();
+        }
+        assert!(
+            now <= before + 60_000,
+            "{before} kB at the start, {full} kB full, {now} kB after freeing all but {} blocks",
+            kept.len()
+        );
     }
 
     /// The public WebTransport URL of web-info.json (spec 11.5): the
