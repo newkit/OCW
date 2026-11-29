@@ -22,7 +22,12 @@ kill_timeout = "10s"
   # voice echo test. No bots for now (the user, 2026-11-29: "remove the bots
   # for now"; with 10 bots, image main-d081862c ran out of memory after
   # 2.5 h). Was: "--bots 10 --echo-bot".
-  OCW_WORLD = "/data/worlds/pilot/liechtenstein.ocwpkg"
+  # Tenerife, the route Puerto de la Cruz – Teide (the user, 2026-11-29;
+  # Liechtenstein: "/data/worlds/pilot/liechtenstein.ocwpkg", no route).
+  OCW_WORLD = "/data/worlds/tenerife/tenerife.ocwpkg"
+  # A route of the world package by its exact name (spaces allowed); empty or
+  # unset: free ride. Default: unset.
+  OCW_ROUTE = "Puerto de la Cruz - Teide"
   OCW_SERVER_ARGS = "--bots 0 --echo-bot"
 
 # World packages, the server's TLS identity, the voice server's logs.
