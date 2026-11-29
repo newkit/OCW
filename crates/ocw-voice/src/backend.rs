@@ -99,7 +99,24 @@ pub trait VoiceBackend: Send {
     fn levels(&self) -> Levels {
         Levels::default()
     }
+    /// The echo test page's server test (spec 7.1.14): copy what is
+    /// received from participant `identity` (the Echo bot) for
+    /// [`Self::take_tap`]; `None` stops. Backends without a call ignore it.
+    fn set_tap(&mut self, _identity: Option<String>) {}
+    /// What the tap received since the last call (mono, −1 … 1) and its
+    /// rate (Hz).
+    fn take_tap(&mut self) -> (Vec<f32>, u32) {
+        (Vec::new(), crate::mix::VOICE_RATE)
+    }
+    /// Dev: made-up microphone samples for the call (48 kHz mono; the
+    /// echo test page's `voice.echo-test-fake` during the server test, so
+    /// the round trip can be checked on a machine without a microphone).
+    fn push_test_microphone(&mut self, _samples: &[f32]) {}
 }
+
+/// The most a tap keeps between two reads (2 s at 48 kHz): a page that
+/// stops reading never grows it.
+pub const MAX_TAP_SAMPLES: usize = 2 * crate::mix::VOICE_RATE as usize;
 
 /// Voice is not built into this app (cargo feature `voice` off).
 #[derive(Debug, Default)]
@@ -130,6 +147,9 @@ pub struct MockBackend {
     pub events: Vec<BackendEvent>,
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
+    /// The tapped participant (spec 7.1.14) and what it "sent back".
+    pub tap: Option<String>,
+    pub tapped: Vec<f32>,
 }
 
 impl VoiceBackend for MockBackend {
@@ -147,5 +167,11 @@ impl VoiceBackend for MockBackend {
     }
     fn poll(&mut self) -> Vec<BackendEvent> {
         std::mem::take(&mut self.events)
+    }
+    fn set_tap(&mut self, identity: Option<String>) {
+        self.tap = identity;
+    }
+    fn take_tap(&mut self) -> (Vec<f32>, u32) {
+        (std::mem::take(&mut self.tapped), crate::mix::VOICE_RATE)
     }
 }

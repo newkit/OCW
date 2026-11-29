@@ -13,6 +13,10 @@
 //   ocwVoice.poll()        the events since the last call (a JSON array)
 //   ocwVoice.devices()     {"inputs": [labels], "outputs": [labels]}
 //   ocwVoice.levels()      {"input": rms, "echo": rms}
+//   ocwVoice.echoStart(input, output) / echoStop() / echoTake() /
+//   echoInfo() / echoPlay(samples, rate, volume) / echoStopPlay()
+//                          the echo test page's microphone and playback
+//   ocwVoice.takeTap()     the Echo bot's voice for the page's server test
 //   ocwVoice.state()       a summary for tests and the page's panel
 //
 // Voices play through their own AudioContext (like the desktop's separate
@@ -340,6 +344,147 @@
     return Math.sqrt(s / a.length);
   }
 
+  // ------------------------------------------------------------ the echo test page
+  //
+  // Spec 7.1.14: the page's own microphone (raw: no echo cancellation,
+  // gain control or noise suppression, so the meter shows what the
+  // microphone picks up), opened only while the page is – the browser asks
+  // for the permission then, not before – and read sample-exact by a
+  // ScriptProcessor (WebKit has no AudioWorklet without a module file);
+  // its playback of the recording; and the tap of the Echo bot's voice for
+  // the server test. All in the voice context, which the first gesture
+  // resumes (WebKit / iOS start audio only from a user gesture).
+  const echoPage = {
+    stream: null, src: null, proc: null, sink: null, chunks: [], state: "off",
+    error: null, input: "", gen: 0, play: null, playGain: null,
+  };
+  const tapState = { identity: null, src: null, proc: null, chunks: [], rate: 48000 };
+  const MAX_CHUNKS = 64;
+
+  function collector(c, into) {
+    const proc = c.createScriptProcessor(2048, 1, 1);
+    proc.onaudioprocess = (ev) => {
+      into.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      if (into.length > MAX_CHUNKS) into.shift();
+    };
+    // A processor runs only while connected to the output: through a
+    // silent gain.
+    const sink = c.createGain();
+    sink.gain.value = 0;
+    proc.connect(sink);
+    sink.connect(c.destination);
+    return { proc, sink };
+  }
+
+  function drain(chunks) {
+    let n = 0;
+    for (const a of chunks) n += a.length;
+    const out = new Float32Array(n);
+    let at = 0;
+    for (const a of chunks.splice(0)) { out.set(a, at); at += a.length; }
+    return out;
+  }
+
+  function echoStop() {
+    echoPage.gen++;
+    const e = echoPage;
+    if (e.stream) for (const t of e.stream.getTracks()) t.stop();
+    try { if (e.src) e.src.disconnect(); if (e.proc) e.proc.disconnect(); if (e.sink) e.sink.disconnect(); } catch (x) { /* gone */ }
+    echoStopPlay();
+    Object.assign(e, { stream: null, src: null, proc: null, sink: null, chunks: [], state: "off", error: null });
+  }
+
+  async function echoStart(input, output) {
+    echoStop();
+    const gen = echoPage.gen;
+    const c = ctx();
+    if (!c) { echoPage.state = "error"; echoPage.error = "this browser has no Web Audio"; return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      echoPage.state = "error";
+      echoPage.error = window.isSecureContext ? "no microphone access in this browser" : "the microphone needs a secure page (https or localhost)";
+      return;
+    }
+    echoPage.state = "asking";
+    if (output) setOutput(output);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: {
+        deviceId: deviceId("input", input),
+        echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+      } });
+      if (gen !== echoPage.gen) { for (const t of stream.getTracks()) t.stop(); return; }
+      await refreshDevices();
+      const track = stream.getAudioTracks()[0];
+      const src = c.createMediaStreamSource(stream);
+      const { proc, sink } = collector(c, echoPage.chunks);
+      src.connect(proc);
+      Object.assign(echoPage, { stream, src, proc, sink, state: "running", error: null,
+                                input: (track && track.label) || "default" });
+      console.log("ocw-voice: echo test microphone open (" + echoPage.input + ", " + c.sampleRate + " Hz)");
+    } catch (e) {
+      if (gen !== echoPage.gen) return;
+      echoPage.state = "error";
+      echoPage.error = e && e.name === "NotAllowedError" ? "the browser did not allow the microphone" : msg(e);
+    }
+  }
+
+  function echoTake() { return drain(echoPage.chunks); }
+
+  function echoInfo() {
+    const c = st.ctx;
+    let hint = null;
+    if (c && c.state !== "running" && echoPage.state !== "off") hint = "Tap or press a key to start the sound (the browser needs it once)";
+    if (echoPage.state === "asking") hint = "Allow the microphone in the browser's question";
+    return JSON.stringify({
+      state: echoPage.state, error: echoPage.error, hint,
+      rate: c ? c.sampleRate : 0, input: echoPage.input,
+      output: st.output || "default", context: c ? c.state : null,
+      playing: !!echoPage.play,
+    });
+  }
+
+  function echoPlay(samples, rate, volume) {
+    echoStopPlay();
+    const c = ctx();
+    if (!c || !samples || !samples.length) return;
+    const buf = c.createBuffer(1, samples.length, rate || c.sampleRate);
+    buf.copyToChannel(samples, 0);
+    const node = c.createBufferSource();
+    node.buffer = buf;
+    const gain = c.createGain();
+    gain.gain.value = Math.max(0, Math.min(2, volume));
+    node.connect(gain);
+    gain.connect(c.destination);
+    node.onended = () => { if (echoPage.play === node) echoPage.play = null; };
+    node.start();
+    echoPage.play = node;
+    echoPage.playGain = gain;
+  }
+
+  function echoStopPlay() {
+    const p = echoPage.play;
+    echoPage.play = null;
+    if (p) { try { p.stop(); p.disconnect(); } catch (x) { /* ended */ } }
+    if (echoPage.playGain) { try { echoPage.playGain.disconnect(); } catch (x) { /* gone */ } echoPage.playGain = null; }
+  }
+
+  // The server test's tap: a copy of the Echo bot's received voice.
+  function applyTap() {
+    const want = tapState.identity;
+    const track = want ? st.tracks.get(want) : null;
+    const msTrack = track && track.mediaStreamTrack;
+    if (tapState.src && tapState.src.__track === msTrack) return;
+    try { if (tapState.src) tapState.src.disconnect(); if (tapState.proc) tapState.proc.disconnect(); } catch (x) { /* gone */ }
+    tapState.src = null; tapState.proc = null; tapState.chunks.length = 0;
+    const c = ctx();
+    if (!msTrack || !c) return;
+    const src = c.createMediaStreamSource(new MediaStream([msTrack]));
+    src.__track = msTrack;
+    const { proc } = collector(c, tapState.chunks);
+    src.connect(proc);
+    tapState.src = src; tapState.proc = proc; tapState.rate = c.sampleRate;
+  }
+  setInterval(() => { if (tapState.identity) applyTap(); }, 500);
+
   // ------------------------------------------------------------ the API
 
   function command(json) {
@@ -378,6 +523,10 @@
         st.echoParams = { active: !!c.active, delay_ms: c.delay_ms, record_gain: c.record_gain };
         applyEcho();
         break;
+      case "tap":
+        tapState.identity = c.identity || null;
+        applyTap();
+        break;
     }
   }
 
@@ -388,6 +537,10 @@
     poll: () => JSON.stringify(events.splice(0)),
     devices: () => JSON.stringify({ inputs: st.inputs, outputs: st.outputs }),
     levels: () => JSON.stringify(st.meter),
+    // The echo test page (spec 7.1.14).
+    echoStart, echoStop, echoTake, echoInfo, echoPlay, echoStopPlay,
+    takeTap: () => drain(tapState.chunks),
+    tapRate: () => tapState.rate,
     state: () => JSON.stringify({
       connected: !!st.room, room: st.room ? st.room.name : null,
       mic_muted: st.micMuted, speaker_muted: st.speakerMuted,

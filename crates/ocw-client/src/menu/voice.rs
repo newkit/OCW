@@ -11,7 +11,7 @@
 use super::pages::{Activate, Page, Row, setting_row};
 use crate::settings::Settings;
 
-use crate::voice::{ChoiceRider, VoiceMenuInfo, my_voice_text};
+use crate::voice::{ChoiceRider, EchoPageInfo, EchoPageMode, VoiceMenuInfo, my_voice_text};
 use ocw_voice::audience::{Listen, MyVoice};
 
 fn open(label: &str, value: String, page: Page) -> Row {
@@ -209,21 +209,13 @@ pub fn rows(page: Page, settings: &Settings, info: &VoiceMenuInfo) -> Vec<Row> {
             setting_row(settings, "voice.volume", "Voice volume (%)"),
             setting_row(settings, "voice.spatial", "Spatial voice"),
             setting_row(settings, "voice.max_voices", "Voices heard at most"),
-            // The voice volume and the echo test (on the Audio page's
-            // Voice row until Settings → Voice made room for Traffic, spec
-            // 14 Phase 18).
+            // The echo test page (spec 7.1.14): the microphone's level,
+            // record and play back, the server's Echo bot; the voice
+            // volume and the Echo rider on the road one page further.
             open(
-                "Volume and echo test",
-                format!(
-                    "{} %{}",
-                    text("audio.voice"),
-                    if on("audio.echo_bot") {
-                        " - echo test"
-                    } else {
-                        ""
-                    }
-                ),
-                Page::AudioVoice,
+                "Echo test",
+                "levels, record, Echo bot".into(),
+                Page::EchoTest,
             ),
         ],
         Page::VoiceSelect => {
@@ -277,6 +269,7 @@ pub fn rows(page: Page, settings: &Settings, info: &VoiceMenuInfo) -> Vec<Row> {
             },
             setting_row(settings, "audio.echo_delay_ms", "Echo delay (ms)"),
         ],
+        Page::EchoTest => echo_test_rows(settings, info, &EchoPageInfo::default()),
         Page::VoiceParticipants => {
             let mut out: Vec<Row> = info
                 .participants
@@ -351,6 +344,84 @@ pub fn rows(page: Page, settings: &Settings, info: &VoiceMenuInfo) -> Vec<Row> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The echo test page's rows (spec 7.1.14), five (the page's meters need
+/// the room): *Record and play back*, *Test via server*, the voice
+/// threshold (← / → move its line on the meter), the microphone (← / →
+/// step through the devices; the speaker is on Devices and options, its
+/// name on the playback strip), and the Echo rider on the road (spec 7
+/// *Echo bot*, with the voice volume). The live values – levels, the waveform, warnings,
+/// the round trip – are the page's status, text and meter, not rows.
+pub fn echo_test_rows(settings: &Settings, info: &VoiceMenuInfo, page: &EchoPageInfo) -> Vec<Row> {
+    let text = |key: &str| settings.get(key).map(|v| v.to_string()).unwrap_or_default();
+    let on = |key: &str| {
+        settings
+            .get(key)
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    };
+    let busy = matches!(page.mode, EchoPageMode::Recording | EchoPageMode::Playing);
+    let record = if busy {
+        "voice.echo-test stop"
+    } else {
+        "voice.echo-test record"
+    };
+    let server_on = page.mode == EchoPageMode::Server;
+    let server = if server_on {
+        "voice.echo-test stop"
+    } else {
+        "voice.echo-test server"
+    };
+    vec![
+        Row {
+            label: "Record and play back".into(),
+            value: Some(
+                match page.mode {
+                    EchoPageMode::Recording => "recording - speak",
+                    EchoPageMode::Playing => "playing back",
+                    _ => "start (5 s)",
+                }
+                .into(),
+            ),
+            left: None,
+            right: None,
+            confirm: Some(Activate::Command(record.into())),
+        },
+        Row {
+            label: "Test via server".into(),
+            value: Some(if server_on {
+                format!("on - {}", page.server.short())
+            } else {
+                page.server.short().to_owned()
+            }),
+            left: None,
+            right: None,
+            confirm: Some(Activate::Command(server.into())),
+        },
+        setting_row(settings, "voice.gate_db", "Voice threshold (dBFS)"),
+        device_row(
+            "Microphone",
+            "voice.input",
+            &text("voice.input"),
+            &info.inputs,
+            info.input_missing,
+        ),
+        open(
+            "Echo rider on the road",
+            if on("audio.echo_bot") {
+                if info.echo.is_empty() {
+                    "on".into()
+                } else {
+                    format!("on - {}", info.echo)
+                }
+            } else {
+                "off".into()
+            },
+            Page::AudioVoice,
+        ),
+    ]
 }
 
 #[cfg(test)]
@@ -597,17 +668,24 @@ mod tests {
         };
         let r = rows(Page::AudioVoice, &Settings::default(), &off);
         assert!(r.len() < crate::menu::model::MAX_ITEMS, "fits one page");
-        assert_eq!(Page::AudioVoice.parent(), Some(Page::VoiceDevices));
-        // Reached from Voice → Devices and options (spec 14 Phase 18).
+        // Reached from Voice → Devices and options → Echo test (spec
+        // 7.1.14).
+        assert_eq!(Page::AudioVoice.parent(), Some(Page::EchoTest));
+        assert_eq!(Page::EchoTest.parent(), Some(Page::VoiceDevices));
         let d = rows(Page::VoiceDevices, &Settings::default(), &off);
         assert!(d.len() < crate::menu::model::MAX_ITEMS);
         assert_eq!(
-            row(&d, "Volume and echo test").confirm,
+            row(&d, "Echo test").confirm,
+            Some(Activate::Open(Page::EchoTest))
+        );
+        let e = rows(Page::EchoTest, &Settings::default(), &off);
+        assert_eq!(
+            row(&e, "Echo rider on the road").confirm,
             Some(Activate::Open(Page::AudioVoice))
         );
         assert_eq!(
-            row(&d, "Volume and echo test").value.as_deref(),
-            Some("100 %")
+            row(&e, "Echo rider on the road").value.as_deref(),
+            Some("off")
         );
         let vol = row(&r, "Voice volume");
         assert_eq!(vol.confirm, cmd("audio.play test-voice"));
@@ -710,5 +788,67 @@ mod tests {
         let none = rows(Page::VoiceBlocked, &Settings::default(), &info());
         assert_eq!(none[0].label, "Nobody blocked");
         assert_eq!(none[0].confirm, None);
+    }
+
+    /// The echo test page (spec 7.1.14): five rows; record / stop, the
+    /// server test with its state, the threshold stepping its setting,
+    /// the devices.
+    #[test]
+    fn echo_test_page_rows() {
+        use crate::voice::ServerEcho;
+        let s = Settings::default();
+        let idle = EchoPageInfo::default();
+        let r = echo_test_rows(&s, &info(), &idle);
+        assert!(r.len() <= 5, "room for the meters");
+        let labels: Vec<&str> = r.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Record and play back",
+                "Test via server",
+                "Voice threshold (dBFS)",
+                "Microphone",
+                "Echo rider on the road"
+            ]
+        );
+        let rec = row(&r, "Record and play back");
+        assert_eq!(rec.confirm, cmd("voice.echo-test record"));
+        assert_eq!(rec.value.as_deref(), Some("start (5 s)"));
+        let gate = row(&r, "Voice threshold (dBFS)");
+        assert_eq!(gate.value.as_deref(), Some("-45"));
+        assert_eq!(gate.left.as_deref(), Some("set voice.gate_db -46"));
+        assert_eq!(gate.right.as_deref(), Some("set voice.gate_db -44"));
+        let mic = row(&r, "Microphone");
+        assert_eq!(mic.right.as_deref(), Some("set voice.input Mic A"));
+        // The server: why it cannot run, short.
+        let srv = row(&r, "Test via server");
+        assert_eq!(srv.value.as_deref(), Some("no voice server"));
+        assert_eq!(srv.confirm, cmd("voice.echo-test server"));
+        // Recording: Confirm stops.
+        let busy = EchoPageInfo {
+            mode: EchoPageMode::Recording,
+            ..Default::default()
+        };
+        let r = echo_test_rows(&s, &info(), &busy);
+        assert_eq!(
+            row(&r, "Record and play back").confirm,
+            cmd("voice.echo-test stop")
+        );
+        // The server test on and ready.
+        let srv = EchoPageInfo {
+            mode: EchoPageMode::Server,
+            server: ServerEcho::Ready,
+        };
+        let r = echo_test_rows(&s, &info(), &srv);
+        let t = row(&r, "Test via server");
+        assert_eq!(t.value.as_deref(), Some("on - speak"));
+        assert_eq!(t.confirm, cmd("voice.echo-test stop"));
+        // The threshold at its end stays there.
+        let (s, _) = Settings::parse("[voice]\ngate_db = -70\n").unwrap();
+        let r = echo_test_rows(&s, &info(), &idle);
+        assert_eq!(
+            row(&r, "Voice threshold (dBFS)").left.as_deref(),
+            Some("set voice.gate_db -70")
+        );
     }
 }

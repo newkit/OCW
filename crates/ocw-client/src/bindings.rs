@@ -56,6 +56,8 @@ pub enum Action {
     Strava,
     MuteMic,
     MuteVoices,
+    /// Opens the echo test page (spec 7.1.14).
+    EchoTest,
     /// The HUD's navigation map on / off and its zoom (spec §3.2).
     Map,
     MapZoom,
@@ -143,7 +145,7 @@ const fn desktop(mut d: ActionDef) -> ActionDef {
 
 /// All actions with today's keys and buttons as defaults (spec §3.2.1,
 /// §3.2.2, the README's key table).
-pub const ACTIONS: [ActionDef; 20] = [
+pub const ACTIONS: [ActionDef; 21] = [
     def(
         Action::Faster,
         "faster",
@@ -279,6 +281,16 @@ pub const ACTIONS: [ActionDef; 20] = [
         Group::Voice,
         "Shift+M",
         "R3",
+    )),
+    // The echo test page (spec 7.1.14): the microphone's level, record
+    // and play back, the server's Echo bot.
+    flying(def(
+        Action::EchoTest,
+        "echo_test",
+        "Echo test (microphone)",
+        Group::Voice,
+        "Shift+E",
+        "none",
     )),
     // The HUD's navigation map (spec §3.2 *Navigation map*).
     // Both also in unicorn flight, where the map shows centred on the

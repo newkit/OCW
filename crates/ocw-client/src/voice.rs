@@ -186,6 +186,100 @@ pub struct VoiceMenuInfo {
     pub choices: Vec<ChoiceRider>,
 }
 
+/// The echo test page's state the rows show (spec 7.1.14).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EchoPageMode {
+    /// The live meter.
+    #[default]
+    Live,
+    Recording,
+    Playing,
+    /// The test over the server's Echo bot.
+    Server,
+}
+
+/// Whether the echo test page can talk to the server's Echo bot, and if
+/// not, why (spec 7.1.14).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ServerEcho {
+    /// Voice cannot work in this app (not built in, the browser has no
+    /// WebRTC, …): why.
+    Unavailable(String),
+    /// No game server with voice (a solo ride on the local server, or no
+    /// ride at all).
+    #[default]
+    NoVoiceServer,
+    /// The server has no Echo bot (`ocw-server --echo-bot`).
+    NoEchoBot,
+    /// Joining the voice call (or it failed: the call's state).
+    NotInCall(String),
+    /// In the call, the Echo bot is not (yet).
+    WaitingForBot,
+    /// My voice is off: the Echo bot hears nothing.
+    MicOff,
+    /// Speak: the Echo bot sends it back.
+    Ready,
+}
+
+impl ServerEcho {
+    /// The row's value.
+    pub fn short(&self) -> &'static str {
+        match self {
+            Self::Unavailable(_) => "voice unavailable",
+            Self::NoVoiceServer => "no voice server",
+            Self::NoEchoBot => "no Echo bot on this server",
+            Self::NotInCall(_) => "joining the call",
+            Self::WaitingForBot => "waiting for the Echo bot",
+            Self::MicOff => "My voice is off (M)",
+            Self::Ready => "speak",
+        }
+    }
+
+    /// The page's line about it.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Unavailable(why) => format!("Server test: voice is unavailable ({why}) - the local test works."),
+            Self::NoVoiceServer => "Server test: no voice server - ride on a server with voice (and --echo-bot); the local test works.".into(),
+            Self::NoEchoBot => "Server test: this server has no Echo bot (ocw-server --echo-bot); the local test works.".into(),
+            Self::NotInCall(state) => format!("Server test: joining the voice call ({state})."),
+            Self::WaitingForBot => "Server test: waiting for the Echo bot to join the call.".into(),
+            Self::MicOff => "Server test: My voice is off - press M (or the My voice row) so the Echo bot hears you.".into(),
+            Self::Ready => "Server test: speak - the Echo bot sends your voice back through the server.".into(),
+        }
+    }
+}
+
+/// The server test's state (spec 7.1.14) from the controller and the ride.
+pub fn server_echo(c: &VoiceController, client: Option<&ClientCore>) -> ServerEcho {
+    let status = c.status();
+    if let Status::Unavailable(why) = &status {
+        return ServerEcho::Unavailable(why.clone());
+    }
+    let Some(client) = client.filter(|cl| cl.voice_offered()) else {
+        return ServerEcho::NoVoiceServer;
+    };
+    if !client.echo_bot_allowed() {
+        return ServerEcho::NoEchoBot;
+    }
+    if !matches!(status, Status::Connected) {
+        return ServerEcho::NotInCall(status.text());
+    }
+    if c.echo_bot_identity().is_none() {
+        return ServerEcho::WaitingForBot;
+    }
+    if c.mute().mic_muted {
+        return ServerEcho::MicOff;
+    }
+    ServerEcho::Ready
+}
+
+/// What the echo test page's rows need (spec 7.1.14).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EchoPageInfo {
+    pub mode: EchoPageMode,
+    pub server: ServerEcho,
+}
+
 /// A rider of the *Choose riders* list (spec §7.1.3).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChoiceRider {
@@ -562,6 +656,10 @@ pub struct VoiceFrame {
     /// Console commands for the app to run (the first call's notice turns
     /// its setting off).
     pub run: Vec<String>,
+    /// The echo test page's server test (spec 7.1.14): whether it can
+    /// run, and what the Echo bot sent back this frame (mono, its rate).
+    pub server_echo: ServerEcho,
+    pub echo_returned: (Vec<f32>, u32),
 }
 
 /// The per-frame voice logic of both apps (see the module docs).
@@ -589,6 +687,11 @@ pub struct VoiceDriver {
     nobody_pending: bool,
     /// Since when the call is up (s).
     call_since: Option<f64>,
+    /// The echo test page's server test runs (set by the app; spec
+    /// 7.1.14) …
+    pub echo_page_server: bool,
+    /// … and turned the echo test on for it (off again after).
+    echo_page_turned_on: bool,
 }
 
 /// The blocks as told to the game server: (account ids, names).
@@ -684,6 +787,21 @@ impl VoiceDriver {
         for g in grants {
             c.on_grant(&g, now_s);
         }
+        // The echo test page's server test (spec 7.1.14): the echo test on
+        // (the server puts the Echo rider on the road, its Echo bot joins
+        // the call as it), the call joined even alone, the bot's voice
+        // tapped. Turned off, the echo test goes back to the setting.
+        // Only where a voice server can bring the Echo bot: on a solo ride
+        // the page's local test is the test (no Echo rider on the road).
+        let server_test = self.echo_page_server && client.is_some_and(ClientCore::voice_offered);
+        if server_test && !c.echo_on() {
+            c.set_echo(true);
+            self.echo_page_turned_on = true;
+        } else if !server_test && self.echo_page_turned_on {
+            c.set_echo(false);
+            self.echo_page_turned_on = false;
+        }
+        c.set_echo_tap(server_test);
         let peers = view.map(peers).unwrap_or_default();
         if let Some(req) = c.update(now_s, &peers) {
             out.send.push(ClientCore::voice_request_message(req));
@@ -813,6 +931,8 @@ impl VoiceDriver {
             notice,
             panel: panel_view(c, own, view),
         };
+        out.server_echo = server_echo(c, client);
+        out.echo_returned = c.take_echo_tap();
         out
     }
 }
@@ -2456,5 +2576,56 @@ mod tests {
         // Cleo.
         let a = w.sides[0].c.server_audience();
         assert!(a.selected_names.is_empty(), "{a:?}");
+    }
+
+    /// The echo test page's server test (spec 7.1.14): without a voice
+    /// server it turns nothing on (the setting's echo stays as it is) and
+    /// says why; with one it turns the echo test on for itself (the
+    /// end-to-end run: `make test-echo-server`).
+    #[test]
+    fn driver_runs_the_echo_pages_server_test() {
+        let mut c = VoiceController::new(
+            Box::new(MockBackend::default()),
+            VoiceSettings::default(),
+            MuteState::default(),
+        );
+        let mut d = VoiceDriver::default();
+        let f = d.frame(&mut c, None, 0, Vec::new(), None, 0.0);
+        assert_eq!(f.server_echo, ServerEcho::NoVoiceServer);
+        assert!(f.echo_returned.0.is_empty());
+        // No voice server (a solo ride, the start screen): no Echo rider on
+        // the road for it, no tap.
+        d.echo_page_server = true;
+        d.frame(&mut c, None, 0, Vec::new(), None, 0.1);
+        assert!(!c.echo_on(), "the local test is the test");
+        d.echo_page_server = false;
+        d.frame(&mut c, None, 0, Vec::new(), None, 0.2);
+        assert!(!c.echo_on());
+        // On by the setting: the test leaves it on.
+        c.set_echo(true);
+        d.echo_page_server = true;
+        d.frame(&mut c, None, 0, Vec::new(), None, 0.3);
+        d.echo_page_server = false;
+        d.frame(&mut c, None, 0, Vec::new(), None, 0.4);
+        assert!(c.echo_on());
+        // Every state has a row value and a line.
+        for s in [
+            ServerEcho::Unavailable("x".into()),
+            ServerEcho::NoVoiceServer,
+            ServerEcho::NoEchoBot,
+            ServerEcho::NotInCall("connecting".into()),
+            ServerEcho::WaitingForBot,
+            ServerEcho::MicOff,
+            ServerEcho::Ready,
+        ] {
+            assert!(!s.short().is_empty() && s.text().starts_with("Server test: "));
+        }
+        // Voice not built in: unavailable.
+        let c = VoiceController::new(
+            Box::new(ocw_voice::NullBackend),
+            VoiceSettings::default(),
+            MuteState::default(),
+        );
+        assert!(matches!(server_echo(&c, None), ServerEcho::Unavailable(_)));
     }
 }

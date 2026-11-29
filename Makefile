@@ -93,7 +93,7 @@ VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 .DEFAULT_GOAL := help
 .PHONY: help test-accounts test-web-account test-web-trust test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
-	test test-unit test-wasm test-web-build test-web test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-web-unicorn test-web-multiplayer test-web-ant test-web-ble test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-livekit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
+	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-web-unicorn test-web-multiplayer test-web-ant test-web-ble test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-livekit test-voice-bundled test-host-voice test-voice-live test-echo-server test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado \
 	wasm screenshot screenshot-wayland smoke video video-wayland
 
@@ -353,8 +353,12 @@ web-preview-worlds: ## On marge only (the preview's keys): sign the preview's wo
 test-web-preview: ## Headless Chromium on the preview: the assembled site (PREVIEW_SITE, served as a public page) or the live one (PREVIEW_URL=https://newkit.github.io/OCW/); start page, Hills, Liechtenstein from the preview root, dev trust ignored, WebGL 2, credits
 	scripts/test-web-preview.py $(if $(PREVIEW_URL),--url $(PREVIEW_URL),--site $(PREVIEW_SITE)) --out test-output/web-preview
 
-test-web: web ## Headless Chromium on WebGPU: load the web app, ride, screenshot into test-output/web/
+test-web: web ## Headless Chromium on WebGPU: load the web app, ride, screenshot into test-output/web/; then the echo test page with a fake microphone (test-web-echo)
 	scripts/test-web.py --out test-output/web
+	scripts/test-web-echo.py --out test-output/web-echo
+
+test-web-echo: web ## The echo test page (spec 7.1.14) in headless Chromium with a fake microphone (a test file: speech-like bursts, one clipped): the microphone opens with the page, level in dBFS, peak hold, clip and speaking lamps, waveform, the threshold, record and play back, the server test without a server and with a simulated Echo bot (round trip), desktop and iPhone portrait; into test-output/web-echo/
+	scripts/test-web-echo.py --out test-output/web-echo
 
 test-web-account: web ## Headless Chromium: sign in with the fake Google through the redirect, link Strava, sign out (ocw-server --auth-dev, spec §9.1); screenshots into test-output/web/
 	$(CARGO) build -p ocw-server
@@ -450,6 +454,9 @@ test-voice-bundled: ## `ocw-server --listen` starts the bundled livekit-server b
 
 test-host-voice: ## Ride -> Host a ride (headless app) starts the bundled livekit-server through the shared launcher; two headless riders get grants and join the room; it ends with the app (spec §7.1, V2; skipped without the binary)
 	scripts/test-host-voice.sh $(LIVEKIT_SERVER)
+
+test-echo-server: ## The echo test page's Test via server (spec 7.1.14) against a real Echo bot: ocw-server --echo-bot with its bundled livekit-server, the desktop app (voice build, headless) alone on it with a made-up microphone in the call, the echo participant as the Echo bot; the returned level and the round trip measured, a screenshot (skipped without the binary; needs clang-21 on Linux); into test-output/echo-server/
+	scripts/test-echo-server.sh $(LIVEKIT_SERVER)
 
 test-voice-live: ## The desktop app (voice build, headless) joins an `ocw-server` with its bundled livekit-server as a rider: grant, room, microphone published, heard by the echo participant (spec §7.1.8; skipped without the binary; needs clang-21 on Linux)
 	scripts/test-voice-live.sh $(LIVEKIT_SERVER)

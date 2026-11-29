@@ -112,6 +112,9 @@ impl Plugin for WebVoicePlugin {
         if let Some(ws) = app.world().get_resource::<WebSettings>() {
             shared::apply_settings(&mut controller, &ws.settings, false);
         }
+        // The echo test page's microphone and playback (spec 7.1.14).
+        #[cfg(target_arch = "wasm32")]
+        app.insert_resource(crate::browser_echo::host());
         app.insert_resource(Voice(Mutex::new(controller)))
             .init_resource::<PendingVoiceGrants>()
             .init_resource::<VoiceInfo>()
@@ -163,8 +166,14 @@ fn drive(
     mut hud: ResMut<VoiceHud>,
     mut console: ResMut<ConsoleState>,
     mut driver: Local<VoiceDriver>,
+    echo_link: Option<ResMut<ocw_ui::echo_test::EchoServerLink>>,
 ) {
     let mut c = voice.0.lock().expect("not poisoned");
+    // The echo test page's server test (spec 7.1.14).
+    driver.echo_page_server = echo_link.as_ref().is_some_and(|l| l.want);
+    if let Some(l) = echo_link.as_deref() {
+        c.push_test_microphone(&l.test_mic);
+    }
     let frame = driver.frame(
         &mut c,
         session.as_deref().map(|s| &s.0.client),
@@ -188,6 +197,15 @@ fn drive(
     }
     info.set_if_neq(VoiceInfo(frame.menu));
     hud.set_if_neq(frame.hud);
+    if let Some(mut l) = echo_link {
+        l.test_mic.clear();
+        l.state = frame.server_echo;
+        let (samples, rate) = frame.echo_returned;
+        if !samples.is_empty() {
+            l.rate = rate;
+            l.returned.extend(samples);
+        }
+    }
 }
 
 /// The voice state as JSON for the page (`window.ocw.voice()`).

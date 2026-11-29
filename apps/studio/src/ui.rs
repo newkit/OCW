@@ -1600,6 +1600,8 @@ pub fn binding_use(a: ocw_client::bindings::Action) -> ocw_ui::bindings::ActionU
     match a {
         Action::Map => ActionUse::Run(toggle_map),
         Action::MapZoom => ActionUse::Drop,
+        // No voice in the studio.
+        Action::EchoTest => ActionUse::Drop,
         _ => ActionUse::Shared,
     }
 }

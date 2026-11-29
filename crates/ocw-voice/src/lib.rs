@@ -20,6 +20,9 @@
 //!   confirmation sounds,
 //! - [`echo`]: the echo test (an Echo rider plays the own microphone
 //!   back, delayed, from its place on the road),
+//! - [`echo_test`]: the dedicated echo test page (level meter in dBFS,
+//!   peak hold, clip lamp, waveform, voice gate, record and play back,
+//!   the server test's round trip; spec 7.1.14),
 //! - [`audience`]: *Who hears me* and *Voice room* (spec §7.1.3, §7.1.7
 //!   Q8) and the game server's answer, whose voice may reach whom,
 //! - [`riders`]: the rider's volume, Block and selection for single other riders,
@@ -46,6 +49,7 @@ pub mod backend;
 pub mod controller;
 pub mod device;
 pub mod echo;
+pub mod echo_test;
 pub mod hotkeys;
 pub mod join;
 #[cfg(feature = "livekit")]

@@ -149,6 +149,7 @@ mod tests {
             VoiceBlocked,
             VoiceSelect,
             AudioVoice,
+            EchoTest,
             TimeMachine,
             WeatherPresets,
             WeatherCustom,
@@ -220,10 +221,10 @@ mod tests {
                 | Bike(_) | WorldHome | Worlds | World(_) | WorldRoutes(_) | WorldParts(_)
                 | WorldInfo | WorldSun | WorldSources | WorldSource(_) | Weather | Routes
                 | Rides | GpxImport | Workouts | Voice | VoiceDevices | VoiceParticipants
-                | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | TimeMachine
-                | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal | RidingAids
-                | Folders | Graphics | ViewDistance | WorldDetail | Photographer | Vr
-                | RiderList | UnicornControls | Bindings | BindGroup(_) | BindReset
+                | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | EchoTest
+                | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal
+                | RidingAids | Folders | Graphics | ViewDistance | WorldDetail | Photographer
+                | Vr | RiderList | UnicornControls | Bindings | BindGroup(_) | BindReset
                 | Accessibility | Hud | History | HistoryRides | HistoryRide(_)
                 | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks | HistoryMonths
                 | HistoryBests | HistoryWaiting | StravaWaiting | EventRules | Account
@@ -438,9 +439,11 @@ mod tests {
                 }),
                 chart,
                 emphasis: Vec::new(),
-                wide: false,
+                // The echo test page: wide, with its meters (spec 7.1.14).
+                wide: page == Page::Sub(settings_pages::Page::EchoTest),
                 calendar: calendar.map(|c| c.0),
                 side: matches!(page, Page::Sub(p) if ocw_client::menu::character::is_editor_page(p)),
+                scope: page == Page::Sub(settings_pages::Page::EchoTest),
             });
         }
         assert!(

@@ -185,6 +185,11 @@ struct Echo {
     sent: Option<EchoParams>,
     placed: Option<(f32, f32)>,
     status: Option<EchoStatus>,
+    /// The echo test page's server test wants the Echo bot's voice
+    /// copied (spec 7.1.14) …
+    tap: bool,
+    /// … and the participant the backend copies now.
+    tap_sent: Option<String>,
 }
 
 /// A participant of the voice room.
@@ -684,6 +689,7 @@ impl VoiceController {
             self.apply_subscribers();
         }
         self.drive_echo(peers);
+        self.drive_tap();
         request
     }
 
@@ -719,6 +725,52 @@ impl VoiceController {
 
     pub fn echo_status(&self) -> EchoStatus {
         self.echo.status.clone().unwrap_or(EchoStatus::Off)
+    }
+
+    /// The echo test page's server test (spec 7.1.14): copy the voice
+    /// the Echo bot (the server's echo participant, in the call as the
+    /// Echo rider) sends back, for [`Self::take_echo_tap`].
+    /// The call is joined for it even alone (the Echo bot is someone to
+    /// talk to).
+    pub fn set_echo_tap(&mut self, on: bool) {
+        self.echo.tap = on;
+        self.facts.echo_test = on;
+        self.drive_tap();
+    }
+
+    /// The call's participant that is the Echo rider (the Echo bot), if
+    /// it is in the call.
+    pub fn echo_bot_identity(&self) -> Option<String> {
+        let id = ocw_protocol::voice_identity(self.echo.rider?);
+        self.participants.contains_key(&id).then_some(id)
+    }
+
+    /// What the Echo bot sent back since the last call (mono) and its rate.
+    pub fn take_echo_tap(&mut self) -> (Vec<f32>, u32) {
+        if self.echo.tap_sent.is_none() {
+            return (Vec::new(), crate::mix::VOICE_RATE);
+        }
+        self.backend.take_tap()
+    }
+
+    /// Dev: made-up microphone samples for the call (48 kHz mono; the echo
+    /// test page's made-up microphone during its server test).
+    pub fn push_test_microphone(&mut self, samples: &[f32]) {
+        if self.echo.tap && !samples.is_empty() {
+            self.backend.push_test_microphone(samples);
+        }
+    }
+
+    fn drive_tap(&mut self) {
+        let want = if self.echo.tap {
+            self.echo_bot_identity()
+        } else {
+            None
+        };
+        if want != self.echo.tap_sent {
+            self.backend.set_tap(want.clone());
+            self.echo.tap_sent = want;
+        }
     }
 
     /// The microphone and echo levels the backend measured.
@@ -1206,6 +1258,12 @@ mod tests {
         }
         fn poll(&mut self) -> Vec<BackendEvent> {
             std::mem::take(&mut self.0.lock().unwrap().events)
+        }
+        fn set_tap(&mut self, identity: Option<String>) {
+            self.0.lock().unwrap().set_tap(identity);
+        }
+        fn take_tap(&mut self) -> (Vec<f32>, u32) {
+            self.0.lock().unwrap().take_tap()
         }
     }
 
@@ -2073,5 +2131,39 @@ mod tests {
         // The switches still work (and are remembered).
         assert!(c.set_mic(Switch::Toggle).is_some());
         assert!(c.mute().mic_muted);
+    }
+
+    #[test]
+    fn the_echo_test_page_taps_the_echo_bot_only() {
+        let (mut c, b) = connected();
+        // Wanted, but no Echo rider in the call: nothing tapped.
+        c.set_echo_tap(true);
+        assert_eq!(b.0.lock().unwrap().tap, None);
+        assert_eq!(c.echo_bot_identity(), None);
+        // The Echo rider is rider 3 (the echo participant joined as it).
+        c.set_echo_rider(Some(RiderId(3)));
+        c.update(1.0, &[]);
+        assert_eq!(b.0.lock().unwrap().tap.as_deref(), Some("rider-3"));
+        assert_eq!(c.echo_bot_identity().as_deref(), Some("rider-3"));
+        b.0.lock().unwrap().tapped = vec![0.25; 480];
+        let (got, rate) = c.take_echo_tap();
+        assert_eq!((got.len(), rate), (480, 48_000));
+        assert!(c.take_echo_tap().0.is_empty(), "taken once");
+        // It leaves the call: the tap stops.
+        b.push(BackendEvent::ParticipantLeft {
+            identity: "rider-3".into(),
+        });
+        c.update(2.0, &[]);
+        assert_eq!(b.0.lock().unwrap().tap, None);
+        // Off: no tap even with the bot back.
+        b.push(BackendEvent::ParticipantJoined {
+            identity: "rider-3".into(),
+            name: "Echo".into(),
+        });
+        c.set_echo_tap(false);
+        c.update(3.0, &[]);
+        assert_eq!(b.0.lock().unwrap().tap, None);
+        b.0.lock().unwrap().tapped = vec![0.25; 480];
+        assert!(c.take_echo_tap().0.is_empty(), "nothing while off");
     }
 }

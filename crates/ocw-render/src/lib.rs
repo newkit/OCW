@@ -17,6 +17,7 @@ pub mod damage_hud;
 pub mod damage_icon;
 pub mod damage_look;
 pub mod drone_camera;
+pub mod echo_scope;
 pub mod event_hud;
 pub mod far_terrain;
 pub mod flight_world;
