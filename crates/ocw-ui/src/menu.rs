@@ -170,15 +170,24 @@ impl Plugin for MenuPlugin {
                                 "devices",
                                 "device",
                                 "traffic",
+                                "hr",
+                                "hr-scan",
+                                "hr-sensor",
                             ])
                             .default_value("toggle"),
                     )
                     .arg(
                         Arg::new("n")
                             .value_parser(clap::value_parser!(usize))
-                            .help("ride: the training history's ride (1 = the newest); device: the Devices list's device (1 = the first)"),
+                            .help("ride: the training history's ride (1 = the newest); device: the Devices list's device (1 = the first); hr-sensor: the heart-rate sensor of the Discover list (1 = the first)"),
                     ),
                 |world, m| {
+                    // `menu hr-sensor N`: the N-th heart-rate sensor's index
+                    // in the Devices list.
+                    let hr_n = m.get_one::<usize>("n").copied().unwrap_or(1).max(1) - 1;
+                    let hr_at = world.get_resource::<DevicesMenu>().and_then(|d| {
+                        ocw_client::menu::heart_rate::sensors(&d.0).get(hr_n).copied()
+                    });
                     let mut state = world.resource_mut::<MenuState>();
                     let open = state.menu.is_open();
                     let action = match m.get_one::<String>("action").map(String::as_str) {
@@ -218,6 +227,13 @@ impl Plugin for MenuPlugin {
                         )),
                         // Settings → Traffic (spec 14 Phase 18; scenes).
                         Some("traffic") => Action::OpenSub(sub::Page::Traffic),
+                        // Settings → Heart-rate sensor, its Discover list
+                        // and a found sensor (spec 3.4.2; scenes, tests).
+                        Some("hr") => Action::OpenSub(sub::Page::HeartRate),
+                        Some("hr-scan") => Action::OpenSub(sub::Page::HeartRateScan),
+                        Some("hr-sensor") => Action::OpenSub(sub::Page::HeartRateSensor(
+                            hr_at.ok_or_else(|| format!("no heart-rate sensor {}", hr_n + 1))?,
+                        )),
                         _ if open => Action::Close,
                         _ => Action::Open,
                     };
@@ -353,15 +369,7 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         let empty = VoiceMenuInfo::default();
         let info = world.get_resource::<VoiceMenu>().map_or(&empty, |v| &v.0);
         ocw_client::menu::voice::rows(page, s, info)
-    } else if matches!(
-        page,
-        sub::Page::Devices
-            | sub::Page::Device(_)
-            | sub::Page::Bridge
-            | sub::Page::Ant
-            | sub::Page::AntDriver
-            | sub::Page::AntAccess
-    ) {
+    } else if page.is_devices_page() {
         let empty = DevicesMenu::default();
         let info = world.get_resource::<DevicesMenu>().unwrap_or(&empty);
         ocw_client::menu::devices::rows(page, info)
@@ -708,18 +716,7 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             (Page::Sub(p), _, _) if history.is_some() => {
                 ocw_client::menu::history::status(p, history.as_ref().expect("some"))
             }
-            (
-                Page::Sub(
-                    p @ (sub::Page::Devices
-                    | sub::Page::Device(_)
-                    | sub::Page::Bridge
-                    | sub::Page::Ant
-                    | sub::Page::AntDriver
-                    | sub::Page::AntAccess),
-                ),
-                _,
-                _,
-            ) => world
+            (Page::Sub(p), _, _) if p.is_devices_page() => world
                 .get_resource::<DevicesMenu>()
                 .map(|d| ocw_client::menu::devices::status(p, d))
                 .unwrap_or_default(),
@@ -1236,8 +1233,8 @@ mod tests {
                 "Controls, input mapping",
                 "Trainer",
                 "Audio, voice",
-                "Display",
-                "Traffic",
+                "Display, traffic",
+                "Heart-rate sensor",
                 "Back"
             ]
         );

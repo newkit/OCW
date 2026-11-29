@@ -6,7 +6,7 @@
 //! renderer (`ocw-render`) draws.
 
 use bevy::prelude::*;
-use clap::{Arg, Command, value_parser};
+use clap::{Arg, ArgAction, Command, value_parser};
 use ocw_client::client::Notice;
 use ocw_client::input::{KeyThrottle, LINE_KEY_RATE_MPS, ThrottleKeys, lean_ramp, steer_direction};
 use ocw_protocol::v1::{self, client_message::Msg as C};
@@ -426,6 +426,7 @@ fn devices(
         if !*loaded {
             // The first frame of the ride: this origin's devices.
             s.devices.remembered = crate::browser_devices::load_remembered();
+            s.devices.hr = crate::browser_devices::load_hr();
         }
         s.devices.bluetooth = crate::browser_devices::bluetooth();
         let (pending, lines) = crate::browser_devices::take_pending();
@@ -466,6 +467,10 @@ fn devices(
     // Remembered once connected (spec §3.2.1 *Devices*): saved then.
     if std::mem::take(&mut s.devices.remembered_changed) {
         persist(s);
+    }
+    // The paired heart-rate sensor (spec 3.4.2): saved when it changes.
+    if std::mem::take(&mut s.devices.hr_changed) {
+        persist_hr(s);
     }
     if let Some(mut menu) = menu {
         let info = s.devices.menu_info();
@@ -535,6 +540,38 @@ fn persist(s: &WebSession) {
     crate::browser_devices::save_remembered(&s.devices.remembered);
     #[cfg(not(target_arch = "wasm32"))]
     let _ = s;
+}
+
+/// Saves the paired heart-rate sensor (the page's `localStorage`).
+fn persist_hr(s: &WebSession) {
+    #[cfg(target_arch = "wasm32")]
+    crate::browser_devices::save_hr(&s.devices.hr);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = s;
+}
+
+/// `hr.pair <id|bluetooth>` (spec 3.4.2): the browser's chooser for a
+/// Bluetooth strap (the key press or tap is its user gesture; the strap
+/// chosen becomes the paired one), an ANT+ strap through the page's stick
+/// by id, or a running strap by id.
+pub fn pair_hr(s: &mut WebSession, which: &str) -> Result<String, String> {
+    let running = s.devices.devices.iter().any(|d| d.id == which);
+    if running {
+        return s.devices.pair_hr(which);
+    }
+    if ocw_devices::ant::AntDeviceId::is_ant(which) {
+        crate::ant::connect(&mut s.devices, which)?;
+        return s.devices.pair_hr(which);
+    }
+    // `bluetooth`, or a remembered strap the browser reaches only through
+    // its chooser.
+    if s.devices.bluetooth == Bluetooth::Missing {
+        return Err(crate::devices::NO_WEB_BLUETOOTH.into());
+    }
+    s.devices.pair_next_strap = true;
+    connect_device(ocw_devices::ble::web::DeviceKind::HeartRate).inspect_err(|_| {
+        s.devices.pair_next_strap = false;
+    })
 }
 
 /// Before a streamed world is loaded there is no ride yet.
@@ -647,6 +684,88 @@ fn register_commands(app: &mut App) {
             let kind = ocw_devices::ble::web::DeviceKind::parse(kind)
                 .ok_or_else(|| format!("unknown device kind {kind} (trainer, power, hr, or an ant: id)"))?;
             connect_device(kind)
+        },
+    ))
+    // Settings → Heart-rate sensor (spec 3.4.2).
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hr.scan")
+            .about("Discover heart-rate sensors: the ANT+ search through the page's stick (WebUSB); Bluetooth straps are in the browser's list (hr.pair bluetooth)")
+            .arg(
+                Arg::new("stop")
+                    .long("stop")
+                    .action(ArgAction::SetTrue)
+                    .help("Stop the search"),
+            ),
+        |world, m| {
+            let now = world.resource::<Time>().elapsed_secs_f64();
+            let stop = m.get_flag("stop");
+            let s = session_mut(world)?;
+            let info = s.devices.menu_info();
+            let bluetooth = match &info.hr.bluetooth {
+                Some(why) => format!("Bluetooth: {why}"),
+                None => "Bluetooth: Choose a Bluetooth strap opens the browser's list".into(),
+            };
+            match ocw_client::menu::heart_rate::ant_problem(&info) {
+                None => crate::ant::scan(&mut s.devices, now, stop).map(|l| format!("{l}; {bluetooth}")),
+                Some(r) if !stop => Ok(format!(
+                    "{}: {}; {bluetooth}",
+                    r.label,
+                    r.value.unwrap_or_default()
+                )),
+                Some(_) => Err("no ANT+ search is running".into()),
+            }
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hr.pair")
+            .about("Pair the heart-rate sensor: bluetooth (the browser's list), an ANT+ strap's ant: id, or a connected strap's id; it is kept in this browser and its heart rate is used")
+            .arg(Arg::new("sensor").required(true)),
+        |world, m| {
+            let which = m.get_one::<String>("sensor").expect("required").clone();
+            pair_hr(session_mut(world)?, &which)
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hr.forget").about("Forget the paired heart-rate sensor (it disconnects)"),
+        |world, _| {
+            let s = session_mut(world)?;
+            let line = s.devices.forget_hr()?;
+            persist(s);
+            Ok(line)
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hr.reconnect")
+            .about("Reconnect the paired heart-rate sensor at the start: on (default) or off")
+            .arg(Arg::new("on").required(true).value_parser(["on", "off"])),
+        |world, m| {
+            let on = m.get_one::<String>("on").expect("required") == "on";
+            Ok(session_mut(world)?.devices.set_hr_reconnect(on))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hr.status").about("The paired heart-rate sensor and where the heart rate comes from"),
+        |world, _| {
+            use ocw_client::menu::heart_rate as hr;
+            let info = session_mut(world)?.devices.menu_info();
+            Ok(match hr::paired(&info) {
+                Some((_, e)) => format!(
+                    "paired: {} ({}), {}; heart rate from: {}",
+                    e.name,
+                    hr::transport(e),
+                    hr::state(e, info.hr.live(&e.id)).text(),
+                    info.hr.source.as_deref().unwrap_or("none")
+                ),
+                None => format!(
+                    "no heart-rate sensor paired; heart rate from: {}",
+                    info.hr.source.as_deref().unwrap_or("none")
+                ),
+            })
         },
     ))
     .console_command(ConsoleCommand::new(

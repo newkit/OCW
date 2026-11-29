@@ -9,7 +9,8 @@
 //!   console line), [`weather`] the weather machine, [`time`] the time
 //!   machine, [`voice`] the voice pages, [`trust`] the trust dialog and
 //!   the trusted keys (spec §4.7 *User keys*), [`devices`] Settings →
-//!   Trainer → Devices (scan, connect, forget), [`start`] the desktop's
+//!   Trainer → Devices (scan, connect, forget), [`heart_rate`] Settings →
+//!   Heart-rate sensor (discover, pair, forget), [`start`] the desktop's
 //!   start choice (spec 3.2.4: connect to a server or ride locally),
 //! - [`hint`] and [`status_line`]: the text under and over a page.
 //!
@@ -20,6 +21,7 @@ pub mod calendar;
 pub mod character;
 pub mod controls;
 pub mod devices;
+pub mod heart_rate;
 pub mod history;
 pub mod join;
 pub mod model;

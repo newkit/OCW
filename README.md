@@ -475,6 +475,19 @@ remembers its devices (`localStorage`). Where Chromium keeps the permission
 the chooser. Console: `devices.list`, `devices.connect trainer|power|hr`,
 `devices.forget <name|all>`.
 
+**A heart-rate sensor in the browser** (Settings → **Heart-rate sensor**,
+spec 3.4.2): *Discover sensors* → **Choose a Bluetooth strap** opens the
+browser's Bluetooth list (the key press or tap is the gesture Web Bluetooth
+needs); the strap you pick is paired, its heart rate shows on the page and
+the site keeps it (`localStorage` `ocw.hr`). With an ANT+ stick added
+(below), the same page runs the **ANT+ search** next to it and lists the
+ANT+ straps with their device number and heart rate; *Pair this sensor*
+pairs one. Safari, every browser on iOS (WebKit) and Firefox have neither
+Web Bluetooth nor WebUSB: the page says so ("Bluetooth: none in Safari,
+iOS, Firefox", "no WebUSB here: Chrome, Edge") instead of hiding the rows.
+Console: `hr.pair bluetooth|ID`, `hr.scan`, `hr.forget`, `hr.reconnect
+on|off`, `hr.status`.
+
 **ANT+ sensors in the browser (WebUSB, spec 14 Phase 17 A5):** in Chrome,
 Edge and the other Chromium browsers on the desktop and on Android, an
 **ANT USB stick** (ANT USB-m `0fcf:1009`, ANT USB2 `0fcf:1008`, and the
@@ -2469,6 +2482,36 @@ package is installed only when all its files match the manifest.
   the browser's own list, remembered in the page's `localStorage`.
   `scripts/test-devices-menu.sh [shot|shot-wayland] DIR` walks this page
   headless with the real Bluetooth stack (own config dir; screenshots in DIR).
+- **Pairing a heart-rate sensor (ANT+ or Bluetooth)** – Esc → *Settings* →
+  **Heart-rate sensor** (spec 3.4.2; console `menu hr`):
+  1. **Discover sensors** searches **ANT+ and Bluetooth at the same time**
+     for 10 s (`hr.scan`). Wear the strap and wet its electrodes so it
+     wakes up. Each strap appears as it is found, with its transport: an
+     ANT+ strap with its **device number** and already its heart rate
+     ("ANT+ 23456, 72 bpm" – ANT+ has no signal strength to show), a
+     Bluetooth strap with its signal ("Bluetooth -58 dBm"; its heart rate
+     shows once paired). *Stop the scan* ends it early, *Scan again* runs it
+     once more. If ANT+ cannot search, the list says why: *network key
+     needed* (opens *Devices → ANT+*; see **The ANT+ network key – how to
+     add it** below), *no USB stick*; the *Bluetooth* row says when there is
+     no adapter.
+  2. Choose a strap → **Pair this sensor** (`hr.pair ID`): it connects, the
+     page shows its state (*connected*, *searching ...*, *lost*; *no signal:
+     wear it, wet the strap* after 15 s without a heart rate), battery and
+     live heart rate ("142 bpm, 1 s ago") so you can check it is yours, and
+     it is kept in `ocw.toml [devices] heart_rate` – the next start
+     reconnects it by itself.
+  3. **Reconnect at start** (`hr.reconnect on|off`, `[devices]
+     hr_reconnect`) turns that off; **Forget sensor** (`hr.forget`)
+     disconnects and forgets it; **Pair a different sensor** scans again.
+  One heart-rate sensor at a time: pairing another forgets the first.
+  **The paired sensor's heart rate wins** over a trainer's or a watch's –
+  also while it is lost (the HUD then shows no heart rate rather than the
+  trainer's). With no sensor paired, the first device that sends a heart
+  rate is used. `hr.status` prints the paired sensor and where the heart
+  rate comes from. The Settings page's Display item reads *Display,
+  traffic* now: Traffic is a row of the Display page (`menu traffic`), and
+  Night brightness is under *Display → Graphics → World detail*.
 - **ANT+ heart-rate straps, power meters and speed / cadence sensors**
   (desktop; spec 3.4.1, 14 Phase 17) through an **ANT USB stick** (ANT USB-m `0fcf:1009`, ANT USB2
   `0fcf:1008`, and the clones with these ids). The same *Scan for devices*

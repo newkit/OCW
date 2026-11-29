@@ -334,6 +334,9 @@ pub struct AntInfo {
     pub state: String,
     /// The ANT+ network key is entered.
     pub key_set: bool,
+    /// A stick is plugged in (`StickStatus::stick`; the Heart-rate sensor
+    /// page says when there is none).
+    pub stick: bool,
     /// While the key is typed: the field as shown (masked, with the
     /// cursor and the count of digits).
     pub typing: Option<String>,
@@ -415,6 +418,9 @@ pub struct DevicesInfo {
     pub bridge: Option<BridgeInfo>,
     /// ANT+ (`None`: the app has none, the browser).
     pub ant: Option<AntInfo>,
+    /// Settings → Heart-rate sensor (`menu::heart_rate`): the paired sensor,
+    /// the live heart rates, Bluetooth here.
+    pub hr: super::heart_rate::HrInfo,
 }
 
 /// Messages a Devices page shows (the newest).
@@ -461,6 +467,9 @@ pub fn rows(page: Page, info: &DevicesInfo) -> Vec<Row> {
         Page::Ant => info.ant.as_ref().map(ant_rows).unwrap_or_default(),
         Page::AntDriver => info.ant.as_ref().map(driver_rows).unwrap_or_default(),
         Page::AntAccess => info.ant.as_ref().map(access_rows).unwrap_or_default(),
+        Page::HeartRate | Page::HeartRateScan | Page::HeartRateSensor(_) => {
+            super::heart_rate::rows(page, info)
+        }
         _ => Vec::new(),
     }
 }
@@ -777,6 +786,28 @@ fn device_rows(e: &Entry, info: &DevicesInfo) -> Vec<Row> {
         r.value = Some(if used { "yes" } else { "no" }.into());
         out.push(r);
     }
+    // Settings → Heart-rate sensor: pair this strap there (one sensor at a
+    // time), or open its page once it is the paired one.
+    if e.role == Role::HeartRate {
+        if info.hr.paired.as_deref() == Some(e.id.as_str()) {
+            out.push(open_row(
+                "Heart-rate sensor",
+                Some("paired".into()),
+                Page::HeartRate,
+            ));
+        } else if !matches!(info.scan, Scan::Chooser(_)) || e.is_ant() || e.link.running() {
+            out.push(Row {
+                label: "Pair as heart-rate sensor".into(),
+                value: None,
+                left: None,
+                right: None,
+                confirm: Some(Activate::RunOpen(
+                    format!("hr.pair {}", e.id),
+                    Page::HeartRate,
+                )),
+            });
+        }
+    }
     // Two cadence sources: the same rule.
     if let Some(used) = e.cadence {
         let mut r = Row::action("Use for cadence", format!("devices.cadence {}", e.id));
@@ -832,6 +863,9 @@ fn device_rows(e: &Entry, info: &DevicesInfo) -> Vec<Row> {
 /// message, else where the devices are remembered (a page of seven rows
 /// has no room for more text).
 pub fn status(page: Page, info: &DevicesInfo) -> String {
+    if page.is_heart_rate_page() {
+        return super::heart_rate::status(page, info);
+    }
     if let Scan::Scanning { left_s } = info.scan {
         return format!("Scanning ... {left_s} s left, {} found", info.entries.len());
     }

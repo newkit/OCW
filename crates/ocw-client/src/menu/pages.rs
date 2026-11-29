@@ -226,6 +226,15 @@ pub enum Page {
     /// Devices -> ANT+ -> Install access for the ANT stick (Linux, when
     /// opening fails for permission; 14 Phase 17 Q8 (b)): the udev rule.
     AntAccess,
+    /// Settings → Heart-rate sensor (spec 3.4.2; rows from
+    /// `menu::heart_rate`): the paired sensor, its state and heart rate,
+    /// Pair a different sensor, Reconnect at start, Forget sensor.
+    HeartRate,
+    /// Heart-rate sensor → Discover: ANT+ and Bluetooth at once, the
+    /// sensors found.
+    HeartRateScan,
+    /// One found sensor (index into the Devices list): pair it.
+    HeartRateSensor(usize),
     /// Ride → Join (spec §3.2.1; rows from `menu::join`): the link and
     /// fingerprint fields, Paste, Join, the recent servers.
     Join,
@@ -347,6 +356,9 @@ impl Page {
             Self::Device(_) => "Device",
             Self::Bridge => "Sensor bridge",
             Self::Ant => "ANT+",
+            Self::HeartRate => "Heart-rate sensor",
+            Self::HeartRateScan => "Discover heart-rate sensors",
+            Self::HeartRateSensor(_) => "Heart-rate sensor found",
             Self::AntDriver => "ANT stick driver",
             Self::AntAccess => "ANT stick access",
             Self::Join => "Join a ride",
@@ -448,6 +460,28 @@ impl Page {
         !(self == Self::Start && platform == super::model::Platform::Browser)
     }
 
+    /// Settings → Heart-rate sensor and its pages (`menu::heart_rate`).
+    pub fn is_heart_rate_page(self) -> bool {
+        matches!(
+            self,
+            Self::HeartRate | Self::HeartRateScan | Self::HeartRateSensor(_)
+        )
+    }
+
+    /// The pages whose rows come from the app's devices (`menu::devices`,
+    /// `menu::heart_rate`).
+    pub fn is_devices_page(self) -> bool {
+        matches!(
+            self,
+            Self::Devices
+                | Self::Device(_)
+                | Self::Bridge
+                | Self::Ant
+                | Self::AntDriver
+                | Self::AntAccess
+        ) || self.is_heart_rate_page()
+    }
+
     /// The voice pages (rows from `voice::page`).
     pub fn is_voice_page(self) -> bool {
         matches!(
@@ -490,12 +524,15 @@ impl Page {
             Self::Devices => Some(Self::Trainer),
             Self::Device(_) | Self::Bridge | Self::Ant => Some(Self::Devices),
             Self::AntDriver | Self::AntAccess => Some(Self::Ant),
+            Self::HeartRateScan => Some(Self::HeartRate),
+            Self::HeartRateSensor(_) => Some(Self::HeartRateScan),
             Self::HostRoute => Some(Self::HostWorld),
             Self::HostTime => Some(Self::HostRoute),
             Self::HostWeather => Some(Self::HostTime),
             Self::HostOptions => Some(Self::HostWeather),
             Self::HostSummary => Some(Self::HostOptions),
             Self::TrafficMore => Some(Self::Traffic),
+            Self::Traffic => Some(Self::Display),
             _ => None,
         }
     }
@@ -661,6 +698,9 @@ impl Page {
             Self::Device(_) => &[super::devices::DEVICE_NOTE],
             Self::Bridge => &[super::devices::BRIDGE_NOTE],
             Self::Ant => &[super::devices::ANT_NOTE],
+            Self::HeartRate => &[super::heart_rate::NOTE],
+            Self::HeartRateScan => &[super::heart_rate::SCAN_NOTE],
+            Self::HeartRateSensor(_) => &[super::heart_rate::SENSOR_NOTE],
             Self::AntDriver => &[super::devices::ANT_DRIVER_NOTE],
             Self::AntAccess => &[super::devices::ANT_ACCESS_NOTE],
             Self::Join => &[
@@ -1456,7 +1496,10 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::Bridge
         | Page::Ant
         | Page::AntDriver
-        | Page::AntAccess => Vec::new(),
+        | Page::AntAccess
+        | Page::HeartRate
+        | Page::HeartRateScan
+        | Page::HeartRateSensor(_) => Vec::new(),
         // From the join state (`menu::join`) and the host wizard (`host`).
         Page::Join
         | Page::HostWorld
@@ -1532,7 +1575,18 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             open_row("HUD", Some(hud_summary(settings)), Page::Hud),
             setting_row(settings, "display.units", "Units"),
             setting_row(settings, "display.camera", "Camera"),
-            setting_row(settings, "display.night_brightness", "Night brightness (%)"),
+            // Traffic (spec 14 Phase 18; Settings' item went to the
+            // heart-rate sensor, spec 3.4.2): Night brightness moved to
+            // Graphics → World detail (the ten-foot rule: six rows).
+            open_row(
+                "Traffic",
+                Some(
+                    settings
+                        .get("traffic.enabled")
+                        .map_or_else(|_| "-".into(), |v| v.to_string()),
+                ),
+                Page::Traffic,
+            ),
             // M9 (the FPS counter moved to Graphics: six rows).
             open_row(
                 "Accessibility",
@@ -1590,6 +1644,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         Page::WorldDetail => vec![
             setting_row(settings, "display.sky", "Sky"),
             setting_row(settings, "display.ground_detail", "Ground detail"),
+            setting_row(settings, "display.night_brightness", "Night brightness (%)"),
         ],
         Page::Riders => {
             let mut out: Vec<Row> = riders

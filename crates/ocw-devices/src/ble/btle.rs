@@ -64,6 +64,7 @@ async fn describe(p: &Peripheral) -> Option<FoundDevice> {
         name: props.local_name.or(props.advertisement_name),
         profiles,
         rssi: props.rssi,
+        heart_rate: None,
     })
 }
 

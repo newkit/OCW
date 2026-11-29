@@ -21,6 +21,15 @@ needs the user gesture).
   devices + this origin's memory); a browser without Web Bluetooth
   (`#nobt`): virtual power and the message.
 
+--mode hr (`make test-web-hr`): Settings -> Heart-rate sensor (spec 3.4.2)
+  with the same fake: the page unpaired (Discover, ANT+ / Bluetooth rows),
+  Discover -> *Choose a Bluetooth strap* by Enter (the key press is the
+  chooser's user gesture), the strap paired and kept (`ocw.hr`), its heart
+  rate on the page and winning over the fake trainer's, the page on a phone
+  in portrait, *Reconnect at start* off and on, a reload (the paired strap
+  reconnects), *Forget sensor*, and without Web Bluetooth (`#nobt`) the
+  page saying why.
+
 --mode emulation: Chromium's own Web Bluetooth stack with a simulated
   peripheral (DevTools `BluetoothEmulation`; the chooser answered with
   `DeviceAccess.selectPrompt`): a KICKR-like device (Cycling Power + Wahoo's
@@ -295,6 +304,156 @@ def fake_mode(r, url):
     r.shot("nobt")
 
 
+def hr_mode(r, url):
+    """Settings -> Heart-rate sensor in the browser (spec 3.4.2)."""
+    from web_ui_test import KEYS
+
+    def key(name, times=1):
+        code, vk, text = KEYS[name]
+        for _ in range(times):
+            down = {"type": "keyDown", "key": name, "code": code,
+                    "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+            if text:
+                down["text"] = text
+            r.cdp.call("Input.dispatchKeyEvent", down)
+            r.pump(0.12)
+            r.cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": name, "code": code,
+                                                  "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk})
+            r.pump(0.12)
+
+    def menu():
+        raw = r.cdp.eval("window.ocw && window.ocw.menu ? window.ocw.menu() : ''")
+        try:
+            return json.loads(raw) if raw else {}
+        except ValueError:
+            return {}
+
+    def wait_menu(pred, timeout=5.0):
+        end = time.time() + timeout
+        m = menu()
+        while time.time() < end and not pred(m):
+            r.pump(0.1)
+            m = menu()
+        return m
+
+    def focus(prefix):
+        m = menu()
+        items = m.get("items", [])
+        at = next((i for i, it in enumerate(items) if it.startswith(prefix)), None)
+        if at is None:
+            return False
+        key("ArrowDown", (at - m.get("focused", 0)) % len(items))
+        return True
+
+    def items():
+        return menu().get("items", [])
+
+    with open(os.path.join(HERE, "web-ble-fake.js")) as f:
+        r.cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": f.read()})
+    if not r.navigate(url):
+        return r.check("the ride starts", False)
+    r.console("time noon")
+    # The trainer first: its heart rate must not win over the strap's.
+    r.click('button[data-kind="trainer"]')
+    r.wait("the trainer", lambda j: j["devices"] and j["devices"][0]["state"] == "connected", 15)
+
+    # Esc -> Settings: the Heart-rate sensor item.
+    key("Escape")
+    m = wait_menu(lambda m: m.get("items"))
+    focus("Settings")
+    key("Enter")
+    m = wait_menu(lambda m: m.get("title") == "Settings")
+    r.check("Settings has the Heart-rate sensor item", "Heart-rate sensor" in m.get("items", [])
+            and "Display, traffic" in m.get("items", []), json.dumps(m.get("items")))
+    focus("Heart-rate sensor")
+    r.pump(0.4)
+    r.shot("hr-settings")
+    key("Enter")
+    m = wait_menu(lambda m: m.get("title") == "Heart-rate sensor")
+    its = m.get("items", [])
+    r.check("the page unpaired: Discover, ANT+, Bluetooth, Heart rate now",
+            any(i.startswith("Discover sensors") for i in its) and any(i.startswith("ANT+") for i in its)
+            and any(i.startswith("Bluetooth") for i in its), json.dumps(its))
+    r.shot("hr-unpaired")
+
+    # Discover -> Choose a Bluetooth strap (Enter: the user gesture).
+    key("Enter")
+    m = wait_menu(lambda m: m.get("title") == "Discover heart-rate sensors")
+    r.check("Discover lists the chooser row", any(i.startswith("Choose a Bluetooth strap") for i in items()),
+            json.dumps(items()))
+    r.shot("hr-discover")
+    focus("Choose a Bluetooth strap")
+    key("Enter")
+    j = r.wait("the paired strap", lambda j: j.get("hr_paired")
+               and any(d["as"] == "hr" and d["heart_rate_bpm"] == 142 for d in j["devices"]), 15)
+    r.check("the strap from the chooser is paired and sends", j is not None,
+            json.dumps(j and {"paired": j.get("hr_paired"), "devices": j["devices"]}))
+    act = r.cdp.eval("window.__ocwFakeBle.log.filter(l => l.includes('requestDevice -> hr')).join('; ')")
+    r.check("the chooser opened in the key press's gesture", "user activation: true" in (act or ""), act)
+    kept = r.cdp.eval("localStorage.getItem('ocw.hr')") or ""
+    r.check("the pairing is kept in this site's storage (ocw.hr)", j and kept.startswith(j.get("hr_paired") or "?"),
+            repr(kept))
+    m = wait_menu(lambda m: m.get("title") == "Heart-rate sensor"
+                  and any("bpm" in i for i in m.get("items", [])), 8)
+    its = m.get("items", [])
+    r.check("the page shows the paired strap's state and heart rate",
+            any("connected" in i for i in its) and any("142 bpm" in i for i in its), json.dumps(its))
+    r.pump(0.5)
+    r.shot("hr-paired")
+
+    # The phone in portrait.
+    r.cdp.call("Emulation.setDeviceMetricsOverride",
+               {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
+    r.pump(2.0)
+    r.shot("hr-paired-phone")
+    r.console("menu hr-scan")
+    r.pump(1.5)
+    r.shot("hr-discover-phone")
+    w, h = r.a.size.split("x")
+    r.cdp.call("Emulation.setDeviceMetricsOverride",
+               {"width": int(w), "height": int(h), "deviceScaleFactor": 1, "mobile": False})
+    r.console("menu hr")
+    r.pump(1.0)
+
+    # Reconnect at start off, then on again.
+    r.console("hr.reconnect off")
+    j = r.wait("reconnect off", lambda j: j.get("hr_reconnect") is False, 5)
+    r.check("Reconnect at start off is kept", j is not None
+            and (r.cdp.eval("localStorage.getItem('ocw.hr')") or "").strip().endswith("0"), "")
+    r.console("hr.reconnect on")
+    r.wait("reconnect on", lambda j: j.get("hr_reconnect") is True, 5)
+
+    # A reload: the paired strap reconnects by itself (no chooser).
+    r.cdp.call("Page.reload", {})
+    r.log("reload")
+    j = r.wait("the strap after the reload", lambda j: j.get("hr_paired")
+               and any(d["as"] == "hr" and d["state"] == "connected" for d in j["devices"]), 40)
+    r.check("the paired strap reconnects after a reload", j is not None,
+            json.dumps(j and [(d["name"], d["state"]) for d in j["devices"]]))
+
+    # Forget sensor.
+    r.console("hr.forget")
+    j = r.wait("forgotten", lambda j: not j.get("hr_paired")
+               and not any(d["as"] == "hr" for d in j["devices"]), 8)
+    r.check("Forget sensor: unpaired, the strap gone", j is not None, json.dumps(j and j["devices"]))
+
+    # Without Web Bluetooth: said, not hidden.
+    if not r.navigate(url.replace("name=Web+BLE", "name=No+Bluetooth") + "#nobt"):
+        return r.check("the ride starts without Web Bluetooth", False)
+    r.wait("no Web Bluetooth", lambda j: j["bluetooth"] == "Missing", 15)
+    r.console("menu hr-scan")
+    m = wait_menu(lambda m: m.get("title") == "Discover heart-rate sensors")
+    its = m.get("items", [])
+    r.check("no Web Bluetooth: the Discover page says why",
+            any(i.startswith("Bluetooth") and "Safari" in i for i in its), json.dumps(its))
+    r.pump(1.0)
+    r.shot("hr-nobt")
+    r.cdp.call("Emulation.setDeviceMetricsOverride",
+               {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
+    r.pump(2.0)
+    r.shot("hr-nobt-phone")
+
+
 def emulation_mode(r, url):
     """Chromium's Web Bluetooth with a simulated KICKR-like peripheral."""
     cdp = r.cdp
@@ -431,7 +590,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dir", default="target/web")
     p.add_argument("--out", default="test-output/web")
-    p.add_argument("--mode", choices=["fake", "emulation", "real"], default="fake")
+    p.add_argument("--mode", choices=["fake", "hr", "emulation", "real"], default="fake")
     p.add_argument("--device", default="KICKR", help="--mode real: a part of the device's name")
     p.add_argument("--seconds", type=float, default=12.0)
     p.add_argument("--chromium", default=None,
@@ -468,7 +627,7 @@ def main():
         "--use-angle=vulkan", "--enable-gpu-rasterization",
     ]
     features = ["Vulkan", "WebGPUService"]
-    if a.mode != "fake":
+    if a.mode not in ("fake", "hr"):
         # Web Bluetooth on Linux, and getDevices() (permission persistence).
         flags.append("--enable-experimental-web-platform-features")
         features.append("WebBluetoothNewPermissionsBackend")
@@ -499,8 +658,8 @@ def main():
             r.cdp.call(m)
         r.cdp.call("Emulation.setDeviceMetricsOverride",
                    {"width": int(w), "height": int(h), "deviceScaleFactor": 1, "mobile": False})
-        {"fake": fake_mode, "emulation": emulation_mode, "real": real_mode}[a.mode](r, url)
-        if a.mode == "fake":
+        {"fake": fake_mode, "hr": hr_mode, "emulation": emulation_mode, "real": real_mode}[a.mode](r, url)
+        if a.mode in ("fake", "hr"):
             r.summary["fake_log"] = json.loads(
                 r.cdp.eval("JSON.stringify(window.__ocwFakeBle ? window.__ocwFakeBle.log : [])") or "[]")
         r.check("no uncaught exceptions", not r.exceptions, "; ".join(r.exceptions[:3]))

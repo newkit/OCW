@@ -53,6 +53,7 @@ use clap::{Arg, ArgAction, Command, value_parser};
 use ocw_client::menu::devices::{
     AntFix, AntInfo, CalibrationInfo, DevicesInfo, Entry, Link, Role, Scan,
 };
+use ocw_client::menu::heart_rate::{HrInfo, HrLive};
 use ocw_devices::ant::{self, AntDeviceId, AntStick, NetworkKey, StickStatus};
 use ocw_devices::ble::{self, BleDevice, FoundDevice};
 use ocw_devices::{
@@ -98,6 +99,102 @@ impl DeviceIo {
             ant: None,
         }
     }
+}
+
+/// A simulated Bluetooth stack (`--ble-sim NAME:RSSI:BPM,…`, spec 3.4.2):
+/// its scan finds these heart-rate straps one after the other, and a
+/// connected one sends its heart rate every second (± 2 bpm) until it is
+/// shut down. For tests and screenshots without touching real devices.
+pub fn simulated_bluetooth(spec: &str) -> Result<DeviceIo, String> {
+    let mut straps = Vec::new();
+    for (i, item) in spec
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .enumerate()
+    {
+        let mut f = item.rsplitn(3, ':');
+        let bpm: f64 = f
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| format!("{item}: NAME:RSSI:BPM"))?;
+        let rssi: i16 = f
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| format!("{item}: NAME:RSSI:BPM"))?;
+        let name = f
+            .next()
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| format!("{item}: no name"))?;
+        let found = FoundDevice {
+            id: format!("sim/dev_00_00_00_00_01_{:02X}", i + 1),
+            name: Some(name.to_owned()),
+            profiles: vec![ble::Profile::HeartRate],
+            rssi: Some(rssi),
+            heart_rate: None,
+        };
+        straps.push((found, bpm));
+    }
+    let straps = Arc::new(straps);
+    let for_scan = straps.clone();
+    Ok(DeviceIo {
+        connect: Box::new(move |id, name| {
+            let bpm = straps
+                .iter()
+                .find(|(f, _)| f.id == id)
+                .map(|(_, b)| *b)
+                .ok_or_else(|| DeviceError::Start(format!("{name}: not in --ble-sim")))?;
+            let (ev_tx, events) = mpsc::channel();
+            let (commands, cmd_rx) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("ocw-ble-sim".into())
+                .spawn(move || {
+                    let start = Instant::now();
+                    std::thread::sleep(Duration::from_millis(600));
+                    let _ = ev_tx.send(DeviceEvent::Connected {
+                        kind: "heart-rate sensor",
+                    });
+                    for n in 0u64.. {
+                        let wobble = [0.0, 1.0, 2.0, 1.0, 0.0, -1.0, -2.0, -1.0][(n % 8) as usize];
+                        let e = DeviceEvent::HeartRate {
+                            bpm: bpm + wobble,
+                            timestamp: start.elapsed(),
+                        };
+                        if ev_tx.send(e).is_err() {
+                            return;
+                        }
+                        match cmd_rx.recv_timeout(Duration::from_secs(1)) {
+                            Ok(DeviceCommand::Shutdown)
+                            | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+                .map_err(|e| DeviceError::Start(e.to_string()))?;
+            Ok(DeviceHandle {
+                name: name.to_owned(),
+                events,
+                commands,
+            })
+        }),
+        scan: Arc::new(move |duration, stop, found| {
+            let start = Instant::now();
+            for (f, _) in for_scan.iter() {
+                std::thread::sleep(Duration::from_millis(700));
+                if stop.load(Ordering::Relaxed) || start.elapsed() >= duration {
+                    return Ok(());
+                }
+                found(f.clone());
+            }
+            while !stop.load(Ordering::Relaxed) && start.elapsed() < duration {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(())
+        }),
+        ant: None,
+    })
 }
 
 /// The ANT stick service for these arguments: the real USB sticks, the
@@ -209,7 +306,17 @@ impl Plugin for DevicesPlugin {
         let ant_key_slot = files.as_ref().map(|f| f.secret("ant"));
         let ant_key = ant_key_slot.as_ref().and_then(load_ant_key);
         if !app.world().contains_resource::<DeviceIo>() {
-            let mut io = DeviceIo::bluetooth();
+            let mut io = match args.ble_sim.as_deref().map(simulated_bluetooth) {
+                Some(Ok(io)) => {
+                    info!("a simulated Bluetooth stack (--ble-sim)");
+                    io
+                }
+                Some(Err(e)) => {
+                    warn!("--ble-sim: {e}");
+                    DeviceIo::bluetooth()
+                }
+                None => DeviceIo::bluetooth(),
+            };
             io.ant = ant_stick(&args, ant_key);
             app.insert_resource(io);
         } else if let Some(stick) = &app.world().resource::<DeviceIo>().ant
@@ -240,9 +347,17 @@ impl Plugin for DevicesPlugin {
             devices.start_virtual();
         } else {
             let io = app.world().resource::<DeviceIo>();
-            for d in devices.known.devices.clone() {
+            // The paired heart-rate sensor waits while *Reconnect at start*
+            // is off (spec 3.4.2).
+            for d in devices.known.at_start() {
                 info!(name = %d.name, id = %d.id, "connecting remembered device");
                 let _ = devices.connect(io, &d.id, &d.name);
+            }
+            // A heart-rate strap (or cadence sensor) alone gives no power:
+            // the virtual trainer rides too. Regression: pairing only a
+            // strap left the next start without any power.
+            if !devices.known.may_give_power() {
+                devices.start_virtual();
             }
         }
         // The rider profile's weight + the bike: the SIM mass (§3.2.1); the
@@ -306,6 +421,12 @@ struct Running {
     /// "done, offset 512") and auto zero, if it has it.
     calibration: Option<String>,
     auto_zero: Option<bool>,
+    /// Its last heart rate and when (the Heart-rate sensor page), its
+    /// battery (%) if it tells, and when it started (the pairing timeout).
+    hr_bpm: Option<f64>,
+    hr_at: Option<Instant>,
+    battery: Option<u8>,
+    started: Instant,
 }
 
 impl Running {
@@ -320,6 +441,10 @@ impl Running {
             wheel_rps: None,
             calibration: None,
             auto_zero: None,
+            hr_bpm: None,
+            hr_at: None,
+            battery: None,
+            started: Instant::now(),
         }
     }
 
@@ -350,6 +475,8 @@ struct Listed {
     name: String,
     role: Role,
     rssi: Option<i16>,
+    /// The scan's heart-rate preview (ANT+ straps broadcast it).
+    preview: Option<u8>,
 }
 
 /// Running device backends and the remembered devices.
@@ -382,6 +509,10 @@ pub struct Devices {
     cad_active: Option<String>,
     /// The wheel's circumference (m) the speed is shown with.
     wheel_m: f64,
+    /// Why the last scan found no Bluetooth (no adapter, off).
+    ble_error: Option<String>,
+    /// A scan ran and ended (the Heart-rate sensor page's *Scan again*).
+    scanned: bool,
 }
 
 /// Whether a device of this id and role can give the cadence: trainers,
@@ -408,6 +539,7 @@ impl Devices {
                     .and_then(Role::parse)
                     .unwrap_or(Role::Trainer),
                 rssi: None,
+                preview: None,
             })
             .collect();
         Self {
@@ -425,6 +557,8 @@ impl Devices {
             wheel_m: 2.105,
             trainer_active: None,
             last_control: Mutex::new(None),
+            ble_error: None,
+            scanned: false,
         }
     }
 
@@ -511,6 +645,7 @@ impl Devices {
                 name: name.to_owned(),
                 role: role.unwrap_or(Role::Trainer),
                 rssi,
+                preview: None,
             }),
         }
     }
@@ -778,6 +913,191 @@ impl Devices {
         Ok(line)
     }
 
+    /// `hr.pair <id|name|n>`: Settings → Heart-rate sensor → Pair (spec
+    /// 3.4.2). The sensor becomes *the* heart-rate sensor: remembered and
+    /// kept as `[devices] heart_rate` at once (the next start reconnects
+    /// it), connected if it is not, and its heart rate wins over a
+    /// trainer's. One sensor at a time: the other heart-rate sensors stop
+    /// and are forgotten.
+    fn pair_hr(&mut self, io: &DeviceIo, which: &str) -> Result<String, String> {
+        let hit = self
+            .listed
+            .iter()
+            .find(|l| l.id == which || l.name.eq_ignore_ascii_case(which))
+            .or_else(|| {
+                // `hr.pair 2`: the second heart-rate sensor of the list.
+                let n = which.parse::<usize>().ok()?;
+                self.listed
+                    .iter()
+                    .filter(|l| l.role == Role::HeartRate)
+                    .nth(n.checked_sub(1)?)
+            })
+            .map(|l| (l.id.clone(), l.name.clone(), l.role));
+        let (id, name, role) = match hit {
+            Some(h) => h,
+            // An ANT+ strap by its id (`ant:120:<number>:1`), found or not.
+            None => match AntDeviceId::parse(which) {
+                Some(d) => (
+                    which.to_owned(),
+                    d.name(),
+                    Role::of(None, &[d.profile.role_profile()]).unwrap_or(Role::Trainer),
+                ),
+                None => return Err(format!("{which} is not in the list (Discover first)")),
+            },
+        };
+        if role != Role::HeartRate {
+            return Err(format!("{name} is not a heart-rate sensor"));
+        }
+        let others: Vec<String> = self
+            .listed
+            .iter()
+            .filter(|l| l.role == Role::HeartRate && l.id != id)
+            .filter(|l| self.is_running(&l.id) || self.known.devices.iter().any(|d| d.id == l.id))
+            .map(|l| l.id.clone())
+            .collect();
+        for o in &others {
+            let _ = self.forget(o);
+        }
+        self.list(&id, &name, Some(Role::HeartRate), None);
+        self.known.remember(KnownDevice {
+            id: id.clone(),
+            name: name.clone(),
+            kind: Some(Role::HeartRate.key().to_owned()),
+            transport: AntDeviceId::is_ant(&id).then(|| "ant".to_owned()),
+        });
+        self.known.heart_rate = Some(id.clone());
+        self.hr_active = Some(id.clone());
+        let kept = match self.save_known() {
+            Ok(()) => format!("kept in {}", self.file_text().unwrap_or_default()),
+            Err(e) => {
+                warn!("{name}: the pairing is not kept: {e}");
+                format!("not kept: {e}")
+            }
+        };
+        if !self.is_running(&id) {
+            self.connect(io, &id, &name)?;
+        }
+        let line = format!("{name} is the heart-rate sensor ({kept}); check its heart rate");
+        self.info.push_message(line.clone());
+        Ok(line)
+    }
+
+    /// `hr.forget`: Forget sensor (disconnects it; no sensor is paired).
+    fn forget_hr(&mut self) -> Result<String, String> {
+        let id = self
+            .known
+            .heart_rate
+            .clone()
+            .ok_or("no heart-rate sensor is paired")?;
+        let name = self
+            .listed
+            .iter()
+            .find(|l| l.id == id)
+            .map_or_else(|| id.clone(), |l| l.name.clone());
+        self.forget(&id)?;
+        self.known.heart_rate = None;
+        self.hr_active = None;
+        let _ = self.save_known();
+        let line = format!("forgot the heart-rate sensor {name}");
+        self.info.push_message(line.clone());
+        Ok(line)
+    }
+
+    /// `hr.reconnect on|off`: *Reconnect at start* of the paired sensor.
+    fn set_hr_reconnect(&mut self, on: bool) -> Result<String, String> {
+        self.known.hr_reconnect = (!on).then_some(false);
+        self.save_known()?;
+        let line = format!(
+            "the heart-rate sensor {} at the start",
+            if on {
+                "reconnects"
+            } else {
+                "does not reconnect"
+            }
+        );
+        self.info.push_message(line.clone());
+        Ok(line)
+    }
+
+    /// The Heart-rate sensor page's part of the model (`running` locked by
+    /// the caller; `source` from [`Self::hr_source`]).
+    fn hr_info(&self, running: &[Running], source: Option<String>) -> HrInfo {
+        let now = Instant::now();
+        let secs = |t: Instant| now.saturating_duration_since(t).as_secs() as u32;
+        let mut live: Vec<HrLive> = running
+            .iter()
+            .filter_map(|r| {
+                Some(HrLive {
+                    id: r.id.clone()?,
+                    bpm: r.hr_bpm.map(|b| b.round() as u16),
+                    seen_s: r.hr_at.map(secs),
+                    battery: r.battery,
+                    waiting_s: r.hr_at.is_none().then(|| secs(r.started)),
+                })
+            })
+            .collect();
+        for l in &self.listed {
+            if let Some(b) = l.preview
+                && !live.iter().any(|x| x.id == l.id)
+            {
+                live.push(HrLive {
+                    id: l.id.clone(),
+                    bpm: Some(u16::from(b)),
+                    ..Default::default()
+                });
+            }
+        }
+        let source = source
+            .filter(|s| running.iter().any(|r| r.id.as_deref() == Some(s)))
+            .map(|s| {
+                self.listed
+                    .iter()
+                    .find(|l| l.id == s)
+                    .map_or(s, |l| l.name.clone())
+            });
+        HrInfo {
+            paired: self.known.heart_rate.clone(),
+            reconnect: self.known.hr_reconnects(),
+            live,
+            source,
+            bluetooth: self.ble_error.clone(),
+            scanned: self.scanned,
+        }
+    }
+
+    /// `hr.status`: the paired sensor and the heart rate, for the console.
+    fn hr_status(&self) -> String {
+        use ocw_client::menu::heart_rate as hr;
+        let info = self.menu_info();
+        let mut lines = vec![match hr::paired(&info) {
+            Some((_, e)) => {
+                let live = info.hr.live(&e.id);
+                format!(
+                    "paired: {} ({}), {}, {}",
+                    e.name,
+                    hr::transport(e),
+                    hr::state(e, live).text(),
+                    live.and_then(|l| l.bpm)
+                        .map_or("no heart rate yet".into(), |b| format!("{b} bpm"))
+                )
+            }
+            None => "no heart-rate sensor paired".into(),
+        }];
+        lines.push(format!(
+            "reconnect at start: {}",
+            if info.hr.reconnect { "on" } else { "off" }
+        ));
+        lines.push(format!(
+            "heart rate from: {}",
+            info.hr.source.as_deref().unwrap_or("none")
+        ));
+        for i in hr::sensors(&info) {
+            let e = &info.entries[i];
+            lines.push(format!("  {}: {} ({})", e.id, e.name, hr::transport(e)));
+        }
+        lines.join("\n")
+    }
+
     /// The device whose cadence is used: the one chosen with *Use for
     /// cadence* while it runs, else the first that sent one.
     fn cadence_source(&self) -> Option<String> {
@@ -923,6 +1243,7 @@ impl Devices {
             .filter(|l| l.role == Role::Cadence && gives_cadence(&l.id, l.role))
             .count();
         let trainer_source = self.trainer_source();
+        let hr_used = self.hr_source();
         let trainers_listed = self
             .listed
             .iter()
@@ -977,6 +1298,7 @@ impl Devices {
             virtual_trainer: running.iter().any(|r| r.id.is_none()),
             bridge: None,
             ant: None,
+            hr: self.hr_info(&running, hr_used),
         }
     }
 }
@@ -998,7 +1320,22 @@ fn poll_devices(
             events.push((i, r.handle.name.clone(), e));
         }
     }
-    // One heart-rate source (spec 14 Phase 17 Q6 (c)): a second strap's
+    // Every device's heart rate and battery for the Heart-rate sensor page
+    // (also the ones not used).
+    let now = Instant::now();
+    for (i, _, e) in &events {
+        let r = &mut devices.running()[*i];
+        match e {
+            DeviceEvent::HeartRate { bpm, .. } if *bpm > 0.0 => {
+                r.hr_bpm = Some(*bpm);
+                r.hr_at = Some(now);
+            }
+            DeviceEvent::Info(info) if info.battery_pct.is_some() => r.battery = info.battery_pct,
+            _ => {}
+        }
+    }
+    // One heart-rate source (spec 14 Phase 17 Q6 (c); spec 3.4.2: the
+    // paired sensor's while it runs): a second strap's or a trainer's
     // heart rate is not mixed in.
     let ids: Vec<Option<String>> = devices.running().iter().map(|r| r.id.clone()).collect();
     events.retain(|(i, _, e)| {
@@ -1226,6 +1563,11 @@ fn poll_scan(mut devices: ResMut<Devices>, mut console: ResMut<ConsoleState>) {
                 };
                 let name = d.name.clone().unwrap_or_else(|| d.id.clone());
                 devices.list(&d.id, &name, Some(role), d.rssi);
+                if let Some(b) = d.heart_rate
+                    && let Some(l) = devices.listed.iter_mut().find(|l| l.id == d.id)
+                {
+                    l.preview = Some(b);
+                }
                 if new {
                     let n = devices.found.len();
                     console.print(format!(
@@ -1241,14 +1583,21 @@ fn poll_scan(mut devices: ResMut<Devices>, mut console: ResMut<ConsoleState>) {
                     break;
                 };
                 job.pending = job.pending.saturating_sub(1);
-                if let Err(e) = result {
+                if let Err(e) = &result {
                     job.errors.push(format!("{what}: {e}"));
                 }
+                if what == "Bluetooth" {
+                    devices.ble_error = result.err().map(|e| e.to_string());
+                }
+                let Some(job) = devices.scan.as_mut() else {
+                    break;
+                };
                 if job.pending > 0 {
                     continue;
                 }
                 let errors = std::mem::take(&mut job.errors);
                 devices.scan = None;
+                devices.scanned = true;
                 let n = devices.found.len();
                 let line = if n == 0 && !errors.is_empty() {
                     format!("scan failed: {}", errors.join("; "))
@@ -1307,6 +1656,7 @@ fn publish_menu(
         AntInfo {
             state: status.text(),
             key_set: stick.has_key(),
+            stick: status.stick().is_some(),
             typing: key.typing.then(|| key.shown(16)),
             key_file: devices.ant_key.as_ref().map(crate::config::Slot::describe),
             fix: ant_fix(&status, std::env::consts::OS),
@@ -1604,6 +1954,57 @@ fn register_commands(app: &mut App) {
             let which = m.get_one::<String>("device").expect("required").clone();
             world.resource_mut::<Devices>().use_for_heart_rate(&which)
         },
+    ))
+    // Settings → Heart-rate sensor (spec 3.4.2).
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hr.scan")
+            .about("Discover heart-rate sensors: ANT+ and Bluetooth at the same time (as devices.scan, 10 s)")
+            .arg(
+                Arg::new("stop")
+                    .long("stop")
+                    .action(ArgAction::SetTrue)
+                    .help("Stop a running scan"),
+            ),
+        |world, m| {
+            start_scan(
+                world,
+                u64::from(ocw_client::menu::devices::SCAN_SECONDS),
+                m.get_flag("stop"),
+            )
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hr.pair")
+            .about("Pair the heart-rate sensor (id, name, or its number in the list): it connects, is kept for the next start, and its heart rate is used; other straps are forgotten")
+            .arg(Arg::new("sensor").required(true)),
+        |world, m| {
+            let which = m.get_one::<String>("sensor").expect("required").clone();
+            world.resource_scope(|world, mut devices: Mut<Devices>| {
+                devices.pair_hr(world.resource::<DeviceIo>(), &which)
+            })
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hr.forget").about("Forget the paired heart-rate sensor (it disconnects)"),
+        |world, _| world.resource_mut::<Devices>().forget_hr(),
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hr.reconnect")
+            .about("Reconnect the paired heart-rate sensor at the start: on (default) or off")
+            .arg(Arg::new("on").required(true).value_parser(["on", "off"])),
+        |world, m| {
+            let on = m.get_one::<String>("on").expect("required") == "on";
+            world.resource_mut::<Devices>().set_hr_reconnect(on)
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hr.status").about("The paired heart-rate sensor, its state and heart rate, and where the heart rate comes from"),
+        |world, _| Ok(world.resource::<Devices>().hr_status()),
     ))
     .console_command(ConsoleCommand::new(
         Permission::User,
@@ -2003,6 +2404,7 @@ mod tests {
             name: Some(name.into()),
             profiles: vec![p],
             rssi: Some(rssi),
+            heart_rate: None,
         }
     }
 
@@ -3083,5 +3485,256 @@ mod tests {
         assert!(!dir.join("60-ocw-ant.rules").exists());
         let r = rows(Page::AntAccess, &menu(&app));
         assert!(r.iter().any(|r| r.label == "Last try"), "{r:?}");
+    }
+
+    // Settings → Heart-rate sensor (spec 3.4.2).
+
+    fn hr_rows(app: &App, page: Page) -> Vec<ocw_client::menu::pages::Row> {
+        ocw_client::menu::heart_rate::rows(page, &menu(app))
+    }
+
+    fn kickr_known() -> KnownDevice {
+        KnownDevice {
+            id: KICKR.into(),
+            name: "Wahoo KICKR 0001".into(),
+            kind: Some("trainer".into()),
+            transport: None,
+        }
+    }
+
+    /// The whole Heart-rate sensor flow without hardware: Discover scans
+    /// ANT+ (the simulated stick) and Bluetooth (the mock) at once and lists
+    /// both straps, the ANT+ one with its device number and heart-rate
+    /// preview, the Bluetooth one with its signal → the scan stops (*Scan
+    /// again*) → Pair connects the ANT+ strap and keeps it in [devices] →
+    /// its heart rate wins over the trainer's → *Pair a different sensor*
+    /// replaces it (the first is forgotten: one sensor at a time) → the
+    /// next start reconnects the paired one, not while *Reconnect at start*
+    /// is off → *Forget sensor*: the trainer's heart rate counts again.
+    #[test]
+    fn heart_rate_sensor_discover_pair_reconnect_forget() {
+        let files = temp_config("hr-page");
+        let devices_file = files.dir().join("devices.toml");
+        let mut known = KnownDevices::default();
+        known.remember(kickr_known());
+        known.save(&devices_file).unwrap();
+        files
+            .secret("ant")
+            .write("network_key = \"0A1B2C3D4E5F6071\"\n")
+            .unwrap();
+        let sim = SimTransport::new(Some(NetworkKey::TEST), vec![SimSensor::strap(23456, 128.0)]);
+        let mock = Mock::default();
+        let (mut io, feed) = mock.io();
+        io.ant = Some(AntStick::start(sim.clone(), None));
+        let path = devices_file.to_str().unwrap().to_owned();
+        let mut app = app_in(&["--devices-file", &path], Some(io), Some(files.clone()));
+        app.update();
+        // The trainer connects and sends a heart rate: with no sensor
+        // paired, it counts.
+        mock.send(
+            KICKR,
+            DeviceEvent::Connected {
+                kind: "Wahoo KICKR",
+            },
+        );
+        let hr = |bpm| DeviceEvent::HeartRate {
+            bpm,
+            timestamp: Duration::ZERO,
+        };
+        mock.send(KICKR, hr(99.0));
+        app.update();
+        app.update();
+        assert_eq!(hr_now(&app), Some(99.0));
+        let home = hr_rows(&app, Page::HeartRate);
+        assert_eq!(home[0].label, "Discover sensors");
+        assert_eq!(
+            home.iter()
+                .find(|r| r.label == "Heart rate now")
+                .unwrap()
+                .value
+                .as_deref(),
+            Some("from Wahoo KICKR 0001, 99 bpm")
+        );
+
+        // Discover: both radios at once.
+        let Some(ocw_client::menu::pages::Activate::RunOpen(line, _)) = &home[0].confirm else {
+            panic!("{:?}", home[0])
+        };
+        assert_eq!(line, "hr.scan");
+        assert!(run(&mut app, line).starts_with("scanning for 10 s"));
+        feed.send(found(STRAP, "Made-up HR 0002", Profile::HeartRate, -58))
+            .unwrap();
+        until(&mut app, "ANT+ and Bluetooth straps", |m| {
+            ocw_client::menu::heart_rate::sensors(m).len() == 2
+                && m.hr.live.iter().any(|l| l.bpm == Some(128))
+        });
+        let list = hr_rows(&app, Page::HeartRateScan);
+        let value = |name: &str| {
+            list.iter()
+                .find(|r| r.label == name)
+                .unwrap_or_else(|| panic!("{name} in {list:?}"))
+                .value
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(list[0].label, "Stop the scan");
+        assert_eq!(value("Made-up HR 0002"), "Bluetooth -58 dBm");
+        assert_eq!(value("ANT+ heart rate 23456"), "ANT+ 23456, 128 bpm");
+        assert!(!list.iter().any(|r| r.label == "Wahoo KICKR 0001"));
+        run(&mut app, "hr.scan --stop");
+        until(&mut app, "the scan's end", |m| m.scan == Scan::Idle);
+        assert!(menu(&app).hr.scanned);
+        assert_eq!(hr_rows(&app, Page::HeartRateScan)[0].label, "Scan again");
+
+        // Pair the ANT+ strap: kept at once, connected, its heart rate wins.
+        let line = run(&mut app, &format!("hr.pair {ANT_STRAP_2}"));
+        assert!(
+            line.starts_with("ANT+ heart rate 23456 is the heart-rate sensor (kept in"),
+            "{line}"
+        );
+        let saved = KnownDevices::load(&devices_file).unwrap();
+        assert_eq!(saved.heart_rate.as_deref(), Some(ANT_STRAP_2));
+        assert!(saved.devices.iter().any(|d| d.id == ANT_STRAP_2
+            && d.transport.as_deref() == Some("ant")
+            && d.kind.as_deref() == Some("hr")));
+        until_app(&mut app, "128 bpm", 5, |a| hr_now(a) == Some(128.0));
+        mock.send(KICKR, hr(99.0));
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(hr_now(&app), Some(128.0), "the paired sensor wins");
+        until(&mut app, "the page's live heart rate", |m| {
+            m.hr.live
+                .iter()
+                .any(|l| l.id == ANT_STRAP_2 && l.seen_s.is_some())
+        });
+        let page = hr_rows(&app, Page::HeartRate);
+        assert_eq!(page[0].label, "ANT+ heart rate 23456");
+        assert_eq!(page[0].value.as_deref(), Some("ANT+ 23456"));
+        assert!(
+            page[1].value.as_deref().unwrap().starts_with("connected"),
+            "{page:?}"
+        );
+        assert!(page[2].value.as_deref().unwrap().starts_with("128 bpm"));
+        assert_eq!(
+            menu(&app).hr.source.as_deref(),
+            Some("ANT+ heart rate 23456")
+        );
+
+        // Pair a different sensor: the Bluetooth strap; the ANT+ one goes.
+        run(&mut app, &format!("hr.pair {STRAP}"));
+        assert!(mock.ids().iter().any(|i| i == STRAP));
+        mock.send(
+            STRAP,
+            DeviceEvent::Connected {
+                kind: "heart-rate sensor",
+            },
+        );
+        mock.send(STRAP, hr(77.0));
+        until_app(&mut app, "77 bpm", 5, |a| hr_now(a) == Some(77.0));
+        let saved = KnownDevices::load(&devices_file).unwrap();
+        assert_eq!(saved.heart_rate.as_deref(), Some(STRAP));
+        assert!(!saved.devices.iter().any(|d| d.id == ANT_STRAP_2));
+
+        // The next start reconnects the trainer and the paired strap ...
+        let restart = |files: &crate::config::ConfigFiles| {
+            let mock = Mock::default();
+            let (io, _feed) = mock.io();
+            let mut next = app_in(&["--devices-file", &path], Some(io), Some(files.clone()));
+            next.update();
+            (mock.ids(), menu(&next))
+        };
+        let (ids, m) = restart(&files);
+        assert_eq!(ids, [KICKR, STRAP]);
+        assert_eq!(m.hr.paired.as_deref(), Some(STRAP));
+        // ... but not the strap while Reconnect at start is off.
+        run(&mut app, "hr.reconnect off");
+        assert_eq!(
+            KnownDevices::load(&devices_file).unwrap().hr_reconnect,
+            Some(false)
+        );
+        let (ids, m) = restart(&files);
+        assert_eq!(ids, [KICKR]);
+        assert!(!m.hr.reconnect);
+        let rows = ocw_client::menu::heart_rate::rows(Page::HeartRate, &m);
+        assert_eq!(
+            rows[1].value.as_deref(),
+            Some("not connected: Enter connects")
+        );
+        run(&mut app, "hr.reconnect on");
+        assert_eq!(
+            KnownDevices::load(&devices_file).unwrap().hr_reconnect,
+            None
+        );
+
+        // Forget: no sensor paired; the trainer's heart rate counts again.
+        let line = run(&mut app, "hr.forget");
+        assert_eq!(line, "forgot the heart-rate sensor Made-up HR 0002");
+        let saved = KnownDevices::load(&devices_file).unwrap();
+        assert_eq!(saved.heart_rate, None);
+        assert_eq!(saved.devices, [kickr_known()]);
+        mock.send(KICKR, hr(101.0));
+        until_app(&mut app, "the trainer's heart rate", 5, |a| {
+            hr_now(a) == Some(101.0)
+        });
+        assert_eq!(hr_rows(&app, Page::HeartRate)[0].label, "Discover sensors");
+        assert_eq!(
+            run(&mut app, "hr.forget"),
+            "error: no heart-rate sensor is paired"
+        );
+        let _ = std::fs::remove_dir_all(files.dir());
+    }
+
+    /// `--ble-sim`: the scan finds the made-up straps, a connected one sends
+    /// its heart rate.
+    #[test]
+    fn the_simulated_bluetooth_stack_finds_and_streams_straps() {
+        let io = simulated_bluetooth("Made-up HR 0002:-58:77,Made-up HR: 0003:-71:64").unwrap();
+        let mut got = Vec::new();
+        let stop = AtomicBool::new(false);
+        (io.scan)(Duration::from_millis(1600), &stop, &mut |d| got.push(d)).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].name.as_deref(), Some("Made-up HR: 0003"));
+        assert_eq!(
+            (got[0].rssi, &got[0].profiles[..]),
+            (Some(-58), &[Profile::HeartRate][..])
+        );
+        let h = (io.connect)(&got[0].id, "Made-up HR 0002").unwrap();
+        assert!(matches!(
+            h.events.recv_timeout(Duration::from_secs(3)),
+            Ok(DeviceEvent::Connected { .. })
+        ));
+        let Ok(DeviceEvent::HeartRate { bpm, .. }) = h.events.recv_timeout(Duration::from_secs(3))
+        else {
+            panic!("a heart rate")
+        };
+        assert_eq!(bpm, 77.0);
+        h.commands.send(DeviceCommand::Shutdown).unwrap();
+        assert!(simulated_bluetooth("no numbers").is_err());
+    }
+
+    /// Regression (spec 3.4.2): a paired strap alone is remembered, so the
+    /// next start had remembered devices but none that gives power – and
+    /// no virtual trainer either. Now the virtual trainer rides too.
+    #[test]
+    fn a_paired_strap_alone_still_rides_with_the_virtual_trainer() {
+        let path = temp_file("strap-alone");
+        let mut known = KnownDevices::default();
+        known.remember(KnownDevice {
+            id: STRAP.into(),
+            name: "Made-up HR 0002".into(),
+            kind: Some("hr".into()),
+            transport: None,
+        });
+        known.heart_rate = Some(STRAP.into());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        known.save(&path).unwrap();
+        let mock = Mock::default();
+        let (io, _feed) = mock.io();
+        let mut app = app_with(&["--devices-file", path.to_str().unwrap()], Some(io));
+        app.update();
+        assert_eq!(mock.ids(), [STRAP]);
+        assert!(menu(&app).virtual_trainer);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
