@@ -203,7 +203,32 @@ pub struct NetServer {
     shutdown: Arc<AtomicBool>,
     quic_counters: EndpointCounters,
     web_counters: EndpointCounters,
+    /// The accept path's health (see [`NetServer::health`]): when it was
+    /// last reported and checked, and the self-check under way.
+    health: Health,
 }
+
+/// The accept path's health report (spec 6.2 *Connection check*; the Fly
+/// server that stopped answering new handshakes while its riders rode on,
+/// 2026-11-29): every [`HEALTH_REPORT`] a log line with each endpoint's
+/// handshakes (accepted, refused, ignored – quinn's counters) and open
+/// connections, and every [`SELF_CHECK`] a handshake of the server with
+/// itself (closed as a connection check). A self-check that is answered
+/// while riders outside get no answer puts the fault outside the process
+/// (the network on the way); one that is not answered says the accept
+/// path is stuck.
+#[derive(Default)]
+struct Health {
+    reported: Option<std::time::Instant>,
+    checked: Option<std::time::Instant>,
+    last_accepted: u64,
+    check: Option<mpsc::Receiver<Result<Duration, String>>>,
+}
+
+/// How often the accept path's counters are logged.
+pub const HEALTH_REPORT: Duration = Duration::from_secs(60);
+/// How often the server checks that it answers a new handshake.
+pub const SELF_CHECK: Duration = Duration::from_secs(300);
 
 impl NetServer {
     /// Binds the UDP socket and starts accepting connections.
@@ -241,7 +266,123 @@ impl NetServer {
             shutdown: Arc::new(AtomicBool::new(false)),
             quic_counters: EndpointCounters::default(),
             web_counters: EndpointCounters::default(),
+            health: Health::default(),
         })
+    }
+
+    /// The accept path's report and self-check, when due (called by
+    /// [`NetServer::pump`]).
+    fn health(&mut self) {
+        let now = std::time::Instant::now();
+        // The first report and self-check one period after the start.
+        self.health.reported.get_or_insert(now);
+        self.health.checked.get_or_insert(now);
+        if let Some(rx) = &self.health.check
+            && let Ok(r) = rx.try_recv()
+        {
+            match r {
+                Ok(t) => tracing::info!(
+                    ms = t.as_millis() as u64,
+                    "net: self-check: the QUIC endpoint answered a new handshake"
+                ),
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "net: self-check FAILED: the QUIC endpoint did not answer a new handshake – the accept path is stuck"
+                ),
+            }
+            self.health.check = None;
+        }
+        if self
+            .health
+            .reported
+            .is_some_and(|t| now.duration_since(t) >= HEALTH_REPORT)
+        {
+            self.health.reported = Some(now);
+            let q = self.endpoint.stats();
+            tracing::info!(
+                accepted = q.accepted_handshakes,
+                new = q
+                    .accepted_handshakes
+                    .saturating_sub(self.health.last_accepted),
+                refused = q.refused_handshakes,
+                ignored = q.ignored_handshakes,
+                open = self.endpoint.open_connections(),
+                peers = self.peers.len(),
+                checks = self.quic_counters.checks,
+                "net: QUIC endpoint"
+            );
+            self.health.last_accepted = q.accepted_handshakes;
+            if let Some(w) = &self.web {
+                let s = w.endpoint.stats();
+                tracing::info!(
+                    accepted = s.accepted_handshakes,
+                    refused = s.refused_handshakes,
+                    ignored = s.ignored_handshakes,
+                    open = w.endpoint.open_connections(),
+                    checks = self.web_counters.checks,
+                    "net: WebTransport endpoint"
+                );
+            }
+        }
+        let due = self
+            .health
+            .checked
+            .is_some_and(|t| now.duration_since(t) >= SELF_CHECK);
+        if due && self.health.check.is_none() && self.runtime.is_some() {
+            self.health.checked = Some(now);
+            self.health.check = Some(self.self_check());
+        }
+    }
+
+    /// [`NetServer::self_check`] now, waiting for its answer (tests, tools).
+    pub fn self_check_now(&self) -> Result<Duration, String> {
+        self.self_check()
+            .recv_timeout(Duration::from_secs(7))
+            .map_err(|_| "the self-check did not finish".to_string())?
+    }
+
+    /// A handshake with this server's own QUIC endpoint on a thread of its
+    /// own (its own runtime, as any client): the time it took, or why not.
+    fn self_check(&self) -> mpsc::Receiver<Result<Duration, String>> {
+        let (tx, rx) = mpsc::channel();
+        let mut addr = self.local_addr;
+        if addr.ip().is_unspecified() {
+            addr.set_ip(if addr.is_ipv4() {
+                std::net::Ipv4Addr::LOCALHOST.into()
+            } else {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            });
+        }
+        let fp = self.fingerprint.clone();
+        let _ = std::thread::Builder::new()
+            .name("ocw-net-selfcheck".into())
+            .spawn(move || {
+                let start = std::time::Instant::now();
+                let r = (|| {
+                    let pin = super::tls::parse_fingerprint(&fp)?;
+                    let c = super::NetClient::connect(
+                        addr,
+                        &addr.ip().to_string(),
+                        &super::ServerTrust::Pinned(pin),
+                        super::ClientOptions::default(),
+                    )?;
+                    while start.elapsed() < Duration::from_secs(5) {
+                        match c.status() {
+                            super::LinkStatus::Connected { .. } => {
+                                c.close_check();
+                                return Ok(start.elapsed());
+                            }
+                            super::LinkStatus::Closed(r) => return Err(r),
+                            super::LinkStatus::Connecting => {
+                                std::thread::sleep(Duration::from_millis(10))
+                            }
+                        }
+                    }
+                    Err("no answer within 5 s".to_string())
+                })();
+                let _ = tx.send(r);
+            });
+        rx
     }
 
     /// Also accepts browsers: a WebTransport endpoint on its own UDP
@@ -395,6 +536,7 @@ impl NetServer {
     /// `game` and sends its replies. Call once per tick, before
     /// [`GameServer::tick`].
     pub fn pump(&mut self, game: &mut GameServer) {
+        self.health();
         while let Ok(event) = self.events.try_recv() {
             match event {
                 NetEvent::Connected {
@@ -602,6 +744,10 @@ async fn accept_loop(
 ) {
     while let Some(incoming) = endpoint.accept().await {
         let token = next_token.fetch_add(1, Ordering::Relaxed);
+        // Every new handshake that reaches the process, in the log: when
+        // riders get no answer, this says whether their packets arrive
+        // (spec 6.2 *Connection check*, the Fly server of 2026-11-29).
+        tracing::info!(remote = %incoming.remote_address(), transport = transport.name(), "net: handshake from a new client");
         match transport {
             Transport::Quic => tokio::spawn(serve(incoming, token, events.clone())),
             Transport::WebTransport => tokio::spawn(serve_web(incoming, token, events.clone())),
