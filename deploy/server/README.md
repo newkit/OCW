@@ -1,0 +1,263 @@
+# The deploy server (self-hosted, Debian 13)
+
+A machine of its own for what the public sees (spec 11.6): the **game server**
+(`ocw-server` as a systemd service with its voice server, like the Fly.io one
+of spec 11.5), the **art site** (the OCW-ART gallery with the full videos, day
+zips and pictures) and the **downloads** (app releases and world packages).
+It is a new kind of machine in `config/machines.toml`: the role **`deploy`**.
+
+**Nothing is built or tested there.** `scripts/remote.sh` refuses `run` and
+`sync` on it (exit 3, also as a deploy), the build dashboard shows only its
+health in its own panel, the janitor and `scripts/remote-gc.sh` never clean
+it, and `build_machines.py` cannot enable it. The server binary is built on a
+build machine (marge) and copied; everything goes there through
+`scripts/deploy-server.sh`.
+
+## What the user provides
+
+1. **The machine:** a plain Debian 13 (trixie) server, x86_64 (or aarch64),
+   reachable from the internet with a public IPv4 (and IPv6 if you like).
+   Size: 2 CPUs and 2 GB of memory are plenty for the game server (on Fly it
+   holds 490 MB plus 80 MB for voice); **disk: at least 250 GB, better 500 GB**
+   (see *Disk* below).
+2. **SSH access once with sudo** (or as root) for the bootstrap: host name or
+   IP address, the user name, and the port it answers on now (usually 22).
+   Authorize our public key for that user – print it with
+   ```bash
+   scripts/deploy-server.sh pubkey deploy     # one line "ssh-ed25519 AAAA… ocw-deploy"
+   ```
+   (`pubkey` reads `config/ssh/<identity_file>.pub` and prints only the key
+   type and the key, never a user or host). Append that line to
+   `~/.ssh/authorized_keys` of the sudo user (or root) on the server. Make the
+   key pair first if it does not exist:
+   `ssh-keygen -t ed25519 -N "" -C ocw-deploy -f config/ssh/ocw_deploy_ed25519`.
+3. **Domain names and DNS:** an A record (and AAAA, optional) for each name
+   pointing at the server – the game server's name (required, e.g.
+   `play.example.org`), the art site's (e.g. `art.example.org`) and the
+   downloads' (e.g. `files.example.org`); and an e-mail address for Let's
+   Encrypt's notices. Caddy gets the certificates by itself once DNS points
+   at the machine (port 80 must reach it).
+4. **Open ports** in any firewall in front of the machine (a provider's
+   panel): TCP **22** (until the switch) and the new **SSH port** (e.g. 2222),
+   TCP **80** and **443**, UDP **443** (HTTP/3), UDP **47800** (game, QUIC) and
+   **47801** (browser app, WebTransport), TCP **7880** (voice signalling for
+   the desktop app), TCP **7881** and UDP **7882** (voice media). The
+   bootstrap opens the same in the machine's own firewall (nftables) and
+   drops everything else.
+5. Later, optionally: the adsb.lol key for live aircraft (spec 18J Q12),
+   entered with `set-secret` (it stays on the server).
+
+## Adding it: one entry, one command
+
+1. Fill in the `deploy` entry of `config/machines.toml` (the documented
+   template is the last entry of `config/machines.example.toml`): `host`,
+   `port` (the SSH port after the bootstrap, e.g. 2222), `user` (the deploy
+   account the bootstrap creates, e.g. `ocw`), `identity_file`,
+   `bootstrap_user` / `bootstrap_port` (the sudo account and port you were
+   given), the domains, `acme_email`, and set `enabled = true` (until then the
+   entry is a placeholder and nothing tries to reach it).
+2. Check it and record the host key:
+   ```bash
+   scripts/deploy-server.sh check deploy        # every field: set / default / BAD (names only)
+   scripts/deploy-server.sh trust-host deploy   # shows the fingerprints, asks, writes config/ssh/known_hosts
+   ```
+3. Bootstrap:
+   ```bash
+   scripts/deploy-server.sh bootstrap deploy --dry-run   # only the plan
+   scripts/deploy-server.sh bootstrap deploy             # plan, asks, then applies with sudo
+   ```
+4. The game server, its world and the files:
+   ```bash
+   scripts/deploy-server.sh build deploy                 # on marge: ocw-server + livekit-server + SHA256SUMS
+   scripts/deploy-server.sh deploy deploy ~/tmp/ocw-deploy/<bundle>
+   scripts/deploy-server.sh deploy-world deploy data/pilot/liechtenstein.ocwpkg --use liechtenstein.ocwpkg
+   scripts/deploy-server.sh art-sync deploy
+   scripts/deploy-server.sh publish-release deploy ~/ocw-release-0.2.7
+   scripts/deploy-server.sh publish-worlds deploy ~/ocw-release-0.2.7
+   scripts/deploy-server.sh status deploy
+   ```
+
+## The commands
+
+| Command | What it does |
+|---|---|
+| `check MACHINE` | Lists the entry's fields as set / default / BAD with the reason – never a value. Exit 1 when something is missing or the entry is not set up. |
+| `pubkey MACHINE` | The public key to authorize (type and key, our own comment). |
+| `trust-host MACHINE` | `ssh-keyscan` on the bootstrap port and the SSH port; shows the SHA-256 fingerprints (compare them with the server's console), asks, appends to `config/ssh/known_hosts`. |
+| `render MACHINE OUT` / `render --example OUT` | Writes the rendered kit (below) to a folder to read it. |
+| `bootstrap MACHINE [--dry-run] [--yes]` | Copies the kit to the server, runs `bootstrap.sh plan` (no change, no root: what it would do, step by step), asks, runs `bootstrap.sh apply` with sudo (it may ask for the sudo password), then logs in on the new SSH port as the deploy user and the bootstrap user and only then runs `close-old-ports`. Idempotent: run it again after any change of the entry or the kit. |
+| `build MACHINE [--on BUILDER] [--out DIR]` | Builds `ocw-server` (release, `--locked`) for the server's `arch` on the build machine (`build_machine`, default marge; aarch64 needs the `aarch64-unknown-linux-gnu` target and its linker there), adds the pinned `livekit-server` (`scripts/fetch-livekit-server.sh`, checksum-checked), writes `SHA256SUMS` and the bundle id (`VERSION-COMMIT-TIME`), fetches it to `$TMPDIR/ocw-deploy/<id>/` and checks it. |
+| `deploy MACHINE DIR` | Sends the bundle to `server/bin/<id>/` (checked here, then there), makes it `current` – the one before becomes `prev`, like Fly's `.prev` – restarts `ocw-server`, waits for `/join.json`; if it does not come up it goes back to the previous bundle by itself. Keeps the 5 newest bundles (never current or prev). |
+| `rollback MACHINE` | Swaps `current` and `prev`, restarts. |
+| `deploy-world MACHINE PKG... [--use NAME]` | Sends packages with their manifest and the route files the manifest names to `incoming/`, checks them there, moves them into `worlds/live/` (a replaced file stays as `NAME.prev`); `--use` makes it the session's world (`config/server.env` `OCW_WORLD`) and restarts. |
+| `rollback-world MACHINE NAME` | The `.prev` files of a package back in place, restarts. |
+| `set-secret MACHINE NAME` | Reads a value without echo and writes it into `/etc/ocw/secrets.env` through the root helper `ocw-secret` (only `OCW_ADSB_LOL_KEY`, `OCW_LIVEKIT_API_KEY`, `OCW_LIVEKIT_API_SECRET`); restarts what uses it. The value is never on a command line or printed. |
+| `art-sync MACHINE [--art DIR] [--no-pictures] [--no-site] [--dry-run]` | From OCW-ART (`../OCW-ART`, `OCW_ART_DIR`): every zip and video of `build-history/SHA256SUMS` to `www/art/files/`, the built gallery (`build-history/.work/gallery/site/`, `--delete`) to `www/art/site/`, and the day folders' pictures and videos **that are in OCW-ART's Git LFS** (so only what is already public – withheld files never reach LFS; the LFS oid is their SHA-256) to `www/art/pictures/`. |
+| `publish-release MACHINE DIR [--version X.Y.Z] [--no-latest]` | A release folder (`~/ocw-release-X.Y.Z`, with the `SHA256SUMS` of `make release-publish`) to `www/files/releases/vX.Y.Z/`; then `releases/latest.json` and `index.json`. |
+| `publish-worlds MACHINE DIR [--set NAME] [--no-latest]` | The world files of a folder's `SHA256SUMS` (`ocw-world-*.zip`, `*-osm-source.zip`, packages, manifests, routes, `*.latest`, `preview-worlds.json` – a release folder or `target/web-preview-worlds/release/` fetched from marge) to `www/files/worlds/NAME/` (NAME: the version in the zip names, else the folder's name); then `worlds/latest.json`. |
+| `status MACHINE` | The kit's services, certificates (days left, per role), whether `/join.json` answers, the current / previous bundle and the world, the last syncs, the newest backup, "reboot required", disks and units. |
+| `backup MACHINE [--fetch DIR]` | Makes a backup now and copies it to deb (`~/ocw-deploy-backups/MACHINE/`, 0700). |
+
+**Every transfer** is rsync over ssh with the entry's port and key,
+resumable (`--partial-dir`; an interrupted sync goes on where it stopped)
+and atomic per file (`--delay-updates`). A set is **checked by SHA-256 on
+both sides**: here before it is sent (a file that does not match its
+`SHA256SUMS` is never sent; a cache in `~/.cache/ocw/deploy-verified/`
+skips files already checked), and on the server afterwards
+(`kit/ocw_site.py verify`, with its own cache) – a file that arrived damaged
+is deleted there, so the next run sends it again; the set's `SHA256SUMS` is
+written last, only when everything matched. Output from the server is
+masked (host, users, domains, addresses).
+
+**A non-standard SSH port** is used everywhere: the entry's `port` goes to
+every `ssh` (`-p`), rsync's `-e`, `remote.sh` (`ssh`, `fetch`, `put`) and the
+dashboard's health poll; `bootstrap_port` only for the first contact.
+
+## The bootstrap (`bootstrap.sh`)
+
+Each step checks first and does only what differs (`plan` prints `[ok]` or
+`[do]` per step; `apply` prints `[done]`):
+
+1. **Packages:** dbus (systemctl for the health report without root), caddy, nftables, fail2ban, unattended-upgrades,
+   apt-listchanges, rsync, curl, openssl, python3, logrotate, sudo, iproute2.
+2. **Users:** the service user (`service_user`, system, no login; the game
+   server runs as it) and the deploy user (`user`: our key authorized; sudo
+   only for `systemctl restart|start|stop ocw-server`, `restart livekit`,
+   `reload caddy`, `start ocw-backup.service|ocw-health.service` and the
+   `ocw-secret` helper).
+3. **Directories** under `data_root` (default `/srv/ocw`):
+
+   | Path | Owner | What |
+   |---|---|---|
+   | `server/bin/<id>/`, `server/current`, `server/prev` | deploy | server bundles (`ocw-server`, `livekit-server`, `SHA256SUMS`) |
+   | `worlds/live/` | deploy | the session's packages, manifests, routes (`*.prev`) |
+   | `config/server.env` | deploy | the session: `OCW_WORLD`, `OCW_SERVER_ARGS`, … |
+   | `www/art/{site,files,pictures}/` | deploy | the art site |
+   | `www/files/{releases,worlds}/` | deploy | the downloads |
+   | `tls/` | service, 0700 | the game server's identity (QUIC certificate, WebTransport certificate) |
+   | `home/`, `state/` | service | the server's data dir; `web-info.json`, `public-stats.json`, `health.json` |
+   | `state/syncs/` | deploy | the last syncs (status, dashboard) |
+   | `backups/` | root:deploy 0750 | the daily backups |
+   | `incoming/`, `kit/` | deploy | uploads in progress, `ocw_site.py` |
+
+4. **Files** rendered on the coordinator from the entry (`files.list`):
+   `/etc/ocw/site.env` (the machine's settings, no secret),
+   `/etc/ocw/secrets.env` (root:service 0640, created once with commented
+   placeholders, never overwritten), the units `ocw-server.service`,
+   `ocw-health.{service,timer}` (every 5 min), `ocw-backup.{service,timer}`
+   (daily 03:30), `livekit.service` (only with `voice = "livekit"`), the
+   Caddyfile, fail2ban's `jail.d/ocw.conf` (sshd from the journal, nftables
+   bans), unattended-upgrades (daily; reboot by `auto_reboot`), journald (at
+   most 1 GB, a month), logrotate for the voice server's logs, the sudoers
+   drop-in (checked with `visudo`), and `/usr/local/lib/ocw/` (`ocw-start`,
+   `ocw-health`, `ocw-backup`, `ocw-secret`; root-owned, so the deploy user
+   cannot change what root or the service runs).
+5. **SSH on its port:** sshd listens on the new `port` *and* the old one
+   (`/etc/ssh/sshd_config.d/ocw-port.conf`, checked with `sshd -t`, the old
+   file back on an error; when `ssh.socket` is in use instead of
+   `ssh.service`, the ports are `ListenStream`s in
+   `/etc/systemd/system/ssh.socket.d/ocw-port.conf`). It checks that sshd
+   listens on each port afterwards.
+6. **Firewall (nftables):** input dropped except SSH (the ports sshd
+   listens on), 80/443 TCP, 443 UDP, 47800/47801 UDP, 7880/7881 TCP, 7882
+   UDP; ICMP; established connections. It refuses to load the rules unless
+   sshd listens on every SSH port they open (so the session keeps a way in),
+   checks them with `nft -c` first and keeps the original
+   `/etc/nftables.conf` as `.ocw-orig`. ufw or firewalld active: it stops.
+7. **Services** enabled and started; Caddy's config checked with `caddy
+   validate` before a reload.
+
+**The SSH port switch is safe against lock-out:** `apply` keeps the old port
+open; `deploy-server.sh` then logs in on the new port (as the deploy user
+and as the bootstrap user); only when both work it runs `close-old-ports`
+(sshd and the firewall on the new port only). If the login fails (e.g. a
+provider firewall in front), the old port stays open and it says so.
+
+## How the game server runs
+
+`/usr/local/lib/ocw/ocw-start` starts `server/current/ocw-server` with the
+same arguments as on Fly (`deploy/fly/ocw-server/start.sh`), without Fly's
+UDP work-arounds (no `fly-global-services`, no `--no-gso` /
+`--no-mtu-discovery`; `OCW_SERVER_ARGS` can add them): `--listen
+0.0.0.0:47800 --webtransport 0.0.0.0:47801 --tls-dir DATA/tls
+--web-info-file … --join-http 127.0.0.1:8080 --public-stats-file …
+--world DATA/worlds/live/$OCW_WORLD --voice-public-host <public IPv4>
+--voice-ports 7880,7881,7882 --voice-public-url wss://GAME_DOMAIN` and
+`OCW_SERVER_ARGS` (default `--bots 10 --echo-bot`). As on Fly, every other
+variable of its environment is dropped by name; only `OCW_ADSB_LOL_KEY`,
+`OCW_LIVE_AIR_OFFLINE` (and the LiveKit keys with `voice = "livekit"`) pass,
+by the environment, never as an argument. The unit is hardened
+(`ProtectSystem=strict`, writes only to `tls/`, `home/`, `state/`).
+
+**TLS:** Caddy ends HTTPS for the game domain with a Let's Encrypt
+certificate and passes everything to the join endpoint on 127.0.0.1:8080:
+`/join.json` (the WebTransport URL with the certificate hashes, the voice
+URL, the world), the status page (`/`, `/stats.json`), and the voice
+WebSocket, which the join endpoint hands on to LiveKit – exactly what Fly's
+proxy does on 443. **WebTransport and QUIC keep the server's own
+certificates** (`tls/`): QUIC's fingerprint is in the `ocw://` join links
+(kept across restarts and in the backup); WebTransport's is valid for 13
+days, renewed by the server, and pages learn its hash from `/join.json`.
+
+**Voice:** `voice = "bundled"` (default, as on Fly): the game server starts
+the bundled `livekit-server` (in the bundle, next to `ocw-server`) with fresh
+keys at every start – no secret anywhere. `voice = "livekit"`: a
+`livekit.service` of its own (`/etc/ocw/livekit.yaml`, the keys in
+`secrets.env`), the game server joins it with `--livekit-url
+ws://127.0.0.1:7880` – for when more servers share one voice server (spec
+11.6 Q2).
+
+## The art site and the downloads
+
+`art_domain`: `/` the gallery (pages 5 min, media a day), `/files/` the
+videos and day zips with `SHA256SUMS` (a day; `SHA256SUMS` and the growing
+`ocw-build-diary.mp4` 5 min, revalidated), `/pictures/DAY/…` the full-size
+pictures (a week); directory listings on `/files/` and `/pictures/`.
+`files_domain`: `/releases/vX.Y.Z/…` and `/worlds/SET/…` (a day – a
+worlds-only update may replace a version's files), `latest.json`,
+`index.json` and every `SHA256SUMS` with `Cache-Control: no-cache`; JSON with
+`Access-Control-Allow-Origin: *`. Byte ranges (video seeking, resumed
+downloads) are served by Caddy's `file_server` for every file.
+
+`latest.json` (per area) names the newest version with each file's name,
+size, SHA-256 and URL; `index.json` lists all. The apps do not read it yet –
+how they could switch is spec 11.6 Q5.
+
+## Disk
+
+From today's data (2026-11-29): a world set (six worlds with their OSM
+sources) is about **2.3 GB** per version; a release's app files (AppImage,
+tar.xz, two dmg, Windows zip, web zip) about **0.9 GB**, a whole release
+folder with worlds about 2.8 GB; the art project's day zips and videos are
+**9 GB** after 18 days, its Git LFS pictures about 9 GiB, the gallery 0.9 GB,
+and the recent days add 1 – 2.5 GB each. A year of art at that rate is
+300 – 600 GB; ten release versions with their worlds about 30 GB. **At least
+250 GB; 500 GB – 1 TB to keep a year of art without pruning.**
+
+## Backups
+
+`ocw-backup.timer` (daily, as root): `tls/` (the join links' fingerprint),
+`state/public-stats.json` (the status page's totals), `config/server.env`
+and `/etc/ocw/site.env` into `backups/ocw-backup-*.tar.gz` (30 kept);
+`deploy-server.sh backup` copies the newest to deb. Not in it: the secrets
+(they stay only on the server; enter them again with `set-secret`), the
+worlds, releases and art files (copies of deb's and GitHub's) and Caddy's
+certificates (issued again).
+
+## Tests
+
+`scripts/test-deploy-server.sh` (in `make test-unit`): the entry and its
+checks, the rendered kit, the checksum logic on both sides, the server-side
+helper (current / prev, automatic rollback, worlds, `latest.json`), and
+every transfer end to end against a local folder with a fake ssh and rsync
+that record their arguments (the SSH port in every call), the start
+script's environment; the dashboard side (`tools/build-dashboard/test_deploy_servers.py`):
+role exclusion in the janitor, `remote-gc.sh`, build settings and battery
+probes, the health poll, entries not set up. `scripts/test-remote.sh`:
+`remote.sh` refuses `run` / `sync` and reports no slots on a deploy server,
+does not reach an entry not set up, and passes a non-standard port to ssh,
+fetch and put. `make test-deploy-server-container` (podman, on leela): the
+bootstrap in a Debian 13 container with systemd – plan as an unprivileged
+user, apply, the SSH switch from 22 to 2222 with a key login, idempotence,
+`caddy validate` (Debian's and upstream's) – once with `ssh.service`, once
+with `ssh.socket`.

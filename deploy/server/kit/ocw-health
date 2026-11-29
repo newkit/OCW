@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""The deploy server's health report (spec 11.6): run by ocw-health.timer
+every 5 minutes as the service user, and by `scripts/deploy-server.sh
+status`. Writes DATA_ROOT/state/health.json (atomically, world-readable;
+no secret, no host name or address: certificates by role, not by domain),
+which the build dashboard reads, and prints it with --print.
+
+    services        systemctl is-active of the kit's units
+    certs           per role (game, art, files) the end date of the
+                    certificate Caddy serves for that domain, days left
+    join            does the join endpoint answer /join.json
+    server          the current and the previous server bundle
+    world           the session's world package (config/server.env)
+    syncs           state/syncs/*.json (art-sync, publish-release, …)
+    backup          the newest backup's time and size
+    disk            the data root's file system
+    reboot_required /run/reboot-required (after unattended upgrades)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+SERVICES = ("ocw-server", "caddy", "livekit", "nftables", "fail2ban", "unattended-upgrades")
+ROLES = (("game", "OCW_GAME_DOMAIN"), ("art", "OCW_ART_DOMAIN"), ("files", "OCW_FILES_DOMAIN"))
+
+
+def site_env(path="/etc/ocw/site.env") -> dict:
+    out = {}
+    try:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip().strip('"')
+    except OSError:
+        pass
+    return out
+
+
+def active(unit: str) -> str | None:
+    try:
+        load = subprocess.run(["systemctl", "show", "-p", "LoadState", "--value", unit], capture_output=True,
+                              text=True, timeout=10).stdout.strip()
+        if load in ("", "not-found"):
+            return None  # not installed (livekit with the bundled voice)
+        r = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() or "unknown"
+
+
+def cert(domain: str) -> dict:
+    """The certificate Caddy serves for domain on this machine (SNI to 127.0.0.1:443)."""
+    try:
+        s = subprocess.run(["openssl", "s_client", "-connect", "127.0.0.1:443", "-servername", domain],
+                           input="", capture_output=True, text=True, timeout=15)
+        x = subprocess.run(["openssl", "x509", "-noout", "-enddate", "-issuer"], input=s.stdout,
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"error": type(e).__name__}
+    end = next((l.split("=", 1)[1] for l in x.stdout.splitlines() if l.startswith("notAfter=")), None)
+    if not end:
+        return {"error": "no certificate"}
+    try:
+        t = parsedate_to_datetime(end.replace(" GMT", " +0000")).timestamp()
+    except (TypeError, ValueError):
+        return {"error": "unreadable date"}
+    issuer = next((l.split("=", 1)[1].strip() for l in x.stdout.splitlines() if l.startswith("issuer=")), "")
+    return {"not_after_unix": int(t), "days_left": int((t - time.time()) // 86400),
+            "staging_or_local": "STAGING" in issuer.upper() or "LOCAL" in issuer.upper()}
+
+
+def join_ok() -> bool:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/join.json", timeout=5) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def link(p: Path):
+    try:
+        return os.readlink(p).rsplit("/", 1)[-1]
+    except OSError:
+        return None
+
+
+def report(env: dict) -> dict:
+    root = Path(env.get("OCW_DATA_ROOT") or "/srv/ocw")
+    h: dict = {"generated_unix": int(time.time())}
+    h["services"] = {u: a for u in SERVICES if (a := active(u)) is not None}
+    h["certs"] = {role: cert(env[k]) for role, k in ROLES if env.get(k)}
+    h["join"] = join_ok()
+    h["server"] = {"current": link(root / "server" / "current"), "prev": link(root / "server" / "prev")}
+    world = None
+    try:
+        for l in (root / "config" / "server.env").read_text(encoding="utf-8").splitlines():
+            if l.startswith("OCW_WORLD="):
+                world = l.split("=", 1)[1].strip().rsplit("/", 1)[-1]
+    except OSError:
+        pass
+    h["world"] = world or "liechtenstein.ocwpkg"
+    syncs = {}
+    for p in sorted((root / "state" / "syncs").glob("*.json")):
+        try:
+            syncs[p.stem] = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            syncs[p.stem] = {"error": "unreadable"}
+    h["syncs"] = syncs
+    backups = sorted((root / "backups").glob("ocw-backup-*.tar.gz"))
+    if backups:
+        b = backups[-1]
+        h["backup"] = {"at": int(b.stat().st_mtime), "bytes": b.stat().st_size, "count": len(backups)}
+    try:
+        du = shutil.disk_usage(root)
+        h["disk"] = {"total": du.total, "free": du.free}
+    except OSError:
+        pass
+    h["reboot_required"] = Path("/run/reboot-required").exists()
+    return h
+
+
+def main() -> int:
+    env = site_env(os.environ.get("OCW_SITE_ENV", "/etc/ocw/site.env"))
+    h = report(env)
+    out = Path(env.get("OCW_DATA_ROOT") or "/srv/ocw") / "state" / "health.json"
+    try:
+        tmp = out.with_name(".health.json.tmp")
+        tmp.write_text(json.dumps(h, sort_keys=True) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, out)
+    except OSError as e:
+        print("ocw-health: cannot write %s: %s" % (out, e), file=sys.stderr)
+    if "--print" in sys.argv:
+        print(json.dumps(h, indent=1, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

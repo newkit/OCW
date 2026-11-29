@@ -22,7 +22,8 @@ dashboard's janitor applies once a day on every enabled machine:
 Thresholds (environment, also read by the janitor):
 @LIMITS@
 
-Default: every machine of config/machines.toml; unreachable ones are
+Default: every machine of config/machines.toml except the deploy servers
+(role "deploy": never cleaned, naming one is refused); unreachable ones are
 skipped. Prints per machine every deletion with its size and rule, what is
 kept and why (-v: also every checkout without target/), totals per class
 and the space freed (or that would be freed). Only machine names are
@@ -44,6 +45,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cleanup_rules as rules
+import deploy_servers
 import janitor
 
 SOURCE = "remote-gc.sh"
@@ -182,6 +184,12 @@ def main(argv=None) -> int:
             print("remote-gc: unknown machine(s): %s" % " ".join(unknown), file=sys.stderr)
             return 2
         machines = [by[n] for n in a.machines]
+        named = [m.name for m in machines if deploy_servers.is_deploy(m)]
+        if named:
+            print("remote-gc: %s: deploy server(s), never cleaned (spec 11.6)" % " ".join(named), file=sys.stderr)
+            return 2
+    # Deploy servers (role "deploy") are never cleaned: not in the default list.
+    machines = deploy_servers.build_only(machines)
     main_repo = dashboard.main_checkout(repo)
     log_root = None if os.environ.get("OCW_BUILD_LOG", "1") == "0" else main_repo / "test-output" / "build-log"
     logger = janitor.Janitor([], main_repo, log_root, "on")

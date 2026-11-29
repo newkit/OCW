@@ -37,7 +37,11 @@ connect_timeout_s = 10
 # os             linux | windows | macos
 # roles          any of: build (cargo build/clippy), test (cargo test + smoke runs),
 #                bench (graphics spike / benchmarks, needs a real GPU and a
-#                logged-in desktop session), devices (Bluetooth trainer tests)
+#                logged-in desktop session), devices (Bluetooth trainer tests),
+#                VR (a headset), deploy (a deploy server: hosts the public
+#                game server, the art site and the downloads; never builds,
+#                tests or gets cleaned – see the last entry below and
+#                deploy/server/README.md)
 # host           host name or IP address
 # port           SSH port (optional, defaults.port)
 # user           SSH user (ideally a dedicated account)
@@ -118,3 +122,75 @@ cpu = "Apple M1 (8 cores)"
 ram_gb = 16
 display = "aqua"
 notes = "Needs Remote Login enabled, Xcode Command Line Tools and rustup."
+
+# A deploy server (role "deploy", spec 11.6, deploy/server/README.md): a
+# plain Debian 13 machine that hosts the public game server (ocw-server as a
+# systemd service, with its voice server), the OCW-ART site (gallery, full
+# videos, day zips, pictures) and the downloads (app releases, world
+# packages). Nothing is built or tested there: scripts/remote.sh refuses
+# `run` and `sync`, the dashboard shows only its health, the janitor and
+# remote-gc.sh never touch it. Set it up with
+#     scripts/deploy-server.sh check MACHINE      # every field present?
+#     scripts/deploy-server.sh trust-host MACHINE # its host key
+#     scripts/deploy-server.sh bootstrap MACHINE  # plan, ask, apply
+# Until the real values are in, keep `enabled = false` (or a placeholder
+# host such as *.example.org): nothing then tries to reach it.
+[[machine]]
+name = "deploy"
+os = "linux"
+roles = ["deploy"]
+# Not set up yet: no ssh from the dashboard, remote.sh or deploy-server.sh.
+# Default true. Set it to true (or remove it) once host, user and key work.
+enabled = false
+# Host name or IPv4/IPv6 address of the server (never committed).
+host = "deploy.example.org"
+# SSH port sshd listens on after the bootstrap (it moves sshd there and
+# closes the old port only after a login on the new one worked). Default 22.
+port = 2222
+# The deploy account scripts/deploy-server.sh logs in as (created by the
+# bootstrap; may restart the kit's services, nothing else). Not root.
+user = "ocw"
+# Private key under config/ssh/ (or absolute); `scripts/deploy-server.sh
+# pubkey MACHINE` prints its public half to authorize on the server.
+identity_file = "ocw_deploy_ed25519"
+shell = "bash"
+# Only for the first bootstrap: the account with sudo (or root) you were
+# given, and the port it answers on before sshd moves. Defaults: user, port.
+bootstrap_user = "root"
+bootstrap_port = 22
+# CPU architecture of the server: x86_64 | aarch64 (the binary is built for
+# it on build_machine). Default x86_64.
+arch = "x86_64"
+# Where everything lives on the server (server bundles, worlds, the web
+# areas, state, backups). Default "/srv/ocw".
+data_root = "/srv/ocw"
+# The Unix account the game server runs as (no login). Default "ocw-server"
+# here – it must differ from `user`.
+service_user = "ocw-server"
+# Domains (DNS A/AAAA records pointing at the server; Caddy gets their
+# Let's Encrypt certificates). game_domain is required: /join.json, the
+# status page and wss:// voice. art_domain: the OCW-ART site ("" = none).
+# files_domain: releases and world downloads ("" = none). Each its own name.
+game_domain = "play.example.org"
+art_domain = "art.example.org"
+files_domain = "files.example.org"
+# Let's Encrypt's account e-mail (expiry notices).
+acme_email = "admin@example.org"
+# Voice: "bundled" (the game server starts its own LiveKit with fresh keys,
+# as on Fly.io; no secret) or "livekit" (a livekit.service of its own, keys
+# in /etc/ocw/secrets.env). Default "bundled".
+voice = "bundled"
+# Reboot after unattended upgrades that need it: "false" or a time "HH:MM"
+# (server local time). Default "false" (spec 11.6 Q6).
+auto_reboot = "false"
+# The public IPv4 riders use for UDP (join link, voice media). Default: the
+# game domain's A record.
+# public_host = "203.0.113.10"
+# The session's world (a file in DATA_ROOT/worlds/live) and server options.
+# Defaults: "liechtenstein.ocwpkg", "--bots 10 --echo-bot" (as on Fly.io).
+world = "liechtenstein.ocwpkg"
+server_args = "--bots 10 --echo-bot"
+# The build machine that builds the server binary (scripts/deploy-server.sh
+# build). Default "marge".
+build_machine = "marge"
+notes = "Deploy server: never builds or tests (deploy/server/README.md)."

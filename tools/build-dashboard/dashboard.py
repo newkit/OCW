@@ -44,6 +44,7 @@ import battery_guard
 import build_machines
 import claude_tasks
 import coordinator
+import deploy_servers
 import janitor
 import spec_questions
 
@@ -53,7 +54,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -201,12 +202,20 @@ class Machine:
         self.timeout = int(g("connect_timeout_s", 10) or 10)
         self.repo_path = str(g("repo_path", "~/src/OCW"))
         self.roles = g("roles", []) or []
-        self.slots = slots_setting(g("slots"), self.os)
+        # A deploy server (role "deploy", deploy_servers.py): never builds,
+        # tests or cleans; the dashboard shows its health apart.
+        self.deploy = deploy_servers.is_deploy(self.roles)
+        self.cfg = dict(cfg)
+        self.setup_issue = deploy_servers.setup_issue(cfg) if self.deploy else None
+        self.data_root = str(cfg.get("data_root") or deploy_servers.DEFAULT_DATA_ROOT)
+        self.domains = [str(cfg[k]) for k in deploy_servers.DOMAIN_KEYS if cfg.get(k)]
+        self.slots = 0 if self.deploy else slots_setting(g("slots"), self.os)
         n = g("slots")
         self.slots_configured = isinstance(n, int) and not isinstance(n, bool) and n >= 0
 
     def secrets(self) -> list:
-        return [s for s in (self.host, self.user) if isinstance(s, str) and s]
+        # A deploy server's domains are machine config too: masked like hosts.
+        return [s for s in (self.host, self.user, *self.domains) if isinstance(s, str) and s]
 
 
 def load_machines(config_dir: Path) -> list:
@@ -1310,7 +1319,12 @@ def poll_machine(m: Machine, ctl: str | None = None, slots: int | None = None) -
     if not m.host:
         return dict(base, online=False, error="no host configured")
     masker = Masker(m.secrets())
-    if m.os == "windows":
+    if m.deploy and m.setup_issue:  # enabled = false or placeholders: no ssh at all
+        return dict(base, deploy=True, online=False, not_set_up=True, error=m.setup_issue)
+    if m.deploy:  # health only: disk, memory, services (deploy_servers.py)
+        base["deploy"] = True
+        cmd, parser = deploy_servers.script(m.data_root), lambda text, _repo, _slots: deploy_servers.parse(text)
+    elif m.os == "windows":
         cmd, parser = windows_command(), parse_windows
     elif m.os == "macos":
         cmd, parser = posix_script(MACOS_SCRIPT, m.repo_path), parse_macos
@@ -1416,11 +1430,15 @@ class Dashboard:
 
     def snapshot(self) -> dict:
         with self.lock:
-            machines = [dict(self.state[m.name]) for m in self.machines]
+            every = [dict(self.state[m.name]) for m in self.machines]
+        # Deploy servers are shown apart and never count as build machines
+        # (no slots, queue, janitor or cutover check; deploy_servers.py).
+        machines, servers = deploy_servers.split(every, self.machines)
         apply_settings(machines, self.machines, getattr(self, "build_machines", None), getattr(self, "guard", None))
         add_battery(machines, getattr(self, "battery", None))
         status = summarize(machines, getattr(self, "questions", None), getattr(self, "janitor", None),
                            getattr(self, "answers", None))
+        deploy_servers.add_status(status, servers)
         bm = getattr(self, "build_machines", None)
         if getattr(self, "art_log", None) is not None:
             status["art"] = art_status(self.art_log)
@@ -1439,8 +1457,9 @@ class Dashboard:
                              getattr(self, "prompt_mask", None), getattr(self, "show_prompts", False))
 
     def states(self) -> list:
+        """The build machines' states (the janitor's input): never a deploy server."""
         with self.lock:
-            return [dict(self.state[m.name]) for m in self.machines]
+            return [dict(self.state[m.name]) for m in self.machines if not m.deploy]
 
 
 def add_coordinator(status: dict, coord, mask=None) -> dict:
@@ -1725,6 +1744,7 @@ def format_text(status: dict) -> str:
         if jr:
             lines.append("  janitor: %s" % janitor_line(jr, status.get("generated_at")))
         lines.append("")
+    lines += deploy_servers.text_lines(status.get("deploy_servers") or [])
     lines += janitor_text(status.get("janitor") or {})
     if "art" in status:
         lines += art_text(status["art"])
@@ -3201,26 +3221,30 @@ def main(argv=None) -> int:
     dash.build_machines = build_machines.BuildMachines(
         cfg / build_machines.FILE_NAME, a.record or (main_repo / "test-output" / "build-log"))
     ssh = lambda m, script, timeout, stdin=None: run_ssh(m, script, timeout, stdin, dash.ctl)  # noqa: E731
-    dash.janitor = janitor.Janitor(machines, main_repo, log_root, a.janitor, ssh)
+    # The janitor and the battery probes never touch a deploy server.
+    builders = deploy_servers.build_only(machines)
+    dash.janitor = janitor.Janitor(builders, main_repo, log_root, a.janitor, ssh)
     # Batteries (laptops, a Meta Quest on Link): every ~2 min per machine.
     dash.battery = None if a.no_battery else battery.BatteryMonitor(
-        machines, lambda m, script, timeout: run_ssh(m, script, timeout, None, dash.ctl))
+        builders, lambda m, script, timeout: run_ssh(m, script, timeout, None, dash.ctl))
     # The art project's hourly collector writes its status there (art.json).
     dash.art_log = main_repo / "test-output" / "build-log"
     if a.janitor_plan:
-        print(janitor_plan_text(dash.janitor, machines))
+        print(janitor_plan_text(dash.janitor, builders))
         return 0
     # The coordinator (this machine, deb): its samples go to DAY/deb.jsonl.
     dash.coordinator = None if a.no_coordinator else make_coordinator(main_repo, log_root)
     if a.once:
         with ThreadPoolExecutor(max_workers=max(1, len(machines))) as ex:
-            states = list(ex.map(lambda m: poll_machine(m, dash.ctl, dash.settings(m)["slots"]), machines))
+            every = list(ex.map(lambda m: poll_machine(m, dash.ctl, dash.settings(m)["slots"]), machines))
+        states, servers = deploy_servers.split(every, machines)
         apply_settings(states, machines, dash.build_machines)
         if dash.battery is not None:
-            with ThreadPoolExecutor(max_workers=max(1, len(machines))) as ex:
-                list(ex.map(dash.battery.poll, machines))
+            with ThreadPoolExecutor(max_workers=max(1, len(builders))) as ex:
+                list(ex.map(dash.battery.poll, builders))
             add_battery(states, dash.battery)
         status = annotate_jobs(summarize(states, dash.questions, None, dash.answers), mask=Masker([s for m in machines for s in m.secrets()], ()))
+        deploy_servers.add_status(status, servers)
         status["janitor"]["mode"] = a.janitor
         status["art"] = art_status(dash.art_log)
         if dash.coordinator is not None:
@@ -3246,7 +3270,7 @@ def main(argv=None) -> int:
     if dash.battery is not None:
         # The battery guard (leela: stop below 20 %, start above 80 %) acts on
         # every probe; its changes go to build-machines.toml like a page's.
-        dash.guard = battery_guard.BatteryGuard(dash.build_machines, machines)
+        dash.guard = battery_guard.BatteryGuard(dash.build_machines, builders)
         dash.battery.on_poll = dash.guard.safe_observe
         dash.battery.start()
     if dash.coordinator is not None:

@@ -512,7 +512,7 @@ class BatteryMonitor:
     timeout)` returns the probe's stdout or raises (dashboard.run_ssh)."""
 
     def __init__(self, machines: list, run, interval: float = POLL_S, timeout: float = TIMEOUT_S, clock=time.time):
-        self.machines = machines
+        self.machines = [m for m in machines if not getattr(m, "deploy", False)]  # no deploy servers
         self.run = run
         self.interval = interval
         self.timeout = timeout

@@ -1,0 +1,657 @@
+#!/usr/bin/env python3
+"""Tests of the deploy server kit (spec 11.6): the machine entry, the
+rendered kit, the checksum logic on both sides, the server-side helper
+(current / prev, worlds, latest.json) and the transfers end to end against
+a local directory standing in for the server – with a fake ssh and rsync
+that record their arguments, so the SSH port is checked in every command.
+
+    python3 deploy/server/test_deploy_server.py      (scripts/test-deploy-server.sh)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "kit"))
+import deploy_server as ds  # noqa: E402
+import ocw_site  # noqa: E402
+
+ENTRY = """
+[defaults]
+port = 22
+connect_timeout_s = 3
+
+[[machine]]
+name = "pub"
+os = "linux"
+roles = ["deploy"]
+host = "pub.test"
+port = 2222
+user = "ocwdeploy"
+identity_file = "deploy_key"
+bootstrap_user = "root"
+bootstrap_port = 22
+data_root = "@ROOT@"
+service_user = "ocwsrv"
+game_domain = "play.example.test"
+art_domain = "art.example.test"
+files_domain = "files.example.test"
+acme_email = "admin@example.test"
+
+[[machine]]
+name = "builder"
+os = "linux"
+roles = ["build"]
+host = "builder.test"
+"""
+
+
+def sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+class Tmp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ocw-deploy-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+
+class ConfigTests(Tmp):
+    def cfg(self, text=ENTRY, root="/srv/ocw"):
+        c = self.tmp / "config"
+        (c / "ssh").mkdir(parents=True, exist_ok=True)
+        (c / "machines.toml").write_text(text.replace("@ROOT@", root))
+        return c
+
+    @unittest.skipUnless((HERE.parent.parent / "config/machines.example.toml").is_file(),
+                         "config/ is not synced to build machines (remote.sh put it first)")
+    def test_example_entry_is_complete_and_not_set_up(self):
+        d = ds.example(HERE.parent.parent / "config")
+        self.assertEqual(d.problems(), [])
+        self.assertIn("not set up", d.setup_issue())
+        self.assertEqual(d.port, 2222)
+        self.assertEqual(d.bootstrap_port, 22)
+        with self.assertRaises(ds.ConfigError):
+            ds.usable(d)  # nothing tries to reach a placeholder
+
+    def test_load_fields_and_defaults(self):
+        d = ds.load("pub", self.cfg())
+        self.assertEqual((d.port, d.bootstrap_port, d.user, d.bootstrap_user), (2222, 22, "ocwdeploy", "root"))
+        self.assertEqual((d.voice, d.arch, d.world, d.server_args), ("bundled", "x86_64", "liechtenstein.ocwpkg",
+                                                                     "--bots 10 --echo-bot"))
+        self.assertTrue(d.identity.endswith("config/ssh/deploy_key"))
+        self.assertEqual(d.problems(), [])
+        self.assertIsNone(d.setup_issue())
+
+    def test_a_build_machine_is_not_a_deploy_server(self):
+        with self.assertRaises(ds.ConfigError):
+            ds.load("builder", self.cfg())
+
+    def test_bad_values_are_named_without_values(self):
+        bad = ENTRY.replace('user = "ocwdeploy"', 'user = "root"').replace('"art.example.test"', '"Bad_Domain"') \
+            .replace('files_domain = "files.example.test"', 'files_domain = "play.example.test"') \
+            .replace('acme_email = "admin@example.test"', 'acme_email = "nope"')
+        fields = {f for f, _ in ds.load("pub", self.cfg(bad)).problems()}
+        self.assertTrue({"user", "art_domain", "art_domain/files_domain", "acme_email"} <= fields, fields)
+        with self.assertRaises(ds.ConfigError):
+            ds.load("pub", self.cfg(ENTRY.replace("port = 2222", "port = 70000")))
+
+    def test_enabled_false_and_todo_are_not_set_up(self):
+        off = ENTRY.replace('roles = ["deploy"]', 'roles = ["deploy"]\nenabled = false')
+        self.assertIn("enabled = false", ds.load("pub", self.cfg(off)).setup_issue())
+        todo = ENTRY.replace('"pub.test"', '"TODO.invalid"')
+        self.assertIn("placeholder", ds.load("pub", self.cfg(todo)).setup_issue())
+
+    def test_check_prints_field_names_never_values(self):
+        d = ds.load("pub", self.cfg())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = ds.cmd_check(d, None)
+        self.assertEqual(rc, 0)
+        for secret in ("pub.test", "ocwdeploy", "play.example.test", "admin@example.test", "2222"):
+            self.assertNotIn(secret, out.getvalue())
+        self.assertIn("game_domain", out.getvalue())
+
+
+class RenderTests(Tmp):
+    def deploy(self, **kw):
+        c = self.tmp / "config"
+        (c / "ssh").mkdir(parents=True, exist_ok=True)
+        text = ENTRY.replace("@ROOT@", "/srv/ocw")
+        for k, v in kw.items():
+            line = "%s = %s" % (k, json.dumps(v))
+            text, n = re.subn(r"(?m)^%s = .*$" % k, line, text)
+            if not n:
+                text = text.replace('name = "pub"', 'name = "pub"\n' + line, 1)
+        (c / "machines.toml").write_text(text)
+        return ds.load("pub", c)
+
+    def test_render_kit(self):
+        d = self.deploy()
+        out = self.tmp / "kit"
+        lines = ds.render(d, out, [22], "ssh-ed25519 AAAATEST ocw-deploy")
+        paths = {l.split()[0]: l.split() for l in lines}
+        for p in ("/etc/caddy/Caddyfile", "/etc/systemd/system/ocw-server.service", "/etc/ocw/site.env",
+                  "/etc/sudoers.d/ocw-deploy", "/etc/fail2ban/jail.d/ocw.conf", "/usr/local/lib/ocw/ocw-start",
+                  "/etc/apt/apt.conf.d/20auto-upgrades", "/srv/ocw/config/server.env", "/etc/ocw/secrets.env"):
+            self.assertIn(p, paths)
+        self.assertEqual(paths["/etc/ocw/secrets.env"][1:], ["0640", "root", "ocwsrv", "keep"])
+        self.assertEqual(paths["/etc/sudoers.d/ocw-deploy"][1], "0440")
+        self.assertNotIn("/etc/systemd/system/livekit.service", paths)
+        env = (out / "site.env").read_text()
+        self.assertIn('OCW_SSH_PORT="2222"', env)
+        self.assertIn('OCW_SSH_OLD_PORTS="22"', env)
+        self.assertIn('OCW_DEPLOY_USER="ocwdeploy"', env)
+        f2b = (out / "files/etc/fail2ban/jail.d/ocw.conf").read_text()
+        self.assertIn("port = 2222,22", f2b)
+        sudo = (out / "files/etc/sudoers.d/ocw-deploy").read_text()
+        self.assertTrue(sudo.splitlines()[-1].startswith("ocwdeploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart ocw-server"))
+        self.assertEqual((out / "deploy.pub").read_text(), "ssh-ed25519 AAAATEST ocw-deploy\n")
+        unit = (out / "files/etc/systemd/system/ocw-server.service").read_text()
+        self.assertIn("User=ocwsrv", unit)
+        self.assertIn("ReadWritePaths=/srv/ocw/tls /srv/ocw/home /srv/ocw/state", unit)
+        self.assertIn("OCW_SERVER_ARGS=--bots 10 --echo-bot", (out / "files/srv/ocw/config/server.env").read_text())
+        self.assertIn("@SSH_PORTS@", (out / "nftables.conf.in").read_text())
+        self.assertTrue((out / "bootstrap.sh").is_file())
+        # Every secret example is a commented placeholder.
+        sec = (out / "files/etc/ocw/secrets.env").read_text()
+        self.assertTrue(all(l.startswith("#") or not l.strip() for l in sec.splitlines()))
+        for name in ds.SECRETS:
+            self.assertIn("# %s=" % name, sec)
+
+    def test_caddyfile_sites(self):
+        c = ds.caddyfile(self.deploy())
+        self.assertIn("play.example.test {\n\treverse_proxy 127.0.0.1:8080", c)
+        self.assertIn("root * /srv/ocw/www/art/files", c)
+        self.assertIn("root * /srv/ocw/www/files", c)
+        self.assertIn("file_server browse", c)
+        self.assertIn("email admin@example.test", c)
+        self.assertEqual(c.count("{"), c.count("}"))
+        noart = ds.caddyfile(self.deploy(art_domain="", files_domain=""))
+        self.assertNotIn("www/art", noart)
+        self.assertNotIn("www/files", noart)
+
+    def test_livekit_voice_and_reboot(self):
+        out = self.tmp / "kit2"
+        lines = ds.render(self.deploy(voice="livekit", auto_reboot="04:30"), out, [])
+        self.assertIn("/etc/systemd/system/livekit.service", {l.split()[0] for l in lines})
+        uu = (out / "files/etc/apt/apt.conf.d/52ocw-unattended-upgrades").read_text()
+        self.assertIn('Automatic-Reboot "true"', uu)
+        self.assertIn('Automatic-Reboot-Time "04:30"', uu)
+        self.assertIn('OCW_SSH_OLD_PORTS=""', (out / "site.env").read_text())
+
+    def test_render_refuses_a_bad_entry(self):
+        with self.assertRaises(ds.ConfigError):
+            ds.render(self.deploy(voice="cloud"), self.tmp / "k3", [])
+
+
+class SumsTests(Tmp):
+    def test_parse_sums(self):
+        a, b = "a" * 64, "B" * 64
+        s = ocw_site.parse_sums("%s  one.zip\n%s *sub/two.mp4\n\n# c\n" % (a, b))
+        self.assertEqual(s, {"one.zip": a, "sub/two.mp4": b.lower()})
+        for bad in ("xyz  one.zip", "%s  ../etc/passwd" % a, "%s  /abs" % a, "%s  a/../b" % a,
+                    "%s  x\n%s  x" % (a, b)):
+            with self.assertRaises(ValueError, msg=bad):
+                ocw_site.parse_sums(bad)
+        self.assertEqual(ocw_site.parse_sums(ocw_site.format_sums(s)), s)
+
+    def test_verify_with_cache(self):
+        d = self.tmp
+        (d / "a.zip").write_bytes(b"alpha")
+        (d / "b.mp4").write_bytes(b"beta")
+        sums = {"a.zip": sha(b"alpha"), "b.mp4": sha(b"beta"), "c.zip": sha(b"gamma")}
+        r = ocw_site.verify(d, sums)
+        self.assertEqual((sorted(r["ok"]), r["missing"], r["bad"], r["hashed"]), (["a.zip", "b.mp4"], ["c.zip"], [], 2))
+        r = ocw_site.verify(d, sums, ["a.zip", "b.mp4"])
+        self.assertEqual(r["hashed"], 0)  # cached
+        (d / "b.mp4").write_bytes(b"BETA")  # changed (size the same)
+        os.utime(d / "b.mp4", ns=(1, 1))
+        r = ocw_site.verify(d, sums, ["a.zip", "b.mp4"])
+        self.assertEqual((r["bad"], r["hashed"]), (["b.mp4"], 1))
+        self.assertEqual(ocw_site.verify(d, sums, ["zzz"])["bad"], ["zzz"])  # not in sums
+
+    def test_verify_cli_deletes_bad(self):
+        d = self.tmp
+        (d / "a.zip").write_bytes(b"alpha")
+        (d / "b.zip").write_bytes(b"broken")
+        sp = d / "S"
+        sp.write_text(ocw_site.format_sums({"a.zip": sha(b"alpha"), "b.zip": sha(b"beta")}))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = ocw_site.main(["verify", str(d), str(sp), "--delete-bad"])
+        self.assertEqual(rc, 1)
+        self.assertIn("FAILED checksum b.zip", out.getvalue())
+        self.assertFalse((d / "b.zip").exists())
+        self.assertTrue((d / "a.zip").exists())
+
+    def test_parse_check_output(self):
+        self.assertEqual(ocw_site.parse_check_output("a.zip: OK\nb.zip: FAILED\nc: FAILED open or read\n"),
+                         ["b.zip", "c"])
+
+    def test_local_verify_cache(self):
+        os.environ["XDG_CACHE_HOME"] = str(self.tmp / "cache")
+        (self.tmp / "x").write_bytes(b"x")
+        files = {"x": str(self.tmp / "x"), "y": str(self.tmp / "missing")}
+        self.assertEqual(ds.local_verify(files, {"x": sha(b"x"), "y": sha(b"y")}, "t"), ["y"])
+        self.assertEqual(ds.local_verify({"x": files["x"]}, {"x": sha(b"other")}, "t"), ["x"])
+
+    def test_art_lists(self):
+        h = self.tmp / "build-history"
+        (h / "diary").mkdir(parents=True)
+        (h / "ocw-build-history-2026-11-11.zip").write_bytes(b"z")
+        (h / "diary" / "ocw-diary-day-01-2026-11-11.mp4").write_bytes(b"v")
+        (h / "SHA256SUMS").write_text(ocw_site.format_sums({
+            "ocw-build-history-2026-11-11.zip": sha(b"z"), "ocw-diary-day-01-2026-11-11.mp4": sha(b"v"),
+            "ocw-build-diary.mp4": sha(b"d")}))
+        files, sums, missing = ds.art_files(h)
+        self.assertEqual(files["ocw-diary-day-01-2026-11-11.mp4"], str(h / "diary" / "ocw-diary-day-01-2026-11-11.mp4"))
+        self.assertEqual(missing, ["ocw-build-diary.mp4"])
+        lfs = ds.parse_lfs_ls("%s * build-history/2026-11-11/a.jpg\n%s - build-history/2026-11-11/notes.md\n"
+                              "%s * other/b.png\n" % ("1" * 64, "2" * 64, "3" * 64))
+        self.assertEqual(lfs, {"2026-11-11/a.jpg": "1" * 64})
+        p = self.tmp / "ptr.jpg"
+        p.write_text("version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 3\n")
+        self.assertTrue(ds.is_lfs_pointer(p))
+
+    def test_release_and_world_names(self):
+        self.assertEqual(ds.release_version(["OpenCyclingWorld-0.2.7-f99daa2a-web.zip",
+                                             "OpenCyclingWorld-Studio-0.2.7-f99daa2a-macos-arm64.dmg", "x.zip"]), "0.2.7")
+        self.assertIsNone(ds.release_version(["OpenCyclingWorld-0.2.7-a-web.zip", "OpenCyclingWorld-0.2.8-b-web.zip"]))
+        names = ["ocw-world-andorra-0.2.7.zip", "andorra-osm-source.zip", "liechtenstein-3.ocwpkg",
+                 "liechtenstein-3.manifest.json", "preview-worlds.json", "OpenCyclingWorld-0.2.7-x-web.zip"]
+        self.assertEqual([n for n in names if ds.WORLD_FILE.match(n)], names[:5])
+
+
+class ServerSideTests(Tmp):
+    """ocw_site.py's server steps against a scratch data root (systemctl stubbed)."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "srv"
+        for p in ("server/bin", "worlds/live", "config", "state", "www/files/releases"):
+            (self.root / p).mkdir(parents=True)
+        self.calls = self.tmp / "calls"
+        stub = self.tmp / "systemctl"
+        stub.write_text("#!/bin/sh\necho \"$*\" >>%s\n" % self.calls)
+        stub.chmod(0o755)
+        os.environ.update(OCW_SITE_SYSTEMCTL=str(stub), OCW_SITE_JOIN_URL="skip", OCW_SITE_WAIT_S="0")
+
+    def bundle(self, bid, data=b"bin"):
+        d = self.root / "server" / "bin" / bid
+        d.mkdir()
+        (d / "ocw-server").write_bytes(data)
+        (d / "SHA256SUMS").write_text(ocw_site.format_sums({"ocw-server": sha(data)}))
+        return d
+
+    def quiet(self, f, *a):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return f(*a)
+
+    def test_activate_keeps_prev_and_rolls_back(self):
+        self.bundle("v1")
+        self.bundle("v2", b"bin2")
+        self.assertEqual(self.quiet(ocw_site.activate_server, self.root, "v1"), 0)
+        self.assertEqual(self.quiet(ocw_site.activate_server, self.root, "v2"), 0)
+        link = lambda n: os.readlink(self.root / "server" / n)  # noqa: E731
+        self.assertEqual((link("current"), link("prev")), ("bin/v2", "bin/v1"))
+        self.assertTrue(os.stat(self.root / "server/bin/v2/ocw-server").st_mode & stat.S_IXUSR)
+        self.assertEqual(self.quiet(ocw_site.rollback_server, self.root), 0)
+        self.assertEqual((link("current"), link("prev")), ("bin/v1", "bin/v2"))
+        self.assertIn("restart ocw-server", self.calls.read_text())
+
+    def test_a_bundle_that_does_not_come_up_is_rolled_back(self):
+        self.bundle("good")
+        self.quiet(ocw_site.activate_server, self.root, "good")
+        self.bundle("bad", b"bad")
+        os.environ["OCW_SITE_JOIN_URL"] = "http://127.0.0.1:9/join.json"  # nothing answers
+        self.assertEqual(self.quiet(ocw_site.activate_server, self.root, "bad"), 1)
+        self.assertEqual(os.readlink(self.root / "server/current"), "bin/good")
+
+    def test_a_tampered_bundle_is_refused(self):
+        d = self.bundle("t1")
+        (d / "ocw-server").write_bytes(b"tampered")
+        self.assertEqual(self.quiet(ocw_site.activate_server, self.root, "t1"), 1)
+        self.assertFalse((self.root / "server/current").exists())
+        self.assertEqual(self.quiet(ocw_site.activate_server, self.root, "../x"), 2)
+
+    def test_install_and_rollback_world(self):
+        live = self.root / "worlds/live"
+        (live / "w.ocwpkg").write_bytes(b"old")
+        inc = self.tmp / "inc"
+        inc.mkdir()
+        (inc / "w.ocwpkg").write_bytes(b"new")
+        (inc / "w.ocwpkg.manifest.json").write_bytes(b"{}")
+        (inc / "SHA256SUMS").write_text(ocw_site.format_sums({"w.ocwpkg": sha(b"new"), "w.ocwpkg.manifest.json": sha(b"{}")}))
+        self.assertEqual(self.quiet(ocw_site.install_world, self.root, inc, "w.ocwpkg"), 0)
+        self.assertEqual((live / "w.ocwpkg").read_bytes(), b"new")
+        self.assertEqual((live / "w.ocwpkg.prev").read_bytes(), b"old")
+        self.assertIn("OCW_WORLD=w.ocwpkg", (self.root / "config/server.env").read_text())
+        self.assertEqual(self.quiet(ocw_site.rollback_world, self.root, "w.ocwpkg"), 0)
+        self.assertEqual((live / "w.ocwpkg").read_bytes(), b"old")
+        self.assertEqual((live / "w.ocwpkg.prev").read_bytes(), b"new")
+
+    def test_install_world_refuses_a_bad_set(self):
+        inc = self.tmp / "inc2"
+        inc.mkdir()
+        (inc / "w.ocwpkg").write_bytes(b"x")
+        (inc / "SHA256SUMS").write_text(ocw_site.format_sums({"w.ocwpkg": sha(b"y")}))
+        self.assertEqual(self.quiet(ocw_site.install_world, self.root, inc, None), 1)
+        self.assertFalse((self.root / "worlds/live/w.ocwpkg").exists())
+
+    def test_set_env_value(self):
+        p = self.root / "config/server.env"
+        p.write_text("# c\nOCW_WORLD=a.ocwpkg\nOCW_SERVER_ARGS=--bots 1\n")
+        ocw_site.set_env_value(p, "OCW_WORLD", "b.ocwpkg")
+        self.assertEqual(p.read_text(), "# c\nOCW_WORLD=b.ocwpkg\nOCW_SERVER_ARGS=--bots 1\n")
+        with self.assertRaises(ValueError):
+            ocw_site.set_env_value(p, "x", "y")
+
+    def test_latest_json(self):
+        top = self.root / "www/files/releases"
+        for v in ("v0.2.6", "v0.2.10", "v0.2.7"):
+            (top / v).mkdir()
+            (top / v / "a.zip").write_bytes(v.encode())
+            (top / v / "SHA256SUMS").write_text(ocw_site.format_sums({"a.zip": sha(v.encode())}))
+        idx = ocw_site.write_latest(self.root, "releases", "https://files.example.test")
+        self.assertEqual([s["version"] for s in idx["sets"]], ["v0.2.10", "v0.2.7", "v0.2.6"])
+        latest = json.loads((top / "latest.json").read_text())
+        self.assertEqual(latest["version"], "v0.2.10")
+        self.assertEqual(latest["files"][0]["url"], "https://files.example.test/releases/v0.2.10/a.zip")
+        self.assertEqual(latest["files"][0]["sha256"], sha(b"v0.2.10"))
+
+    def test_prune_keeps_current_and_prev(self):
+        for i in range(8):
+            self.bundle("b%d" % i)
+            os.utime(self.root / ("server/bin/b%d" % i), (1000 + i, 1000 + i))
+        ocw_site._set_link(self.root, "current", "b0")
+        ocw_site._set_link(self.root, "prev", "b1")
+        gone = ocw_site.prune_bundles(self.root, keep=3)
+        self.assertEqual(sorted(gone), ["b2", "b3", "b4"])
+
+
+FAKE_SSH = r'''#!/usr/bin/env python3
+# Fake ssh: records its arguments, then runs the command locally (the
+# scratch data root stands in for the server).
+import os, subprocess, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write("ssh " + " ".join(a) + "\n")
+if os.environ.get("FAKE_DENY_PORT") and a[a.index("-p") + 1] == os.environ["FAKE_DENY_PORT"]:
+    sys.exit(255)  # sshd no longer there
+i = 0
+while i < len(a):
+    if a[i] in ("-i", "-p", "-o"):
+        i += 2
+    elif a[i].startswith("-"):
+        i += 1
+    else:
+        break
+cmd = a[i + 1] if i + 1 < len(a) else "true"
+sys.exit(subprocess.run(["sh", "-c", cmd]).returncode)
+'''
+
+FAKE_RSYNC = r'''#!/usr/bin/env python3
+# Fake rsync: records its arguments, drops -e and the host, runs rsync
+# locally; FAKE_CORRUPT names a file it damages after the copy.
+import os, re, subprocess, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write("rsync " + " ".join(a) + "\n")
+out, i = [], 0
+while i < len(a):
+    if a[i] == "-e":
+        i += 2
+        continue
+    out.append(re.sub(r"^[^/\s:]+@[^:\s]+:", "", a[i]))
+    i += 1
+r = subprocess.run(["rsync"] + out).returncode
+bad = os.environ.get("FAKE_CORRUPT")
+if bad and os.path.exists(bad):
+    with open(bad, "ab") as f:
+        f.write(b"corrupt")
+sys.exit(r)
+'''
+
+
+@unittest.skipUnless(shutil.which("rsync"), "rsync missing")
+class TransferTests(Tmp):
+    """push_set, art-sync, publish-* and deploy against a local 'server'."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "srv"
+        self.root.mkdir()
+        c = self.tmp / "config"
+        (c / "ssh").mkdir(parents=True)
+        (c / "machines.toml").write_text(ENTRY.replace("@ROOT@", str(self.root)))
+        self.d = ds.load("pub", c)
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        for name, text in (("ssh", FAKE_SSH), ("rsync", FAKE_RSYNC)):
+            (fake / name).write_text(text)
+            (fake / name).chmod(0o755)
+        self.log = self.tmp / "log"
+        stub = self.tmp / "systemctl"
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+        self.env = dict(OCW_DEPLOY_SSH=str(fake / "ssh"), OCW_DEPLOY_RSYNC=str(fake / "rsync"), FAKE_LOG=str(self.log),
+                        XDG_CACHE_HOME=str(self.tmp / "cache"), OCW_SITE_SYSTEMCTL=str(stub),
+                        OCW_SITE_JOIN_URL="skip", OCW_SITE_WAIT_S="0")
+        self.old = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+        os.environ.pop("FAKE_CORRUPT", None)
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        os.environ.pop("FAKE_CORRUPT", None)
+
+    def quiet(self, f, *a):
+        with redirect_stdout(io.StringIO()) as o, redirect_stderr(io.StringIO()) as e:
+            rc = f(*a)
+        self.out = o.getvalue() + e.getvalue()
+        return rc
+
+    def assert_port(self):
+        lines = self.log.read_text().splitlines()
+        self.assertTrue(lines)
+        for l in lines:
+            if l.startswith("ssh "):
+                self.assertIn(" -p 2222 ", l, l)
+            else:
+                self.assertIn(" -e ", l)
+                self.assertIn("-p 2222", l.split(" -e ", 1)[1], l)
+        self.assertNotIn(" -p 22 ", self.log.read_text())
+
+    def make_set(self, d: Path, items: dict) -> dict:
+        d.mkdir(parents=True, exist_ok=True)
+        sums = {}
+        for n, b in items.items():
+            (d / n).parent.mkdir(parents=True, exist_ok=True)
+            (d / n).write_bytes(b)
+            sums[n] = sha(b)
+        (d / "SHA256SUMS").write_text(ocw_site.format_sums(sums))
+        return sums
+
+    def test_push_set_checks_both_sides_and_resends_bad_files(self):
+        src = self.tmp / "rel"
+        sums = self.make_set(src, {"a.zip": b"A" * 1000, "b.zip": b"B" * 1000})
+        files = {n: str(src / n) for n in sums}
+        os.environ["FAKE_CORRUPT"] = str(self.root / "out/b.zip")
+        self.assertFalse(self.quiet(ds.push_set, self.d, dict(files), sums, "out", "t"))
+        self.assertTrue((self.root / "out/a.zip").exists())
+        self.assertFalse((self.root / "out/b.zip").exists())  # deleted there: sent again next time
+        self.assertFalse((self.root / "out/SHA256SUMS").exists())
+        os.environ.pop("FAKE_CORRUPT")
+        self.assertTrue(self.quiet(ds.push_set, self.d, dict(files), sums, "out", "t"))
+        self.assertEqual(ocw_site.parse_sums((self.root / "out/SHA256SUMS").read_text()), sums)
+        self.assert_port()
+        self.assertIn("--partial-dir=.rsync-partial", self.log.read_text())
+
+    def test_a_file_bad_here_is_never_sent(self):
+        src = self.tmp / "rel2"
+        sums = self.make_set(src, {"a.zip": b"A", "b.zip": b"B"})
+        (src / "b.zip").write_bytes(b"changed")
+        self.assertFalse(self.quiet(ds.push_set, self.d, {n: str(src / n) for n in sums}, sums, "out2", "t"))
+        self.assertTrue((self.root / "out2/a.zip").exists())
+        self.assertFalse((self.root / "out2/b.zip").exists())
+
+    def test_publish_release_and_worlds(self):
+        rel = self.tmp / "ocw-release-0.2.7"
+        self.make_set(rel, {"OpenCyclingWorld-0.2.7-f99daa2a-web.zip": b"web", "ocw-world-andorra-0.2.7.zip": b"w",
+                            "andorra-osm-source.zip": b"o"})
+        a = argparse.Namespace(dir=str(rel), version=None, no_latest=False, set=None)
+        self.assertEqual(self.quiet(ds.cmd_publish_release, self.d, a), 0, self.out)
+        top = self.root / "www/files/releases"
+        self.assertTrue((top / "v0.2.7/OpenCyclingWorld-0.2.7-f99daa2a-web.zip").is_file())
+        self.assertEqual(json.loads((top / "latest.json").read_text())["version"], "v0.2.7")
+        self.assertEqual(self.quiet(ds.cmd_publish_worlds, self.d, a), 0, self.out)
+        w = self.root / "www/files/worlds/0.2.7"
+        self.assertEqual(sorted(p.name for p in w.iterdir() if not p.name.startswith(".")),
+                         ["SHA256SUMS", "andorra-osm-source.zip", "ocw-world-andorra-0.2.7.zip"])
+        self.assertTrue((self.root / "state/syncs/worlds.json").is_file())
+        self.assert_port()
+
+    def test_art_sync(self):
+        art = self.tmp / "OCW-ART"
+        h = art / "build-history"
+        self.make_set(h, {"ocw-build-history-2026-11-11.zip": b"zip"})
+        (h / "diary").mkdir()
+        (h / "diary/ocw-build-diary.mp4").write_bytes(b"mp4")
+        sums = ocw_site.parse_sums((h / "SHA256SUMS").read_text())
+        sums["ocw-build-diary.mp4"] = sha(b"mp4")
+        (h / "SHA256SUMS").write_text(ocw_site.format_sums(sums))
+        site = h / ".work/gallery/site"
+        site.mkdir(parents=True)
+        (site / "index.html").write_text("<html></html>")
+        a = argparse.Namespace(art=str(art), no_pictures=True, no_site=False, dry_run=False)
+        self.assertEqual(self.quiet(ds.cmd_art_sync, self.d, a), 0, self.out)
+        files = self.root / "www/art/files"
+        self.assertEqual((files / "ocw-build-diary.mp4").read_bytes(), b"mp4")
+        self.assertEqual(ocw_site.parse_sums((files / "SHA256SUMS").read_text()), sums)
+        self.assertTrue((self.root / "www/art/site/index.html").is_file())
+        self.assertTrue(json.loads((self.root / "state/syncs/art.json").read_text())["ok"])
+        # Again: nothing to send, still verified (the cache), still ok.
+        self.assertEqual(self.quiet(ds.cmd_art_sync, self.d, a), 0, self.out)
+        self.assert_port()
+
+    def test_deploy_and_rollback(self):
+        (self.root / "server/bin").mkdir(parents=True)
+        b1 = self.tmp / "b1"
+        self.make_set(b1, {"ocw-server": b"one", "livekit-server": b"lk"})
+        (b1 / "BUNDLE").write_text("0.2.7-aaaa-1\n")
+        b2 = self.tmp / "b2"
+        self.make_set(b2, {"ocw-server": b"two", "livekit-server": b"lk"})
+        (b2 / "BUNDLE").write_text("0.2.7-bbbb-2\n")
+        self.assertEqual(self.quiet(ds.cmd_deploy, self.d, argparse.Namespace(dir=str(b1))), 0, self.out)
+        self.assertEqual(self.quiet(ds.cmd_deploy, self.d, argparse.Namespace(dir=str(b2))), 0, self.out)
+        self.assertEqual(os.readlink(self.root / "server/current"), "bin/0.2.7-bbbb-2")
+        self.assertEqual(os.readlink(self.root / "server/prev"), "bin/0.2.7-aaaa-1")
+        self.assertEqual(self.quiet(ds.cmd_rollback, self.d, argparse.Namespace()), 0, self.out)
+        self.assertEqual(os.readlink(self.root / "server/current"), "bin/0.2.7-aaaa-1")
+        self.assert_port()
+
+    def test_deploy_world(self):
+        (self.root / "worlds/live").mkdir(parents=True)
+        (self.root / "config").mkdir()
+        data = self.tmp / "data"
+        data.mkdir()
+        (data / "x.ocwpkg").write_bytes(b"pkg")
+        (data / "x.ocwpkg.manifest.json").write_text('{"routes": ["x-loop.route"]}')
+        (data / "x-loop.route").write_bytes(b"r")
+        (data / "other.route").write_bytes(b"o")
+        a = argparse.Namespace(pkg=[str(data / "x.ocwpkg")], use="x.ocwpkg")
+        self.assertEqual(self.quiet(ds.cmd_deploy_world, self.d, a), 0, self.out)
+        live = self.root / "worlds/live"
+        self.assertEqual(sorted(p.name for p in live.iterdir()), ["x-loop.route", "x.ocwpkg", "x.ocwpkg.manifest.json"])
+        self.assertIn("OCW_WORLD=x.ocwpkg", (self.root / "config/server.env").read_text())
+        self.assert_port()
+
+    def test_bootstrap_finds_the_port_and_masks_its_output(self):
+        os.environ["FAKE_DENY_PORT"] = "22"  # sshd already moved to 2222
+        try:
+            self.assertEqual(ds._connect_bootstrap(self.d), 2222)
+            os.environ["FAKE_DENY_PORT"] = "2222"
+            self.assertEqual(ds._connect_bootstrap(self.d), 22)
+        finally:
+            os.environ.pop("FAKE_DENY_PORT")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = ds.streamed(self.d, "echo user ocwdeploy on pub.test for play.example.test", "root", 2222, False)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("pub.test", out.getvalue())
+        self.assertNotIn("ocwdeploy", out.getvalue())
+        self.assertIn("<masked>", out.getvalue())
+        self.assertIn("root@pub.test", self.log.read_text())  # the bootstrap user for the first contact
+
+    def test_nothing_is_tried_when_not_set_up(self):
+        c = self.tmp / "config2"
+        (c / "ssh").mkdir(parents=True)
+        (c / "machines.toml").write_text(ENTRY.replace("@ROOT@", str(self.root))
+                                         .replace('roles = ["deploy"]', 'roles = ["deploy"]\nenabled = false'))
+        d = ds.load("pub", c)
+        for f, a in ((ds.cmd_status, argparse.Namespace()), (ds.cmd_rollback, argparse.Namespace()),
+                     (ds.cmd_bootstrap, argparse.Namespace(dry_run=True, yes=False))):
+            with self.assertRaises(ds.ConfigError):
+                f(d, a)
+        self.assertFalse(self.log.exists())
+
+
+class ShellTests(Tmp):
+    @unittest.skipUnless(shutil.which("sh"), "no sh")
+    def test_scripts_parse(self):
+        for p in (HERE / "bootstrap.sh", HERE / "kit/ocw-start", HERE / "kit/ocw-backup", HERE / "kit/ocw-secret"):
+            r = subprocess.run(["sh", "-n", str(p)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, "%s: %s" % (p.name, r.stderr))
+        for p in (HERE / "kit/ocw-health", HERE / "kit/ocw_site.py"):
+            compile(p.read_text(), str(p), "exec")
+
+    def test_start_script_drops_the_environment(self):
+        """ocw-start: the server gets the Fly arguments, only the kept secrets
+        pass, a secret's value is in no argument."""
+        root = self.tmp / "srv"
+        (root / "server/current").mkdir(parents=True)
+        (root / "worlds/live").mkdir(parents=True)
+        (root / "worlds/live/liechtenstein.ocwpkg").write_bytes(b"w")
+        fake = root / "server/current/ocw-server"
+        fake.write_text("#!/bin/sh\nenv > %s/env\nprintf '%%s\\n' \"$@\" > %s/args\n" % (self.tmp, self.tmp))
+        fake.chmod(0o755)
+        env = {"PATH": os.environ["PATH"], "OCW_DATA_ROOT": str(root), "OCW_GAME_DOMAIN": "play.example.test",
+               "OCW_PUBLIC_HOST": "203.0.113.7", "OCW_ADSB_LOL_KEY": "sekret-value", "OTHER_SECRET": "x"}
+        r = subprocess.run(["sh", str(HERE / "kit/ocw-start")], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = (self.tmp / "args").read_text().split("\n")
+        for want in ("--listen", "0.0.0.0:47800", "--webtransport", "0.0.0.0:47801", "--join-http", "127.0.0.1:8080",
+                     "--voice-public-url", "wss://play.example.test", "--voice-public-host", "203.0.113.7",
+                     "--bots", "10", "--echo-bot", str(root / "worlds/live/liechtenstein.ocwpkg")):
+            self.assertIn(want, args)
+        envs = (self.tmp / "env").read_text()
+        self.assertIn("OCW_ADSB_LOL_KEY=sekret-value", envs)
+        self.assertNotIn("OTHER_SECRET", envs)
+        self.assertNotIn("OCW_GAME_DOMAIN", envs)
+        self.assertNotIn("sekret-value", "\n".join(args) + r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

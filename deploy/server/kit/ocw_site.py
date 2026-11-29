@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""The deploy server's own helper (spec 11.6, deploy/server/README.md).
+
+Copied to DATA_ROOT/kit/ocw_site.py by every scripts/deploy-server.sh
+command and run there as the deploy user (never as root); its checksum
+functions are also imported by deploy/server/deploy_server.py on the
+coordinator, so both sides check files the same way. Standard library only
+(Debian 13's python3, which fail2ban brings anyway).
+
+    ocw_site.py verify DIR SUMS [--names FILE] [--delete-bad]
+          check DIR's files against SUMS (sha256sum format); a cache
+          (DIR/.ocw-verified.json: size, mtime, hash) skips files already
+          checked and unchanged; prints "ok N" or "FAILED name" lines and
+          exits 1 when one is missing or differs (with --delete-bad the bad
+          ones are removed, so the next sync sends them again)
+    ocw_site.py activate-server ROOT ID      flip server/current to bin/ID
+          (server/prev keeps the one before), restart, wait for /join.json;
+          back to the previous one when it does not come up
+    ocw_site.py rollback-server ROOT         swap current and prev, restart
+    ocw_site.py install-world ROOT INCOMING [--use NAME]
+          move a verified package set (pkg, manifest, routes) from
+          INCOMING into worlds/live (the replaced files stay as NAME.prev);
+          --use sets the session's world (config/server.env OCW_WORLD) and
+          restarts the server
+    ocw_site.py rollback-world ROOT NAME     NAME.prev back in place, restart
+    ocw_site.py record-sync ROOT KIND JSON   state/syncs/KIND.json (status)
+    ocw_site.py latest ROOT AREA             write files/AREA/latest.json and
+          index.json from the versioned folders there (releases, worlds)
+
+Environment: OCW_SITE_SYSTEMCTL (default "sudo -n /usr/bin/systemctl"; the
+tests use a stub), OCW_SITE_JOIN_URL (default http://127.0.0.1:8080/join.json),
+OCW_SITE_WAIT_S (default 60).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+CACHE = ".ocw-verified.json"
+# A file name in a SHA256SUMS: one path segment or a relative path of plain
+# segments – never absolute, never "..", no control characters.
+_NAME = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._+@=,-]+(?:/[A-Za-z0-9._+@=,-]+)*$")
+_LINE = re.compile(r"^([0-9a-fA-F]{64}) [ *](.+)$")
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$")
+
+
+# --------------------------------------------------------------------------
+# Checksums (shared with deploy_server.py)
+# --------------------------------------------------------------------------
+
+
+def safe_name(name: str) -> bool:
+    return bool(_NAME.match(name)) and len(name) <= 400
+
+
+def parse_sums(text: str) -> dict:
+    """SHA256SUMS (`sha256sum` output) → {name: hex}; raises ValueError on a
+    malformed line, an unsafe name or a name listed twice with two hashes."""
+    out: dict = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        m = _LINE.match(line.rstrip("\r"))
+        if not m:
+            raise ValueError("SHA256SUMS line %d is not '<sha256>  <name>'" % n)
+        digest, name = m.group(1).lower(), m.group(2)
+        if not safe_name(name):
+            raise ValueError("SHA256SUMS line %d: unsafe file name %r" % (n, name))
+        if out.get(name, digest) != digest:
+            raise ValueError("SHA256SUMS lists %s twice with different hashes" % name)
+        out[name] = digest
+    return out
+
+
+def format_sums(sums: dict) -> str:
+    return "".join("%s  %s\n" % (sums[k], k) for k in sorted(sums))
+
+
+def sha256_file(path: Path, bufsize: int = 1 << 20) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(bufsize)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def _load_cache(d: Path) -> dict:
+    try:
+        c = json.loads((d / CACHE).read_text(encoding="utf-8"))
+        return c if isinstance(c, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_cache(d: Path, cache: dict):
+    try:
+        tmp = d / (CACHE + ".tmp")
+        tmp.write_text(json.dumps(cache, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, d / CACHE)
+    except OSError:
+        pass
+
+
+def verify(d: Path, sums: dict, names=None, use_cache: bool = True, hasher=sha256_file) -> dict:
+    """Checks the files `names` (default: all of `sums`) under directory d.
+    Returns {"ok": [...], "missing": [...], "bad": [...], "hashed": n}. The
+    cache keeps (size, mtime_ns, sha) of files that matched, so an unchanged
+    file is not read again; a changed size or mtime hashes it again."""
+    d = Path(d)
+    names = sorted(sums if names is None else names)
+    cache = _load_cache(d) if use_cache else {}
+    res = {"ok": [], "missing": [], "bad": [], "hashed": 0}
+    for name in names:
+        want = sums.get(name)
+        p = d / name
+        if want is None or not safe_name(name):
+            res["bad"].append(name)
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            res["missing"].append(name)
+            continue
+        key = [st.st_size, st.st_mtime_ns, want]
+        if use_cache and cache.get(name) == key:
+            res["ok"].append(name)
+            continue
+        got = hasher(p)
+        res["hashed"] += 1
+        if got == want:
+            res["ok"].append(name)
+            cache[name] = key
+        else:
+            res["bad"].append(name)
+            cache.pop(name, None)
+    if use_cache:
+        _save_cache(d, cache)
+    return res
+
+
+def parse_check_output(text: str) -> list:
+    """The names `sha256sum -c` reports as not OK (FAILED, missing)."""
+    bad = []
+    for line in text.splitlines():
+        m = re.match(r"^(.*): (FAILED|FAILED open or read)$", line.strip())
+        if m:
+            bad.append(m.group(1))
+    return bad
+
+
+# --------------------------------------------------------------------------
+# Server binary: current / prev
+# --------------------------------------------------------------------------
+
+
+def systemctl(*args) -> int:
+    cmd = shlex.split(os.environ.get("OCW_SITE_SYSTEMCTL", "sudo -n /usr/bin/systemctl")) + list(args)
+    return subprocess.run(cmd).returncode
+
+
+def join_ok(timeout: float = 3.0) -> bool:
+    url = os.environ.get("OCW_SITE_JOIN_URL", "http://127.0.0.1:8080/join.json")
+    if url == "skip":
+        return True
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status == 200 and bool(json.loads(r.read(65536) or b"{}"))
+    except Exception:
+        return False
+
+
+def wait_up(wait_s: float | None = None) -> bool:
+    wait_s = float(os.environ.get("OCW_SITE_WAIT_S", "60")) if wait_s is None else wait_s
+    end = time.time() + wait_s
+    while True:
+        if join_ok():
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(2)
+
+
+def _link(root: Path, name: str):
+    p = root / "server" / name
+    try:
+        return os.readlink(p).rsplit("/", 1)[-1]
+    except OSError:
+        return None
+
+
+def _set_link(root: Path, name: str, target_id: str | None):
+    p = root / "server" / name
+    tmp = root / "server" / (".%s.new" % name)
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    if target_id is None:
+        if p.is_symlink():
+            p.unlink()
+        return
+    os.symlink("bin/" + target_id, tmp)
+    os.replace(tmp, p)  # atomic
+
+
+def check_bundle(root: Path, bid: str) -> dict:
+    d = root / "server" / "bin" / bid
+    sums = parse_sums((d / "SHA256SUMS").read_text(encoding="utf-8"))
+    if "ocw-server" not in sums:
+        raise ValueError("bundle %s: SHA256SUMS lists no ocw-server" % bid)
+    return verify(d, sums, use_cache=False)
+
+
+def activate_server(root: Path, bid: str, wait_s: float | None = None) -> int:
+    if not ID_RE.match(bid):
+        print("activate: bad bundle id %r" % bid, file=sys.stderr)
+        return 2
+    res = check_bundle(root, bid)
+    if res["bad"] or res["missing"]:
+        print("activate: bundle %s does not match its SHA256SUMS: %s" % (bid, " ".join(res["bad"] + res["missing"])),
+              file=sys.stderr)
+        return 1
+    for f in ("ocw-server", "livekit-server"):
+        p = root / "server" / "bin" / bid / f
+        if p.exists():
+            p.chmod(0o755)
+    cur = _link(root, "current")
+    if cur == bid:
+        print("activate: %s is already the current server" % bid)
+        return 0
+    _set_link(root, "current", bid)
+    if cur:
+        _set_link(root, "prev", cur)
+    print("activate: current %s (prev %s); restarting ocw-server" % (bid, cur or "none"))
+    systemctl("restart", "ocw-server")
+    if wait_up(wait_s):
+        print("activate: ocw-server is up (join.json answers)")
+        return 0
+    print("activate: ocw-server did not come up with %s" % bid, file=sys.stderr)
+    if cur:
+        _set_link(root, "current", cur)
+        _set_link(root, "prev", bid)
+        systemctl("restart", "ocw-server")
+        print("activate: rolled back to %s (%s)" % (cur, "up" if wait_up(wait_s) else "STILL DOWN"), file=sys.stderr)
+    return 1
+
+
+def rollback_server(root: Path, wait_s: float | None = None) -> int:
+    cur, prev = _link(root, "current"), _link(root, "prev")
+    if not prev or not (root / "server" / "bin" / prev).is_dir():
+        print("rollback: no previous server bundle", file=sys.stderr)
+        return 1
+    _set_link(root, "current", prev)
+    _set_link(root, "prev", cur)
+    systemctl("restart", "ocw-server")
+    up = wait_up(wait_s)
+    print("rollback: current %s (prev %s): %s" % (prev, cur, "up" if up else "NOT up"))
+    return 0 if up else 1
+
+
+def prune_bundles(root: Path, keep: int = 5) -> list:
+    """Removes old bundles, never current or prev; returns the removed ids."""
+    bins = root / "server" / "bin"
+    if not bins.is_dir():
+        return []
+    protect = {_link(root, "current"), _link(root, "prev")}
+    ds = sorted((p for p in bins.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
+    gone = []
+    for p in ds[keep:]:
+        if p.name not in protect:
+            shutil.rmtree(p)
+            gone.append(p.name)
+    return gone
+
+
+# --------------------------------------------------------------------------
+# World packages of the session (worlds/live)
+# --------------------------------------------------------------------------
+
+
+def set_env_value(path: Path, key: str, value: str):
+    """Sets KEY=value in a systemd EnvironmentFile (other lines kept)."""
+    if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", key) or "\n" in value:
+        raise ValueError("bad key or value")
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    out, done = [], False
+    for l in lines:
+        if re.match(r"^\s*%s=" % re.escape(key), l):
+            if not done:
+                out.append("%s=%s" % (key, value))
+                done = True
+            continue
+        out.append(l)
+    if not done:
+        out.append("%s=%s" % (key, value))
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def install_world(root: Path, incoming: Path, use: str | None = None, wait_s: float | None = None) -> int:
+    sums = parse_sums((incoming / "SHA256SUMS").read_text(encoding="utf-8"))
+    res = verify(incoming, sums, use_cache=False)
+    if res["bad"] or res["missing"]:
+        print("install-world: does not match SHA256SUMS: %s" % " ".join(res["bad"] + res["missing"]), file=sys.stderr)
+        return 1
+    if not any(n.endswith(".ocwpkg") for n in sums):
+        print("install-world: no .ocwpkg in the set", file=sys.stderr)
+        return 1
+    live = root / "worlds" / "live"
+    live.mkdir(parents=True, exist_ok=True)
+    for name in sorted(sums):
+        if "/" in name:
+            print("install-world: %s: sub-folders are not part of a world set" % name, file=sys.stderr)
+            return 1
+    for name in sorted(sums):
+        dst = live / name
+        if dst.exists():
+            os.replace(dst, live / (name + ".prev"))
+        os.replace(incoming / name, dst)
+        print("install-world: %s" % name)
+    (incoming / "SHA256SUMS").unlink()
+    if use:
+        if use not in sums or not use.endswith(".ocwpkg"):
+            print("install-world: --use %s is not a package of this set" % use, file=sys.stderr)
+            return 1
+        set_env_value(root / "config" / "server.env", "OCW_WORLD", use)
+    if use or any(n.endswith(".ocwpkg") and _current_world(root) == n for n in sums):
+        systemctl("restart", "ocw-server")
+        up = wait_up(wait_s)
+        print("install-world: ocw-server restarted: %s" % ("up" if up else "NOT up"))
+        return 0 if up else 1
+    return 0
+
+
+def _current_world(root: Path) -> str | None:
+    p = root / "config" / "server.env"
+    if not p.exists():
+        return None
+    for l in p.read_text(encoding="utf-8").splitlines():
+        if l.startswith("OCW_WORLD="):
+            return l.split("=", 1)[1].strip().rsplit("/", 1)[-1]
+    return None
+
+
+def rollback_world(root: Path, name: str, wait_s: float | None = None) -> int:
+    live = root / "worlds" / "live"
+    if not safe_name(name) or "/" in name:
+        print("rollback-world: bad name", file=sys.stderr)
+        return 2
+    stem = name[:-len(".ocwpkg")] if name.endswith(".ocwpkg") else name
+    prevs = sorted(p for p in live.glob(stem + "*.prev"))
+    if not prevs:
+        print("rollback-world: no %s*.prev in worlds/live" % stem, file=sys.stderr)
+        return 1
+    for p in prevs:
+        cur = live / p.name[:-len(".prev")]
+        tmp = live / (cur.name + ".swap")
+        if cur.exists():
+            os.replace(cur, tmp)
+        os.replace(p, cur)
+        if tmp.exists():
+            os.replace(tmp, p)
+        print("rollback-world: %s" % cur.name)
+    systemctl("restart", "ocw-server")
+    up = wait_up(wait_s)
+    print("rollback-world: ocw-server restarted: %s" % ("up" if up else "NOT up"))
+    return 0 if up else 1
+
+
+# --------------------------------------------------------------------------
+# Download areas, syncs
+# --------------------------------------------------------------------------
+
+_VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
+
+
+def _vkey(name: str):
+    m = _VERSION.match(name)
+    return (1, tuple(int(x) for x in m.groups()), name) if m else (0, (), name)
+
+
+def write_latest(root: Path, area: str, base_url: str = "") -> dict:
+    """files/AREA/index.json (every versioned folder, newest first, with its
+    files, sizes and hashes from its SHA256SUMS) and latest.json (the newest
+    one): what an app could read later (spec 11.6 Q5)."""
+    if area not in ("releases", "worlds"):
+        raise ValueError("area must be releases or worlds")
+    top = root / "www" / "files" / area
+    sets = []
+    for d in sorted((p for p in top.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                    key=lambda p: _vkey(p.name), reverse=True) if top.is_dir() else []:
+        sp = d / "SHA256SUMS"
+        if not sp.is_file():
+            continue
+        sums = parse_sums(sp.read_text(encoding="utf-8"))
+        files = []
+        for n in sorted(sums):
+            p = d / n
+            if p.is_file():
+                files.append({"name": n, "size": p.stat().st_size, "sha256": sums[n],
+                              "url": "%s/%s/%s/%s" % (base_url.rstrip("/"), area, d.name, n) if base_url
+                              else "%s/%s" % (d.name, n)})
+        sets.append({"version": d.name, "updated_unix": int(sp.stat().st_mtime), "files": files})
+    index = {"area": area, "generated_unix": int(time.time()), "sets": sets}
+    top.mkdir(parents=True, exist_ok=True)
+    for fname, obj in (("index.json", index), ("latest.json", dict(sets[0], area=area) if sets else
+                                                {"area": area, "version": None, "files": []})):
+        tmp = top / ("." + fname + ".tmp")
+        tmp.write_text(json.dumps(obj, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, top / fname)
+    return index
+
+
+def record_sync(root: Path, kind: str, info: dict):
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", kind):
+        raise ValueError("bad sync kind")
+    d = root / "state" / "syncs"
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = d / (".%s.tmp" % kind)
+    tmp.write_text(json.dumps(dict(info, at=int(time.time())), sort_keys=True), encoding="utf-8")
+    os.replace(tmp, d / ("%s.json" % kind))
+
+
+def main(argv=None) -> int:
+    a = list(sys.argv[1:] if argv is None else argv)
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    cmd, rest = a[0], a[1:]
+    if cmd == "verify":
+        d, sums_path = Path(rest[0]), Path(rest[1])
+        names = None
+        if "--names" in rest:
+            names = [l for l in Path(rest[rest.index("--names") + 1]).read_text(encoding="utf-8").splitlines() if l]
+        sums = parse_sums(sums_path.read_text(encoding="utf-8"))
+        res = verify(d, sums, names)
+        for n in res["missing"]:
+            print("FAILED missing %s" % n)
+        for n in res["bad"]:
+            print("FAILED checksum %s" % n)
+            if "--delete-bad" in rest and safe_name(n) and (d / n).is_file():
+                (d / n).unlink()
+        print("ok %d (hashed %d)" % (len(res["ok"]), res["hashed"]))
+        return 1 if res["missing"] or res["bad"] else 0
+    if cmd == "activate-server":
+        return activate_server(Path(rest[0]), rest[1])
+    if cmd == "rollback-server":
+        return rollback_server(Path(rest[0]))
+    if cmd == "prune-server":
+        print(" ".join(prune_bundles(Path(rest[0]))) or "nothing to prune")
+        return 0
+    if cmd == "install-world":
+        use = rest[rest.index("--use") + 1] if "--use" in rest else None
+        return install_world(Path(rest[0]), Path(rest[1]), use)
+    if cmd == "rollback-world":
+        return rollback_world(Path(rest[0]), rest[1])
+    if cmd == "record-sync":
+        record_sync(Path(rest[0]), rest[1], json.loads(rest[2]))
+        return 0
+    if cmd == "latest":
+        idx = write_latest(Path(rest[0]), rest[1], rest[2] if len(rest) > 2 else "")
+        print("%s: %d version(s)%s" % (rest[1], len(idx["sets"]),
+                                       (", latest " + idx["sets"][0]["version"]) if idx["sets"] else ""))
+        return 0
+    print("unknown command %r" % cmd, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

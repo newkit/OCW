@@ -23,6 +23,13 @@
 #                                            and exit 3 (no ssh)
 #   scripts/remote.sh MACHINE slots          print its effective build slots
 #
+# Deploy servers (role "deploy" in machines.toml, spec 11.6,
+# deploy/server/README.md) never build or test: `run` and `sync` are
+# refused there (exit 3, also with OCW_REMOTE_DEPLOY=1), `enabled` says so
+# (exit 3), `slots` prints 0; `ssh`, `field`, `fetch` and `put` work, with
+# paths relative to its `data_root` (default /srv/ocw) instead of a
+# checkout. scripts/deploy-server.sh is how anything gets there.
+#
 # Machines are enabled/disabled for building and their build slots set in
 # the build dashboard (v2.66, spec §11.2): config/build-machines.toml
 # (git-ignored, written by tools/build-dashboard/build_machines.py; same
@@ -101,8 +108,16 @@ ofield() { if [ -f "$over" ]; then field "$1" "$over"; fi; }
 ounesc() { local s=$1 b='\' q='"' h='#'; s=${s//"${b}u0023"/"$h"}; s=${s//"$b$q"/"$q"}; s=${s//"$b$b"/"$b"}; printf '%s' "$s"; }
 build_enabled=$(ofield enabled)
 build_reason=$(ounesc "$(ofield reason)")
+# Role "deploy" (a word of `roles`): a deploy server, never a build machine.
+deploy_role=0
+if printf '%s' "$(field roles)" | grep -qiE '(^|[^A-Za-z_])deploy([^A-Za-z_]|$)'; then deploy_role=1; fi
 # `run` and `sync` on a disabled machine: refused (exit 3), unless a deploy.
+# On a deploy server always (no build, no test, no checkout there).
 refuse_disabled() {
+  if [ "$deploy_role" = 1 ]; then
+    echo "remote.sh: $machine is a deploy server (role deploy): it never builds or tests – use scripts/deploy-server.sh" >&2
+    exit 3
+  fi
   [ "$build_enabled" = false ] || return 0
   local why=""
   [ -n "$build_reason" ] && why=" ($build_reason)"
@@ -119,11 +134,29 @@ key=$(field identity_file); ssh_dir=$(field ssh_dir); repo=$(field repo_path)
 main_repo=$repo
 timeout_s=$(field connect_timeout_s); os=$(field os)
 [ -n "$host" ] || { echo "machine '$machine' not found in $conf" >&2; exit 1; }
+# A deploy entry not filled in yet (enabled = false in machines.toml, or a
+# placeholder host / user / key: TODO, *.example.org, *.invalid): nothing
+# tries to reach it (ssh, fetch, put exit 3); field still works.
+deploy_unset=""
+if [ "$deploy_role" = 1 ]; then
+  if [ "$(field enabled)" = false ]; then deploy_unset="enabled = false in machines.toml"
+  elif printf '%s' "$host" | grep -qiE 'todo|\.invalid$|(^|\.)example\.(org|com|net)$|^(192\.0\.2|198\.51\.100|203\.0\.113)\.'; then deploy_unset="the host is a placeholder"
+  elif printf '%s %s' "$user" "$key" | grep -qi todo; then deploy_unset="user or key is a placeholder"
+  fi
+fi
+refuse_unset() {
+  [ -z "$deploy_unset" ] && return 0
+  echo "remote.sh: $machine (deploy server) is not set up yet ($deploy_unset)" >&2
+  exit 3
+}
 case "$key" in /*) ;; *) key="$config_dir/${ssh_dir:-ssh}/$key" ;; esac
 # Branches other than main get their own checkout on the machine, so parallel
 # work (e.g. a running benchmark) is not disturbed. OCW_REMOTE_DIR overrides.
 branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
-if [ -n "${OCW_REMOTE_DIR:-}" ]; then
+if [ "$deploy_role" = 1 ]; then
+  # fetch / put work below its data root; there is no checkout.
+  repo=$(field data_root); repo=${repo:-/srv/ocw}; main_repo=$repo
+elif [ -n "${OCW_REMOTE_DIR:-}" ]; then
   repo=$OCW_REMOTE_DIR
 elif [ "$branch" != "main" ]; then
   repo="$repo-${branch//\//-}"
@@ -711,6 +744,7 @@ over_slots=$(uint_or_empty "$(ofield slots)")
 conf_slots=$(uint_or_empty "$(field slots)")
 slots=$(uint_or_empty "${OCW_REMOTE_SLOTS:-}")
 slots=${slots:-${over_slots:-${conf_slots:-$default_slots}}}
+if [ "$deploy_role" = 1 ]; then slots=0; fi
 slot_list=""
 for ((i = 1; i <= slots; i++)); do slot_list+="$i "; done
 checkout_dir=${repo##*[\\/]}
@@ -876,6 +910,10 @@ logged() {
 case "$action" in
   sync) refuse_disabled; snapshot_tree; sync_tree ;;
   enabled)
+    if [ "$deploy_role" = 1 ]; then
+      echo "$machine is a deploy server: never enabled for building or testing"
+      exit 3
+    fi
     if [ "$build_enabled" = false ]; then
       echo "$machine is disabled for building${build_reason:+ ($build_reason)}"
       exit 3
@@ -942,9 +980,10 @@ case "$action" in
     log_end "$status" "$@"
     exit "$status"
     ;;
-  ssh) "${SSH[@]}" "$target" "$@" ;;
+  ssh) refuse_unset; "${SSH[@]}" "$target" "$@" ;;
   field) field "${1:?usage: remote.sh MACHINE field KEY}" ;;
   put)
+    refuse_unset
     [ $# -ge 2 ] || { echo "usage: remote.sh MACHINE put LOCAL_FILE... REMOTE_DIR" >&2; exit 2; }
     dst=${*: -1}
     set -- "${@:1:$#-1}"
@@ -962,6 +1001,7 @@ case "$action" in
     fi
     ;;
   fetch)
+    refuse_unset
     src=${1:?remote path}; dst=${2:?local dir}; shift 2
     mkdir -p "$dst"
     if [ "$os" = windows ]; then
