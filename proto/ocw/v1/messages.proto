@@ -39,8 +39,19 @@ message ClientMessage {
     LiveAirWish live_air = 23;
     // Whether this rider wants live road events (spec 14 Phase 18, 18E T13).
     LiveRoadWish live_road = 24;
+    // Restart the ride: back to the session's start place (spec 6.1
+    // *Restart on a server*). Only to servers whose Welcome says
+    // ride_restart; older servers drop the unknown message.
+    RideRestart restart = 25;
   }
 }
+
+// The rider's Restart (key R, Ride -> Restart; spec 6.1 *Restart on a
+// server*): the server puts the rider back at the session's start place,
+// standing, in the first free place of the start formation, on a new path
+// (RiderUpdate.restarts counts up), and answers with a DevCommandResult
+// (refused during an event the rider rides in, or as a unicorn).
+message RideRestart {}
 
 // The rider's *Live traffic data* (spec 14 Phase 18, 18A, 18D, T13; Q5):
 // sent when `traffic.live_road` changes, and again after every Welcome
@@ -1376,6 +1387,10 @@ message Welcome {
   // the server had it (same rider id, place and totals). False: a new
   // rider at the server's start.
   bool resumed = 28;
+  // The server restarts a rider's ride on RideRestart (spec 6.1 *Restart
+  // on a server*). Older servers leave it false: the client then tells the
+  // rider to leave and join again.
+  bool ride_restart = 26;
 }
 
 enum ClockMode {
@@ -1644,6 +1659,11 @@ message RiderUpdate {
   // odometer (the distance ridden) and lateral_offset_cm / heading_mrad
   // are relative to that pose. Absent: on the road (or its path).
   OffRoadPose off_road = 23;
+  // How often the rider restarted their ride (RideRestart, spec 6.1
+  // *Restart on a server*): when it counts up, the rider jumped to the
+  // start – clients draw it there at once (a teleport, no slide between
+  // the two places). Older servers leave it 0.
+  uint32 restarts = 24;
 }
 
 // A rider's place off the road (spec §14 Phase 13A): local millimetres

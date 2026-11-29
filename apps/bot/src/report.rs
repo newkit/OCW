@@ -97,6 +97,27 @@ pub struct RiderReport {
     pub traffic_bytes: u64,
     #[serde(default)]
     pub traffic_max_vehicles: u32,
+    /// The restart (spec 6.1 *Restart on a server*, `--restart-after`):
+    /// asked for, done by the server (own `restarts`), where the rider
+    /// was and where the server put it, where it first started, why it
+    /// was not sent (an older server), the metres ridden before it, and
+    /// the other riders seen jumping to the start.
+    #[serde(default)]
+    pub restart_requested: bool,
+    #[serde(default)]
+    pub restarts: u32,
+    #[serde(default)]
+    pub restart_from_m: Option<f64>,
+    #[serde(default)]
+    pub restart_to_m: Option<f64>,
+    #[serde(default)]
+    pub first_start_m: Option<f64>,
+    #[serde(default)]
+    pub restart_unsupported: Option<String>,
+    #[serde(default)]
+    pub ridden_before_restart_m: f64,
+    #[serde(default)]
+    pub others_restarted: Vec<String>,
 }
 
 impl RiderReport {
@@ -104,11 +125,16 @@ impl RiderReport {
         self.prediction_error_sum_m / self.prediction_samples.max(1) as f64
     }
 
-    /// Metres ridden between the first and the last own snapshot.
+    /// Metres ridden between the first and the last own snapshot (before
+    /// and after a restart).
     pub fn ridden_m(&self) -> f64 {
-        self.start_m.map_or(0.0, |s| self.end_m - s)
+        self.ridden_before_restart_m + self.start_m.map_or(0.0, |s| self.end_m - s)
     }
 }
+
+/// A restart puts the rider back this close to where it first started (m):
+/// the session's start place, in a free formation place.
+pub const RESTART_AT_START_M: f64 = 30.0;
 
 /// One bot process (`ocw-bot`): its riders on one machine.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -450,6 +476,68 @@ pub fn verdict(server: &ServerReport, bots: &[BotReport], expect: &Expect) -> Ve
                 detail
             } else {
                 format!("{}; {detail}", problems.join("; "))
+            },
+        );
+    }
+    // Restarts (spec 6.1 *Restart on a server*, `ocw-bot --restart-after`):
+    // each asked-for restart put the rider back at the start, and the
+    // other bots saw it jump.
+    let restarted: Vec<&RiderReport> = riders
+        .iter()
+        .map(|(_, r)| *r)
+        .filter(|r| r.restart_requested)
+        .collect();
+    if !restarted.is_empty() {
+        let mut problems = Vec::new();
+        for r in &restarted {
+            let gap = r
+                .restart_to_m
+                .zip(r.first_start_m)
+                .map(|(to, first)| (to - first).abs());
+            match (r.restarts, gap) {
+                (0, _) => problems.push(format!(
+                    "{}: not restarted ({})",
+                    r.name,
+                    r.restart_unsupported.as_deref().unwrap_or("no answer")
+                )),
+                (_, Some(g)) if g > RESTART_AT_START_M => {
+                    problems.push(format!("{}: restarted {g:.0} m from the start", r.name))
+                }
+                _ => {}
+            }
+            let watchers = riders
+                .iter()
+                .filter(|(_, o)| o.name != r.name && o.others_seen.contains(&r.name))
+                .count();
+            let saw = riders
+                .iter()
+                .filter(|(_, o)| o.others_restarted.contains(&r.name))
+                .count();
+            if r.restarts > 0 && saw < watchers {
+                problems.push(format!(
+                    "{}: {saw} of {watchers} riders saw the jump",
+                    r.name
+                ));
+            }
+        }
+        v.check(
+            "restarts at the start",
+            problems.is_empty(),
+            if problems.is_empty() {
+                restarted
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "{} {:.0} m -> {:.0} m",
+                            r.name,
+                            r.restart_from_m.unwrap_or_default(),
+                            r.restart_to_m.unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                problems.join("; ")
             },
         );
     }

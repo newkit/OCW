@@ -802,6 +802,67 @@ impl RoadNetwork {
     }
 }
 
+impl RoadNetwork {
+    /// The start place of a shared session (spec 6.1 *One start place*):
+    /// every rider of a server starts here. From `seed`, on a proper road
+    /// a start formation fits on – a primary, secondary, tertiary or
+    /// unclassified road at least [`SHARED_START_MIN_M`] long and
+    /// [`SHARED_START_MIN_WIDTH_M`] wide, no dead end, two-way where there
+    /// is one –, halfway along it (room for the rows behind and ahead);
+    /// never a service road, track or path. A world without such a road
+    /// takes a residential one of that size, else
+    /// [`RoadNetwork::random_start`].
+    pub fn shared_start(&self, seed: u64) -> Option<(usize, f64, bool)> {
+        let g = &self.graph;
+        let proper = |e: &Edge, two_way: bool, residential: bool| {
+            (matches!(
+                e.class,
+                RoadClass::Primary
+                    | RoadClass::Secondary
+                    | RoadClass::Tertiary
+                    | RoadClass::Unclassified
+            ) || (residential && e.class == RoadClass::Residential))
+                && e.dead_end_m.is_none()
+                && e.length_m() >= SHARED_START_MIN_M
+                && e.width_m >= SHARED_START_MIN_WIDTH_M
+                && (!two_way || matches!(e.oneway, crate::graph::Oneway::No))
+        };
+        let tiers = [(true, false), (false, false), (true, true), (false, true)];
+        let Some(pool) = tiers.iter().find_map(|&(two_way, residential)| {
+            let pool: Vec<usize> = (0..g.edges.len())
+                .filter(|&i| proper(&g.edges[i], two_way, residential))
+                .collect();
+            (!pool.is_empty()).then_some(pool)
+        }) else {
+            return self.random_start(seed);
+        };
+        let r = splitmix(seed ^ 0x0C57_57A7);
+        let edge = pool[(r % pool.len() as u64) as usize];
+        let e = &g.edges[edge];
+        let offset = EdgeGeometry::new(e).length() * 0.5;
+        let forward = match e.oneway {
+            crate::graph::Oneway::No => splitmix(r ^ 0x5555) & 1 == 0,
+            o => o.allows(true),
+        };
+        Some((edge, offset, forward))
+    }
+
+    /// The start on the road nearest the point (x, z) (local metres;
+    /// `ocw-server --start`), riding the way the road allows (forwards
+    /// along the edge on a two-way road).
+    pub fn start_near(&self, p: [f64; 2]) -> Option<(usize, f64, bool)> {
+        let (edge, offset) = self.nearest(p)?;
+        let e = self.edge(edge);
+        let forward = e.oneway.allows(true);
+        Some((edge, offset, forward))
+    }
+}
+
+/// A shared session's start road is at least this long (m).
+pub const SHARED_START_MIN_M: f64 = 300.0;
+/// … and at least this wide (m): rows of the start formation fit.
+pub const SHARED_START_MIN_WIDTH_M: f64 = 5.0;
+
 /// SplitMix64: a small, good mixing function for seeds.
 pub fn splitmix(seed: u64) -> u64 {
     let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -1081,6 +1142,39 @@ pub(crate) mod tests {
         let starts: std::collections::BTreeSet<usize> =
             (0..50).map(|s| n.random_start(s).unwrap().0).collect();
         assert!(starts.len() > 2, "{starts:?}");
+    }
+
+    /// A shared session's start (spec 6.1 *One start place*): a proper
+    /// road of formation size, never a service road, the same for a seed,
+    /// halfway along the edge; `start_near` takes the nearest road.
+    #[test]
+    fn shared_starts_are_on_proper_roads() {
+        let mut g = graph(
+            &[[0.0, 0.0], [400.0, 0.0], [0.0, 400.0], [-400.0, 0.0]],
+            &[(0, 1), (0, 2), (0, 3)],
+        );
+        g.edges[0].class = RoadClass::Service;
+        g.edges[1].class = RoadClass::Tertiary;
+        g.edges[2].class = RoadClass::Tertiary;
+        g.edges[2].oneway = Oneway::Forward;
+        let n = RoadNetwork::new(g.clone());
+        for seed in 0..20 {
+            let (e, s, fwd) = n.shared_start(seed).unwrap();
+            assert_eq!(e, 1, "the two-way tertiary road, not the service road");
+            assert!((s - 200.0).abs() < 1e-9);
+            assert_eq!(n.shared_start(seed), Some((e, s, fwd)));
+        }
+        // Only residential roads: one of them; nothing of the size: random.
+        let mut res = g.clone();
+        for e in &mut res.edges {
+            e.class = RoadClass::Residential;
+        }
+        assert!(RoadNetwork::new(res).shared_start(3).is_some());
+        let small = RoadNetwork::new(crossroads());
+        assert_eq!(small.shared_start(5), small.random_start(5));
+        let (e, s, fwd) = n.start_near([100.0, 3.0]).unwrap();
+        assert_eq!((e, fwd), (0, true));
+        assert!((s - 100.0).abs() < 1e-9);
     }
 
     /// The memory per resident tile (spec §14 Phase 10 B2): the dense

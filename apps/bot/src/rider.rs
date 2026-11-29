@@ -33,6 +33,9 @@ pub struct RiderConfig {
     pub bike: ocw_core::ProfileId,
     pub look: RiderLook,
     pub pacing: Pacing,
+    /// Restart the ride this long after joining (s; spec 6.1 *Restart on
+    /// a server*, `ocw-bot --restart-after`).
+    pub restart_after_s: Option<f64>,
 }
 
 /// What another rider did while this bot watched.
@@ -70,6 +73,11 @@ pub struct BotRider {
     weather: Option<(ocw_protocol::WeatherInfo, f64)>,
     /// The road vehicles near the rider (ids; spec 18E T5).
     vehicles: std::collections::BTreeSet<u32>,
+    /// The server restarts rides (`Welcome.ride_restart`), the restart
+    /// was sent, everyone's restarts in the last snapshot.
+    ride_restart: bool,
+    restart_sent: bool,
+    restarts: BTreeMap<RiderId, u32>,
 }
 
 impl BotRider {
@@ -117,6 +125,9 @@ impl BotRider {
             timing: Default::default(),
             weather: None,
             vehicles: Default::default(),
+            ride_restart: false,
+            restart_sent: false,
+            restarts: BTreeMap::new(),
         }
     }
 
@@ -224,6 +235,7 @@ impl BotRider {
         }
         self.rider_id = Some(RiderId(w.rider_id));
         self.report.joined_at_s = Some(now_s);
+        self.ride_restart = w.ride_restart;
         if let Some(weather) = &w.weather {
             self.on_weather(weather);
         }
@@ -251,7 +263,15 @@ impl BotRider {
         self.leader = None;
         for u in &s.riders {
             let (id, state) = dequantize(u);
+            // A restart (spec 6.1): the rider jumped to the start.
+            let jumped = self
+                .restarts
+                .insert(id, u.restarts)
+                .is_some_and(|before| before != u.restarts);
             if id == own {
+                if jumped {
+                    self.on_own_restart(state, now_s);
+                }
                 self.on_own(state, u.last_input_seq, now_s);
                 continue;
             }
@@ -261,6 +281,13 @@ impl BotRider {
                 first_m: state.distance,
                 last_m: state.distance,
             });
+            if jumped {
+                // Keep what it rode before the jump.
+                o.first_m += state.distance - o.last_m;
+                if !self.report.others_restarted.contains(&o.name) {
+                    self.report.others_restarted.push(o.name.clone());
+                }
+            }
             o.last_m = state.distance;
             if let Some((name, _)) = &self.config.pacing.follow
                 && *name == u.display_name
@@ -275,8 +302,28 @@ impl BotRider {
         self.others_now = others;
     }
 
+    /// The server restarted this rider's ride: what it rode so far is
+    /// kept, the prediction starts again at the new place (the warm-up
+    /// again, as after joining).
+    fn on_own_restart(&mut self, state: RiderState, now_s: f64) {
+        let r = &mut self.report;
+        r.restarts += 1;
+        r.restart_from_m = Some(r.end_m);
+        r.restart_to_m = Some(state.distance);
+        r.ridden_before_restart_m += r.start_m.map_or(0.0, |s| r.end_m - s);
+        r.start_m = Some(state.distance);
+        r.end_m = state.distance;
+        r.own_first_s = Some(now_s);
+        self.predictor.rejoin();
+        self.predictor.set_state(state);
+        self.predictor.set_lateral_target(state.lateral_offset);
+    }
+
     fn on_own(&mut self, state: RiderState, acked_seq: u32, now_s: f64) {
         let r = &mut self.report;
+        if r.first_start_m.is_none() {
+            r.first_start_m = Some(state.distance);
+        }
         if r.start_m.is_none() {
             r.start_m = Some(state.distance);
             // Start the prediction exactly at the server's place, keeping
@@ -308,6 +355,22 @@ impl BotRider {
     pub fn tick(&mut self, now_s: f64) -> Vec<Vec<u8>> {
         if !self.riding() {
             return Vec::new();
+        }
+        let mut out = Vec::new();
+        // The restart (spec 6.1, `--restart-after`): once, if the server
+        // can; an older server is noted in the report.
+        if let (Some(after), Some(joined)) = (self.config.restart_after_s, self.report.joined_at_s)
+            && !self.restart_sent
+            && now_s - joined >= after
+        {
+            self.restart_sent = true;
+            self.report.restart_requested = true;
+            if self.ride_restart {
+                out.push(encode(&ocw_protocol::ride_restart()));
+            } else {
+                self.report.restart_unsupported =
+                    Some("the server does not restart rides (older server)".into());
+            }
         }
         let me = self.predictor.state();
         // Like a trainer: the power changes with the samples (4 Hz), so
@@ -355,7 +418,7 @@ impl BotRider {
             o.distance += o.speed * SIM_DT;
         }
         if !send {
-            return Vec::new();
+            return out;
         }
         let mut next = self.next_sample_s.unwrap_or(now_s);
         while next <= now_s + 1e-9 {
@@ -365,7 +428,7 @@ impl BotRider {
         self.seq += 1;
         self.report.samples_sent += 1;
         let p = effort.power_w;
-        vec![encode(&client_message(C::Sample(v1::SensorSample {
+        out.push(encode(&client_message(C::Sample(v1::SensorSample {
             seq: self.seq,
             client_time_us: (now_s * 1e6) as u64,
             power_w: Some(p as f32),
@@ -375,7 +438,8 @@ impl BotRider {
             brake: Some(effort.brake),
             virtual_power: None,
             status: None,
-        })))]
+        }))));
+        out
     }
 
     /// The rider's report (with the other riders it saw).
@@ -424,6 +488,7 @@ mod tests {
                 phase: 0.0,
                 follow: follow.map(|(n, g)| (n.into(), g)),
             },
+            restart_after_s: None,
         }
     }
 
@@ -493,6 +558,74 @@ mod tests {
             .map(|(b, _)| b.report().others_seen[0].clone())
             .collect();
         assert_eq!(names, ["linux-2", "linux-1"]);
+    }
+
+    /// `--restart-after` (spec 6.1 *Restart on a server*): the bot goes
+    /// back to the start, the other bot sees the jump, both keep what they
+    /// rode, the prediction agrees with the server after it.
+    #[test]
+    fn a_bot_restarts_at_the_start_and_the_other_sees_it() {
+        let mut server = GameServer::new(Route::test_loop(), ServerConfig::default());
+        let mut a = BotRider::new(
+            RiderConfig {
+                restart_after_s: Some(15.0),
+                ..config("linux-1", None)
+            },
+            Route::test_loop(),
+        );
+        let ca = join(&mut server, &mut a);
+        let mut b = BotRider::new(config("linux-2", None), Route::test_loop());
+        let cb = join(&mut server, &mut b);
+        let mut bots = vec![(a, ca), (b, cb)];
+        run(&mut server, &mut bots, 0.0, 30.0);
+        let ra = bots[0].0.report();
+        assert!(ra.restart_requested && ra.restarts == 1, "{ra:?}");
+        let (from, to) = (ra.restart_from_m.unwrap(), ra.restart_to_m.unwrap());
+        let first = ra.first_start_m.unwrap();
+        assert!(from - first > 50.0, "rode away first: {ra:?}");
+        assert!(
+            (to - first).abs() <= crate::report::RESTART_AT_START_M,
+            "{ra:?}"
+        );
+        assert!(ra.ridden_m() > from - first, "{ra:?}");
+        assert!(ra.prediction_error_max_m < 0.5, "{ra:?}");
+        let rb = bots[1].0.report();
+        assert_eq!(rb.others_restarted, ["linux-1"]);
+        assert_eq!(rb.others_moving, ["linux-1"]);
+        assert_eq!(rb.restarts, 0);
+    }
+
+    /// An older server (no `ride_restart` in the Welcome): nothing is
+    /// sent, the report says why.
+    #[test]
+    fn an_older_server_gets_no_restart() {
+        let mut b = BotRider::new(
+            RiderConfig {
+                restart_after_s: Some(1.0),
+                ..config("mac-1", None)
+            },
+            Route::test_loop(),
+        );
+        let welcome = encode(&ocw_protocol::server_message(S::Welcome(v1::Welcome {
+            protocol_version: PROTOCOL_VERSION,
+            rider_id: 1,
+            route_id: Route::test_loop().id().into(),
+            ride_restart: false,
+            ..Default::default()
+        })));
+        b.on_message(&welcome, 0.0);
+        let sent: Vec<Vec<u8>> = (0..100)
+            .flat_map(|i| b.tick(f64::from(i) * SIM_DT))
+            .collect();
+        assert!(
+            sent.iter()
+                .all(|m| !matches!(ocw_protocol::decode_client(m).unwrap(), C::Restart(_)))
+        );
+        let r = b.report();
+        assert!(
+            r.restart_requested && r.restart_unsupported.is_some(),
+            "{r:?}"
+        );
     }
 
     #[test]

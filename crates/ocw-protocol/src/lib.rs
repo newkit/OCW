@@ -303,6 +303,8 @@ pub fn quantize(s: &ocw_sim::RiderSnapshot) -> v1::RiderUpdate {
         // The server adds the account once a second (spec §7.1.7 Q9).
         account_id: String::new(),
         off_road: s.off_road.as_ref().map(off_road_to_wire),
+        // The server adds the restarts (spec 6.1 *Restart on a server*).
+        restarts: 0,
     }
 }
 
@@ -1299,6 +1301,12 @@ pub fn world_request(world: &str, route: Option<&str>) -> v1::ClientMessage {
         world: world.to_owned(),
         route: route.unwrap_or_default().to_owned(),
     }))
+}
+
+/// Restart the ride at the session's start place (spec 6.1 *Restart on a
+/// server*; only to servers whose `Welcome.ride_restart` is set).
+pub fn ride_restart() -> v1::ClientMessage {
+    client_message(v1::client_message::Msg::Restart(v1::RideRestart {}))
 }
 
 /// The world clock message for session time `t` (s).

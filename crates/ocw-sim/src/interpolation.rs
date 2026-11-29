@@ -29,6 +29,22 @@ impl SnapshotBuffer {
         self.snapshots.is_empty()
     }
 
+    /// Forgets where `id` was before the newest snapshot (a teleport, a
+    /// restart at the start, spec 6.1 *Restart on a server*): the older
+    /// snapshots get its newest place, so it is shown there at once
+    /// instead of sliding there from the old one.
+    pub fn forget_history(&mut self, id: RiderId) {
+        let Some(newest) = self.snapshots.back().and_then(|(_, s)| s.get(&id).copied()) else {
+            return;
+        };
+        let n = self.snapshots.len();
+        for (_, states) in self.snapshots.iter_mut().take(n - 1) {
+            if let Some(s) = states.get_mut(&id) {
+                *s = newest;
+            }
+        }
+    }
+
     /// Rider states at `render_time_s`. Riders present in both surrounding
     /// snapshots are interpolated; otherwise the newest known state is used.
     pub fn sample(&self, render_time_s: f64) -> BTreeMap<RiderId, RiderState> {
@@ -119,6 +135,27 @@ mod tests {
         assert_eq!(b.sample(1e9)[&RiderId(1)].distance, newest);
         // Older than the buffer: falls back to the newest state, never panics.
         assert_eq!(b.sample(0.0)[&RiderId(1)].distance, newest);
+    }
+
+    /// A rider who jumped (a restart at the start, spec 6.1) is shown at
+    /// the new place at once – nowhere between the two places – and the
+    /// others still interpolate.
+    #[test]
+    fn a_forgotten_history_is_a_teleport() {
+        let mut b = SnapshotBuffer::default();
+        b.push(1.0, [(RiderId(1), st(5000.0)), (RiderId(2), st(100.0))]);
+        b.push(1.1, [(RiderId(1), st(5001.0)), (RiderId(2), st(101.0))]);
+        b.push(1.2, [(RiderId(1), st(3.0)), (RiderId(2), st(102.0))]);
+        assert!(b.sample(1.15)[&RiderId(1)].distance > 2000.0, "slides");
+        b.forget_history(RiderId(1));
+        for t in [1.0, 1.05, 1.15, 1.2, 2.0] {
+            let s = b.sample(t);
+            assert_eq!(s[&RiderId(1)].distance, 3.0, "at {t}");
+        }
+        assert!((b.sample(1.15)[&RiderId(2)].distance - 101.5).abs() < 1e-9);
+        // An unknown rider, an empty buffer: nothing happens.
+        b.forget_history(RiderId(9));
+        SnapshotBuffer::default().forget_history(RiderId(1));
     }
 
     #[test]

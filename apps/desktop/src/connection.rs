@@ -525,6 +525,14 @@ fn step_server(link: Res<Link>) {
     }
 }
 
+/// Where [`poll_server`] puts what the ride glue handles later: a world
+/// change, the messages a join received first, a restart by the server.
+type Inboxes<'w> = (
+    Option<ResMut<'w, WorldChangeInbox>>,
+    Option<ResMut<'w, Replay>>,
+    Option<ResMut<'w, crate::ride::SharedRestart>>,
+);
+
 /// Handles server messages: welcome, snapshots, command results.
 ///
 /// Times are game time (Bevy's virtual clock): equal to wall-clock time in
@@ -536,10 +544,10 @@ fn poll_server(
     mut client: ResMut<ClientState>,
     mut console: ResMut<ConsoleState>,
     voice: Option<ResMut<crate::voice::PendingVoiceGrants>>,
-    inbox: Option<ResMut<WorldChangeInbox>>,
-    replay: Option<ResMut<Replay>>,
+    (inbox, replay, restarted): Inboxes,
     mut events: Option<ResMut<crate::reconnect::LinkEvents>>,
 ) {
+    let mut restarted = restarted;
     let mut voice = voice;
     let mut inbox = inbox;
     let mut messages = replay
@@ -574,6 +582,12 @@ fn poll_server(
             Some(Notice::Voice(grant)) => {
                 if let Some(v) = voice.as_mut() {
                     v.0.push(grant);
+                }
+            }
+            Some(Notice::Restarted) => {
+                info!("the server restarted the ride at its start");
+                if let Some(r) = restarted.as_mut() {
+                    r.0 = true;
                 }
             }
             Some(Notice::WorldChange(change)) => {

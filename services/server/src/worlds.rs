@@ -217,7 +217,9 @@ pub fn load_course_at(
             origin,
         ));
     }
-    let (edge, offset_m, forward) = net.random_start(seed).ok_or("empty road graph")?;
+    // One start place for everyone on the server (spec 6.1 *One start
+    // place*): a proper road, never a service road or track.
+    let (edge, offset_m, forward) = net.shared_start(seed).ok_or("empty road graph")?;
     Ok((
         Course::FreeRide {
             net,
@@ -229,6 +231,44 @@ pub fn load_course_at(
         },
         change,
         origin,
+    ))
+}
+
+/// The free ride's start moved to the road nearest the point `at` (local
+/// metres of the package; `ocw-server --start X,Z`, spec 6.1 *One start
+/// place*). A route ride starts at its route's start: an error.
+pub fn with_start(course: Course, at: (f64, f64)) -> Result<Course, String> {
+    match course {
+        Course::FreeRide { net, .. } => {
+            let (edge, offset_m, forward) = net
+                .start_near([at.0, at.1])
+                .ok_or("--start: the road graph is empty")?;
+            Ok(Course::FreeRide {
+                net,
+                start: ocw_sim::FreeRideStart {
+                    edge,
+                    offset_m,
+                    forward,
+                },
+            })
+        }
+        _ => Err("--start needs a free ride (a route starts at its own start)".into()),
+    }
+}
+
+/// Where a free ride starts, as a log line: the road, its class, the point.
+pub fn start_line(course: &Course) -> Option<String> {
+    let Course::FreeRide { net, start } = course else {
+        return None;
+    };
+    let e = net.edge(start.edge);
+    let p = net.geometry(start.edge).point_at(start.offset_m);
+    Some(format!(
+        "{} ({:?}) at x={:.0} z={:.0}",
+        e.name.as_deref().unwrap_or("unnamed road"),
+        e.class,
+        p[0],
+        p[2]
     ))
 }
 

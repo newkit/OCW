@@ -30,6 +30,11 @@
 #                    light, normal, busy, lunatic; on: every bot must get road
 #                    vehicles (verdict --traffic) and the camera client draws
 #                    them as debug boxes (OCW_TRAFFIC_BOXES=1)
+#   OCW_MP_RESTART_S the first bot machine's riders restart their ride this
+#                    many seconds after joining (spec 6.1 *Restart on a
+#                    server*: back to the server's start place; the verdict
+#                    checks they land there and the others see the jump);
+#                    0: no restart (default 60)
 #
 # The server address is read from config/machines.toml here and passed to the
 # remote commands only; it is never printed, and the logs kept in test-output/
@@ -60,6 +65,8 @@ video_s=${OCW_MP_VIDEO_S:-15}
 traffic=${OCW_MP_TRAFFIC:-off}
 traffic_opt=()
 [ "$traffic" != off ] && traffic_opt=(--traffic)
+# The restart (spec 6.1 *Restart on a server*): the first bot machine's riders.
+restart_s=${OCW_MP_RESTART_S:-60}
 remote_mp=target/mp
 
 stamp=$(date +%Y%m%d-%H%M%S)
@@ -349,6 +356,10 @@ for m in "${used[@]}"; do
   [ "$os" = macos ] && bin="caffeinate -i -s $bin"
 
   args="--server $host_for --server-cert $fp --riders $riders --seconds $((run_s + 60)) --label $label --name-prefix $(prefix_of "$os") --index $((j * riders)) ${bot_route[*]} ${follow[*]}"
+  if [ "$j" = 0 ] && [ "$restart_s" != 0 ]; then
+    args="$args --restart-after $restart_s"
+    say "restart:      $m's riders restart after $restart_s s"
+  fi
   log=$out/bot-$m.log
   logs+=("$log")
   (OCW_REMOTE_SLOTS=0 R "$m" run "$bin $args" 2>&1 | redact_stream >"$log") &

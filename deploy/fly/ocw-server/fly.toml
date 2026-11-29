@@ -27,6 +27,17 @@ kill_timeout = "10s"
   # (/data/worlds/tenerife/tenerife.ocwpkg, route "Puerto de la Cruz - Teide")
   # ran out of memory at start even with 2 GB; it goes to the self-hosted
   # deploy server instead.
+  #
+  # Where everyone starts (spec 6.1 *One start place on a server*): every
+  # rider of the free ride starts at the server's one start place, in the
+  # start formation, the Echo rider too. Default: a proper road (never a
+  # service road or track) picked from `--seed N` (default 1, the same after
+  # every start). `--start X,Z` puts it on the road nearest that point of
+  # the package instead: local metres east (X) and south (Z) of its origin,
+  # as `ocw-desktop --start` and the server log's x=, z=. Free rides only:
+  # the server refuses `--start` together with a route, so unset OCW_ROUTE
+  # first. Example (a made-up point):
+  #   OCW_SERVER_ARGS = "--bots 0 --echo-bot --start -2500,-4200"
   OCW_WORLD = "/data/worlds/pilot/liechtenstein.ocwpkg"
   # A route of the world package by its exact name (spaces allowed); empty or
   # unset: free ride. Default: unset.

@@ -29,6 +29,8 @@ mod line_tests;
 #[cfg(test)]
 mod off_road_tests;
 #[cfg(test)]
+mod start_tests;
+#[cfg(test)]
 mod woods_tests;
 pub use collisions::{CollisionStats, Crash, JOIN_GHOST_S, Stage};
 pub use damage::DamageStage;
@@ -147,6 +149,8 @@ struct Rider {
     /// the road; changed since the last [`Session::take_damage_changes`].
     damage: crate::damage::Damage,
     damage_changed: bool,
+    /// Restarts of the ride ([`Session::restart_rider`]).
+    restarts: u32,
 }
 
 impl Rider {
@@ -255,6 +259,15 @@ pub const FORMATION_ROW_GAP_M: f64 = 3.0;
 pub const FORMATION_SPACING_M: f64 = 1.2;
 /// Most riders in one formation row.
 pub const FORMATION_ROW_MAX: usize = 3;
+/// A start place is taken while another bike is closer than this along
+/// the road (m; a bike is about 1.8 m long) …
+pub const START_CLEAR_ALONG_M: f64 = 2.2;
+/// … and closer than this across it (m; formation neighbours are
+/// [`FORMATION_SPACING_M`] apart).
+pub const START_CLEAR_ACROSS_M: f64 = 0.9;
+/// Most formation rows tried behind (and as many ahead of) the start for
+/// a rider joining while the ride runs.
+pub const START_ROWS_MAX: usize = 40;
 
 /// Lateral offsets of one start-formation row on a road `width_m` wide:
 /// up to [`FORMATION_ROW_MAX`] riders [`FORMATION_SPACING_M`] apart, centre
@@ -775,17 +788,28 @@ impl Session {
             Control::Client => 0,
             Control::Bot { .. } | Control::Echo => 1,
         };
-        // The Echo rider stands apart: it takes no slot from the field.
-        let slot = (first..)
-            .find(|s| {
-                !self
-                    .riders
-                    .values()
-                    .any(|r| r.slot == *s && r.control != Control::Echo)
-            })
-            .expect("a free slot");
         let width = self.start_width();
-        let (back, rel) = formation_slot(slot, width);
+        // Before the ride starts the field lines up slot by slot (the
+        // Echo rider stands apart: it takes no slot from the field, and
+        // nobody is put where it stands); once it runs, a rider joining
+        // later takes the first formation place at the start nobody stands
+        // on now (spec 6.1 *One start place*).
+        let (slot, back, rel) = if self.tick == 0 || control == Control::Echo {
+            let slot = (first..)
+                .find(|s| {
+                    !self
+                        .riders
+                        .values()
+                        .any(|r| r.slot == *s && r.control != Control::Echo)
+                        && (control == Control::Echo
+                            || self.spot_is_free(formation_slot(*s, width), None, true))
+                })
+                .expect("a free slot");
+            let (back, rel) = formation_slot(slot, width);
+            (slot, back, rel)
+        } else {
+            self.free_start_place(first, None)
+        };
         // Before the ride starts, move the whole formation forward if its
         // last row would start before the road begins.
         if self.tick == 0 && control != Control::Echo {
@@ -810,12 +834,7 @@ impl Session {
                 }
             }
         }
-        let (path, distance) = self.start_spot(back);
-        let line = match &path {
-            Some(p) => ride::line(p, distance),
-            None => ride::line(&self.route, distance),
-        };
-        let rel = formation_fit(rel, width, line);
+        let (path, distance, line, rel) = self.start_pose(back, rel, width);
         let lateral_offset = line + rel;
         let (steer, avoid) = start_steering(control, false, rel, lateral_offset);
         self.riders.insert(
@@ -865,9 +884,162 @@ impl Session {
                 virtual_power: false,
                 damage: crate::damage::Damage::fresh(),
                 damage_changed: false,
+                restarts: 0,
             },
         );
         id
+    }
+
+    /// The start pose `back` metres behind the formation's front at the
+    /// formation offset `rel` (from the riding line, before
+    /// [`formation_fit`]): the path, distance, riding line and fitted
+    /// offset.
+    fn start_pose(&self, back: f64, rel: f64, width: f64) -> (Option<RidePath>, f64, f64, f64) {
+        let (path, distance) = self.start_spot(back);
+        let line = match &path {
+            Some(p) => ride::line(p, distance),
+            None => ride::line(&self.route, distance),
+        };
+        (path, distance, line, formation_fit(rel, width, line))
+    }
+
+    /// Whether nobody stands or rides on the formation place `(back,
+    /// rel)` now (riders other than `except`; the Echo rider counts,
+    /// unicorns in the air do not; `echo_only`: only the Echo rider – the
+    /// field lining up before the start keeps its slots): no other bike closer than
+    /// [`START_CLEAR_ALONG_M`] along and [`START_CLEAR_ACROSS_M`] across.
+    fn spot_is_free(
+        &self,
+        (back, rel): (f64, f64),
+        except: Option<RiderId>,
+        echo_only: bool,
+    ) -> bool {
+        let counts = |r: &Rider| !echo_only || r.control == Control::Echo;
+        if !self.riders.values().any(counts) {
+            return true;
+        }
+        let width = self.start_width();
+        let (path, distance, line, rel) = self.start_pose(back, rel, width);
+        let here = match &path {
+            Some(p) => p.sample(distance),
+            None => self.route.sample(distance),
+        };
+        let at = here.offset_position(line + rel);
+        let (fwd, right) = (here.direction, here.right());
+        !self.riders.iter().any(|(id, r)| {
+            if Some(*id) == except || r.god.is_some() || !counts(r) {
+                return false;
+            }
+            let p = self
+                .track(*id)
+                .sample(r.state.distance)
+                .offset_position(r.state.lateral_offset);
+            let d = [p[0] - at[0], p[2] - at[2]];
+            let along = d[0] * fwd[0] + d[1] * fwd[1];
+            let across = d[0] * right[0] + d[1] * right[1];
+            along.abs() < START_CLEAR_ALONG_M && across.abs() < START_CLEAR_ACROSS_M
+        })
+    }
+
+    /// The first free place of the start formation for a rider joining
+    /// (or restarting) while the ride runs: (slot, metres behind the
+    /// formation's front – negative: ahead of it –, formation offset).
+    /// The rows go back from the start as far as the road allows, then
+    /// forward of it ([`Session::room_behind`], [`Session::room_ahead`]),
+    /// so nobody is put on top of a rider standing there; slot `first`
+    /// first (0: the front row's centre). With every place taken, the
+    /// last one tried.
+    fn free_start_place(&self, first: usize, except: Option<RiderId>) -> (usize, f64, f64) {
+        let width = self.start_width();
+        let row = formation_row(width).len();
+        let behind_rows = (((self.room_behind() + self.front_shift_m) / FORMATION_ROW_GAP_M + 1e-9)
+            .floor() as usize
+            + 1)
+        .min(START_ROWS_MAX);
+        let ahead_rows = (self.room_ahead() / FORMATION_ROW_GAP_M + 1e-9)
+            .floor()
+            .min(START_ROWS_MAX as f64) as usize;
+        let mut last = None;
+        for slot in first..row * (behind_rows + ahead_rows) {
+            let (back, rel) = formation_slot(slot, width);
+            let k = slot / row;
+            let back = if k < behind_rows {
+                back
+            } else {
+                self.front_shift_m - (k - behind_rows + 1) as f64 * FORMATION_ROW_GAP_M
+            };
+            if self.spot_is_free((back, rel), except, false) {
+                return (slot, back, rel);
+            }
+            last = Some((slot, back, rel));
+        }
+        last.unwrap_or_else(|| {
+            let (back, rel) = formation_slot(first, width);
+            (first, back, rel)
+        })
+    }
+
+    /// Restarts a client rider's ride (spec 6.1 *Restart on a server*):
+    /// back to the session's start place, standing, in the first free
+    /// place of the start formation there, on a new path (the clients see
+    /// a teleport: [`Session::restarts`] counts up), a ghost for the first
+    /// seconds as a joining rider. Not during an event the rider rides
+    /// in, nor as a unicorn. The hearts and the damage stay (they belong
+    /// to the rider, not to the ride).
+    pub fn restart_rider(&mut self, id: RiderId) -> Result<(), String> {
+        let r = self.riders.get(&id).ok_or("no such rider")?;
+        if r.control != Control::Client {
+            return Err("only riders restart".into());
+        }
+        if r.god.is_some() {
+            return Err("land the unicorn first, then restart".into());
+        }
+        if self.in_event(id) {
+            return Err("not during an event you ride in: restart when it is over".into());
+        }
+        let width = self.start_width();
+        let (slot, back, rel) = self.free_start_place(0, Some(id));
+        let (path, distance, line, rel) = self.start_pose(back, rel, width);
+        let lateral_offset = line + rel;
+        let (steering, avoid) = start_steering(Control::Client, false, rel, lateral_offset);
+        let tick = self.tick;
+        let r = self.riders.get_mut(&id).expect("checked");
+        r.state = RiderState {
+            distance,
+            lateral_offset,
+            ..Default::default()
+        };
+        r.line_m = line;
+        r.steering = steering;
+        r.avoid = avoid;
+        r.slot = slot;
+        if path.is_some() {
+            r.path = path;
+            r.path_reset = true;
+        }
+        r.path_changed = None;
+        r.turn = None;
+        r.last_u_turn_s = None;
+        r.off_road = None;
+        r.crash = None;
+        r.bump = None;
+        r.wild = false;
+        r.scraping = false;
+        r.skid = Default::default();
+        r.leaf_wobble = 0.0;
+        r.mistake_until = 0;
+        r.mistake_drift = 0.0;
+        r.joined_tick = tick;
+        r.solid = false;
+        r.restarts = r.restarts.wrapping_add(1);
+        Ok(())
+    }
+
+    /// How often a rider restarted their ride (spec 6.1 *Restart on a
+    /// server*; 0 for unknown riders): in the snapshots, so the clients
+    /// show the jump to the start as a teleport.
+    pub fn restarts(&self, id: RiderId) -> u32 {
+        self.riders.get(&id).map_or(0, |r| r.restarts)
     }
 
     /// Road width at the start point.
