@@ -1040,10 +1040,12 @@ mod tests {
         let mut s = on(straight(6.0));
         let a = s.add_rider("a", RiderProfile::default());
         settle(&mut s);
-        let echo = s.place_echo("Echo", Some(a));
+        let echo = s.place_echo("Echo", a).unwrap();
+        let b = s.add_rider("b", RiderProfile::default());
+        settle(&mut s);
         let at = s.rider_state(echo).unwrap();
-        manual(&mut s, a);
-        put(&mut s, a, at.distance - 1.0, at.lateral_offset, 8.0);
+        manual(&mut s, b);
+        put(&mut s, b, at.distance - 1.0, at.lateral_offset, 8.0);
         s.step();
         assert_eq!(s.collision_stats().contacts, 0, "the Echo rider");
     }

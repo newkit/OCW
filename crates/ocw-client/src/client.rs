@@ -36,6 +36,10 @@ pub const JUNCTION_LOOKAHEAD_S: f64 = 10.0;
 pub const GHOST_LATERAL_M: f64 = 1.0;
 /// Parked cars are drawn up to this far from the rider (m; spec 18B).
 pub const PARKED_VIEW_M: f64 = 400.0;
+/// The own Echo rider is drawn beside the predicted own rider while the
+/// server has it at most this far behind (m; spec 7 *Echo bot*: 1 m, 3 m
+/// on narrow roads); further (a teleport just now) it is drawn as sent.
+pub const ECHO_GAP_MAX_M: f64 = 6.0;
 /// Dead-end warnings start this far before the end (spec §2.2.2).
 pub const DEAD_END_WARNING_M: f64 = 1000.0;
 /// The arrow for a vehicle closing in from behind shows at most this long
@@ -215,9 +219,15 @@ pub struct ClientCore {
     voice_offered: bool,
     /// Human riders in the session (from the last snapshot).
     human_riders: u32,
-    /// The server lets riders put an Echo rider on the road
-    /// (`Welcome.echo_bot`) and the one on the road (spec §7 *Echo bot*).
+    /// The server gives riders an own Echo rider on request
+    /// (`Welcome.echo_bot` and `own_echo`; spec 7 *Echo bot*), the own one
+    /// on the road, and how far behind the own rider it rode in the last
+    /// snapshot (m) – it is drawn that far behind the predicted rider.
     echo_bot: bool,
+    echo_gap_m: Option<f64>,
+    /// An older server's shared Echo rider (standing still for everyone):
+    /// not drawn – that server has no echo test for this client.
+    echo_hidden: Option<RiderId>,
     /// The server accepts dev commands (`Welcome.dev_commands`).
     dev_commands: bool,
     /// The server credits the hearts of this ride itself
@@ -362,6 +372,8 @@ impl ClientCore {
             voice_offered: false,
             human_riders: 0,
             echo_bot: false,
+            echo_gap_m: None,
+            echo_hidden: None,
             dev_commands: false,
             hearts_credited: false,
             echo_rider: None,
@@ -834,7 +846,8 @@ impl ClientCore {
                 self.not_hearing_you.clear();
                 self.voice_hearing = None;
                 self.accounts.clear();
-                self.echo_bot = w.echo_bot;
+                // Only a server with own Echo riders has the echo test.
+                self.echo_bot = w.echo_bot && w.own_echo;
                 self.dev_commands = w.dev_commands;
                 self.hearts_credited = w.hearts_credited;
                 self.world_access = Some(ocw_protocol::access_from_wire(w.world_access));
@@ -1190,7 +1203,23 @@ impl ClientCore {
         self.last_snapshot_at = Some((s.server_tick, now_s));
         self.refresh_leaves(now_s);
         self.human_riders = s.human_riders;
-        self.echo_rider = ocw_protocol::echo_rider(s);
+        let echo = ocw_protocol::echo_rider(s);
+        (self.echo_rider, self.echo_hidden) = if self.echo_bot {
+            (echo, None)
+        } else {
+            (None, echo)
+        };
+        self.echo_gap_m = self.echo_rider.and_then(|e| {
+            let at = |id: u32| {
+                s.riders
+                    .iter()
+                    .find(|u| u.rider_id == id)
+                    .map(|u| f64::from(u.distance_cm) / 100.0)
+            };
+            let gap = at(self.rider_id?.0)? - at(e.0)?;
+            // Beside the own rider (spec 7 *Echo bot*), else as sent.
+            (0.0..=ECHO_GAP_MAX_M).contains(&gap).then_some(gap)
+        });
         if let Some(c) = &s.clock {
             self.on_clock(c, now_s);
         }
@@ -2185,7 +2214,17 @@ impl ClientCore {
             // The own rider never sees headphones on itself.
             signs: crate::voice::signs_seen(Some(own), &self.status, own, &self.status, false),
         }];
-        for (id, state) in self.others.sample(now_s - INTERPOLATION_DELAY_S) {
+        for (id, mut state) in self.others.sample(now_s - INTERPOLATION_DELAY_S) {
+            if Some(id) == self.echo_hidden {
+                continue;
+            }
+            // The own Echo rider rides beside the own rider (spec 7 *Echo
+            // bot*): placed from the predicted rider, not drawn in the past.
+            let echo = Some(id) == self.echo_rider;
+            if echo && let Some(gap) = self.echo_gap_m {
+                state.distance = own_state.distance - gap;
+                state.speed = own_state.speed;
+            }
             // Free ride: only riders whose path is known can be placed.
             if let Some(fr) = &self.free
                 && !fr.others.contains_key(&id)
@@ -2194,7 +2233,11 @@ impl ClientCore {
             }
             let (name, power_w) = self.names.get(&id).cloned().unwrap_or_default();
             let (bike, look) = self.looks.get(&id).copied().unwrap_or_default();
-            let look = self.with_character(id, look);
+            let look = if echo {
+                Some(ocw_core::RiderLook::echo())
+            } else {
+                self.with_character(id, look)
+            };
             let others_tick = tick_now - INTERPOLATION_DELAY_S / ocw_core::SIM_DT;
             let path = self
                 .free
@@ -3100,7 +3143,8 @@ impl ClientCore {
         encode(&ocw_protocol::echo_request(on, here))
     }
 
-    /// The server lets riders put an Echo rider on the road.
+    /// The server gives riders an own Echo rider (spec 7 *Echo bot*):
+    /// `Welcome.echo_bot` and `own_echo` (older servers: no).
     pub fn echo_bot_allowed(&self) -> bool {
         self.echo_bot
     }
@@ -3112,7 +3156,7 @@ impl ClientCore {
         self.dev_commands
     }
 
-    /// The session's Echo rider (from the last snapshot).
+    /// The own Echo rider (from the last snapshot; only its owner gets it).
     pub fn echo_rider(&self) -> Option<RiderId> {
         self.echo_rider
     }
@@ -3686,6 +3730,17 @@ mod tests {
                 for msg in self.server.tick() {
                     self.receive(&msg);
                 }
+                // The own snapshots and paths while Echo riders are on the
+                // road (spec 7 *Echo bot*).
+                for (c, msg) in self.server.take_directed() {
+                    let own = matches!(
+                        ocw_protocol::decode_server(&msg),
+                        Ok(S::Snapshot(_) | S::Path(_))
+                    );
+                    if c == self.conn && own {
+                        self.receive(&msg);
+                    }
+                }
                 self.client.predict_step();
                 self.time_s += ocw_core::SIM_DT;
                 // Avoid drift so the 4 Hz check stays exact.
@@ -3820,10 +3875,11 @@ mod tests {
         assert!(!g.token.is_empty() && g.error.is_empty());
     }
 
-    /// The echo test (spec §7 *Echo bot*): the client asks, the Echo rider
-    /// appears in the view with its name tag and is known as the echo.
+    /// The echo test (spec 7 *Echo bot*): the client asks, its own Echo
+    /// rider appears in the view beside the own rider, with its name and
+    /// look, and is known as the echo; turned off, it goes.
     #[test]
-    fn echo_rider_appears_on_request() {
+    fn echo_rider_appears_beside_on_request() {
         let server = GameServer::new(
             route(),
             ServerConfig {
@@ -3841,19 +3897,70 @@ mod tests {
         assert_eq!(h.client.echo_rider(), None);
         h.send(&ClientCore::echo_request_message(true, false));
         assert!(
-            matches!(h.notices.last(), Some(Notice::CommandResult(m)) if m.contains("Echo rider")),
+            matches!(h.notices.last(), Some(Notice::CommandResult(m)) if m.contains("Echo")),
             "{:?}",
             h.notices.last()
         );
-        h.ride(100.0, 0.3);
+        h.ride(250.0, 20.0);
         let echo = h.client.echo_rider().expect("the Echo rider");
         let view = h.client.view(h.time_s, 1.0);
+        let me = view.iter().find(|r| r.is_local).unwrap();
         let e = view.iter().find(|r| r.id == echo).expect("in the view");
-        assert_eq!(e.name, "Echo");
+        assert_eq!(e.name, "Echo (voice test)");
+        assert_eq!(e.look, Some(RiderLook::echo()));
+        let along = me.state.distance - e.state.distance;
+        let across = (me.state.lateral_offset - e.state.lateral_offset).abs();
+        assert!(
+            (0.5..=3.5).contains(&along),
+            "drawn beside: {along} m behind"
+        );
+        assert!(across > 0.5 || along > 2.5, "{across} m apart");
+        assert!(me.state.speed > 5.0 && (e.state.speed - me.state.speed).abs() < 1e-9);
         assert_eq!(h.client.human_riders(), 1, "not counted as a human rider");
         h.send(&ClientCore::echo_request_message(false, false));
         h.ride(100.0, 0.3);
         assert_eq!(h.client.echo_rider(), None);
+        assert!(h.client.view(h.time_s, 1.0).iter().all(|r| r.id != echo));
+    }
+
+    /// An older server (no `Welcome.own_echo`): no echo test, and its one
+    /// shared Echo rider standing at the start is not drawn.
+    #[test]
+    fn an_old_servers_shared_echo_rider_is_not_drawn() {
+        let mut h = Harness::with(
+            GameServer::new(route(), ServerConfig::default()),
+            ClientCore::new(route(), "Tester", RiderProfile::default()),
+        );
+        assert!(!h.client.echo_bot_allowed(), "no echo test");
+        h.ride(100.0, 0.3);
+        let me = h.client.rider_id().unwrap();
+        let snapshot = |tick: u64| {
+            encode(&ocw_protocol::server_message(S::Snapshot(v1::Snapshot {
+                server_tick: tick,
+                riders: vec![
+                    v1::RiderUpdate {
+                        rider_id: me.0,
+                        distance_cm: 1000,
+                        ..Default::default()
+                    },
+                    v1::RiderUpdate {
+                        rider_id: 99,
+                        display_name: "Echo".into(),
+                        distance_cm: 3000,
+                        echo: true,
+                        ..Default::default()
+                    },
+                ],
+                human_riders: 1,
+                ..Default::default()
+            })))
+        };
+        for i in 0..3u64 {
+            h.receive(&snapshot(1000 + 5 * i));
+            h.time_s += 0.1;
+        }
+        assert_eq!(h.client.echo_rider(), None);
+        assert!(h.client.view(h.time_s, 1.0).iter().all(|r| r.id.0 != 99));
     }
 
     #[test]

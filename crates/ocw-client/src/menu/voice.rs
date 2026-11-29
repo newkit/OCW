@@ -615,9 +615,9 @@ mod tests {
         assert_eq!(echo.value.as_deref(), Some("off"));
         assert_eq!(echo.confirm, cmd("set audio.echo_bot on"));
         let delay = row(&r, "Echo delay (ms)");
-        assert_eq!(delay.value.as_deref(), Some("300"));
-        assert_eq!(delay.right.as_deref(), Some("set audio.echo_delay_ms 400"));
-        assert_eq!(delay.left.as_deref(), Some("set audio.echo_delay_ms 200"));
+        assert_eq!(delay.value.as_deref(), Some("2000"));
+        assert_eq!(delay.right.as_deref(), Some("set audio.echo_delay_ms 2100"));
+        assert_eq!(delay.left.as_deref(), Some("set audio.echo_delay_ms 1900"));
         let (s, _) = Settings::parse("[audio]\necho_bot = true\n").unwrap();
         let r = rows(Page::AudioVoice, &s, &info());
         let echo = row(&r, "Echo test");

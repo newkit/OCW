@@ -592,7 +592,7 @@ mod tests {
     #[test]
     fn echo_console_commands() {
         let mut app = app();
-        assert!(run(&mut app, "voice.echo on").contains("echo test on (300 ms)"));
+        assert!(run(&mut app, "voice.echo on").contains("echo test on (2000 ms)"));
         let us = app.world().resource::<UserSettings>();
         assert_eq!(
             us.value("audio.echo_bot").as_bool(),

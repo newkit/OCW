@@ -37,6 +37,10 @@ pub fn fill(
     view.game_s = client.server_time_s(now);
     // Interpolate between the last two 50 Hz prediction steps.
     view.riders = client.view(now, overstep);
+    // The own Echo rider (spec 7 *Echo bot*): its label and map dot.
+    view.echo = client
+        .echo_rider()
+        .filter(|e| view.riders.iter().any(|r| r.id == *e));
     // The road vehicles near the rider (spec 18E T5).
     view.vehicles = client.vehicles_view(now);
     view.vehicle_cues = client.vehicle_cues(now);

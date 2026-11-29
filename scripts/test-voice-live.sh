@@ -5,12 +5,15 @@
 #   scripts/test-voice-live.sh [LIVEKIT_SERVER]
 #
 # 1. `ocw-server --listen 127.0.0.1:PORT --echo-bot` starts the bundled
-#    livekit-server by itself (no OCW_LIVEKIT_* variable).
+#    livekit-server by itself (no OCW_LIVEKIT_* variable); echo bots are
+#    allowed, but nobody has one until asking (spec 7 *Echo bot*).
 # 2. A headless `ocw-bot` rider joins the game, so the session has two human
 #    riders and the app's voice joins by itself (§2.4).
 # 3. The echo participant (crates/ocw-voice/examples/echo_participant.rs)
-#    joins the room as the session's Echo rider, with this start's keys
-#    (read from livekit-server's environment, as test-voice-bundled does).
+#    joins the room as the app rider's own Echo rider (the app turns its
+#    echo test on; the server logs the Echo rider placed beside it), with
+#    this start's keys (read from livekit-server's environment, as
+#    test-voice-bundled does), echoing that owner only.
 # 4. The desktop app with the `voice` feature (debug build, Xvfb via
 #    .claude/skills/run-ocw/drive.sh, the real LiveKit backend; fresh
 #    settings, microphone switched on) joins the game server with
@@ -72,11 +75,11 @@ gs=$!; pids+=("$gs")
 for _ in $(seq 1 600); do grep -q "Clients connect with" "$work/server" && break; kill -0 "$gs" 2>/dev/null || break; sleep 0.1; done
 grep -q "voice chat on (bundled LiveKit" "$work/server"; check "ocw-server starts the bundled voice server" $? "$(tail -3 "$work/server")"
 fp=$(sed -n 's/.*--server-cert \([0-9a-fA-F:]*\).*/\1/p' "$work/server" | head -n 1)
-echo_id=$(plain "$work/server" | sed -n 's/.*echo rider at the start.*identity=rider-\([0-9]*\).*/\1/p' | head -n 1)
 lk=$(pgrep -P "$gs" | head -n 1)
 key=$(tr '\0' '\n' <"/proc/$lk/environ" 2>/dev/null | sed -n 's/^LIVEKIT_KEYS=\([^:]*\): .*/\1/p')
 secret=$(tr '\0' '\n' <"/proc/$lk/environ" 2>/dev/null | sed -n 's/^LIVEKIT_KEYS=[^:]*: //p')
-[ -n "$echo_id" ] && [ -n "$key" ]; check "the Echo rider and this start's keys are known" $?
+[ -n "$key" ]; check "this start's keys are known" $?
+plain "$work/server" | grep -q "echo rider placed"; [ $? != 0 ]; check "no Echo rider before anyone asks" $?
 
 # LiveKit's server API with this start's keys: METHOD JSON → JSON.
 lk_api() {
@@ -105,7 +108,8 @@ pids+=("$!")
 #    is no one, Q8).
 (OCW_APP=target/debug/ocw-desktop OCW_TEST_OUTPUT=off .claude/skills/run-ocw/drive.sh shot "$out/desktop.jpg" 40 -- \
    --server "127.0.0.1:$game" --server-cert "$fp" --route hills --name "Cleo Climber" \
-   --settings-file "$work/settings.toml" --cmd "set voice.my_voice everybody" --cmd "voice.mute-mic off" --cmd "voice.status" >"$work/drive" 2>&1) &
+   --settings-file "$work/settings.toml" --cmd "set voice.my_voice everybody" --cmd "voice.mute-mic off" \
+   --cmd "voice.echo on" --cmd "voice.status" >"$work/drive" 2>&1) &
 dr=$!; pids+=("$dr")
 connected=1
 for _ in $(seq 1 1200); do
@@ -115,10 +119,22 @@ done
 check "the app gets a grant and connects to the voice room" $connected "$(plain "$out/desktop.log" 2>/dev/null | grep -i voice | tail -3)"
 room=$(plain "$out/desktop.log" 2>/dev/null | sed -n 's/.*voice: connected to \([^ ]*\).*/\1/p' | head -n 1)
 
-# 4. The echo participant joins as the Echo rider and must hear the app.
-if [ -n "$room" ]; then
+# 4. The app's echo test on: the server places its own Echo rider beside
+#    it (and only it: the bot rider has none). The echo participant joins
+#    as that Echo rider and must hear the app.
+echo_id=; owner=
+for _ in $(seq 1 300); do
+  line=$(plain "$work/server" | grep "echo rider placed beside its owner" | head -n 1)
+  [ -n "$line" ] && break; sleep 0.1
+done
+echo_id=$(printf '%s' "$line" | sed -n 's/.*identity=rider-\([0-9]*\).*/\1/p')
+owner=$(printf '%s' "$line" | sed -n 's/.*rider=#\([0-9]*\).*/\1/p')
+[ -n "$echo_id" ] && [ -n "$owner" ]; check "the app's echo test gets it an own Echo rider" $? "$line"
+[ "$(plain "$work/server" | grep -c "echo rider placed beside its owner")" = 1 ]
+check "one Echo rider only (the bot rider has none)" $?
+if [ -n "$room" ] && [ -n "$echo_id" ]; then
   OCW_LIVEKIT_URL="ws://127.0.0.1:$sig" OCW_LIVEKIT_API_KEY="$key" OCW_LIVEKIT_API_SECRET="$secret" \
-    target/debug/examples/echo_participant "$room" "$echo_id" 300 >"$work/echo" 2>&1 &
+    target/debug/examples/echo_participant "$room" "$echo_id" 300 "$owner" >"$work/echo" 2>&1 &
   pids+=("$!")
 fi
 heard=1

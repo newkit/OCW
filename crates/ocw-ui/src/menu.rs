@@ -812,6 +812,7 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                     .into_iter()
                     .map(|r| ocw_render::menu::RowMark {
                         unicorn: false,
+                        echo: false,
                         dot: r
                             .and_then(|i| actions.get(i))
                             .filter(|a| crate::bindings::in_conflict(world, **a))

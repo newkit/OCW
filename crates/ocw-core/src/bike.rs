@@ -435,7 +435,42 @@ impl RiderLook {
             design: Default::default(),
         }
     }
+
+    /// The Echo rider's fixed look (spec 7 *Echo bot*, the voice echo
+    /// test): a test rider nobody can take for a player or a bot – an
+    /// electric-cyan jersey with near-black chevrons (sound waves going
+    /// out), the pattern on the helmet too, a signal-yellow frame, black
+    /// shorts, cyan socks and gloves, the dark *Sport wrap* glasses. No
+    /// workshop palette entry is this cyan with these chevrons, and the
+    /// renderer adds its speaker label above it.
+    pub fn echo() -> Self {
+        Self {
+            frame: ECHO_FRAME,
+            jersey: ECHO_CYAN,
+            helmet: ECHO_CYAN,
+            pattern: KitPattern::Chevrons,
+            character: crate::character::Character {
+                glasses: 1,
+                ..Default::default()
+            },
+            design: crate::kit::KitDesign {
+                second: Some(Rgb(0x101418)),
+                third: Some(ECHO_FRAME),
+                helmet_pattern: true,
+                shorts: Some(Rgb(0x101418)),
+                socks: Some(ECHO_CYAN),
+                gloves: Some(ECHO_CYAN),
+                shoes: Some(Rgb(0x101418)),
+                ..Default::default()
+            },
+        }
+    }
 }
+
+/// The Echo rider's kit colour: electric cyan (spec 7 *Echo bot*).
+pub const ECHO_CYAN: Rgb = Rgb(0x00E5FF);
+/// The Echo rider's frame: signal yellow (spec 7 *Echo bot*).
+pub const ECHO_FRAME: Rgb = Rgb(0xE6FF00);
 
 /// The frame "colour" that means bare carbon under a clear coat (spec
 /// §14 Phase 8 T6: a free paint choice, `workshop.paint carbon`): the
@@ -491,6 +526,22 @@ mod tests {
         assert_eq!(a.design, Default::default(), "no design, no number");
         assert_ne!(a.jersey, RiderLook::default().jersey);
         assert!(!PALETTE.contains(&a.jersey), "not a customization colour");
+    }
+
+    /// The Echo rider's look (spec 7 *Echo bot*) is fixed and apart from
+    /// the app's, the anonymous one and the workshop palette.
+    #[test]
+    fn the_echo_look_is_its_own() {
+        let e = RiderLook::echo();
+        assert_eq!(e.pattern, KitPattern::Chevrons);
+        assert!(e.design.helmet_pattern);
+        for c in [e.jersey, e.frame] {
+            assert!(!PALETTE.contains(&c), "{c} is a palette colour");
+        }
+        assert_ne!(e, RiderLook::default());
+        assert_ne!(e, RiderLook::anonymous());
+        assert_eq!(e.design.validated(), e.design, "valid on the wire");
+        assert_eq!(e, RiderLook::echo(), "always the same");
     }
 
     #[test]

@@ -11,7 +11,9 @@
 #    so they are refused by a world server).
 # 2. Optional, only with OCW_VOICE_KEYS_FILE (prefer the keyless check of
 #    5: two browser riders hear each other): the echo participant
-#    (crates/ocw-voice/examples/echo_participant.rs) joins the server's voice room as its Echo rider over the public voice
+#    (crates/ocw-voice/examples/echo_participant.rs) joins the server's voice room as an Echo rider
+#    (OCW_ECHO_RIDER: the id the server logs when it places a rider's own Echo rider – "echo rider
+#    placed beside its owner", for a rider whose echo test is on; spec 7 *Echo bot*) over the public voice
 #    path (ws://HOST:7880, media on UDP 7882 / TCP 7881). It needs this
 #    start's LiveKit keys: OCW_VOICE_KEYS_FILE holds "KEY SECRET" on one
 #    line (read from the server machine straight into the file, mode 600;

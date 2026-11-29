@@ -17,6 +17,7 @@ pub mod damage_hud;
 pub mod damage_icon;
 pub mod damage_look;
 pub mod drone_camera;
+pub mod echo_tag;
 pub mod event_hud;
 pub mod far_terrain;
 pub mod flight_world;
@@ -126,6 +127,9 @@ pub struct RideView {
     /// Route ride: name and progress for the HUD ("Rheintal 3.2 / 12.4 km").
     pub route_status: Option<String>,
     pub riders: Vec<RiderView>,
+    /// The own Echo rider among [`Self::riders`] (spec 7 *Echo bot*): drawn
+    /// with its speaker label ([`echo_tag`]), its dot on the map in cyan.
+    pub echo: Option<RiderId>,
     /// Session time in seconds.
     pub elapsed_s: f64,
     /// The game time (s): the server's tick time every client shares
@@ -346,6 +350,7 @@ impl RideView {
             route,
             off_road: BTreeMap::new(),
             riders: Vec::new(),
+            echo: None,
             elapsed_s: 0.0,
             game_s: None,
             status: String::new(),
@@ -551,6 +556,8 @@ impl Plugin for OcwRenderPlugins {
             workout::WorkoutPanelPlugin,
             voice::VoiceHudPlugin,
         ))
+        // The Echo rider's speaker label (spec 7 *Echo bot*).
+        .add_plugins(echo_tag::EchoTagPlugin)
         .add_plugins((
             sky::SkyPlugin,
             night_sky::NightSkyPlugin,

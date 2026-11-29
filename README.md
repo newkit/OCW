@@ -2895,7 +2895,7 @@ event status | event cancel | event dismiss
 | `--screenshot PATH`, `--screenshot-delay S` | Save a screenshot after S seconds (default 5), then exit (JPEG with EXIF time; `.png`: PNG) |
 | `--capture DIR`, `--capture-fps N`, `--capture-seconds S`, `--capture-warmup S` | Save every frame with a fixed game-time step (smooth videos) as `frame_NNNNN.png`, plus `audio.wav` (game sound in step with the frames), `metadata.txt` (ffmpeg metadata) and `still.jpg` (last frame), then exit |
 | `--no-audio` | No sound: open no audio output (frame capture opens none anyway; videos still get the mixer's sound) |
-| `--echo-bot` | The voice echo test: an Echo rider on the road plays your microphone back, delayed, when you are near it (`voice.echo`, see *Voice chat*) |
+| `--echo-bot` | The voice echo test for this run: your own Echo rider rides beside you and plays your microphone back after 2 s (`voice.echo`, see *Voice chat*) |
 | `--vr` | Ride in a VR headset over OpenXR (the `vr` build; see *Riding in VR*); without a runtime or headset the app runs as before and says why (`vr.enabled`) |
 | `--vr-sim` | VR without a headset: both eye views from a simulated head side by side, with the bike computer (any build) |
 | `--vr-look-down DEG` | VR: turn the view down (the bike computer in a screenshot; in a worn headset it tilts the world) |
@@ -4212,33 +4212,46 @@ session as a rider: with a bot as the second human rider its voice joins by
 itself, LiveKit lists it with its microphone on, and the echo participant
 (joined as the Echo rider) hears it. Results in `test-output/voice-live/`.
 
-**Echo test** (spec §7 *Echo bot*). To check your microphone and voice
+**Echo test** (spec 7 *Echo bot*). To check your microphone and voice
 alone: `voice.echo on` (or Settings → Audio → Voice → Echo test, or start
-with `--echo-bot`) puts an **Echo** rider on the road 20 m
-ahead of you, standing at the right edge. Ride up to it: within 30 m the HUD
-shows "ECHO TEST - speak now" with a microphone and an echo level meter, and
-everything you say comes back **300 ms later** from the Echo rider's place –
-attenuated by distance and panned like any rider's voice, at the voice
-volume; between 30 and 60 m less and less is recorded, so the echo fades
-out as you ride away. Muting your microphone (M) means nothing is echoed,
-muting the speaker (Shift+M) silences the echo. Console: `voice.echo
-[on|off|here|delay MS|status]` – `here` moves the Echo rider 20 m ahead of
-you again, `delay` sets 20 ms to 3 s (setting `audio.echo_delay_ms`, Echo
-delay on the same page, 100 ms steps; on / off is `audio.echo_bot`); `voice.echo` alone shows its state and levels. The
-Echo rider is in no event or standings and earns nothing.
+with `--echo-bot`) gives you **your own Echo rider**: it rides **beside
+you** – 1.5 m to the overtaking side (towards the road's centre), 1 m back,
+3 m behind on a path too narrow to ride beside – at your speed, follows you
+through junctions, restarts and teleports and stops when you stop. Only you
+see and hear it: other riders have no Echo rider unless they turn the echo
+test on themselves, and never see yours (not on the road, the map, the
+rider list or the status page). It is unmistakable: an electric-cyan kit
+with black chevrons (sound waves) on the jersey and helmet, a signal-yellow
+frame, dark glasses, a floating label with a speaker and its name **"Echo
+(voice test)"**, a speaker before its name in Navi → Riders ("voice test,
+1 m behind") and a cyan dot on the map. The HUD shows "ECHO TEST - speak
+now" with a microphone and an echo level meter, and everything you say
+comes back **2 seconds later** (the default) from beside you, panned like
+a rider's voice, at the voice volume. Only your own voice is echoed. Muting
+your microphone (M) means nothing is echoed, muting the speaker (Shift+M)
+silences the echo. Console: `voice.echo [on|off|delay MS|status]` (`here`
+is still accepted and does nothing more than `on`), `delay` sets 20 ms to
+3 s (setting `audio.echo_delay_ms`, default 2000, Echo delay on the same
+page, 100 ms steps; on / off is `audio.echo_bot`); `voice.echo` alone
+shows its state and levels. The Echo rider is in no event or standings and
+earns nothing. Turning the echo test off, or leaving, takes it away.
 
 On a solo ride the app echoes by itself (the microphone through the voice
 processing – with the `voice` feature: WebRTC's noise suppression, gain
 control and echo cancellation – into a delay line and the voice mix; no
-voice server, no Opus). A shared server allows it only with `ocw-server
---echo-bot` (an Echo rider at the start of every session). With a LiveKit
-server the echo can also go over the real voice path (Opus and the SFU): run
-the echo participant as the Echo rider (the server logs its id and the
-room):
+voice server, no Opus). A shared server allows echo bots unless it is
+started with `ocw-server --echo-bot false` (`--echo-bot` alone or nothing:
+allowed); without them, and on servers older than this (whose one Echo rider
+stood still at the start for everyone; the app no longer draws it), the
+setting says "this server has no echo test". With a LiveKit server the echo
+can also go over the real voice path (Opus and the SFU): run the echo
+participant as your Echo rider (the server logs "echo rider placed beside
+its owner" with its voice identity and your rider id, and the room); with
+`OWNER_ID` it echoes only you:
 
 ```bash
 OCW_LIVEKIT_URL=… OCW_LIVEKIT_API_KEY=… OCW_LIVEKIT_API_SECRET=… \
-  CC=clang-21 CXX=clang++-21 cargo run -p ocw-voice --features livekit --example echo_participant -- ROOM ECHO_RIDER_ID [DELAY_MS]
+  CC=clang-21 CXX=clang++-21 cargo run -p ocw-voice --features livekit --example echo_participant -- ROOM ECHO_RIDER_ID [DELAY_MS [OWNER_ID]]
 ```
 
 The clients then hear it like any rider and switch their own loopback off.
@@ -4451,7 +4464,7 @@ ocw-desktop --world europe/spain/tenerife --free-ride
 
 **Browsers: lost UDP flows (spec 11.5).** Now and then a browser's WebTransport handshake to Fly got no answer (`QUIC_NETWORK_IDLE_TIMEOUT` after 4 s). A capture on the machine showed that the packets of such a connection never reach it: Fly's UDP path (or the way there) loses a whole new UDP flow, while the next flow from the same browser gets through. Neither Chromium's ClientHello nor the packet size is the cause: the same two 1250-byte Initial packets go through on other flows, and so do test datagrams of 1200 – 1380 bytes. Many new flows in a short time make it worse: after about 9 new flows within 30 s, the next ones were all lost for up to a minute (after many more flows once for about 8 minutes). The browser app therefore opens a new connection (a new UDP flow) when a handshake gets no answer, up to 3 times (after 0.5, 1 and 2 s), before the join fails. `scripts/test-webtransport-handshake.py` measures the handshakes alone (also from the public preview's origin, `--page`); test sparingly, a few connections a minute.
 
-**Status page.** [ocw-server.fly.dev](https://ocw-server.fly.dev/) shows what the server is, a *Ride now in your browser* button (the public page's *Ride together*), the desktop join link to copy with the link to the releases, the world, and live numbers refreshed every 10 s from [`/stats.json`](https://ocw-server.fly.dev/stats.json): riders online now (people and bots apart) and **who is on the road by the name they ride under** (bots and the Echo rider marked, with how long and how far each has ridden this time; at most 50 names, then "+N more"), riders in voice, the most riders at once today, rides started and kilometres ridden today (UTC) and in total, the server's version and uptime, and the 50 Hz tick's mean and 95th percentile. **Names, nothing more** (spec 11.5 Q1 (b)): the page and the JSON show the names riders ride under while they ride (after the server's name checks; a refused name shows as the `Rider NNNN` the others see), never IP addresses, accounts, devices or positions; the page puts names in as text only, and `/stats.json` sends `<`, `>` and `&` as `\u` escapes. The browser app's privacy note says so. The totals are kept on the volume (`/data/public-stats.json`, `--public-stats-file`), so restarts and deploys keep them. The join endpoint serves the page only to a browser's `GET /`; WebSocket upgrades and LiveKit's own paths (`/rtc`, `/rtc/v1`, `/rtc/validate`, `/twirp/…`) still go to the voice server, and `/join.json` is unchanged (spec 11.5 *Status page*). `ocw-bot` clients say they are bots (`Hello.bot`), so test runs are counted as bots.
+**Status page.** [ocw-server.fly.dev](https://ocw-server.fly.dev/) shows what the server is, a *Ride now in your browser* button (the public page's *Ride together*), the desktop join link to copy with the link to the releases, the world, and live numbers refreshed every 10 s from [`/stats.json`](https://ocw-server.fly.dev/stats.json): riders online now (people and bots apart) and **who is on the road by the name they ride under** (bots marked – the riders' own Echo riders are not listed –, with how long and how far each has ridden this time; at most 50 names, then "+N more"), riders in voice, the most riders at once today, rides started and kilometres ridden today (UTC) and in total, the server's version and uptime, and the 50 Hz tick's mean and 95th percentile. **Names, nothing more** (spec 11.5 Q1 (b)): the page and the JSON show the names riders ride under while they ride (after the server's name checks; a refused name shows as the `Rider NNNN` the others see), never IP addresses, accounts, devices or positions; the page puts names in as text only, and `/stats.json` sends `<`, `>` and `&` as `\u` escapes. The browser app's privacy note says so. The totals are kept on the volume (`/data/public-stats.json`, `--public-stats-file`), so restarts and deploys keep them. The join endpoint serves the page only to a browser's `GET /`; WebSocket upgrades and LiveKit's own paths (`/rtc`, `/rtc/v1`, `/rtc/validate`, `/twirp/…`) still go to the voice server, and `/join.json` is unchanged (spec 11.5 *Status page*). `ocw-bot` clients say they are bots (`Hello.bot`), so test runs are counted as bots.
 
 **What runs.** One machine with one process tree: `ocw-server --listen --webtransport` and the `livekit-server` it starts itself with fresh keys at every start (spec 7.1.1, 7.1.8). The image (`Dockerfile`) builds only `ocw-server` (Rust 1.99.1, release, on Debian trixie) and adds the pinned `livekit-server` 1.13.10 (checked against the release's checksum). The server runs as the user `ocw`, not as root. `start.sh` binds the UDP ports to `fly-global-services`: Fly delivers UDP only to that address, and replies must leave from there. The public address riders see is the app's dedicated IPv4 (`OCW_PUBLIC_HOST`, by default the IPv4 of `ocw-server.fly.dev`).
 
@@ -4530,7 +4543,7 @@ Three days before the certificate ends the server makes the next one and lists i
 
 **Voice** runs in the same machine (spec 11.5 says why): LiveKit announces the dedicated IPv4 as its media address (`node_ip`), takes UDP 7882 for all riders and falls back to TCP 7881. Grants for riders from the internet name `wss://ocw-server.fly.dev` (`--voice-public-url`, set by `start.sh`; `OCW_VOICE_PUBLIC_URL=""` turns it off): TLS on 443 ends in Fly's proxy with Fly's own `*.fly.dev` certificate (no certificate of our own, no cost), which forwards the WebSocket to LiveKit on 7880. So pages served over `https://` (the GitHub Pages preview) can connect, and so can the desktop app. Riders on the machine's own network keep `ws://`. Plain `ws://IPV4:7880` stays open too.
 
-**Options:** `OCW_SERVER_ARGS` in `fly.toml` (default `--bots 10 --echo-bot`: 10 server bots riding the roads day and night at different strengths, 85 – 280 W, so they spread out over the world – they start together at the session's start and part at the junctions and by speed; they keep riding when no person is on, are shown as bots on the status page and count against no limit – and the Echo rider for the voice echo test). `OCW_WORLD` names the package.
+**Options:** `OCW_SERVER_ARGS` in `fly.toml` (default `--bots 10 --echo-bot`: 10 server bots riding the roads day and night at different strengths, 85 – 280 W, so they spread out over the world – they start together at the session's start and part at the junctions and by speed; they keep riding when no person is on, are shown as bots on the status page and count against no limit – and echo bots allowed for the voice echo test: each rider whose echo test is on gets an own Echo rider beside them). `OCW_WORLD` names the package.
 
 **Size and costs.** Measured with Liechtenstein, 3 bots and the Echo rider: `ocw-server` holds 490 MB, `livekit-server` 80 MB, and a 50 Hz tick takes 0.06 ms of the 20 ms budget. With 10 bots, the Echo rider and one person (release v12, 2026-11-28, five minutes after the start): `ocw-server` 439 MB, `livekit-server` 68 MB, 323 MB of the 965 MB still available, the tick 0.29 ms mean (0.45 ms p95) of the 20 ms – a bot costs a few kilobytes and next to no tick time. So 1 GB of memory is the smallest size that fits, and one shared CPU is plenty. Fly's prices (November 2026, Frankfurt): the machine `shared-cpu-1x` with 1 GB about $7.73 a month, the dedicated IPv4 $2, the 1 GB volume $0.15, outbound traffic $0.02/GB (a rider uses a few MB an hour). That is about $10 a month, always on. TLS on 443 uses Fly's shared `*.fly.dev` certificate: no extra cost. **The Fly.io budget is at most $16 a month** (decided by the user, 2026-11-26). About $10 is for this game server. Managed Postgres (Developer) takes about $4 and the accounts service (auto-stop) $0 – 2; both come later. Nothing beyond that may be added without a new decision: a second game machine, a larger size, a second IPv4 or more volume. The machine does not stop by itself: Fly's proxy cannot wake a stopped machine for UDP, so a stopped server could not be joined.
 
@@ -5131,7 +5144,7 @@ At every start of the app the kiosk:
 1. fetches the join info (`curl`, 10 s timeout) – no hash is baked in, because the server's certificates change when they are renewed and on a new volume;
 2. takes its desktop join link: `join` (`ocw://IPV4?cert=…&world=liechtenstein@10`, native QUIC on UDP 47800, the server's fixed certificate). A server that does not list `join` yet gets the WebTransport link instead (`https://IPV4:47801?cert-hash=CURRENT&world=…`, which the desktop joins too);
 3. looks for the server's world among the packages in `/var/tmp/ocw` by its SHA-256 (`world_sha256`). Without a hash it uses the manifest's id and version;
-4. starts the app with `--join LINK` on that package, with `--bots 0` and no local `ocw-server`. The riders are the ones on the server (the Fly server runs no bots, only the Echo rider for the voice test: `--bots 0 --echo-bot`). The app gets its other options from `~/.local/state/ocw/remote.args`: `ocw-desktop.args` without the kiosk's own world and route, so leela's Tenerife ride becomes the server's Liechtenstein for as long as it is joined.
+4. starts the app with `--join LINK` on that package, with `--bots 0` and no local `ocw-server`. The riders are the ones on the server (the Fly server runs no bots, only echo bots for riders who turn the voice echo test on: `--bots 0 --echo-bot`). The app gets its other options from `~/.local/state/ocw/remote.args`: `ocw-desktop.args` without the kiosk's own world and route, so leela's Tenerife ride becomes the server's Liechtenstein for as long as it is joined.
 
 Voice comes from the server: its grants name `wss://ocw-server.fly.dev`, and the kiosk app is built with `voice` (where clang 21 is installed).
 

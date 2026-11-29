@@ -213,6 +213,9 @@ pub struct ChartBar {
 pub struct RowMark {
     /// A small unicorn before the label: the rider flies in unicorn mode.
     pub unicorn: bool,
+    /// A speaker before the label: the own Echo rider (spec 7 *Echo bot*;
+    /// [`crate::echo_tag::EchoIcon`]).
+    pub echo: bool,
     /// A dot after the label: its icon (the status shapes of the UI font,
     /// never colour alone) and colour (sRGB 0–1).
     pub dot: Option<(String, [f32; 3])>,
@@ -974,6 +977,7 @@ fn spawn_rows(
     list: Entity,
     view: &MenuView,
     unicorn: Option<Handle<Image>>,
+    speaker: Option<Handle<Image>>,
 ) {
     commands.entity(list).despawn_children();
     commands.entity(list).with_children(|l| {
@@ -993,6 +997,20 @@ fn spawn_rows(
                 MenuRow(i),
             ));
             row.with_children(|r| {
+                if mark.echo
+                    && let Some(icon) = &speaker
+                {
+                    r.spawn((
+                        Node {
+                            width: vh(UNICORN_MARK_VH.1),
+                            height: vh(UNICORN_MARK_VH.1),
+                            margin: UiRect::right(vh(0.8)),
+                            ..default()
+                        },
+                        ImageNode::new(icon.clone()),
+                        MenuEchoMark,
+                    ));
+                }
                 if mark.unicorn {
                     r.spawn((
                         Node {
@@ -1375,6 +1393,10 @@ type PageKey = (
 #[derive(Component)]
 pub struct MenuUnicornMark;
 
+/// The speaker before the own Echo rider's list item (spec 7 *Echo bot*).
+#[derive(Component)]
+pub struct MenuEchoMark;
+
 /// The damage dot after a rider list item (spec §14 Phase 12F).
 #[derive(Component)]
 pub struct MenuDotMark;
@@ -1435,11 +1457,12 @@ fn draw_menu(
         ),
         Without<MenuRoot>,
     >,
-    (mut images, mut icons, mut unicorn, mut thumbs): (
+    (mut images, mut icons, mut unicorn, mut thumbs, speaker): (
         ResMut<Assets<Image>>,
         Local<std::collections::HashMap<ocw_weather::icon::Icon, Handle<Image>>>,
         Local<Option<Handle<Image>>>,
         Option<ResMut<crate::thumbs::Thumbnails>>,
+        Option<Res<crate::echo_tag::EchoIcon>>,
     ),
     mut texts: ParamSet<(
         Query<&mut Text, With<MenuTitle>>,
@@ -1566,7 +1589,8 @@ fn draw_menu(
                             .get_or_insert_with(|| unicorn_mark(&mut images))
                             .clone()
                     });
-                    spawn_rows(&mut commands, list, &view, mark)
+                    let speaker = speaker.as_deref().map(|i| i.0.clone());
+                    spawn_rows(&mut commands, list, &view, mark, speaker)
                 }
             }
         }
@@ -2307,10 +2331,12 @@ mod tests {
                 RowMark {
                     unicorn: true,
                     dot: None,
+                    echo: false,
                 },
                 RowMark {
                     unicorn: false,
                     dot: Some(("■".into(), [0.92, 0.22, 0.2])),
+                    echo: false,
                 },
             ],
             ..Default::default()

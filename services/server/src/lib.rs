@@ -126,12 +126,11 @@ pub struct ServerConfig {
     /// The real UTC instant (Unix ms) at the session's start; `None`: the
     /// system clock when the server is created (tests fix it).
     pub real_epoch_ms: Option<i64>,
-    /// Riders may put the Echo rider on the road ([`v1::EchoRequest`], the
-    /// echo test of spec §7): the local servers, `ocw-server --echo-bot`.
+    /// Riders may ask for an own Echo rider ([`v1::EchoRequest`], the echo
+    /// test of spec 7): the local servers, `ocw-server --echo-bot` (on by
+    /// default). Each rider whose echo test is on gets one beside them,
+    /// seen and heard only by them.
     pub allow_echo_bot: bool,
-    /// Every session starts with the Echo rider at the start
-    /// (`ocw-server --echo-bot`).
-    pub echo_bot_at_start: bool,
     /// `ride.collisions` of the session (spec §14 Phase 12A): the local
     /// servers follow the rider's setting (on by default, Q1), `ocw-server
     /// --collisions on|off`. `Default` keeps it off (tests, embeddings that
@@ -1198,7 +1197,9 @@ impl GameServer {
         // A client's ride is its connection (it keeps it across a world
         // switch); a server rider's its id, apart from those.
         let conn_of: BTreeMap<RiderId, u64> = self.riders.iter().map(|(c, r)| (*r, c.0)).collect();
-        let echo = self.session.echo_rider();
+        // Echo riders are private test tools (spec 7 *Echo bot*): not on
+        // the public page.
+        let echoes: Vec<RiderId> = self.session.echoes().into_iter().map(|(e, _)| e).collect();
         let mut o = public_stats::Observation {
             rides_humans: self.ride_starts.0,
             rides_bots: self.ride_starts.1,
@@ -1206,13 +1207,16 @@ impl GameServer {
             ..Default::default()
         };
         for (id, speed, server_rider) in self.session.motions() {
+            if echoes.contains(&id) {
+                continue;
+            }
             let bot = server_rider || client_bots.contains(&id);
             let key = conn_of
                 .get(&id)
                 .copied()
                 .unwrap_or(1 << 63 | u64::from(id.0));
             let name = self.session.rider_name(id).unwrap_or_default();
-            o.add_named(key, name, bot, Some(id) == echo, speed);
+            o.add_named(key, name, bot, false, speed);
         }
         o
     }
@@ -1489,10 +1493,14 @@ impl GameServer {
             }));
         }
         if joined && let Some(net) = self.session.network() {
+            // Not the Echo riders' (only their owners see them; a rider
+            // who just joined has none yet).
+            let echoes = self.session.echoes();
             out.extend(
                 self.session
                     .all_paths()
                     .iter()
+                    .filter(|c| echoes.iter().all(|(e, _)| *e != c.rider))
                     .map(|c| encode(&server_message(S::Path(ocw_protocol::path_update(c, net))))),
             );
         }
@@ -1692,6 +1700,7 @@ impl GameServer {
             world_access: ocw_protocol::access_to_wire(self.config.world_access),
             god_access: ocw_protocol::access_to_wire(self.config.god_access),
             echo_bot: self.config.allow_echo_bot,
+            own_echo: self.config.allow_echo_bot,
             dev_commands: self.config.allow_dev_commands,
             collisions: ocw_protocol::collision_mode_to_wire(self.session.collision_mode()),
             collision_access: ocw_protocol::access_to_wire(self.config.collision_access),
@@ -1891,39 +1900,48 @@ impl GameServer {
         }
     }
 
-    /// The echo test (spec §7 *Echo bot*): the Echo rider on the road
-    /// (ahead of the asker) or away.
+    /// The echo test (spec 7 *Echo bot*): the asker's own Echo rider on
+    /// the road (beside them) or away. `here` no longer matters: it rides
+    /// with its owner.
     fn echo_request(&mut self, rider: RiderId, req: v1::EchoRequest) -> S {
         let result = |ok: bool, message: String| S::DevResult(v1::DevCommandResult { ok, message });
         if !self.config.allow_echo_bot {
             return result(
                 false,
-                "this server has no Echo rider (ocw-server --echo-bot)".into(),
+                "this server has no echo test (ocw-server --echo-bot off)".into(),
             );
         }
         if !req.on {
-            return if self.session.remove_echo() {
+            return if self.session.remove_echo(rider) {
                 tracing::info!(%rider, "echo rider removed");
                 result(true, "Echo rider gone".into())
             } else {
                 result(true, "no Echo rider on the road".into())
             };
         }
-        let existed = self.session.echo_rider().is_some();
-        let near = (req.here || !existed).then_some(rider);
-        let id = self.session.place_echo(ECHO_NAME, near);
-        tracing::info!(%rider, echo = %id, here = req.here, "echo rider placed");
-        result(
-            true,
-            if near.is_some() {
-                format!(
-                    "Echo rider {:.0} m ahead: ride to it and speak",
-                    ocw_sim::session::ECHO_AHEAD_M
-                )
-            } else {
-                "Echo rider on the road".into()
-            },
-        )
+        let existed = self.session.echo_of(rider).is_some();
+        match self.session.place_echo(ECHO_NAME, rider) {
+            Some(id) => {
+                if !existed {
+                    tracing::info!(
+                        %rider,
+                        echo = %id,
+                        identity = %ocw_protocol::voice_identity(id),
+                        "echo rider placed beside its owner (voice echo test; the echo_participant example joins as it)"
+                    );
+                }
+                result(true, "Echo rides beside you: speak".into())
+            }
+            None => result(false, "no rider".into()),
+        }
+    }
+
+    /// The connection of `rider` (`None`: a server bot or an Echo rider).
+    fn conn_of(&self, rider: RiderId) -> Option<ConnectionId> {
+        self.riders
+            .iter()
+            .find(|(_, r)| **r == rider)
+            .map(|(c, _)| *c)
     }
 
     /// A god-mode request from `rider` (spec §14 Phase 13): who may is
@@ -2265,9 +2283,12 @@ impl GameServer {
                 })
             })
             .collect();
-        if let Some(echo) = self.session.echo_rider()
-            && let Some(place) = self.voice_place(echo)
-        {
+        // Every Echo rider hears and is heard by its owner only (spec 7
+        // *Echo bot*).
+        for (echo, owner) in self.session.echoes() {
+            let Some(place) = self.voice_place(echo) else {
+                continue;
+            };
             members.push(voice_hearing::Member {
                 key: None,
                 who: voice_block::Who {
@@ -2276,7 +2297,7 @@ impl GameServer {
                     account_id: None,
                 },
                 place,
-                audience: voice_hearing::Audience::echo(),
+                audience: voice_hearing::Audience::echo(owner),
             });
         }
         let route = self.session.route();
@@ -2558,9 +2579,18 @@ impl GameServer {
         }
         if let Some(net) = self.session.network().cloned() {
             for c in self.session.take_path_changes() {
-                out.push(encode(&server_message(S::Path(ocw_protocol::path_update(
+                let bytes = encode(&server_message(S::Path(ocw_protocol::path_update(
                     &c, &net,
-                )))));
+                ))));
+                // An Echo rider's path goes to its owner alone (spec 7).
+                match self.session.echo_owner(c.rider) {
+                    Some(owner) => {
+                        if let Some(conn) = self.conn_of(owner) {
+                            self.directed.push((conn, bytes));
+                        }
+                    }
+                    None => out.push(bytes),
+                }
             }
         }
         if !self
@@ -2575,7 +2605,7 @@ impl GameServer {
         self.refresh_voice_hearing();
         // The headphones per viewer (spec §7.1.7 Q17).
         self.refresh_not_hearing_you();
-        let echo = self.session.echo_rider();
+        let echoes = self.session.echoes();
         // The signed-in riders' accounts (spec §9.1), once a second: the
         // stable key of a voice block or volume (§7.1.7 Q9).
         let accounts: BTreeMap<RiderId, &str> =
@@ -2596,8 +2626,9 @@ impl GameServer {
                 .session
                 .snapshot()
                 .iter()
+                .filter(|r| echoes.iter().all(|(e, _)| *e != r.id))
                 .map(|r| v1::RiderUpdate {
-                    echo: Some(r.id) == echo,
+                    echo: false,
                     hearts: self.session.hearts(r.id),
                     damage: (all || changed.contains(&r.id))
                         .then(|| self.session.damage(r.id).map(ocw_protocol::damage_to_wire))
@@ -2620,7 +2651,34 @@ impl GameServer {
             damage: self.session.damage_on(),
             traffic: Some(self.traffic_message()),
         };
-        out.push(encode(&server_message(S::Snapshot(snapshot))));
+        if echoes.is_empty() {
+            out.push(encode(&server_message(S::Snapshot(snapshot))));
+            return out;
+        }
+        // Echo riders (spec 7 *Echo bot*): each only in its owner's
+        // snapshot, so with any on the road every rider gets its own.
+        let all = self.session.snapshot();
+        let base = encode(&server_message(S::Snapshot(snapshot.clone())));
+        let mut directed = Vec::new();
+        for (conn, rider) in &self.riders {
+            let mine: Vec<v1::RiderUpdate> = echoes
+                .iter()
+                .filter(|(_, owner)| owner == rider)
+                .filter_map(|(e, _)| all.iter().find(|r| r.id == *e))
+                .map(|r| v1::RiderUpdate {
+                    echo: true,
+                    ..ocw_protocol::quantize(r)
+                })
+                .collect();
+            if mine.is_empty() {
+                directed.push((*conn, base.clone()));
+            } else {
+                let mut own = snapshot.clone();
+                own.riders.extend(mine);
+                directed.push((*conn, encode(&server_message(S::Snapshot(own)))));
+            }
+        }
+        self.directed.extend(directed);
         out
     }
 
@@ -2734,14 +2792,11 @@ fn new_session(course: Course, config: &ServerConfig) -> Session {
     session.set_chaotic_bots(config.chaotic_bots);
     session.set_weather_physics(config.weather_physics);
     session.set_damage(config.damage);
-    if config.allow_echo_bot && config.echo_bot_at_start {
-        session.place_echo(ECHO_NAME, None);
-    }
     session
 }
 
-/// The Echo rider's name tag (spec §7 *Echo bot*).
-pub const ECHO_NAME: &str = "Echo";
+/// The Echo rider's name (spec 7 *Echo bot*): what its label says.
+pub const ECHO_NAME: &str = "Echo (voice test)";
 
 /// The physics profile of a joining rider (spec §2.5, §3.2.1): the
 /// curated profile the hello names (`bike_profile`; unknown or absent:
@@ -5214,82 +5269,145 @@ mod tests {
         )))
     }
 
-    /// The echo test's rider (spec §7 *Echo bot*): placed on request
-    /// ahead of the asker, marked in the snapshots, not a human rider;
-    /// refused where the server does not allow it.
-    #[test]
-    fn echo_rider_on_request() {
-        let snapshot = |server: &mut GameServer| {
-            (0..TICKS_PER_BROADCAST)
-                .flat_map(|_| server.tick())
+    /// The snapshot each connection receives in the next broadcast:
+    /// the common one, or its own while Echo riders are on the road.
+    fn snapshots_by_conn(server: &mut GameServer) -> BTreeMap<ConnectionId, v1::Snapshot> {
+        let conns: Vec<ConnectionId> = server.connections().collect();
+        for _ in 0..TICKS_PER_BROADCAST {
+            let common = server
+                .tick()
+                .into_iter()
                 .find_map(|b| match decode_server(&b) {
                     Ok(S::Snapshot(s)) => Some(s),
                     _ => None,
-                })
-                .unwrap()
-        };
+                });
+            let mut out = BTreeMap::new();
+            for (c, b) in server.take_directed() {
+                if let Ok(S::Snapshot(s)) = decode_server(&b) {
+                    assert!(common.is_none(), "a common and an own snapshot");
+                    out.insert(c, s);
+                }
+            }
+            if let Some(s) = common {
+                return conns.iter().map(|c| (*c, s.clone())).collect();
+            }
+            if !out.is_empty() {
+                assert_eq!(out.len(), conns.len(), "every rider gets one");
+                return out;
+            }
+        }
+        panic!("no snapshot")
+    }
+
+    /// The echo test's riders (spec 7 *Echo bot*): one per rider who asks,
+    /// beside its owner, only in its owner's snapshots, not a human rider,
+    /// heard by its owner only, gone when turned off or the owner leaves;
+    /// refused where the server does not allow it; none at the start.
+    #[test]
+    fn echo_riders_on_request_for_their_owners_only() {
         let ask = |server: &mut GameServer, conn, on, here| {
             let r = server.handle(conn, &encode(&ocw_protocol::echo_request(on, here)));
-            match decode_server(&r[0]).unwrap() {
-                S::DevResult(d) => d,
-                other => panic!("{other:?}"),
-            }
+            r.iter()
+                .find_map(|b| match decode_server(b) {
+                    Ok(S::DevResult(d)) => Some(d),
+                    _ => None,
+                })
+                .expect("an answer")
         };
         let mut server = GameServer::new(
             Route::test_loop(),
             ServerConfig {
                 bots: 1,
                 allow_echo_bot: true,
+                start_m: 100.0,
                 ..Default::default()
             },
         );
+        let join = |server: &mut GameServer, name: &str| {
+            let conn = server.connect();
+            let welcome = server.handle(conn, &hello_as(PROTOCOL_VERSION, None, name));
+            let S::Welcome(w) = decode_server(&welcome[0]).unwrap() else {
+                panic!("no welcome")
+            };
+            (conn, w)
+        };
+        let (ada, w) = join(&mut server, "Ada Rider");
+        let (bea, wb) = join(&mut server, "Bea Climber");
+        assert!(w.echo_bot && w.own_echo);
+        // Nobody asked: no Echo rider for anyone.
+        for s in snapshots_by_conn(&mut server).values() {
+            assert_eq!(ocw_protocol::echo_rider(s), None);
+        }
+        let r = ask(&mut server, ada, true, false);
+        assert!(r.ok && r.message.contains("beside you"), "{r:?}");
+        let snaps = snapshots_by_conn(&mut server);
+        let mine = &snaps[&ada];
+        let echo = ocw_protocol::echo_rider(mine).expect("Ada's Echo rider");
+        let me = mine
+            .riders
+            .iter()
+            .find(|u| u.rider_id == w.rider_id)
+            .unwrap();
+        let e = mine.riders.iter().find(|u| u.rider_id == echo.0).unwrap();
+        assert_eq!(e.display_name, ECHO_NAME);
+        let gap = (f64::from(me.distance_cm) - f64::from(e.distance_cm)) / 100.0;
+        assert!((0.5..=3.5).contains(&gap), "beside, a little back: {gap} m");
+        assert_eq!(mine.riders.iter().filter(|u| u.echo).count(), 1);
+        assert_eq!(mine.human_riders, 2, "not a human rider");
+        // The Echo look's colours and pattern (the kit design comes with a
+        // build message; the clients draw the whole fixed look anyway).
+        let look = ocw_protocol::rider_look(e).1.expect("a look");
+        let want = ocw_core::RiderLook::echo();
+        assert_eq!(
+            (look.jersey, look.frame, look.helmet, look.pattern),
+            (want.jersey, want.frame, want.helmet, want.pattern),
+            "the Echo look"
+        );
+        // Bea sees no Echo rider – not even as a plain rider.
+        let hers = &snaps[&bea];
+        assert_eq!(ocw_protocol::echo_rider(hers), None);
+        assert!(hers.riders.iter().all(|u| u.rider_id != echo.0));
+        assert_eq!(hers.riders.len(), mine.riders.len() - 1);
+        // Not on the public page either.
+        let o = server.public_observation();
+        assert!(o.riders.iter().all(|r| r.name != ECHO_NAME && !r.echo));
+        assert_eq!(o.humans, 2);
+        // Asked again: the same one.
+        ask(&mut server, ada, true, true);
+        let snaps = snapshots_by_conn(&mut server);
+        assert_eq!(ocw_protocol::echo_rider(&snaps[&ada]), Some(echo));
+        // Bea asks too: her own, which Ada does not see.
+        ask(&mut server, bea, true, false);
+        let snaps = snapshots_by_conn(&mut server);
+        let hers = ocw_protocol::echo_rider(&snaps[&bea]).expect("Bea's");
+        assert_ne!(hers, echo);
+        assert!(snaps[&ada].riders.iter().all(|u| u.rider_id != hers.0));
+        assert_eq!(snaps[&ada].riders.iter().filter(|u| u.echo).count(), 1);
+        assert_eq!(
+            server.session().echo_owner(hers),
+            Some(RiderId(wb.rider_id))
+        );
+        // Turned off: Ada's goes, Bea's stays.
+        assert!(ask(&mut server, ada, false, false).ok);
+        let snaps = snapshots_by_conn(&mut server);
+        assert_eq!(ocw_protocol::echo_rider(&snaps[&ada]), None);
+        assert_eq!(ocw_protocol::echo_rider(&snaps[&bea]), Some(hers));
+        // Bea leaves: hers goes with her.
+        server.disconnect(bea);
+        assert!(server.session().echoes().is_empty());
+        let snaps = snapshots_by_conn(&mut server);
+        assert_eq!(ocw_protocol::echo_rider(&snaps[&ada]), None);
+        // Not allowed: refused, and the welcome says so.
+        let mut server = local(0);
+        server.config.allow_echo_bot = false;
         let conn = server.connect();
         let welcome = server.handle(conn, &hello(PROTOCOL_VERSION));
         let S::Welcome(w) = decode_server(&welcome[0]).unwrap() else {
             panic!("no welcome")
         };
-        assert!(w.echo_bot);
-        assert_eq!(ocw_protocol::echo_rider(&snapshot(&mut server)), None);
+        assert!(!w.echo_bot && !w.own_echo);
         let r = ask(&mut server, conn, true, false);
-        assert!(r.ok && r.message.contains("ahead"), "{r:?}");
-        let snap = snapshot(&mut server);
-        let echo = ocw_protocol::echo_rider(&snap).expect("an Echo rider");
-        let me = snap
-            .riders
-            .iter()
-            .find(|u| u.rider_id == w.rider_id)
-            .unwrap();
-        let e = snap.riders.iter().find(|u| u.rider_id == echo.0).unwrap();
-        assert_eq!(e.display_name, ECHO_NAME);
-        assert!(e.distance_cm > me.distance_cm, "ahead of the asker");
-        assert_eq!(snap.riders.iter().filter(|u| u.echo).count(), 1);
-        assert_eq!(snap.human_riders, 1, "not a human rider");
-        // Asked again (not "here"): it stays; "here" moves it.
-        let at = e.distance_cm;
-        ask(&mut server, conn, true, false);
-        let snap = snapshot(&mut server);
-        let e = snap.riders.iter().find(|u| u.echo).unwrap();
-        assert_eq!(e.distance_cm, at);
-        assert_eq!(e.rider_id, echo.0, "one Echo rider");
-        assert!(ask(&mut server, conn, false, false).ok);
-        assert_eq!(ocw_protocol::echo_rider(&snapshot(&mut server)), None);
-        // Not allowed: refused.
-        let mut server = local(0);
-        server.config.allow_echo_bot = false;
-        let conn = server.connect();
-        server.handle(conn, &hello(PROTOCOL_VERSION));
-        let r = ask(&mut server, conn, true, false);
-        assert!(!r.ok && r.message.contains("--echo-bot"));
-        // `ocw-server --echo-bot`: one at the start of the session.
-        let mut server = GameServer::new(
-            Route::test_loop(),
-            ServerConfig {
-                allow_echo_bot: true,
-                echo_bot_at_start: true,
-                ..Default::default()
-            },
-        );
-        assert!(ocw_protocol::echo_rider(&snapshot(&mut server)).is_some());
+        assert!(!r.ok && r.message.contains("no echo test"), "{r:?}");
     }
 
     fn local(bots: u32) -> GameServer {

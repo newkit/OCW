@@ -77,9 +77,19 @@ struct Args {
     /// --photo-time-scale`), so the server relays the riders' faster shots.
     #[arg(long, value_name = "FACTOR", default_value_t = 1.0, hide = true)]
     photo_time_scale: f64,
-    /// Put an Echo rider (the voice echo test, spec §7) at the start of
-    /// every session and let riders move it (`voice.echo here`).
-    #[arg(long)]
+    /// Allow echo bots (the voice echo test, spec 7 *Echo bot*): every rider
+    /// whose echo test is on gets an own Echo rider beside them, seen and
+    /// heard only by them. On by default; `--echo-bot false` turns it off
+    /// (the clients then say "this server has no echo test"). Nobody gets
+    /// one without asking.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        default_value_t = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        action = clap::ArgAction::Set
+    )]
     echo_bot: bool,
     /// Tests only: accept the clients' dev commands (`teleport` …), so a
     /// test can place riders near and far (the voice range tests, spec
@@ -793,7 +803,6 @@ fn main() {
             god_access: args.god_control,
             real_epoch_ms: None,
             allow_echo_bot: args.echo_bot,
-            echo_bot_at_start: args.echo_bot,
             collisions: args.collisions == "on",
             chaotic_bots: args.chaotic_bots,
             damage: args.damage == "on",
@@ -835,12 +844,8 @@ fn main() {
     // OCW_LIVE_ROAD_OFFLINE=1 for none, OCW_LIVE_ROAD_FILE=FEED.xml for a
     // recorded feed.
     server.set_road_fetcher(ocw_server::live_road::http::default_fetcher());
-    if let Some(echo) = server.session().echo_rider() {
-        tracing::info!(
-            echo = %echo,
-            identity = %ocw_protocol::voice_identity(echo),
-            "echo rider at the start (voice echo test; the echo_participant example joins as it)"
-        );
+    if args.echo_bot {
+        tracing::info!("echo bots allowed: riders with the echo test on get one beside them");
     }
     let mut net = args
         .listen
