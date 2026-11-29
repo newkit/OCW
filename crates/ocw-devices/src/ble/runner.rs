@@ -98,9 +98,17 @@ pub async fn run<L: GattLink, T: Timer>(
     let _ = events.send(DeviceEvent::Connected {
         kind: protocol.describe(),
     });
+    let mut log = WarnLimiter::default();
+    let mut io = Io {
+        link,
+        events,
+        control,
+        started,
+        log: &mut log,
+    };
     if let Some(cmd) = *last_target {
         let out = protocol.on_command(cmd, started.elapsed());
-        apply(link, events, out, control).await;
+        io.apply(&mut protocol, out).await;
     }
 
     let mut tick = pin!(timer.sleep(TICK));
@@ -113,7 +121,7 @@ pub async fn run<L: GattLink, T: Timer>(
                         tracing::debug!(?value, "control point response");
                     }
                     let out = protocol.on_notification(c, &value, started.elapsed());
-                    apply(link, events, out, control).await;
+                    io.apply(&mut protocol, out).await;
                 }
                 None => return Ok(RunEnd::Disconnected),
             },
@@ -129,13 +137,13 @@ pub async fn run<L: GattLink, T: Timer>(
                                 *last_target = Some(cmd);
                             }
                             let out = protocol.on_command(cmd, started.elapsed());
-                            apply(link, events, out, control).await;
+                            io.apply(&mut protocol, out).await;
                         }
                         Err(TryRecvError::Empty) => break,
                     }
                 }
                 let out = protocol.on_tick(started.elapsed());
-                apply(link, events, out, control).await;
+                io.apply(&mut protocol, out).await;
                 if last_check.elapsed() >= CONNECTION_CHECK {
                     last_check = Instant::now();
                     if !link.is_connected().await {
@@ -212,18 +220,86 @@ where
     }
 }
 
-async fn apply<L: GattLink>(link: &L, events: &Sender<DeviceEvent>, out: Output, control: u16) {
-    for w in out.warnings {
-        tracing::warn!("{w}");
+/// How long a repeated warning stays quiet after it was logged.
+pub const WARN_EVERY: Duration = Duration::from_secs(10);
+
+/// Logs each distinct warning at most once per [`WARN_EVERY`]; the next
+/// line says how many were left out.
+#[derive(Debug, Default)]
+pub struct WarnLimiter {
+    seen: std::collections::HashMap<String, (Duration, u32)>,
+}
+
+impl WarnLimiter {
+    /// The line to log for `msg` at `now`, or `None` while it is quiet.
+    pub fn admit(&mut self, msg: &str, now: Duration) -> Option<String> {
+        match self.seen.get_mut(msg) {
+            Some((at, quiet)) if now.saturating_sub(*at) < WARN_EVERY => {
+                *quiet += 1;
+                None
+            }
+            Some((at, quiet)) => {
+                let line = if *quiet > 0 {
+                    format!(
+                        "{msg} ({quiet} more in the last {} s)",
+                        WARN_EVERY.as_secs()
+                    )
+                } else {
+                    msg.to_owned()
+                };
+                *at = now;
+                *quiet = 0;
+                Some(line)
+            }
+            None => {
+                self.seen.insert(msg.to_owned(), (now, 0));
+                Some(msg.to_owned())
+            }
+        }
     }
-    for e in out.events {
-        // The app may already be gone during shutdown; nothing to do then.
-        let _ = events.send(e);
-    }
-    for value in out.control_writes {
-        tracing::debug!(?value, "control point write");
-        if let Err(e) = link.write(control, &value).await {
-            tracing::warn!("control point write failed: {e}");
+}
+
+/// What [`run`] moves the protocol's output through.
+struct Io<'a, L> {
+    link: &'a L,
+    events: &'a Sender<DeviceEvent>,
+    control: u16,
+    started: Instant,
+    log: &'a mut WarnLimiter,
+}
+
+impl<L: GattLink> Io<'_, L> {
+    /// Logs, forwards events and writes the control requests one at a
+    /// time, telling the protocol how each write ended (which may release
+    /// the next).
+    async fn apply(&mut self, protocol: &mut TrainerProtocol, mut out: Output) {
+        loop {
+            let now = self.started.elapsed();
+            for w in std::mem::take(&mut out.warnings) {
+                if let Some(line) = self.log.admit(&w, now) {
+                    tracing::warn!("{line}");
+                }
+            }
+            for e in std::mem::take(&mut out.events) {
+                // The app may already be gone during shutdown; nothing to do then.
+                let _ = self.events.send(e);
+            }
+            let writes = std::mem::take(&mut out.control_writes);
+            if writes.is_empty() {
+                return;
+            }
+            for value in writes {
+                tracing::debug!(?value, "control point write");
+                let result = self.link.write(self.control, &value).await;
+                let next = protocol.on_write_result(
+                    &value,
+                    result.as_ref().map(|_| ()),
+                    self.started.elapsed(),
+                );
+                out.warnings.extend(next.warnings);
+                out.events.extend(next.events);
+                out.control_writes.extend(next.control_writes);
+            }
         }
     }
 }
@@ -232,7 +308,7 @@ async fn apply<L: GattLink>(link: &L, events: &Sender<DeviceEvent>, out: Output,
 pub(crate) mod mock {
     //! A scripted FTMS trainer for tests.
 
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -252,6 +328,20 @@ pub(crate) mod mock {
         tx: UnboundedSender<Notification>,
         rx: RefCell<Option<UnboundedReceiver<Notification>>>,
         pub connected: Arc<AtomicBool>,
+        /// The trainer answers this long after a write (zero: at once);
+        /// meanwhile it is busy and refuses another write.
+        pub answer_delay: Duration,
+        /// The next this many writes fail as busy ("In Progress").
+        pub busy_writes: Cell<u32>,
+        /// The next this many control writes get no answer.
+        pub silent: Cell<u32>,
+        /// Answer this request once with "control not permitted".
+        pub not_permitted: Cell<Option<u8>>,
+        /// Writes that came while the trainer still worked on one.
+        pub overlaps: Cell<u32>,
+        /// When each recorded write came.
+        pub write_times: RefCell<Vec<Instant>>,
+        busy: Arc<AtomicBool>,
     }
 
     impl MockTrainer {
@@ -272,6 +362,13 @@ pub(crate) mod mock {
                 tx,
                 rx: RefCell::new(Some(rx)),
                 connected: Arc::new(AtomicBool::new(true)),
+                answer_delay: Duration::ZERO,
+                busy_writes: Cell::new(0),
+                silent: Cell::new(0),
+                not_permitted: Cell::new(None),
+                overlaps: Cell::new(0),
+                write_times: RefCell::new(Vec::new()),
+                busy: Arc::new(AtomicBool::new(false)),
             }
         }
 
@@ -305,12 +402,45 @@ pub(crate) mod mock {
             }
         }
         async fn write(&self, c: u16, value: &[u8]) -> Result<(), DeviceError> {
-            self.writes.borrow_mut().push((c, value.to_vec()));
-            if self.auto_respond && c == uuids::FITNESS_MACHINE_CONTROL_POINT {
-                let _ = self.tx.unbounded_send((c, vec![0x80, value[0], 0x01]));
+            let in_progress = || Err(DeviceError::Bluetooth("In Progress".into()));
+            if self.busy_writes.get() > 0 {
+                self.busy_writes.set(self.busy_writes.get() - 1);
+                return in_progress();
             }
-            if self.auto_respond && c == uuids::WAHOO_TRAINER_CONTROL {
-                let _ = self.tx.unbounded_send((c, vec![0x01, value[0], 0x01]));
+            if self.busy.load(Ordering::SeqCst) {
+                self.overlaps.set(self.overlaps.get() + 1);
+                return in_progress();
+            }
+            self.writes.borrow_mut().push((c, value.to_vec()));
+            self.write_times.borrow_mut().push(Instant::now());
+            if !self.auto_respond {
+                return Ok(());
+            }
+            if self.silent.get() > 0 {
+                self.silent.set(self.silent.get() - 1);
+                return Ok(());
+            }
+            let result = if self.not_permitted.get() == Some(value[0]) {
+                self.not_permitted.set(None);
+                0x05
+            } else {
+                0x01
+            };
+            let answer = match c {
+                uuids::FITNESS_MACHINE_CONTROL_POINT => vec![0x80, value[0], result],
+                uuids::WAHOO_TRAINER_CONTROL => vec![0x01, value[0], result],
+                _ => return Ok(()),
+            };
+            if self.answer_delay.is_zero() {
+                let _ = self.tx.unbounded_send((c, answer));
+            } else {
+                self.busy.store(true, Ordering::SeqCst);
+                let (tx, busy, delay) = (self.tx.clone(), self.busy.clone(), self.answer_delay);
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    busy.store(false, Ordering::SeqCst);
+                    let _ = tx.unbounded_send((c, answer));
+                });
             }
             Ok(())
         }
@@ -608,6 +738,159 @@ mod tests {
         assert_eq!(writes[3], vec![0x00]);
         assert_eq!(writes[4], vec![0x07]);
         assert_eq!(writes[5], vec![0x05, 0xA0, 0x00]);
+    }
+
+    /// Runs `trainer` with `script` (which sends commands and ends with
+    /// a shutdown); returns the control-point writes.
+    fn ride<F: Future<Output = ()>>(
+        trainer: &MockTrainer,
+        cmd_rx: &mpsc::Receiver<DeviceCommand>,
+        script: F,
+    ) -> Vec<Vec<u8>> {
+        let (ev_tx, _ev_rx) = mpsc::channel();
+        let mut last = None;
+        let end = rt().block_on(async {
+            let run = run(
+                trainer,
+                cmd_rx,
+                &ev_tx,
+                Instant::now(),
+                &mut last,
+                &TokioTimer,
+            );
+            let (end, ()) = tokio::join!(run, script);
+            end
+        });
+        assert_eq!(end.unwrap(), RunEnd::Shutdown);
+        trainer
+            .writes
+            .borrow()
+            .iter()
+            .map(|w| w.1.clone())
+            .collect()
+    }
+
+    fn grade_of(w: &[u8]) -> f64 {
+        f64::from(i16::from_le_bytes([w[3], w[4]])) / 10_000.0
+    }
+
+    /// The recorded failure (spec 3.4 *Trainer control writes*): a trainer slower than the
+    /// gradient updates. No write overlaps the trainer's work, gradients
+    /// coalesce to the newest, the order of the control requests holds.
+    #[test]
+    fn slow_trainer_gets_one_write_at_a_time_and_the_newest_gradient() {
+        let mut trainer = MockTrainer::ftms();
+        trainer.answer_delay = Duration::from_millis(400);
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let writes = ride(&trainer, &cmd_rx, async {
+            // A gradient every 50 ms for 2 s (the client sends ≤ 2 / s;
+            // this is the worst case).
+            for i in 1..=40 {
+                cmd_tx.send(sim(0.001 * f64::from(i))).unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            cmd_tx.send(DeviceCommand::Shutdown).unwrap();
+        });
+        assert_eq!(trainer.overlaps.get(), 0, "{writes:?}");
+        assert_eq!(writes[0], vec![0x00]);
+        assert_eq!(writes[1], vec![0x07]);
+        assert!(writes[2..].iter().all(|w| w[0] == 0x11));
+        // 400 ms per answer: about 3.2 s / 0.4 s, far fewer than 40.
+        assert!(writes.len() <= 10, "{}", writes.len());
+        // The last one written is the newest gradient: 4 %.
+        assert!((grade_of(writes.last().unwrap()) - 0.04).abs() < 1e-9);
+        // Gradients never go backwards (newer replaces older).
+        let grades: Vec<f64> = writes[2..].iter().map(|w| grade_of(w)).collect();
+        assert!(grades.windows(2).all(|g| g[0] < g[1]), "{grades:?}");
+        // At least one answer time between two writes.
+        let times = trainer.write_times.borrow();
+        assert!(
+            times
+                .windows(2)
+                .all(|t| t[1] - t[0] >= Duration::from_millis(390)),
+            "{times:?}"
+        );
+    }
+
+    /// The stack says "In Progress" once: the write is retried after the
+    /// backoff and goes through.
+    #[test]
+    fn busy_write_is_retried() {
+        let trainer = MockTrainer::ftms();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(sim(0.02)).unwrap();
+        let writes = ride(&trainer, &cmd_rx, async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            trainer.busy_writes.set(1);
+            cmd_tx.send(sim(0.03)).unwrap();
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            cmd_tx.send(DeviceCommand::Shutdown).unwrap();
+        });
+        let ops: Vec<u8> = writes.iter().map(|w| w[0]).collect();
+        assert_eq!(ops, vec![0x00, 0x07, 0x11, 0x11]);
+        assert!((grade_of(&writes[3]) - 0.03).abs() < 1e-9);
+    }
+
+    /// A write the trainer never answers holds the next one back only for
+    /// WRITE_TIMEOUT, then the newest target goes.
+    #[test]
+    fn unanswered_write_does_not_block_forever() {
+        let trainer = MockTrainer::ftms();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(sim(0.02)).unwrap();
+        let writes = ride(&trainer, &cmd_rx, async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            trainer.silent.set(1);
+            cmd_tx.send(sim(0.03)).unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            cmd_tx.send(sim(0.04)).unwrap();
+            cmd_tx.send(sim(0.05)).unwrap();
+            tokio::time::sleep(Duration::from_millis(1800)).await;
+            cmd_tx.send(DeviceCommand::Shutdown).unwrap();
+        });
+        let grades: Vec<f64> = writes[2..].iter().map(|w| grade_of(w)).collect();
+        assert_eq!(grades.len(), 3, "{grades:?}");
+        assert!((grades[1] - 0.03).abs() < 1e-9); // unanswered
+        assert!((grades[2] - 0.05).abs() < 1e-9); // the newest after the wait
+        let times = trainer.write_times.borrow();
+        let wait = times[4] - times[3];
+        assert!(wait >= crate::ble::protocol::WRITE_TIMEOUT, "{wait:?}");
+        assert!(wait < Duration::from_millis(1800), "{wait:?}");
+    }
+
+    /// "Control not permitted" (0x05) for a target: control is asked for
+    /// again, the trainer started, and the latest target sent.
+    #[test]
+    fn control_not_permitted_requests_control_again() {
+        let trainer = MockTrainer::ftms();
+        trainer.not_permitted.set(Some(0x11));
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(sim(0.02)).unwrap();
+        let writes = ride(&trainer, &cmd_rx, async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            cmd_tx.send(DeviceCommand::Shutdown).unwrap();
+        });
+        let ops: Vec<u8> = writes.iter().map(|w| w[0]).collect();
+        assert_eq!(ops, vec![0x00, 0x07, 0x11, 0x00, 0x07, 0x11]);
+        assert!((grade_of(&writes[5]) - 0.02).abs() < 1e-9);
+    }
+
+    /// Repeated warnings are logged once per WARN_EVERY, with the count
+    /// of the quiet ones on the next line.
+    #[test]
+    fn repeated_warnings_are_limited() {
+        let mut log = WarnLimiter::default();
+        let t = Duration::from_secs_f64;
+        assert_eq!(log.admit("busy", t(0.0)).as_deref(), Some("busy"));
+        assert_eq!(log.admit("busy", t(1.0)), None);
+        assert_eq!(log.admit("busy", t(2.0)), None);
+        assert_eq!(log.admit("other", t(2.0)).as_deref(), Some("other"));
+        assert_eq!(
+            log.admit("busy", t(10.0)).as_deref(),
+            Some("busy (2 more in the last 10 s)")
+        );
+        assert_eq!(log.admit("busy", t(21.0)).as_deref(), Some("busy"));
     }
 
     thread_local! {

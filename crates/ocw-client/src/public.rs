@@ -78,9 +78,7 @@ pub fn host_of(url: &str) -> &str {
     }
     match authority.rsplit_once(':') {
         Some((host, port))
-            if !host.is_empty()
-                && !port.is_empty()
-                && port.bytes().all(|b| b.is_ascii_digit()) =>
+            if !host.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
         {
             host
         }

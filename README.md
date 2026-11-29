@@ -30,6 +30,60 @@ video, log and commit of the way. Each build day becomes a short video:
 weather machine work; textures, real weather and the browser / VR versions are in progress. Phases and decisions are
 in [SPECIFICATION.md](SPECIFICATION.md).
 
+
+## Contents
+
+- [Worlds](#worlds)
+  - [In the game](#in-the-game)
+- [Build and run (Linux)](#build-and-run-linux)
+  - [macOS app](#macos-app)
+  - [Browser app (preview)](#browser-app-preview)
+- [Controls](#controls)
+  - [The workshop: bikes, parts and hearts](#the-workshop-bikes-parts-and-hearts)
+  - [The World menu: changing the world without restarting](#the-world-menu-changing-the-world-without-restarting)
+- [Connecting a gamepad](#connecting-a-gamepad)
+- [Riding in VR (preview)](#riding-in-vr-preview)
+  - [PC VR in the desktop app](#pc-vr-in-the-desktop-app)
+- [Riding modes](#riding-modes)
+- [Command-line options (ocw-desktop)](#command-line-options-ocw-desktop)
+- [Where OCW keeps its files](#where-ocw-keeps-its-files)
+- [Settings and rider profiles](#settings-and-rider-profiles)
+  - [World time and the time machine](#world-time-and-the-time-machine)
+  - [Weather](#weather)
+- [Console commands](#console-commands)
+- [Workouts](#workouts)
+- [Accounts and sign-in](#accounts-and-sign-in)
+  - [Running the accounts server](#running-the-accounts-server)
+  - [Accounts with PostgreSQL: workshop and hearts](#accounts-with-postgresql-workshop-and-hearts)
+- [Running the server](#running-the-server)
+  - [Hosting a ride over the network](#hosting-a-ride-over-the-network)
+  - [The public server: the default](#the-public-server-the-default)
+  - [Join links: Ride → Join](#join-links-ride--join)
+  - [Hosting from the menu: Ride → Host a ride](#hosting-from-the-menu-ride--host-a-ride)
+  - [Riding on a server on the internet](#riding-on-a-server-on-the-internet)
+  - [Browser riders (WebTransport)](#browser-riders-webtransport)
+  - [Voice chat](#voice-chat)
+  - [Headless runs](#headless-runs)
+  - [Bot clients (ocw-bot)](#bot-clients-ocw-bot)
+  - [Multiplayer test across machines](#multiplayer-test-across-machines)
+  - [Hosting your own world server](#hosting-your-own-world-server)
+  - [Hosting the server on Fly.io](#hosting-the-server-on-flyio)
+- [Build infrastructure](#build-infrastructure)
+  - [Build servers](#build-servers)
+  - [Remote builds](#remote-builds)
+  - [Build dashboard](#build-dashboard)
+  - [Disk cleanup](#disk-cleanup)
+  - [Kiosks and deploys](#kiosks-and-deploys)
+  - [Profiling and measuring](#profiling-and-measuring)
+  - [Test and media harness](#test-and-media-harness)
+  - [Scene harness](#scene-harness)
+  - [Planner tests with our own BRouter](#planner-tests-with-our-own-brouter)
+  - [Releases](#releases)
+  - [World builds](#world-builds)
+- [Tools and scripts](#tools-and-scripts)
+- [Repository layout](#repository-layout)
+- [License](#license)
+
 ## Worlds
 
 Five regions, built from OpenStreetMap and official open elevation models, ridden
@@ -1881,6 +1935,8 @@ Then start the app: the left stick steers, the triggers ride and stop (see
 [Controls](#controls)).
 
 ## Riding in VR (preview)
+
+**Try it in the headset: <https://newkit.github.io/OCW/xr/>** – open it in the Meta Quest browser and press *Enter VR* (the WebXR test build; details below).
 
 OCW rides in a VR headset two ways – **PC VR** in the desktop app (OpenXR,
 spec 14 Phase 11) and **WebXR** in the headset's own browser (spec 14
