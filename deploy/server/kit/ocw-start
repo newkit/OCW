@@ -28,10 +28,28 @@ if [ -z "$public" ] && [ -n "${OCW_GAME_DOMAIN:-}" ]; then
   public=$(getent ahostsv4 "$OCW_GAME_DOMAIN" | awk 'NR == 1 { print $1 }')
 fi
 [ -n "$public" ] || { echo "no public IPv4: set OCW_PUBLIC_HOST or the game domain's A record" >&2; exit 1; }
+# Behind a router the machine may resolve its own name to its LAN address
+# (local DNS): riders from the internet could not use it, and browsers
+# refuse a private address from a public page. Then public_host is needed.
+case "$public" in
+  10.*|127.*|192.168.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*)
+    if [ -z "${OCW_PUBLIC_HOST:-}" ]; then
+      echo "the game domain resolves to a private address here: set public_host in the machine entry (scripts/deploy-server.sh session MACHINE)" >&2
+      sleep 30; exit 1
+    fi ;;
+esac
 
 # Voice for pages served over https://: Caddy ends TLS for the game domain
-# and the join endpoint passes the WebSocket on to LiveKit.
-voice_url=${OCW_VOICE_PUBLIC_URL-${OCW_GAME_DOMAIN:+wss://$OCW_GAME_DOMAIN}}
+# and the join endpoint passes the WebSocket on to LiveKit. When the public
+# reaches HTTPS on another port (a router forwarding it to 443,
+# OCW_PUBLIC_HTTPS_PORT), the URL carries it.
+https_port=${OCW_PUBLIC_HTTPS_PORT:-443}
+case "$https_port" in 443) port_part="" ;; *) port_part=":$https_port" ;; esac
+voice_url=${OCW_VOICE_PUBLIC_URL-${OCW_GAME_DOMAIN:+wss://$OCW_GAME_DOMAIN$port_part}}
+
+# A route of the package instead of a free ride (its exact name, spaces
+# allowed: passed as one argument).
+route=${OCW_ROUTE:-}
 
 while [ ! -f "$world" ]; do
   echo "waiting for the world package $world (scripts/deploy-server.sh deploy-world)" >&2
@@ -76,5 +94,6 @@ exec env "$@" \
     --voice-public-host "$public" \
     --voice-ports 7880,7881,7882 \
     ${voice_url:+--voice-public-url "$voice_url"} \
+    ${route:+--route "$route"} \
     $voice_args \
     ${OCW_SERVER_ARGS:---bots 10 --echo-bot}

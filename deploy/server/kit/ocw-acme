@@ -1,0 +1,103 @@
+#!/bin/sh
+# Let's Encrypt by the DNS challenge on the OCW deploy server (spec 11.6;
+# machines.toml acme_challenge = "dns-netcup"; deploy/server/README.md):
+# acme.sh (pinned, unpacked by bootstrap.sh into /usr/local/lib/ocw/acme.sh)
+# with its dns_netcup hook gets ONE certificate for all the machine's
+# domains – no inbound port needed – and installs it for Caddy.
+#
+#   ocw-acme ready              exit 0 when the certificate is there (caddy's ExecStartPre)
+#   ocw-acme issue [--staging]  the first certificate: --staging against Let's
+#                               Encrypt's staging CA only (a test, nothing
+#                               installed); without, the real one, installed
+#                               to OCW_CERT_DIR, Caddy (re)started
+#   ocw-acme renew              renew when due (ocw-acme.timer, daily)
+#   ocw-acme status             which certificate is there, days left (no secret)
+#
+# Runs as root (sudo by scripts/deploy-server.sh certs). The netcup API
+# credentials are only in /etc/ocw/acme.env (root:root 0600; NC_Apikey,
+# NC_Apipw, NC_CID, NC_Apikey_Legacy); acme.sh keeps its account and the
+# credentials it used in /etc/ocw/acme (root, 0700). Nothing secret is printed.
+set -eu
+. /etc/ocw/site.env
+cmd=${1:-}
+lib=/usr/local/lib/ocw
+acme=$lib/acme.sh/acme.sh
+certs=${OCW_CERT_DIR:-/etc/ocw/certs}
+domains="$OCW_GAME_DOMAIN ${OCW_ART_DOMAIN:-} ${OCW_FILES_DOMAIN:-}"
+first=$OCW_GAME_DOMAIN
+
+ready() { [ -s "$certs/fullchain.pem" ] && [ -s "$certs/key.pem" ]; }
+
+need_root() { [ "$(id -u)" = 0 ] || { echo "ocw-acme $cmd: run as root (sudo)" >&2; exit 1; }; }
+
+creds() {
+  [ -r /etc/ocw/acme.env ] || { echo "ocw-acme: /etc/ocw/acme.env missing (bootstrap)" >&2; exit 1; }
+  set -a
+  # shellcheck disable=SC1091
+  . /etc/ocw/acme.env
+  set +a
+  if [ -z "${NC_Apikey:-}" ]; then
+    echo "ocw-acme: no netcup API key yet (scripts/deploy-server.sh set-secret MACHINE NC_Apikey)" >&2
+    exit 3
+  fi
+}
+
+# acme.sh with its own home (the pinned copy), its account and state in
+# /etc/ocw/acme (or acme-staging), never a cron job of its own.
+run_acme() {
+  home=$1; shift
+  install -d -m 0700 "$home"
+  "$acme" --home "$lib/acme.sh" --config-home "$home" --cert-home "$home/certs" --no-color "$@"
+}
+
+dargs() { for x in $domains; do printf -- '-d %s ' "$x"; done; }
+
+case "$cmd" in
+  ready)
+    if ready; then exit 0; fi
+    echo "ocw-acme: no certificate in $certs yet – Caddy stays stopped (scripts/deploy-server.sh certs MACHINE)" >&2
+    exit 1 ;;
+  status)
+    if ready; then
+      end=$(openssl x509 -noout -enddate -in "$certs/fullchain.pem" | cut -d= -f2)
+      left=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
+      issuer=$(openssl x509 -noout -issuer -in "$certs/fullchain.pem" | sed 's/.*O *= *\([^,]*\).*/\1/')
+      n=$(openssl x509 -noout -ext subjectAltName -in "$certs/fullchain.pem" | grep -o 'DNS:' | wc -l)
+      echo "certificate: $n name(s), issuer $issuer, $left days left"
+    else
+      echo "certificate: none yet"
+    fi ;;
+  issue)
+    need_root; creds
+    [ -x "$acme" ] || { echo "ocw-acme: acme.sh missing in $lib/acme.sh (bootstrap)" >&2; exit 1; }
+    if [ "${2:-}" = --staging ]; then
+      # shellcheck disable=SC2046
+      run_acme /etc/ocw/acme-staging --issue --dns dns_netcup $(dargs) --server letsencrypt_test \
+        --keylength ec-256 --accountemail "$OCW_ACME_EMAIL" || { rc=$?; [ "$rc" = 2 ] || exit "$rc"; }
+      echo "ocw-acme: staging certificate issued (a test: not installed)"
+      exit 0
+    fi
+    # shellcheck disable=SC2046
+    run_acme /etc/ocw/acme --issue --dns dns_netcup $(dargs) --server letsencrypt \
+      --keylength ec-256 --accountemail "$OCW_ACME_EMAIL" || { rc=$?; [ "$rc" = 2 ] || exit "$rc"; }
+    install -d -m 0750 -o root -g caddy "$certs"
+    run_acme /etc/ocw/acme --install-cert -d "$first" --ecc \
+      --fullchain-file "$certs/fullchain.pem" --key-file "$certs/key.pem" \
+      --reloadcmd "$lib/ocw-acme installed" ;;
+  installed)
+    # acme.sh's reload command (also after each renewal): the key readable
+    # by Caddy only, then Caddy started or reloaded.
+    need_root
+    chown root:caddy "$certs/fullchain.pem" "$certs/key.pem"
+    chmod 0644 "$certs/fullchain.pem"; chmod 0640 "$certs/key.pem"
+    if systemctl is-active caddy >/dev/null 2>&1; then systemctl reload caddy || systemctl restart caddy
+    else systemctl restart caddy; fi
+    echo "ocw-acme: certificate installed, Caddy $(systemctl is-active caddy)" ;;
+  renew)
+    need_root
+    if ! ready; then echo "ocw-acme: no certificate yet: nothing to renew"; exit 0; fi
+    creds
+    run_acme /etc/ocw/acme --cron ;;
+  *)
+    echo "usage: ocw-acme ready|status|issue [--staging]|renew" >&2; exit 2 ;;
+esac

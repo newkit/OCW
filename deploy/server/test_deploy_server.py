@@ -173,7 +173,75 @@ class RenderTests(Tmp):
         sec = (out / "files/etc/ocw/secrets.env").read_text()
         self.assertTrue(all(l.startswith("#") or not l.strip() for l in sec.splitlines()))
         for name in ds.SECRETS:
-            self.assertIn("# %s=" % name, sec)
+            if name.startswith("OCW_"):
+                self.assertIn("# %s=" % name, sec)
+        # The HTTP challenge (default): ports 80 and 443, HTTP/3, no acme.sh.
+        self.assertNotIn("/etc/ocw/acme.env", paths)
+        nft = (out / "nftables.conf.in").read_text()
+        self.assertIn("tcp dport { 80, 443 } accept", nft)
+        self.assertIn("\t\tudp dport 443 accept", nft)
+        self.assertNotIn("@WEB_", nft)
+        self.assertIn('OCW_PUBLIC_HTTPS_PORT="443"', env)
+
+    def test_forwarded_ports_and_the_dns_challenge(self):
+        """A router forwarding an outside SSH port to sshd's 22 and 44433 to
+        Caddy's 443; certificates by the DNS challenge (no inbound port)."""
+        d = self.deploy(ssh_listen_port=22, public_https_port=44433, acme_challenge="dns-netcup",
+                        route="Puerto de la Cruz - Teide", bootstrap_user="", bootstrap_port=2222)
+        self.assertEqual(d.problems(), [])
+        self.assertEqual(d.https_url(d.game_domain), "https://play.example.test:44433")
+        out = self.tmp / "kit-fwd"
+        lines = ds.render(d, out, [2222], None)
+        paths = {l.split()[0]: l.split() for l in lines}
+        env = (out / "site.env").read_text()
+        # sshd stays on 22: never moved, no old port, fail2ban on 22.
+        self.assertIn('OCW_SSH_PORT="22"', env)
+        self.assertIn('OCW_SSH_OLD_PORTS=""', env)
+        self.assertIn("port = 22\n", (out / "files/etc/fail2ban/jail.d/ocw.conf").read_text())
+        self.assertIn('OCW_PUBLIC_HTTPS_PORT="44433"', env)
+        self.assertIn('OCW_ACME_CHALLENGE="dns-netcup"', env)
+        self.assertIn('OCW_ACME_SH_SHA256="%s"' % ds.ACME_SH_SHA256, env)
+        # No port 80, no HTTP/3 (its Alt-Svc would name 443).
+        nft = (out / "nftables.conf.in").read_text()
+        self.assertIn("tcp dport { 443 } accept", nft)
+        self.assertNotIn("\t\tudp dport 443 accept", nft)
+        c = (out / "files/etc/caddy/Caddyfile").read_text()
+        self.assertIn("auto_https off", c)
+        self.assertIn("protocols h1 h2\n", c)
+        self.assertIn("https://play.example.test:443 {\n\timport ocw_tls\n\treverse_proxy 127.0.0.1:8080", c)
+        self.assertIn("https://art.example.test:443 {\n\timport ocw_tls", c)
+        self.assertIn("tls /etc/ocw/certs/fullchain.pem /etc/ocw/certs/key.pem", c)
+        self.assertEqual(c.count("{"), c.count("}"))
+        # acme.sh: the credentials file root-only, placeholders only; the
+        # renewal timer; Caddy waits for the certificate, without --environ.
+        self.assertEqual(paths["/etc/ocw/acme.env"][1:], ["0600", "root", "root", "keep"])
+        acme = (out / "files/etc/ocw/acme.env").read_text()
+        self.assertTrue(all(l.startswith("#") or not l.strip() for l in acme.splitlines()))
+        for name in ("NC_Apikey", "NC_Apipw", "NC_CID", "NC_Apikey_Legacy"):
+            self.assertIn("# %s=" % name, acme)
+        for p in ("/usr/local/lib/ocw/ocw-acme", "/etc/systemd/system/ocw-acme.timer",
+                  "/etc/systemd/system/caddy.service.d/ocw.conf"):
+            self.assertIn(p, paths)
+        drop = (out / "files/etc/systemd/system/caddy.service.d/ocw.conf").read_text()
+        self.assertIn("ExecStartPre=/usr/local/lib/ocw/ocw-acme ready", drop)
+        self.assertNotIn("--environ", drop)
+        self.assertIn("/usr/local/lib/ocw/ocw-acme", (out / "files/etc/sudoers.d/ocw-deploy").read_text())
+        # The route, quoted as one value for systemd's EnvironmentFile.
+        self.assertIn('OCW_ROUTE="Puerto de la Cruz - Teide"\n', (out / "files/srv/ocw/config/server.env").read_text())
+        self.assertEqual(ds.session_pairs(d), ["OCW_WORLD=liechtenstein.ocwpkg", "OCW_SERVER_ARGS=--bots 10 --echo-bot",
+                                               'OCW_ROUTE="Puerto de la Cruz - Teide"', "OCW_PUBLIC_HOST="])
+
+    def test_bad_route_and_challenge(self):
+        fields = {f for f, _ in self.deploy(route='x"; echo $HOME', acme_challenge="tls").problems()}
+        self.assertEqual(fields, {"route", "acme_challenge"})
+
+    def test_netcup_values_from_secrets_toml(self):
+        c = self.tmp / "cfgsec"
+        c.mkdir()
+        (c / "secrets.toml").write_text('[netcup]\ncustomer_number = "12345"\napi_key = "k" \n')
+        self.assertEqual(ds.netcup_from_config(c), [("NC_Apikey", "k"), ("NC_CID", "12345")])
+        with self.assertRaises(ds.ConfigError):
+            ds.netcup_from_config(self.tmp)
 
     def test_caddyfile_sites(self):
         c = ds.caddyfile(self.deploy())
@@ -362,6 +430,17 @@ class ServerSideTests(Tmp):
         self.assertEqual(p.read_text(), "# c\nOCW_WORLD=b.ocwpkg\nOCW_SERVER_ARGS=--bots 1\n")
         with self.assertRaises(ValueError):
             ocw_site.set_env_value(p, "x", "y")
+
+    def test_set_session(self):
+        """`session`: the entry's values into server.env (a route with
+        spaces quoted for systemd, an empty value removes the key), restart."""
+        p = self.root / "config/server.env"
+        p.write_text("# c\nOCW_WORLD=a.ocwpkg\nOCW_PUBLIC_HOST=198.51.100.9\n")
+        rc = ocw_site.set_session(self.root, ["OCW_WORLD=t.ocwpkg", 'OCW_ROUTE="Puerto de la Cruz - Teide"',
+                                              "OCW_PUBLIC_HOST="], wait_s=0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(p.read_text(), '# c\nOCW_WORLD=t.ocwpkg\nOCW_ROUTE="Puerto de la Cruz - Teide"\n')
+        self.assertEqual(ocw_site.set_session(self.root, ["HOME=/x"], wait_s=0), 2)
 
     def test_latest_json(self):
         top = self.root / "www/files/releases"
@@ -651,6 +730,15 @@ class ShellTests(Tmp):
         self.assertNotIn("OTHER_SECRET", envs)
         self.assertNotIn("OCW_GAME_DOMAIN", envs)
         self.assertNotIn("sekret-value", "\n".join(args) + r.stderr)
+        self.assertNotIn("--route", args)
+        # HTTPS forwarded from another port outside, a route with spaces.
+        env.update(OCW_PUBLIC_HTTPS_PORT="44433", OCW_ROUTE="Puerto de la Cruz - Teide")
+        r = subprocess.run(["sh", str(HERE / "kit/ocw-start")], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = (self.tmp / "args").read_text().split("\n")
+        self.assertIn("wss://play.example.test:44433", args)
+        i = args.index("--route")
+        self.assertEqual(args[i + 1], "Puerto de la Cruz - Teide")
 
 
 if __name__ == "__main__":

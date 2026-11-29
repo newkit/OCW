@@ -2,7 +2,9 @@
 # The OCW deploy server's firewall (deploy/server/bootstrap.sh; spec 11.6).
 # Everything in is dropped except what the services need; out is open.
 # @SSH_PORTS@ is filled in by bootstrap.sh (the new SSH port and, until
-# `close-old-ports`, the old one).
+# `close-old-ports`, the old one); @WEB_TCP@ and @WEB_UDP@ by
+# scripts/deploy-server.sh render (80 only for Let's Encrypt's HTTP
+# challenge, UDP 443 only with HTTP/3).
 flush ruleset
 
 table inet ocw {
@@ -14,9 +16,9 @@ table inet ocw {
 		meta l4proto { icmp, ipv6-icmp } accept
 		# SSH (scripts/deploy-server.sh, remote.sh); fail2ban bans abusers.
 		tcp dport { @SSH_PORTS@ } accept
-		# Caddy: HTTP (Let's Encrypt's challenge, redirect), HTTPS, HTTP/3.
-		tcp dport { 80, 443 } accept
-		udp dport 443 accept
+		# Caddy: HTTP (Let's Encrypt's HTTP challenge, redirect), HTTPS, HTTP/3.
+		tcp dport { @WEB_TCP@ } accept
+@WEB_UDP@
 		# Game: QUIC (desktop app, ocw-bot), WebTransport (browser app).
 		udp dport { 47800, 47801 } accept
 		# Voice (LiveKit): signalling ws://, ICE over TCP, media.
