@@ -2730,7 +2730,7 @@ mod tests {
         assert_eq!(character(&odd).eyes, 0);
     }
 
-    /// The hairline (4N Q36 (c)) crosses the wire in `hairline` (36) only
+    /// The hairline (4N Q36 (c)) crosses the wire in `hairline` (37) only
     /// when it was picked by hand; a look without the field – an older
     /// app's, or one following the age – shows the age's proposal, and an
     /// unknown number does too. The fullest look stays in the size limit.
