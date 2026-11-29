@@ -670,7 +670,42 @@ fn register_commands(app: &mut App) {
             }
             Ok(out)
         },
+    ))
+    // A key pressed and released as the keyboard would (scripted runs and
+    // scenes, `--at "5=key.tap P"`): the ride's bindings see it the next
+    // frame, so a scene can show what a key does (the photo key's preview).
+    .console_command(ConsoleCommand::new(
+        Permission::Dev,
+        Command::new("key.tap")
+            .about("Press and release KEY for one frame, as the keyboard would (scripted runs and scenes): a key name of the input mapping without Shift, e.g. P, F5, Delete")
+            .arg(Arg::new("key").required(true)),
+        |world, m| {
+            let name = m.get_one::<String>("key").cloned().unwrap_or_default();
+            let code = ocw_client::bindings::key_name(&name)
+                .filter(|k| !k.starts_with("Shift+"))
+                .and_then(key_code)
+                .ok_or_else(|| format!("{name:?} is not a key name (bind lists them; no Shift+)"))?;
+            tap_key(world, code);
+            Ok(format!("key {name} tapped"))
+        },
     ));
+}
+
+/// Writes a press and a release of `code` (one frame's tap: the input
+/// systems mark it just pressed and up again).
+pub fn tap_key(world: &mut World, code: KeyCode) {
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        world.write_message(KeyboardInput {
+            key_code: code,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -803,6 +838,29 @@ mod tests {
     /// with the preview), in the browser through its sink (the chosen
     /// folder or a download, as Captures → Screenshot); not while the
     /// console or the menu has the keys.
+    #[test]
+    fn key_tap_presses_a_key_through_the_keyboard_input() {
+        use ocw_render::photo_preview::PhotoShot;
+        let mut game = App::new();
+        game.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .add_plugins((crate::settings::SettingsPlugin, BindingsPlugin));
+        game.update();
+        // A Dev command (scripted runs on a local server).
+        assert!(run(&mut game, "key.tap P").contains("needs Dev"));
+        game.world_mut().resource_mut::<ConsoleState>().permission = Permission::Dev;
+        assert!(run(&mut game, "key.tap Shift+P").contains("not a key name"));
+        assert!(run(&mut game, "key.tap Escape").contains("not a key name"));
+        let out = run(&mut game, "key.tap p");
+        assert!(out.contains("key p tapped"), "{out}");
+        for _ in 0..3 {
+            game.update();
+        }
+        let mut q = game.world_mut().query::<&PhotoShot>();
+        assert_eq!(q.iter(game.world()).count(), 1, "the photo key's shot");
+        let keys = game.world().resource::<ButtonInput<KeyCode>>();
+        assert!(!keys.pressed(KeyCode::KeyP), "released again");
+    }
+
     #[test]
     fn the_photo_key_takes_a_screenshot_in_the_ride_only() {
         use ocw_render::menu::InputContext;

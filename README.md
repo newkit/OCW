@@ -3529,6 +3529,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `history.delete N` | Delete a ride and its FIT file from the training history (its Strava recordings and photos stay; the menu asks first) |
 | `history.import` | Add the saved FIT files that are in no history yet to the riding rider's |
 | `bind [ACTION [KEY \| BUTTON --pad]] [--capture] [--reset]` | Show or change the key and button bindings |
+| `key.tap KEY` (Dev) | Press and release a key for one frame, as the keyboard would – for scripted runs and scenes (`--at "5=key.tap P"` takes a photo with the photo key) |
 | `ui.scale P`, `ui.palette standard\|colour-safe`, `ui.contrast on\|off`, `ui.motion on\|off` | The accessibility options (the settings `display.*` run them) |
 | `ride.save` | End the ride, save it as FIT for the training history (a running Strava recording stops and is saved; whole rides never go to Strava); a new recording starts |
 | `ride.switch --route NAME \| --route-file FILE \| --world PKG [--free-ride] [--start X,Z] [--route NAME\|FILE] [--route-gpx FILE]` | Ride something else without restarting (the ride so far is saved, devices stay connected) |
