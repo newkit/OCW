@@ -6716,3 +6716,30 @@ riders = "active = \"Ned Grip\"\n[[rider]]\nname = \"Ned Grip\"\nweight_kg = 72.
 at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --skin 8", "4=camera.closeup right-hand 150 35 0.4"]
 shot = 9
 pick = false
+
+[[scene]]
+name = "handv2-road-drops-side"
+description = "The hands (4N, 2026-11-28): the right hand sprinting in the drops of the road bike, from the side at hand height - the wrist's line, gel gloves, skin 13"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Oda Grip\"\n[[rider]]\nname = \"Oda Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.gel.entry", "1.5=character --skin 13", "4=camera.closeup right-hand 95 -5 0.5"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-tt-basebar-side"
+description = "The hands (4N, 2026-11-28): the right hand sprinting on the time-trial bike's base bar, from the side at hand height - full gloves, skin 2"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Pia Grip\"\n[[rider]]\nname = \"Pia Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"tt\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.2=hearts.grant 3000", "1.3=workshop.buy gloves.full.mid", "1.5=character --skin 2", "4=camera.closeup right-hand 95 -5 0.5"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "handv2-gravel-drops-side"
+description = "The hands (4N, 2026-11-28): the right hand sprinting in the gravel bike's flared drops, from the side at hand height - bare hands in the base mitts, skin 16"
+args = ["--route", "loop", "--bots", "0", "--power", "1100"]
+riders = "active = \"Rui Grip\"\n[[rider]]\nname = \"Rui Grip\"\nweight_kg = 72.0\nheight_cm = 178.0\nbike = \"gravel\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --skin 16", "4=camera.closeup right-hand 95 -5 0.5"]
+shot = 9
+pick = false
