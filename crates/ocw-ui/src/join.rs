@@ -510,7 +510,10 @@ mod tests {
         assert!(app.world().resource::<JoinUi>().info.flow.busy());
         // A second one waits for the first.
         let log = run(&mut app, "join localhost");
-        assert!(log.contains("already in progress"), "{log}");
+        assert!(
+            log.contains("game server: still trying to join localhost:5000 – wait, or join.cancel"),
+            "{log}"
+        );
         let log = run(&mut app, "join.cancel");
         assert!(log.contains("not joining"), "{log}");
         // The localhost rule: a remote host needs the fingerprint.

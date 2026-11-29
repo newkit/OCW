@@ -28,7 +28,7 @@ use bevy::prelude::*;
 use ocw_client::join::{JoinFailure, JoinState, Replay, ServerCourse};
 use ocw_protocol::join::{JoinLink, LinkTransport};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
-use ocw_server::net::{ClientOptions, LinkStatus, NetClient, ServerTrust};
+use ocw_server::net::{LinkStatus, NetClient};
 use ocw_ui::join::{JoinHooks, JoinUi};
 
 use super::choice::{RideChoice, WorldMode};
@@ -46,7 +46,20 @@ pub struct Probe {
     course: Option<ServerCourse>,
     /// The ride chosen for it, waiting for the trust dialog.
     waiting: Option<RideChoice>,
+    /// The hello it sent, and the connections opened so far with when
+    /// the last one was (a handshake without an answer is tried again on
+    /// a new UDP flow, [`HANDSHAKE_RETRY_S`]).
+    hello: Vec<u8>,
+    flows: (u32, f64),
 }
+
+/// After how many seconds still without a handshake a join opens a new
+/// connection (a new UDP port, so a new flow): on Fly.io a new flow is now
+/// and then lost before it reaches the machine while the next one gets
+/// through, and QUIC's own retransmissions stay on the lost flow (the
+/// browser does the same, `netconn::handshake_retry_s`; spec 6.2 *Rejoin*,
+/// the "cannot reconnect" of 2026-11-29).
+pub const HANDSHAKE_RETRY_S: [f64; 3] = [3.0, 6.0, 10.0];
 
 pub fn build(app: &mut App) {
     // The recent servers: `ocw.toml [servers]` (spec 3.2.4 Q5; the old
@@ -95,18 +108,6 @@ pub fn set_clipboard(text: &str) -> Result<(), String> {
         .map_err(|e| format!("no clipboard here: {e}"))
 }
 
-/// How the link's server is trusted: its fingerprint, or (this machine
-/// only) any certificate.
-fn trust_of(link: &JoinLink, loopback: bool) -> Result<ServerTrust, String> {
-    match &link.cert {
-        Some(c) => Ok(ServerTrust::Pinned(
-            ocw_server::net::tls::parse_fingerprint(c)?,
-        )),
-        None if loopback => Ok(ServerTrust::InsecureLoopback),
-        None => Err(link.check_trust().err().unwrap_or_default()),
-    }
-}
-
 fn connect(world: &mut World, link: JoinLink) -> Result<String, String> {
     if world.contains_resource::<super::host::Hosting>() {
         return Err("you host a shared ride: stop hosting before joining another".into());
@@ -114,26 +115,32 @@ fn connect(world: &mut World, link: JoinLink) -> Result<String, String> {
     if world.resource::<super::Pending>().0.is_some() {
         return Err("a ride is being loaded; join when it is ready".into());
     }
-    let client = match link.transport {
-        LinkTransport::Quic => {
-            let (addr, name) = ocw_server::net::resolve(&link.server_spec())?;
-            let trust = trust_of(&link, addr.ip().is_loopback())?;
-            NetClient::connect(addr, &name, &trust, ClientOptions::default())?
+    let client = crate::reconnect::open(&link)?;
+    // With this server's last rejoin token (spec 6.2 *Rejoin*): a stale
+    // connection of this rider is taken over instead of holding its name.
+    let hello = crate::connection::rider_hello(world);
+    let hello = crate::reconnect::with_token(world, &link.server_spec(), hello);
+    client.send(hello.clone());
+    let now = world
+        .get_resource::<Time>()
+        .map_or(0.0, |t| t.elapsed_secs_f64());
+    let msg = format!(
+        "game server: connecting to {} ({}) …",
+        link.server_spec(),
+        match link.transport {
+            LinkTransport::Quic => "UDP/QUIC",
+            LinkTransport::WebTransport => "UDP/WebTransport",
         }
-        LinkTransport::WebTransport => {
-            let trust = trust_of(&link, link.is_loopback())?;
-            NetClient::connect_web(&link.web_url(), &trust, ClientOptions::default())?
-        }
-    };
-    client.send(crate::connection::rider_hello(world));
-    info!(server = %link.server_spec(), "joining a shared ride");
-    let msg = format!("connecting to {} …", link.server_spec());
+    );
+    info!("{msg}");
     world.insert_resource(Probe {
         client: std::sync::Mutex::new(client),
         replay: Replay::default(),
         link,
         course: None,
         waiting: None,
+        hello,
+        flows: (1, now),
     });
     Ok(msg)
 }
@@ -164,7 +171,54 @@ fn fail(world: &mut World, why: JoinFailure) {
     world.resource_mut::<JoinUi>().info.flow.fail(why);
     world
         .resource_mut::<ConsoleState>()
-        .print(format!("not joined: {msg}"));
+        .print(format!("game server: not joined: {msg}"));
+}
+
+/// A join that timed out, in detail for the log (spec 6.2 *Rejoin*: the
+/// user's "no answer within 10 s" while a bot reached the same server in
+/// 11 ms, 2026-11-29): the address it resolved to, its family and port,
+/// whether anything came back (the QUIC handshake) and how many
+/// connections (UDP flows) were tried.
+fn log_timeout(world: &mut World) {
+    let p = world.resource::<Probe>();
+    let link = p.link.clone();
+    let handshake = p.client.lock().expect("not poisoned").status();
+    let flows = p.flows.0;
+    let (transport, port_hint) = match link.transport {
+        LinkTransport::Quic => ("UDP/QUIC", "UDP"),
+        LinkTransport::WebTransport => ("UDP/WebTransport (HTTP/3)", "UDP"),
+    };
+    let resolved = match link.transport {
+        LinkTransport::Quic => ocw_server::net::resolve(&link.server_spec()).map(|(a, _)| a),
+        LinkTransport::WebTransport => {
+            ocw_server::net::webtransport::resolve_url(&link.web_url()).map(|(_, a)| a)
+        }
+    };
+    let (addr, family, port) = match &resolved {
+        Ok(a) => (
+            a.to_string(),
+            if a.is_ipv4() { "IPv4" } else { "IPv6" },
+            a.port(),
+        ),
+        Err(e) => (format!("not resolved ({e})"), "-", 0),
+    };
+    let what = match handshake {
+        LinkStatus::Connecting => format!(
+            "no packet came back from the server (the handshake got no answer on {flows} connection(s)) – {port_hint} {port} may be blocked on your network, or the server is down"
+        ),
+        LinkStatus::Connected { .. } => {
+            "the server answered the handshake but sent no Welcome (its game loop may be busy)"
+                .into()
+        }
+        LinkStatus::Closed(r) => format!("the connection ended: {r}"),
+    };
+    let line = format!(
+        "game server: no answer from {} within {:.0} s: {what} (resolved to {addr}, {family}, {transport})",
+        link.server_spec(),
+        ocw_client::join::CONNECT_TIMEOUT_S
+    );
+    warn!("{line}");
+    world.resource_mut::<ConsoleState>().print(line);
 }
 
 /// Each frame: the probe's messages, its state, the timeout.
@@ -176,6 +230,7 @@ fn pump(world: &mut World) {
         .get_resource::<Time>()
         .map_or(0.0, |t| t.elapsed_secs_f64());
     if world.resource_mut::<JoinUi>().info.flow.tick(now) {
+        log_timeout(world);
         let why = JoinFailure::Timeout;
         fail(world, why);
         return;
@@ -185,6 +240,30 @@ fn pump(world: &mut World) {
         let c = p.client.lock().expect("not poisoned");
         (c.receive(), c.status())
     };
+    // No handshake yet: a new flow (the old connection is dropped off the
+    // frame).
+    if status == LinkStatus::Connecting {
+        let (n, since) = world.resource::<Probe>().flows;
+        if HANDSHAKE_RETRY_S
+            .get(n as usize - 1)
+            .is_some_and(|wait| now - since >= *wait)
+        {
+            let link = world.resource::<Probe>().link.clone();
+            if let Ok(fresh) = crate::reconnect::open(&link) {
+                info!(
+                    attempt = n + 1,
+                    "join: no handshake yet, trying again on a new connection"
+                );
+                let mut p = world.resource_mut::<Probe>();
+                fresh.send(p.hello.clone());
+                let old = std::mem::replace(p.client.get_mut().expect("not poisoned"), fresh);
+                let _ = std::thread::Builder::new()
+                    .name("ocw-old-probe".into())
+                    .spawn(move || drop(old));
+                p.flows = (n + 1, now);
+            }
+        }
+    }
     let mut learned = None;
     for bytes in messages {
         if let Some(course) = world.resource_mut::<JoinUi>().info.flow.on_message(&bytes) {
@@ -344,6 +423,7 @@ pub(super) fn take_link(world: &mut World, args: &mut Args) -> Result<(), String
     args.server = Some(p.link.server_spec());
     args.server_cert = p.link.cert.clone();
     args.insecure_dev = p.link.cert.is_none();
+    crate::reconnect::joined_link(world, &p.link);
     world.resource_mut::<PendingLink>().0 = Some(std::sync::Mutex::new((
         ServerLink::Remote(Box::new(client)),
         p.replay.messages,
@@ -361,7 +441,7 @@ pub(super) fn switched(world: &mut World) {
         _ => return,
     };
     ui.remember(&link, &course);
-    let msg = format!("joined {}: {course}", link.server_spec());
+    let msg = format!("game server: joined {}: {course}", link.server_spec());
     info!("{msg}");
     world.resource_mut::<ConsoleState>().print(msg);
 }

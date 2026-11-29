@@ -88,6 +88,7 @@ impl BotRider {
             access_token: None,
             // Counted among the bots on the server's status page.
             bot: Some(true),
+            rejoin_token: None,
         };
         // Exactly the profile the server will use for this hello.
         let profile = ocw_server::physics_profile(&hello);

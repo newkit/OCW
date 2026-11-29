@@ -149,7 +149,7 @@ impl NetClient {
                 Ok(conn) => run(conn, datagrams, out_rx, in_tx, &s).await,
                 Err(e) => e,
             };
-            tracing::warn!(%reason, "disconnected from server");
+            tracing::warn!(%reason, "game server: disconnected");
             s.lock().expect("not poisoned").status = LinkStatus::Closed(reason);
         });
         Self {
@@ -193,14 +193,33 @@ impl NetClient {
         self.shut();
     }
 
+    /// Ends the connection now, keeping the client (a rejoin's try that
+    /// is given up, spec 6.2 *Rejoin*): nothing more is sent or received,
+    /// and the status says `reason`.
+    pub fn abort(&mut self, reason: &str) {
+        self.shut();
+        self.shared.lock().expect("not poisoned").status = LinkStatus::Closed(reason.to_owned());
+    }
+
+    /// Closes a connection that only checked the server (`net check`,
+    /// spec 6.2 *Connection check*): no hello was sent, and the close says
+    /// so, so the server does not count it as a connection.
+    pub fn close_check(mut self) {
+        self.shut_with(super::close_code::CHECK, super::CHECK_REASON);
+    }
+
     fn shut(&mut self) {
+        self.shut_with(close_code::NORMAL, b"client quit");
+    }
+
+    fn shut_with(&mut self, code: u32, reason: &[u8]) {
         let Some(rt) = self.runtime.take() else {
             return;
         };
         if let Some(c) = self.shared.lock().expect("not poisoned").conn.take() {
             // In the runtime: a WebTransport session sends its close capsule.
             let _rt = rt.enter();
-            c.close(close_code::NORMAL, b"client quit");
+            c.close(code, reason);
         }
         let endpoint = self.endpoint.clone();
         rt.block_on(async move {
@@ -264,7 +283,7 @@ async fn run(
         };
         s.conn = Some(conn.clone());
     }
-    tracing::info!(remote = %conn.remote_address(), transport = conn.transport().name(), "connected to server");
+    tracing::info!(remote = %conn.remote_address(), transport = conn.transport().name(), "game server: connected");
     match &conn {
         PeerConn::Quic(c) => match c.open_bi().await {
             Ok((send, recv)) => pump(&conn, send, recv, out_rx, in_tx).await,

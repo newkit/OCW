@@ -647,7 +647,15 @@ impl VoiceDriver {
         if let Some(client) = client {
             // A new session or its welcome: the call of the old one ends;
             // whether the new server offers voice.
-            let key = (session_key, client.rider_id().is_some());
+            // The rider id is part of it: a rejoin as another rider (a
+            // restarted server, spec 6.2 *Rejoin*) needs a new token for
+            // the new identity; a rejoin that took the rider over (the same
+            // id) keeps the call, which LiveKit recovers by itself.
+            let id = client.rider_id().map_or(0, |r| u64::from(r.0));
+            let key = (
+                session_key ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                client.rider_id().is_some(),
+            );
             if self.seen != Some(key) {
                 self.seen = Some(key);
                 c.new_session(client.voice_offered());

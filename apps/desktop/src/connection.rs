@@ -62,7 +62,11 @@ impl Plugin for ConnectionPlugin {
             .init_resource::<PendingLink>()
             .init_resource::<HostStart>()
             .init_resource::<Replay>()
-            .add_systems(PreUpdate, (poll_server, link_status).chain())
+            // The rejoin after a lost connection (spec 6.2 *Rejoin*).
+            .add_systems(
+                PreUpdate,
+                (poll_server, link_status, crate::reconnect::drive).chain(),
+            )
             .add_systems(Update, dev_from_server)
             .add_systems(FixedUpdate, (step_server, predict).chain())
             .add_systems(
@@ -85,6 +89,9 @@ impl Plugin for ConnectionPlugin {
                 ocw_ui::hr_test::HrTestPlugin,
             ));
         }
+        crate::reconnect::build(app);
+        // `net check [HOST]`: a server check without joining.
+        crate::netcheck::console::build(app);
         register_commands(app);
     }
 }
@@ -332,9 +339,13 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
     let now = world
         .get_resource::<Time>()
         .map_or(0.0, |t| t.elapsed_secs_f64());
+    let remote = matches!(server, ServerLink::Remote(_));
     world.insert_resource(Link {
         server: Mutex::new(server),
     });
+    // No rejoin from the old session; a remote one keeps the link it
+    // joined by (spec 6.2 *Rejoin*).
+    crate::reconnect::on_new_session(world, remote);
     world.insert_resource(ClientState(client));
     world.insert_resource(SessionStart(now));
 }
@@ -374,7 +385,7 @@ fn connect_remote(args: &Args, spec: &str) -> NetClient {
     let (addr, name) = ocw_server::net::resolve(spec).unwrap_or_else(|e| fail(e));
     let trust = ServerTrust::for_server(addr, args.server_cert.as_deref(), args.insecure_dev)
         .unwrap_or_else(|e| fail(e));
-    info!(%addr, "connecting to remote server");
+    info!(%addr, "game server: connecting (UDP/QUIC)");
     NetClient::connect(addr, &name, &trust, ClientOptions::default()).unwrap_or_else(|e| fail(e))
 }
 
@@ -422,7 +433,7 @@ impl ServerLink {
 /// Link to the server (receivers are not `Sync`, hence the mutex).
 #[derive(Resource)]
 pub struct Link {
-    server: Mutex<ServerLink>,
+    pub(crate) server: Mutex<ServerLink>,
 }
 
 impl Link {
@@ -518,6 +529,7 @@ fn step_server(link: Res<Link>) {
 ///
 /// Times are game time (Bevy's virtual clock): equal to wall-clock time in
 /// normal runs, a fixed step per frame during frame capture.
+#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
 fn poll_server(
     link: Res<Link>,
     time: Res<Time>,
@@ -526,6 +538,7 @@ fn poll_server(
     voice: Option<ResMut<crate::voice::PendingVoiceGrants>>,
     inbox: Option<ResMut<WorldChangeInbox>>,
     replay: Option<ResMut<Replay>>,
+    mut events: Option<ResMut<crate::reconnect::LinkEvents>>,
 ) {
     let mut voice = voice;
     let mut inbox = inbox;
@@ -537,7 +550,10 @@ fn poll_server(
     for bytes in messages {
         match client.0.on_server_message(&bytes, now) {
             Some(Notice::Joined { rider_id, route_id }) => {
-                info!(rider = %rider_id, route = %route_id, "joined session");
+                info!(rider = %rider_id, route = %route_id, resumed = client.0.resumed(), "joined session");
+                if let Some(e) = events.as_mut() {
+                    e.joined = true;
+                }
                 // The server replaced the name (spec §14 Phase 4, 4N N1).
                 if let Some(note) = client.0.name_note() {
                     console.print(note.to_string());
@@ -545,7 +561,10 @@ fn poll_server(
             }
             Some(Notice::Rejected(reason)) => {
                 error!(%reason, "server rejected us");
-                console.print(format!("server rejected connection: {reason}"));
+                console.print(format!("game server: refused: {reason}"));
+                if let Some(e) = events.as_mut() {
+                    e.rejected = Some(reason);
+                }
             }
             Some(Notice::CommandResult(text)) => console.print(text),
             Some(Notice::God { event, message }) => {
@@ -579,14 +598,10 @@ fn poll_server(
     }
 }
 
-/// Remote link: the HUD line, a console message when it drops, and the
-/// snapshot age for the prediction (half the round trip).
-fn link_status(
-    link: Res<Link>,
-    mut client: ResMut<ClientState>,
-    mut notice: ResMut<LinkNotice>,
-    mut console: ResMut<ConsoleState>,
-) {
+/// Remote link: the HUD line and the snapshot age for the prediction
+/// (half the round trip). A drop is the rejoin's (`crate::reconnect`): it
+/// says so on the console and replaces the line while it rejoins.
+fn link_status(link: Res<Link>, mut client: ResMut<ClientState>, mut notice: ResMut<LinkNotice>) {
     let server = link.server.lock().expect("not poisoned");
     let ServerLink::Remote(c) = &*server else {
         return;
@@ -596,10 +611,6 @@ fn link_status(
     }
     let line = server.hud_line();
     if line != notice.0 {
-        if let Some(l) = line.as_deref().filter(|l| l.starts_with("Disconnected")) {
-            warn!("{l}");
-            console.print(l.to_owned());
-        }
         notice.0 = line;
     }
 }
@@ -1105,7 +1116,10 @@ pub(crate) mod tests {
                 .iter()
                 .any(|l| l.contains("remote, QUIC: connected"))
         );
-        // The server goes away: a HUD line and a console message, no panic.
+        // The server goes away: the ride goes on and the app rejoins by
+        // itself (spec 6.2 *Rejoin*): a HUD line and a console message
+        // naming the game server, no panic, no "Disconnected" (the kiosk
+        // would restart the app on it).
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         thread.join().unwrap();
         let start = Instant::now();
@@ -1119,16 +1133,17 @@ pub(crate) mod tests {
         assert!(
             notice
                 .as_deref()
-                .is_some_and(|n| n.starts_with("Disconnected") && n.contains("shutting down")),
+                .is_some_and(|n| n.starts_with("Reconnecting to the game server")),
             "{notice:?}"
         );
+        let log = app.world().resource::<ConsoleState>().log().to_vec();
         assert!(
-            app.world()
-                .resource::<ConsoleState>()
-                .log()
-                .iter()
-                .any(|l| l.starts_with("Disconnected"))
+            log.iter()
+                .any(|l| l.starts_with("game server: connection lost")
+                    && l.contains("shutting down")),
+            "{log:?}"
         );
+        assert!(!log.iter().any(|l| l.contains("Disconnected")), "{log:?}");
         // The app keeps running.
         app.update();
     }

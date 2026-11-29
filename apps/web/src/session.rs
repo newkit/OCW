@@ -87,6 +87,10 @@ pub struct SessionConfig {
     /// The address's bisect switches (spec 14 Phase 10, 10G *Bisecting a
     /// phone's crash*: `nosee=1`, `ios=safe`, …).
     pub bisect: crate::bisect::Bisect,
+    /// The join info the page rides together by (`together=1`, spec 11.5)
+    /// and the world and route it named: a rejoin fetches it again (spec
+    /// 6.2 *Rejoin*).
+    pub join_info: Option<(String, ocw_client::reconnect::InfoWorld)>,
 }
 
 impl Default for SessionConfig {
@@ -110,6 +114,7 @@ impl Default for SessionConfig {
             voice_off: None,
             net_reader: Default::default(),
             bisect: Default::default(),
+            join_info: None,
         }
     }
 }
@@ -155,6 +160,37 @@ pub struct RemoteLink {
     pub motion: ocw_client::motion::MotionMeter,
 }
 
+/// Where a fetched join info lands (the browser's `fetch`, a test's fake).
+pub type InfoSlot = Arc<Mutex<Option<Result<String, String>>>>;
+/// Makes a transport for a server's options (a rejoin's new connection).
+pub type MakeLink = Arc<dyn Fn(&RemoteOptions) -> Box<dyn Transport> + Send + Sync>;
+/// Starts fetching a join info URL into the slot.
+pub type FetchInfo = Arc<dyn Fn(&str, InfoSlot) + Send + Sync>;
+
+/// The rejoin after a lost connection in the browser (spec 6.2 *Rejoin*;
+/// the state machine is `ocw_client::reconnect`, the same as the
+/// desktop's): the ride goes on offline, tries follow with backoff, each
+/// with the join info fetched again where the page rode together by one.
+#[derive(Default)]
+pub struct WebRejoin {
+    pub flow: ocw_client::reconnect::Reconnector,
+    /// The server's options for the next try.
+    pub options: Option<RemoteOptions>,
+    /// The join info URL and the world it named at the start.
+    pub info: Option<(String, ocw_client::reconnect::InfoWorld)>,
+    /// Makes the new connections; without it a lost link stays lost (the
+    /// old behaviour: "Disconnected: …").
+    pub make: Option<MakeLink>,
+    /// Fetches the join info (the browser's `fetch`).
+    pub fetch: Option<FetchInfo>,
+    pending: Option<InfoSlot>,
+    /// Lost (`true`) and back (`false`) with their game time: the FIT
+    /// recording's markers.
+    pub marks: Vec<(bool, f64)>,
+    /// The game time of the last frame (the HUD line's clock).
+    now_s: f64,
+}
+
 /// The server the session rides on.
 pub enum ServerLink {
     Local(Box<FrameServer>),
@@ -174,6 +210,8 @@ pub struct WebSession {
     /// The game time of the last prediction step (`Time<Fixed>`; 10G *B3
     /// worker*: how many steps were taken since a stamped message came).
     pub step_s: Option<f64>,
+    /// The rejoin after a lost connection (spec 6.2 *Rejoin*).
+    pub rejoin: WebRejoin,
 }
 
 impl WebSession {
@@ -222,6 +260,10 @@ impl WebSession {
         if !config.autodrive {
             session.client.set_autodrive(false);
         }
+        if session.is_remote() {
+            session.rejoin.options = config.remote.clone();
+            session.rejoin.info = config.join_info.clone();
+        }
         session
     }
 
@@ -246,6 +288,7 @@ impl WebSession {
             devices,
             ticks: 0,
             step_s: None,
+            rejoin: WebRejoin::default(),
         }
     }
 
@@ -279,6 +322,7 @@ impl WebSession {
             devices,
             ticks: 0,
             step_s: None,
+            rejoin: WebRejoin::default(),
         }
     }
 
@@ -321,7 +365,232 @@ impl WebSession {
             ServerLink::Local(s) => self.ticks += u64::from(s.advance(dt_s)),
             ServerLink::Remote(r) => r.transport.pump(&r.link, now_s),
         }
-        self.receive(now_s)
+        let mut notices = self.receive(now_s);
+        self.drive_rejoin(now_s, &mut notices);
+        notices
+    }
+
+    /// The rejoin's step at `now_s` (see [`WebRejoin`]); its console lines
+    /// join the frame's notices.
+    fn drive_rejoin(&mut self, now_s: f64, notices: &mut Vec<Notice>) {
+        use ocw_client::reconnect::Phase;
+        self.rejoin.now_s = now_s;
+        let Some(status) = self.link_status() else {
+            return;
+        };
+        match self.rejoin.flow.phase().clone() {
+            Phase::Online => {
+                if let LinkStatus::Closed(reason) = status
+                    && self.rejoin.make.is_some()
+                    && self.rejoin.options.is_some()
+                    && self.rejoin.flow.on_lost(&reason, now_s)
+                {
+                    self.client.on_link_lost();
+                    self.rejoin.marks.push((true, now_s));
+                    notices.push(Notice::CommandResult(format!(
+                        "game server: connection lost: {reason} - reconnecting (riding on offline)"
+                    )));
+                }
+            }
+            Phase::Waiting { .. } => {
+                if self.rejoin.flow.due(now_s).is_some() {
+                    match (&self.rejoin.info, &self.rejoin.fetch) {
+                        (Some((url, _)), Some(fetch)) => {
+                            let slot = InfoSlot::default();
+                            fetch(url, slot.clone());
+                            self.rejoin.pending = Some(slot);
+                        }
+                        _ => {
+                            if let Err(e) = self.rejoin_connect() {
+                                self.rejoin.flow.on_try_failed(&e, now_s);
+                            }
+                        }
+                    }
+                }
+            }
+            Phase::Trying { .. } => self.rejoin_trying(status, now_s, notices),
+            Phase::Stopped { .. } => {}
+        }
+    }
+
+    /// The try under way: the join info, the answer, the link's end.
+    fn rejoin_trying(&mut self, status: LinkStatus, now_s: f64, notices: &mut Vec<Notice>) {
+        use ocw_client::reconnect::{self, Verdict};
+        let joined = notices.iter().any(|n| matches!(n, Notice::Joined { .. }));
+        let rejected = notices.iter().find_map(|n| match n {
+            Notice::Rejected(r) => Some(r.clone()),
+            _ => None,
+        });
+        if let Some(slot) = self.rejoin.pending.clone() {
+            let got = slot.lock().expect("not poisoned").take();
+            let Some(got) = got else {
+                if self.rejoin.flow.timed_out(now_s) {
+                    self.rejoin.pending = None;
+                    self.rejoin
+                        .flow
+                        .on_try_failed("the join info did not come", now_s);
+                }
+                return;
+            };
+            self.rejoin.pending = None;
+            let info = got.and_then(|t| ocw_client::public::JoinInfo::parse(&t));
+            let info = match info {
+                Ok(i) => i,
+                Err(e) => {
+                    self.rejoin.flow.on_try_failed(&e, now_s);
+                    return;
+                }
+            };
+            let joined_world = self.rejoin.info.as_ref().map(|(_, w)| w.clone());
+            if let Some(why) = joined_world.and_then(|w| reconnect::world_changed(&w, &info)) {
+                self.rejoin.flow.stop(&why);
+                notices.push(Notice::CommandResult(format!(
+                    "game server: Disconnected: {why}"
+                )));
+                return;
+            }
+            let url = match info.webtransport.as_deref().map(crate::server_url) {
+                Some(Ok(url)) => url,
+                Some(Err(e)) => {
+                    self.rejoin.flow.on_try_failed(&e, now_s);
+                    return;
+                }
+                None => {
+                    self.rejoin
+                        .flow
+                        .on_try_failed("no WebTransport in the join info", now_s);
+                    return;
+                }
+            };
+            let cert_hashes = info
+                .cert_hashes
+                .iter()
+                .filter_map(|h| ocw_world::manifest::Hex::<32>::parse(h).ok())
+                .map(|h| h.0)
+                .collect();
+            self.rejoin.options = Some(RemoteOptions { url, cert_hashes });
+            if let Err(e) = self.rejoin_connect() {
+                self.rejoin.flow.on_try_failed(&e, now_s);
+            }
+            return;
+        }
+        if joined {
+            let resumed = self.client.resumed();
+            if let Some(gap) = self.rejoin.flow.on_rejoined(resumed, now_s) {
+                self.rejoin.marks.push((false, now_s));
+                let server = self
+                    .remote_link()
+                    .map(|r| r.url.clone())
+                    .unwrap_or_default();
+                notices.push(Notice::CommandResult(reconnect::rejoined_console(
+                    &server, resumed, gap,
+                )));
+            }
+            return;
+        }
+        if let Some(reason) = rejected {
+            self.close_try();
+            match reconnect::verdict(&reason) {
+                Verdict::Retry => self
+                    .rejoin
+                    .flow
+                    .on_try_failed(&format!("refused: {reason}"), now_s),
+                Verdict::Stop(why) => {
+                    self.rejoin.flow.stop(&why);
+                    notices.push(Notice::CommandResult(format!(
+                        "game server: Disconnected: {why}"
+                    )));
+                }
+            }
+            return;
+        }
+        if let LinkStatus::Closed(reason) = status {
+            if reconnect::is_certificate_error(&reason) && self.rejoin.info.is_none() {
+                let why = format!(
+                    "the server's certificate changed ({reason}): join it again with its new link"
+                );
+                self.rejoin.flow.stop(&why);
+                notices.push(Notice::CommandResult(format!(
+                    "game server: Disconnected: {why}"
+                )));
+            } else {
+                self.rejoin.flow.on_try_failed(&reason, now_s);
+            }
+            return;
+        }
+        if self.rejoin.flow.timed_out(now_s) {
+            self.close_try();
+            self.rejoin.flow.on_try_failed(
+                &format!(
+                    "no answer from the server within {:.0} s",
+                    reconnect::TRY_TIMEOUT_S
+                ),
+                now_s,
+            );
+        }
+    }
+
+    /// A rejoin's new connection: a new link (its hello first, with the
+    /// rejoin token) and transport in place of the lost ones.
+    fn rejoin_connect(&mut self) -> Result<(), String> {
+        let options = self.rejoin.options.clone().ok_or("no server to rejoin")?;
+        let make = self.rejoin.make.clone().ok_or("no transport")?;
+        let link: Arc<Mutex<ClientLink>> = Arc::default();
+        link.lock().expect("not poisoned").send(self.client.hello());
+        let transport = make(&options);
+        if let ServerLink::Remote(r) = &mut self.server {
+            // A lost link's connection is gone already (closing it would
+            // only end the server's side, which a rejoin takes over).
+            if !r.link.lock().expect("not poisoned").is_closed() {
+                r.transport.close();
+            }
+            r.link = link;
+            r.transport = transport;
+            r.url = options.url;
+        }
+        Ok(())
+    }
+
+    /// Ends the try's connection (it must not join after a refusal).
+    fn close_try(&mut self) {
+        if let ServerLink::Remote(r) = &mut self.server {
+            r.transport.close();
+            r.link
+                .lock()
+                .expect("not poisoned")
+                .on_closed("closed by the rejoin");
+        }
+    }
+
+    /// `net.reconnect stop|now|status` (spec 6.2 *Rejoin*).
+    pub fn reconnect_command(&mut self, what: &str) -> Result<String, String> {
+        let now = self.rejoin.now_s;
+        match what {
+            "stop" => {
+                if !self.rejoin.flow.active() {
+                    return Err("not reconnecting".into());
+                }
+                if matches!(
+                    self.rejoin.flow.phase(),
+                    ocw_client::reconnect::Phase::Trying { .. }
+                ) {
+                    self.close_try();
+                }
+                self.rejoin.pending = None;
+                self.rejoin
+                    .flow
+                    .stop("you stopped reconnecting (reload the page to ride with others again)");
+                Ok("stopped reconnecting: riding on alone (offline)".into())
+            }
+            "now" => {
+                if !self.rejoin.flow.offline() {
+                    return Err("connected: nothing to reconnect".into());
+                }
+                self.rejoin.flow.try_now(now);
+                Ok("reconnecting now".into())
+            }
+            _ => Ok(self.rejoin.flow.status_line(now)),
+        }
     }
 
     /// Sends what is waiting (the frame's steering and commands) without
@@ -418,6 +687,12 @@ impl WebSession {
     /// A line for the HUD while the remote link is not up (as on the
     /// desktop): connecting, or why it ended.
     pub fn link_notice(&self) -> Option<String> {
+        // Rejoining (spec 6.2 *Rejoin*): its line instead.
+        if self.is_remote()
+            && let Some(line) = self.rejoin.flow.notice(self.rejoin.now_s)
+        {
+            return Some(line);
+        }
         match self.link_status()? {
             LinkStatus::Connecting => Some("Connecting to the server …".into()),
             LinkStatus::Connected { .. } => None,
@@ -425,8 +700,10 @@ impl WebSession {
         }
     }
 
-    /// Closes the remote connection.
+    /// Closes the remote connection (leaving: no rejoin follows).
     pub fn close(&mut self) {
+        self.rejoin.options = None;
+        self.rejoin.pending = None;
         if let ServerLink::Remote(r) = &mut self.server {
             r.transport.close();
             r.link
@@ -983,5 +1260,205 @@ pub(crate) mod tests {
     fn remote_needs_a_transport() {
         let s = WebSession::new(remote_config(), None);
         assert!(!s.is_remote(), "no transport: the local server");
+    }
+
+    /// A remote session whose rejoin makes fake transports to the game in
+    /// `slot` (a restart puts a new game there).
+    fn rejoining_session(slot: Arc<Mutex<Arc<Mutex<GameServer>>>>) -> WebSession {
+        let first = FakeTransport::new(slot.lock().unwrap().clone(), FakeNet::Normal);
+        let mut s = WebSession::new(remote_config(), Some(Box::new(first)));
+        let make_slot = slot.clone();
+        s.rejoin.make = Some(Arc::new(move |_| {
+            let game = make_slot.lock().unwrap().clone();
+            let mut t = FakeTransport::new(game, FakeNet::Normal);
+            t.connect_after_s = 0.0;
+            Box::new(t)
+        }));
+        s
+    }
+
+    fn lose_link(s: &mut WebSession, why: &str) {
+        let r = s.remote_link().unwrap();
+        r.link.lock().unwrap().on_closed(why);
+    }
+
+    fn said(notices: &[Notice], text: &str) -> bool {
+        notices
+            .iter()
+            .any(|n| matches!(n, Notice::CommandResult(t) if t.contains(text)))
+    }
+
+    /// Spec 6.2 *Rejoin* in the browser: the link times out while the
+    /// server still has the rider; the ride goes on offline ("Reconnecting
+    /// …"), the first try (after 1 s) takes the rider over – same id, no
+    /// jump back – and the FIT recording gets a marker at each end of the
+    /// gap.
+    #[test]
+    fn the_browser_rejoins_and_takes_its_rider_over() {
+        let game = remote_game(1);
+        let slot = Arc::new(Mutex::new(game.clone()));
+        let mut s = rejoining_session(slot);
+        let mut now = 0.0;
+        ride(&mut s, 3.0, &mut now);
+        let id = s.client.rider_id().unwrap();
+        lose_link(&mut s, "connection timed out");
+        let notices = ride(&mut s, 0.1, &mut now);
+        assert!(
+            said(
+                &notices,
+                "game server: connection lost: connection timed out"
+            ),
+            "{notices:?}"
+        );
+        assert!(
+            s.link_notice().unwrap().starts_with("Reconnecting"),
+            "{:?}",
+            s.link_notice()
+        );
+        let offline_from = s.client.state().distance;
+        ride(&mut s, 0.5, &mut now);
+        assert!(s.client.state().distance > offline_from, "rides on offline");
+        // The server never noticed (the fake keeps the old connection).
+        let notices = ride(&mut s, 1.5, &mut now);
+        assert!(said(&notices, "riding on where you were"), "{notices:?}");
+        assert!(s.client.resumed());
+        assert_eq!(s.client.rider_id(), Some(id));
+        assert_eq!(
+            game.lock().unwrap().session().rider_count(),
+            2,
+            "us and the bot"
+        );
+        assert_eq!(game.lock().unwrap().take_replaced().len(), 1);
+        let before = s.client.state().distance;
+        ride(&mut s, 2.0, &mut now);
+        assert!(s.client.state().distance > before, "no jump back");
+        assert_eq!(
+            s.rejoin.marks.iter().map(|m| m.0).collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert_eq!(
+            s.link_notice().as_deref(),
+            Some("Rejoined: riding on where you were")
+        );
+        ride(&mut s, ocw_client::reconnect::REJOINED_SHOWN_S, &mut now);
+        assert_eq!(s.link_notice(), None);
+    }
+
+    /// A restarted server: the tries go on while it is down, then the
+    /// rider is new there (at its start) and the HUD says so.
+    #[test]
+    fn the_browser_rejoins_a_restarted_server() {
+        let slot = Arc::new(Mutex::new(remote_game(0)));
+        let mut s = rejoining_session(slot.clone());
+        let mut now = 0.0;
+        ride(&mut s, 2.0, &mut now);
+        lose_link(
+            &mut s,
+            "the server closed the connection: server shutting down",
+        );
+        // Down: no try gets an answer (each waits 20 s).
+        let down = Arc::new(Mutex::new(true));
+        let d = down.clone();
+        let make_slot = slot.clone();
+        s.rejoin.make = Some(Arc::new(move |_| {
+            let mut t = FakeTransport::new(make_slot.lock().unwrap().clone(), FakeNet::Normal);
+            t.connect_after_s = if *d.lock().unwrap() {
+                f64::INFINITY
+            } else {
+                0.0
+            };
+            Box::new(t)
+        }));
+        ride(&mut s, 25.0, &mut now);
+        assert!(s.rejoin.flow.active());
+        assert!(s.rejoin.flow.last_error().is_some());
+        // Back, as a new server.
+        *slot.lock().unwrap() = remote_game(0);
+        *down.lock().unwrap() = false;
+        let notices = ride(&mut s, 30.0, &mut now);
+        assert!(
+            said(&notices, "a new rider at the server's start"),
+            "{notices:?}"
+        );
+        assert!(!s.client.resumed());
+        assert_eq!(
+            slot.lock().unwrap().lock().unwrap().session().rider_count(),
+            1
+        );
+    }
+
+    /// The page rode together by a join info: each try fetches it; a
+    /// failed fetch (no name lookup) is tried again, another world on the
+    /// server stops the tries and says so; `net.reconnect stop` stops them
+    /// too, and a deliberate close never starts one.
+    #[test]
+    fn the_browsers_rejoin_checks_the_join_info_and_stops() {
+        let slot = Arc::new(Mutex::new(remote_game(0)));
+        let mut s = rejoining_session(slot.clone());
+        s.rejoin.info = Some((
+            "https://ride.example.org/join.json".into(),
+            ocw_client::reconnect::InfoWorld {
+                world: None,
+                version: None,
+                sha256: None,
+                route: Some("hills".into()),
+            },
+        ));
+        let fp = "ab".repeat(32);
+        let answers = Arc::new(Mutex::new(vec![
+            Err("join info: Temporary failure in name resolution".to_string()),
+            Ok(format!(
+                r#"{{"webtransport": "https://127.0.0.1:47801", "cert_hashes": ["{fp}"], "route": "hills"}}"#
+            )),
+            Ok(format!(
+                r#"{{"webtransport": "https://127.0.0.1:47801", "cert_hashes": ["{fp}"], "world": "liechtenstein"}}"#
+            )),
+        ]));
+        let a = answers.clone();
+        s.rejoin.fetch = Some(Arc::new(move |_url, slot: InfoSlot| {
+            let mut a = a.lock().unwrap();
+            let next = if a.len() > 1 {
+                a.remove(0)
+            } else {
+                a[0].clone()
+            };
+            *slot.lock().unwrap() = Some(next);
+        }));
+        let mut now = 0.0;
+        ride(&mut s, 2.0, &mut now);
+        lose_link(&mut s, "connection timed out");
+        let notices = ride(&mut s, 6.0, &mut now);
+        assert!(said(&notices, "rejoined"), "{notices:?}");
+        assert_eq!(
+            s.rejoin.options.as_ref().unwrap().cert_hashes,
+            vec![[0xab; 32]],
+            "the join info's certificate"
+        );
+        lose_link(&mut s, "connection timed out");
+        let notices = ride(&mut s, 3.0, &mut now);
+        assert!(
+            said(&notices, "Disconnected: the server now rides liechtenstein"),
+            "{notices:?}"
+        );
+        assert!(
+            s.link_notice()
+                .unwrap()
+                .starts_with("Riding alone (offline)")
+        );
+        assert_eq!(s.reconnect_command("stop"), Err("not reconnecting".into()));
+        assert!(s.reconnect_command("now").is_ok(), "tries again on request");
+        assert!(s.reconnect_command("stop").is_ok());
+        assert!(!s.rejoin.flow.active());
+        // A deliberate close: no rejoin.
+        let mut t = rejoining_session(Arc::new(Mutex::new(remote_game(0))));
+        let mut now = 0.0;
+        ride(&mut t, 1.0, &mut now);
+        t.close();
+        let notices = ride(&mut t, 3.0, &mut now);
+        assert!(!said(&notices, "connection lost"), "{notices:?}");
+        assert_eq!(
+            t.link_notice().as_deref(),
+            Some("Disconnected: connection closed")
+        );
     }
 }

@@ -89,6 +89,11 @@ pub struct JoinInfo {
     /// The test route of a server without a world.
     pub route: Option<String>,
     pub voice: Option<String>,
+    /// The browsers' way in: the WebTransport URL (`https://IPV4:PORT`)
+    /// and the current certificate hashes (hex SHA-256), when it names
+    /// them (a browser's rejoin connects to these, spec 6.2 *Rejoin*).
+    pub webtransport: Option<String>,
+    pub cert_hashes: Vec<String>,
 }
 
 impl JoinInfo {
@@ -122,24 +127,35 @@ impl JoinInfo {
         let hex64 =
             |s: &str| s.len() == 64 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
         let route = text("route").filter(|r| linkish(r)).map(str::to_owned);
+        let web_url = text("webtransport").filter(|w| {
+            w.strip_prefix("https://").is_some_and(|h| {
+                !h.is_empty()
+                    && h.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".:[]-".contains(c))
+            })
+        });
+        let cert_hashes: Vec<String> = obj
+            .get("cert_hashes")
+            .and_then(|h| h.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|h| h.as_str())
+                    .filter(|h| hex64(h))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut link = text("join")
             .filter(|l| l.starts_with("ocw://") && l.contains('?') && linkish(l))
             .map(str::to_owned);
         if link.is_none() {
-            let web = text("webtransport").filter(|w| {
-                w.strip_prefix("https://").is_some_and(|h| {
-                    !h.is_empty()
-                        && h.chars()
-                            .all(|c| c.is_ascii_alphanumeric() || ".:[]-".contains(c))
-                })
-            });
             let hash = obj
                 .get("cert_hashes")
                 .and_then(|h| h.as_array())
                 .and_then(|h| h.first())
                 .and_then(|h| h.as_str())
                 .filter(|h| hex64(h));
-            if let (Some(web), Some(hash)) = (web, hash) {
+            if let (Some(web), Some(hash)) = (web_url, hash) {
                 let mut l = format!("{web}?cert-hash={hash}");
                 if let Some(w) = world {
                     l.push_str(&format!("&world={w}"));
@@ -168,6 +184,8 @@ impl JoinInfo {
             voice: text("voice")
                 .filter(|v| (v.starts_with("wss://") || v.starts_with("ws://")) && linkish(v))
                 .map(str::to_owned),
+            webtransport: web_url.map(str::to_owned),
+            cert_hashes,
         })
     }
 
@@ -368,6 +386,9 @@ mod tests {
         .unwrap();
         assert_eq!(i.world, None);
         assert!(i.link.ends_with("&route=loop"), "{}", i.link);
+        // The browsers' way in, for a rejoin (spec 6.2 *Rejoin*).
+        assert_eq!(i.webtransport.as_deref(), Some("https://203.0.113.7:47801"));
+        assert_eq!(i.cert_hashes, [FP]);
         // Refused: not JSON, no link, a link with quotes or spaces.
         for bad in [
             "[1]".to_string(),

@@ -69,8 +69,8 @@ fn fetch_https(url: &str) -> Result<String, String> {
 
 /// What the background step found.
 enum Outcome {
-    /// Join this link (the world is here, or none is needed).
-    Join(String),
+    /// Join its link (the world is here, or none is needed).
+    Join(JoinInfo),
     Missing {
         why: String,
         download: Option<String>,
@@ -162,7 +162,7 @@ fn resolve(
         Err(e) => return Outcome::Failed(e),
     };
     match public::match_world(&info, installed, &mut sha256_file) {
-        WorldMatch::NotNeeded | WorldMatch::Installed(_) => Outcome::Join(info.link),
+        WorldMatch::NotNeeded | WorldMatch::Installed(_) => Outcome::Join(info),
         WorldMatch::Missing { why, download } => Outcome::Missing {
             why,
             download,
@@ -183,7 +183,7 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
         return Err("you host a shared ride: stop hosting before joining another".into());
     }
     if world.resource::<JoinUi>().info.flow.busy() {
-        return Err("a join is already in progress (cancel it first)".into());
+        return Err(world.resource::<JoinUi>().info.flow.busy_message());
     }
     let manifest = match world
         .resource::<JoinUi>()
@@ -240,7 +240,7 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
                 // The package the server named is in the cache now (the
                 // join checks its road graph against the server's).
                 let _ = tx.send(match fetch(&task_url).and_then(|t| JoinInfo::parse(&t)) {
-                    Ok(i) => Outcome::Join(i.link),
+                    Ok(i) => Outcome::Join(i),
                     Err(e) => Outcome::Failed(format!("join info {task_url}: {e}")),
                 });
                 return;
@@ -279,13 +279,20 @@ fn pump(world: &mut World) {
     };
     world.remove_resource::<Task>();
     let state = match outcome {
-        Outcome::Join(link) => {
+        Outcome::Join(info) => {
             if let Some(p) = world.resource_mut::<JoinUi>().info.public.as_mut() {
                 p.state = PublicState::Idle;
             }
             info!("the public server's world is here: joining");
-            let msg = match ocw_ui::join::join_line(world, &link, "") {
-                Ok(m) => m,
+            let msg = match ocw_ui::join::join_line(world, &info.link, "") {
+                Ok(m) => {
+                    // A rejoin fetches this join info again (spec 6.2
+                    // *Rejoin*: a new certificate after a restart).
+                    if let Some(u) = url(world) {
+                        crate::reconnect::joined_by_info(world, &u, &info);
+                    }
+                    m
+                }
                 Err(e) => format!("not joined: {e}"),
             };
             world.resource_mut::<ConsoleState>().print(msg);
@@ -343,7 +350,7 @@ mod tests {
             path: None,
         }];
         match resolve(public::PUBLIC_JOIN_INFO, &fetch, &here) {
-            Outcome::Join(l) => assert!(l.starts_with("ocw://203.0.113.7?cert=")),
+            Outcome::Join(i) => assert!(i.link.starts_with("ocw://203.0.113.7?cert=")),
             _ => panic!("expected a join"),
         }
         match resolve(public::PUBLIC_JOIN_INFO, &fetch, &[]) {

@@ -191,6 +191,32 @@ pub(crate) async fn sleep(ms: i32) {
     let _ = JsFuture::from(p).await;
 }
 
+/// GET `url` as text, not from the cache (a rejoin's join info, spec 6.2
+/// *Rejoin*: the server's certificate may be new after a restart).
+pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let init = RequestInit::new();
+    init.set_method("GET");
+    // Past any cache (the server sends no-store; a query is the simplest
+    // way without a CORS preflight).
+    let sep = if url.contains('?') { '&' } else { '?' };
+    let fresh = format!("{url}{sep}t={}", js_sys::Date::now() as u64);
+    let req = Request::new_with_str_and_init(&fresh, &init).map_err(js)?;
+    let resp: Response = JsFuture::from(window.fetch_with_request(&req))
+        .await
+        .map_err(|e| format!("join info {url}: {}", js(e)))?
+        .dyn_into()
+        .map_err(js)?;
+    if !resp.ok() {
+        return Err(format!("join info {url}: HTTP {}", resp.status()));
+    }
+    JsFuture::from(resp.text().map_err(js)?)
+        .await
+        .map_err(|e| format!("join info {url}: {}", js(e)))?
+        .as_string()
+        .ok_or_else(|| format!("join info {url}: no text"))
+}
+
 /// `fetch()` with `Range: bytes=a-b`.
 pub struct BrowserFetch;
 

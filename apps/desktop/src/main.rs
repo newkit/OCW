@@ -28,7 +28,9 @@ mod known_devices;
 mod logfile;
 mod menu;
 mod monitor;
+mod netcheck;
 mod photos;
+mod reconnect;
 mod recording;
 mod restart;
 mod ride;
@@ -126,6 +128,13 @@ pub struct Args {
     /// fetched and its world checked first.
     #[arg(long, value_name = "LINK", conflicts_with_all = ["server", "capture"])]
     pub join: Option<String>,
+    /// Check a server without joining and exit (spec 6.2 *Connection
+    /// check*): its join info, the UDP/QUIC and WebTransport handshakes,
+    /// the voice server. HOST: a host (its https://HOST/join.json), a join
+    /// info URL or a join link; without it the public server (or --join's
+    /// link). Exit code 0 when everything answered.
+    #[arg(long, value_name = "HOST", num_args = 0..=1, default_missing_value = "")]
+    pub check_server: Option<String>,
     /// SHA-256 fingerprint of the server's certificate (ocw-server prints
     /// it at start); the connection is refused if it does not match.
     #[arg(long, value_name = "SHA256", requires = "server")]
@@ -451,6 +460,14 @@ fn main() -> AppExit {
     if args.install_udev_rule {
         std::process::exit(ant_access::cli(args.replace_udev_rule));
     }
+    if let Some(host) = &args.check_server {
+        // Without HOST: --join's link, else the public server.
+        let host = match (host.as_str(), args.join.as_deref()) {
+            ("", Some(j)) if j != "public" => j.to_owned(),
+            _ => host.clone(),
+        };
+        std::process::exit(netcheck::cli(&host, ocw_client::public::PUBLIC_JOIN_INFO));
+    }
     // ocw.toml (spec 3.2.4; the old files migrated into it once) with the
     // settings and the local riders (spec 3.2.1): before anything reads
     // the options they fill in.
@@ -516,6 +533,16 @@ fn main() -> AppExit {
         // macOS app bundle: log to ~/Library/Logs/OCW (no terminal).
         .set(bevy::log::LogPlugin {
             fmt_layer: logfile::fmt_layer,
+            // LiveKit's own chatter (its engine, signalling and WebRTC)
+            // only from warnings on: our "voice: …" lines say what the
+            // voice connection does, the "game server: …" lines the game's
+            // (the user could not tell them apart, 2026-11-29). RUST_LOG
+            // still overrides it.
+            filter: format!(
+                "{},{}",
+                bevy::log::DEFAULT_FILTER,
+                logfile::VOICE_LIBS_FILTER
+            ),
             ..default()
         })
         .set(WindowPlugin {

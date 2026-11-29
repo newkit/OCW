@@ -376,6 +376,12 @@ impl VoiceController {
             url: g.url.clone(),
             token: g.token.clone(),
         });
+        // Which connection this is, in the log (the game server's lines say
+        // "game server:"; the user could not tell them apart, 2026-11-29).
+        self.messages.push(format!(
+            "voice: connecting to {} (LiveKit, room {}) …",
+            g.url, g.room
+        ));
         self.phase = Phase::Connecting;
     }
 
@@ -872,18 +878,22 @@ impl VoiceController {
                 if self.phase == Phase::Connecting {
                     self.phase = Phase::Connected;
                     self.retry.succeeded();
-                    self.messages.push(format!("voice: connected to {room}"));
+                    self.messages
+                        .push(format!("voice: connected to {room} (LiveKit)"));
                     self.cue(Cue::Joined);
                 }
             }
             BackendEvent::Reconnecting => {
                 if self.phase == Phase::Connected {
                     self.phase = Phase::Reconnecting;
+                    self.messages
+                        .push("voice: connection lost, LiveKit is reconnecting …".into());
                 }
             }
             BackendEvent::Reconnected => {
                 if self.phase == Phase::Reconnecting {
                     self.phase = Phase::Connected;
+                    self.messages.push("voice: reconnected (LiveKit)".into());
                 }
             }
             BackendEvent::Disconnected { reason } => {

@@ -33,8 +33,11 @@ use crate::{ConnectionId, GameServer};
 /// Messages waiting for one client. Snapshots beyond this are dropped; a
 /// client this far behind on reliable messages is disconnected.
 const OUTBOUND_QUEUE: usize = 256;
-/// A client must open its stream (and say Hello) within this time.
-const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
+/// A client must open its stream (and say Hello) within this time: as
+/// long as the clients wait for the `Welcome` (`ocw_client::join::
+/// CONNECT_TIMEOUT_S`), so a slow cold start over the internet is not
+/// cut off by one side only.
+const STREAM_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Which endpoint a client came through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -160,6 +163,9 @@ pub struct EndpointCounters {
     pub messages_in: u64,
     /// Of those, datagrams.
     pub datagrams_in: u64,
+    /// Connection checks (`net check`, spec 6.2 *Connection check*):
+    /// handshakes that closed without a hello, not in `connections`.
+    pub checks: u64,
 }
 
 /// The WebTransport endpoint (spec §14 Phase 10 B3).
@@ -430,10 +436,32 @@ impl NetServer {
                     for reply in replies {
                         deliver(peer, reply);
                     }
+                    // A rejoin took over a lost connection's rider (spec
+                    // 6.2 *Rejoin*): that connection goes at once instead
+                    // of after its idle timeout.
+                    for old in game.take_replaced() {
+                        if let Some(p) = self.peers.values().find(|p| p.id == old) {
+                            tracing::info!(remote = %p.conn.remote_address(), ?old, "closing the connection a rejoin replaced");
+                            p.conn.close(close_code::NORMAL, b"replaced by a rejoin");
+                        }
+                    }
                 }
                 NetEvent::Closed { token, reason } => {
                     if let Some(peer) = self.peers.remove(&token) {
-                        tracing::info!(remote = %peer.conn.remote_address(), transport = peer.conn.transport().name(), %reason, "client disconnected");
+                        // A connection check (`net check`): not a client.
+                        let check = reason
+                            .contains(std::str::from_utf8(super::CHECK_REASON).expect("ascii"));
+                        if check {
+                            let c = match peer.conn.transport() {
+                                Transport::Quic => &mut self.quic_counters,
+                                Transport::WebTransport => &mut self.web_counters,
+                            };
+                            c.connections = c.connections.saturating_sub(1);
+                            c.checks += 1;
+                            tracing::info!(remote = %peer.conn.remote_address(), transport = peer.conn.transport().name(), "connection check (no join)");
+                        } else {
+                            tracing::info!(remote = %peer.conn.remote_address(), transport = peer.conn.transport().name(), %reason, "client disconnected");
+                        }
                         game.disconnect(peer.id);
                     }
                 }

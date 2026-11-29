@@ -141,6 +141,29 @@ impl RideRecorder {
         });
     }
 
+    /// The shared ride's connection was lost (`lost`) or is back at game
+    /// time `game_s` (spec 6.2 *Rejoin*): a FIT marker, so the gap shows
+    /// in the file (the records go on: the rider rode on offline). Ignored
+    /// before the first record.
+    pub fn mark_connection(&mut self, lost: bool, game_s: f64) {
+        if self.start_unix_s.is_none() {
+            return;
+        }
+        self.markers.push(Marker {
+            elapsed_s: (game_s - self.start_game_s).max(0.0),
+            kind: if lost {
+                MarkerKind::ConnectionLost
+            } else {
+                MarkerKind::Reconnected
+            },
+        });
+    }
+
+    /// The markers so far (god mode, crashes, connection gaps).
+    pub fn markers(&self) -> &[Marker] {
+        &self.markers
+    }
+
     /// Starts a new FIT lap at game time `game_s` (a workout step, an
     /// event's start or finish, an event lap). Ignored before the first
     /// record: the ride starts a lap anyway.

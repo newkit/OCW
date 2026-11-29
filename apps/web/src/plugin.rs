@@ -17,7 +17,7 @@ use ocw_render::menu::ride_input;
 use ocw_sky::Zone;
 
 use crate::devices::Bluetooth;
-use crate::session::{RemoteOptions, SessionConfig, Transport, WebSession};
+use crate::session::{SessionConfig, Transport, WebSession};
 
 /// The ride session (server, client, trainer) as a Bevy resource.
 #[derive(Resource)]
@@ -35,8 +35,9 @@ pub struct Place(pub Zone);
 #[derive(Resource)]
 pub struct MakeTransport(pub TransportFactory);
 
-/// Makes a transport for a remote server's options.
-pub type TransportFactory = Box<dyn Fn(&RemoteOptions) -> Box<dyn Transport> + Send + Sync>;
+/// Makes a transport for a remote server's options (shared with the
+/// session: a rejoin opens new ones, spec 6.2 *Rejoin*).
+pub type TransportFactory = crate::session::MakeLink;
 
 impl MakeTransport {
     /// The transport for the config's server, if it has one.
@@ -118,7 +119,7 @@ impl Plugin for WebSessionPlugin {
             local: self.config.remote.is_none(),
         })
         .configure_sets(Update, ViewUpdated.in_set(ocw_ui::RideViewSet));
-        app.add_systems(PreUpdate, frame.run_if(riding))
+        app.add_systems(PreUpdate, (arm_rejoin, frame).chain().run_if(riding))
             .add_systems(Last, (flush, publish_stats).run_if(riding))
             .add_systems(FixedUpdate, predict.run_if(resource_exists::<Session>))
             .add_systems(
@@ -173,6 +174,29 @@ fn dev_from_server(session: Option<Res<Session>>, console: Option<ResMut<Console
     }
 }
 
+/// Gives a remote session what its rejoin needs (spec 6.2 *Rejoin*): the
+/// transport maker and, in the browser, the join info fetch.
+fn arm_rejoin(mut session: ResMut<Session>, make: Option<Res<MakeTransport>>) {
+    let s = &mut session.0;
+    if !s.is_remote() || s.rejoin.make.is_some() {
+        return;
+    }
+    let Some(make) = make else {
+        return;
+    };
+    s.rejoin.make = Some(make.0.clone());
+    #[cfg(target_arch = "wasm32")]
+    {
+        s.rejoin.fetch = Some(std::sync::Arc::new(|url: &str, slot| {
+            let url = url.to_owned();
+            wasm_bindgen_futures::spawn_local(async move {
+                let got = crate::browser::fetch_text(&url).await;
+                *slot.lock().expect("not poisoned") = Some(got);
+            });
+        }));
+    }
+}
+
 /// The frame's time into the session; the server's notices to the console.
 fn frame(
     time: Res<Time>,
@@ -204,9 +228,16 @@ fn frame(
             }
             Notice::Rejected(reason) => {
                 error!(%reason, "server rejected us");
-                console.print(format!("server rejected connection: {reason}"));
+                console.print(format!("game server: refused: {reason}"));
             }
-            Notice::CommandResult(text) => console.print(text),
+            Notice::CommandResult(text) => {
+                // The rejoin's lines also go to the page's log (the
+                // browser tests read them; spec 6.2 *Rejoin*).
+                if text.starts_with("game server: ") {
+                    info!("{text}");
+                }
+                console.print(text)
+            }
             Notice::God { message, .. } => console.print(message),
             Notice::Voice(_) | Notice::WorldChange(_) => {}
         }
@@ -577,8 +608,67 @@ fn workout_list() -> String {
         .join("\n")
 }
 
+/// `net check` lines that came since the last frame, to the console.
+fn net_check_lines(mut console: ResMut<ConsoleState>) {
+    let lines = std::mem::take(&mut *crate::netcheck::LINES.lock().expect("not poisoned"));
+    for l in lines {
+        console.print(l);
+    }
+}
+
+/// `net check [URL]` (spec 6.2 *Connection check*): the browser's checks.
+fn net_check(world: &mut World, arg: &str) -> Result<String, String> {
+    let default = world
+        .get_resource::<Session>()
+        .and_then(|s| s.0.rejoin.info.as_ref().map(|(u, _)| u.clone()))
+        .unwrap_or_else(|| ocw_client::public::PUBLIC_JOIN_INFO.to_owned());
+    let url = crate::netcheck::info_url(arg, Some(&default)).ok_or("net check: no server")?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::netcheck::start(url);
+        Ok("net check: checking (at most 10 s) …".into())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Err(format!("net check {url}: only in the browser"))
+    }
+}
+
 fn register_commands(app: &mut App) {
+    app.add_systems(Update, net_check_lines);
     app.console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("net.check")
+            .about("Check the game and voice servers without joining (join info, WebTransport, voice): HOST or a join info URL; default the public server")
+            .arg(Arg::new("host")),
+        |world, m| {
+            let h = m.get_one::<String>("host").cloned().unwrap_or_default();
+            net_check(world, &h)
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("net")
+            .about("Network: `net check [HOST]` checks a server without joining")
+            .arg(Arg::new("what").required(true).value_parser(["check"]))
+            .arg(Arg::new("host")),
+        |world, m| {
+            let h = m.get_one::<String>("host").cloned().unwrap_or_default();
+            net_check(world, &h)
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("net.reconnect")
+            .about("The rejoin after a lost connection: status (default), stop (ride on alone, offline) or now (try at once)")
+            .arg(Arg::new("what").value_parser(["status", "stop", "now"])),
+        |world, m| {
+            let what = m.get_one::<String>("what").map_or("status", String::as_str);
+            let what = what.to_owned();
+            session_mut(world)?.reconnect_command(&what)
+        },
+    ))
+    .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("world.info")
             .about("Show the streamed world: loading, tiles, memory, storage"),
@@ -830,6 +920,7 @@ fn register_commands(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::RemoteOptions;
     use ocw_render::console::ConsoleCorePlugin;
 
     /// The glue without a window or GPU: the session runs from Bevy's
@@ -1042,7 +1133,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
             .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
             .insert_resource(RideView::new(ocw_world::Route::test_hills()))
-            .insert_resource(MakeTransport(Box::new(move |_| {
+            .insert_resource(MakeTransport(std::sync::Arc::new(move |_| {
                 let mut t = FakeTransport::new(g.clone(), FakeNet::Normal);
                 // Up after the first frames: "Connecting" shows first.
                 t.connect_after_s = 0.2;

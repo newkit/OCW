@@ -20,7 +20,7 @@ use ocw_protocol::v1::server_message::Msg as S;
 use ocw_protocol::{client_message, decode_client, decode_server, encode};
 
 /// Seconds to wait for the server's `Welcome`.
-pub const CONNECT_TIMEOUT_S: f64 = 10.0;
+pub const CONNECT_TIMEOUT_S: f64 = 20.0;
 /// Servers in the recent list.
 pub const MAX_RECENT: usize = 5;
 
@@ -89,7 +89,7 @@ impl JoinFailure {
         match self {
             Self::Invalid(e) => e.clone(),
             Self::Timeout => format!(
-                "no answer from the server within {CONNECT_TIMEOUT_S:.0} s (is it running, is UDP open on the way?)"
+                "no answer from the server within {CONNECT_TIMEOUT_S:.0} s (is it running? UDP may be blocked on your network)"
             ),
             Self::Certificate(e) => format!(
                 "the server's certificate does not match the link's fingerprint ({e}); ask its host for the current link"
@@ -172,9 +172,7 @@ impl JoinFlow {
         now_s: f64,
     ) -> Result<JoinLink, JoinFailure> {
         if self.busy() {
-            return Err(JoinFailure::Invalid(
-                "a join is already in progress (cancel it first)".into(),
-            ));
+            return Err(JoinFailure::Invalid(self.busy_message()));
         }
         let parsed = JoinLink::parse(link)
             .and_then(|l| l.with_fingerprint(fingerprint))
@@ -195,6 +193,22 @@ impl JoinFlow {
                 };
                 Err(why)
             }
+        }
+    }
+
+    /// What a second join is told while one is under way.
+    pub fn busy_message(&self) -> String {
+        match &self.state {
+            JoinState::Loading { link, course } => format!(
+                "game server: joined {}, loading its {} – wait, or join.cancel",
+                link.server_spec(),
+                course.describe()
+            ),
+            _ => format!(
+                "game server: still trying to join {} – wait, or join.cancel",
+                self.link()
+                    .map_or_else(|| "the server".into(), JoinLink::server_spec)
+            ),
         }
     }
 

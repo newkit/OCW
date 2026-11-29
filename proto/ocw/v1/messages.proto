@@ -575,6 +575,14 @@ message Hello {
   // server's public statistics count it among the bots (spec 11.5 *Status
   // page*), nothing else changes. Absent: a person.
   optional bool bot = 11;
+  // Rejoining after a lost connection (spec 6.2 *Rejoin*): the
+  // Welcome.rejoin_token of this rider's last connection to this server.
+  // While that connection is still open on the server (a network drop the
+  // server has not noticed yet: up to its idle timeout), the server hands
+  // its rider – id, place, speed, ride totals – to this connection and
+  // closes the old one (Welcome.resumed); an unknown or expired token is a
+  // normal join. Absent: a new join.
+  optional string rejoin_token = 12;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1354,6 +1362,14 @@ message Welcome {
   // from it and the world clock, so riders who show them see the same
   // ones in the same places.
   fixed64 air_seed = 25;
+  // The token this connection's rider can rejoin with (Hello.rejoin_token,
+  // spec 6.2 *Rejoin*): random, known only to this client. Older servers
+  // leave it empty (a rejoin is then always a new join).
+  string rejoin_token = 26;
+  // The hello's rejoin_token was this server's: the rider rides on where
+  // the server had it (same rider id, place and totals). False: a new
+  // rider at the server's start.
+  bool resumed = 27;
 }
 
 enum ClockMode {
