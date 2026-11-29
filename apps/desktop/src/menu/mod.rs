@@ -390,7 +390,6 @@ mod tests {
                 open: true,
                 title: def.title.into(),
                 status: match page {
-                    Page::Top => "250 W   32.4 km/h   Trainer: virtual (SIM)".into(),
                     Page::Sub(p) if p.is_weather_page() => (0..18)
                         .map(|f| crate::weather::status(p, &weather, f))
                         .max_by_key(|s| s.len())
@@ -693,7 +692,23 @@ mod tests {
         assert!(client(&mut app).0.stats().samples_out > n0);
         let status = app.world().resource::<RideView>().status.clone();
         assert!(status.contains("trainer SIM"), "{status}");
-        assert!(view(&app).status.contains("km/h"), "{:?}", view(&app));
+    }
+
+    #[test]
+    fn the_top_page_has_no_status_line() {
+        // User, 2026-11-29: the ride status (power, speed, trainer,
+        // autodrive, brake) is on the HUD, not over the menu's items.
+        let mut app = app();
+        tap(&mut app, KeyCode::Escape);
+        for _ in 0..5 {
+            app.update();
+        }
+        let v = view(&app);
+        assert!(v.open);
+        assert_eq!(v.title, "Open Cycling World");
+        assert!(v.status.is_empty(), "{:?}", v.status);
+        // The ride status itself is still there (the HUD shows it).
+        assert!(!app.world().resource::<RideView>().status.is_empty());
     }
 
     #[test]
