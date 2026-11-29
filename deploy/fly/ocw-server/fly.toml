@@ -22,13 +22,15 @@ kill_timeout = "10s"
   # voice echo test. No bots for now (the user, 2026-11-29: "remove the bots
   # for now"; with 10 bots, image main-d081862c ran out of memory after
   # 2.5 h). Was: "--bots 10 --echo-bot".
-  # Liechtenstein, free ride. Tenerife (/data/worlds/tenerife/tenerife.ocwpkg,
-  # route "Puerto de la Cruz - Teide") ran out of memory at start even with
-  # 2 GB (2026-11-29); it goes to the self-hosted deploy server instead.
+  # Liechtenstein on the route Vaduz – Malbun (the user, 2026-11-29: "a ride
+  # in lichtenstein that goes through the mountains"). Tenerife
+  # (/data/worlds/tenerife/tenerife.ocwpkg, route "Puerto de la Cruz - Teide")
+  # ran out of memory at start even with 2 GB; it goes to the self-hosted
+  # deploy server instead.
   OCW_WORLD = "/data/worlds/pilot/liechtenstein.ocwpkg"
   # A route of the world package by its exact name (spaces allowed); empty or
   # unset: free ride. Default: unset.
-  OCW_ROUTE = ""
+  OCW_ROUTE = "Vaduz - Malbun"
   OCW_SERVER_ARGS = "--bots 0 --echo-bot"
 
 # World packages, the server's TLS identity, the voice server's logs.
