@@ -37,10 +37,10 @@ pub enum Page {
     /// … the body: base body, shape (any; weight and height propose one,
     /// *Match my weight*).
     CharacterBody,
-    /// … face and age: the appearance age, skin, *Grey hair with age* (off),
-    /// glasses.
+    /// … face and age: the face shape (4N Q35), the appearance age, skin,
+    /// eye colour, glasses.
     CharacterFace,
-    /// … hair: style and colour.
+    /// … hair: style, colour and *Grey hair with age* (off).
     CharacterHair,
     /// … facial hair: moustache, beard, their colour.
     CharacterFacialHair,

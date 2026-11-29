@@ -108,6 +108,7 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             hair_rgb: Some(c.hair_colour.0),
             glasses: Some(u32::from(c.glasses)),
             eye_colour: (c.eyes != 0).then_some(u32::from(c.eyes)),
+            face_shape: (c.face != 0).then_some(u32::from(c.face)),
             body_type: Some(c.base.wire()),
             appearance_age: Some(c.age.wire()),
             moustache: Some(u32::from(c.moustache)),
@@ -196,12 +197,9 @@ pub fn character(l: &v1::RiderLook) -> ocw_core::Character {
             }
             _ => d.skin,
         },
-        // The face's shape: an older app's face was its facial hair.
-        face: if new_app {
-            small(l.face, d.face)
-        } else {
-            d.face
-        },
+        // The face's shape (4N Q35): its own field; `face` (8) is the W4
+        // face of the facial hair in every app's look.
+        face: small(l.face_shape, d.face),
         hair: small(l.hair, d.hair),
         hair_colour: l.hair_rgb.map_or(d.hair_colour, ocw_core::Rgb::from_wire),
         greying: l.greying.unwrap_or(d.greying),
@@ -2119,6 +2117,7 @@ mod tests {
                 shape: BodyShape::Obese,
                 age: Age::Seventies,
                 skin: 11,
+                face: 4,
                 hair: 20,
                 hair_colour: Rgb(0xFFFFFF),
                 greying: false,
@@ -2198,6 +2197,7 @@ mod tests {
         huge.body_shape = Some(u32::MAX);
         huge.body_build = Some(u32::MAX);
         huge.face = Some(u32::MAX);
+        huge.face_shape = Some(u32::MAX);
         for c in [
             &mut huge.kit_second_rgb,
             &mut huge.kit_third_rgb,
@@ -2726,5 +2726,66 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(character(&odd).eyes, 0);
+    }
+
+    /// The face's shape (4N Q35 (b)) crosses the wire in `face_shape`
+    /// (36): Classic is not sent; every shape round-trips with every
+    /// facial hair, whose W4 face in `face` (8) an older app still reads;
+    /// a look without the field (an older app, or this app before the
+    /// shapes – whose `face` holds the facial hair) is Classic; a number
+    /// past the list reads as Classic; the biggest look stays within the
+    /// server's 128 bytes.
+    #[test]
+    fn the_face_shape_round_trips_and_older_looks_are_classic() {
+        use ocw_core::character::{BEARDS, FACES, MOUSTACHES};
+        for face in 0..FACES.len() as u8 {
+            for (moustache, beard) in [(0, 0), (0, 4), (1, 0), (0, 1), (5, 7)] {
+                let c = ocw_core::Character {
+                    face,
+                    moustache,
+                    beard,
+                    ..Default::default()
+                };
+                let look = ocw_core::RiderLook {
+                    character: c,
+                    ..Default::default()
+                };
+                let wire: v1::RiderLook = look.into();
+                assert_eq!(wire.face_shape, (face != 0).then_some(u32::from(face)));
+                assert_eq!(wire.face, Some(u32::from(c.legacy_face())));
+                assert_eq!(
+                    character(&wire),
+                    c.validated(),
+                    "{face} {moustache} {beard}"
+                );
+                assert!(moustache < MOUSTACHES.len() as u8 && beard < BEARDS.len() as u8);
+                // What the app before the shapes reads: the facial hair
+                // from the new fields, the shape not at all (Classic).
+                let before = v1::RiderLook {
+                    face_shape: None,
+                    ..wire
+                };
+                let b = character(&before);
+                assert_eq!((b.face, b.moustache, b.beard), (0, moustache, beard));
+            }
+        }
+        // The look of the app before the shapes: `face` was the W4 face of
+        // its beard (1) – never a shape.
+        let bearded = v1::RiderLook {
+            face: Some(1),
+            beard: Some(4),
+            moustache: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(character(&bearded).face, 0);
+        let odd = v1::RiderLook {
+            face_shape: Some(77),
+            ..Default::default()
+        };
+        assert_eq!(character(&odd).face, 0);
+        // The decoded bytes of an older app (no field 36) decode.
+        let old_bytes = prost::Message::encode_to_vec(&bearded);
+        let back = <v1::RiderLook as prost::Message>::decode(old_bytes.as_slice()).unwrap();
+        assert_eq!(back.face_shape, None);
     }
 }

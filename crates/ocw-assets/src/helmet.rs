@@ -930,19 +930,15 @@ mod tests {
             .collect();
         items.sort_unstable();
         items.dedup();
-        items.extend(opt::MOUSTACHE);
-        items.extend(opt::BEARD);
-        items.extend(opt::FACE_LINES);
-        items.extend([
-            rider::FACE,
-            rider::LIPS,
-            rider::LIP_LOWER,
-            opt::FACE_JAW,
-            opt::GLASSES_SPORT,
-            opt::GLASSES_ROUND,
-            CAP,
-            HEAD,
-        ]);
+        // Every face shape's (4N Q35 (b)).
+        for f in rider::all_face_nodes() {
+            items.extend(f.moustaches);
+            items.extend(f.beards);
+            items.extend(f.lines);
+            items.extend(f.lids);
+            items.extend([f.features, f.lips, f.lip_lower, f.jaw]);
+        }
+        items.extend([opt::GLASSES_SPORT, opt::GLASSES_ROUND, CAP, HEAD]);
         let mut clips = Vec::new();
         for h in Helmet::ALL {
             let shell = shell(h);
@@ -977,11 +973,19 @@ mod tests {
     /// the skin under the chin – every corner 0.3 – 15 mm out of it – in
     /// front of the throat; and the straps from the splitters to it follow
     /// the skin: every vertex of their lower part 0.5 – 14 mm out of it (along the grid's rays, which meet the skin at a slant under the jaw).
+    /// On every face shape (4N Q35 (b): none stands out of the Classic
+    /// face the straps are fitted to).
     #[test]
     fn the_buckle_sits_under_the_chin() {
+        for k in 0..crate::faces::SHAPES {
+            buckle_under_the_chin(k);
+        }
+    }
+
+    fn buckle_under_the_chin(k: usize) {
         let m = rider::build(Detail::High);
         let skull = rider::skull_centre();
-        let f = crate::faces::Face::get();
+        let f = crate::faces::Face::of(k);
         assert!(skull.distance(f.skull()) < 1e-6);
         for h in Helmet::ALL {
             let pts: Vec<Vec3> = node_tris(&m, h.node(), Some(DETAIL))
@@ -1003,7 +1007,7 @@ mod tests {
                 let over = f.over(*p);
                 assert!(
                     (0.0003..0.015).contains(&over),
-                    "{h:?}: buckle {over} at {}",
+                    "{h:?} on face {k}: buckle {over} at {}",
                     *p - skull
                 );
             }
@@ -1020,7 +1024,7 @@ mod tests {
                 let over = f.over(*p);
                 assert!(
                     (0.0005..0.014).contains(&over),
-                    "{h:?}: strap {over} at {}",
+                    "{h:?} on face {k}: strap {over} at {}",
                     *p - skull
                 );
             }
@@ -1037,15 +1041,21 @@ mod tests {
         for h in Helmet::ALL {
             let straps = node_tris(&m, h.node(), Some(DETAIL));
             assert!(!straps.is_empty(), "{h:?}");
-            for item in opt::MOUSTACHE.iter().chain(&opt::BEARD).chain(&[
-                rider::FACE,
-                rider::LIPS,
-                rider::LIP_LOWER,
-                // The jaw (in the face since the bug of 2026-11-25), the
-                // older riders' softer jaw and the head itself.
-                opt::FACE_JAW,
-                HEAD,
-            ]) {
+            // Every face shape's (4N Q35 (b)): the facial hair, the face
+            // (with the jaw since the bug of 2026-11-25), the lips, the
+            // older riders' softer jaw; and the head itself.
+            let items: Vec<&str> = rider::all_face_nodes()
+                .flat_map(|f| {
+                    f.moustaches.into_iter().chain(f.beards).chain([
+                        f.features,
+                        f.lips,
+                        f.lip_lower,
+                        f.jaw,
+                    ])
+                })
+                .chain([HEAD])
+                .collect();
+            for item in &items {
                 let skull = rider::skull_centre();
                 let hits: Vec<Vec3> = node_tris(&m, item, None)
                     .iter()
@@ -1068,15 +1078,31 @@ mod tests {
 
     /// The glasses sit on the face (2026-11-17, the face of 4N): no edge
     /// of the eyes, brows, ears, lips or chin goes through a lens, frame
-    /// or temple, nor one of the glasses through them.
+    /// or temple, nor one of the glasses through them – on every face
+    /// shape (4N Q35 (b)), with the blink lids (Q33 (b)) open and closed.
     #[test]
     fn the_glasses_clear_the_face() {
-        let m = rider::build(Detail::High);
-        let mut face = node_tris(&m, rider::FACE, None);
+        let mut m = rider::build(Detail::High);
+        for k in 0..crate::faces::SHAPES as u8 {
+            let f = rider::face_nodes(k);
+            for closed in [0.0, 0.5, 1.0] {
+                for lid in f.lids {
+                    let i = m.node(lid).unwrap();
+                    m.nodes[i].rotation = rider::blink_lid_rotation(closed);
+                }
+                glasses_clear(&m, f);
+            }
+        }
+    }
+
+    fn glasses_clear(m: &Model, f: &rider::FaceNodes) {
+        let mut face = node_tris(m, f.features, None);
         assert!(!face.is_empty());
-        // The lips (Q24) in their own nodes.
-        face.extend(node_tris(&m, rider::LIPS, None));
-        face.extend(node_tris(&m, rider::LIP_LOWER, None));
+        // The lips (Q24) in their own nodes, the blink lids (Q33).
+        face.extend(node_tris(m, f.lips, None));
+        face.extend(node_tris(m, f.lip_lower, None));
+        face.extend(node_tris(m, f.lids[0], None));
+        face.extend(node_tris(m, f.lids[1], None));
         let edges = |t: &[[Vec3; 3]]| -> Vec<(Vec3, Vec3)> {
             t.iter()
                 .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
@@ -1084,7 +1110,7 @@ mod tests {
         };
         let mut clips = Vec::new();
         for g in [opt::GLASSES_SPORT, opt::GLASSES_ROUND] {
-            let glasses = node_tris(&m, g, None);
+            let glasses = node_tris(m, g, None);
             let hits = edges(&face)
                 .iter()
                 .filter(|(a, b)| {
@@ -1102,7 +1128,7 @@ mod tests {
                     })
                     .count();
             if hits > 0 {
-                clips.push(format!("{g} x face: {hits} edges"));
+                clips.push(format!("{g} x {}: {hits} edges", f.features));
             }
         }
         assert!(clips.is_empty(), "{clips:#?}");

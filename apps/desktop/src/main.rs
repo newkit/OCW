@@ -568,6 +568,16 @@ fn main() -> AppExit {
             frozen: args.screenshot.is_some() || args.capture.is_some(),
             headset_hz: vr_start.headset_hz(),
         })
+        // A screenshot never catches a half-closed eye by accident (spec 14
+        // Phase 4 Q33 (b)): the eyes stay open unless `blink` asks for a
+        // blink; videos (--capture) blink as scheduled.
+        .insert_resource(ocw_render::riders::BlinkControl(
+            if args.screenshot.is_some() {
+                ocw_assets::blink::Control::Open
+            } else {
+                ocw_assets::blink::Control::Auto
+            },
+        ))
         .add_systems(Startup, || info!("Open Cycling World {}", build_id()))
         .add_plugins(OcwRenderPlugins)
         .add_plugins(settings::SettingsPlugin)

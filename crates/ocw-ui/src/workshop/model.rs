@@ -225,6 +225,7 @@ impl Workshop {
                         | C::HairColour
                         | C::Moustache
                         | C::Beard
+                        | C::Face
                         | C::Age
                         | C::Glasses
                         | C::Skin
@@ -1268,6 +1269,7 @@ pub(crate) mod tests {
                         | picker::CharSlot::HairColour
                         | picker::CharSlot::Moustache
                         | picker::CharSlot::Beard
+                        | picker::CharSlot::Face
                         | picker::CharSlot::Age
                         | picker::CharSlot::Skin
                 )
@@ -1285,6 +1287,7 @@ pub(crate) mod tests {
                             | picker::CharSlot::HairColour
                             | picker::CharSlot::Moustache
                             | picker::CharSlot::Beard
+                            | picker::CharSlot::Face
                             | picker::CharSlot::Age
                             | picker::CharSlot::Skin
                     )

@@ -28,6 +28,7 @@
 
 pub mod anim;
 pub mod bikes;
+pub mod blink;
 pub mod check;
 pub mod clothing;
 pub mod computer;
