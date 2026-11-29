@@ -1,6 +1,6 @@
 //! Ride → Join → *Public server* on the desktop (spec 11.5 *The public
 //! server as the default*, 3.2.1 *Join*): the server every app offers
-//! first, for now the one on Fly.io (`ocw_client::public`).
+//! first, the deploy server since spec 11.6 Q1 (b) (`ocw_client::public`).
 //!
 //! `join public` (the page's first row, the start choice, `--join public`)
 //! fetches the server's join info in the background (10 s, at most 64 kB),

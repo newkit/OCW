@@ -37,7 +37,7 @@
 #
 # A remote server (spec 11.5 *Join info*, 2026-11-26): OCW_KIOSK_SERVER=remote
 # joins the server whose join info OCW_KIOSK_REMOTE names (default
-# https://ocw-server.fly.dev/join.json, the Fly.io server). At every (re)start
+# https://ocw.newk.it:44433/join.json, the deploy server; spec 11.6 Q1). At every (re)start
 # of the app the kiosk fetches it (curl, OCW_KIOSK_REMOTE_TIMEOUT_S, 10 s),
 # takes its desktop join link (`join`: ocw://IPV4?cert=…&world=ID@VERSION over
 # QUIC; servers without it: the WebTransport URL with the current certificate
@@ -55,7 +55,7 @@
 # mode (OCW_KIOSK_SERVER=1: its own game server with bots, or the app alone),
 # and checks the join info again every OCW_KIOSK_REMOTE_RETRY_S (60 s); once
 # the server can be joined it switches back. Voice: the server's grants name
-# its voice URL (wss://ocw-server.fly.dev); nothing to set here.
+# its voice URL (wss://ocw.newk.it:44433); nothing to set here.
 #
 # Settings file: OCW_KIOSK_DIR/kiosk.env (installed by scripts/deploy-test.sh
 # from scripts/kiosk.env) and OCW_KIOSK_DIR/kiosk-local.env (machine-local,
@@ -150,7 +150,7 @@ mode() {
 server_wanted() { case "$(mode)" in off | remote) return 1 ;; join) return 0 ;; esac; [ -x "$server_bin" ]; }
 
 # --- Joining a remote server (OCW_KIOSK_SERVER=remote) ----------------------
-remote_url=${OCW_KIOSK_REMOTE:-https://ocw-server.fly.dev/join.json}
+remote_url=${OCW_KIOSK_REMOTE:-https://ocw.newk.it:44433/join.json}
 remote_timeout=${OCW_KIOSK_REMOTE_TIMEOUT_S:-10}
 remote_tries=${OCW_KIOSK_REMOTE_TRIES:-3}
 remote_delay=${OCW_KIOSK_REMOTE_DELAY_S:-5}

@@ -1185,7 +1185,7 @@ mod tests {
         })));
         let log = run(&mut app, "join public");
         assert!(
-            log.contains("finding the public server (ocw-server.fly.dev)"),
+            log.contains("finding the public server (ocw.newk.it)"),
             "{log}"
         );
         assert!(update_until(&mut app, |w| matches!(

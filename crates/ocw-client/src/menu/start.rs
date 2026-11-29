@@ -1,5 +1,5 @@
 //! The desktop app's start choice (spec 3.2.4 Q3, Q5): *Ride on the
-//! public server* (spec 11.5: for now ocw-server.fly.dev; `net.public_server
+//! public server* (spec 11.5, 11.6 Q1: the deploy server ocw.newk.it; `net.public_server
 //! off` hides it), *Connect to a server* (Ride → Join: an address field and
 //! the recent servers) or *Ride locally* (the local server, the local rider
 //! of `ocw.toml`, Training mode – still the default: a solo ride never goes
@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "Ride on the public server (ocw-server.fly.dev)",
+                "Ride on the public server (ocw.newk.it)",
                 "Connect to a server",
                 "Ride locally as Bea Climber (Training mode)"
             ]

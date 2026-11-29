@@ -121,8 +121,8 @@ pub struct Args {
     /// `ocw://HOST[:PORT]?cert=SHA256&world=…&route=…`, as ocw-server and
     /// Ride -> Host a ride print it): the app starts alone and switches to
     /// the server's ride once its world is loaded (Ride -> Join).
-    /// `--join public`: the public server (spec 11.5; for now
-    /// ocw-server.fly.dev, setting net.public_server): its join info is
+    /// `--join public`: the public server (spec 11.5, 11.6 Q1;
+    /// the deploy server ocw.newk.it, setting net.public_server): its join info is
     /// fetched and its world checked first.
     #[arg(long, value_name = "LINK", conflicts_with_all = ["server", "capture"])]
     pub join: Option<String>,

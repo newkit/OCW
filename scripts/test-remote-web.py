@@ -3,7 +3,7 @@
 scripts/test-remote-server.sh):
 
     scripts/test-remote-web.py --query 'server=https://IPV4:47801&cert-hash=…'
-        [--world liechtenstein] [--seconds 55] [--name Dora] [--out DIR] [--https]
+        [--world europe/spain/tenerife] [--seconds 55] [--name Dora] [--out DIR] [--https]
 
 Serves target/web/ (`make web`, the world from target/web/worlds/, `make
 web-worlds` of the same package the server rides) on localhost and opens
@@ -22,9 +22,12 @@ Exits 0 when it joined, rode, connected to voice and saw others there.
 
 rides together as the public preview does (spec 11.5 *Join info*): the
 site's own config.json names the server's join info (web-preview-site.py
-PUBLIC_SERVER), the page opens with ?together=1 only and fetches the
-server's WebTransport URL, certificate hashes and world itself. A preview
-site trusts only the preview's signing root (no trust-root=).
+PUBLIC_SERVER: the deploy server's https://ocw.newk.it:44433/join.json since
+spec 11.6 Q1 (b)), the page opens with ?together=1 only and fetches the
+server's WebTransport URL, certificate hashes and world itself. A
+config.json without a `server` key takes the page's built-in public server
+(the same URL). A preview site trusts only the preview's signing root (no
+trust-root=).
 
     scripts/test-remote-web.py --together --url https://newkit.github.io/OCW/ [--name Ada]
 
@@ -57,6 +60,19 @@ def module(name, file):
 
 
 wa = module("test_web_audio", "test-web-audio.py")
+# The public server's world (web-preview-site.py PUBLIC_SERVER): the default
+# of --world, the package a local site must hold to ride there.
+PUBLIC_SERVER = module("web_preview_site", "web-preview-site.py").PUBLIC_SERVER
+
+
+def together_config_ok(cfg):
+    """Whether a site's config.json lets ?together=1 ride: a join info URL
+    in `server`, or no `server` key (the page's built-in public server);
+    `""` turns riding together off."""
+    if "server" not in cfg or cfg["server"] is None:
+        return True
+    return isinstance(cfg["server"], str) and cfg["server"].startswith("https://") \
+        and cfg["server"].endswith(".json")
 
 
 def spki(cert):
@@ -77,7 +93,8 @@ def main():
     p.add_argument("--query", default=None, help="the server's page options (server=…&cert-hash=…)")
     p.add_argument("--together", action="store_true",
                    help="?together=1: the page fetches the join info its config.json names")
-    p.add_argument("--world", default="liechtenstein")
+    p.add_argument("--world", default=PUBLIC_SERVER["world"],
+                   help="the world of --query (default: the public server's, %(default)s)")
     p.add_argument("--dir", default="target/web")
     p.add_argument("--url", default=None,
                    help="with --together: the live page (e.g. https://newkit.github.io/OCW/) instead of --dir")
@@ -106,8 +123,8 @@ def main():
         sys.exit("--query or --together")
     if a.together and not a.url:
         cfg = json.load(open(os.path.join(a.dir, "config.json")))
-        if not str(cfg.get("server", "")).endswith(".json"):
-            sys.exit(f"{a.dir}/config.json names no join info (server): build the site with web-preview-site.py")
+        if not together_config_ok(cfg):
+            sys.exit(f"{a.dir}/config.json turns the join info off (server): build the site with web-preview-site.py")
     # A preview site trusts only the preview's root; a dev build the test key.
     root_file = "target/web-keys/root.hex"
     root = open(root_file).read().strip() if os.path.isfile(root_file) and not a.together else ""

@@ -1,4 +1,10 @@
 # syntax=docker/dockerfile:1.7
+# RETIRED (spec 11.6 Q1 (b), 2026-11-29): the public server moved to the deploy
+# server (https://ocw.newk.it:44433/join.json, deploy/server/). The Fly app is
+# to be deleted after the user confirms; until then these files stay as they
+# were (do not deploy from them), and the Fly server can still be joined
+# explicitly (net.public_server https://ocw-server.fly.dev/join.json).
+#
 # The game server with its bundled voice server for Fly.io (README "Hosting
 # the server on Fly.io", spec 11.5). Built from the repository root:
 #

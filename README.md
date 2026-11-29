@@ -2,10 +2,12 @@
 
 **Try it in your browser: <https://newkit.github.io/OCW/>** – ride solo on the
 test routes or in the worlds, or **ride together with everyone on the public
-server** on Fly.io (Liechtenstein, with voice chat and 10 bots; who is riding:
-<https://ocw-server.fly.dev/>), with virtual power or a smart
+server** (Tenerife, Puerto de la Cruz – Teide, with voice chat; who is riding:
+<https://ocw.newk.it:44433/>), with virtual power or a smart
 trainer over Bluetooth in Chrome or Edge. It is a development build (spec 14
-Phase 10 B8a, 11.5 *Join info*); sign-in comes with the hosted version.
+Phase 10 B8a, 11.5 *Join info*); sign-in comes with the hosted version. The
+public server runs on the project's own deploy server (spec 11.6); before
+2026-11-29 it was on Fly.io.
 
 A cross-platform indoor cycling simulation in Rust: real bicycle hardware, real
 routes from OpenStreetMap, rendered locally with Bevy, with server-authoritative
@@ -1087,15 +1089,16 @@ the hosted version"). `credits.html` has the attribution, the licences and
 the privacy note.
 
 **Riding together on the public server** (spec 11.5 *Join info*): the start
-page's first ride, *Ride together: Liechtenstein (public server)*, joins the
-game server on Fly.io ([Hosting the server on Fly.io](#hosting-the-server-on-flyio))
+page's first ride, *Ride together: Tenerife (public server)*, joins the
+public game server – the deploy server (spec 11.6; before 2026-11-29 the one
+on Fly.io, [Hosting the server on Fly.io](#hosting-the-server-on-flyio)) –
 with everyone who is on it, with voice chat. The page opens `?together=1`
-and, before the app starts, fetches `https://ocw-server.fly.dev/join.json`
+and, before the app starts, fetches `https://ocw.newk.it:44433/join.json`
 (named by `config.json`'s `server`): the server's WebTransport address, its
 current certificate hash (and the next one a day before a renewal) and its
 world. The app then rides as from a join link (`server=`, `cert-hash=`,
 `world=` in the address; a reload fetches them again). Voice goes over
-`wss://ocw-server.fly.dev` (`config.json`'s `voice`); every ride starts with
+`wss://ocw.newk.it:44433` (`config.json`'s `voice`); every ride starts with
 your voice off, M turns it on. Without sign-in every rider has the default
 look; others see the name of the Riders page. The ride is offered only when
 the server's world is among the preview's worlds (the same package file).
@@ -1984,13 +1987,13 @@ a headset session (`--screenshot`) is the left eye; `--vr-look-down 45` (or
 **At the start: a server or local** (spec 3.2.4). When the desktop app starts
 without an option that already decides (`--server`, `--world`, a screenshot,
 the kiosk, …), the menu asks **Ride on the public server
-(ocw-server.fly.dev)**, **Connect to a server** or **Ride locally**, every
+(ocw.newk.it)**, **Connect to a server** or **Ride locally**, every
 start, with your last choice marked and focused – Enter takes it. Before you
 have chosen anything, *Ride locally* is marked: a solo ride stays on your
 computer.
 
-- *Ride on the public server* joins the public server on Fly.io (for now the
-  default server of every app, spec 11.5): see [The public server](#the-public-server-the-default-for-now).
+- *Ride on the public server* joins the public server, the deploy server (the
+  default server of every app, spec 11.5, 11.6 Q1): see [The public server](#the-public-server-the-default).
 - *Connect to a server* opens Ride → Join: type or paste the server's address
   (`ocw://HOST:PORT?cert=…`, or `HOST` on this machine) or pick one of the
   recent servers (kept in `ocw.toml [servers]`).
@@ -3903,18 +3906,21 @@ ocw-desktop --server 127.0.0.1 --insecure-dev     # server on the same machine o
 - The server runs until Ctrl+C (or SIGTERM), then closes all connections
   ("server shutting down"); `--seconds S` stops it earlier.
 
-### The public server: the default, for now
+### The public server: the default
 
-Every app offers the public server on Fly.io first (spec 11.5 *The public
-server as the default*; [Hosting the server on Fly.io](#hosting-the-server-on-flyio)).
-Its address is one constant, `ocw_client::public::PUBLIC_JOIN_INFO` =
-`https://ocw-server.fly.dev/join.json` (voice: `PUBLIC_VOICE` =
-`wss://ocw-server.fly.dev`); it will change when the server moves or a list of
-public servers comes.
+Every app offers the public server first (spec 11.5 *The public server as the
+default*). Since 2026-11-29 it is the project's own deploy server (spec 11.6
+Q1 (b), `deploy/server/`), riding Tenerife (Puerto de la Cruz – Teide); before,
+it was the one on Fly.io ([Hosting the server on Fly.io](#hosting-the-server-on-flyio),
+retired). Its address is one constant, `ocw_client::public::PUBLIC_JOIN_INFO` =
+`https://ocw.newk.it:44433/join.json` (voice: `PUBLIC_VOICE` =
+`wss://ocw.newk.it:44433`; HTTPS and voice share the external port 44433, the
+game is on UDP 47800 – QUIC – and 47801 – WebTransport); it changes when the
+server moves or a list of public servers comes.
 
 | App | Where the public server is the default |
 |---|---|
-| Desktop | Ride → Join's first row **Public server (ocw-server.fly.dev)**, the start choice's first row, `ocw-desktop --join public`, `join public` / `join.public` in the console. *Ride locally* stays the start's default. |
+| Desktop | Ride → Join's first row **Public server (ocw.newk.it)**, the start choice's first row, `ocw-desktop --join public`, `join public` / `join.public` in the console. *Ride locally* stays the start's default. |
 | Browser | `?together=1` (the preview's *Ride together*) fetches `config.json`'s `server`; a page whose `config.json` names no `server` (or has none) takes the public server. `"server": ""` turns it off. |
 | Kiosks | `OCW_KIOSK_REMOTE` (Linux and Windows) defaults to it. |
 | `ocw-bot` | No default: `--server` is required. Bots are test riders for your own servers, and the public server rides a world's road graph, which bots cannot ride. |
@@ -3922,7 +3928,7 @@ public servers comes.
 **Joining from the desktop.** *Public server* fetches the join info (10 s),
 looks for the server's world among your installed packages (by its SHA-256,
 else its id and version, like the kiosk), and then joins its link. If the world
-is missing, the page says which one (e.g. `liechtenstein@10`) and how to
+is missing, the page says which one (e.g. `europe/spain/tenerife@18`) and how to
 install it: from the release zips or the browser preview's worlds, World →
 Change world, or `--fetch-world MANIFEST-URL`. If the join info names a
 download (`world_manifest`), the page offers *Download the world and join*.
@@ -3933,7 +3939,8 @@ download (`world_manifest`), the page offers *Download the world and join*.
 ```bash
 set net.public_server off                                   # no public server rows, no `join public`
 set net.public_server https://ride.example.org/join.json   # another server's join info
-set net.public_server default                               # back to ocw-server.fly.dev
+set net.public_server https://ocw-server.fly.dev/join.json # the Fly server, until it is deleted
+set net.public_server default                               # back to the deploy server (ocw.newk.it)
 ```
 
 ### Join links: Ride → Join
@@ -4441,6 +4448,14 @@ ocw-desktop --world europe/spain/tenerife --free-ride
 
 ### Hosting the server on Fly.io
 
+**Previously the public server – retired (spec 11.6 Q1 (b), 2026-11-29).** The
+apps' default is now the deploy server (`https://ocw.newk.it:44433/join.json`,
+[The public server](#the-public-server-the-default)). The Fly app is to be
+deleted after the user confirms; until then it can still be joined explicitly
+(`set net.public_server https://ocw-server.fly.dev/join.json`, or
+`ocw-desktop --join LINK` with its join link), and `deploy/fly/` stays as it
+was. What follows describes the Fly server as it ran.
+
 `deploy/fly/ocw-server/` runs `ocw-server` with its bundled voice server on [Fly.io](https://fly.io) (spec 11.5): one always-on machine in Frankfurt (`fra`), app `ocw-server`. Vercel and other serverless hosts cannot run it: the game needs a long-running process and UDP.
 
 **Deployed (November 2026):** release v4 on one machine in `fra`, dedicated IPv4 `213.188.222.85`, the world Liechtenstein (J9). Join from the desktop with `ocw://213.188.222.85?cert=0ae1fb51a5eacb8fb1beb577b107b5fa5f7b177f89ccd4cae299c8e23a86ff77&world=liechtenstein@10`. Browsers use the `public_query` of `/data/web-info.json`. Voice is on `wss://ocw-server.fly.dev` (and `ws://213.188.222.85:7880`). Outside tests from marge (`scripts/test-remote-server.sh`) passed for these:
@@ -4513,7 +4528,7 @@ ocw-desktop --server IPV4:47800 --server-cert FINGERPRINT --world data/pilot/lie
 
 The WebTransport certificate's hash changes every 11 days (browsers take only short-lived self-signed certificates). The desktop's fingerprint stays the same.
 
-The apps use this server as their default ([The public server](#the-public-server-the-default-for-now)).
+The apps used this server as their default until 2026-11-29 ([The public server](#the-public-server-the-default)).
 
 **Join info for pages** (spec 11.5 *Join info*): pages never have the hash baked in; they fetch it. `ocw-server --join-http 0.0.0.0:8080` (set by `start.sh`) answers `GET /join.json` with the public WebTransport URL, the certificate hashes, the voice URL and the world (no secret; CORS for every origin, not cached), and passes every other request on to LiveKit's signalling port (`--join-upstream`), so Fly's TLS port 443 serves both:
 
@@ -5124,21 +5139,21 @@ The server's log is `~/.local/state/ocw/server.log`. Open UDP 47800 in the machi
 
 #### Kiosk: joining a remote server
 
-**The Linux kiosks join the game server on Fly.io** ([Hosting the server on Fly.io](#hosting-the-server-on-flyio), spec 11.2 *Kiosks joining a remote server*): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw-server.fly.dev/join.json`. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
+**The Linux kiosks join the public game server, the deploy server** ([The public server](#the-public-server-the-default), spec 11.2 *Kiosks joining a remote server*, 11.6 Q1; before 2026-11-29 the Fly.io server): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw.newk.it:44433/join.json`. It rides Tenerife: the kiosk needs that package (`tenerife.ocwpkg`, the same build as the server's – v18) in `/var/tmp/ocw`, which `scripts/deploy-test.sh` installs from `data/tenerife/`. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
 
 At every start of the app the kiosk:
 
 1. fetches the join info (`curl`, 10 s timeout) – no hash is baked in, because the server's certificates change when they are renewed and on a new volume;
 2. takes its desktop join link: `join` (`ocw://IPV4?cert=…&world=liechtenstein@10`, native QUIC on UDP 47800, the server's fixed certificate). A server that does not list `join` yet gets the WebTransport link instead (`https://IPV4:47801?cert-hash=CURRENT&world=…`, which the desktop joins too);
 3. looks for the server's world among the packages in `/var/tmp/ocw` by its SHA-256 (`world_sha256`). Without a hash it uses the manifest's id and version;
-4. starts the app with `--join LINK` on that package, with `--bots 0` and no local `ocw-server`. The riders are the ones on the server (the Fly server runs no bots, only the Echo rider for the voice test: `--bots 0 --echo-bot`). The app gets its other options from `~/.local/state/ocw/remote.args`: `ocw-desktop.args` without the kiosk's own world and route, so leela's Tenerife ride becomes the server's Liechtenstein for as long as it is joined.
+4. starts the app with `--join LINK` on that package, with `--bots 0` and no local `ocw-server`. The riders are the ones on the server (the public server runs no bots, only the Echo rider for the voice test: `--bots 0 --echo-bot`). The app gets its other options from `~/.local/state/ocw/remote.args`: `ocw-desktop.args` without the kiosk's own world and route, so leela's Tenerife ride becomes the server's Liechtenstein for as long as it is joined.
 
-Voice comes from the server: its grants name `wss://ocw-server.fly.dev`, and the kiosk app is built with `voice` (where clang 21 is installed).
+Voice comes from the server: its grants name `wss://ocw.newk.it:44433`, and the kiosk app is built with `voice` (where clang 21 is installed).
 
 **When it cannot join**, the kiosk says why in `kiosk.log`:
 
 - If the join info cannot be fetched (or names no link), the kiosk tries again 3 times, after 5, 10 and 20 s.
-- If a join fails (`join failed: …` in the app log, e.g. a UDP flow Fly lost), the app is restarted with fresh join info, with the same pauses.
+- If a join fails (`join failed: …` in the app log, e.g. a lost UDP flow), the app is restarted with fresh join info, with the same pauses.
 - If the server's world package is not installed here, or differs from the server's, the kiosk does not retry.
 - In all three cases it then **falls back to the local mode**: its own `ocw-server` with bots, as before. While in that mode it checks the join info every 60 s and switches back once it can join.
 - A dropped connection (`Disconnected: …`, e.g. the server restarted or was deployed) restarts the app after 5 s with freshly fetched join info.
@@ -5148,7 +5163,7 @@ I chose to fall back rather than wait without riding: the screen keeps showing a
 | Variable | Effect |
 |---|---|
 | `OCW_KIOSK_SERVER` | `remote`: join the remote server; `1`: the local server (default without `kiosk.env`); `0`, `join` as above |
-| `OCW_KIOSK_REMOTE` | The join info URL (default `https://ocw-server.fly.dev/join.json`) |
+| `OCW_KIOSK_REMOTE` | The join info URL (default `https://ocw.newk.it:44433/join.json`, the deploy server) |
 | `OCW_KIOSK_REMOTE_TIMEOUT_S` | Fetch timeout (10) |
 | `OCW_KIOSK_REMOTE_TRIES` | Attempts in a row before the fallback (3) |
 | `OCW_KIOSK_REMOTE_DELAY_S` | First pause between attempts, doubled each time (5) |
@@ -5168,7 +5183,7 @@ These come from `/var/tmp/ocw/kiosk.env` (replaced by every deploy) and `/var/tm
 /var/tmp/ocw/ocw-kiosk.sh status                 # server mode: remote, the last join link
 ```
 
-**Turning a kiosk on** stays your step: in a terminal on the machine's desktop, run `/var/tmp/ocw/ocw-kiosk.sh install` (autostart and start) or `/var/tmp/ocw/ocw-kiosk.sh run` (this session only). It joins Fly right away.
+**Turning a kiosk on** stays your step: in a terminal on the machine's desktop, run `/var/tmp/ocw/ocw-kiosk.sh install` (autostart and start) or `/var/tmp/ocw/ocw-kiosk.sh run` (this session only). It joins the public server (the deploy server) right away.
 
 **The Windows VR kiosk** has the same mode as an option: `OCW_KIOSK_SERVER=remote` in `%LOCALAPPDATA%\OCW\kiosk\kiosk-local.env` (or the task's environment). The server's package must be in `worlds\`, and `ocw-kiosk.ps1 dry-run` shows the command. Its default stays the app's own local server (Phase 11 Q14 / Q15).
 

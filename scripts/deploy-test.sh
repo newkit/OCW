@@ -23,7 +23,7 @@
 # ocw-desktop.args beside the binary makes the app load the kiosk's world
 # (`--world`, `--route`, see config/README.md).
 # kiosk.env (from scripts/kiosk.env) holds the kiosk's settings: it joins the
-# Fly.io game server (OCW_KIOSK_SERVER=remote, spec 11.5); kiosk-local.env
+# public game server, the deploy server (OCW_KIOSK_SERVER=remote, spec 11.5, 11.6 Q1); kiosk-local.env
 # beside it (never written by a deploy) overrides them on one machine. A
 # deploy never starts a stopped kiosk.
 #
@@ -104,7 +104,7 @@ OCW_REMOTE_DEPLOY=1 scripts/remote.sh "$machine" run "
   fi
   mkdir -p \"\$D\" && chmod 755 \"\$D\"
   put 755 scripts/ocw-kiosk.sh ocw-kiosk.sh
-  # The kiosk's settings (2026-11-26: join the Fly.io server; machine-local
+  # The kiosk's settings (join the public server, the deploy server since 2026-11-29; machine-local
   # changes in kiosk-local.env, kept).
   put 644 scripts/kiosk.env kiosk.env
   [ -f \"\$D/devices.toml\" ] || { [ -f /tmp/ocw/kickr/devices.toml ] && install -m 644 /tmp/ocw/kickr/devices.toml \"\$D/devices.toml\"; } || true

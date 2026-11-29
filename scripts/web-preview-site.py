@@ -58,16 +58,18 @@ TEST_RIDES = [
      "query": "route=loop"},
 ]
 
-# The public server (spec 11.5, README "Hosting the server on Fly.io"):
-# the page fetches its join info at runtime (the WebTransport URL and the
+# The public server (spec 11.5 *Join info*; since 11.6 Q1 (b) the deploy
+# server, its HTTPS on port 44433 – before it the Fly.io server): the page
+# fetches its join info at runtime (the WebTransport URL and the
 # certificate hashes change at renewals and restarts) and joins with
 # ?together=1; voice goes to its voice server over wss://. `world` is the
-# package it rides: the start page's ride needs it among the preview's
-# worlds (the same package file, or the road graphs differ).
+# package it rides (its manifest id, as the preview's worlds name it): the
+# start page's ride needs it among the preview's worlds (the same package
+# file, or the road graphs differ).
 PUBLIC_SERVER = {
-    "join": "https://ocw-server.fly.dev/join.json",
-    "voice": "wss://ocw-server.fly.dev",
-    "world": "liechtenstein",
+    "join": "https://ocw.newk.it:44433/join.json",
+    "voice": "wss://ocw.newk.it:44433",
+    "world": "europe/spain/tenerife",
 }
 
 BUILD_FILES = ("index.html", "ocw_web.js", "ocw_web_bg.wasm", "ocw_web_webgl2.js",
@@ -405,14 +407,13 @@ and compiled to WebAssembly with <code>wasm-bindgen</code> and binaryen's <code>
 <li><b>No tracking:</b> no analytics, no cookies, no advertising, no accounts. The page loads only from
 this site; riding alone it does not call other servers.</li>
 <li><b>Riding together</b> (the rides on the public server): the page connects to OCW's game and voice
-server at <code>ocw-server.fly.dev</code> (hosted by Fly.io in Frankfurt). Everyone on it sees the name you
+server at <code>ocw.newk.it</code> (a server run by the project). Everyone on it sees the name you
 ride with, your rider and where you ride; the server gets your power, cadence and steering to run the
-ride; its log at Fly.io notes when a rider joins and leaves, with the name and IP address. While you ride
+ride; its log notes when a rider joins and leaves, with the name and IP address. While you ride
 there, the name you ride with is also shown to anyone on the server's public status page
-(<a href="https://ocw-server.fly.dev/">ocw-server.fly.dev</a>), with how long and how far you have ridden this
+(<a href="https://ocw.newk.it:44433/">ocw.newk.it</a>), with how long and how far you have ridden this
 time – never your IP address or where you ride. Your voice is off when a ride starts; when you turn it on (M), it
-goes through the voice server to the riders who hear you, and is not recorded
-(<a href="https://fly.io/legal/privacy-policy/">Fly.io's privacy policy</a>).</li>
+goes through the voice server to the riders who hear you, and is not recorded.</li>
 <li><b>Your settings</b> (graphics, audio, controls, the trainer's mode, remembered Bluetooth devices) are kept
 in your browser's <code>localStorage</code> for this site, and never leave your browser.</li>
 <li><b>Worlds</b> are downloaded from this site and cached in your browser's storage (the Origin Private File

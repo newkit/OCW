@@ -1,8 +1,8 @@
-//! The public server (spec 11.5 *The public server as the default*): the
-//! game server on Fly.io that every app offers first **for now** (the
-//! user, 2026-11-27: "insert the url of the fly.io server as default for
-//! all apps for now"). Bevy-free and wasm-safe; no network here – the apps
-//! fetch the join info themselves.
+//! The public server (spec 11.5 *The public server as the default*, 11.6
+//! Q1): the game server every app offers first – since 11.6 Q1 (b) the
+//! deploy server (`ocw.newk.it`, HTTPS on port 44433), before it the one
+//! on Fly.io. Bevy-free and wasm-safe; no network here – the apps fetch
+//! the join info themselves.
 //!
 //! - [`PUBLIC_JOIN_INFO`] / [`PUBLIC_VOICE`]: the one place the address is
 //!   written in the Rust code (the kiosk scripts, the browser page and the
@@ -18,12 +18,17 @@
 
 use std::path::{Path, PathBuf};
 
-/// The public server's join info (spec 11.5 *Join info*).
-pub const PUBLIC_JOIN_INFO: &str = "https://ocw-server.fly.dev/join.json";
-/// The public server's voice (LiveKit over TLS on 443, spec 11.5); the
-/// server's grants name it, so the apps need it only where a page names
-/// its voice server (the browser's `config.json`).
-pub const PUBLIC_VOICE: &str = "wss://ocw-server.fly.dev";
+/// The public server's join info (spec 11.5 *Join info*; the deploy
+/// server of 11.6, its HTTPS on the external port 44433).
+pub const PUBLIC_JOIN_INFO: &str = "https://ocw.newk.it:44433/join.json";
+/// The public server's voice (LiveKit's WebSocket behind the same HTTPS
+/// port, spec 11.6); the server's grants name it, so the apps need it
+/// only where a page names its voice server (the browser's `config.json`).
+pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it:44433";
+/// The public server before 11.6 Q1 (b), on Fly.io: still joinable
+/// explicitly (`net.public_server` set to it, `--join LINK`) until the
+/// Fly app is deleted.
+pub const FLY_JOIN_INFO: &str = "https://ocw-server.fly.dev/join.json";
 /// The setting that changes or clears [`PUBLIC_JOIN_INFO`].
 pub const SETTING: &str = "net.public_server";
 /// The largest join info read (the server's is about 600 bytes).
@@ -60,14 +65,31 @@ fn valid_url(s: &str) -> bool {
     })
 }
 
-/// The server's host for people: `ocw-server.fly.dev`.
+/// The server's host for people: `ocw.newk.it` (the port left out:
+/// `https://ocw.newk.it:44433/join.json` → `ocw.newk.it`; an IPv6
+/// address keeps its brackets).
 pub fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if authority.starts_with('[') {
+        return authority
+            .find(']')
+            .map_or(authority, |end| &authority[..=end]);
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port))
+            if !host.is_empty()
+                && !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            host
+        }
+        _ => authority,
+    }
 }
 
 /// The row of the Join page and the start choice: "Public server
-/// (ocw-server.fly.dev)".
+/// (ocw.newk.it)".
 pub fn label(url: &str) -> String {
     format!("Public server ({})", host_of(url))
 }
@@ -314,12 +336,89 @@ mod tests {
             assert!(resolve(bad).is_err(), "{bad}");
             assert_eq!(resolve_or_default(bad).as_deref(), Some(PUBLIC_JOIN_INFO));
         }
-        assert_eq!(host_of(PUBLIC_JOIN_INFO), "ocw-server.fly.dev");
+        assert_eq!(host_of(PUBLIC_JOIN_INFO), "ocw.newk.it");
+        assert_eq!(label(PUBLIC_JOIN_INFO), "Public server (ocw.newk.it)");
+        assert_eq!(host_of(PUBLIC_VOICE), "ocw.newk.it");
+        // Fly (before 11.6 Q1 (b)) stays joinable by the setting.
         assert_eq!(
-            label(PUBLIC_JOIN_INFO),
-            "Public server (ocw-server.fly.dev)"
+            resolve(FLY_JOIN_INFO).unwrap().as_deref(),
+            Some(FLY_JOIN_INFO)
         );
-        assert_eq!(host_of(PUBLIC_VOICE), "ocw-server.fly.dev");
+        assert_eq!(host_of(FLY_JOIN_INFO), "ocw-server.fly.dev");
+    }
+
+    /// The default is the deploy server (11.6 Q1 (b)): its HTTPS port
+    /// 44433 stays in the URL the apps fetch and in the voice URL; people
+    /// see the host alone.
+    #[test]
+    fn the_default_is_the_deploy_server_on_port_44433() {
+        assert_eq!(PUBLIC_JOIN_INFO, "https://ocw.newk.it:44433/join.json");
+        assert_eq!(PUBLIC_VOICE, "wss://ocw.newk.it:44433");
+        assert!(valid_url(PUBLIC_JOIN_INFO));
+        assert_eq!(
+            resolve("https://ocw.newk.it:44433/join.json")
+                .unwrap()
+                .as_deref(),
+            Some(PUBLIC_JOIN_INFO)
+        );
+        assert_eq!(resolve_or_default("").as_deref(), Some(PUBLIC_JOIN_INFO));
+        for (url, host) in [
+            ("https://ocw.newk.it:44433/join.json", "ocw.newk.it"),
+            ("https://ride.example.org/join.json", "ride.example.org"),
+            ("https://ride.example.org:8443", "ride.example.org"),
+            ("wss://ocw.newk.it:44433", "ocw.newk.it"),
+            ("https://[2001:db8::7]:44433/join.json", "[2001:db8::7]"),
+            ("https://[2001:db8::7]/join.json", "[2001:db8::7]"),
+            ("ocw.newk.it:x", "ocw.newk.it:x"),
+        ] {
+            assert_eq!(host_of(url), host, "{url}");
+        }
+    }
+
+    /// The deploy server's join info as it serves it (2026-11-29: Tenerife,
+    /// a named route with spaces, the full manifest id, voice on 44433).
+    #[test]
+    fn the_deploy_servers_join_info_gives_its_link_world_and_voice() {
+        let json = format!(
+            r#"{{"webtransport": "https://203.0.113.9:47801", "cert_hashes": ["{FP}"],
+                "not_after_unix_s": 1765000000, "voice": "wss://ocw.newk.it:44433",
+                "world": "europe/spain/tenerife", "world_version": 18,
+                "world_sha256": "{SHA}", "route": "Puerto de la Cruz - Teide",
+                "query": "server=https%3A%2F%2F203.0.113.9%3A47801&cert-hash={FP}",
+                "join": "ocw://203.0.113.9?cert={FP}&world=europe/spain/tenerife@18&route=Puerto%20de%20la%20Cruz%20-%20Teide"}}"#
+        );
+        let i = JoinInfo::parse(&json).unwrap();
+        assert_eq!(i.voice.as_deref(), Some(PUBLIC_VOICE));
+        assert_eq!(i.world_spec().as_deref(), Some("europe/spain/tenerife@18"));
+        let link = ocw_protocol::join::JoinLink::parse(&i.link).unwrap();
+        assert_eq!(link.port, 47800, "the game on UDP 47800");
+        assert_eq!(link.route.as_deref(), Some("Puerto de la Cruz - Teide"));
+        // Found by its SHA-256 under either id form.
+        for id in ["europe/spain/tenerife", "tenerife"] {
+            let here = [pkg(id, 18, "/w/tenerife.ocwpkg")];
+            assert_eq!(
+                match_world(&i, &here, &mut |_| Some(SHA.to_string())),
+                WorldMatch::Installed(format!("{id}@18"))
+            );
+        }
+        // Not installed: the "install this world" message.
+        let here = [pkg("liechtenstein", 14, "/w/li.ocwpkg")];
+        let m = match_world(&i, &here, &mut |_| None);
+        let WorldMatch::Missing {
+            why,
+            download: None,
+        } = m
+        else {
+            panic!("{m:?}")
+        };
+        assert_eq!(
+            why,
+            "the public server rides the world europe/spain/tenerife@18, which is not installed here"
+        );
+        assert!(
+            install_hint("europe/spain/tenerife@18")
+                .contains("install the package europe/spain/tenerife@18")
+        );
     }
 
     /// The registry's default is the built-in server; the setting's
@@ -513,5 +612,22 @@ mod tests {
             "index.html's fallback"
         );
         assert!(include_str!("../../../scripts/web-preview-site.py").contains(PUBLIC_VOICE));
+        // No copy names the Fly server as the default any more (11.6 Q1 (b)).
+        for (file, text) in [
+            (
+                "scripts/kiosk.env",
+                include_str!("../../../scripts/kiosk.env"),
+            ),
+            (
+                "scripts/web-preview-site.py",
+                include_str!("../../../scripts/web-preview-site.py"),
+            ),
+            (
+                "apps/web/web/index.html",
+                include_str!("../../../apps/web/web/index.html"),
+            ),
+        ] {
+            assert!(!text.contains("ocw-server.fly.dev"), "{file}");
+        }
     }
 }

@@ -19,14 +19,14 @@
 //!   public page multiplayer (`?server=`) and voice are then off, with the
 //!   note [`HOSTED_NOTE`] (the stage-1 preview on GitHub Pages).
 //!   A `server` ending in `.json` is the public server's **join info**
-//!   (spec 11.5 *Join info*, `https://ocw-server.fly.dev/join.json`):
+//!   (spec 11.5 *Join info*, `https://ocw.newk.it:44433/join.json`):
 //!   index.html fetches it for `?together=1` before the module starts and
 //!   puts the server's current WebTransport URL, certificate hashes and
 //!   world into the query (`server=`, `cert-hash=`, `world=`), which the
 //!   app reads as from a join link ([`PageConfig::join_info`]). A page
 //!   whose configuration has no `server` key takes the built-in public
-//!   server, [`ocw_client::public::PUBLIC_JOIN_INFO`] (for now the one on
-//!   Fly.io, spec 11.5 *The public server as the default*); `""` is none.
+//!   server, [`ocw_client::public::PUBLIC_JOIN_INFO`] (the deploy server,
+//!   spec 11.6 Q1; 11.5 *The public server as the default*); `""` is none.
 //! - `channel` (`dev`, `preview`) and `start` (the start page's rides) are
 //!   the page's own (index.html); the app ignores them and unknown keys.
 //!
@@ -254,11 +254,11 @@ mod tests {
     fn the_public_server_turns_multiplayer_and_voice_on() {
         let c = PageConfig::parse(
             r#"{"channel": "preview", "worlds": "worlds/",
-                "server": "https://ocw-server.fly.dev/join.json",
-                "voice": "wss://ocw-server.fly.dev", "signin": ""}"#,
+                "server": "https://ocw.newk.it:44433/join.json",
+                "voice": "wss://ocw.newk.it:44433", "signin": ""}"#,
         )
         .unwrap();
-        assert_eq!(c.join_info(), Some("https://ocw-server.fly.dev/join.json"));
+        assert_eq!(c.join_info(), Some("https://ocw.newk.it:44433/join.json"));
         assert!(c.multiplayer_off(false).is_none() && c.voice_off(false).is_none());
         assert!(c.signin_off(false).is_some());
         // The query index.html makes from it is the app's usual one.
