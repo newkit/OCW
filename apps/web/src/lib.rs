@@ -174,8 +174,9 @@ pub fn server_url(spec: &str) -> Result<String, String> {
 pub const CANVAS_ID: &str = "#ocw-canvas";
 
 /// The browser app's own keys in the HUD (no restart, video or screen
-/// keys: the browser has its own fullscreen).
-pub const WEB_KEYS: &str = "mouse: camera, C: camera reset | ` or F12: console";
+/// keys: the browser has its own fullscreen; P: the photo key, a download
+/// or the chosen folder, spec 3.2.5).
+pub const WEB_KEYS: &str = "mouse: camera, C: camera reset, P: photo | ` or F12: console";
 
 /// This build's id: version, commit, profile, "web", the GPU API
 /// ([`GPU_API`], B7) and "preview" for the public preview (B8a).
@@ -1646,6 +1647,9 @@ mod tests {
             assert!(!WEB_KEYS.contains(key), "{key}");
         }
         assert!(ocw_render::hud::DESKTOP_KEYS.contains("R: restart"));
+        // The photo key is in both (spec 3.2.5, v7.38).
+        assert!(WEB_KEYS.contains("P: photo"));
+        assert!(ocw_render::hud::DESKTOP_KEYS.contains("P: photo"));
     }
 
     #[test]
