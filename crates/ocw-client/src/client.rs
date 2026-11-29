@@ -861,6 +861,9 @@ impl ClientCore {
                 self.dev_commands = w.dev_commands;
                 self.ride_restart = w.ride_restart;
                 self.restarts.clear();
+                // The own ride has not restarted yet: a restart asked for
+                // before the first snapshot still counts as one.
+                self.restarts.insert(RiderId(w.rider_id), 0);
                 self.restarted = false;
                 self.hearts_credited = w.hearts_credited;
                 self.world_access = Some(ocw_protocol::access_from_wire(w.world_access));
@@ -4396,6 +4399,24 @@ mod tests {
             "{server:?}"
         );
         assert_eq!(h.server.session().restarts(own), 1);
+    }
+
+    /// Regression (the desktop test under load): a restart asked for right
+    /// after the Welcome, before the first snapshot, is still noticed (the
+    /// first snapshot already counts it).
+    #[test]
+    fn a_restart_before_the_first_snapshot_is_noticed() {
+        let mut h = Harness::new(0, false);
+        assert!(h.client.restart_supported());
+        assert_eq!(h.client.stats().snapshots, 0);
+        let msg = h.client.restart_message().unwrap();
+        h.send(&msg);
+        h.ride(0.0, 1.0);
+        assert!(
+            h.notices.iter().any(|n| matches!(n, Notice::Restarted)),
+            "{:?}",
+            h.notices
+        );
     }
 
     /// An older server (no `ride_restart` in the Welcome) cannot restart a
