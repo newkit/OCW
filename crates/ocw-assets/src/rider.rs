@@ -1057,14 +1057,18 @@ pub fn optional() -> Vec<&'static str> {
             POCKET_BAND,
             opt::GLASSES_SPORT,
             opt::GLASSES_ROUND,
-            opt::FACE_JAW,
         ])
         .chain(crate::hair::PIECES.iter().copied())
-        .chain(opt::MOUSTACHE)
-        .chain(opt::BEARD)
+        // Every face shape's face, lines, jaw and facial hair (4N Q35).
+        .chain(all_face_nodes().flat_map(|f| {
+            [f.features, f.jaw]
+                .into_iter()
+                .chain(f.lines)
+                .chain(f.beards)
+                .chain(f.moustaches)
+        }))
         .chain(opt::SHOULDERS)
         .chain(opt::CHEST)
-        .chain(opt::FACE_LINES)
         .chain(opt::HIP_NUMBER)
         .chain(HAIR_BARE.iter().map(|(_, b)| *b))
         .collect();
@@ -1164,20 +1168,23 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
     } else {
         out.extend(hair_nodes(c.hair));
     }
-    // Facial hair (4N N6) and the age's face (N3).
+    // The face's shape (4N Q35 (b)), its facial hair (N6) and the age's
+    // face (N3).
+    let face = face_nodes(c.face);
+    out.push(face.features);
     if c.moustache > 0 {
-        out.extend(opt::MOUSTACHE.get(c.moustache as usize - 1));
+        out.extend(face.moustaches.get(c.moustache as usize - 1));
     }
     if c.beard > 0 {
-        out.extend(opt::BEARD.get(c.beard as usize - 1));
+        out.extend(face.beards.get(c.beard as usize - 1));
     }
     match c.age.face_lines() {
         0 => {}
-        1 => out.push(opt::FACE_LINES[0]),
-        _ => out.push(opt::FACE_LINES[1]),
+        1 => out.push(face.lines[0]),
+        _ => out.push(face.lines[1]),
     }
     if c.age.soft_jaw() {
-        out.push(opt::FACE_JAW);
+        out.push(face.jaw);
     }
     // The base body's shoulders and chest (N2).
     use ocw_core::BaseBody;
@@ -1871,49 +1878,18 @@ fn hair_and_face(m: &mut Model, head: usize, skull: Vec3, detail: Detail) {
             0.15,
         );
     });
-    // The age (4N N3, Q12): lines at the eyes and mouth, deeper from the
-    // 60s with the forehead's; a softer jaw (near model only).
-    let lines = |p: &mut Parts, k: f32| {
-        if !hi {
-            return;
-        }
-        for s in [-1.0f32, 1.0] {
-            for (j, tilt) in [-0.3f32, 0.3].iter().enumerate() {
-                p.slot("skin_line").ellipsoid(
-                    skull + Vec3::new(s * 0.066, 0.012 - 0.008 * (j as f32 - 0.5), -0.054),
-                    Vec3::new(0.0022, 0.0022 * k, 0.012 * k),
-                    Quat::from_rotation_y(s * 0.9) * Quat::from_rotation_x(*tilt * s),
-                    3,
-                    3,
-                );
-            }
-            p.slot("skin_line").ellipsoid(
-                skull + Vec3::new(s * 0.03, -0.042, -0.081),
-                Vec3::new(0.0025 * k, 0.016, 0.0025),
-                Quat::from_rotation_z(-s * 0.3),
-                3,
-                3,
-            );
-        }
-    };
-    opt_node(m, opt::FACE_LINES[0], head, |p| lines(p, 1.0));
-    opt_node(m, opt::FACE_LINES[1], head, |p| {
-        lines(p, 1.5);
-        if hi {
-            // A forehead line.
-            p.slot("skin_line").ellipsoid(
-                skull + Vec3::new(0.0, 0.05 + 0.006f32, -0.088 + 0.006f32 * 0.12),
-                Vec3::new(0.03, 0.0022, 0.004),
-                Quat::from_rotation_x(-0.5),
-                3,
-                4,
-            );
-        }
-    });
-    opt_node(m, opt::FACE_JAW, head, |_| {});
-    // The near model's facial hair, lines and softer jaw lie on the
-    // sculpted face (4N *Faces*, `crate::faces`): the shapes above are
-    // the far model's.
+    // The age's lines and the softer jaw (4N N3, Q12): near model only –
+    // under each face shape's node, on its sculpted face
+    // ([`opt_node_face`]); the far model's nodes are empty.
+    if !hi {
+        opt_node(m, opt::FACE_LINES[0], head, |_| {});
+        opt_node(m, opt::FACE_LINES[1], head, |_| {});
+        opt_node(m, opt::FACE_JAW, head, |_| {});
+    }
+    // The near model's facial hair lies on the sculpted face (4N *Faces*,
+    // `crate::faces`): the shapes above are the far model's. Every face
+    // shape has its own (4N Q35 (b)): Classic's in the nodes above, the
+    // others' in nodes of their own on the head.
     if hi {
         let set = crate::faces::set();
         let mut put = |name: &str, parts: &Parts| {
@@ -1927,30 +1903,132 @@ fn hair_and_face(m: &mut Model, head: usize, skull: Vec3, detail: Detail) {
         for (k, name) in opt::BEARD.iter().enumerate() {
             put(name, &set.beards[k]);
         }
-        for (k, name) in opt::FACE_LINES.iter().enumerate() {
-            put(name, &set.lines[k]);
+        for shape in 1..crate::faces::SHAPES {
+            let (set, names) = (crate::faces::set_of(shape), face_nodes(shape as u8));
+            for (k, name) in names.moustaches.iter().enumerate() {
+                opt_node(m, name, head, |p| *p = set.moustaches[k].clone());
+            }
+            for (k, name) in names.beards.iter().enumerate() {
+                opt_node(m, name, head, |p| *p = set.beards[k].clone());
+            }
         }
-        put(opt::FACE_JAW, &set.soft_jaw);
     }
 }
 
-/// The face's node [`FACE`] on the head (near model only; 4N *Faces*,
-/// `crate::faces`): the sculpted skin with the eyes, lids, brows, ears
-/// and nostrils, and under it the lips – the upper lip and the mouth's
-/// inside in [`LIPS`] at the mouth's centre, the lower lip in its own
-/// node, which the renderer drops while the rider speaks (Phase 4 Q24).
+/// The near model's nodes of face shape `k` (4N Q35 (b); an index into
+/// `ocw_core::character::FACES`): Classic's are the names of before
+/// ([`FACE`], [`LIPS`], [`LIP_LOWER`], [`opt::FACE_LINES`],
+/// [`opt::FACE_JAW`], [`opt::BEARD`], [`opt::MOUSTACHE`]), the others' the
+/// same with `_<id>` after them (`face_features_round`,
+/// `beard_full_round`). The face's node holds its lips, its blink lids
+/// (4N Q33), its lines and its softer jaw; the facial hair hangs from
+/// the head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceNodes {
+    pub features: &'static str,
+    pub lips: &'static str,
+    pub lip_lower: &'static str,
+    /// The blink lids: the left eye's, the right eye's.
+    pub lids: [&'static str; 2],
+    pub lines: [&'static str; 2],
+    pub jaw: &'static str,
+    pub beards: [&'static str; 7],
+    pub moustaches: [&'static str; 5],
+}
+
+/// The Classic face's blink lids (4N Q33 (b)).
+pub const LIDS: [&str; 2] = ["face_lid_l", "face_lid_r"];
+
+/// The nodes of face shape `k` (past the list: Classic's).
+pub fn face_nodes(k: u8) -> &'static FaceNodes {
+    static ALL: std::sync::OnceLock<Vec<FaceNodes>> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        (0..crate::faces::SHAPES)
+            .map(|k| {
+                if k == 0 {
+                    return FaceNodes {
+                        features: FACE,
+                        lips: LIPS,
+                        lip_lower: LIP_LOWER,
+                        lids: LIDS,
+                        lines: opt::FACE_LINES,
+                        jaw: opt::FACE_JAW,
+                        beards: opt::BEARD,
+                        moustaches: opt::MOUSTACHE,
+                    };
+                }
+                let id = crate::faces::CASTS[k].id;
+                let named =
+                    |n: &str| -> &'static str { Box::leak(format!("{n}_{id}").into_boxed_str()) };
+                FaceNodes {
+                    features: named(FACE),
+                    lips: named(LIPS),
+                    lip_lower: named(LIP_LOWER),
+                    lids: LIDS.map(named),
+                    lines: opt::FACE_LINES.map(named),
+                    jaw: named(opt::FACE_JAW),
+                    beards: opt::BEARD.map(named),
+                    moustaches: opt::MOUSTACHE.map(named),
+                }
+            })
+            .collect()
+    });
+    all.get(k as usize).unwrap_or(&all[0])
+}
+
+/// Every face shape's nodes, Classic's first.
+pub fn all_face_nodes() -> impl Iterator<Item = &'static FaceNodes> {
+    (0..crate::faces::SHAPES as u8).map(face_nodes)
+}
+
+/// The face's node [`FACE`] on the head (4N *Faces*, `crate::faces`;
+/// the far model's is empty) and, on the near model, one node per face
+/// shape (4N Q35 (b), [`face_nodes`]; one is shown, [`visible`]): the
+/// sculpted skin with the eyes, lids, brows, ears and nostrils, and under
+/// it the lips – the upper lip and the mouth's inside at the mouth's
+/// centre, the lower lip in its own node, which the renderer drops while
+/// the rider speaks (Phase 4 Q24) –, the blink lids (Q33 (b): turned up
+/// into the head about the eye's centre at rest, [`blink_lid_rotation`];
+/// the renderer turns them down for a blink), the age's lines and the
+/// softer jaw.
 fn opt_node_face(m: &mut Model, head: usize, detail: Detail) {
-    let i = m.add(Node::new(FACE, Some(head), Vec3::ZERO));
     if detail != Detail::High {
+        m.add(Node::new(FACE, Some(head), Vec3::ZERO));
         return;
     }
-    let set = crate::faces::set();
-    set.face.clone().attach(m, i);
-    let local = m.world(i).inverse().transform_point3(crate::faces::mouth());
-    let lips = m.add(Node::new(LIPS, Some(i), local));
-    let lower = m.add(Node::new(self::LIP_LOWER, Some(lips), Vec3::ZERO));
-    set.lips.0.clone().attach(m, lips);
-    set.lips.1.clone().attach(m, lower);
+    for k in 0..crate::faces::SHAPES {
+        let (set, names) = (crate::faces::set_of(k), face_nodes(k as u8));
+        let i = m.add(Node::new(names.features, Some(head), Vec3::ZERO));
+        set.face.clone().attach(m, i);
+        let local = m
+            .world(i)
+            .inverse()
+            .transform_point3(crate::faces::mouth_of(k));
+        let lips = m.add(Node::new(names.lips, Some(i), local));
+        let lower = m.add(Node::new(names.lip_lower, Some(lips), Vec3::ZERO));
+        set.lips.0.clone().attach(m, lips);
+        set.lips.1.clone().attach(m, lower);
+        for side in 0..2 {
+            let at = m
+                .world(i)
+                .inverse()
+                .transform_point3(crate::faces::eye_centre(side));
+            let lid = m.add(Node::new(names.lids[side], Some(i), at));
+            set.lids[side].clone().attach(m, lid);
+            m.nodes[lid].rotation = blink_lid_rotation(0.0);
+        }
+        for (k, name) in names.lines.iter().enumerate() {
+            opt_node(m, name, i, |p| *p = set.lines[k].clone());
+        }
+        opt_node(m, names.jaw, i, |p| *p = set.soft_jaw.clone());
+    }
+}
+
+/// The blink lid's turn in its node for an eye closed by `closed` (0
+/// open: turned up into the head by `crate::faces::LID_OPEN`; 1 closed:
+/// as built) – 4N Q33 (b).
+pub fn blink_lid_rotation(closed: f32) -> Quat {
+    Quat::from_rotation_x(crate::faces::LID_OPEN * (1.0 - closed.clamp(0.0, 1.0)))
 }
 
 /// Builds the rider model.
@@ -2779,7 +2857,14 @@ mod tests {
             .iter()
             .chain(HAIR_BARE.iter().map(|(_, b)| b))
             .map(|n| triangles(&m, &[m.node(n).unwrap()]))
-            .sum();
+            .sum::<usize>()
+            // (The face shapes after Classic, 4N Q35 (b): their faces and
+            // facial hair, each in its own file.)
+            + all_face_nodes()
+                .skip(1)
+                .flat_map(|f| [f.features].into_iter().chain(f.beards).chain(f.moustaches))
+                .map(|n| triangles(&m, &[m.node(n).unwrap()]))
+                .sum::<usize>();
         assert!(
             m.triangles() - hair < 22_500,
             "all variants: {} ({hair} of them hair)",
@@ -2813,7 +2898,23 @@ mod tests {
     fn variants_and_the_visible_nodes_of_a_look() {
         for detail in [Detail::High, Detail::Low] {
             let m = build(detail);
+            // (The face shapes after Classic are the near model's only,
+            // 4N Q35 (b): the far head stays plain.)
+            let near_only: Vec<&str> = all_face_nodes()
+                .skip(1)
+                .flat_map(|f| {
+                    [f.features, f.jaw]
+                        .into_iter()
+                        .chain(f.lines)
+                        .chain(f.beards)
+                        .chain(f.moustaches)
+                })
+                .collect();
             for n in optional() {
+                if detail == Detail::Low && near_only.contains(&n) {
+                    assert!(m.node(n).is_none(), "{n}");
+                    continue;
+                }
                 assert!(m.node(n).is_some(), "{n} ({detail:?})");
             }
         }
@@ -3033,7 +3134,56 @@ mod tests {
         assert_eq!(slots_of(&near, LIP_LOWER), ["lips"]);
         let mouth = Vec3::from(near.world(lips).translation) - skull_centre();
         assert!(mouth.distance(Vec3::from(face::MOUTH)) < 1e-3, "{mouth}");
-        assert!(!optional().contains(&FACE), "always shown");
+        // One face shape shown with every look (4N Q35 (b)): its node,
+        // and under it its lips, its blink lids (Q33 (b)), lines and jaw.
+        for k in 0..ocw_core::character::FACES.len() as u8 {
+            let f = face_nodes(k);
+            assert!(optional().contains(&f.features));
+            let c = ocw_core::Character {
+                face: k,
+                ..Default::default()
+            };
+            let shown = visible(&c, &[]);
+            assert_eq!(
+                all_face_nodes()
+                    .filter(|g| shown.contains(&g.features))
+                    .map(|g| g.features)
+                    .collect::<Vec<_>>(),
+                [f.features]
+            );
+            let i = near.node(f.features).unwrap();
+            assert_eq!(near.nodes[i].parent, near.node(HEAD));
+            assert_eq!(
+                slots_of(&near, f.features),
+                ["eye", "eye_glint", "eye_white", "hair", "iris", "skin"]
+            );
+            for (child, parent) in [
+                (f.lips, f.features),
+                (f.lip_lower, f.lips),
+                (f.lids[0], f.features),
+                (f.lids[1], f.features),
+                (f.lines[0], f.features),
+                (f.lines[1], f.features),
+                (f.jaw, f.features),
+            ] {
+                let n = near.node(child).unwrap_or_else(|| panic!("{child}"));
+                assert_eq!(near.nodes[n].parent, near.node(parent), "{child}");
+            }
+            for lid in f.lids {
+                assert_eq!(slots_of(&near, lid), ["skin"]);
+                let n = near.node(lid).unwrap();
+                assert!(near.nodes[n].rotation.angle_between(Quat::IDENTITY) > 0.5);
+                assert!(!optional().contains(&lid), "with its face");
+            }
+            for name in f.beards.iter().chain(&f.moustaches) {
+                let n = near.node(name).unwrap_or_else(|| panic!("{name}"));
+                assert_eq!(near.nodes[n].parent, near.node(HEAD));
+                assert!(optional().contains(name));
+            }
+            if k > 0 {
+                assert!(far.node(f.features).is_none(), "the far head stays plain");
+            }
+        }
         assert!(base_nodes("helmet").iter().all(|n| *n != FACE));
         let facial: Vec<&str> = opt::BEARD.iter().chain(&opt::MOUSTACHE).copied().collect();
         for name in &facial {
@@ -3061,13 +3211,17 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            for name in [FACE, LIPS, LIP_LOWER, opt::FACE_JAW]
-                .iter()
-                .chain(&facial)
-                .chain(&opt::FACE_LINES)
-            {
-                let n = near.node(name).unwrap();
-                assert_eq!(girth(&near, n, &c), Vec3::ONE, "{name} keeps its size");
+            for f in all_face_nodes() {
+                for name in [f.features, f.lips, f.lip_lower, f.jaw]
+                    .iter()
+                    .chain(&f.lids)
+                    .chain(&f.beards)
+                    .chain(&f.moustaches)
+                    .chain(&f.lines)
+                {
+                    let n = near.node(name).unwrap();
+                    assert_eq!(girth(&near, n, &c), Vec3::ONE, "{name} keeps its size");
+                }
             }
         }
     }
@@ -3225,15 +3379,47 @@ mod tests {
             assert_eq!(v.iter().filter(|n| n.starts_with("shoulders")).count(), 1);
             assert_eq!(v.iter().any(|n| n.starts_with("chest")), b != BaseBody::A);
         }
-        let face = |a: Age| -> Vec<&str> {
-            visible(&Character { age: a, ..c }, &[])
-                .into_iter()
-                .filter(|n| n.starts_with("face_"))
-                .collect()
+        let face = |a: Age, k: u8| -> Vec<&str> {
+            visible(
+                &Character {
+                    age: a,
+                    face: k,
+                    ..c
+                },
+                &[],
+            )
+            .into_iter()
+            .filter(|n| n.starts_with("face_"))
+            .collect()
         };
-        assert!(face(Age::Thirties).is_empty());
-        assert_eq!(face(Age::Forties), [opt::FACE_LINES[0]]);
-        assert_eq!(face(Age::Seventies), [opt::FACE_LINES[1], opt::FACE_JAW]);
+        for k in 0..ocw_core::character::FACES.len() as u8 {
+            let f = face_nodes(k);
+            assert_eq!(face(Age::Thirties, k), [f.features]);
+            assert_eq!(face(Age::Forties, k), [f.features, f.lines[0]]);
+            assert_eq!(face(Age::Seventies, k), [f.features, f.lines[1], f.jaw]);
+            // Each shape's own beard and moustache (Q35 (b)).
+            let v = visible(
+                &Character {
+                    face: k,
+                    beard: 4,
+                    moustache: 2,
+                    ..c
+                },
+                &[],
+            );
+            assert!(
+                v.contains(&f.beards[3]) && v.contains(&f.moustaches[1]),
+                "{k}"
+            );
+            let facial = v
+                .iter()
+                .filter(|n| n.starts_with("beard") || n.starts_with("moustache"))
+                .count();
+            assert_eq!(facial, 2, "{k}: {v:?}");
+        }
+        assert_eq!(face_nodes(3).beards[3], "beard_full_round");
+        assert_eq!(face_nodes(0).beards[3], opt::BEARD[3]);
+        assert_eq!(face_nodes(9), face_nodes(0), "past the list: Classic");
     }
 
     /// The hands' gloves (spec §14 Phase 4, 4N, the hands): every hand

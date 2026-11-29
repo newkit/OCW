@@ -1040,6 +1040,28 @@ fn register_builtin_commands(app: &mut App) {
         },
     ))
     .console_command(ConsoleCommand::new(
+        User,
+        Command::new("blink")
+            .about("The riders' blinks (scenes and tests, spec 14 Phase 4 Q33 (b)): auto (every 3 – 6 s within 6 m), off (eyes open), closed, or a share 0 … 1 held")
+            .arg(Arg::new("mode").required(true).value_parser(|s: &str| {
+                ocw_assets::blink::Control::parse(s)
+                    .ok_or_else(|| format!("{s:?}: auto, off, closed or 0 … 1"))
+            })),
+        |world, m| {
+            let mode = *m
+                .get_one::<ocw_assets::blink::Control>("mode")
+                .expect("required");
+            world.insert_resource(crate::riders::BlinkControl(mode));
+            Ok(match mode {
+                ocw_assets::blink::Control::Auto => "riders blink (within 6 m)".into(),
+                ocw_assets::blink::Control::Open => "riders' eyes stay open".into(),
+                ocw_assets::blink::Control::Held(k) => {
+                    format!("riders' eyes held {:.0} % closed (within 6 m)", k * 100.0)
+                }
+            })
+        },
+    ))
+    .console_command(ConsoleCommand::new(
         Dev,
         Command::new("dev.grip")
             .about("Hold a grip on the road hoods (scenes, spec 14 Phase 4 Q31): draped, handshake, or auto (the schedule)")

@@ -3,11 +3,16 @@
 //! and the base bodies' shoulders and chests are their own files with
 //! their own budgets, so the near rider file has room for real hands.
 //!
-//! - `riders/rider-body.glb`: the rig, the body, the kit, the face, the
-//!   glasses – every look shares it;
+//! - `riders/rider-body.glb`: the rig, the body, the kit, the glasses –
+//!   every look shares it;
+//! - `wear/face-<shape>.glb`: one face shape each (4N Q35 (b): the
+//!   sculpted skin with the eyes, the lips, the blink lids, the age's
+//!   lines and the softer jaw), at the head – a rider wears one, so the
+//!   shapes add nothing to a rider's triangles;
 //! - `wear/hair-<piece>.glb`: one hair piece each (a style is one or two
 //!   pieces, [`crate::rider::hair_nodes`]), at the head;
-//! - `wear/<moustache|beard>-<id>.glb`: the facial hair, at the head;
+//! - `wear/<moustache|beard>-<id>.glb`: the facial hair, at the head
+//!   (fitted to the Classic face; `…-<id>-<shape>.glb` to the others);
 //! - `wear/body-<shoulders|chest>-<a|b|c>.glb`: the base bodies' parts,
 //!   at the torso / the jersey;
 //! - `wear/helmet-<style>.glb`: the four helmets, at the head, near and
@@ -45,6 +50,9 @@ pub const BEARD_BUDGET: usize = 600;
 pub const MOUSTACHE_BUDGET: usize = 150;
 pub const BODY_PART_BUDGET: usize = 600;
 pub const HAND_BUDGET: usize = 700;
+/// A face shape's file (4N Q35): the face, the lips, the blink lids,
+/// both lines and the softer jaw.
+pub const FACE_BUDGET: usize = 2_100;
 
 /// `hair_side_part` → `side-part`, `moustache_classic` → `classic`.
 fn stem(node: &str, prefix: &str) -> String {
@@ -72,6 +80,35 @@ pub fn part_files() -> Vec<PartFile> {
         file: format!("wear/beard-{}.glb", stem(n, "beard_")),
         node: n,
     });
+    // The face shapes (4N Q35 (b)): each face, and the facial hair
+    // fitted to the shapes after Classic.
+    let faces = crate::rider::all_face_nodes()
+        .enumerate()
+        .flat_map(|(k, f)| {
+            let id = crate::faces::CASTS[k].id;
+            let face = std::iter::once(PartFile {
+                file: format!("wear/face-{id}.glb"),
+                node: f.features,
+            });
+            let hair = (k > 0).then(|| {
+                f.moustaches
+                    .iter()
+                    .zip(opt::MOUSTACHE)
+                    .chain(f.beards.iter().zip(opt::BEARD))
+                    .map(move |(n, classic)| {
+                        let (kind, prefix) = if classic.starts_with("beard") {
+                            ("beard", "beard_")
+                        } else {
+                            ("moustache", "moustache_")
+                        };
+                        PartFile {
+                            file: format!("wear/{kind}-{}-{id}.glb", stem(classic, prefix)),
+                            node: n,
+                        }
+                    })
+            });
+            face.chain(hair.into_iter().flatten())
+        });
     let body = opt::SHOULDERS.iter().chain(&opt::CHEST).map(|n| PartFile {
         file: format!("wear/body-{}.glb", n.replace('_', "-")),
         node: n,
@@ -83,6 +120,7 @@ pub fn part_files() -> Vec<PartFile> {
     });
     hair.chain(moustache)
         .chain(beard)
+        .chain(faces)
         .chain(body)
         .chain(hands)
         .collect()
@@ -90,10 +128,13 @@ pub fn part_files() -> Vec<PartFile> {
 
 /// The budget of a part file's node.
 pub fn budget(node: &str) -> usize {
-    if opt::MOUSTACHE.contains(&node) {
+    let faces = || crate::rider::all_face_nodes();
+    if faces().any(|f| f.moustaches.contains(&node)) {
         MOUSTACHE_BUDGET
-    } else if opt::BEARD.contains(&node) {
+    } else if faces().any(|f| f.beards.contains(&node)) {
         BEARD_BUDGET
+    } else if faces().any(|f| f.features == node) {
+        FACE_BUDGET
     } else if HAIR_PIECES.contains(&node) || crate::rider::HAIR_BARE.iter().any(|(_, b)| *b == node)
     {
         HAIR_BUDGET
@@ -365,7 +406,9 @@ mod tests {
         let full = build(Detail::High);
         let base = strip(&full);
         let files = part_files();
-        assert_eq!(files.len(), 20 + 20 + 5 + 7 + 5 + 12);
+        // Hair, bare hair, moustaches, beards, the face shapes with the
+        // facial hair of the four after Classic, bodies, hands.
+        assert_eq!(files.len(), 20 + 20 + 5 + 7 + 5 + 4 * 12 + 5 + 12);
         let mut seen = std::collections::BTreeSet::new();
         for p in &files {
             assert!(seen.insert(p.file.clone()), "{} twice", p.file);
@@ -382,7 +425,17 @@ mod tests {
             );
         }
         assert_eq!(budget("beard_full"), BEARD_BUDGET);
+        assert_eq!(budget("beard_full_round"), BEARD_BUDGET);
         assert_eq!(budget("moustache_pencil"), MOUSTACHE_BUDGET);
+        assert_eq!(budget("moustache_pencil_long"), MOUSTACHE_BUDGET);
+        assert_eq!(budget(crate::rider::FACE), FACE_BUDGET);
+        assert!(files.iter().any(|p| p.file == "wear/face-square.glb"));
+        assert!(
+            files
+                .iter()
+                .any(|p| p.file == "wear/beard-chin-strap-fine.glb")
+        );
+        assert!(files.iter().any(|p| p.file == "wear/beard-full.glb"));
         assert_eq!(budget("hair_afro"), HAIR_BUDGET);
     }
 
@@ -407,6 +460,26 @@ mod tests {
             .unwrap();
         let most = |ns: &[&str]| ns.iter().map(|n| tris(n)).max().unwrap_or(0);
         let body = most(&opt::SHOULDERS) + most(&opt::CHEST);
+        // One face shape is worn (4N Q35 (b): each its own file) with one
+        // of its lines; and the facial hair of any shape.
+        let below = |n: &str| {
+            let i = full.node(n).unwrap_or_else(|| panic!("{n}"));
+            full.nodes[i]
+                .primitives
+                .iter()
+                .map(|p| p.triangles())
+                .sum::<usize>()
+        };
+        let face = crate::rider::all_face_nodes()
+            .map(|f| tris(f.features) - below(f.lines[0]).min(below(f.lines[1])))
+            .max()
+            .unwrap();
+        let moustaches: Vec<&str> = crate::rider::all_face_nodes()
+            .flat_map(|f| f.moustaches)
+            .collect();
+        let beards: Vec<&str> = crate::rider::all_face_nodes()
+            .flat_map(|f| f.beards)
+            .collect();
         // One shape per hand is drawn at a time.
         let hands: usize = (0..2)
             .map(|s| {
@@ -422,17 +495,18 @@ mod tests {
         let helmet = most(&helmet_nodes());
         assert!(helmet > 0);
         let heaviest = base.triangles()
+            + face
             + hair
-            + most(&opt::MOUSTACHE)
-            + most(&opt::BEARD)
+            + most(&moustaches)
+            + most(&beards)
             + body
             + hands
             + helmet;
         println!(
-            "heaviest look {heaviest}: file {}, hair {hair}, moustache {}, beard {}, body {body}, hands {hands}, helmet {helmet}",
+            "heaviest look {heaviest}: file {}, face {face}, hair {hair}, moustache {}, beard {}, body {body}, hands {hands}, helmet {helmet}",
             base.triangles(),
-            most(&opt::MOUSTACHE),
-            most(&opt::BEARD)
+            most(&moustaches),
+            most(&beards)
         );
         assert!(
             heaviest <= crate::manifest::MAX_TRIANGLES_RIDER,

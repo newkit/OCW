@@ -604,7 +604,8 @@ message RiderLook {
   // Index into the 12-step skin-tone palette (older apps; newer ones
   // read `skin_tone`).
   optional uint32 skin = 7;
-  // Face preset: 0 classic, 1 beard, 2 moustache, 3 stubble.
+  // Face preset: 0 classic, 1 beard, 2 moustache, 3 stubble (the W4
+  // face of the facial hair; the face's shape is `face_shape`, 36).
   optional uint32 face = 8;
   // Hair style: 0 short, 1 buzz cut, 2 long, 3 ponytail, 4 bun, 5 bald.
   optional uint32 hair = 9;
@@ -663,6 +664,11 @@ message RiderLook {
   // The skin tone in the 16-step palette (spec §14 Phase 4, 4N, v4.51);
   // `skin` (7) keeps the nearest of the 12-step palette for older apps.
   optional uint32 skin_tone = 35;
+  // The face's shape (spec 14 Phase 4, 4N Q35 (b)): 0 classic, 1 fine,
+  // 2 square, 3 round, 4 long; absent: classic. `face` (8) stays the W4
+  // face of the facial hair for older apps (N12 had planned the shape
+  // there, but it carries the facial hair since v4.47).
+  optional uint32 face_shape = 36;
 }
 
 // Identifies a world package's road graph: its name and a fingerprint of

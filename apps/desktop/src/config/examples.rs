@@ -427,6 +427,20 @@ pub fn hand() -> Vec<Example> {
                     .join(", ")
             ),
         ),
+        ex(
+            C,
+            rider,
+            "face_shape",
+            s(&ch::list_id(&ch::FACES, 0)),
+            format!(
+                "Face shape; default: {}; {}",
+                ch::list_id(&ch::FACES, 0),
+                (0..ch::FACES.len() as u8)
+                    .map(|i| ch::list_id(&ch::FACES, i))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ),
         ex(C, rider, "kit_second", s("#FDD835"), colour("The kit's second colour")),
         ex(C, rider, "kit_third", s("#1E1E22"), colour("The kit's third colour")),
         ex(

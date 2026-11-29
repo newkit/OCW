@@ -81,7 +81,23 @@ pub fn command() -> Command {
                 }),
         )
         .arg(index_arg("skin", SKIN_TONES.len()))
-        .arg(index_arg("face", ch::FACES.len()))
+        .arg(
+            Arg::new("face")
+                .long("face")
+                .value_name("SHAPE")
+                .value_parser(|s: &str| {
+                    // 1-based numbers, as the other index options, or the
+                    // shape's id (4N Q35).
+                    match s.trim().parse::<u8>() {
+                        Ok(n) if (1..=ch::FACES.len() as u8).contains(&n) => Ok(n - 1),
+                        Ok(_) => Err(format!("1 … {}", ch::FACES.len())),
+                        Err(_) => ch::list_parse(&ch::FACES, s).ok_or_else(|| {
+                            format!("no face shape {s:?}: classic, fine, square, round or long")
+                        }),
+                    }
+                })
+                .help("Face shape: classic, fine, square, round or long (or 1 … 5)"),
+        )
         .arg(
             Arg::new("hair")
                 .long("hair")
@@ -168,8 +184,8 @@ pub fn apply(
     if let Some(v) = idx("skin") {
         c.skin = v;
     }
-    if let Some(v) = idx("face") {
-        c.face = v;
+    if let Some(v) = m.get_one::<u8>("face") {
+        c.face = *v;
     }
     if let Some(v) = m.get_one::<u8>("hair") {
         c.hair = *v;

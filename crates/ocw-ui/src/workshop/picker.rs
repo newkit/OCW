@@ -146,6 +146,7 @@ pub enum Kind {
 pub enum Free {
     Base(BaseBody),
     Shape(BodyShape),
+    Face(u8),
     Age(Age),
     Skin(u8),
     Hair(u8),
@@ -161,6 +162,7 @@ impl Free {
         match self {
             Self::Base(b) => format!("character --body {}", b.id()),
             Self::Shape(s) => format!("character --shape {}", s.id()),
+            Self::Face(i) => format!("character --face {}", ch::list_id(&ch::FACES, i)),
             Self::Age(a) => format!("character --age {}", a.id()),
             Self::Skin(i) => format!("character --skin {}", i + 1),
             Self::Hair(i) => format!("character --hair {}", ch::hair_id(i)),
@@ -176,6 +178,7 @@ impl Free {
         match self {
             Self::Base(base) => Character { base, ..c },
             Self::Shape(shape) => Character { shape, ..c },
+            Self::Face(i) => Character { face: i, ..c },
             Self::Age(age) => Character { age, ..c },
             Self::Skin(i) => Character { skin: i, ..c },
             Self::Hair(i) => Character { hair: i, ..c },
@@ -194,6 +197,7 @@ impl Free {
         match self {
             Self::Base(b) => format!("{} – {}", b.name(), b.about()),
             Self::Shape(s) => s.name().to_string(),
+            Self::Face(i) => format!("Face: {}", ch::FACES[i as usize]),
             Self::Age(a) => format!("Age: {}", a.id()),
             Self::Skin(i) => format!("Skin tone {} of {}", i + 1, SKIN_TONES.len()),
             Self::Hair(i) => HAIR_STYLES[i as usize].to_string(),
@@ -215,6 +219,8 @@ pub enum CharSlot {
     Body,
     /// The seven shapes, within the band of the weight (Q6, Q13).
     Shape,
+    /// The face's shape (4N Q35 (b)).
+    Face,
     /// The appearance age (N3).
     Age,
     Skin,
@@ -231,6 +237,7 @@ impl CharSlot {
         match self {
             Self::Body => "Base body",
             Self::Shape => "Body shape",
+            Self::Face => "Face shape",
             Self::Age => "Age",
             Self::Skin => "Skin tone",
             Self::Hair => "Hair",
@@ -248,6 +255,7 @@ impl CharSlot {
         match self {
             Self::Body => BaseBody::ALL.into_iter().map(Free::Base).collect(),
             Self::Shape => BodyShape::ALL.into_iter().map(Free::Shape).collect(),
+            Self::Face => n(ch::FACES.len()).map(Free::Face).collect(),
             Self::Age => Age::ALL.into_iter().map(Free::Age).collect(),
             Self::Skin => n(SKIN_TONES.len()).map(Free::Skin).collect(),
             Self::Hair => n(HAIR_STYLES.len()).map(Free::Hair).collect(),
@@ -264,6 +272,7 @@ impl CharSlot {
         match self {
             Self::Body => Free::Base(c.base),
             Self::Shape => Free::Shape(c.shape),
+            Self::Face => Free::Face(c.face),
             Self::Age => Free::Age(c.age),
             Self::Skin => Free::Skin(c.skin),
             Self::Hair => Free::Hair(c.hair),
@@ -287,7 +296,7 @@ pub enum MirrorSlot {
 }
 
 impl MirrorSlot {
-    pub const ALL: [MirrorSlot; 19] = [
+    pub const ALL: [MirrorSlot; 20] = [
         MirrorSlot::Kit(Slot::Helmet),
         MirrorSlot::Kit(Slot::Cap),
         MirrorSlot::Char(CharSlot::Glasses),
@@ -295,6 +304,7 @@ impl MirrorSlot {
         MirrorSlot::Char(CharSlot::HairColour),
         MirrorSlot::Char(CharSlot::Moustache),
         MirrorSlot::Char(CharSlot::Beard),
+        MirrorSlot::Char(CharSlot::Face),
         MirrorSlot::Char(CharSlot::Age),
         MirrorSlot::Kit(Slot::Jersey),
         MirrorSlot::Design(DesignPage::Jersey),
@@ -355,6 +365,7 @@ impl MirrorSlot {
                 | CharSlot::HairColour
                 | CharSlot::Moustache
                 | CharSlot::Beard
+                | CharSlot::Face
                 | CharSlot::Age,
             ) => Region::Head,
             Self::Kit(Slot::Jersey)

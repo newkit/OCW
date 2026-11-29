@@ -8,7 +8,7 @@
 //! Q5). Looks only, never physics.
 
 use ocw_core::character::{
-    self as ch, Age, BEARDS, GLASSES, HAIR_PALETTE, HAIR_STYLES, MOUSTACHES, SKIN_TONES,
+    self as ch, Age, BEARDS, FACES, GLASSES, HAIR_PALETTE, HAIR_STYLES, MOUSTACHES, SKIN_TONES,
 };
 use ocw_core::{BaseBody, BodyShape, Rgb};
 
@@ -117,7 +117,8 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     "Face and age",
                     Page::CharacterFace,
                     format!(
-                        "{}, skin {} of {}",
+                        "{}, {}, skin {} of {}",
+                        FACES[c.face as usize].to_lowercase(),
                         c.age.id(),
                         c.skin + 1,
                         SKIN_TONES.len()
@@ -171,6 +172,14 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
         Page::CharacterFace => {
             let age_at = Age::ALL.iter().position(|a| *a == c.age).unwrap_or(1);
             vec![
+                // The face's shape (4N Q35 (b)): Confirm opens its tiles.
+                stepper(
+                    "Shape",
+                    FACES[c.face as usize].into(),
+                    c.face as usize,
+                    FACES.len(),
+                    |i| format!("--face {}", ch::list_id(&FACES, i as u8)),
+                ),
                 stepper("Age", c.age.id().into(), age_at, Age::ALL.len(), |i| {
                     format!("--age {}", Age::ALL[i].id())
                 }),
@@ -181,17 +190,6 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     SKIN_TONES.len(),
                     |i| format!("--skin {}", i + 1),
                 ),
-                Row {
-                    label: "Grey hair with age".into(),
-                    value: Some(if c.greying { "on" } else { "off" }.into()),
-                    left: None,
-                    right: None,
-                    confirm: Some(Activate::Command(line(if c.greying {
-                        "--greying off"
-                    } else {
-                        "--greying on"
-                    }))),
-                },
                 stepper(
                     "Eye colour",
                     ocw_core::character::EYES[c.eyes as usize].into(),
@@ -231,6 +229,19 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     left: Some(line(&colour(colour_at.map_or(n - 1, |i| (i + n - 1) % n)))),
                     right: Some(line(&colour(colour_at.map_or(0, |i| (i + 1) % n)))),
                     confirm: None,
+                },
+                // (On the face page until the face shapes took its place
+                // there, 4N Q35: the side panel holds six rows.)
+                Row {
+                    label: "Grey hair with age".into(),
+                    value: Some(if c.greying { "on" } else { "off" }.into()),
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::Command(line(if c.greying {
+                        "--greying off"
+                    } else {
+                        "--greying on"
+                    }))),
                 },
             ]
         }
@@ -288,6 +299,7 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
 pub enum Attr {
     Base,
     Shape,
+    FaceShape,
     Age,
     Skin,
     Glasses,
@@ -299,9 +311,10 @@ pub enum Attr {
 }
 
 impl Attr {
-    pub const ALL: [Attr; 10] = [
+    pub const ALL: [Attr; 11] = [
         Attr::Base,
         Attr::Shape,
+        Attr::FaceShape,
         Attr::Age,
         Attr::Skin,
         Attr::Glasses,
@@ -317,6 +330,7 @@ impl Attr {
         match self {
             Attr::Base => "Base body",
             Attr::Shape => "Shape",
+            Attr::FaceShape => "Shape",
             Attr::Age => "Age",
             Attr::Skin => "Skin tone",
             Attr::Glasses => "Glasses",
@@ -333,6 +347,7 @@ impl Attr {
         match self {
             Attr::Base => "Base body",
             Attr::Shape => "Body shape",
+            Attr::FaceShape => "Face shape",
             Attr::Age => "Age",
             Attr::Skin => "Skin tone",
             Attr::Glasses => "Glasses",
@@ -348,7 +363,7 @@ impl Attr {
     pub fn page(self) -> Page {
         match self {
             Attr::Base | Attr::Shape => Page::CharacterBody,
-            Attr::Age | Attr::Skin | Attr::Glasses => Page::CharacterFace,
+            Attr::FaceShape | Attr::Age | Attr::Skin | Attr::Glasses => Page::CharacterFace,
             Attr::HairStyle | Attr::HairColour => Page::CharacterHair,
             Attr::Moustache | Attr::Beard | Attr::FacialColour => Page::CharacterFacialHair,
         }
@@ -421,6 +436,16 @@ pub fn tiles(attr: Attr, rider: &Rider) -> Vec<Tile> {
                     None,
                     format!("--shape {}", s.id()),
                     C { shape: s, ..c },
+                )
+            })
+            .collect(),
+        Attr::FaceShape => (0..FACES.len() as u8)
+            .map(|i| {
+                tile(
+                    FACES[i as usize].into(),
+                    None,
+                    format!("--face {}", ch::list_id(&FACES, i)),
+                    C { face: i, ..c },
                 )
             })
             .collect(),
@@ -553,7 +578,9 @@ pub fn thumb_shot(attr: Attr) -> Option<ocw_render::thumbs::RiderShot> {
     match attr {
         Attr::Base | Attr::Shape => Some(RiderShot::Body),
         Attr::Glasses => Some(RiderShot::FaceFront),
-        Attr::Age | Attr::HairStyle | Attr::Moustache | Attr::Beard => Some(RiderShot::Face),
+        Attr::FaceShape | Attr::Age | Attr::HairStyle | Attr::Moustache | Attr::Beard => {
+            Some(RiderShot::Face)
+        }
         Attr::Skin | Attr::HairColour | Attr::FacialColour => None,
     }
 }
@@ -805,7 +832,18 @@ mod tests {
             assert!(rows(page, &r).len() <= 6, "{page:?}");
         }
         assert_eq!(top[0].value.as_deref(), Some("Body A, normal"));
+        assert_eq!(top[1].value.as_deref(), Some("classic, 30s, skin 5 of 16"));
         let face = rows(Page::CharacterFace, &r);
+        // The face's shape (4N Q35 (b)): first on the face page, ← / →
+        // through the five, Confirm opens their tiles.
+        assert_eq!(face[0].label, "Shape");
+        assert_eq!(face[0].value.as_deref(), Some("Classic"));
+        assert_eq!(face[0].right.as_deref(), Some("character --face fine"));
+        assert_eq!(face[0].left.as_deref(), Some("character --face long"));
+        assert_eq!(
+            face[0].confirm,
+            Some(Activate::Open(Page::CharacterPick(Attr::FaceShape)))
+        );
         assert_eq!(
             row(&face, "Age").right.as_deref(),
             Some("character --age 40s")
@@ -814,11 +852,11 @@ mod tests {
             row(&face, "Age").left.as_deref(),
             Some("character --age 20s")
         );
+        let hair = rows(Page::CharacterHair, &r);
         assert_eq!(
-            row(&face, "Grey hair with age").confirm,
+            row(&hair, "Grey hair with age").confirm,
             Some(Activate::Command("character --greying off".into()))
         );
-        let hair = rows(Page::CharacterHair, &r);
         assert_eq!(row(&hair, "Hair style").value.as_deref(), Some("Short"));
         assert_eq!(
             row(&hair, "Hair style").right.as_deref(),
@@ -922,6 +960,7 @@ mod tests {
         let counts = [
             (Attr::Base, 3),
             (Attr::Shape, 7),
+            (Attr::FaceShape, 5),
             (Attr::Age, 6),
             (Attr::Skin, 16),
             (Attr::Glasses, 3),

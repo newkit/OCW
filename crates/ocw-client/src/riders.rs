@@ -119,6 +119,11 @@ pub struct Rider {
     /// "amber", "green", "blue", "grey"; absent: brown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eyes: Option<String>,
+    /// The face's shape's id (4N Q35 (b): "classic", "fine", "square",
+    /// "round", "long"; absent: classic). `face` above is the W4 face of
+    /// the facial hair, written for older apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_shape: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facial_hair_color: Option<String>,
     /// The skin tone in the 16-step palette (spec §14 Phase 4, 4N, v4.51);
@@ -177,6 +182,7 @@ impl Default for Rider {
             moustache: None,
             beard: None,
             eyes: None,
+            face_shape: None,
             facial_hair_color: None,
             skin_tone: None,
             kit_second: None,
@@ -318,11 +324,12 @@ impl Rider {
                         .map(ocw_core::character::skin_from_legacy)
                 })
                 .unwrap_or(d.skin),
-            face: if v2 {
-                self.face.unwrap_or(d.face)
-            } else {
-                d.face
-            },
+            // (Not `face`: that is the W4 face of the facial hair.)
+            face: self
+                .face_shape
+                .as_deref()
+                .and_then(|s| ch::list_parse(&ch::FACES, s))
+                .unwrap_or(d.face),
             hair: self
                 .hair_style
                 .as_deref()
@@ -368,6 +375,7 @@ impl Rider {
         self.moustache = Some(ch::list_id(&MOUSTACHES, c.moustache));
         self.beard = Some(ch::list_id(&BEARDS, c.beard));
         self.eyes = (c.eyes != 0).then(|| ch::list_id(&ch::EYES, c.eyes));
+        self.face_shape = (c.face != 0).then(|| ch::list_id(&ch::FACES, c.face));
         self.facial_hair_color = c.facial_hair_colour.map(|c| c.to_string());
         // For older apps (N11).
         self.body_build = Some(c.shape.nearest_build().id().into());
@@ -504,6 +512,9 @@ impl Rider {
             check(&mut self.eyes, "eye colour", &|v| {
                 ch::list_parse(&ch::EYES, v).map(|i| ch::list_id(&ch::EYES, i))
             });
+            check(&mut self.face_shape, "face shape", &|v| {
+                ch::list_parse(&ch::FACES, v).map(|i| ch::list_id(&ch::FACES, i))
+            });
         }
         for (field, what) in [
             (&mut self.kit_second, "second kit colour"),
@@ -528,14 +539,12 @@ impl Rider {
         }
         let c = self.character();
         let v = c.validated();
-        // A version-1 face is the W4 face (0 … 3: the facial hair).
-        let face_ok = if self.character_v2() {
-            v.face
-        } else {
-            self.face
-                .filter(|f| (*f as usize) < ocw_core::character::LEGACY_FACES.len())
-                .unwrap_or(0)
-        };
+        // `face` is the W4 face (0 … 3: the facial hair) in both versions;
+        // the shape is `face_shape` (4N Q35).
+        let face_ok = self
+            .face
+            .filter(|f| (*f as usize) < ocw_core::character::LEGACY_FACES.len())
+            .unwrap_or(0);
         let hair_ok = self
             .hair
             .filter(|h| (*h as usize) < HAIR_STYLES_LEN)
@@ -1258,5 +1267,41 @@ ftp_w = 5000
         assert_eq!(odd.character().eyes, 1);
         odd.eyes = Some("purple".into());
         assert_eq!(odd.character().eyes, 0);
+    }
+
+    /// The face's shape (4N Q35 (b)) is kept in the profile as
+    /// `face_shape`; a rider saved before has none and loads with the
+    /// Classic face whatever its facial hair (whose W4 face `face` still
+    /// holds for older apps – never read as a shape); Classic is not
+    /// written; an unknown shape reads as Classic.
+    #[test]
+    fn the_face_shape_is_saved_and_older_riders_load_classic() {
+        use ocw_core::character::FACES;
+        let mut r = rider("Bea Climber", 58.0);
+        let bearded = Character {
+            beard: 4,
+            moustache: 1,
+            ..r.character()
+        };
+        r.set_character(bearded);
+        assert_eq!((r.face_shape.clone(), r.face), (None, Some(1)));
+        let saved = toml::to_string(&r).unwrap();
+        assert!(!saved.contains("face_shape"), "{saved}");
+        let old: Rider = toml::from_str(&saved).unwrap();
+        assert_eq!(old.character(), bearded, "a beard is no shape");
+        for face in 0..FACES.len() as u8 {
+            let c = Character { face, ..bearded };
+            r.set_character(c);
+            let saved = toml::to_string(&r).unwrap();
+            assert_eq!(saved.contains("face_shape"), face != 0, "{saved}");
+            let back: Rider = toml::from_str(&saved).unwrap();
+            assert_eq!(back.character(), c, "{}", FACES[face as usize]);
+            assert_eq!(back.face, Some(1), "the W4 face stays the beard");
+        }
+        let mut odd = r.clone();
+        odd.face_shape = Some("Square".into());
+        assert_eq!(odd.character().face, 2);
+        odd.face_shape = Some("triangle".into());
+        assert_eq!(odd.character().face, 0);
     }
 }

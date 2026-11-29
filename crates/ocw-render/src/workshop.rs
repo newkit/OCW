@@ -1608,6 +1608,7 @@ fn sync_rider(
     mut materials: ResMut<Assets<GearMaterial>>,
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
+    blinks: Option<Res<crate::riders::BlinkControl>>,
 ) {
     if !view.open || scene.root.is_none() {
         return;
@@ -1749,6 +1750,21 @@ fn sync_rider(
             .filter_map(|(s, side)| Some((s, side, node(ocw_assets::rider::hand::node(s, side))?)))
             .collect();
         crate::riders::show_hands(&hands, p.hand_shapes, &mut visibility);
+        // The rider in the mirror blinks (spec 14 Phase 4 Q33 (b)): near
+        // the camera, as the riding rider does.
+        let closed = blinks.map_or_else(Default::default, |b| b.0).closed(
+            ocw_assets::blink::seed(0),
+            time.elapsed_secs_f64(),
+            0.0,
+        );
+        let face = ocw_assets::rider::face_nodes(r.key.look.character.validated().face);
+        for lid in face.lids {
+            if let Some(e) = node(lid)
+                && let Ok(mut t) = transforms.get_mut(e)
+            {
+                t.rotation = ocw_assets::rider::blink_lid_rotation(closed);
+            }
+        }
         return;
     }
     // On the stand bike: in its frame, pedalling slowly (spec 4C).

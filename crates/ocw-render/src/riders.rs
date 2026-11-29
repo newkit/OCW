@@ -996,6 +996,11 @@ pub struct AvatarRig {
     /// is heard speaking (spec 14 Phase 4 Q24).
     lower_lip: Option<Entity>,
     mouth: ocw_assets::mouth::MouthAnim,
+    /// The near model's blink lids (spec 14 Phase 4 Q33 (b)), the
+    /// rider's blink seed and how far they are closed now.
+    lids: Vec<Entity>,
+    blink_seed: u32,
+    lids_closed: f32,
 }
 
 impl AvatarRig {
@@ -1354,10 +1359,23 @@ fn spawn_avatar(
             })
             .collect(),
         hands_shown: [HandShape::Relaxed; 2],
+        // The face shape's own lips and blink lids (4N Q35 (b), Q33 (b)).
         lower_lip: (!ghost)
-            .then(|| find(ocw_assets::rider::LIP_LOWER))
+            .then(|| find(ocw_assets::rider::face_nodes(character.validated().face).lip_lower))
             .filter(|e| *e != Entity::PLACEHOLDER),
         mouth: ocw_assets::mouth::MouthAnim::new(id.0),
+        lids: if ghost {
+            Vec::new()
+        } else {
+            ocw_assets::rider::face_nodes(character.validated().face)
+                .lids
+                .iter()
+                .map(|n| find(n))
+                .filter(|e| *e != Entity::PLACEHOLDER)
+                .collect()
+        },
+        blink_seed: ocw_assets::blink::seed(id.0),
+        lids_closed: 0.0,
     };
     commands.entity(root).insert(rig);
     // The status signs (spec §2.6): worn at the head, the phone in the
@@ -1386,6 +1404,12 @@ fn spawn_avatar(
     }
     root
 }
+
+/// What the blinks do (spec 14 Phase 4 Q33 (b); the `blink` console
+/// command): as scheduled (the default), never (`--screenshot` runs, so
+/// no picture catches a half-closed eye by accident) or held at a share.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct BlinkControl(pub ocw_assets::blink::Control);
 
 /// A grip on the hoods held by every rider whatever the schedule says
 /// (`dev.grip draped|handshake`, scenes; spec 14 Phase 4 Q31); `None`: the
@@ -1416,8 +1440,12 @@ pub(crate) fn animate(
         Option<Res<crate::voice::VoiceHud>>,
         Option<Res<crate::voice::FakeSpeaking>>,
     ),
+    // The blinks' control (Q33).
+    blinks: Option<Res<BlinkControl>>,
 ) {
     let dt = time.delta_secs();
+    let blinks = blinks.map_or_else(Default::default, |b| b.0);
+    let blink_t = time.elapsed_secs_f64();
     let eye = cameras.iter().next().map(GlobalTransform::translation);
     // The grip schedule's clock (Q31): the game time every client shares.
     let time_s = view.game_s.unwrap_or(view.elapsed_s);
@@ -1509,6 +1537,21 @@ pub(crate) fn animate(
                 && let Ok(mut t) = transforms.get_mut(lip)
             {
                 t.translation = ocw_assets::rider::lower_lip_offset(open);
+            }
+        }
+        // Blinking (spec 14 Phase 4 Q33 (b)): within 6 m of the camera,
+        // seeded per rider; open beyond, at no cost.
+        if !rig.lids.is_empty() {
+            let distance = eye.map_or(f32::MAX, |e| e.distance(at.translation()));
+            let closed = blinks.closed(rig.blink_seed, blink_t, distance);
+            if closed != rig.lids_closed {
+                rig.lids_closed = closed;
+                let turn = ocw_assets::rider::blink_lid_rotation(closed);
+                for lid in &rig.lids {
+                    if let Ok(mut t) = transforms.get_mut(*lid) {
+                        t.rotation = turn;
+                    }
+                }
             }
         }
         let Some(p) = p else {
@@ -2139,8 +2182,17 @@ mod tests {
             pattern: ocw_core::KitPattern::Band,
             ..Default::default()
         };
-        let hidden: usize = hidden_rider_nodes(Some(&look), &[])
+        // (A hidden face shape's lines and jaw are hidden with it: counted
+        // once, 4N Q35.)
+        let skipped = hidden_rider_nodes(Some(&look), &[]);
+        let hidden: usize = skipped
             .iter()
+            .filter(|n| {
+                let i = rider.node(n).unwrap();
+                !skipped
+                    .iter()
+                    .any(|o| o != *n && rider.is_below(i, rider.node(o).unwrap()))
+            })
             .map(|n| prims(n))
             .sum();
         for (i, p) in ProfileId::ALL.iter().enumerate() {
