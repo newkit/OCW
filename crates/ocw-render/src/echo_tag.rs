@@ -16,7 +16,7 @@ pub const ICON_PX: u32 = 48;
 /// The tag shows while the Echo rider is this near the camera (m).
 pub const TAG_RANGE_M: f32 = 120.0;
 /// The tag floats this high over the rider's avatar (m): above the helmet.
-pub const TAG_HEIGHT_M: f32 = 2.3;
+pub const TAG_HEIGHT_M: f32 = 2.05;
 
 /// The speaker icon as an image, for the label and the rider list.
 #[derive(Resource, Clone)]

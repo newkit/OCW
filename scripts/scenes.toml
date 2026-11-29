@@ -126,6 +126,7 @@ jersey_color = "#F2F2EE"
 helmet_color = "#212121"
 kit = "band"
 """
+at = ["0.5=time pause", "0.5=time 2026-07-02 12:30"]
 shot = 12
 
 [[scene]]
@@ -145,15 +146,15 @@ jersey_color = "#3949AB"
 helmet_color = "#F2F2EE"
 kit = "stripes"
 """
-at = ["3=camera.mode side"]
+at = ["0.5=time pause", "0.5=time 2026-07-02 12:30", "3=camera.mode side"]
 shot = 12
 
 [[scene]]
 name = "echo-rider-list"
 description = "Navi -> Riders with the voice echo test on (spec 7 Echo bot, v7.36): the own Echo rider with its speaker before the name, 'voice test, 1 m behind', not counted as a rider ('+ your Echo')"
 args = ["--route", "hills", "--bots", "2", "--echo-bot"]
-at = ["5=menu open", "5.3=menu down", "5.6=menu down", "5.9=menu down", "6.2=menu down", "6.5=menu select", "6.9=menu down", "7.2=menu down", "7.5=menu down", "7.8=menu down", "8.1=menu select"]
-shot = 9.5
+at = ["0.5=time pause", "0.5=time 2026-07-02 12:30", "5=menu riders"]
+shot = 8
 
 [[scene]]
 name = "menu-voice-rows"

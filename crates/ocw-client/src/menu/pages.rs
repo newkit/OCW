@@ -584,7 +584,7 @@ impl Page {
             ],
             Self::VoiceBlocked => &["Riders you blocked, here or not. Confirm unblocks one."],
             Self::AudioVoice => &[
-                "Voice volume (Enter plays a test sound). Echo test: an Echo rider on the road plays your microphone back to you, delayed, when you ride near it.",
+                "Voice volume (Enter plays a test sound). Echo test: your own Echo rider rides beside you and plays your microphone back to you, delayed (only you see and hear it).",
             ],
             Self::TimeMachine => &[
                 "Date, time and speed of the world's clock (sun, light, season). Enter on Day: the calendar. Solo you set it; in a shared ride the host does.",

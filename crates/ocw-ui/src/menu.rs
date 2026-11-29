@@ -170,6 +170,7 @@ impl Plugin for MenuPlugin {
                                 "devices",
                                 "device",
                                 "traffic",
+                                "riders",
                             ])
                             .default_value("toggle"),
                     )
@@ -201,6 +202,9 @@ impl Plugin for MenuPlugin {
                         Some("strava-waiting") => Action::OpenSub(sub::Page::StravaWaiting),
                         // The Strava page (Navi → Strava; spec 2.8.1).
                         Some("strava") => Action::OpenSub(sub::Page::Strava),
+                        // Navi → Riders in this ride (scenes: the Echo
+                        // rider's row, spec 7 *Echo bot*).
+                        Some("riders") => Action::OpenSub(sub::Page::RiderList),
                         // Settings → Voice (spec 7.1.7 Q16; scenes, tests).
                         Some("voice") => Action::OpenSub(sub::Page::Voice),
                         // World → Time → Season (spec 14 Phase 9 Q13; scenes).
