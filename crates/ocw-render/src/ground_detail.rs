@@ -1895,6 +1895,7 @@ pub fn lazy_ground(
     world: Option<Res<crate::package::PackageWorld>>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     building: Query<(), With<GroundBuild>>,
+    hold: Option<Res<crate::late::HoldResults>>,
     mut last: Local<(u32, Option<BuildKey>)>,
     mut chunks: Query<(
         Entity,
@@ -1945,7 +1946,9 @@ pub fn lazy_ground(
         if let Some(mut task) = task {
             if d > draw_m + DROP_MARGIN_M || task.1 != want {
                 commands.entity(e).try_remove::<GroundBuild>();
-            } else if let Some((solid, patches, n)) = check_ready(&mut task.0) {
+            } else if hold.is_none()
+                && let Some((solid, patches, n)) = check_ready(&mut task.0)
+            {
                 // The meshes go on the chunk when the commands are applied –
                 // unless a world switch despawned it in between: then the
                 // result is dropped (`late`; it panicked once, 2026-11-27).

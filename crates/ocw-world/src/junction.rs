@@ -104,7 +104,20 @@ fn cross(a: P2, b: P2) -> f64 {
     a[0] * b[1] - a[1] * b[0]
 }
 fn norm(a: P2) -> f64 {
-    a[0].hypot(a[1])
+    len(a[0], a[1])
+}
+/// The length of (x, y): `sqrt(x² + y²)`, not `f64::hypot` – in the browser
+/// (wasm32) `hypot` is the software libm one, which rounds through a
+/// software `fma`, some 30 times slower than the module's `f64.sqrt`: the
+/// junction shapes of a world's first tiles took 9 of the 12 s the first
+/// ride frame stood still in headless Chromium (2026-11-29, spec 11.4
+/// *The world ride test*). Road coordinates are metres: no overflow.
+pub fn len(x: f64, y: f64) -> f64 {
+    (x * x + y * y).sqrt()
+}
+/// [`len`] in `f32` (not `f32::hypot`, for the same reason).
+pub fn len32(x: f32, y: f32) -> f32 {
+    (x * x + y * y).sqrt()
 }
 fn unit(a: P2) -> P2 {
     let l = norm(a);
@@ -3737,7 +3750,7 @@ fn strip_distances(e: &Edge, cum: &[f64], pts: &[[f32; 3]]) -> Vec<f64> {
     let mut s = s0;
     out.push(s);
     for w in pts.windows(2) {
-        s += f64::from((w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]));
+        s += len(f64::from(w[1][0] - w[0][0]), f64::from(w[1][2] - w[0][2]));
         out.push(s);
     }
     out
@@ -3801,7 +3814,7 @@ pub fn mitred_right(pts: &[[f32; 3]], i: usize) -> ([f32; 2], f32) {
     let n = pts.len();
     let seg = |a: usize, b: usize| {
         let d = [pts[b][0] - pts[a][0], pts[b][2] - pts[a][2]];
-        let l = d[0].hypot(d[1]);
+        let l = len32(d[0], d[1]);
         if l < 1e-6 {
             [0.0, 0.0]
         } else {
@@ -3811,12 +3824,12 @@ pub fn mitred_right(pts: &[[f32; 3]], i: usize) -> ([f32; 2], f32) {
     let d0 = if i > 0 { seg(i - 1, i) } else { [0.0, 0.0] };
     let d1 = if i + 1 < n { seg(i, i + 1) } else { [0.0, 0.0] };
     let b = [d0[0] + d1[0], d0[1] + d1[1]];
-    let bl = b[0].hypot(b[1]);
+    let bl = len32(b[0], b[1]);
     if bl < 1e-6 {
         // A turn right back (or one point): the central difference.
         let (a, c) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]);
         let d = [c[0] - a[0], c[2] - a[2]];
-        let l = d[0].hypot(d[1]).max(1e-9);
+        let l = len32(d[0], d[1]).max(1e-9);
         return ([-d[1] / l, d[0] / l], 1.0);
     }
     let b = [b[0] / bl, b[1] / bl];
@@ -3870,7 +3883,7 @@ impl JunctionSet {
             };
             let c = g.vertices[v.0 as usize];
             pts.iter()
-                .any(|q| (f64::from(q[0]) - c[0]).hypot(f64::from(q[2]) - c[1]) <= reach)
+                .any(|q| len(f64::from(q[0]) - c[0], f64::from(q[2]) - c[1]) <= reach)
         };
         if !near(0, e.from) && !near(1, e.to) {
             return None;

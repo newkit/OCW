@@ -532,12 +532,6 @@ impl FarTerrain {
         self.task.as_ref().is_some_and(|t| t.1.is_finished())
     }
 
-    /// Whether a build is running or done but not yet spawned (tests).
-    #[cfg(test)]
-    pub(crate) fn building(&self) -> bool {
-        self.task.is_some()
-    }
-
     /// The far tiles spawned (tests).
     #[cfg(test)]
     pub(crate) fn tile_count(&self) -> usize {
@@ -608,6 +602,7 @@ pub(crate) fn update_far_terrain(
     mut far_materials: ResMut<Assets<FarMaterial>>,
     mut material: Local<Option<Handle<FarMaterial>>>,
     scene: Option<Res<crate::late::SceneGeneration>>,
+    hold: Option<Res<crate::late::HoldResults>>,
 ) {
     let scene = crate::late::current(scene.as_deref());
     let set = world.set.clone();
@@ -660,6 +655,9 @@ pub(crate) fn update_far_terrain(
         ));
     }
     let Some(materials) = materials else { return };
+    if hold.is_some() {
+        return;
+    }
     let Some((key, task)) = far.task.as_mut() else {
         return;
     };

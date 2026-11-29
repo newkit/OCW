@@ -498,7 +498,7 @@ fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64, [f64; 2]) {
         0.0
     };
     let c = [a[0] + dx * t, a[1] + dz * t];
-    ((p[0] - c[0]).hypot(p[1] - c[1]), t, c)
+    (crate::junction::len(p[0] - c[0], p[1] - c[1]), t, c)
 }
 
 fn inside(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
@@ -841,7 +841,7 @@ pub fn tile_plants(pkg: &WorldPackage, key: TileKey) -> Vec<Placed> {
     let vine = vine_shape(gt.region);
     for r in runs {
         let (a, b) = (r.a.map(f64::from), r.b.map(f64::from));
-        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let len = crate::junction::len(b[0] - a[0], b[1] - a[1]);
         let n = len.ceil().max(1.0) as usize;
         for k in 0..=n {
             let t = k as f64 / n as f64;

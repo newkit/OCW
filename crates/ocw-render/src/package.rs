@@ -143,7 +143,7 @@ pub fn tile_distance(set: &WorldSet, id: TileId, p: [f64; 2]) -> f64 {
     let o = id.1.origin(size);
     let dx = (o[0] - q[0]).max(q[0] - (o[0] + size)).max(0.0);
     let dz = (o[1] - q[1]).max(q[1] - (o[1] + size)).max(0.0);
-    dx.hypot(dz)
+    ocw_world::junction::len(dx, dz)
 }
 
 /// Whether tile `id` is within `reach` of `p` or holds one of the points
@@ -1935,7 +1935,7 @@ pub fn urgent_tiles_within(set: &WorldSet, p: [f64; 2], ring: i32) -> Vec<TileId
 /// Whether the rider moved from `last` to `p` by a jump ([`JUMP_M`]); the
 /// first position (no `last`) is one too.
 pub fn is_jump(last: Option<[f64; 2]>, p: [f64; 2]) -> bool {
-    last.is_none_or(|q| (p[0] - q[0]).hypot(p[1] - q[1]) > JUMP_M)
+    last.is_none_or(|q| ocw_world::junction::len(p[0] - q[0], p[1] - q[1]) > JUMP_M)
 }
 
 /// [`wanted_tiles_for`] with their ring around the focus' centre.
@@ -3959,32 +3959,21 @@ mod tests {
     }
 
     /// Updates until a build of the task pool is done but not yet taken by
-    /// its system (`done`), bounded by wall time like [`until`]. While a
-    /// build is running (`running`) it waits without updating. With
-    /// [`until`] the moment depended on the scheduling: a build that
-    /// finished during an update, before its system polled it (a busy
-    /// task pool, a long frame), was taken in that same update and never
-    /// seen in flight – with the one far terrain build it never came
-    /// again (the flaky "far terrain in flight: not reached" of the merge
-    /// checks under load, 2026-11-28).
-    fn until_built(
-        app: &mut App,
-        what: &str,
-        running: impl Fn(&mut App) -> bool,
-        done: impl Fn(&mut App) -> bool,
-    ) {
-        let start = std::time::Instant::now();
-        while start.elapsed() < std::time::Duration::from_secs(120) {
-            if done(app) {
-                return;
-            }
-            if running(app) {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            } else {
-                app.update();
-            }
-        }
-        panic!("{what}: not reached in 120 s");
+    /// its system (`done`), bounded by wall time like [`until`]: the
+    /// systems hold the finished results while [`crate::late::HoldResults`]
+    /// is in the world, so a build cannot be taken before it is seen
+    /// (whatever the scheduling); the hold is lifted before it returns, so
+    /// the next frame (the switch) takes the result. Without it a build that
+    /// finished before its system polled it – a busy task pool, a long
+    /// frame, the far terrain polled right after its spawn – was taken in
+    /// that same update and never seen in flight, and with the one far
+    /// terrain build it never came again (the flaky "… in flight: not
+    /// reached" of `make check` under load, 2026-11-28/29).
+    fn until_built(app: &mut App, what: &str, done: impl Fn(&mut App) -> bool) {
+        app.world_mut().insert_resource(crate::late::HoldResults);
+        until(app, what, done);
+        app.world_mut()
+            .remove_resource::<crate::late::HoldResults>();
     }
 
     /// Ground-detail and plant builds done on the task pool but not yet
@@ -4036,12 +4025,7 @@ mod tests {
         // Its first frame sees every chunk as new (and skips it).
         racer.frame(app.world_mut());
         // 1. Ground detail (and plants) built, not yet on their chunks.
-        until_built(
-            &mut app,
-            "ground detail in flight",
-            |app| count::<crate::ground_detail::GroundBuild>(app) > 0,
-            |app| in_flight(app).0,
-        );
+        until_built(&mut app, "ground detail in flight", |app| in_flight(app).0);
         racer.switch(app.world_mut());
         assert_eq!(tiles(&mut app), (0, 0), "tiles of the old scene left");
         assert_eq!(count::<crate::ground_detail::LazyGround>(&mut app), 0);
@@ -4057,16 +4041,7 @@ mod tests {
         racer.switch(app.world_mut());
         assert_eq!(tiles(&mut app), (0, 0), "tiles of the old scene left");
         // 3. The far terrain built, not yet spawned: the same.
-        until_built(
-            &mut app,
-            "far terrain in flight",
-            |app| {
-                app.world()
-                    .resource::<crate::far_terrain::FarTerrain>()
-                    .building()
-            },
-            |app| in_flight(app).2,
-        );
+        until_built(&mut app, "far terrain in flight", |app| in_flight(app).2);
         racer.switch(app.world_mut());
         assert_eq!(tiles(&mut app), (0, 0), "tiles of the old scene left");
         assert_eq!(count::<crate::far_terrain::FarTile>(&mut app), 0);

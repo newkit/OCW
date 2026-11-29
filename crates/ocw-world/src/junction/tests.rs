@@ -1030,3 +1030,30 @@ fn a_painted_crossing_stays_where_osm_has_it() {
     let kept = JunctionSet::new(&g).with_crossings(&g, Arc::new(per_edge));
     assert!(!kept.patch(&g, 0).is_some_and(Patch::is_cluster));
 }
+
+/// The junction shapes and the road-clear checks run while the browser
+/// builds a ride's first tiles in its frame: no `hypot` in them – in wasm32
+/// it is the software libm one (a software `fma` inside), and the first
+/// ride frame stood still 12 s in headless Chromium, 9 s of them in
+/// `hypot` (2026-11-29, spec 11.4 *The world ride test*). [`len`] /
+/// [`len32`] instead.
+#[test]
+fn the_tile_build_geometry_uses_no_hypot() {
+    let files = [
+        ("junction.rs", include_str!("../junction.rs")),
+        ("junction/section.rs", include_str!("section.rs")),
+        ("junction/sides.rs", include_str!("sides.rs")),
+        ("road_clear.rs", include_str!("../road_clear.rs")),
+    ];
+    for (name, src) in files {
+        for (i, line) in src.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            assert!(!code.contains(".hypot("), "{name}:{}: {line}", i + 1);
+        }
+    }
+    assert_eq!(len(3.0, 4.0), 5.0);
+    assert_eq!(len32(-3.0, 4.0), 5.0);
+    for (x, y) in [(0.0, 0.0), (1e-7, 2e-7), (12_345.6, -7_890.1)] {
+        assert!((len(x, y) - f64::hypot(x, y)).abs() <= 1e-12 * (1.0 + f64::hypot(x, y)));
+    }
+}

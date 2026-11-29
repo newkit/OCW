@@ -386,7 +386,7 @@ pub fn match_strips(
         } else {
             0.0
         };
-        (a[0] + ab[0] * t - p[0]).hypot(a[1] + ab[1] * t - p[1])
+        super::len(a[0] + ab[0] * t - p[0], a[1] + ab[1] * t - p[1])
     };
     strips
         .iter()

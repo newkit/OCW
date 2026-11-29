@@ -653,7 +653,10 @@ pub fn lower_terrain(
                     for i in lo(c[0], grid.origin[0])..=hi(c[0], grid.origin[0]) {
                         let idx = k * grid.n + i;
                         let q = &mut terrain.positions[idx];
-                        let d = (f64::from(q[0]) - c[0]).hypot(f64::from(q[2]) - c[1]);
+                        let d = ocw_world::junction::len(
+                            f64::from(q[0]) - c[0],
+                            f64::from(q[2]) - c[1],
+                        );
                         let w = ((arm.half + 2.0 * sp - d) / sp).clamp(0.0, 1.0);
                         if w > 0.0 {
                             q[1] = q[1].min(orig[idx] + (delta * w) as f32);
