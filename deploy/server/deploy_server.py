@@ -1,0 +1,1278 @@
+#!/usr/bin/env python3
+"""scripts/deploy-server.sh: the deploy server's commands (spec 11.6,
+deploy/server/README.md). Runs on the coordinator; nothing is built or
+tested on the deploy server – binaries come from a build machine.
+
+  setup and checks
+    check MACHINE                 the entry's fields: present / missing / bad
+                                  (names only, never values)
+    pubkey MACHINE                the public key to authorize (type and key,
+                                  no comment)
+    trust-host MACHINE            record the server's host key in
+                                  config/ssh/known_hosts (shows the
+                                  fingerprints, asks first)
+    render MACHINE|--example OUT  write the rendered kit (Caddyfile, units,
+                                  site.env, …) to OUT to read it
+    bootstrap MACHINE [--dry-run] [--yes]
+                                  set the machine up (bootstrap.sh): the plan
+                                  first, then – asked – the change with sudo;
+                                  moves sshd to `port` and closes the old port
+                                  only after a login on the new one worked
+  the game server
+    build MACHINE [--on BUILDER] [--out DIR]
+                                  build ocw-server (release) for the server's
+                                  arch on a build machine (default marge) and
+                                  fetch it with livekit-server and SHA256SUMS
+    deploy MACHINE DIR            upload a bundle, verify it there, make it
+                                  current (the old one becomes prev),
+                                  restart; back to prev when it does not come up
+    rollback MACHINE              swap current and prev, restart
+    deploy-world MACHINE PKG... [--use NAME]
+                                  upload world packages (manifest, routes)
+                                  into worlds/live (the old ones kept as
+                                  .prev), --use: the session's world
+    rollback-world MACHINE NAME   the .prev of a package back
+    set-secret MACHINE NAME       a secret into /etc/ocw/secrets.env (read
+                                  without echo, never printed)
+  the files
+    art-sync MACHINE [--art DIR] [--no-pictures] [--no-site] [--dry-run]
+                                  OCW-ART's videos and day zips (checked
+                                  against its SHA256SUMS on both sides), the
+                                  gallery and the pictures in its Git LFS
+    publish-release MACHINE DIR [--version X.Y.Z] [--no-latest]
+    publish-worlds MACHINE DIR [--set NAME] [--no-latest]
+                                  a release folder / a world set with its
+                                  SHA256SUMS into the download area
+  operations
+    status MACHINE                services, disks, certificates, last syncs
+    backup MACHINE [--fetch DIR]  a backup now, copied to deb
+
+Every transfer is rsync over ssh with the machine's port and key, resumable
+(--partial-dir) and checked by SHA-256 on the server afterwards (bad files
+are deleted, so the next run sends them again). The machine's host, users
+and domains are never printed: output from the server is masked.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+sys.path.insert(0, str(HERE / "kit"))
+sys.path.insert(0, str(REPO / "tools" / "build-dashboard"))
+
+import ocw_site  # noqa: E402  (the server's helper: the same checksum code on both sides)
+
+KIT = HERE / "kit"
+LIB = "/usr/local/lib/ocw"
+
+# --------------------------------------------------------------------------
+# The machine entry
+# --------------------------------------------------------------------------
+
+DEFAULTS = {
+    "port": 22, "arch": "x86_64", "data_root": "/srv/ocw", "service_user": "ocw-server", "voice": "bundled",
+    "auto_reboot": "false", "world": "liechtenstein.ocwpkg", "server_args": "--bots 10 --echo-bot",
+    "build_machine": "marge", "game_domain": "", "art_domain": "", "files_domain": "", "acme_email": "",
+    "public_host": "", "connect_timeout_s": 10, "ssh_dir": "ssh",
+}
+_DOMAIN = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+_USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+_PATH = re.compile(r"^/(?:[A-Za-z0-9._-]+/?)+$")
+_EMAIL = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+_IPV4 = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
+_ARGS = re.compile(r"^[A-Za-z0-9 ._=,:/-]*$")
+SECRETS = ("OCW_ADSB_LOL_KEY", "OCW_LIVEKIT_API_KEY", "OCW_LIVEKIT_API_SECRET")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+class Deploy:
+    """One deploy entry of machines.toml, validated (values never printed)."""
+
+    def __init__(self, cfg: dict, defaults: dict, config_dir: Path):
+        g = lambda k: cfg.get(k, defaults.get(k, DEFAULTS.get(k)))  # noqa: E731
+        self.cfg = cfg
+        self.name = str(cfg.get("name", "?"))
+        self.roles = cfg.get("roles") or []
+        self.host = str(cfg.get("host") or "")
+        self.port = _port(g("port"), "port")
+        self.user = str(cfg.get("user") or "")
+        self.bootstrap_user = str(cfg.get("bootstrap_user") or self.user)
+        self.bootstrap_port = _port(cfg.get("bootstrap_port", self.port), "bootstrap_port")
+        self.config_dir = config_dir
+        ssh_dir = config_dir / str(g("ssh_dir") or "ssh")
+        key = cfg.get("identity_file")
+        self.identity = (key if os.path.isabs(str(key)) else str(ssh_dir / str(key))) if key else None
+        self.known_hosts = str(ssh_dir / "known_hosts")
+        self.timeout = int(g("connect_timeout_s") or 10)
+        for k in ("arch", "data_root", "service_user", "voice", "auto_reboot", "world", "server_args",
+                  "build_machine", "game_domain", "art_domain", "files_domain", "acme_email", "public_host"):
+            setattr(self, k, str(g(k) if g(k) is not None else ""))
+        self.deploy_user = self.user
+
+    # ---- checks
+    def problems(self) -> list:
+        """(field, what) for every missing or malformed field; no values."""
+        out = []
+        import deploy_servers
+        if not deploy_servers.is_deploy(self.roles):
+            out.append(("roles", "has no \"deploy\""))
+        if not self.host:
+            out.append(("host", "missing"))
+        if not _USER.match(self.user) and self.user != "root":
+            out.append(("user", "missing or not a Unix user name"))
+        if self.user == "root":
+            out.append(("user", "must be the deploy account, not root (root goes in bootstrap_user)"))
+        if self.bootstrap_user != "root" and not _USER.match(self.bootstrap_user):
+            out.append(("bootstrap_user", "not a Unix user name"))
+        if not self.identity:
+            out.append(("identity_file", "missing"))
+        if self.arch not in ("x86_64", "aarch64"):
+            out.append(("arch", "x86_64 or aarch64"))
+        if not _PATH.match(self.data_root) or ".." in self.data_root:
+            out.append(("data_root", "an absolute path"))
+        if not _USER.match(self.service_user) or self.service_user in ("root", self.user):
+            out.append(("service_user", "a Unix user name of its own"))
+        if self.voice not in ("bundled", "livekit"):
+            out.append(("voice", "bundled or livekit"))
+        if self.auto_reboot != "false" and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", self.auto_reboot):
+            out.append(("auto_reboot", "\"false\" or a time HH:MM"))
+        if not self.game_domain:
+            out.append(("game_domain", "missing"))
+        for k in ("game_domain", "art_domain", "files_domain"):
+            v = getattr(self, k)
+            if v and not _DOMAIN.match(v):
+                out.append((k, "not a lower-case domain name"))
+        doms = [d for d in (self.game_domain, self.art_domain, self.files_domain) if d]
+        if len(set(doms)) != len(doms):
+            out.append(("art_domain/files_domain", "each domain must be its own name"))
+        if not _EMAIL.match(self.acme_email):
+            out.append(("acme_email", "missing or not an e-mail address (Let's Encrypt's notices)"))
+        if self.public_host and not _IPV4.match(self.public_host):
+            out.append(("public_host", "an IPv4 address"))
+        if not re.fullmatch(r"[A-Za-z0-9._+-]+\.ocwpkg", self.world):
+            out.append(("world", "a package file name (*.ocwpkg) in worlds/live"))
+        if not _ARGS.match(self.server_args):
+            out.append(("server_args", "plain options only"))
+        return out
+
+    def setup_issue(self) -> str | None:
+        import deploy_servers
+        return deploy_servers.setup_issue(self.cfg)
+
+    def secrets(self) -> list:
+        return [s for s in (self.host, self.user, self.bootstrap_user, self.game_domain, self.art_domain,
+                            self.files_domain, self.acme_email, self.public_host) if s and s != "root"]
+
+    # ---- ssh
+    def ssh_base(self, port: int | None = None, batch: bool = True) -> list:
+        argv = [os.environ.get("OCW_DEPLOY_SSH", "ssh"), "-p", str(port or self.port),
+                "-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile=" + self.known_hosts,
+                "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=%d" % self.timeout,
+                "-o", "ServerAliveInterval=15", "-o", "LogLevel=ERROR"]
+        if batch:
+            argv += ["-o", "BatchMode=yes"]
+        if self.identity:
+            argv[1:1] = ["-i", self.identity]
+        return argv
+
+    def target(self, user: str | None = None) -> str:
+        return "%s@%s" % (user or self.user, self.host)
+
+
+def _port(v, name) -> int:
+    try:
+        p = int(v)
+    except (TypeError, ValueError):
+        raise ConfigError("%s: not a port number" % name)
+    if not 1 <= p <= 65535:
+        raise ConfigError("%s: not a port number" % name)
+    return p
+
+
+def load(name: str, config_dir: Path | None = None) -> Deploy:
+    import dashboard
+    import deploy_servers
+    cfg_dir = config_dir or Path(os.environ.get("OCW_DEPLOY_CONFIG") or dashboard.find_config_dir(REPO))
+    p = cfg_dir / "machines.toml"
+    if not p.is_file():
+        raise ConfigError("%s missing (copy config/machines.example.toml)" % p)
+    defaults, machines = dashboard.parse_machines(p.read_text(encoding="utf-8"))
+    for m in machines:
+        if m.get("name") == name:
+            if not deploy_servers.is_deploy(m.get("roles")):
+                raise ConfigError("%s is not a deploy server (roles has no \"deploy\")" % name)
+            return Deploy(m, defaults, cfg_dir)
+    raise ConfigError("no machine %r in machines.toml" % name)
+
+
+def example(config_dir: Path = REPO / "config") -> Deploy:
+    """The deploy entry of machines.example.toml (fake placeholders)."""
+    import dashboard
+    import deploy_servers
+    defaults, machines = dashboard.parse_machines((config_dir / "machines.example.toml").read_text(encoding="utf-8"))
+    for m in machines:
+        if deploy_servers.is_deploy(m.get("roles")):
+            return Deploy(m, defaults, config_dir)
+    raise ConfigError("machines.example.toml has no deploy entry")
+
+
+def masker(d: Deploy):
+    import dashboard
+    return dashboard.Masker(d.secrets(), [])
+
+
+# --------------------------------------------------------------------------
+# Rendering the kit (pure: unit-tested, validated with caddy in a container)
+# --------------------------------------------------------------------------
+
+
+def caddyfile(d: Deploy) -> str:
+    root = d.data_root
+    log = lambda n: ("\tlog {\n\t\toutput file /var/log/caddy/%s.log {\n\t\t\troll_size 50MiB\n\t\t\troll_keep 5\n"  # noqa: E731
+                     "\t\t}\n\t}\n" % n)
+    out = ["# The OCW deploy server's sites (spec 11.6), rendered by scripts/deploy-server.sh",
+           "# from config/machines.toml – do not edit here; change the entry and run bootstrap.",
+           "# Certificates: Let's Encrypt for each name (HTTP-01 on port 80, TLS-ALPN on 443).",
+           "{", "\temail %s" % d.acme_email, "\tservers {", "\t\tprotocols h1 h2 h3", "\t}", "}", ""]
+    # The game: the join endpoint (/join.json, the status page, /stats.json)
+    # and the voice WebSocket it passes on to LiveKit – as Fly's proxy on 443.
+    out += ["# Game server: join info, status page, voice signalling (wss://).",
+            "%s {" % d.game_domain, "\treverse_proxy 127.0.0.1:8080", log("game") + "}", ""]
+    if d.art_domain:
+        out += ["# The OCW Build Diary: the gallery, the full videos and day zips, the pictures.",
+                "%s {" % d.art_domain,
+                "\tencode zstd gzip",
+                "\theader {", "\t\tX-Content-Type-Options nosniff", "\t\tReferrer-Policy strict-origin-when-cross-origin",
+                "\t}",
+                "\t# Videos and zips: byte ranges (seeking, resumed downloads) by file_server itself.",
+                "\thandle_path /files/* {",
+                "\t\troot * %s/www/art/files" % root,
+                "\t\t@moving path /SHA256SUMS /ocw-build-diary.mp4",
+                "\t\theader @moving Cache-Control \"public, max-age=300, must-revalidate\"",
+                "\t\t@daily not path /SHA256SUMS /ocw-build-diary.mp4",
+                "\t\theader @daily Cache-Control \"public, max-age=86400\"",
+                "\t\tfile_server browse",
+                "\t}",
+                "\thandle_path /pictures/* {",
+                "\t\troot * %s/www/art/pictures" % root,
+                "\t\theader Cache-Control \"public, max-age=604800\"",
+                "\t\tfile_server browse",
+                "\t}",
+                "\thandle {",
+                "\t\troot * %s/www/art/site" % root,
+                "\t\t@pages path / *.html",
+                "\t\theader @pages Cache-Control \"public, max-age=300\"",
+                "\t\t@media not path / *.html",
+                "\t\theader @media Cache-Control \"public, max-age=86400\"",
+                "\t\tfile_server",
+                "\t}",
+                log("art") + "}", ""]
+    if d.files_domain:
+        out += ["# Downloads: releases/vX.Y.Z/ and worlds/SET/ (versioned, long cache), the",
+                "# latest.json / index.json pointers and every SHA256SUMS (always revalidated).",
+                "%s {" % d.files_domain,
+                "\tencode zstd gzip",
+                "\troot * %s/www/files" % root,
+                "\t@pointers path */latest.json */index.json */SHA256SUMS",
+                "\theader @pointers Cache-Control \"no-cache\"",
+                "\t@versioned {", "\t\tpath /releases/* /worlds/*",
+                "\t\tnot path */latest.json */index.json */SHA256SUMS", "\t}",
+                "\theader @versioned Cache-Control \"public, max-age=86400\"",
+                "\t@json path *.json",
+                "\theader @json Access-Control-Allow-Origin \"*\"",
+                "\theader X-Content-Type-Options nosniff",
+                "\tfile_server browse",
+                log("files") + "}", ""]
+    return "\n".join(out)
+
+
+def _env_file(pairs: list) -> str:
+    return "".join('%s="%s"\n' % (k, v) for k, v in pairs)
+
+
+def site_env(d: Deploy, old_ports: list) -> str:
+    head = ("# The OCW deploy server's settings (spec 11.6), rendered by scripts/deploy-server.sh\n"
+            "# from config/machines.toml; no secrets (those are in /etc/ocw/secrets.env).\n")
+    return head + _env_file([
+        ("OCW_DATA_ROOT", d.data_root), ("OCW_SERVICE_USER", d.service_user), ("OCW_DEPLOY_USER", d.user),
+        ("OCW_SSH_PORT", str(d.port)), ("OCW_SSH_OLD_PORTS", " ".join(str(p) for p in old_ports if p != d.port)),
+        ("OCW_GAME_DOMAIN", d.game_domain), ("OCW_ART_DOMAIN", d.art_domain), ("OCW_FILES_DOMAIN", d.files_domain),
+        ("OCW_VOICE", d.voice)])
+
+
+SECRETS_ENV = """# Secrets of the OCW deploy server (spec 11.6): only on this machine
+# (root:SERVICE 0640), never in git, never printed or copied off it. Set one
+# with `scripts/deploy-server.sh set-secret MACHINE NAME` (reads the value
+# without echo); the game server gets them by its environment.
+#
+# Live aircraft (spec 18J Q12): the adsb.lol API key for the game server's
+# requests. Default: none (the free rate). Text; the real one comes from
+# adsb.lol's API page.
+# OCW_ADSB_LOL_KEY=00000000-placeholder-0000
+#
+# Voice with the separate livekit.service (machines.toml voice = "livekit"):
+# the API key and secret shared by livekit-server and ocw-server. Default:
+# none (voice = "bundled": the game server's own voice server makes fresh
+# keys at every start). Text, the secret at least 32 characters.
+# OCW_LIVEKIT_API_KEY=APIplaceholderKey
+# OCW_LIVEKIT_API_SECRET=placeholder-secret-of-32-characters-x
+"""
+
+
+def server_env(d: Deploy) -> str:
+    return ("# The game server's session on the OCW deploy server (spec 11.6). Written once by\n"
+            "# bootstrap, then by scripts/deploy-server.sh (deploy-world --use); changes\n"
+            "# apply at the next restart of ocw-server.\n"
+            "#\n"
+            "# The world package the session rides, a file in DATA_ROOT/worlds/live.\n"
+            "# Default liechtenstein.ocwpkg.\n"
+            "OCW_WORLD=%s\n"
+            "# More ocw-server options (`ocw-server --help`). Default as on Fly.io:\n"
+            "# 10 server bots and the Echo rider.\n"
+            "OCW_SERVER_ARGS=%s\n"
+            "# The public IPv4 riders reach for UDP (join link, voice media). Default:\n"
+            "# the game domain's A record.\n"
+            "%s\n"
+            "# The voice URL riders from the internet get. Default wss://GAME_DOMAIN\n"
+            "# (Caddy's TLS); \"\" keeps ws://ADDRESS:7880 for everyone.\n"
+            "# OCW_VOICE_PUBLIC_URL=wss://play.example.org\n"
+            "# Log level of the game server. Default info.\n"
+            "# RUST_LOG=info\n") % (d.world, d.server_args,
+                                     ("OCW_PUBLIC_HOST=%s" % d.public_host) if d.public_host
+                                     else "# OCW_PUBLIC_HOST=203.0.113.10")
+
+
+def units(d: Deploy) -> dict:
+    root, svc = d.data_root, d.service_user
+    u = {}
+    u["ocw-server.service"] = f"""# Open Cycling World game server (spec 11.6; deploy/server). Rendered by
+# scripts/deploy-server.sh bootstrap. The binary is DATA_ROOT/server/current
+# (scripts/deploy-server.sh deploy / rollback); never built here.
+[Unit]
+Description=Open Cycling World game server
+After=network-online.target{" livekit.service" if d.voice == "livekit" else ""}
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={svc}
+Group={svc}
+EnvironmentFile=/etc/ocw/site.env
+EnvironmentFile=-{root}/config/server.env
+EnvironmentFile=-/etc/ocw/secrets.env
+ExecStart={LIB}/ocw-start
+WorkingDirectory={root}/home
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=15
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths={root}/tls {root}/home {root}/state
+
+[Install]
+WantedBy=multi-user.target
+"""
+    u["ocw-health.service"] = f"""# The deploy server's health report (DATA_ROOT/state/health.json; spec 11.6).
+[Unit]
+Description=OCW deploy server health report
+
+[Service]
+Type=oneshot
+User={svc}
+Group={svc}
+Environment=OCW_SITE_ENV=/etc/ocw/site.env
+ExecStart=/usr/bin/python3 {LIB}/ocw-health
+"""
+    u["ocw-health.timer"] = """[Unit]
+Description=OCW deploy server health report every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+"""
+    u["ocw-backup.service"] = f"""# Daily backup of what cannot be made again (spec 11.6; {LIB}/ocw-backup).
+[Unit]
+Description=OCW deploy server backup
+
+[Service]
+Type=oneshot
+ExecStart={LIB}/ocw-backup
+"""
+    u["ocw-backup.timer"] = """[Unit]
+Description=OCW deploy server backup, daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+    if d.voice == "livekit":
+        u["livekit.service"] = f"""# LiveKit voice server of its own (machines.toml voice = "livekit"; spec 11.6 Q2):
+# its keys from /etc/ocw/secrets.env, the binary from the server bundle.
+[Unit]
+Description=LiveKit voice server for OCW
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User={svc}
+Group={svc}
+EnvironmentFile=/etc/ocw/secrets.env
+ExecStart=/bin/sh -c 'LIVEKIT_KEYS="$OCW_LIVEKIT_API_KEY: $OCW_LIVEKIT_API_SECRET" exec {root}/server/current/livekit-server --config /etc/ocw/livekit.yaml'
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+"""
+    return u
+
+
+LIVEKIT_YAML = """# LiveKit for OCW (machines.toml voice = "livekit"; spec 11.6 Q2). Keys come
+# from /etc/ocw/secrets.env (LIVEKIT_KEYS, set by livekit.service).
+port: 7880
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: true
+logging:
+  level: info
+"""
+
+
+def other_files(d: Deploy, ssh_ports: list) -> dict:
+    root, svc, dep = d.data_root, d.service_user, d.user
+    reboot = d.auto_reboot != "false"
+    f = {}
+    f["/etc/fail2ban/jail.d/ocw.conf"] = (
+        "# fail2ban for the OCW deploy server (spec 11.6): SSH logins from the journal.\n"
+        "[DEFAULT]\nbackend = systemd\nbanaction = nftables-multiport\nbanaction_allports = nftables-allports\n\n"
+        "[sshd]\nenabled = true\nport = %s\nmaxretry = 5\nfindtime = 10m\nbantime = 1h\n"
+        % ",".join(str(p) for p in ssh_ports))
+    f["/etc/apt/apt.conf.d/20auto-upgrades"] = (
+        "// Unattended upgrades (OCW deploy server, spec 11.6): lists and security updates daily.\n"
+        "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n"
+        "APT::Periodic::AutocleanInterval \"7\";\n")
+    f["/etc/apt/apt.conf.d/52ocw-unattended-upgrades"] = (
+        "// OCW deploy server (spec 11.6 Q6): reboot after an upgrade that needs it\n"
+        "// (machines.toml auto_reboot: \"false\" or a time HH:MM).\n"
+        "Unattended-Upgrade::Automatic-Reboot \"%s\";\n%s"
+        "Unattended-Upgrade::Remove-Unused-Dependencies \"true\";\n"
+        % ("true" if reboot else "false",
+           ("Unattended-Upgrade::Automatic-Reboot-Time \"%s\";\n" % d.auto_reboot) if reboot else ""))
+    f["/etc/systemd/journald.conf.d/ocw.conf"] = (
+        "# OCW deploy server (spec 11.6): the journal keeps at most 1 GB, a month.\n"
+        "[Journal]\nSystemMaxUse=1G\nMaxRetentionSec=1month\n")
+    f["/etc/logrotate.d/ocw"] = (
+        "# OCW deploy server (spec 11.6): the voice server's and other log files in the\n"
+        "# service user's home (the game server itself logs to the journal; Caddy rolls its own).\n"
+        "%s/home/*.log %s/home/*/*.log {\n\tweekly\n\trotate 8\n\tcompress\n\tdelaycompress\n\tmissingok\n"
+        "\tnotifempty\n\tcopytruncate\n\tsu %s %s\n}\n" % (root, root, svc, svc))
+    f["/etc/sudoers.d/ocw-deploy"] = (
+        "# The deploy user may restart the kit's services and set secrets, nothing else\n"
+        "# (OCW deploy server, spec 11.6; scripts/deploy-server.sh).\n"
+        "%s ALL=(root) NOPASSWD: /usr/bin/systemctl restart ocw-server, /usr/bin/systemctl start ocw-server, "
+        "/usr/bin/systemctl stop ocw-server, /usr/bin/systemctl restart livekit, /usr/bin/systemctl reload caddy, "
+        "/usr/bin/systemctl start ocw-backup.service, /usr/bin/systemctl start ocw-health.service, %s/ocw-secret\n"
+        % (dep, LIB))
+    return f
+
+
+def render(d: Deploy, out: Path, old_ports: list | None = None, pubkey: str | None = None) -> list:
+    """Writes the kit for bootstrap.sh into `out`: bootstrap.sh, site.env,
+    nftables.conf.in, files/<absolute path> and files.list. Returns the
+    files.list lines."""
+    bad = d.problems()
+    if bad:
+        raise ConfigError("machines.toml entry %s: %s" % (d.name, "; ".join("%s %s" % p for p in bad)))
+    old_ports = [p for p in (old_ports or []) if p != d.port]
+    ssh_ports = [d.port] + old_ports
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copy(HERE / "bootstrap.sh", out / "bootstrap.sh")
+    shutil.copy(KIT / "nftables.conf.in", out / "nftables.conf.in")
+    env = site_env(d, old_ports)
+    (out / "site.env").write_text(env, encoding="utf-8")
+    if pubkey:
+        (out / "deploy.pub").write_text(pubkey.strip() + "\n", encoding="utf-8")
+    entries = []  # (path, content, mode, owner, group, keep)
+    entries.append(("/etc/ocw/site.env", env, "0644", "root", "root", False))
+    entries.append(("/etc/ocw/secrets.env", SECRETS_ENV.replace("SERVICE", d.service_user), "0640", "root",
+                    d.service_user, True))
+    entries.append((d.data_root + "/config/server.env", server_env(d), "0644", d.user, d.user, True))
+    for name in ("ocw-start", "ocw-backup", "ocw-health", "ocw-secret"):
+        entries.append(("%s/%s" % (LIB, name), (KIT / name).read_text(encoding="utf-8"), "0755", "root", "root", False))
+    for name, text in units(d).items():
+        entries.append(("/etc/systemd/system/" + name, text, "0644", "root", "root", False))
+    if d.voice == "livekit":
+        entries.append(("/etc/ocw/livekit.yaml", LIVEKIT_YAML, "0644", "root", "root", False))
+    entries.append(("/etc/caddy/Caddyfile", caddyfile(d), "0644", "root", "root", False))
+    for path, text in other_files(d, ssh_ports).items():
+        entries.append((path, text, "0440" if path.startswith("/etc/sudoers.d/") else "0644", "root", "root", False))
+    lines = []
+    for path, text, mode, owner, group, keep in entries:
+        dst = out / "files" / path.lstrip("/")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(text, encoding="utf-8")
+        lines.append("%s %s %s %s%s" % (path, mode, owner, group, " keep" if keep else ""))
+    (out / "files.list").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return lines
+
+
+# --------------------------------------------------------------------------
+# Running things there
+# --------------------------------------------------------------------------
+
+
+def run_local(argv: list, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, **kw)
+
+
+def ssh(d: Deploy, cmd: str, user: str | None = None, port: int | None = None, stdin=None, tty: bool = False,
+        capture: bool = True, check: bool = True) -> subprocess.CompletedProcess:
+    argv = d.ssh_base(port, batch=not tty) + (["-t"] if tty else []) + [d.target(user), cmd]
+    r = subprocess.run(argv, input=stdin, capture_output=capture, text=True)
+    if check and r.returncode != 0:
+        err = masker(d)((r.stderr or "").strip().splitlines()[-1] if (r.stderr or "").strip() else "")
+        raise RuntimeError("ssh to %s failed (exit %d)%s" % (d.name, r.returncode, (": " + err) if err else ""))
+    return r
+
+
+def reachable(d: Deploy, user: str | None = None, port: int | None = None) -> bool:
+    try:
+        return "ok" in ssh(d, "echo ok", user=user, port=port, check=False).stdout
+    except OSError:
+        return False
+
+
+def rsync_e(d: Deploy, port: int | None = None) -> str:
+    return shlex.join(d.ssh_base(port))
+
+
+def rsync(d: Deploy, src: list, dest_rel: str, extra=(), dry: bool = False) -> int:
+    """rsync to DATA_ROOT/dest_rel: resumable (--partial-dir), files
+    appear only when complete (--delay-updates)."""
+    dest = "%s:%s/%s" % (d.target(), d.data_root, dest_rel.strip("/"))
+    argv = [os.environ.get("OCW_DEPLOY_RSYNC", "rsync"), "-rlt", "--chmod=D0755,F0644", "--partial-dir=.rsync-partial",
+            "--delay-updates", "-e", rsync_e(d)] + (["-n", "-i"] if dry else []) + list(extra) + list(src) + [dest + "/"]
+    return subprocess.run(argv).returncode
+
+
+def put_text(d: Deploy, rel: str, text: str):
+    q = shlex.quote("%s/%s" % (d.data_root, rel))
+    ssh(d, "mkdir -p \"$(dirname %s)\" && cat > %s.tmp && mv %s.tmp %s" % (q, q, q, q), stdin=text)
+
+
+def site(d: Deploy, *args: str, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
+    """ocw_site.py on the server (refreshed each time: no sudo needed)."""
+    put_text(d, "kit/ocw_site.py", (KIT / "ocw_site.py").read_text(encoding="utf-8"))
+    cmd = "python3 %s/kit/ocw_site.py %s" % (shlex.quote(d.data_root), " ".join(shlex.quote(a) for a in args))
+    r = ssh(d, cmd, capture=True, check=False)
+    m = masker(d)
+    if not capture:
+        for line in (r.stdout or "").splitlines():
+            print(m(line))
+        for line in (r.stderr or "").splitlines():
+            print(m(line), file=sys.stderr)
+    if check and r.returncode != 0:
+        raise RuntimeError("%s on %s failed (exit %d)" % (args[0], d.name, r.returncode))
+    return r
+
+
+def usable(d: Deploy):
+    issue = d.setup_issue()
+    if issue:
+        raise ConfigError("%s: %s – fill in the entry first (deploy/server/README.md)" % (d.name, issue))
+    bad = d.problems()
+    if bad:
+        raise ConfigError("%s: %s" % (d.name, "; ".join("%s %s" % p for p in bad)))
+
+
+# --------------------------------------------------------------------------
+# Checksummed sets
+# --------------------------------------------------------------------------
+
+
+def cache_dir() -> Path:
+    p = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ocw" / "deploy-verified"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def local_verify(files: dict, sums: dict, label: str) -> list:
+    """files: name → local path. Checks each against sums (a cache in
+    ~/.cache/ocw/deploy-verified/ skips unchanged files); returns the bad
+    or missing names."""
+    bad = []
+    cache_file = cache_dir() / (re.sub(r"[^A-Za-z0-9_.-]", "_", label) + ".json")
+    try:
+        cache = json.loads(cache_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    for name, path in sorted(files.items()):
+        try:
+            st = os.stat(path)
+        except OSError:
+            bad.append(name)
+            continue
+        key = [str(path), st.st_size, st.st_mtime_ns, sums.get(name)]
+        if cache.get(name) == key:
+            continue
+        if ocw_site.sha256_file(Path(path)) == sums.get(name):
+            cache[name] = key
+        else:
+            bad.append(name)
+            cache.pop(name, None)
+    tmp = cache_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cache), encoding="utf-8")
+    os.replace(tmp, cache_file)
+    return bad
+
+
+def push_set(d: Deploy, files: dict, sums: dict, dest_rel: str, label: str, dry: bool = False,
+             sums_name: str = "SHA256SUMS") -> bool:
+    """Sends `files` (name → local path, names relative to dest) to
+    DATA_ROOT/dest_rel after checking them here, checks them there (bad ones
+    deleted for the next run), then puts the SHA256SUMS of the set last."""
+    sub = {n: sums[n] for n in files}
+    bad = local_verify(files, sub, label)
+    if bad:
+        print("%s: %d file(s) here do not match SHA256SUMS, not sent: %s" % (label, len(bad), " ".join(bad[:10])),
+              file=sys.stderr)
+        for n in bad:
+            files.pop(n)
+            sub.pop(n)
+    if not files:
+        return not bad
+    # Group by source directory so each rsync keeps the relative names.
+    groups: dict = {}
+    for name, path in files.items():
+        base = str(Path(path))[: -len(name)].rstrip("/") or "/"
+        groups.setdefault(base, []).append(name)
+    ssh(d, "mkdir -p %s" % shlex.quote("%s/%s" % (d.data_root, dest_rel)))
+    rc = 0
+    for base, names in sorted(groups.items()):
+        with tempfile.NamedTemporaryFile("w", delete=False, suffix=".list") as fl:
+            fl.write("\n".join(sorted(names)) + "\n")
+        try:
+            rc |= rsync(d, [base + "/"], dest_rel, ["--files-from=" + fl.name], dry=dry)
+        finally:
+            os.unlink(fl.name)
+    if dry:
+        print("%s: dry run, %d file(s) would be checked there" % (label, len(files)))
+        return rc == 0 and not bad
+    if rc != 0:
+        print("%s: rsync stopped (exit %d); run again to resume" % (label, rc), file=sys.stderr)
+    put_text(d, "%s/.%s.new" % (dest_rel, sums_name), ocw_site.format_sums(sub))
+    r = site(d, "verify", "%s/%s" % (d.data_root, dest_rel), "%s/%s/.%s.new" % (d.data_root, dest_rel, sums_name),
+             "--delete-bad", check=False)
+    ok = r.returncode == 0 and rc == 0 and not bad
+    if r.returncode == 0:
+        q = shlex.quote("%s/%s" % (d.data_root, dest_rel))
+        if sums_name == "SHA256SUMS":
+            # Merge with what is there (an earlier set in the same folder).
+            old = ssh(d, "cat %s/SHA256SUMS 2>/dev/null || true" % q).stdout
+            try:
+                merged = dict(ocw_site.parse_sums(old))
+            except ValueError:
+                merged = {}
+            merged.update(sub)
+            put_text(d, "%s/SHA256SUMS" % dest_rel, ocw_site.format_sums(merged))
+        ssh(d, "rm -f %s/.%s.new" % (q, sums_name))
+    else:
+        print("%s: files that did not match were deleted there; run again to send them again" % label,
+              file=sys.stderr)
+    return ok
+
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+
+
+def public_key(d: Deploy) -> str:
+    if not d.identity:
+        raise ConfigError("identity_file missing")
+    pub = Path(d.identity + ".pub")
+    if pub.is_file():
+        text = pub.read_text(encoding="utf-8").split()
+    else:
+        text = subprocess.run(["ssh-keygen", "-y", "-f", d.identity], capture_output=True, text=True,
+                              check=True).stdout.split()
+    if len(text) < 2:
+        raise ConfigError("cannot read the public key")
+    return "%s %s ocw-deploy" % (text[0], text[1])  # type and key; our own comment, no user or host
+
+
+def cmd_check(d: Deploy, a) -> int:
+    issue = d.setup_issue()
+    bad = d.problems()
+    print("%s: role deploy; %s" % (d.name, issue or "set up"))
+    for k in ("host", "port", "user", "identity_file", "bootstrap_user", "bootstrap_port", "arch", "data_root",
+              "service_user", "game_domain", "art_domain", "files_domain", "acme_email", "voice", "auto_reboot",
+              "public_host", "world", "server_args", "build_machine"):
+        state = next((w for f, w in bad if f == k), None)
+        given = k in d.cfg
+        print("  %-15s %s" % (k, ("BAD: " + state) if state else ("set" if given else "default")))
+    for f, w in bad:
+        if "/" in f:
+            print("  %-15s BAD: %s" % (f, w))
+    return 1 if bad or issue else 0
+
+
+def cmd_pubkey(d: Deploy, a) -> int:
+    print(public_key(d))
+    return 0
+
+
+def cmd_trust_host(d: Deploy, a) -> int:
+    usable(d)
+    ports = sorted({d.bootstrap_port, d.port})
+    lines = []
+    for p in ports:
+        r = subprocess.run(["ssh-keyscan", "-T", "10", "-p", str(p), d.host], capture_output=True, text=True)
+        lines += [l for l in r.stdout.splitlines() if l and not l.startswith("#")]
+    if not lines:
+        print("no host key answered on port(s) %s" % " ".join(map(str, ports)), file=sys.stderr)
+        return 1
+    with tempfile.NamedTemporaryFile("w", delete=False) as t:
+        t.write("\n".join(lines) + "\n")
+    fp = subprocess.run(["ssh-keygen", "-l", "-f", t.name], capture_output=True, text=True).stdout
+    os.unlink(t.name)
+    print("host key fingerprints of %s (compare them with the server's `ssh-keygen -l -f /etc/ssh/ssh_host_*_key.pub`):"
+          % d.name)
+    for l in fp.splitlines():
+        f = l.split()
+        if len(f) >= 2:
+            print("  %s %s" % (f[1], f[-1]))
+    if not a.yes and input("add them to config/ssh/known_hosts? [y/N] ").strip().lower() != "y":
+        return 1
+    with open(d.known_hosts, "a", encoding="utf-8") as kh:
+        kh.write("\n".join(lines) + "\n")
+    print("recorded in config/ssh/known_hosts")
+    return 0
+
+
+def cmd_render(d: Deploy, a) -> int:
+    out = Path(a.out)
+    lines = render(d, out, [d.bootstrap_port] if d.bootstrap_port != d.port else [], None)
+    print("rendered %d files into %s (files.list)" % (len(lines), out))
+    return 0
+
+
+def _connect_bootstrap(d: Deploy) -> int:
+    """The port the bootstrap user reaches now: bootstrap_port, else port."""
+    for p in dict.fromkeys([d.bootstrap_port, d.port]):
+        if reachable(d, d.bootstrap_user, p):
+            return p
+    raise RuntimeError("%s: no ssh login as the bootstrap user on port %s (trust-host first? key authorized?)"
+                       % (d.name, " or ".join(str(p) for p in dict.fromkeys([d.bootstrap_port, d.port]))))
+
+
+def streamed(d: Deploy, cmd: str, user: str, port: int, tty: bool) -> int:
+    """Runs cmd there with its output shown as it comes, masked; with tty
+    the terminal is passed on, so sudo can ask for the password."""
+    argv = d.ssh_base(port, batch=not tty) + (["-t"] if tty else []) + [d.target(user), cmd]
+    m = masker(d)
+    p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         stdin=None if tty else subprocess.DEVNULL)
+    buf = b""
+    while True:
+        chunk = os.read(p.stdout.fileno(), 4096)
+        if not chunk:
+            break
+        buf += chunk
+        # Whole lines masked; a partial line (sudo's prompt) shown when it waits.
+        *lines, buf = buf.split(b"\n")
+        for l in lines:
+            print(m(l.decode("utf-8", "replace").rstrip("\r")), flush=True)
+        if buf.endswith(b": "):
+            sys.stdout.write(m(buf.decode("utf-8", "replace")))
+            sys.stdout.flush()
+            buf = b""
+    if buf:
+        print(m(buf.decode("utf-8", "replace")))
+    return p.wait()
+
+
+def cmd_bootstrap(d: Deploy, a) -> int:
+    usable(d)
+    port = _connect_bootstrap(d)
+    m = masker(d)
+    # sudo's prompt without the user name (the output is masked anyway).
+    sudo = "" if d.bootstrap_user == "root" else "sudo -p '[sudo] password: ' "
+    with tempfile.TemporaryDirectory(prefix="ocw-deploy-kit-") as tmp:
+        kit = Path(tmp) / "kit"
+        render(d, kit, [port], public_key(d))
+        tar = subprocess.run(["tar", "-cf", "-", "-C", str(kit), "."], capture_output=True, check=True).stdout
+        argv = d.ssh_base(port) + [d.target(d.bootstrap_user),
+                                   "rm -rf ~/ocw-kit && mkdir -m 0700 ~/ocw-kit && tar -xf - -C ~/ocw-kit"]
+        subprocess.run(argv, input=tar, check=True)
+    print("== %s: plan (no change yet)" % d.name)
+    r = ssh(d, "sh ~/ocw-kit/bootstrap.sh plan ~/ocw-kit", user=d.bootstrap_user, port=port, check=False)
+    for line in (r.stdout + r.stderr).splitlines():
+        print(m(line))
+    if r.returncode != 0:
+        return 1
+    if a.dry_run:
+        return 0
+    if not a.yes:
+        ans = input("apply this on %s%s? [y/N] " % (d.name, " with sudo (it may ask for the password)" if sudo else ""))
+        if ans.strip().lower() != "y":
+            print("nothing changed")
+            return 1
+    print("== %s: apply" % d.name)
+    rc = streamed(d, "%ssh ~/ocw-kit/bootstrap.sh apply ~/ocw-kit" % sudo, d.bootstrap_user, port,
+                  bool(sudo) and sys.stdin.isatty())
+    if rc != 0:
+        print("apply failed; the old SSH port stays open", file=sys.stderr)
+        return 1
+    if port != d.port:
+        # Close the old port only after a real login on the new one – as the
+        # deploy user (its key and account are new too) and the bootstrap user.
+        if not (reachable(d, d.user, d.port) and reachable(d, d.bootstrap_user, d.port)):
+            print("no login on the new SSH port %d yet: port %d stays open; check the firewall in front of the "
+                  "machine (provider's panel) and run bootstrap again" % (d.port, port), file=sys.stderr)
+            return 1
+        print("== %s: login on port %d works; closing port %d" % (d.name, d.port, port))
+        if streamed(d, "%ssh ~/ocw-kit/bootstrap.sh close-old-ports ~/ocw-kit" % sudo, d.bootstrap_user, d.port,
+                    bool(sudo) and sys.stdin.isatty()) != 0:
+            return 1
+    ok = reachable(d)
+    print("deploy user login: %s" % ("works" if ok else "FAILED"))
+    ssh(d, "rm -rf ~/ocw-kit", user=d.bootstrap_user, port=d.port, check=False)
+    return 0 if ok else 1
+
+
+def git_id() -> str:
+    def g(*args):
+        return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True).stdout.strip()
+    sha = g("rev-parse", "--short=8", "HEAD") or "nogit"
+    dirty = "-dirty" if g("status", "--porcelain", "--untracked-files=no") else ""
+    ver = "0"
+    m = re.search(r'^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"', (REPO / "Cargo.toml").read_text(),
+                  re.M | re.S)
+    if m:
+        ver = m.group(1)
+    return "%s-%s%s-%s" % (ver, sha, dirty, time.strftime("%Y%m%dT%H%MZ", time.gmtime()))
+
+
+def cmd_build(d: Deploy, a) -> int:
+    builder = a.on or d.build_machine
+    if subprocess.run([str(REPO / "scripts" / "remote.sh"), builder, "enabled"]).returncode != 0:
+        return 3
+    bid = git_id()
+    target = "" if d.arch == "x86_64" else " --target aarch64-unknown-linux-gnu"
+    plat = "linux-amd64" if d.arch == "x86_64" else "linux-arm64"
+    exe = "target/release/ocw-server" if d.arch == "x86_64" else "target/aarch64-unknown-linux-gnu/release/ocw-server"
+    cmd = ("set -e; cargo build --release --locked -p ocw-server --bin ocw-server%s; rm -rf target/deploy-bundle; "
+           "scripts/fetch-livekit-server.sh %s target/deploy-bundle; cp %s target/deploy-bundle/; "
+           "echo %s > target/deploy-bundle/BUNDLE; cd target/deploy-bundle; "
+           "sha256sum ocw-server livekit-server > SHA256SUMS; cat SHA256SUMS") % (target, plat, exe, bid)
+    print("building %s on %s (%s)" % (bid, builder, d.arch))
+    if subprocess.run([str(REPO / "scripts" / "remote.sh"), builder, "run", cmd]).returncode != 0:
+        return 1
+    out = Path(a.out or Path(os.environ.get("TMPDIR") or "/home/claude/tmp") / "ocw-deploy" / bid)
+    out.mkdir(parents=True, exist_ok=True)
+    if subprocess.run([str(REPO / "scripts" / "remote.sh"), builder, "fetch", "target/deploy-bundle/", str(out)]).returncode:
+        return 1
+    sums = ocw_site.parse_sums((out / "SHA256SUMS").read_text(encoding="utf-8"))
+    res = ocw_site.verify(out, sums, use_cache=False)
+    if res["bad"] or res["missing"]:
+        print("fetched bundle does not match its SHA256SUMS: %s" % " ".join(res["bad"] + res["missing"]),
+              file=sys.stderr)
+        return 1
+    print("bundle %s in %s (checked); next: scripts/deploy-server.sh deploy %s %s" % (bid, out, d.name, out))
+    return 0
+
+
+def cmd_deploy(d: Deploy, a) -> int:
+    usable(d)
+    src = Path(a.dir)
+    bid = (src / "BUNDLE").read_text(encoding="utf-8").strip() if (src / "BUNDLE").is_file() else src.name
+    if not ocw_site.ID_RE.match(bid):
+        print("bad bundle id %r" % bid, file=sys.stderr)
+        return 2
+    sums = ocw_site.parse_sums((src / "SHA256SUMS").read_text(encoding="utf-8"))
+    if "ocw-server" not in sums:
+        print("SHA256SUMS lists no ocw-server", file=sys.stderr)
+        return 2
+    files = {n: str(src / n) for n in sums}
+    if not push_set(d, files, sums, "server/bin/%s" % bid, "bundle " + bid):
+        return 1
+    r = site(d, "activate-server", d.data_root, bid, check=False)
+    site(d, "prune-server", d.data_root, check=False)
+    site(d, "record-sync", d.data_root, "server", json.dumps({"bundle": bid, "ok": r.returncode == 0}), check=False)
+    return r.returncode
+
+
+def cmd_rollback(d: Deploy, a) -> int:
+    usable(d)
+    return site(d, "rollback-server", d.data_root, check=False).returncode
+
+
+def world_files(pkg: Path) -> dict:
+    """A package and what belongs to it: the manifest and the route files
+    beside it that the manifest names."""
+    files = {pkg.name: str(pkg)}
+    man = Path(str(pkg) + ".manifest.json")
+    if not man.is_file():
+        raise ConfigError("%s missing" % man.name)
+    files[man.name] = str(man)
+    text = man.read_text(encoding="utf-8", errors="replace")
+    for r in sorted(pkg.parent.glob("*.route")):
+        if r.name in text:
+            files[r.name] = str(r)
+    return files
+
+
+def cmd_deploy_world(d: Deploy, a) -> int:
+    usable(d)
+    files = {}
+    for p in a.pkg:
+        files.update(world_files(Path(p)))
+    sums = {n: ocw_site.sha256_file(Path(p)) for n, p in files.items()}
+    inc = "incoming/world-%s" % time.strftime("%Y%m%dT%H%M%S")
+    if not push_set(d, files, sums, inc, "world set"):
+        return 1
+    args = ["install-world", d.data_root, "%s/%s" % (d.data_root, inc)] + (["--use", a.use] if a.use else [])
+    r = site(d, *args, check=False)
+    ssh(d, "rmdir %s 2>/dev/null || true" % shlex.quote("%s/%s" % (d.data_root, inc)), check=False)
+    site(d, "record-sync", d.data_root, "world",
+         json.dumps({"packages": sorted(n for n in files if n.endswith(".ocwpkg")), "ok": r.returncode == 0}),
+         check=False)
+    return r.returncode
+
+
+def cmd_rollback_world(d: Deploy, a) -> int:
+    usable(d)
+    return site(d, "rollback-world", d.data_root, a.name, check=False).returncode
+
+
+def cmd_set_secret(d: Deploy, a) -> int:
+    usable(d)
+    if a.name not in SECRETS:
+        print("known secrets: %s" % " ".join(SECRETS), file=sys.stderr)
+        return 2
+    value = getpass.getpass("%s (not shown): " % a.name) if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+    if not value or "\n" in value:
+        print("empty value: nothing changed", file=sys.stderr)
+        return 1
+    r = ssh(d, "sudo -n %s/ocw-secret %s" % (LIB, a.name), stdin=value + "\n", check=False)
+    print(masker(d)((r.stdout or r.stderr).strip()))
+    return r.returncode
+
+
+# ---- OCW-ART
+
+
+def art_dir(a) -> Path:
+    if a.art:
+        return Path(a.art)
+    if os.environ.get("OCW_ART_DIR"):
+        return Path(os.environ["OCW_ART_DIR"])
+    import dashboard
+    return dashboard.main_checkout(REPO).parent / "OCW-ART"
+
+
+MEDIA = (".jpg", ".jpeg", ".png", ".webp", ".mp4", ".webm", ".mkv")
+
+
+def lfs_pictures(art: Path) -> dict:
+    """The day folders' media committed to OCW-ART's Git LFS – exactly what
+    is already public (withheld files never reach LFS): relative name under
+    build-history → sha256 (the LFS oid is the content's SHA-256)."""
+    r = subprocess.run(["git", "-C", str(art), "lfs", "ls-files", "-l"], capture_output=True, text=True)
+    return parse_lfs_ls(r.stdout)
+
+
+def parse_lfs_ls(text: str) -> dict:
+    """`git lfs ls-files -l` → {name under build-history: sha256} (media only)."""
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"^([0-9a-f]{64}) [*-] build-history/(.+)$", line)
+        if m and m.group(2).lower().endswith(MEDIA) and ocw_site.safe_name(m.group(2)):
+            out[m.group(2)] = m.group(1)
+    return out
+
+
+def is_lfs_pointer(p: Path) -> bool:
+    try:
+        if p.stat().st_size > 1024:
+            return False
+        return p.read_bytes().startswith(b"version https://git-lfs")
+    except OSError:
+        return True
+
+
+def art_files(hist: Path) -> tuple:
+    """(files, sums, missing): the zips and videos of build-history/SHA256SUMS
+    and where they are here (zips in build-history/, videos in diary/)."""
+    sums = ocw_site.parse_sums((hist / "SHA256SUMS").read_text(encoding="utf-8"))
+    files, missing = {}, []
+    for n in sums:
+        for cand in (hist / n, hist / "diary" / n):
+            if cand.is_file():
+                files[n] = str(cand)
+                break
+        else:
+            missing.append(n)
+    return files, sums, missing
+
+
+def cmd_art_sync(d: Deploy, a) -> int:
+    usable(d)
+    if not d.art_domain:
+        print("%s has no art_domain: no art site" % d.name, file=sys.stderr)
+        return 2
+    art = art_dir(a)
+    hist = art / "build-history"
+    files, sums, missing = art_files(hist)
+    ok = True
+    if missing:
+        print("art: %d file(s) of SHA256SUMS not here, skipped: %s" % (len(missing), " ".join(missing[:8])))
+    ok &= push_set(d, files, sums, "www/art/files", "art files", dry=a.dry_run)
+    if not a.no_site:
+        site_dir = hist / ".work" / "gallery" / "site"
+        if (site_dir / "index.html").is_file():
+            rc = rsync(d, [str(site_dir) + "/"], "www/art/site", ["--delete"], dry=a.dry_run)
+            print("art: gallery %s" % ("synced" if rc == 0 else "FAILED (exit %d)" % rc))
+            ok &= rc == 0
+        else:
+            print("art: no built gallery (%s/index.html): skipped" % site_dir)
+    npics = 0
+    if not a.no_pictures:
+        pics = lfs_pictures(art)
+        pfiles = {n: str(hist / n) for n in pics if (hist / n).is_file() and not is_lfs_pointer(hist / n)}
+        npics = len(pfiles)
+        print("art: %d LFS picture(s)/video(s), %d here" % (len(pics), npics))
+        if pfiles:
+            ok &= push_set(d, pfiles, pics, "www/art/pictures", "art pictures", dry=a.dry_run,
+                           sums_name="SHA256SUMS")
+    if not a.dry_run:
+        site(d, "record-sync", d.data_root, "art", json.dumps({"files": len(files), "pictures": npics, "ok": bool(ok)}),
+             check=False)
+    return 0 if ok else 1
+
+
+# ---- downloads
+
+WORLD_FILE = re.compile(r"^(ocw-world-.+\.zip|.+-osm-source\.zip|.+\.ocwpkg|.+\.ocwpkg\.manifest\.json|.+\.route|"
+                        r".+\.latest|.+\.manifest\.json|preview-worlds\.json)$")
+RELEASE_VERSION = re.compile(r"OpenCyclingWorld-(?:Studio-)?(\d+\.\d+\.\d+)-")
+
+
+def release_version(names) -> str | None:
+    vs = {m.group(1) for n in names for m in [RELEASE_VERSION.match(n)] if m}
+    return vs.pop() if len(vs) == 1 else None
+
+
+def cmd_publish_release(d: Deploy, a) -> int:
+    usable(d)
+    if not d.files_domain:
+        print("%s has no files_domain: no download area" % d.name, file=sys.stderr)
+        return 2
+    src = Path(a.dir)
+    sums = ocw_site.parse_sums((src / "SHA256SUMS").read_text(encoding="utf-8"))
+    ver = a.version or release_version(sums)
+    if not ver or not re.fullmatch(r"\d+\.\d+\.\d+", ver):
+        print("no single release version in the file names: give --version X.Y.Z", file=sys.stderr)
+        return 2
+    files = {n: str(src / n) for n in sums}
+    ok = push_set(d, files, sums, "www/files/releases/v%s" % ver, "release v" + ver)
+    if ok and not a.no_latest:
+        site(d, "latest", d.data_root, "releases", "https://" + d.files_domain, check=False)
+    site(d, "record-sync", d.data_root, "releases", json.dumps({"version": ver, "files": len(files), "ok": ok}),
+         check=False)
+    return 0 if ok else 1
+
+
+def cmd_publish_worlds(d: Deploy, a) -> int:
+    usable(d)
+    if not d.files_domain:
+        print("%s has no files_domain: no download area" % d.name, file=sys.stderr)
+        return 2
+    src = Path(a.dir)
+    sums = ocw_site.parse_sums((src / "SHA256SUMS").read_text(encoding="utf-8"))
+    names = [n for n in sums if WORLD_FILE.match(n) and "/" not in n]
+    if not names:
+        print("no world files (ocw-world-*.zip, *-osm-source.zip, *.ocwpkg, …) in SHA256SUMS", file=sys.stderr)
+        return 2
+    vs = {m.group(1) for n in names for m in [re.match(r"ocw-world-.+-(\d+\.\d+\.\d+)\.zip$", n)] if m}
+    name = a.set or (vs.pop() if len(vs) == 1 else src.name)
+    if not ocw_site.ID_RE.match(name):
+        print("bad set name %r: give --set NAME" % name, file=sys.stderr)
+        return 2
+    files = {n: str(src / n) for n in names}
+    ok = push_set(d, files, {n: sums[n] for n in names}, "www/files/worlds/%s" % name, "worlds " + name)
+    if ok and not a.no_latest:
+        site(d, "latest", d.data_root, "worlds", "https://" + d.files_domain, check=False)
+    site(d, "record-sync", d.data_root, "worlds", json.dumps({"set": name, "files": len(files), "ok": ok}),
+         check=False)
+    return 0 if ok else 1
+
+
+# ---- operations
+
+
+def cmd_status(d: Deploy, a) -> int:
+    usable(d)
+    m = masker(d)
+    r = ssh(d, "python3 %s/ocw-health --print 2>/dev/null; echo @@df; df -h %s / | tail -n +2; "
+               "echo @@units; systemctl --no-pager list-units --all 'ocw-*' caddy.service livekit.service "
+               "nftables.service fail2ban.service --plain --no-legend 2>/dev/null"
+            % (LIB, shlex.quote(d.data_root)), check=False)
+    text = r.stdout
+    health, rest = (text.split("@@df", 1) + [""])[:2]
+    try:
+        h = json.loads(health)
+    except ValueError:
+        h = {}
+    print("== %s (deploy server)" % d.name)
+    if h:
+        print("services: " + ", ".join("%s %s" % kv for kv in sorted((h.get("services") or {}).items())))
+        for role, c in sorted((h.get("certs") or {}).items()):
+            print("certificate %-5s %s" % (role, ("%s days left" % c["days_left"]) if "days_left" in c
+                                           else c.get("error")))
+        print("join endpoint: %s" % ("answers" if h.get("join") else "NOT answering"))
+        s = h.get("server") or {}
+        print("server bundle: current %s, prev %s; world %s" % (s.get("current"), s.get("prev"), h.get("world")))
+        for k, v in sorted((h.get("syncs") or {}).items()):
+            at = v.get("at") if isinstance(v, dict) else None
+            print("last %-9s %s %s" % (k, time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if at else "?",
+                                       json.dumps({x: y for x, y in v.items() if x != "at"}, sort_keys=True)))
+        b = h.get("backup")
+        print("backup: %s" % ("%s (%d kept)" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(b["at"])), b["count"])
+                              if b else "none yet"))
+        if h.get("reboot_required"):
+            print("REBOOT REQUIRED (after upgrades)")
+    else:
+        print("no health report (bootstrap not run yet?)")
+    for line in rest.replace("@@units", "units:").splitlines():
+        if line.strip():
+            print(m(line))
+    return 0 if h else 1
+
+
+def cmd_backup(d: Deploy, a) -> int:
+    usable(d)
+    r = ssh(d, "sudo -n /usr/bin/systemctl start ocw-backup.service && ls -1 %s/backups/ | tail -n 1"
+            % shlex.quote(d.data_root), check=False)
+    name = (r.stdout or "").strip().splitlines()[-1:] or [""]
+    name = name[0]
+    if r.returncode != 0 or not re.fullmatch(r"ocw-backup-\d{8}-\d{6}\.tar\.gz", name):
+        print("backup failed", file=sys.stderr)
+        return 1
+    dest = Path(a.fetch or Path.home() / "ocw-deploy-backups" / d.name)
+    dest.mkdir(parents=True, exist_ok=True)
+    os.chmod(dest, 0o700)
+    src = "%s:%s/backups/%s" % (d.target(), d.data_root, name)
+    rc = subprocess.run([os.environ.get("OCW_DEPLOY_RSYNC", "rsync"), "-t", "-e", rsync_e(d), src,
+                         str(dest) + "/"]).returncode
+    print("backup %s → %s" % (name, dest) if rc == 0 else "copy failed")
+    return rc
+
+
+COMMANDS = {
+    "check": cmd_check, "pubkey": cmd_pubkey, "trust-host": cmd_trust_host, "render": cmd_render,
+    "bootstrap": cmd_bootstrap, "build": cmd_build, "deploy": cmd_deploy, "rollback": cmd_rollback,
+    "deploy-world": cmd_deploy_world, "rollback-world": cmd_rollback_world, "set-secret": cmd_set_secret,
+    "art-sync": cmd_art_sync, "publish-release": cmd_publish_release, "publish-worlds": cmd_publish_worlds,
+    "status": cmd_status, "backup": cmd_backup,
+}
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="deploy-server.sh", description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in COMMANDS:
+        p = sub.add_parser(name)
+        if name == "render":
+            p.add_argument("--example", action="store_true", help="the deploy entry of machines.example.toml")
+            p.add_argument("machine", nargs="?")
+            p.add_argument("out")
+        else:
+            p.add_argument("machine")
+        if name in ("bootstrap", "trust-host"):
+            p.add_argument("--yes", action="store_true", help="do not ask")
+        if name == "bootstrap":
+            p.add_argument("--dry-run", action="store_true", help="only the plan")
+        if name == "build":
+            p.add_argument("--on", help="build machine (default: the entry's build_machine, marge)")
+            p.add_argument("--out")
+        if name in ("deploy", "publish-release", "publish-worlds"):
+            p.add_argument("dir")
+        if name == "deploy-world":
+            p.add_argument("pkg", nargs="+")
+            p.add_argument("--use")
+        if name in ("rollback-world", "set-secret"):
+            p.add_argument("name")
+        if name == "art-sync":
+            p.add_argument("--art")
+            p.add_argument("--no-pictures", action="store_true")
+            p.add_argument("--no-site", action="store_true")
+            p.add_argument("--dry-run", action="store_true")
+        if name == "publish-release":
+            p.add_argument("--version")
+        if name in ("publish-release", "publish-worlds"):
+            p.add_argument("--no-latest", action="store_true")
+        if name == "publish-worlds":
+            p.add_argument("--set")
+        if name == "backup":
+            p.add_argument("--fetch")
+    return ap
+
+
+def main(argv=None) -> int:
+    a = parser().parse_args(argv)
+    try:
+        if a.cmd == "render" and getattr(a, "example", False):
+            d = example()
+        elif not a.machine:
+            raise ConfigError("which machine?")
+        else:
+            d = load(a.machine)
+        return COMMANDS[a.cmd](d, a)
+    except (ConfigError, RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as e:
+        print("deploy-server: %s" % e, file=sys.stderr)
+        return 2 if isinstance(e, ConfigError) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

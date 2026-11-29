@@ -47,6 +47,7 @@ import time
 from pathlib import Path
 
 import cleanup_rules as rules
+import deploy_servers
 
 LEVEL_MERGED = 75.0   # % used: a pass at once, with the main checkout's sweep
 LEVEL_LRU = 85.0      # % used: also least recently used idle checkouts
@@ -328,7 +329,9 @@ def parse_sweep(text: str):
 
 
 def inventory(ssh, m) -> dict:
-    """The parsed inventory of machine `m` (ssh(m, script, timeout, stdin))."""
+    """The parsed inventory of machine `m` (ssh(m, script, timeout, stdin));
+    never of a deploy server (raises deploy_servers.NotForDeployServers)."""
+    deploy_servers.refuse(m, "cleanup")
     base = rules.base_name(m.repo_path)
     if m.os == "windows":
         return rules.parse_windows_inventory(ssh(m, rules.windows_inventory(m.repo_path), 2400), base)
@@ -337,7 +340,9 @@ def inventory(ssh, m) -> dict:
 
 def run_ops(ssh, m, ops: list, dry: bool = False) -> dict:
     """Deletes (or with `dry` only measures) the ops on machine `m`:
-    op -> {"result", "bytes"}; an op without an answer counts as failed."""
+    op -> {"result", "bytes"}; an op without an answer counts as failed.
+    Never on a deploy server (raises deploy_servers.NotForDeployServers)."""
+    deploy_servers.refuse(m, "cleanup")
     base = rules.base_name(m.repo_path)
     ops = [op for op in ops if rules.safe_op(op, base)]
     if not ops:
@@ -366,7 +371,8 @@ class Janitor:
                  ssh=None, interval: float = PASS_INTERVAL_S, clock=time.time, routine_s: float | None = None,
                  free_min: float | None = None, limits: dict | None = None):
         assert mode in MODES
-        self.machines = {m.name: m for m in machines}
+        # Deploy servers are never cleaned (deploy_servers.py): not even listed.
+        self.machines = {m.name: m for m in deploy_servers.build_only(machines)}
         self.repo, self.log_root, self.mode = repo, log_root, mode
         self.ssh = ssh            # ssh(machine, script, timeout, stdin=None) -> stdout text (or raises)
         self.interval, self.clock = interval, clock
