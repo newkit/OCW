@@ -785,7 +785,9 @@ class UiTest:
         self.check("calendar: the focused day's sun times and leaves",
                    "sunrise" in str(m.get("status", "")) and "sunset" in str(m.get("status", "")),
                    m.get("status"))
-        title = cal.get("title")
+        # The month shown after the arrows moved the focus (near a month's
+        # end they cross into the next month: Page Up must come back there).
+        title = (m.get("calendar") or {}).get("title") or cal.get("title")
         self.key("PageDown")
         m = self.wait_menu(lambda m: (m.get("calendar") or {}).get("title") != title)
         self.check("calendar: Page Down shows the next month",
