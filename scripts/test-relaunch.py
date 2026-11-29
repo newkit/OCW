@@ -199,7 +199,10 @@ def main():
         return 2
     app, out_dir = os.path.abspath(argv[0]), argv[1]
     os.makedirs(out_dir, exist_ok=True)
-    base = ["--record", "false", "--random-start", "false", "--real-weather", "false"] + extra
+    # The virtual trainer: never the build machine's remembered trainer
+    # (marge's kiosk rides on it).
+    base = ["--virtual", "--record", "false", "--random-start", "false",
+            "--real-weather", "false"] + extra
     shot = os.path.abspath(os.path.join(out_dir, "relaunch-after-adapter-and-reset.jpg"))
     fails = []
     # The adapter retry and R, then a normal smoke run (screenshot, exit 0).

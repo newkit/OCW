@@ -33,7 +33,7 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $exePath = (Resolve-Path $Exe).Path
 $name = [IO.Path]::GetFileNameWithoutExtension($exePath)
 $fails = New-Object System.Collections.Generic.List[string]
-$base = @("--record", "false", "--random-start", "false", "--real-weather", "false", "--window", "1280x720")
+$base = @("--virtual", "--record", "false", "--random-start", "false", "--real-weather", "false", "--window", "1280x720")
 
 function Get-Starts([string]$log) {
     $text = if (Test-Path -LiteralPath $log) { Get-Content -Raw -LiteralPath $log } else { "" }
@@ -41,9 +41,11 @@ function Get-Starts([string]$log) {
         ForEach-Object { [pscustomobject]@{ Pid = [int]$_.Groups[1].Value; N = [int]$_.Groups[2].Value } })
 }
 
+# Get-Process, not CIM: Windows refuses CIM to a non-admin user over SSH.
 function Get-AppProcs {
-    @(Get-CimInstance Win32_Process -Filter "Name = '$name.exe'" |
-        Where-Object { $_.ExecutablePath -eq $exePath })
+    @(Get-Process -Name $name -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $exePath } |
+        ForEach-Object { [pscustomobject]@{ ProcessId = $_.Id } })
 }
 
 function Invoke-Scenario([string]$label, [string[]]$appArgs, [int]$expectCode, [int]$expectStarts, [switch]$KillAfterRestart) {
