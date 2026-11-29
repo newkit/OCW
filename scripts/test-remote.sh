@@ -539,6 +539,93 @@ EOF
   [ "$fail" = 0 ]
 ) || fail=1
 
+# Deploy servers (role "deploy", spec 11.6): never a build or test machine –
+# run and sync refused (also as a deploy, also when the dashboard's file
+# says enabled), enabled exits 3, no slots; field works.
+(
+  c=$(mktemp -d)
+  trap 'rm -rf "$c"' EXIT
+  cat >"$c/machines.toml" <<'EOF'
+[defaults]
+connect_timeout_s = 2
+slots = 4
+
+[[machine]]
+name = "pubbox"
+os = "linux"
+roles = ["deploy"]
+host = "pubbox.invalid"
+data_root = "/srv/ocw-test"
+game_domain = "play.example.invalid"
+
+[[machine]]
+name = "deployish"
+os = "linux"
+roles = ["build", "deployment-notes"]
+host = "deployish.invalid"
+EOF
+  cat >"$c/build-machines.toml" <<'EOF'
+[[machine]]
+name = "pubbox"
+enabled = true
+slots = 3
+EOF
+  R() { OCW_BUILD_LOG=0 OCW_REMOTE_CONFIG=$c scripts/remote.sh "$@"; }
+  out=$(R pubbox enabled 2>&1) && rc=0 || rc=$?
+  check "$rc/$out" "3/pubbox is a deploy server: never enabled for building or testing" "deploy: enabled exits 3 even when the dashboard's file says enabled"
+  check "$(R pubbox slots)" 0 "deploy: no build slots (the file's 3 and [defaults] 4 ignored)"
+  for act in run sync; do
+    t0=$(date +%s)
+    out=$(R pubbox $act 'echo should-not-run' 2>&1) && rc=0 || rc=$?
+    check "$rc/$(printf '%s' "$out" | grep -c 'is a deploy server (role deploy): it never builds or tests')/$(printf '%s' "$out" | grep -c should-not-run)/$(( $(date +%s) - t0 < 5 ))" 3/1/0/1 \
+      "deploy: $act refused at once (exit 3), nothing run"
+    out=$(OCW_REMOTE_DEPLOY=1 R pubbox $act 'echo x' 2>&1) && rc=0 || rc=$?
+    check "$rc" 3 "deploy: $act refused with OCW_REMOTE_DEPLOY=1 too"
+  done
+  check "$(R pubbox field data_root)" /srv/ocw-test "deploy: field works (data_root)"
+  check "$(R deployish enabled >/dev/null 2>&1; echo $?)" 0 "deploy: only the whole word deploy is the role (deployment-notes is not)"
+  # Not set up yet (a placeholder host, or enabled = false): nothing is tried.
+  for act in "ssh true" "fetch x $c/f" "put $c/machines.toml x"; do
+    out=$(R pubbox $act 2>&1) && rc=0 || rc=$?
+    check "$rc/$(printf '%s' "$out" | grep -c 'not set up yet (the host is a placeholder)')" 3/1 "deploy: ${act%% *} refused while the host is a placeholder"
+  done
+  cat >>"$c/machines.toml" <<'EOF'
+
+[[machine]]
+name = "offdeploy"
+os = "linux"
+roles = ["deploy"]
+enabled = false
+host = "offdeploy.test"
+
+[[machine]]
+name = "portbox"
+os = "linux"
+roles = ["deploy"]
+host = "portbox.test"
+port = 2222
+user = "ocw-deploy"
+identity_file = "deploy_key"
+data_root = "/srv/ocw-test"
+EOF
+  out=$(R offdeploy ssh true 2>&1) && rc=0 || rc=$?
+  check "$rc/$(printf '%s' "$out" | grep -c 'not set up yet (enabled = false in machines.toml)')" 3/1 "deploy: ssh refused with enabled = false"
+  # A non-standard SSH port reaches ssh, rsync's -e and the tar stream of put
+  # (fake ssh and rsync that record their arguments).
+  fk=$c/fake; mkdir -p "$fk"
+  printf '#!/bin/sh\nprintf "%%s\\n" "ssh $*" >>"%s/args"\ncat >/dev/null\n' "$fk" >"$fk/ssh"
+  printf '#!/bin/sh\nprintf "%%s\\n" "rsync $*" >>"%s/args"\n' "$fk" >"$fk/rsync"
+  chmod +x "$fk/ssh" "$fk/rsync"
+  P() { PATH=$fk:$PATH R "$@"; }
+  P portbox ssh 'echo hi' </dev/null
+  check "$(grep -c -- '^ssh .*-p 2222 .*ocw-deploy@portbox.test echo hi' "$fk/args")" 1 "port: ssh uses port 2222"
+  : >"$fk/args"; P portbox fetch www/x "$c/got"
+  check "$(grep -c -- "^rsync -a -e ssh .*-p 2222 .*ocw-deploy@portbox.test:/srv/ocw-test/www/x $c/got/" "$fk/args")" 1 "port: fetch's rsync -e has -p 2222 and the data root"
+  : >"$fk/args"; P portbox put "$c/machines.toml" incoming
+  check "$(grep -c -- "^ssh .*-p 2222 .*ocw-deploy@portbox.test mkdir -p /srv/ocw-test/'incoming'" "$fk/args")" 1 "port: put's tar stream goes over ssh -p 2222 into the data root"
+  [ "$fail" = 0 ]
+) || fail=1
+
 # A lowered slot count: a run that still holds slot 3 after N went from 3
 # to 2 keeps it; new runs only try slots 1..2 (the flock functions of
 # remote.sh, their lock files moved into a scratch directory).

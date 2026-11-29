@@ -175,10 +175,11 @@ footer { padding: 0 16px 24px; font-size: 12px; color: var(--muted); }
 <section class="chips" id="chips"></section>
 <section class="top" id="top"><div class="card" id="coord" style="display:none"></div><div class="card" id="ctasks" style="display:none"></div></section>
 <main id="cards"></main>
+<section class="panel" id="deploy" style="display:none"></section>
 <section class="panel" id="questions"></section>
 <section class="panel" id="janitor"></section>
 <section class="panel" id="art"></section>
-<footer>View of the machines in config/machines.toml, polled over SSH every 5 s (also machines disabled for building: read-only probes); on the machines it only changes the janitor's cleanup (stale checkouts' target/, checkouts idle for 30 days, leftovers and temp folders: once a day and when a disk fills up). Enabled/Disabled, the build slots and the agents allowed on the coordinator (with the token) go to config/build-machines.toml, which scripts/remote.sh and scripts/agent-slots.sh read. Open questions: from SPECIFICATION.md of the main checkout. The coordinator card reads this machine's /proc (process names and RSS, never command lines); its samples go to test-output/build-log/DAY/deb.jsonl. Batteries (laptops, a Meta Quest on Link): read-only probes every 2 min, the headset's level from the Meta runtime's device cache and service log. Claude tasks: agents.jsonl, the task files' mtime and size (never their content) and git. JSON: <a href="api/status">/api/status</a></footer>
+<footer>View of the machines in config/machines.toml (deploy servers apart: health only, never builds, tests or cleanups), polled over SSH every 5 s (also machines disabled for building: read-only probes); on the machines it only changes the janitor's cleanup (stale checkouts' target/, checkouts idle for 30 days, leftovers and temp folders: once a day and when a disk fills up). Enabled/Disabled, the build slots and the agents allowed on the coordinator (with the token) go to config/build-machines.toml, which scripts/remote.sh and scripts/agent-slots.sh read. Open questions: from SPECIFICATION.md of the main checkout. The coordinator card reads this machine's /proc (process names and RSS, never command lines); its samples go to test-output/build-log/DAY/deb.jsonl. Batteries (laptops, a Meta Quest on Link): read-only probes every 2 min, the headset's level from the Meta runtime's device cache and service log. Claude tasks: agents.jsonl, the task files' mtime and size (never their content) and git. JSON: <a href="api/status">/api/status</a></footer>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -566,6 +567,32 @@ function renderJanitor(j, now) {
 
 // Art project: the hourly collector's last run (test-output/build-log/DAY/art.json,
 // OCW-ART's ART-PROJECT.md §5.1). `undefined`: the dashboard does not look (hidden).
+// Deploy servers (role "deploy", spec 11.6): never build machines, shown
+// apart – health only (services, disks, memory, certificates, last syncs).
+function renderDeploy(list, now) {
+  const el = $("deploy");
+  if (!list || !list.length) { el.style.display = "none"; return; }
+  el.style.display = "";
+  let html = `<h2>Deploy servers <span class="muted">never build or test</span></h2>`;
+  for (const m of list) {
+    if (m.not_set_up) { html += `<div class="line"><b>${esc(m.name)}</b> · <span class="muted">${esc(m.error)}</span></div>`; continue; }
+    if (!m.online) { html += `<div class="line"><b>${esc(m.name)}</b> · <span class="badge bad">${m.online === false ? "unreachable" : "…"}</span> ${esc(m.error || "")}</div>`; continue; }
+    const bits = [];
+    if (m.load) bits.push(`load ${m.load[0].toFixed(2)}/${esc(m.ncpu || "?")}`);
+    if (m.mem_total) bits.push(`memory ${bytes(m.mem_used)} of ${bytes(m.mem_total)}`);
+    for (const d of m.disks || []) bits.push(`disk ${esc(d.name)} ${d.pct == null ? "?" : Math.round(d.pct)} % (${bytes(d.free)} free)`);
+    const svcs = Object.entries(m.services || {}).map(([k, v]) =>
+      `<span class="badge ${v.active === "active" ? "ok" : (v.enabled === "enabled" ? "bad" : "")}">${esc(k)} ${esc(v.active)}</span>`).join(" ");
+    const h = m.health || {};
+    const certs = Object.entries(h.certs || {}).map(([k, c]) => `${esc(k)} ${c.days_left != null ? esc(c.days_left) + " days" : esc(c.error || "?")}`).join(", ");
+    const syncs = Object.entries(h.syncs || {}).map(([k, v]) => `${esc(k)} ${v && v.at ? dur(now - v.at) + " ago" : "?"}`).join(", ");
+    html += `<div class="line"><b>${esc(m.name)}</b> · ${bits.join(" · ")}</div><div class="line">${svcs}</div>`;
+    if (certs) html += `<div class="line">certificates: ${certs}${h.join === false ? ' · <span class="warnt">join endpoint not answering</span>' : ""}</div>`;
+    if (syncs) html += `<div class="line">last syncs: ${syncs}</div>`;
+  }
+  el.innerHTML = html;
+}
+
 function renderArt(a) {
   const el = $("art");
   if (a === undefined) { el.style.display = "none"; return; }
@@ -811,6 +838,7 @@ function render(st) {
   renderQuestions(st.questions);
   renderJanitor(janitorState, now);
   renderArt(st.art);
+  renderDeploy(st.deploy_servers, now);
   if (restarting && st.started_at && st.started_at !== restarting) restarting = 0;
   $("updated").textContent = restarting ? "restarting…" : "updated " + new Date(now * 1000).toLocaleTimeString();
   const rb = $("restart");

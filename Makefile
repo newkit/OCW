@@ -91,7 +91,7 @@ VIDEO ?= /tmp/ocw.mp4
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
-.PHONY: help test-accounts test-web-account test-web-trust test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
+.PHONY: help test-deploy-server test-deploy-server-container test-accounts test-web-account test-web-trust test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
 	test test-unit test-wasm test-web-build test-web test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-web-unicorn test-web-multiplayer test-web-ant test-web-ble test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-livekit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado \
@@ -282,6 +282,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	$(CARGO) test -p ocw-web --features webxr --lib webxr
 	scripts/test-world-patches.sh
 	scripts/test-fly-start.sh
+	scripts/test-deploy-server.sh
 
 fmt: ## Format all code
 	$(CARGO) fmt --all
@@ -291,6 +292,13 @@ fmt-check: ## Check formatting
 
 clippy: ## Lint; warnings are errors (as in CI)
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
+
+test-deploy-server: ## The deploy server kit and the deploy role (spec 11.6): unit tests without a server (fake ssh/rsync check the SSH port), shellcheck when installed
+	scripts/test-deploy-server.sh
+
+test-deploy-server-container: ## The deploy server's bootstrap in a Debian 13 container with systemd (podman; run on leela: plan, apply, SSH port switch, idempotence, caddy validate)
+	deploy/server/test-container.sh service
+	deploy/server/test-container.sh socket
 
 lint: fmt-check clippy ## fmt-check + clippy
 

@@ -77,6 +77,7 @@ DEFAULT_AGENTS = 5                   # deb ran out of memory with ~10 agents (20
 MAX_FILE_AGENTS = 64                 # what a hand-edited file may hold
 COORDINATOR = "coordinator"          # the table's name, and the `machine` of its log lines
 MAX_REASON = 200
+DEPLOY_REASON = "deploy server: never builds or tests (role deploy)"
 MAX_BY = 40
 GUARD = "battery-guard"              # disabled_by / changed_by / source of the battery guard's changes
 GUARD_ACTIONS = ("disabled", "enabled")
@@ -320,7 +321,13 @@ class BuildMachines:
 
     def effective(self, m) -> dict:
         """The settings of Machine m that remote.sh applies: enabled, slots
-        (override > machines.toml > OS default) and where the count is from."""
+        (override > machines.toml > OS default) and where the count is from.
+        A deploy server (role "deploy") is never enabled and has no slots,
+        whatever the file says (deploy_servers.py)."""
+        if getattr(m, "deploy", False):
+            return {"enabled": False, "reason": DEPLOY_REASON, "note": "", "slots": 0, "slots_source": "deploy",
+                    "slots_config": 0, "changed_by": "", "changed_at": "", "battery_guard": None,
+                    "disabled_by": "role", "guard_last": None}
         e = self.entries().get(m.name) or {}
         if e.get("slots") is not None:
             slots, src = e["slots"], "dashboard"
@@ -344,6 +351,8 @@ class BuildMachines:
         "enabled", percent): only the battery guard passes it; its disable is
         marked disabled_by = "battery-guard". Every other change of enabled
         or reason marks the machine as disabled by `by` (or clears it)."""
+        if getattr(m, "deploy", False):
+            raise ValueError("%s is a deploy server: it never builds (no enabling, no slots)" % m.name)
         if battery_guard is not _UNSET:
             battery_guard = parse_guard(battery_guard)
         if guard_event is not None and (not isinstance(guard_event, tuple) or guard_event[0] not in GUARD_ACTIONS):
