@@ -1295,9 +1295,9 @@ fn side_part(s: &mut Shape, fit: Fit) {
         // The long side has more volume, rising from the part.
         let long = if thd < PART { 0.003 * top(a) } else { 0.0 };
         V {
-            dense: natural(a.th, a.ph, 5.5) * (1.0 - 0.75 * part),
+            dense: natural(a.th, a.ph, 5.5) * (1.0 - 0.45 * part),
             lift: ((0.0035 + 0.0065 * top(a) + long + 0.002 * front(a)) * (1.0 - 0.75 * part)) * k,
-            shade: 1.0 - 0.25 * part,
+            shade: 1.0 - 0.3 * part,
             flow,
         }
     };
@@ -1469,14 +1469,26 @@ fn curtain(
             let hb = hash(i as i32, j as i32, seed);
             let b = curl * (hb - 0.5) * smooth(t * 3.0);
             // Thick near the head, thinning to the ends.
-            let thick = (0.016 - 0.012 * t).max(0.003);
+            // A rounded section: fullest in the middle of the fall,
+            // thinning to its sides; thick near the head, to the ends thin.
+            let edge = th.to_degrees().abs() / reach.max(1.0);
+            let round = (1.0 - edge * edge).max(0.0).sqrt();
+            let thick = ((0.016 - 0.012 * t) * (0.35 + 0.65 * round)).max(0.003);
             // Above the head's widest line under the scalp's shell (its
             // lift is less at the sides), from there falling straight.
             let falling = smooth((widest - w) / 0.01);
-            let mut ro = widest
+            // (Under a helmet the hair is held in by the retention band
+            // and lies closer along the neck to the collar.)
+            let hang = if fit == Fit::Bare {
+                widest
+            } else {
+                w + 0.45 * (widest - w)
+            };
+            let mut ro = hang
                 + lift * (0.62 + 0.25 * falling)
                 + out * falling
-                + 0.06 * down * down / length
+                + 0.012 * round * falling * (1.0 - 0.5 * t)
+                + if fit == Fit::Bare { 0.06 } else { 0.015 } * down * down / length
                 + b * falling;
             if j == 0 {
                 // Under the scalp's shell (bare, over the ears' envelope,
@@ -1537,12 +1549,54 @@ fn curtain(
             },
         );
     }
-    for k in 0..nx * ny {
-        let (o, d) = rays[k];
-        let ro = reach_o[k];
-        let ri = (ro - thick_v[k]).max(skin[k] + 0.001).min(ro - 0.0006);
-        outer[k] = o + d * ro;
-        inner[k] = o + d * ri;
+    let place = |reach_o: &[f32], outer: &mut [Vec3], inner: &mut [Vec3]| {
+        for k in 0..nx * ny {
+            let (o, d) = rays[k];
+            let ro = reach_o[k];
+            let ri = (ro - thick_v[k]).max(skin[k] + 0.001).min(ro - 0.0006);
+            outer[k] = o + d * ro;
+            inner[k] = o + d * ri;
+        }
+    };
+    place(&reach_o, &mut outer, &mut inner);
+    if fit == Fit::Helmet {
+        // The ends join the outside to the inside across a row: those
+        // edges must clear the helmets too (the retention band passes
+        // between a row standing out and the next one pressed in).
+        let helmets = Helmets::get();
+        for _ in 0..20 {
+            let mut lower = vec![false; nx * ny];
+            for k in 0..nx * ny {
+                let (i, j) = (k % nx, k / nx);
+                for (di, dj) in [(0i32, 1i32), (1, 0), (1, 1), (-1, 1), (0, -1), (-1, 0)] {
+                    let (ii, jj) = (i as i32 + di, j as i32 + dj);
+                    if ii < 0 || jj < 0 || ii >= nx as i32 || jj >= ny as i32 {
+                        continue;
+                    }
+                    let u = jj as usize * nx + ii as usize;
+                    for (a, b) in [
+                        (outer[k], outer[u]),
+                        (outer[k], inner[u]),
+                        (inner[k], inner[u]),
+                    ] {
+                        if helmets.crossed(a, b) {
+                            lower[k] = true;
+                            lower[u] = true;
+                        }
+                    }
+                }
+            }
+            if !lower.iter().any(|x| *x) {
+                break;
+            }
+            for k in 0..nx * ny {
+                if lower[k] {
+                    let floor = skin[k] + 0.0015;
+                    reach_o[k] = floor + (reach_o[k] - floor).max(0.0) * 0.7;
+                }
+            }
+            place(&reach_o, &mut outer, &mut inner);
+        }
     }
     let centre = |p: Vec3| {
         let q = p - skull;
@@ -1648,9 +1702,9 @@ fn long_scalp(s: &mut Shape, fit: Fit, texture: Texture, lift: f32, curl: f32, s
             0.5
         };
         V {
-            dense: dense * (1.0 - 0.7 * part),
+            dense: dense * (1.0 - 0.45 * part),
             lift: (lift * (0.75 + 0.35 * top(a)) + curl * b) * (1.0 - 0.6 * part),
-            shade: (if curl > 0.0 { 0.7 + 0.3 * b } else { 1.0 }) * (1.0 - 0.15 * part),
+            shade: (if curl > 0.0 { 0.7 + 0.3 * b } else { 1.0 }) * (1.0 - 0.3 * part),
             flow: flow_fall(a.d),
         }
     };
@@ -1666,8 +1720,19 @@ fn long_style(s: &mut Shape, fit: Fit, length: f32, texture: Texture, curl: f32,
     let lift = if fit == Fit::Bare { 0.011 } else { 0.007 } + curl;
     long_scalp(s, fit, texture, lift, curl, seed);
     let reach = if fit == Fit::Bare { 112.0 } else { 44.0 };
-    let out = if fit == Fit::Bare { 0.004 } else { 0.002 } + curl * 1.5;
-    curtain(s, fit, length, reach, lift, out, texture, curl * 1.6, seed);
+    let out = if fit == Fit::Bare {
+        0.004 + curl * 1.5
+    } else {
+        0.002 + curl * 0.4
+    };
+    // (Under a helmet the curls lie flatter where they pass under the
+    // retention band.)
+    let bulge = if fit == Fit::Bare {
+        curl * 1.6
+    } else {
+        curl * 0.5
+    };
+    curtain(s, fit, length, reach, lift, out, texture, bulge, seed);
 }
 
 /// Hair combed back to a tie at `tie` (from the skull's centre), pulled
@@ -2110,7 +2175,7 @@ mod tests {
             // (Where the hair has thinned out the shell lies on the skin:
             // a helmet part that dips into the skin – the retention
             // band's ends behind the ears – crosses the skin, not hair.)
-            let hits: Vec<Vec3> = s
+            let hits: Vec<(Vec3, Vec3, f32)> = s
                 .indices
                 .chunks(3)
                 .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
@@ -2118,7 +2183,13 @@ mod tests {
                     (s.colors[*a as usize][0] > 0.0 || s.colors[*b as usize][0] > 0.0)
                         && h.crossed(s.positions[*a as usize], s.positions[*b as usize])
                 })
-                .map(|(a, _)| s.positions[a as usize] - rider::skull_centre())
+                .map(|(a, b)| {
+                    (
+                        s.positions[a as usize] - rider::skull_centre(),
+                        s.positions[b as usize] - rider::skull_centre(),
+                        s.colors[a as usize][0],
+                    )
+                })
                 .collect();
             if !hits.is_empty() {
                 clips.push(format!(

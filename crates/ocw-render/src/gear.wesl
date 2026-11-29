@@ -601,8 +601,19 @@ fn fragment(
         let close = 1.0 - smoothstep(0.0006, 0.0025, px);
         let dens = clamp(vc.r, 0.0, 1.0);
         let dots = noise3(p * 1400.0) * 0.9;
-        let cover = mix(dens, smoothstep(dots, dots + 0.4, dens * 1.3), close);
+        var cover = mix(dens, smoothstep(dots, dots + 0.4, dens * 1.3), close);
         if hair_flow {
+            // Hair v2: the hairline a narrow, soft band (the density
+            // sharpened to its middle third), broken by single hairs a
+            // quarter of a millimetre fine – only near the edge, and only
+            // while a pixel is smaller than a hair's spacing; from further
+            // the even mix (no speckle, no aliasing).
+            let edge = smoothstep(0.16, 0.84, dens);
+            let fine = 1.0 - smoothstep(0.00015, 0.0006, px);
+            let grain = noise3(p * 4200.0);
+            let broken = smoothstep(0.0, 1.0, (edge * 1.25 - grain * 0.5) / 0.35);
+            cover = mix(edge, broken, fine * (1.0 - edge) * smoothstep(0.0, 0.15, edge) * 2.0);
+            cover = clamp(cover, 0.0, 1.0);
             // Hair v2 (4N *Hair*): the strands follow the style's flow –
             // lines of equal blue (× HAIR_FLOW_SPAN m across the strands)
             // – in the texture the alpha codes (1 − code / 100); the green

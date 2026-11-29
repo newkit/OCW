@@ -113,8 +113,17 @@ fn hair_albedo(paint: Vec3, skin: Vec3, vc: [f32; 4], p: Vec3) -> Vec3 {
     };
     let shade = if flow { vc[1] } else { 1.0 };
     let hair = paint * (0.72 + 0.56 * strand) * (0.85 + 0.3 * clump) * shade;
-    let dots = noise3(p * 1400.0) * 0.9;
-    let cover = smoothstep(dots, dots + 0.4, dens * 1.3);
+    let cover = if flow {
+        // (As gear.wesl's v2 hairline, close up.)
+        let edge = smoothstep(0.16, 0.84, dens);
+        let grain = noise3(p * 4200.0);
+        let broken = smoothstep(0.0, 1.0, (edge * 1.25 - grain * 0.5) / 0.35);
+        let w = ((1.0 - edge) * smoothstep(0.0, 0.15, edge) * 2.0).min(1.0);
+        (edge + (broken - edge) * w).clamp(0.0, 1.0)
+    } else {
+        let dots = noise3(p * 1400.0) * 0.9;
+        smoothstep(dots, dots + 0.4, dens * 1.3)
+    };
     let under = skin * vc[1];
     under + (hair - under) * cover
 }
