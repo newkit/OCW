@@ -520,7 +520,7 @@ mod tests {
             f.start("localhost", "", 0.0)
                 .unwrap_err()
                 .message()
-                .contains("already")
+                .contains("game server: still trying to join 10.0.0.9")
         );
         let mut f = JoinFlow::default();
         assert!(f.start("localhost:47800", "", 0.0).is_ok());
