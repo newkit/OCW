@@ -129,6 +129,21 @@ pub fn command() -> Command {
                     }
                 }),
         )
+        .arg(
+            Arg::new("hairline")
+                .long("hairline")
+                .value_name("by-age|full|receding|thinning-crown|both")
+                .value_parser(|s: &str| {
+                    if s.trim().eq_ignore_ascii_case("by-age") {
+                        Ok(None)
+                    } else {
+                        ch::Hairline::parse(s).map(Some).ok_or_else(|| {
+                            format!("{s:?}: by-age, full, receding, thinning-crown or both")
+                        })
+                    }
+                })
+                .help("The hairline (by-age: the one the age proposes)"),
+        )
         .arg(index_arg("glasses", GLASSES.len()))
         .arg(Arg::new("eyes").long("eyes").value_parser(|s: &str| {
             ch::list_parse(&ch::EYES, s).ok_or_else(|| {
@@ -188,6 +203,9 @@ pub fn apply(
     }
     if let Some(v) = m.get_one::<Option<Rgb>>("facial_hair_colour") {
         c.facial_hair_colour = *v;
+    }
+    if let Some(v) = m.get_one::<Option<ch::Hairline>>("hairline") {
+        c.hairline = *v;
     }
     if let Some(v) = idx("glasses") {
         c.glasses = v;
@@ -448,6 +466,12 @@ mod tests {
         assert_eq!(c.facial_hair_colour, None);
         assert_eq!(c.hair, 3, "1-based numbers");
         assert!(run(&mut c, "--hair mohawk", 75.0).is_err());
+        // The hairline (4N Q36): picked by hand, or back to the age's.
+        run(&mut c, "--hairline thinning-crown", 75.0).unwrap();
+        assert_eq!(c.hairline, Some(ch::Hairline::ThinningCrown));
+        run(&mut c, "--hairline by-age", 75.0).unwrap();
+        assert_eq!(c.hairline, None);
+        assert!(run(&mut c, "--hairline mullet", 75.0).is_err());
         assert!(run(&mut c, "--age 90s", 75.0).is_err());
     }
 

@@ -655,6 +655,108 @@ pub const EYES: [&str; 7] = {
     out
 };
 
+/// The hairline with age (4N Q36 (c), the hair page's *Hairline* row):
+/// the hair as it grows (*Full*), the temples and the front hairline gone
+/// back in an M (*Receding*), a thinning whorl on the crown (*Thinning
+/// crown*), or both. Drawn by the shader from a rank every hair piece
+/// carries (`ocw_assets::hair::rank`); the age proposes one
+/// ([`proposed_hairline`]) until the rider picks one by hand. Looks
+/// only, never physics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+pub enum Hairline {
+    #[default]
+    Full,
+    Receding,
+    ThinningCrown,
+    Both,
+}
+
+impl Hairline {
+    pub const ALL: [Hairline; 4] = [Self::Full, Self::Receding, Self::ThinningCrown, Self::Both];
+
+    /// "full", "receding", "thinning-crown", "both" (files, console).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Receding => "receding",
+            Self::ThinningCrown => "thinning-crown",
+            Self::Both => "both",
+        }
+    }
+
+    /// "Full", "Receding", "Thinning crown", "Both".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::Receding => "Receding",
+            Self::ThinningCrown => "Thinning crown",
+            Self::Both => "Both",
+        }
+    }
+
+    /// An id or a name, any case ("crown" for short).
+    pub fn parse(s: &str) -> Option<Self> {
+        let k = s.trim().to_lowercase().replace([' ', '_'], "-");
+        if k == "crown" {
+            return Some(Self::ThinningCrown);
+        }
+        Self::ALL.into_iter().find(|h| h.id() == k)
+    }
+
+    /// The wire's `hairline` (0 full, 1 receding, 2 thinning crown, 3
+    /// both).
+    pub fn wire(self) -> u32 {
+        self as u32
+    }
+
+    /// `None` for an unknown number (the age's proposal then).
+    pub fn from_wire(n: u32) -> Option<Self> {
+        Self::ALL.get(n as usize).copied()
+    }
+
+    /// How far the shader thins (0 … 1): the front's receding and the
+    /// crown's thinning (`gear.wesl`, the hair's thinning rank).
+    pub fn thinning(self) -> (f32, f32) {
+        match self {
+            Self::Full => (0.0, 0.0),
+            Self::Receding => (1.0, 0.0),
+            Self::ThinningCrown => (0.0, 1.0),
+            Self::Both => (1.0, 1.0),
+        }
+    }
+}
+
+/// The hairline the age proposes for a base body (4N Q36 (c)): body A
+/// (broader shoulders, the male-typical pattern) recedes from the 50s and
+/// thins at the crown too from the 60s; body C (in between) a decade
+/// later; body B (the female-typical pattern, which rarely recedes) keeps
+/// a full hairline and thins at the crown only from 70+. A proposal only:
+/// any hairline can be chosen at any age.
+pub fn proposed_hairline(base: BaseBody, age: Age) -> Hairline {
+    use Age::*;
+    match (base, age) {
+        (BaseBody::A, Fifties) => Hairline::Receding,
+        (BaseBody::A, Sixties | Seventies) => Hairline::Both,
+        (BaseBody::C, Sixties) => Hairline::Receding,
+        (BaseBody::C, Seventies) => Hairline::Both,
+        (BaseBody::B, Seventies) => Hairline::ThinningCrown,
+        _ => Hairline::Full,
+    }
+}
+
+/// Whether hair style `i` ([`HAIR_STYLES`]) thins with the hairline: not
+/// *Bald* (no hair), the *Afro* (its volume would show the skin as a
+/// dome), *Locs tied back* and *Cornrows* (the scalp's pattern is the
+/// style); every other style – braids, ponytails and buns on their
+/// scraped scalp included – does (`ocw_assets::hair` gives those four no
+/// rank).
+pub fn hairline_applies(i: u8) -> bool {
+    !matches!(
+        HAIR_STYLES.get(i as usize).copied(),
+        Some("Bald" | "Afro" | "Locs tied back" | "Cornrows") | None
+    )
+}
+
 /// The character part of a look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Character {
@@ -683,6 +785,9 @@ pub struct Character {
     pub glasses: u8,
     /// Index into [`EYE_COLOURS`].
     pub eyes: u8,
+    /// The hairline picked by hand (4N Q36; `None`: the one the age
+    /// proposes, [`Character::hairline_shown`]).
+    pub hairline: Option<Hairline>,
 }
 
 impl Default for Character {
@@ -705,6 +810,7 @@ impl Default for Character {
             facial_hair_colour: None,
             glasses: 1,
             eyes: 0,
+            hairline: None,
         }
     }
 }
@@ -743,6 +849,7 @@ impl Character {
             facial_hair_colour: self.facial_hair_colour.map(|c| Rgb::from_wire(c.0)),
             glasses: pick(self.glasses, GLASSES.len(), d.glasses),
             eyes: pick(self.eyes, EYE_COLOURS.len(), d.eyes),
+            hairline: self.hairline,
         }
     }
 
@@ -823,6 +930,18 @@ impl Character {
     pub fn hair_shown(&self) -> Rgb {
         let c = self.validated();
         blend(c.hair_colour, GREY, c.grey_share())
+    }
+
+    /// The hairline as drawn (4N Q36 (c)): the one picked by hand, else
+    /// the one the age proposes for the base body; *Full* on a style it
+    /// does not apply to ([`hairline_applies`]).
+    pub fn hairline_shown(&self) -> Hairline {
+        let c = self.validated();
+        if !hairline_applies(c.hair) {
+            return Hairline::Full;
+        }
+        c.hairline
+            .unwrap_or_else(|| proposed_hairline(c.base, c.age))
     }
 
     /// The moustache's and beard's colour as drawn: their own colour, or
@@ -1258,5 +1377,71 @@ mod tests {
         };
         assert_eq!(odd.validated().eyes, 0);
         assert_eq!(odd.eye_colour(), EYE_COLOURS[0].1);
+    }
+
+    /// The hairline with age (4N Q36 (c)): the age proposes one per base
+    /// body – A from the 50s receding, from the 60s both; C a decade
+    /// later; B only a thinning crown at 70+ – until one is picked by
+    /// hand, which then stays at every age; styles it does not apply to
+    /// show it full.
+    #[test]
+    fn the_age_proposes_the_hairline_until_one_is_picked() {
+        use Hairline::*;
+        let table = |b: BaseBody| Age::ALL.map(|a| proposed_hairline(b, a));
+        assert_eq!(table(BaseBody::A), [Full, Full, Full, Receding, Both, Both]);
+        assert_eq!(table(BaseBody::C), [Full, Full, Full, Full, Receding, Both]);
+        assert_eq!(
+            table(BaseBody::B),
+            [Full, Full, Full, Full, Full, ThinningCrown]
+        );
+        let d = Character::default();
+        assert_eq!(d.hairline, None, "the age proposes by default");
+        assert_eq!(d.hairline_shown(), Full, "the 30s");
+        // The age changes: the proposal follows.
+        let fifties = Character {
+            age: Age::Fifties,
+            ..d
+        };
+        assert_eq!(fifties.hairline_shown(), Receding);
+        assert_eq!(
+            Character {
+                age: Age::Seventies,
+                ..d
+            }
+            .hairline_shown(),
+            Both
+        );
+        // Picked by hand: kept whatever the age.
+        for h in Hairline::ALL {
+            for a in Age::ALL {
+                let c = Character {
+                    age: a,
+                    hairline: Some(h),
+                    ..d
+                };
+                assert_eq!(c.hairline_shown(), h, "{a:?}");
+                assert_eq!(c.validated().hairline, Some(h));
+            }
+            assert_eq!(Hairline::parse(h.id()), Some(h));
+            assert_eq!(Hairline::parse(h.name()), Some(h));
+            assert_eq!(Hairline::from_wire(h.wire()), Some(h));
+        }
+        assert_eq!(Hairline::parse("crown"), Some(ThinningCrown));
+        assert_eq!(Hairline::parse("mullet"), None);
+        assert_eq!(Hairline::from_wire(9), None);
+        // Bald, the afro, locs and cornrows: always full.
+        for (i, name) in HAIR_STYLES.iter().enumerate() {
+            let c = Character {
+                hair: i as u8,
+                hairline: Some(Both),
+                ..fifties
+            };
+            let applies = !matches!(*name, "Bald" | "Afro" | "Locs tied back" | "Cornrows");
+            assert_eq!(hairline_applies(i as u8), applies, "{name}");
+            assert_eq!(c.hairline_shown() == Both, applies, "{name}");
+        }
+        // Looks only: the hairline thins nothing at Full.
+        assert_eq!(Full.thinning(), (0.0, 0.0));
+        assert_eq!(Both.thinning(), (1.0, 1.0));
     }
 }

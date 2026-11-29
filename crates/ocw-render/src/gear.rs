@@ -432,8 +432,15 @@ pub fn surface(
     let (first, second, third) = if garment.is_some() {
         (lin(first), lin(kit.second), lin(kit.third))
     } else if kind == GearKind::Hair {
-        // The skin the hair thins into at its edges.
-        (lin(colours.skin), Vec4::ZERO, Vec4::ZERO)
+        // The skin the hair thins into at its edges; on the hair pieces
+        // (not the brows and beards) how far it thins with the hairline
+        // (4N Q36: x receding, y the crown).
+        let thinning = if slot == "hair" && node.starts_with("hair") {
+            Vec4::new(colours.hairline.0, colours.hairline.1, 0.0, 0.0)
+        } else {
+            Vec4::ZERO
+        };
+        (lin(colours.skin), thinning, Vec4::ZERO)
     } else if kind == GearKind::Flake {
         // The fade's colour and where it runs (`gear.wesl`, KIND_FLAKE).
         (
@@ -604,8 +611,15 @@ pub fn rest_frame(model: &Model, i: usize, rider: bool) -> (Affine3A, u32) {
     }
 }
 
+/// Where a head part's `uv_b.y` carries the hair's thinning rank instead
+/// of the region (4N Q36): this + the rank (−1 … 1; `gear.wesl`
+/// `HAIR_RANK_BASE`). The head is no garment, so its region is not read.
+pub const HAIR_RANK_BASE: f32 = 8.0;
+
 /// A mesh of `p` with the gear shader's coordinates: uv = rest (x, y),
-/// uv_b = (rest z, body region).
+/// uv_b = (rest z, body region); a head part with texture coordinates
+/// (the hair pieces) has its thinning rank there instead of the region:
+/// [`HAIR_RANK_BASE`] + `u`.
 pub fn gear_mesh(p: &Primitive, rest: Affine3A, region: u32) -> Mesh {
     let mut m = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -622,9 +636,21 @@ pub fn gear_mesh(p: &Primitive, rest: Affine3A, region: u32) -> Mesh {
         Mesh::ATTRIBUTE_UV_0,
         r.iter().map(|v| [v.x, v.y]).collect::<Vec<_>>(),
     );
+    let ranked = region == ocw_core::kit::BodyRegion::Head.code()
+        && !p.uvs.is_empty()
+        && p.uvs.len() == p.positions.len();
     m.insert_attribute(
         Mesh::ATTRIBUTE_UV_1,
-        r.iter().map(|v| [v.z, region as f32]).collect::<Vec<_>>(),
+        r.iter()
+            .enumerate()
+            .map(|(i, v)| {
+                if ranked {
+                    [v.z, HAIR_RANK_BASE + p.uvs[i][0]]
+                } else {
+                    [v.z, region as f32]
+                }
+            })
+            .collect::<Vec<_>>(),
     );
     // The faces' vertex colours (4N *Faces*): a shade on skin, eyes and
     // lips, the hair's density on brows and beards (`gear.wesl`).
@@ -1069,5 +1095,68 @@ mod tests {
             .node(ocw_assets::pose::bike_nodes::WHEEL_FRONT)
             .unwrap();
         assert_eq!(rest_frame(bike, w, false), (Affine3A::IDENTITY, 0));
+    }
+
+    /// The hairline with age (4N Q36 (c)): a hair piece's mesh carries
+    /// its thinning rank in `uv_b.y` (from the file's `TEXCOORD_0`, both
+    /// patterns present), the hair pieces' material says how far the
+    /// look's hairline thins it – the age's proposal or the one picked –
+    /// and the brows and beards never thin.
+    #[test]
+    fn the_hair_thins_by_its_rank_and_the_looks_hairline() {
+        use ocw_core::character::{Age, Hairline};
+        let src = include_str!("gear.wesl");
+        assert!(src.contains(&format!("const HAIR_RANK_BASE: f32 = {HAIR_RANK_BASE:.1};")));
+        let rider = ocw_assets::shipped::rider_model();
+        let i = rider.node(ocw_assets::rider::opt::HAIR_CAP).unwrap();
+        let (rest, region) = rest_frame(rider, i, true);
+        assert_eq!(region, ocw_core::kit::BodyRegion::Head.code());
+        let p = &rider.nodes[i].primitives[0];
+        assert_eq!(p.uvs.len(), p.positions.len(), "the file carries the rank");
+        let m = gear_mesh(p, rest, region);
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvb)) =
+            m.attribute(Mesh::ATTRIBUTE_UV_1)
+        else {
+            panic!("uv_b");
+        };
+        let ranks: Vec<f32> = uvb.iter().map(|v| v[1] - HAIR_RANK_BASE).collect();
+        assert!(ranks.iter().all(|r| (-1.0..=1.0).contains(r)));
+        assert!(ranks.iter().any(|r| *r < -0.5) && ranks.iter().any(|r| *r > 0.5));
+        let at = |age: Age, hairline: Option<Hairline>| {
+            colours(&RiderLook {
+                character: ocw_core::Character {
+                    age,
+                    hairline,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let thin = |c: &AvatarColours, slot: &str, node: &str| {
+            let s = surface(slot, node, [1.0; 4], c);
+            (s.look.second.x, s.look.second.y)
+        };
+        let young = at(Age::Thirties, None);
+        let old = at(Age::Seventies, None);
+        assert_eq!(thin(&young, "hair", "hair_cap"), (0.0, 0.0));
+        assert_eq!(thin(&old, "hair", "hair_cap"), (1.0, 1.0), "body A at 70+");
+        let picked = at(Age::Seventies, Some(Hairline::ThinningCrown));
+        assert_eq!(thin(&picked, "hair", "hair_long"), (0.0, 1.0));
+        assert_eq!(thin(&old, "hair", "face_features"), (0.0, 0.0), "brows");
+        assert_eq!(thin(&old, "facial_hair", "beard_full"), (0.0, 0.0));
+        assert_ne!(
+            surface("hair", "hair_cap", [1.0; 4], &young).key(false),
+            surface("hair", "hair_cap", [1.0; 4], &old).key(false)
+        );
+        // A part without the rank keeps its region.
+        let torso = rider.node(ocw_assets::pose::nodes::TORSO).unwrap();
+        let (rest, region) = rest_frame(rider, torso, true);
+        let m = gear_mesh(&rider.nodes[torso].primitives[0], rest, region);
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvb)) =
+            m.attribute(Mesh::ATTRIBUTE_UV_1)
+        else {
+            panic!("uv_b");
+        };
+        assert!(uvb.iter().all(|v| v[1] == region as f32));
     }
 }

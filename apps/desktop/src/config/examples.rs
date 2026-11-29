@@ -427,6 +427,19 @@ pub fn hand() -> Vec<Example> {
                     .join(", ")
             ),
         ),
+        ex(
+            C,
+            rider,
+            "hairline",
+            s(ch::Hairline::Receding.id()),
+            format!(
+                "Hairline picked by hand; default: none (the age proposes one: body A receding \
+                 from the 50s, both from the 60s; C a decade later; B a thinning crown at 70+); {}",
+                ch::Hairline::ALL
+                    .map(|h| h.id())
+                    .join(", ")
+            ),
+        ),
         ex(C, rider, "kit_second", s("#FDD835"), colour("The kit's second colour")),
         ex(C, rider, "kit_third", s("#1E1E22"), colour("The kit's third colour")),
         ex(

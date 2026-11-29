@@ -12,7 +12,7 @@ pub mod timestamp;
 pub mod traffic;
 
 pub use bike::{BikeType, KitPattern, PhysicsProfile, ProfileId, Rgb, RiderLook};
-pub use character::{Age, BaseBody, BodyBuild, BodyShape, Character};
+pub use character::{Age, BaseBody, BodyBuild, BodyShape, Character, Hairline};
 pub use kit::{Finish, KitDesign};
 
 /// Physics tick rate on client and server (spec §5.2).

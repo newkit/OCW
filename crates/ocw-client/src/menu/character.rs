@@ -64,6 +64,32 @@ fn shape_row(now: BodyShape, marker: BodyShape) -> Row {
     }
 }
 
+/// The *Hairline* row of the hair page (4N Q36 (c)): ← / → through
+/// *By age* (the age's proposal, named) and the four hairlines picked by
+/// hand; on a style it does not apply to the value says so.
+fn hairline_row(c: &ocw_core::Character) -> Row {
+    use ch::Hairline;
+    let at = c
+        .hairline
+        .and_then(|h| Hairline::ALL.iter().position(|x| *x == h))
+        .map_or(0, |i| i + 1);
+    let mut value = match c.hairline {
+        None => format!(
+            "By age: {}",
+            ch::proposed_hairline(c.base, c.age).name().to_lowercase()
+        ),
+        Some(h) => h.name().to_string(),
+    };
+    if !ch::hairline_applies(c.hair) {
+        value.push_str(" (not with this style)");
+    }
+    let arg = |k: usize| match k {
+        0 => "--hairline by-age".to_string(),
+        k => format!("--hairline {}", Hairline::ALL[k - 1].id()),
+    };
+    stepper("Hairline", value, at, Hairline::ALL.len() + 1, arg)
+}
+
 /// The hair palette's name of `c`, or its hex code (a custom colour).
 fn colour_name(c: Rgb) -> String {
     ch::hair_colour_name(c).map_or_else(|| format!("custom {c}"), str::to_string)
@@ -232,6 +258,7 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     right: Some(line(&colour(colour_at.map_or(0, |i| (i + 1) % n)))),
                     confirm: None,
                 },
+                hairline_row(&c),
             ]
         }
         Page::CharacterFacialHair => {
@@ -835,6 +862,20 @@ mod tests {
         assert_eq!(
             row(&hair, "Hair colour").right.as_deref(),
             Some("character --hair-colour #6B4426")
+        );
+        // The hairline (4N Q36 (c)): by age in the 30s – full –, then
+        // picked by hand.
+        assert_eq!(
+            row(&hair, "Hairline").value.as_deref(),
+            Some("By age: full")
+        );
+        assert_eq!(
+            row(&hair, "Hairline").right.as_deref(),
+            Some("character --hairline full")
+        );
+        assert_eq!(
+            row(&hair, "Hairline").left.as_deref(),
+            Some("character --hairline both")
         );
         let facial = rows(Page::CharacterFacialHair, &r);
         assert_eq!(

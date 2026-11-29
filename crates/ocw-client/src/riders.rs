@@ -119,6 +119,10 @@ pub struct Rider {
     /// "amber", "green", "blue", "grey"; absent: brown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eyes: Option<String>,
+    /// The hairline picked by hand (4N Q36 (c): "full", "receding",
+    /// "thinning-crown", "both"; absent: the one the age proposes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hairline: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facial_hair_color: Option<String>,
     /// The skin tone in the 16-step palette (spec §14 Phase 4, 4N, v4.51);
@@ -177,6 +181,7 @@ impl Default for Rider {
             moustache: None,
             beard: None,
             eyes: None,
+            hairline: None,
             facial_hair_color: None,
             skin_tone: None,
             kit_second: None,
@@ -344,6 +349,7 @@ impl Rider {
                 .as_deref()
                 .and_then(|s| ch::list_parse(&ch::EYES, s))
                 .unwrap_or(d.eyes),
+            hairline: self.hairline.as_deref().and_then(ch::Hairline::parse),
         }
         .with_height(self.height_cm)
     }
@@ -368,6 +374,7 @@ impl Rider {
         self.moustache = Some(ch::list_id(&MOUSTACHES, c.moustache));
         self.beard = Some(ch::list_id(&BEARDS, c.beard));
         self.eyes = (c.eyes != 0).then(|| ch::list_id(&ch::EYES, c.eyes));
+        self.hairline = c.hairline.map(|h| h.id().to_string());
         self.facial_hair_color = c.facial_hair_colour.map(|c| c.to_string());
         // For older apps (N11).
         self.body_build = Some(c.shape.nearest_build().id().into());
@@ -503,6 +510,9 @@ impl Rider {
             });
             check(&mut self.eyes, "eye colour", &|v| {
                 ch::list_parse(&ch::EYES, v).map(|i| ch::list_id(&ch::EYES, i))
+            });
+            check(&mut self.hairline, "hairline", &|v| {
+                ch::Hairline::parse(v).map(|h| h.id().into())
             });
         }
         for (field, what) in [
@@ -1258,5 +1268,44 @@ ftp_w = 5000
         assert_eq!(odd.character().eyes, 1);
         odd.eyes = Some("purple".into());
         assert_eq!(odd.character().eyes, 0);
+    }
+
+    /// The hairline (4N Q36 (c)) is kept in the profile as `hairline`
+    /// only when picked by hand; a rider saved before has none and shows
+    /// the one the age proposes – which follows the age as it changes.
+    #[test]
+    fn the_hairline_is_saved_when_picked_and_follows_the_age_otherwise() {
+        use ocw_core::character::{Age, Hairline};
+        let mut r = rider("Bea Climber", 70.0);
+        let before = Character {
+            age: Age::Fifties,
+            ..r.character()
+        };
+        r.set_character(before);
+        assert_eq!(r.hairline, None);
+        let saved = toml::to_string(&r).unwrap();
+        assert!(!saved.contains("hairline"), "{saved}");
+        let old: Rider = toml::from_str(&saved).unwrap();
+        assert_eq!(old.character(), before);
+        assert_eq!(old.character().hairline_shown(), Hairline::Receding);
+        // Picked by hand: saved, and kept when the age changes.
+        r.set_character(Character {
+            hairline: Some(Hairline::ThinningCrown),
+            ..before
+        });
+        assert_eq!(r.hairline.as_deref(), Some("thinning-crown"));
+        let back: Rider = toml::from_str(&toml::to_string(&r).unwrap()).unwrap();
+        let older = Character {
+            age: Age::Seventies,
+            ..back.character()
+        };
+        assert_eq!(older.hairline_shown(), Hairline::ThinningCrown);
+        // A hand-edited file: names in any case; anything else follows
+        // the age.
+        let mut odd = back;
+        odd.hairline = Some("Both".into());
+        assert_eq!(odd.character().hairline, Some(Hairline::Both));
+        odd.hairline = Some("mullet".into());
+        assert_eq!(odd.character().hairline, None);
     }
 }

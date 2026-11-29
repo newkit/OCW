@@ -663,6 +663,10 @@ message RiderLook {
   // The skin tone in the 16-step palette (spec §14 Phase 4, 4N, v4.51);
   // `skin` (7) keeps the nearest of the 12-step palette for older apps.
   optional uint32 skin_tone = 35;
+  // The hairline picked by hand (4N Q36 (c)): 0 full, 1 receding,
+  // 2 thinning crown, 3 both; absent (or unknown): the one the age
+  // proposes for the base body (ocw_core::character::proposed_hairline).
+  optional uint32 hairline = 36;
 }
 
 // Identifies a world package's road graph: its name and a fingerprint of

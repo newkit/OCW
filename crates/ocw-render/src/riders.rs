@@ -373,6 +373,9 @@ pub struct AvatarColours {
     pub lips: Color,
     /// The iris (4N *Faces*: the character's eye colour).
     pub eye: Color,
+    /// How far the hair thins (4N Q36 (c): the hairline as drawn,
+    /// `ocw_core::Hairline::thinning`): the receding front, the crown.
+    pub hairline: (f32, f32),
     /// Full or winter gloves: the fingertips in the gloves' colour, else
     /// the skin (fingerless mitts; spec §14 Phase 4, 4N, the hands).
     pub gloved_tips: bool,
@@ -477,6 +480,7 @@ pub fn avatar_colours(id: RiderId, is_local: bool, look: Option<&RiderLook>) -> 
         skin_line: rgb(character.skin_line_colour()),
         lips: rgb(character.lip_colour()),
         eye: rgb(character.eye_colour()),
+        hairline: character.hairline_shown().thinning(),
         gloved_tips: false,
         kit,
         far_jersey,
