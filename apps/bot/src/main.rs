@@ -100,6 +100,12 @@ struct RideArgs {
     /// Give up on a rider without a Welcome after this many seconds.
     #[arg(long, default_value_t = 25.0)]
     join_timeout: f64,
+    /// Restart each rider's ride this many seconds after it joined (spec
+    /// 6.1 *Restart on a server*: back to the server's start place; the
+    /// multiplayer test checks it). An older server cannot: the report
+    /// says so.
+    #[arg(long, value_name = "S")]
+    restart_after: Option<f64>,
     /// Also write the report (JSON) to this file.
     #[arg(long, value_name = "PATH")]
     report: Option<PathBuf>,
@@ -220,6 +226,7 @@ fn ride(args: &RideArgs) -> i32 {
                     phase: f64::from(k) * 1.7,
                     follow: args.follow.clone().map(|n| (n, pacing::follow_gap_m(k))),
                 },
+                restart_after_s: args.restart_after,
             };
             let rider = BotRider::new(config, route.clone());
             let net = if web {

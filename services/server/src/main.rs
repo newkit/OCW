@@ -168,9 +168,20 @@ struct Args {
     /// never make the server trust a key.
     #[arg(long, value_name = "KEY|FILE")]
     trust_key: Vec<String>,
-    /// Seed of the free-ride start point.
+    /// Seed of the free-ride start point: one start place for every rider
+    /// of the session (spec 6.1 *One start place*), on a proper road of
+    /// the world (never a service road or track); the same after every
+    /// server start.
     #[arg(long, default_value_t = 1)]
     seed: u64,
+    /// The free ride's start place instead: the road nearest this point of
+    /// the --world package (local metres east, south of its origin, as
+    /// `ocw-desktop --start` and this log's x=, z=). Every rider starts there
+    /// in the start formation; a host's world switch rides the new world's
+    /// own start (--seed).
+    #[arg(long, value_name = "X,Z", value_parser = parse_xz, allow_hyphen_values = true,
+          requires = "world", conflicts_with = "route")]
+    start: Option<(f64, f64)>,
     /// Ride this route of the world package (`world-builder gpx` / `route
     /// --world`) instead of a free ride.
     #[arg(long, value_name = "NAME", requires = "world")]
@@ -594,7 +605,21 @@ fn free_ride(args: &Args, spec: &str) -> (Course, (f64, f64), ocw_protocol::v1::
         args.seed,
     )
     .unwrap_or_else(|e| fail(e));
+    let course = match args.start {
+        Some(at) => ocw_server::worlds::with_start(course, at).unwrap_or_else(|e| fail(e)),
+        None => course,
+    };
+    if let Some(line) = ocw_server::worlds::start_line(&course) {
+        tracing::info!(start = %line, "everyone starts here");
+    }
     (course, origin, change)
+}
+
+/// `X,Z` in local metres (`--start`).
+fn parse_xz(s: &str) -> Result<(f64, f64), String> {
+    let (x, z) = s.split_once(',').ok_or("expected X,Z")?;
+    let p = |v: &str| v.trim().parse::<f64>().map_err(|e| format!("{v}: {e}"));
+    Ok((p(x)?, p(z)?))
 }
 
 /// The worlds this server may switch to: the cache and the packages next

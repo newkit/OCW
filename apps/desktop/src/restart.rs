@@ -6,6 +6,11 @@
 //! see `recording` and `devices`), then `main` replaces the process with a
 //! fresh one of the same executable (on Unix the process id stays, so the
 //! kiosk keeps watching it).
+//!
+//! On a shared ride (joined, `--server`, hosted) the server owns the ride:
+//! R asks it to restart the ride at its start place (spec 6.1 *Restart on
+//! a server*, `ride::restart_shared`); the app stays, the ride so far is
+//! saved and a new recording starts when the server has done it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -27,6 +32,13 @@ impl Plugin for RestartPlugin {
                     "Start everything again as at program start (key R); the ride is saved first",
                 ),
                 |world, _| {
+                    // A shared ride (joined, `--server`, hosted): the
+                    // server owns the ride, so it restarts it at its start
+                    // place (spec 6.1 *Restart on a server*) – never a
+                    // world switch, never a local reset the server undoes.
+                    if crate::ride::on_shared_ride(world) {
+                        return crate::ride::restart_shared(world);
+                    }
                     // After an in-app ride switch the command line would
                     // start the first ride again: restart this one in the app.
                     if switched(world) {
@@ -55,15 +67,19 @@ fn reset_key(
     bindings: Option<Res<ocw_ui::bindings::ActiveBindings>>,
     current: Option<Res<crate::ride::CurrentRide>>,
     console: Option<ResMut<ocw_render::console::ConsoleState>>,
+    args: Option<Res<crate::Args>>,
+    hosting: Option<Res<crate::ride::host::Hosting>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    // On a shared ride the server restarts it (the `reset` command).
+    let shared = hosting.is_some() || args.is_some_and(|a| a.server.is_some());
     // R, or the key bound to Restart (spec §3.2.1 M9).
     use ocw_client::bindings::Action;
     if !ocw_ui::bindings::key_just_pressed(bindings.as_deref(), Action::Restart, &keys) {
         return;
     }
     if let (Some(c), Some(mut console)) = (current, console)
-        && c.switched
+        && (c.switched || shared)
     {
         info!("reset: restarting the ride in the app");
         console.queue("reset");

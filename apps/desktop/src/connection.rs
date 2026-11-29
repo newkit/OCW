@@ -524,9 +524,13 @@ fn poll_server(
     mut client: ResMut<ClientState>,
     mut console: ResMut<ConsoleState>,
     voice: Option<ResMut<crate::voice::PendingVoiceGrants>>,
-    inbox: Option<ResMut<WorldChangeInbox>>,
-    replay: Option<ResMut<Replay>>,
+    (inbox, replay, restarted): (
+        Option<ResMut<WorldChangeInbox>>,
+        Option<ResMut<Replay>>,
+        Option<ResMut<crate::ride::SharedRestart>>,
+    ),
 ) {
+    let mut restarted = restarted;
     let mut voice = voice;
     let mut inbox = inbox;
     let mut messages = replay
@@ -555,6 +559,12 @@ fn poll_server(
             Some(Notice::Voice(grant)) => {
                 if let Some(v) = voice.as_mut() {
                     v.0.push(grant);
+                }
+            }
+            Some(Notice::Restarted) => {
+                info!("the server restarted the ride at its start");
+                if let Some(r) = restarted.as_mut() {
+                    r.0 = true;
                 }
             }
             Some(Notice::WorldChange(change)) => {

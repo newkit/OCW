@@ -285,7 +285,9 @@ impl Plugin for RidePlugin {
             .init_resource::<PendingFollow>()
             .init_resource::<RideCatalog>()
             .init_resource::<WorldMemo>()
+            .init_resource::<SharedRestart>()
             .add_systems(Startup, refresh_catalog)
+            .add_systems(Update, finish_shared_restart)
             // The switch despawns the old world's scene: in `PreUpdate`
             // (like the browser's `stream_world`), so no system of `Update`
             // has commands for the old scene's entities pending when it
@@ -738,6 +740,63 @@ pub fn restart_alone(world: &mut World) {
     world.resource_mut::<ConsoleState>().permission = Permission::Dev;
 }
 
+/// Whether this ride is shared: joined (Ride -> Join, `--server`) or
+/// hosted here. Its server owns the ride (spec 6.1).
+pub fn on_shared_ride(world: &World) -> bool {
+    world.contains_resource::<host::Hosting>() || world.resource::<Args>().server.is_some()
+}
+
+/// The server restarted the own ride (`Notice::Restarted`): set by the
+/// connection, done by [`finish_shared_restart`].
+#[derive(Resource, Default)]
+pub struct SharedRestart(pub bool);
+
+/// R on a shared ride (spec 6.1 *Restart on a server*): asks the server
+/// to put the rider back at its start place. An older server cannot: the
+/// rider is told (in the console and on the screen) to leave and join
+/// again; nothing else changes.
+pub fn restart_shared(world: &mut World) -> Result<String, String> {
+    match world.resource::<ClientState>().0.restart_message() {
+        Ok(msg) => {
+            world.resource::<connection::Link>().send_bytes(msg);
+            info!("asked the server to restart the ride");
+            Ok("restarting at the start …".into())
+        }
+        Err(e) => {
+            warn!("restart: {e}");
+            if let Some(mut v) = world.get_resource_mut::<RideView>() {
+                v.app_message = Some(format!("Restart: {e}"));
+            }
+            Err(e)
+        }
+    }
+}
+
+/// The server restarted the own ride: the ride so far is saved (as on
+/// exit; rides under a minute are dropped), a new recording and ride time
+/// start; the session, devices, camera and modes stay.
+fn finish_shared_restart(world: &mut World) {
+    let Some(mut flag) = world.get_resource_mut::<SharedRestart>() else {
+        return;
+    };
+    if !std::mem::take(&mut flag.0) {
+        return;
+    }
+    save_ride(world);
+    let name = world.resource::<ClientState>().0.course_name().to_string();
+    if let Some(mut rec) = world.get_resource_mut::<Recording>() {
+        rec.recorder = RideRecorder::new(name);
+    }
+    let now = world
+        .get_resource::<Time>()
+        .map_or(0.0, |t| t.elapsed_secs_f64());
+    world.insert_resource(connection::SessionStart(now));
+    info!("ride restarted at the server's start: a new recording");
+    world
+        .resource_mut::<ConsoleState>()
+        .print("ride restarted at the start: a new recording".to_owned());
+}
+
 /// The view's riders, paths and event of the old session go.
 fn clear_view(world: &mut World) {
     if let Some(mut v) = world.get_resource_mut::<RideView>() {
@@ -874,6 +933,11 @@ fn register_commands(app: &mut App) {
         Command::new("ride.restart")
             .about("Start the current ride again in the app (new session and start point; the ride so far is saved)"),
         |world, _| {
+            // A shared ride: the server restarts it at its start place
+            // (spec 6.1 *Restart on a server*), never a world switch.
+            if on_shared_ride(world) {
+                return restart_shared(world);
+            }
             let choice = world.resource::<CurrentRide>().choice.clone();
             begin_switch(world, choice)
         },
@@ -979,6 +1043,64 @@ mod tests {
 
     fn client(w: &World) -> &crate::client::ClientCore {
         &w.resource::<ClientState>().0
+    }
+
+    /// Restart on a server (spec 6.1 *Restart on a server*): on a shared
+    /// ride R / `ride.restart` asks the server (here the app's own server,
+    /// standing in for a remote one: it speaks the same protocol) – no
+    /// world switch, no new session –; when the server has restarted the
+    /// ride, the ride so far is saved as a FIT file and a new recording and
+    /// ride time start, the session and its devices stay.
+    #[test]
+    fn a_restart_on_a_shared_ride_asks_the_server_and_starts_a_new_recording() {
+        let (mut app, rides) = app("server-restart");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let own = client(app.world()).rider_id().unwrap();
+        {
+            let mut rec = app.world_mut().resource_mut::<Recording>();
+            let track = Route::test_loop();
+            for t in 0..70 {
+                rec.recorder.observe(
+                    &track,
+                    None,
+                    crate::recording::Sample {
+                        game_s: f64::from(t),
+                        distance: f64::from(t) * 8.0,
+                        speed: 8.0,
+                        power_w: 200.0,
+                        ..Default::default()
+                    },
+                    1_700_000_000,
+                );
+            }
+        }
+        // As joined to a server.
+        app.world_mut().resource_mut::<Args>().server = Some("127.0.0.1:47800".into());
+        assert!(on_shared_ride(app.world()));
+        let before = app.world().resource::<connection::SessionStart>().0;
+        std::thread::sleep(Duration::from_millis(20));
+        let log = run(&mut app, "ride.restart");
+        assert!(log.contains("restarting at the start"), "{log}");
+        assert!(update_until(&mut app, |w| w
+            .resource::<ConsoleState>()
+            .log()
+            .iter()
+            .any(|l| l == "ride restarted at the start: a new recording")));
+        let w = app.world();
+        assert!(
+            w.resource::<ConsoleState>()
+                .log()
+                .iter()
+                .any(|l| l.contains("ride restarted at the start") && !l.contains("recording")),
+            "the server's answer"
+        );
+        // The same session (no switch), the ride time from now on.
+        assert_eq!(client(w).rider_id(), Some(own));
+        assert!(!w.resource::<CurrentRide>().switched);
+        assert!(w.resource::<connection::SessionStart>().0 > before);
+        // The ride so far saved, a new recording.
+        assert_eq!(crate::strava::sync::ride_files(&rides).len(), 1);
+        let _ = std::fs::remove_dir_all(&rides);
     }
 
     #[test]

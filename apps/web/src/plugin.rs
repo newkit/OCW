@@ -208,7 +208,8 @@ fn frame(
             }
             Notice::CommandResult(text) => console.print(text),
             Notice::God { message, .. } => console.print(message),
-            Notice::Voice(_) | Notice::WorldChange(_) => {}
+            // The browser has no Restart (a page reload starts again).
+            Notice::Voice(_) | Notice::WorldChange(_) | Notice::Restarted => {}
         }
     }
     if now >= *next_log {

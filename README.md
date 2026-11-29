@@ -1223,7 +1223,7 @@ keys new-signing`.
 | Camera: orbit / zoom | mouse drag / wheel | |
 | Touch screen: steer (hold a side), one step (tap a side), camera (two fingers: drag, pinch), junction exit (tap its fan arrow); see [touch steering](#touch-steering-in-the-browser) | left / right side of the screen | |
 | Camera reset | C | |
-| Restart everything (as at program start; the ride is saved first) | R | |
+| Restart everything (as at program start; the ride is saved first); on a shared ride: back to the server's start (the ride so far is saved, a new recording starts) | R | |
 | Record a video (start / stop) | V | |
 | Strava recording (start / stop): the part between two presses is its own Strava activity | S | left-stick click (L3) |
 | Voice: mute / unmute your microphone | M | Select (Back / View / Share) |
@@ -3984,6 +3984,8 @@ sudo ufw allow 47800/udp          # or your firewall's equivalent
 - **Behind a home router:** forward **UDP 47800** to the server machine (port forwarding / "virtual server" in the router), and use the router's public address or a dynamic-DNS name as `HOST`. It is UDP only (QUIC); no TCP port is needed.
   - Some internet lines (CGNAT, many mobile and some fibre lines) cannot accept incoming connections at all. Use IPv6 if both sides have it (`--listen [::]:47800`, `HOST` = the server's IPv6 address in brackets), or a small rented server or VPS.
 - **The course:** the server rides one world and route (`--world`, `--route`) or a test route (`--test-route loop|hills`). Riders must give the same; the server refuses a mismatch with a message saying what it rides.
+- **One start place:** in a free ride every rider starts at the server's start, in the start formation (riders who join later take the first free place there, never on someone standing there). By default the server picks a proper road from `--seed` (never a service road or track; the log says `everyone starts here: …`); `--start X,Z` puts it on the road nearest that point of the package (local metres east and south of its origin, as `ocw-desktop --start` and the x=, z= of the server log). A route ride starts at its route's start.
+- **Restart:** R (or Ride → Restart) on a shared ride asks the server to put you back at its start: the ride so far is saved and a new recording starts; the others see you jump there. A server older than spec v7.36 cannot: the app says so (leave the shared ride and join again instead).
 - **Sign-in (optional):** with an accounts server (see [Running the accounts server](#running-the-accounts-server)), `--auth-issuer https://accounts.example.org` checks riders' sign-in and `--auth-required` refuses anonymous riders.
 
 **On each rider's computer:**
@@ -4489,6 +4491,8 @@ fly deploy --config deploy/fly/ocw-server/fly.toml \
 ```
 
 `--remote-only` builds the image on Fly's builder, never on your machine. Until a world is uploaded the machine waits (`fly logs` says so) and starts the server once the package is there.
+
+**Where everyone starts:** at the server's one start place (spec 6.1 *One start place on a server*): from `--seed` by default, or a chosen point with `--start X,Z` in `OCW_SERVER_ARGS` (`fly.toml` has a commented example). The Echo rider stands there too.
 
 **Secrets:** none to set. The voice server's API keys are new at every start and stay in the process environment (spec 7.1.1). The TLS identity is made on the volume. Sign-in, once used, takes `--auth-issuer` in `OCW_SERVER_ARGS` (`fly.toml`'s `[env]`). Any secret of its own goes in with `fly secrets set`, never into `fly.toml`.
 

@@ -81,6 +81,10 @@ pub enum Notice {
         event: Option<crate::god_state::GodEvent>,
         message: String,
     },
+    /// The own ride was restarted at the session's start place (spec 6.1
+    /// *Restart on a server*): the apps start a new recording and ride
+    /// time.
+    Restarted,
 }
 
 /// Free-ride state of the client.
@@ -105,6 +109,13 @@ struct FreeRide {
     /// The package route the server rides when this client has no plan
     /// for it (joined from a ride of its own, [`ClientCore::follow_server_course`]).
     served: Option<String>,
+    /// Another rider's new path (a restart, a jump), waiting for the next
+    /// snapshot: the places before it are on the old one (spec 6.1
+    /// *Restart on a server*).
+    jumps: BTreeMap<RiderId, Arc<RidePath>>,
+    /// Riders whose snapshot says they jumped before their new path came:
+    /// not drawn until it comes.
+    awaiting: std::collections::BTreeSet<RiderId>,
 }
 
 pub struct ClientCore {
@@ -220,6 +231,13 @@ pub struct ClientCore {
     echo_bot: bool,
     /// The server accepts dev commands (`Welcome.dev_commands`).
     dev_commands: bool,
+    /// The server restarts rides (`Welcome.ride_restart`, spec 6.1).
+    ride_restart: bool,
+    /// Each rider's restarts in the last snapshot (`RiderUpdate.restarts`):
+    /// a change is a jump to the start, drawn as a teleport.
+    restarts: BTreeMap<RiderId, u32>,
+    /// The own rider restarted (shown once by the next snapshot notice).
+    restarted: bool,
     /// The server credits the hearts of this ride itself
     /// (`Welcome.hearts_credited`, spec 14 Phase 4, 4O Q19).
     hearts_credited: bool,
@@ -363,6 +381,9 @@ impl ClientCore {
             human_riders: 0,
             echo_bot: false,
             dev_commands: false,
+            ride_restart: false,
+            restarts: BTreeMap::new(),
+            restarted: false,
             hearts_credited: false,
             echo_rider: None,
             clock: ocw_sky::ClockPredictor::default(),
@@ -436,6 +457,8 @@ impl ClientCore {
                 last_u_turn_s: None,
                 locked: None,
                 served: None,
+                jumps: BTreeMap::new(),
+                awaiting: Default::default(),
             }),
             ..core
         }
@@ -836,6 +859,9 @@ impl ClientCore {
                 self.accounts.clear();
                 self.echo_bot = w.echo_bot;
                 self.dev_commands = w.dev_commands;
+                self.ride_restart = w.ride_restart;
+                self.restarts.clear();
+                self.restarted = false;
                 self.hearts_credited = w.hearts_credited;
                 self.world_access = Some(ocw_protocol::access_from_wire(w.world_access));
                 self.god_access = Some(ocw_protocol::access_from_wire(w.god_access));
@@ -872,7 +898,7 @@ impl ClientCore {
             })),
             S::Snapshot(s) => {
                 self.on_snapshot(&s, now_s, arrived_s);
-                None
+                std::mem::take(&mut self.restarted).then_some(Notice::Restarted)
             }
             S::Path(p) => {
                 self.on_path(&p);
@@ -1114,8 +1140,18 @@ impl ClientCore {
         };
         self.stats.path_updates += 1;
         let rider = RiderId(u.rider_id);
+        // Another rider's new path while its old one is drawn: the
+        // snapshots so far are on the old one, so it is drawn there until
+        // the next snapshot swaps it in – unless that snapshot came first
+        // (then the rider waits for this path, `awaiting`).
+        let jump = u.reset
+            && Some(rider) != own_id
+            && fr.others.contains_key(&rider)
+            && !fr.awaiting.remove(&rider);
         let current = if Some(rider) == own_id {
             fr.own.take()
+        } else if jump {
+            None
         } else {
             fr.others.remove(&rider)
         };
@@ -1144,9 +1180,16 @@ impl ClientCore {
         if let Some(p) = updated {
             if Some(rider) == own_id {
                 fr.own = Some(p);
+            } else if jump {
+                fr.jumps.insert(rider, p);
             } else {
                 fr.others.insert(rider, p);
             }
+        }
+        // A new path that came after the snapshot of the jump: the places
+        // on the old one are not interpolated on the new one.
+        if u.reset && Some(rider) != own_id && !jump {
+            self.others.forget_history(rider);
         }
     }
 
@@ -1210,6 +1253,9 @@ impl ClientCore {
         let mut own_seen = false;
         let ground = self.free.as_ref().and_then(|f| f.net.ground().cloned());
         let mut off_poses = Vec::new();
+        let mut teleported = Vec::new();
+        self.restarts
+            .retain(|id, _| s.riders.iter().any(|u| u.rider_id == id.0));
         for u in &s.riders {
             let (id, state) = dequantize(u);
             let god = ocw_protocol::rider_god(u);
@@ -1238,8 +1284,33 @@ impl ClientCore {
                 }
             }
             self.build_hashes.insert(id, u.build_hash);
+            // A restart (spec 6.1 *Restart on a server*): the rider jumped
+            // to the start – a teleport, never a slide between the places.
+            let jumped = self
+                .restarts
+                .insert(id, u.restarts)
+                .is_some_and(|before| before != u.restarts);
+            if jumped && Some(id) != self.rider_id {
+                teleported.push(id);
+            }
             if Some(id) == self.rider_id {
                 own_seen = true;
+                if jumped {
+                    // Standing at the start: steer from the new place on
+                    // (autodrive's line, as after joining), a ghost to the
+                    // others for the first seconds as the server keeps it.
+                    self.restarted = true;
+                    self.lateral_target = None;
+                    self.lean = None;
+                    self.steer_sent = None;
+                    self.avoid = Default::default();
+                    self.predictor.rejoin();
+                    if let Some(fr) = &mut self.free {
+                        fr.locked = None;
+                        fr.choice = None;
+                        fr.turn_sent = None;
+                    }
+                }
                 self.hearts = self.hearts.max(u.hearts);
                 self.event.on_own_snapshot(s.server_tick, state.distance);
                 if self.lateral_target.is_none()
@@ -1277,7 +1348,12 @@ impl ClientCore {
                     self.predictor.set_wild(true);
                     self.set_autodrive(false);
                 }
-                if self.event.holds(self.rider_id) || god.is_some() || self.god.active() || down {
+                if self.event.holds(self.rider_id)
+                    || god.is_some()
+                    || self.god.active()
+                    || down
+                    || jumped
+                {
                     // Held at an event's start line, flying in god mode
                     // (the road position frozen, then placed by the
                     // server), or down: exactly the server's.
@@ -1299,6 +1375,28 @@ impl ClientCore {
             }
         }
         if let Some(fr) = &mut self.free {
+            // New paths (restarts, jumps) from this snapshot on: drawn at
+            // the new place at once, never sliding there on the new path.
+            let swapped: Vec<RiderId> = std::mem::take(&mut fr.jumps)
+                .into_iter()
+                .map(|(id, p)| {
+                    fr.others.insert(id, p);
+                    id
+                })
+                .collect();
+            // A restart whose new path has not come yet: not drawn on the
+            // old one meanwhile.
+            for id in &teleported {
+                if !swapped.contains(id) {
+                    fr.awaiting.insert(*id);
+                }
+            }
+            for id in swapped {
+                if !teleported.contains(&id) {
+                    teleported.push(id);
+                }
+            }
+            fr.awaiting.retain(|id| others.iter().any(|(o, _)| o == id));
             // Forget riders who left; drop what lies far behind the others.
             fr.others
                 .retain(|id, _| others.iter().any(|(o, _)| o == id));
@@ -1372,6 +1470,11 @@ impl ClientCore {
             .collect();
         self.flying_others = flying;
         self.others.push(now_s, others);
+        // Restarted riders are drawn at the start at once (no slide from
+        // where they were, spec 6.1 *Restart on a server*).
+        for id in teleported {
+            self.others.forget_history(id);
+        }
         self.god_others.on_snapshot(&gods, now_s);
     }
 
@@ -2188,7 +2291,7 @@ impl ClientCore {
         for (id, state) in self.others.sample(now_s - INTERPOLATION_DELAY_S) {
             // Free ride: only riders whose path is known can be placed.
             if let Some(fr) = &self.free
-                && !fr.others.contains_key(&id)
+                && (!fr.others.contains_key(&id) || fr.awaiting.contains(&id))
             {
                 continue;
             }
@@ -3110,6 +3213,30 @@ impl ClientCore {
     /// allow their dev console commands for it.
     pub fn dev_commands_allowed(&self) -> bool {
         self.dev_commands
+    }
+
+    /// The server restarts rides (`Welcome.ride_restart`, spec 6.1
+    /// *Restart on a server*); false before the Welcome and on older
+    /// servers.
+    pub fn restart_supported(&self) -> bool {
+        self.rider_id.is_some() && self.ride_restart
+    }
+
+    /// The encoded Restart (key R on a server): back to the session's
+    /// start place; the server answers with a result line and the own
+    /// rider's `restarts` counts up ([`Notice::Restarted`]). An older
+    /// server cannot: the reason, for the rider.
+    pub fn restart_message(&self) -> Result<Vec<u8>, String> {
+        if self.rider_id.is_none() {
+            return Err("not joined yet".into());
+        }
+        if !self.ride_restart {
+            return Err(
+                "this server is older and cannot restart a ride: leave the ride (Ride -> Leave shared ride) and join again to start at the start"
+                    .into(),
+            );
+        }
+        Ok(encode(&ocw_protocol::ride_restart()))
     }
 
     /// The session's Echo rider (from the last snapshot).
@@ -4170,6 +4297,125 @@ mod tests {
             assert!(bot.state.distance > 0.0);
             assert!(bot.power_w > 0.0);
         }
+    }
+
+    /// Restart on a server (spec 6.1 *Restart on a server*): the server
+    /// puts the rider back at its start place, the client's prediction is
+    /// there at once (and agrees with the server after), the app is told
+    /// (a new recording), and another client sees a teleport: the rider is
+    /// drawn where it was or at the start, never anywhere between.
+    #[test]
+    fn a_restart_on_a_server_goes_to_the_start_and_the_others_see_a_teleport() {
+        let mut h = Harness::free(0);
+        let net = h.client.free.as_ref().unwrap().net.clone();
+        let wconn = h.server.connect();
+        let mut w = ClientCore::free_ride(net, "Watcher", RiderProfile::default());
+        for r in h.server.handle(wconn, &w.hello()) {
+            w.on_server_message(&r, 0.0);
+        }
+        assert!(h.client.restart_supported());
+        let own = h.client.rider_id().unwrap();
+        let start = h.client.track().sample(h.client.state().distance).position;
+        // Where the watcher draws the restarting rider (x, z).
+        let drawn = |w: &ClientCore, t: f64| -> Option<[f64; 2]> {
+            let v = w.view(t, 0.0);
+            let r = v.iter().find(|r| r.id == own)?;
+            let p = w.free.as_ref()?.others.get(&own)?;
+            let at = p
+                .sample(r.state.distance)
+                .offset_position(r.state.lateral_offset);
+            Some([at[0], at[2]])
+        };
+        let mut far = None;
+        let mut restarted_at = None;
+        let mut seen = Vec::new();
+        for i in 0..(70 * ocw_core::SIM_TICK_HZ) {
+            let t = h.time_s;
+            if (t * 4.0).fract() < 1e-9
+                && let Some(sample) = h.client.on_device_event(power(300.0, t))
+            {
+                h.send(&sample);
+            }
+            if i == 40 * ocw_core::SIM_TICK_HZ {
+                far = drawn(&w, t);
+                let msg = h.client.restart_message().unwrap();
+                let replies = h.server.handle(h.conn, &msg);
+                assert_eq!(replies.len(), 1);
+                h.receive(&replies[0]);
+                restarted_at = Some(t);
+            }
+            for msg in h.server.tick() {
+                h.receive(&msg);
+                w.on_server_message(&msg, t);
+            }
+            h.client.predict_step();
+            w.predict_step();
+            if let Some(r0) = restarted_at
+                && t < r0 + 2.0
+            {
+                seen.extend(drawn(&w, t));
+            }
+            h.time_s = ((t + ocw_core::SIM_DT) * 1000.0).round() / 1000.0;
+        }
+        assert!(
+            h.notices
+                .iter()
+                .any(|n| matches!(n, Notice::CommandResult(t) if t.contains("restarted"))),
+            "{:?}",
+            h.notices
+        );
+        assert_eq!(
+            h.notices
+                .iter()
+                .filter(|n| matches!(n, Notice::Restarted))
+                .count(),
+            1
+        );
+        let far = far.expect("drawn before the restart");
+        let start = [start[0], start[2]];
+        let d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        assert!(d(far, start) > 200.0, "rode away first: {far:?}");
+        // Never between the two places (a slide would pass through them).
+        for p in &seen {
+            assert!(
+                d(*p, far) < 30.0 || d(*p, start) < 30.0,
+                "drawn between the places: {p:?} (was {far:?}, start {start:?})"
+            );
+        }
+        // At the start soon after, and riding on from there.
+        assert!(seen.iter().any(|p| d(*p, start) < 10.0));
+        // The prediction agrees with the server after the restart.
+        let server = h.server.session().rider_state(own).unwrap();
+        assert!(
+            (server.distance - h.client.state().distance).abs() < 0.5,
+            "server {server:?}, client {:?}",
+            h.client.state()
+        );
+        assert!(
+            server.distance > 50.0 && server.distance < 1000.0,
+            "{server:?}"
+        );
+        assert_eq!(h.server.session().restarts(own), 1);
+    }
+
+    /// An older server (no `ride_restart` in the Welcome) cannot restart a
+    /// ride: nothing is sent, the rider is told what to do instead.
+    #[test]
+    fn an_older_server_cannot_restart_and_the_rider_is_told() {
+        let mut c = ClientCore::new(route(), "Tester", RiderProfile::default());
+        assert!(c.restart_message().is_err(), "not joined");
+        let welcome = encode(&ocw_protocol::server_message(S::Welcome(v1::Welcome {
+            protocol_version: ocw_protocol::PROTOCOL_VERSION,
+            rider_id: 1,
+            route_id: route().id().into(),
+            ride_restart: false,
+            ..Default::default()
+        })));
+        c.on_server_message(&welcome, 0.0);
+        assert!(c.rider_id().is_some());
+        assert!(!c.restart_supported());
+        let e = c.restart_message().unwrap_err();
+        assert!(e.contains("older") && e.contains("join again"), "{e}");
     }
 
     #[test]

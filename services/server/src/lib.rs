@@ -1388,6 +1388,7 @@ impl GameServer {
                 Some(S::DevResult(v1::DevCommandResult { ok, message }))
             }
             (C::BikeChange(change), Some(rider)) => Some(self.bike_change(rider, &change)),
+            (C::Restart(_), Some(rider)) => Some(self.ride_restart(rider)),
             (C::Photo(shot), Some(rider)) => {
                 self.photo_shot(rider, &shot);
                 None
@@ -1704,7 +1705,27 @@ impl GameServer {
             hearts_credited: self.config.hearts_credits.is_some(),
             traffic: Some(self.traffic_message()),
             air_seed: self.air_seed(),
+            ride_restart: true,
         })
+    }
+
+    /// A rider's Restart (spec 6.1 *Restart on a server*): back to the
+    /// session's start place in the first free place of the start
+    /// formation ([`Session::restart_rider`]); the snapshots' `restarts`
+    /// and a path reset tell everyone.
+    fn ride_restart(&mut self, rider: RiderId) -> S {
+        let (ok, message) = match self.session.restart_rider(rider) {
+            Ok(()) => {
+                let st = self.session.rider_state(rider).unwrap_or_default();
+                tracing::info!(%rider, distance_m = st.distance, lateral_m = st.lateral_offset, "ride restarted");
+                (true, "ride restarted at the start".to_owned())
+            }
+            Err(e) => {
+                tracing::info!(%rider, %e, "restart refused");
+                (false, format!("restart: {e}"))
+            }
+        };
+        S::DevResult(v1::DevCommandResult { ok, message })
     }
 
     /// The collision rules (spec §14 Phase 12A): who may change them is
@@ -2599,6 +2620,7 @@ impl GameServer {
                 .map(|r| v1::RiderUpdate {
                     echo: Some(r.id) == echo,
                     hearts: self.session.hearts(r.id),
+                    restarts: self.session.restarts(r.id),
                     damage: (all || changed.contains(&r.id))
                         .then(|| self.session.damage(r.id).map(ocw_protocol::damage_to_wire))
                         .flatten(),
@@ -5212,6 +5234,139 @@ mod tests {
         event_msg(v1::event_request::Req::Start(ocw_protocol::event_start(
             &spec, bots,
         )))
+    }
+
+    /// A free ride server with the Echo rider at its start (as on Fly):
+    /// a 2 km road, everyone starting 1 km in.
+    fn shared_server() -> GameServer {
+        GameServer::new(
+            Course::FreeRide {
+                net: line_network("Testland", 2000.0),
+                start: FreeRideStart {
+                    edge: 0,
+                    offset_m: 1000.0,
+                    forward: true,
+                },
+            },
+            ServerConfig {
+                allow_echo_bot: true,
+                echo_bot_at_start: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// (x, z) of a rider on the server.
+    fn place(server: &GameServer, id: RiderId) -> [f64; 2] {
+        let s = server.session();
+        let st = s.rider_state(id).unwrap();
+        let p = s
+            .track(id)
+            .sample(st.distance)
+            .offset_position(st.lateral_offset);
+        [p[0], p[2]]
+    }
+
+    /// One start place per server (spec 6.1 *One start place*): riders
+    /// joining one after the other while the session runs all start at
+    /// the server's start, in the start formation, none on another nor on
+    /// the Echo rider.
+    #[test]
+    fn every_joiner_starts_at_the_one_start_in_formation() {
+        let mut server = shared_server();
+        let echo = server.session().echo_rider().expect("the Echo rider");
+        for _ in 0..20 {
+            server.tick();
+        }
+        let mut ids = vec![echo];
+        for _ in 0..4 {
+            let (_, w) = join(&mut server);
+            ids.push(RiderId(w.rider_id));
+            assert!(w.ride_restart, "this server restarts rides");
+            server.tick();
+        }
+        for id in &ids {
+            let p = place(&server, *id);
+            assert!((p[0] - 1000.0).abs() < 10.0 && p[1] > 0.0, "{id} at {p:?}");
+        }
+        for (i, a) in ids.iter().enumerate() {
+            for b in &ids[i + 1..] {
+                let (pa, pb) = (place(&server, *a), place(&server, *b));
+                assert!(
+                    (pa[0] - pb[0]).abs() >= 2.2 - 1e-6 || (pa[1] - pb[1]).abs() >= 0.9 - 1e-6,
+                    "{a} {pa:?} on {b} {pb:?}"
+                );
+            }
+        }
+    }
+
+    /// Restart on a server (spec 6.1 *Restart on a server*): the rider
+    /// rides off, restarts, is back at the start (standing, next to whoever
+    /// stands there), the snapshots count the restart for everyone and the
+    /// new path goes out as a whole; an older server, which does not know
+    /// the message, drops it like any unknown message.
+    #[test]
+    fn a_restart_over_the_wire_puts_the_rider_back_at_the_start() {
+        let mut server = shared_server();
+        let (conn, w) = join(&mut server);
+        let me = RiderId(w.rider_id);
+        let (_, other) = join(&mut server);
+        let other = RiderId(other.rider_id);
+        server.handle(conn, &sample(1, 300.0));
+        for _ in 0..(40 * SIM_TICK_HZ) {
+            server.tick();
+        }
+        assert!(place(&server, me)[0] > 1200.0, "{:?}", place(&server, me));
+        let reply = server.handle(conn, &encode(&ocw_protocol::ride_restart()));
+        match decode_server(&reply[0]).unwrap() {
+            S::DevResult(r) => assert!(r.ok, "{}", r.message),
+            other => panic!("expected a result, got {other:?}"),
+        }
+        let p = place(&server, me);
+        assert!((p[0] - 1000.0).abs() < 10.0, "{p:?}");
+        assert_eq!(server.session().rider_state(me).unwrap().speed, 0.0);
+        // The new path as a whole, then the restart in the snapshot.
+        let out: Vec<Vec<u8>> = (0..TICKS_PER_BROADCAST)
+            .flat_map(|_| server.tick())
+            .collect();
+        let paths: Vec<v1::PathUpdate> = out
+            .iter()
+            .filter_map(|b| match decode_server(b) {
+                Ok(S::Path(p)) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            paths.iter().any(|p| p.rider_id == me.0 && p.reset),
+            "{paths:?}"
+        );
+        let snap = out
+            .iter()
+            .find_map(|b| match decode_server(b) {
+                Ok(S::Snapshot(s)) => Some(s),
+                _ => None,
+            })
+            .unwrap();
+        let restarts = |id: RiderId| {
+            snap.riders
+                .iter()
+                .find(|u| u.rider_id == id.0)
+                .unwrap()
+                .restarts
+        };
+        assert_eq!((restarts(me), restarts(other)), (1, 0));
+        // Again: counts on.
+        server.handle(conn, &encode(&ocw_protocol::ride_restart()));
+        assert_eq!(server.session().restarts(me), 2);
+        // A message an older server does not know (as RideRestart is to
+        // one: field 25 there, here an unused number) is dropped quietly.
+        let unknown = [0x9A, 0x06, 0x00];
+        assert!(server.handle(conn, &unknown).is_empty());
+        assert!(server.session().rider_state(me).is_some());
+        // Without a hello: the usual answer.
+        let stranger = server.connect();
+        let reply = server.handle(stranger, &encode(&ocw_protocol::ride_restart()));
+        assert!(matches!(decode_server(&reply[0]).unwrap(), S::Reject(_)));
     }
 
     /// The echo test's rider (spec §7 *Echo bot*): placed on request
