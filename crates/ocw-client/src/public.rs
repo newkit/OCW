@@ -26,8 +26,8 @@ pub const PUBLIC_JOIN_INFO: &str = "https://ocw.newk.it:44433/join.json";
 /// only where a page names its voice server (the browser's `config.json`).
 pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it:44433";
 /// The public server before 11.6 Q1 (b), on Fly.io: still joinable
-/// explicitly (`net.public_server` set to it, `--join LINK`) until the
-/// Fly app is deleted.
+/// explicitly (`net.public_server` set to it, `--join LINK`) only while it
+/// runs (stopped on 2026-11-29; the app is deleted after the user confirms).
 pub const FLY_JOIN_INFO: &str = "https://ocw-server.fly.dev/join.json";
 /// The setting that changes or clears [`PUBLIC_JOIN_INFO`].
 pub const SETTING: &str = "net.public_server";
@@ -339,7 +339,7 @@ mod tests {
         assert_eq!(host_of(PUBLIC_JOIN_INFO), "ocw.newk.it");
         assert_eq!(label(PUBLIC_JOIN_INFO), "Public server (ocw.newk.it)");
         assert_eq!(host_of(PUBLIC_VOICE), "ocw.newk.it");
-        // Fly (before 11.6 Q1 (b)) stays joinable by the setting.
+        // The old Fly address (stopped 2026-11-29) is still a valid setting.
         assert_eq!(
             resolve(FLY_JOIN_INFO).unwrap().as_deref(),
             Some(FLY_JOIN_INFO)

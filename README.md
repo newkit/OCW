@@ -6,8 +6,8 @@ server** (Tenerife, Puerto de la Cruz – Teide, with voice chat; who is riding:
 <https://ocw.newk.it:44433/>), with virtual power or a smart
 trainer over Bluetooth in Chrome or Edge. It is a development build (spec 14
 Phase 10 B8a, 11.5 *Join info*); sign-in comes with the hosted version. The
-public server runs on the project's own deploy server (spec 11.6); before
-2026-11-29 it was on Fly.io.
+public server runs on the project's own deploy server (spec 11.6); the Fly.io
+server it ran on before was stopped on 2026-11-29.
 
 A cross-platform indoor cycling simulation in Rust: real bicycle hardware, real
 routes from OpenStreetMap, rendered locally with Bevy, with server-authoritative
@@ -3939,7 +3939,7 @@ download (`world_manifest`), the page offers *Download the world and join*.
 ```bash
 set net.public_server off                                   # no public server rows, no `join public`
 set net.public_server https://ride.example.org/join.json   # another server's join info
-set net.public_server https://ocw-server.fly.dev/join.json # the Fly server, until it is deleted
+set net.public_server https://other.example.org/join.json # any other server's join info
 set net.public_server default                               # back to the deploy server (ocw.newk.it)
 ```
 
@@ -4448,13 +4448,14 @@ ocw-desktop --world europe/spain/tenerife --free-ride
 
 ### Hosting the server on Fly.io
 
-**Previously the public server – retired (spec 11.6 Q1 (b), 2026-11-29).** The
-apps' default is now the deploy server (`https://ocw.newk.it:44433/join.json`,
-[The public server](#the-public-server-the-default)). The Fly app is to be
-deleted after the user confirms; until then it can still be joined explicitly
-(`set net.public_server https://ocw-server.fly.dev/join.json`, or
-`ocw-desktop --join LINK` with its join link), and `deploy/fly/` stays as it
-was. What follows describes the Fly server as it ran.
+**Previously the public server – retired (spec 11.6 Q1 (b)): stopped on
+2026-11-29.** The apps' default is now the deploy server
+(`https://ocw.newk.it:44433/join.json`, [The public server](#the-public-server-the-default)).
+The Fly machine is stopped (autostart off); the app, its volume and IPv4 still
+exist – deleting the app is a separate step the user confirms. The setting
+`net.public_server` (or `ocw-desktop --join LINK`) could name it again only if
+it were started again, and `deploy/fly/` stays as it was. What follows
+describes the Fly server as it ran.
 
 `deploy/fly/ocw-server/` runs `ocw-server` with its bundled voice server on [Fly.io](https://fly.io) (spec 11.5): one always-on machine in Frankfurt (`fra`), app `ocw-server`. Vercel and other serverless hosts cannot run it: the game needs a long-running process and UDP.
 
