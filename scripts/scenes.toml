@@ -8513,3 +8513,75 @@ riders = "active = \"Cara Tourer\"\n[[rider]]\nname = \"Cara Tourer\"\nweight_kg
 at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "4=camera.orbit 20 8 4"]
 shot = 12
 pick = false
+
+[[scene]]
+name = "hair-line-long-forehead"
+description = "Hair (4N): the hairline at the forehead and the temple, Cara Tourer with the helmet off in the character editor, the camera 25 cm off - base body B, 20s, fair skin, long auburn hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Cara Tourer\"\n[[rider]]\nname = \"Cara Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 150 10 0.24"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-line-long-temple"
+description = "Hair (4N): the temple and the sideburn under the helmet, Cara Tourer 25 cm off - base body B, 20s, fair skin, long auburn hair"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Cara Tourer\"\n[[rider]]\nname = \"Cara Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "4=camera.closeup face 120 2 0.25"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-line-crew-forehead"
+description = "Hair (4N): the hairline at the forehead and the temple, Hugo Rouleur with the helmet off in the character editor, the camera 25 cm off - base body A, 60s, light skin, greying crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Hugo Rouleur\"\n[[rider]]\nname = \"Hugo Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 60s --hair crew-cut --hair-colour #A0703F --skin 4 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 150 10 0.24"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-line-crew-temple"
+description = "Hair (4N): the temple and the sideburn under the helmet, Hugo Rouleur 25 cm off - base body A, 60s, light skin, greying crew cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Hugo Rouleur\"\n[[rider]]\nname = \"Hugo Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body a --shape normal --age 60s --hair crew-cut --hair-colour #A0703F --skin 4 --beard none --moustache none --glasses 1", "4=camera.closeup face 120 2 0.25"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-line-pixie-forehead"
+description = "Hair (4N): the hairline at the forehead and the temple, Mia Gravel with the helmet off in the character editor, the camera 25 cm off - base body B, 40s, very fair skin, red pixie cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Mia Gravel\"\n[[rider]]\nname = \"Mia Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 40s --hair pixie --hair-colour #B3482A --skin 1 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 150 10 0.24"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-line-pixie-temple"
+description = "Hair (4N): the temple and the sideburn under the helmet, Mia Gravel 25 cm off - base body B, 40s, very fair skin, red pixie cut"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Mia Gravel\"\n[[rider]]\nname = \"Mia Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 40s --hair pixie --hair-colour #B3482A --skin 1 --beard none --moustache none --glasses 1", "4=camera.closeup face 120 2 0.25"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-line-afro-forehead"
+description = "Hair (4N): the hairline at the forehead and the temple, Lena Tourer with the helmet off in the character editor, the camera 25 cm off - base body B, 20s, dark skin, black afro"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Lena Tourer\"\n[[rider]]\nname = \"Lena Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair afro --hair-colour #15110F --skin 15 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 150 10 0.24"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "hair-line-afro-temple"
+description = "Hair (4N): the temple and the sideburn under the helmet, Lena Tourer 25 cm off - base body B, 20s, dark skin, black afro"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "active = \"Lena Tourer\"\n[[rider]]\nname = \"Lena Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --body b --shape normal --age 20s --hair afro --hair-colour #15110F --skin 15 --beard none --moustache none --glasses 1", "4=camera.closeup face 120 2 0.25"]
+shot = 9
+pick = false

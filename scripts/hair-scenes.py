@@ -84,3 +84,26 @@ riders = "{riders(n)}"
 at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character {character(body, age, skin, hair, colour)}", "4=camera.orbit 20 8 4"]
 shot = 12
 pick = false''')
+# Close-ups of the hairline: the forehead and the temple (helmet off in the
+# character editor, the camera nearer), and the temple and sideburn under
+# the helmet; light and dark skin, red, grey and black hair.
+for k, n, body, age, skin, hair, colour, helmet, text in [R[2], R[6], R[11], R[10]]:
+    ch = character(body, age, skin, hair, colour)
+    print(f'''
+[[scene]]
+name = "hair-line-{k}-forehead"
+description = "Hair (4N): the hairline at the forehead and the temple, {n} with the helmet off in the character editor, the camera 25 cm off - {text}"
+args = ["--route", "hills", "--bots", "0"]
+riders = "{riders(n)}"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 150 10 0.24"]
+shot = 9
+pick = false''')
+    print(f'''
+[[scene]]
+name = "hair-line-{k}-temple"
+description = "Hair (4N): the temple and the sideburn under the helmet, {n} 25 cm off - {text}"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = "{riders(n)}"
+at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character {ch}", "4=camera.closeup face 120 2 0.25"]
+shot = 9
+pick = false''')
