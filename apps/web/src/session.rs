@@ -464,15 +464,11 @@ impl WebSession {
 
     /// The HUD's status line (devices, trainer and steering).
     pub fn status_line(&self) -> String {
-        let brake = if self.client.braking() {
-            " | BRAKE (up: ride on)"
-        } else {
-            ""
-        };
         format!(
-            "{} | {}{brake}",
+            "{} | {}{}",
             self.devices.status(self.power_w()),
-            self.client.steering_status()
+            self.client.steering_status(),
+            self.client.power_status(false)
         )
     }
 
@@ -480,12 +476,11 @@ impl WebSession {
     /// the steering and the brake – the devices and the trainer are in the
     /// Devices panel.
     pub fn status_compact(&self) -> String {
-        let brake = if self.client.braking() {
-            " | BRAKE (+ or up: ride on)"
-        } else {
-            ""
-        };
-        format!("{}{brake}", self.client.steering_status())
+        format!(
+            "{}{}",
+            self.client.steering_status(),
+            self.client.power_status(true)
+        )
     }
 
     /// `net.stats`: the connection and what it measured.

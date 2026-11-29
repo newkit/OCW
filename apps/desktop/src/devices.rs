@@ -1066,6 +1066,7 @@ fn poll_devices(
         }
     }
     let mut take_over: Option<String> = None;
+    let mut lost_power = false;
     for (i, name, event) in events {
         let mut line = None;
         match event {
@@ -1109,6 +1110,7 @@ fn poll_devices(
                 }
                 let r = &mut devices.running()[i];
                 (r.watts, r.cadence_rpm, r.wheel_rps) = (None, None, None);
+                lost_power |= r.delivers_power();
             }
             DeviceEvent::Power {
                 watts, cadence_rpm, ..
@@ -1144,6 +1146,8 @@ fn poll_devices(
                     line = Some(format!("{name}: {why}; trying again"));
                 }
                 r.link = Link::Failed(why);
+                r.watts = None;
+                lost_power |= r.delivers_power();
             }
             _ => {}
         }
@@ -1159,6 +1163,18 @@ fn poll_devices(
         if let Some(sample) = client.0.on_device_event(event) {
             link.send_bytes(sample);
         }
+    }
+    // The trainer or power meter is gone and no other one sends: its last
+    // power no longer counts, the keys set the power until one sends
+    // again (spec 3.2 *Power source and the power keys*).
+    if lost_power
+        && !devices
+            .running()
+            .iter()
+            .any(|r| r.delivers_power() && r.watts.is_some())
+        && let Some(sample) = client.0.power_source_lost()
+    {
+        link.send_bytes(sample);
     }
     if let Some(name) = take_over
         && devices.stop_virtual()
@@ -1277,16 +1293,14 @@ fn publish_status(
     client: Res<ClientState>,
     mut view: ResMut<RideView>,
 ) {
-    let brake = if client.0.braking() {
-        " | BRAKE (up: ride on)"
-    } else {
-        ""
-    };
+    // The power source and the brake (spec 3.2 *Power source and the
+    // power keys*).
     view.status = format!(
-        "{} | {} | {}{brake}",
+        "{} | {} | {}{}",
         devices.names().join(", "),
         trainer.0.status(),
-        client.0.steering_status()
+        client.0.steering_status(),
+        client.0.power_status(false)
     );
 }
 
