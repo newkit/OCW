@@ -16,11 +16,14 @@ kill_timeout = "10s"
 
 [env]
   # The world the session rides (on the volume) and more server options
-  # (`ocw-server --help`): 10 server bots riding the roads at different
-  # strengths (85 – 280 W, BOT_POWERS_W), the Echo rider for the voice echo
-  # test.
+  # (`ocw-server --help`): `--bots N` server bots riding the roads at
+  # different strengths (85 – 280 W, BOT_POWERS_W; the server's default is
+  # 10, so 0 must be given explicitly), `--echo-bot` the Echo rider for the
+  # voice echo test. No bots for now (the user, 2026-11-29: "remove the bots
+  # for now"; with 10 bots, image main-d081862c ran out of memory after
+  # 2.5 h). Was: "--bots 10 --echo-bot".
   OCW_WORLD = "/data/worlds/pilot/liechtenstein.ocwpkg"
-  OCW_SERVER_ARGS = "--bots 10 --echo-bot"
+  OCW_SERVER_ARGS = "--bots 0 --echo-bot"
 
 # World packages, the server's TLS identity, the voice server's logs.
 [mounts]
