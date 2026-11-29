@@ -4579,13 +4579,21 @@ mod tests {
         assert!(h.client.resumed(), "{:?}", h.notices);
         assert_eq!(h.client.rider_id(), Some(own));
         h.ride(250.0, 2.0);
-        assert_eq!(restarted(&h), 1, "the rejoin is no restart: {:?}", h.notices);
+        assert_eq!(
+            restarted(&h),
+            1,
+            "the rejoin is no restart: {:?}",
+            h.notices
+        );
         assert_eq!(h.server.session().restarts(own), 1);
         let msg = h.client.restart_message().unwrap();
         h.send(&msg);
         h.ride(250.0, 2.0);
         assert_eq!(restarted(&h), 2);
-        assert!(h.client.rejoin_token().is_some(), "the token survives a restart");
+        assert!(
+            h.client.rejoin_token().is_some(),
+            "the token survives a restart"
+        );
     }
 
     /// An older server (no `ride_restart` in the Welcome) cannot restart a
