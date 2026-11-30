@@ -175,9 +175,9 @@ CloudDNS in the CCP makes the REST key enough.
 | `publish-worlds MACHINE DIR [--set NAME] [--no-latest]` | The world files of a folder's `SHA256SUMS` (`ocw-world-*.zip`, `*-osm-source.zip`, packages, manifests, routes, `*.latest`, `preview-worlds.json` – a release folder or `target/web-preview-worlds/release/` fetched from marge) to `www/files/worlds/NAME/` (NAME: the version in the zip names, else the folder's name); then `worlds/latest.json`. |
 | `status MACHINE` | The kit's services, certificates (days left, per role), whether `/join.json` answers, the current / previous bundle and the world, the last syncs, the newest backup, "reboot required", disks and units. |
 | `backup MACHINE [--fetch DIR]` | Makes a backup now and copies it to deb (`~/ocw-deploy-backups/MACHINE/`, 0700). |
-| `mail-setup MACHINE [--dry-run] [--yes]` | With `mail = "send"`: a send-only Postfix on the loopback interface with DKIM signing (OpenDKIM; the key made there). The plan first, then – asked – `mail-setup.sh apply` with sudo. Idempotent. See *Outgoing mail*. |
-| `mail-dns MACHINE [--dry-run] [--verify-only] [--wait S]` | The sender domain's SPF, DKIM and DMARC TXT records through netcup's API (deb's `config/secrets.toml [netcup]`): reads the zone and saves it to `/home/claude/tmp/netcup-dns-backups/` (0600, never printed), adds or updates only these three records, never deletes; then `dig` against netcup's authoritative servers and public resolvers (`--wait`: up to S seconds for them). `--dry-run` prints the planned records (no addresses). |
-| `mail-test MACHINE --local \| --to ADDR` | `--local`: `postfix check`, `opendkim-testkey` (the key in DNS matches the server's), and a mail to `root@localhost` whose DKIM signature is read back – nothing leaves the machine. `--to ADDR`: one real test mail, then Postfix's log lines for it (addresses masked). |
+| `mail-setup MACHINE [--dry-run] [--yes]` | A send-only Postfix on the loopback interface – `mail = "relay"`: through the authenticated SMTP relay (its password from deb's `config/secrets.toml [mail_relay]`, refused while a placeholder); `mail = "send"`: delivering itself with DKIM signing (OpenDKIM; the key made there). The plan first (no secret in it), then – asked – `mail-setup.sh apply` with sudo. Idempotent. See *Outgoing mail*. |
+| `mail-dns MACHINE [--dry-run] [--verify-only] [--wait S]` | With `mail = "relay"`: nothing to do (says so). With `"send"`: the sender domain's SPF, DKIM and DMARC TXT records through netcup's API (deb's `config/secrets.toml [netcup]`): reads the zone and saves it to `/home/claude/tmp/netcup-dns-backups/` (0600, never printed), adds or updates only these three records, never deletes; then `dig` against netcup's authoritative servers and public resolvers (`--wait`: up to S seconds for them). `--dry-run` prints the planned records (no addresses). |
+| `mail-test MACHINE --local \| --to ADDR` | `--local`: `postfix check`; relay: the relay settings, the login file (root 0600, never shown) and the sender rewriting; send: `opendkim-testkey` (the key in DNS matches the server's), and a mail to `root@localhost` whose DKIM signature is read back – nothing leaves the machine. `--to ADDR`: one real test mail, then Postfix's log lines for it (addresses masked). |
 
 **Every transfer** is rsync over ssh with the entry's port and key,
 resumable (`--partial-dir`; an interrupted sync goes on where it stopped)
@@ -333,10 +333,76 @@ how they could switch is spec 11.6 Q5.
 
 ## Outgoing mail
 
-For the accounts' confirmation and password-reset mails (spec 9.2 Q2: the
-server sends itself). `mail = "send"` in the entry (default `"off"`;
-`mail_domain`, `dkim_selector`, `dns_zone` have commented examples in
-`config/machines.example.toml`), then:
+For the accounts' confirmation and password-reset mails (spec 9.2 Q2, H4).
+Two ways, chosen by `mail` in the entry (default `"off"`; every key has a
+commented example in `config/machines.example.toml`):
+
+- **`mail = "relay"` – now** (v7.59): through an authenticated SMTP relay,
+  the SMTP server of a `newk.it` mailbox. Needed because receivers check the
+  sending address's reverse DNS: a test to Gmail bounced with `550-5.7.25 …
+  does not have a PTR record setup` (the residential address's reverse name
+  belongs to an unrelated domain).
+- **`mail = "send"` – later**, with the dedicated IPv4 whose PTR is
+  `ocw.newk.it`: the server delivers itself, DKIM-signed (below).
+
+### Through the relay (`mail = "relay"`)
+
+In `config/machines.toml`, the deploy entry: `mail = "relay"`, `relay_host`
+(the provider's SMTP host), `relay_port` (default 587 with STARTTLS; 465 =
+implicit TLS), `relay_tls` (`starttls` / `tls`, default by the port),
+`relay_tls_verify` (default true), `relay_user` (the mailbox login) and
+`mail_from` (the sender, usually that mailbox, e.g. `noreply@newk.it`). In
+deb's `config/secrets.toml` (0600): `[mail_relay] password = "…"` (example
+in `config/secrets.example.toml`). While any of these is still a
+placeholder (`CHANGE-ME…`, `*.example`), `mail-setup` and `mail-test`
+refuse and name the key and file to fill in; the other commands keep
+working. Then:
+
+```bash
+scripts/deploy-server.sh mail-setup ocw --dry-run   # the plan (no secret in it or sent for it)
+scripts/deploy-server.sh mail-setup ocw             # asks, then applies with sudo
+scripts/deploy-server.sh mail-test ocw --local      # the relay settings; nothing is sent out
+scripts/deploy-server.sh mail-test ocw --to ADDR    # one real mail through the relay
+```
+
+What it sets (`mail-setup.sh`, the same idempotent steps):
+
+- Packages `postfix libsasl2-modules ca-certificates` (the SASL client
+  mechanisms).
+- **The login:** only for `apply`, `deploy-server.sh` sends the line
+  `[host]:port user:password` on ssh's **stdin** (never an argument, never
+  printed) into the kit folder (0600 in a 0700 folder); `mail-setup.sh`
+  installs it as `/etc/postfix/sasl_passwd` (root 0600), `postmap`s it
+  (`.db` root 0600) and deletes the kit copy. `plan` runs without root and
+  without the secret: it only says whether the file is there.
+- **Postfix:** `relayhost = [host]:port`, `smtp_sasl_auth_enable = yes`,
+  `smtp_sasl_password_maps = hash:/etc/postfix/sasl_passwd`,
+  `smtp_sasl_security_options = noanonymous`; TLS required:
+  `smtp_tls_security_level = secure` (the relay's certificate checked against
+  `relay_host`, so the password never goes to an impostor; `relay_tls_verify
+  = false` gives `encrypt`: encrypted, unverified), `smtp_tls_wrappermode =
+  yes` on 465. Still `inet_interfaces = loopback-only`, `mynetworks =
+  127.0.0.0/8`, IPv4, HELO the mail domain.
+- **The sender:** `sender_canonical_maps = regexp:/etc/postfix/ocw-sender-canonical`
+  (`sender_canonical_classes = envelope_sender, header_sender`): every sender –
+  the envelope and the From header – becomes `mail_from`, because relays
+  accept only their mailbox's own address. Bounces then reach that mailbox.
+- **No DKIM milter of our own** (`smtpd_milters` / `non_smtpd_milters`
+  empty; a running OpenDKIM from `"send"` is stopped and disabled, its key
+  kept): the relay signs for its domain (`newk.it`: `default._domainkey`),
+  and our `d=ocw.newk.it` signature would not align with a `newk.it` From.
+- **DNS:** nothing to change – SPF, DKIM and DMARC are the From domain's own
+  (`newk.it` has its MX, `v=spf1 mx ip4:…`, the `default._domainkey` key and
+  DMARC `p=reject`, which mail signed by the relay passes). `mail-dns` says so
+  and changes nothing; the `ocw.newk.it` records below stay for direct sending.
+
+Back to direct sending: `mail = "send"`, `mail-setup` again (it resets
+`relayhost`, SASL, wrapper mode and the sender rewriting and starts OpenDKIM;
+`/etc/postfix/sasl_passwd` stays until removed by hand).
+
+### Direct sending (`mail = "send"`)
+
+`mail_domain`, `dkim_selector`, `dns_zone`, then:
 
 ```bash
 scripts/deploy-server.sh mail-setup ocw --dry-run   # the plan
@@ -427,7 +493,13 @@ checks, the rendered kit, the checksum logic on both sides, the server-side
 helper (current / prev, automatic rollback, worlds, `latest.json`), and
 every transfer end to end against a local folder with a fake ssh and rsync
 that record their arguments (the SSH port in every call), the start
-script's environment; outgoing mail (`MailTests`: the mail fields, the
+script's environment; outgoing mail through the relay (`RelayMailTests`: the
+relay fields and their defaults, placeholders named without values and
+refused only by the mail commands, the password from `secrets.toml` and its
+placeholder refused before anything reaches the server, the relay's Postfix
+settings for 587 / 465 and `secure` / `encrypt`, no milter, no secret in the
+kit, the dry run sending no secret, `apply` sending it only on ssh's stdin,
+`mail-dns` changing nothing, the relay plan without root); direct (`MailTests`: the mail fields, the
 rendered Postfix and OpenDKIM settings – loopback only, IPv4, the milter –,
 `mail-setup.sh plan` without root, the three DNS records, netcup's planning –
 update in place, add, refuse two, never delete or touch another record –,

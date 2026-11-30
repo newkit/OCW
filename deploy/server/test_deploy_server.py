@@ -1063,5 +1063,212 @@ class MailTests(Tmp):
         self.assertNotIn("[done]", r.stdout)
 
 
+RELAY = dict(mail="relay", relay_host="smtp.example.test", relay_user="noreply@example.test",
+             mail_from="noreply@example.test")
+FAKE_RELAY_PASSWORD = "Fake-Relay-Secret-42"
+
+
+class RelayMailTests(Tmp):
+    """Outgoing mail through an authenticated relay (mail = "relay", spec
+    9.2 H4): the fields, the placeholders refused, the rendered Postfix
+    settings, the login line that never reaches a plan or the output."""
+
+    deploy = RenderTests.deploy
+
+    def secrets(self, text):
+        p = self.tmp / "config" / "secrets.toml"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        return p
+
+    def test_relay_fields_defaults_and_checks(self):
+        d = self.deploy(**RELAY)
+        self.assertEqual(d.problems(), [])
+        self.assertEqual((d.relay_port, d.relay_tls_mode(), d.relay_tls_verify), (587, "starttls", True))
+        self.assertEqual(d.relayhost(), "[smtp.example.test]:587")
+        self.assertEqual(ds.mail_from(d), "noreply@example.test")
+        self.assertEqual(d.relay_unfilled(), [])
+        self.assertEqual(self.deploy(relay_port=465, **RELAY).relay_tls_mode(), "tls")
+        self.assertEqual(self.deploy(relay_port=2525, relay_tls="tls", **RELAY).relay_tls_mode(), "tls")
+        # Without mail_from: noreply@ the mail domain, as with "send".
+        self.assertEqual(ds.mail_from(self.deploy(mail="send")), "noreply@play.example.test")
+        bad = {f for f, _ in self.deploy(**dict(RELAY, relay_tls="ssl", relay_host="Bad Host", mail_from="x",
+                                                 relay_user="a b")).problems()}
+        self.assertTrue({"relay_tls", "relay_host", "mail_from", "relay_user"} <= bad, bad)
+        with self.assertRaises(ds.ConfigError):
+            self.deploy(relay_port=0, **RELAY)
+
+    def test_placeholders_are_named_not_problems(self):
+        # The private file's hints: the rest of the kit keeps working
+        # (problems() is empty), only the mail commands refuse.
+        d = self.deploy(mail="relay", relay_host="CHANGE-ME.example", relay_user="CHANGE-ME@example.test",
+                        mail_from="noreply@example.test")
+        self.assertEqual(d.problems(), [])
+        self.assertEqual(d.relay_unfilled(), ["relay_host", "relay_user"])
+        self.assertEqual(self.deploy(mail="relay").relay_unfilled(), ["relay_host", "relay_user", "mail_from"])
+        with self.assertRaises(ds.ConfigError) as e:
+            ds.render_mail(d, self.tmp / "mk")
+        self.assertIn("relay_host, relay_user", str(e.exception))
+        with self.assertRaises(ds.ConfigError) as e:
+            ds.relay_ready(d)
+        self.assertIn("fill in relay_host, relay_user in", str(e.exception))
+        self.assertIn("machines.toml", str(e.exception))
+        orig = ds.usable
+        ds.usable = lambda d: None
+        self.addCleanup(setattr, ds, "usable", orig)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(ds.cmd_mail_test(d, argparse.Namespace(to=None, local=True)), 2)
+        self.assertIn("fill in relay_host, relay_user", err.getvalue())
+        self.assertNotIn("CHANGE-ME", err.getvalue())
+
+    def test_password_from_secrets_and_placeholder_refused(self):
+        d = self.deploy(**RELAY)
+        with self.assertRaises(ds.ConfigError) as e:
+            ds.relay_password(d.config_dir)
+        self.assertIn("secrets.toml missing", str(e.exception))
+        self.secrets('[netcup]\napi_key = "x"\n')
+        with self.assertRaises(ds.ConfigError) as e:
+            ds.relay_password(d.config_dir)
+        self.assertIn("fill in [mail_relay] password in", str(e.exception))
+        self.secrets('[mail_relay]\npassword = "CHANGE-ME-relay-password"\n')
+        with self.assertRaises(ds.ConfigError) as e:
+            ds.relay_ready(d)
+        self.assertNotIn("CHANGE-ME-relay-password", str(e.exception))
+        self.secrets('[mail_relay]\npassword = "%s"\n' % FAKE_RELAY_PASSWORD)
+        self.assertEqual(ds.relay_ready(d), "[smtp.example.test]:587 noreply@example.test:%s\n" % FAKE_RELAY_PASSWORD)
+        with self.assertRaises(ds.ConfigError):
+            ds.sasl_line(d, "two\nlines")
+
+    def test_render_relay_kit(self):
+        d = self.deploy(**RELAY)
+        out = self.tmp / "mk"
+        lines = ds.render_mail(d, out)
+        paths = {l.split()[0]: l.split()[1:] for l in lines}
+        self.assertEqual(paths["/etc/postfix/ocw-sender-canonical"], ["0644", "root", "root"])
+        self.assertNotIn("/etc/opendkim.conf", paths)  # no DKIM signing of our own
+        self.assertEqual((out / "files/etc/postfix/ocw-sender-canonical").read_text().splitlines()[-1],
+                         "/^.+$/ noreply@example.test")
+        env = (out / "mail.env").read_text()
+        self.assertIn('OCW_MAIL="relay"', env)
+        self.assertIn('OCW_MAIL_RELAY="[smtp.example.test]:587"', env)
+        self.assertIn('OCW_MAIL_FROM="noreply@example.test"', env)
+        pc = dict(l.split(" = ", 1) if " = " in l else (l.rstrip(" ="), "")
+                  for l in (out / "postconf.list").read_text().splitlines())
+        self.assertEqual(pc["relayhost"], "[smtp.example.test]:587")
+        self.assertEqual(pc["inet_interfaces"], "loopback-only")
+        self.assertEqual(pc["mynetworks"], "127.0.0.0/8")
+        self.assertEqual(pc["smtp_sasl_auth_enable"], "yes")
+        self.assertEqual(pc["smtp_sasl_password_maps"], "hash:/etc/postfix/sasl_passwd")
+        self.assertEqual(pc["smtp_sasl_security_options"], "noanonymous")
+        self.assertEqual(pc["smtp_tls_security_level"], "secure")
+        self.assertEqual(pc["smtp_tls_wrappermode"], "no")
+        self.assertEqual(pc["sender_canonical_maps"], "regexp:/etc/postfix/ocw-sender-canonical")
+        self.assertEqual(pc["sender_canonical_classes"], "envelope_sender, header_sender")
+        self.assertEqual((pc["smtpd_milters"], pc["non_smtpd_milters"]), ("", ""))
+        # 465: implicit TLS; relay_tls_verify = false: encrypted, unverified.
+        pc465 = dict(ds.postconf(self.deploy(relay_port=465, relay_tls_verify=False, **RELAY)))
+        self.assertEqual((pc465["relayhost"], pc465["smtp_tls_wrappermode"], pc465["smtp_tls_security_level"]),
+                         ("[smtp.example.test]:465", "yes", "encrypt"))
+        # No secret anywhere in the kit; the deploy user may run the checks.
+        for f in out.rglob("*"):
+            if f.is_file():
+                self.assertNotIn(FAKE_RELAY_PASSWORD, f.read_text())
+        self.assertFalse((out / "sasl_passwd").exists())
+        ds.render(d, self.tmp / "k", [22])
+        self.assertIn("/usr/local/lib/ocw/ocw-mail", (self.tmp / "k/files/etc/sudoers.d/ocw-deploy").read_text())
+        # Back to "send": the relay's settings are reset.
+        pcs = dict(ds.postconf(self.deploy(mail="send")))
+        self.assertEqual((pcs["relayhost"], pcs["smtp_sasl_auth_enable"], pcs["sender_canonical_maps"],
+                          pcs["smtp_tls_wrappermode"]), ("", "no", "", "no"))
+
+    def fake_ssh(self):
+        """A fake ssh: records each command and its stdin; runs nothing."""
+        log = self.tmp / "ssh.log"
+        fake = self.tmp / "fake-ssh"
+        fake.write_text("#!/bin/sh\n"
+                        "for a; do last=$a; done\n"
+                        "printf 'CMD %%s\\n' \"$last\" >>%s\n"
+                        "case \"$last\" in *'cat >'*|*'tar -xf'*) cat >>%s.stdin ;; esac\n"
+                        "case \"$last\" in *'mail-setup.sh plan'*) echo '[do]   postfix relayhost = [smtp.example.test]:587' ;; esac\n"
+                        "exit 0\n" % (log, log))
+        fake.chmod(0o755)
+        os.environ["OCW_DEPLOY_SSH"] = str(fake)
+        self.addCleanup(os.environ.pop, "OCW_DEPLOY_SSH", None)
+        orig = ds.usable
+        ds.usable = lambda d: None
+        self.addCleanup(setattr, ds, "usable", orig)
+        orig_s = ds.streamed
+        calls = []
+        ds.streamed = lambda d, cmd, user, port, tty: calls.append(cmd) or 0
+        self.addCleanup(setattr, ds, "streamed", orig_s)
+        return log, calls
+
+    def test_mail_setup_refuses_placeholders_before_reaching_the_server(self):
+        log, calls = self.fake_ssh()
+        d = self.deploy(**RELAY)
+        self.secrets('[mail_relay]\npassword = "CHANGE-ME-relay-password"\n')
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            rc = ds.cmd_mail_setup(d, argparse.Namespace(dry_run=True, yes=False))
+        self.assertEqual(rc, 2)
+        self.assertIn("fill in [mail_relay] password in", err.getvalue())
+        self.assertFalse(log.exists())  # nothing was sent anywhere
+
+    def test_mail_setup_dry_run_sends_no_secret_and_apply_sends_it_on_stdin(self):
+        log, calls = self.fake_ssh()
+        d = self.deploy(**RELAY)
+        self.secrets('[mail_relay]\npassword = "%s"\n' % FAKE_RELAY_PASSWORD)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_mail_setup(d, argparse.Namespace(dry_run=True, yes=False)), 0)
+        self.assertNotIn(FAKE_RELAY_PASSWORD, log.read_text() + out.getvalue())
+        self.assertNotIn(FAKE_RELAY_PASSWORD, Path(str(log) + ".stdin").read_bytes().decode("latin-1"))
+        self.assertNotIn("smtp.example.test", out.getvalue())  # the relay host is masked
+        self.assertEqual(calls, [])
+        log.unlink()
+        Path(str(log) + ".stdin").unlink()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_mail_setup(d, argparse.Namespace(dry_run=False, yes=True)), 0)
+        cmds = log.read_text()
+        self.assertIn("umask 077 && cat > ~/ocw-mail-kit/sasl_passwd", cmds)
+        self.assertNotIn(FAKE_RELAY_PASSWORD, cmds + out.getvalue())  # never an argument, never output
+        self.assertIn(FAKE_RELAY_PASSWORD, Path(str(log) + ".stdin").read_bytes().decode("latin-1"))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("mail-setup.sh apply", calls[0])
+        self.assertIn("mail-test", out.getvalue())
+
+    def test_mail_dns_changes_nothing_with_the_relay(self):
+        orig = ds.usable
+        ds.usable = lambda d: None
+        self.addCleanup(setattr, ds, "usable", orig)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_mail_dns(self.deploy(**RELAY), argparse.Namespace(
+                dry_run=False, verify_only=False, wait=0)), 0)
+        self.assertIn("no DNS change", out.getvalue())
+
+    @unittest.skipUnless(shutil.which("sh"), "no sh")
+    def test_relay_plan_without_root_and_without_the_secret(self):
+        kit = self.tmp / "mk"
+        ds.render_mail(self.deploy(**RELAY), kit)
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        (fake / "dpkg-query").write_text("#!/bin/sh\nexit 1\n")
+        (fake / "dpkg-query").chmod(0o755)
+        r = subprocess.run(["sh", str(kit / "mail-setup.sh"), "plan", str(kit)], capture_output=True, text=True,
+                           env=dict(os.environ, PATH="%s:%s" % (fake, os.environ.get("PATH", ""))))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("[do]   install packages: postfix libsasl2-modules ca-certificates", r.stdout)
+        self.assertNotIn("opendkim", r.stdout.split("[plan]")[0].replace("/etc/opendkim", ""))
+        self.assertIn("/etc/postfix/sasl_passwd", r.stdout)
+        self.assertIn("opendkim stopped and disabled", r.stdout)
+        self.assertNotIn("[done]", r.stdout)
+        # apply without the login in the kit refuses (as non-root it stops earlier).
+        r = subprocess.run(["sh", str(kit / "mail-setup.sh"), "apply", str(kit)], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

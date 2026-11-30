@@ -57,16 +57,20 @@ tested on the deploy server – binaries come from a build machine.
     publish-worlds MACHINE DIR [--set NAME] [--no-latest]
                                   a release folder / a world set with its
                                   SHA256SUMS into the download area
-  outgoing mail (machines.toml mail = "send"; spec 9.2 Q2)
+  outgoing mail (machines.toml mail = "relay" | "send"; spec 9.2 H4)
     mail-setup MACHINE [--dry-run] [--yes]
-                                  a send-only Postfix (loopback only) with
-                                  DKIM signing (OpenDKIM, key made there): the
-                                  plan first, then – asked – with sudo
+                                  a send-only Postfix (loopback only): through
+                                  the authenticated relay (relay; password
+                                  from config/secrets.toml [mail_relay]) or
+                                  direct with DKIM signing (send; OpenDKIM,
+                                  key made there): the plan first, then –
+                                  asked – with sudo
     mail-dns MACHINE [--dry-run] [--verify-only] [--wait S]
                                   SPF, DKIM and DMARC TXT records of the sender
                                   domain through netcup's API (zone read and
                                   saved first; only these three added or
-                                  updated, nothing deleted), checked with dig
+                                  updated, nothing deleted), checked with dig;
+                                  relay: nothing to do (the From domain's own)
     mail-test MACHINE --local | --to ADDR
                                   checks there that send nothing out, or one
                                   real test mail to ADDR
@@ -116,7 +120,15 @@ DEFAULTS = {
     "build_machine": "marge", "game_domain": "", "art_domain": "", "files_domain": "", "acme_email": "",
     "public_host": "", "connect_timeout_s": 10, "ssh_dir": "ssh", "public_https_port": 443, "route": "",
     "acme_challenge": "http", "mail": "off", "mail_domain": "", "dkim_selector": "ocw2026", "dns_zone": "",
+    "mail_from": "", "relay_host": "", "relay_port": 587, "relay_tls": "", "relay_tls_verify": True,
+    "relay_user": "",
 }
+# The mail relay's password: deb's config/secrets.toml [mail_relay] (never in
+# machines.toml, git or output; on the server only /etc/postfix/sasl_passwd).
+RELAY_SECRET = ("mail_relay", "password")
+# A value still to be filled in (the commented examples and the private
+# file's hints): it contains CHANGE-ME, or a host ends in .example / .invalid.
+_UNFILLED = re.compile(r"(?i)change-me|\.(?:example|invalid)$")
 # acme.sh for the DNS challenge (acme_challenge = "dns-netcup"): a pinned
 # release, checked by SHA-256 on the server before it is unpacked. 3.1.6
 # talks to netcup's REST API (64-character keys) and the legacy CCP API.
@@ -170,8 +182,12 @@ class Deploy:
         self.timeout = int(g("connect_timeout_s") or 10)
         for k in ("arch", "data_root", "service_user", "voice", "auto_reboot", "world", "server_args",
                   "build_machine", "game_domain", "art_domain", "files_domain", "acme_email", "public_host", "route",
-                  "acme_challenge", "mail", "mail_domain", "dkim_selector", "dns_zone"):
+                  "acme_challenge", "mail", "mail_domain", "dkim_selector", "dns_zone", "mail_from", "relay_host",
+                  "relay_tls", "relay_user"):
             setattr(self, k, str(g(k) if g(k) is not None else ""))
+        self.relay_port = _port(g("relay_port"), "relay_port")
+        v = g("relay_tls_verify")
+        self.relay_tls_verify = v if isinstance(v, bool) else str(v).lower() not in ("false", "no", "0")
         self.deploy_user = self.user
 
     # ---- checks
@@ -222,8 +238,8 @@ class Deploy:
             out.append(("route", "a route name of the package (letters, digits, spaces, . , ( ) -)"))
         if self.acme_challenge not in ("http", "dns-netcup"):
             out.append(("acme_challenge", "http or dns-netcup"))
-        if self.mail not in ("off", "send"):
-            out.append(("mail", "off or send"))
+        if self.mail not in ("off", "send", "relay"):
+            out.append(("mail", "off, send or relay"))
         if self.mail_domain and not _DOMAIN.match(self.mail_domain):
             out.append(("mail_domain", "not a lower-case domain name"))
         if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", self.dkim_selector):
@@ -233,7 +249,35 @@ class Deploy:
         elif self.mail == "send" and self.sender_domain() and self.zone() and not (
                 self.sender_domain() == self.zone() or self.sender_domain().endswith("." + self.zone())):
             out.append(("dns_zone", "the mail domain is not in this zone"))
+        # The relay's fields: checked when filled in (a placeholder is named
+        # by relay_unfilled(), only for the mail commands, so the rest of
+        # the kit keeps working while the user fills them in).
+        if self.mail_from and not _UNFILLED.search(self.mail_from) and not _EMAIL.match(self.mail_from):
+            out.append(("mail_from", "an e-mail address"))
+        if self.relay_tls not in ("", "starttls", "tls"):
+            out.append(("relay_tls", "starttls or tls"))
+        if self.mail == "relay":
+            if self.relay_host and not _UNFILLED.search(self.relay_host) and not (
+                    _DOMAIN.match(self.relay_host) or _IPV4.match(self.relay_host)):
+                out.append(("relay_host", "a lower-case host name"))
+            if self.relay_user and not re.fullmatch(r"[^\s:]{1,255}", self.relay_user):
+                out.append(("relay_user", "a login without spaces or ':'"))
         return out
+
+    def relay_unfilled(self) -> list:
+        """The relay's machines.toml keys still missing or a placeholder
+        (mail = "relay"); names only, never values."""
+        if self.mail != "relay":
+            return []
+        return [k for k in ("relay_host", "relay_user", "mail_from")
+                if not getattr(self, k) or _UNFILLED.search(getattr(self, k))]
+
+    def relay_tls_mode(self) -> str:
+        """starttls (587, the default) or tls (implicit TLS, 465)."""
+        return self.relay_tls or ("tls" if self.relay_port == 465 else "starttls")
+
+    def relayhost(self) -> str:
+        return "[%s]:%d" % (self.relay_host, self.relay_port)
 
     # ---- outgoing mail (spec 9.2 Q2)
     def sender_domain(self) -> str:
@@ -265,7 +309,8 @@ class Deploy:
 
     def secrets(self) -> list:
         return [s for s in (self.host, self.user, self.bootstrap_user, self.game_domain, self.art_domain,
-                            self.files_domain, self.acme_email, self.public_host, self.mail_domain)
+                            self.files_domain, self.acme_email, self.public_host, self.mail_domain, self.relay_host,
+                            self.relay_user, self.mail_from)
                 if s and s != "root"]
 
     # ---- ssh
@@ -708,7 +753,7 @@ def other_files(d: Deploy, ssh_ports: list) -> dict:
         "/usr/bin/systemctl stop ocw-server, /usr/bin/systemctl restart livekit, /usr/bin/systemctl reload caddy, "
         "/usr/bin/systemctl start ocw-backup.service, /usr/bin/systemctl start ocw-health.service, %s/ocw-secret%s\n"
         % (dep, LIB, ((", /usr/bin/systemctl restart caddy, %s/ocw-acme" % LIB) if d.acme_challenge == "dns-netcup"
-                      else "") + ((", %s/ocw-mail" % LIB) if d.mail == "send" else "")))
+                      else "") + ((", %s/ocw-mail" % LIB) if d.mail in ("send", "relay") else "")))
     return f
 
 
@@ -767,29 +812,41 @@ def render(d: Deploy, out: Path, old_ports: list | None = None, pubkey: str | No
 
 
 # --------------------------------------------------------------------------
-# Outgoing mail (mail = "send"; spec 9.2 Q2): rendered for mail-setup.sh
+# Outgoing mail (mail = "send" / "relay"; spec 9.2 H4): rendered for mail-setup.sh
 # --------------------------------------------------------------------------
 
-MAIL_ENV_HEAD = """# Outgoing mail of the OCW deploy server (spec 9.2 Q2), rendered by
-# scripts/deploy-server.sh mail-setup from machines.toml (mail = "send").
-# No secrets: the DKIM private key is only in /etc/opendkim/keys/.
+MAIL_ENV_HEAD = """# Outgoing mail of the OCW deploy server (spec 9.2 H4), rendered by
+# scripts/deploy-server.sh mail-setup from machines.toml (mail = "send" / "relay").
+# No secrets: the DKIM private key is only in /etc/opendkim/keys/, the relay's
+# login only in /etc/postfix/sasl_passwd (root 0600).
 """
+SASL_PASSWD = "/etc/postfix/sasl_passwd"
+SENDER_CANONICAL = "/etc/postfix/ocw-sender-canonical"
 
 
 def mail_from(d: Deploy) -> str:
-    return "noreply@%s" % d.sender_domain()
+    """The sender (envelope and header From): mail_from, else
+    noreply@SENDER_DOMAIN. Through a relay it is usually the relay's
+    mailbox (relays refuse other senders)."""
+    return d.mail_from or "noreply@%s" % d.sender_domain()
 
 
 def mail_env(d: Deploy) -> str:
-    return MAIL_ENV_HEAD + _env_file([("OCW_MAIL", d.mail), ("OCW_MAIL_DOMAIN", d.sender_domain()),
-                                      ("OCW_DKIM_SELECTOR", d.dkim_selector), ("OCW_MAIL_FROM", mail_from(d))])
+    pairs = [("OCW_MAIL", d.mail), ("OCW_MAIL_DOMAIN", d.sender_domain()),
+             ("OCW_DKIM_SELECTOR", d.dkim_selector), ("OCW_MAIL_FROM", mail_from(d))]
+    if d.mail == "relay":
+        pairs.append(("OCW_MAIL_RELAY", d.relayhost()))
+    return MAIL_ENV_HEAD + _env_file(pairs)
 
 
 def postconf(d: Deploy) -> list:
     """Postfix's main.cf settings (NAME, VALUE): send only, nothing but the
     loopback interface, the sender domain as host name and HELO, IPv4 only
     (the SPF record names the domain's A record), opportunistic TLS out,
-    every mail through the DKIM milter (none leaves unsigned: tempfail)."""
+    every mail through the DKIM milter (none leaves unsigned: tempfail).
+    mail = "relay": relay_postconf() instead."""
+    if d.mail == "relay":
+        return relay_postconf(d)
     dom = d.sender_domain()
     return [
         ("myhostname", dom), ("myorigin", "$myhostname"), ("mydestination", "$myhostname, localhost"),
@@ -803,7 +860,84 @@ def postconf(d: Deploy) -> list:
         ("smtpd_milters", "inet:127.0.0.1:8891"), ("non_smtpd_milters", "$smtpd_milters"),
         ("milter_default_action", "tempfail"), ("milter_protocol", "6"),
         ("disable_vrfy_command", "yes"), ("message_size_limit", "10240000"),
+        # What mail = "relay" sets, back to direct sending.
+        ("smtp_sasl_auth_enable", "no"), ("smtp_tls_wrappermode", "no"), ("sender_canonical_maps", ""),
     ]
+
+
+def relay_postconf(d: Deploy) -> list:
+    """mail = "relay" (spec 9.2 H4): every mail goes to the relay (the
+    sender domain's own mail service) on relay_port, logged in with SASL
+    (the login only in /etc/postfix/sasl_passwd), TLS required – STARTTLS on
+    587 or implicit TLS on 465 (wrapper mode) – and the relay's certificate
+    verified against its host name (`secure`; relay_tls_verify = false:
+    `encrypt`, encrypted but unverified). Envelope and header sender are
+    rewritten to mail_from (relays accept only their mailbox's address).
+    No DKIM milter: the relay signs for its domain, and our d= signature
+    would not align with that From. Still loopback only, IPv4, no relaying
+    for others."""
+    dom = d.sender_domain()
+    wrap = d.relay_tls_mode() == "tls"
+    return [
+        ("myhostname", dom), ("myorigin", "$myhostname"), ("mydestination", "$myhostname, localhost"),
+        ("inet_interfaces", "loopback-only"), ("inet_protocols", "ipv4"),
+        ("mynetworks", "127.0.0.0/8"), ("relayhost", d.relayhost()), ("relay_domains", ""),
+        ("default_transport", "smtp"), ("relay_transport", "smtp"),
+        ("smtpd_relay_restrictions", "permit_mynetworks, reject_unauth_destination"),
+        ("smtp_helo_name", "$myhostname"),
+        ("smtp_sasl_auth_enable", "yes"), ("smtp_sasl_password_maps", "hash:" + SASL_PASSWD),
+        ("smtp_sasl_security_options", "noanonymous"), ("smtp_sasl_tls_security_options", "noanonymous"),
+        ("smtp_tls_security_level", "secure" if d.relay_tls_verify else "encrypt"),
+        ("smtp_tls_wrappermode", "yes" if wrap else "no"),
+        ("smtp_tls_CAfile", "/etc/ssl/certs/ca-certificates.crt"), ("smtp_tls_loglevel", "1"),
+        ("sender_canonical_maps", "regexp:" + SENDER_CANONICAL),
+        ("sender_canonical_classes", "envelope_sender, header_sender"),
+        ("smtpd_milters", ""), ("non_smtpd_milters", ""),
+        ("disable_vrfy_command", "yes"), ("message_size_limit", "10240000"),
+    ]
+
+
+def sender_canonical(d: Deploy) -> str:
+    """Every non-empty sender becomes mail_from (bounces' empty sender stays)."""
+    return ("# The OCW deploy server's sender for the mail relay (spec 9.2 H4), rendered by\n"
+            "# scripts/deploy-server.sh mail-setup: envelope and header From = mail_from.\n"
+            "/^.+$/ %s\n" % mail_from(d))
+
+
+def sasl_line(d: Deploy, password: str) -> str:
+    """/etc/postfix/sasl_passwd's one line (secret: only ever written to a
+    0600 file, never printed)."""
+    if not password or "\n" in password or "\r" in password:
+        raise ConfigError("the relay password is empty or has a line break")
+    return "%s %s:%s\n" % (d.relayhost(), d.relay_user, password)
+
+
+def relay_password(config_dir: Path) -> str:
+    """deb's config/secrets.toml [mail_relay] password ("" when missing);
+    ConfigError while it is still the example's placeholder."""
+    p = config_dir / "secrets.toml"
+    sec_name, key = RELAY_SECRET
+    if not p.is_file():
+        raise ConfigError("%s missing – fill in [%s] %s there (its example: config/secrets.example.toml)"
+                          % (p, sec_name, key))
+    text = p.read_text(encoding="utf-8")
+    try:
+        import tomllib
+        v = (tomllib.loads(text).get(sec_name) or {}).get(key) or ""
+    except ImportError:  # Python < 3.11: the plain `key = "value"` lines of the section
+        v, here = "", False
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                here = line == "[%s]" % sec_name
+            m = re.match(r'^%s\s*=\s*"([^"]*)"\s*(?:#.*)?$' % key, line) if here else None
+            if m:
+                v = m.group(1)
+    v = str(v)
+    if not v.strip() or _UNFILLED.search(v):
+        raise ConfigError("the mail relay's password is not filled in: fill in [%s] %s in %s"
+                          % (sec_name, key, p))
+    return v
 
 
 def opendkim_conf(d: Deploy) -> str:
@@ -835,16 +969,24 @@ def render_mail(d: Deploy, out: Path) -> list:
     bad = d.problems()
     if bad:
         raise ConfigError("machines.toml entry %s: %s" % (d.name, "; ".join("%s %s" % p for p in bad)))
-    if d.mail != "send":
-        raise ConfigError("%s: mail is %r in machines.toml – set mail = \"send\" first" % (d.name, d.mail))
+    if d.mail not in ("send", "relay"):
+        raise ConfigError("%s: mail is %r in machines.toml – set mail = \"send\" or \"relay\" first"
+                          % (d.name, d.mail))
+    left = d.relay_unfilled()
+    if left:
+        raise ConfigError("%s: the mail relay is not filled in: fill in %s in machines.toml (entry %s)"
+                          % (d.name, ", ".join(left), d.name))
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(HERE / "mail-setup.sh", out / "mail-setup.sh")
     env = mail_env(d)
     (out / "mail.env").write_text(env, encoding="utf-8")
     (out / "postconf.list").write_text("".join("%s = %s\n" % kv for kv in postconf(d)), encoding="utf-8")
-    entries = [("/etc/ocw/mail.env", env, "0644"), ("/etc/opendkim.conf", opendkim_conf(d), "0644"),
-               ("/etc/mailname", d.sender_domain() + "\n", "0644"),
+    entries = [("/etc/ocw/mail.env", env, "0644"), ("/etc/mailname", d.sender_domain() + "\n", "0644"),
                ("%s/ocw-mail" % LIB, (KIT / "ocw-mail").read_text(encoding="utf-8"), "0755")]
+    if d.mail == "relay":
+        entries.append((SENDER_CANONICAL, sender_canonical(d), "0644"))
+    else:
+        entries.insert(1, ("/etc/opendkim.conf", opendkim_conf(d), "0644"))
     lines = []
     for path, text, mode in entries:
         dst = out / "files" / path.lstrip("/")
@@ -1398,19 +1540,41 @@ def cmd_certs(d: Deploy, a) -> int:
 
 
 def _mail_on(d: Deploy) -> bool:
-    if d.mail != "send":
-        print("%s: mail is %r in machines.toml – set mail = \"send\" (its commented example: "
+    if d.mail not in ("send", "relay"):
+        print("%s: mail is %r in machines.toml – set mail = \"relay\" or \"send\" (their commented examples: "
               "config/machines.example.toml)" % (d.name, d.mail), file=sys.stderr)
         return False
     return True
 
 
+def relay_ready(d: Deploy) -> str:
+    """mail = "relay": the sasl_passwd line (secret) once machines.toml's
+    relay keys and secrets.toml's password are filled in; ConfigError
+    naming the keys still to fill in (never a value)."""
+    left = d.relay_unfilled()
+    if left:
+        raise ConfigError("%s: the mail relay is not filled in yet: fill in %s in %s (entry %s)"
+                          % (d.name, ", ".join(left), d.config_dir / "machines.toml", d.name))
+    return sasl_line(d, relay_password(d.config_dir))
+
+
 def cmd_mail_setup(d: Deploy, a) -> int:
-    """A send-only Postfix (loopback only) with OpenDKIM on the server:
-    the plan first, then – asked – the change with sudo (mail-setup.sh)."""
+    """A send-only Postfix (loopback only) on the server – with OpenDKIM
+    (mail = "send") or through the authenticated relay (mail = "relay"):
+    the plan first, then – asked – the change with sudo (mail-setup.sh).
+    The relay's login reaches the server only for `apply`, on ssh's stdin
+    into the kit folder (0600), from where mail-setup.sh installs it as
+    /etc/postfix/sasl_passwd (root 0600) and deletes it."""
     usable(d)
     if not _mail_on(d):
         return 2
+    login = None
+    if d.mail == "relay":
+        try:
+            login = relay_ready(d)
+        except ConfigError as e:
+            print(str(e), file=sys.stderr)
+            return 2
     m = masker(d)
     with tempfile.TemporaryDirectory(prefix="ocw-mail-kit-") as tmp:
         kit = Path(tmp) / "kit"
@@ -1431,12 +1595,22 @@ def cmd_mail_setup(d: Deploy, a) -> int:
             print("nothing changed")
             ssh(d, "rm -rf ~/ocw-mail-kit", check=False)
             return 1
+    if login is not None:
+        r = ssh(d, "umask 077 && cat > ~/ocw-mail-kit/sasl_passwd", stdin=login, check=False)
+        login = None
+        if r.returncode != 0:
+            print("could not hand the relay login to the kit: nothing changed", file=sys.stderr)
+            ssh(d, "rm -rf ~/ocw-mail-kit", check=False)
+            return 1
     print("== %s: apply" % d.name)
     tty = sys.stdin.isatty()
     sudo = "sudo -p '[sudo] password: ' " if tty else "sudo -n "
     rc = streamed(d, "%ssh ~/ocw-mail-kit/mail-setup.sh apply ~/ocw-mail-kit" % sudo, d.user, d.port, tty)
     ssh(d, "rm -rf ~/ocw-mail-kit", check=False)
-    if rc == 0:
+    if rc == 0 and d.mail == "relay":
+        print("next: scripts/deploy-server.sh mail-test %s --local, then mail-test %s --to ADDR "
+              "(no DNS change: the relay's domain has its own SPF and DKIM)" % (d.name, d.name))
+    elif rc == 0:
         print("next: scripts/deploy-server.sh mail-dns %s --dry-run, then mail-dns %s, then mail-test %s --local"
               % (d.name, d.name, d.name))
     return rc
@@ -1448,6 +1622,11 @@ def cmd_mail_test(d: Deploy, a) -> int:
     one real test mail to an address the user gave."""
     usable(d)
     if not _mail_on(d):
+        return 2
+    left = d.relay_unfilled()
+    if left:
+        print("%s: the mail relay is not filled in yet: fill in %s in %s (entry %s), then mail-setup"
+              % (d.name, ", ".join(left), d.config_dir / "machines.toml", d.name), file=sys.stderr)
         return 2
     if bool(a.to) == bool(a.local):
         print("mail-test: give --to ADDR (a real mail) or --local (nothing leaves the machine)", file=sys.stderr)
@@ -1489,6 +1668,12 @@ def cmd_mail_dns(d: Deploy, a) -> int:
     usable(d)
     if not _mail_on(d):
         return 2
+    if d.mail == "relay":
+        print("%s: mail = \"relay\" – no DNS change: mail goes out as mail_from through the relay, so SPF, DKIM\n"
+              "and DMARC are the From domain's own (its mail service's records, already there). The records\n"
+              "mail-dns wrote for direct sending stay as they are; they matter again with mail = \"send\"."
+              % d.name)
+        return 0
     dom, zone = d.sender_domain(), d.zone()
     wanted = netcup_dns.mail_records(dom, zone, d.dkim_selector, dkim_record(d))
     if a.verify_only:
