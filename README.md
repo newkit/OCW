@@ -93,7 +93,7 @@ Black Forest's foothills, Canary pines, laurel forest, palms, banana
 plantations and the Teide's broom on Tenerife, and in Andorra mountain and
 Scots pine below bare high pastures, villages of stone and slate and the high
 passes of the Pyrenees. Download them from the
-[latest release (0.2.7)](https://github.com/newkit/OCW/releases/tag/v0.2.7) and start the app with
+[latest release (0.2.8)](https://github.com/newkit/OCW/releases/tag/v0.2.8) and start the app with
 `ocw-desktop --world path/to/<world>.ocwpkg`, or switch worlds in the app
 (menu → **World**). To serve worlds to other riders, see
 [Hosting your own world server](#hosting-your-own-world-server).
