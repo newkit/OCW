@@ -2,7 +2,7 @@
 """The live check of the public accounts server (spec 9.2 H3), as the apps
 see it – no real sign-in, no password anywhere:
 
-    scripts/test-account-live.py [--issuer URL] [--page URL] [--browser] [--out DIR]
+    scripts/test-account-live.py [--issuer URL] [--page URL] [--browser] [--form] [--out DIR]
 
 - discovery: the issuer the apps use, its providers (Google), its JWKS
   (Ed25519 keys);
@@ -205,11 +205,75 @@ def browser_check(issuer, page, out, check):
         log.close()
 
 
+def form_check(issuer, page, out, check):
+    """A real browser's form post (9.2 H5's fix, 2026-11-30): the e-mail
+    sign-in page reached through /authorize?provider=password, a made-up
+    address with a wrong password, submitted after a few seconds – the
+    answer must be the normal "wrong address or password" page (401), not
+    "The page expired" (the CSRF / form-time check refusing the browser)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, here)
+    import importlib.util
+    import tempfile
+    spec = importlib.util.spec_from_file_location("test_web", os.path.join(here, "test-web.py"))
+    tw = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tw)
+    import web_browser
+    os.makedirs(out, exist_ok=True)
+    base = os.path.join(out, "account-live-form-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    profile = tempfile.mkdtemp(prefix="ocw-chromium-")
+    log = open(base + ".log", "w")
+    proc, cdp = tw.start_browser(web_browser.find(), tw.chromium_flags(profile, 900, 900, gpu="webgl2"), log)
+    try:
+        targets = cdp.call("Target.getTargets", session=False)["targetInfos"]
+        target = next(t for t in targets if t["type"] == "page")
+        cdp.session = cdp.call("Target.attachToTarget", {"targetId": target["targetId"], "flatten": True},
+                               session=False)["sessionId"]
+        for m in ("Runtime.enable", "Page.enable", "Network.enable"):
+            cdp.call(m)
+        cdp.call("Page.navigate", {"url": authorize_url(issuer, page, provider="password")})
+        end = time.time() + 30
+        while time.time() < end and not cdp.eval("!!document.querySelector('input[name=password]')"):
+            cdp.pump(0.5)
+        check("the e-mail sign-in form opens", cdp.eval("!!document.querySelector('input[name=password]')"),
+              cdp.eval("location.pathname"))
+        time.sleep(5)  # a person's typing time (the form's time check)
+        cdp.eval("document.querySelector('input[name=email]').value='ada.rider@example.org';"
+                 "document.querySelector('input[name=password]').value='not-the-password-4711';"
+                 "document.querySelector('form').querySelector('button[type=submit]').click(); true")
+        status, text = None, ""
+        end = time.time() + 30
+        while time.time() < end:
+            for m in cdp.pump(0.5):
+                if m.get("method") == "Network.responseReceived" and m["params"]["type"] == "Document" \
+                        and m["params"]["response"]["url"].endswith("/login"):
+                    status = m["params"]["response"]["status"]
+            if status:
+                time.sleep(1)
+                cdp.pump(0.3)
+                text = cdp.eval("document.body ? document.body.innerText : ''") or ""
+                break
+        cdp.screenshot(base + ".jpg")
+        check("the form post is answered as a sign-in (not 'page expired')",
+              status == 401 and "expired" not in text.lower(),
+              "HTTP %s: %s" % (status, " ".join(text.split())[:120]))
+        print(f"screenshot: {base}.jpg")
+    finally:
+        try:
+            cdp.send("Browser.close", session=False)
+            proc.wait(timeout=10)
+        except Exception:  # noqa: BLE001
+            proc.kill()
+        log.close()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--issuer", default=PUBLIC_ACCOUNT_SERVER)
     p.add_argument("--page", default=LIVE_PAGE)
     p.add_argument("--browser", action="store_true")
+    p.add_argument("--form", action="store_true",
+                   help="a real browser's e-mail sign-in form post with a wrong password (expects 401)")
     p.add_argument("--out", default="test-output/account-live")
     a = p.parse_args()
     results = []
@@ -224,6 +288,11 @@ def main():
             browser_check(a.issuer.rstrip("/"), a.page, a.out, check)
         except Exception as e:  # noqa: BLE001 – reported
             check("browser run", False, repr(e))
+    if a.form:
+        try:
+            form_check(a.issuer.rstrip("/"), a.page, a.out, check)
+        except Exception as e:  # noqa: BLE001 – reported
+            check("form run", False, repr(e))
     sys.exit(0 if all(results) else 1)
 
 
