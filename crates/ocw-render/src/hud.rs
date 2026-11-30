@@ -216,6 +216,32 @@ impl Units {
             Self::Imperial => (m / METRES_PER_MILE, "mi"),
         }
     }
+
+    /// A height given in metres, in these units, and its unit.
+    pub fn height(self, m: f64) -> (f64, &'static str) {
+        match self {
+            Self::Metric => (m, "m"),
+            Self::Imperial => (m / METRES_PER_FOOT, "ft"),
+        }
+    }
+}
+
+/// Metres in a foot.
+pub const METRES_PER_FOOT: f64 = 0.3048;
+
+/// The distance ridden with the ride's climbing next to it (spec 3.2
+/// *Climbing next to the distance*): "12.34 km ↑ 1234 m", "7.67 mi ↑ 4049
+/// ft"; only the distance while the climbing is unknown. One field of the
+/// place line: no " | " or ", " inside, so it is never broken apart.
+pub fn ridden_text(distance_m: f64, climbing_m: Option<f64>, units: Units) -> String {
+    let (distance, unit) = units.distance(distance_m);
+    match climbing_m {
+        Some(c) => {
+            let (up, up_unit) = units.height(c.max(0.0));
+            format!("{distance:.2} {unit} ↑ {up:.0} {up_unit}")
+        }
+        None => format!("{distance:.2} {unit}"),
+    }
 }
 
 /// The bike computer's panel at the top left.
@@ -1464,8 +1490,20 @@ fn update_hud(
             Some(s) => format!("{line}   {}", s.hud),
             None => line,
         };
+        // The ride's distance and climbing stay in sight while flying
+        // (spec 3.2 *Climbing next to the distance*; the navigation map
+        // shows in flight too).
+        let ridden = view
+            .local()
+            .map(|l| {
+                format!(
+                    " | {}",
+                    ridden_text(l.state.distance, view.climbing_m, *units)
+                )
+            })
+            .unwrap_or_default();
         let mut lines = format!(
-            "{}{} | {}",
+            "{}{ridden}{} | {}",
             format_time(view.elapsed_s),
             attribution_suffix(&view),
             f.keys
@@ -1539,9 +1577,9 @@ fn update_hud(
     } else {
         (view.route.name().to_string(), rk.plain.as_str())
     };
-    let (distance, distance_unit) = units.distance(local.state.distance);
+    let ridden = ridden_text(local.state.distance, view.climbing_m, *units);
     let mut lines = format!(
-        "{place} | {distance:.2} {distance_unit} | {} | {}{}",
+        "{place} | {ridden} | {} | {}{}",
         format_time(view.elapsed_s),
         riders_count(&view),
         attribution_suffix(&view),
@@ -1648,7 +1686,7 @@ pub(crate) mod tests_support {
             )
         );
         let small = format!(
-            "Test Hills | 2.01 km | 0:00:24 | riders: 3\n{ROUTE_KEYS} | {DESKTOP_KEYS}\nVirtual trainer 200 W (no Web Bluetooth here) | trainer SIM +1.9 % (difficulty 50 %) | autodrive | gravel"
+            "Test Hills | 2.01 km ↑ 1234 m | 0:00:24 | riders: 3\n{ROUTE_KEYS} | {DESKTOP_KEYS}\nVirtual trainer 200 W (no Web Bluetooth here) | trainer SIM +1.9 % (difficulty 50 %) | autodrive | gravel"
         );
         let (b, sm) = top_panel_text(panel, &big, &small);
         (panel, TOP_MARGIN_PX + top_panel_height(&b, &sm))
@@ -1672,7 +1710,7 @@ pub(crate) mod tests_support {
             )
         );
         let small = format!(
-            "Vaduz - Malbun | 2.01 km | 0:00:24 | riders: 3\n{PLAIN_KEYS} | {DESKTOP_KEYS}\nVirtual trainer 200 W | trainer ERG 250 W"
+            "Vaduz - Malbun | 2.01 km ↑ 1234 m | 0:00:24 | riders: 3\n{PLAIN_KEYS} | {DESKTOP_KEYS}\nVirtual trainer 200 W | trainer ERG 250 W"
         );
         let (b, sm) = top_panel_text(panel, &big, &small);
         (panel, TOP_MARGIN_PX + top_panel_height(&b, &sm))
@@ -1943,6 +1981,33 @@ mod tests {
         );
     }
 
+    /// Spec 3.2 *Climbing next to the distance*: the climbing next to the
+    /// distance in the unit setting's units, rounded like the FIT file's
+    /// total ascent, in one field of the place line.
+    #[test]
+    fn the_climbing_stands_next_to_the_distance() {
+        assert_eq!(
+            ridden_text(12_340.0, Some(1234.4), Units::Metric),
+            "12.34 km ↑ 1234 m"
+        );
+        assert_eq!(ridden_text(12_340.0, None, Units::Metric), "12.34 km");
+        assert_eq!(
+            ridden_text(METRES_PER_MILE * 7.67, Some(1234.2), Units::Imperial),
+            "7.67 mi ↑ 4049 ft"
+        );
+        assert_eq!(ridden_text(0.0, Some(-0.2), Units::Metric), "0.00 km ↑ 0 m");
+        let (ft, unit) = Units::Imperial.height(METRES_PER_FOOT * 100.0);
+        assert!((ft - 100.0).abs() < 1e-9 && unit == "ft");
+        assert_eq!(Units::Metric.height(12.0), (12.0, "m"));
+        // Never broken apart: no separator of the place line inside, and
+        // the bundled font draws the arrow.
+        let t = ridden_text(123_456.0, Some(12_345.0), Units::Imperial);
+        assert!(!t.contains(" | ") && !t.contains(", "), "{t}");
+        assert!(crate::font::covers(&t), "{t}");
+        let place = format!("Test Hills | {t} | 0:00:24 | riders: 3");
+        assert!(wrap_hud_lines(&place, 30).lines().any(|l| l.contains(&t)));
+    }
+
     #[test]
     fn units_convert_speed_and_distance() {
         assert_eq!(Units::Metric.distance(12_340.0), (12.34, "km"));
@@ -2142,7 +2207,7 @@ mod tests {
                         route_keys,
                     ] {
                         let small = format!(
-                            "Test Hills | 2.01 km | 0:00:24 | riders: 3\n{k} | {app}\n{status}"
+                            "Test Hills | 2.01 km ↑ 1234 m | 0:00:24 | riders: 3\n{k} | {app}\n{status}"
                         );
                         let (b, sm) = top_panel_text(panel, &big, &small);
                         let what = format!("{w}×{h} at {scale}: {app}");
@@ -2179,7 +2244,7 @@ mod tests {
         // The case of the picture: the browser at 1280×720.
         let panel = top_panel_max_px(1280.0, stamp, 1.0);
         let small = format!(
-            "Test Hills | 2.01 km | 0:00:24 | riders: 3\nup: faster, down: stop, left/right: steer, A: autodrive, W: wild | {} \n{status}",
+            "Test Hills | 2.01 km ↑ 1234 m | 0:00:24 | riders: 3\nup: faster, down: stop, left/right: steer, A: autodrive, W: wild | {} \n{status}",
             keys[1]
         );
         let (b, sm) = top_panel_text(panel, &big, &small);
@@ -2220,8 +2285,8 @@ mod tests {
             Some(178.0),
             Units::Metric,
         );
-        let small = "clear 18 °C   ↙ 6 km/h   ◐ 16:45\nTest Hills | 0.05 km | 0:00:14 | riders: 2 | autodrive";
-        let free = "heavy rain 4 °C   ↓ 24 km/h   ◑ 21:05\nFree ride: Landstrasse | 12.34 km | 1:02:03 | riders: 12 | autodrive | gravel";
+        let small = "clear 18 °C   ↙ 6 km/h   ◐ 16:45\nTest Hills | 0.05 km ↑ 3 m | 0:00:14 | riders: 2 | autodrive";
+        let free = "heavy rain 4 °C   ↓ 24 km/h   ◑ 21:05\nFree ride: Landstrasse | 12.34 km ↑ 4049 ft | 1:02:03 | riders: 12 | autodrive | gravel";
         for (ui, css_h) in [(PHONE_PORTRAIT, 852.0f32), (PHONE_LANDSCAPE, 393.0)] {
             let l = HudLayout::of(ui, 1.0);
             assert!(l.compact);
@@ -2515,7 +2580,7 @@ mod tests {
             Units::Metric,
         );
         let small = format!(
-            "Test Hills | 2.01 km | 0:00:24 | riders: 3\nup: faster, down: stop, left/right: steer, A: autodrive, W: wild | {DESKTOP_KEYS}\nVirtual trainer 200 W | trainer SIM +1.9 % (difficulty 50 %)"
+            "Test Hills | 2.01 km ↑ 1234 m | 0:00:24 | riders: 3\nup: faster, down: stop, left/right: steer, A: autodrive, W: wild | {DESKTOP_KEYS}\nVirtual trainer 200 W | trainer SIM +1.9 % (difficulty 50 %)"
         );
         let stamp = 25.0 * 14.0 * 0.6 + 16.0;
         for (w, h) in [
