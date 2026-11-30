@@ -173,7 +173,79 @@ class RenderTests(Tmp):
         sec = (out / "files/etc/ocw/secrets.env").read_text()
         self.assertTrue(all(l.startswith("#") or not l.strip() for l in sec.splitlines()))
         for name in ds.SECRETS:
-            self.assertIn("# %s=" % name, sec)
+            if name.startswith("OCW_"):
+                self.assertIn("# %s=" % name, sec)
+        # The HTTP challenge (default): ports 80 and 443, HTTP/3, no acme.sh.
+        self.assertNotIn("/etc/ocw/acme.env", paths)
+        nft = (out / "nftables.conf.in").read_text()
+        self.assertIn("tcp dport { 80, 443 } accept", nft)
+        self.assertIn("\t\tudp dport 443 accept", nft)
+        self.assertNotIn("@WEB_", nft)
+        self.assertIn('OCW_PUBLIC_HTTPS_PORT="443"', env)
+
+    def test_forwarded_ports_and_the_dns_challenge(self):
+        """A router forwarding an outside SSH port to sshd's 22 and 44433 to
+        Caddy's 443; certificates by the DNS challenge (no inbound port)."""
+        d = self.deploy(ssh_listen_port=22, public_https_port=44433, acme_challenge="dns-netcup",
+                        route="Puerto de la Cruz - Teide", bootstrap_user="", bootstrap_port=2222)
+        self.assertEqual(d.problems(), [])
+        self.assertEqual(d.https_url(d.game_domain), "https://play.example.test:44433")
+        out = self.tmp / "kit-fwd"
+        lines = ds.render(d, out, [2222], None)
+        paths = {l.split()[0]: l.split() for l in lines}
+        env = (out / "site.env").read_text()
+        # sshd stays on 22: never moved, no old port, fail2ban on 22.
+        self.assertIn('OCW_SSH_PORT="22"', env)
+        self.assertIn('OCW_SSH_OLD_PORTS=""', env)
+        self.assertIn("port = 22\n", (out / "files/etc/fail2ban/jail.d/ocw.conf").read_text())
+        self.assertIn('OCW_PUBLIC_HTTPS_PORT="44433"', env)
+        self.assertIn('OCW_ACME_CHALLENGE="dns-netcup"', env)
+        self.assertIn('OCW_ACME_SH_SHA256="%s"' % ds.ACME_SH_SHA256, env)
+        # No port 80, no HTTP/3 (its Alt-Svc would name 443).
+        nft = (out / "nftables.conf.in").read_text()
+        self.assertIn("tcp dport { 443 } accept", nft)
+        self.assertNotIn("\t\tudp dport 443 accept", nft)
+        c = (out / "files/etc/caddy/Caddyfile").read_text()
+        self.assertIn("auto_https off", c)
+        self.assertIn("protocols h1 h2\n", c)
+        self.assertIn("https://play.example.test:443 {\n\timport ocw_tls\n\treverse_proxy 127.0.0.1:8080", c)
+        self.assertIn("https://art.example.test:443 {\n\timport ocw_tls", c)
+        self.assertIn("tls /etc/ocw/certs/fullchain.pem /etc/ocw/certs/key.pem", c)
+        self.assertEqual(c.count("{"), c.count("}"))
+        # acme.sh: the credentials file root-only, placeholders only; the
+        # renewal timer; Caddy waits for the certificate, without --environ.
+        self.assertEqual(paths["/etc/ocw/acme.env"][1:], ["0600", "root", "root", "keep"])
+        acme = (out / "files/etc/ocw/acme.env").read_text()
+        self.assertTrue(all(l.startswith("#") or not l.strip() for l in acme.splitlines()))
+        for name in ("NC_Apikey", "NC_Apipw", "NC_CID", "NC_Apikey_Legacy"):
+            self.assertIn("# %s=" % name, acme)
+        for p in ("/usr/local/lib/ocw/ocw-acme", "/etc/systemd/system/ocw-acme.timer",
+                  "/etc/systemd/system/caddy.service.d/ocw.conf"):
+            self.assertIn(p, paths)
+        drop = (out / "files/etc/systemd/system/caddy.service.d/ocw.conf").read_text()
+        self.assertIn("ExecStartPre=/usr/local/lib/ocw/ocw-acme ready", drop)
+        self.assertNotIn("--environ", drop)
+        self.assertIn("/usr/local/lib/ocw/ocw-acme", (out / "files/etc/sudoers.d/ocw-deploy").read_text())
+        # The route, quoted as one value for systemd's EnvironmentFile.
+        self.assertIn('OCW_ROUTE="Puerto de la Cruz - Teide"\n', (out / "files/srv/ocw/config/server.env").read_text())
+        self.assertEqual(ds.session_pairs(d), ["OCW_WORLD=liechtenstein.ocwpkg", "OCW_SERVER_ARGS=--bots 10 --echo-bot",
+                                               'OCW_ROUTE="Puerto de la Cruz - Teide"', "OCW_PUBLIC_HOST="])
+
+    def test_bad_route_and_challenge(self):
+        fields = {f for f, _ in self.deploy(route='x"; echo $HOME', acme_challenge="tls").problems()}
+        self.assertEqual(fields, {"route", "acme_challenge"})
+
+    def test_netcup_values_from_secrets_toml(self):
+        c = self.tmp / "cfgsec"
+        c.mkdir()
+        (c / "secrets.toml").write_text('[netcup]\ncustomer_number = "12345"\napi_key = "k" \n')
+        self.assertEqual(ds.netcup_from_config(c), [("NC_Apikey", "k"), ("NC_CID", "12345")])
+        # With an API password it is a legacy CCP key: sent as NC_Apikey and NC_Apikey_Legacy.
+        (c / "secrets.toml").write_text('[netcup]\ncustomer_number = "12345"\napi_key = "k"\napi_password = "p"\n')
+        self.assertEqual(ds.netcup_from_config(c),
+                         [("NC_Apikey", "k"), ("NC_Apipw", "p"), ("NC_CID", "12345"), ("NC_Apikey_Legacy", "k")])
+        with self.assertRaises(ds.ConfigError):
+            ds.netcup_from_config(self.tmp)
 
     def test_caddyfile_sites(self):
         c = ds.caddyfile(self.deploy())
@@ -195,6 +267,21 @@ class RenderTests(Tmp):
         self.assertIn('Automatic-Reboot "true"', uu)
         self.assertIn('Automatic-Reboot-Time "04:30"', uu)
         self.assertIn('OCW_SSH_OLD_PORTS=""', (out / "site.env").read_text())
+        # Q2 (b): the separate LiveKit gets its keys by its environment from
+        # ocw-livekit (no secret in the unit), the bundled one's settings.
+        unit = (out / "files/etc/systemd/system/livekit.service").read_text()
+        self.assertIn("ExecStart=/usr/local/lib/ocw/ocw-livekit", unit)
+        self.assertNotIn("$OCW_LIVEKIT", unit)
+        self.assertIn("/usr/local/lib/ocw/ocw-livekit", {l.split()[0] for l in lines})
+        y = (out / "files/etc/ocw/livekit.yaml").read_text()
+        for want in ("port: 7880", "tcp_port: 7881", "udp_port: 7882", "use_external_ip: true",
+                     "advertise_internal_ip: true", "empty_timeout: 300"):
+            self.assertIn(want, y)
+        y = ds.livekit_yaml(self.deploy(voice="livekit", public_host="203.0.113.10"))
+        self.assertIn('use_external_ip: false\n  node_ip: "203.0.113.10"', y)
+        # The keys are made on the server: no value in the command sent.
+        self.assertNotIn("echo", ds.LIVEKIT_KEYS_SNIPPET)
+        self.assertIn("--no-restart", ds.LIVEKIT_KEYS_SNIPPET)
 
     def test_render_refuses_a_bad_entry(self):
         with self.assertRaises(ds.ConfigError):
@@ -362,6 +449,17 @@ class ServerSideTests(Tmp):
         self.assertEqual(p.read_text(), "# c\nOCW_WORLD=b.ocwpkg\nOCW_SERVER_ARGS=--bots 1\n")
         with self.assertRaises(ValueError):
             ocw_site.set_env_value(p, "x", "y")
+
+    def test_set_session(self):
+        """`session`: the entry's values into server.env (a route with
+        spaces quoted for systemd, an empty value removes the key), restart."""
+        p = self.root / "config/server.env"
+        p.write_text("# c\nOCW_WORLD=a.ocwpkg\nOCW_PUBLIC_HOST=198.51.100.9\n")
+        rc = ocw_site.set_session(self.root, ["OCW_WORLD=t.ocwpkg", 'OCW_ROUTE="Puerto de la Cruz - Teide"',
+                                              "OCW_PUBLIC_HOST="], wait_s=0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(p.read_text(), '# c\nOCW_WORLD=t.ocwpkg\nOCW_ROUTE="Puerto de la Cruz - Teide"\n')
+        self.assertEqual(ocw_site.set_session(self.root, ["HOME=/x"], wait_s=0), 2)
 
     def test_latest_json(self):
         top = self.root / "www/files/releases"
@@ -651,6 +749,46 @@ class ShellTests(Tmp):
         self.assertNotIn("OTHER_SECRET", envs)
         self.assertNotIn("OCW_GAME_DOMAIN", envs)
         self.assertNotIn("sekret-value", "\n".join(args) + r.stderr)
+        self.assertNotIn("--route", args)
+        # HTTPS forwarded from another port outside, a route with spaces.
+        env.update(OCW_PUBLIC_HTTPS_PORT="44433", OCW_ROUTE="Puerto de la Cruz - Teide")
+        r = subprocess.run(["sh", str(HERE / "kit/ocw-start")], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = (self.tmp / "args").read_text().split("\n")
+        self.assertIn("wss://play.example.test:44433", args)
+        i = args.index("--route")
+        self.assertEqual(args[i + 1], "Puerto de la Cruz - Teide")
+        # voice = "livekit": the separate LiveKit by the public wss:// URL
+        # (the grants name it for every rider), the keys by the environment.
+        env.update(OCW_VOICE="livekit", OCW_LIVEKIT_API_KEY="OCWkey", OCW_LIVEKIT_API_SECRET="lk-secret-value")
+        r = subprocess.run(["sh", str(HERE / "kit/ocw-start")], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = (self.tmp / "args").read_text().split("\n")
+        i = args.index("--livekit-url")
+        self.assertEqual(args[i + 1], "wss://play.example.test:44433")
+        envs = (self.tmp / "env").read_text()
+        self.assertIn("OCW_LIVEKIT_API_SECRET=lk-secret-value", envs)
+        self.assertNotIn("lk-secret-value", "\n".join(args) + r.stderr)
+
+    def test_livekit_start_keeps_the_keys_off_the_command_line(self):
+        """ocw-livekit: LIVEKIT_KEYS by the environment, every other
+        variable dropped, no key in an argument."""
+        root = self.tmp / "srv"
+        (root / "server/current").mkdir(parents=True)
+        fake = root / "server/current/livekit-server"
+        fake.write_text("#!/bin/sh\nenv > %s/lkenv\nprintf '%%s\\n' \"$@\" > %s/lkargs\n" % (self.tmp, self.tmp))
+        fake.chmod(0o755)
+        env = {"PATH": os.environ["PATH"], "OCW_DATA_ROOT": str(root), "OCW_LIVEKIT_API_KEY": "OCWabc",
+               "OCW_LIVEKIT_API_SECRET": "s3cret-of-the-test", "OTHER": "x"}
+        r = subprocess.run(["sh", str(HERE / "kit/ocw-livekit")], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        envs = (self.tmp / "lkenv").read_text()
+        self.assertIn("LIVEKIT_KEYS=OCWabc: s3cret-of-the-test", envs)
+        for gone in ("OCW_LIVEKIT_API_SECRET", "OCW_DATA_ROOT", "OTHER="):
+            self.assertNotIn(gone, envs)
+        args = (self.tmp / "lkargs").read_text()
+        self.assertEqual(args.split(), ["--config", "/etc/ocw/livekit.yaml"])
+        self.assertNotIn("s3cret", args + r.stderr + r.stdout)
 
 
 if __name__ == "__main__":

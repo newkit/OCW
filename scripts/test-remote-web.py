@@ -33,6 +33,12 @@ trust-root=).
 
 rides together from the live public page itself (nothing served locally):
 the quick check after a server deploy (spec 11.5 *Status page*).
+
+    scripts/test-remote-web.py --url https://newkit.github.io/OCW/ --query "$(cat QUERYFILE)" [--name Ada]
+
+the live page joining another server by its page options (its join info's
+`query`: server=, cert-hash=, world=, route=), e.g. a deploy server the
+page's config does not name yet (spec 11.6).
 """
 
 import argparse
@@ -115,8 +121,8 @@ def main():
                    help="one more Chromium flag (repeatable), e.g. --log-net-log=FILE")
     a = p.parse_args()
     a.chromium = a.chromium or web_browser.find()
-    if a.url and not a.together:
-        sys.exit("--url needs --together")
+    if a.url and not a.together and not a.query:
+        sys.exit("--url needs --together or --query")
     if not a.url and not os.path.isdir(os.path.join(a.dir, "worlds")):
         sys.exit(f"{a.dir}/worlds missing: make web-worlds")
     if not a.query and not a.together:
@@ -154,7 +160,12 @@ def main():
     ok = False
     try:
         name = a.name.replace(" ", "%20")
-        if a.url:
+        if a.url and a.query:
+            # A published page joining a server by its page options (the
+            # join info's `query`), e.g. a server the page's config does not
+            # name (spec 11.6: the deploy server before it is the default).
+            url = f"{a.url.rstrip('/')}/?{a.query}&name={name}&time=noon"
+        elif a.url:
             url = f"{a.url.rstrip('/')}/?together=1&name={name}&time=noon"
         elif a.together:
             url = f"{scheme}://127.0.0.1:{port}/?together=1&name={name}&time=noon"

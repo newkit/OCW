@@ -147,6 +147,11 @@ host = "deploy.example.org"
 # SSH port sshd listens on after the bootstrap (it moves sshd there and
 # closes the old port only after a login on the new one worked). Default 22.
 port = 2222
+# The port sshd really listens on, when a router forwards `port` (the one
+# we connect to from outside) to another one on the machine, e.g. outside
+# 2222 → 22. Given, the bootstrap never moves sshd and keeps it (and the
+# firewall, fail2ban) on this port. Default: `port` (sshd is moved there).
+# ssh_listen_port = 22
 # The deploy account scripts/deploy-server.sh logs in as (created by the
 # bootstrap; may restart the kit's services, nothing else). Not root.
 user = "ocw"
@@ -176,6 +181,19 @@ art_domain = "art.example.org"
 files_domain = "files.example.org"
 # Let's Encrypt's account e-mail (expiry notices).
 acme_email = "admin@example.org"
+# The port the public reaches HTTPS on: 443, or another one a router
+# forwards to Caddy's 443 here (e.g. 44433 when the firewall in front cannot
+# give 443). Every public https:// and wss:// URL then carries it (the voice
+# URL in /join.json, latest.json links); HTTP/3 is off then. Default 443.
+# public_https_port = 44433
+# How Let's Encrypt checks the domains: "http" (Caddy's own certificates by
+# the HTTP challenge on port 80 – and TLS-ALPN on 443 when public_https_port
+# is 443) or "dns-netcup" (DNS challenge through netcup's DNS API with acme.sh;
+# no inbound port at all, port 80 stays closed; the API key goes to the
+# server with `scripts/deploy-server.sh set-secret MACHINE --from-config`
+# from config/secrets.toml [netcup], then `certs MACHINE --staging`, `certs
+# MACHINE`). Default "http".
+# acme_challenge = "dns-netcup"
 # Voice: "bundled" (the game server starts its own LiveKit with fresh keys,
 # as on Fly.io; no secret) or "livekit" (a livekit.service of its own, keys
 # in /etc/ocw/secrets.env). Default "bundled".
@@ -190,6 +208,10 @@ auto_reboot = "false"
 # Defaults: "liechtenstein.ocwpkg", "--bots 10 --echo-bot" (as on Fly.io).
 world = "liechtenstein.ocwpkg"
 server_args = "--bots 10 --echo-bot"
+# A route of that package to ride instead of a free ride: its exact name,
+# spaces allowed (letters, digits, spaces, . , ( ) -). Written once into
+# DATA_ROOT/config/server.env (OCW_ROUTE) by the bootstrap. Default: none.
+# route = "Puerto de la Cruz - Teide"
 # The build machine that builds the server binary (scripts/deploy-server.sh
 # build). Default "marge".
 build_machine = "marge"

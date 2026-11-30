@@ -155,8 +155,35 @@ while read -r path fmode owner group flag; do
     /etc/systemd/journald.conf.d/*) echo journald >>"$kit/.changed" ;;
     /etc/systemd/*) echo systemd >>"$kit/.changed" ;;
     /etc/fail2ban/*) echo fail2ban >>"$kit/.changed" ;;
+    /etc/sysctl.d/*) echo sysctl >>"$kit/.changed" ;;
   esac
 done <"$kit/files.list"
+
+# --- 4b. acme.sh (the DNS challenge: OCW_ACME_CHALLENGE=dns-netcup) ---------
+# A pinned release from GitHub, checked by SHA-256 before it is unpacked
+# into /usr/local/lib/ocw/acme.sh (root-owned); no cron job of its own –
+# ocw-acme.timer renews.
+if [ "${OCW_ACME_CHALLENGE:-http}" = dns-netcup ]; then
+  av=$OCW_ACME_SH_VERSION
+  have=$(cat /usr/local/lib/ocw/acme.sh/.ocw-version 2>/dev/null || true)
+  if [ "$have" = "$av" ] && [ -x /usr/local/lib/ocw/acme.sh/acme.sh ]; then ok "acme.sh $av"; else
+    todo "install acme.sh $av (SHA-256 checked) into /usr/local/lib/ocw/acme.sh"
+    if [ "$plan" = 0 ]; then
+      t=$(mktemp -d)
+      curl -fsSL --proto '=https' -o "$t/acme.tar.gz" "https://github.com/acmesh-official/acme.sh/archive/refs/tags/$av.tar.gz"
+      echo "$OCW_ACME_SH_SHA256  $t/acme.tar.gz" | sha256sum -c --quiet - || { echo "acme.sh $av: checksum mismatch" >&2; rm -rf "$t"; exit 1; }
+      tar -xzf "$t/acme.tar.gz" -C "$t"
+      rm -rf /usr/local/lib/ocw/acme.sh.new
+      mv "$t/acme.sh-$av" /usr/local/lib/ocw/acme.sh.new
+      printf '%s\n' "$av" >/usr/local/lib/ocw/acme.sh.new/.ocw-version
+      chown -R root:root /usr/local/lib/ocw/acme.sh.new
+      chmod -R go-w /usr/local/lib/ocw/acme.sh.new
+      rm -rf /usr/local/lib/ocw/acme.sh
+      mv /usr/local/lib/ocw/acme.sh.new /usr/local/lib/ocw/acme.sh
+      rm -rf "$t"
+    fi
+  fi
+fi
 fi
 
 # --- 5. SSH on its port ---------------------------------------------------
@@ -214,10 +241,12 @@ if ! skipped firewall; then
     if systemctl is-active "$f" >/dev/null 2>&1; then echo "$f is active: turn it off first (the kit uses nftables)" >&2; exit 1; fi
   done
   rules=$(sed "s/@SSH_PORTS@/$(printf '%s' "$ports" | sed 's/ /, /g')/" "$kit/nftables.conf.in")
+  web="HTTPS TCP $(sed -n 's/.*tcp dport { \([0-9, ]*\) } accept.*/\1/p' "$kit/nftables.conf.in" | head -n 1)"
+  grep -q '^[[:space:]]*udp dport 443 accept' "$kit/nftables.conf.in" && web="$web, UDP 443"
   if [ -r /etc/nftables.conf ] && [ "$(cat /etc/nftables.conf)" = "$rules" ] && systemctl is-active nftables >/dev/null 2>&1; then
-    ok "firewall (nftables): SSH $ports, HTTP(S) 80/443 (TCP, UDP 443), game UDP 47800/47801, voice TCP 7880/7881 UDP 7882"
+    ok "firewall (nftables): SSH $ports, $web, game UDP 47800/47801, voice TCP 7880/7881 UDP 7882"
   else
-    todo "firewall (nftables): SSH $ports, HTTP(S) 80/443 (TCP, UDP 443), game UDP 47800/47801, voice TCP 7880/7881 UDP 7882"
+    todo "firewall (nftables): SSH $ports, $web, game UDP 47800/47801, voice TCP 7880/7881 UDP 7882"
     if [ "$plan" = 0 ]; then
       for p in $ports; do
         listening "$p" || { echo "refusing the firewall: sshd does not listen on $p" >&2; exit 1; }
@@ -240,13 +269,20 @@ if ! skipped services && [ "$mode" != close-old-ports ]; then
   changed() { [ -f "$kit/.changed" ] && grep -qx "$1" "$kit/.changed"; }
   if [ "$plan" = 0 ]; then
     if changed systemd; then systemctl daemon-reload; fi
+    if changed sysctl; then sysctl --system >/dev/null || echo "sysctl --system failed: the limits apply after the next boot" >&2; fi
     if changed journald; then systemctl restart systemd-journald || echo "journald did not restart: its limits apply after the next boot" >&2; fi
-    if [ -f /etc/caddy/Caddyfile ] && ! caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+    if [ "${OCW_ACME_CHALLENGE:-http}" = dns-netcup ] && ! /usr/local/lib/ocw/ocw-acme ready >/dev/null 2>&1; then
+      # No certificate yet: nothing to validate it with, and Caddy stays
+      # stopped – nothing is served on 443 without a valid certificate.
+      echo "no certificate yet: Caddy stays stopped until scripts/deploy-server.sh certs MACHINE"
+      systemctl stop caddy 2>/dev/null || true
+    elif [ -f /etc/caddy/Caddyfile ] && ! caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
       caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile || true
       echo "the Caddyfile does not validate" >&2; exit 1
     fi
   fi
   units="caddy fail2ban unattended-upgrades ocw-health.timer ocw-backup.timer"
+  [ "${OCW_ACME_CHALLENGE:-http}" = dns-netcup ] && units="$units ocw-acme.timer"
   [ "${OCW_VOICE:-bundled}" = livekit ] && units="$units livekit"
   # The game server: enabled now, started once a bundle is deployed
   # (scripts/deploy-server.sh deploy restarts it).
@@ -257,13 +293,25 @@ if ! skipped services && [ "$mode" != close-old-ports ]; then
     run systemctl enable ocw-server >/dev/null 2>&1 || true
   fi
   for u in $units; do
+    if [ "$u" = caddy ] && [ "${OCW_ACME_CHALLENGE:-http}" = dns-netcup ] && ! /usr/local/lib/ocw/ocw-acme ready >/dev/null 2>&1; then
+      # Started by ocw-acme once the certificate is there.
+      if systemctl is-enabled caddy >/dev/null 2>&1; then ok "service caddy enabled (starts with the first certificate)"
+      else todo "enable caddy (starts with the first certificate)"; run systemctl enable caddy >/dev/null 2>&1 || true; fi
+      continue
+    fi
     if systemctl is-enabled "$u" >/dev/null 2>&1 && systemctl is-active "$u" >/dev/null 2>&1; then ok "service $u"; else
       todo "enable and start $u"
       run systemctl enable --now "$u" || true
     fi
   done
   if [ "$plan" = 0 ]; then
-    if changed caddy; then systemctl reload caddy || systemctl restart caddy; fi
+    if changed caddy || changed systemd; then
+      if [ "${OCW_ACME_CHALLENGE:-http}" = dns-netcup ] && ! /usr/local/lib/ocw/ocw-acme ready >/dev/null 2>&1; then
+        systemctl stop caddy 2>/dev/null || true
+      else
+        systemctl reload caddy || systemctl restart caddy || echo "caddy did not start: journalctl -u caddy" >&2
+      fi
+    fi
     if changed fail2ban; then systemctl restart fail2ban || true; fi
   fi
 fi

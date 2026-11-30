@@ -32,8 +32,18 @@ tested on the deploy server – binaries come from a build machine.
                                   into worlds/live (the old ones kept as
                                   .prev), --use: the session's world
     rollback-world MACHINE NAME   the .prev of a package back
-    set-secret MACHINE NAME       a secret into /etc/ocw/secrets.env (read
-                                  without echo, never printed)
+    livekit-keys MACHINE          fixed LiveKit keys for voice = "livekit", made
+                                  on the server into secrets.env (never shown)
+    session MACHINE               the entry's world, server_args, route and
+                                  public_host into config/server.env, restart
+    set-secret MACHINE NAME|--from-config
+                                  a secret into /etc/ocw/secrets.env (NC_*:
+                                  /etc/ocw/acme.env; read without echo,
+                                  never printed); --from-config: the netcup
+                                  API values of config/secrets.toml [netcup]
+    certs MACHINE [--staging|--status]
+                                  the DNS challenge's certificate (acme_challenge
+                                  = "dns-netcup"): staging test, then the real one
   the files
     art-sync MACHINE [--art DIR] [--no-pictures] [--no-site] [--dry-run]
                                   OCW-ART's videos and day zips (checked
@@ -77,6 +87,7 @@ import ocw_site  # noqa: E402  (the server's helper: the same checksum code on b
 
 KIT = HERE / "kit"
 LIB = "/usr/local/lib/ocw"
+CERT_DIR = "/etc/ocw/certs"  # the DNS challenge's certificate (fullchain.pem, key.pem)
 
 # --------------------------------------------------------------------------
 # The machine entry
@@ -86,15 +97,27 @@ DEFAULTS = {
     "port": 22, "arch": "x86_64", "data_root": "/srv/ocw", "service_user": "ocw-server", "voice": "bundled",
     "auto_reboot": "false", "world": "liechtenstein.ocwpkg", "server_args": "--bots 10 --echo-bot",
     "build_machine": "marge", "game_domain": "", "art_domain": "", "files_domain": "", "acme_email": "",
-    "public_host": "", "connect_timeout_s": 10, "ssh_dir": "ssh",
+    "public_host": "", "connect_timeout_s": 10, "ssh_dir": "ssh", "public_https_port": 443, "route": "",
+    "acme_challenge": "http",
 }
+# acme.sh for the DNS challenge (acme_challenge = "dns-netcup"): a pinned
+# release, checked by SHA-256 on the server before it is unpacked. 3.1.6
+# talks to netcup's REST API (64-character keys) and the legacy CCP API.
+ACME_SH_VERSION = "3.1.6"
+ACME_SH_SHA256 = "0d3f9000ac44a6331314742a88c475f79134e24fc991997883652adc59efc486"
 _DOMAIN = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 _USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _PATH = re.compile(r"^/(?:[A-Za-z0-9._-]+/?)+$")
 _EMAIL = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 _IPV4 = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 _ARGS = re.compile(r"^[A-Za-z0-9 ._=,:/-]*$")
-SECRETS = ("OCW_ADSB_LOL_KEY", "OCW_LIVEKIT_API_KEY", "OCW_LIVEKIT_API_SECRET")
+_ROUTE = re.compile(r"^[\w .,()-]*$")
+SECRETS = ("OCW_ADSB_LOL_KEY", "OCW_LIVEKIT_API_KEY", "OCW_LIVEKIT_API_SECRET",
+           "NC_Apikey", "NC_Apipw", "NC_CID", "NC_Apikey_Legacy")
+# deb's config/secrets.toml [netcup] key → the secret on the server
+# (`set-secret MACHINE --from-config`).
+NETCUP_KEYS = (("api_key", "NC_Apikey"), ("api_password", "NC_Apipw"), ("customer_number", "NC_CID"),
+               ("api_key_legacy", "NC_Apikey_Legacy"))
 
 
 class ConfigError(ValueError):
@@ -114,6 +137,14 @@ class Deploy:
         self.user = str(cfg.get("user") or "")
         self.bootstrap_user = str(cfg.get("bootstrap_user") or self.user)
         self.bootstrap_port = _port(cfg.get("bootstrap_port", self.port), "bootstrap_port")
+        # The port sshd listens on, when it differs from the one we connect
+        # to (a router forwards an outside port to 22): given, the kit
+        # never moves sshd. Default: `port`.
+        self.fixed_sshd = "ssh_listen_port" in cfg
+        self.ssh_listen_port = _port(cfg.get("ssh_listen_port", self.port), "ssh_listen_port")
+        # The port the public reaches HTTPS on (a router forwarding e.g.
+        # 44433 to Caddy's 443); every public https:// / wss:// URL carries it.
+        self.https_port = _port(g("public_https_port"), "public_https_port")
         self.config_dir = config_dir
         ssh_dir = config_dir / str(g("ssh_dir") or "ssh")
         key = cfg.get("identity_file")
@@ -121,7 +152,8 @@ class Deploy:
         self.known_hosts = str(ssh_dir / "known_hosts")
         self.timeout = int(g("connect_timeout_s") or 10)
         for k in ("arch", "data_root", "service_user", "voice", "auto_reboot", "world", "server_args",
-                  "build_machine", "game_domain", "art_domain", "files_domain", "acme_email", "public_host"):
+                  "build_machine", "game_domain", "art_domain", "files_domain", "acme_email", "public_host", "route",
+                  "acme_challenge"):
             setattr(self, k, str(g(k) if g(k) is not None else ""))
         self.deploy_user = self.user
 
@@ -169,7 +201,24 @@ class Deploy:
             out.append(("world", "a package file name (*.ocwpkg) in worlds/live"))
         if not _ARGS.match(self.server_args):
             out.append(("server_args", "plain options only"))
+        if not _ROUTE.match(self.route):
+            out.append(("route", "a route name of the package (letters, digits, spaces, . , ( ) -)"))
+        if self.acme_challenge not in ("http", "dns-netcup"):
+            out.append(("acme_challenge", "http or dns-netcup"))
         return out
+
+    # ---- public URLs
+    def https_url(self, domain: str) -> str:
+        """https://DOMAIN, with :PORT when HTTPS is not on 443 outside."""
+        return "https://%s%s" % (domain, "" if self.https_port == 443 else ":%d" % self.https_port)
+
+    def domains(self) -> list:
+        return [x for x in (self.game_domain, self.art_domain, self.files_domain) if x]
+
+    def http3(self) -> bool:
+        """HTTP/3 only when the public HTTPS port is 443 (Alt-Svc names the
+        port the server listens on; a forwarded port would be wrong)."""
+        return self.https_port == 443
 
     def setup_issue(self) -> str | None:
         import deploy_servers
@@ -246,17 +295,43 @@ def caddyfile(d: Deploy) -> str:
     root = d.data_root
     log = lambda n: ("\tlog {\n\t\toutput file /var/log/caddy/%s.log {\n\t\t\troll_size 50MiB\n\t\t\troll_keep 5\n"  # noqa: E731
                      "\t\t}\n\t}\n" % n)
+    dns = d.acme_challenge == "dns-netcup"
+    protocols = "h1 h2 h3" if d.http3() else "h1 h2"
     out = ["# The OCW deploy server's sites (spec 11.6), rendered by scripts/deploy-server.sh",
-           "# from config/machines.toml – do not edit here; change the entry and run bootstrap.",
-           "# Certificates: Let's Encrypt for each name (HTTP-01 on port 80, TLS-ALPN on 443).",
-           "{", "\temail %s" % d.acme_email, "\tservers {", "\t\tprotocols h1 h2 h3", "\t}", "}", ""]
+           "# from config/machines.toml – do not edit here; change the entry and run bootstrap."]
+    if dns:
+        out += ["# Certificates: Let's Encrypt by the DNS challenge (acme.sh with netcup's API,",
+                "# %s/ocw-acme; no inbound port needed): one certificate for all names in" % LIB,
+                "# %s, renewed daily by ocw-acme.timer. Caddy only serves them – no" % CERT_DIR,
+                "# port 80, no certificates of its own (auto_https off)."]
+    else:
+        out += ["# Certificates: Let's Encrypt for each name (HTTP-01 on port 80%s)."
+                % (", TLS-ALPN on 443" if d.https_port == 443 else "; no TLS-ALPN: 443 is not reachable outside")]
+    if d.https_port != 443:
+        out += ["# The public reaches HTTPS on port %d (forwarded to 443 here): every public" % d.https_port,
+                "# URL carries :%d; HTTP/3 is off (its Alt-Svc would name 443)." % d.https_port]
+    out += ["{", "\temail %s" % d.acme_email]
+    if dns:
+        out += ["\tauto_https off"]
+    elif d.https_port != 443:
+        out += ["\tauto_https disable_redirects"]
+    out += ["\tservers {", "\t\tprotocols %s" % protocols, "\t}", "}", ""]
+    if dns:
+        out += ["(ocw_tls) {", "\ttls %s/fullchain.pem %s/key.pem" % (CERT_DIR, CERT_DIR), "}", ""]
+    elif d.https_port != 443:
+        out += ["(ocw_tls) {", "\ttls {", "\t\tissuer acme {", "\t\t\tdisable_tlsalpn_challenge", "\t\t}", "\t}",
+                "}", ""]
+    tls = "\timport ocw_tls" if (dns or d.https_port != 443) else None
+
+    def site(domain: str) -> list:
+        return ["%s {" % (("https://%s:443" % domain) if dns else domain)] + ([tls] if tls else [])
     # The game: the join endpoint (/join.json, the status page, /stats.json)
     # and the voice WebSocket it passes on to LiveKit – as Fly's proxy on 443.
-    out += ["# Game server: join info, status page, voice signalling (wss://).",
-            "%s {" % d.game_domain, "\treverse_proxy 127.0.0.1:8080", log("game") + "}", ""]
+    out += ["# Game server: join info, status page, voice signalling (wss://)."]
+    out += site(d.game_domain) + ["\treverse_proxy 127.0.0.1:8080", log("game") + "}", ""]
     if d.art_domain:
         out += ["# The OCW Build Diary: the gallery, the full videos and day zips, the pictures.",
-                "%s {" % d.art_domain,
+                *site(d.art_domain),
                 "\tencode zstd gzip",
                 "\theader {", "\t\tX-Content-Type-Options nosniff", "\t\tReferrer-Policy strict-origin-when-cross-origin",
                 "\t}",
@@ -286,7 +361,7 @@ def caddyfile(d: Deploy) -> str:
     if d.files_domain:
         out += ["# Downloads: releases/vX.Y.Z/ and worlds/SET/ (versioned, long cache), the",
                 "# latest.json / index.json pointers and every SHA256SUMS (always revalidated).",
-                "%s {" % d.files_domain,
+                *site(d.files_domain),
                 "\tencode zstd gzip",
                 "\troot * %s/www/files" % root,
                 "\t@pointers path */latest.json */index.json */SHA256SUMS",
@@ -311,9 +386,12 @@ def site_env(d: Deploy, old_ports: list) -> str:
             "# from config/machines.toml; no secrets (those are in /etc/ocw/secrets.env).\n")
     return head + _env_file([
         ("OCW_DATA_ROOT", d.data_root), ("OCW_SERVICE_USER", d.service_user), ("OCW_DEPLOY_USER", d.user),
-        ("OCW_SSH_PORT", str(d.port)), ("OCW_SSH_OLD_PORTS", " ".join(str(p) for p in old_ports if p != d.port)),
+        ("OCW_SSH_PORT", str(d.ssh_listen_port)),
+        ("OCW_SSH_OLD_PORTS", " ".join(str(p) for p in old_ports if p != d.ssh_listen_port)),
         ("OCW_GAME_DOMAIN", d.game_domain), ("OCW_ART_DOMAIN", d.art_domain), ("OCW_FILES_DOMAIN", d.files_domain),
-        ("OCW_VOICE", d.voice)])
+        ("OCW_VOICE", d.voice), ("OCW_PUBLIC_HTTPS_PORT", str(d.https_port)), ("OCW_ACME_CHALLENGE", d.acme_challenge),
+        ("OCW_ACME_EMAIL", d.acme_email), ("OCW_CERT_DIR", CERT_DIR),
+        ("OCW_ACME_SH_VERSION", ACME_SH_VERSION), ("OCW_ACME_SH_SHA256", ACME_SH_SHA256)])
 
 
 SECRETS_ENV = """# Secrets of the OCW deploy server (spec 11.6): only on this machine
@@ -332,6 +410,32 @@ SECRETS_ENV = """# Secrets of the OCW deploy server (spec 11.6): only on this ma
 # keys at every start). Text, the secret at least 32 characters.
 # OCW_LIVEKIT_API_KEY=APIplaceholderKey
 # OCW_LIVEKIT_API_SECRET=placeholder-secret-of-32-characters-x
+#
+# The netcup DNS API for Let's Encrypt's DNS challenge (machines.toml
+# acme_challenge = "dns-netcup") is not here: it is in /etc/ocw/acme.env
+# (root only, 0600), which only ocw-acme reads.
+"""
+
+ACME_ENV = """# netcup's DNS API for Let's Encrypt's DNS challenge (spec 11.6; machines.toml
+# acme_challenge = "dns-netcup"): only on this machine, root:root 0600, read
+# only by /usr/local/lib/ocw/ocw-acme (acme.sh's dns_netcup). Never in git,
+# never printed. Set with `scripts/deploy-server.sh set-secret MACHINE NAME`
+# or `set-secret MACHINE --from-config` (deb's config/secrets.toml [netcup]).
+# Default: none – no certificate, and Caddy stays stopped (nothing is served
+# on 443 without a valid certificate).
+#
+# The API key from netcup's CCP (Master Data -> API). A 64-character key is
+# the new REST API's (api.netcup.com; enough alone, but only for domains whose
+# DNS netcup's REST API manages – CloudDNS); a 50-character key is the legacy
+# CCP API's and needs NC_Apipw and NC_CID too. Text.
+# NC_Apikey='placeholderplaceholderplaceholderplaceholderplaceholder0000'
+# The legacy CCP API's password (one per account, from the CCP). Text.
+# NC_Apipw='placeholder-password'
+# The netcup customer number (legacy CCP API). Digits.
+# NC_CID='123456'
+# A legacy CCP API key for domains the REST API cannot manage (not on
+# CloudDNS) while NC_Apikey holds a REST key; needs NC_Apipw and NC_CID. Text.
+# NC_Apikey_Legacy='placeholderplaceholderplaceholderplaceholderplace'
 """
 
 
@@ -346,14 +450,20 @@ def server_env(d: Deploy) -> str:
             "# More ocw-server options (`ocw-server --help`). Default as on Fly.io:\n"
             "# 10 server bots and the Echo rider.\n"
             "OCW_SERVER_ARGS=%s\n"
+            "# A route of the world package to ride instead of a free ride (its exact\n"
+            "# name, spaces allowed). Default: none (a free ride).\n"
+            "%s\n"
             "# The public IPv4 riders reach for UDP (join link, voice media). Default:\n"
             "# the game domain's A record.\n"
             "%s\n"
             "# The voice URL riders from the internet get. Default wss://GAME_DOMAIN\n"
-            "# (Caddy's TLS); \"\" keeps ws://ADDRESS:7880 for everyone.\n"
+            "# (Caddy's TLS), with :PORT when public_https_port is not 443; \"\" keeps\n"
+            "# ws://ADDRESS:7880 for everyone.\n"
             "# OCW_VOICE_PUBLIC_URL=wss://play.example.org\n"
             "# Log level of the game server. Default info.\n"
             "# RUST_LOG=info\n") % (d.world, d.server_args,
+                                     ('OCW_ROUTE="%s"' % d.route) if d.route
+                                     else '# OCW_ROUTE="Puerto de la Cruz - Teide"',
                                      ("OCW_PUBLIC_HOST=%s" % d.public_host) if d.public_host
                                      else "# OCW_PUBLIC_HOST=203.0.113.10")
 
@@ -438,6 +548,42 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """
+    if d.acme_challenge == "dns-netcup":
+        # Caddy only serves the certificate ocw-acme gets: it does not start
+        # (nothing on 443) until the certificate is there, and runs without
+        # --environ (that would print its environment to the journal).
+        u["caddy.service.d/ocw.conf"] = f"""# OCW deploy server (spec 11.6; machines.toml acme_challenge = "dns-netcup"):
+# Caddy serves the certificate of {LIB}/ocw-acme and starts only once it exists.
+[Service]
+ExecStartPre={LIB}/ocw-acme ready
+ExecStart=
+ExecStart=/usr/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+ExecReload=
+ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile --force
+"""
+        u["ocw-acme.service"] = f"""# Let's Encrypt by the DNS challenge (acme.sh with netcup's API; spec 11.6):
+# renews the certificate of the deploy server's domains when it is due and
+# reloads Caddy. The first one: scripts/deploy-server.sh certs MACHINE.
+[Unit]
+Description=OCW deploy server certificate renewal (acme.sh, DNS challenge)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={LIB}/ocw-acme renew
+"""
+        u["ocw-acme.timer"] = """[Unit]
+Description=OCW deploy server certificate renewal, daily
+
+[Timer]
+OnCalendar=*-*-* 04:20:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
     if d.voice == "livekit":
         u["livekit.service"] = f"""# LiveKit voice server of its own (machines.toml voice = "livekit"; spec 11.6 Q2):
 # its keys from /etc/ocw/secrets.env, the binary from the server bundle.
@@ -449,8 +595,11 @@ Wants=network-online.target
 [Service]
 User={svc}
 Group={svc}
+EnvironmentFile=/etc/ocw/site.env
 EnvironmentFile=/etc/ocw/secrets.env
-ExecStart=/bin/sh -c 'LIVEKIT_KEYS="$OCW_LIVEKIT_API_KEY: $OCW_LIVEKIT_API_SECRET" exec {root}/server/current/livekit-server --config /etc/ocw/livekit.yaml'
+# The keys reach livekit-server by its environment (LIVEKIT_KEYS), never
+# on a command line ({LIB}/ocw-livekit).
+ExecStart={LIB}/ocw-livekit
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes
@@ -464,16 +613,20 @@ WantedBy=multi-user.target
     return u
 
 
-LIVEKIT_YAML = """# LiveKit for OCW (machines.toml voice = "livekit"; spec 11.6 Q2). Keys come
-# from /etc/ocw/secrets.env (LIVEKIT_KEYS, set by livekit.service).
-port: 7880
-rtc:
-  tcp_port: 7881
-  udp_port: 7882
-  use_external_ip: true
-logging:
-  level: info
-"""
+def livekit_yaml(d: Deploy) -> str:
+    """The separate LiveKit's config (voice = "livekit"; spec 11.6 Q2 (b)):
+    the bundled one's settings (services/server/src/voice/launcher.rs
+    config_yaml) – the public address for media when public_host is given
+    (else STUN), the LAN address too, no TURN, rooms kept 5 min when empty."""
+    rtc = (('  use_external_ip: false\n  node_ip: "%s"\n' % d.public_host) if d.public_host
+           else "  use_external_ip: true\n")
+    return ("# LiveKit for OCW (machines.toml voice = \"livekit\"; spec 11.6 Q2 (b)), rendered by\n"
+            "# scripts/deploy-server.sh. Keys: OCW_LIVEKIT_API_KEY / _SECRET of /etc/ocw/secrets.env\n"
+            "# (LIVEKIT_KEYS, set by /usr/local/lib/ocw/ocw-livekit). Signalling on 7880 (behind\n"
+            "# Caddy as wss://GAME_DOMAIN through the join endpoint), ICE TCP 7881, media UDP 7882.\n"
+            "port: 7880\nrtc:\n  tcp_port: 7881\n  udp_port: 7882\n" + rtc +
+            "  advertise_internal_ip: true\nturn:\n  enabled: false\nroom:\n  empty_timeout: 300\n"
+            "logging:\n  level: info\n")
 
 
 def other_files(d: Deploy, ssh_ports: list) -> dict:
@@ -496,6 +649,10 @@ def other_files(d: Deploy, ssh_ports: list) -> dict:
         "Unattended-Upgrade::Remove-Unused-Dependencies \"true\";\n"
         % ("true" if reboot else "false",
            ("Unattended-Upgrade::Automatic-Reboot-Time \"%s\";\n" % d.auto_reboot) if reboot else ""))
+    f["/etc/sysctl.d/60-ocw-voice.conf"] = (
+        "# OCW deploy server (spec 11.6): UDP buffers for the voice server's media on\n"
+        "# UDP 7882 (LiveKit warns below 5 MB: \"UDP receive buffer is too small\").\n"
+        "net.core.rmem_max = 5000000\nnet.core.wmem_max = 5000000\n")
     f["/etc/systemd/journald.conf.d/ocw.conf"] = (
         "# OCW deploy server (spec 11.6): the journal keeps at most 1 GB, a month.\n"
         "[Journal]\nSystemMaxUse=1G\nMaxRetentionSec=1month\n")
@@ -509,9 +666,18 @@ def other_files(d: Deploy, ssh_ports: list) -> dict:
         "# (OCW deploy server, spec 11.6; scripts/deploy-server.sh).\n"
         "%s ALL=(root) NOPASSWD: /usr/bin/systemctl restart ocw-server, /usr/bin/systemctl start ocw-server, "
         "/usr/bin/systemctl stop ocw-server, /usr/bin/systemctl restart livekit, /usr/bin/systemctl reload caddy, "
-        "/usr/bin/systemctl start ocw-backup.service, /usr/bin/systemctl start ocw-health.service, %s/ocw-secret\n"
-        % (dep, LIB))
+        "/usr/bin/systemctl start ocw-backup.service, /usr/bin/systemctl start ocw-health.service, %s/ocw-secret%s\n"
+        % (dep, LIB, (", /usr/bin/systemctl restart caddy, %s/ocw-acme" % LIB) if d.acme_challenge == "dns-netcup"
+           else ""))
     return f
+
+
+def nftables_in(d: Deploy) -> str:
+    """The firewall template with the web ports filled in (bootstrap.sh fills
+    in @SSH_PORTS@): 80 only for the HTTP challenge, UDP 443 only with HTTP/3."""
+    tcp = "443" if d.acme_challenge == "dns-netcup" else "80, 443"
+    udp = "\t\tudp dport 443 accept" if d.http3() else "\t\t# no HTTP/3 (public HTTPS is not on 443): UDP 443 stays closed"
+    return (KIT / "nftables.conf.in").read_text(encoding="utf-8").replace("@WEB_TCP@", tcp).replace("@WEB_UDP@", udp)
 
 
 def render(d: Deploy, out: Path, old_ports: list | None = None, pubkey: str | None = None) -> list:
@@ -521,11 +687,13 @@ def render(d: Deploy, out: Path, old_ports: list | None = None, pubkey: str | No
     bad = d.problems()
     if bad:
         raise ConfigError("machines.toml entry %s: %s" % (d.name, "; ".join("%s %s" % p for p in bad)))
-    old_ports = [p for p in (old_ports or []) if p != d.port]
-    ssh_ports = [d.port] + old_ports
+    # With ssh_listen_port given, sshd stays where it is: no old ports. Else
+    # the port we reached it on stays open until close-old-ports.
+    old_ports = [] if d.fixed_sshd else [p for p in (old_ports or []) if p != d.ssh_listen_port]
+    ssh_ports = [d.ssh_listen_port] + old_ports
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(HERE / "bootstrap.sh", out / "bootstrap.sh")
-    shutil.copy(KIT / "nftables.conf.in", out / "nftables.conf.in")
+    (out / "nftables.conf.in").write_text(nftables_in(d), encoding="utf-8")
     env = site_env(d, old_ports)
     (out / "site.env").write_text(env, encoding="utf-8")
     if pubkey:
@@ -535,12 +703,16 @@ def render(d: Deploy, out: Path, old_ports: list | None = None, pubkey: str | No
     entries.append(("/etc/ocw/secrets.env", SECRETS_ENV.replace("SERVICE", d.service_user), "0640", "root",
                     d.service_user, True))
     entries.append((d.data_root + "/config/server.env", server_env(d), "0644", d.user, d.user, True))
-    for name in ("ocw-start", "ocw-backup", "ocw-health", "ocw-secret"):
+    if d.acme_challenge == "dns-netcup":
+        entries.append(("/etc/ocw/acme.env", ACME_ENV, "0600", "root", "root", True))
+    for name in ("ocw-start", "ocw-backup", "ocw-health", "ocw-secret") + (
+            ("ocw-acme",) if d.acme_challenge == "dns-netcup" else ()) + (
+            ("ocw-livekit",) if d.voice == "livekit" else ()):
         entries.append(("%s/%s" % (LIB, name), (KIT / name).read_text(encoding="utf-8"), "0755", "root", "root", False))
     for name, text in units(d).items():
         entries.append(("/etc/systemd/system/" + name, text, "0644", "root", "root", False))
     if d.voice == "livekit":
-        entries.append(("/etc/ocw/livekit.yaml", LIVEKIT_YAML, "0644", "root", "root", False))
+        entries.append(("/etc/ocw/livekit.yaml", livekit_yaml(d), "0644", "root", "root", False))
     entries.append(("/etc/caddy/Caddyfile", caddyfile(d), "0644", "root", "root", False))
     for path, text in other_files(d, ssh_ports).items():
         entries.append((path, text, "0440" if path.startswith("/etc/sudoers.d/") else "0644", "root", "root", False))
@@ -743,9 +915,10 @@ def cmd_check(d: Deploy, a) -> int:
     issue = d.setup_issue()
     bad = d.problems()
     print("%s: role deploy; %s" % (d.name, issue or "set up"))
-    for k in ("host", "port", "user", "identity_file", "bootstrap_user", "bootstrap_port", "arch", "data_root",
-              "service_user", "game_domain", "art_domain", "files_domain", "acme_email", "voice", "auto_reboot",
-              "public_host", "world", "server_args", "build_machine"):
+    for k in ("host", "port", "ssh_listen_port", "user", "identity_file", "bootstrap_user", "bootstrap_port", "arch",
+              "data_root", "service_user", "game_domain", "art_domain", "files_domain", "acme_email",
+              "acme_challenge", "public_https_port", "voice", "auto_reboot", "public_host", "world", "route",
+              "server_args", "build_machine"):
         state = next((w for f, w in bad if f == k), None)
         given = k in d.cfg
         print("  %-15s %s" % (k, ("BAD: " + state) if state else ("set" if given else "default")))
@@ -979,23 +1152,117 @@ def cmd_deploy_world(d: Deploy, a) -> int:
     return r.returncode
 
 
+def session_pairs(d: Deploy) -> list:
+    """The entry's session values for config/server.env (`session`): the
+    world, the server options, the route and the public IPv4 – a route or
+    public host not given is removed (the defaults apply)."""
+    return ["OCW_WORLD=%s" % d.world, "OCW_SERVER_ARGS=%s" % d.server_args,
+            ('OCW_ROUTE="%s"' % d.route) if d.route else "OCW_ROUTE=",
+            ("OCW_PUBLIC_HOST=%s" % d.public_host) if d.public_host else "OCW_PUBLIC_HOST="]
+
+
+def cmd_session(d: Deploy, a) -> int:
+    """config/server.env is written once by the bootstrap; this sends the
+    entry's current world, server_args, route and public_host and restarts."""
+    usable(d)
+    return site(d, "set-session", d.data_root, *session_pairs(d), check=False).returncode
+
+
 def cmd_rollback_world(d: Deploy, a) -> int:
     usable(d)
     return site(d, "rollback-world", d.data_root, a.name, check=False).returncode
 
 
+def netcup_from_config(config_dir: Path) -> list:
+    """(secret name, value) from deb's config/secrets.toml [netcup] – the
+    keys of NETCUP_KEYS that are set (values never printed)."""
+    p = config_dir / "secrets.toml"
+    if not p.is_file():
+        raise ConfigError("%s missing (its [netcup] example: config/secrets.example.toml)" % p)
+    text = p.read_text(encoding="utf-8")
+    try:
+        import tomllib
+        sec = tomllib.loads(text).get("netcup") or {}
+    except ImportError:  # Python < 3.11: the plain `key = "value"` lines of [netcup]
+        sec, here = {}, False
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                here = line == "[netcup]"
+            m = re.match(r'^([A-Za-z_]+)\s*=\s*"([^"]*)"\s*(?:#.*)?$', line) if here else None
+            if m:
+                sec[m.group(1)] = m.group(2)
+    pairs = [(name, str(sec[k]).strip()) for k, name in NETCUP_KEYS if str(sec.get(k) or "").strip()]
+    # A key with an API password is a legacy CCP key: acme.sh's dns_netcup
+    # reads it as NC_Apikey_Legacy (NC_Apikey is the new REST key, which
+    # cannot manage domains on netcup's classic DNS; 2026-11-29).
+    names = {n for n, _ in pairs}
+    # acme.sh 3.1.6 reads it as NC_Apikey_Legacy in one path and NC_Apikey in
+    # another (the production run failed with only the first), so it gets both.
+    if "NC_Apipw" in names and "NC_Apikey_Legacy" not in names:
+        key = dict(pairs).get("NC_Apikey")
+        if key:
+            pairs = pairs + [("NC_Apikey_Legacy", key)]
+    return pairs
+
+
 def cmd_set_secret(d: Deploy, a) -> int:
     usable(d)
-    if a.name not in SECRETS:
-        print("known secrets: %s" % " ".join(SECRETS), file=sys.stderr)
-        return 2
-    value = getpass.getpass("%s (not shown): " % a.name) if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
-    if not value or "\n" in value:
-        print("empty value: nothing changed", file=sys.stderr)
-        return 1
-    r = ssh(d, "sudo -n %s/ocw-secret %s" % (LIB, a.name), stdin=value + "\n", check=False)
-    print(masker(d)((r.stdout or r.stderr).strip()))
+    if a.from_config:
+        pairs = netcup_from_config(d.config_dir)
+        if not pairs:
+            print("config/secrets.toml has no [netcup] values: nothing changed", file=sys.stderr)
+            return 1
+    else:
+        if not a.name or a.name not in SECRETS:
+            print("known secrets: %s (or --from-config)" % " ".join(SECRETS), file=sys.stderr)
+            return 2
+        value = (getpass.getpass("%s (not shown): " % a.name) if sys.stdin.isatty()
+                 else sys.stdin.readline().rstrip("\n"))
+        pairs = [(a.name, value)]
+    rc = 0
+    for name, value in pairs:
+        if not value or "\n" in value:
+            print("%s: empty value: nothing changed" % name, file=sys.stderr)
+            rc = 1
+            continue
+        r = ssh(d, "sudo -n %s/ocw-secret %s" % (LIB, name), stdin=value + "\n", check=False)
+        print(masker(d)((r.stdout or r.stderr).strip()))
+        rc |= r.returncode
+    return rc
+
+
+# Made on the server: the values stay in shell variables there and reach
+# ocw-secret on stdin (printf is a shell builtin: never a process argument).
+LIVEKIT_KEYS_SNIPPET = (
+    "set -eu; k=OCW$(openssl rand -hex 6); s=$(openssl rand -hex 32); "
+    "printf '%%s\\n' \"$k\" | sudo -n %(lib)s/ocw-secret OCW_LIVEKIT_API_KEY --no-restart; "
+    "printf '%%s\\n' \"$s\" | sudo -n %(lib)s/ocw-secret OCW_LIVEKIT_API_SECRET --no-restart; "
+    "unset k s")
+
+
+def cmd_livekit_keys(d: Deploy, a) -> int:
+    """Fixed keys for the separate LiveKit (voice = "livekit"): a key
+    (OCW + 12 hex digits) and a 64-hex-digit secret, made on the server and
+    stored in /etc/ocw/secrets.env – never printed, never on deb. Nothing
+    is restarted (bootstrap / a restart of livekit and ocw-server uses them)."""
+    usable(d)
+    r = ssh(d, LIVEKIT_KEYS_SNIPPET % {"lib": LIB}, check=False)
+    print(masker(d)((r.stdout + r.stderr).strip()))
     return r.returncode
+
+
+def cmd_certs(d: Deploy, a) -> int:
+    """The DNS challenge's certificate (acme_challenge = "dns-netcup"):
+    --staging tries Let's Encrypt's staging CA (nothing installed), else
+    the real certificate, installed for Caddy, which starts then."""
+    usable(d)
+    if d.acme_challenge != "dns-netcup":
+        print("%s: acme_challenge is %r – Caddy gets its certificates itself" % (d.name, d.acme_challenge),
+              file=sys.stderr)
+        return 2
+    sub = "status" if a.status else "issue" + (" --staging" if a.staging else "")
+    return streamed(d, "sudo -n %s/ocw-acme %s" % (LIB, sub), d.user, d.port, False)
 
 
 # ---- OCW-ART
@@ -1116,7 +1383,7 @@ def cmd_publish_release(d: Deploy, a) -> int:
     files = {n: str(src / n) for n in sums}
     ok = push_set(d, files, sums, "www/files/releases/v%s" % ver, "release v" + ver)
     if ok and not a.no_latest:
-        site(d, "latest", d.data_root, "releases", "https://" + d.files_domain, check=False)
+        site(d, "latest", d.data_root, "releases", d.https_url(d.files_domain), check=False)
     site(d, "record-sync", d.data_root, "releases", json.dumps({"version": ver, "files": len(files), "ok": ok}),
          check=False)
     return 0 if ok else 1
@@ -1141,7 +1408,7 @@ def cmd_publish_worlds(d: Deploy, a) -> int:
     files = {n: str(src / n) for n in names}
     ok = push_set(d, files, {n: sums[n] for n in names}, "www/files/worlds/%s" % name, "worlds " + name)
     if ok and not a.no_latest:
-        site(d, "latest", d.data_root, "worlds", "https://" + d.files_domain, check=False)
+        site(d, "latest", d.data_root, "worlds", d.https_url(d.files_domain), check=False)
     site(d, "record-sync", d.data_root, "worlds", json.dumps({"set": name, "files": len(files), "ok": ok}),
          check=False)
     return 0 if ok else 1
@@ -1213,7 +1480,8 @@ COMMANDS = {
     "bootstrap": cmd_bootstrap, "build": cmd_build, "deploy": cmd_deploy, "rollback": cmd_rollback,
     "deploy-world": cmd_deploy_world, "rollback-world": cmd_rollback_world, "set-secret": cmd_set_secret,
     "art-sync": cmd_art_sync, "publish-release": cmd_publish_release, "publish-worlds": cmd_publish_worlds,
-    "status": cmd_status, "backup": cmd_backup,
+    "status": cmd_status, "backup": cmd_backup, "certs": cmd_certs, "session": cmd_session,
+    "livekit-keys": cmd_livekit_keys,
 }
 
 
@@ -1241,8 +1509,15 @@ def parser() -> argparse.ArgumentParser:
         if name == "deploy-world":
             p.add_argument("pkg", nargs="+")
             p.add_argument("--use")
-        if name in ("rollback-world", "set-secret"):
+        if name == "rollback-world":
             p.add_argument("name")
+        if name == "set-secret":
+            p.add_argument("name", nargs="?")
+            p.add_argument("--from-config", action="store_true",
+                           help="the netcup API values of config/secrets.toml [netcup] (NC_*)")
+        if name == "certs":
+            p.add_argument("--staging", action="store_true", help="Let's Encrypt's staging CA, nothing installed")
+            p.add_argument("--status", action="store_true", help="only show the certificate's state")
         if name == "art-sync":
             p.add_argument("--art")
             p.add_argument("--no-pictures", action="store_true")

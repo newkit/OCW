@@ -23,13 +23,18 @@ coordinator, so both sides check files the same way. Standard library only
           --use sets the session's world (config/server.env OCW_WORLD) and
           restarts the server
     ocw_site.py rollback-world ROOT NAME     NAME.prev back in place, restart
+    ocw_site.py set-session ROOT KEY=VALUE...
+          set the session's values in config/server.env (OCW_WORLD,
+          OCW_SERVER_ARGS, OCW_ROUTE, OCW_PUBLIC_HOST; other lines kept;
+          KEY= with nothing after it removes the key), restart, wait
     ocw_site.py record-sync ROOT KIND JSON   state/syncs/KIND.json (status)
     ocw_site.py latest ROOT AREA             write files/AREA/latest.json and
           index.json from the versioned folders there (releases, worlds)
 
 Environment: OCW_SITE_SYSTEMCTL (default "sudo -n /usr/bin/systemctl"; the
 tests use a stub), OCW_SITE_JOIN_URL (default http://127.0.0.1:8080/join.json),
-OCW_SITE_WAIT_S (default 60).
+OCW_SITE_WAIT_S (default 180: a large world such as Tenerife takes about a minute
+to load before /join.json answers).
 """
 
 from __future__ import annotations
@@ -183,7 +188,7 @@ def join_ok(timeout: float = 3.0) -> bool:
 
 
 def wait_up(wait_s: float | None = None) -> bool:
-    wait_s = float(os.environ.get("OCW_SITE_WAIT_S", "60")) if wait_s is None else wait_s
+    wait_s = float(os.environ.get("OCW_SITE_WAIT_S", "180")) if wait_s is None else wait_s
     end = time.time() + wait_s
     while True:
         if join_ok():
@@ -307,6 +312,30 @@ def set_env_value(path: Path, key: str, value: str):
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
     os.replace(tmp, path)
+
+
+SESSION_KEYS = ("OCW_WORLD", "OCW_SERVER_ARGS", "OCW_ROUTE", "OCW_PUBLIC_HOST")
+
+
+def set_session(root: Path, pairs: list, wait_s: float | None = None) -> int:
+    """The session's values from the machine entry into config/server.env
+    (scripts/deploy-server.sh session), then a restart."""
+    env = root / "config" / "server.env"
+    for pair in pairs:
+        key, _, value = pair.partition("=")
+        if key not in SESSION_KEYS or "\n" in value:
+            print("set-session: %s is not a session value" % key, file=sys.stderr)
+            return 2
+        if value:
+            set_env_value(env, key, value)
+        elif env.exists():
+            lines = [l for l in env.read_text(encoding="utf-8").splitlines() if not l.startswith(key + "=")]
+            env.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print("set-session: %s %s" % (key, "set" if value else "removed"))
+    systemctl("restart", "ocw-server")
+    up = wait_up(wait_s)
+    print("set-session: ocw-server restarted: %s" % ("up" if up else "NOT up"))
+    return 0 if up else 1
 
 
 def install_world(root: Path, incoming: Path, use: str | None = None, wait_s: float | None = None) -> int:
@@ -466,6 +495,8 @@ def main(argv=None) -> int:
         return install_world(Path(rest[0]), Path(rest[1]), use)
     if cmd == "rollback-world":
         return rollback_world(Path(rest[0]), rest[1])
+    if cmd == "set-session":
+        return set_session(Path(rest[0]), rest[1:])
     if cmd == "record-sync":
         record_sync(Path(rest[0]), rest[1], json.loads(rest[2]))
         return 0
