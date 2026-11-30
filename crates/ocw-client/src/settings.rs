@@ -254,6 +254,14 @@ pub const SETTINGS: &[SettingDef] = &[
         apply: Apply::App,
     },
     SettingDef {
+        key: "controls.touch_hand",
+        kind: Kind::Choice(&["right", "left"]),
+        default: "right",
+        description: "The hand the on-screen touch buttons are for: right (the menu and hide buttons at the top left, clear of the right thumb) or left (mirrored to the top right); the steering sides never swap – the left side always steers left (spec 3.2.3)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
         key: "controls.touch_hidden_hint_seen",
         kind: Kind::Bool,
         default: "off",

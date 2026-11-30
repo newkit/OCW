@@ -9090,3 +9090,33 @@ riders = "active = \"Hana Rider\"\n[[rider]]\nname = \"Hana Rider\"\nweight_kg =
 at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=character --face fine --body b --age 20s --hair cornrows --hair-colour #15110F --skin 13 --glasses 1 --eyes dark-brown", "2=camera.closeup face 165 2 1.1"]
 video = 16
 pick = false
+
+[[scene]]
+name = "touch-hand-right"
+description = "Touch buttons, right-handed (spec 3.2.3 Handedness, v7.54): touch steering on, the menu (☰) and hide (eye) buttons at the top left below the bike computer, the chevrons and the faster / slower marks - Ines Valley, base body B, 40s, auburn mid-length hair, teal striped kit, red road bike"
+args = ["--route", "hills", "--bots", "2", "--power", "190"]
+riders = "active = \"Ines Valley\"\n[[rider]]\nname = \"Ines Valley\"\nweight_kg = 62.0\nheight_cm = 168.0\nbike = \"road\"\nframe_color = \"#C62828\"\n"
+cmds = ["set controls.touch_steer on", "set controls.touch_hand right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 11:00", "1.5=character --body b --age 40s --hair mid-length --hair-colour #8D3B1E --skin 5 --glasses 1", "1.6=kit.design --pattern stripes --jersey #00897B --second #F5F5F5 --helmet #F5F5F5"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "touch-hand-left"
+description = "Touch buttons, left-handed (spec 3.2.3 Handedness, v7.54): controls.touch_hand left - the menu (☰) and hide (eye) buttons mirrored to the top right (☰ in the corner) below the top-right column; the steering chevrons and the faster / slower marks unchanged - the same rider as touch-hand-right (Ines Valley)"
+args = ["--route", "hills", "--bots", "2", "--power", "190"]
+riders = "active = \"Ines Valley\"\n[[rider]]\nname = \"Ines Valley\"\nweight_kg = 62.0\nheight_cm = 168.0\nbike = \"road\"\nframe_color = \"#C62828\"\n"
+cmds = ["set controls.touch_steer on", "set controls.touch_hand left"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 11:00", "1.5=character --body b --age 40s --hair mid-length --hair-colour #8D3B1E --skin 5 --glasses 1", "1.6=kit.design --pattern stripes --jersey #00897B --second #F5F5F5 --helmet #F5F5F5"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "touch-hand-left-hidden"
+description = "Touch buttons, left-handed with the controls hidden (spec 3.2.3 Handedness, v7.54): only ☰ and the struck-through eye at the top right, the chevrons and zone marks not drawn - Omar Climber, base body A, 20s, dark skin, short curls, black and yellow chevron kit, TT bike"
+args = ["--route", "hills", "--bots", "1", "--power", "240"]
+riders = "active = \"Omar Climber\"\n[[rider]]\nname = \"Omar Climber\"\nweight_kg = 70.0\nheight_cm = 181.0\nbike = \"tt\"\nframe_color = \"#212121\"\n"
+cmds = ["set controls.touch_steer on", "set controls.touch_hand left", "set controls.touch_controls hidden"]
+at = ["0.5=time pause", "0.5=time 2026-09-14 17:30", "1.5=character --body a --age 20s --hair short-curly --hair-colour #15110F --skin 14", "1.6=kit.design --pattern chevrons --jersey #212121 --second #FDD835 --helmet #212121"]
+shot = 12
+pick = false
