@@ -6,7 +6,13 @@
 //! and each style under all four helmets from behind. The vertex colours
 //! are used as `ocw-render`'s gear shader uses them (`gear.wesl`,
 //! `KIND_HAIR`): the hair's density thinning into the skin, the shade,
-//! the strands' flow coordinate and texture (hair v2).
+//! the strands' flow coordinate and texture (hair v2), and the thinning
+//! rank with the look's hairline (4N Q36).
+//!
+//! `… -- OUT_DIR hairline` instead writes the hairlines (4N Q36 (c)):
+//! `hairline-<look>-<full|receding|thinning-crown|both>-<view>.jpg` for a
+//! few made-up riders bare-headed, from the front, a high three-quarter
+//! view and above.
 //!
 //! `cargo run --release -p ocw-assets --example hair-preview -- OUT_DIR`
 //! writes `<style>-<helmet|bare>-<view>.jpg` and
@@ -75,9 +81,9 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 
 /// The hair's albedo at rest point `p` with vertex colour `vc` (the
 /// shader's `KIND_HAIR` branch, close up).
-fn hair_albedo(paint: Vec3, skin: Vec3, vc: [f32; 4], p: Vec3) -> Vec3 {
-    let dens = vc[0].clamp(0.0, 1.0);
+fn hair_albedo(paint: Vec3, skin: Vec3, vc: [f32; 4], p: Vec3, kept: f32) -> Vec3 {
     let flow = vc[3] < 0.995;
+    let dens = vc[0].clamp(0.0, 1.0) * if flow { kept } else { 1.0 };
     let strand = if flow {
         let texture = ((1.0 - vc[3]) * 100.0).round() as u32;
         let s = vc[2] * 0.5;
@@ -132,6 +138,8 @@ struct Tri {
     p: [Vec3; 3],
     n: [Vec3; 3],
     c: [[f32; 4]; 3],
+    /// The thinning rank (4N Q36; 0 without one).
+    rank: [f32; 3],
     paint: Vec3,
     hair: bool,
     shade: bool,
@@ -216,6 +224,7 @@ fn triangles(m: &Model, c: &Character, variants: &[&str]) -> Vec<Tri> {
                     n: [0, 1, 2]
                         .map(|k| w.transform_vector3(Vec3::from(p.normals[v(k)])).normalize()),
                     c: [0, 1, 2].map(|k| p.colors.get(v(k)).copied().unwrap_or([1.0; 4])),
+                    rank: [0, 1, 2].map(|k| p.uvs.get(v(k)).map_or(0.0, |u| u[0])),
                     paint,
                     hair,
                     shade,
@@ -229,7 +238,7 @@ fn triangles(m: &Model, c: &Character, variants: &[&str]) -> Vec<Tri> {
 
 /// Renders `tris` seen from `yaw` (0: the front) and `pitch` (up: from
 /// above) into a `SIZE` × `SIZE` RGB picture.
-fn render(tris: &[Tri], skin: Vec3, yaw: f32, pitch: f32) -> Vec<u8> {
+fn render(tris: &[Tri], skin: Vec3, yaw: f32, pitch: f32, thinning: (f32, f32)) -> Vec<u8> {
     let n = SIZE * SS;
     let centre = rider::skull_centre() + Vec3::new(0.0, -0.03, 0.0);
     let v = Vec3::new(
@@ -292,8 +301,10 @@ fn render(tris: &[Tri], skin: Vec3, yaw: f32, pitch: f32) -> Vec<u8> {
                 for (k, c) in vc.iter_mut().enumerate() {
                     *c = t.c[0][k] * w[0] + t.c[1][k] * w[1] + t.c[2][k] * w[2];
                 }
+                let rank = t.rank[0] * w[0] + t.rank[1] * w[1] + t.rank[2] * w[2];
                 let albedo = if t.hair {
-                    hair_albedo(t.paint, skin, vc, at)
+                    let kept = ocw_assets::hair::kept(rank, thinning);
+                    hair_albedo(t.paint, skin, vc, at, kept)
                 } else if t.shade {
                     t.paint * vc[0]
                 } else {
@@ -370,6 +381,10 @@ fn main() {
         );
     }
     use BaseBody::{A, B, C};
+    if only.as_deref() == Some("hairline") {
+        hairlines(&dir, &m);
+        return;
+    }
     let looks = [
         look("ada", "short", Age::Thirties, 4, 0x6B4426, A),
         look("bo", "buzz-cut", Age::Forties, 12, 0x15110F, A),
@@ -410,7 +425,13 @@ fn main() {
         for (state, variants) in [("helmet", &[][..]), ("bare", &[rider::HELMET_OFF][..])] {
             let t = triangles(&m, &l.c, variants);
             for (view, yaw, pitch) in views {
-                let img = render(&t, skin, yaw.to_radians(), pitch.to_radians());
+                let img = render(
+                    &t,
+                    skin,
+                    yaw.to_radians(),
+                    pitch.to_radians(),
+                    l.c.hairline_shown().thinning(),
+                );
                 save(&format!("{dir}/{id}-{state}-{view}.jpg"), &img);
             }
         }
@@ -422,9 +443,57 @@ fn main() {
         ] {
             let v: Vec<&str> = variant.into_iter().collect();
             let t = triangles(&m, &l.c, &v);
-            let img = render(&t, skin, 150f32.to_radians(), 10f32.to_radians());
+            let img = render(
+                &t,
+                skin,
+                150f32.to_radians(),
+                10f32.to_radians(),
+                (0.0, 0.0),
+            );
             save(&format!("{dir}/{id}-helmets-{h}.jpg"), &img);
         }
     }
     std::fs::write(format!("{dir}/looks.txt"), index).expect("looks.txt");
+}
+
+/// The hairlines (4N Q36 (c)): made-up riders bare-headed at their age's
+/// proposal and every hairline, from the front, a high three-quarter view
+/// and above (one picture per file).
+fn hairlines(dir: &str, m: &Model) {
+    use BaseBody::{A, B, C};
+    use ocw_core::character::Hairline;
+    let riders = [
+        look("ada", "short", Age::Thirties, 3, 0x3B2A20, A),
+        look("ben", "short", Age::Fifties, 13, 0x15110F, A),
+        look("cleo", "side-part", Age::Seventies, 2, 0xB3482A, A),
+        look("dag", "crew-cut", Age::Sixties, 10, 0x6B4426, C),
+        look("eda", "mid-length", Age::Seventies, 6, 0x9C9A96, B),
+        look("fin", "buzz-cut", Age::Fifties, 15, 0x15110F, A),
+    ];
+    let views = [
+        ("front", 0f32, 4f32),
+        ("threeq-top", 35.0, 38.0),
+        ("top", 10.0, 80.0),
+    ];
+    let mut index = String::new();
+    for l in &riders {
+        let skin = linear(l.c.skin_colour());
+        let t = triangles(m, &l.c, &[rider::HELMET_OFF]);
+        let name = l.what.split(':').next().unwrap_or("rider");
+        index.push_str(&format!(
+            "{name}: {} – the age proposes {}\n",
+            l.what,
+            l.c.hairline_shown().name()
+        ));
+        for h in Hairline::ALL {
+            for (view, yaw, pitch) in views {
+                let img = render(&t, skin, yaw.to_radians(), pitch.to_radians(), h.thinning());
+                save(
+                    &format!("{dir}/hairline-{name}-{}-{view}.jpg", h.id()),
+                    &img,
+                );
+            }
+        }
+    }
+    std::fs::write(format!("{dir}/hairlines.txt"), index).expect("the index");
 }

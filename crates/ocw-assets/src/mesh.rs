@@ -20,6 +20,10 @@ pub struct Shape {
     /// faces use them (spec 14 Phase 4, 4N *Faces*): a shade on skin, eyes
     /// and lips, the hair's density on brows, moustaches and beards.
     pub colors: Vec<[f32; 4]>,
+    /// Texture coordinates ([`Primitive::uvs`]) of the first `uvs.len()`
+    /// vertices; the others are 0. Empty: none. The hair carries its
+    /// thinning rank in `u` (spec 14 Phase 4, 4N Q36, `crate::hair::rank`).
+    pub uvs: Vec<[f32; 2]>,
 }
 
 /// One ring of a [`Shape::loft`]: the points `centre + u cos t + v sin t`.
@@ -79,6 +83,23 @@ impl Shape {
     pub fn colour_from(&mut self, from: usize, f: impl Fn(usize) -> [f32; 4]) {
         self.colors.resize(from, [1.0; 4]);
         self.colors.extend((0..self.positions.len() - from).map(f));
+    }
+
+    /// Gives every vertex added since `from` the texture coordinates `f`
+    /// returns for its index from there.
+    pub fn uv_from(&mut self, from: usize, f: impl Fn(usize) -> [f32; 2]) {
+        self.uvs.resize(from, [0.0; 2]);
+        self.uvs.extend((0..self.positions.len() - from).map(f));
+    }
+
+    /// The texture coordinates for a primitive: none, or one per vertex.
+    pub fn uv_list(&self) -> Vec<[f32; 2]> {
+        if self.uvs.is_empty() {
+            return Vec::new();
+        }
+        let mut u = self.uvs.clone();
+        u.resize(self.positions.len(), [0.0; 2]);
+        u
     }
 
     /// The vertex colours for a primitive: none, or one per vertex.
@@ -484,6 +505,10 @@ impl Parts {
                 to.colors.resize(base as usize, [1.0; 4]);
                 to.colors.extend(shape.colours());
             }
+            if !shape.uvs.is_empty() || !to.uvs.is_empty() {
+                to.uvs.resize(base as usize, [0.0; 2]);
+                to.uvs.extend(shape.uv_list());
+            }
             to.positions.extend(shape.positions);
             to.normals.extend(shape.normals);
             to.indices
@@ -502,9 +527,11 @@ impl Parts {
             }
             let material = model.material_or_add(slots::material(slot));
             let colors = shape.colours();
+            let uvs = shape.uv_list();
             model.nodes[node].primitives.push(Primitive {
                 material,
                 colors,
+                uvs,
                 positions: shape
                     .positions
                     .iter()
@@ -516,7 +543,6 @@ impl Parts {
                     .map(|n| inv.transform_vector3(*n).normalize().to_array())
                     .collect(),
                 indices: shape.indices,
-                ..Default::default()
             });
         }
     }

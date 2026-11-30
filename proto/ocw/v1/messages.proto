@@ -688,6 +688,10 @@ message RiderLook {
   // face of the facial hair for older apps (N12 had planned the shape
   // there, but it carries the facial hair since v4.47).
   optional uint32 face_shape = 36;
+  // The hairline picked by hand (4N Q36 (c)): 0 full, 1 receding,
+  // 2 thinning crown, 3 both; absent (or unknown): the one the age
+  // proposes for the base body (ocw_core::character::proposed_hairline).
+  optional uint32 hairline = 37;
 }
 
 // Identifies a world package's road graph: its name and a fingerprint of

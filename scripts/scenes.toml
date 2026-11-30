@@ -8586,6 +8586,325 @@ at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=ch
 shot = 9
 pick = false
 
+# The hairline with age (4N Q36 (c)): every hairline bare-headed in the
+# character editor, front and high three-quarter. Written by
+# scripts/hair-scenes.py.
+
+[[scene]]
+name = "hairline-v30-full-front"
+description = "Hairline (4N Q36): Vito Rider, Full, bare-headed in the character editor, from the front - base body A, 30s, light skin, short dark-brown hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-v30-full-top"
+description = "Hairline (4N Q36): Vito Rider, Full, bare-headed in the character editor, from a high three-quarter view - base body A, 30s, light skin, short dark-brown hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-v30-receding-front"
+description = "Hairline (4N Q36): Vito Rider, Receding, bare-headed in the character editor, from the front - base body A, 30s, light skin, short dark-brown hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-v30-receding-top"
+description = "Hairline (4N Q36): Vito Rider, Receding, bare-headed in the character editor, from a high three-quarter view - base body A, 30s, light skin, short dark-brown hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-v30-thinning-crown-front"
+description = "Hairline (4N Q36): Vito Rider, Thinning crown, bare-headed in the character editor, from the front - base body A, 30s, light skin, short dark-brown hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-v30-thinning-crown-top"
+description = "Hairline (4N Q36): Vito Rider, Thinning crown, bare-headed in the character editor, from a high three-quarter view - base body A, 30s, light skin, short dark-brown hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-v30-both-front"
+description = "Hairline (4N Q36): Vito Rider, Both, bare-headed in the character editor, from the front - base body A, 30s, light skin, short dark-brown hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-v30-both-top"
+description = "Hairline (4N Q36): Vito Rider, Both, bare-headed in the character editor, from a high three-quarter view - base body A, 30s, light skin, short dark-brown hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-w50-full-front"
+description = "Hairline (4N Q36): Wes Climber, Full, bare-headed in the character editor, from the front - base body A, 50s, dark skin, greying black crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-w50-full-top"
+description = "Hairline (4N Q36): Wes Climber, Full, bare-headed in the character editor, from a high three-quarter view - base body A, 50s, dark skin, greying black crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-w50-receding-front"
+description = "Hairline (4N Q36): Wes Climber, Receding, bare-headed in the character editor, from the front - base body A, 50s, dark skin, greying black crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-w50-receding-top"
+description = "Hairline (4N Q36): Wes Climber, Receding, bare-headed in the character editor, from a high three-quarter view - base body A, 50s, dark skin, greying black crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-w50-thinning-crown-front"
+description = "Hairline (4N Q36): Wes Climber, Thinning crown, bare-headed in the character editor, from the front - base body A, 50s, dark skin, greying black crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-w50-thinning-crown-top"
+description = "Hairline (4N Q36): Wes Climber, Thinning crown, bare-headed in the character editor, from a high three-quarter view - base body A, 50s, dark skin, greying black crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-w50-both-front"
+description = "Hairline (4N Q36): Wes Climber, Both, bare-headed in the character editor, from the front - base body A, 50s, dark skin, greying black crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-w50-both-top"
+description = "Hairline (4N Q36): Wes Climber, Both, bare-headed in the character editor, from a high three-quarter view - base body A, 50s, dark skin, greying black crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-x70-full-front"
+description = "Hairline (4N Q36): Xan Tourer, Full, bare-headed in the character editor, from the front - base body A, 70+, medium skin, grey side part"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-x70-full-top"
+description = "Hairline (4N Q36): Xan Tourer, Full, bare-headed in the character editor, from a high three-quarter view - base body A, 70+, medium skin, grey side part"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-x70-receding-front"
+description = "Hairline (4N Q36): Xan Tourer, Receding, bare-headed in the character editor, from the front - base body A, 70+, medium skin, grey side part"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-x70-receding-top"
+description = "Hairline (4N Q36): Xan Tourer, Receding, bare-headed in the character editor, from a high three-quarter view - base body A, 70+, medium skin, grey side part"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-x70-thinning-crown-front"
+description = "Hairline (4N Q36): Xan Tourer, Thinning crown, bare-headed in the character editor, from the front - base body A, 70+, medium skin, grey side part"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-x70-thinning-crown-top"
+description = "Hairline (4N Q36): Xan Tourer, Thinning crown, bare-headed in the character editor, from a high three-quarter view - base body A, 70+, medium skin, grey side part"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-x70-both-front"
+description = "Hairline (4N Q36): Xan Tourer, Both, bare-headed in the character editor, from the front - base body A, 70+, medium skin, grey side part"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-x70-both-top"
+description = "Hairline (4N Q36): Xan Tourer, Both, bare-headed in the character editor, from a high three-quarter view - base body A, 70+, medium skin, grey side part"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-y60-full-front"
+description = "Hairline (4N Q36): Yuri Gravel, Full, bare-headed in the character editor, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-y60-full-top"
+description = "Hairline (4N Q36): Yuri Gravel, Full, bare-headed in the character editor, from a high three-quarter view - base body C, 60s, fair skin, red short hair (kept its colour)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-y60-receding-front"
+description = "Hairline (4N Q36): Yuri Gravel, Receding, bare-headed in the character editor, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-y60-receding-top"
+description = "Hairline (4N Q36): Yuri Gravel, Receding, bare-headed in the character editor, from a high three-quarter view - base body C, 60s, fair skin, red short hair (kept its colour)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-y60-thinning-crown-front"
+description = "Hairline (4N Q36): Yuri Gravel, Thinning crown, bare-headed in the character editor, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-y60-thinning-crown-top"
+description = "Hairline (4N Q36): Yuri Gravel, Thinning crown, bare-headed in the character editor, from a high three-quarter view - base body C, 60s, fair skin, red short hair (kept its colour)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-y60-both-front"
+description = "Hairline (4N Q36): Yuri Gravel, Both, bare-headed in the character editor, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-y60-both-top"
+description = "Hairline (4N Q36): Yuri Gravel, Both, bare-headed in the character editor, from a high three-quarter view - base body C, 60s, fair skin, red short hair (kept its colour)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-zoe70-by-age-front"
+description = "Hairline (4N Q36): Zoe Rouleur, the hairline the age proposes for body B at 70+ (thinning crown), from the front - base body B, 70+, brown skin, grey mid-length hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Zoe Rouleur\"\n[[rider]]\nname = \"Zoe Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 70+ --hair mid-length --hair-colour #3B2A20 --skin 12 --beard none --moustache none --glasses 1 --hairline by-age", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-zoe70-by-age-top"
+description = "Hairline (4N Q36): Zoe Rouleur, the hairline the age proposes for body B at 70+ (thinning crown), from a high three-quarter view - base body B, 70+, brown skin, grey mid-length hair"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Zoe Rouleur\"\n[[rider]]\nname = \"Zoe Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 70+ --hair mid-length --hair-colour #3B2A20 --skin 12 --beard none --moustache none --glasses 1 --hairline by-age", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "hairline-editor-page"
+description = "Hairline (4N Q36): the character editor's hair page with its Hairline row (by age: receding), Wes Climber - base body A, 50s, dark skin, greying black crew cut"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --hairline by-age", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.4=menu down", "5.8=menu down", "6.2=menu down"]
+shot = 9
+pick = false
+
 # Face shapes (4N Q35 (b), 2026-11-29): every shape from the front and
 # three-quarter, light and dark skin, different ages, beards, glasses and
 # helmets; the face page's shape tiles; blinking (Q33 (b)): a lid half and

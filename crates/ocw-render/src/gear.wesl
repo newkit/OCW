@@ -94,6 +94,11 @@ const KIND_HAIR: u32 = 12u;
 // The hair's flow coordinate: the vertex colour's blue × this (m; Rust
 // twin: ocw_assets::hair::FLOW_SPAN).
 const HAIR_FLOW_SPAN: f32 = 0.5;
+// The hair pieces carry their thinning rank (4N Q36) in uv_b.y as this +
+// the rank (-1 ... 0 the receding front, 0 ... 1 the crown; Rust twin:
+// gear::HAIR_RANK_BASE, ocw_assets::hair::kept); look.second.xy says how
+// far the look's hairline thins them (receding, crown).
+const HAIR_RANK_BASE: f32 = 8.0;
 
 // Bare carbon's share of the ambient light (Rust: gear::CARBON_AMBIENT):
 // the warm ambient's specular on the dark base made it read grey-brown.
@@ -599,7 +604,14 @@ fn fragment(
     let hair_flow = kind == KIND_HAIR && vc.a < 0.995;
     if kind == KIND_HAIR {
         let close = 1.0 - smoothstep(0.0006, 0.0025, px);
-        let dens = clamp(vc.r, 0.0, 1.0);
+        var dens = clamp(vc.r, 0.0, 1.0);
+        // The hairline with age (4N Q36): the rank thins the density, so
+        // the receded hairline and the crown's whorl thin into the skin as
+        // the natural hairline does.
+        if hair_flow && in.uv_b.y > HAIR_RANK_BASE - 1.5 {
+            let rank = clamp(in.uv_b.y - HAIR_RANK_BASE, -1.0, 1.0);
+            dens = dens * (1.0 - look.second.x * max(-rank, 0.0)) * (1.0 - look.second.y * max(rank, 0.0));
+        }
         let dots = noise3(p * 1400.0) * 0.9;
         var cover = mix(dens, smoothstep(dots, dots + 0.4, dens * 1.3), close);
         if hair_flow {
