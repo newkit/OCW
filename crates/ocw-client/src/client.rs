@@ -2244,7 +2244,13 @@ impl ClientCore {
                     fr.locked = Some((j, at, chosen));
                 }
                 if used {
+                    // Used up here and on the server at its own lock
+                    // point: nothing to take back. (After a short dead
+                    // end's U-turn the next junction is this one again;
+                    // a "no choice" for it would reach the server before
+                    // its lock and undo the choice.)
                     fr.choice = None;
+                    fr.turn_sent = None;
                 }
             }
             if own.needs_trim(d) {
