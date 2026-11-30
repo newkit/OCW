@@ -45,24 +45,26 @@ A use case is **covered** when its whole chain is checked at a layer that runs o
 
 ## Multiplayer visibility parity (own view vs. another rider's view of me)
 
+Since v7.76 (spec 11.4.3 T1) every row is checked by the parity table in `crates/ocw-client/src/client/tests/parity_tests.rs` – one test per attribute, and `every_per_rider_wire_field_has_a_parity_row` fails when `RiderUpdate`, `RiderBuild` or `RiderLook` gets a field without a row – and the avatars by `crates/ocw-render/tests/remote_parity.rs` (T1 b). Power (`parity_power`) is a row too.
+
 | Per-rider attribute (wire field) | Own rider | Seen by others | Status | Gap |
 |---|---|---|---|---|
-| Position, speed, heading (`RiderUpdate` 2 – 10) | L2 | L2m (`stamped_snapshots_make_the_others_smoother`), L5 | covered | smoothness under loss: 11.4.2 S2/S3 |
-| Bike model and parts (`RiderBuild.parts`) | L2 | L2m `other_riders_parts_reach_the_view` | covered at L2m | not at L3: the avatar built from it |
-| Character, kit, kit design (`RiderBuild.look`) | L2 | L2m `other_riders_character_and_kit_reach_the_view`, `…_kit_design_reaches_the_view` | covered at L2m | each look field has its own round-trip test – no test that **every** field of `ocw_core::RiderLook` survives the wire (T5) |
-| Hairline, eye colour, face shape | L1 | L1 round trips only | partly | as above (T5) |
-| **Bike lights** (computed per avatar from parts and the sky) | L3 `the_light_set_is_an_upgrade_of_the_default_lamps` | **none** | **not covered** | the 2026-11-30 bug: the others' lamps were never shown. Every check ran on the own rider only (T1) |
-| Crash / down state (`CrashState`) | L2 | L2m server side only | partly | the remote avatar's pose (T1) |
-| Damage (`DamageState`) | L2 | none in the view | partly | (T1) |
-| Off-road pose (`OffRoadPose`) | L2 | none | not covered | (T1) |
-| Restarts count (`restarts`) | L2 | L2m `a_restart_on_a_server_goes_to_the_start_and_the_others_see_a_teleport` | covered | – |
-| Unicorn (`GodPose`) | L2 | L2m | covered | – |
+| Position, speed, heading (`RiderUpdate` 2 – 10) | L2 | L2m `parity_position_speed_heading` (T1), `stamped_snapshots_make_the_others_smoother`, L5 | covered | smoothness under loss: 11.4.2 S2/S3 |
+| Bike model and parts (`RiderBuild.parts`, the build effect) | L2 | L2m `parity_bike_and_parts` (T1), `other_riders_parts_reach_the_view`; L3 `a_remote_avatar_gets_the_same_lamps_and_parts_as_the_own_one` (T1 b) | covered | – |
+| Character, kit, kit design (`RiderBuild.look`) | L2 | L2m `parity_look_character_kit` (T1: 40 random looks, a late joiner), `other_riders_character_and_kit_reach_the_view`, `…_kit_design_reaches_the_view` | covered | – (every field: T5) |
+| Hairline, eye colour, face shape (every `RiderLook` field) | L1 | L1 `every_look_survives_the_wire` (T5: 1,000 random looks, exhaustive destructuring), L2m `parity_look_character_kit` | covered | – |
+| **Bike lights** (computed per avatar from parts and the sky) | L3 `the_light_set_is_an_upgrade_of_the_default_lamps` | L2m `parity_lights` (T1); L3 `a_remote_avatar_gets_the_same_lamps_and_parts_as_the_own_one`, `the_own_avatar_rebuilt_keeps_its_lamps` (T1 b) | covered | the 2026-11-30 bug's cause (lamps built once per avatar; changed anchors keep the old ones): `lamps_follow_late_or_changed_anchors_on_the_same_avatar` fails on main, ignored until the bike-light fix lands |
+| Crash / down state (`CrashState`) | L2 | L2m `parity_crash_and_down` (T1) | covered at L2m | the ragdoll drawn on the other screen (L3) |
+| Damage (`DamageState`) | L2 | L2m `parity_damage` (T1: the same marks) | covered at L2m | the marks drawn (`damage_look.rs`, L3) |
+| Off-road pose (`OffRoadPose`) | L2 | L2m `parity_off_road_pose` (T1), `others_see_the_rider_on_the_terrain` | covered | – |
+| Restarts count (`restarts`) | L2 | L2m `parity_restart` (T1), `a_restart_on_a_server_goes_to_the_start_and_the_others_see_a_teleport` | covered | – |
+| Unicorn (`GodPose`) | L2 | L2m `parity_unicorn` (T1), `god_mode_flies_others_see_the_unicorn_…` | covered | – |
 | Photographer / drone | L2 | L2m | covered | – |
-| Status signs: menu, VR, voice, muted (`RiderStatus`) | L2 | L2m `status_signs_reach_the_others_per_viewer` | covered | the sign drawn (L3) |
+| Status signs: menu, VR, voice, muted (`RiderStatus`) | L2 | L2m `parity_status_signs` (T1), `status_signs_reach_the_others_per_viewer` | covered | the sign drawn (L3) |
 | Voice speaking indicator (lips, HUD) | L3 `the_lips_move_while_heard_speaking` | L3 (same test) | partly | from LiveKit's speaking event to the other's avatar: on demand only (`test-web-voice-hud.py`) |
-| Echo rider (only its owner sees it) | L2 `echo_rider_appears_beside_on_request` | server `the_echo_rider_follows_a_restart_…` | partly | a second client that must **not** see it (7.49 was this bug) (T1) |
-| Hearts | L2 `hearts_come_from_the_server_and_not_from_virtual_power` | none | partly | (T1) |
-| Display name | L2 | L5 bot names | partly | (T1) |
+| Echo rider (only its owner sees it) | L2 `echo_rider_appears_beside_on_request` | L2m `parity_echo_only_for_its_owner` (T1: B sees none, not even on its wire), server `the_echo_rider_follows_a_restart_…` | covered | – |
+| Hearts | L2 `hearts_come_from_the_server_and_not_from_virtual_power` | L2m `parity_hearts` (T1: the same number on B's wire; no view draws another rider's hearts) | covered | – |
+| Display name | L2 | L2m `parity_name` (T1), L5 bot names | covered | – |
 
 ## Input → effect (keys, gamepad, touch, console)
 

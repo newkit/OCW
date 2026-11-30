@@ -15,8 +15,20 @@ ocw-sky.workspace = true
 ocw-weather.workspace = true
 prost.workspace = true
 thiserror.workspace = true
+# The compiled schema's field lists (feature `testkit`, spec 11.4.3 T1 /
+# T5): the tests' check that every per-rider wire field has a parity row.
+prost-types = { workspace = true, optional = true }
+
+[features]
+# `ocw_protocol::testkit`: the message field lists of the compiled schema
+# and a seeded random look, for tests only (not in the apps' builds).
+testkit = ["dep:prost-types"]
+
+[dev-dependencies]
+prost-types.workspace = true
 
 [build-dependencies]
+prost.workspace = true
 prost-build.workspace = true
 protox.workspace = true
 

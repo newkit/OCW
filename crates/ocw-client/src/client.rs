@@ -3885,6 +3885,7 @@ mod tests {
     use super::*;
 
     mod off_road_tests;
+    mod parity_tests;
     mod traffic_tests;
 
     fn route() -> Route {

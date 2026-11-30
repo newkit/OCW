@@ -15,6 +15,8 @@ pub mod join;
 pub mod live_air;
 pub mod live_road;
 pub mod photo;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 pub mod traffic;
 pub mod vehicles;
 pub use photo::{photo_from_wire, photo_message, photo_to_wire};
@@ -92,42 +94,88 @@ impl From<v1::RiderProfile> for ocw_core::RiderProfile {
 
 /// The full look with the character and the kit design (Hello,
 /// BikeChange, RiderBuild).
+///
+/// Wire completeness (spec 11.4.3 T5): the look, the character and the
+/// kit design are destructured without `..` and the wire look is built
+/// without `..`, so a new field on either side does not compile until it
+/// is mapped here (and in [`character`] / [`kit_design`] for the way
+/// back; the property test `every_look_survives_the_wire` checks that).
 impl From<ocw_core::RiderLook> for v1::RiderLook {
     fn from(l: ocw_core::RiderLook) -> Self {
-        let c = l.character.validated();
-        let d = l.design.validated();
+        let ocw_core::RiderLook {
+            frame,
+            jersey,
+            helmet,
+            pattern,
+            character,
+            design,
+        } = l;
+        let c = character.validated();
+        let ocw_core::Character {
+            height_cm,
+            base,
+            shape,
+            age,
+            skin,
+            face,
+            hair,
+            hair_colour,
+            greying,
+            moustache,
+            beard,
+            facial_hair_colour,
+            glasses,
+            eyes,
+            hairline,
+        } = c;
+        let ocw_core::KitDesign {
+            second,
+            third,
+            number,
+            helmet_pattern,
+            shorts,
+            socks,
+            shoes,
+            gloves,
+            helmet_finish,
+            shoe_finish,
+        } = design.validated();
         Self {
-            height_cm: Some(u32::from(c.height_cm)),
+            // The snapshots' part (`snapshot_look`).
+            frame_rgb: frame.0,
+            jersey_rgb: jersey.0,
+            helmet_rgb: helmet.0,
+            kit_pattern: pattern.wire(),
+            height_cm: Some(u32::from(height_cm)),
             // For older apps: the nearest W4 build and face (spec §14
             // Phase 4, 4N N12).
-            body_build: Some(c.shape.nearest_build().wire()),
-            skin: Some(u32::from(ocw_core::character::skin_to_legacy(c.skin))),
-            skin_tone: Some(u32::from(c.skin)),
+            body_build: Some(shape.nearest_build().wire()),
+            skin: Some(u32::from(ocw_core::character::skin_to_legacy(skin))),
+            skin_tone: Some(u32::from(skin)),
             face: Some(u32::from(c.legacy_face())),
-            hair: Some(u32::from(c.hair)),
-            hair_rgb: Some(c.hair_colour.0),
-            glasses: Some(u32::from(c.glasses)),
-            eye_colour: (c.eyes != 0).then_some(u32::from(c.eyes)),
-            face_shape: (c.face != 0).then_some(u32::from(c.face)),
-            hairline: c.hairline.map(ocw_core::Hairline::wire),
-            body_type: Some(c.base.wire()),
-            appearance_age: Some(c.age.wire()),
-            moustache: Some(u32::from(c.moustache)),
-            beard: Some(u32::from(c.beard)),
-            facial_hair_rgb: c.facial_hair_colour.map(|c| c.0),
-            greying: (!c.greying).then_some(false),
-            body_shape: Some(c.shape.wire()),
-            kit_second_rgb: d.second.map(|c| c.0),
-            kit_third_rgb: d.third.map(|c| c.0),
-            race_number: (d.number > 0).then_some(u32::from(d.number)),
-            helmet_pattern: d.helmet_pattern.then_some(true),
-            shorts_rgb: d.shorts.map(|c| c.0),
-            socks_rgb: d.socks.map(|c| c.0),
-            shoes_rgb: d.shoes.map(|c| c.0),
-            gloves_rgb: d.gloves.map(|c| c.0),
-            helmet_finish: Some(d.helmet_finish.wire()),
-            shoe_finish: Some(d.shoe_finish.wire()),
-            ..snapshot_look(&l)
+            hair: Some(u32::from(hair)),
+            hair_rgb: Some(hair_colour.0),
+            glasses: Some(u32::from(glasses)),
+            eye_colour: (eyes != 0).then_some(u32::from(eyes)),
+            face_shape: (face != 0).then_some(u32::from(face)),
+            hairline: hairline.map(ocw_core::Hairline::wire),
+            body_type: Some(base.wire()),
+            appearance_age: Some(age.wire()),
+            moustache: Some(u32::from(moustache)),
+            beard: Some(u32::from(beard)),
+            facial_hair_rgb: facial_hair_colour.map(|c| c.0),
+            greying: (!greying).then_some(false),
+            body_shape: Some(shape.wire()),
+            kit_second_rgb: second.map(|c| c.0),
+            kit_third_rgb: third.map(|c| c.0),
+            race_number: (number > 0).then_some(u32::from(number)),
+            helmet_pattern: helmet_pattern.then_some(true),
+            shorts_rgb: shorts.map(|c| c.0),
+            socks_rgb: socks.map(|c| c.0),
+            shoes_rgb: shoes.map(|c| c.0),
+            gloves_rgb: gloves.map(|c| c.0),
+            helmet_finish: Some(helmet_finish.wire()),
+            shoe_finish: Some(shoe_finish.wire()),
         }
     }
 }
@@ -243,11 +291,50 @@ pub fn kit_design(l: &v1::RiderLook) -> ocw_core::KitDesign {
 /// 24-bit sRGB, unknown patterns are plain.
 impl From<&v1::RiderLook> for ocw_core::RiderLook {
     fn from(l: &v1::RiderLook) -> Self {
+        // Wire completeness (spec 11.4.3 T5): every field of the wire
+        // look is named here, so a new one does not compile until it is
+        // read – here, in `character` or in `kit_design`.
+        let v1::RiderLook {
+            frame_rgb,
+            jersey_rgb,
+            helmet_rgb,
+            kit_pattern,
+            // Read by `character`:
+            height_cm: _,
+            body_build: _,
+            skin: _,
+            face: _,
+            hair: _,
+            hair_rgb: _,
+            glasses: _,
+            body_type: _,
+            appearance_age: _,
+            moustache: _,
+            beard: _,
+            facial_hair_rgb: _,
+            greying: _,
+            eye_colour: _,
+            body_shape: _,
+            skin_tone: _,
+            face_shape: _,
+            hairline: _,
+            // Read by `kit_design`:
+            kit_second_rgb: _,
+            kit_third_rgb: _,
+            race_number: _,
+            helmet_pattern: _,
+            shorts_rgb: _,
+            socks_rgb: _,
+            shoes_rgb: _,
+            gloves_rgb: _,
+            helmet_finish: _,
+            shoe_finish: _,
+        } = l;
         Self {
-            frame: ocw_core::Rgb::from_wire(l.frame_rgb),
-            jersey: ocw_core::Rgb::from_wire(l.jersey_rgb),
-            helmet: ocw_core::Rgb::from_wire(l.helmet_rgb),
-            pattern: ocw_core::KitPattern::from_wire(l.kit_pattern),
+            frame: ocw_core::Rgb::from_wire(*frame_rgb),
+            jersey: ocw_core::Rgb::from_wire(*jersey_rgb),
+            helmet: ocw_core::Rgb::from_wire(*helmet_rgb),
+            pattern: ocw_core::KitPattern::from_wire(*kit_pattern),
             character: character(l),
             design: kit_design(l),
         }
@@ -1401,6 +1488,9 @@ pub fn clock_change(r: &v1::ClockRequest) -> Option<ocw_sky::ClockChange> {
         Change::Paused(p) => K::Paused(*p),
     })
 }
+
+#[cfg(test)]
+mod wire_tests;
 
 #[cfg(test)]
 mod tests {
