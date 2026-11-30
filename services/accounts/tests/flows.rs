@@ -33,6 +33,13 @@ fn real_now() -> i64 {
 }
 
 fn env_with(tune: impl FnOnce(&mut Config)) -> Env {
+    env_at("", tune)
+}
+
+/// The backend with its issuer at `prefix` on the host (the deploy server:
+/// `https://ocw.newk.it:44433/id`, Caddy's `handle_path /id/*` strips the
+/// prefix before the service sees the request; `nest` does the same here).
+fn env_at(prefix: &'static str, tune: impl FnOnce(&mut Config)) -> Env {
     let rt = tokio::runtime::Runtime::new().unwrap();
     // The backend's clock starts at a day's first hour (Strava's 15-minute
     // and daily windows are stable through a test); the fakes run on the
@@ -43,7 +50,7 @@ fn env_with(tune: impl FnOnce(&mut Config)) -> Env {
         let google = FakeGoogle::start().await.unwrap();
         let strava = FakeStrava::start().await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let issuer = format!("http://{}{prefix}", listener.local_addr().unwrap());
         let mut cfg = Config::dev(&issuer);
         cfg.google = Some(google.config());
         cfg.strava = Some(strava.config());
@@ -61,7 +68,18 @@ fn env_with(tune: impl FnOnce(&mut Config)) -> Env {
             AuthService::with_clock(cfg, Arc::new(move || c.load(Ordering::SeqCst))).unwrap(),
         );
         let s = svc.clone();
-        tokio::spawn(async move { ocw_accounts::serve(s, listener).await });
+        if prefix.is_empty() {
+            tokio::spawn(async move { ocw_accounts::serve(s, listener).await });
+        } else {
+            let app = axum::Router::new().nest(prefix, ocw_accounts::router(s));
+            tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await
+            });
+        }
         (svc, issuer, google, strava)
     });
     Env {
@@ -218,6 +236,157 @@ fn discovery_is_oidc_shaped() {
     assert_eq!(d.code_challenge_methods_supported, ["S256"]);
     assert_eq!(d.ocw_providers, [Provider::Google, Provider::Strava]);
     assert!(d.authorization_response_iss_parameter_supported);
+}
+
+/// The deploy server's issuer has a path, `https://ocw.newk.it:44433/id`
+/// (spec 9.2 H2, Q1 (a)): discovery names every endpoint under it, and
+/// every URL the service builds – the provider choice, the callbacks at
+/// the providers, the device pages and their forms – stays under it, so
+/// sign-ins work through the prefix with no other change.
+#[test]
+fn every_url_derives_from_an_issuer_with_a_path() {
+    let e = env_at("/id", |_| {});
+    assert!(e.issuer.ends_with("/id"));
+    let (s, b) = get(&e.url("/.well-known/openid-configuration"), None);
+    assert_eq!(s, 200, "{b}");
+    let d: Discovery = serde_json::from_str(&b).unwrap();
+    assert_eq!(d.issuer, e.issuer);
+    let under = format!("{}/", e.issuer);
+    for (name, url) in [
+        ("authorization", &d.authorization_endpoint),
+        ("token", &d.token_endpoint),
+        ("jwks", &d.jwks_uri),
+        ("userinfo", &d.userinfo_endpoint),
+        ("revocation", &d.revocation_endpoint),
+        ("device", &d.device_authorization_endpoint),
+        ("account", d.ocw_account_endpoint.as_ref().unwrap()),
+    ] {
+        assert!(url.starts_with(&under), "{name}: {url}");
+    }
+    // Only the prefixed paths exist (Caddy sends only /id/* here).
+    let root = e.issuer.trim_end_matches("/id");
+    assert_eq!(get(&format!("{root}/jwks"), None).0, 404);
+    assert_eq!(get(&d.jwks_uri, None).0, 200);
+    // A whole Google sign-in through the prefix; the token's issuer is it.
+    let s = e.sign_in(Provider::Google);
+    let claims = e.verifier().verify(&s.access_token, e.now()).unwrap();
+    assert_eq!(claims.iss, e.issuer);
+    assert_eq!(e.userinfo(&s).sub, s.account_id);
+    // The callback registered at Google is under the issuer.
+    assert!(
+        e.browser
+            .visited
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u.starts_with(&format!("{}/callback/google?", e.issuer))),
+        "{:?}",
+        e.browser.visited.lock().unwrap()
+    );
+    // The choice page links under the issuer.
+    let p = e.pending(None);
+    let page = e
+        .browser
+        .open(&p.authorize_url(&e.url("/authorize"), CLIENT_DESKTOP))
+        .unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body
+            .contains(&format!("href=\"{}/authorize?", e.issuer)),
+        "{}",
+        page.body
+    );
+    // The device flow: its URL, the pages' forms, the confirmation.
+    let (st, b) = post(
+        &e.url("/device_authorization"),
+        &client::device_start_form(CLIENT_KIOSK),
+        None,
+    );
+    assert_eq!(st, 200, "{b}");
+    let dev: DeviceAuthorization = serde_json::from_str(&b).unwrap();
+    assert_eq!(dev.verification_uri, e.url("/device"));
+    let enter = e.browser.open(&dev.verification_uri).unwrap();
+    assert!(
+        enter
+            .body
+            .contains(&format!("action=\"{}/device\"", e.issuer)),
+        "{}",
+        enter.body
+    );
+    let page = e
+        .browser
+        .open(&format!(
+            "{}?user_code={}",
+            dev.verification_uri, dev.user_code
+        ))
+        .unwrap();
+    assert!(
+        page.body
+            .contains(&format!("action=\"{}/device/confirm\"", e.issuer)),
+        "{}",
+        page.body
+    );
+    let csrf = TestBrowser::field(&page.body, "csrf").unwrap();
+    let done = e
+        .browser
+        .submit(
+            &e.url("/device/confirm"),
+            &[
+                ("csrf", &csrf),
+                ("user_code", &dev.user_code),
+                ("action", "deny"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(done.status, 200, "{}", done.body);
+    assert!(done.body.contains("Cancelled"));
+}
+
+/// Providers still on placeholders (the deploy server before the user
+/// registers the Google client and the Strava app; spec 9.2 H2): the
+/// service runs, names them as not available, offers no link and refuses
+/// a sign-in with them; discovery leaves them out.
+#[test]
+fn providers_on_placeholders_are_not_available() {
+    let e = env_with(|c| {
+        c.google.as_mut().unwrap().client_id = "CHANGE-ME.apps.googleusercontent.com".into();
+        let s = c.strava.as_mut().unwrap();
+        s.client_secret = String::new();
+        s.client_secret_env = Some("OCW_TEST_NO_SUCH_STRAVA_SECRET".into());
+    });
+    assert_eq!(
+        e.svc.unavailable_providers(),
+        [Provider::Google, Provider::Strava]
+    );
+    let (_, b) = get(&e.url("/.well-known/openid-configuration"), None);
+    let d: Discovery = serde_json::from_str(&b).unwrap();
+    assert!(d.ocw_providers.is_empty(), "{:?}", d.ocw_providers);
+    let p = e.pending(None);
+    let page = e
+        .browser
+        .open(&p.authorize_url(&e.url("/authorize"), CLIENT_DESKTOP))
+        .unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("Google – not available yet"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("Strava – not available yet"));
+    assert!(!page.body.contains("provider=google"));
+    // Asked for directly: back to the app with an error, never Google.
+    let p = e.pending(Some(Provider::Google));
+    let redirect = e.browse(&p, CLIENT_DESKTOP);
+    assert!(redirect.contains("error=invalid_request"), "{redirect}");
+    assert!(
+        !e.browser
+            .visited
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u.starts_with(&e.google.base)),
+        "Google was contacted"
+    );
 }
 
 #[test]

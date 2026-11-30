@@ -15,9 +15,21 @@
 # `socket` runs it with ssh.socket instead of ssh.service (the port as the
 # socket's ListenStream). Also `caddy validate` of the Caddyfile with the
 # upstream caddy image. Needs podman and network (Debian mirrors, images).
+#
+# `accounts [BIN]` (spec 9.2 H2): the bootstrap (without the SSH and
+# firewall steps), then accounts-setup: plan, apply, PostgreSQL on its
+# socket only (no TCP port), peer authentication only (the service user
+# gets in without a password, others not), the migrations from empty
+# (with BIN – an ocw-server built here – the real service runs them at its
+# start under its hardened unit and answers its discovery with the /id
+# issuer; without it psql applies the same files), made-up rows, the
+# backup refused without an age key, then with a test key: backup ->
+# decrypt -> restore -> the same rows, the restore test, apply again
+# changes nothing.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-service}
+if [ "$mode" = accounts ]; then exec deploy/server/test-container-accounts.sh "${2:-}"; fi
 work=$(mktemp -d "${TMPDIR:-/var/tmp}/ocw-deploy-ct.XXXXXX")
 name=ocw-deploy-test-$mode-$$
 cleanup() { podman rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$work"; }

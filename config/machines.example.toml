@@ -254,4 +254,23 @@ build_machine = "marge"
 # writes SPF, DKIM and DMARC there through the API with the keys of
 # config/secrets.toml [netcup]). Default: mail_domain's last two labels.
 # dns_zone = "example.org"
+# The accounts service (spec 9.2 H2): "on" sets it up with
+# `scripts/deploy-server.sh accounts-setup MACHINE` – PostgreSQL 17 on its Unix
+# socket only (peer authentication, no password), the ocw-accounts unit at
+# https://GAME_DOMAIN[:public_https_port]/id (Caddy's /id route), its daily
+# encrypted backup. "off" or "on". Default "off".
+# accounts = "on"
+# The Google OAuth client id (Google Cloud Console, type "Web application",
+# redirect URI https://GAME_DOMAIN[:PORT]/id/callback/google); not a secret –
+# its secret goes in by `set-secret MACHINE OCW_GOOGLE_CLIENT_SECRET`. Default:
+# none (Google shows as "not available yet").
+# google_client_id = "123456789012-made-up-placeholder.apps.googleusercontent.com"
+# The Strava API application's client id (its number; callback domain
+# GAME_DOMAIN); its secret by `set-secret MACHINE OCW_STRAVA_CLIENT_SECRET`.
+# Default: none (Strava shows as "not available yet").
+# strava_client_id = "12345"
+# The age public key the accounts' daily database backup is encrypted to
+# (`age-keygen`; the private key stays with you, offline). Default: none –
+# the backup job refuses to run until it is set (then run accounts-setup).
+# backup_age_recipient = "age1qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8gf2tvdw0s3jn54khce"
 notes = "Deploy server: never builds or tests (deploy/server/README.md)."

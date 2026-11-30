@@ -156,6 +156,7 @@ impl FakeGoogle {
         GoogleConfig {
             client_id: self.state.client_id.clone(),
             client_secret: self.state.client_secret.clone(),
+            client_secret_env: None,
             issuer: self.base.clone(),
         }
     }
@@ -385,6 +386,7 @@ impl FakeStrava {
         StravaConfig {
             client_id: self.state.client_id.clone(),
             client_secret: self.state.client_secret.clone(),
+            client_secret_env: None,
             authorize_url: format!("{}/oauth/authorize", self.base),
             token_url: format!("{}/oauth/token", self.base),
             ask_upload: true,

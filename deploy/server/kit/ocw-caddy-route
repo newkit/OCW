@@ -1,0 +1,37 @@
+#!/bin/sh
+# The accounts service's Caddy route in a Caddyfile (spec 9.2 H2), used by
+# accounts-setup.sh: prints CADDYFILE with ROUTE (the rendered lines of
+# deploy_server.accounts_route) as the first lines of DOMAIN's site block –
+# after its opening line and its `import ocw_tls` – and an older copy of the
+# route (its two comment lines and its `handle_path /id/* { … }` block)
+# removed. Nothing else of the file changes, whoever rendered it (the
+# bootstrap, the home page), so the result equals what the kit renders with
+# accounts = "on"; run again it changes nothing.
+#
+#   ocw-caddy-route CADDYFILE ROUTE DOMAIN > NEW
+set -eu
+file=${1:?usage: ocw-caddy-route CADDYFILE ROUTE DOMAIN}
+route=${2:?usage: ocw-caddy-route CADDYFILE ROUTE DOMAIN}
+domain=${3:?usage: ocw-caddy-route CADDYFILE ROUTE DOMAIN}
+awk -v domain="$domain" -v routefile="$route" '
+  BEGIN {
+    n = 0
+    while ((getline l < routefile) > 0) { r[++n] = l }
+    close(routefile)
+    h1 = domain " {"; h2 = "https://" domain ":443 {"
+    site = 0; pending = 0; skip = 0; found = 0
+  }
+  function emit() { for (i = 1; i <= n; i++) print r[i]; pending = 0; found = 1 }
+  # An older copy of the route: its comments and its block.
+  /^\t# Accounts \(spec 9\.2 H2\)/ { cskip = 1; next }
+  cskip && /^\t# / { next }
+  { cskip = 0 }
+  /^\thandle_path \/id\/\* \{$/ { skip = 1; next }
+  skip { if ($0 == "\t}") skip = 0; next }
+  {
+    if (pending && $0 != "\timport ocw_tls") emit()
+    print
+    if (!found && ($0 == h1 || $0 == h2)) pending = 1
+  }
+  END { if (pending) emit(); if (!found) { print "ocw-caddy-route: no site block for " domain > "/dev/stderr"; exit 1 } }
+' "$file"
