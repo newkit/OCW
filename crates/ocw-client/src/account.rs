@@ -4,12 +4,12 @@
 //! text and status line. Anonymous riding stays (Phase 10 Q5): signing in
 //! is optional.
 
-use ocw_auth::Provider;
+pub use ocw_auth::Provider;
 
 use crate::menu::pages::{Activate, Page, Row};
 
-/// The page's explanation.
-pub const NOTE: &str = "Sign in with Google or Strava to keep your account across devices; you can always ride without one. OCW keeps only your name and the provider's account id.";
+/// The page's explanation after "Sign in with <the providers shown>".
+const NOTE_TAIL: &str = " to keep your account across devices; you can always ride without one. OCW keeps only your name and the provider's account id.";
 
 /// Where a sign-in stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,6 +57,18 @@ impl AccountInfo {
             .into_iter()
             .filter(|p| self.providers.as_ref().is_none_or(|ps| ps.contains(p)))
             .collect()
+    }
+
+    /// The page's explanation, naming only the providers the page shows
+    /// (the public server: Google; Strava is postponed, spec 9.2 H3).
+    pub fn note(&self) -> String {
+        let names: Vec<_> = self.offered().into_iter().map(Provider::name).collect();
+        let with = match names.as_slice() {
+            [] => String::new(),
+            [one] => format!(" with {one}"),
+            [rest @ .., last] => format!(" with {} or {last}", rest.join(", ")),
+        };
+        format!("Sign in{with}{NOTE_TAIL}")
     }
 
     pub fn signed_in(&self) -> bool {
@@ -318,6 +330,28 @@ mod tests {
             ]
         );
         assert_eq!(both.status(), "Signed in as Ada Rider (Google, Strava)");
+    }
+
+    /// The note names only the providers shown: the public server offers
+    /// Google, so no "Strava" in the text (spec 9.2 H3).
+    #[test]
+    fn the_note_names_only_the_providers_shown() {
+        let mut i = info(AccountState::SignedOut);
+        i.providers = Some(vec![Provider::Google, Provider::Password]);
+        assert!(
+            i.note().starts_with("Sign in with Google to keep"),
+            "{}",
+            i.note()
+        );
+        assert!(!i.note().contains("Strava"));
+        i.providers = None;
+        assert!(
+            i.note()
+                .starts_with("Sign in with Google or Strava to keep")
+        );
+        i.providers = Some(vec![]);
+        assert!(i.note().starts_with("Sign in to keep"));
+        assert!(i.note().is_ascii());
     }
 
     #[test]

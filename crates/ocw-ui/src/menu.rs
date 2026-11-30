@@ -759,12 +759,14 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             .iter()
             .map(|&s| s.to_owned())
             .chain(page_text(world, page))
-            // The device flow's code and URL, the last sign-in message.
+            // The note naming the providers shown, the device flow's code
+            // and URL, the last sign-in message.
             .chain(match page {
-                Page::Sub(sub::Page::Account) => world
-                    .get_resource::<AccountMenu>()
-                    .map(|a| a.text())
-                    .unwrap_or_default(),
+                Page::Sub(sub::Page::Account) => {
+                    let empty = AccountMenu::default();
+                    let a = world.get_resource::<AccountMenu>().unwrap_or(&empty);
+                    std::iter::once(a.note()).chain(a.text()).collect()
+                }
                 _ => Vec::new(),
             })
             .chain(history_text)
@@ -1125,6 +1127,54 @@ mod tests {
         assert_eq!(v.title, "Workshop");
         assert!(v.text[0].contains("log in"), "{:?}", v.text);
         assert_eq!(v.items, ["Back"]);
+    }
+
+    /// Settings → Account's note names only the providers the page shows:
+    /// the public server offers Google (and e-mail), so no "Strava" in the
+    /// text the rider reads (spec 9.2 H3), in both apps.
+    #[test]
+    fn the_account_page_note_names_only_the_providers_shown() {
+        use ocw_client::account::Provider;
+        for platform in [Platform::Desktop, Platform::Browser] {
+            let mut app = app(platform);
+            app.world_mut().resource_mut::<AccountMenu>().0 = ocw_client::account::AccountInfo {
+                issuer: Some("https://accounts.example.org/id".into()),
+                providers: Some(vec![Provider::Google, Provider::Password]),
+                ..Default::default()
+            };
+            // Find the Account page from the top (at most three clicks).
+            let mut found = None;
+            'search: for a in 0..12 {
+                for b in 0..12 {
+                    for c in 0..12 {
+                        for path in [&[a][..], &[a, b], &[a, b, c]] {
+                            let mut m = Menu::for_platform(platform);
+                            m.apply(Action::Open);
+                            for &i in path {
+                                m.apply(Action::Click(i));
+                            }
+                            if m.page() == Some(Page::Sub(sub::Page::Account)) {
+                                found = Some(m);
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+            let m = found.expect("the Account page");
+            let v = view_of(app.world(), &m);
+            assert!(
+                v.text[0].starts_with("Sign in with Google to keep"),
+                "{platform:?}: {:?}",
+                v.text
+            );
+            assert!(v.text.iter().all(|t| !t.contains("Strava")), "{:?}", v.text);
+            assert!(
+                v.items.iter().all(|t| !t.contains("Strava")),
+                "{:?}",
+                v.items
+            );
+        }
     }
 
     /// The browser's own pages fit a 16:9 window with their text, like

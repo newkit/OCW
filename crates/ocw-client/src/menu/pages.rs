@@ -674,7 +674,8 @@ impl Page {
             Self::Workouts => &[
                 "Structured workouts in ERG mode: yours from the workouts folder (.toml, .erg, .mrc), then the examples. % FTP targets use the rider's FTP.",
             ],
-            Self::Account => &[crate::account::NOTE],
+            // The note names the server's providers: `AccountInfo::note`.
+            Self::Account => &[],
             Self::UnicornControls => &[
                 "Touch: sides steer, top faster, bottom slower. Touch mode: menu rows a finger high.",
             ],

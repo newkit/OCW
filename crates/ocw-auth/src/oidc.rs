@@ -212,12 +212,39 @@ pub struct LinkedProvider {
     pub upload: bool,
 }
 
+/// The linked providers this app knows, in order; unknown names skipped.
+fn known_linked<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LinkedProvider>, D::Error> {
+    #[derive(Deserialize)]
+    struct Raw {
+        provider: String,
+        name: String,
+        linked_at: i64,
+        #[serde(default)]
+        upload: bool,
+    }
+    let raw = Vec::<Raw>::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|r| {
+            Some(LinkedProvider {
+                provider: Provider::parse(&r.provider)?,
+                name: r.name,
+                linked_at: r.linked_at,
+                upload: r.upload,
+            })
+        })
+        .collect())
+}
+
 /// `userinfo` (OpenID Connect Core §5.3) with our claims.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserInfo {
     pub sub: String,
     pub name: String,
-    #[serde(default)]
+    /// Unknown provider names are skipped, never an error – like
+    /// discovery's `ocw_providers` (a newer server's sign-in method must
+    /// not break a released app's account page).
+    #[serde(default, deserialize_with = "known_linked")]
     pub providers: Vec<LinkedProvider>,
     /// Google's address, when Google is linked (Strava gives none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -260,6 +287,22 @@ mod tests {
                 .ocw_providers,
             [Provider::Google]
         );
+    }
+
+    #[test]
+    fn a_newer_servers_linked_providers_are_skipped_in_userinfo() {
+        // Released apps broke on "password" here (9.2 H3): an unknown
+        // provider in the account's list must be skipped, not an error.
+        let json = r#"{"sub":"acc-1","name":"Ada Rider","providers":[
+            {"provider":"google","name":"Ada Rider","linked_at":1},
+            {"provider":"passkey","name":"Ada's key","linked_at":2},
+            {"provider":"password","name":"ada@example.org","linked_at":3}]}"#;
+        let u: UserInfo = serde_json::from_str(json).unwrap();
+        let names: Vec<_> = u.providers.iter().map(|p| p.provider).collect();
+        assert_eq!(names, [Provider::Google, Provider::Password]);
+        // Our own output still reads back unchanged.
+        let back: UserInfo = serde_json::from_str(&serde_json::to_string(&u).unwrap()).unwrap();
+        assert_eq!(back, u);
     }
 
     #[test]
