@@ -1653,4 +1653,232 @@ mod tests {
         let s = state_json(app.world());
         assert!(s.contains("\"haptic_last_ms\": 20"), "{s}");
     }
+
+    /// A crossroads with 300 m arms: west (edge 0, towards the centre),
+    /// east (1), north (2, -z) and south (3, +z); the free ride starts on
+    /// the west arm 200 m before the centre, heading east.
+    fn crossroads() -> std::sync::Arc<ocw_world::RoadNetwork> {
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+        let vertices = vec![
+            [0.0, 0.0],
+            [300.0, 0.0],
+            [600.0, 0.0],
+            [300.0, -300.0],
+            [300.0, 300.0],
+        ];
+        let edges = [(0u32, 1u32), (1, 2), (1, 3), (1, 4)]
+            .iter()
+            .enumerate()
+            .map(|(k, &(a, b))| Edge {
+                id: EdgeId(700 + k as u64),
+                from: VertexId(a),
+                to: VertexId(b),
+                points: vec![vertices[a as usize], vertices[b as usize]],
+                class: RoadClass::Tertiary,
+                name: Some(format!("Test road {k}")),
+                width_m: 6.0,
+                bridge: false,
+                tunnel: false,
+                dead_end_m: None,
+                boundary: false,
+                oneway: Oneway::No,
+                osm_way: k as i64,
+                profile: Vec::new(),
+            })
+            .collect();
+        std::sync::Arc::new(ocw_world::RoadNetwork::new(RoadGraph {
+            edges,
+            vertices,
+            boundary_vertices: Default::default(),
+        }))
+    }
+
+    /// A free ride towards the crossroads on the in-memory server, at 50
+    /// frames a second with the trainer at 250 W, the exit choice sent
+    /// every frame as the apps' `send_steer` does.
+    struct Crossing {
+        client: ClientCore,
+        server: FrameServer,
+        t: f64,
+    }
+
+    impl Crossing {
+        fn new() -> Self {
+            let net = crossroads();
+            let client = ClientCore::free_ride(net.clone(), "Ada Rider", Default::default());
+            let mut server = FrameServer::new(
+                ocw_server::Course::FreeRide {
+                    net,
+                    start: ocw_sim::FreeRideStart {
+                        edge: 0,
+                        offset_m: 100.0,
+                        forward: true,
+                    },
+                },
+                0,
+                0.0,
+            );
+            server.send(&client.hello());
+            let mut c = Self {
+                client,
+                server,
+                t: 0.0,
+            };
+            c.ride(0.5);
+            assert!(c.client.rider_id().is_some(), "joined");
+            c
+        }
+
+        fn frame(&mut self) {
+            if (self.t * 4.0).fract() < 1e-6
+                && let Some(m) = self.client.on_device_event(ocw_devices::DeviceEvent::Power {
+                    watts: 250.0,
+                    cadence_rpm: Some(90.0),
+                    timestamp: Duration::from_secs_f64(self.t),
+                })
+            {
+                self.server.send(&m);
+            }
+            if let Some(m) = self.client.turn_message() {
+                self.server.send(&m);
+            }
+            self.server.advance(0.02);
+            for m in self.server.drain() {
+                let _ = self.client.on_server_message(&m, self.t);
+            }
+            self.client.predict_step();
+            self.t = ((self.t + 0.02) * 1000.0).round() / 1000.0;
+        }
+
+        fn ride(&mut self, s: f64) {
+            for _ in 0..(s * 50.0).round() as usize {
+                self.frame();
+            }
+        }
+
+        /// Rides until the junction's fan is shown.
+        fn to_the_fan(&mut self) -> ocw_render::JunctionView {
+            for _ in 0..(60 * 50) {
+                if let Some(j) = self.client.junction_view() {
+                    return j;
+                }
+                self.frame();
+            }
+            panic!("no junction ahead");
+        }
+
+        /// Rides through the junction: the heading (x, z) after it, on
+        /// the client and on the server.
+        fn through(&mut self) -> ([f64; 2], [f64; 2]) {
+            self.ride(40.0);
+            let own = self.client.rider_id().unwrap();
+            let d = self.client.state().distance;
+            let c = self.client.track().sample(d);
+            let sd = self.server.server().session().rider_state(own).unwrap().distance;
+            let s = self.server.server().session().track(own).sample(sd);
+            (
+                [c.direction[0], c.direction[1]],
+                [s.direction[0], s.direction[1]],
+            )
+        }
+    }
+
+    /// Bug of 2026-11-30 ("the junction choices did not have an effect"),
+    /// spec 2.2.1, 3.2.5: the exit keys and the gamepad's D-pad choose
+    /// the same exit through the shared `free_ride_keys` – Delete / Q and
+    /// D-pad left the left exit, Page Down / E and D-pad right the right
+    /// one – and the rider takes it, on the client and on the server.
+    #[test]
+    fn junction_keys_and_d_pad_choose_the_exit_the_rider_takes() {
+        let b = crate::bindings::ActiveBindings::default();
+        let cases: [(&str, Option<KeyCode>, Option<GamepadButton>, [f64; 2]); 6] = [
+            ("Delete", Some(KeyCode::Delete), None, [0.0, -1.0]),
+            ("Q", Some(KeyCode::KeyQ), None, [0.0, -1.0]),
+            ("D-pad left", None, Some(GamepadButton::DPadLeft), [0.0, -1.0]),
+            ("Page Down", Some(KeyCode::PageDown), None, [0.0, 1.0]),
+            ("E", Some(KeyCode::KeyE), None, [0.0, 1.0]),
+            ("D-pad right", None, Some(GamepadButton::DPadRight), [0.0, 1.0]),
+        ];
+        for (name, key, button, want) in cases {
+            let mut c = Crossing::new();
+            let fan = c.to_the_fan();
+            assert_eq!(fan.exits.len(), 3, "{fan:?}");
+            let mut keys = ButtonInput::<KeyCode>::default();
+            let mut pad = Gamepad::default();
+            if let Some(k) = key {
+                keys.press(k);
+            }
+            if let Some(p) = button {
+                pad.digital_mut().press(p);
+            }
+            let t = c.t;
+            let (msgs, said) =
+                crate::controls::free_ride_keys(&b, &keys, [&pad], &mut c.client, t);
+            assert!(msgs.is_empty(), "{name}: {msgs:?}");
+            assert_eq!(said.len(), 1, "{name}: {said:?}");
+            let j = c.client.junction_view().unwrap();
+            assert_eq!(
+                j.exits[j.selected].angle_deg.signum(),
+                want[1],
+                "{name}: {j:?}"
+            );
+            let (client, server) = c.through();
+            for (side, dir) in [("client", client), ("server", server)] {
+                assert!(
+                    dir[0].abs() < 0.05 && dir[1] * want[1] > 0.99,
+                    "{name}: {side} heads {dir:?}, wanted {want:?}"
+                );
+            }
+        }
+    }
+
+    /// The same with the touch fan (spec 2.2.1, 3.2.3): a tap on the left
+    /// / right arrow chooses that exit, and the rider takes it on both
+    /// sides.
+    #[test]
+    fn a_tap_on_the_fan_chooses_the_exit_the_rider_takes() {
+        fn write_junction(ride: Res<CrossingRide>, mut view: ResMut<RideView>) {
+            view.junction = ride.0.client.junction_view();
+        }
+        #[derive(Resource)]
+        struct CrossingRide(Crossing);
+        for (dx, want) in [(-60.0f32, -1.0f64), (60.0, 1.0)] {
+            let mut c = Crossing::new();
+            c.to_the_fan();
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                    20,
+                )))
+                .insert_resource(RideView::new(Route::test_loop()))
+                .insert_resource(CrossingRide(c))
+                .insert_resource(crate::RideAccess {
+                    client: |w| w.get_resource::<CrossingRide>().map(|r| &r.0.client),
+                    client_mut: |w| {
+                        w.get_resource_mut::<CrossingRide>()
+                            .map(|r| r.map_unchanged(|r| &mut r.0.client))
+                    },
+                    send: |w, bytes| {
+                        if let Some(mut r) = w.get_resource_mut::<CrossingRide>() {
+                            r.0.server.send(&bytes);
+                        }
+                    },
+                })
+                .add_systems(Update, write_junction.in_set(crate::RideViewSet))
+                .add_plugins((crate::settings::SettingsPlugin, TouchSteerPlugin));
+            app.update();
+            let g = ocw_render::junction::fan_geometry(Vec2::new(1280.0, 720.0), 1.0);
+            hold(&mut app, 1, g.pivot.x + dx, g.pivot.y - 2.0, 1);
+            let mut c = app.world_mut().remove_resource::<CrossingRide>().unwrap().0;
+            let j = c.client.junction_view().unwrap();
+            assert_eq!(j.exits[j.selected].angle_deg.signum(), want, "{dx}: {j:?}");
+            let (client, server) = c.through();
+            for (side, dir) in [("client", client), ("server", server)] {
+                assert!(
+                    dir[0].abs() < 0.05 && dir[1] * want > 0.99,
+                    "tap {dx}: {side} heads {dir:?}"
+                );
+            }
+        }
+    }
 }

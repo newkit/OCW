@@ -147,7 +147,9 @@ struct Rider {
     /// Free ride: the rider's own path, the exit chosen for the next
     /// junction, and when the last manual U-turn was.
     path: Option<RidePath>,
-    turn: Option<TurnChoice>,
+    /// The exits chosen for the junctions ahead, one per junction
+    /// ([`freeride::set_pending`]).
+    turns: Vec<TurnChoice>,
     last_turn_seq: u32,
     last_u_turn_s: Option<f64>,
     /// First path step changed since the last [`Session::take_path_changes`],
@@ -904,7 +906,7 @@ impl Session {
                 last_steer_seq: 0,
                 path_reset: path.is_some(),
                 path,
-                turn: None,
+                turns: Vec::new(),
                 last_turn_seq: 0,
                 last_u_turn_s: None,
                 path_changed: None,
@@ -1054,7 +1056,7 @@ impl Session {
             r.path_reset = true;
         }
         r.path_changed = None;
-        r.turn = None;
+        r.turns.clear();
         r.last_u_turn_s = None;
         r.off_road = None;
         r.crash = None;
@@ -1349,16 +1351,23 @@ impl Session {
         }
     }
 
-    /// Exit choice of a client rider for a junction (spec §6.5); `None` =
-    /// no choice (the default). Applied at the lock point; stale sequence
+    /// Exit choice of a client rider for `junction` (spec §6.5); `None` =
+    /// no choice (the default). Applied at that junction's lock point; a
+    /// choice for one junction leaves the others' alone; stale sequence
     /// numbers are ignored.
-    pub fn set_turn(&mut self, id: RiderId, seq: u32, choice: Option<TurnChoice>) -> bool {
+    pub fn set_turn(
+        &mut self,
+        id: RiderId,
+        seq: u32,
+        junction: ocw_world::graph::VertexId,
+        choice: Option<TurnChoice>,
+    ) -> bool {
         match self.riders.get_mut(&id) {
             Some(r)
                 if r.control == Control::Client && r.path.is_some() && seq > r.last_turn_seq =>
             {
                 r.last_turn_seq = seq;
-                r.turn = choice;
+                freeride::set_pending(&mut r.turns, junction, choice);
                 true
             }
             _ => false,
@@ -1421,7 +1430,7 @@ impl Session {
         let path = r.path.as_mut().ok_or("not riding a route")?;
         let i = path.rejoin_route(d, v)?;
         r.path_changed = Some(r.path_changed.map_or(i, |c| c.min(i)));
-        r.turn = None;
+        r.turns.clear();
         Ok(())
     }
 
@@ -1502,7 +1511,7 @@ impl Session {
         r.path = Some(path);
         r.path_reset = true;
         r.path_changed = None;
-        r.turn = None;
+        r.turns.clear();
         r.off_road = None;
         r.state.lateral_offset = join.lateral_m;
         r.state.heading = join.heading;
@@ -1822,21 +1831,17 @@ impl Session {
             }
             // Free ride: extend the path, lock the next junction's exit.
             if let Some(path) = &mut rider.path {
-                let (changed, used) = match rider.control {
+                let changed = match rider.control {
                     Control::Bot { .. } => {
                         let seed = (u64::from(id.0) << 40) ^ (d / 50.0) as u64;
-                        let changed = path.extend_at_speed(d, rider.state.speed, &mut |j| {
+                        path.extend_at_speed(d, rider.state.speed, &mut |j| {
                             freeride::bot_exit(j, splitmix(seed ^ u64::from(j.vertex.0)))
-                        });
-                        (changed, false)
+                        })
                     }
                     Control::Client | Control::Echo => {
-                        freeride::advance(path, d, rider.state.speed, rider.turn.as_ref())
+                        freeride::advance_pending(path, d, rider.state.speed, &mut rider.turns)
                     }
                 };
-                if used {
-                    rider.turn = None;
-                }
                 if let Some(i) = changed {
                     rider.path_changed = Some(rider.path_changed.map_or(i, |c| c.min(i)));
                 }
@@ -2339,7 +2344,7 @@ impl Session {
             r.path = Some(p);
             r.path_reset = true;
             r.path_changed = None;
-            r.turn = None;
+            r.turns.clear();
         }
         // The formation's offsets are from the riding line (spec 5.2.1).
         let (line, width) = match &r.path {
@@ -2997,7 +3002,7 @@ mod tests {
             edge: right.edge,
             forward: right.forward,
         };
-        assert!(s.set_turn(me, 1, Some(choice)));
+        assert!(s.set_turn(me, 1, j.vertex, Some(choice)));
         for _ in 0..(60 * 50) {
             s.step();
         }
@@ -3077,8 +3082,8 @@ mod tests {
             edge: right.edge,
             forward: right.forward,
         };
-        assert!(s.set_turn(me, 1, Some(choice)));
-        assert!(!s.set_turn(me, 1, None), "stale");
+        assert!(s.set_turn(me, 1, j.vertex, Some(choice)));
+        assert!(!s.set_turn(me, 1, j.vertex, None), "stale");
         for _ in 0..(60 * 50) {
             s.step();
         }
@@ -3091,6 +3096,58 @@ mod tests {
             "{p:?}"
         );
         assert!(p.direction[1] > 0.99);
+    }
+
+    /// Bug of 2026-11-30 ("the junction choices did not have an
+    /// effect"): a client predicts ahead of the server, so its intents for
+    /// the next junction (a take-back, or a pre-selection) come before the
+    /// server reached the current junction's lock point. They must not
+    /// change the current junction's choice: right at vertex 2, then left
+    /// at vertex 6 (east), both taken.
+    #[test]
+    fn junction_choices_for_the_next_junction_keep_the_current_one() {
+        let mut s = free_session();
+        let me = s.add_rider("me", RiderProfile::default());
+        pedal(&mut s, me, 250.0);
+        let pick = |j: &ocw_world::Junction, class| {
+            let e = j.exits.iter().find(|e| e.class == class).unwrap();
+            TurnChoice {
+                junction: j.vertex,
+                edge: e.edge,
+                forward: e.forward,
+            }
+        };
+        let (a, _) = s.path(me).unwrap().next_junction().unwrap();
+        assert_eq!(a.vertex.0, 2);
+        assert!(s.set_turn(me, 1, a.vertex, Some(pick(&a, ocw_world::TurnClass::Right))));
+        // What an older client sent once its prediction locked vertex 2:
+        // "no choice" for vertex 6, the junction after it.
+        assert!(s.set_turn(me, 2, ocw_world::graph::VertexId(6), None));
+        // And the pre-selection for vertex 6: left (east, heading south).
+        let net = s.network().unwrap().clone();
+        let left = TurnChoice {
+            junction: ocw_world::graph::VertexId(6),
+            edge: (0..net.graph().edges.len())
+                .find(|&e| net.edge(e).from.0 == 6 && net.edge(e).to.0 == 7)
+                .unwrap(),
+            forward: true,
+        };
+        assert!(s.set_turn(me, 3, left.junction, Some(left)));
+        for _ in 0..(200 * 50) {
+            s.step();
+            if s.rider_state(me).unwrap().distance > 650.0 {
+                break;
+            }
+        }
+        let d = s.rider_state(me).unwrap().distance;
+        assert!(d > 650.0, "{d}");
+        let p = s.track(me).sample(d);
+        // Right at 2 (south on x = 600 m), left at 6 (east on z = 300 m).
+        assert!(
+            (p.position[2] - 300.0).abs() < 4.0 && p.position[0] > 650.0,
+            "{p:?}"
+        );
+        assert!(p.direction[0] > 0.99, "{p:?}");
     }
 
     #[test]

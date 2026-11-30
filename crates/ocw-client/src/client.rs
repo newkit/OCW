@@ -1968,8 +1968,13 @@ impl ClientCore {
         if fr.turn_sent == Some(key) {
             return None;
         }
-        // "No choice" only needs sending to take back a choice.
-        let server_has_choice = matches!(fr.turn_sent, Some((_, Some(_))));
+        // "No choice" only needs sending to take back a choice for this
+        // junction. Never for the next one after the prediction locked a
+        // choice: an older server keeps one choice for any junction, and
+        // that message, sent before the server reached its own lock
+        // point, wiped the choice it was about to take (bug of
+        // 2026-11-30: the choices had no effect).
+        let server_has_choice = matches!(fr.turn_sent, Some((v, Some(_))) if v == j.vertex);
         fr.turn_sent = Some(key);
         if choice.is_none() && !server_has_choice {
             return None;
@@ -5692,6 +5697,206 @@ mod tests {
         assert!(c.position[0] > 650.0 && c.position[2].abs() < 4.0, "{c:?}");
         assert!(c.direction[0] > 0.99);
         assert!(close(c.position, s.position, 1.0), "{c:?} vs {s:?}");
+    }
+
+    /// The wire between an app's client and its server, in ticks each way
+    /// (0 / 0: the local server). Messages wait that long.
+    #[derive(Default)]
+    struct Wire {
+        up: usize,
+        down: usize,
+        tick: usize,
+        to_server: std::collections::VecDeque<(usize, Vec<u8>)>,
+        to_client: std::collections::VecDeque<(usize, Vec<u8>)>,
+    }
+
+    impl Harness {
+        /// One tick as the apps run it: the trainer's 4 Hz samples, then
+        /// every frame the steering and the exit choice (`send_steer` in
+        /// both apps: `steer_message`, `turn_message`), over `wire`; the
+        /// server's tick; the prediction.
+        fn app_tick(&mut self, wire: &mut Wire, watts: f64) {
+            let mut out = Vec::new();
+            if (self.time_s * 4.0).fract() < 1e-9
+                && let Some(sample) = self.client.on_device_event(power(watts, self.time_s))
+            {
+                out.push(sample);
+            }
+            out.extend(self.client.steer_message(self.time_s));
+            out.extend(self.client.turn_message());
+            for m in out {
+                wire.to_server.push_back((wire.tick, m));
+            }
+            while wire
+                .to_server
+                .front()
+                .is_some_and(|(t, _)| t + wire.up <= wire.tick)
+            {
+                let (_, m) = wire.to_server.pop_front().unwrap();
+                for reply in self.server.handle(self.conn, &m) {
+                    wire.to_client.push_back((wire.tick, reply));
+                }
+            }
+            for msg in self.server.tick() {
+                wire.to_client.push_back((wire.tick, msg));
+            }
+            for (c, msg) in self.server.take_directed() {
+                if c == self.conn {
+                    wire.to_client.push_back((wire.tick, msg));
+                }
+            }
+            while wire
+                .to_client
+                .front()
+                .is_some_and(|(t, _)| t + wire.down <= wire.tick)
+            {
+                let (_, m) = wire.to_client.pop_front().unwrap();
+                self.receive(&m);
+            }
+            self.client.predict_step();
+            self.time_s = ((self.time_s + ocw_core::SIM_DT) * 1000.0).round() / 1000.0;
+            wire.tick += 1;
+        }
+
+        /// Rides like the app until `done` (at most `max_s`): whether it
+        /// came, and the largest step of the own rider's drawn place in a
+        /// tick (a snap of the path shows as a jump of metres).
+        fn app_ride_until(
+            &mut self,
+            wire: &mut Wire,
+            max_s: f64,
+            done: &mut dyn FnMut(&Self) -> bool,
+        ) -> (bool, f64) {
+            let at = |h: &Self| h.client.track().sample(h.client.state().distance).position;
+            let mut jump = 0.0f64;
+            let mut last = at(self);
+            for _ in 0..(max_s / ocw_core::SIM_DT).round() as usize {
+                self.app_tick(wire, 250.0);
+                let p = at(self);
+                jump = jump.max((p[0] - last[0]).hypot(p[2] - last[2]));
+                last = p;
+                if done(self) {
+                    return (true, jump);
+                }
+            }
+            (false, jump)
+        }
+    }
+
+    /// When the next exit is chosen: while that junction's fan is shown,
+    /// or right after the junction before it locked (a pre-selection,
+    /// spec 2.2.1: keys after the lock point apply to the following
+    /// junction).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum ChooseAt {
+        Fan,
+        AfterLock,
+    }
+
+    /// Bug of 2026-11-30 ("the junction choices did not have an effect"):
+    /// two junctions of the grid, right at vertex 2 (600, 0), then left at
+    /// vertex 6 (600, 300), chosen with the exit keys' call
+    /// (`ClientCore::turn`: Delete / Q and Page Down / E, the D-pad), the
+    /// messages sent every frame as the apps do (`send_steer`). The
+    /// overlay shows each choice locked, the server takes both exits, the
+    /// predicted path agrees and never snaps.
+    fn junction_choices_take_effect(wire: &mut Wire, at: ChooseAt) {
+        let mut h = Harness::free(0);
+        h.client
+            .set_snapshot_age((wire.up + wire.down) as f64 / 2.0 * ocw_core::SIM_DT);
+        let own = h.client.rider_id().unwrap();
+        let case = format!("up {} down {} ticks, {at:?}", wire.up, wire.down);
+        let mut jump = 0.0f64;
+        let mut ride = |h: &mut Harness, max_s: f64, done: &mut dyn FnMut(&Harness) -> bool| {
+            let (ok, j) = h.app_ride_until(wire, max_s, done);
+            jump = jump.max(j);
+            ok
+        };
+        let locked = |h: &Harness| h.client.junction_view().is_some_and(|j| j.locked);
+        // Junction A (vertex 2): its fan, then Page Down / E: right.
+        assert!(ride(&mut h, 60.0, &mut |h| h.client.junction_active()), "{case}");
+        let said = h.client.turn(1).expect("junction A");
+        assert!(said.contains("right"), "{case}: {said}");
+        // A locks with the right exit.
+        assert!(ride(&mut h, 30.0, &mut |h| locked(h)), "{case}");
+        let j = h.client.junction_view().unwrap();
+        assert!(j.exits[j.selected].angle_deg > 60.0, "{case}: A locked right: {j:?}");
+        if at == ChooseAt::AfterLock {
+            // Delete / Q right away: left at the next junction.
+            let said = h.client.turn(-1).expect("junction B");
+            assert!(said.contains("left"), "{case}: {said}");
+        }
+        // Past A: heading south on x = 600 m, on both sides.
+        assert!(ride(&mut h, 30.0, &mut |h| !locked(h)), "{case}");
+        ride(&mut h, 2.0, &mut |_| false);
+        let (c, s) = h.positions();
+        assert!(
+            (c.position[0] - 600.0).abs() < 4.0 && c.direction[1] > 0.99,
+            "{case}: right at A on the client: {c:?}"
+        );
+        assert!(
+            (s.position[0] - 600.0).abs() < 4.0 && s.direction[1] > 0.99,
+            "{case}: right at A on the server: {s:?}"
+        );
+        if at == ChooseAt::Fan {
+            // Junction B (vertex 6): its fan, then Delete / Q: left.
+            assert!(ride(&mut h, 60.0, &mut |h| h.client.junction_active()), "{case}");
+            let said = h.client.turn(-1).expect("junction B");
+            assert!(said.contains("left"), "{case}: {said}");
+        }
+        assert!(ride(&mut h, 60.0, &mut |h| locked(h)), "{case}");
+        let j = h.client.junction_view().unwrap();
+        assert!(j.exits[j.selected].angle_deg < -60.0, "{case}: B locked left: {j:?}");
+        // Past B: left = east on z = 300 m, on both sides.
+        assert!(ride(&mut h, 30.0, &mut |h| !locked(h)), "{case}");
+        ride(&mut h, 3.0, &mut |_| false);
+        let (c, s) = h.positions();
+        assert!(
+            (c.position[2] - 300.0).abs() < 4.0 && c.direction[0] > 0.99,
+            "{case}: left at B on the client: {c:?}"
+        );
+        assert!(
+            (s.position[2] - 300.0).abs() < 4.0 && s.direction[0] > 0.99,
+            "{case}: left at B on the server: {s:?}"
+        );
+        assert!(close(c.position, s.position, 1.5), "{case}: {c:?} vs {s:?}");
+        // The same path on both sides, and no snap of the drawn rider.
+        let d = h.client.state().distance;
+        let server_path = h.server.session().path(own).unwrap();
+        for k in [-400.0, -250.0, -60.0, 0.0] {
+            let a = h.client.track().sample(d + k).position;
+            let b = server_path.sample(d + k).position;
+            assert!(close(a, b, 1e-6), "{case}: {k}: {a:?} vs {b:?}");
+        }
+        assert!(jump < 1.0, "{case}: the drawn rider jumped {jump} m in a tick");
+        assert_eq!(h.client.stats().malformed, 0, "{case}");
+    }
+
+    /// Spec 2.2.1, 5.2 (bug of 2026-11-30): with the local server (no
+    /// delay), both junctions' choices take effect.
+    #[test]
+    fn junction_choice_changes_the_path_local() {
+        for at in [ChooseAt::Fan, ChooseAt::AfterLock] {
+            junction_choices_take_effect(&mut Wire::default(), at);
+        }
+    }
+
+    /// Spec 2.2.1, 6.5 (bug of 2026-11-30): over a network – 60 ms each
+    /// way, lopsided delays, 200 ms each way – the server applies the
+    /// client's choices at its own lock point, the prediction agrees, no
+    /// snap.
+    #[test]
+    fn junction_choice_changes_the_path_network() {
+        for (up, down) in [(3, 3), (1, 5), (5, 1), (10, 10)] {
+            for at in [ChooseAt::Fan, ChooseAt::AfterLock] {
+                let mut wire = Wire {
+                    up,
+                    down,
+                    ..Default::default()
+                };
+                junction_choices_take_effect(&mut wire, at);
+            }
+        }
     }
 
     /// U-turn (spec §2.2.2): predicted at once, the server builds the same

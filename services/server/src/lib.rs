@@ -1494,7 +1494,8 @@ impl GameServer {
             (C::Turn(turn), Some(rider)) => {
                 if let Some(net) = self.session.network() {
                     let choice = ocw_protocol::turn_choice(&turn, net);
-                    self.session.set_turn(rider, turn.seq, choice);
+                    let junction = ocw_world::graph::VertexId(turn.junction_id);
+                    self.session.set_turn(rider, turn.seq, junction, choice);
                 }
                 None
             }
