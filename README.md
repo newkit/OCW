@@ -537,7 +537,7 @@ In about 10 s you know where it fails, e.g.:
 17:41:02Z net check: join info (https://ocw.newk.it:44433/join.json): ok: liechtenstein@14 [180 ms]
 17:41:07Z net check: game server (UDP/QUIC 203.0.113.7:47800, IPv4): no answer in 5 s – UDP 47800 seems blocked on your network (firewall / VPN?), or the server is down [5003 ms]
 17:41:02Z net check: game server (UDP/WebTransport https://203.0.113.7:47801): ok: the handshake was answered (closed again without joining) [61 ms]
-17:41:02Z net check: voice signalling (wss://ocw.newk.it:44433, LiveKit): ok: the voice server answers (HTTP 404; a call needs a token from the game server) [95 ms]
+17:41:02Z net check: voice signalling (wss://ocw.newk.it:44433, LiveKit): ok: the voice server answers (HTTP 401; a call needs a token from the game server) [95 ms]
 ```
 
 The log says which connection a line is about: `game server: …` for the
