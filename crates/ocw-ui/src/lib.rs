@@ -44,6 +44,8 @@ pub mod events;
 pub mod god;
 pub mod history;
 pub mod hr_test;
+// The input → effect table's shared part (spec 11.4.3 T2).
+pub mod input_effect;
 pub mod join;
 pub mod key_entry;
 pub mod menu;

@@ -1,0 +1,424 @@
+//! The input → effect table (spec 11.4.3 T2): what every bindable action
+//! (`ocw_client::bindings::Action`) must do through each input device
+//! (keyboard, gamepad, touch) in each app's ride glue (the desktop's
+//! `connection.rs` / `input.rs` and its systems, the browser's
+//! `plugin.rs`). The rows themselves – press, run frames, check the
+//! effect on the in-memory server and back in the client's view – are in
+//! each app's `input_effect` test module; this module is the part both
+//! share: which cells an app must have ([`cells`], [`missing`]: the table
+//! fails when an action has no row), how a row presses its action on a
+//! pad ([`pad_press`]) or by touch ([`touch_control`]), and the input
+//! helpers (keys and pad buttons pressed between frames, as the apps'
+//! other glue tests do – no `bevy::input::InputPlugin`, whose `PreUpdate`
+//! would clear them first; touches through Bevy's own touch system).
+
+use bevy::input::touch::{TouchInput, TouchPhase, Touches, touch_screen_input_system};
+use bevy::prelude::*;
+use ocw_client::bindings::{ACTIONS, Action};
+
+/// The input device of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Via {
+    Key,
+    Pad,
+    Touch,
+}
+
+/// The app glue a row runs through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Glue {
+    Desktop,
+    Browser,
+}
+
+/// Whether the app has the action at all (the browser leaves out the
+/// desktop's only ones: video, fullscreen, restart – spec 3.2.5).
+pub fn offered(a: Action, glue: Glue) -> bool {
+    glue == Glue::Desktop || !a.def().desktop_only
+}
+
+/// How a pad row presses its action.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PadPress {
+    /// The action's default button.
+    Button(GamepadButton),
+    /// No default button: the row binds this free one first (`bind --pad
+    /// ID LB`, as Settings → Controls → Input mapping does) and presses it.
+    Bound(GamepadButton),
+    /// The fixed left stick, held at this X (steering).
+    StickX(f32),
+    /// The fixed left trigger, pulled (stop).
+    LeftTrigger,
+}
+
+/// The pad input of each action's row. Exhaustive: a new action does not
+/// compile until it has one.
+pub fn pad_press(a: Action) -> PadPress {
+    let bound = |name: &str| match crate::bindings::pad_button(name) {
+        Some(b) => PadPress::Button(b),
+        None => PadPress::Bound(GamepadButton::LeftTrigger),
+    };
+    match a {
+        Action::SteerLeft => PadPress::StickX(-1.0),
+        Action::SteerRight => PadPress::StickX(1.0),
+        Action::Stop => PadPress::LeftTrigger,
+        Action::Faster
+        | Action::Autodrive
+        | Action::Wild
+        | Action::UTurn
+        | Action::Rejoin
+        | Action::ExitLeft
+        | Action::ExitRight
+        | Action::Camera
+        | Action::Photo
+        | Action::Video
+        | Action::Fullscreen
+        | Action::Restart
+        | Action::GodMode
+        | Action::Strava
+        | Action::MuteMic
+        | Action::MuteVoices
+        | Action::Map
+        | Action::MapZoom => bound(a.def().pad),
+    }
+}
+
+/// The on-screen touch control of an action (spec 3.2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchControl {
+    /// A tap in the top quarter of the screen (the faster zone).
+    TopZone,
+    /// A tap in the bottom quarter (the slower zone; at 0 W a stop).
+    BottomZone,
+    /// A finger held on the left / right half between the zones.
+    LeftHalf,
+    RightHalf,
+    /// A tap on the junction fan's left / right arrow.
+    FanLeft,
+    FanRight,
+}
+
+/// The touch control of each action, or why it has none (its way on a
+/// touch screen is the menu – walked by T6 – or it has no use there).
+/// Exhaustive: a new action does not compile until it says.
+pub fn touch_control(a: Action) -> Result<TouchControl, &'static str> {
+    match a {
+        Action::Faster => Ok(TouchControl::TopZone),
+        Action::Stop => Ok(TouchControl::BottomZone),
+        Action::SteerLeft => Ok(TouchControl::LeftHalf),
+        Action::SteerRight => Ok(TouchControl::RightHalf),
+        Action::ExitLeft => Ok(TouchControl::FanLeft),
+        Action::ExitRight => Ok(TouchControl::FanRight),
+        Action::Autodrive | Action::Wild => {
+            Err("no on-screen control: Settings → Controls (the menu button)")
+        }
+        Action::UTurn | Action::Rejoin => Err("no on-screen control: the menu's Ride page"),
+        Action::Camera => Err("two fingers move the camera; no reset control"),
+        Action::Photo | Action::Video => Err("the menu's Captures page"),
+        Action::Fullscreen => Err("the desktop's window key; a phone is fullscreen"),
+        Action::Restart => Err("the menu's Ride page"),
+        Action::GodMode => Err("the menu's Unicorn row; in flight its own touch controls"),
+        Action::Strava => Err("the menu's Captures page"),
+        Action::MuteMic | Action::MuteVoices => Err("the menu's Voice page"),
+        Action::Map => Err("Settings → Display (the map is on by default)"),
+        Action::MapZoom => Err("Settings → Display"),
+    }
+}
+
+/// Every (action, device) cell an app's table must have.
+pub fn cells(glue: Glue) -> Vec<(Action, Via)> {
+    let mut out = Vec::new();
+    for d in ACTIONS.iter().filter(|d| offered(d.action, glue)) {
+        out.push((d.action, Via::Key));
+        out.push((d.action, Via::Pad));
+        if touch_control(d.action).is_ok() {
+            out.push((d.action, Via::Touch));
+        }
+    }
+    out
+}
+
+/// The cells `rows` lacks and the rows that are no cell (an action the
+/// app does not offer, a touch row without a control), as lines; empty
+/// when the table is complete.
+pub fn missing(glue: Glue, rows: &[(Action, Via)]) -> Vec<String> {
+    let want = cells(glue);
+    let mut out: Vec<String> = want
+        .iter()
+        .filter(|c| !rows.contains(c))
+        .map(|(a, v)| format!("no row for {} by {v:?} ({glue:?})", a.def().id))
+        .collect();
+    out.extend(rows.iter().filter(|r| !want.contains(r)).map(|(a, v)| {
+        format!(
+            "a row for {} by {v:?} that {glue:?} does not offer",
+            a.def().id
+        )
+    }));
+    for (i, r) in rows.iter().enumerate() {
+        if rows[..i].contains(r) {
+            out.push(format!("two rows for {} by {:?}", r.0.def().id, r.1));
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------- the input
+
+/// The keys of `a`'s first key binding (with Shift for `Shift+M`).
+fn binding_keys(world: &World, a: Action) -> Vec<KeyCode> {
+    let b = world
+        .get_resource::<crate::bindings::ActiveBindings>()
+        .cloned()
+        .unwrap_or_default();
+    let name = b.first_key(a).to_string();
+    let mut keys = Vec::new();
+    if name.starts_with("Shift+") {
+        keys.push(KeyCode::ShiftLeft);
+    }
+    keys.extend(crate::bindings::key_code(&name));
+    assert!(
+        keys.last().is_some_and(|k| *k != KeyCode::ShiftLeft),
+        "{} has no key",
+        a.def().id
+    );
+    keys
+}
+
+/// Presses `a`'s key for one frame, then releases it (one more frame).
+pub fn tap_key(app: &mut App, a: Action) {
+    hold_key(app, a, 1);
+}
+
+/// Holds `a`'s key for `frames` frames, then releases it (one more frame).
+pub fn hold_key(app: &mut App, a: Action, frames: usize) {
+    let keys = binding_keys(app.world(), a);
+    {
+        let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        for k in &keys {
+            input.press(*k);
+        }
+    }
+    app.update();
+    for _ in 1..frames {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        app.update();
+    }
+    let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    input.release_all();
+    input.clear();
+    app.update();
+}
+
+/// The test pad (spawned on first use).
+#[derive(Resource, Clone, Copy)]
+pub struct TestPad(pub Entity);
+
+fn pad(app: &mut App) -> Entity {
+    if let Some(p) = app.world().get_resource::<TestPad>() {
+        return p.0;
+    }
+    let e = app.world_mut().spawn(Gamepad::default()).id();
+    app.world_mut().insert_resource(TestPad(e));
+    e
+}
+
+fn with_pad(app: &mut App, f: impl FnOnce(&mut Gamepad)) {
+    let e = pad(app);
+    f(&mut app.world_mut().get_mut::<Gamepad>(e).expect("the test pad"));
+}
+
+/// Presses `b` on the test pad for one frame, then releases it.
+pub fn tap_button(app: &mut App, b: GamepadButton) {
+    hold_button(app, b, 1);
+}
+
+/// Holds `b` on the test pad for `frames` frames, then releases it.
+pub fn hold_button(app: &mut App, b: GamepadButton, frames: usize) {
+    with_pad(app, |p| p.digital_mut().press(b));
+    app.update();
+    for _ in 1..frames {
+        with_pad(app, |p| p.digital_mut().clear());
+        app.update();
+    }
+    with_pad(app, |p| {
+        p.digital_mut().release(b);
+        p.digital_mut().clear();
+    });
+    app.update();
+}
+
+/// Holds the left stick at `x` for `frames` frames, then centres it.
+pub fn hold_stick_x(app: &mut App, x: f32, frames: usize) {
+    with_pad(app, |p| {
+        p.analog_mut().set(GamepadAxis::LeftStickX, x);
+    });
+    for _ in 0..frames {
+        app.update();
+    }
+    with_pad(app, |p| {
+        p.analog_mut().set(GamepadAxis::LeftStickX, 0.0);
+    });
+    app.update();
+}
+
+/// Pulls the left trigger for a few frames (from rest: the first frame
+/// learns its resting value), then lets it go.
+pub fn pull_left_trigger(app: &mut App) {
+    with_pad(app, |p| {
+        p.analog_mut().set(GamepadButton::LeftTrigger2, 0.0);
+    });
+    app.update();
+    with_pad(app, |p| {
+        p.analog_mut().set(GamepadButton::LeftTrigger2, 1.0);
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    with_pad(app, |p| {
+        p.analog_mut().set(GamepadButton::LeftTrigger2, 0.0);
+    });
+    app.update();
+}
+
+/// Bevy's touches from `TouchInput` messages (what `InputPlugin` does for
+/// touches, without its keyboard and pad systems).
+pub fn add_touches(app: &mut App) {
+    app.add_message::<TouchInput>()
+        .init_resource::<Touches>()
+        .add_systems(PreUpdate, touch_screen_input_system);
+}
+
+fn touch(app: &mut App, id: u64, phase: TouchPhase, at: Vec2) {
+    app.world_mut().write_message(TouchInput {
+        phase,
+        position: at,
+        window: Entity::PLACEHOLDER,
+        force: None,
+        id,
+    });
+}
+
+/// A finger at `at` (window pixels, 1280 × 720) for `frames` frames, then
+/// lifted.
+pub fn hold_touch(app: &mut App, at: Vec2, frames: usize) {
+    touch(app, 41, TouchPhase::Started, at);
+    for _ in 0..frames.max(1) {
+        app.update();
+    }
+    touch(app, 41, TouchPhase::Ended, at);
+    app.update();
+}
+
+/// Where a touch control is on a 1280 × 720 window (the junction fan's
+/// arrows from its geometry, as `ocw_render::junction` draws them).
+pub fn touch_at(c: TouchControl) -> Vec2 {
+    let fan = ocw_render::junction::fan_geometry(Vec2::new(1280.0, 720.0), 1.0);
+    match c {
+        TouchControl::TopZone => Vec2::new(640.0, 100.0),
+        TouchControl::BottomZone => Vec2::new(640.0, 650.0),
+        TouchControl::LeftHalf => Vec2::new(150.0, 400.0),
+        TouchControl::RightHalf => Vec2::new(1100.0, 400.0),
+        TouchControl::FanLeft => Vec2::new(fan.pivot.x - 60.0, fan.pivot.y - 2.0),
+        TouchControl::FanRight => Vec2::new(fan.pivot.x + 60.0, fan.pivot.y - 2.0),
+    }
+}
+
+/// Presses `a` once through `via`: a key tap, a pad button (bound first
+/// when it has none), the stick or trigger held, a touch on its control.
+/// `hold` frames for the held inputs (steering).
+pub fn press(app: &mut App, a: Action, via: Via, hold: usize) {
+    match via {
+        Via::Key => hold_key(app, a, hold.max(1)),
+        Via::Pad => match pad_press(a) {
+            PadPress::Button(b) => hold_button(app, b, hold.max(1)),
+            PadPress::Bound(b) => {
+                bind_pad(app, a, b);
+                hold_button(app, b, hold.max(1));
+            }
+            PadPress::StickX(x) => hold_stick_x(app, x, hold.max(1)),
+            PadPress::LeftTrigger => pull_left_trigger(app),
+        },
+        Via::Touch => {
+            let c = touch_control(a).unwrap_or_else(|why| panic!("{}: {why}", a.def().id));
+            let frames = match c {
+                TouchControl::LeftHalf | TouchControl::RightHalf => hold.max(1),
+                _ => 1,
+            };
+            hold_touch(app, touch_at(c), frames);
+        }
+    }
+}
+
+/// Binds `a` to pad button `b` through the console's `bind --pad` (the
+/// Input mapping page's path: the setting, then the active bindings).
+pub fn bind_pad(app: &mut App, a: Action, b: GamepadButton) {
+    let name = crate::bindings::pad_name_of(b).expect("a bindable button");
+    if app
+        .world()
+        .get_resource::<crate::bindings::ActiveBindings>()
+        .is_some_and(|ab| ab.pad(a) == name)
+    {
+        return;
+    }
+    app.world_mut()
+        .resource_mut::<ocw_render::console::ConsoleState>()
+        .queue(format!("bind --pad {} {name}", a.def().id));
+    app.update();
+    app.update();
+    let now = app
+        .world()
+        .resource::<crate::bindings::ActiveBindings>()
+        .pad(a)
+        .to_string();
+    assert_eq!(now, name, "bind --pad {}", a.def().id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_action_has_its_cells_and_the_browser_leaves_out_the_desktops() {
+        let desktop = cells(Glue::Desktop);
+        let browser = cells(Glue::Browser);
+        for d in &ACTIONS {
+            assert!(desktop.contains(&(d.action, Via::Key)), "{}", d.id);
+            assert!(desktop.contains(&(d.action, Via::Pad)), "{}", d.id);
+            assert_eq!(
+                browser.contains(&(d.action, Via::Key)),
+                !d.desktop_only,
+                "{}",
+                d.id
+            );
+        }
+        // Six touch controls: power, steering, the fan's arrows.
+        assert_eq!(desktop.iter().filter(|c| c.1 == Via::Touch).count(), 6);
+        assert_eq!(missing(Glue::Desktop, &desktop), Vec::<String>::new());
+        let mut short = desktop.clone();
+        short.retain(|c| *c != (Action::ExitLeft, Via::Key));
+        short.push((Action::Photo, Via::Touch));
+        assert_eq!(
+            missing(Glue::Desktop, &short),
+            vec![
+                "no row for exit_left by Key (Desktop)".to_string(),
+                "a row for photo by Touch that Desktop does not offer".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pad_row_presses_the_default_button_or_binds_a_free_one() {
+        assert_eq!(
+            pad_press(Action::ExitLeft),
+            PadPress::Button(GamepadButton::DPadLeft)
+        );
+        assert_eq!(
+            pad_press(Action::Restart),
+            PadPress::Bound(GamepadButton::LeftTrigger)
+        );
+        // The free button is no action's default.
+        assert!(ACTIONS.iter().all(|d| d.pad != "LB"));
+    }
+}
