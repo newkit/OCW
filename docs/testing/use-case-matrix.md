@@ -71,18 +71,18 @@ The 21 bindable actions of `ocw_client::bindings::Action` (Faster, Stop, SteerLe
 | Chain | Tests | Status | Gap |
 |---|---|---|---|
 | Key / button → action (mapping, rebinding, conflicts) | `ocw-ui/bindings.rs` (8), `ocw-client/bindings.rs` (8), `every_key_and_button_choice_has_a_bevy_input` | covered | – |
-| Action → `ClientCore` call | **the input → effect table** (T2, built v7.75): `apps/desktop/src/input_effect.rs` (48 rows), `apps/web/src/input_effect.rs` (42 rows), cells from `ocw_ui::input_effect` | covered | rows ignored with a reason: pad bindings of Camera and Unicorn mode (both apps), Video, Fullscreen, Restart (desktop) do nothing – new bugs |
+| Action → `ClientCore` call | **the input → effect table** (T2, built v7.76): `apps/desktop/src/input_effect.rs` (48 rows), `apps/web/src/input_effect.rs` (42 rows), cells from `ocw_ui::input_effect` | covered | rows ignored with a reason: pad bindings of Camera and Unicorn mode (both apps), Video, Fullscreen, Restart (desktop) do nothing – new bugs |
 | `ClientCore` → server message → server state → snapshot → view | T2's rows check the effect on the in-memory server (power, lateral offset, the path through a crossroads, the U-turn, back on the route, the unicorn) and the client's view against it | covered (desktop); partly (browser) | the browser's six exit rows and its two Rejoin rows fail – the chosen exit is not taken (the 2026-11-30 bug, ignored "junction fix pending"); the desktop's pass on its stepped server, the threaded / remote server is T3 |
 | Same chain in desktop and browser | T2 runs every row in both glues; `…_in_both_apps` tests for menus | covered | – |
 | Gamepad | T2's pad rows (default button, else a bound free one; stick, trigger), `the_ride_pads_read_throttle_and_stick`, `the_gamepad_reaches_every_screen` | partly | the five key-only actions above (new bugs) |
 | Touch | T2's touch rows (faster / slower zones, steering halves, the fan's arrows), 30 tests in `ocw-client/input/touch.rs`, `ocw-ui/touch.rs` | covered | – |
-| Console commands | per command, many | partly | no test that every registered command parses its `--help` and runs without a panic in a headless app (T6) |
+| Console commands | `console_walk_desktop` (214 commands, 10 only `--help`), `console_walk_browser` (181) – T6, v7.76 | covered | – |
 
 ## Menus and settings
 
 | Use case | Tests | Status | Gap |
 |---|---|---|---|
-| Every page reachable, ten-foot rule | `every_page_fits_the_ten_foot_limits`, `damage_is_reachable_from_settings_in_both_apps`, `the_menu_reaches_every_page_of_the_weather_machine` | partly | no walk over the whole menu tree from the root (by keys only, by pad only, by touch only) that every page is reachable and every row does something (T6) |
+| Every page reachable, ten-foot rule | `menu_walk_{desktop,browser}_by_{keys,pad,touch}` (T6, v7.76: desktop 97 / 79 pages, browser 82 / 62), `every_page_fits_the_ten_foot_limits` | covered | the browser's Riders and Strava rows run commands it lacks (new bug, listed in the walk); touch reaches Workshop, Riders, Character only through the workshop scene |
 | Settings persist across a restart | `saved_text_round_trips_and_applies_at_the_start`, `toml_round_trip_keeps_unknown_keys`, examples tests | partly | no loop over **every** registry setting (95): set → save → new app → value applied to the system that uses it (T8) |
 | World switch (host) | `a_world_switch_restarts_the_session_and_everyone_joins_again`, `only_the_host_may_switch_the_world`, `a_world_switch_drops_the_results_still_in_flight` | covered | the second client's view after the switch (T1) |
 | Character editor, workshop, garage | `ocw-ui/workshop`, `the_character_pages_are_the_same_in_both_apps`, `the_gamepad_reaches_every_screen` | covered | changes seen by others: L2m (above) |

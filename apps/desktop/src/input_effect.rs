@@ -207,6 +207,21 @@ impl Rig {
         done(self)
     }
 
+    /// Runs frames until `done`, waiting real time between them (at most
+    /// `max_s` seconds): the virtual trainer is a thread that sends its
+    /// samples by the wall clock, not by the frames' game time.
+    fn until_wall(&mut self, max_s: f64, done: impl Fn(&Self) -> bool) -> bool {
+        let end = std::time::Instant::now() + Duration::from_secs_f64(max_s);
+        while std::time::Instant::now() < end {
+            if done(self) {
+                return true;
+            }
+            self.app.update();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        done(self)
+    }
+
     fn client(&self) -> &ClientCore {
         &self.app.world().resource::<ClientState>().0
     }
@@ -320,7 +335,7 @@ fn row(a: Action, via: Via) {
             }
             assert_eq!(r.client().clone_power(), (0.0, true), "power 0, the brake");
             assert!(
-                r.until(100, |r| r.on_server().power_w == 0.0),
+                r.until_wall(5.0, |r| r.on_server().power_w == 0.0),
                 "the server's power: {}",
                 r.on_server().power_w
             );
