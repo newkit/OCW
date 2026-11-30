@@ -6,8 +6,7 @@ server** (Tenerife, Puerto de la Cruz – Teide, with voice chat; who is riding:
 <https://ocw.newk.it:44433/>), with virtual power or a smart
 trainer over Bluetooth in Chrome or Edge. It is a development build (spec 14
 Phase 10 B8a, 11.5 *Join info*); sign-in comes with the hosted version. The
-public server runs on the project's own deploy server (spec 11.6); the Fly.io
-server it ran on before was stopped on 2026-11-29.
+public server runs on the project's own deploy server (spec 11.6).
 
 A cross-platform indoor cycling simulation in Rust: real bicycle hardware, real
 routes from OpenStreetMap, rendered locally with Bevy, with server-authoritative
@@ -67,7 +66,6 @@ in [SPECIFICATION.md](SPECIFICATION.md).
   - [Bot clients (ocw-bot)](#bot-clients-ocw-bot)
   - [Multiplayer test across machines](#multiplayer-test-across-machines)
   - [Hosting your own world server](#hosting-your-own-world-server)
-  - [Hosting the server on Fly.io](#hosting-the-server-on-flyio)
 - [Build infrastructure](#build-infrastructure)
   - [Build servers](#build-servers)
   - [Remote builds](#remote-builds)
@@ -534,10 +532,10 @@ console has the same `net check` for the join info, WebTransport and voice.
 In about 10 s you know where it fails, e.g.:
 
 ```text
-17:41:02Z net check: join info (https://ocw-server.fly.dev/join.json): ok: liechtenstein@14 [180 ms]
+17:41:02Z net check: join info (https://ocw.newk.it:44433/join.json): ok: liechtenstein@14 [180 ms]
 17:41:07Z net check: game server (UDP/QUIC 203.0.113.7:47800, IPv4): no answer in 5 s – UDP 47800 seems blocked on your network (firewall / VPN?), or the server is down [5003 ms]
 17:41:02Z net check: game server (UDP/WebTransport https://203.0.113.7:47801): ok: the handshake was answered (closed again without joining) [61 ms]
-17:41:02Z net check: voice signalling (wss://ocw-server.fly.dev, LiveKit): ok: the voice server answers (HTTP 404; a call needs a token from the game server) [95 ms]
+17:41:02Z net check: voice signalling (wss://ocw.newk.it:44433, LiveKit): ok: the voice server answers (HTTP 404; a call needs a token from the game server) [95 ms]
 ```
 
 The log says which connection a line is about: `game server: …` for the
@@ -1198,8 +1196,7 @@ the privacy note.
 
 **Riding together on the public server** (spec 11.5 *Join info*): the start
 page's first ride, *Ride together: Tenerife (public server)*, joins the
-public game server – the deploy server (spec 11.6; before 2026-11-29 the one
-on Fly.io, [Hosting the server on Fly.io](#hosting-the-server-on-flyio)) –
+public game server – the deploy server (spec 11.6) –
 with everyone who is on it, with voice chat. The page opens `?together=1`
 and, before the app starts, fetches `https://ocw.newk.it:44433/join.json`
 (named by `config.json`'s `server`): the server's WebTransport address, its
@@ -4065,9 +4062,7 @@ ocw-desktop --server 127.0.0.1 --insecure-dev     # server on the same machine o
 
 Every app offers the public server first (spec 11.5 *The public server as the
 default*). Since 2026-11-29 it is the project's own deploy server (spec 11.6
-Q1 (b), `deploy/server/`), riding Tenerife (Puerto de la Cruz – Teide); before,
-it was the one on Fly.io ([Hosting the server on Fly.io](#hosting-the-server-on-flyio),
-retired). Its address is one constant, `ocw_client::public::PUBLIC_JOIN_INFO` =
+Q1 (b), `deploy/server/`), riding Tenerife (Puerto de la Cruz – Teide). Its address is one constant, `ocw_client::public::PUBLIC_JOIN_INFO` =
 `https://ocw.newk.it:44433/join.json` (voice: `PUBLIC_VOICE` =
 `wss://ocw.newk.it:44433`; HTTPS and voice share the external port 44433, the
 game is on UDP 47800 – QUIC – and 47801 – WebTransport); it changes when the
@@ -4615,112 +4610,6 @@ ocw-desktop --world europe/spain/tenerife --free-ride
 - Elevation and imagery sources have their own notices, listed in each manifest.
 
 **Multiplayer:** a game server that rides a world (`ocw-server --world …`, [Hosting a ride over the network](#hosting-a-ride-over-the-network)) loads the package from its own disk or cache. The world server only delivers packages to the riders.
-
-### Hosting the server on Fly.io
-
-**Previously the public server – retired (spec 11.6 Q1 (b)): stopped on
-2026-11-29.** The apps' default is now the deploy server
-(`https://ocw.newk.it:44433/join.json`, [The public server](#the-public-server-the-default)).
-The Fly machine is stopped (autostart off); the app, its volume and IPv4 still
-exist – deleting the app is a separate step the user confirms. The setting
-`net.public_server` (or `ocw-desktop --join LINK`) could name it again only if
-it were started again, and `deploy/fly/` stays as it was. What follows
-describes the Fly server as it ran.
-
-`deploy/fly/ocw-server/` runs `ocw-server` with its bundled voice server on [Fly.io](https://fly.io) (spec 11.5): one always-on machine in Frankfurt (`fra`), app `ocw-server`. Vercel and other serverless hosts cannot run it: the game needs a long-running process and UDP.
-
-**Deployed (November 2026):** release v4 on one machine in `fra`, dedicated IPv4 `213.188.222.85`, the world Liechtenstein (J9). Join from the desktop with `ocw://213.188.222.85?cert=0ae1fb51a5eacb8fb1beb577b107b5fa5f7b177f89ccd4cae299c8e23a86ff77&world=liechtenstein@10`. Browsers use the `public_query` of `/data/web-info.json`. Voice is on `wss://ocw-server.fly.dev` (and `ws://213.188.222.85:7880`). Outside tests from marge (`scripts/test-remote-server.sh`) passed for these:
-- the desktop app joined, rode and connected to the voice room;
-- a browser on an `https://` page joined over WebTransport and connected to the voice room over `wss://`;
-- two browsers on `https://` pages heard each other speak through the voice room (each selects the other: *I hear: selected riders*, since riders who join seconds apart ride farther apart than the 10 m of *everybody nearby*);
-- 12 of 12 browser joins succeeded, 2 of them only through the retry below.
-
-**Browsers: lost UDP flows (spec 11.5).** Now and then a browser's WebTransport handshake to Fly got no answer (`QUIC_NETWORK_IDLE_TIMEOUT` after 4 s). A capture on the machine showed that the packets of such a connection never reach it: Fly's UDP path (or the way there) loses a whole new UDP flow, while the next flow from the same browser gets through. Neither Chromium's ClientHello nor the packet size is the cause: the same two 1250-byte Initial packets go through on other flows, and so do test datagrams of 1200 – 1380 bytes. Many new flows in a short time make it worse: after about 9 new flows within 30 s, the next ones were all lost for up to a minute (after many more flows once for about 8 minutes). The browser app therefore opens a new connection (a new UDP flow) when a handshake gets no answer, up to 3 times (after 0.5, 1 and 2 s), before the join fails. `scripts/test-webtransport-handshake.py` measures the handshakes alone (also from the public preview's origin, `--page`); test sparingly, a few connections a minute.
-
-**Status page.** [ocw-server.fly.dev](https://ocw-server.fly.dev/) shows what the server is, a *Ride now in your browser* button (the public page's *Ride together*), the desktop join link to copy with the link to the releases, the world, and live numbers refreshed every 10 s from [`/stats.json`](https://ocw-server.fly.dev/stats.json): riders online now (people and bots apart) and **who is on the road by the name they ride under** (bots marked – the riders' own Echo riders are not listed –, with how long and how far each has ridden this time; at most 50 names, then "+N more"), riders in voice, the most riders at once today, rides started and kilometres ridden today (UTC) and in total, the server's version and uptime, and the 50 Hz tick's mean and 95th percentile. **Names, nothing more** (spec 11.5 Q1 (b)): the page and the JSON show the names riders ride under while they ride (after the server's name checks; a refused name shows as the `Rider NNNN` the others see), never IP addresses, accounts, devices or positions; the page puts names in as text only, and `/stats.json` sends `<`, `>` and `&` as `\u` escapes. The browser app's privacy note says so. The totals are kept on the volume (`/data/public-stats.json`, `--public-stats-file`), so restarts and deploys keep them. The join endpoint serves the page only to a browser's `GET /`; WebSocket upgrades and LiveKit's own paths (`/rtc`, `/rtc/v1`, `/rtc/validate`, `/twirp/…`) still go to the voice server, and `/join.json` is unchanged (spec 11.5 *Status page*). `ocw-bot` clients say they are bots (`Hello.bot`), so test runs are counted as bots.
-
-**What runs.** One machine with one process tree: `ocw-server --listen --webtransport` and the `livekit-server` it starts itself with fresh keys at every start (spec 7.1.1, 7.1.8). The image (`Dockerfile`) builds only `ocw-server` (Rust 1.99.1, release, on Debian trixie) and adds the pinned `livekit-server` 1.13.10 (checked against the release's checksum). The server runs as the user `ocw`, not as root. `start.sh` binds the UDP ports to `fly-global-services`: Fly delivers UDP only to that address, and replies must leave from there. The public address riders see is the app's dedicated IPv4 (`OCW_PUBLIC_HOST`, by default the IPv4 of `ocw-server.fly.dev`).
-
-**Ports** (all on the dedicated IPv4):
-
-| Port | Protocol | What |
-|---|---|---|
-| 47800 | UDP | game, QUIC (desktop app, `ocw-bot`) |
-| 47801 | UDP | game, WebTransport (browser app) |
-| 7880 | TCP | voice signalling (LiveKit WebSocket, `ws://`) |
-| 443 | TCP | TLS ended by Fly's proxy with its `*.fly.dev` certificate, to the server's join endpoint on 8080 (`--join-http`): the status page `https://ocw-server.fly.dev/`, `/stats.json`, `/join.json` for pages, everything else passed on to 7880 (voice signalling, `wss://ocw-server.fly.dev`) |
-| 7881 | TCP | voice media over TCP (ICE/TCP), for networks that block UDP |
-| 7882 | UDP | voice media, one port for all riders |
-
-UDP works only over IPv4 on Fly, so riders use the IPv4 address for the game, not `ocw-server.fly.dev`.
-
-**No UDP segmentation offload on Fly.** Fly's UDP path drops the batched packets that QUIC sends with GSO (several packets in one send), so most handshakes got no answer: the server logged `WebTransport handshake failed … timed out`, Chromium gave up with `QUIC_NETWORK_IDLE_TIMEOUT`, and voice grants on the reliable stream were lost. `start.sh` passes `ocw-server --no-gso`, which sends every packet on its own. It also passes `--no-mtu-discovery`, which keeps QUIC packets at 1200 bytes. With path MTU discovery the server raised its packet size, and the larger packets to the riders were lost on Fly's path. The small datagrams (snapshots) still arrived, but the reliable stream stalled, so the voice grants the server issued never reached the clients (they showed "voice: no answer from the game server"). The same test against a server on marge itself got its grants.
-
-**The volume** `ocw_data` (1 GB, mounted at `/data`):
-- `worlds/pilot/liechtenstein.ocwpkg` with its manifest and routes: the world the session rides (`OCW_WORLD` in `fly.toml`). Other packages next to it can be switched to from the World menu.
-- `tls/`: the server's own TLS identity, the QUIC certificate (fixed fingerprint) and the WebTransport certificate (13 days, renewed by the server). Made on the first start and kept across restarts and deploys; never in Git.
-- `home/`: the server user's data dir (the voice server's logs).
-- `web-info.json`: the browser page options (WebTransport URL and certificate hash). `public_query` names the public IPv4 (`query` names the machine's internal address).
-- `public-stats.json`: the status page's totals (rides and km since the counting began, today's numbers); counts only (no names are kept), a few hundred bytes. Deleting it starts the counts again.
-
-**First setup** (once; the Fly account needs a credit card for the dedicated IPv4):
-
-```bash
-fly ips allocate-v4 -a ocw-server                      # dedicated IPv4: UDP needs it
-fly volumes create ocw_data -a ocw-server -r fra -s 1 -y
-git lfs pull                                           # the models: the server's collision shapes
-fly deploy --config deploy/fly/ocw-server/fly.toml \
-  --dockerfile deploy/fly/ocw-server/Dockerfile \
-  --ignorefile deploy/fly/ocw-server/Dockerfile.dockerignore --remote-only .
-```
-
-`--remote-only` builds the image on Fly's builder, never on your machine. Until a world is uploaded the machine waits (`fly logs` says so) and starts the server once the package is there.
-
-**Where everyone starts:** at the server's one start place (spec 6.1 *One start place on a server*): from `--seed` by default, or a chosen point with `--start X,Z` in `OCW_SERVER_ARGS` (`fly.toml` has a commented example). A rider's own Echo rider (echo test on) rides beside it from there.
-
-**Secrets:** none to set. The voice server's API keys are new at every start and stay in the process environment (spec 7.1.1). The TLS identity is made on the volume. Sign-in, once used, takes `--auth-issuer` in `OCW_SERVER_ARGS` (`fly.toml`'s `[env]`). Any secret of its own goes in with `fly secrets set`, never into `fly.toml`.
-
-**The adsb.lol key for live aircraft** (optional, spec 18J): set it as a Fly secret, staged so the machine is not restarted at once – `fly secrets set --stage OCW_ADSB_LOL_KEY=…` (the key from adsb.lol), then it applies with the next `fly deploy` (or `fly secrets deploy`). `start.sh` passes exactly `OCW_ADSB_LOL_KEY` and `OCW_LIVE_AIR_OFFLINE` (when set) from the machine's environment to `ocw-server` – by the environment, never on a command line – and drops everything else; the log only says that the key is passed, never its value. `OCW_LIVE_AIR_OFFLINE=1` (a secret or `[env]`) turns the fetching off.
-
-**Updating the worlds.** Copy the package with its manifest and route files from marge's live worlds, upload them and compare SHA-256 on both sides:
-
-```bash
-fly ssh sftp shell -a ocw-server     # put liechtenstein.ocwpkg /data/worlds/pilot/liechtenstein.ocwpkg.new, the same for the manifest and the .route files
-fly ssh console -a ocw-server -C "sh -c 'cd /data/worlds/pilot && mv liechtenstein.ocwpkg.new liechtenstein.ocwpkg && sha256sum *.ocwpkg'"
-fly machine restart -a ocw-server    # the session rides the new package
-```
-
-Riders need the same package version: the server refuses a different road graph (`world package mismatch`).
-
-**Joining.** `fly logs -a ocw-server` shows the join links. Use the first one, `ocw://IPV4?cert=…&world=…`: it names the public IPv4 and the certificate fingerprint. The second link and the `Clients connect with` line name the machine's internal UDP address. The browser page options are in `/data/web-info.json` (`fly ssh console -C "cat /data/web-info.json"`, take `public_query`):
-
-```bash
-ocw-desktop --server IPV4:47800 --server-cert FINGERPRINT --world data/pilot/liechtenstein.ocwpkg
-# browser: ?server=https://IPV4:47801&cert-hash=HASH&world=liechtenstein…
-```
-
-The WebTransport certificate's hash changes every 11 days (browsers take only short-lived self-signed certificates). The desktop's fingerprint stays the same.
-
-The apps used this server as their default until 2026-11-29 ([The public server](#the-public-server-the-default)).
-
-**Join info for pages** (spec 11.5 *Join info*): pages never have the hash baked in; they fetch it. `ocw-server --join-http 0.0.0.0:8080` (set by `start.sh`) answers `GET /join.json` with the public WebTransport URL, the certificate hashes, the voice URL and the world (no secret; CORS for every origin, not cached), and passes every other request on to LiveKit's signalling port (`--join-upstream`), so Fly's TLS port 443 serves both:
-
-```bash
-curl -s https://ocw-server.fly.dev/join.json
-# {"webtransport": "https://213.188.222.85:47801", "cert_hashes": ["…"], "voice": "wss://ocw-server.fly.dev",
-#  "world": "liechtenstein", "world_version": 10, "world_sha256": "e5b3f612…", "query": "server=…&cert-hash=…",
-#  "join": "ocw://213.188.222.85?cert=…&world=liechtenstein@10"}
-```
-
-`join` is the desktop's QUIC join link, with the fixed fingerprint of the QUIC certificate. It is what the kiosks join ([Kiosk: joining a remote server](#kiosk-joining-a-remote-server)). Servers built before November 26, 2026 do not list it yet; the kiosk then joins over WebTransport.
-
-Three days before the certificate ends the server makes the next one and lists its hash second (kept on the volume as `tls/web-next-*`); two days before the end it takes over. A page that fetched both hashes in that day still connects after the switch, and a reload fetches the info again. The public preview rides together with it (`?together=1`, [The public preview](#the-public-preview-github-pages)); test it like the page does with `scripts/test-remote-web.py --together --dir target/web-preview-site --https --name "Ada Rider" --hear "Bea Climber"` (and a second browser with the names swapped).
-
-**Voice** runs in the same machine (spec 11.5 says why): LiveKit announces the dedicated IPv4 as its media address (`node_ip`), takes UDP 7882 for all riders and falls back to TCP 7881. Grants for riders from the internet name `wss://ocw-server.fly.dev` (`--voice-public-url`, set by `start.sh`; `OCW_VOICE_PUBLIC_URL=""` turns it off): TLS on 443 ends in Fly's proxy with Fly's own `*.fly.dev` certificate (no certificate of our own, no cost), which forwards the WebSocket to LiveKit on 7880. So pages served over `https://` (the GitHub Pages preview) can connect, and so can the desktop app. Riders on the machine's own network keep `ws://`. Plain `ws://IPV4:7880` stays open too.
-
-**Options:** `OCW_SERVER_ARGS` in `fly.toml` (default `--bots 10 --echo-bot`: 10 server bots riding the roads day and night at different strengths, 85 – 280 W, so they spread out over the world – they start together at the session's start and part at the junctions and by speed; they keep riding when no person is on, are shown as bots on the status page and count against no limit – and echo bots allowed for the voice echo test: each rider whose echo test is on gets an own Echo rider beside them). `OCW_WORLD` names the package.
-
-**Size and costs.** Measured with Liechtenstein, 3 bots and the Echo rider: `ocw-server` holds 490 MB, `livekit-server` 80 MB, and a 50 Hz tick takes 0.06 ms of the 20 ms budget. With 10 bots, the Echo rider and one person (release v12, 2026-11-28, five minutes after the start): `ocw-server` 439 MB, `livekit-server` 68 MB, 323 MB of the 965 MB still available, the tick 0.29 ms mean (0.45 ms p95) of the 20 ms – a bot costs a few kilobytes and next to no tick time. So 1 GB of memory is the smallest size that fits, and one shared CPU is plenty. Fly's prices (November 2026, Frankfurt): the machine `shared-cpu-1x` with 1 GB about $7.73 a month, the dedicated IPv4 $2, the 1 GB volume $0.15, outbound traffic $0.02/GB (a rider uses a few MB an hour). That is about $10 a month, always on. TLS on 443 uses Fly's shared `*.fly.dev` certificate: no extra cost. **The Fly.io budget is at most $16 a month** (decided by the user, 2026-11-26). About $10 is for this game server. Managed Postgres (Developer) takes about $4 and the accounts service (auto-stop) $0 – 2; both come later. Nothing beyond that may be added without a new decision: a second game machine, a larger size, a second IPv4 or more volume. The machine does not stop by itself: Fly's proxy cannot wake a stopped machine for UDP, so a stopped server could not be joined.
 
 ## Build infrastructure
 
@@ -5312,7 +5201,7 @@ The server's log is `~/.local/state/ocw/server.log`. Open UDP 47800 in the machi
 
 #### Kiosk: joining a remote server
 
-**The Linux kiosks join the public game server, the deploy server** ([The public server](#the-public-server-the-default), spec 11.2 *Kiosks joining a remote server*, 11.6 Q1; before 2026-11-29 the Fly.io server): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw.newk.it:44433/join.json`. It rides Tenerife: the kiosk needs that package (`tenerife.ocwpkg`, the same build as the server's – v18) in `/var/tmp/ocw`, which `scripts/deploy-test.sh` installs from `data/tenerife/`. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
+**The Linux kiosks join the public game server, the deploy server** ([The public server](#the-public-server-the-default), spec 11.2 *Kiosks joining a remote server*, 11.6 Q1): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw.newk.it:44433/join.json`. It rides Tenerife: the kiosk needs that package (`tenerife.ocwpkg`, the same build as the server's – v18) in `/var/tmp/ocw`, which `scripts/deploy-test.sh` installs from `data/tenerife/`. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
 
 At every start of the app the kiosk:
 

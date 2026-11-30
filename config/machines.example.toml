@@ -177,7 +177,7 @@ files_domain = "files.example.org"
 # Let's Encrypt's account e-mail (expiry notices).
 acme_email = "admin@example.org"
 # Voice: "bundled" (the game server starts its own LiveKit with fresh keys,
-# as on Fly.io; no secret) or "livekit" (a livekit.service of its own, keys
+# no secret) or "livekit" (a livekit.service of its own, keys
 # in /etc/ocw/secrets.env). Default "bundled".
 voice = "bundled"
 # Reboot after unattended upgrades that need it: "false" or a time "HH:MM"
@@ -187,7 +187,7 @@ auto_reboot = "false"
 # game domain's A record.
 # public_host = "203.0.113.10"
 # The session's world (a file in DATA_ROOT/worlds/live) and server options.
-# Defaults: "liechtenstein.ocwpkg", "--bots 10 --echo-bot" (as on Fly.io).
+# Defaults: "liechtenstein.ocwpkg", "--bots 10 --echo-bot".
 world = "liechtenstein.ocwpkg"
 server_args = "--bots 10 --echo-bot"
 # The build machine that builds the server binary (scripts/deploy-server.sh

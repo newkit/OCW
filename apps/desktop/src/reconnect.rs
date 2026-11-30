@@ -369,7 +369,7 @@ fn trying(world: &mut World, status: LinkStatus, events: LinkEvents, now: f64) {
         return;
     }
     // No handshake within a few seconds: the flow may be lost on the way
-    // (Fly.io); the next try opens a new one sooner than the try's 20 s.
+    // (a hosting's UDP path); the next try opens a new one sooner than the try's 20 s.
     let since = match world.resource::<Rejoin>().flow.phase() {
         Phase::Trying { since_s, .. } => *since_s,
         _ => now,
@@ -559,7 +559,7 @@ mod tests {
     }
 
     /// A networked game server on `addr` with its identity kept in `dir`
-    /// (a restart keeps the certificate, as the Fly server's volume does),
+    /// (a restart keeps the certificate, as the deploy server's data does),
     /// until `stop`.
     struct TestServer {
         addr: SocketAddr,

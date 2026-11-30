@@ -208,8 +208,8 @@ pub struct NetServer {
     health: Health,
 }
 
-/// The accept path's health report (spec 6.2 *Connection check*; the Fly
-/// server that stopped answering new handshakes while its riders rode on,
+/// The accept path's health report (spec 6.2 *Connection check*; the
+/// public server that stopped answering new handshakes while its riders rode on,
 /// 2026-11-29): every [`HEALTH_REPORT`] a log line with each endpoint's
 /// handshakes (accepted, refused, ignored – quinn's counters) and open
 /// connections, and every [`SELF_CHECK`] a handshake of the server with
@@ -746,7 +746,7 @@ async fn accept_loop(
         let token = next_token.fetch_add(1, Ordering::Relaxed);
         // Every new handshake that reaches the process, in the log: when
         // riders get no answer, this says whether their packets arrive
-        // (spec 6.2 *Connection check*, the Fly server of 2026-11-29).
+        // (spec 6.2 *Connection check*, the public server of 2026-11-29).
         tracing::info!(remote = %incoming.remote_address(), transport = transport.name(), "net: handshake from a new client");
         match transport {
             Transport::Quic => tokio::spawn(serve(incoming, token, events.clone())),

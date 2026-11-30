@@ -5414,7 +5414,7 @@ mod tests {
         )))
     }
 
-    /// A free ride server that allows Echo riders (as on Fly): a 2 km
+    /// A free ride server that allows Echo riders (as the public server): a 2 km
     /// road, everyone starting 1 km in.
     fn shared_server() -> GameServer {
         GameServer::new(

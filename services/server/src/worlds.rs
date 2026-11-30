@@ -494,7 +494,7 @@ mod tests {
 
     /// A switch to the world the session rides already keeps its road
     /// network (spec 11.5 *Memory*: a second copy of Liechtenstein beside
-    /// the first ran the 1 GB Fly machine out of memory): the file is
+    /// the first ran a 1 GB server out of memory): the file is
     /// recognised by its bytes, any other file or a changed one is loaded.
     #[test]
     fn a_switch_to_the_same_package_keeps_its_road_network() {

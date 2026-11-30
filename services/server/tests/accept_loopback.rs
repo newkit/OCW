@@ -1,5 +1,5 @@
-//! The server keeps accepting new riders (spec 6.2 *Rejoin*, the Fly
-//! server that stopped answering new handshakes on 2026-11-29 while its
+//! The server keeps accepting new riders (spec 6.2 *Rejoin*, the
+//! public server that stopped answering new handshakes on 2026-11-29 while its
 //! riders rode on): one rider rides all along while many others join and
 //! leave, are refused, give up mid-handshake, open a connection and never
 //! say hello, vanish after their hello (no close: their packets just stop),

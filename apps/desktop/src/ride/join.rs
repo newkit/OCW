@@ -54,8 +54,8 @@ pub struct Probe {
 }
 
 /// After how many seconds still without a handshake a join opens a new
-/// connection (a new UDP port, so a new flow): on Fly.io a new flow is now
-/// and then lost before it reaches the machine while the next one gets
+/// connection (a new UDP port, so a new flow): on some hostings a new flow
+/// is now and then lost before it reaches the machine while the next one gets
 /// through, and QUIC's own retransmissions stay on the lost flow (the
 /// browser does the same, `netconn::handshake_retry_s`; spec 6.2 *Rejoin*,
 /// the "cannot reconnect" of 2026-11-29).

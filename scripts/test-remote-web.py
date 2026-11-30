@@ -145,7 +145,7 @@ def main():
         httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
         scheme = "https"
         # Only the page's own throwaway certificate; the voice server's is
-        # checked as usual (Fly's), and WebTransport goes by its hash.
+        # checked as usual, and WebTransport goes by its hash.
         extra = (f"--ignore-certificate-errors-spki-list={spki(cert)}",)
     if httpd:
         threading.Thread(target=httpd.serve_forever, daemon=True).start()

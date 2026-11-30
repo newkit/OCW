@@ -628,7 +628,7 @@ class ShellTests(Tmp):
             compile(p.read_text(), str(p), "exec")
 
     def test_start_script_drops_the_environment(self):
-        """ocw-start: the server gets the Fly arguments, only the kept secrets
+        """ocw-start: the server gets its arguments, only the kept secrets
         pass, a secret's value is in no argument."""
         root = self.tmp / "srv"
         (root / "server/current").mkdir(parents=True)

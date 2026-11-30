@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Outside test of a hosted ocw-server (spec 11.5; the Fly.io server), run on
+# Outside test of a hosted ocw-server (spec 11.5, 11.6; the deploy server), run on
 # a build machine that is NOT the server (marge):
 #
 #   OCW_REMOTE_HOST=IPV4 OCW_REMOTE_CERT=FINGERPRINT OCW_REMOTE_WEB='server=…&cert-hash=…' \

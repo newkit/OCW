@@ -305,8 +305,8 @@ pub const HANDSHAKE_RETRIES: u32 = 3;
 /// Whether a game connection opens again after `ev`, and in how many
 /// seconds; `failed_before`: its handshakes that already failed (spec
 /// 11.5). Only a handshake that failed (`ready` rejected: nothing came
-/// back, as on Fly.io now and then, where a new UDP flow is lost before it
-/// reaches the machine while the next one gets through) is tried again,
+/// back, as on some hostings now and then, where a new UDP flow is lost
+/// before it reaches the machine while the next one gets through) is tried again,
 /// each time as a new connection (a new UDP port, so a new flow), after
 /// 0.5, 1 and 2 s; a refused certificate is tried again too, which costs
 /// only a few seconds. A bad URL (`new`), a stream that cannot open or a

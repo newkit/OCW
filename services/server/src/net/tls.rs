@@ -39,7 +39,7 @@ fn provider() -> Arc<CryptoProvider> {
 static SEGMENTATION_OFFLOAD: AtomicBool = AtomicBool::new(true);
 
 /// Turns UDP segmentation offload off (`ocw-server --no-gso`, spec 11.5)
-/// for the transports made from now on. Fly.io's UDP path drops the
+/// for the transports made from now on. Some hosts' UDP paths drop the
 /// batched packets of a QUIC handshake, so most handshakes never got an
 /// answer there; one packet per send gets through.
 pub fn set_segmentation_offload(on: bool) {
@@ -52,8 +52,8 @@ static MTU_DISCOVERY: AtomicBool = AtomicBool::new(true);
 
 /// Turns path MTU discovery off (`ocw-server --no-mtu-discovery`, spec
 /// 11.5) for the transports made from now on: every packet stays at the
-/// 1200 bytes QUIC starts with. On Fly.io larger packets from the server
-/// were lost after discovery had raised the size, so the replies on the
+/// 1200 bytes QUIC starts with. On some hosts larger packets from the
+/// server were lost after discovery had raised the size, so the replies on the
 /// reliable stream (voice grants) never arrived.
 pub fn set_mtu_discovery(on: bool) {
     MTU_DISCOVERY.store(on, Ordering::Relaxed);
