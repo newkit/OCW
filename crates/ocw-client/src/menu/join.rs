@@ -487,7 +487,7 @@ mod tests {
         let mut i = info("");
         i.public = Some(PublicJoin::new(crate::public::PUBLIC_JOIN_INFO));
         let r = rows(Page::Join, &i);
-        assert_eq!(r[0].label, "Public server (ocw-server.fly.dev)");
+        assert_eq!(r[0].label, "Public server (ocw.newk.it)");
         assert_eq!(r[0].confirm, Some(Activate::Command("join.public".into())));
         assert_eq!(r[1].label, "Link");
         assert!(text(&i, 0.0).is_empty());
@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(rows(Page::Join, &i)[0].confirm, Some(Activate::Disabled));
         assert_eq!(
             text(&i, 3.2)[0],
-            "Finding the public server (ocw-server.fly.dev) … 2 s"
+            "Finding the public server (ocw.newk.it) … 2 s"
         );
         // The world missing, no download source: what to do.
         i.public.as_mut().unwrap().state = PublicState::Missing {

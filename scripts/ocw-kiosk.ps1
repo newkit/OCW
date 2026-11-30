@@ -65,7 +65,7 @@
   Joining a remote server (an option, 2026-11-26; spec 11.5 *Join info*):
   OCW_KIOSK_SERVER=remote (in kiosk-local.env or the environment) joins the
   server whose join info OCW_KIOSK_REMOTE names (default
-  https://ocw-server.fly.dev/join.json) like the Linux kiosk: the join info
+  https://ocw.newk.it:44433/join.json, the deploy server) like the Linux kiosk: the join info
   fetched at every start of the app (OCW_KIOSK_REMOTE_TIMEOUT_S, 10 s), its
   `join` link (else the WebTransport URL with the current hash), the
   server's package found in worlds\ by its SHA-256, the app started with
@@ -383,7 +383,7 @@ function Import-KioskEnv {
 
 function Get-RemoteUrl {
     if ($env:OCW_KIOSK_REMOTE) { return $env:OCW_KIOSK_REMOTE }
-    return "https://ocw-server.fly.dev/join.json"
+    return "https://ocw.newk.it:44433/join.json"
 }
 
 # SHA-256 of the world packages, cached by path, time and size.
