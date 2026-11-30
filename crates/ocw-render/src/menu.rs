@@ -373,6 +373,8 @@ impl Plugin for MenuCorePlugin {
         app.init_resource::<InputContext>()
             .init_resource::<MenuView>()
             .init_resource::<MenuPointer>()
+            .init_resource::<MenuTouch>()
+            .init_resource::<MenuFit>()
             .add_systems(PreUpdate, update_input_context)
             .add_systems(Update, detect_swipe);
     }
@@ -411,7 +413,15 @@ impl Plugin for MenuPlugin {
         }
         app.init_resource::<MenuBoxes>()
             .add_systems(Startup, spawn_menu)
-            .add_systems(Update, (draw_menu, draw_chart, measure_menu));
+            .add_systems(
+                Update,
+                (
+                    draw_menu,
+                    fit_rows.after(draw_menu),
+                    draw_chart,
+                    measure_menu,
+                ),
+            );
     }
 }
 
@@ -686,6 +696,17 @@ pub fn calendar_height_vh(c: &MenuCalendar, w: f32) -> f32 {
 /// Height of the menu panel for `view` (vh) in a window of `aspect`,
 /// showing the first `paragraphs` paragraphs of its text.
 pub fn page_height_vh(view: &MenuView, aspect: f32, paragraphs: usize) -> f32 {
+    page_height_rows_vh(view, aspect, paragraphs, 0.0)
+}
+
+/// [`page_height_vh`] with every row of a list at least `min_row_vh`
+/// high (touch mode, spec 3.2.2).
+pub fn page_height_rows_vh(
+    view: &MenuView,
+    aspect: f32,
+    paragraphs: usize,
+    min_row_vh: f32,
+) -> f32 {
     let w = view_content_vh(view, aspect);
     // Empty status and text lines are hidden (no room, no gap).
     let lines = |s: &str, font: f32| {
@@ -701,8 +722,9 @@ pub fn page_height_vh(view: &MenuView, aspect: f32, paragraphs: usize) -> f32 {
         .items
         .iter()
         .map(|label| {
-            wrapped_lines(label, row_w, ITEM_VH) as f32 * ITEM_VH * LINE_HEIGHT
-                + 2.0 * (ROW_PAD_Y_VH + ROW_BORDER_VH)
+            (wrapped_lines(label, row_w, ITEM_VH) as f32 * ITEM_VH * LINE_HEIGHT
+                + 2.0 * (ROW_PAD_Y_VH + ROW_BORDER_VH))
+                .max(min_row_vh)
         })
         .sum();
     let list = match (&view.grid, &view.calendar) {
@@ -769,10 +791,192 @@ pub fn menu_aspect(ui_viewport: Option<(f32, f32)>, window: Option<(f32, f32)>) 
 }
 
 pub fn fitted_paragraphs(view: &MenuView, aspect: f32) -> usize {
+    fitted_paragraphs_in(view, aspect, PANEL_MAX_VH, 0.0)
+}
+
+/// [`fitted_paragraphs`] for a panel `budget_vh` high with rows at least
+/// `min_row_vh` high.
+fn fitted_paragraphs_in(view: &MenuView, aspect: f32, budget_vh: f32, min_row_vh: f32) -> usize {
     (0..=view.text.len())
         .rev()
-        .find(|&k| page_height_vh(view, aspect, k) <= PANEL_MAX_VH)
+        .find(|&k| page_height_rows_vh(view, aspect, k, min_row_vh) <= budget_vh)
         .unwrap_or(0)
+}
+
+/// The smallest touch target (logical px – CSS px in the browser): spec
+/// 3.2.2 *Touch mode*, 48 px (about 9 mm on a phone; 44 px is the bare
+/// minimum).
+pub const TOUCH_TARGET_PX: f32 = 48.0;
+
+/// The most items a menu page shows (the ten-foot rule, spec 3.2.1; the
+/// shared model's `MAX_ITEMS`).
+pub const MENU_MAX_ITEMS: usize = 7;
+
+/// Touch mode for the menu (spec 3.2.2): every row of a list at least
+/// [`TOUCH_TARGET_PX`] high, lists paged earlier where the window is
+/// short. Set every frame by the shared UI (`ocw_ui::touch`: the setting
+/// `controls.touch`, *auto* on a touch device).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MenuTouch(pub bool);
+
+/// How the open page is laid out this frame ([`page_fit`]), and in touch
+/// mode how many finger-sized items a page has room for ([`touch_room`];
+/// `None`: touch mode off, or room for [`MENU_MAX_ITEMS`]) – the shared
+/// menu pages its lists by it (`Menu::set_room`). Written by the
+/// renderer.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct MenuFit {
+    pub page: PageFit,
+    pub room: Option<usize>,
+}
+
+/// A page's layout: how many paragraphs of its text show, the least height
+/// of its list's rows (vh of the layout; 0: as high as their text) and the
+/// panel's height budget (vh of the layout).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageFit {
+    pub paragraphs: usize,
+    pub row_vh: f32,
+    pub budget_vh: f32,
+}
+
+impl Default for PageFit {
+    fn default() -> Self {
+        Self {
+            paragraphs: 0,
+            row_vh: 0.0,
+            budget_vh: PANEL_MAX_VH,
+        }
+    }
+}
+
+/// A row [`TOUCH_TARGET_PX`] high in a viewport `height_px` high, in vh
+/// of the menu's layout (drawn at `scale`, [`menu_fit`]).
+pub fn touch_row_vh(height_px: f32, scale: f32) -> f32 {
+    TOUCH_TARGET_PX * 100.0 / (height_px * scale).max(1.0)
+}
+
+/// The panel's height budget (vh of the layout): 94 % of the viewport's
+/// height. A narrow viewport's menu is drawn scaled down to its width
+/// ([`menu_fit`]): in touch mode it may then use the whole height the
+/// scaled panel leaves free (a phone in portrait) – the ten-foot layout
+/// keeps its desktop height.
+pub fn panel_budget_vh(scale: f32, touch: bool) -> f32 {
+    if touch && scale > 0.0 && scale < 1.0 {
+        PANEL_MAX_VH / scale
+    } else {
+        PANEL_MAX_VH
+    }
+}
+
+/// How `view` is laid out in a viewport of `aspect` (as laid out, after
+/// [`menu_fit`]), drawn at `scale`, `height_px` high. Without touch mode
+/// (and for grids and the calendar, whose cells are larger) as before: the
+/// description paragraphs that fit. In touch mode a list's rows are at
+/// least [`TOUCH_TARGET_PX`] high: the description drops paragraphs from
+/// its end first; a page that still does not fit gets rows as high as fit
+/// (never lower than their text) – the model pages by [`touch_room`], so
+/// that is only the fallback of a very short window.
+pub fn page_fit(view: &MenuView, aspect: f32, scale: f32, height_px: f32, touch: bool) -> PageFit {
+    let list = view.grid.is_none() && view.calendar.is_none() && !view.items.is_empty();
+    if !touch || !list {
+        return PageFit {
+            paragraphs: fitted_paragraphs(view, aspect),
+            row_vh: 0.0,
+            budget_vh: PANEL_MAX_VH,
+        };
+    }
+    let budget_vh = panel_budget_vh(scale, true);
+    let t = touch_row_vh(height_px, scale);
+    let fits = |k: usize, r: f32| page_height_rows_vh(view, aspect, k, r) <= budget_vh;
+    if let Some(paragraphs) = (0..=view.text.len()).rev().find(|&k| fits(k, t)) {
+        return PageFit {
+            paragraphs,
+            row_vh: t,
+            budget_vh,
+        };
+    }
+    // The tallest rows that fit without the text.
+    let (mut lo, mut hi) = (0.0_f32, t);
+    for _ in 0..24 {
+        let mid = 0.5 * (lo + hi);
+        if fits(0, mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    PageFit {
+        paragraphs: 0,
+        row_vh: lo,
+        budget_vh,
+    }
+}
+
+/// How many finger-sized items (one line each, [`TOUCH_TARGET_PX`] high)
+/// a page with `view`'s title, status and hint – without its description
+/// – has room for in a viewport of `aspect`, drawn at `scale`, `height_px`
+/// high; `None` when the ten-foot rule's [`MENU_MAX_ITEMS`] fit. At least
+/// one.
+pub fn touch_room(view: &MenuView, aspect: f32, scale: f32, height_px: f32) -> Option<usize> {
+    let t = touch_row_vh(height_px, scale);
+    let budget = panel_budget_vh(scale, true);
+    let mut v = MenuView {
+        open: true,
+        title: view.title.clone(),
+        status: view.status.clone(),
+        hint: view.hint.clone(),
+        side: view.side,
+        ..Default::default()
+    };
+    let n = (1..=MENU_MAX_ITEMS).rev().find(|&n| {
+        v.items = vec!["Back".to_string(); n];
+        page_height_rows_vh(&v, aspect, 0, t) <= budget
+    });
+    match n {
+        Some(n) if n >= MENU_MAX_ITEMS => None,
+        Some(n) => Some(n),
+        None => Some(1),
+    }
+}
+
+/// The menu's viewport in logical px: the default UI camera's when it has
+/// one, else the window's (see [`menu_aspect`]).
+fn menu_viewport(
+    ui_viewport: Option<(f32, f32)>,
+    window: Option<(f32, f32)>,
+) -> Option<(f32, f32)> {
+    ui_viewport.filter(|(w, h)| *w > 0.0 && *h > 0.0).or(window)
+}
+
+/// The rows of a list as high as the page's [`PageFit`] says (touch mode:
+/// a finger high); a value row's ‹ › arrows as high as their row.
+fn fit_rows(
+    fit: Res<MenuFit>,
+    mut rows: Query<&mut Node, With<MenuRow>>,
+    mut arrows: Query<&mut Node, (With<MenuArrow>, Without<MenuRow>)>,
+) {
+    let min = if fit.page.row_vh > 0.0 {
+        vh(fit.page.row_vh)
+    } else {
+        Val::Auto
+    };
+    for mut n in &mut rows {
+        if n.min_height != min {
+            n.min_height = min;
+        }
+    }
+    let stretch = if fit.page.row_vh > 0.0 {
+        AlignSelf::Stretch
+    } else {
+        AlignSelf::Auto
+    };
+    for mut n in &mut arrows {
+        if n.align_self != stretch {
+            n.align_self = stretch;
+            n.align_items = AlignItems::Center;
+        }
+    }
 }
 
 pub(crate) const PANEL: Color = Color::srgba(0.02, 0.03, 0.05, 0.88);
@@ -1477,19 +1681,50 @@ fn draw_menu(
         Query<&mut UiTransform, With<MenuPanel>>,
     ),
     mut last_aspect: Local<f32>,
+    (touch, mut fit, safe): (
+        Option<Res<MenuTouch>>,
+        ResMut<MenuFit>,
+        Option<Res<crate::safe_area::SafeArea>>,
+    ),
 ) {
-    let viewport_aspect = menu_aspect(
-        ui_cameras
-            .single()
-            .ok()
-            .and_then(Camera::logical_viewport_size)
-            .map(|s| (s.x, s.y)),
-        windows.single().ok().map(|w| (w.width(), w.height())),
-    );
+    let ui_viewport = ui_cameras
+        .single()
+        .ok()
+        .and_then(Camera::logical_viewport_size)
+        .map(|s| (s.x, s.y));
+    // The window without the safe area's insets (a phone's notch and home
+    // bar): the safe area's UI camera draws the menu there, so its vh are
+    // of that height.
+    let window = windows.single().ok().map(|w| {
+        let size = crate::safe_area::ui_area(w, safe.as_deref()).1;
+        (size.x, size.y)
+    });
+    let viewport_aspect = menu_aspect(ui_viewport, window);
+    let height_px = menu_viewport(ui_viewport, window).map_or(720.0, |(_, h)| h);
     // A narrow viewport (a phone in portrait): the layout of the
     // narrowest full-width panel, scaled to the width.
     let (aspect, scale) = menu_fit(viewport_aspect);
-    let resized = (viewport_aspect - *last_aspect).abs() > 1e-3;
+    // Touch mode (spec 3.2.2): rows a finger high, lists paged by the
+    // room the window has for them.
+    let touch = touch.is_some_and(|t| t.0);
+    let new_fit = if view.open {
+        MenuFit {
+            page: page_fit(&view, aspect, scale, height_px, touch),
+            room: touch
+                .then(|| touch_room(&view, aspect, scale, height_px))
+                .flatten(),
+        }
+    } else {
+        MenuFit {
+            page: PageFit::default(),
+            room: fit.room.filter(|_| touch),
+        }
+    };
+    let refit = *fit != new_fit;
+    if refit {
+        *fit = new_fit;
+    }
+    let resized = (viewport_aspect - *last_aspect).abs() > 1e-3 || refit;
     *last_aspect = viewport_aspect;
     for mut n in &mut panel {
         let max = if scale < 1.0 {
@@ -1502,6 +1737,10 @@ fn draw_menu(
         if n.max_width != max || n.flex_shrink != shrink {
             n.max_width = max;
             n.flex_shrink = shrink;
+        }
+        let max_h = vh(fit.page.budget_vh);
+        if n.max_height != max_h {
+            n.max_height = max_h;
         }
     }
     for mut t in &mut panel_fit {
@@ -1611,7 +1850,7 @@ fn draw_menu(
     set_text(&mut texts.p0(), &view.title);
     set_text_or_hide(&mut texts.p1(), &view.status);
     // A page too tall for the window drops description paragraphs.
-    let shown = fitted_paragraphs(&view, aspect);
+    let shown = fit.page.paragraphs.min(view.text.len());
     set_text_or_hide(&mut texts.p2(), &view.text[..shown].join("\n"));
     set_text(&mut texts.p3(), &view.hint);
     set_text_or_hide(&mut texts.p4(), &view.emphasis.join("\n"));
@@ -2163,6 +2402,148 @@ mod tests {
         // Short pages keep everything.
         let v = page(&[para], 3);
         assert_eq!(fitted_paragraphs(&v, 16.0 / 9.0), 1);
+    }
+
+    /// A row's height on the screen (logical px) as laid out by `fit`.
+    fn row_px(v: &MenuView, aspect: f32, fit: &PageFit, scale: f32, h: f32) -> f32 {
+        let w = view_content_vh(v, aspect) - 2.0 * (ROW_PAD_X_VH + ROW_BORDER_VH);
+        let natural = v
+            .items
+            .iter()
+            .map(|l| {
+                wrapped_lines(l, w, ITEM_VH) as f32 * ITEM_VH * LINE_HEIGHT
+                    + 2.0 * (ROW_PAD_Y_VH + ROW_BORDER_VH)
+            })
+            .fold(f32::MAX, f32::min);
+        natural.max(fit.row_vh) * scale * h / 100.0
+    }
+
+    /// Touch mode (spec 3.2.2): every row of a list at least a finger's
+    /// 48 px high on a phone in portrait and turned, a tablet and a small
+    /// window – the page with as many items as the measured room still
+    /// fits its panel, with one more it would not; a description drops
+    /// its paragraphs first. Without touch mode nothing changes.
+    #[test]
+    fn touch_mode_rows_are_a_finger_high_and_the_room_fits() {
+        let para =
+            "Touch: sides steer, top faster, bottom slower. Touch mode: menu rows a finger high.";
+        // Viewports (logical px): phone portrait and landscape (the
+        // safe area's height), a tablet both ways, a small and a 720p
+        // desktop window.
+        let cases = [
+            (430.0, 839.0, None),
+            (932.0, 409.0, Some(5)),
+            (820.0, 1180.0, None),
+            (1180.0, 820.0, None),
+            (800.0, 450.0, Some(6)),
+            (1280.0, 720.0, None),
+        ];
+        for (w, h, want_room) in cases {
+            let (aspect, scale) = menu_fit(w / h);
+            let base = page(&[para, para], 0);
+            let room = touch_room(&base, aspect, scale, h);
+            assert_eq!(room, want_room, "{w}x{h}");
+            let n = room.unwrap_or(MENU_MAX_ITEMS);
+            let mut v = page(&[para, para], n);
+            v.items[n - 1] = "Back".into();
+            let fit = page_fit(&v, aspect, scale, h, true);
+            let px = row_px(&v, aspect, &fit, scale, h);
+            assert!(px >= TOUCH_TARGET_PX - 0.01, "{w}x{h}: {px:.1} px");
+            assert!(
+                page_height_rows_vh(&v, aspect, fit.paragraphs, fit.row_vh) <= fit.budget_vh,
+                "{w}x{h}"
+            );
+            // The panel stays on the screen.
+            assert!(fit.budget_vh * scale <= 94.01, "{w}x{h}: {}", fit.budget_vh);
+            if room.is_some() {
+                // One more item would not fit at a finger's height.
+                let mut more = page(&[], n + 1);
+                more.title = base.title.clone();
+                let t = touch_row_vh(h, scale);
+                assert!(
+                    page_height_rows_vh(&more, aspect, 0, t) > fit.budget_vh,
+                    "{w}x{h}"
+                );
+            }
+            // Without touch mode: as before.
+            let plain = page_fit(&v, aspect, scale, h, false);
+            assert_eq!(plain.paragraphs, fitted_paragraphs(&v, aspect));
+            assert_eq!((plain.row_vh, plain.budget_vh), (0.0, PANEL_MAX_VH));
+        }
+        // A phone in portrait: the scaled menu takes the free height, so
+        // all seven items and the description fit at a finger's height.
+        let (aspect, scale) = menu_fit(430.0 / 839.0);
+        let v = page(&[para, para], MENU_MAX_ITEMS);
+        let fit = page_fit(&v, aspect, scale, 839.0, true);
+        assert_eq!(fit.paragraphs, 2);
+        assert!(row_px(&v, aspect, &fit, scale, 839.0) >= 47.99);
+        // A page with more items than the room (the model pages by the
+        // room; this is the fallback when even its pages do not fit) keeps
+        // them all: the rows as high as fit, never lower than their text.
+        let (aspect, scale) = menu_fit(932.0 / 409.0);
+        let v = page(&[para], MENU_MAX_ITEMS);
+        let fit = page_fit(&v, aspect, scale, 409.0, true);
+        assert_eq!(fit.paragraphs, 0);
+        assert!(fit.row_vh > 0.0 && fit.row_vh < touch_row_vh(409.0, scale));
+        assert!(page_height_rows_vh(&v, aspect, 0, fit.row_vh) <= fit.budget_vh);
+        assert!(row_px(&v, aspect, &fit, scale, 409.0) > 40.0);
+        // Grids keep their cells (larger than a finger already).
+        let mut g = page(&[], 3);
+        g.grid = Some(MenuGrid {
+            columns: 3,
+            cells: vec![GridCell::default(); 3],
+        });
+        assert_eq!(page_fit(&g, aspect, scale, 409.0, true).row_vh, 0.0);
+    }
+
+    /// Headless: in touch mode the drawn rows get the finger's height as
+    /// their least height and the room is measured; off again, the rows
+    /// are as high as their text.
+    #[test]
+    fn touch_mode_sizes_the_drawn_rows() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            MenuPlugin,
+        ));
+        app.init_asset::<Image>();
+        app.update();
+        *app.world_mut().resource_mut::<MenuView>() = MenuView {
+            open: true,
+            title: "Touch and unicorn mode".into(),
+            items: vec!["Touch mode:  < auto >".into(), "Back".into()],
+            dimmed: vec![false, false],
+            ..Default::default()
+        };
+        let min_heights = |app: &mut App| {
+            app.world_mut()
+                .query_filtered::<&Node, With<MenuRow>>()
+                .iter(app.world())
+                .map(|n| n.min_height)
+                .collect::<Vec<_>>()
+        };
+        app.update();
+        app.update();
+        assert_eq!(min_heights(&mut app), vec![Val::Auto; 2]);
+        app.insert_resource(MenuTouch(true));
+        app.update();
+        app.update();
+        // No window: 720 px high, so 48 px are 6.67 vh.
+        let fit = *app.world().resource::<MenuFit>();
+        assert!((fit.page.row_vh - 4800.0 / 720.0).abs() < 1e-3, "{fit:?}");
+        assert_eq!(fit.room, None);
+        assert_eq!(min_heights(&mut app), vec![vh(fit.page.row_vh); 2]);
+        let stretched = app
+            .world_mut()
+            .query_filtered::<&Node, With<MenuArrow>>()
+            .iter(app.world())
+            .all(|n| n.align_self == AlignSelf::Stretch);
+        assert!(stretched);
+        app.insert_resource(MenuTouch(false));
+        app.update();
+        app.update();
+        assert_eq!(min_heights(&mut app), vec![Val::Auto; 2]);
     }
 
     /// The training history's power curve (spec §14 Phase 7): its height
