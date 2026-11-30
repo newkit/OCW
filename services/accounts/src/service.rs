@@ -174,6 +174,9 @@ pub struct AuthService {
     store: Arc<dyn Store>,
     keys: KeyRing,
     upstreams: Vec<Arc<dyn Upstream>>,
+    /// Configured providers still on placeholders (shown as not
+    /// available; spec 9.2 H2).
+    unavailable: Vec<Provider>,
     eph: Mutex<Ephemeral>,
     pub(crate) limiter: RateLimiter,
     secrets: SecretBox,
@@ -262,12 +265,27 @@ impl AuthService {
             Some(p) => SecretBox::open(p)?,
             None => SecretBox::ephemeral(),
         };
+        // A provider still on its placeholders (not registered yet, its
+        // secret not set) is listed as unavailable, not used (spec 9.2 H2).
         let mut upstreams: Vec<Arc<dyn Upstream>> = Vec::new();
+        let mut unavailable = Vec::new();
         if let Some(g) = &cfg.google {
-            upstreams.push(Arc::new(Google::new(g.clone(), &cfg.issuer)));
+            match g.not_ready() {
+                None => upstreams.push(Arc::new(Google::new(g.resolved(), &cfg.issuer))),
+                Some(why) => {
+                    tracing::warn!(%why, "Google sign-in not available yet");
+                    unavailable.push(Provider::Google);
+                }
+            }
         }
         if let Some(s) = &cfg.strava {
-            upstreams.push(Arc::new(Strava::new(s.clone(), &cfg.issuer)));
+            match s.not_ready() {
+                None => upstreams.push(Arc::new(Strava::new(s.resolved(), &cfg.issuer))),
+                Some(why) => {
+                    tracing::warn!(%why, "Strava sign-in not available yet");
+                    unavailable.push(Provider::Strava);
+                }
+            }
         }
         Ok(Self {
             clients: cfg.clients(),
@@ -275,6 +293,7 @@ impl AuthService {
             store,
             keys,
             upstreams,
+            unavailable,
             eph: Mutex::new(Ephemeral::default()),
             secrets,
             hooks: RwLock::new(vec![
@@ -358,6 +377,13 @@ impl AuthService {
 
     pub fn providers(&self) -> Vec<Provider> {
         self.upstreams.iter().map(|u| u.provider()).collect()
+    }
+
+    /// Configured providers that cannot be used yet (their app is not
+    /// registered or its secret not set): the choice page names them as
+    /// not available; discovery and the apps leave them out.
+    pub fn unavailable_providers(&self) -> Vec<Provider> {
+        self.unavailable.clone()
     }
 
     fn upstream(&self, p: Provider) -> Option<Arc<dyn Upstream>> {

@@ -17,6 +17,9 @@ coordinator, so both sides check files the same way. Standard library only
           (server/prev keeps the one before), restart, wait for /join.json;
           back to the previous one when it does not come up
     ocw_site.py rollback-server ROOT         swap current and prev, restart
+    ocw_site.py activate-accounts ROOT ID | rollback-accounts ROOT | prune-accounts ROOT
+          the same for the accounts service (accounts/current, ocw-accounts,
+          up when its discovery answers; spec 9.2 H2)
     ocw_site.py install-world ROOT INCOMING [--use NAME]
           move a verified package set (pkg, manifest, routes) from
           INCOMING into worlds/live (the replaced files stay as NAME.prev);
@@ -37,6 +40,7 @@ coordinator, so both sides check files the same way. Standard library only
 
 Environment: OCW_SITE_SYSTEMCTL (default "sudo -n /usr/bin/systemctl"; the
 tests use a stub), OCW_SITE_JOIN_URL (default http://127.0.0.1:8080/join.json),
+OCW_SITE_ACCOUNTS_URL (default http://127.0.0.1:8480/.well-known/openid-configuration),
 OCW_SITE_WAIT_S (default 180: a large world such as Tenerife takes about a minute
 to load before /join.json answers).
 """
@@ -191,28 +195,48 @@ def join_ok(timeout: float = 3.0) -> bool:
         return False
 
 
-def wait_up(wait_s: float | None = None) -> bool:
+def accounts_ok(timeout: float = 3.0) -> bool:
+    """The accounts service answers its discovery document (spec 9.2 H2)."""
+    url = os.environ.get("OCW_SITE_ACCOUNTS_URL", "http://127.0.0.1:8480/.well-known/openid-configuration")
+    if url == "skip":
+        return True
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status == 200 and "issuer" in json.loads(r.read(65536) or b"{}")
+    except Exception:
+        return False
+
+
+# The binaries with current / prev: the game server (DATA_ROOT/server) and
+# the accounts service (DATA_ROOT/accounts, the same binary in its
+# backend-only role): (unit, what answers when it is up).
+AREAS = {"server": ("ocw-server", join_ok, "join.json answers"),
+         "accounts": ("ocw-accounts", accounts_ok, "its discovery answers")}
+
+
+def wait_up(wait_s: float | None = None, area: str = "server") -> bool:
     wait_s = float(os.environ.get("OCW_SITE_WAIT_S", "180")) if wait_s is None else wait_s
+    probe = AREAS[area][1]
     end = time.time() + wait_s
     while True:
-        if join_ok():
+        if probe():
             return True
         if time.time() >= end:
             return False
         time.sleep(2)
 
 
-def _link(root: Path, name: str):
-    p = root / "server" / name
+def _link(root: Path, name: str, area: str = "server"):
+    p = root / area / name
     try:
         return os.readlink(p).rsplit("/", 1)[-1]
     except OSError:
         return None
 
 
-def _set_link(root: Path, name: str, target_id: str | None):
-    p = root / "server" / name
-    tmp = root / "server" / (".%s.new" % name)
+def _set_link(root: Path, name: str, target_id: str | None, area: str = "server"):
+    p = root / area / name
+    tmp = root / area / (".%s.new" % name)
     if tmp.is_symlink() or tmp.exists():
         tmp.unlink()
     if target_id is None:
@@ -223,67 +247,70 @@ def _set_link(root: Path, name: str, target_id: str | None):
     os.replace(tmp, p)  # atomic
 
 
-def check_bundle(root: Path, bid: str) -> dict:
-    d = root / "server" / "bin" / bid
+def check_bundle(root: Path, bid: str, area: str = "server") -> dict:
+    d = root / area / "bin" / bid
     sums = parse_sums((d / "SHA256SUMS").read_text(encoding="utf-8"))
     if "ocw-server" not in sums:
         raise ValueError("bundle %s: SHA256SUMS lists no ocw-server" % bid)
     return verify(d, sums, use_cache=False)
 
 
-def activate_server(root: Path, bid: str, wait_s: float | None = None) -> int:
+def activate_server(root: Path, bid: str, wait_s: float | None = None, area: str = "server") -> int:
+    unit, _, sign = AREAS[area]
     if not ID_RE.match(bid):
         print("activate: bad bundle id %r" % bid, file=sys.stderr)
         return 2
-    res = check_bundle(root, bid)
+    res = check_bundle(root, bid, area)
     if res["bad"] or res["missing"]:
         print("activate: bundle %s does not match its SHA256SUMS: %s" % (bid, " ".join(res["bad"] + res["missing"])),
               file=sys.stderr)
         return 1
     for f in ("ocw-server", "livekit-server"):
-        p = root / "server" / "bin" / bid / f
+        p = root / area / "bin" / bid / f
         if p.exists():
             p.chmod(0o755)
-    cur = _link(root, "current")
+    cur = _link(root, "current", area)
     if cur == bid:
-        print("activate: %s is already the current server" % bid)
+        print("activate: %s is already the current %s" % (bid, area))
         return 0
-    _set_link(root, "current", bid)
+    _set_link(root, "current", bid, area)
     if cur:
-        _set_link(root, "prev", cur)
-    print("activate: current %s (prev %s); restarting ocw-server" % (bid, cur or "none"))
-    systemctl("restart", "ocw-server")
-    if wait_up(wait_s):
-        print("activate: ocw-server is up (join.json answers)")
+        _set_link(root, "prev", cur, area)
+    print("activate: current %s (prev %s); restarting %s" % (bid, cur or "none", unit))
+    systemctl("restart", unit)
+    if wait_up(wait_s, area):
+        print("activate: %s is up (%s)" % (unit, sign))
         return 0
-    print("activate: ocw-server did not come up with %s" % bid, file=sys.stderr)
+    print("activate: %s did not come up with %s" % (unit, bid), file=sys.stderr)
     if cur:
-        _set_link(root, "current", cur)
-        _set_link(root, "prev", bid)
-        systemctl("restart", "ocw-server")
-        print("activate: rolled back to %s (%s)" % (cur, "up" if wait_up(wait_s) else "STILL DOWN"), file=sys.stderr)
+        _set_link(root, "current", cur, area)
+        _set_link(root, "prev", bid, area)
+        systemctl("restart", unit)
+        print("activate: rolled back to %s (%s)" % (cur, "up" if wait_up(wait_s, area) else "STILL DOWN"),
+              file=sys.stderr)
     return 1
 
 
-def rollback_server(root: Path, wait_s: float | None = None) -> int:
-    cur, prev = _link(root, "current"), _link(root, "prev")
-    if not prev or not (root / "server" / "bin" / prev).is_dir():
-        print("rollback: no previous server bundle", file=sys.stderr)
+def rollback_server(root: Path, wait_s: float | None = None, area: str = "server") -> int:
+    unit = AREAS[area][0]
+    cur, prev = _link(root, "current", area), _link(root, "prev", area)
+    if not prev or not (root / area / "bin" / prev).is_dir():
+        print("rollback: no previous %s bundle" % area, file=sys.stderr)
         return 1
-    _set_link(root, "current", prev)
-    _set_link(root, "prev", cur)
-    systemctl("restart", "ocw-server")
-    up = wait_up(wait_s)
+    _set_link(root, "current", prev, area)
+    _set_link(root, "prev", cur, area)
+    systemctl("restart", unit)
+    up = wait_up(wait_s, area)
     print("rollback: current %s (prev %s): %s" % (prev, cur, "up" if up else "NOT up"))
     return 0 if up else 1
 
 
-def prune_bundles(root: Path, keep: int = 5) -> list:
+def prune_bundles(root: Path, keep: int = 5, area: str = "server") -> list:
     """Removes old bundles, never current or prev; returns the removed ids."""
-    bins = root / "server" / "bin"
+    bins = root / area / "bin"
     if not bins.is_dir():
         return []
-    protect = {_link(root, "current"), _link(root, "prev")}
+    protect = {_link(root, "current", area), _link(root, "prev", area)}
     ds = sorted((p for p in bins.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
     gone = []
     for p in ds[keep:]:
@@ -580,6 +607,13 @@ def main(argv=None) -> int:
         return rollback_server(Path(rest[0]))
     if cmd == "prune-server":
         print(" ".join(prune_bundles(Path(rest[0]))) or "nothing to prune")
+        return 0
+    if cmd == "activate-accounts":
+        return activate_server(Path(rest[0]), rest[1], area="accounts")
+    if cmd == "rollback-accounts":
+        return rollback_server(Path(rest[0]), area="accounts")
+    if cmd == "prune-accounts":
+        print(" ".join(prune_bundles(Path(rest[0]), area="accounts")) or "nothing to prune")
         return 0
     if cmd == "install-world":
         use = rest[rest.index("--use") + 1] if "--use" in rest else None

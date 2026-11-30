@@ -173,7 +173,7 @@ class RenderTests(Tmp):
         sec = (out / "files/etc/ocw/secrets.env").read_text()
         self.assertTrue(all(l.startswith("#") or not l.strip() for l in sec.splitlines()))
         for name in ds.SECRETS:
-            if name.startswith("OCW_"):
+            if name.startswith("OCW_") and name not in ds.ACCOUNTS_SECRETS:  # those: AccountsTests
                 self.assertIn("# %s=" % name, sec)
         # The HTTP challenge (default): ports 80 and 443, HTTP/3, no acme.sh.
         self.assertNotIn("/etc/ocw/acme.env", paths)
@@ -1268,6 +1268,268 @@ class RelayMailTests(Tmp):
         # apply without the login in the kit refuses (as non-root it stops earlier).
         r = subprocess.run(["sh", str(kit / "mail-setup.sh"), "apply", str(kit)], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
+
+
+# A made-up age public key (the bech32 alphabet, never a real one).
+FAKE_AGE = "age1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l" * 2
+FAKE_AGE = FAKE_AGE[:62]
+
+
+class AccountsTests(Tmp):
+    """The accounts service on the deploy server (spec 9.2 H2): the entry's
+    fields, the rendered kit (PostgreSQL socket only and peer only, the
+    unit, the config with its issuer under /id, the secrets placeholders,
+    the backup's recipient), the Caddy route, the scripts' plan and
+    refusals, the binary's current / prev, accounts-deploy."""
+
+    deploy = RenderTests.deploy
+
+    def kit(self, **kw):
+        d = self.deploy(accounts="on", **kw)
+        out = self.tmp / "ak"
+        lines = ds.render_accounts(d, out)
+        return d, out, {l.split()[0]: l.split()[1:] for l in lines}
+
+    def test_off_by_default_no_route_and_refused(self):
+        d = self.deploy()
+        self.assertEqual(d.accounts, "off")
+        self.assertNotIn("/id", ds.caddyfile(d))
+        with self.assertRaises(ds.ConfigError):
+            ds.render_accounts(d, self.tmp / "ak")
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(ds.cmd_accounts_deploy(d, argparse.Namespace(dir=str(self.tmp), dry_run=True)), 2)
+
+    def test_bad_fields_are_named_without_values(self):
+        d = self.deploy(accounts="yes", google_client_id="not-an-id", strava_client_id="abc",
+                        backup_age_recipient="age1short")
+        fields = {f for f, _ in d.problems()}
+        self.assertTrue({"accounts", "google_client_id", "strava_client_id", "backup_age_recipient"} <= fields, fields)
+        for _, what in d.problems():
+            self.assertNotIn("not-an-id", what)
+        # Placeholders are fine: the provider shows as not available.
+        self.assertEqual(self.deploy(accounts="on", google_client_id="CHANGE-ME.apps.googleusercontent.com",
+                                     strava_client_id="CHANGE-ME", backup_age_recipient="CHANGE-ME").problems(), [])
+        self.assertEqual(self.deploy(accounts="on", google_client_id="1234-abcd.apps.googleusercontent.com",
+                                     strava_client_id="12345", backup_age_recipient=FAKE_AGE).problems(), [])
+
+    def test_the_caddy_route_is_only_id_on_the_game_site(self):
+        d = self.deploy(accounts="on", acme_challenge="dns-netcup", public_https_port=44433)
+        text = ds.caddyfile(d)
+        self.assertEqual(text.count("handle_path /id/*"), 1)
+        game = text.split("https://play.example.test:443 {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("handle_path /id/* {\n\t\treverse_proxy 127.0.0.1:8480\n\t}", game)
+        self.assertLess(game.index("handle_path /id/*"), game.index("reverse_proxy 127.0.0.1:8080"))
+        # Nothing else of the file changes.
+        off = ds.caddyfile(self.deploy(acme_challenge="dns-netcup", public_https_port=44433))
+        self.assertEqual(text.replace("\n".join(ds.accounts_route(d)) + "\n", "", 1), off)
+
+    def test_render_accounts_kit(self):
+        d, out, paths = self.kit(public_https_port=44433)
+        self.assertEqual(paths["/etc/ocw/accounts.toml"], ["0640", "root", "ocw-accounts"])
+        self.assertEqual(paths["/etc/ocw/accounts-secrets.env"], ["0600", "root", "root", "keep"])
+        self.assertEqual(paths["/etc/sudoers.d/ocw-accounts"], ["0440", "root", "root"])
+        self.assertEqual(paths["/usr/local/lib/ocw/ocw-accounts-backup"], ["0755", "root", "root"])
+        for p in ("/etc/postgresql/17/main/pg_hba.conf", "/etc/postgresql/17/main/pg_ident.conf",
+                  "/etc/postgresql/17/main/conf.d/ocw.conf"):
+            self.assertEqual(paths[p], ["0640", "postgres", "postgres"])
+        self.assertIn("/etc/postgresql-common/createcluster.d/ocw.conf",
+                      (out / "prefiles.list").read_text())
+        self.assertTrue((out / "accounts-setup.sh").is_file())
+        f = lambda p: (out / "files" / p.lstrip("/")).read_text()  # noqa: E731
+        import tomllib
+        cfg = tomllib.loads(f("/etc/ocw/accounts.toml"))
+        # The issuer: the game domain with the public port and /id; every
+        # URL of the service derives from it (services/accounts tests).
+        self.assertEqual(cfg["issuer"], "https://play.example.test:44433/id")
+        self.assertEqual(ds.accounts_issuer(d), cfg["issuer"])
+        self.assertEqual(cfg["listen"], "127.0.0.1:8480")
+        self.assertEqual(cfg["rate_limit"]["trusted_proxy"], "127.0.0.1")
+        # PostgreSQL by its socket and peer: no password anywhere.
+        st = cfg["storage"]
+        self.assertEqual(st["kind"], "postgres")
+        self.assertEqual(st["url"], "postgres:///ocw?host=/run/postgresql&user=ocw_accounts")
+        self.assertNotIn("@", st["url"])
+        self.assertTrue(st["secrets_key"].startswith("/srv/ocw/accounts/keys/"))
+        self.assertTrue(cfg["keys"]["dir"].startswith("/srv/ocw/accounts/keys/"))
+        # The providers on placeholders, their secrets by environment.
+        self.assertEqual(cfg["google"]["client_id"], "CHANGE-ME.apps.googleusercontent.com")
+        self.assertEqual(cfg["google"]["client_secret_env"], "OCW_GOOGLE_CLIENT_SECRET")
+        self.assertEqual(cfg["strava"]["client_id"], "CHANGE-ME")
+        self.assertEqual(cfg["strava"]["client_secret_env"], "OCW_STRAVA_CLIENT_SECRET")
+        self.assertNotIn("client_secret", cfg["google"])
+        self.assertIn("https://play.example.test:44433/id/callback/google", f("/etc/ocw/accounts.toml"))
+        web = [c for c in cfg["clients"] if c["id"] == "ocw-web"][0]
+        self.assertEqual((web["redirect_uris"], web["origins"]), (["https://newkit.github.io/OCW/"],
+                                                                  ["https://newkit.github.io"]))
+        # The secrets file: commented examples only, made-up placeholders.
+        sec = f("/etc/ocw/accounts-secrets.env")
+        self.assertEqual([l for l in sec.splitlines() if l and not l.startswith("#")], [])
+        for name in ds.ACCOUNTS_SECRETS:
+            self.assertIn("# %s=" % name, sec)
+            self.assertIn(name, ds.SECRETS)
+        self.assertIn("placeholder", sec)
+        # The backup refuses until the user's key is there.
+        self.assertIn("CHANGE-ME", f(ds.AGE_RECIPIENTS))
+        self.assertNotRegex(f(ds.AGE_RECIPIENTS), r"(?m)^age1")
+        # PostgreSQL: the socket only, peer only.
+        conf = f("/etc/postgresql/17/main/conf.d/ocw.conf")
+        self.assertIn("listen_addresses = ''", conf)
+        hba = [l.split() for l in f("/etc/postgresql/17/main/pg_hba.conf").splitlines() if l and not l.startswith("#")]
+        self.assertTrue(hba and all(r[0] == "local" and r[3] == "peer" for r in hba), hba)
+        self.assertEqual([r[1:3] for r in hba], [["all", "postgres"], ["ocw", "ocw_accounts"]])
+        self.assertIn("ocw        ocw-accounts     ocw_accounts", f("/etc/postgresql/17/main/pg_ident.conf"))
+        self.assertIn("create_main_cluster = false", f("/etc/postgresql-common/createcluster.d/ocw.conf"))
+        # The unit: its own user, the backend-only role, hardened, no secret.
+        unit = f("/etc/systemd/system/ocw-accounts.service")
+        for line in ("User=ocw-accounts", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes",
+                     "PrivateTmp=yes", "MemoryDenyWriteExecute=yes", "CapabilityBoundingSet=",
+                     "ReadWritePaths=/srv/ocw/accounts/keys", "EnvironmentFile=-/etc/ocw/accounts-secrets.env",
+                     "ExecStart=/srv/ocw/accounts/current/ocw-server --backend-only --auth-config "
+                     "/etc/ocw/accounts.toml"):
+            self.assertIn(line + "\n", unit)
+        self.assertNotIn("secrets.env\n", unit.replace("accounts-secrets.env\n", ""))
+        self.assertIn("ExecStart=/usr/local/lib/ocw/ocw-accounts-backup backup",
+                      f("/etc/systemd/system/ocw-accounts-backup.service"))
+        # sudo: the accounts service and its backup only, never the game server.
+        sudo = f("/etc/sudoers.d/ocw-accounts")
+        self.assertIn("ocwdeploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart ocw-accounts,", sudo)
+        self.assertNotIn("ocw-server", sudo)
+        # The Caddyfile it installs carries the route.
+        self.assertIn("handle_path /id/*", f("/etc/caddy/Caddyfile"))
+
+    def test_filled_in_ids_and_key(self):
+        _, out, _ = self.kit(google_client_id="1234-abcd.apps.googleusercontent.com", strava_client_id="12345",
+                             backup_age_recipient=FAKE_AGE)
+        import tomllib
+        cfg = tomllib.loads((out / "files/etc/ocw/accounts.toml").read_text())
+        self.assertEqual(cfg["issuer"], "https://play.example.test/id")
+        self.assertEqual((cfg["google"]["client_id"], cfg["strava"]["client_id"]),
+                         ("1234-abcd.apps.googleusercontent.com", "12345"))
+        self.assertIn("\n%s\n" % FAKE_AGE, (out / "files/etc/ocw/backup-age-recipients").read_text())
+
+    @unittest.skipUnless(shutil.which("sh"), "no sh")
+    def test_scripts_parse_and_plan_without_root(self):
+        for p in (HERE / "accounts-setup.sh", HERE / "kit/ocw-accounts-backup"):
+            r = subprocess.run(["sh", "-n", str(p)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, "%s: %s" % (p.name, r.stderr))
+        _, kit, _ = self.kit()
+        site_env = self.tmp / "site.env"
+        site_env.write_text('OCW_DATA_ROOT="/srv/ocw"\n')
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        (fake / "dpkg-query").write_text("#!/bin/sh\nexit 1\n")
+        (fake / "dpkg-query").chmod(0o755)
+        env = dict(os.environ, PATH="%s:%s" % (fake, os.environ.get("PATH", "")), OCW_SITE_ENV=str(site_env))
+        r = subprocess.run(["sh", str(kit / "accounts-setup.sh"), "plan", str(kit)], capture_output=True, text=True,
+                           env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("[do]   install packages: postgresql postgresql-17 age", r.stdout)
+        self.assertIn("/etc/postgresql-common/createcluster.d/ocw.conf", r.stdout)
+        self.assertLess(r.stdout.index("createcluster.d"), r.stdout.index("install packages"))
+        self.assertIn("role ocw_accounts", r.stdout)
+        self.assertNotIn("[done]", r.stdout)
+        self.assertRegex(r.stdout.splitlines()[-1], r"^plan: \d+ change\(s\)$")
+        r = subprocess.run(["sh", str(kit / "accounts-setup.sh"), "apply", str(kit)], capture_output=True, text=True,
+                           env=env)
+        if os.geteuid() != 0:
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("must run as root", r.stderr)
+
+    @unittest.skipUnless(shutil.which("sh"), "no sh")
+    def test_backup_refuses_without_the_users_key(self):
+        rc = self.tmp / "recipients"
+        rc.write_text(ds.age_recipients(self.deploy(accounts="on")))
+        script = str(HERE / "kit/ocw-accounts-backup")
+        r = subprocess.run(["sh", script, "backup"], capture_output=True, text=True,
+                           env=dict(os.environ, OCW_AGE_RECIPIENTS=str(rc)))
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("refusing", r.stderr)
+        self.assertIn("backup_age_recipient", r.stderr)
+        # With a key it gets past the check (and stops later without site.env here).
+        rc.write_text(ds.age_recipients(self.deploy(accounts="on", backup_age_recipient=FAKE_AGE)))
+        r = subprocess.run(["sh", script, "backup"], capture_output=True, text=True,
+                           env=dict(os.environ, OCW_AGE_RECIPIENTS=str(rc)))
+        self.assertNotEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(subprocess.run(["sh", script, "nonsense"], capture_output=True).returncode, 2)
+
+    def test_set_secret_routes_accounts_secrets_away_from_the_game_server(self):
+        text = (HERE / "kit/ocw-secret").read_text()
+        self.assertIn("OCW_GOOGLE_CLIENT_SECRET|OCW_STRAVA_CLIENT_SECRET) f=/etc/ocw/accounts-secrets.env ;;", text)
+        self.assertIn("OCW_GOOGLE_*|OCW_STRAVA_*) systemctl try-restart ocw-accounts.service || true; exit 0 ;;",
+                      text)
+        self.assertIn("/etc/ocw/acme.env|/etc/ocw/accounts-secrets.env) chown root:root", text)
+
+    def test_activate_and_rollback_accounts_never_touch_the_game_server(self):
+        root = self.tmp / "srv"
+        calls = self.tmp / "calls"
+        stub = self.tmp / "systemctl"
+        stub.write_text("#!/bin/sh\necho \"$*\" >>%s\n" % calls)
+        stub.chmod(0o755)
+        old = {k: os.environ.get(k) for k in ("OCW_SITE_SYSTEMCTL", "OCW_SITE_ACCOUNTS_URL", "OCW_SITE_WAIT_S")}
+        os.environ.update(OCW_SITE_SYSTEMCTL=str(stub), OCW_SITE_ACCOUNTS_URL="skip", OCW_SITE_WAIT_S="0")
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+                                 for k, v in old.items()])
+        for bid, data in (("a1", b"one"), ("a2", b"two")):
+            b = root / "accounts" / "bin" / bid
+            b.mkdir(parents=True)
+            (b / "ocw-server").write_bytes(data)
+            (b / "SHA256SUMS").write_text(ocw_site.format_sums({"ocw-server": sha(data)}))
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(ocw_site.main(["activate-accounts", str(root), "a1"]), 0)
+            self.assertEqual(ocw_site.main(["activate-accounts", str(root), "a2"]), 0)
+            self.assertEqual(os.readlink(root / "accounts/current"), "bin/a2")
+            self.assertEqual(os.readlink(root / "accounts/prev"), "bin/a1")
+            self.assertEqual(ocw_site.main(["rollback-accounts", str(root)]), 0)
+            self.assertEqual(os.readlink(root / "accounts/current"), "bin/a1")
+            # Not up: back to the previous one.
+            os.environ["OCW_SITE_ACCOUNTS_URL"] = "http://127.0.0.1:9/.well-known/openid-configuration"
+            self.assertEqual(ocw_site.main(["activate-accounts", str(root), "a2"]), 1)
+            self.assertEqual(os.readlink(root / "accounts/current"), "bin/a1")
+        self.assertFalse((root / "server").exists())
+        lines = calls.read_text().splitlines()
+        self.assertTrue(lines and all(l == "restart ocw-accounts" for l in lines), lines)
+
+    def test_health_reports_the_accounts(self):
+        text = (HERE / "kit/ocw-health").read_text()
+        self.assertIn('"ocw-accounts"', text)
+        self.assertIn('"postgresql@17-main"', text)
+        self.assertIn("ocw-accounts-*.tar.age", text)
+
+
+class AccountsTransferTests(TransferTests):
+    """accounts-deploy against the local 'server' (fake ssh and rsync)."""
+
+    def setUp(self):
+        super().setUp()
+        c = self.tmp / "config"
+        (c / "machines.toml").write_text(ENTRY.replace("@ROOT@", str(self.root)).replace(
+            'acme_email = "admin@example.test"', 'acme_email = "admin@example.test"\naccounts = "on"'))
+        self.d = ds.load("pub", c)
+        os.environ["OCW_SITE_ACCOUNTS_URL"] = "skip"
+        self.addCleanup(os.environ.pop, "OCW_SITE_ACCOUNTS_URL", None)
+
+    def test_accounts_deploy_dry_run_and_real(self):
+        (self.root / "accounts/bin").mkdir(parents=True)
+        b = self.tmp / "b1"
+        self.make_set(b, {"ocw-server": b"one", "livekit-server": b"lk"})
+        (b / "BUNDLE").write_text("0.2.7-cccc-1\n")
+        ns = argparse.Namespace(dir=str(b), dry_run=True)
+        self.assertEqual(self.quiet(ds.cmd_accounts_deploy, self.d, ns), 0, self.out)
+        self.assertIn("dry run", self.out)
+        self.assertFalse((self.root / "accounts/bin/0.2.7-cccc-1").exists())
+        ns.dry_run = False
+        self.assertEqual(self.quiet(ds.cmd_accounts_deploy, self.d, ns), 0, self.out)
+        self.assertEqual(os.readlink(self.root / "accounts/current"), "bin/0.2.7-cccc-1")
+        # Only the binary: no livekit-server for the accounts service.
+        self.assertEqual(sorted(p.name for p in (self.root / "accounts/bin/0.2.7-cccc-1").iterdir()
+                                if not p.name.startswith(".")), ["SHA256SUMS", "ocw-server"])
+        self.assertFalse((self.root / "server/current").exists())
+        self.assert_port()
+
+
+# The game server's transfer tests run once, in TransferTests.
+for _n in [n for n in dir(TransferTests) if n.startswith("test_")]:
+    setattr(AccountsTransferTests, _n, None)
 
 
 if __name__ == "__main__":

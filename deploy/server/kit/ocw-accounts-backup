@@ -1,0 +1,95 @@
+#!/bin/sh
+# The accounts' backup on the OCW deploy server (spec 9.2 H2, Q9 (a)), as
+# root (ocw-accounts-backup.timer daily; `scripts/deploy-server.sh backup`):
+#
+#   ocw-accounts-backup backup        pg_dump -Fc of the database, restored
+#                                     into a scratch database and compared
+#                                     (every table, its rows), then – with the
+#                                     service's keys and config – encrypted
+#                                     with age to the user's public key into
+#                                     DATA_ROOT/backups/ocw-accounts-STAMP.tar.age
+#                                     (root:DEPLOY 0640, the newest
+#                                     OCW_BACKUP_KEEP, default 30, kept)
+#   ocw-accounts-backup restore-test  the dump and the restore test only;
+#                                     nothing kept
+#
+# The dump holds personal data: it is never kept unencrypted (made in a
+# root-only folder, deleted at the end), and `backup` refuses to run while
+# /etc/ocw/backup-age-recipients has no age public key (the kit's
+# placeholder) – the private key is only with the user, so only the user
+# can read a backup (restore: deploy/server/README.md *Accounts*).
+set -eu
+mode=${1:-backup}
+case "$mode" in backup|restore-test) ;; *) echo "usage: ocw-accounts-backup [backup|restore-test]" >&2; exit 2 ;; esac
+recipients=${OCW_AGE_RECIPIENTS:-/etc/ocw/backup-age-recipients}
+db=${OCW_PG_DB:-ocw}
+scratch=${db}_restore_check
+
+if [ "$mode" = backup ] && ! grep -Eq '^age1[02-9ac-hj-np-z]{58}$' "$recipients" 2>/dev/null; then
+  echo "ocw-accounts-backup: refusing – no age public key in $recipients yet (a placeholder):" >&2
+  echo "  set backup_age_recipient = \"age1…\" in machines.toml, then scripts/deploy-server.sh accounts-setup MACHINE" >&2
+  exit 3
+fi
+# shellcheck disable=SC1091
+. /etc/ocw/site.env
+root=${OCW_DATA_ROOT:?}
+keep=${OCW_BACKUP_KEEP:-30}
+dest=$root/backups
+work=$dest/.accounts-work
+
+cd /
+pg() { runuser -u postgres -- "$@"; }
+# counts DB: "table rows" per table of the public schema, sorted.
+counts() {
+  pg psql -X -q -t -A -v ON_ERROR_STOP=1 -d "$1" -c \
+    "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1" |
+  while read -r t; do
+    [ -n "$t" ] || continue
+    printf '%s %s\n' "$t" "$(pg psql -X -q -t -A -v ON_ERROR_STOP=1 -d "$1" -c "SELECT count(*) FROM public.\"$t\"")"
+  done
+}
+
+umask 077
+mkdir -p "$dest"
+rm -rf "$work"
+install -d -o root -g root -m 0700 "$work"
+cleanup() { pg dropdb --if-exists "$scratch" >/dev/null 2>&1 || true; rm -rf "$work"; }
+trap cleanup EXIT INT TERM
+
+# The dump, restored into a scratch database: every table, its rows. A
+# write between the dump and the count is retried once.
+try=0
+while :; do
+  try=$((try + 1))
+  counts "$db" >"$work/live.txt"
+  pg pg_dump -Fc -d "$db" >"$work/$db.dump"
+  pg dropdb --if-exists "$scratch"
+  pg createdb "$scratch"
+  pg pg_restore --exit-on-error --no-owner --no-privileges -d "$scratch" <"$work/$db.dump"
+  counts "$scratch" >"$work/restored.txt"
+  pg dropdb "$scratch"
+  if cmp -s "$work/live.txt" "$work/restored.txt"; then break; fi
+  if [ "$try" -ge 2 ]; then
+    echo "ocw-accounts-backup: the restored database differs from the live one:" >&2
+    diff "$work/live.txt" "$work/restored.txt" >&2 || true
+    exit 1
+  fi
+done
+tables=$(wc -l <"$work/restored.txt")
+rows=$(awk '{ s += $2 } END { print s + 0 }' "$work/restored.txt")
+echo "restore test: $tables tables, $rows rows – the same as the live database"
+[ "$mode" = restore-test ] && exit 0
+
+stamp=$(date -u +%Y%m%d-%H%M%S)
+out=$dest/ocw-accounts-$stamp.tar.age
+cp "$work/restored.txt" "$work/rows.txt"
+# The dump, its row counts, the service's keys (signing keys, the provider
+# token key) and its config: what a restore needs besides the binary.
+tar -cf "$work/backup.tar" -C "$work" "$db.dump" rows.txt -C "$root/accounts" keys -C /etc/ocw accounts.toml
+age -R "$recipients" -o "$out.tmp" "$work/backup.tar"
+chgrp "${OCW_DEPLOY_USER:-root}" "$out.tmp" 2>/dev/null || true
+chmod 0640 "$out.tmp"
+mv "$out.tmp" "$out"
+# Keep the newest $keep.
+ls -1 "$dest"/ocw-accounts-*.tar.age 2>/dev/null | sort | head -n "-$keep" | while read -r old; do rm -f "$old"; done
+echo "backup $out ($(stat -c %s "$out") bytes, encrypted with age)"

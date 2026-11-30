@@ -11,6 +11,9 @@
 # The backend's public base URL (no trailing slash): the issuer of our
 # tokens and the base of every endpoint. Real sign-ins need a public HTTPS
 # domain; `http://127.0.0.1:PORT` works for development on one machine.
+# It may have a path when a proxy strips it (the deploy server:
+# "https://ocw.newk.it:44433/id", Caddy's `handle_path /id/*`): every URL
+# the backend builds starts with the issuer.
 issuer = "https://accounts.example.org"
 # Where the HTTP server listens; put a TLS reverse proxy (Caddy, nginx)
 # in front of it that forwards https://accounts.example.org here.
@@ -81,6 +84,12 @@ trusted_proxy = "127.0.0.1"
 [google]
 client_id = "GOOGLE-CLIENT-ID.apps.googleusercontent.com"
 client_secret = "GOOGLE-CLIENT-SECRET"
+# The secret from an environment variable instead (it wins when set and not
+# empty; the deploy server: OCW_GOOGLE_CLIENT_SECRET in
+# /etc/ocw/accounts-secrets.env, set with `scripts/deploy-server.sh
+# set-secret`). Default: none. While client_id contains CHANGE-ME or the
+# secret is empty, Google is shown as "not available yet" (spec 9.2 H2).
+# client_secret_env = "OCW_GOOGLE_CLIENT_SECRET"
 # Google's issuer (default; change only for a test double):
 # issuer = "https://accounts.google.com"
 
@@ -90,6 +99,10 @@ client_secret = "GOOGLE-CLIENT-SECRET"
 [strava]
 client_id = "STRAVA-CLIENT-ID"
 client_secret = "STRAVA-CLIENT-SECRET"
+# As Google's: the secret from this environment variable (the deploy server:
+# OCW_STRAVA_CLIENT_SECRET). Default: none; CHANGE-ME or no secret: Strava is
+# "not available yet".
+# client_secret_env = "OCW_STRAVA_CLIENT_SECRET"
 # Ask for activity:write at sign-in (the athlete may untick it), so the
 # Strava upload (spec §2.8) needs no second authorization.
 ask_upload = true
