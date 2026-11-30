@@ -1135,6 +1135,17 @@ pub const SETTINGS: &[SettingDef] = &[
         PAD_CHOICES,
         "Gamepad button: Camera mode"
     ),
+    keys_binding!(
+        "keys.photo",
+        "P",
+        "Key: Take a photo (as the console's screenshot: the activities folder, in the browser the chosen folder or a download)"
+    ),
+    binding!(
+        "pad.photo",
+        "RB",
+        PAD_CHOICES,
+        "Gamepad button: Take a photo"
+    ),
     keys_binding!("keys.video", "V", "Key: Video recording start / stop"),
     binding!(
         "pad.video",

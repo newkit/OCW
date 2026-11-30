@@ -1593,13 +1593,15 @@ fn build_window(
 /// menu brings them along, v6.00): N (the navigation map) shows or hides
 /// the 2D map, as the toolbar's *2D map* does; Z (the navigation map's
 /// zoom) has no counterpart – the 2D map zooms with the wheel – and is
-/// dropped. Nothing reaches the console (it knows no `set display.map`).
+/// dropped, as is the game's photo key (P, spec 3.2.5: P is typed into
+/// the studio's fields). Nothing reaches the console (it knows no `set
+/// display.map`).
 pub fn binding_use(a: ocw_client::bindings::Action) -> ocw_ui::bindings::ActionUse {
     use ocw_client::bindings::Action;
     use ocw_ui::bindings::ActionUse;
     match a {
         Action::Map => ActionUse::Run(toggle_map),
-        Action::MapZoom => ActionUse::Drop,
+        Action::MapZoom | Action::Photo => ActionUse::Drop,
         _ => ActionUse::Shared,
     }
 }

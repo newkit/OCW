@@ -357,6 +357,13 @@ at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu down", "3.6=men
 shot = 8.5
 
 [[scene]]
+name = "menu-bindings-photo"
+description = "Settings -> Controls, input mapping -> Input mapping -> Camera, photo, video, app (spec 3.2.5, v7.46): Take a photo on P and RB"
+args = ["--route", "hills", "--bots", "2"]
+at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu down", "3.6=menu down", "4=menu down", "4.4=menu select", "4.8=menu down", "5.2=menu select", "5.6=menu down", "6=menu select", "6.4=menu down", "6.8=menu down", "7.2=menu select"]
+shot = 8.5
+
+[[scene]]
 name = "menu-input-mapping"
 description = "Settings -> Controls, input mapping -> Input mapping (spec 3.2.5): the groups of ride actions, Pad Confirm button, Reset to defaults"
 args = ["--route", "hills", "--bots", "2"]
@@ -683,7 +690,7 @@ video = 21
 
 # God mode's inspection (spec §14 Phase 13D, G3): the panel (position,
 # latitude / longitude, tile, local time), the crosshair naming what it
-# points at, a pin (P) as a magenta beam.
+# points at, a pin (B) as a magenta beam.
 [[scene]]
 name = "god-inspect-vaduz"
 description = "God mode inspection over Vaduz (G3): the crosshair names the road below it (name, OSM way, class, surface, width, gradient) and the area, the panel shows position, latitude / longitude, tile and local time, a pin stands on the road"
