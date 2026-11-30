@@ -219,3 +219,90 @@ fn the_database_guards_the_hearts() {
         0
     );
 }
+
+/// The e-mail accounts' storage on PostgreSQL (spec 9.2 H4 / H5) as the
+/// memory store keeps it: passwords with their failures, the language,
+/// single-use expiring links (one use wins), the outbox claimed once and
+/// deleted when sent, everything gone with the account.
+#[test]
+fn email_accounts_and_the_outbox() {
+    use ocw_accounts::email_store::{EmailStore, EmailToken, NewMail, Purpose};
+    let Some(s) = store() else { return };
+    let a = id("mail");
+    let key = format!("{a}@example.org");
+    s.create_account(account(&a, ident(Provider::Password, &key)))
+        .unwrap();
+    s.set_password(&a, "$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$aGFzaA", 10)
+        .unwrap();
+    s.password_failed(&a, 2, 99).unwrap();
+    let p = s.password(&a).unwrap().unwrap();
+    assert_eq!((p.failed, p.next_try_at, p.changed_at), (2, 99, 10));
+    s.password_ok(&a).unwrap();
+    assert_eq!(s.password(&a).unwrap().unwrap().failed, 0);
+    s.set_locale(&a, "de").unwrap();
+    assert_eq!(s.locale(&a).unwrap().as_deref(), Some("de"));
+    let token = |hash: &str, purpose, account: Option<&str>| EmailToken {
+        hash: hash.into(),
+        purpose,
+        account: account.map(str::to_owned),
+        email: key.clone(),
+        email_key: key.clone(),
+        data: serde_json::json!({"name": "Hana Hill"}),
+        created_at: 100,
+        expires_at: 200,
+    };
+    let (h1, h2) = (id("h1"), id("h2"));
+    s.put_token(token(&h1, Purpose::Reset, Some(&a))).unwrap();
+    s.put_token(token(&h2, Purpose::Confirm, None)).unwrap();
+    assert!(s.peek_token(&h1, Purpose::Confirm, 150).unwrap().is_none());
+    assert!(s.peek_token(&h1, Purpose::Reset, 150).unwrap().is_some());
+    assert!(s.take_token(&h2, Purpose::Confirm, 250).unwrap().is_none(), "expired");
+    // Two uses at once: one wins.
+    let s = std::sync::Arc::new(s);
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let (s, h) = (s.clone(), h1.clone());
+            std::thread::spawn(move || s.take_token(&h, Purpose::Reset, 150).unwrap().is_some())
+        })
+        .collect();
+    let wins = threads
+        .into_iter()
+        .filter_map(|t| t.join().unwrap().then_some(()))
+        .count();
+    assert_eq!(wins, 1, "one use only");
+    assert!(s.take_token(&h1, Purpose::Reset, 151).unwrap().is_none(), "used");
+    let got = s.peek_token(&h2, Purpose::Confirm, 150).unwrap().unwrap();
+    assert_eq!(got.data["name"], "Hana Hill");
+    s.drop_tokens(&a, Purpose::Reset).unwrap();
+    // The outbox.
+    let to = format!("{}@example.org", id("out"));
+    let before = s.outbox_len().unwrap();
+    s.enqueue(
+        NewMail {
+            to: to.clone(),
+            subject: "Hi".into(),
+            text: "t".into(),
+            html: "<p>h</p>".into(),
+        },
+        1_000,
+    )
+    .unwrap();
+    assert_eq!(s.outbox_len().unwrap(), before + 1);
+    let mine = |v: Vec<ocw_accounts::email_store::OutboxMail>| {
+        v.into_iter().filter(|m| m.mail.to == to).collect::<Vec<_>>()
+    };
+    let due = mine(s.claim_due(1_000, 300, 1000).unwrap());
+    assert_eq!(due.len(), 1);
+    assert!(mine(s.claim_due(1_001, 300, 1000).unwrap()).is_empty(), "leased");
+    s.mail_failed(due[0].id, 1, 1_060, "451 later").unwrap();
+    let again = mine(s.claim_due(1_060, 300, 1000).unwrap());
+    assert_eq!(again[0].attempts, 1);
+    s.mail_sent(again[0].id).unwrap();
+    assert!(mine(s.claim_due(9_999, 300, 1000).unwrap()).is_empty());
+    // Deleting the account takes its password and links along.
+    s.delete_account(&a).unwrap();
+    assert!(s.password(&a).unwrap().is_none());
+    assert!(s.peek_token(&h2, Purpose::Confirm, 150).unwrap().is_some(), "a sign-up has no account");
+    assert!(s.purge_tokens(101).unwrap() >= 1);
+    assert!(s.peek_token(&h2, Purpose::Confirm, 150).unwrap().is_none(), "forgotten");
+}

@@ -1254,7 +1254,11 @@ secrets_key = {_toml_str(root + "/accounts/keys/provider-tokens.key")}
 per_minute = 30
 # Caddy on this machine: X-Forwarded-For names the client.
 trusted_proxy = "127.0.0.1"
-
+# E-mail accounts (spec 9.2 H5), per client address.
+signup_per_hour = 5
+signin_per_minute = 10
+reset_per_hour = 5
+{accounts_mail_toml(d)}
 # Google: until the client id and its secret are filled in (deb's
 # config/secrets.toml [google_oauth], pushed by accounts-setup), "not available yet".
 # The OAuth client's redirect URI: {accounts_issuer(d)}/callback/google
@@ -1279,6 +1283,30 @@ id = "ocw-web"
 name = "Open Cycling World in the browser"
 redirect_uris = [{_toml_str(WEB_APP_PAGE)}]
 origins = [{_toml_str("/".join(origin[:3]))}]
+"""
+
+
+def accounts_mail_toml(d: Deploy) -> str:
+    """The accounts service's [mail] (spec 9.2 H4): with the machine's
+    outgoing mail set up (mail = "send" or "relay"), the service hands its
+    mails to the local Postfix on 127.0.0.1:25 (no login: loopback only),
+    sender = mail_from – and offers e-mail accounts (H5). With mail = "off"
+    no [mail]: only Google."""
+    if d.mail not in ("send", "relay"):
+        return ("\n# No outgoing mail on this machine (machines.toml mail = \"off\"): no [mail], so no\n"
+                "# e-mail accounts (spec 9.2 H4 / H5). mail-setup, then accounts-setup again.\n")
+    return f"""
+# Outgoing mail (spec 9.2 H4): to this machine's Postfix on the loopback
+# interface (mail = "{d.mail}" in machines.toml; it {"relays through the mailbox's SMTP server" if d.mail == "relay" else "signs with DKIM and sends"}),
+# sender = mail_from. With this section the sign-in pages offer e-mail
+# accounts (H5). Addresses are never logged in full.
+[mail]
+transport = "smtp"
+smtp = "127.0.0.1:25"
+from = {_toml_str("Open Cycling World <%s>" % mail_from(d))}
+per_address_hour = 3
+per_address_day = 10
+retry_hours = 24
 """
 
 
