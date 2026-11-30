@@ -238,6 +238,54 @@ fn discovery_is_oidc_shaped() {
     assert!(d.authorization_response_iss_parameter_supported);
 }
 
+/// CORS for the browser app's page only (spec 9.2 H3): discovery (the
+/// providers to offer), the token endpoint's preflight and answers, the
+/// user info name the configured origin – never another one.
+#[test]
+fn cors_answers_only_the_pages_origin() {
+    let e = env_with(|c| {
+        c.clients
+            .iter_mut()
+            .find(|c| c.id == CLIENT_WEB)
+            .unwrap()
+            .origins
+            .push("https://app.example".into());
+    });
+    let allow = |method: &str, path: &str, origin: &str| -> Option<String> {
+        let a = agent();
+        let r = match method {
+            "OPTIONS" => a
+                .options(&e.url(path))
+                .header("origin", origin)
+                .header("access-control-request-method", "POST")
+                .call(),
+            "POST" => a
+                .post(&e.url(path))
+                .header("origin", origin)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .send("grant_type=refresh_token&client_id=ocw-web&refresh_token=x"),
+            _ => a.get(&e.url(path)).header("origin", origin).call(),
+        }
+        .unwrap();
+        r.headers()
+            .get("access-control-allow-origin")
+            .map(|v| v.to_str().unwrap().to_owned())
+    };
+    for (m, path) in [
+        ("GET", "/.well-known/openid-configuration"),
+        ("OPTIONS", "/token"),
+        ("POST", "/token"),
+        ("GET", "/userinfo"),
+    ] {
+        assert_eq!(
+            allow(m, path, "https://app.example").as_deref(),
+            Some("https://app.example"),
+            "{m} {path}"
+        );
+        assert_eq!(allow(m, path, "https://evil.example"), None, "{m} {path}");
+    }
+}
+
 /// The deploy server's issuer has a path, `https://ocw.newk.it:44433/id`
 /// (spec 9.2 H2, Q1 (a)): discovery names every endpoint under it, and
 /// every URL the service builds – the provider choice, the callbacks at

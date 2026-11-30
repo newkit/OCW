@@ -69,6 +69,10 @@ TEST_RIDES = [
 PUBLIC_SERVER = {
     "join": "https://ocw.newk.it:44433/join.json",
     "voice": "wss://ocw.newk.it:44433",
+    # The accounts service (spec 9.2 H3): the page signs in there (Settings
+    # -> Account; ocw_client::public::PUBLIC_ACCOUNT_SERVER, a test keeps the
+    # two equal), its client ocw-web allowing this page as the redirect.
+    "signin": "https://ocw.newk.it:44433/id",
     "world": "europe/spain/tenerife",
 }
 
@@ -206,7 +210,7 @@ def xr_site(xr_build, found, out, build_id=""):
     config = {
         "channel": "preview",
         "worlds": "../worlds/",
-        "server": "", "voice": "", "signin": "",
+        "server": "", "voice": "", "signin": PUBLIC_SERVER["signin"],
         "build": (build_id + " · WebXR").strip(" ·"),
         "start": rides,
     }
@@ -245,13 +249,13 @@ def together_ride(w, app=0):
 
 def page_config(found, server, build_id, start, worlds="worlds/"):
     """config.json: the worlds, the public server's join info and voice
-    when it rides one of them, no sign-in."""
+    when it rides one of them, the accounts service (sign-in, 9.2 H3)."""
     return {
         "channel": "preview",
         "worlds": worlds,
         "server": PUBLIC_SERVER["join"] if server else "",
         "voice": PUBLIC_SERVER["voice"] if server else "",
-        "signin": "",
+        "signin": PUBLIC_SERVER["signin"],
         "build": build_id,
         "start": start,
     }

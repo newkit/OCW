@@ -85,12 +85,20 @@ pub struct Discovery {
     /// RFC 9207: the redirect carries `iss` (mix-up defence).
     #[serde(default)]
     pub authorization_response_iss_parameter_supported: bool,
-    /// OCW extension: the providers this backend offers.
-    #[serde(default)]
+    /// OCW extension: the providers this backend offers. Names this app
+    /// does not know (a newer server's, e.g. e-mail sign-in) are left out,
+    /// never an error (spec 9.2 H3: released apps keep signing in).
+    #[serde(default, deserialize_with = "known_providers")]
     pub ocw_providers: Vec<Provider>,
     /// OCW extension: the account API (link, unlink, export, delete).
     #[serde(default)]
     pub ocw_account_endpoint: Option<String>,
+}
+
+/// The providers of a list this app knows, in order; unknown names skipped.
+fn known_providers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Provider>, D::Error> {
+    let names = Vec::<String>::deserialize(d)?;
+    Ok(names.iter().filter_map(|n| Provider::parse(n)).collect())
 }
 
 impl Discovery {
@@ -237,6 +245,22 @@ impl std::fmt::Debug for LinkTicket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newer_servers_providers_are_skipped() {
+        let d = Discovery::for_issuer("https://id.example", vec![Provider::Google]);
+        let json = serde_json::to_string(&d).unwrap().replace(
+            r#""ocw_providers":["google"]"#,
+            r#""ocw_providers":["google","passkey","x"]"#,
+        );
+        assert!(json.contains("passkey"));
+        assert_eq!(
+            serde_json::from_str::<Discovery>(&json)
+                .unwrap()
+                .ocw_providers,
+            [Provider::Google]
+        );
+    }
 
     #[test]
     fn discovery_round_trip_and_providers() {

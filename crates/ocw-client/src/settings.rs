@@ -597,6 +597,16 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::App,
     },
+    // Settings → Account (spec 9.1, 9.2 H3): the accounts server the
+    // sign-in uses; `--account-server` / OCW_ACCOUNT_SERVER win over it.
+    SettingDef {
+        key: "account.server",
+        kind: Kind::Text,
+        default: "default",
+        description: "The accounts server for Settings -> Account (spec 9.2 H3): default = the public one on the deploy server (https://ocw.newk.it:44433/id), off = no sign-in (riding anonymously), or another accounts server URL (https://...); read at the start",
+        scope: Scope::NextStart,
+        apply: Apply::App,
+    },
     SettingDef {
         key: "host.upnp",
         kind: Kind::Bool,
@@ -1248,6 +1258,8 @@ pub const SETTINGS: &[SettingDef] = &[
 const NOT_IN_BROWSER: &[&str] = &[
     // The page names its server (config.json, spec 11.5 *Join info*).
     "net.public_server",
+    // The page names its accounts server (config.json `signin`, `auth=`).
+    "account.server",
     "display.fullscreen",
     "ride.random_start",
     "weather.real",
@@ -1329,6 +1341,9 @@ impl SettingDef {
                 } else if self.key == crate::public::SETTING {
                     // default, off or a join info URL.
                     crate::public::resolve(text).map(|_| Value::Text(text.to_string()))
+                } else if self.key == crate::public::ACCOUNT_SETTING {
+                    // default, off or an accounts server URL.
+                    crate::public::resolve_account(text).map(|_| Value::Text(text.to_string()))
                 } else {
                     Ok(Value::Text(text.to_string()))
                 }
@@ -1849,6 +1864,36 @@ mod tests {
         let (s, w) = Settings::parse("[host]\nupnp = false\n").unwrap();
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(s.get("host.upnp").unwrap(), Value::Bool(false));
+    }
+
+    /// The desktop signs in at the public accounts server by default (spec
+    /// 9.2 H3); `off` and another server are taken, anything else refused;
+    /// the browser's page names its own (no setting there).
+    #[test]
+    fn account_server_is_the_public_one_by_default_and_desktop_only() {
+        let mut s = Settings::default();
+        assert_eq!(
+            s.get("account.server").unwrap(),
+            Value::Text("default".into())
+        );
+        assert!(applies(
+            "account.server",
+            crate::menu::model::Platform::Desktop
+        ));
+        assert!(!applies(
+            "account.server",
+            crate::menu::model::Platform::Browser
+        ));
+        s.set("account.server", "off").unwrap();
+        s.set("account.server", "https://accounts.example.org")
+            .unwrap();
+        assert!(
+            s.set("account.server", "http://accounts.example.org")
+                .is_err()
+        );
+        let (s, w) = Settings::parse("[account]\nserver = \"off\"\n").unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.get("account.server").unwrap(), Value::Text("off".into()));
     }
 
     /// Host a ride has voice chat by default (spec §7.1.7 Q15), saved in

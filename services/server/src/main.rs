@@ -349,6 +349,13 @@ struct Args {
     /// when a token names an unknown key).
     #[arg(long, value_name = "URL", conflicts_with_all = ["auth_config", "auth_dev"])]
     auth_issuer: Option<String>,
+    /// Read --auth-issuer's keys from this JWKS URL instead of the one its
+    /// discovery names (spec 9.2 H3: the deploy server reads its own
+    /// accounts service at http://127.0.0.1:8480/jwks – the public name
+    /// points elsewhere there – while the tokens still name the public
+    /// issuer).
+    #[arg(long, value_name = "URL", requires = "auth_issuer")]
+    auth_jwks_url: Option<String>,
     /// The audience the access tokens must name.
     #[arg(long, value_name = "AUD", default_value = ocw_auth::DEFAULT_AUDIENCE)]
     auth_audience: String,
@@ -425,58 +432,6 @@ fn start_credits(args: &Args, auth: Option<&Auth>) -> Option<ocw_server::Credits
 struct Auth {
     verifier: std::sync::Arc<ocw_auth::Verifier>,
     _runtime: Option<tokio::runtime::Runtime>,
-}
-
-/// Fetches a backend's JWKS (through its discovery document).
-fn fetch_jwks(issuer: &str) -> Result<ocw_auth::Jwks, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
-        .build()
-        .into();
-    let get = |url: &str| -> Result<String, String> {
-        agent
-            .get(url)
-            .call()
-            .and_then(|mut r| r.body_mut().read_to_string())
-            .map_err(|e| format!("{url}: {e}"))
-    };
-    let disc: ocw_auth::oidc::Discovery =
-        serde_json::from_str(&get(&format!("{issuer}/.well-known/openid-configuration"))?)
-            .map_err(|e| format!("{issuer}: {e}"))?;
-    if disc.issuer != issuer {
-        return Err(format!(
-            "{issuer}: the discovery names another issuer ({})",
-            disc.issuer
-        ));
-    }
-    serde_json::from_str(&get(&disc.jwks_uri)?).map_err(|e| format!("{}: {e}", disc.jwks_uri))
-}
-
-/// Keeps a remote backend's keys fresh: every five minutes, and soon after
-/// a token named an unknown key (at most every 30 s).
-fn refresh_keys(issuer: String, verifier: std::sync::Arc<ocw_auth::Verifier>) {
-    let _ = thread::Builder::new()
-        .name("ocw-jwks".into())
-        .spawn(move || {
-            let mut last: Option<Instant> = None;
-            loop {
-                let due = last.is_none_or(|t| {
-                    t.elapsed() >= Duration::from_secs(300)
-                        || (t.elapsed() >= Duration::from_secs(30) && verifier.take_stale())
-                });
-                if due {
-                    last = Some(Instant::now());
-                    match fetch_jwks(&issuer) {
-                        Ok(keys) => {
-                            tracing::debug!(keys = keys.keys.len(), "JWKS refreshed");
-                            verifier.set_keys(keys);
-                        }
-                        Err(e) => tracing::warn!(%e, "JWKS fetch failed"),
-                    }
-                }
-                thread::sleep(Duration::from_secs(1));
-            }
-        });
 }
 
 #[cfg(feature = "backend")]
@@ -571,18 +526,17 @@ fn start_auth(args: &Args) -> Option<Auth> {
     if let Some(a) = start_backend(args) {
         return Some(a);
     }
-    let issuer = args
-        .auth_issuer
-        .as_deref()?
-        .trim_end_matches('/')
-        .to_owned();
-    let keys = fetch_jwks(&issuer).unwrap_or_else(|e| {
-        tracing::warn!(%e, "JWKS not available yet: signed-in riders are refused until it is");
-        ocw_auth::Jwks::default()
-    });
-    let verifier = std::sync::Arc::new(ocw_auth::Verifier::new(&issuer, &args.auth_audience, keys));
-    refresh_keys(issuer.clone(), verifier.clone());
-    tracing::info!(%issuer, audience = %args.auth_audience, "sign-in: access tokens checked against the backend's JWKS");
+    let source = ocw_server::remote_auth::KeySource::new(
+        args.auth_issuer.as_deref()?,
+        args.auth_jwks_url.as_deref(),
+    );
+    let verifier = source.start(&args.auth_audience);
+    tracing::info!(
+        issuer = %source.issuer,
+        jwks = %source.jwks_url.as_deref().unwrap_or("from the issuer's discovery"),
+        audience = %args.auth_audience,
+        "sign-in: access tokens checked against the backend's JWKS"
+    );
     Some(Auth {
         verifier,
         _runtime: None,

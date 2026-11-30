@@ -105,6 +105,7 @@ impl Worker {
             ws: None,
             generation: 0,
             rider_put: None,
+            providers_tried: None,
         };
         std::thread::Builder::new()
             .name("ocw-account".into())
@@ -132,6 +133,9 @@ struct Thread {
     generation: u64,
     /// A rider not sent yet (the backend did not answer).
     rider_put: Option<ocw_account_api::rider::RiderDoc>,
+    /// When the server's providers were last asked for (Unix s; `None`:
+    /// never).
+    providers_tried: Option<i64>,
 }
 
 fn idempotency_key() -> String {
@@ -328,7 +332,36 @@ impl Thread {
         self.publish(AccountState::SignedOut, why);
     }
 
+    /// The providers the server offers (its discovery, spec 9.2 H3), for
+    /// the Account page; asked again a minute later while it is away.
+    fn learn_providers(&mut self) {
+        let now = now_s();
+        if self.providers_tried.is_some_and(|t| now - t < 60)
+            || self
+                .shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .info
+                .providers
+                .is_some()
+        {
+            return;
+        }
+        self.providers_tried = Some(now);
+        match self.client.discovery() {
+            Ok(d) => {
+                self.shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .info
+                    .providers = Some(d.ocw_providers);
+            }
+            Err(e) => tracing::debug!(%e, "account server discovery; asked again later"),
+        }
+    }
+
     fn run(&mut self, rx: &Receiver<Command>) {
+        self.learn_providers();
         // A stored sign-in: refreshed before it is used.
         if let Some(s) = self.store.load()
             && s.issuer == self.client.issuer
@@ -348,6 +381,7 @@ impl Thread {
             match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(cmd) => self.handle(cmd),
                 Err(RecvTimeoutError::Timeout) => {
+                    self.learn_providers();
                     self.refresh_if_due(false);
                     self.workshop_tick();
                 }

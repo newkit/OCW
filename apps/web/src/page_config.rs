@@ -33,7 +33,7 @@
 //! Development pages (localhost, `crate::is_dev_host`) keep every option:
 //! the page configuration only ever turns things off on public pages.
 
-use ocw_client::public::PUBLIC_JOIN_INFO;
+use ocw_client::public::{PUBLIC_ACCOUNT_SERVER, PUBLIC_JOIN_INFO};
 use serde_json::Value;
 
 /// What a public page without a hosted server says about multiplayer,
@@ -114,6 +114,16 @@ impl PageConfig {
         }
     }
 
+    /// The accounts server the page signs in at (spec 9.2 H3): `signin`;
+    /// without the key the built-in [`PUBLIC_ACCOUNT_SERVER`] (as
+    /// `server`); none for `""`. The page option `auth=` wins over it.
+    pub fn account_server(&self) -> Option<&str> {
+        match self.signin.as_deref() {
+            None => Some(PUBLIC_ACCOUNT_SERVER),
+            Some(s) => Some(s.trim_end_matches('/')).filter(|s| !s.is_empty()),
+        }
+    }
+
     /// Why multiplayer is off on this page (`None`: it is not): a public
     /// page whose configuration names no game server.
     pub fn multiplayer_off(&self, dev_page: bool) -> Option<String> {
@@ -125,8 +135,8 @@ impl PageConfig {
         off(&self.voice, dev_page).then(|| format!("voice chat is {HOSTED_NOTE}"))
     }
 
-    /// Why sign-in is off on this page (`None`: it is not; there is no
-    /// sign-in in the browser yet, spec §9.1).
+    /// Why sign-in is off on this page (`None`: it is not): a public page
+    /// whose `signin` is `""`.
     pub fn signin_off(&self, dev_page: bool) -> Option<String> {
         off(&self.signin, dev_page).then(|| format!("sign-in is {HOSTED_NOTE}"))
     }
@@ -230,9 +240,12 @@ mod tests {
             assert!(c.multiplayer_off(false).is_none() && c.voice_off(false).is_none());
             // No server named: the built-in public server (spec 11.5).
             assert_eq!(c.join_info(), Some(PUBLIC_JOIN_INFO), "{text}");
+            // No sign-in named: the public accounts server (9.2 H3).
+            assert_eq!(c.account_server(), Some(PUBLIC_ACCOUNT_SERVER), "{text}");
         }
-        // `"server": ""`: none.
+        // `"server": ""`: none; `"signin": ""`: no sign-in.
         assert_eq!(PageConfig::parse(PREVIEW).unwrap().join_info(), None);
+        assert_eq!(PageConfig::parse(PREVIEW).unwrap().account_server(), None);
         // A hosted server named: multiplayer stays on.
         let c = PageConfig::parse(
             r#"{"server": "https://ocw.example:47801", "voice": "wss://lk.example"}"#,
@@ -246,6 +259,18 @@ mod tests {
                 .as_deref(),
             Some("https://cdn.example/w/")
         );
+    }
+
+    /// The live page signs in at the public accounts server (9.2 H3).
+    #[test]
+    fn the_live_page_signs_in_at_the_public_accounts_server() {
+        let c = PageConfig::parse(
+            r#"{"channel": "preview", "server": "https://ocw.newk.it:44433/join.json",
+                "voice": "wss://ocw.newk.it:44433", "signin": "https://ocw.newk.it:44433/id/"}"#,
+        )
+        .unwrap();
+        assert_eq!(c.account_server(), Some(PUBLIC_ACCOUNT_SERVER));
+        assert!(c.signin_off(false).is_none());
     }
 
     /// The preview with the public server (spec 11.5 *Join info*):

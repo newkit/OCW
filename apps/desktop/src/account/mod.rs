@@ -5,9 +5,11 @@
 //! in the OS keyring (else a private file) and refreshed in the
 //! background; the access token goes into the hello of a shared ride.
 //!
-//! The backend comes from `--account-server URL` or `OCW_ACCOUNT_SERVER`;
-//! without one, sign-in is off and everyone rides anonymously (Phase 10
-//! Q5) – until OCW's public server exists.
+//! The backend comes from `--account-server URL`, `OCW_ACCOUNT_SERVER` or
+//! the setting `account.server` – by default the public accounts server on
+//! the deploy server, `https://ocw.newk.it:44433/id` (spec 9.2 H3,
+//! [`ocw_client::public::PUBLIC_ACCOUNT_SERVER`]); `off` turns sign-in off
+//! and everyone rides anonymously (Phase 10 Q5), as without one.
 //!
 //! Network calls run on the `ocw-account` thread ([`worker`]); [`flow`]
 //! is the Bevy-free client, [`store`] the token storage.
@@ -154,19 +156,43 @@ pub fn access_token(world: &World) -> Option<String> {
     world.get_resource::<Account>()?.access_token()
 }
 
+/// The accounts server (spec 9.2 H3): the first of `explicit` (the
+/// plugin's, `--account-server`, `OCW_ACCOUNT_SERVER`) and the setting
+/// `account.server` (default: the public one) – each `default`, `off` or a
+/// URL. `use_default`: the setting's `default` may name the public server
+/// (never in unit tests: they do not reach the network).
+pub fn choose_issuer(
+    explicit: &[Option<String>],
+    setting: Option<&str>,
+    use_default: bool,
+) -> Result<Option<String>, String> {
+    if let Some(v) = explicit.iter().flatten().find(|v| !v.trim().is_empty()) {
+        return ocw_client::public::resolve_account(v);
+    }
+    match ocw_client::public::resolve_account(setting.unwrap_or("default"))? {
+        Some(s) if s == ocw_client::public::PUBLIC_ACCOUNT_SERVER && !use_default => Ok(None),
+        other => Ok(other),
+    }
+}
+
 impl Plugin for AccountPlugin {
     fn build(&self, app: &mut App) {
-        let issuer = self
-            .issuer
-            .clone()
-            .or_else(|| {
-                app.world()
-                    .get_resource::<crate::Args>()
-                    .and_then(|a| a.account_server.clone())
-            })
-            .or_else(|| std::env::var(ENV_SERVER).ok())
-            .map(|s| s.trim().trim_end_matches('/').to_owned())
-            .filter(|s| !s.is_empty());
+        let explicit = [
+            self.issuer.clone(),
+            app.world()
+                .get_resource::<crate::Args>()
+                .and_then(|a| a.account_server.clone()),
+            std::env::var(ENV_SERVER).ok(),
+        ];
+        let setting = app
+            .world()
+            .get_resource::<ocw_ui::settings::UserSettings>()
+            .map(|s| s.value(ocw_client::public::ACCOUNT_SETTING).to_string());
+        let issuer =
+            choose_issuer(&explicit, setting.as_deref(), !cfg!(test)).unwrap_or_else(|e| {
+                warn!("sign-in is off: {e}");
+                None
+            });
         let worker = issuer.and_then(|issuer| {
             // `OCW_ACCOUNT_FILE`: a private file instead of the keyring
             // (scripts, headless runs).
@@ -254,7 +280,9 @@ fn refresh_menu(account: Res<Account>, menu: Option<ResMut<AccountMenu>>) {
 
 fn worker(world: &World) -> Result<&Worker, String> {
     world.resource::<Account>().worker.as_ref().ok_or_else(|| {
-        format!("sign-in is not set up: start with --account-server URL or set {ENV_SERVER}")
+        format!(
+            "sign-in is off: set account.server default (or start with --account-server URL, or set {ENV_SERVER})"
+        )
     })
 }
 
@@ -397,6 +425,57 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// The public accounts server by default (spec 9.2 H3); the command
+    /// line, the environment and the setting replace it, `off` turns
+    /// sign-in off; the unit tests never reach the public one.
+    #[test]
+    fn the_accounts_server_is_the_public_one_unless_replaced() {
+        use ocw_client::public::PUBLIC_ACCOUNT_SERVER as PUBLIC;
+        let dev = Some("http://127.0.0.1:8480/".to_owned());
+        assert_eq!(
+            choose_issuer(&[None, None, None], None, true)
+                .unwrap()
+                .as_deref(),
+            Some(PUBLIC)
+        );
+        assert_eq!(
+            choose_issuer(&[None, None, None], Some("default"), true)
+                .unwrap()
+                .as_deref(),
+            Some(PUBLIC)
+        );
+        assert_eq!(
+            choose_issuer(&[None], Some("default"), false).unwrap(),
+            None
+        );
+        assert_eq!(choose_issuer(&[None], Some("off"), true).unwrap(), None);
+        assert_eq!(
+            choose_issuer(&[None], Some("https://accounts.example.org"), false)
+                .unwrap()
+                .as_deref(),
+            Some("https://accounts.example.org")
+        );
+        // --account-server (or the environment) wins over the setting.
+        assert_eq!(
+            choose_issuer(&[None, dev.clone(), None], Some("off"), true)
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:8480")
+        );
+        assert_eq!(
+            choose_issuer(&[None, Some("off".into()), None], None, true).unwrap(),
+            None
+        );
+        assert_eq!(
+            choose_issuer(&[None, Some("default".into())], None, false)
+                .unwrap()
+                .as_deref(),
+            Some(PUBLIC),
+            "asked for by name"
+        );
+        assert!(choose_issuer(&[Some("ftp://x".into())], None, true).is_err());
+    }
+
     #[test]
     fn without_a_server_sign_in_is_off() {
         let dir = std::env::temp_dir().join(format!("ocw-account-off-{}", std::process::id()));
@@ -405,7 +484,7 @@ mod tests {
         if std::env::var(ENV_SERVER).is_ok() {
             return;
         }
-        assert!(run(&mut a, "account signin google").contains("not set up"));
+        assert!(run(&mut a, "account signin google").contains("sign-in is off"));
         assert!(access_token(a.world()).is_none());
         assert!(!dir.exists());
     }
@@ -429,6 +508,17 @@ mod tests {
             }
             panic!("timed out: {:?}", a.world().resource::<AccountMenu>().0);
         };
+        // The page offers what the server's discovery names (9.2 H3).
+        for _ in 0..400 {
+            a.update();
+            if a.world().resource::<AccountMenu>().providers.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(a.world().resource::<AccountMenu>().providers.is_some());
+        let offered = a.world().resource::<AccountMenu>().offered();
+        assert_eq!(offered, Provider::ALL, "the fakes' Google and Strava");
         run(&mut a, "account signin google");
         wait(&mut a, &|s| matches!(s, AccountState::SignedIn { .. }));
         assert_eq!(

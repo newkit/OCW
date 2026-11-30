@@ -18,8 +18,13 @@
 //!   detection), its idle lifetime is 30 days. A secure HttpOnly cookie
 //!   would hide it from scripts, but needs the backend on the page's own
 //!   site (B8 hosting is open); the page loads no third-party scripts.
-//! - The page option `auth=URL` names the accounts server (none: sign-in
-//!   is off, everyone rides anonymously, Phase 10 Q5).
+//! - The accounts server ([`page_issuer`], spec 9.2 H3): the page option
+//!   `auth=URL` (`auth=off`: none), else the page's `config.json`
+//!   `signin` – the public page names the public accounts server,
+//!   `https://ocw.newk.it:44433/id` – else that server; without one
+//!   sign-in is off and everyone rides anonymously (Phase 10 Q5).
+//! - The Account page offers the providers the server's discovery names
+//!   (the public one: Google; Strava is postponed).
 
 use bevy::prelude::*;
 use ocw_auth::Provider;
@@ -96,6 +101,20 @@ pub fn issuer_from_query(query: &str) -> Option<String> {
         })
 }
 
+/// The accounts server of the page (spec 9.2 H3): `auth=` (a URL, or
+/// `off` / `none` for none), else the page's own (`config.json`'s
+/// `signin`, [`crate::page_config::PageConfig::account_server`]).
+pub fn page_issuer(query: &str, page_default: Option<&str>) -> Option<String> {
+    let auth = client::parse_form(query.trim_start_matches('?'))
+        .into_iter()
+        .find(|(k, _)| k == "auth")
+        .map(|(_, v)| v.trim().to_ascii_lowercase());
+    if matches!(auth.as_deref(), Some("off" | "none")) {
+        return None;
+    }
+    issuer_from_query(query).or_else(|| page_default.map(|s| s.trim_end_matches('/').to_owned()))
+}
+
 /// What `localStorage` keeps: the session without the access token.
 pub fn stored(s: &Session) -> Session {
     Session {
@@ -112,6 +131,8 @@ pub struct WebAccount {
     pub session: Option<Session>,
     pub state: AccountState,
     pub message: Option<String>,
+    /// The providers the server offers (its discovery; `None`: not known).
+    pub providers: Option<Vec<Provider>>,
     /// Answers of the page's `fetch()` calls, handled next frame.
     events: std::sync::Arc<std::sync::Mutex<Vec<Event>>>,
     /// A token call is on its way.
@@ -122,8 +143,13 @@ pub struct WebAccount {
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 enum Event {
     Session(Session),
-    Failed { message: String, sign_out: bool },
+    Failed {
+        message: String,
+        sign_out: bool,
+    },
     SignedOut,
+    /// The server's discovery: the providers it offers.
+    Providers(Vec<Provider>),
 }
 
 impl WebAccount {
@@ -132,6 +158,7 @@ impl WebAccount {
             issuer: self.issuer.clone(),
             state: self.state.clone(),
             message: self.message.clone(),
+            providers: self.providers.clone(),
         }
     }
 
@@ -246,6 +273,7 @@ fn begin(start: Option<Res<AccountStart>>, mut a: ResMut<WebAccount>) {
     let Some(start) = start else {
         return;
     };
+    providers(&mut a);
     match &start.callback {
         Some((Callback::Code(code), saved)) => {
             a.state = AccountState::Waiting {
@@ -272,8 +300,13 @@ fn update(mut a: ResMut<WebAccount>, menu: Option<ResMut<ocw_ui::menu::AccountMe
     let events: Vec<Event> =
         std::mem::take(&mut *a.events.lock().unwrap_or_else(|e| e.into_inner()));
     for e in events {
+        if let Event::Providers(p) = e {
+            a.providers = Some(p);
+            continue;
+        }
         a.busy = false;
         match e {
+            Event::Providers(_) => {}
             Event::Session(s) => {
                 info!(account = %s.account_id, "signed in as {}", s.name);
                 keep(&s);
@@ -325,6 +358,7 @@ mod net {
         a.message = Some("sign-in needs the browser".into());
     }
     pub fn exchange(_: &mut WebAccount, _: String, _: SavedLogin) {}
+    pub fn providers(_: &mut WebAccount) {}
     pub fn refresh(_: &mut WebAccount) {}
     pub fn unlink(_: &mut WebAccount, _: Provider) {}
     pub fn sign_out(a: &mut WebAccount) {
@@ -587,6 +621,27 @@ mod net {
         });
     }
 
+    /// Asks the server which providers it offers (its discovery; CORS
+    /// for the page's origin). Unanswered: every provider stays offered.
+    pub fn providers(a: &mut WebAccount) {
+        let Some(issuer) = a.issuer.clone() else {
+            return;
+        };
+        let events = a.events.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("{issuer}/.well-known/openid-configuration");
+            if let Ok((200, body)) = call("GET", &url, None, None).await
+                && let Ok(d) = serde_json::from_str::<ocw_auth::oidc::Discovery>(&body)
+                && d.issuer == issuer
+            {
+                events
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(Event::Providers(d.ocw_providers));
+            }
+        });
+    }
+
     pub fn exchange(a: &mut WebAccount, code: String, saved: SavedLogin) {
         let events = a.events.clone();
         a.busy = true;
@@ -764,12 +819,12 @@ mod net {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use net::{call_json, local_get, local_set, random_key};
-use net::{exchange, forget, go, keep, refresh, sign_out, unlink};
+use net::{exchange, forget, go, keep, providers, refresh, sign_out, unlink};
 
 /// The page start (wasm): the redirect's code, the original query back
 /// into the address bar, the kept session.
 #[cfg(target_arch = "wasm32")]
-pub fn start_page(query: &str) -> (String, AccountStart) {
+pub fn start_page(query: &str, page_default: Option<&str>) -> (String, AccountStart) {
     let saved =
         net::session_get(PENDING_KEY).and_then(|s| serde_json::from_str::<SavedLogin>(&s).ok());
     let (url, path) = net::page_url();
@@ -778,7 +833,7 @@ pub fn start_page(query: &str) -> (String, AccountStart) {
         net::session_remove(PENDING_KEY);
         net::replace_url(&format!("{url}{query}"));
     }
-    let issuer = issuer_from_query(&query);
+    let issuer = page_issuer(&query, page_default);
     let stored = net::stored_session().filter(|s| Some(&s.issuer) == issuer.as_ref());
     (
         query,
@@ -872,6 +927,59 @@ mod tests {
         };
         let kept = stored(&s);
         assert!(kept.access_token.is_empty() && kept.refresh_token.is_some());
+    }
+
+    /// The page signs in at its own accounts server (spec 9.2 H3: the
+    /// public page names the public one) unless `auth=` replaces it.
+    #[test]
+    fn the_page_default_and_the_auth_option() {
+        use ocw_client::public::PUBLIC_ACCOUNT_SERVER as PUBLIC;
+        assert_eq!(
+            page_issuer("world=x", Some(PUBLIC)).as_deref(),
+            Some(PUBLIC)
+        );
+        assert_eq!(page_issuer("", None), None);
+        // A development backend replaces the default.
+        assert_eq!(
+            page_issuer("?auth=http%3A%2F%2F127.0.0.1%3A8480%2F", Some(PUBLIC)).as_deref(),
+            Some("http://127.0.0.1:8480")
+        );
+        // auth=off: none; a refused value keeps the page's.
+        assert_eq!(page_issuer("auth=off&world=x", Some(PUBLIC)), None);
+        assert_eq!(page_issuer("auth=NONE", Some(PUBLIC)), None);
+        assert_eq!(
+            page_issuer("auth=http://evil.example", Some(PUBLIC)).as_deref(),
+            Some(PUBLIC)
+        );
+        // The redirect's code comes back to the page with the saved query:
+        // the same server again.
+        let cfg = crate::page_config::PageConfig::parse(
+            r#"{"channel": "preview", "signin": "https://ocw.newk.it:44433/id"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            page_issuer("together=1", cfg.account_server()).as_deref(),
+            Some(PUBLIC)
+        );
+    }
+
+    /// The page offers the providers of the server's discovery (the
+    /// public one: Google only).
+    #[test]
+    fn the_page_offers_the_servers_providers() {
+        let mut a = WebAccount {
+            issuer: Some("https://accounts.example.org".into()),
+            ..WebAccount::default()
+        };
+        assert_eq!(a.info().offered(), Provider::ALL);
+        a.providers = Some(vec![Provider::Google]);
+        assert_eq!(
+            ocw_client::account::rows(&a.info(), false)
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Sign in with Google"]
+        );
     }
 
     #[test]

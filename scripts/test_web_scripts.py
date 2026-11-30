@@ -534,6 +534,12 @@ class PublicServerDefault(unittest.TestCase):
         config = site.page_config(found, server, "abc", rides)
         self.assertEqual(config["server"], "https://ocw.newk.it:44433/join.json")
         self.assertEqual(config["voice"], "wss://ocw.newk.it:44433")
+        # Sign-in at the accounts service (9.2 H3), with or without the
+        # server's world.
+        self.assertEqual(site.PUBLIC_SERVER["signin"], "https://ocw.newk.it:44433/id")
+        self.assertEqual(config["signin"], "https://ocw.newk.it:44433/id")
+        self.assertEqual(site.page_config(found, None, "abc", rides)["signin"],
+                         "https://ocw.newk.it:44433/id")
         # Without the server's world among the preview's: no riding together.
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(site.public_server([liechtenstein]))

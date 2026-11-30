@@ -10,6 +10,11 @@
 //!   (no public server: the rows and `join public` go away) or another
 //!   join info URL (`https://…/join.json`) – changed or cleared without a
 //!   rebuild.
+//! - [`PUBLIC_ACCOUNT_SERVER`] (spec 9.2 H3): the accounts service on the
+//!   same host (`/id`), the sign-in both apps use by default;
+//!   [`ACCOUNT_SETTING`] (`account.server`, desktop) changes or clears it
+//!   ([`resolve_account`]), the browser page's `config.json` names it
+//!   (`signin`).
 //! - [`JoinInfo::parse`]: the server's `/join.json` (untrusted: only
 //!   checked values come out), as the kiosk reads it.
 //! - [`match_world`]: is the server's world installed here – by its
@@ -24,6 +29,13 @@ pub const PUBLIC_JOIN_INFO: &str = "https://ocw.newk.it:44433/join.json";
 /// port, spec 11.6); the server's grants name it, so the apps need it
 /// only where a page names its voice server (the browser's `config.json`).
 pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it:44433";
+/// The public accounts service (spec 9.2 H3; the issuer of its tokens and
+/// the base of its endpoints, the deploy server's `/id`): the sign-in both
+/// apps use unless told otherwise (the browser's preview site carries the
+/// same text; a test keeps them equal).
+pub const PUBLIC_ACCOUNT_SERVER: &str = "https://ocw.newk.it:44433/id";
+/// The desktop's setting that changes or clears [`PUBLIC_ACCOUNT_SERVER`].
+pub const ACCOUNT_SETTING: &str = "account.server";
 /// The setting that changes or clears [`PUBLIC_JOIN_INFO`].
 pub const SETTING: &str = "net.public_server";
 /// The largest join info read (the server's is about 600 bytes).
@@ -43,6 +55,43 @@ pub fn resolve(setting: &str) -> Result<Option<String>, String> {
             "{SETTING}: {s:?} is not default, off or an https:// join info URL"
         )),
     }
+}
+
+/// The accounts server `account.server` (or `--account-server`, the
+/// browser's `auth=`) names: `default` (or empty) →
+/// [`PUBLIC_ACCOUNT_SERVER`], `off` / `none` → none (sign-in off, riding
+/// anonymously), an `https://` URL (or `http://` on the loopback address,
+/// for development) → it, without a trailing `/`.
+pub fn resolve_account(setting: &str) -> Result<Option<String>, String> {
+    let s = setting.trim().trim_end_matches('/');
+    match s.to_ascii_lowercase().as_str() {
+        "" | "default" => Ok(Some(PUBLIC_ACCOUNT_SERVER.to_owned())),
+        "off" | "none" => Ok(None),
+        _ if valid_account_url(s) => Ok(Some(s.to_owned())),
+        _ => Err(format!(
+            "{ACCOUNT_SETTING}: {s:?} is not default, off or an https:// accounts server URL"
+        )),
+    }
+}
+
+/// [`resolve_account`], a bad value counting as `default`.
+pub fn resolve_account_or_default(setting: &str) -> Option<String> {
+    resolve_account(setting).unwrap_or_else(|_| Some(PUBLIC_ACCOUNT_SERVER.to_owned()))
+}
+
+/// An accounts server's URL: `https://`, or `http://` on the loopback
+/// address (the development backend, `ocw-server --auth-dev`); no query.
+pub fn valid_account_url(s: &str) -> bool {
+    let loopback = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
+        .iter()
+        .any(|p| {
+            s.strip_prefix(p)
+                .is_some_and(|r| r.is_empty() || r.starts_with([':', '/']))
+        });
+    (valid_url(s) || loopback)
+        && s.len() < 300
+        && !s.contains(|c: char| c.is_whitespace() || c == '"' || c.is_control())
+        && !s.contains(['?', '#'])
 }
 
 /// [`resolve`], a bad value counting as `default` (the registry checks it
@@ -623,6 +672,50 @@ mod tests {
         assert!(install_hint("liechtenstein@10").contains("liechtenstein@10"));
     }
 
+    /// The accounts server (9.2 H3): the default, another one, off, and
+    /// what is refused.
+    #[test]
+    fn the_account_setting_resolves_to_the_public_accounts_server_or_none() {
+        assert_eq!(PUBLIC_ACCOUNT_SERVER, "https://ocw.newk.it:44433/id");
+        assert_eq!(host_of(PUBLIC_ACCOUNT_SERVER), host_of(PUBLIC_JOIN_INFO));
+        assert!(valid_account_url(PUBLIC_ACCOUNT_SERVER));
+        for v in ["default", "", " Default ", "https://ocw.newk.it:44433/id/"] {
+            assert_eq!(
+                resolve_account(v).unwrap().as_deref(),
+                Some(PUBLIC_ACCOUNT_SERVER),
+                "{v:?}"
+            );
+        }
+        assert_eq!(resolve_account("off").unwrap(), None);
+        assert_eq!(resolve_account("NONE").unwrap(), None);
+        assert_eq!(
+            resolve_account("https://accounts.example.org/")
+                .unwrap()
+                .as_deref(),
+            Some("https://accounts.example.org")
+        );
+        // The development backend on this machine.
+        assert_eq!(
+            resolve_account("http://127.0.0.1:8480").unwrap().as_deref(),
+            Some("http://127.0.0.1:8480")
+        );
+        assert!(resolve_account("http://localhost:8480").is_ok());
+        for bad in [
+            "http://accounts.example.org",
+            "http://127.0.0.1.evil.example",
+            "accounts.example.org",
+            "https://",
+            "https://a b",
+            "https://accounts.example.org/?x=1",
+        ] {
+            assert!(resolve_account(bad).is_err(), "{bad}");
+            assert_eq!(
+                resolve_account_or_default(bad).as_deref(),
+                Some(PUBLIC_ACCOUNT_SERVER)
+            );
+        }
+    }
+
     /// The scripts and pages that cannot use the constant carry the same
     /// text (the kiosks, the browser page's fallback, the preview site).
     #[test]
@@ -659,5 +752,12 @@ mod tests {
             "index.html's fallback"
         );
         assert!(include_str!("../../../scripts/web-preview-site.py").contains(PUBLIC_VOICE));
+        // The accounts server (9.2 H3): the preview site's `signin` (the
+        // deploy kit's issuer, game domain + `/id`, is tested there).
+        assert!(
+            include_str!("../../../scripts/web-preview-site.py")
+                .contains(&format!("\"signin\": \"{PUBLIC_ACCOUNT_SERVER}\"")),
+            "web-preview-site.py PUBLIC_SERVER signin"
+        );
     }
 }

@@ -656,9 +656,23 @@ What `accounts-setup` sets up (`accounts-setup.sh`, idempotent):
   callback `…/id/callback/google`, the device pages and their
   forms; tested with the prefix in `services/accounts/tests/flows.rs`) –,
   `trusted_proxy = "127.0.0.1"` (Caddy's `X-Forwarded-For` for the rate
-  limits), the three apps (`ocw-desktop`, `ocw-kiosk`, `ocw-web` with
-  `https://newkit.github.io/OCW/`), Google with
+  limits), the three apps (spec 9.2 H3: `ocw-desktop` – a loopback
+  redirect on any port –, `ocw-kiosk` – the device flow –, `ocw-web` with
+  the live page's exact redirect URIs `https://newkit.github.io/OCW/`,
+  `…/OCW/index.html`, `…/OCW/xr/`, `…/OCW/xr/index.html` and the game
+  domain's `/ride/` for later (Q8); CORS for discovery, token, user info
+  and the account calls from those two origins only), Google with
   `client_secret_env`.
+- **The game server checks the tokens** (spec 9.2 H3): with `accounts =
+  "on"` the kit adds `--auth-issuer https://GAME_DOMAIN[:PORT]/id
+  --auth-jwks-url http://127.0.0.1:8480/jwks` to `OCW_SERVER_ARGS`
+  (`session MACHINE` sends it and restarts `ocw-server`): the keys come
+  from the accounts service on the loopback address – the public name
+  points to the LAN address on the server, where the outside port does not
+  exist – while the tokens must still name the public issuer. Anonymous
+  riders stay allowed (no `--auth-required`); signed-in riders ride under
+  their account's name. An entry whose `server_args` name `--auth-…`
+  itself keeps its own.
 - **Google's OAuth client** from deb's `config/secrets.toml [google_oauth]`:
   `client_id` into `/etc/ocw/accounts.toml` (it wins over the entry's
   `google_client_id`, which still works), `client_secret` – after `apply`,
