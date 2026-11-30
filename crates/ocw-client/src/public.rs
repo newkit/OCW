@@ -226,10 +226,14 @@ pub enum WorldMatch {
     },
 }
 
-/// The last part of a manifest id (`europe/liechtenstein` →
-/// `liechtenstein`): the join info names the short id.
+/// The same world by its manifest id, in full or by its last part
+/// (`europe/liechtenstein` ~ `liechtenstein`): a join info may name the
+/// short id (the Fly server) or the full one (the deploy server,
+/// `europe/spain/tenerife`), and a package may have either; the SHA-256
+/// check then tells the builds apart.
 fn same_id(installed: &str, wanted: &str) -> bool {
-    installed == wanted || installed.rsplit('/').next() == Some(wanted)
+    let last = |id: &str| id.rsplit('/').next().unwrap_or(id).to_owned();
+    installed == wanted || last(installed) == last(wanted)
 }
 
 /// Finds the server's world among `installed` like the kiosk does: a
@@ -448,7 +452,7 @@ mod tests {
         );
         assert_eq!(i.world_spec().as_deref(), Some("liechtenstein@10"));
         assert_eq!(i.world_sha256.as_deref(), Some(SHA));
-        assert_eq!(i.voice.as_deref(), Some(PUBLIC_VOICE));
+        assert_eq!(i.voice.as_deref(), Some("wss://ocw-server.fly.dev"));
         assert_eq!(i.world_manifest, None);
         assert!(ocw_protocol::join::JoinLink::parse(&i.link).is_ok());
         // Without `join`: the WebTransport URL with the hash.
