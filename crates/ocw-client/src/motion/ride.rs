@@ -290,7 +290,11 @@ impl RideTrack {
                     (step.hypot(lstep), lstep)
                 };
                 let (m1, m2) = (miss(1), miss(2));
-                let (both, lstep) = if m1.0 <= m2.0 || f[i - 2].jump { m1 } else { m2 };
+                let (both, lstep) = if m1.0 <= m2.0 || f[i - 2].jump {
+                    m1
+                } else {
+                    m2
+                };
                 if both > m.step_max_m {
                     m.step_max_m = both;
                     m.step_max_at_s = s.at_s;
@@ -486,7 +490,11 @@ impl RideLimits {
             m.lateral_jerk_p99,
             self.lateral_jerk,
         );
-        over("lateral step (m)", m.lateral_step_max_m, self.lateral_step_m);
+        over(
+            "lateral step (m)",
+            m.lateral_step_max_m,
+            self.lateral_step_m,
+        );
         over(
             "heading rate over v·κ (rad/s)",
             m.heading_excess_max,
@@ -568,7 +576,11 @@ mod tests {
             assert!(m.accel_max < 1e-6 && m.jerk_max < 1e-6, "{hz}: {m:?}");
             assert!(m.step_max_m < 1e-9 && m.lateral_step_max_m < 1e-9);
             assert!(m.accel_vs_truth_p99 < 1e-6);
-            assert!(RideLimits::LAN.check(&m).is_empty(), "{:?}", RideLimits::LAN.check(&m));
+            assert!(
+                RideLimits::LAN.check(&m).is_empty(),
+                "{:?}",
+                RideLimits::LAN.check(&m)
+            );
             assert!((m.seconds - 25.0).abs() < 2.0 / hz);
         }
     }
@@ -605,7 +617,12 @@ mod tests {
         assert!(m.jerk_max > JERK_P99, "{m:?}");
         let broken = RideLimits::LAN.check(&m);
         assert!(broken.iter().any(|b| b.starts_with("step")), "{broken:?}");
-        assert!(RideLimits::MOBILE.check(&m).iter().all(|b| !b.starts_with("step")));
+        assert!(
+            RideLimits::MOBILE
+                .check(&m)
+                .iter()
+                .all(|b| !b.starts_with("step"))
+        );
     }
 
     #[test]
@@ -716,8 +733,14 @@ mod tests {
         assert!((m.longest_extrapolation_s - 0.4).abs() < 0.03, "{m:?}");
         assert!(m.catch_up_max_m > 3.5, "{m:?}");
         let broken = RideLimits::WIFI.check(&m);
-        assert!(broken.iter().any(|b| b.starts_with("extrapolated")), "{broken:?}");
-        assert!(broken.iter().any(|b| b.starts_with("catch-up")), "{broken:?}");
+        assert!(
+            broken.iter().any(|b| b.starts_with("extrapolated")),
+            "{broken:?}"
+        );
+        assert!(
+            broken.iter().any(|b| b.starts_with("catch-up")),
+            "{broken:?}"
+        );
     }
 
     #[test]
@@ -725,7 +748,16 @@ mod tests {
         let mut t = ride(60.0, 65.0, steady(10.0));
         for i in 0..600 {
             let at = f64::from(i) * 0.1;
-            t.correction(at, if i == 300 { 0.4 } else if i % 10 == 0 { 0.03 } else { 0.001 });
+            t.correction(
+                at,
+                if i == 300 {
+                    0.4
+                } else if i % 10 == 0 {
+                    0.03
+                } else {
+                    0.001
+                },
+            );
         }
         t.correction(64.0, 6.0);
         let m = t.measures(5.0);
@@ -735,8 +767,18 @@ mod tests {
         assert_eq!(m.snaps, 1);
         assert_eq!(m.corrections, 56);
         assert!((m.large_corrections_per_min - 2.0).abs() < 0.01, "{m:?}");
-        assert!(RideLimits::WIFI.check(&m).iter().any(|b| b.starts_with("snaps")));
-        assert!(RideLimits::MOBILE.check(&m).iter().any(|b| b.starts_with("snaps")));
+        assert!(
+            RideLimits::WIFI
+                .check(&m)
+                .iter()
+                .any(|b| b.starts_with("snaps"))
+        );
+        assert!(
+            RideLimits::MOBILE
+                .check(&m)
+                .iter()
+                .any(|b| b.starts_with("snaps"))
+        );
     }
 
     #[test]

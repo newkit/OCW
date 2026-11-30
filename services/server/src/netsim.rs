@@ -327,8 +327,9 @@ impl Link {
     /// Everything that has arrived by `now_s`, in arrival order, with its
     /// arrival time.
     pub fn receive(&mut self, now_s: f64) -> Vec<(f64, Vec<u8>)> {
-        let (mut due, rest): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.flight).into_iter().partition(|m| m.at_s <= now_s);
+        let (mut due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.flight)
+            .into_iter()
+            .partition(|m| m.at_s <= now_s);
         self.flight = rest;
         due.sort_by(|a, b| a.at_s.total_cmp(&b.at_s).then(a.order.cmp(&b.order)));
         self.stats.delivered += due.len() as u64;
@@ -376,13 +377,14 @@ mod tests {
         let (link, got) = run(Profile::reference(), 7, 100_000, Channel::Datagram);
         let lost = 1.0 - got.len() as f64 / 100_000.0;
         assert!((lost - 0.05).abs() < 0.005, "loss {lost}");
-        let delays: Vec<f64> = got
-            .iter()
-            .map(|(at, i)| at - f64::from(*i) * 0.1)
-            .collect();
+        let delays: Vec<f64> = got.iter().map(|(at, i)| at - f64::from(*i) * 0.1).collect();
         let mean = delays.iter().sum::<f64>() / delays.len() as f64;
         assert!((mean - 0.080).abs() < 0.002, "mean {mean}");
-        assert!(delays.iter().all(|d| (0.04 - 1e-9..=0.12 + 1e-9).contains(d)));
+        assert!(
+            delays
+                .iter()
+                .all(|d| (0.04 - 1e-9..=0.12 + 1e-9).contains(d))
+        );
         assert_eq!(link.stats().lost as usize, 100_000 - got.len());
     }
 

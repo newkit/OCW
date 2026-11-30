@@ -53,7 +53,11 @@ impl Pipe for Ideal {
 
     fn poll(&mut self, now_s: f64) -> Vec<(f64, Vec<u8>)> {
         let mut out = Vec::new();
-        while self.queue.front().is_some_and(|(at, _)| *at <= now_s + 1e-12) {
+        while self
+            .queue
+            .front()
+            .is_some_and(|(at, _)| *at <= now_s + 1e-12)
+        {
             out.push(self.queue.pop_front().unwrap());
         }
         out
@@ -179,7 +183,12 @@ impl RideReport {
             .map(|b| format!("own: {b}"))
             .collect();
         for (id, m) in &self.others {
-            out.extend(others.check(m).into_iter().map(|b| format!("rider {}: {b}", id.0)));
+            out.extend(
+                others
+                    .check(m)
+                    .into_iter()
+                    .map(|b| format!("rider {}: {b}", id.0)),
+            );
         }
         out
     }
@@ -344,7 +353,11 @@ impl NetRide {
 
     /// On a perfect link with `latency_s` each way.
     pub fn ideal(&self, latency_s: f64) -> RideReport {
-        self.run(&mut Ideal::new(latency_s), &mut Ideal::new(latency_s), latency_s)
+        self.run(
+            &mut Ideal::new(latency_s),
+            &mut Ideal::new(latency_s),
+            latency_s,
+        )
     }
 }
 
@@ -403,7 +416,11 @@ fn ride_smoothness_numbers() {
                 clock,
                 ..Default::default()
             };
-            let label = format!("{} {}", if free { "free ride" } else { "route" }, clock.name());
+            let label = format!(
+                "{} {}",
+                if free { "free ride" } else { "route" },
+                clock.name()
+            );
             let r = ride.ideal(0.0);
             print(&label, &r);
             rows.push(serde_json::json!({
@@ -429,7 +446,11 @@ fn ride_smoothness_numbers() {
             let ride = NetRide {
                 clock,
                 // 4G's outage comes every 2 minutes.
-                seconds: if profile.name == "mobile-4g" { 150.0 } else { 60.0 },
+                seconds: if profile.name == "mobile-4g" {
+                    150.0
+                } else {
+                    60.0
+                },
                 ..Default::default()
             };
             let label = format!("route {} {}", profile.name, clock.name());

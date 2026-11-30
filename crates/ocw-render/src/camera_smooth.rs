@@ -74,7 +74,10 @@ impl CameraMeasures {
         }
         if !except_turns {
             if self.turn_max > CAMERA_TURN {
-                out.push(format!("camera turn {:.3} rad/s > {CAMERA_TURN}", self.turn_max));
+                out.push(format!(
+                    "camera turn {:.3} rad/s > {CAMERA_TURN}",
+                    self.turn_max
+                ));
             }
             if self.turn_accel_max > CAMERA_TURN_ACCEL {
                 out.push(format!(
@@ -134,7 +137,9 @@ impl CameraTrack {
         let start = first.at_s + warmup_s;
         let w = DERIVATIVE_WINDOW_S;
         let back = |i: usize| -> Option<usize> {
-            let j = f.partition_point(|x| x.at_s <= f[i].at_s - w + 1e-9).checked_sub(1)?;
+            let j = f
+                .partition_point(|x| x.at_s <= f[i].at_s - w + 1e-9)
+                .checked_sub(1)?;
             (j < i).then_some(j)
         };
         let jumps: Vec<f64> = f.iter().filter(|s| s.jump).map(|s| s.at_s).collect();
@@ -382,7 +387,9 @@ mod tests {
             app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_secs_f64(dt),
             ));
-            app.world_mut().resource_mut::<RideView>().riders[0].state.distance = d;
+            app.world_mut().resource_mut::<RideView>().riders[0]
+                .state
+                .distance = d;
             app.update();
             let tr = *app.world().get::<Transform>(cam).unwrap();
             let f = tr.forward().as_vec3();
@@ -411,7 +418,12 @@ mod tests {
             let m = ride_camera(hz, 8.0, 45.0, None).measures(2.0);
             eprintln!(
                 "CAMERA {hz:>4} fps: step max {:.4} m at {:.1} s, turn p99 {:.3} max {:.3} rad/s, turn accel p99 {:.3} max {:.3} rad/s²",
-                m.step_max_m, m.step_max_at_s, m.turn_p99, m.turn_max, m.turn_accel_p99, m.turn_accel_max
+                m.step_max_m,
+                m.step_max_at_s,
+                m.turn_p99,
+                m.turn_max,
+                m.turn_accel_p99,
+                m.turn_accel_max
             );
             let broken = m.check(false);
             assert!(broken.is_empty(), "{hz} fps: {broken:?} {m:?}");

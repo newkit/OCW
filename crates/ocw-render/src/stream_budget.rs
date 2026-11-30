@@ -349,7 +349,11 @@ mod tests {
             // The urgent frame: all nine tiles.
             assert_eq!(sim.log[0].2, 9, "{:?}", sim.log[0]);
             assert!(sim.log[0].0 >= 54.0);
-            assert!(sim.broken(budget).is_empty(), "{budget}: {:?}", sim.broken(budget));
+            assert!(
+                sim.broken(budget).is_empty(),
+                "{budget}: {:?}",
+                sim.broken(budget)
+            );
             // No frame after it holds more than the budget or one job.
             for (ms, jobs, _) in &sim.log[1..] {
                 assert!(*ms <= budget + 1e-4 || *jobs == 1, "{ms} {jobs}");
@@ -391,7 +395,11 @@ mod tests {
         // so the queue never grows.
         assert!(max_queue < 20, "{max_queue}");
         assert!(sim.longest_wait < 30, "{}", sim.longest_wait);
-        let over: Vec<_> = sim.log.iter().filter(|(ms, _, _)| *ms > DESKTOP_BUDGET_MS).collect();
+        let over: Vec<_> = sim
+            .log
+            .iter()
+            .filter(|(ms, _, _)| *ms > DESKTOP_BUDGET_MS)
+            .collect();
         // Only the far terrain's frame is over (alone in its frame).
         assert_eq!(over.len(), 1, "{over:?}");
         assert_eq!(over[0].1, 1);
