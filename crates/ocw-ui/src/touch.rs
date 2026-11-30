@@ -18,6 +18,12 @@
 //!   (`ocw_client::input::power_zones`; [`TouchPower`], read by both
 //!   apps' power keys). Steering keeps the half between them.
 //!
+//! - **haptics** (spec 3.2.3 *Haptics*, TS6): a [`HapticPulse`] message
+//!   of 10 ms on a tap step (steering, faster / slower, an exit tapped on
+//!   the fan) and 20 ms when the junction's choice locks
+//!   (`ocw_client::input::haptics`; `controls.haptics`). The browser
+//!   plays it with `navigator.vibrate`, the desktop ignores it.
+//!
 //! The hints' presence (`TouchPresence`) follows the last input device;
 //! everything is drawn by `ocw_render::touch_hud` from [`TouchHud`].
 //!
@@ -34,6 +40,7 @@ use bevy::input::touch::Touches;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use ocw_client::input::ThrottleKeys;
+use ocw_client::input::haptics::{Cues, Haptics};
 use ocw_client::input::power_zones::{PowerDir, PowerTouch, PowerZones};
 use ocw_client::input::touch::{
     Fan, Insets, Pos, Rect, Side, TouchEvent, TouchFrame, TouchPresence, TouchSetting, TouchSteer,
@@ -57,6 +64,7 @@ impl Plugin for TouchSteerPlugin {
             .init_resource::<TouchPower>()
             .init_resource::<TouchBlocked>()
             .init_resource::<CameraOrbit>()
+            .add_message::<HapticPulse>()
             .add_systems(Update, touch_steer.after(crate::RideViewSet));
     }
 }
@@ -76,6 +84,14 @@ pub const TIP_POWER: &str =
     "Sides: steer \u{2013} top: faster \u{2013} bottom: slower \u{2013} two fingers: camera";
 /// The note when the controls are hidden the first time.
 pub const HIDDEN_NOTE: &str = "Controls hidden \u{2013} they still work";
+
+/// A short vibration for a touch moment (spec 3.2.3 *Haptics*): written
+/// by the touch system, played by the browser app (`navigator.vibrate`
+/// where it exists); the desktop app has no API and ignores it.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HapticPulse {
+    pub ms: u32,
+}
 
 /// The page shows something over the ride that takes the touches or the
 /// rider's attention (the browser's page log, its Devices panel, a text
@@ -118,6 +134,8 @@ pub struct RideTouch {
     toast: Option<f64>,
     /// The menu button's taps so far (each opened or closed the menu).
     pub menu_taps: u32,
+    /// The haptic pulses (spec 3.2.3 TS6): the lock seen, the counts.
+    pub haptics: Haptics,
 }
 
 /// The faster / slower zones' keys (spec 3.2.3): a tap at the top is ↑
@@ -184,6 +202,8 @@ struct TouchSettings {
     hidden_hint_seen: bool,
     /// `controls.touch_hand left`: the buttons at the top right.
     left_handed: bool,
+    /// `controls.haptics` (on unless set off).
+    haptics: bool,
 }
 
 fn touch_settings(world: &World) -> TouchSettings {
@@ -195,6 +215,7 @@ fn touch_settings(world: &World) -> TouchSettings {
             hidden: false,
             hidden_hint_seen: false,
             left_handed: false,
+            haptics: true,
         };
     };
     let word = |k| s.settings.get(k).map(|v| v.to_string()).unwrap_or_default();
@@ -205,6 +226,7 @@ fn touch_settings(world: &World) -> TouchSettings {
         hidden: word("controls.touch_controls") == "hidden",
         hidden_hint_seen: word("controls.touch_hidden_hint_seen") == "on",
         left_handed: word("controls.touch_hand") == "left",
+        haptics: word("controls.haptics") != "off",
     }
 }
 
@@ -297,6 +319,7 @@ fn touch_steer(world: &mut World) {
         mut hidden,
         hidden_hint_seen,
         left_handed,
+        haptics,
     } = touch_settings(world);
     let (size, ui_scale) = window(world);
     let events = world
@@ -473,12 +496,14 @@ fn touch_steer(world: &mut World) {
         TouchFrame::default()
     };
     touch.tapped_exit = frame.exit.or(touch.tapped_exit);
+    let mut exit_chosen = false;
     if let Some(i) = frame.exit
         && let Some(mut client) = crate::client_mut(world)
         && let Some(said) = client.choose_exit(i)
     {
         info!("touch: {said}");
         touch.last_exit = Some(i);
+        exit_chosen = true;
     }
     if frame.camera_drag != (0.0, 0.0) || frame.camera_zoom != 0.0 {
         world.resource_mut::<CameraOrbit>().apply(
@@ -523,6 +548,18 @@ fn touch_steer(world: &mut World) {
         setting
     });
     let buttons = crate::riding(world) && (ride_input || menu_open) && touch_device;
+    // Haptics: the frame's touch moments (the lock only in a ride on a
+    // touch device).
+    let cues = Cues {
+        tap_step: frame.tap.is_some(),
+        power_step: power_frame.tap.is_some() || hold_step.is_some(),
+        exit_chosen,
+        junction_locked: junction.as_ref().map(|j| j.locked),
+    };
+    let felt = crate::riding(world) && touch_device;
+    if let Some(p) = touch.haptics.frame(haptics, felt, cues) {
+        world.write_message(HapticPulse { ms: p.ms });
+    }
     let steered = frame.left_held || frame.right_held || frame.tap.is_some();
     if steered && !tip_seen {
         mark_tip_seen(world);
@@ -623,6 +660,7 @@ pub fn state_json(world: &World) -> String {
         tip_seen,
         hidden,
         left_handed,
+        haptics,
         ..
     } = touch_settings(world);
     let rect = |r: &Rect| {
@@ -741,6 +779,17 @@ pub fn state_json(world: &World) -> String {
                 .map_or("null".into(), |t| format!("\"{t}\"")),
         ),
         ("menu_taps", t.map_or(0, |t| t.menu_taps).to_string()),
+        // Haptics (spec 3.2.3 TS6): the setting, the pulses so far and
+        // the last one's length (ms), whether the page can vibrate or not.
+        ("haptics", haptics.to_string()),
+        (
+            "haptic_pulses",
+            t.map_or(0, |t| t.haptics.pulses).to_string(),
+        ),
+        (
+            "haptic_last_ms",
+            t.map_or(0, |t| t.haptics.last_ms).to_string(),
+        ),
         (
             "key_power_w",
             c.map_or("null".into(), |c| format!("{:.1}", c.key_power_w())),
@@ -1489,5 +1538,92 @@ mod tests {
         assert_eq!(line(&app), l0);
         let t = app.world().resource::<RideTouch>();
         assert_eq!((t.tapped_exit, t.last.tap), (Some(2), None));
+    }
+
+    /// The pulses the touch system wrote (spec 3.2.3 *Haptics*).
+    #[derive(Resource, Default)]
+    struct Felt(Vec<u32>);
+
+    fn feel(mut pulses: MessageReader<HapticPulse>, mut felt: ResMut<Felt>) {
+        felt.0.extend(pulses.read().map(|p| p.ms));
+    }
+
+    /// `power`: the virtual trainer's power and `touch_steer on` (the
+    /// faster / slower zones); else `auto` without a touch yet.
+    fn haptic_app(power: bool) -> App {
+        let mut app = if power { virtual_app() } else { app() };
+        app.init_resource::<Felt>()
+            .add_systems(Update, feel.after(touch_steer));
+        app
+    }
+
+    fn felt(app: &mut App) -> Vec<u32> {
+        std::mem::take(&mut app.world_mut().resource_mut::<Felt>().0)
+    }
+
+    /// TS6: a steering tap and a faster / slower step pulse 10 ms; a hold
+    /// pulses only for its first step; `controls.haptics off` gives none.
+    #[test]
+    fn tap_steps_pulse_10_ms_and_holds_do_not_buzz() {
+        let mut app = haptic_app(true);
+        hold(&mut app, 1, 1000.0, 400.0, 1);
+        assert_eq!(felt(&mut app), vec![10], "a steering tap");
+        // Steering held for 0.5 s: no pulse at all (no tap step).
+        hold(&mut app, 2, 200.0, 400.0, 25);
+        assert_eq!(felt(&mut app), Vec::<u32>::new(), "a steering hold");
+        // The faster / slower zones (the power is the virtual trainer's).
+        hold(&mut app, 3, 900.0, 100.0, 1);
+        assert_eq!(felt(&mut app), vec![10], "a faster tap");
+        hold(&mut app, 4, 900.0, 650.0, 1);
+        assert_eq!(felt(&mut app), vec![10], "a slower tap");
+        // Held at the top: one pulse for the ramp's first step.
+        hold(&mut app, 5, 900.0, 100.0, 30);
+        assert_eq!(felt(&mut app), vec![10], "a faster hold");
+        crate::settings::save_setting(app.world_mut(), "controls.haptics", "off");
+        hold(&mut app, 6, 1000.0, 400.0, 1);
+        assert_eq!(felt(&mut app), Vec::<u32>::new(), "haptics off");
+        assert!(state_json(app.world()).contains("\"haptics\": false"));
+    }
+
+    /// TS6: the junction's choice locking pulses 20 ms, once, on a touch
+    /// device; not on keys alone.
+    #[test]
+    fn the_junction_locking_pulses_20_ms_on_a_touch_device() {
+        let junction = |locked| ocw_render::JunctionView {
+            distance_m: if locked { 15.0 } else { 80.0 },
+            exits: [-90.0, 0.0]
+                .into_iter()
+                .map(|a| ocw_render::ExitView {
+                    angle_deg: a,
+                    name: "Test road".into(),
+                    dead_end: false,
+                    unpaved: false,
+                    steep: false,
+                })
+                .collect(),
+            selected: 1,
+            default: 1,
+            locked,
+            route: None,
+        };
+        let set = |app: &mut App, locked| {
+            app.world_mut().resource_mut::<RideView>().junction = Some(junction(locked));
+            app.update();
+        };
+        // No touch yet (a desktop on keys): nothing.
+        let mut app = haptic_app(false);
+        set(&mut app, false);
+        set(&mut app, true);
+        assert_eq!(felt(&mut app), Vec::<u32>::new(), "no touch device");
+        // After a touch: the lock is felt, once.
+        let mut app = haptic_app(false);
+        hold(&mut app, 1, 1000.0, 400.0, 1);
+        felt(&mut app);
+        set(&mut app, false);
+        set(&mut app, true);
+        set(&mut app, true);
+        assert_eq!(felt(&mut app), vec![20]);
+        let s = state_json(app.world());
+        assert!(s.contains("\"haptic_last_ms\": 20"), "{s}");
     }
 }

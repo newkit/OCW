@@ -164,6 +164,7 @@ mod tests {
             RiderList,
             Account,
             UnicornControls,
+            UnicornFlight,
             Bindings,
             BindGroup(0),
             BindGroup(1),
@@ -226,8 +227,8 @@ mod tests {
                 | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | TimeMachine
                 | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal | RidingAids
                 | Folders | Graphics | ViewDistance | WorldDetail | Photographer | Vr
-                | RiderList | UnicornControls | Bindings | BindGroup(_) | BindReset
-                | Accessibility | Hud | History | HistoryRides | HistoryRide(_)
+                | RiderList | UnicornControls | UnicornFlight | Bindings | BindGroup(_)
+                | BindReset | Accessibility | Hud | History | HistoryRides | HistoryRide(_)
                 | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks | HistoryMonths
                 | HistoryBests | HistoryWaiting | StravaWaiting | EventRules | Account
                 | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute | HostTime

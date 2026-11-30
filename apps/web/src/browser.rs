@@ -85,6 +85,24 @@ pub fn download(name: &str, mime: &str, bytes: &[u8]) {
     }
 }
 
+/// A short vibration of `ms` milliseconds (spec 3.2.3 *Haptics*, TS6):
+/// `navigator.vibrate(ms)` where the browser has it (Chrome and Firefox on
+/// Android). Looked up first, so a browser without the Vibration API (iOS
+/// Safari, most desktops) gets nothing and nothing throws; a call the
+/// browser refuses (no user gesture yet, a page in the background) is
+/// ignored too.
+pub fn vibrate(ms: u32) {
+    let Some(nav) = web_sys::window().map(|w| w.navigator()) else {
+        return;
+    };
+    let Ok(f) = Reflect::get(&nav, &"vibrate".into()) else {
+        return;
+    };
+    if let Some(f) = f.dyn_ref::<js_sys::Function>() {
+        let _ = f.call1(&nav, &JsValue::from(ms));
+    }
+}
+
 /// Opens `url` in a new tab (the simple Strava upload, spec §2.8.1). The
 /// key or click that chose the menu row a frame before still counts as
 /// the user's gesture (browsers allow a few seconds); `Err` when the

@@ -213,6 +213,11 @@ def main():
                 Math.round(e.clientX || 0), Math.round(e.clientY || 0)]);
               if (window.__ptr.length > 40) window.__ptr.shift();
             }, true);""")
+        # The Vibration API's calls (spec 3.2.3 Haptics), where the engine
+        # has one (Chromium as Android; WebKit as iOS has none).
+        ctx.add_init_script("""window.__vib = [];
+            if (typeof navigator.vibrate === "function")
+              navigator.vibrate = (p) => { window.__vib.push(p); return true; };""")
         ctx.route("**/config.json", lambda route: route.fulfill(status=200, content_type="application/json", body=CONFIG))
         pg = ctx.new_page()
         errors = []
@@ -456,6 +461,28 @@ def main():
               abs(l2 - l0 - 0.5) < 0.03 and watts() == 0.0, f"line {l0:.3f} → {l2:.3f}, {watts()} W")
         tap(*mid_left)
         check(f"{label}: … and back on the left", abs(line() - l0) < 0.03, f"{line():.3f}")
+
+        # ---- haptics (spec 3.2.3 Haptics, TS6) ----------------------------
+        can_vibrate = pg.evaluate("typeof navigator.vibrate === 'function'")
+        v0, h0 = pg.evaluate("window.__vib.length"), steer().get("haptic_pulses") or 0
+        tap(*mid_right)
+        v1, st_h = pg.evaluate("window.__vib.slice()"), steer()
+        check(f"{label}: a steering tap is a 10 ms pulse", (st_h.get("haptic_pulses") or 0) > h0
+              and st_h.get("haptic_last_ms") == 10, {k: st_h.get(k) for k in ("haptics", "haptic_pulses", "haptic_last_ms")})
+        if can_vibrate:
+            check(f"{label}: … played by navigator.vibrate(10)", len(v1) > v0 and v1[-1] == 10, v1[-4:])
+        else:
+            check(f"{label}: … no Vibration API here (iOS): nothing played, nothing thrown", not errors, errors[-2:])
+        pg.evaluate("window.ocw.console('set controls.haptics off')")
+        pg.wait_for_timeout(500)
+        v2, h2 = pg.evaluate("window.__vib.length"), steer().get("haptic_pulses") or 0
+        tap(*mid_left)
+        check(f"{label}: controls.haptics off: no pulse", steer().get("haptics") is False
+              and (steer().get("haptic_pulses") or 0) == h2 and pg.evaluate("window.__vib.length") == v2,
+              {"pulses": [h2, steer().get("haptic_pulses")], "vibrate": pg.evaluate("window.__vib.length") - v2})
+        pg.evaluate("window.ocw.console('set controls.haptics on')")
+        pg.wait_for_timeout(300)
+        summary[label]["haptics"] = {"vibrate_api": can_vibrate, "calls": pg.evaluate("window.__vib.slice()")}
         if full:
             # No power left: slower is a stop, the top rides on.
             tap(*bottom)

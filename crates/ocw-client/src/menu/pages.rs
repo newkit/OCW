@@ -156,9 +156,13 @@ pub enum Page {
     /// provider, sign out.
     Account,
     /// Controls → Touch and unicorn: touch steering (spec §3.2.3: auto /
-    /// on / off, the zones' height), the unicorn's mouse and flight (the
-    /// Controls page is full).
+    /// on / off, the zones' height, the controls, the hand, haptics) and
+    /// a row to the unicorn's page (the Controls page is full).
     UnicornControls,
+    /// Touch and unicorn → Unicorn mode: the unicorn's mouse and flight
+    /// (spec 14 Phase 13B; its own page since haptics took the sixth row
+    /// of Touch and unicorn, the ten-foot rule).
+    UnicornFlight,
     /// Controls → Input mapping (spec 3.2.5, 3.2.1 M9): the groups of
     /// ride actions, the pad's Confirm button, reset.
     Bindings,
@@ -332,6 +336,7 @@ impl Page {
             Self::RiderList => "Riders in this ride",
             Self::Account => "Account",
             Self::UnicornControls => "Touch and unicorn mode",
+            Self::UnicornFlight => "Unicorn mode",
             Self::Bindings => "Input mapping",
             Self::BindGroup(g) => crate::bindings::Group::ALL
                 .get(g)
@@ -533,6 +538,7 @@ impl Page {
             Self::HostSummary => Some(Self::HostOptions),
             Self::TrafficMore => Some(Self::Traffic),
             Self::Traffic => Some(Self::Display),
+            Self::UnicornFlight => Some(Self::UnicornControls),
             _ => None,
         }
     }
@@ -664,8 +670,9 @@ impl Page {
             ],
             Self::Account => &[crate::account::NOTE],
             Self::UnicornControls => &[
-                "Touch: sides steer, top faster, bottom slower. Unicorn: cursor keys, + / -, gamepad.",
+                "Touch: sides steer, top faster, bottom slower. Haptics: a short buzz on a tap, where the browser can vibrate (Android).",
             ],
+            Self::UnicornFlight => &["Unicorn mode: cursor keys, + / -, gamepad; the mouse looks."],
             Self::Bindings => &[
                 "One or two keys and a gamepad button per ride action. The menu's keys, the sticks, the triggers and the unicorn's flight keys stay fixed.",
             ],
@@ -1445,6 +1452,22 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             setting_row(settings, "controls.touch_zones", "Touch zones"),
             setting_row(settings, "controls.touch_controls", "Touch controls"),
             setting_row(settings, "controls.touch_hand", "Handedness"),
+            setting_row(settings, "controls.haptics", "Haptics"),
+            open_row(
+                "Unicorn mode",
+                Some(format!(
+                    "{}, invert Y {}",
+                    settings
+                        .get("controls.god_flight")
+                        .map_or_else(|_| "plane".into(), |v| v.to_string()),
+                    settings
+                        .get("controls.invert_y")
+                        .map_or_else(|_| "off".into(), |v| v.to_string()),
+                )),
+                Page::UnicornFlight,
+            ),
+        ],
+        Page::UnicornFlight => vec![
             setting_row(settings, "controls.invert_y", "Unicorn: invert Y"),
             setting_row(settings, "controls.god_flight", "Unicorn: flight"),
         ],

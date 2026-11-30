@@ -1266,10 +1266,25 @@ mod tests {
         let controls = rows(&app, sub::Page::Controls);
         let unicorn_row = Some(sub::Activate::Open(sub::Page::UnicornControls));
         assert!(controls.iter().any(|r| r.confirm == unicorn_row));
-        let unicorn = rows(&app, sub::Page::UnicornControls);
+        // Touch and unicorn: the touch rows with haptics (spec 3.2.3 TS6),
+        // the unicorn's on a page of their own (the ten-foot rule).
+        let touch = rows(&app, sub::Page::UnicornControls);
+        assert!(touch.len() <= 6, "ten-foot limit: {}", touch.len());
+        assert!(
+            touch
+                .iter()
+                .any(|r| row_setting(r) == Some("controls.haptics"))
+        );
+        let flight_row = Some(sub::Activate::Open(sub::Page::UnicornFlight));
+        assert!(touch.iter().any(|r| r.confirm == flight_row));
+        let unicorn = rows(&app, sub::Page::UnicornFlight);
         for key in ["controls.god_flight", "controls.invert_y"] {
             assert!(unicorn.iter().any(|r| row_setting(r) == Some(key)), "{key}");
         }
+        assert_eq!(
+            sub::Page::UnicornFlight.parent(),
+            Some(sub::Page::UnicornControls)
+        );
         let desktop = for_platform(
             sub::rows(
                 sub::Page::Graphics,
