@@ -5814,13 +5814,19 @@ mod tests {
         };
         let locked = |h: &Harness| h.client.junction_view().is_some_and(|j| j.locked);
         // Junction A (vertex 2): its fan, then Page Down / E: right.
-        assert!(ride(&mut h, 60.0, &mut |h| h.client.junction_active()), "{case}");
+        assert!(
+            ride(&mut h, 60.0, &mut |h| h.client.junction_active()),
+            "{case}"
+        );
         let said = h.client.turn(1).expect("junction A");
         assert!(said.contains("right"), "{case}: {said}");
         // A locks with the right exit.
         assert!(ride(&mut h, 30.0, &mut |h| locked(h)), "{case}");
         let j = h.client.junction_view().unwrap();
-        assert!(j.exits[j.selected].angle_deg > 60.0, "{case}: A locked right: {j:?}");
+        assert!(
+            j.exits[j.selected].angle_deg > 60.0,
+            "{case}: A locked right: {j:?}"
+        );
         if at == ChooseAt::AfterLock {
             // Delete / Q right away: left at the next junction.
             let said = h.client.turn(-1).expect("junction B");
@@ -5840,13 +5846,19 @@ mod tests {
         );
         if at == ChooseAt::Fan {
             // Junction B (vertex 6): its fan, then Delete / Q: left.
-            assert!(ride(&mut h, 60.0, &mut |h| h.client.junction_active()), "{case}");
+            assert!(
+                ride(&mut h, 60.0, &mut |h| h.client.junction_active()),
+                "{case}"
+            );
             let said = h.client.turn(-1).expect("junction B");
             assert!(said.contains("left"), "{case}: {said}");
         }
         assert!(ride(&mut h, 60.0, &mut |h| locked(h)), "{case}");
         let j = h.client.junction_view().unwrap();
-        assert!(j.exits[j.selected].angle_deg < -60.0, "{case}: B locked left: {j:?}");
+        assert!(
+            j.exits[j.selected].angle_deg < -60.0,
+            "{case}: B locked left: {j:?}"
+        );
         // Past B: left = east on z = 300 m, on both sides.
         assert!(ride(&mut h, 30.0, &mut |h| !locked(h)), "{case}");
         ride(&mut h, 3.0, &mut |_| false);
@@ -5868,7 +5880,10 @@ mod tests {
             let b = server_path.sample(d + k).position;
             assert!(close(a, b, 1e-6), "{case}: {k}: {a:?} vs {b:?}");
         }
-        assert!(jump < 1.0, "{case}: the drawn rider jumped {jump} m in a tick");
+        assert!(
+            jump < 1.0,
+            "{case}: the drawn rider jumped {jump} m in a tick"
+        );
         assert_eq!(h.client.stats().malformed, 0, "{case}");
     }
 

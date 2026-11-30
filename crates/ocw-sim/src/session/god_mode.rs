@@ -227,7 +227,7 @@ impl Session {
             ..Default::default()
         };
         r.off_road = Some(crate::offroad::OffRoadPose { x, z, yaw }.track(ground, d));
-        r.turn = None;
+        r.turns.clear();
         r.wild = true;
         r.scraping = false;
         r.steering = Steering::Lean(0.0);
@@ -258,7 +258,7 @@ impl Session {
                 r.path = Some(p);
                 r.path_reset = true;
                 r.path_changed = None;
-                r.turn = None;
+                r.turns.clear();
                 r.state = standing(d);
                 r.steering = Steering::Auto(0.0);
             }
@@ -268,7 +268,7 @@ impl Session {
                 self.teleport_to(id, x, z);
                 let r = self.riders.get_mut(&id).expect("checked");
                 r.state = standing(r.state.distance);
-                r.turn = None;
+                r.turns.clear();
                 r.steering = Steering::Auto(0.0);
             }
             None => {

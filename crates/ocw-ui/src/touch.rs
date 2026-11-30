@@ -1731,11 +1731,13 @@ mod tests {
 
         fn frame(&mut self) {
             if (self.t * 4.0).fract() < 1e-6
-                && let Some(m) = self.client.on_device_event(ocw_devices::DeviceEvent::Power {
-                    watts: 250.0,
-                    cadence_rpm: Some(90.0),
-                    timestamp: Duration::from_secs_f64(self.t),
-                })
+                && let Some(m) = self
+                    .client
+                    .on_device_event(ocw_devices::DeviceEvent::Power {
+                        watts: 250.0,
+                        cadence_rpm: Some(90.0),
+                        timestamp: Duration::from_secs_f64(self.t),
+                    })
             {
                 self.server.send(&m);
             }
@@ -1774,7 +1776,13 @@ mod tests {
             let own = self.client.rider_id().unwrap();
             let d = self.client.state().distance;
             let c = self.client.track().sample(d);
-            let sd = self.server.server().session().rider_state(own).unwrap().distance;
+            let sd = self
+                .server
+                .server()
+                .session()
+                .rider_state(own)
+                .unwrap()
+                .distance;
             let s = self.server.server().session().track(own).sample(sd);
             (
                 [c.direction[0], c.direction[1]],
@@ -1794,10 +1802,20 @@ mod tests {
         let cases: [(&str, Option<KeyCode>, Option<GamepadButton>, [f64; 2]); 6] = [
             ("Delete", Some(KeyCode::Delete), None, [0.0, -1.0]),
             ("Q", Some(KeyCode::KeyQ), None, [0.0, -1.0]),
-            ("D-pad left", None, Some(GamepadButton::DPadLeft), [0.0, -1.0]),
+            (
+                "D-pad left",
+                None,
+                Some(GamepadButton::DPadLeft),
+                [0.0, -1.0],
+            ),
             ("Page Down", Some(KeyCode::PageDown), None, [0.0, 1.0]),
             ("E", Some(KeyCode::KeyE), None, [0.0, 1.0]),
-            ("D-pad right", None, Some(GamepadButton::DPadRight), [0.0, 1.0]),
+            (
+                "D-pad right",
+                None,
+                Some(GamepadButton::DPadRight),
+                [0.0, 1.0],
+            ),
         ];
         for (name, key, button, want) in cases {
             let mut c = Crossing::new();
@@ -1812,8 +1830,7 @@ mod tests {
                 pad.digital_mut().press(p);
             }
             let t = c.t;
-            let (msgs, said) =
-                crate::controls::free_ride_keys(&b, &keys, [&pad], &mut c.client, t);
+            let (msgs, said) = crate::controls::free_ride_keys(&b, &keys, [&pad], &mut c.client, t);
             assert!(msgs.is_empty(), "{name}: {msgs:?}");
             assert_eq!(said.len(), 1, "{name}: {said:?}");
             let j = c.client.junction_view().unwrap();
