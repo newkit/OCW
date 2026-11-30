@@ -220,6 +220,15 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("god.flight {}"),
     },
+    // Touch mode (spec 3.2.2): read by `ocw_ui::touch` every frame.
+    SettingDef {
+        key: "controls.touch",
+        kind: Kind::Choice(&["auto", "on", "off"]),
+        default: "auto",
+        description: "Touch mode: the menu's rows at least a finger high (48 px), lists paged earlier where the window is short; auto (on phones and tablets and after a touch, off again after a key, a click or a mouse move), on (always) or off (never) (spec 3.2.2)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     // Touch steering (spec §3.2.3): read by `ocw_ui::touch` every frame.
     SettingDef {
         key: "controls.touch_steer",

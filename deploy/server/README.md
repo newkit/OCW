@@ -174,7 +174,7 @@ CloudDNS in the CCP makes the REST key enough.
 | `art-sync MACHINE [--art DIR] [--plan FILE] [--files\|--site] [--dry-run]` | From OCW-ART (`../OCW-ART`, `OCW_ART_DIR`) its publish plan (`build-history/.work/server/publish.json`, written by `diary.py publish` / `stage`: per folder each file's local path, size and SHA-256 – only privacy-checked days, never a withheld file): `days/`, `videos/`, `gallery/` and `media/DAY/` to `www/files/art/AREA/` (each file checked here, sent, checked there; then the folder's `SHA256SUMS`, an `index.html` per folder and per day by `ocw_site.py art-index`, and `MANIFEST.tsv`), and the built site (`--delete`) to `www/art/site/`. `--files` / `--site`: only that part. OCW-ART's `make publish` runs it (ART-PROJECT 6.4). |
 | `publish-release MACHINE DIR [--version X.Y.Z] [--no-latest]` | A release folder (`~/ocw-release-X.Y.Z`, with the `SHA256SUMS` of `make release-publish`) to `www/files/releases/vX.Y.Z/`; then `releases/latest.json` and `index.json`, and the home page sent again with the new version in its download links (`home-sync`). |
 | `home-sync MACHINE [--version X.Y.Z] [--dry-run]` | The home page of the game domain (spec 9.2 H1): built here by `deploy/server/home/build.py` (the pictures of `media.toml` fetched once from the art site into `~/.cache/ocw/home-media/`, checked by SHA-256; the page refused when its check finds a problem), sent to `www/home/` (rsync `--delete`, the filled-in legal pages kept), checked there against its `SHA256SUMS`, then the legal pages filled in from `config/home.toml` (`ocw_site.py home-legal`). The version: the README's latest release unless given. See *The home page*. |
-| `home-imprint MACHINE [--set KEY=VALUE]... [--from FILE]` | The operator's details for the imprint and the privacy pages into the server's `config/home.toml` (`[imprint]`: `name`, `street`, `postcode_city`, `country`, `managing_directors`, `register_court`, `register_number`, `vat_id`, `email`, `phone`; each value on ssh's stdin, never printed; an empty value removes a key), then the legal pages filled in again; prints the keys still missing. |
+| `home-imprint MACHINE [--set KEY=VALUE]... [--from FILE]` | The operator's details for the imprint and the privacy pages into the server's `config/home.toml` (`[imprint]`: `name`, `street`, `postcode_city`, `country`, `managing_directors`, `register_court`, `register_number`, `vat_id`, `email`, `phone`; each value on ssh's stdin, never printed; an empty value removes a key), then the legal pages filled in again; prints the keys still missing. `email` is shown **only as an image**: rendered here with ffmpeg's `drawtext` (DejaVu Sans) into `imprint-contact.png` / `imprint-contact-dark.png` and sent to `www/home/` (refused, nothing set, when ffmpeg or `drawtext` is missing – never a text fallback). `phone=none` leaves the telephone line out. |
 | `publish-worlds MACHINE DIR [--set NAME] [--no-latest]` | The world files of a folder's `SHA256SUMS` (`ocw-world-*.zip`, `*-osm-source.zip`, packages, manifests, routes, `*.latest`, `preview-worlds.json` – a release folder or `target/web-preview-worlds/release/` fetched from marge) to `www/files/worlds/NAME/` (NAME: the version in the zip names, else the folder's name); then `worlds/latest.json`. |
 | `status MACHINE` | The kit's services, certificates (days left, per role), whether `/join.json` answers, the current / previous bundle and the world, the last syncs, the newest backup, "reboot required", disks and units. |
 | `backup MACHINE [--fetch DIR]` | Makes a backup now and copies it to deb (`~/ocw-deploy-backups/MACHINE/`, 0700, on disk – never `/tmp`); with `accounts = "on"` also the accounts' age-encrypted backup (refused there while no age public key is set). |
@@ -355,7 +355,18 @@ here and sends it to `DATA_ROOT/www/home/`; the legal pages go as
 `NAME.tmpl.html` with `{{key}}` placeholders and are filled in on the server
 from `DATA_ROOT/config/home.toml` (`home-imprint`), so the operator's
 details are kept in the server's config, not in git; a missing detail shows
-as `[to be filled in by OPERATOR: …]`. A local preview with made-up details:
+as `[to be filled in by OPERATOR: …]`. **The contact e-mail is never text**
+(the user's choice, 2026-11-30): `home-imprint` renders it on the
+coordinator with ffmpeg's `drawtext` as two small PNGs (16 px text at 2x in
+the page's colours: `imprint-contact.png` light, `imprint-contact-dark.png`
+dark, picked by `prefers-color-scheme` in a `<picture>`; plain PNGs without
+text chunks), and the pages show them wherever they name the e-mail, with
+`?v=HASH` and an alt text that does not contain the address ("E-Mail-Adresse
+(als Bild)" / "e-mail address (as an image)") – no `mailto:`, nothing in the
+HTML source. The address stays only in the server's `home.toml`; `home-sync`
+keeps the images; a page whose image is missing shows a placeholder.
+`phone = "none"` leaves the telephone line out (`{{#phone}}…{{/phone}}` in
+the templates). A local preview with made-up details:
 `python3 deploy/server/home/build.py OUT --legal FILE` (a `home.toml`).
 
 Caddy serves `/imprint`, `/privacy`, `/datenschutz` from `NAME.html`

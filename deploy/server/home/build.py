@@ -13,7 +13,10 @@ the legal pages as templates (imprint / privacy / datenschutz .tmpl.html:
 the operator's details are filled in on the server from DATA_ROOT/config/
 home.toml by `ocw_site.py home-legal`, so they are kept in the server's
 config, not in git – 9.2 Q7) and SHA256SUMS. `--legal FILE` (a home.toml)
-fills them here too, for a local preview or screenshots.
+fills them here too, for a local preview or screenshots. The contact e-mail
+is never text on the pages, only an image (imprint-contact.png and
+-dark.png, rendered here by ffmpeg's drawtext: `render_contact_png`, sent
+by `deploy-server.sh home-imprint`; user, 2026-11-30).
 
 What the page is (9.2 *The home page*): what OCW is, pictures from the
 published art, the worlds, how to ride (browser, desktop downloads, VR),
@@ -37,9 +40,13 @@ import html
 import os
 import re
 import shutil
+import struct
+import subprocess
 import sys
+import tempfile
 import tomllib
 import urllib.request
+import zlib
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -188,6 +195,7 @@ footer nav{display:flex;flex-wrap:wrap;gap:8px 18px;margin-bottom:10px}
 .legal address{font-style:normal}
 .draft{background:var(--todo-bg);color:var(--todo);border-radius:8px;padding:10px 14px}
 .todo{background:var(--todo-bg);color:var(--todo);padding:0 3px;border-radius:3px}
+.mail img{display:inline-block;vertical-align:-6.5px}
 """
 
 JS = """// The public server's riders right now (spec 9.2 H1): /stats.json of this
@@ -391,6 +399,102 @@ def legal_html(name: str, version: str | None) -> str:
 
 
 # --------------------------------------------------------------------------
+# The contact e-mail as an image (user, 2026-11-30: "do not embed it as text
+# but as image"): rendered here with ffmpeg's drawtext, never on the server.
+# The address goes to ffmpeg in a private temp file (not on a command line)
+# and ends up only in the pixels: no PNG text chunks, no alt, no link.
+# --------------------------------------------------------------------------
+
+CONTACT_FONT = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+# (text, background) of the page (CSS --fg / --bg), light and dark.
+CONTACT_COLOURS = {"light": ("1d1a24", "fbfaf7"), "dark": ("ece8f4", "15121d")}
+CONTACT_SCALE = 2          # 2x pixels for sharp text
+CONTACT_FONT_PX = 16       # the legal pages' text size (CSS px)
+CONTACT_HEIGHT_PX = 24     # one line (CSS px); baseline at 17.5 px (CSS: vertical-align -6.5px)
+
+
+class ContactImageError(RuntimeError):
+    pass
+
+
+def _ffmpeg() -> str:
+    exe = os.environ.get("OCW_FFMPEG") or shutil.which("ffmpeg")
+    why = "the contact e-mail is shown only as an image (no text fallback): not set, nothing sent"
+    if not exe:
+        raise ContactImageError("ffmpeg is not installed here: %s; install ffmpeg (with drawtext)" % why)
+    try:
+        filters = subprocess.run([exe, "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+    except OSError as e:
+        raise ContactImageError("ffmpeg does not run (%s): %s" % (e, why)) from None
+    if not re.search(r"\bdrawtext\b", filters or ""):
+        raise ContactImageError("this ffmpeg has no drawtext filter (built without libfreetype): %s" % why)
+    if not CONTACT_FONT.is_file():
+        raise ContactImageError("the font %s is missing (fonts-dejavu-core): %s" % (CONTACT_FONT, why))
+    return exe
+
+
+def png_rgb(width: int, height: int, rgb: bytes) -> bytes:
+    """A plain RGB PNG (no text chunks, no time: the same pixels give the
+    same file)."""
+    rows = b"".join(b"\x00" + rgb[y * width * 3:(y + 1) * width * 3] for y in range(height))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def render_contact_png(text: str, mode: str = "light") -> bytes:
+    """The address as a PNG in the page's colours (`mode` light / dark), 2x,
+    cropped to the text; raises ContactImageError without ffmpeg's drawtext
+    (never a text fallback)."""
+    text = text.strip()
+    if not text or "\n" in text or "\r" in text or len(text) > 300:
+        raise ContactImageError("the contact e-mail must be one line of at most 300 characters")
+    exe = _ffmpeg()
+    fg, bg = CONTACT_COLOURS[mode]
+    s = CONTACT_SCALE
+    h = CONTACT_HEIGHT_PX * s
+    w = (len(text) + 2) * CONTACT_FONT_PX * s  # wider than any text; cropped below
+    fd, tf = tempfile.mkstemp(prefix="ocw-contact-", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        vf = ("drawtext=fontfile='%s':textfile='%s':expansion=none:fontsize=%d:fontcolor=0x%s:x=%d:y=%d-ascent"
+              % (CONTACT_FONT, tf, CONTACT_FONT_PX * s, fg, s, int(17.5 * s)))
+        r = subprocess.run([exe, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                            "color=c=0x%s:s=%dx%d:d=1,format=rgb24" % (bg, w, h), "-vf", vf, "-frames:v", "1",
+                            "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True)
+    finally:
+        os.unlink(tf)
+    if r.returncode != 0 or len(r.stdout) != w * h * 3:
+        # ffmpeg's own message could quote the text: not shown.
+        raise ContactImageError("ffmpeg could not render the contact image (exit %d)" % r.returncode)
+    raw = r.stdout
+    bgc = raw[(w - 1) * 3:w * 3]  # the canvas as rendered (the right end never has text)
+    right = 0
+    for y in range(h):
+        row = raw[y * w * 3:(y + 1) * w * 3]
+        for x in range(w - 1, right, -1):
+            if max(abs(row[x * 3 + i] - bgc[i]) for i in range(3)) > 6:
+                right = x
+                break
+    cw = min(w, right + 1 + 2 * s)
+    cw = min(w, cw + cw % s)  # a whole number of CSS pixels
+    return png_rgb(cw, h, b"".join(raw[y * w * 3:y * w * 3 + cw * 3] for y in range(h)))
+
+
+def write_contact_images(text: str, out_dir: Path) -> dict:
+    """Both contact images (light, dark) into out_dir → {name: sha256}."""
+    res = {}
+    for mode, name in ocw_site.CONTACT_IMAGES.items():
+        data = render_contact_png(text, mode)
+        (out_dir / name).write_bytes(data)
+        res[name] = hashlib.sha256(data).hexdigest()
+    return res
+
+
+# --------------------------------------------------------------------------
 # Build and check
 # --------------------------------------------------------------------------
 
@@ -417,7 +521,10 @@ def build(out: Path, version: str | None = None, files_url: str = FILES_URL, art
     for name, path in pics.items():
         shutil.copyfile(path, out / "media" / name)
     if legal is not None:
-        ocw_site.home_legal_dir(out, ocw_site.home_values_file(legal))
+        values = ocw_site.home_values_file(legal)
+        if values.get("email"):
+            write_contact_images(values["email"], out)
+        ocw_site.home_legal_dir(out, values)
     sums = {str(p.relative_to(out)): ocw_site.sha256_file(p) for p in sorted(out.rglob("*"))
             if p.is_file() and not (p.name.endswith(".html") and (p.name[:-5] in LEGAL))}
     (out / "SHA256SUMS").write_text(ocw_site.format_sums(sums), encoding="utf-8")
@@ -449,7 +556,8 @@ class _Refs(HTMLParser):
             self.imgs.append(a)
             self.refs.append(("img", a.get("src") or ""))
         elif tag in ("video", "audio", "source"):
-            self.refs.append((tag, a.get("src") or ""))
+            # <picture><source srcset="URL"> (one URL, no size list here).
+            self.refs.append((tag, a.get("src") or (a.get("srcset") or "").split(" ")[0]))
         elif tag == "a":
             self.refs.append(("a", a.get("href") or ""))
 

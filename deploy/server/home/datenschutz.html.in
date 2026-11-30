@@ -9,7 +9,7 @@ Server heute tut (Abschnitt 9.2 der Projektspezifikation). <a href="/privacy">En
 {{street}}<br>
 {{postcode_city}}<br>
 {{country_de}}<br>
-E-Mail: {{email}}
+E-Mail: {{email_de}}
 </address>
 <p>Weitere Angaben im <a href="/imprint">Impressum</a>.</p>
 
@@ -68,7 +68,7 @@ sie nicht mehr gebraucht werden.</p>
 <h2>Ihre Rechte</h2>
 <p>Sie haben das Recht auf Auskunft (Art. 15 DSGVO), Berichtigung (Art. 16), Löschung (Art. 17),
 Einschränkung der Verarbeitung (Art. 18), Datenübertragbarkeit (Art. 20) und Widerspruch gegen eine
-Verarbeitung aufgrund unseres berechtigten Interesses (Art. 21). Schreiben Sie an {{email}}. Sie können
+Verarbeitung aufgrund unseres berechtigten Interesses (Art. 21). Schreiben Sie an {{email_de}}. Sie können
 sich außerdem bei einer Datenschutz-Aufsichtsbehörde beschweren, z. B. der für uns zuständigen: Der
 Landesbeauftragte für den Datenschutz und die Informationsfreiheit Baden-Württemberg,
 <a href="https://www.baden-wuerttemberg.datenschutz.de/">baden-wuerttemberg.datenschutz.de</a>.</p>
