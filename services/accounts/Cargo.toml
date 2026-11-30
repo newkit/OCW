@@ -42,6 +42,14 @@ ocw-core.workspace = true
 # The repairs' prices (spec 14 Phase 4, W6; the damage parts).
 ocw-sim.workspace = true
 ocw-world.workspace = true
+# E-mail accounts (spec 9.2 H5): passwords hashed with Argon2id (RustCrypto,
+# MIT OR Apache-2.0), NFKC through ICU (already in the tree for the rider
+# names). The mails (H4) go to the local Postfix on 127.0.0.1:25 through
+# lettre's SMTP client (MIT OR Apache-2.0): plain SMTP on the loopback, no
+# TLS stack of its own, no login.
+argon2 = { version = "0.5.3", features = ["std"] }
+icu_normalizer.workspace = true
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport"] }
 # PostgreSQL (4O W5a; MIT OR Apache-2.0): runtime queries only (no
 # database at build time), the migrations embedded by `migrate!`.
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "json"], optional = true }
