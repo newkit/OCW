@@ -40,6 +40,38 @@ impl RateLimiter {
     }
 }
 
+/// Sliding windows of any length per key (spec 9.2 H5): sign-ups and
+/// resets per client address and hour, mails per address and hour / day.
+/// A key is the client address or the SHA-256 of an e-mail address – never
+/// the address itself.
+#[derive(Default)]
+pub struct Windows {
+    hits: Mutex<HashMap<String, VecDeque<i64>>>,
+}
+
+impl Windows {
+    /// Counts one more for `key` if every `(limit, window_s)` still has
+    /// room; `false`: over a limit (nothing counted).
+    pub fn allow(&self, key: &str, limits: &[(u32, i64)], now: i64) -> bool {
+        let longest = limits.iter().map(|&(_, w)| w).max().unwrap_or(0);
+        let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+        if hits.len() > 10_000 {
+            hits.retain(|_, q| q.back().is_some_and(|&t| now - t < longest));
+        }
+        let q = hits.entry(key.to_owned()).or_default();
+        while q.front().is_some_and(|&t| now - t >= longest) {
+            q.pop_front();
+        }
+        for &(limit, window) in limits {
+            if q.iter().filter(|&&t| now - t < window).count() as u32 >= limit {
+                return false;
+            }
+        }
+        q.push_back(now);
+        true
+    }
+}
+
 /// Requests to Strava's API in the current windows.
 pub struct StravaBudget {
     limit_15min: u32,
@@ -115,6 +147,26 @@ mod tests {
         assert!(l.allow(a, "device", 120), "per endpoint");
         assert!(l.allow(b, "token", 120), "per address");
         assert!(l.allow(a, "token", 160), "the window slid on");
+    }
+
+    #[test]
+    fn windows_of_any_length() {
+        let w = Windows::default();
+        let limits = [(3, 3600), (10, 86_400)];
+        for i in 0..3 {
+            assert!(w.allow("a", &limits, i));
+        }
+        assert!(!w.allow("a", &limits, 10), "3 per hour");
+        assert!(w.allow("b", &limits, 10), "per key");
+        // Hours later: room in the hour, until the day is full.
+        let mut t = 3600;
+        let mut sent = 3;
+        while w.allow("a", &limits, t) {
+            sent += 1;
+            t += 1300;
+        }
+        assert_eq!(sent, 10, "10 per day");
+        assert!(w.allow("a", &limits, 86_400 + 1), "a new day");
     }
 
     #[test]

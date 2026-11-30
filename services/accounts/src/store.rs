@@ -80,6 +80,11 @@ pub enum StoreError {
     LastIdentity(Provider),
     #[error("{0} is not linked")]
     NotLinked(Provider),
+    /// A new account's address belongs to an e-mail account (9.2 H5).
+    #[error(
+        "An account with this e-mail address exists – sign in with your password and add Google to it there."
+    )]
+    AddressInUse,
     #[error("storage: {0}")]
     Io(String),
 }

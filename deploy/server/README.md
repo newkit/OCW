@@ -584,6 +584,25 @@ What `accounts-setup` sets up (`accounts-setup.sh`, idempotent):
   (missing or a `CHANGE-ME` placeholder), the provider shows as "not
   available yet"** on the sign-in page and is left out of discovery – the
   service runs without them, and `accounts-setup` does not fail.
+- **Mail settings** (spec 9.2 H4): with the machine's outgoing mail set up
+  (`mail = "relay"` or `"send"`, [Outgoing mail](#outgoing-mail)),
+  `accounts.toml` gets a `[mail]` section – `smtp = "127.0.0.1:25"` (the
+  local Postfix; plain SMTP on the loopback, no login, no password
+  anywhere), `from = "Open Cycling World <mail_from>"` (the relay's
+  mailbox with `mail = "relay"`, else `noreply@SENDER_DOMAIN`), at most 3
+  mails an hour and 10 a day to one address, a mail retried with a growing
+  back-off (1 minute doubling up to an hour) for 24 hours. The mails wait
+  in the `mail_outbox` table (PostgreSQL) until Postfix took them and are
+  deleted then; addresses appear in the journal only masked (`a***@e***.org`).
+  **With `[mail]` the sign-in pages offer e-mail accounts** (H5: sign-up at
+  `…/id/signup`, *Forgot your password?* at `…/id/reset`, the e-mail form on
+  the sign-in and device pages; per client address 5 sign-ups and 5 resets
+  an hour, 10 sign-ins a minute – `[rate_limit]`); with `mail = "off"`
+  there is no `[mail]` and only Google. After `mail-setup`, run
+  `accounts-setup` again to render it (only `ocw-accounts` restarts).
+  A quick check after a deploy: `journalctl -u ocw-accounts | grep 'mail
+  sent'` (masked), and `SELECT count(*), min(created_at) FROM mail_outbox`
+  as `postgres` in `ocw` for mails waiting.
 - **Caddy**: in the game site, before the join endpoint,
   `handle_path /id/* { reverse_proxy 127.0.0.1:8480 }` – nothing else of
   the Caddyfile changes (the plan shows the diff; the old file is kept as
