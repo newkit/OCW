@@ -258,6 +258,9 @@ impl Plugin for PackagePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TileStreamer>()
             .init_resource::<NeighbourLoads>()
+            // The streaming work's time budget a frame (spec 11.4.2 S4).
+            .init_resource::<crate::stream_budget::FrameBudget>()
+            .add_systems(First, crate::stream_budget::begin_frame)
             .init_resource::<crate::flight_world::FlightObstacles>()
             .init_resource::<crate::far_terrain::FarTerrain>()
             .init_resource::<crate::far_terrain::FarCull>()
@@ -2405,6 +2408,7 @@ pub(crate) fn upload_tiles(
         Option<Res<crate::street_lamps::LampMaterials>>,
     ),
     scene: Option<Res<crate::late::SceneGeneration>>,
+    mut budget: Option<ResMut<crate::stream_budget::FrameBudget>>,
 ) {
     let scene = crate::late::current(scene.as_deref());
     let library = library.as_deref();
@@ -2418,12 +2422,24 @@ pub(crate) fn upload_tiles(
     }
     let no_cut = TunnelCut::default();
     let cut = tunnels.as_deref().map_or(&no_cut, |t| &t.cut);
-    // One tile per frame, all urgent ones after a jump.
-    let count = std::mem::take(&mut streamer.urgent).max(1);
-    for _ in 0..count {
+    // One tile per frame, all urgent ones after a jump; with the frame
+    // budget (spec 11.4.2 S4) a non-urgent tile also waits while other
+    // streaming work used up this frame's milliseconds.
+    let urgent = std::mem::take(&mut streamer.urgent);
+    for i in 0..urgent.max(1) {
+        if streamer.ready.is_empty() {
+            return;
+        }
+        let is_urgent = i < urgent;
+        if let Some(b) = budget.as_deref_mut()
+            && !b.allows(crate::stream_budget::StreamKind::Tile, is_urgent)
+        {
+            return;
+        }
         let Some((id, t)) = streamer.ready.pop_front() else {
             return;
         };
+        let started = bevy::platform::time::Instant::now();
         let style = world
             .set
             .members()
@@ -2458,6 +2474,13 @@ pub(crate) fn upload_tiles(
         // switch came in between (`late`).
         if let Some(&e) = streamer.loaded.get(&id) {
             crate::late::despawn_if_stale(&mut commands, scene, "tile", e);
+        }
+        if let Some(b) = budget.as_deref_mut() {
+            b.spent(
+                crate::stream_budget::StreamKind::Tile,
+                started.elapsed().as_secs_f32() * 1000.0,
+                is_urgent,
+            );
         }
     }
 }

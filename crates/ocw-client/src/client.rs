@@ -226,6 +226,10 @@ pub struct ClientCore {
     /// How late each snapshot is read (in ticks, against the freshest):
     /// the prediction and the others' interpolation take it into account.
     arrival: crate::arrival::ArrivalClock,
+    /// Tests only: the arrival clock off – a snapshot read late counts as
+    /// fresh, v5.40's 25 fps bug (the regression check of spec 11.4.2 S3).
+    #[cfg(test)]
+    v540_bug: bool,
     /// The steering mode saved while the menu holds autodrive.
     menu_hold: Option<HeldSteering>,
     /// The current event (spec §2.3) and the time trial's ghost.
@@ -397,6 +401,8 @@ impl ClientCore {
             stats: NetStats::default(),
             snapshot_age_s: 0.0,
             arrival: Default::default(),
+            #[cfg(test)]
+            v540_bug: false,
             menu_hold: None,
             event: EventClient::new(route.id()),
             last_snapshot_at: None,
@@ -1368,6 +1374,8 @@ impl ClientCore {
             ),
             _ => self.arrival.late_ticks(s.server_tick, now_s),
         };
+        #[cfg(test)]
+        let late = if self.v540_bug { 0 } else { late };
         self.stats.late_ticks[(late as usize).min(3)] += 1;
         let late_s = f64::from(late) * ocw_core::SIM_DT;
         // Stamped on arrival (the browser's network worker): placed at its
@@ -3885,6 +3893,7 @@ mod tests {
     use super::*;
 
     mod off_road_tests;
+    mod smooth_tests;
     mod traffic_tests;
 
     fn route() -> Route {

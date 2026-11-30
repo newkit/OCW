@@ -10,6 +10,9 @@
 //! the multiplayer test measures what the rider sees (spec 14 Phase 10,
 //! 10G *B3 worker*); `client.rs`'s motion probe is the same measure.
 
+pub mod camera;
+pub mod ride;
+
 use std::collections::BTreeMap;
 
 use ocw_core::RiderId;
