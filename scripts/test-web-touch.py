@@ -36,6 +36,9 @@ drags touch pointers on the canvas):
   rides on; a tap in the half between steers and changes no power;
 - no accidental steps: a drag across the top, two fingers (a pinch), taps
   behind the notch and on the home indicator;
+- left-handed (`controls.touch_hand left`): the two buttons mirrored at
+  the top right (☰ in the corner), clear of the HUD's boxes, the sides
+  unchanged; back with *right*;
 - the hide button: the chevrons, the zone marks and the tips are not drawn
   (the page's Devices button neither), a note says "Controls hidden – they
   still work" the first time, and every touch area still works – faster,
@@ -380,6 +383,30 @@ def main():
         check(f"{label}: the hints are drawn (chevrons, zone marks)", st.get("shown") and st.get("hints_drawn")
               and len(lay.get("chevrons") or []) == 2, st)
         shot("controls-shown")
+
+        # ---- left-handed (controls.touch_hand left, spec 3.2.3 Handedness)
+        pg.evaluate("window.ocw.console('set controls.touch_hand left')")
+        pg.wait_for_timeout(700)
+        st_l, lay_l = steer(), hud()
+        btn_l = lay_l.get("buttons") or []
+        check(f"{label}: left-handed: the two buttons sit mirrored at the top right, ☰ in the corner",
+              st_l.get("hand") == "left" and len(btn_l) == 2 and all(inside_safe(b) and b[0] > w / 2 for b in btn_l)
+              and btn_l[0][0] > btn_l[1][0], {"buttons": btn_l, "hand": st_l.get("hand")})
+        boxes_l = {k: v for k, v in {"top panel": lay_l.get("top_panel"), "top-right column": lay_l.get("top_right"),
+                                     "first-ride tip": lay_l.get("touch_tip"), "Devices button": dom_box("#ocw-devices-show"),
+                                     **{f"chevron {i}": c for i, c in enumerate(lay_l.get("chevrons") or [])}}.items() if v}
+        on_l = [(k, n) for k, v in boxes_l.items() for n, b in zip(("menu", "hide"), btn_l) if overlap(v, b)]
+        check(f"{label}: … covering no HUD box, chevron, tip or page button", len(btn_l) == 2 and not on_l,
+              {"overlaps": on_l, "boxes": boxes_l, "buttons": btn_l})
+        shot("left-handed")
+        l_before = line()
+        tap(w * 0.78, h * 0.55)
+        check(f"{label}: … and the right half still steers right", line() - l_before > 0.3, f"{l_before:.3f} → {line():.3f}")
+        tap(w * 0.22, h * 0.55)
+        pg.evaluate("window.ocw.console('set controls.touch_hand right')")
+        pg.wait_for_timeout(700)
+        check(f"{label}: right-handed again: the buttons back at the top left",
+              (steer().get("hand") == "right") and (hud().get("buttons") or [[w]])[0][0] < w / 2, hud().get("buttons"))
 
         # Clear of the two buttons, the Devices button and the tips.
         top = (w * 0.62, it + (want[0] - it) * 0.72)

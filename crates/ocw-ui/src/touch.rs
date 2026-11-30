@@ -159,12 +159,13 @@ fn button_rects(
     ui_size: Vec2,
     ui_scale: f32,
     boxes: Option<&ocw_render::hud::HudBoxes>,
+    left_handed: bool,
 ) -> Vec<(CornerButton, Rect)> {
     let k = ui_scale.max(0.1);
     let avoid = boxes
         .map(|b| ocw_render::touch_hud::top_boxes(b, ui_off, k))
         .unwrap_or_default();
-    corner_buttons(ui_size / k, k, &avoid)
+    corner_buttons(ui_size / k, k, &avoid, left_handed)
         .into_iter()
         .map(|(b, r)| {
             let (min, max) = (r.min * k + ui_off, r.max * k + ui_off);
@@ -181,6 +182,8 @@ struct TouchSettings {
     /// `controls.touch_controls hidden`.
     hidden: bool,
     hidden_hint_seen: bool,
+    /// `controls.touch_hand left`: the buttons at the top right.
+    left_handed: bool,
 }
 
 fn touch_settings(world: &World) -> TouchSettings {
@@ -191,6 +194,7 @@ fn touch_settings(world: &World) -> TouchSettings {
             tip_seen: false,
             hidden: false,
             hidden_hint_seen: false,
+            left_handed: false,
         };
     };
     let word = |k| s.settings.get(k).map(|v| v.to_string()).unwrap_or_default();
@@ -200,6 +204,7 @@ fn touch_settings(world: &World) -> TouchSettings {
         tip_seen: word("controls.touch_tip_seen") == "on",
         hidden: word("controls.touch_controls") == "hidden",
         hidden_hint_seen: word("controls.touch_hidden_hint_seen") == "on",
+        left_handed: word("controls.touch_hand") == "left",
     }
 }
 
@@ -291,6 +296,7 @@ fn touch_steer(world: &mut World) {
         tip_seen,
         mut hidden,
         hidden_hint_seen,
+        left_handed,
     } = touch_settings(world);
     let (size, ui_scale) = window(world);
     let events = world
@@ -353,7 +359,7 @@ fn touch_steer(world: &mut World) {
         None => world.get_resource::<ocw_render::hud::HudBoxes>().cloned(),
     };
     let buttons_at = if buttons_on {
-        button_rects(ui_off, ui_size, ui_scale, boxes.as_ref())
+        button_rects(ui_off, ui_size, ui_scale, boxes.as_ref(), left_handed)
     } else {
         Vec::new()
     };
@@ -565,12 +571,13 @@ fn touch_steer(world: &mut World) {
         power_held: power.held.map(edge),
         power_flash,
         toast: touch.toast.map(|_| HIDDEN_NOTE.to_string()),
+        left_handed,
     };
     touch.power = power_zones.is_some();
     touch.power_band = power_band;
     touch.buttons = buttons;
     touch.buttons_at = if buttons {
-        button_rects(ui_off, ui_size, ui_scale, boxes.as_ref())
+        button_rects(ui_off, ui_size, ui_scale, boxes.as_ref(), left_handed)
     } else {
         Vec::new()
     };
@@ -615,6 +622,7 @@ pub fn state_json(world: &World) -> String {
         zones,
         tip_seen,
         hidden,
+        left_handed,
         ..
     } = touch_settings(world);
     let rect = |r: &Rect| {
@@ -721,6 +729,11 @@ pub fn state_json(world: &World) -> String {
                 .map_or("null".into(), |(_, r)| rect(r)),
         ),
         ("controls_hidden", hidden.to_string()),
+        // `controls.touch_hand`: "left" puts the buttons at the top right.
+        (
+            "hand",
+            if left_handed { "\"left\"" } else { "\"right\"" }.to_string(),
+        ),
         ("hints_drawn", hud.is_some_and(|h| h.hints()).to_string()),
         (
             "toast",
@@ -1207,6 +1220,63 @@ mod tests {
         app.update();
         app.update();
         assert!(app.world().resource::<TouchHud>().hidden);
+    }
+
+    /// `controls.touch_hand left` (spec 3.2.3 *Handedness*): the menu and
+    /// hide buttons move to the top right – the hit test with them, the
+    /// renderer's `TouchHud` says so, the eye still hides – and the sides
+    /// never swap: the left half still steers left, the right half
+    /// right, and the top left (where the buttons were) is a steering /
+    /// faster place again.
+    #[test]
+    fn left_handed_buttons_move_to_the_top_right_and_the_sides_stay() {
+        let mut app = virtual_app();
+        let (rx, ry) = button(&app, CornerButton::Hide);
+        assert!(rx < 200.0 && ry < 100.0, "right-handed: top left {rx} {ry}");
+        crate::settings::save_setting(app.world_mut(), "controls.touch_hand", "left");
+        app.update();
+        let hud = app.world().resource::<TouchHud>().clone();
+        assert!(hud.left_handed && hud.buttons, "{hud:?}");
+        let (mx, my) = button(&app, CornerButton::Menu);
+        let (x, y) = button(&app, CornerButton::Hide);
+        assert!(mx > 1080.0 && my < 100.0, "☰ at the top right: {mx} {my}");
+        assert!(
+            x > 1000.0 && x < mx && y == my,
+            "the eye left of ☰: {x} {y}"
+        );
+        let json = state_json(app.world());
+        assert!(json.contains("\"hand\": \"left\""), "{json}");
+        // The eye works where it is now drawn.
+        let l0 = line(&app);
+        take(&mut app);
+        hold(&mut app, 1, x, y, 2);
+        app.update();
+        assert!(
+            app.world().resource::<TouchHud>().hidden,
+            "the eye hid them"
+        );
+        assert_eq!(line(&app), l0, "the button never steers");
+        assert_eq!(take(&mut app), ThrottleKeys::default(), "… nor the power");
+        hold(&mut app, 2, x, y, 2);
+        app.update();
+        assert!(!app.world().resource::<TouchHud>().hidden);
+        // The sides are not mirrored.
+        hold(&mut app, 3, 1000.0, 400.0, 1);
+        assert!(
+            (line(&app) - l0 - TAP_LINE_STEP_M).abs() < 1e-6,
+            "right steers right"
+        );
+        hold(&mut app, 4, 200.0, 400.0, 1);
+        assert!((line(&app) - l0).abs() < 1e-6, "left steers left");
+        // The old place of the buttons is the faster zone again.
+        take(&mut app);
+        hold(&mut app, 5, rx, ry, 1);
+        assert!(take(&mut app).up_pressed, "the top left is faster again");
+        // Back to right-handed.
+        crate::settings::save_setting(app.world_mut(), "controls.touch_hand", "right");
+        app.update();
+        assert!(!app.world().resource::<TouchHud>().left_handed);
+        assert_eq!(button(&app, CornerButton::Hide), (rx, ry));
     }
 
     /// The menu button: always there on a touch device, a tap opens the

@@ -78,6 +78,10 @@ pub struct TouchHud {
     /// A short note beside the buttons ("Controls hidden – they still
     /// work", the first time).
     pub toast: Option<String>,
+    /// `controls.touch_hand left`: the menu and hide buttons (and the
+    /// note beside them) sit mirrored at the top right. The steering
+    /// sides never swap.
+    pub left_handed: bool,
 }
 
 impl TouchHud {
@@ -157,7 +161,23 @@ const CHEV_RIGHT: f32 = 36.0;
 /// panel; UI px), and right of the left chevron's column if that pushed
 /// it down to the chevron (a small phone in landscape). The renderer
 /// draws them there and the touch zones leave them out.
-pub fn corner_buttons(ui: Vec2, ui_scale: f32, avoid: &[Rect]) -> [(CornerButton, Rect); 2] {
+///
+/// `left_handed` (`controls.touch_hand left`, spec 3.2.3 *Handedness*)
+/// mirrors the whole layout: eye, ☰ at the top right (☰ in the corner),
+/// below the top-right column, left of the right chevron's column.
+pub fn corner_buttons(
+    ui: Vec2,
+    ui_scale: f32,
+    avoid: &[Rect],
+    left_handed: bool,
+) -> [(CornerButton, Rect); 2] {
+    if left_handed {
+        // The layout of the mirrored screen, mirrored back (the chevrons
+        // sit the same distance in from either edge).
+        let flip = |r: Rect| Rect::new(ui.x - r.max.x, r.min.y, ui.x - r.min.x, r.max.y);
+        let mirrored: Vec<Rect> = avoid.iter().map(|r| flip(*r)).collect();
+        return corner_buttons(ui, ui_scale, &mirrored, false).map(|(b, r)| (b, flip(r)));
+    }
     let k = ui_scale.max(0.1);
     let (side, gap, margin) = (
         CORNER_BUTTON_PX / k,
@@ -273,17 +293,23 @@ pub fn tip_place(
     let gap = TIP_GAP_PX / k;
     let portrait = ui.y > ui.x;
     let mut top = avoid.iter().map(|r| r.max.y).fold(0.0, f32::max) + gap;
-    let (mut left, right) = if portrait {
+    let (mut left, mut right) = if portrait {
         (gap, ui.x - gap)
     } else {
         (CHEV_LEFT + CHEV_W + gap, ui.x - CHEV_RIGHT - CHEV_W - gap)
     };
     if let Some(b) = buttons.filter(|b| !b.is_empty()) {
+        let min_x = b.iter().map(|(_, r)| r.min.x).fold(f32::MAX, f32::min);
         let max_x = b.iter().map(|(_, r)| r.max.x).fold(0.0, f32::max);
         let max_y = b.iter().map(|(_, r)| r.max.y).fold(0.0, f32::max);
+        // At the top right (`controls.touch_hand left`): the tip ends
+        // left of them in landscape.
+        let at_right = min_x + max_x > ui.x;
         if max_y + gap > top {
             if portrait {
                 top = max_y + gap;
+            } else if at_right {
+                right = right.min(min_x - gap);
             } else {
                 left = left.max(max_x + gap);
             }
@@ -743,6 +769,7 @@ fn spawn(mut commands: Commands) {
 /// The corner buttons' rectangles of this frame (UI px) and the UI's
 /// offset and scale.
 fn buttons_now(
+    left_handed: bool,
     layout: &crate::hud_fit::HudLayout,
     scale: Option<&UiScale>,
     boxes: Option<&crate::hud::HudBoxes>,
@@ -752,7 +779,12 @@ fn buttons_now(
     let k = scale.map_or(1.0, |s| s.0).max(0.1);
     let off = crate::safe_area::ui_offset(window, safe);
     let avoid = boxes.map(|b| top_boxes(b, off, k)).unwrap_or_default();
-    (corner_buttons(layout.ui_px, k, &avoid), avoid, off, k)
+    (
+        corner_buttons(layout.ui_px, k, &avoid, left_handed),
+        avoid,
+        off,
+        k,
+    )
 }
 
 /// Shows and places the menu and hide buttons ([`corner_buttons`]) and
@@ -809,6 +841,7 @@ fn place_buttons(
         return;
     }
     let (rects, _, _, k) = buttons_now(
+        hud.left_handed,
         &layout,
         scale.as_deref(),
         boxes.0.as_ref(),
@@ -844,14 +877,22 @@ fn place_buttons(
     let hide = rects[1].1;
     for mut n in &mut toast {
         let display = show(hud.toast.is_some() && !hud.menu_open);
-        let (left, top, max) = (
-            px(hide.max.x + CORNER_GAP_PX / k),
-            px(hide.min.y),
-            px((layout.ui_px.x - hide.max.x - 2.0 * CORNER_GAP_PX / k).max(1.0)),
+        let (left, right, top, max) = toast_place(layout.ui_px, hide, k, hud.left_handed);
+        let (left, right, top, max) = (
+            left.map_or(Val::Auto, px),
+            right.map_or(Val::Auto, px),
+            px(top),
+            px(max),
         );
-        if n.display != display || n.left != left || n.top != top || n.max_width != max {
+        if n.display != display
+            || n.left != left
+            || n.right != right
+            || n.top != top
+            || n.max_width != max
+        {
             n.display = display;
             n.left = left;
+            n.right = right;
             n.top = top;
             n.max_width = max;
             n.min_height = px(hide.height());
@@ -861,6 +902,34 @@ fn place_buttons(
         && t.0 != *text
     {
         t.0 = text.clone();
+    }
+}
+
+/// Where the note beside the buttons goes (UI px): its left or its right
+/// edge's distance from that side of the UI area `ui`, its top and its
+/// widest – beside the hide button `hide`, on the side away from the
+/// corner (right of it, or left of it with `left_handed`).
+pub fn toast_place(
+    ui: Vec2,
+    hide: Rect,
+    ui_scale: f32,
+    left_handed: bool,
+) -> (Option<f32>, Option<f32>, f32, f32) {
+    let gap = CORNER_GAP_PX / ui_scale.max(0.1);
+    if left_handed {
+        (
+            None,
+            Some(ui.x - hide.min.x + gap),
+            hide.min.y,
+            (hide.min.x - 2.0 * gap).max(1.0),
+        )
+    } else {
+        (
+            Some(hide.max.x + gap),
+            None,
+            hide.min.y,
+            (ui.x - hide.max.x - 2.0 * gap).max(1.0),
+        )
     }
 }
 
@@ -874,6 +943,18 @@ pub fn flash_place(ui: Vec2, edge: PowerEdge, band: (f32, f32), x: f32) -> Vec2 
         PowerEdge::Bottom => band.1 * ui.y + 10.0,
     };
     Vec2::new(left, top.max(0.0))
+}
+
+/// The zone marks' words' side: (left, right) of their node – beside the
+/// right ticks, or beside the left ticks with `left_handed` (the buttons
+/// are at the top right then).
+pub fn zone_label_side(left_handed: bool) -> (Val, Val) {
+    let inset = px(TICK_W + 8.0);
+    if left_handed {
+        (inset, Val::Auto)
+    } else {
+        (Val::Auto, inset)
+    }
 }
 
 /// Shows and places the faster / slower zones' marks, glow and feedback.
@@ -908,6 +989,11 @@ fn place_power(
     }
     for (mut n, l) in &mut labels {
         n.display = show(marks.is_some());
+        // At the right edge – at the left with left-handed buttons, which
+        // sit at the top right over the faster mark's place.
+        let (left, right) = zone_label_side(hud.left_handed);
+        n.left = left;
+        n.right = right;
         if let Some(band) = marks {
             // Inside its zone: above the top line, below the bottom one.
             n.top = px(match l.0 {
@@ -955,6 +1041,7 @@ fn place_tip(
         return;
     }
     let (rects, avoid, off, k) = buttons_now(
+        hud.left_handed,
         &layout,
         scale.as_deref(),
         boxes.0.as_ref(),
@@ -1158,7 +1245,7 @@ mod tests {
     fn the_menu_and_hide_buttons_sit_at_the_top_left_below_the_panel() {
         for (ui, scale) in sizes() {
             // Without a HUD: the corner.
-            let r = corner_buttons(ui, scale, &[]);
+            let r = corner_buttons(ui, scale, &[], false);
             assert_eq!([r[0].0, r[1].0], CornerButton::ALL, "the menu button first");
             for (_, b) in &r {
                 assert!((b.width() * scale - CORNER_BUTTON_PX).abs() < 0.01, "{ui}");
@@ -1180,7 +1267,7 @@ mod tests {
                     ui.x - 10.0,
                     panel.max.y + 24.0,
                 );
-                let r = corner_buttons(ui, scale, &[panel, column]);
+                let r = corner_buttons(ui, scale, &[panel, column], false);
                 for (_, b) in &r {
                     assert!(b.min.y >= panel.max.y, "{ui} {share}: {b:?}");
                     assert!(b.intersect(column).is_empty(), "{ui} {share}");
@@ -1196,8 +1283,8 @@ mod tests {
                 // A panel beside them does not move them.
                 let beside = Rect::new(ui.x - 50.0, 0.0, ui.x, ui.y);
                 assert_eq!(
-                    corner_buttons(ui, scale, &[beside]),
-                    corner_buttons(ui, scale, &[])
+                    corner_buttons(ui, scale, &[beside], false),
+                    corner_buttons(ui, scale, &[], false)
                 );
             }
         }
@@ -1243,27 +1330,29 @@ mod tests {
                 if portrait { 175.0 } else { 40.0 },
             );
             let avoid = [panel, column];
-            let buttons = corner_buttons(ui, k, &avoid);
-            let t = tip_place(ui, k, &avoid, Some(&buttons));
-            let tip = Rect::new(t.left, t.top, t.right, t.top + 60.0 / k);
-            assert!(t.right - t.left > 150.0 / k, "{css}: {t:?}");
-            assert!(tip.max.y <= ui.y * 0.5, "{css}: above the rider {t:?}");
-            for r in avoid.iter().chain(buttons.iter().map(|(_, r)| r)) {
-                assert!(tip.intersect(*r).is_empty(), "{css}: {t:?} {r:?}");
-            }
-            for c in chevron_rects(ui) {
-                assert!(tip.intersect(c).is_empty(), "{css}: {t:?} {c:?}");
-            }
-            match t.banner {
-                Some(b) => {
-                    assert!(portrait, "{css}");
-                    assert!(b.max.y < t.top && b.min.y >= panel.max.y, "{css}: {b:?}");
-                    for (_, r) in &buttons {
-                        assert!(b.intersect(*r).is_empty(), "{css}: {b:?} {r:?}");
-                    }
-                    assert!((b.height() * k - BANNER_PX).abs() < 0.01);
+            for left_handed in [false, true] {
+                let buttons = corner_buttons(ui, k, &avoid, left_handed);
+                let t = tip_place(ui, k, &avoid, Some(&buttons));
+                let tip = Rect::new(t.left, t.top, t.right, t.top + 60.0 / k);
+                assert!(t.right - t.left > 150.0 / k, "{css}: {t:?}");
+                assert!(tip.max.y <= ui.y * 0.5, "{css}: above the rider {t:?}");
+                for r in avoid.iter().chain(buttons.iter().map(|(_, r)| r)) {
+                    assert!(tip.intersect(*r).is_empty(), "{css}: {t:?} {r:?}");
                 }
-                None => assert!(!portrait, "{css}: the banner slot in portrait"),
+                for c in chevron_rects(ui) {
+                    assert!(tip.intersect(c).is_empty(), "{css}: {t:?} {c:?}");
+                }
+                match t.banner {
+                    Some(b) => {
+                        assert!(portrait, "{css}");
+                        assert!(b.max.y < t.top && b.min.y >= panel.max.y, "{css}: {b:?}");
+                        for (_, r) in &buttons {
+                            assert!(b.intersect(*r).is_empty(), "{css}: {b:?} {r:?}");
+                        }
+                        assert!((b.height() * k - BANNER_PX).abs() < 0.01);
+                    }
+                    None => assert!(!portrait, "{css}: the banner slot in portrait"),
+                }
             }
         }
         // Without the buttons the tip takes the width below the panel.
@@ -1271,6 +1360,79 @@ mod tests {
         let t = tip_place(ui, 0.75, &[], None);
         assert!((t.right - (ui.x - TIP_GAP_PX / 0.75)).abs() < 0.01, "{t:?}");
         assert!((t.left - TIP_GAP_PX / 0.75).abs() < 0.01, "{t:?}");
+    }
+
+    /// `controls.touch_hand left` (spec 3.2.3 *Handedness*): the two
+    /// buttons are the right-handed layout mirrored – ☰ in the top right
+    /// corner, the eye left of it – below the top-right column, clear of
+    /// the chevrons and the road's middle, at every size; the note beside
+    /// them goes left of the eye.
+    #[test]
+    fn left_handed_buttons_sit_mirrored_at_the_top_right() {
+        for (ui, scale) in sizes() {
+            let right = corner_buttons(ui, scale, &[], false);
+            let left = corner_buttons(ui, scale, &[], true);
+            for ((b, r), (b2, l)) in right.iter().zip(&left) {
+                assert_eq!(b, b2, "the same order: ☰, eye");
+                assert!(
+                    (l.min.x - (ui.x - r.max.x)).abs() < 0.01,
+                    "{ui}: {l:?} {r:?}"
+                );
+                assert!((l.max.x - (ui.x - r.min.x)).abs() < 0.01, "{ui}");
+                assert_eq!((l.min.y, l.max.y), (r.min.y, r.max.y), "{ui}");
+            }
+            let (menu, eye) = (left[0].1, left[1].1);
+            assert!(
+                (ui.x - menu.max.x) * scale - CORNER_MARGIN_PX < 0.01,
+                "{ui}: ☰ in the corner"
+            );
+            assert!(eye.max.x < menu.min.x, "{ui}: the eye left of ☰");
+            for share in [0.2, 0.25, 0.36] {
+                let panel = top_panel(ui, share);
+                // The top-right column (time, distance): at the top right
+                // beside a wide screen's panel, below it on a narrow one.
+                let column = if ui.x < crate::hud_fit::NARROW_UI_PX {
+                    Rect::new(
+                        ui.x - 260.0,
+                        panel.max.y + 4.0,
+                        ui.x - 10.0,
+                        panel.max.y + 24.0,
+                    )
+                } else {
+                    Rect::new(ui.x - 260.0, 10.0, ui.x - 10.0, 10.0 + ui.y * share)
+                };
+                let r = corner_buttons(ui, scale, &[panel, column], true);
+                for (_, b) in &r {
+                    assert!(b.intersect(panel).is_empty(), "{ui} {share}: {b:?}");
+                    assert!(b.intersect(column).is_empty(), "{ui} {share}: {b:?}");
+                    assert!(
+                        b.min.x >= 0.0 && b.max.x <= ui.x && b.max.y <= ui.y,
+                        "{ui} {share}: {b:?}"
+                    );
+                    for c in chevron_rects(ui) {
+                        assert!(b.intersect(c).is_empty(), "{ui} {share}: {b:?} {c:?}");
+                    }
+                    assert!(b.min.x > ui.x * 0.55, "{ui} {share}: off the middle");
+                }
+                // A panel beside them (at the left) does not move them.
+                let beside = Rect::new(0.0, 0.0, 50.0, ui.y);
+                assert_eq!(
+                    corner_buttons(ui, scale, &[beside], true),
+                    corner_buttons(ui, scale, &[], true)
+                );
+            }
+            // The zone marks' words go to the other edge.
+            assert_eq!(zone_label_side(false).0, Val::Auto);
+            assert_eq!(zone_label_side(true).1, Val::Auto);
+            // The note: right of the eye, or left of it when mirrored.
+            let (l, r, top, max) = toast_place(ui, right[1].1, scale, false);
+            assert!(r.is_none() && l.unwrap() > right[1].1.max.x && top == right[1].1.min.y);
+            assert!(l.unwrap() + max <= ui.x);
+            let (l, r, _, max) = toast_place(ui, eye, scale, true);
+            assert!(l.is_none(), "{ui}");
+            let note_right = ui.x - r.unwrap();
+            assert!(note_right < eye.min.x && note_right - max >= 0.0, "{ui}");
+        }
     }
 
     /// The feedback of a faster / slower step: over the touched place,

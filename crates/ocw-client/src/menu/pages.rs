@@ -1444,6 +1444,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             setting_row(settings, "controls.touch_steer", "Touch steering"),
             setting_row(settings, "controls.touch_zones", "Touch zones"),
             setting_row(settings, "controls.touch_controls", "Touch controls"),
+            setting_row(settings, "controls.touch_hand", "Handedness"),
             setting_row(settings, "controls.invert_y", "Unicorn: invert Y"),
             setting_row(settings, "controls.god_flight", "Unicorn: flight"),
         ],
