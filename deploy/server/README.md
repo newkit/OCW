@@ -180,6 +180,7 @@ CloudDNS in the CCP makes the REST key enough.
 | `backup MACHINE [--fetch DIR]` | Makes a backup now and copies it to deb (`~/ocw-deploy-backups/MACHINE/`, 0700, on disk – never `/tmp`); with `accounts = "on"` also the accounts' age-encrypted backup (refused there while no age public key is set). |
 | `mail-setup MACHINE [--dry-run] [--yes]` | A send-only Postfix on the loopback interface – `mail = "relay"`: through the authenticated SMTP relay (its password from deb's `config/secrets.toml [mail_relay]`, refused while a placeholder); `mail = "send"`: delivering itself with DKIM signing (OpenDKIM; the key made there). The plan first (no secret in it), then – asked – `mail-setup.sh apply` with sudo. Idempotent. See *Outgoing mail*. |
 | `mail-dns MACHINE [--dry-run] [--verify-only] [--wait S]` | With `mail = "relay"`: nothing to do (says so). With `"send"`: the sender domain's SPF, DKIM and DMARC TXT records through netcup's API (deb's `config/secrets.toml [netcup]`): reads the zone and saves it to `/home/claude/tmp/netcup-dns-backups/` (0600, never printed), adds or updates only these three records, never deletes; then `dig` against netcup's authoritative servers and public resolvers (`--wait`: up to S seconds for them). `--dry-run` prints the planned records (no addresses). |
+| `mail-inbox MACHINE [--last N] [--show ID]` | Receiving (`mail_imap = "on"`, set up by `mail-setup`; the IMAP password from deb's `config/secrets.toml [mail_imap]`): the last N (default 20) fetched messages – ID, date, masked sender (`a***@domain`), subject, `[bounce]` – never a body; `--show ID` one message's plain-text body. See *Receiving*. |
 | `mail-test MACHINE --local \| --to ADDR` | `--local`: `postfix check`; relay: the relay settings, the login file (root 0600, never shown) and the sender rewriting; send: `opendkim-testkey` (the key in DNS matches the server's), and a mail to `root@localhost` whose DKIM signature is read back – nothing leaves the machine. `--to ADDR`: one real test mail, then Postfix's log lines for it (addresses masked). |
 | `accounts-setup MACHINE [--dry-run] [--yes]` | With `accounts = "on"`: PostgreSQL 17 (socket only, peer authentication), the `ocw-accounts` unit, `/etc/ocw/accounts.toml`, the secrets file, the encrypted backup and the Caddy route `/id/*` (see *Accounts*); Google's client id and secret from deb's `config/secrets.toml [google_oauth]` (the secret only on ssh's stdin, after apply). The plan first (no root, no secret; the Caddyfile's change shown as a diff), then – asked – `accounts-setup.sh apply` with sudo. Idempotent. |
 | `accounts-deploy MACHINE DIR [--dry-run]` | The `ocw-server` of a `build` bundle as the accounts service: to `accounts/bin/<id>/` (checked on both sides), made `current` (the one before becomes `prev`), `ocw-accounts` restarted, its discovery awaited – back to the previous binary when it does not come up. Never touches the game server. `--dry-run`: the bundle checked here, nothing sent. |
@@ -380,9 +381,10 @@ client address masked (IPv4 /24, IPv6 /48) and leaves LiveKit's
 `access_token` out of the logged URI. `/id/…` is reserved for the accounts
 service (9.2 H2).
 
-## Outgoing mail
+## Mail: sending and receiving
 
-For the accounts' confirmation and password-reset mails (spec 9.2 Q2, H4).
+For the accounts' confirmation and password-reset mails (spec 9.2 Q2, H4),
+and – receiving – the replies and bounces they bring (*Receiving* below).
 Two ways, chosen by `mail` in the entry (default `"off"`; every key has a
 commented example in `config/machines.example.toml`):
 
@@ -449,6 +451,92 @@ Back to direct sending: `mail = "send"`, `mail-setup` again (it resets
 `relayhost`, SASL, wrapper mode and the sender rewriting and starts OpenDKIM;
 `/etc/postfix/sasl_passwd` stays until removed by hand).
 
+### Receiving: the IMAP mailbox (`mail_imap = "on"`)
+
+Replies to OCW mails and bounces reach a mailbox at the mail provider –
+`ocw@newk.it`, at the same provider as the relay (user, 2026-11-30: "You can
+also setup IMAP on ocw to receive the mails to ocw@newk.it"). The server
+**fetches** it over IMAP; nothing listens for mail from outside (no MX, no
+inbound port 25). In the entry: `mail_imap = "on"` (default `"off"`),
+`imap_user` (the mailbox's login, e.g. `ocw@newk.it`), `imap_host` (default:
+`relay_host`), `imap_port` (993, implicit TLS; 143 = STARTTLS, required),
+`imap_tls_verify` (default true), `imap_keep_days` (default 30). In deb's
+`config/secrets.toml`: `[mail_imap] password = "…"` (example in
+`config/secrets.example.toml`; `mail-setup` refuses while it is the
+placeholder: "fill in [mail_imap] password in …/secrets.toml"). Then:
+
+```bash
+scripts/deploy-server.sh mail-setup ocw --dry-run   # the plan (no secret in it or sent for it)
+scripts/deploy-server.sh mail-setup ocw             # asks, then applies with sudo; one fetch at the end
+scripts/deploy-server.sh mail-inbox ocw             # the last 20: ID, date, masked sender, subject (no bodies)
+scripts/deploy-server.sh mail-inbox ocw --last 50
+scripts/deploy-server.sh mail-inbox ocw --show ID   # one message's plain-text body
+```
+
+What runs on the server (`mail-setup.sh` step 6; the fetcher
+`deploy/server/kit/ocw_mail_fetch.py`, installed as
+`/usr/local/lib/ocw/ocw-mail-fetch`):
+
+- **The password:** only for `apply`, on ssh's **stdin** into the kit folder
+  (0600), installed as `/etc/ocw/mail/imap-password` (root 0600) and deleted
+  from the kit; never an argument, never printed, never in an environment.
+  The fetcher gets it as a **systemd credential**
+  (`LoadCredential=imap-password:…`), so even its own user cannot read the
+  file.
+- **`ocw-mail-fetch.service`** (oneshot) every 5 minutes by
+  **`ocw-mail-fetch.timer`** (`OnCalendar=*:0/5`), as its own system user
+  `ocw-mail`, hardened (`ProtectSystem=strict` with only `DATA_ROOT/mail`
+  writable, `ProtectHome`, no capabilities, `NoNewPrivileges`, the system
+  call filter `@system-service`). Configuration in `/etc/ocw/mail-imap.env`
+  (no secrets).
+- **The provider keeps the master copy:** the fetcher opens `INBOX`
+  read-only (`EXAMINE`) and reads with `BODY.PEEK[]` – nothing is deleted,
+  moved or flagged (not even `\Seen`). It fetches the UIDs above the last
+  one it has (`DATA_ROOT/mail/state.json`: UIDVALIDITY, last UID, last fetch,
+  last error), at most 200 per run, nothing older than `imap_keep_days`; a
+  renumbered mailbox (new UIDVALIDITY) is fetched again without duplicates
+  (by Message-ID). Messages over 25 MB are skipped and named in the state.
+- **The local copy:** a Maildir `DATA_ROOT/mail/inbox/` (`new/`, `cur/`,
+  `tmp/`; 0700, each message 0600; `DATA_ROOT/mail` itself 0750 `ocw-mail`),
+  file names `ARRIVAL.V<uidvalidity>I<uid>.ocw`. Messages and bounce lines
+  older than `imap_keep_days` are removed here at every fetch.
+- **`mail-inbox`** runs `ocw-mail-fetch list` / `show` as `ocw-mail` (sudo
+  rule `/etc/sudoers.d/ocw-mail-inbox`: only these two, checked with
+  `visudo` before it is installed). The listing shows the header line
+  (mailbox, last fetch, last error), then ID, date (UTC), the sender masked
+  (`a***@domain`), `[bounce]` for a delivery report, and the subject with
+  every address in it masked – never a body. `--show ID` prints the date,
+  the masked From and subject and the first `text/plain` part (at most 64 KB).
+  **The coordinator may read this mailbox – and only this one** – to see
+  replies and bounces, with `--show` only when asked.
+- `mail_imap = "off"` again: `mail-setup` disables the timer; the fetched
+  mail stays until removed by hand.
+
+**Bounces for the accounts service** (9.2 H4 / H5 wire it): every
+delivery-status report (`multipart/report; report-type=delivery-status`,
+RFC 3464) fetched adds one JSON line per recipient to
+`DATA_ROOT/mail/bounces.jsonl` (0640, group `ocw-mail`: the accounts' user
+joins that group to read it):
+
+```json
+{"time": "2026-11-30T12:00:00Z", "id": "12", "recipient": "a***@example.org",
+ "recipient_sha256": "<SHA-256 of the lower-case address>", "action": "failed",
+ "status": "5.1.1", "diagnostic": "smtp; 550 5.1.1 <a***@example.org>: … User unknown",
+ "original_message_id": "<confirm-42@example.org>"}
+```
+
+`time` is the report's arrival (UTC), `id` its message for `mail-inbox
+--show`, `recipient` the masked Final-Recipient (the plain address is never
+written; the accounts service matches `recipient_sha256` against its own
+addresses), `action` one of `failed` / `delayed` / `delivered` / `relayed` /
+`expanded`, `status` the enhanced status code, `diagnostic` the
+Diagnostic-Code with addresses masked (≤ 200 characters),
+`original_message_id` the bounced mail's Message-ID (from the report's
+headers part; `""` if not given). Lines are appended in arrival order and
+pruned with the messages. Bounces arrive in this mailbox when it is the
+envelope sender, i.e. `mail_from` = `imap_user` (or the sender's mailbox
+forwards to it).
+
 ### Direct sending (`mail = "send"`)
 
 `mail_domain`, `dkim_selector`, `dns_zone`, then:
@@ -501,9 +589,11 @@ are. The zone as read is saved first (`/home/claude/tmp/netcup-dns-backups/`).
 
 **Bounces:** the envelope sender is `noreply@ocw.newk.it`. A receiver that
 refuses a mail during delivery makes Postfix write a bounce into root's
-mailbox on the server. A bounce a receiver sends *later* is lost for now:
-`ocw.newk.it` has no MX and nothing receives mail from outside. Receiving
-(an MX and inbound port 25) is a later step, with the dedicated address.
+mailbox on the server. A bounce a receiver sends *later* goes to the
+envelope sender's mailbox: with the relay that is `mail_from`'s mailbox at
+the provider, which the server fetches (*Receiving* above); `ocw.newk.it`
+itself has no MX and nothing receives mail from outside. Receiving directly
+(an MX and inbound port 25) would be a later step, with the dedicated address.
 
 **What waits for the user – the dedicated address:** today the server sends
 from a residential, dynamic address range, and many receivers refuse that
@@ -584,6 +674,25 @@ What `accounts-setup` sets up (`accounts-setup.sh`, idempotent):
   (missing or a `CHANGE-ME` placeholder), the provider shows as "not
   available yet"** on the sign-in page and is left out of discovery – the
   service runs without them, and `accounts-setup` does not fail.
+- **Mail settings** (spec 9.2 H4): with the machine's outgoing mail set up
+  (`mail = "relay"` or `"send"`, [Outgoing mail](#outgoing-mail)),
+  `accounts.toml` gets a `[mail]` section – `smtp = "127.0.0.1:25"` (the
+  local Postfix; plain SMTP on the loopback, no login, no password
+  anywhere), `from = "Open Cycling World <mail_from>"` (the relay's
+  mailbox with `mail = "relay"`, else `noreply@SENDER_DOMAIN`), at most 3
+  mails an hour and 10 a day to one address, a mail retried with a growing
+  back-off (1 minute doubling up to an hour) for 24 hours. The mails wait
+  in the `mail_outbox` table (PostgreSQL) until Postfix took them and are
+  deleted then; addresses appear in the journal only masked (`a***@e***.org`).
+  **With `[mail]` the sign-in pages offer e-mail accounts** (H5: sign-up at
+  `…/id/signup`, *Forgot your password?* at `…/id/reset`, the e-mail form on
+  the sign-in and device pages; per client address 5 sign-ups and 5 resets
+  an hour, 10 sign-ins a minute – `[rate_limit]`); with `mail = "off"`
+  there is no `[mail]` and only Google. After `mail-setup`, run
+  `accounts-setup` again to render it (only `ocw-accounts` restarts).
+  A quick check after a deploy: `journalctl -u ocw-accounts | grep 'mail
+  sent'` (masked), and `SELECT count(*), min(created_at) FROM mail_outbox`
+  as `postgres` in `ocw` for mails waiting.
 - **Caddy**: in the game site, before the join endpoint,
   `handle_path /id/* { reverse_proxy 127.0.0.1:8480 }` – nothing else of
   the Caddyfile changes (the plan shows the diff; the old file is kept as
@@ -650,7 +759,12 @@ refused only by the mail commands, the password from `secrets.toml` and its
 placeholder refused before anything reaches the server, the relay's Postfix
 settings for 587 / 465 and `secure` / `encrypt`, no milter, no secret in the
 kit, the dry run sending no secret, `apply` sending it only on ssh's stdin,
-`mail-dns` changing nothing, the relay plan without root); direct (`MailTests`: the mail fields, the
+`mail-dns` changing nothing, the relay plan without root); receiving (`ImapMailTests`: the IMAP fields,
+their defaults and placeholders, the password from `secrets.toml` with its placeholder refused before
+anything reaches the server and otherwise only on ssh's stdin, the rendered unit (own user, credential,
+hardening), timer, sudoers (`visudo`) and env file, the fetcher against a fake IMAP server – read-only,
+`BODY.PEEK`, no duplicates after a new UIDVALIDITY, file modes, pruning –, a sample bounce parsed into
+its JSON line, address masking, `list` / `show`, `mail-inbox`'s commands and the plan without root); direct (`MailTests`: the mail fields, the
 rendered Postfix and OpenDKIM settings – loopback only, IPv4, the milter –,
 `mail-setup.sh plan` without root, the three DNS records, netcup's planning –
 update in place, add, refuse two, never delete or touch another record –,

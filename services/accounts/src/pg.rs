@@ -24,6 +24,7 @@ use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::types::Json;
 use sqlx::{Postgres, Row, Transaction};
 
+use crate::email_store::{EmailStore, EmailToken, NewMail, OutboxMail, PasswordRecord, Purpose};
 use crate::store::{Account, Identity, RefreshRecord, SealedSecret, Store, StoreError};
 use crate::workshop::ApiFail;
 use crate::workshop::store::{
@@ -1020,6 +1021,18 @@ impl crate::riders::RiderStore for PgStore {
         })
     }
 
+    fn name_holder(&self, key: &str) -> Result<Option<String>, String> {
+        let pool = self.pool.clone();
+        let key = key.to_owned();
+        self.run(async move {
+            sqlx::query_scalar::<_, String>("SELECT account FROM riders WHERE name_key = $1")
+                .bind(&key)
+                .fetch_optional(&pool)
+                .await
+        })
+        .map_err(|e| e.to_string())
+    }
+
     fn delete_rider(&self, account: &str) -> Result<(), String> {
         let pool = self.pool.clone();
         let account = account.to_owned();
@@ -1030,6 +1043,356 @@ impl crate::riders::RiderStore for PgStore {
                 .await
                 .map(|_| ())
         })
+        .map_err(|e| e.to_string())
+    }
+}
+
+// ---- e-mail accounts and the mail outbox (spec 9.2 H4 / H5) ---------------
+
+const TOKEN_COLS: &str = "hash, purpose, account, email, email_key, data, created_at, expires_at";
+
+fn email_token(r: &PgRow) -> Result<EmailToken, sqlx::Error> {
+    let p: String = r.try_get("purpose")?;
+    Ok(EmailToken {
+        hash: r.try_get("hash")?,
+        purpose: Purpose::parse(&p)
+            .ok_or_else(|| sqlx::Error::Decode(format!("purpose {p}").into()))?,
+        account: r.try_get("account")?,
+        email: r.try_get("email")?,
+        email_key: r.try_get("email_key")?,
+        data: r.try_get::<Json<serde_json::Value>, _>("data")?.0,
+        created_at: r.try_get("created_at")?,
+        expires_at: r.try_get("expires_at")?,
+    })
+}
+
+impl PgStore {
+    /// One statement with string binds (the e-mail store's writes).
+    fn exec(&self, sql: &'static str, binds: Vec<String>) -> Result<u64, String> {
+        let pool = self.pool.clone();
+        self.run(async move {
+            let mut q = sqlx::query(sql);
+            for b in &binds {
+                q = q.bind(b);
+            }
+            q.execute(&pool).await.map(|r| r.rows_affected())
+        })
+        .map_err(|e| e.to_string())
+    }
+}
+
+impl EmailStore for PgStore {
+    fn password(&self, account: &str) -> Result<Option<PasswordRecord>, String> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        self.run(async move {
+            let r = sqlx::query(
+                "SELECT phc, changed_at, failed, next_try_at FROM password_credentials WHERE account = $1",
+            )
+            .bind(&account)
+            .fetch_optional(&pool)
+            .await?;
+            r.map(|r| {
+                Ok(PasswordRecord {
+                    phc: r.try_get("phc")?,
+                    changed_at: r.try_get("changed_at")?,
+                    failed: r.try_get::<i32, _>("failed")?.max(0) as u32,
+                    next_try_at: r.try_get("next_try_at")?,
+                })
+            })
+            .transpose()
+        })
+        .map_err(|e: sqlx::Error| e.to_string())
+    }
+
+    fn set_password(&self, account: &str, phc: &str, now: i64) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let (account, phc) = (account.to_owned(), phc.to_owned());
+        self.run(async move {
+            sqlx::query(
+                "INSERT INTO password_credentials (account, phc, changed_at, failed, next_try_at)
+                 VALUES ($1, $2, $3, 0, 0)
+                 ON CONFLICT (account) DO UPDATE SET phc = $2, changed_at = $3, failed = 0, next_try_at = 0",
+            )
+            .bind(&account)
+            .bind(&phc)
+            .bind(now)
+            .execute(&pool)
+            .await
+            .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn password_failed(&self, account: &str, failed: u32, next_try_at: i64) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        self.run(async move {
+            sqlx::query(
+                "UPDATE password_credentials SET failed = $2, next_try_at = $3 WHERE account = $1",
+            )
+            .bind(&account)
+            .bind(failed.min(i32::MAX as u32) as i32)
+            .bind(next_try_at)
+            .execute(&pool)
+            .await
+            .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn password_ok(&self, account: &str) -> Result<(), String> {
+        self.password_failed(account, 0, 0)
+    }
+
+    fn delete_password(&self, account: &str) -> Result<(), String> {
+        self.exec(
+            "DELETE FROM password_credentials WHERE account = $1",
+            vec![account.to_owned()],
+        )
+        .map(|_| ())
+    }
+
+    fn locale(&self, account: &str) -> Result<Option<String>, String> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        self.run(async move {
+            sqlx::query_scalar::<_, Option<String>>("SELECT locale FROM accounts WHERE id = $1")
+                .bind(&account)
+                .fetch_optional(&pool)
+                .await
+                .map(Option::flatten)
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn set_locale(&self, account: &str, locale: &str) -> Result<(), String> {
+        self.exec(
+            "UPDATE accounts SET locale = $2 WHERE id = $1",
+            vec![account.to_owned(), locale.to_owned()],
+        )
+        .map(|_| ())
+    }
+
+    fn put_token(&self, t: EmailToken) -> Result<(), String> {
+        let pool = self.pool.clone();
+        self.run(async move {
+            sqlx::query(
+                "INSERT INTO email_tokens (hash, purpose, account, email, email_key, data, created_at, expires_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            )
+            .bind(&t.hash)
+            .bind(t.purpose.id())
+            .bind(&t.account)
+            .bind(&t.email)
+            .bind(&t.email_key)
+            .bind(Json(&t.data))
+            .bind(t.created_at)
+            .bind(t.expires_at)
+            .execute(&pool)
+            .await
+            .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn peek_token(
+        &self,
+        hash: &str,
+        purpose: Purpose,
+        now: i64,
+    ) -> Result<Option<EmailToken>, String> {
+        let pool = self.pool.clone();
+        let hash = hash.to_owned();
+        self.run(async move {
+            let r = sqlx::query(&format!(
+                "SELECT {TOKEN_COLS} FROM email_tokens
+                 WHERE hash = $1 AND purpose = $2 AND NOT used AND expires_at > $3"
+            ))
+            .bind(&hash)
+            .bind(purpose.id())
+            .bind(now)
+            .fetch_optional(&pool)
+            .await?;
+            r.as_ref().map(email_token).transpose()
+        })
+        .map_err(|e: sqlx::Error| e.to_string())
+    }
+
+    fn take_token(
+        &self,
+        hash: &str,
+        purpose: Purpose,
+        now: i64,
+    ) -> Result<Option<EmailToken>, String> {
+        let pool = self.pool.clone();
+        let hash = hash.to_owned();
+        self.run(async move {
+            // One statement: of two uses only one sees it unused.
+            let r = sqlx::query(&format!(
+                "UPDATE email_tokens SET used = TRUE
+                 WHERE hash = $1 AND purpose = $2 AND NOT used AND expires_at > $3
+                 RETURNING {TOKEN_COLS}"
+            ))
+            .bind(&hash)
+            .bind(purpose.id())
+            .bind(now)
+            .fetch_optional(&pool)
+            .await?;
+            r.as_ref().map(email_token).transpose()
+        })
+        .map_err(|e: sqlx::Error| e.to_string())
+    }
+
+    fn purge_tokens(&self, before: i64) -> Result<u64, String> {
+        let pool = self.pool.clone();
+        self.run(async move {
+            sqlx::query("DELETE FROM email_tokens WHERE created_at < $1")
+                .bind(before)
+                .execute(&pool)
+                .await
+                .map(|r| r.rows_affected())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn drop_tokens(&self, account: &str, purpose: Purpose) -> Result<(), String> {
+        self.exec(
+            "DELETE FROM email_tokens WHERE account = $1 AND purpose = $2 AND NOT used",
+            vec![account.to_owned(), purpose.id().to_owned()],
+        )
+        .map(|_| ())
+    }
+
+    fn delete_account_data(&self, account: &str) -> Result<(), String> {
+        // The rows go with the account too (ON DELETE CASCADE); this runs
+        // first, as the other modules' hooks do.
+        self.exec(
+            "DELETE FROM password_credentials WHERE account = $1",
+            vec![account.to_owned()],
+        )?;
+        self.exec(
+            "DELETE FROM email_tokens WHERE account = $1",
+            vec![account.to_owned()],
+        )
+        .map(|_| ())
+    }
+
+    fn enqueue(&self, m: NewMail, now: i64) -> Result<(), String> {
+        let pool = self.pool.clone();
+        self.run(async move {
+            sqlx::query(
+                "INSERT INTO mail_outbox (to_addr, subject, body_text, body_html, created_at, next_try_at)
+                 VALUES ($1, $2, $3, $4, $5, $5)",
+            )
+            .bind(&m.to)
+            .bind(&m.subject)
+            .bind(&m.text)
+            .bind(&m.html)
+            .bind(now)
+            .execute(&pool)
+            .await
+            .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn claim_due(&self, now: i64, lease_s: i64, limit: usize) -> Result<Vec<OutboxMail>, String> {
+        let pool = self.pool.clone();
+        self.run(async move {
+            // Claimed in one statement (SKIP LOCKED: two mailers never
+            // take the same mail); held back for the lease while sending.
+            let rows = sqlx::query(
+                "UPDATE mail_outbox SET next_try_at = $2
+                 WHERE id IN (SELECT id FROM mail_outbox WHERE next_try_at <= $1
+                              ORDER BY id LIMIT $3 FOR UPDATE SKIP LOCKED)
+                 RETURNING id, to_addr, subject, body_text, body_html, created_at, attempts",
+            )
+            .bind(now)
+            .bind(now + lease_s)
+            .bind(limit as i64)
+            .fetch_all(&pool)
+            .await?;
+            let mut out = rows
+                .iter()
+                .map(|r| {
+                    Ok(OutboxMail {
+                        id: r.try_get("id")?,
+                        mail: NewMail {
+                            to: r.try_get("to_addr")?,
+                            subject: r.try_get("subject")?,
+                            text: r.try_get("body_text")?,
+                            html: r.try_get("body_html")?,
+                        },
+                        created_at: r.try_get("created_at")?,
+                        attempts: r.try_get::<i32, _>("attempts")?.max(0) as u32,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()?;
+            out.sort_by_key(|m| m.id);
+            Ok(out)
+        })
+        .map_err(|e: sqlx::Error| e.to_string())
+    }
+
+    fn mail_sent(&self, id: i64) -> Result<(), String> {
+        let pool = self.pool.clone();
+        self.run(async move {
+            sqlx::query("DELETE FROM mail_outbox WHERE id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn mail_failed(
+        &self,
+        id: i64,
+        attempts: u32,
+        next_try_at: i64,
+        error: &str,
+    ) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let error: String = error.chars().take(500).collect();
+        self.run(async move {
+            sqlx::query(
+                "UPDATE mail_outbox SET attempts = $2, next_try_at = $3, last_error = $4 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(attempts.min(i32::MAX as u32) as i32)
+            .bind(next_try_at)
+            .bind(&error)
+            .execute(&pool)
+            .await
+            .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn mail_dropped(&self, id: i64) -> Result<(), String> {
+        self.mail_sent(id)
+    }
+
+    fn outbox_oldest(&self) -> Result<Option<i64>, String> {
+        let pool = self.pool.clone();
+        self.run(async move {
+            sqlx::query_scalar::<_, Option<i64>>("SELECT min(created_at) FROM mail_outbox")
+                .fetch_one(&pool)
+                .await
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn outbox_len(&self) -> Result<usize, String> {
+        let pool = self.pool.clone();
+        self.run(async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mail_outbox")
+                .fetch_one(&pool)
+                .await
+        })
+        .map(|n| n.max(0) as usize)
         .map_err(|e| e.to_string())
     }
 }

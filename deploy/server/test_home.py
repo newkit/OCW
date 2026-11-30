@@ -494,6 +494,12 @@ class SyncTests(Tmp):
         self.assertNotIn("Example Cycling GmbH", (self.tmp / "log").read_text())  # not on any command line
         # A second sync keeps the filled pages, removes what is gone.
         (home / "stale.html").write_text("old")
+        # The first sync was earlier: rsync's quick check (size and mtime to
+        # the second) would otherwise skip index.html, whose "0.2.8" and
+        # "0.2.9" have the same size, when both syncs fall in one second.
+        for f in home.rglob("*"):
+            st = f.lstat()
+            os.utime(f, (st.st_atime - 3600, st.st_mtime - 3600), follow_symlinks=False)
         a = argparse.Namespace(version="0.2.9", dry_run=False)
         self.assertEqual(self.quiet(ds.cmd_home_sync, self.d, a), 0, self.out)
         self.assertFalse((home / "stale.html").exists())

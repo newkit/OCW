@@ -27,6 +27,7 @@ use ocw_auth::oidc::{
 use ocw_auth::{Provider, Verifier, pkce, token_hash};
 
 use crate::config::{ClientConfig, Config, StorageKind};
+use crate::email_store::{EmailStore, MemEmail};
 use crate::keys::KeyRing;
 use crate::limits::RateLimiter;
 use crate::providers::{Google, ProviderIdentity, StartRequest, Strava, Upstream};
@@ -52,20 +53,20 @@ fn invalid_grant(d: &str) -> OAuthError {
 const USER_CODE_CHARS: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 
 /// A validated authorization request of an app.
-#[derive(Debug, Clone)]
-struct AppRequest {
-    client_id: String,
-    redirect_uri: String,
-    state: String,
-    nonce: Option<String>,
-    challenge: String,
-    scope: String,
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct AppRequest {
+    pub(crate) client_id: String,
+    pub(crate) redirect_uri: String,
+    pub(crate) state: String,
+    pub(crate) nonce: Option<String>,
+    pub(crate) challenge: String,
+    pub(crate) scope: String,
     /// Linking a provider to this account.
-    link: Option<String>,
+    pub(crate) link: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-enum Target {
+pub(crate) enum Target {
     App(AppRequest),
     /// A device code being confirmed (its hash).
     Device(String),
@@ -118,7 +119,7 @@ struct TicketRec {
 }
 
 #[derive(Default)]
-struct Ephemeral {
+pub(crate) struct Ephemeral {
     logins: HashMap<String, PendingProvider>,
     codes: HashMap<String, AuthCode>,
     /// Redeemed codes → the refresh family they started (reuse revokes it).
@@ -126,6 +127,9 @@ struct Ephemeral {
     devices: HashMap<String, DeviceGrant>,
     user_codes: HashMap<String, String>,
     tickets: HashMap<String, TicketRec>,
+    /// The e-mail forms' sign-ins in progress (9.2 H5): the `req` field of
+    /// the sign-in, sign-up and device pages → what it signs in, and when.
+    pub(crate) forms: HashMap<String, (Target, i64)>,
 }
 
 impl Ephemeral {
@@ -138,17 +142,22 @@ impl Ephemeral {
         let devices = &self.devices;
         self.user_codes.retain(|_, h| devices.contains_key(h));
         self.tickets.retain(|_, k| now < k.expires_at);
+        self.forms.retain(|_, (_, at)| now - *at < t.login_s);
     }
 }
 
 /// What `/authorize` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Authorize {
-    /// Show the provider choice: links to these URLs.
+    /// Show the provider choice: links to these URLs, and the e-mail form
+    /// (its `req` id) when e-mail accounts are on.
     Choose {
         client: String,
         links: Vec<(Provider, String)>,
+        form: Option<String>,
     },
+    /// Show only the e-mail sign-in form (`provider=password`).
+    Password { client: String, form: String },
     /// Redirect the browser (to the provider, or back to the app with an
     /// error).
     Redirect(String),
@@ -189,6 +198,25 @@ pub struct AuthService {
     riders: Arc<dyn crate::riders::RiderStore>,
     /// The roots whose servers credit hearts directly (Q19 (a)).
     hearts_trust: TrustStore,
+    /// The e-mail accounts' passwords, links and the mail outbox (9.2
+    /// H4 / H5): PostgreSQL with `storage.kind = "postgres"`.
+    pub(crate) email: Arc<dyn crate::email_store::EmailStore>,
+    pub(crate) hasher: crate::password::Hasher,
+    /// Where the outbox's mails go (`None`: no `[mail]`, no e-mail
+    /// accounts).
+    pub(crate) mailer: Option<Mailer>,
+    /// Sign-ups, sign-ins and resets per client address; mails per address.
+    pub(crate) windows: crate::limits::Windows,
+    /// Signs the forms' times (a random key per start).
+    pub(crate) form_key: [u8; 32],
+}
+
+/// The configured mail sender.
+pub(crate) struct Mailer {
+    pub(crate) from: lettre::message::Mailbox,
+    pub(crate) sender: Box<dyn crate::mail::Sender>,
+    /// Wakes the mailer task when a mail is written.
+    pub(crate) wake: tokio::sync::Notify,
 }
 
 /// The roots and revoked keys of `[hearts]`.
@@ -232,12 +260,14 @@ impl AuthService {
             Arc<dyn Store>,
             Arc<dyn WorkshopStore>,
             Arc<dyn crate::riders::RiderStore>,
+            Arc<dyn EmailStore>,
         );
-        let (store, workshop, riders): Stores = match cfg.storage.kind {
+        let (store, workshop, riders, email): Stores = match cfg.storage.kind {
             StorageKind::Memory => (
                 Arc::new(MemStore::memory()),
                 Arc::new(MemWorkshop::new()),
                 Arc::new(crate::riders::MemRiders::default()),
+                Arc::new(MemEmail::default()),
             ),
             StorageKind::File => (
                 Arc::new(
@@ -246,6 +276,7 @@ impl AuthService {
                 ),
                 Arc::new(MemWorkshop::new()),
                 Arc::new(crate::riders::MemRiders::default()),
+                Arc::new(MemEmail::default()),
             ),
             #[cfg(feature = "postgres")]
             StorageKind::Postgres => {
@@ -253,7 +284,7 @@ impl AuthService {
                     &cfg.storage.database_url()?,
                     cfg.storage.max_connections.unwrap_or(8),
                 )?);
-                (pg.clone(), pg.clone(), pg)
+                (pg.clone(), pg.clone(), pg.clone(), pg)
             }
             #[cfg(not(feature = "postgres"))]
             StorageKind::Postgres => {
@@ -287,6 +318,14 @@ impl AuthService {
                 }
             }
         }
+        let mailer = match &cfg.mail {
+            Some(m) => Some(Mailer {
+                from: m.from.parse().map_err(|_| "mail.from".to_owned())?,
+                sender: crate::mail::sender(m)?,
+                wake: tokio::sync::Notify::new(),
+            }),
+            None => None,
+        };
         Ok(Self {
             clients: cfg.clients(),
             limiter: RateLimiter::new(cfg.rate_limit.per_minute),
@@ -296,20 +335,36 @@ impl AuthService {
             unavailable,
             eph: Mutex::new(Ephemeral::default()),
             secrets,
-            hooks: RwLock::new(vec![
-                Arc::new(WorkshopHooks {
-                    store: workshop.clone(),
-                }) as Arc<dyn AccountHooks>,
-                Arc::new(crate::riders::RiderHooks {
-                    store: riders.clone(),
-                }),
-            ]),
+            hooks: RwLock::new(Self::builtin_hooks(&workshop, &riders, &email)),
             clock,
             workshop,
             riders,
             hearts_trust,
+            email,
+            hasher: crate::password::Hasher::new(&cfg.password)?,
+            mailer,
+            windows: crate::limits::Windows::default(),
+            form_key: crate::random_bytes::<32>(),
             cfg,
         })
+    }
+
+    fn builtin_hooks(
+        workshop: &Arc<dyn WorkshopStore>,
+        riders: &Arc<dyn crate::riders::RiderStore>,
+        email: &Arc<dyn EmailStore>,
+    ) -> Vec<Arc<dyn AccountHooks>> {
+        vec![
+            Arc::new(WorkshopHooks {
+                store: workshop.clone(),
+            }) as Arc<dyn AccountHooks>,
+            Arc::new(crate::riders::RiderHooks {
+                store: riders.clone(),
+            }),
+            Arc::new(crate::email::EmailHooks {
+                store: email.clone(),
+            }),
+        ]
     }
 
     /// Uses another store (tests).
@@ -318,16 +373,28 @@ impl AuthService {
         self
     }
 
+    /// Uses another e-mail store (tests: PostgreSQL's).
+    pub fn with_email_store(mut self, email: Arc<dyn EmailStore>) -> Self {
+        self.hooks = RwLock::new(Self::builtin_hooks(&self.workshop, &self.riders, &email));
+        self.email = email;
+        self
+    }
+
+    /// Uses another rider store (tests: PostgreSQL's).
+    pub fn with_rider_store(mut self, riders: Arc<dyn crate::riders::RiderStore>) -> Self {
+        self.hooks = RwLock::new(Self::builtin_hooks(&self.workshop, &riders, &self.email));
+        self.riders = riders;
+        self
+    }
+
+    /// The e-mail accounts' store (tests, monitoring).
+    pub fn email_store(&self) -> &Arc<dyn EmailStore> {
+        &self.email
+    }
+
     /// Uses another workshop store (tests).
     pub fn with_workshop_store(mut self, workshop: Arc<dyn WorkshopStore>) -> Self {
-        self.hooks = RwLock::new(vec![
-            Arc::new(WorkshopHooks {
-                store: workshop.clone(),
-            }) as Arc<dyn AccountHooks>,
-            Arc::new(crate::riders::RiderHooks {
-                store: self.riders.clone(),
-            }),
-        ]);
+        self.hooks = RwLock::new(Self::builtin_hooks(&workshop, &self.riders, &self.email));
         self.workshop = workshop;
         self
     }
@@ -390,7 +457,7 @@ impl AuthService {
         self.upstreams.iter().find(|u| u.provider() == p).cloned()
     }
 
-    fn client(&self, id: &str) -> Option<&ClientConfig> {
+    pub(crate) fn client(&self, id: &str) -> Option<&ClientConfig> {
         self.clients.iter().find(|c| c.id == id)
     }
 
@@ -401,14 +468,23 @@ impl AuthService {
             .any(|c| c.origins.iter().any(|o| o == origin))
     }
 
-    fn eph(&self) -> std::sync::MutexGuard<'_, Ephemeral> {
+    pub(crate) fn eph(&self) -> std::sync::MutexGuard<'_, Ephemeral> {
         let mut e = self.eph.lock().unwrap_or_else(|e| e.into_inner());
         e.purge(self.now(), &self.cfg);
         e
     }
 
     pub fn discovery(&self) -> Discovery {
-        Discovery::for_issuer(&self.cfg.issuer, self.providers())
+        let mut providers = self.providers();
+        if self.email_accounts() {
+            providers.push(Provider::Password);
+        }
+        Discovery::for_issuer(&self.cfg.issuer, providers)
+    }
+
+    /// E-mail accounts are offered (9.2 H5): the service can send mail.
+    pub fn email_accounts(&self) -> bool {
+        self.mailer.is_some()
     }
 
     pub fn jwks(&self) -> Jwks {
@@ -440,14 +516,14 @@ impl AuthService {
                 .is_some_and(|p| ocw_auth::client::is_loopback_redirect(uri, p))
     }
 
-    fn back_to_app(&self, redirect_uri: &str, pairs: &[(&str, &str)]) -> String {
+    pub(crate) fn back_to_app(&self, redirect_uri: &str, pairs: &[(&str, &str)]) -> String {
         let mut all: Vec<(&str, &str)> = pairs.to_vec();
         all.push(("iss", &self.cfg.issuer));
         let sep = if redirect_uri.contains('?') { '&' } else { '?' };
         format!("{redirect_uri}{sep}{}", ocw_auth::client::form(&all))
     }
 
-    fn error_to_app(&self, req: &AppRequest, error: &str, description: &str) -> String {
+    pub(crate) fn error_to_app(&self, req: &AppRequest, error: &str, description: &str) -> String {
         self.back_to_app(
             &req.redirect_uri,
             &[
@@ -523,9 +599,20 @@ impl AuthService {
                         )
                     })
                     .collect();
+                let form = self
+                    .email_accounts()
+                    .then(|| self.new_form(Target::App(req.clone())));
                 return Authorize::Choose {
                     client: client.name.clone(),
                     links,
+                    form,
+                };
+            }
+            Some("password") if self.email_accounts() && get("link_ticket").is_none() => {
+                // The e-mail sign-in alone (the apps' *Sign in with e-mail*).
+                return Authorize::Password {
+                    client: client.name.clone(),
+                    form: self.new_form(Target::App(req)),
                 };
             }
             Some(p) => match Provider::parse(p).and_then(|p| self.upstream(p)) {
@@ -654,6 +741,13 @@ impl AuthService {
                     },
                     None => match self.sign_in(&identity) {
                         Ok(a) => (a, None),
+                        Err(e @ StoreError::AddressInUse) => {
+                            return Callback::Redirect(self.error_to_app(
+                                &req,
+                                "access_denied",
+                                &e.to_string(),
+                            ));
+                        }
                         Err(e) => {
                             return Callback::Redirect(self.error_to_app(
                                 &req,
@@ -663,6 +757,33 @@ impl AuthService {
                         }
                     },
                 };
+                self.finish(Target::App(req), account, auth_time, link)
+            }
+            Target::Device(hash) => {
+                let account = match self.sign_in(&identity) {
+                    Ok(a) => a,
+                    Err(e) => return page("Not signed in", &e.to_string()),
+                };
+                self.finish(Target::Device(hash), account, auth_time, None)
+            }
+        }
+    }
+
+    /// The end of a sign-in (a provider's or the e-mail form's): a code
+    /// back to the app, or the device approved.
+    pub(crate) fn finish(
+        &self,
+        target: Target,
+        account: String,
+        auth_time: i64,
+        link: Option<ProviderIdentity>,
+    ) -> Callback {
+        let page = |title: &str, text: &str| Callback::Page {
+            title: title.into(),
+            text: text.into(),
+        };
+        match target {
+            Target::App(req) => {
                 let code = random_token();
                 let mut eph = self.eph();
                 eph.codes.insert(
@@ -685,10 +806,6 @@ impl AuthService {
                 )
             }
             Target::Device(hash) => {
-                let account = match self.sign_in(&identity) {
-                    Ok(a) => a,
-                    Err(e) => return page("Not signed in", &e.to_string()),
-                };
                 let name = self
                     .store
                     .account(&account)
@@ -742,6 +859,18 @@ impl AuthService {
                 id
             }
             None => {
+                // An e-mail account with this (verified) address exists:
+                // never a second account, never a merge without proof
+                // (9.2 H5) – the owner signs in with the password and adds
+                // Google there.
+                if let Some(email) = &identity.email
+                    && self
+                        .store
+                        .find_identity(Provider::Password, &crate::email::email_key(email))
+                        .is_some()
+                {
+                    return Err(StoreError::AddressInUse);
+                }
                 let id = format!("acc_{}", &token_hash(&random_token())[..24]);
                 let name = if identity.name.trim().is_empty() {
                     "Rider".to_owned()
@@ -935,6 +1064,10 @@ impl AuthService {
             self.keep_tokens(&rec.account, identity)
                 .map_err(|e| err(500, "server_error", e.to_string()))?;
             tracing::info!(account = %rec.account, provider = %identity.provider, "provider linked");
+            self.notify_change(
+                &rec.account,
+                crate::templates::Change::Linked(identity.provider),
+            );
         }
         let account = self
             .store
@@ -1152,6 +1285,17 @@ impl AuthService {
         self.start_provider(upstream, Target::Device(hash))
     }
 
+    /// The device code's grant (its hash), if pending (the e-mail form of
+    /// the device page, 9.2 H5).
+    pub(crate) fn device_target(&self, user_code: &str) -> Option<String> {
+        let code = Self::normalize_user_code(user_code)?;
+        let now = self.now();
+        let eph = self.eph();
+        let hash = eph.user_codes.get(&code)?;
+        let d = eph.devices.get(hash)?;
+        (d.status == DeviceStatus::Pending && now < d.expires_at).then(|| hash.clone())
+    }
+
     /// The user cancelled on the device page.
     pub fn device_deny(&self, user_code: &str) {
         let Some(code) = Self::normalize_user_code(user_code) else {
@@ -1200,11 +1344,16 @@ impl AuthService {
                     upload: i.upload,
                 })
                 .collect(),
-            email: account.identities.iter().find_map(|i| {
-                (i.provider == Provider::Google)
-                    .then(|| i.email.clone())
-                    .flatten()
-            }),
+            // The e-mail account's address first (9.2 H5), else Google's.
+            email: [Provider::Password, Provider::Google]
+                .into_iter()
+                .find_map(|p| {
+                    account
+                        .identities
+                        .iter()
+                        .find(|i| i.provider == p)
+                        .and_then(|i| i.email.clone())
+                }),
         }
     }
 
@@ -1255,6 +1404,8 @@ impl AuthService {
         provider: Provider,
     ) -> Result<UserInfo, OAuthError> {
         let c = self.bearer(authorization)?;
+        // The address the notice goes to, before it may be gone.
+        let contact = self.contact(&c.sub);
         self.store.unlink(&c.sub, provider).map_err(|e| match e {
             StoreError::LastIdentity(_) | StoreError::NotLinked(_) => {
                 err(409, "conflict", e.to_string())
@@ -1262,6 +1413,18 @@ impl AuthService {
             e => err(500, "server_error", e.to_string()),
         })?;
         tracing::info!(account = %c.sub, %provider, "provider unlinked");
+        if provider == Provider::Password
+            && let Err(e) = self.email.delete_password(&c.sub)
+        {
+            tracing::warn!(error = %e, "deleting the password");
+        }
+        if let Some((to, lang)) = contact {
+            self.queue_mail(crate::templates::changed(
+                lang,
+                &to,
+                crate::templates::Change::Unlinked(provider),
+            ));
+        }
         let a = self
             .store
             .account(&c.sub)
@@ -1312,6 +1475,7 @@ impl AuthService {
                 "sign in again to delete the account",
             ));
         }
+        let contact = self.contact(&c.sub);
         for h in self.hooks.read().unwrap_or_else(|e| e.into_inner()).iter() {
             h.delete(&c.sub);
         }
@@ -1319,6 +1483,9 @@ impl AuthService {
             .delete_account(&c.sub)
             .map_err(|e| err(500, "server_error", e.to_string()))?;
         tracing::info!(account = %c.sub, "account deleted");
+        if let Some((to, lang)) = contact {
+            self.queue_mail(crate::templates::deleted(lang, &to));
+        }
         Ok(())
     }
 }

@@ -76,6 +76,51 @@ revoked = []
 per_minute = 30
 # The reverse proxy's address: then X-Forwarded-For names the client.
 trusted_proxy = "127.0.0.1"
+# E-mail accounts (spec 9.2 H5), per client address (defaults):
+# sign-ups per hour, sign-ins with a password per minute, reset requests
+# per hour. Over the limit: "slow down", nothing sent.
+# signup_per_hour = 5
+# signin_per_minute = 10
+# reset_per_hour = 5
+
+# The outgoing mail (spec 9.2 H4): confirmation and password-reset links,
+# security notices (no newsletters). With this section the sign-in pages
+# offer e-mail accounts (H5); without it only Google and Strava. The mails
+# go to the machine's own Postfix on the loopback interface (plain SMTP, no
+# login: nothing else reaches it), which signs or relays them; written to
+# an outbox first (PostgreSQL with storage.kind = "postgres") and retried.
+# Addresses are never logged in full.
+[mail]
+# "smtp" (default) or "dir" (development: each mail as a file in `dir`,
+# nothing sent).
+transport = "smtp"
+# The SMTP server, host:port (default "127.0.0.1:25").
+smtp = "127.0.0.1:25"
+# transport = "dir" only: the folder for the mails (default: none).
+# dir = "config/accounts/mail"
+# The sender, "Name <address>" (the deploy kit renders the machine's
+# mail_from; default "Open Cycling World <noreply@example.org>").
+from = "Open Cycling World <noreply@example.org>"
+# Mails to one address at most per hour / per day (defaults 3 / 10); more
+# are dropped without telling (no answer reveals whether an address has an
+# account).
+per_address_hour = 3
+per_address_day = 10
+# Hours a mail is retried (growing back-off from 1 minute up to 1 hour)
+# before it is given up (default 24).
+retry_hours = 24
+# Seconds between the mailer's looks at the outbox; it also wakes at once
+# for a new mail (default 5; 0 = no mailer, tests only).
+# poll_s = 5
+
+# The e-mail accounts' passwords: Argon2id (defaults: 64 MiB, 3 passes, one
+# lane, at most 4 hashings at once – at most 256 MiB for passwords). Raising
+# them re-hashes each password at its next sign-in.
+[password]
+# memory_kib = 65536
+# iterations = 3
+# parallelism = 1
+# max_parallel = 4
 
 # Google: Google Cloud Console → APIs & Services → Credentials → Create
 # credentials → OAuth client ID → "Web application". Authorized redirect

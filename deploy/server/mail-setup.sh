@@ -1,6 +1,6 @@
 #!/bin/sh
 # Outgoing mail on the OCW deploy server (spec 9.2 H4, 11.6;
-# deploy/server/README.md *Outgoing mail*): a send-only Postfix on the
+# deploy/server/README.md *Mail: sending and receiving*): a send-only Postfix on the
 # loopback interface – mail = "send": delivering itself with DKIM signing by
 # OpenDKIM; mail = "relay": through the From domain's own mail service
 # (SASL login, TLS required, sender rewritten, no DKIM milter here: the
@@ -22,6 +22,13 @@
 # installed as /etc/postfix/sasl_passwd (root 0600, postmap'd), then deleted
 # from the kit – never printed, never compared in `plan` (no root there).
 #
+# Receiving (OCW_MAIL_IMAP = on; step 6): the user OCW_MAIL_IMAP_USER, the
+# Maildir OCW_MAIL_DIR/inbox (0700), KIT/imap_password (apply; secret)
+# installed as /etc/ocw/mail/imap-password (root 0600, the fetcher's systemd
+# credential) and deleted from the kit, the timer ocw-mail-fetch.timer
+# enabled and one fetch run. OCW_MAIL_IMAP = off: a running timer is
+# disabled (the fetched mail is kept).
+#
 # What it never does: listen on anything but the loopback interface, relay
 # for others, receive mail from outside, copy the DKIM private key off the
 # machine or print it. The private key is made here (opendkim-genkey,
@@ -37,12 +44,14 @@ kit=$(cd "$kit" && pwd)
 domain=$OCW_MAIL_DOMAIN
 sel=$OCW_DKIM_SELECTOR
 mail=${OCW_MAIL:-send}
+imap=${OCW_MAIL_IMAP:-off}
 plan=0
 [ "$mode" = plan ] && plan=1
 case "$mode" in plan|apply) ;; *) echo "unknown mode $mode" >&2; exit 2 ;; esac
 if [ "$plan" = 0 ] && [ "$(id -u)" != 0 ]; then echo "mail-setup.sh apply must run as root (sudo)" >&2; exit 1; fi
 changed_postfix=0
 changed_dkim=0
+changed_imap=0
 
 say() { printf '%s\n' "$*"; }
 ok() { say "[ok]   $*"; }
@@ -80,6 +89,9 @@ while read -r path fmode owner group; do
   case "$path" in ''|'#'*) continue ;; esac
   src=$kit/files$path
   [ -f "$src" ] || { echo "kit: $src missing" >&2; exit 1; }
+  case "$path" in
+    /etc/sudoers.d/*) if [ "$plan" = 0 ] && ! visudo -cqf "$src"; then echo "kit: $path does not pass visudo" >&2; exit 1; fi ;;
+  esac
   if [ -r "$path" ] && cmp -s "$src" "$path" && [ "$(stat -c '%U:%G:0%a' "$path")" = "$owner:$group:$fmode" ]; then
     ok "$path"; continue
   fi
@@ -91,6 +103,7 @@ while read -r path fmode owner group; do
   case "$path" in
     /etc/opendkim.conf) changed_dkim=1 ;;
     /etc/mailname|/etc/postfix/*) changed_postfix=1 ;;
+    /etc/systemd/system/ocw-mail-fetch.*) changed_imap=1 ;;
   esac
 done <"$kit/files.list"
 
@@ -208,4 +221,55 @@ elif [ "$mail" = relay ]; then
   say "[plan] then: postfix check, opendkim stopped and disabled if it runs (the relay signs), postfix enabled and (re)started, a check that 25 listens on loopback only"
 else
   say "[plan] then: postfix check, opendkim and postfix enabled and (re)started, a check that 25 and 8891 listen on loopback only"
+fi
+
+# --- 6. Receiving: the IMAP mailbox fetched into a local Maildir -----------
+# Read-only on the IMAP server (the provider keeps the master copy); the
+# fetcher runs as its own user with the password as a systemd credential.
+if [ "$imap" = on ]; then
+  iu=$OCW_MAIL_IMAP_USER
+  md=$OCW_MAIL_DIR
+  pw=/etc/ocw/mail/imap-password
+  if id -u "$iu" >/dev/null 2>&1; then ok "user $iu"; else
+    todo "system user $iu (no login, no home)"
+    run useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$iu"
+  fi
+  if [ -d "$md/inbox" ] && [ "$(stat -c '%U:0%a' "$md" 2>/dev/null)" = "$iu:0750" ] \
+     && [ "$(stat -c '%U:0%a' "$md/inbox" 2>/dev/null)" = "$iu:0700" ]; then ok "$md (0750) and $md/inbox (0700) of $iu"; else
+    todo "$md ($iu 0750) with the Maildir $md/inbox (0700)"
+    if [ "$plan" = 0 ]; then
+      install -d -o "$iu" -g "$iu" -m 0750 "$md"
+      for sub in inbox inbox/tmp inbox/new inbox/cur; do install -d -o "$iu" -g "$iu" -m 0700 "$md/$sub"; done
+    fi
+  fi
+  if [ "$plan" = 1 ]; then
+    if [ -e "$pw" ]; then say "[check] the IMAP password in $pw (root 0600; compared when applied, never shown)"
+    else todo "the IMAP password into $pw (root 0600, the fetcher's credential; never shown)"; fi
+    say "[plan] then: systemctl daemon-reload, ocw-mail-fetch.timer enabled (every 5 minutes), one fetch now"
+  else
+    [ -s "$kit/imap_password" ] || { echo "mail-setup: the IMAP password is missing in the kit (run it through scripts/deploy-server.sh mail-setup)" >&2; exit 1; }
+    install -d -o root -g root -m 0755 /etc/ocw/mail
+    if [ -s "$pw" ] && cmp -s "$kit/imap_password" "$pw" && [ "$(stat -c '%U:0%a' "$pw")" = "root:0600" ]; then
+      ok "the IMAP password in $pw (root 0600)"
+    else
+      (umask 077; install -o root -g root -m 0600 "$kit/imap_password" "$pw")
+      say "[done] the IMAP password into $pw (root 0600)"
+      changed_imap=1
+    fi
+    rm -f "$kit/imap_password"
+    systemctl daemon-reload
+    systemctl enable --quiet ocw-mail-fetch.timer
+    if [ "$changed_imap" = 1 ] || ! systemctl is-active --quiet ocw-mail-fetch.timer; then
+      systemctl restart ocw-mail-fetch.timer; say "[done] ocw-mail-fetch.timer (re)started (every 5 minutes)"
+    else ok "ocw-mail-fetch.timer running"; fi
+    if systemctl start ocw-mail-fetch.service; then
+      ok "first fetch: $(journalctl -q --no-pager -u ocw-mail-fetch.service -n 1 -o cat 2>/dev/null | tail -n 1)"
+    else
+      say "[warn] the first fetch failed: $(journalctl -q --no-pager -u ocw-mail-fetch.service -n 3 -o cat 2>/dev/null | grep 'ocw-mail-fetch:' | tail -n 1)"
+      say "       (the timer tries again every 5 minutes; mail-inbox shows the last error)"
+    fi
+  fi
+elif systemctl is-enabled --quiet ocw-mail-fetch.timer 2>/dev/null; then
+  todo "ocw-mail-fetch.timer disabled (mail_imap = \"off\"; the fetched mail in ${OCW_MAIL_DIR:-DATA_ROOT/mail} is kept)"
+  run systemctl disable --now --quiet ocw-mail-fetch.timer
 fi
