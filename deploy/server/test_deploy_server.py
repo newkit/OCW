@@ -250,7 +250,14 @@ class RenderTests(Tmp):
     def test_caddyfile_sites(self):
         c = ds.caddyfile(self.deploy())
         self.assertIn("play.example.test {\n\treverse_proxy 127.0.0.1:8080", c)
-        self.assertIn("root * /srv/ocw/www/art/files", c)
+        self.assertIn("root * /srv/ocw/www/art/site", c)
+        self.assertNotIn("www/art/files", c)  # the art files moved to files_domain /art/ (2026-11-30)
+        # The art site loads media only from itself and the files domain (no third parties).
+        csp = [l for l in c.splitlines() if "Content-Security-Policy" in l][0]
+        self.assertIn("default-src 'self'", csp)
+        self.assertEqual(sorted(set(re.findall(r"https://[^ ;\"]+", csp))), ["https://files.example.test"])
+        self.assertIn("\t@artfiles {\n\t\tpath /art/*", c)
+        self.assertIn("@artmoving path /art/MANIFEST.tsv /art/videos/ocw-build-diary.mp4", c)
         self.assertIn("root * /srv/ocw/www/files", c)
         self.assertIn("file_server browse", c)
         self.assertIn("email admin@example.test", c)
@@ -339,23 +346,45 @@ class SumsTests(Tmp):
         self.assertEqual(ds.local_verify(files, {"x": sha(b"x"), "y": sha(b"y")}, "t"), ["y"])
         self.assertEqual(ds.local_verify({"x": files["x"]}, {"x": sha(b"other")}, "t"), ["x"])
 
-    def test_art_lists(self):
-        h = self.tmp / "build-history"
-        (h / "diary").mkdir(parents=True)
-        (h / "ocw-build-history-2026-11-11.zip").write_bytes(b"z")
-        (h / "diary" / "ocw-diary-day-01-2026-11-11.mp4").write_bytes(b"v")
-        (h / "SHA256SUMS").write_text(ocw_site.format_sums({
-            "ocw-build-history-2026-11-11.zip": sha(b"z"), "ocw-diary-day-01-2026-11-11.mp4": sha(b"v"),
-            "ocw-build-diary.mp4": sha(b"d")}))
-        files, sums, missing = ds.art_files(h)
-        self.assertEqual(files["ocw-diary-day-01-2026-11-11.mp4"], str(h / "diary" / "ocw-diary-day-01-2026-11-11.mp4"))
-        self.assertEqual(missing, ["ocw-build-diary.mp4"])
-        lfs = ds.parse_lfs_ls("%s * build-history/2026-11-11/a.jpg\n%s - build-history/2026-11-11/notes.md\n"
-                              "%s * other/b.png\n" % ("1" * 64, "2" * 64, "3" * 64))
-        self.assertEqual(lfs, {"2026-11-11/a.jpg": "1" * 64})
-        p = self.tmp / "ptr.jpg"
-        p.write_text("version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 3\n")
-        self.assertTrue(ds.is_lfs_pointer(p))
+    def test_art_plan_is_checked(self):
+        p = self.tmp / "plan.json"
+        good = {"areas": {"media": {"2026-11-11/a.jpg": {"path": "/x", "sha256": "1" * 64, "size": 1}}}}
+        p.write_text(json.dumps(good))
+        self.assertEqual(ds.art_plan(p)["areas"]["media"]["2026-11-11/a.jpg"]["sha256"], "1" * 64)
+        for bad in ({"areas": {"secret": {}}},
+                    {"areas": {"media": {"../etc/passwd": {"path": "/x", "sha256": "1" * 64}}}},
+                    {"areas": {"days": {"a.zip": {"path": "/x", "sha256": "nothex"}}}}):
+            p.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                ds.art_plan(p)
+        with self.assertRaises(ds.ConfigError):
+            ds.art_plan(self.tmp / "missing.json")
+
+    def test_art_index(self):
+        top = self.tmp / "art"
+        media = {"2026-11-11/a.jpg": b"a", "2026-11-11/b+c.mp4": b"bb", "2026-11-12/c.png": b"c"}
+        sums = {}
+        for n, b in media.items():
+            (top / "media" / n).parent.mkdir(parents=True, exist_ok=True)
+            (top / "media" / n).write_bytes(b)
+            sums[n] = sha(b)
+        (top / "media" / "SHA256SUMS").write_text(ocw_site.format_sums(sums))
+        (top / "days").mkdir()
+        (top / "days" / "ocw-build-history-2026-11-11.zip").write_bytes(b"zip")
+        (top / "days" / "SHA256SUMS").write_text(ocw_site.format_sums({"ocw-build-history-2026-11-11.zip": sha(b"zip"),
+                                                                       "gone.zip": sha(b"x")}))
+        res = ocw_site.art_index(top)
+        self.assertEqual(res, {"days": (1, 3), "media": (3, 4)})
+        day = ocw_site.parse_sums((top / "media/2026-11-11/SHA256SUMS").read_text())
+        self.assertEqual(day, {"a.jpg": sha(b"a"), "b+c.mp4": sha(b"bb")})
+        page = (top / "media/2026-11-11/index.html").read_text()
+        self.assertIn('href="b%2Bc.mp4">b+c.mp4</a>', page)
+        self.assertNotIn("<script", page)
+        self.assertIn('href="2026-11-12/"', (top / "media/index.html").read_text())
+        days = (top / "days/index.html").read_text()
+        self.assertIn("ocw-build-history-2026-11-11.zip", days)
+        self.assertNotIn("gone.zip", days)  # only files that are there
+        self.assertIn('href="media/"', (top / "index.html").read_text())
 
     def test_release_and_world_names(self):
         self.assertEqual(ds.release_version(["OpenCyclingWorld-0.2.7-f99daa2a-web.zip",
@@ -632,26 +661,55 @@ class TransferTests(Tmp):
         self.assert_port()
 
     def test_art_sync(self):
+        """OCW-ART's publish plan: each area to www/files/art/AREA (checked
+        there, SHA256SUMS, an index), MANIFEST.tsv, the site to www/art/site."""
         art = self.tmp / "OCW-ART"
         h = art / "build-history"
-        self.make_set(h, {"ocw-build-history-2026-11-11.zip": b"zip"})
+        (h / "2026-11-11").mkdir(parents=True)
         (h / "diary").mkdir()
-        (h / "diary/ocw-build-diary.mp4").write_bytes(b"mp4")
-        sums = ocw_site.parse_sums((h / "SHA256SUMS").read_text())
-        sums["ocw-build-diary.mp4"] = sha(b"mp4")
-        (h / "SHA256SUMS").write_text(ocw_site.format_sums(sums))
-        site = h / ".work/gallery/site"
-        site.mkdir(parents=True)
+        items = {"days": {"ocw-build-history-2026-11-11.zip": (h / "ocw-build-history-2026-11-11.zip", b"zip")},
+                 "videos": {"ocw-build-diary.mp4": (h / "diary/ocw-build-diary.mp4", b"mp4")},
+                 "media": {"2026-11-11/090000-a.png": (h / "2026-11-11/090000-a.png", b"png")}}
+        areas = {}
+        for area, files in items.items():
+            areas[area] = {}
+            for n, (p, b) in files.items():
+                p.write_bytes(b)
+                areas[area][n] = {"path": str(p), "size": len(b), "sha256": sha(b), "source": "local"}
+        site = self.tmp / "site"
+        (site / "days").mkdir(parents=True)
         (site / "index.html").write_text("<html></html>")
-        a = argparse.Namespace(art=str(art), no_pictures=True, no_site=False, dry_run=False)
+        (h / "MANIFEST.tsv").write_text("file\tsize\tsha256\tsource\turl\n")
+        plan = h / ".work/server/publish.json"
+        plan.parent.mkdir(parents=True)
+        plan.write_text(json.dumps({"areas": areas, "site": str(site), "files_base_url": "https://f/art/"}))
+        a = argparse.Namespace(art=str(art), plan=None, files=False, site=False, no_site=False, dry_run=False)
         self.assertEqual(self.quiet(ds.cmd_art_sync, self.d, a), 0, self.out)
-        files = self.root / "www/art/files"
-        self.assertEqual((files / "ocw-build-diary.mp4").read_bytes(), b"mp4")
-        self.assertEqual(ocw_site.parse_sums((files / "SHA256SUMS").read_text()), sums)
+        top = self.root / "www/files/art"
+        self.assertEqual((top / "videos/ocw-build-diary.mp4").read_bytes(), b"mp4")
+        self.assertEqual((top / "media/2026-11-11/090000-a.png").read_bytes(), b"png")
+        self.assertEqual(ocw_site.parse_sums((top / "media/SHA256SUMS").read_text()),
+                         {"2026-11-11/090000-a.png": sha(b"png")})
+        self.assertTrue((top / "media/2026-11-11/SHA256SUMS").is_file())
+        self.assertTrue((top / "days/index.html").is_file())
+        self.assertTrue((top / "MANIFEST.tsv").is_file())
         self.assertTrue((self.root / "www/art/site/index.html").is_file())
-        self.assertTrue(json.loads((self.root / "state/syncs/art.json").read_text())["ok"])
+        self.assertFalse((self.root / "www/art/files").exists())
+        st = json.loads((self.root / "state/syncs/art.json").read_text())
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["files"], {"days": 1, "videos": 1, "media": 1})
         # Again: nothing to send, still verified (the cache), still ok.
         self.assertEqual(self.quiet(ds.cmd_art_sync, self.d, a), 0, self.out)
+        # --site: only the site; a file changed here is not sent.
+        (site / "new.html").write_text("x")
+        (h / "diary/ocw-build-diary.mp4").write_bytes(b"other")
+        a.site = True
+        self.assertEqual(self.quiet(ds.cmd_art_sync, self.d, a), 0, self.out)
+        self.assertTrue((self.root / "www/art/site/new.html").is_file())
+        self.assertEqual((top / "videos/ocw-build-diary.mp4").read_bytes(), b"mp4")
+        # --files with a file that no longer matches the plan: not sent, the run fails.
+        a.site, a.files = False, True
+        self.assertEqual(self.quiet(ds.cmd_art_sync, self.d, a), 1, self.out)
         self.assert_port()
 
     def test_deploy_and_rollback(self):

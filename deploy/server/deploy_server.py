@@ -45,10 +45,14 @@ tested on the deploy server – binaries come from a build machine.
                                   the DNS challenge's certificate (acme_challenge
                                   = "dns-netcup"): staging test, then the real one
   the files
-    art-sync MACHINE [--art DIR] [--no-pictures] [--no-site] [--dry-run]
-                                  OCW-ART's videos and day zips (checked
-                                  against its SHA256SUMS on both sides), the
-                                  gallery and the pictures in its Git LFS
+    art-sync MACHINE [--art DIR] [--plan FILE] [--files|--site] [--dry-run]
+                                  the OCW Build Diary from OCW-ART's publish
+                                  plan: day zips, videos, gallery zips and
+                                  every published picture and video to
+                                  files_domain /art/{days,videos,gallery,
+                                  media}/ (checked on both sides, a
+                                  SHA256SUMS and an index per folder,
+                                  MANIFEST.tsv), the site to art_domain
     publish-release MACHINE DIR [--version X.Y.Z] [--no-latest]
     publish-worlds MACHINE DIR [--set NAME] [--no-latest]
                                   a release folder / a world set with its
@@ -365,34 +369,26 @@ def caddyfile(d: Deploy) -> str:
     # and the voice WebSocket it passes on to LiveKit – one TLS port for both.
     out += ["# Game server: join info, status page, voice signalling (wss://)."]
     out += site(d.game_domain) + ["\treverse_proxy 127.0.0.1:8080", log("game") + "}", ""]
+    port = "" if d.https_port == 443 else ":%d" % d.https_port
     if d.art_domain:
-        out += ["# The OCW Build Diary: the gallery, the full videos and day zips, the pictures.",
+        # The site loads its full-size pictures, videos and zips from
+        # files_domain /art/ (OCW-ART ART-PROJECT 6.4); nothing else from
+        # outside: no tracking, no third-party fonts or scripts.
+        files_origin = ("https://%s%s" % (d.files_domain, port)) if d.files_domain else ""
+        out += ["# The OCW Build Diary's site (pages, thumbnails, web copies); its files are on",
+                "# files_domain /art/ (day zips, videos, gallery zips, every picture and video).",
                 *site(d.art_domain),
                 "\tencode zstd gzip",
                 "\theader {", "\t\tX-Content-Type-Options nosniff", "\t\tReferrer-Policy strict-origin-when-cross-origin",
+                "\t\tContent-Security-Policy \"default-src 'self'; img-src 'self' %s; media-src 'self' %s; "
+                "frame-ancestors 'none'; base-uri 'self'; form-action 'none'\"" % (files_origin, files_origin),
                 "\t}",
-                "\t# Videos and zips: byte ranges (seeking, resumed downloads) by file_server itself.",
-                "\thandle_path /files/* {",
-                "\t\troot * %s/www/art/files" % root,
-                "\t\t@moving path /SHA256SUMS /ocw-build-diary.mp4",
-                "\t\theader @moving Cache-Control \"public, max-age=300, must-revalidate\"",
-                "\t\t@daily not path /SHA256SUMS /ocw-build-diary.mp4",
-                "\t\theader @daily Cache-Control \"public, max-age=86400\"",
-                "\t\tfile_server browse",
-                "\t}",
-                "\thandle_path /pictures/* {",
-                "\t\troot * %s/www/art/pictures" % root,
-                "\t\theader Cache-Control \"public, max-age=604800\"",
-                "\t\tfile_server browse",
-                "\t}",
-                "\thandle {",
-                "\t\troot * %s/www/art/site" % root,
-                "\t\t@pages path / *.html",
-                "\t\theader @pages Cache-Control \"public, max-age=300\"",
-                "\t\t@media not path / *.html",
-                "\t\theader @media Cache-Control \"public, max-age=86400\"",
-                "\t\tfile_server",
-                "\t}",
+                "\troot * %s/www/art/site" % root,
+                "\t@pages path / *.html */",
+                "\theader @pages Cache-Control \"public, max-age=300\"",
+                "\t@media not path / *.html */",
+                "\theader @media Cache-Control \"public, max-age=86400\"",
+                "\tfile_server",
                 log("art") + "}", ""]
     if d.files_domain:
         out += ["# Downloads: releases/vX.Y.Z/ and worlds/SET/ (versioned, long cache), the",
@@ -405,6 +401,14 @@ def caddyfile(d: Deploy) -> str:
                 "\t@versioned {", "\t\tpath /releases/* /worlds/*",
                 "\t\tnot path */latest.json */index.json */SHA256SUMS", "\t}",
                 "\theader @versioned Cache-Control \"public, max-age=86400\"",
+                "\t# The art project's files (OCW-ART): a day; the indexes, MANIFEST.tsv and the",
+                "\t# growing diary video 5 minutes, revalidated.",
+                "\t@artfiles {", "\t\tpath /art/*",
+                "\t\tnot path_regexp ^/art/(.*/)?(index\\.html|SHA256SUMS)?$",
+                "\t\tnot path /art/MANIFEST.tsv /art/videos/ocw-build-diary.mp4", "\t}",
+                "\theader @artfiles Cache-Control \"public, max-age=86400\"",
+                "\t@artmoving path /art/MANIFEST.tsv /art/videos/ocw-build-diary.mp4",
+                "\theader @artmoving Cache-Control \"public, max-age=300, must-revalidate\"",
                 "\t@json path *.json",
                 "\theader @json Access-Control-Allow-Origin \"*\"",
                 "\theader X-Content-Type-Options nosniff",
@@ -1537,6 +1541,10 @@ def _mail_dns_verify(zone: str, wanted: list, wait: int) -> int:
 
 # ---- OCW-ART
 
+ART_AREAS = ("days", "videos", "gallery", "media")
+ART_FILES = "www/files/art"  # on files_domain: /art/AREA/… (OCW-ART ART-PROJECT 6.4)
+ART_SITE = "www/art/site"  # on art_domain: the standalone site
+
 
 def art_dir(a) -> Path:
     if a.art:
@@ -1547,82 +1555,65 @@ def art_dir(a) -> Path:
     return dashboard.main_checkout(REPO).parent / "OCW-ART"
 
 
-MEDIA = (".jpg", ".jpeg", ".png", ".webp", ".mp4", ".webm", ".mkv")
-
-
-def lfs_pictures(art: Path) -> dict:
-    """The day folders' media committed to OCW-ART's Git LFS – exactly what
-    is already public (withheld files never reach LFS): relative name under
-    build-history → sha256 (the LFS oid is the content's SHA-256)."""
-    r = subprocess.run(["git", "-C", str(art), "lfs", "ls-files", "-l"], capture_output=True, text=True)
-    return parse_lfs_ls(r.stdout)
-
-
-def parse_lfs_ls(text: str) -> dict:
-    """`git lfs ls-files -l` → {name under build-history: sha256} (media only)."""
-    out = {}
-    for line in text.splitlines():
-        m = re.match(r"^([0-9a-f]{64}) [*-] build-history/(.+)$", line)
-        if m and m.group(2).lower().endswith(MEDIA) and ocw_site.safe_name(m.group(2)):
-            out[m.group(2)] = m.group(1)
-    return out
-
-
-def is_lfs_pointer(p: Path) -> bool:
+def art_plan(path: Path) -> dict:
+    """OCW-ART's publish plan (build-history/.work/server/publish.json, written
+    by `diary.py publish` / `diary.py stage`): per area {name: {path, size,
+    sha256, source}} and the built site. Names are checked like every set."""
     try:
-        if p.stat().st_size > 1024:
-            return False
-        return p.read_bytes().startswith(b"version https://git-lfs")
-    except OSError:
-        return True
-
-
-def art_files(hist: Path) -> tuple:
-    """(files, sums, missing): the zips and videos of build-history/SHA256SUMS
-    and where they are here (zips in build-history/, videos in diary/)."""
-    sums = ocw_site.parse_sums((hist / "SHA256SUMS").read_text(encoding="utf-8"))
-    files, missing = {}, []
-    for n in sums:
-        for cand in (hist / n, hist / "diary" / n):
-            if cand.is_file():
-                files[n] = str(cand)
-                break
-        else:
-            missing.append(n)
-    return files, sums, missing
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ConfigError("no publish plan %s (%s): run `make publish` or `./diary.py stage` in OCW-ART first"
+                          % (path, type(e).__name__)) from None
+    areas = plan.get("areas") or {}
+    for area, files in areas.items():
+        if area not in ART_AREAS:
+            raise ValueError("publish plan: unknown area %r" % area)
+        for name, e in files.items():
+            if not ocw_site.safe_name(name) or not re.fullmatch(r"[0-9a-f]{64}", str(e.get("sha256", ""))):
+                raise ValueError("publish plan: bad entry in %s" % area)
+    return plan
 
 
 def cmd_art_sync(d: Deploy, a) -> int:
+    """The art project's files to files_domain /art/ and its site to
+    art_domain (OCW-ART's publish plan); --files / --site: only that part."""
     usable(d)
-    if not d.art_domain:
-        print("%s has no art_domain: no art site" % d.name, file=sys.stderr)
+    if not d.art_domain or not d.files_domain:
+        print("%s needs art_domain and files_domain for the art project" % d.name, file=sys.stderr)
         return 2
     art = art_dir(a)
-    hist = art / "build-history"
-    files, sums, missing = art_files(hist)
-    ok = True
-    if missing:
-        print("art: %d file(s) of SHA256SUMS not here, skipped: %s" % (len(missing), " ".join(missing[:8])))
-    ok &= push_set(d, files, sums, "www/art/files", "art files", dry=a.dry_run)
-    if not a.no_site:
-        site_dir = hist / ".work" / "gallery" / "site"
+    plan = art_plan(Path(a.plan) if a.plan else art / "build-history" / ".work" / "server" / "publish.json")
+    do_files = not a.site or a.files
+    do_site = (not a.files or a.site) and not a.no_site
+    ok, counts = True, {}
+    if do_files:
+        for area in ART_AREAS:
+            entries = (plan.get("areas") or {}).get(area) or {}
+            if not entries:
+                continue
+            files = {n: e["path"] for n, e in entries.items()}
+            sums = {n: e["sha256"] for n, e in entries.items()}
+            counts[area] = len(files)
+            print("art %s: %d file(s), %.2f GB" % (area, len(files), sum(e.get("size", 0) for e in entries.values()) / 1e9))
+            ok &= push_set(d, files, sums, "%s/%s" % (ART_FILES, area), "art " + area, dry=a.dry_run)
+        manifest = art / "build-history" / "MANIFEST.tsv"
+        if not a.dry_run:
+            if manifest.is_file():
+                put_text(d, "%s/MANIFEST.tsv" % ART_FILES, manifest.read_text(encoding="utf-8"))
+            r = site(d, "art-index", "%s/%s" % (d.data_root, ART_FILES), plan.get("files_base_url", ""),
+                     check=False)
+            ok &= r.returncode == 0
+    if do_site:
+        site_dir = Path(plan.get("site") or art / "build-history" / ".work" / "gallery" / "site")
         if (site_dir / "index.html").is_file():
-            rc = rsync(d, [str(site_dir) + "/"], "www/art/site", ["--delete"], dry=a.dry_run)
-            print("art: gallery %s" % ("synced" if rc == 0 else "FAILED (exit %d)" % rc))
+            ssh(d, "mkdir -p %s" % shlex.quote("%s/%s" % (d.data_root, ART_SITE)))
+            rc = rsync(d, [str(site_dir) + "/"], ART_SITE, ["--delete"], dry=a.dry_run)
+            print("art: site %s" % ("synced" if rc == 0 else "FAILED (exit %d)" % rc))
             ok &= rc == 0
         else:
-            print("art: no built gallery (%s/index.html): skipped" % site_dir)
-    npics = 0
-    if not a.no_pictures:
-        pics = lfs_pictures(art)
-        pfiles = {n: str(hist / n) for n in pics if (hist / n).is_file() and not is_lfs_pointer(hist / n)}
-        npics = len(pfiles)
-        print("art: %d LFS picture(s)/video(s), %d here" % (len(pics), npics))
-        if pfiles:
-            ok &= push_set(d, pfiles, pics, "www/art/pictures", "art pictures", dry=a.dry_run,
-                           sums_name="SHA256SUMS")
+            print("art: no built site (%s/index.html): skipped" % site_dir)
     if not a.dry_run:
-        site(d, "record-sync", d.data_root, "art", json.dumps({"files": len(files), "pictures": npics, "ok": bool(ok)}),
+        site(d, "record-sync", d.data_root, "art", json.dumps({"files": counts, "site": do_site, "ok": bool(ok)}),
              check=False)
     return 0 if ok else 1
 
@@ -1798,9 +1789,11 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--staging", action="store_true", help="Let's Encrypt's staging CA, nothing installed")
             p.add_argument("--status", action="store_true", help="only show the certificate's state")
         if name == "art-sync":
-            p.add_argument("--art")
-            p.add_argument("--no-pictures", action="store_true")
-            p.add_argument("--no-site", action="store_true")
+            p.add_argument("--art", help="the OCW-ART checkout (default: next to the main checkout)")
+            p.add_argument("--plan", help="its publish plan (default: ART/build-history/.work/server/publish.json)")
+            p.add_argument("--files", action="store_true", help="only the files (files_domain /art/)")
+            p.add_argument("--site", action="store_true", help="only the site (art_domain)")
+            p.add_argument("--no-site", action="store_true", help="the same as --files")
             p.add_argument("--dry-run", action="store_true")
         if name == "publish-release":
             p.add_argument("--version")

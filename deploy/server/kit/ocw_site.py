@@ -30,6 +30,10 @@ coordinator, so both sides check files the same way. Standard library only
     ocw_site.py record-sync ROOT KIND JSON   state/syncs/KIND.json (status)
     ocw_site.py latest ROOT AREA             write files/AREA/latest.json and
           index.json from the versioned folders there (releases, worlds)
+    ocw_site.py art-index TOP [BASE_URL]     the art project's folders under
+          TOP (www/files/art): a plain index.html per folder from its
+          SHA256SUMS (name, size, SHA-256), media/DAY/SHA256SUMS split from
+          media/SHA256SUMS, and TOP/index.html
 
 Environment: OCW_SITE_SYSTEMCTL (default "sudo -n /usr/bin/systemctl"; the
 tests use a stub), OCW_SITE_JOIN_URL (default http://127.0.0.1:8080/join.json),
@@ -452,6 +456,93 @@ def write_latest(root: Path, area: str, base_url: str = "") -> dict:
     return index
 
 
+ART_AREAS = (("days", "Day zips: every screenshot, video, sound, log and the journal of a build day (text masked); "
+                      "index.md describes the test-output files"),
+             ("videos", "The day videos and the whole diary video (ocw-build-diary.mp4)"),
+             ("gallery", "The gallery's zips: thumbnails and web copies of a day"),
+             ("media", "Every published picture, video and sound, one folder per day"))
+
+
+def _esc(s: str) -> str:
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def _human(n: int) -> str:
+    for f, u in ((1e9, "GB"), (1e6, "MB"), (1e3, "kB")):
+        if n >= f:
+            return "%.1f %s" % (n / f, u)
+    return "%d B" % n
+
+
+def _page(title: str, intro: str, rows: list, up: bool = True) -> str:
+    """A plain listing page: no script, no external resources."""
+    from urllib.parse import quote
+    body = "".join('<tr><td><a href="%s">%s</a></td><td class="n">%s</td><td><code>%s</code></td></tr>'
+                   % (quote(href), _esc(label), _esc(size), _esc(h)) for href, label, size, h in rows)
+    return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>%s</title>"
+            "<style>body{font:15px/1.45 system-ui,sans-serif;margin:16px;max-width:1100px}"
+            "table{border-collapse:collapse;width:100%%}td{padding:3px 8px;border-top:1px solid #ddd;"
+            "overflow-wrap:anywhere}td.n{text-align:right;white-space:nowrap}code{font-size:11px;color:#666}"
+            "@media(prefers-color-scheme:dark){body{background:#15121d;color:#ece8f4}a{color:#ff5c9d}"
+            "td{border-color:#3a3150}code{color:#a99fbd}}</style></head><body><h1>%s</h1><p>%s</p>%s"
+            "<table>%s</table></body></html>\n"
+            % (_esc(title), _esc(title), intro, '<p><a href="../">↑ up</a></p>' if up else "", body))
+
+
+def _write(p: Path, text: str):
+    tmp = p.with_name("." + p.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def art_index(top: Path, base_url: str = "") -> dict:
+    """index.html per art folder from its SHA256SUMS; media/DAY/SHA256SUMS
+    split from media/SHA256SUMS (only files that are there). Returns
+    {area: (files, bytes)}."""
+    out = {}
+    for area, what in ART_AREAS:
+        d = top / area
+        sp = d / "SHA256SUMS"
+        if not sp.is_file():
+            continue
+        sums = parse_sums(sp.read_text(encoding="utf-8"))
+        have = {n: h for n, h in sums.items() if (d / n).is_file()}
+        total = sum((d / n).stat().st_size for n in have)
+        out[area] = (len(have), total)
+        if area == "media":
+            days: dict = {}
+            for n, h in have.items():
+                day, _, name = n.partition("/")
+                if name and "/" not in name:
+                    days.setdefault(day, {})[name] = h
+            rows = []
+            for day in sorted(days, reverse=True):
+                files = days[day]
+                _write(d / day / "SHA256SUMS", format_sums(files))
+                size = sum((d / day / n).stat().st_size for n in files)
+                _write(d / day / "index.html", _page(
+                    "OCW Build Diary – %s" % day, "%d pictures, videos and sounds of %s (%s); checksums: "
+                    '<a href="SHA256SUMS">SHA256SUMS</a>.' % (len(files), _esc(day), _human(size)),
+                    [(n, n, _human((d / day / n).stat().st_size), files[n]) for n in sorted(files)]))
+                rows.append((day + "/", day, "%d files · %s" % (len(files), _human(size)), ""))
+            _write(d / "index.html", _page("OCW Build Diary – media", _esc(what) + '. All checksums: '
+                                           '<a href="SHA256SUMS">SHA256SUMS</a>.', rows))
+        else:
+            _write(d / "index.html", _page("OCW Build Diary – %s" % area, _esc(what) + '. Checksums: '
+                                           '<a href="SHA256SUMS">SHA256SUMS</a>.',
+                                           [(n, n, _human((d / n).stat().st_size), have[n]) for n in sorted(have)]))
+    rows = [(a + "/", a, "%d files · %s" % out[a], "") for a, _ in ART_AREAS if a in out]
+    if (top / "MANIFEST.tsv").is_file():
+        rows.append(("MANIFEST.tsv", "MANIFEST.tsv", _human((top / "MANIFEST.tsv").stat().st_size),
+                     "every file: size, SHA-256, source, URL"))
+    _write(top / "index.html", _page(
+        "OCW Build Diary – files", "The files of the OCW Build Diary, the art project of Open Cycling World: "
+        + "; ".join("<b>%s/</b> %s" % (a, _esc(w)) for a, w in ART_AREAS) + ". Map and world renders contain "
+        "OpenStreetMap-derived data: © OpenStreetMap contributors (ODbL).", rows, up=False))
+    return out
+
+
 def record_sync(root: Path, kind: str, info: dict):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", kind):
         raise ValueError("bad sync kind")
@@ -499,6 +590,10 @@ def main(argv=None) -> int:
         return set_session(Path(rest[0]), rest[1:])
     if cmd == "record-sync":
         record_sync(Path(rest[0]), rest[1], json.loads(rest[2]))
+        return 0
+    if cmd == "art-index":
+        res = art_index(Path(rest[0]), rest[1] if len(rest) > 1 else "")
+        print("art index: " + ", ".join("%s %d" % (a, n) for a, (n, _) in res.items()))
         return 0
     if cmd == "latest":
         idx = write_latest(Path(rest[0]), rest[1], rest[2] if len(rest) > 2 else "")

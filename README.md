@@ -12,11 +12,12 @@ A cross-platform indoor cycling simulation in Rust: real bicycle hardware, real
 routes from OpenStreetMap, rendered locally with Bevy, with server-authoritative
 multiplayer.
 
-**📽 How it is built: the [OCW Build Diary](https://github.com/newkit/OCW-ART)** – OCW is
+**📽 How it is built: the [OCW Build Diary](https://ocw-art.newk.it:44433/)** – OCW is
 built by a human and a crowd of AI agents, and its art project keeps every screenshot,
 video, log and commit of the way. Each build day becomes a short video:
-[▶ watch the whole diary](https://github.com/newkit/OCW-ART/releases/download/build-history/ocw-build-diary.mp4) ·
-[day galleries](https://newkit.github.io/OCW-ART/) ·
+[the diary's site](https://ocw-art.newk.it:44433/) ·
+[▶ watch the whole diary](https://ocw-files.newk.it:44433/art/videos/ocw-build-diary.mp4) ·
+[all files](https://ocw-files.newk.it:44433/art/) ·
 [repository](https://github.com/newkit/OCW-ART).
 
 <p align="center">
@@ -4648,7 +4649,7 @@ many slots, is set in the [build dashboard](#build-dashboard).
 | Screenshots, videos, scenes, multiplayer and browser tests | [`make test-*`, `drive.sh`, `scripts/render-scenes.sh`](#test-and-media-harness) | `test-output/` with its `index.md` |
 | Release builds | [`scripts/build-appimage.sh`, `build-macos-app.sh`, `prepare-world-release.sh`, `make release-*`](#releases) | `target/…`, GitHub Releases |
 | World packages | [`scripts/fetch-pilot.sh`, `scripts/build-<region>.sh`](#world-builds) | `data/` on the build machine |
-| The art project (OCW Build Diary) | its own repository, [newkit/OCW-ART](https://github.com/newkit/OCW-ART) (a checkout next to this one) | OCW-ART's `build-history/` and its release `build-history` |
+| The art project (OCW Build Diary) | its own repository, [newkit/OCW-ART](https://github.com/newkit/OCW-ART) (a checkout next to this one) | OCW-ART's `build-history/`; published on the deploy server: [the site](https://ocw-art.newk.it:44433/), [the files](https://ocw-files.newk.it:44433/art/) |
 
 **Where the configuration and the results live** (all git-ignored; in a git
 worktree the tools read the main checkout's `config/` and write the main
@@ -5374,10 +5375,13 @@ All test runs execute on the build machines (`scripts/remote.sh MACHINE run
 
 Release builds are published as GitHub Releases (each release's notes are its
 build notes); screenshots and videos from development
-are not in the repository: the art project stores them as one zip per day on
-the release [`build-history` of OCW-ART](https://github.com/newkit/OCW-ART/releases/tag/build-history)
-(days 1–4 also still on this repository's release `build-history`, which keeps
-the images of this README); new test runs land in the git-ignored
+are not in the repository: the art project publishes them on the deploy
+server (spec 11.6) – one zip per day, every picture and video and the day
+videos on [ocw-files.newk.it/art/](https://ocw-files.newk.it:44433/art/), its site on
+[ocw-art.newk.it](https://ocw-art.newk.it:44433/) (until 2026-11-30 on the release
+[`build-history` of OCW-ART](https://github.com/newkit/OCW-ART/releases/tag/build-history),
+which keeps its copies; days 1–4 also still on this repository's release
+`build-history`, which keeps the images of this README); new test runs land in the git-ignored
 `test-output/`. The archive, its hourly collector (a systemd user timer,
 `make install-timer` in OCW-ART) and the masking rules are described in
 OCW-ART's `ART-PROJECT.md`. The collector still writes its status to

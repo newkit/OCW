@@ -1,8 +1,9 @@
 # The deploy server (self-hosted, Debian 13)
 
 A machine of its own for what the public sees (spec 11.6): the **game server**
-(`ocw-server` as a systemd service with its voice server, spec 11.5), the **art site** (the OCW-ART gallery with the full videos, day
-zips and pictures) and the **downloads** (app releases and world packages).
+(`ocw-server` as a systemd service with its voice server, spec 11.5), the **art site** (the OCW Build Diary's own site; its full videos, day
+zips and pictures are downloads under `/art/`) and the **downloads** (app
+releases, world packages, the art project's files).
 It is a new kind of machine in `config/machines.toml`: the role **`deploy`**.
 
 **Nothing is built or tested there.** `scripts/remote.sh` refuses `run` and
@@ -169,7 +170,7 @@ CloudDNS in the CCP makes the REST key enough.
 | `livekit-keys MACHINE` | With `voice = "livekit"`: fixed LiveKit keys made on the server into `/etc/ocw/secrets.env` (never shown); restart `livekit` and `ocw-server` afterwards. |
 | `session MACHINE` | The entry's `world`, `server_args`, `route` and `public_host` into the server's `config/server.env` (the bootstrap writes it only once), then a restart that waits for `/join.json`. |
 | `certs MACHINE [--staging\|--status]` | With `acme_challenge = "dns-netcup"`: the certificate for all the machine's names by the DNS challenge (`ocw-acme`): `--staging` against Let's Encrypt's staging CA (a test, nothing installed), else the real one, installed for Caddy, which starts then; `--status` its state. |
-| `art-sync MACHINE [--art DIR] [--no-pictures] [--no-site] [--dry-run]` | From OCW-ART (`../OCW-ART`, `OCW_ART_DIR`): every zip and video of `build-history/SHA256SUMS` to `www/art/files/`, the built gallery (`build-history/.work/gallery/site/`, `--delete`) to `www/art/site/`, and the day folders' pictures and videos **that are in OCW-ART's Git LFS** (so only what is already public – withheld files never reach LFS; the LFS oid is their SHA-256) to `www/art/pictures/`. |
+| `art-sync MACHINE [--art DIR] [--plan FILE] [--files\|--site] [--dry-run]` | From OCW-ART (`../OCW-ART`, `OCW_ART_DIR`) its publish plan (`build-history/.work/server/publish.json`, written by `diary.py publish` / `stage`: per folder each file's local path, size and SHA-256 – only privacy-checked days, never a withheld file): `days/`, `videos/`, `gallery/` and `media/DAY/` to `www/files/art/AREA/` (each file checked here, sent, checked there; then the folder's `SHA256SUMS`, an `index.html` per folder and per day by `ocw_site.py art-index`, and `MANIFEST.tsv`), and the built site (`--delete`) to `www/art/site/`. `--files` / `--site`: only that part. OCW-ART's `make publish` runs it (ART-PROJECT 6.4). |
 | `publish-release MACHINE DIR [--version X.Y.Z] [--no-latest]` | A release folder (`~/ocw-release-X.Y.Z`, with the `SHA256SUMS` of `make release-publish`) to `www/files/releases/vX.Y.Z/`; then `releases/latest.json` and `index.json`. |
 | `publish-worlds MACHINE DIR [--set NAME] [--no-latest]` | The world files of a folder's `SHA256SUMS` (`ocw-world-*.zip`, `*-osm-source.zip`, packages, manifests, routes, `*.latest`, `preview-worlds.json` – a release folder or `target/web-preview-worlds/release/` fetched from marge) to `www/files/worlds/NAME/` (NAME: the version in the zip names, else the folder's name); then `worlds/latest.json`. |
 | `status MACHINE` | The kit's services, certificates (days left, per role), whether `/join.json` answers, the current / previous bundle and the world, the last syncs, the newest backup, "reboot required", disks and units. |
@@ -212,8 +213,9 @@ Each step checks first and does only what differs (`plan` prints `[ok]` or
    | `server/bin/<id>/`, `server/current`, `server/prev` | deploy | server bundles (`ocw-server`, `livekit-server`, `SHA256SUMS`) |
    | `worlds/live/` | deploy | the session's packages, manifests, routes (`*.prev`) |
    | `config/server.env` | deploy | the session: `OCW_WORLD`, `OCW_SERVER_ARGS`, … |
-   | `www/art/{site,files,pictures}/` | deploy | the art site |
+   | `www/art/site/` | deploy | the art site |
    | `www/files/{releases,worlds}/` | deploy | the downloads |
+   | `www/files/art/{days,videos,gallery,media}/` | deploy | the art project's files (art-sync) |
    | `tls/` | service, 0700 | the game server's identity (QUIC certificate, WebTransport certificate) |
    | `home/`, `state/` | service | the server's data dir; `web-info.json`, `public-stats.json`, `health.json` |
    | `state/syncs/` | deploy | the last syncs (status, dashboard) |
@@ -306,10 +308,19 @@ Q2 (b), what `ocw` runs): a `livekit.service` of its own with **fixed keys**:
 
 ## The art site and the downloads
 
-`art_domain`: `/` the gallery (pages 5 min, media a day), `/files/` the
-videos and day zips with `SHA256SUMS` (a day; `SHA256SUMS` and the growing
-`ocw-build-diary.mp4` 5 min, revalidated), `/pictures/DAY/…` the full-size
-pictures (a week); directory listings on `/files/` and `/pictures/`.
+`art_domain`: the OCW Build Diary's site (OCW-ART ART-PROJECT 6.4: a home
+page with the diary video, a page per day with its video, pictures, clips
+and journal; pages 5 min, thumbnails and web copies a day), with a
+`Content-Security-Policy` that allows images and media only from the site
+itself and `files_domain` – no tracking, no third-party fonts or scripts.
+Its files are on `files_domain` under `/art/` (since 2026-11-30, when
+everything moved off GitHub): `days/` (the day zips, `index.md`),
+`videos/` (the day videos and `ocw-build-diary.mp4`), `gallery/` (the
+gallery zips), `media/DAY/` (every published picture, video and sound),
+each with its `SHA256SUMS` and a plain `index.html` (`media/DAY/` too), and
+`MANIFEST.tsv` (every file's size, SHA-256, source and URL); a day's cache,
+the indexes, `MANIFEST.tsv` and the growing diary video 5 minutes,
+revalidated.
 `files_domain`: `/releases/vX.Y.Z/…` and `/worlds/SET/…` (a day – a
 worlds-only update may replace a version's files), `latest.json`,
 `index.json` and every `SHA256SUMS` with `Cache-Control: no-cache`; JSON with
