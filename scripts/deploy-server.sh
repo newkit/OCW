@@ -10,7 +10,7 @@
 #   scripts/deploy-server.sh build MACHINE [--on BUILDER] [--out DIR]
 #   scripts/deploy-server.sh deploy MACHINE DIR | rollback MACHINE
 #   scripts/deploy-server.sh deploy-world MACHINE PKG... [--use NAME] | rollback-world MACHINE NAME
-#   scripts/deploy-server.sh art-sync MACHINE [--dry-run] [--no-pictures] [--no-site]
+#   scripts/deploy-server.sh art-sync MACHINE [--files|--site] [--dry-run]
 #   scripts/deploy-server.sh publish-release MACHINE DIR | publish-worlds MACHINE DIR [--set NAME]
 #   scripts/deploy-server.sh status MACHINE | backup MACHINE | set-secret MACHINE NAME
 #   scripts/deploy-server.sh render --example OUT  the kit as rendered from the example entry
