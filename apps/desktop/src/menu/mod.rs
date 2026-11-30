@@ -165,6 +165,7 @@ mod tests {
             Account,
             UnicornControls,
             UnicornFlight,
+            TouchHand,
             Bindings,
             BindGroup(0),
             BindGroup(1),
@@ -227,13 +228,13 @@ mod tests {
                 | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | TimeMachine
                 | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal | RidingAids
                 | Folders | Graphics | ViewDistance | WorldDetail | Photographer | Vr
-                | RiderList | UnicornControls | UnicornFlight | Bindings | BindGroup(_)
-                | BindReset | Accessibility | Hud | History | HistoryRides | HistoryRide(_)
-                | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks | HistoryMonths
-                | HistoryBests | HistoryWaiting | StravaWaiting | EventRules | Account
-                | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute | HostTime
-                | HostWeather | HostOptions | HostSummary | HostLink | Start | Devices
-                | Device(_) | Bridge | Ant | AntDriver | AntAccess | Calendar(_)
+                | RiderList | UnicornControls | UnicornFlight | TouchHand | Bindings
+                | BindGroup(_) | BindReset | Accessibility | Hud | History | HistoryRides
+                | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks
+                | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting | EventRules
+                | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute
+                | HostTime | HostWeather | HostOptions | HostSummary | HostLink | Start
+                | Devices | Device(_) | Bridge | Ant | AntDriver | AntAccess | Calendar(_)
                 | CalendarDates(_) | Season | Character | CharacterBody | CharacterFace
                 | CharacterHair | CharacterFacialHair | CharacterPick(_) | Traffic
                 | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) => {}

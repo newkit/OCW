@@ -8,7 +8,9 @@
 //! `settings::pages` / `ride::pages` (current values, left / right change
 //! them), passed in with [`Menu::apply_with`]. Longer lists are paged
 //! ([`PAGE_ROWS`] rows, then Previous / Next), so no page has more than
-//! [`MAX_ITEMS`] items (ten-foot rule). Rows that would end the ride
+//! [`MAX_ITEMS`] items (ten-foot rule); in touch mode a window with room
+//! for fewer finger-sized items pages its lists earlier
+//! ([`Menu::set_room`], spec 3.2.2 *Touch mode*). Rows that would end the ride
 //! (another ride) ask first ([`Page::ConfirmSwitch`]), as do event starts
 //! ([`Page::ConfirmEvent`]); Cancel is focused on both.
 //!
@@ -741,10 +743,13 @@ struct Level {
     scroll: usize,
 }
 
-/// An item of a [`Page::Sub`] page as shown.
+/// An item of a page as shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
+    /// A row of a [`Page::Sub`] page.
     Row(usize),
+    /// An item of a fixed page (index into [`Menu::items`]).
+    Item(usize),
     Prev,
     Next,
     Back,
@@ -762,6 +767,10 @@ pub struct Menu {
     platform: Platform,
     /// Alone, joined or hosting (the Ride page's items).
     ride: RideMode,
+    /// The items a page has room for (touch mode in a short window, spec
+    /// 3.2.2): lists longer than that are paged earlier. `None`: the
+    /// ten-foot rule's [`MAX_ITEMS`].
+    room: Option<usize>,
 }
 
 impl Menu {
@@ -792,6 +801,56 @@ impl Menu {
 
     pub fn ride_mode(&self) -> RideMode {
         self.ride
+    }
+
+    /// How many items a page has room for (the renderer measures it in
+    /// touch mode, where every row is at least a finger high – spec 3.2.2
+    /// *Touch mode*): a list with more rows is paged earlier, with fewer
+    /// rows per page, instead of shrinking its rows. `None` (or room for
+    /// [`MAX_ITEMS`]): the ten-foot rule's paging. The rows shown keep
+    /// their place: the page turns to the one with the first row seen.
+    pub fn set_room(&mut self, room: Option<usize>) {
+        let room = room.filter(|r| *r < MAX_ITEMS);
+        if self.room == room {
+            return;
+        }
+        let first = self.slots().into_iter().find_map(|s| match s {
+            Slot::Row(i) | Slot::Item(i) => Some(i),
+            _ => None,
+        });
+        self.room = room;
+        if let Some(first) = first {
+            let per = match self.page() {
+                Some(Page::Sub(_)) => self.page_rows(),
+                _ => self.fixed_rows(),
+            };
+            let pages = self.list_pages();
+            if let Some(l) = self.stack.last_mut() {
+                l.scroll = if pages > 1 {
+                    (first / per).min(pages - 1)
+                } else {
+                    0
+                };
+            }
+        }
+        let n = self.item_count();
+        if n > 0 && self.focus() >= n {
+            self.set_focus(n - 1);
+        }
+    }
+
+    /// The room set by [`Menu::set_room`].
+    pub fn room(&self) -> Option<usize> {
+        self.room
+    }
+
+    /// Rows per page of a paged list: [`PAGE_ROWS`], fewer where the page
+    /// has less room (with Previous, Next and Back; at least one).
+    fn page_rows(&self) -> usize {
+        match self.room {
+            Some(r) => r.saturating_sub(3).clamp(1, PAGE_ROWS),
+            None => PAGE_ROWS,
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -844,27 +903,60 @@ impl Menu {
     }
 
     /// Pages of the current list (1 if it is not paged; a grid is never
-    /// paged).
+    /// paged). A fixed page is paged only in touch mode, when it has more
+    /// items than the room (spec 3.2.2).
     pub fn list_pages(&self) -> usize {
-        if self.rows.len() < MAX_ITEMS || self.grid_columns().is_some() {
+        if !matches!(self.page(), Some(Page::Sub(_))) {
+            let n = self.items().len();
+            return match self.room {
+                Some(r) if n > r => n.div_ceil(self.fixed_rows()),
+                _ => 1,
+            };
+        }
+        // All rows and Back fit on one page?
+        let fits = self.rows.len() < self.room.unwrap_or(MAX_ITEMS);
+        if fits || self.grid_columns().is_some() {
             1
         } else {
-            self.rows.len().div_ceil(PAGE_ROWS)
+            self.rows.len().div_ceil(self.page_rows())
         }
     }
 
-    /// The items of the current [`Page::Sub`] page: all rows and Back, or
-    /// one page of rows, Previous / Next and Back.
+    /// Items per page of a paged fixed page: the room less Previous and
+    /// Next (its own Back is one of its items).
+    fn fixed_rows(&self) -> usize {
+        self.room.map_or(MAX_ITEMS, |r| r.saturating_sub(2).max(1))
+    }
+
+    /// The items of the current page: a [`Page::Sub`] page's rows and
+    /// Back, or one page of rows, Previous / Next and Back; a fixed page's
+    /// items, or one page of them with Previous / Next.
     fn slots(&self) -> Vec<Slot> {
+        if !matches!(self.page(), Some(Page::Sub(_))) {
+            let n = self.items().len();
+            let pages = self.list_pages();
+            if pages == 1 {
+                return (0..n).map(Slot::Item).collect();
+            }
+            let p = self.scroll().min(pages - 1);
+            let per = self.fixed_rows();
+            let mut out: Vec<Slot> = (p * per..(p * per + per).min(n)).map(Slot::Item).collect();
+            if p > 0 {
+                out.push(Slot::Prev);
+            }
+            if p + 1 < pages {
+                out.push(Slot::Next);
+            }
+            return out;
+        }
         let n = self.rows.len();
         let pages = self.list_pages();
         if pages == 1 {
             return (0..n).map(Slot::Row).chain([Slot::Back]).collect();
         }
         let p = self.scroll().min(pages - 1);
-        let mut out: Vec<Slot> = (p * PAGE_ROWS..(p * PAGE_ROWS + PAGE_ROWS).min(n))
-            .map(Slot::Row)
-            .collect();
+        let per = self.page_rows();
+        let mut out: Vec<Slot> = (p * per..(p * per + per).min(n)).map(Slot::Row).collect();
         if p > 0 {
             out.push(Slot::Prev);
         }
@@ -895,8 +987,8 @@ impl Menu {
     /// Number of focusable items on the current page.
     pub fn item_count(&self) -> usize {
         match self.page() {
-            Some(Page::Sub(_)) => self.slots().len(),
-            _ => self.items().len(),
+            Some(_) => self.slots().len(),
+            None => 0,
         }
     }
 
@@ -912,11 +1004,16 @@ impl Menu {
                     _ => false,
                 })
                 .collect(),
-            _ => self
-                .items()
-                .iter()
-                .map(|i| matches!(i.kind, ItemKind::Dimmed(_)))
-                .collect(),
+            _ => {
+                let items = self.items();
+                self.slots()
+                    .into_iter()
+                    .map(|s| match s {
+                        Slot::Item(k) => matches!(items[k].kind, ItemKind::Dimmed(_)),
+                        _ => false,
+                    })
+                    .collect()
+            }
         }
     }
 
@@ -925,28 +1022,43 @@ impl Menu {
     pub fn labels(&self) -> Vec<String> {
         match self.page() {
             Some(Page::Sub(_)) => {
-                let (p, pages) = (self.scroll() + 1, self.list_pages());
+                let pages = self.list_pages();
+                let p = self.scroll().min(pages - 1) + 1;
                 self.slots()
                     .into_iter()
                     .map(|s| match s {
                         Slot::Row(i) => row_label(&self.rows[i]),
                         Slot::Prev => format!("Previous ({p}/{pages})"),
                         Slot::Next => format!("Next ({p}/{pages})"),
-                        Slot::Back => "Back".to_string(),
+                        Slot::Back | Slot::Item(_) => "Back".to_string(),
                     })
                     .collect()
             }
-            _ => self
-                .items()
-                .iter()
-                .map(|i| match (i.kind, self.ride) {
-                    (ItemKind::Hosting, RideMode::Hosting { riders }) => format!(
-                        "Hosting – {riders} rider{}",
-                        if riders == 1 { "" } else { "s" }
-                    ),
-                    _ => i.label.to_string(),
-                })
-                .collect(),
+            _ => {
+                let pages = self.list_pages();
+                let p = self.scroll().min(pages - 1) + 1;
+                let items = self.items();
+                self.slots()
+                    .into_iter()
+                    .map(|s| match s {
+                        Slot::Item(k) => self.item_label(&items[k]),
+                        Slot::Prev => format!("Previous ({p}/{pages})"),
+                        Slot::Next => format!("Next ({p}/{pages})"),
+                        Slot::Row(_) | Slot::Back => "Back".to_string(),
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// A fixed page's item as shown (the hosting line with its riders).
+    fn item_label(&self, i: &Item) -> String {
+        match (i.kind, self.ride) {
+            (ItemKind::Hosting, RideMode::Hosting { riders }) => format!(
+                "Hosting – {riders} rider{}",
+                if riders == 1 { "" } else { "s" }
+            ),
+            _ => i.label.to_string(),
         }
     }
 
@@ -1162,7 +1274,21 @@ impl Menu {
         if let Some(Page::Sub(_)) = self.page() {
             return self.select_row(i);
         }
-        let Some(item) = self.items().get(i).copied() else {
+        let item = match self.slots().get(i).copied() {
+            Some(Slot::Item(k)) => self.items().get(k).copied(),
+            Some(Slot::Prev) => {
+                self.set_focus(i);
+                self.turn_page(-1);
+                return Effect::None;
+            }
+            Some(Slot::Next) => {
+                self.set_focus(i);
+                self.turn_page(1);
+                return Effect::None;
+            }
+            _ => None,
+        };
+        let Some(item) = item else {
             return Effect::None;
         };
         self.set_focus(i);
@@ -1231,6 +1357,8 @@ impl Menu {
                 return Effect::None;
             }
             Slot::Row(r) => r,
+            // (Only fixed pages have items.)
+            Slot::Item(_) => return Effect::None,
         };
         match self.rows[row].confirm.clone() {
             Some(Activate::Command(line)) => Effect::Command(line),
@@ -1412,6 +1540,8 @@ impl Menu {
                 if matches!(self.page(), Some(Page::Sub(_))) {
                     self.change(action == Action::Right)
                 } else {
+                    // A fixed page paged in touch mode (spec 3.2.2).
+                    self.turn_page(if action == Action::Right { 1 } else { -1 });
                     Effect::None
                 }
             }
@@ -2165,5 +2295,120 @@ mod tests {
         // Back: the Workshop keeps its page.
         act(&mut m, Action::Back, &s, &r);
         assert_eq!(m.labels()[m.labels().len() - 2], "Previous (3/3)");
+    }
+
+    /// Touch mode in a short window (spec 3.2.2: rows a finger high, pages
+    /// page earlier rather than shrink): with room for five items the
+    /// Workshop's list shows two rows a page with Previous / Next and
+    /// Back; the rows seen stay in view when the room changes; a list that
+    /// fits keeps its single page; room for seven is the ten-foot rule.
+    #[test]
+    fn touch_mode_pages_fixed_pages_too() {
+        // The browser's top page: seven items; an 800 x 450 window has room for
+        // six finger-high ones (spec 3.2.2): two pages of four.
+        let mut m = Menu::for_platform(Platform::Browser);
+        m.apply(Action::Open);
+        let all = m.labels();
+        assert_eq!(all.len(), 7, "{all:?}");
+        m.set_room(Some(6));
+        assert_eq!(
+            m.labels(),
+            ["Resume", "Ride", "World", "Workshop", "Next (1/2)"]
+        );
+        assert_eq!(m.dimmed().len(), 5);
+        // Next turns the page; Right too, Left back.
+        m.apply(Action::Click(4));
+        assert_eq!(
+            m.labels(),
+            ["Navi", "Settings", "Captures", "Previous (2/2)"]
+        );
+        assert_eq!(m.focus(), 3, "the focus stays on the page turner");
+        m.apply(Action::Left);
+        assert_eq!(m.labels()[0], "Resume");
+        m.apply(Action::Right);
+        assert_eq!(m.labels()[0], "Navi");
+        // An item on the second page opens what it opens.
+        m.apply(Action::Click(1));
+        assert_eq!(m.page(), Some(Page::Settings));
+        // Settings (six items and Back) is paged as well; Back is on its
+        // last page.
+        let l = m.labels();
+        assert_eq!(l.len(), 5, "{l:?}");
+        assert_eq!(l[4], "Next (1/2)");
+        m.apply(Action::Click(4));
+        let l = m.labels();
+        assert_eq!(&l[l.len() - 2..], ["Back", "Previous (2/2)"]);
+        m.apply(Action::Click(l.len() - 2));
+        assert_eq!(m.page(), Some(Page::Top));
+        // Room for all: as before.
+        m.set_room(None);
+        assert_eq!(m.labels(), all);
+        assert!(m.focus() < 7);
+    }
+
+    #[test]
+    fn touch_mode_pages_lists_earlier_where_the_window_is_short() {
+        let s = Settings::default();
+        let mut r = Riders::default();
+        for i in 0..3 {
+            r.add(Rider {
+                name: format!("Bea Climber {i}"),
+                ..Rider::default()
+            })
+            .unwrap();
+        }
+        let mut m = Menu::default();
+        act(&mut m, Action::RiderPage, &s, &r);
+        let all = m.labels();
+        // Four riders (with the default one), Bike, Edit riders: one page.
+        assert_eq!(m.list_pages(), 1, "{all:?}");
+        // Room for seven or more: as before.
+        m.set_room(Some(7));
+        assert_eq!(m.room(), None);
+        assert_eq!(m.labels(), all);
+        // Room for five: two rows a page.
+        m.set_room(Some(5));
+        let l = m.labels();
+        assert!(l.len() <= 5, "{l:?}");
+        assert_eq!(l, [all[0].as_str(), all[1].as_str(), "Next (1/3)", "Back"]);
+        // Turn to the last page, then give it more room: the rows seen
+        // stay on the page shown.
+        act(&mut m, Action::Click(2), &s, &r);
+        act(&mut m, Action::Click(3), &s, &r);
+        let l = m.labels();
+        assert_eq!(l[0], all[4]);
+        assert_eq!(&l[l.len() - 2..], ["Previous (3/3)", "Back"]);
+        m.set_room(Some(6));
+        let l = m.labels();
+        assert_eq!(l[0], all[3], "{l:?}");
+        assert_eq!(&l[l.len() - 2..], ["Previous (2/2)", "Back"]);
+        assert!(m.focus() < m.item_count());
+        // Every row is still reachable page by page.
+        m.set_room(Some(4));
+        assert_eq!(m.labels()[0], all[3]);
+        while let Some(prev) = m.labels().iter().position(|x| x.starts_with("Previous")) {
+            act(&mut m, Action::Click(prev), &s, &r);
+        }
+        let mut seen = Vec::new();
+        loop {
+            let l = m.labels();
+            assert!(l.len() <= 4, "{l:?}");
+            seen.extend(
+                l.iter()
+                    .filter(|x| {
+                        !x.starts_with("Previous") && !x.starts_with("Next") && *x != "Back"
+                    })
+                    .cloned(),
+            );
+            let Some(next) = l.iter().position(|x| x.starts_with("Next")) else {
+                break;
+            };
+            act(&mut m, Action::Click(next), &s, &r);
+        }
+        assert_eq!(seen, all[..all.len() - 1]);
+        // Back to no limit: one page again.
+        m.set_room(None);
+        assert_eq!(m.list_pages(), 1);
+        assert_eq!(m.labels(), all);
     }
 }

@@ -155,10 +155,15 @@ pub enum Page {
     /// with Google or Strava, with a code on a kiosk, link the other
     /// provider, sign out.
     Account,
-    /// Controls → Touch and unicorn: touch steering (spec §3.2.3: auto /
-    /// on / off, the zones' height, the controls, the hand, haptics) and
-    /// a row to the unicorn's page (the Controls page is full).
+    /// Controls → Touch and unicorn: touch mode (spec 3.2.2), touch
+    /// steering (spec §3.2.3: auto / on / off, the zones' height, the
+    /// controls), a row to the hand and haptics and one to the unicorn's
+    /// page (the Controls page is full).
     UnicornControls,
+    /// Touch and unicorn → Hand and haptics: the buttons' hand and the
+    /// vibration (spec 3.2.3; their own page since touch mode took a row
+    /// of Touch and unicorn, the ten-foot rule).
+    TouchHand,
     /// Touch and unicorn → Unicorn mode: the unicorn's mouse and flight
     /// (spec 14 Phase 13B; its own page since haptics took the sixth row
     /// of Touch and unicorn, the ten-foot rule).
@@ -337,6 +342,7 @@ impl Page {
             Self::Account => "Account",
             Self::UnicornControls => "Touch and unicorn mode",
             Self::UnicornFlight => "Unicorn mode",
+            Self::TouchHand => "Hand and haptics",
             Self::Bindings => "Input mapping",
             Self::BindGroup(g) => crate::bindings::Group::ALL
                 .get(g)
@@ -538,7 +544,7 @@ impl Page {
             Self::HostSummary => Some(Self::HostOptions),
             Self::TrafficMore => Some(Self::Traffic),
             Self::Traffic => Some(Self::Display),
-            Self::UnicornFlight => Some(Self::UnicornControls),
+            Self::UnicornFlight | Self::TouchHand => Some(Self::UnicornControls),
             _ => None,
         }
     }
@@ -670,7 +676,10 @@ impl Page {
             ],
             Self::Account => &[crate::account::NOTE],
             Self::UnicornControls => &[
-                "Touch: sides steer, top faster, bottom slower. Haptics: a short buzz on a tap, where the browser can vibrate (Android).",
+                "Touch: sides steer, top faster, bottom slower. Touch mode: menu rows a finger high.",
+            ],
+            Self::TouchHand => &[
+                "Hand: where the menu and hide buttons sit. Haptics: a short buzz on a tap, where the browser can vibrate (Android).",
             ],
             Self::UnicornFlight => &["Unicorn mode: cursor keys, + / -, gamepad; the mouse looks."],
             Self::Bindings => &[
@@ -1448,11 +1457,23 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             },
         ],
         Page::UnicornControls => vec![
+            setting_row(settings, "controls.touch", "Touch mode"),
             setting_row(settings, "controls.touch_steer", "Touch steering"),
             setting_row(settings, "controls.touch_zones", "Touch zones"),
             setting_row(settings, "controls.touch_controls", "Touch controls"),
-            setting_row(settings, "controls.touch_hand", "Handedness"),
-            setting_row(settings, "controls.haptics", "Haptics"),
+            open_row(
+                "Hand and haptics",
+                Some(format!(
+                    "{}, haptics {}",
+                    settings
+                        .get("controls.touch_hand")
+                        .map_or_else(|_| "right".into(), |v| v.to_string()),
+                    settings
+                        .get("controls.haptics")
+                        .map_or_else(|_| "on".into(), |v| v.to_string()),
+                )),
+                Page::TouchHand,
+            ),
             open_row(
                 "Unicorn mode",
                 Some(format!(
@@ -1466,6 +1487,10 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
                 )),
                 Page::UnicornFlight,
             ),
+        ],
+        Page::TouchHand => vec![
+            setting_row(settings, "controls.touch_hand", "Handedness"),
+            setting_row(settings, "controls.haptics", "Haptics"),
         ],
         Page::UnicornFlight => vec![
             setting_row(settings, "controls.invert_y", "Unicorn: invert Y"),

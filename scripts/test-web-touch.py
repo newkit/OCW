@@ -336,11 +336,30 @@ def main():
             pointer("pointerup", x, y)
             pg.wait_for_timeout(wait)
 
-        def tap_item(prefix, what="row"):
-            """Taps the menu item whose label starts with `prefix`."""
+        def show_item(prefix):
+            """Turns the pages of a list paged in touch mode (spec 3.2.2)
+            until the item whose label starts with `prefix` is shown."""
             m = menu()
             items = m.get("items") or []
             i = next((i for i, t in enumerate(items) if t.strip().startswith(prefix)), None)
+            for _ in range(8):
+                if i is not None:
+                    break
+                nxt = next((k for k, t in enumerate(items) if t.strip().startswith("Next (")), None)
+                rows = m.get("rows") or []
+                if nxt is None or nxt >= len(rows) or not rows[nxt]:
+                    break
+                r = rows[nxt]
+                press(r[0] + r[2] / 2, r[1] + r[3] / 2)
+                m = menu()
+                items = m.get("items") or []
+                i = next((i for i, t in enumerate(items) if t.strip().startswith(prefix)), None)
+            return i, m
+
+        def tap_item(prefix, what="row"):
+            """Taps the menu item whose label starts with `prefix` (on the
+            page of a paged list that shows it)."""
+            i, m = show_item(prefix)
             rows = m.get("rows") or []
             if i is None or i >= len(rows) or not rows[i]:
                 return None, m
@@ -590,17 +609,35 @@ def main():
         tap(*menu_at, wait=900)
         m = menu()
         check(f"{label}: a tap on the menu button opens the menu", m.get("open") and any(
-            t.strip().startswith("Settings") for t in m.get("items") or []), m.get("items"))
+            t.strip().startswith(("Settings", "Next (")) for t in m.get("items") or []), m.get("items"))
         top_title, top_items = m.get("title"), m.get("items")
         shot("menu")
+        # Touch mode (spec 3.2.2): on by itself on a touch device; off, the
+        # rows follow the window's height again (the before / after pair).
+        st_t = steer()
+        check(f"{label}: touch mode is on by itself on a touch device", st_t.get("menu_touch") is True,
+              {k: st_t.get(k) for k in ("menu_touch", "menu_room")})
+        summary[label]["menu_room"] = st_t.get("menu_room")
+        pg.evaluate("window.ocw.console('set controls.touch off')")
+        pg.wait_for_timeout(700)
+        m_off = menu()
+        low_off = min((r[3] for r in (m_off.get("rows") or []) if r), default=0)
+        summary[label]["menu_row_px_touch_off"] = round(low_off, 1)
+        shot("menu-touch-off")
+        pg.evaluate("window.ocw.console('set controls.touch auto')")
+        pg.wait_for_timeout(700)
+        m = menu()
         rows = [r for r in (m.get("rows") or []) if r]
         # The menu is sized by the window's height (spec 3.2): its rows
         # are about 7 % of it, and a narrow screen gets the whole layout
-        # scaled to its width – 24 px on a phone in portrait, 29 px turned.
+        # scaled to its width – 24 px on a phone in portrait, 29 px turned
+        # before touch mode. In touch mode (spec 3.2.2; a touch device)
+        # every row is at least a finger's 48 px high, lists paged earlier
+        # where the window is short.
         low = min((r[3] for r in rows), default=0)
         summary[label]["menu_row_px"] = round(low, 1)
-        check(f"{label}: every row is a touch target on the screen ({low:.0f} px high)",
-              len(rows) == len(m.get("items") or []) and low >= (44 if min(w, h) >= 700 else 22) and all(
+        check(f"{label}: every row is a finger-sized touch target on the screen ({low:.0f} px high)",
+              len(rows) == len(m.get("items") or []) and low >= 47.5 and all(
                   r[0] >= -0.5 and r[1] >= -0.5 and r[0] + r[2] <= w + 0.5 and r[1] + r[3] <= h + 0.5
                   for r in rows), [[round(v) for v in r] for r in rows])
         # A tap in the top zone beside the menu's rows.
@@ -617,11 +654,14 @@ def main():
         r, m = tap_item("Controls")
         check(f"{label}: … on into Controls", r and "Controls" in (m.get("title") or ""),
               {"title": m.get("title"), "items": m.get("items")})
+        # (A phone turned has room for five finger-high items: Controls'
+        # six rows are paged, spec 3.2.2.)
+        shot("menu-controls")
         r, m = tap_item("Touch and unicorn")
         check(f"{label}: … and Touch and unicorn mode", r and "Touch" in (m.get("title") or ""),
               {"title": m.get("title"), "items": m.get("items")})
+        i, m = show_item("Touch controls")
         items = m.get("items") or []
-        i = next((i for i, t in enumerate(items) if t.strip().startswith("Touch controls")), None)
         arrows = {(x[0], x[1]): x[2:] for x in m.get("arrows") or []}
         check(f"{label}: the Touch controls row has its ‹ › arrows", i is not None and (i, 1) in arrows and (i, -1) in arrows,
               {"items": items, "arrows": m.get("arrows")})
@@ -649,7 +689,7 @@ def main():
                 break
         m = menu()
         check(f"{label}: Back goes up page by page to the top of the menu", m.get("open") and m.get("title") == top_title
-              and m.get("items") == top_items and len(trail) == 3, trail)
+              and (m.get("items") == top_items or any(t.startswith(("Next (", "Previous (")) for t in m.get("items") or [])) and len(trail) == 3, trail)
         if full:
             # A text field: the page's text bar (the on-screen keyboard).
             r, m = tap_item("Ride")
