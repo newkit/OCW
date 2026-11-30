@@ -114,11 +114,19 @@ grep '^\[done\]' "$work/again.log" || true
 check "$(tail -n 1 "$work/again.log")" "apply: 0 change(s) made" "second apply: nothing to do"
 echo "== the migrations from empty"
 if [ -n "$bin" ] && [ -x "$bin" ]; then
+  # The unit's namespaces (ProtectSystem, PrivateDevices, …) are not allowed
+  # inside the container (226/NAMESPACE): a test-only drop-in turns them
+  # off here; on the deploy server the unit runs with all of them.
+  X sh -c 'mkdir -p /etc/systemd/system/ocw-accounts.service.d && printf "%s\n" "[Service]" \
+    "PrivateTmp=no" "PrivateDevices=no" "ProtectSystem=no" "ProtectHome=no" "ProtectKernelTunables=no" \
+    "ProtectKernelModules=no" "ProtectKernelLogs=no" "ProtectControlGroups=no" "ProtectClock=no" \
+    "ProtectHostname=no" "RestrictNamespaces=no" "ReadWritePaths=" \
+    >/etc/systemd/system/ocw-accounts.service.d/container-test.conf && systemctl daemon-reload'
   X install -d -o ocw -g ocw /srv/ocw/accounts/bin/test
   podman cp "$bin" "$name:/srv/ocw/accounts/bin/test/ocw-server"
   X sh -c 'chmod 755 /srv/ocw/accounts/bin/test/ocw-server && ln -sfn bin/test /srv/ocw/accounts/current && systemctl restart ocw-accounts'
   for _ in $(seq 30); do X curl -fsS http://127.0.0.1:8480/.well-known/openid-configuration >"$work/disc.json" 2>/dev/null && break; sleep 1; done
-  [ -s "$work/disc.json" ] || X journalctl -u ocw-accounts --no-pager -n 25 || true
+  [ -s "$work/disc.json" ] || X systemctl status ocw-accounts --no-pager -l -n 25 || true
   check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issuer"])' "$work/disc.json" 2>/dev/null)" \
     "https://play.example.org:44433/id" "the service answers with the /id issuer"
   check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(all(v.startswith("https://play.example.org:44433/id/") for k, v in d.items() if k.endswith(("_endpoint", "_uri"))))' "$work/disc.json" 2>/dev/null)" \

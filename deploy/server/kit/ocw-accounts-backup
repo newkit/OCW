@@ -63,7 +63,7 @@ while :; do
   try=$((try + 1))
   counts "$db" >"$work/live.txt"
   pg pg_dump -Fc -d "$db" >"$work/$db.dump"
-  pg dropdb --if-exists "$scratch"
+  pg dropdb --if-exists "$scratch" 2>/dev/null
   pg createdb "$scratch"
   pg pg_restore --exit-on-error --no-owner --no-privileges -d "$scratch" <"$work/$db.dump"
   counts "$scratch" >"$work/restored.txt"
