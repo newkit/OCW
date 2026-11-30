@@ -1164,6 +1164,10 @@ struct WoodTile {
     planted: Vec<Trunk>,
 }
 
+/// The half thickness of a "Road closed" barrier's board with its legs as
+/// a solid (m).
+pub const CLOSURE_BOARD_HALF_M: f64 = 0.1;
+
 /// The world's static obstacles (spec §14 Phase 12 K3) and the spatial
 /// index of the tiles near riders in wild mode, built when first needed;
 /// off the road also the trunks of the drawn trees, made per
@@ -1177,6 +1181,9 @@ pub struct WorldCache {
     /// The parked cars while the road traffic is on (spec 18B; `None`:
     /// none).
     pub parked: Option<Arc<crate::traffic::parked::ParkedCars>>,
+    /// The boards of the "Road closed" barriers on the road (spec 18D /
+    /// 18L): the road network's, replaced when the live events change.
+    pub closures: Option<ocw_world::closure_gates::GateHandle>,
     /// Per tile its index (`None`: nothing solid), the tick it was last
     /// used and the tile's version it was built of (streamed street lamps
     /// came or went: built again, [`WorldObstacles::tile_version`]).
@@ -1199,7 +1206,39 @@ impl WorldCache {
 
     /// The obstacles and the woods of a road network's world.
     pub fn for_network(net: &ocw_world::RoadNetwork) -> Self {
-        Self::new(net.obstacles().cloned()).with_woods(net.woods().cloned())
+        let mut w = Self::new(net.obstacles().cloned()).with_woods(net.woods().cloned());
+        w.closures = Some(net.closure_gate_handle());
+        w
+    }
+
+    /// The boards of the barriers on the road reaching into the box (lo,
+    /// hi): segments [`CLOSURE_BOARD_HALF_M`] thick.
+    pub fn closure_boards(&self, lo: [f64; 2], hi: [f64; 2], out: &mut Vec<Solid>) {
+        let Some(h) = &self.closures else {
+            return;
+        };
+        let gates = h.get();
+        for g in gates.iter() {
+            for (k, (a, b)) in g.boards.iter().flatten().copied().enumerate() {
+                let s = Solid {
+                    shape: ocw_world::obstacles::Shape::Segment {
+                        a,
+                        b,
+                        half: CLOSURE_BOARD_HALF_M,
+                    },
+                    kind: ObstacleKind::Barrier,
+                    y: None,
+                    id: 0xC105_0000_0000_0000
+                        ^ ((g.edge as u64) << 8)
+                        ^ ((g.along_m.to_bits() >> 20) << 2)
+                        ^ k as u64,
+                };
+                let (l, h) = s.bounds();
+                if l[0] <= hi[0] && h[0] >= lo[0] && l[1] <= hi[1] && h[1] >= lo[1] {
+                    out.push(s);
+                }
+            }
+        }
     }
 
     /// The same with the trunks off the road.
@@ -1212,7 +1251,9 @@ impl WorldCache {
 
     /// Nothing solid in this world at all.
     pub fn is_empty(&self) -> bool {
-        self.world.is_none() && self.woods.is_none()
+        self.world.is_none()
+            && self.woods.is_none()
+            && self.closures.as_ref().is_none_or(|h| h.get().is_empty())
     }
 
     /// The trunks off the road whose circles reach into the box (lo, hi)
@@ -1423,6 +1464,7 @@ impl WorldCache {
         if let Some(p) = &self.parked {
             p.solids(lo, hi, scratch);
         }
+        self.closure_boards(lo, hi, scratch);
         if deep {
             self.trunks_near(lo, hi, tick, scratch);
         }

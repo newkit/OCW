@@ -457,8 +457,10 @@ impl Predictor {
     ) {
         let woods = self.world.woods.take();
         let parked = self.world.parked.take();
+        let closures = self.world.closures.take();
         self.world = WorldCache::new(world).with_woods(woods);
         self.world.parked = parked;
+        self.world.closures = closures;
     }
 
     /// The drawn trees off the road as trunks (spec 14 Phase 13 Q10 (a)),
@@ -466,8 +468,16 @@ impl Predictor {
     pub fn set_woods(&mut self, woods: Option<std::sync::Arc<ocw_world::woods::Woods>>) {
         let world = self.world.world.take();
         let parked = self.world.parked.take();
+        let closures = self.world.closures.take();
         self.world = WorldCache::new(world).with_woods(woods);
         self.world.parked = parked;
+        self.world.closures = closures;
+    }
+
+    /// The boards of the "Road closed" barriers (spec 18D / 18L): the road
+    /// network's, the same as the server's.
+    pub fn set_closures(&mut self, closures: Option<ocw_world::closure_gates::GateHandle>) {
+        self.world.closures = closures;
     }
 
     /// The parked cars (spec 18B), the same as the server's while the

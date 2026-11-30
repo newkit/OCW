@@ -20,7 +20,7 @@
 
 use ocw_protocol::live_road::event_to_wire;
 use ocw_protocol::{encode, server_message, v1};
-use ocw_sim::traffic::live::{EdgeEvent, map_events};
+use ocw_sim::traffic::live::{self, EdgeEvent, map_events};
 
 use crate::live_road::{self, FeedState};
 use crate::{ConnectionId, GameServer, SIM_TICK_HZ};
@@ -201,9 +201,13 @@ impl GameServer {
     /// and sets them on it; whether the events changed.
     pub(crate) fn apply_live_road(&mut self, now_ms: i64) -> bool {
         let Some(run) = self.vehicles.run.as_mut() else {
-            // No traffic runs: nothing to lay them on.
+            // No traffic runs: nothing to lay them on (and no barriers on
+            // the riders' roads).
             let had = !self.road_events.events.is_empty();
             self.road_events = RoadEvents::default();
+            if let Some(net) = self.session.network() {
+                net.set_closure_gates(Default::default());
+            }
             return had;
         };
         let records = self.live_road.records(now_ms);
@@ -251,7 +255,20 @@ impl GameServer {
         }
         // A traffic started again (switched off and on) gets them too; the
         // simulation ignores the same set.
-        let gone = run.sim.set_live(&self.road_events.edge_events());
+        let edge_events = self.road_events.edge_events();
+        // The barriers' gaps on the riders' roads (spec 18D / 18L): the
+        // riding line of every rider on this graph goes through them, as
+        // each client's prediction does with the events it is sent.
+        if run
+            .net
+            .set_closure_gates(live::closure_gates(&run.net, &edge_events))
+        {
+            tracing::info!(
+                barriers = run.net.closure_gates().len(),
+                "road closed barriers on the road"
+            );
+        }
+        let gone = run.sim.set_live(&edge_events);
         if gone > 0 {
             tracing::info!(vehicles = gone, "vehicles left a closed road");
         }

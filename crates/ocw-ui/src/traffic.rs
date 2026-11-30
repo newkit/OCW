@@ -732,6 +732,8 @@ mod tests {
         let sign = |x: f64| ClosureSignView {
             pos: [x, 3.0, -7090.4],
             facing: [1.0, 0.0],
+            boards: [Some((0.8, 3.5)), None],
+            post: 2.15,
         };
         assert_eq!(
             closure_signs_line(&[sign(-25731.2), sign(-25400.0)]),

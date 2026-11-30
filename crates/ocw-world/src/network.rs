@@ -234,6 +234,10 @@ pub struct RoadNetwork {
     /// for edges without data (spec 18E T5: the traffic core reads them).
     traffic: Option<std::sync::Arc<crate::traffic::TrafficData>>,
     traffic_country: crate::traffic::Country,
+    /// The gaps of the "Road closed" barriers on the road (spec 18D / 18L,
+    /// [`crate::closure_gates`]): set from the live road events, shared by
+    /// every clone.
+    closure_gates: crate::closure_gates::GateHandle,
 }
 
 /// Cell size of the edge index (m).
@@ -307,7 +311,27 @@ impl RoadNetwork {
             edge_grid: Default::default(),
             traffic: None,
             traffic_country: crate::traffic::Country::Other,
+            closure_gates: Default::default(),
         }
+    }
+
+    /// The gaps of the "Road closed" barriers in force (spec 18D / 18L):
+    /// riders' lines go through them ([`crate::riding_line::riding_line`]).
+    pub fn closure_gates(&self) -> std::sync::Arc<crate::closure_gates::Gates> {
+        self.closure_gates.get()
+    }
+
+    /// The shared handle of the barriers' gaps (the collisions read the
+    /// boards through it).
+    pub fn closure_gate_handle(&self) -> crate::closure_gates::GateHandle {
+        self.closure_gates.clone()
+    }
+
+    /// Puts the barriers' gaps `gates` in force on this network and every
+    /// clone of it (the server's riders, the client's paths); whether
+    /// they changed.
+    pub fn set_closure_gates(&self, gates: crate::closure_gates::Gates) -> bool {
+        self.closure_gates.set(gates)
     }
 
     /// The same network with the traffic rules of its package (spec 18E

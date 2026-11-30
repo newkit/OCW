@@ -23,6 +23,13 @@ pub trait Track {
     fn line_layout(&self, distance: f64) -> crate::riding_line::RoadLayout {
         crate::riding_line::RoadLayout::two_way(self.road_width_at(distance))
     }
+    /// The "Road closed" barrier whose gap the riding line goes through at
+    /// `distance` (spec 18D / 18L, [`crate::closure_gates`]): the nearest
+    /// one within the easing before and after it; `None` (the default)
+    /// where there is none.
+    fn line_gate(&self, _distance: f64) -> Option<crate::closure_gates::PathGate> {
+        None
+    }
     /// Highest speed (m/s) a rider should have at `distance`: the automatic
     /// slow-down before sharp turns and U-turns (spec §5.2, §2.2.2), since
     /// a rider on a trainer cannot brake. `None` = no limit.

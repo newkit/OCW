@@ -315,8 +315,41 @@ fn line_net(keep_left: bool) -> RoadNetwork {
     net
 }
 
+/// The free gap of a barrier on the carriageway: from the boards (or the
+/// road's edge) – what a rider has to pass, in the entering frame.
+fn free_on_road(s: &live::ClosureSign, width_m: f64) -> (f64, f64) {
+    let half = width_m / 2.0;
+    (s.gap.0.max(-half), s.gap.1.min(half))
+}
+
+/// Every board and the gap of a barrier on a road `width_m` wide: the
+/// boards stand on the carriageway (where it has room), never in the gap,
+/// and the gap on the road is at least the minimum.
+fn check_barrier(s: &live::ClosureSign, width_m: f64) {
+    let half = width_m / 2.0;
+    let (lo, hi) = free_on_road(s, width_m);
+    assert!(
+        hi - lo >= (live::CLOSURE_GAP_M).min(width_m) - 1e-9,
+        "gap {lo}..{hi} on a {width_m} m road: {s:?}"
+    );
+    for (a, b) in s.boards.iter().flatten().copied() {
+        assert!(b - a >= live::MIN_BOARD_M - 1e-9, "board {a}..{b}");
+        // Not in the gap.
+        assert!(
+            b <= s.gap.0 + 1e-9 || a >= s.gap.1 - 1e-9,
+            "board {a}..{b} in the gap {s:?}"
+        );
+        // On the carriageway: from the edge inwards (or, on a narrow
+        // road, reaching past it onto the verge).
+        assert!(a.abs() <= half + live::MIN_BOARD_M && b.abs() <= half + live::MIN_BOARD_M);
+    }
+    // The post stands on the first board.
+    let (a, b) = s.boards[0].expect("a board on the side traffic keeps to");
+    assert!(s.post > a && s.post < b);
+}
+
 #[test]
-fn a_closure_both_ways_gets_a_sign_at_each_end_on_the_verge() {
+fn a_closure_both_ways_gets_a_barrier_on_the_road_at_each_end_with_a_gap() {
     let net = line_net(false);
     // Edges 1 and 2 closed both ways: one stretch from vertex 1 to 3.
     let events = [
@@ -325,21 +358,37 @@ fn a_closure_both_ways_gets_a_sign_at_each_end_on_the_verge() {
     ];
     let signs = live::closure_signs(&net, &events);
     // Vertex 1 (traffic from edge 0 and the side road) → edge 1 eastwards;
-    // vertex 3 is a dead end (nobody arrives): no sign there; between the
-    // two closed edges (vertex 2) none either.
+    // vertex 3 is a dead end (nobody arrives): no barrier there; between
+    // the two closed edges (vertex 2) none either.
     assert_eq!(signs.len(), 1, "{signs:?}");
     let s = signs[0];
     assert_eq!((s.edge, s.forward), (1, true));
-    // 6 m in from vertex 1, on the right of eastward travel (x east, z
-    // south: the right is +z), beyond the road's half width.
-    let half = net.edge(1).width_m / 2.0;
-    assert!((s.pos[0] - (100.0 + live::SIGN_IN_M)).abs() < 1e-6);
-    assert!((s.pos[2] - (half + live::SIGN_VERGE_M)).abs() < 1e-6);
-    // Its face looks west, at the traffic coming.
+    // 6 m in from vertex 1, on the road itself (its middle).
+    let w = net.edge(1).width_m;
+    let half = w / 2.0;
+    assert!((s.centre[0] - (100.0 + live::SIGN_IN_M)).abs() < 1e-6);
+    assert!(s.centre[2].abs() < 1e-6);
+    // Its face looks west, at the traffic coming; its right is +z (x
+    // east, z south).
     assert!((s.facing[0] + 1.0).abs() < 1e-9 && s.facing[1].abs() < 1e-9);
+    assert!((s.right()[1] - 1.0).abs() < 1e-9);
+    // Two boards from the edges, a gap of 1.6 m in the middle; the sign
+    // over the right one, where the traffic comes.
+    assert_eq!(s.boards[0], Some((0.8, half)));
+    assert_eq!(s.boards[1], Some((-half, -0.8)));
+    assert_eq!(s.gap, (-0.8, 0.8));
+    assert!(s.post > 0.0 && s.post_foot()[2] > 0.0);
+    check_barrier(&s, w);
+    // The gate the riding line uses: the same gap along the edge.
+    let g = s.gate(&net);
+    assert_eq!(
+        (g.edge, g.along_m, g.gap_fwd),
+        (1, live::SIGN_IN_M, (-0.8, 0.8))
+    );
 
-    // The road goes on past vertex 3: a sign at that end too, for the
-    // westward direction, on its right (−z).
+    // The road goes on past vertex 3: a barrier at that end too, for the
+    // westward direction; its first board on the right of westward travel
+    // (−z).
     let g = graph(
         &[
             [0.0, 0.0],
@@ -364,13 +413,81 @@ fn a_closure_both_ways_gets_a_sign_at_each_end_on_the_verge() {
             .collect::<Vec<_>>(),
         vec![(1, true), (2, false)]
     );
-    let w = signs[1];
-    assert!((w.pos[0] - (300.0 - live::SIGN_IN_M)).abs() < 1e-6);
+    let west = signs[1];
+    assert!((west.centre[0] - (300.0 - live::SIGN_IN_M)).abs() < 1e-6);
     assert!(
-        w.pos[2] < -net.edge(2).width_m / 2.0,
-        "right of westward travel"
+        (west.facing[0] - 1.0).abs() < 1e-9,
+        "faces east, the traffic"
     );
-    assert!((w.facing[0] - 1.0).abs() < 1e-9, "faces east, the traffic");
+    assert!(
+        west.post_foot()[2] < 0.0,
+        "the sign right of westward travel"
+    );
+    // Its gate, in the edge's (eastward) frame: the same middle gap, 6 m
+    // before the edge's end.
+    let gate = west.gate(&net);
+    assert!((gate.along_m - (100.0 - live::SIGN_IN_M)).abs() < 1e-9);
+    assert_eq!(gate.gap_fwd, (-0.8, 0.8));
+    assert_eq!(live::closure_gates(&net, &events).len(), 2);
+}
+
+#[test]
+fn the_gap_stays_on_wide_two_lane_and_narrow_roads_and_left_hand_traffic_mirrors() {
+    // Wide (four lanes), two lanes, a narrow lane, a track, a path: the
+    // gap is always free; the boards shorter on narrow roads.
+    for width in [14.0, 7.5, 5.0, 3.5, 3.0, 1.8] {
+        for both in [true, false] {
+            for keep_left in [false, true] {
+                let live::BarrierLayout { boards, gap, post } =
+                    live::barrier_layout(width, keep_left, both);
+                let s = live::ClosureSign {
+                    edge: 0,
+                    forward: true,
+                    centre: [0.0; 3],
+                    facing: [-1.0, 0.0],
+                    boards,
+                    gap,
+                    post,
+                };
+                check_barrier(&s, width);
+                assert_eq!(boards[1].is_some(), both);
+                // The sign on the side traffic keeps to.
+                assert_eq!(post > 0.0, !keep_left, "{width} {both} {keep_left}");
+            }
+            // Left-hand traffic is the mirror image.
+            let r = live::barrier_layout(width, false, both);
+            let l = live::barrier_layout(width, true, both);
+            let (rb, rg, rp) = (r.boards, r.gap, r.post);
+            let (lb, lg, lp) = (l.boards, l.gap, l.post);
+            let mirror = |b: Option<(f64, f64)>| b.map(|(a, b)| (-b, -a));
+            assert_eq!(lb, [mirror(rb[0]), mirror(rb[1])]);
+            assert_eq!(lg, (-rg.1, -rg.0));
+            assert_eq!(lp, -rp);
+        }
+    }
+    // Two lanes (7.5 m): the boards cover all but the 1.6 m in the middle.
+    let live::BarrierLayout {
+        boards: b, gap: g, ..
+    } = live::barrier_layout(7.5, false, true);
+    assert_eq!(b, [Some((0.8, 3.75)), Some((-3.75, -0.8))]);
+    assert_eq!(g, (-0.8, 0.8));
+    // Closed one way only: the open half stays free for the traffic
+    // leaving; the gap reaches over it.
+    let live::BarrierLayout {
+        boards: b, gap: g, ..
+    } = live::barrier_layout(7.5, false, false);
+    assert_eq!(b, [Some((0.8, 3.75)), None]);
+    assert_eq!(g, (-3.75, 0.8));
+    // A 3 m track: boards of 0.7 m from the edges.
+    let b = live::barrier_layout(3.0, false, true).boards;
+    assert_eq!(b, [Some((0.8, 1.5)), Some((-1.5, -0.8))]);
+    // A 1.8 m path: the whole road is the gap; the boards stand on the
+    // verges, at their shortest.
+    let live::BarrierLayout {
+        boards: b, gap: g, ..
+    } = live::barrier_layout(1.8, false, true);
+    assert_eq!(b[0], Some((0.8, 0.8 + live::MIN_BOARD_M)));
+    assert_eq!(g, (-0.8, 0.8));
 }
 
 #[test]
@@ -379,19 +496,29 @@ fn a_one_way_closure_is_signed_where_it_starts_and_left_hand_traffic_mirrors() {
     let right = live::closure_signs(&line_net(false), &events);
     assert_eq!(right.len(), 1);
     assert_eq!((right[0].edge, right[0].forward), (1, true));
-    assert!(right[0].pos[2] > 0.0);
+    // One board, on the right of eastward travel (+z): the other half
+    // stays open for the westward traffic.
+    assert!(right[0].boards[1].is_none());
+    assert!(right[0].post_foot()[2] > 0.0);
     let left = live::closure_signs(&line_net(true), &events);
     assert_eq!(left.len(), 1);
     assert!(
-        (left[0].pos[2] + right[0].pos[2]).abs() < 1e-9,
-        "the other verge"
+        (left[0].post_foot()[2] + right[0].post_foot()[2]).abs() < 1e-9,
+        "the other half"
     );
-    assert_eq!(left[0].pos[0], right[0].pos[0]);
-    // Only the closed direction: the open eastward one gets no sign.
+    assert_eq!(left[0].centre, right[0].centre);
+    let (a, b) = right[0].boards[0].unwrap();
+    assert_eq!(left[0].boards[0], Some((-b, -a)));
+    // Only the closed direction: the open eastward one gets no barrier.
     let back = live::closure_signs(&line_net(false), &[ev(1, Dir::Backward, LiveKind::Closed)]);
     assert_eq!(back.len(), 1);
     assert!(!back[0].forward);
-    assert!((back[0].pos[0] - (200.0 - live::SIGN_IN_M)).abs() < 1e-6);
+    assert!((back[0].centre[0] - (200.0 - live::SIGN_IN_M)).abs() < 1e-6);
+    // Its gate in the edge's frame: the board on the westward traffic's
+    // right (−z = left of the edge's direction), the gap the rest.
+    let g = back[0].gate(&line_net(false));
+    let half = line_net(false).edge(1).width_m / 2.0;
+    assert_eq!(g.gap_fwd, (-0.8, half));
 }
 
 #[test]
@@ -420,7 +547,8 @@ fn only_closures_get_signs_and_the_order_of_the_events_does_not_matter() {
         sa.iter().map(|s| (s.edge, s.forward)).collect::<Vec<_>>(),
         vec![(1, true), (3, true)]
     );
-    // A short edge: the sign stays within its first half.
+    // A short edge: the barrier stays within its first half, and the
+    // barriers of its two directions stand apart.
     let g = graph(
         &[[0.0, 0.0], [100.0, 0.0], [104.0, 0.0], [200.0, 0.0]],
         &[
@@ -429,9 +557,10 @@ fn only_closures_get_signs_and_the_order_of_the_events_does_not_matter() {
             (2, 3, RoadClass::Primary),
         ],
     );
-    let s = live::closure_signs(
-        &RoadNetwork::new(g),
-        &[ev(1, Dir::Forward, LiveKind::Closed)],
-    );
-    assert!((s[0].pos[0] - 102.0).abs() < 1e-6);
+    let net = RoadNetwork::new(g);
+    let s = live::closure_signs(&net, &[ev(1, Dir::Forward, LiveKind::Closed)]);
+    assert!((s[0].centre[0] - 101.0).abs() < 1e-6);
+    let s = live::closure_signs(&net, &[ev(1, Dir::Both, LiveKind::Closed)]);
+    assert_eq!(s.len(), 2);
+    assert!((s[0].centre[0] - s[1].centre[0]).abs() >= 2.0 - 1e-6);
 }

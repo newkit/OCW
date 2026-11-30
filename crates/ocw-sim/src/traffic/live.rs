@@ -443,37 +443,153 @@ pub fn closed(events: &[EdgeEvent], edge: usize, forward: bool) -> bool {
         .any(|e| e.kind == LiveKind::Closed && e.edge as usize == edge && e.dir.holds(forward))
 }
 
-/// A "Road closed" sign stands this far into the closed stretch from the
-/// junction where traffic would enter it (m; at most half the edge).
+/// A "Road closed" barrier stands this far into the closed stretch from
+/// the junction where traffic would enter it (m; on a short edge less:
+/// [`closure_signs`]).
 pub const SIGN_IN_M: f64 = 6.0;
-/// … and this far beyond the road's edge, on the verge (m): out of the
-/// lanes, so a rider (riders may ride a closed road) never meets it.
-pub const SIGN_VERGE_M: f64 = 1.2;
+/// The barrier stands on the carriageway and leaves this gap free in the
+/// middle of the road (m; spec 18D / 18L, decided 2026-11-30: "the road
+/// closed barrier should be placed on the road, but such that you can
+/// ride around if you want"): room for a rider (the line keeps
+/// [`ocw_world::closure_gates::GAP_CLEAR_M`] from either board), too
+/// narrow for a car.
+pub const CLOSURE_GAP_M: f64 = 1.6;
+/// A board is at least this long (m): on a narrow road it reaches over the
+/// road's edge onto the verge rather than into the gap.
+pub const MIN_BOARD_M: f64 = 0.5;
 
-/// A "Road closed" sign at an end of a closure (spec 18D *What is kept and
-/// sent*: "a closure sign as a world object"; 18L): where traffic could
-/// enter a closed direction, beside the road on the side traffic keeps
-/// to, its face turned to the traffic coming.
+/// A "Road closed" barrier at an end of a closure (spec 18D *What is kept
+/// and sent*: "a closure sign as a world object"; 18L): where traffic
+/// could enter a closed direction it stands on the carriageway, its
+/// boards across the road and the round sign on its post facing the
+/// traffic coming, with a [`CLOSURE_GAP_M`] gap in the middle that riders
+/// pass through.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClosureSign {
-    /// The closed edge and its closed direction this sign closes.
+    /// The closed edge and its closed direction this barrier closes.
     pub edge: u32,
     pub forward: bool,
-    /// Its foot on the verge (local metres, y up: the road's height).
-    pub pos: [f64; 3],
+    /// The middle of the road at the barrier (local metres, y up: the
+    /// road's height).
+    pub centre: [f64; 3],
     /// The way its face looks (unit, x, z): against the closed direction,
     /// towards the traffic arriving.
     pub facing: [f64; 2],
+    /// The boards, each (from, to) m right of the centreline looking the
+    /// way the traffic enters (`from < to`): the one on the side traffic
+    /// keeps to first; the second, from the other edge, only where the
+    /// other direction is closed too (`None`: that half stays open for
+    /// the traffic leaving).
+    pub boards: [Option<(f64, f64)>; 2],
+    /// The free gap riders pass through, in the same frame: between the
+    /// boards, or from the open half's edge to the board.
+    pub gap: (f64, f64),
+    /// Where the post with the round sign stands, in the same frame: the
+    /// middle of the first board.
+    pub post: f64,
 }
 
-/// The signs at the ends of the closures in `events` (spec 18D): one at the
-/// start of each closed (edge, direction) whose junction can be reached by
-/// an open way – an edge arriving there that is not closed itself (a
-/// closed stretch of several edges gets signs at its ends only, none
-/// where it goes on). A dead end gets none: nobody arrives. On the right
-/// of the closed direction (`keep_left`: the left), [`SIGN_VERGE_M`]
-/// beyond the edge of the road, [`SIGN_IN_M`] in. Sorted and without
-/// duplicates (the same input gives the same signs on every client).
+impl ClosureSign {
+    /// The unit vector right of the entering direction (x, z).
+    pub fn right(&self) -> [f64; 2] {
+        // The face looks against the entering direction d = −facing; the
+        // right of d in x / z is (−d_z, d_x).
+        [self.facing[1], -self.facing[0]]
+    }
+
+    /// A point `u` m right of the centreline at the barrier (x, z).
+    pub fn at(&self, u: f64) -> [f64; 2] {
+        let r = self.right();
+        [self.centre[0] + r[0] * u, self.centre[2] + r[1] * u]
+    }
+
+    /// The foot of the sign's post (local metres).
+    pub fn post_foot(&self) -> [f64; 3] {
+        let p = self.at(self.post);
+        [p[0], self.centre[1], p[1]]
+    }
+
+    /// Its gap as the riding line sees it ([`ocw_world::closure_gates`]):
+    /// along the edge, in the edge's forward frame.
+    pub fn gate(&self, net: &RoadNetwork) -> ocw_world::closure_gates::Gate {
+        let e = self.edge as usize;
+        let len = net.geometry(e).length();
+        let s_in = sign_in(len);
+        let (along_m, gap_fwd) = if self.forward {
+            (s_in, self.gap)
+        } else {
+            (len - s_in, (-self.gap.1, -self.gap.0))
+        };
+        let mut boards = [None, None];
+        for (slot, b) in boards.iter_mut().zip(self.boards) {
+            *slot = b.map(|(a, b)| (self.at(a), self.at(b)));
+        }
+        ocw_world::closure_gates::Gate {
+            edge: e,
+            along_m,
+            gap_fwd,
+            boards,
+        }
+    }
+}
+
+/// How far into an edge `len` m long its barrier stands: [`SIGN_IN_M`], on
+/// a short edge less – a metre before its middle, so the barriers of its
+/// two directions stand apart.
+fn sign_in(len: f64) -> f64 {
+    SIGN_IN_M.min((len / 2.0 - 1.0).max(len / 4.0))
+}
+
+/// The boards and the gap of a barrier on a road `width_m` wide, in the
+/// frame of the traffic entering (m right of the centreline): the gap of
+/// [`CLOSURE_GAP_M`] in the middle; a board from it to the edge on the
+/// side traffic keeps to (`keep_left`: the left), and – where the other
+/// direction is closed too (`both`) – one from the other edge; each at
+/// least [`MIN_BOARD_M`] long (on a narrow road over the edge onto the
+/// verge).
+pub fn barrier_layout(width_m: f64, keep_left: bool, both: bool) -> BarrierLayout {
+    let half = width_m.max(0.0) / 2.0;
+    let inner = CLOSURE_GAP_M / 2.0;
+    let outer = half.max(inner + MIN_BOARD_M);
+    let side = if keep_left { -1.0 } else { 1.0 };
+    let span = |sign: f64| {
+        let (a, b) = (sign * inner, sign * outer);
+        (a.min(b), a.max(b))
+    };
+    let first = span(side);
+    let second = both.then(|| span(-side));
+    let gap = if both {
+        (-inner, inner)
+    } else if keep_left {
+        (-inner, half.max(inner))
+    } else {
+        (-half.max(inner), inner)
+    };
+    BarrierLayout {
+        boards: [Some(first), second],
+        gap,
+        post: side * (inner + outer) / 2.0,
+    }
+}
+
+/// A barrier across a road ([`barrier_layout`]), in the frame of the
+/// traffic entering (m right of the centreline), as in [`ClosureSign`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarrierLayout {
+    pub boards: [Option<(f64, f64)>; 2],
+    pub gap: (f64, f64),
+    pub post: f64,
+}
+
+/// The barriers at the ends of the closures in `events` (spec 18D): one at
+/// the start of each closed (edge, direction) whose junction can be
+/// reached by an open way – an edge arriving there that is not closed
+/// itself (a closed stretch of several edges gets barriers at its ends
+/// only, none where it goes on). A dead end gets none: nobody arrives. On
+/// the carriageway [`SIGN_IN_M`] in ([`barrier_layout`]: the gap in the
+/// middle, the board on the side traffic keeps to, the other half closed
+/// too where the other direction is). Sorted and without duplicates (the
+/// same input gives the same barriers on every client and the server).
 pub fn closure_signs(net: &RoadNetwork, events: &[EdgeEvent]) -> Vec<ClosureSign> {
     let n = net.graph().edges.len();
     let mut out = Vec::new();
@@ -502,25 +618,31 @@ pub fn closure_signs(net: &RoadNetwork, events: &[EdgeEvent]) -> Vec<ClosureSign
             }
             let g = net.geometry(e);
             let len = g.length();
-            let s_in = SIGN_IN_M.min(len / 2.0);
+            let s_in = sign_in(len);
             let p = g.point_at(if forward { s_in } else { len - s_in });
             let dir = net.leaving_direction(e, forward, (2.0 * SIGN_IN_M).max(1.0));
-            // Right of travel in x / z (x east, z south): (-dz, dx).
-            let right = [-dir[1], dir[0]];
-            let side = if net.keep_left { -1.0 } else { 1.0 };
-            let out_m = net.edge(e).width_m / 2.0 + SIGN_VERGE_M;
+            let both = closed(events, e, !forward);
+            let BarrierLayout { boards, gap, post } =
+                barrier_layout(net.edge(e).width_m, net.keep_left, both);
             out.push(ClosureSign {
                 edge: e as u32,
                 forward,
-                pos: [
-                    p[0] + right[0] * out_m * side,
-                    p[1],
-                    p[2] + right[1] * out_m * side,
-                ],
+                centre: p,
                 facing: [-dir[0], -dir[1]],
+                boards,
+                gap,
+                post,
             });
         }
     }
     out.sort_by_key(|s| (s.edge, !s.forward));
     out
+}
+
+/// The gaps of the barriers of `events` for the riding line
+/// ([`RoadNetwork::set_closure_gates`]; spec 18D / 18L): what the server
+/// sets from the events it lays over its traffic and the client from the
+/// events it was sent.
+pub fn closure_gates(net: &RoadNetwork, events: &[EdgeEvent]) -> ocw_world::closure_gates::Gates {
+    ocw_world::closure_gates::Gates::new(closure_signs(net, events).iter().map(|s| s.gate(net)))
 }

@@ -193,8 +193,10 @@ impl Session {
     /// package) has none unless given here.
     pub fn set_obstacles(&mut self, world: Option<Arc<WorldObstacles>>) {
         let parked = self.world.parked.take();
+        let closures = self.world.closures.take();
         self.world = WorldCache::new(world);
         self.world.parked = parked;
+        self.world.closures = closures;
     }
 
     /// The parked cars riders collide with (spec 18B: while the road
