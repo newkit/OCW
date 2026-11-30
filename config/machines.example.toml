@@ -247,6 +247,26 @@ build_machine = "marge"
 # The relay's login (usually the mailbox address, like mail_from). Required.
 # Its password is a secret: config/secrets.toml [mail_relay] password.
 # relay_user = "noreply@example.org"
+# Receiving mail (spec 9.2 H4): "on" makes `mail-setup` install a fetcher that
+# copies new messages of one IMAP mailbox (replies to OCW mails, bounces) every
+# 5 minutes into DATA_ROOT/mail/inbox (a Maildir, 0700) and records bounces in
+# DATA_ROOT/mail/bounces.jsonl; the mailbox is only read (nothing deleted or
+# flagged there). Read it with `scripts/deploy-server.sh mail-inbox MACHINE`.
+# "off" or "on". Default "off".
+# mail_imap = "on"
+# The IMAP server (implicit TLS on imap_port). A host name. Default: relay_host.
+# imap_host = "imap.example.org"
+# Its port: 993 (implicit TLS) or 143 (STARTTLS, required). Default 993.
+# imap_port = 993
+# The mailbox's login (usually its address). Required with mail_imap = "on".
+# Its password is a secret: config/secrets.toml [mail_imap] password.
+# imap_user = "ocw@example.org"
+# Check the IMAP server's certificate against imap_host; false: encrypted but
+# not verified. Default true.
+# imap_tls_verify = true
+# How long fetched messages and bounce lines stay on the server (the IMAP
+# mailbox keeps its own copy). Days, 1 – 3650. Default 30.
+# imap_keep_days = 30
 # The DKIM selector ("send"): the key's DNS name is SELECTOR._domainkey.MAIL_DOMAIN.
 # A DNS label (a-z, 0-9, -); a new one makes a new key. Default "ocw2026".
 # dkim_selector = "ocw2026"

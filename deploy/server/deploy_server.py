@@ -88,6 +88,12 @@ tested on the deploy server – binaries come from a build machine.
     mail-test MACHINE --local | --to ADDR
                                   checks there that send nothing out, or one
                                   real test mail to ADDR
+    mail-inbox MACHINE [--last N] [--show ID]
+                                  receiving (mail_imap = "on", set up by
+                                  mail-setup; password from config/secrets.toml
+                                  [mail_imap]): date, masked sender and
+                                  subject of the last N fetched messages (no
+                                  bodies); --show ID one plain-text body
   the accounts service (machines.toml accounts = "on"; spec 9.2 H2)
     accounts-setup MACHINE [--dry-run] [--yes]
                                   PostgreSQL 17 (Unix socket only, peer
@@ -158,6 +164,13 @@ DEFAULTS = {
 # The mail relay's password: deb's config/secrets.toml [mail_relay] (never in
 # machines.toml, git or output; on the server only /etc/postfix/sasl_passwd).
 RELAY_SECRET = ("mail_relay", "password")
+# Receiving mail (mail_imap = "on"; spec 9.2 H4): the server fetches one IMAP
+# mailbox (imap_user at imap_host, default the relay's host) into a local
+# Maildir. Its password: deb's config/secrets.toml [mail_imap] (never in
+# machines.toml, git or output; on the server only /etc/ocw/mail/imap-password).
+DEFAULTS.update({"mail_imap": "off", "imap_host": "", "imap_port": 993, "imap_user": "", "imap_tls_verify": True,
+                 "imap_keep_days": 30})
+IMAP_SECRET = ("mail_imap", "password")
 # A value still to be filled in (the commented examples and the private
 # file's hints): it contains CHANGE-ME, or a host ends in .example / .invalid.
 _UNFILLED = re.compile(r"(?i)change-me|\.(?:example|invalid)$")
@@ -225,6 +238,7 @@ class Deploy:
         v = g("relay_tls_verify")
         self.relay_tls_verify = v if isinstance(v, bool) else str(v).lower() not in ("false", "no", "0")
         self.deploy_user = self.user
+        imap_fields(self, g)
 
     # ---- checks
     def problems(self) -> list:
@@ -308,6 +322,7 @@ class Deploy:
         if self.backup_age_recipient and not _UNFILLED.search(self.backup_age_recipient) and not _AGE.match(
                 self.backup_age_recipient):
             out.append(("backup_age_recipient", "an age public key (age1…, 62 characters)"))
+        out += imap_problems(self)
         return out
 
     def relay_unfilled(self) -> list:
@@ -356,7 +371,7 @@ class Deploy:
     def secrets(self) -> list:
         return [s for s in (self.host, self.user, self.bootstrap_user, self.game_domain, self.art_domain,
                             self.files_domain, self.acme_email, self.public_host, self.mail_domain, self.relay_host,
-                            self.relay_user, self.mail_from, self.google_client_id)
+                            self.relay_user, self.mail_from, self.google_client_id, self.imap_host, self.imap_user)
                 if s and s != "root"]
 
     # ---- ssh
@@ -942,6 +957,7 @@ def mail_env(d: Deploy) -> str:
              ("OCW_DKIM_SELECTOR", d.dkim_selector), ("OCW_MAIL_FROM", mail_from(d))]
     if d.mail == "relay":
         pairs.append(("OCW_MAIL_RELAY", d.relayhost()))
+    pairs += imap_env_pairs(d)
     return MAIL_ENV_HEAD + _env_file(pairs)
 
 
@@ -1145,6 +1161,10 @@ def render_mail(d: Deploy, out: Path) -> list:
     if left:
         raise ConfigError("%s: the mail relay is not filled in: fill in %s in machines.toml (entry %s)"
                           % (d.name, ", ".join(left), d.name))
+    left = imap_unfilled(d)
+    if left:
+        raise ConfigError("%s: receiving mail is not filled in: fill in %s in machines.toml (entry %s)"
+                          % (d.name, ", ".join(left), d.name))
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(HERE / "mail-setup.sh", out / "mail-setup.sh")
     env = mail_env(d)
@@ -1156,6 +1176,7 @@ def render_mail(d: Deploy, out: Path) -> list:
         entries.append((SENDER_CANONICAL, sender_canonical(d), "0644"))
     else:
         entries.insert(1, ("/etc/opendkim.conf", opendkim_conf(d), "0644"))
+    entries += imap_files(d)
     lines = []
     for path, text, mode in entries:
         dst = out / "files" / path.lstrip("/")
@@ -1164,6 +1185,204 @@ def render_mail(d: Deploy, out: Path) -> list:
         lines.append("%s %s root root" % (path, mode))
     (out / "files.list").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return lines
+
+
+# --------------------------------------------------------------------------
+# Receiving mail (mail_imap = "on"; spec 9.2 H4): rendered for mail-setup.sh
+# --------------------------------------------------------------------------
+
+IMAP_USER = "ocw-mail"  # the fetcher's own service user
+IMAP_PASSWORD_FILE = "/etc/ocw/mail/imap-password"  # root 0600; the unit's credential
+IMAP_ENV_FILE = "/etc/ocw/mail-imap.env"
+IMAP_SUDOERS = "/etc/sudoers.d/ocw-mail-inbox"
+
+
+def imap_fields(d: Deploy, g):
+    """The receiving keys of the entry (imap_host defaults to relay_host)."""
+    d.mail_imap = str(g("mail_imap") or "off")
+    d.imap_user = str(g("imap_user") or "")
+    d.imap_host = str(g("imap_host") or "") or d.relay_host
+    d.imap_port = _port(g("imap_port"), "imap_port")
+    v = g("imap_tls_verify")
+    d.imap_tls_verify = v if isinstance(v, bool) else str(v).lower() not in ("false", "no", "0")
+    try:
+        d.imap_keep_days = int(g("imap_keep_days"))
+    except (TypeError, ValueError):
+        d.imap_keep_days = -1
+
+
+def imap_problems(d: Deploy) -> list:
+    """Malformed receiving keys (names only); placeholders are named by
+    imap_unfilled(), only for the mail commands."""
+    out = []
+    if d.mail_imap not in ("off", "on"):
+        out.append(("mail_imap", "off or on"))
+    if not 1 <= d.imap_keep_days <= 3650:
+        out.append(("imap_keep_days", "a number of days, 1 – 3650"))
+    if d.mail_imap == "on":
+        if d.imap_host and not _UNFILLED.search(d.imap_host) and not (
+                _DOMAIN.match(d.imap_host) or _IPV4.match(d.imap_host)):
+            out.append(("imap_host", "a lower-case host name"))
+        if d.imap_user and not _UNFILLED.search(d.imap_user) and not re.fullmatch(r"[^\s\"\\]{1,255}", d.imap_user):
+            out.append(("imap_user", "a login without spaces, quotes or backslashes"))
+    return out
+
+
+def imap_unfilled(d: Deploy) -> list:
+    """The receiving keys still missing or a placeholder (mail_imap = "on")."""
+    if d.mail_imap != "on":
+        return []
+    return [k for k in ("imap_host", "imap_user") if not getattr(d, k) or _UNFILLED.search(getattr(d, k))]
+
+
+def imap_password(config_dir: Path) -> str:
+    """deb's config/secrets.toml [mail_imap] password; ConfigError (naming
+    the key, never the value) while it is missing or a placeholder."""
+    sec_name, key = IMAP_SECRET
+    v = str(secrets_section(config_dir, sec_name).get(key) or "")
+    if not v.strip() or _UNFILLED.search(v):
+        raise ConfigError("the IMAP mailbox's password is not filled in: fill in [%s] %s in %s"
+                          % (sec_name, key, config_dir / "secrets.toml"))
+    if "\n" in v or "\r" in v:
+        raise ConfigError("[%s] %s in %s has a line break" % (sec_name, key, config_dir / "secrets.toml"))
+    return v
+
+
+def imap_ready(d: Deploy) -> str | None:
+    """mail_imap = "on": the password (secret) once the keys and the
+    password are filled in, else ConfigError naming them; None when off."""
+    if d.mail_imap != "on":
+        return None
+    left = imap_unfilled(d)
+    if left:
+        raise ConfigError("%s: receiving mail is not filled in yet: fill in %s in %s (entry %s)"
+                          % (d.name, ", ".join(left), d.config_dir / "machines.toml", d.name))
+    return imap_password(d.config_dir)
+
+
+def mail_dir(d: Deploy) -> str:
+    return "%s/mail" % d.data_root
+
+
+def imap_env_pairs(d: Deploy) -> list:
+    """mail.env's receiving lines (for mail-setup.sh)."""
+    return [("OCW_MAIL_IMAP", d.mail_imap if d.mail_imap == "on" else "off"), ("OCW_MAIL_DIR", mail_dir(d)),
+            ("OCW_MAIL_IMAP_USER", IMAP_USER)]
+
+
+def imap_env(d: Deploy) -> str:
+    """/etc/ocw/mail-imap.env for the fetcher (no secrets)."""
+    return ("# Receiving mail on the OCW deploy server (spec 9.2 H4), rendered by\n"
+            "# scripts/deploy-server.sh mail-setup from machines.toml (mail_imap = \"on\").\n"
+            "# No secrets: the password is only in %s (root 0600, the unit's credential).\n"
+            % IMAP_PASSWORD_FILE) + _env_file([
+                ("OCW_IMAP_HOST", d.imap_host), ("OCW_IMAP_PORT", d.imap_port), ("OCW_IMAP_USER", d.imap_user),
+                ("OCW_IMAP_TLS_VERIFY", "true" if d.imap_tls_verify else "false"),
+                ("OCW_IMAP_KEEP_DAYS", d.imap_keep_days), ("OCW_MAIL_DIR", mail_dir(d)),
+                ("OCW_MAIL_FROM", mail_from(d))])
+
+
+def imap_units(d: Deploy) -> dict:
+    """ocw-mail-fetch.service (oneshot, its own user, hardened, the password
+    as a systemd credential) and its timer (every 5 minutes)."""
+    md = mail_dir(d)
+    u = {}
+    u["ocw-mail-fetch.service"] = f"""# Receiving mail on the OCW deploy server (spec 9.2 H4; deploy/server), rendered by
+# scripts/deploy-server.sh mail-setup (mail_imap = "on"): new messages of the IMAP
+# mailbox into {md}/inbox (a Maildir, 0700), bounces into {md}/bounces.jsonl.
+# The mailbox is opened read-only: nothing is deleted or flagged there.
+[Unit]
+Description=Open Cycling World: fetch the IMAP mailbox
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={IMAP_USER}
+Group={IMAP_USER}
+LoadCredential=imap-password:{IMAP_PASSWORD_FILE}
+ExecStart={LIB}/ocw-mail-fetch fetch
+TimeoutStartSec=180
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+ReadWritePaths={md}
+"""
+    u["ocw-mail-fetch.timer"] = """# Fetches the IMAP mailbox every 5 minutes (spec 9.2 H4; ocw-mail-fetch.service).
+[Unit]
+Description=Open Cycling World: fetch the IMAP mailbox every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=30
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+    return u
+
+
+def imap_sudoers(d: Deploy) -> str:
+    """The deploy user may run the fetcher's `list` / `show` as its user."""
+    return ("# The deploy user may read the fetched mailbox's listing and plain-text bodies as\n"
+            "# %s (spec 9.2 H4; scripts/deploy-server.sh mail-inbox), nothing else.\n"
+            "%s ALL=(%s) NOPASSWD: %s/ocw-mail-fetch list, %s/ocw-mail-fetch list --last *, "
+            "%s/ocw-mail-fetch show *\n" % (IMAP_USER, d.user, IMAP_USER, LIB, LIB, LIB))
+
+
+def imap_files(d: Deploy) -> list:
+    """(path, text, mode) for mail-setup's files.list with mail_imap = "on"."""
+    if d.mail_imap != "on":
+        return []
+    out = [(IMAP_ENV_FILE, imap_env(d), "0644"),
+           ("%s/ocw-mail-fetch" % LIB, (KIT / "ocw_mail_fetch.py").read_text(encoding="utf-8"), "0755"),
+           (IMAP_SUDOERS, imap_sudoers(d), "0440")]
+    out += [("/etc/systemd/system/%s" % n, t, "0644") for n, t in imap_units(d).items()]
+    return out
+
+
+def cmd_mail_inbox(d: Deploy, a) -> int:
+    """The fetched mailbox: date, masked sender and subject of the last N
+    messages (no bodies), or --show ID: one message's plain-text body."""
+    usable(d)
+    if d.mail_imap != "on":
+        print("%s: mail_imap is %r in machines.toml – set mail_imap = \"on\" and run mail-setup (its commented "
+              "example: config/machines.example.toml)" % (d.name, d.mail_imap), file=sys.stderr)
+        return 2
+    if a.show is not None and not re.fullmatch(r"\d{1,12}", a.show):
+        print("mail-inbox: --show takes an ID from the listing (a number)", file=sys.stderr)
+        return 2
+    if not 1 <= a.last <= 1000:
+        print("mail-inbox: --last is 1 – 1000", file=sys.stderr)
+        return 2
+    sub = "show %s" % a.show if a.show is not None else "list --last %d" % a.last
+    r = ssh(d, "cd / && sudo -n -u %s %s/ocw-mail-fetch %s" % (IMAP_USER, LIB, sub), check=False)
+    m = masker(d)
+    for line in (r.stdout or "").splitlines():
+        print(m(line))
+    for line in (r.stderr or "").splitlines():
+        print(m(line), file=sys.stderr)
+    return r.returncode
 
 
 # --------------------------------------------------------------------------
@@ -2046,12 +2265,13 @@ def cmd_mail_setup(d: Deploy, a) -> int:
     if not _mail_on(d):
         return 2
     login = None
-    if d.mail == "relay":
-        try:
+    try:
+        if d.mail == "relay":
             login = relay_ready(d)
-        except ConfigError as e:
-            print(str(e), file=sys.stderr)
-            return 2
+        imap_pw = imap_ready(d)
+    except ConfigError as e:
+        print(str(e), file=sys.stderr)
+        return 2
     m = masker(d)
     with tempfile.TemporaryDirectory(prefix="ocw-mail-kit-") as tmp:
         kit = Path(tmp) / "kit"
@@ -2079,11 +2299,23 @@ def cmd_mail_setup(d: Deploy, a) -> int:
             print("could not hand the relay login to the kit: nothing changed", file=sys.stderr)
             ssh(d, "rm -rf ~/ocw-mail-kit", check=False)
             return 1
+    if imap_pw is not None:
+        # Only on ssh's stdin (never an argument); mail-setup.sh installs it
+        # as /etc/ocw/mail/imap-password (root 0600) and deletes this copy.
+        r = ssh(d, "umask 077 && cat > ~/ocw-mail-kit/imap_password", stdin=imap_pw + "\n", check=False)
+        imap_pw = None
+        if r.returncode != 0:
+            print("could not hand the IMAP password to the kit: nothing changed", file=sys.stderr)
+            ssh(d, "rm -rf ~/ocw-mail-kit", check=False)
+            return 1
     print("== %s: apply" % d.name)
     tty = sys.stdin.isatty()
     sudo = "sudo -p '[sudo] password: ' " if tty else "sudo -n "
     rc = streamed(d, "%ssh ~/ocw-mail-kit/mail-setup.sh apply ~/ocw-mail-kit" % sudo, d.user, d.port, tty)
     ssh(d, "rm -rf ~/ocw-mail-kit", check=False)
+    if rc == 0 and d.mail_imap == "on":
+        print("receiving: every 5 minutes into %s/inbox; read it with scripts/deploy-server.sh mail-inbox %s"
+              % (m(mail_dir(d)), d.name))
     if rc == 0 and d.mail == "relay":
         print("next: scripts/deploy-server.sh mail-test %s --local, then mail-test %s --to ADDR "
               "(no DNS change: the relay's domain has its own SPF and DKIM)" % (d.name, d.name))
@@ -2683,7 +2915,7 @@ COMMANDS = {
     "art-sync": cmd_art_sync, "publish-release": cmd_publish_release, "publish-worlds": cmd_publish_worlds,
     "status": cmd_status, "backup": cmd_backup, "certs": cmd_certs, "session": cmd_session,
     "livekit-keys": cmd_livekit_keys, "mail-setup": cmd_mail_setup, "mail-dns": cmd_mail_dns,
-    "mail-test": cmd_mail_test, "accounts-setup": cmd_accounts_setup, "accounts-deploy": cmd_accounts_deploy,
+    "mail-test": cmd_mail_test, "mail-inbox": cmd_mail_inbox, "accounts-setup": cmd_accounts_setup, "accounts-deploy": cmd_accounts_deploy,
     "accounts-rollback": cmd_accounts_rollback, "accounts-restore-test": cmd_accounts_restore_test,
 }
 # The home page (spec 9.2 H1).
@@ -2721,6 +2953,9 @@ def parser() -> argparse.ArgumentParser:
         if name == "mail-dns":
             p.add_argument("--verify-only", action="store_true", help="only check the records with dig")
             p.add_argument("--wait", type=int, default=0, help="seconds to wait for netcup's servers (default 0)")
+        if name == "mail-inbox":
+            p.add_argument("--last", type=int, default=20, help="the last N messages (default 20)")
+            p.add_argument("--show", metavar="ID", help="one message's plain-text body")
         if name == "mail-test":
             p.add_argument("--to", help="send one real test mail to this address")
             p.add_argument("--local", action="store_true", help="checks on the server; nothing is sent out")

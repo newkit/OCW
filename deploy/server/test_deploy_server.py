@@ -1270,6 +1270,388 @@ class RelayMailTests(Tmp):
         self.assertNotEqual(r.returncode, 0)
 
 
+IMAP = dict(RELAY, mail_imap="on", imap_user="ocw@example.test")
+FAKE_IMAP_PASSWORD = "Fake-Imap-Secret-77"
+# A made-up bounce (RFC 3464) for a made-up rider.
+SAMPLE_DSN = (
+    "From: Mail Delivery System <MAILER-DAEMON@relay.example.test>\r\n"
+    "To: noreply@example.test\r\n"
+    "Subject: Undelivered Mail Returned to Sender\r\n"
+    "Date: Mon, 30 Nov 2026 12:00:00 +0000\r\n"
+    "Message-ID: <dsn-1@relay.example.test>\r\n"
+    "MIME-Version: 1.0\r\n"
+    "Content-Type: multipart/report; report-type=delivery-status; boundary=\"B1\"\r\n"
+    "\r\n"
+    "--B1\r\nContent-Type: text/plain; charset=us-ascii\r\n\r\n"
+    "I'm sorry to have to inform you that your message could not be delivered.\r\n"
+    "--B1\r\nContent-Type: message/delivery-status\r\n\r\n"
+    "Reporting-MTA: dns; relay.example.test\r\n"
+    "Arrival-Date: Mon, 30 Nov 2026 11:59:58 +0000\r\n"
+    "\r\n"
+    "Final-Recipient: rfc822; ada.rider@example.org\r\n"
+    "Original-Recipient: rfc822;ada.rider@example.org\r\n"
+    "Action: failed\r\n"
+    "Status: 5.1.1\r\n"
+    "Remote-MTA: dns; mx.example.org\r\n"
+    "Diagnostic-Code: smtp; 550 5.1.1 <ada.rider@example.org>:\r\n"
+    "    Recipient address rejected: User unknown\r\n"
+    "--B1\r\nContent-Type: text/rfc822-headers\r\n\r\n"
+    "From: noreply@example.test\r\n"
+    "To: ada.rider@example.org\r\n"
+    "Subject: Confirm your OCW account\r\n"
+    "Message-ID: <confirm-42@example.test>\r\n"
+    "--B1--\r\n").encode()
+SAMPLE_REPLY = (
+    "From: Bea Climber <bea.climber@example.net>\r\n"
+    "To: ocw@example.test\r\n"
+    "Subject: =?utf-8?q?Re=3A_Willkommen_bei_OCW_=E2=80=93_bea=2Eclimber=40example=2Enet?=\r\n"
+    "Date: Mon, 30 Nov 2026 13:00:00 +0000\r\n"
+    "Message-ID: <reply-1@example.net>\r\n"
+    "MIME-Version: 1.0\r\n"
+    "Content-Type: multipart/alternative; boundary=\"A\"\r\n\r\n"
+    "--A\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThanks, the link worked.\r\n"
+    "--A\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Thanks, the link worked.</p>\r\n"
+    "--A--\r\n").encode()
+
+
+class FakeImap:
+    """An IMAP server for the fetcher: records every command; a read-only
+    EXAMINE is all the fetcher may do (no STORE, COPY, EXPUNGE)."""
+
+    def __init__(self, msgs, uidvalidity=7):
+        self.msgs = dict(msgs)  # uid -> (raw, internaldate text)
+        self.uv = uidvalidity
+        self.calls = []
+
+    def select(self, box, readonly=False):
+        self.calls.append(("select", box, readonly))
+        return "OK", [str(len(self.msgs)).encode()]
+
+    def response(self, code):
+        return code, [str(self.uv).encode()]
+
+    def uid(self, cmd, *args):
+        self.calls.append(("uid", cmd) + args)
+        if cmd == "SEARCH":
+            lo = int(args[2].split(":")[0])
+            hits = [u for u in sorted(self.msgs) if u >= lo] or [max(self.msgs or [0])]
+            return "OK", [" ".join(str(u) for u in hits).encode()]
+        if cmd == "FETCH":
+            raw, idate = self.msgs[int(args[0])]
+            if args[1] == "(RFC822.SIZE INTERNALDATE)":
+                return "OK", [('%s (UID %s RFC822.SIZE %d INTERNALDATE "%s")'
+                               % (args[0], args[0], len(raw), idate)).encode()]
+            if args[1] == "(BODY.PEEK[])":
+                return "OK", [(("%s (UID %s BODY[] {%d}" % (args[0], args[0], len(raw))).encode(), raw), b")"]
+            raise AssertionError("the fetcher must only PEEK: %s" % args[1])
+        raise AssertionError("the fetcher must not send UID %s" % cmd)
+
+    def logout(self):
+        self.calls.append(("logout",))
+
+
+class ImapMailTests(Tmp):
+    """Receiving mail (mail_imap = "on", spec 9.2 H4): the fields and
+    placeholders, the password only on ssh's stdin, the rendered unit and
+    timer, the fetcher (read-only, Maildir, bounces, pruning), DSN parsing,
+    address masking, mail-inbox."""
+
+    deploy = RenderTests.deploy
+    secrets = RelayMailTests.secrets
+    fake_ssh = RelayMailTests.fake_ssh
+
+    def setUp(self):
+        super().setUp()
+        import ocw_mail_fetch
+        self.f = ocw_mail_fetch
+
+    def test_fields_defaults_and_checks(self):
+        d = self.deploy(**RELAY)
+        self.assertEqual((d.mail_imap, d.imap_port, d.imap_tls_verify, d.imap_keep_days), ("off", 993, True, 30))
+        self.assertEqual(ds.imap_unfilled(d), [])
+        self.assertIsNone(ds.imap_ready(d))
+        self.assertEqual(ds.imap_files(d), [])
+        d = self.deploy(**IMAP)
+        self.assertEqual(d.problems(), [])
+        self.assertEqual(d.imap_host, "smtp.example.test")  # default: relay_host
+        self.assertEqual(self.deploy(imap_host="imap.example.test", **IMAP).imap_host, "imap.example.test")
+        self.assertIn("ocw@example.test", d.secrets())  # masked in every output
+        bad = {f for f, _ in self.deploy(**dict(IMAP, mail_imap="yes", imap_keep_days=0)).problems()}
+        self.assertEqual(bad, {"mail_imap", "imap_keep_days"})
+        bad = {f for f, _ in self.deploy(**dict(IMAP, imap_host="Bad Host", imap_user="a b")).problems()}
+        self.assertEqual(bad, {"imap_host", "imap_user"})
+        with self.assertRaises(ds.ConfigError):
+            self.deploy(imap_port=0, **IMAP)
+        # Placeholders: no problem for the rest of the kit, named by the mail commands.
+        ph = self.deploy(**dict(IMAP, imap_user="CHANGE-ME@example.test"))
+        self.assertEqual(ph.problems(), [])
+        self.assertEqual(ds.imap_unfilled(ph), ["imap_user"])
+        with self.assertRaises(ds.ConfigError) as e:
+            ds.render_mail(ph, self.tmp / "mk")
+        self.assertIn("fill in imap_user", str(e.exception))
+
+    def test_password_from_secrets_and_placeholder_refused(self):
+        d = self.deploy(**IMAP)
+        with self.assertRaises(ds.ConfigError) as e:
+            ds.imap_password(d.config_dir)
+        self.assertIn("fill in [mail_imap] password in", str(e.exception))
+        self.secrets('[mail_relay]\npassword = "%s"\n\n[mail_imap]\npassword = "CHANGE-ME-imap-password"\n'
+                     % FAKE_RELAY_PASSWORD)
+        with self.assertRaises(ds.ConfigError) as e:
+            ds.imap_ready(d)
+        self.assertIn("fill in [mail_imap] password in", str(e.exception))
+        self.assertIn("secrets.toml", str(e.exception))
+        self.assertNotIn("CHANGE-ME-imap-password", str(e.exception))
+        self.secrets('[mail_imap]\npassword = "%s"\n' % FAKE_IMAP_PASSWORD)
+        self.assertEqual(ds.imap_ready(d), FAKE_IMAP_PASSWORD)
+
+    def test_mail_setup_refuses_the_placeholder_before_reaching_the_server(self):
+        log, calls = self.fake_ssh()
+        self.secrets('[mail_relay]\npassword = "%s"\n\n[mail_imap]\npassword = "CHANGE-ME-imap-password"\n'
+                     % FAKE_RELAY_PASSWORD)
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            rc = ds.cmd_mail_setup(self.deploy(**IMAP), argparse.Namespace(dry_run=True, yes=False))
+        self.assertEqual(rc, 2)
+        self.assertIn("fill in [mail_imap] password in", err.getvalue())
+        self.assertFalse(log.exists())  # nothing was sent anywhere
+        self.assertEqual(calls, [])
+
+    def test_mail_setup_sends_the_password_only_on_stdin(self):
+        log, calls = self.fake_ssh()
+        d = self.deploy(**IMAP)
+        self.secrets('[mail_relay]\npassword = "%s"\n\n[mail_imap]\npassword = "%s"\n'
+                     % (FAKE_RELAY_PASSWORD, FAKE_IMAP_PASSWORD))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_mail_setup(d, argparse.Namespace(dry_run=True, yes=False)), 0)
+        stdin = Path(str(log) + ".stdin")
+        self.assertNotIn(FAKE_IMAP_PASSWORD, log.read_text() + out.getvalue())
+        self.assertNotIn(FAKE_IMAP_PASSWORD, stdin.read_bytes().decode("latin-1"))  # not even in the kit
+        log.unlink()
+        stdin.unlink()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_mail_setup(d, argparse.Namespace(dry_run=False, yes=True)), 0)
+        cmds = log.read_text()
+        self.assertIn("umask 077 && cat > ~/ocw-mail-kit/imap_password", cmds)
+        self.assertNotIn(FAKE_IMAP_PASSWORD, cmds + out.getvalue() + "".join(calls))  # never an argument or output
+        self.assertIn(FAKE_IMAP_PASSWORD + "\n", stdin.read_bytes().decode("latin-1"))
+        self.assertIn("mail-inbox", out.getvalue())
+        self.assertNotIn("ocw@example.test", out.getvalue())
+
+    def test_render_units_timer_sudoers_and_env(self):
+        d = self.deploy(**IMAP)
+        out = self.tmp / "mk"
+        lines = ds.render_mail(d, out)
+        paths = {l.split()[0]: l.split()[1:] for l in lines}
+        self.assertEqual(paths["/usr/local/lib/ocw/ocw-mail-fetch"], ["0755", "root", "root"])
+        self.assertEqual(paths["/etc/sudoers.d/ocw-mail-inbox"], ["0440", "root", "root"])
+        self.assertEqual(paths["/etc/ocw/mail-imap.env"], ["0644", "root", "root"])
+        unit = (out / "files/etc/systemd/system/ocw-mail-fetch.service").read_text()
+        for want in ("Type=oneshot", "User=ocw-mail", "Group=ocw-mail",
+                     "LoadCredential=imap-password:/etc/ocw/mail/imap-password",
+                     "ExecStart=/usr/local/lib/ocw/ocw-mail-fetch fetch", "NoNewPrivileges=yes",
+                     "ProtectSystem=strict", "ProtectHome=yes", "CapabilityBoundingSet=\n",
+                     "ReadWritePaths=/srv/ocw/mail\n", "PrivateTmp=yes"):
+            self.assertIn(want, unit)
+        self.assertNotIn("Environment", unit)  # the password is a credential, never an environment value
+        timer = (out / "files/etc/systemd/system/ocw-mail-fetch.timer").read_text()
+        self.assertIn("OnCalendar=*:0/5", timer)
+        self.assertIn("WantedBy=timers.target", timer)
+        env = (out / "files/etc/ocw/mail-imap.env").read_text()
+        for want in ('OCW_IMAP_HOST="smtp.example.test"', 'OCW_IMAP_PORT="993"', 'OCW_IMAP_USER="ocw@example.test"',
+                     'OCW_IMAP_TLS_VERIFY="true"', 'OCW_IMAP_KEEP_DAYS="30"', 'OCW_MAIL_DIR="/srv/ocw/mail"'):
+            self.assertIn(want, env)
+        self.assertEqual(self.f.load_env(str(out / "files/etc/ocw/mail-imap.env"))["OCW_IMAP_USER"], "ocw@example.test")
+        menv = (out / "mail.env").read_text()
+        self.assertIn('OCW_MAIL_IMAP="on"', menv)
+        self.assertIn('OCW_MAIL_IMAP_USER="ocw-mail"', menv)
+        sudo = (out / "files/etc/sudoers.d/ocw-mail-inbox").read_text()
+        self.assertIn("ocwdeploy ALL=(ocw-mail) NOPASSWD: /usr/local/lib/ocw/ocw-mail-fetch list,", sudo)
+        self.assertNotIn("(root)", sudo)
+        visudo = shutil.which("visudo") or ("/usr/sbin/visudo" if os.path.exists("/usr/sbin/visudo") else None)
+        if visudo:
+            r = subprocess.run([visudo, "-cqf", str(out / "files/etc/sudoers.d/ocw-mail-inbox")],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((out / "imap_password").exists())
+        for f in out.rglob("*"):
+            if f.is_file():
+                self.assertNotIn(FAKE_IMAP_PASSWORD, f.read_text())
+        # Off: nothing of it rendered, mail.env says off (mail-setup.sh then disables the timer).
+        out2 = self.tmp / "mk2"
+        lines = ds.render_mail(self.deploy(**RELAY), out2)
+        self.assertFalse([l for l in lines if "mail-fetch" in l or "imap" in l])
+        self.assertIn('OCW_MAIL_IMAP="off"', (out2 / "mail.env").read_text())
+
+    def test_mask_address(self):
+        m = self.f.mask_address
+        self.assertEqual(m("ada.rider@example.org"), "a***@example.org")
+        self.assertEqual(m("<Bea@Example.NET>"), "B***@example.net")
+        self.assertEqual(m("nobody"), "***")
+        self.assertEqual(m(""), "")
+        self.assertEqual(self.f.mask_text("to ada.rider@example.org and x@y.example.test."),
+                         "to a***@example.org and x***@y.example.test.")
+
+    def test_dsn_parsing_and_bounce_lines(self):
+        import email as em
+        msg = em.message_from_bytes(SAMPLE_DSN)
+        self.assertTrue(self.f.is_dsn(msg))
+        self.assertEqual(self.f.parse_dsn(msg), [{
+            "recipient": "ada.rider@example.org", "action": "failed", "status": "5.1.1",
+            "diagnostic": "smtp; 550 5.1.1 <ada.rider@example.org>: Recipient address rejected: User unknown",
+            "original_message_id": "<confirm-42@example.test>"}])
+        lines = self.f.bounce_lines(msg, "12", 1796040000.0)
+        self.assertEqual(len(lines), 1)
+        b = json.loads(lines[0])
+        self.assertEqual(b["recipient"], "a***@example.org")
+        self.assertEqual(b["recipient_sha256"], sha(b"ada.rider@example.org"))
+        self.assertEqual((b["action"], b["status"], b["id"]), ("failed", "5.1.1", "12"))
+        self.assertEqual(b["original_message_id"], "<confirm-42@example.test>")
+        self.assertEqual(b["time"], "2026-11-30T12:00:00Z")
+        self.assertNotIn("ada.rider", lines[0])
+        self.assertIn("<a***@example.org>", b["diagnostic"])
+        reply = em.message_from_bytes(SAMPLE_REPLY)
+        self.assertFalse(self.f.is_dsn(reply))
+        self.assertEqual(self.f.bounce_lines(reply, "13", 0.0), [])
+        self.assertEqual(self.f.plain_body(reply).strip(), "Thanks, the link worked.")
+
+    def fetch_env(self):
+        root = self.tmp / "mail"
+        env = {"OCW_IMAP_HOST": "imap.example.test", "OCW_IMAP_USER": "ocw@example.test", "OCW_IMAP_KEEP_DAYS": "30",
+               "OCW_MAIL_DIR": str(root)}
+        return env, self.f.Store(root)
+
+    def test_fetch_is_read_only_stores_and_records_bounces(self):
+        env, store = self.fetch_env()
+        fake = FakeImap({11: (SAMPLE_REPLY, "30-Nov-2026 13:00:05 +0000"), 12: (SAMPLE_DSN, "30-Nov-2026 12:00:03 +0000")})
+        orig = self.f.connect
+        self.addCleanup(setattr, self.f, "connect", orig)
+        seen = []
+        self.f.connect = lambda e, pw: seen.append(pw) or fake
+        now = 1796040000.0 + 86400  # 2026-12-01
+        st = self.f.fetch(env, "pw", store, now=now)
+        self.assertEqual((st["fetched"], st["last_uid"], st["uidvalidity"]), (2, 12, 7))
+        self.assertIn(("select", "INBOX", True), fake.calls)  # EXAMINE: nothing changes there
+        fetches = [c for c in fake.calls if c[:2] == ("uid", "FETCH")]
+        self.assertEqual(sorted({c[3] for c in fetches}), ["(BODY.PEEK[])", "(RFC822.SIZE INTERNALDATE)"])
+        self.assertEqual(stat.S_IMODE((store.inbox).stat().st_mode), 0o700)
+        files = store.files()
+        self.assertEqual(len(files), 2)
+        self.assertTrue(all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in files))
+        bl = store.bounces.read_text().splitlines()
+        self.assertEqual(len(bl), 1)
+        self.assertEqual(json.loads(bl[0])["id"], "12")
+        self.assertEqual(stat.S_IMODE(store.bounces.stat().st_mode), 0o640)
+        # Again: nothing new is fetched (only UIDs above the last one).
+        st = self.f.fetch(env, "pw", store, now=now)
+        self.assertEqual(st["fetched"], 0)
+        self.assertEqual(len(store.files()), 2)
+        # A renumbered mailbox (new UIDVALIDITY) brings no duplicates.
+        fake.uv = 8
+        st = self.f.fetch(env, "pw", store, now=now)
+        self.assertEqual((st["fetched"], st["uidvalidity"]), (0, 8))
+        self.assertEqual(len(store.files()), 2)
+        # Listing: masked sender, decoded and masked subject, the bounce marked; newest last.
+        rows = store.listing(10)
+        self.assertEqual([r[0] for r in rows], ["12", "11"])
+        self.assertEqual(rows[1][2], "b***@example.net")
+        self.assertIn("Re: Willkommen bei OCW", rows[1][3])
+        self.assertNotIn("bea.climber", rows[1][3])
+        self.assertTrue(rows[0][4])
+        self.assertEqual(len(store.listing(1)), 1)
+        self.assertEqual(store.find("11").name.split(".")[1], "V7I11")
+        self.assertIsNone(store.find("99"))
+        # Older than imap_keep_days: pruned here (messages and bounce lines).
+        self.assertEqual(store.prune(30, now + 40 * 86400), 2)
+        self.assertEqual(store.files(), [])
+        self.assertEqual(store.bounces.read_text(), "")
+
+    def test_a_too_large_message_is_skipped_without_its_body(self):
+        env, store = self.fetch_env()
+        fake = FakeImap({21: (SAMPLE_REPLY, "30-Nov-2026 13:00:05 +0000")})
+        orig, orig_max = self.f.connect, self.f.MAX_SIZE
+        self.addCleanup(setattr, self.f, "connect", orig)
+        self.addCleanup(setattr, self.f, "MAX_SIZE", orig_max)
+        self.f.connect = lambda e, pw: fake
+        self.f.MAX_SIZE = 10
+        st = self.f.fetch(env, "pw", store, now=1796040000.0 + 86400)
+        self.assertEqual((st["fetched"], st["last_uid"], st["skipped_too_large"]), (0, 21, [21]))
+        self.assertNotIn("(BODY.PEEK[])", [c[3] for c in fake.calls if c[:2] == ("uid", "FETCH")])
+        self.assertEqual(store.files(), [])
+
+    def test_list_and_show_commands(self):
+        env, store = self.fetch_env()
+        fake = FakeImap({11: (SAMPLE_REPLY, "30-Nov-2026 13:00:05 +0000"), 12: (SAMPLE_DSN, "30-Nov-2026 12:00:03 +0000")})
+        orig = self.f.connect
+        self.addCleanup(setattr, self.f, "connect", orig)
+        self.f.connect = lambda e, pw: fake
+        self.f.fetch(env, "pw", store, now=1796040000.0 + 86400)
+        envf = self.tmp / "mail-imap.env"
+        envf.write_text("".join('%s="%s"\n' % kv for kv in env.items()))
+        os.environ["OCW_MAIL_IMAP_ENV"] = str(envf)
+        self.addCleanup(os.environ.pop, "OCW_MAIL_IMAP_ENV", None)
+        with redirect_stdout(io.StringIO()) as o:
+            self.assertEqual(self.f.main(["list", "--last", "5"]), 0)
+        out = o.getvalue()
+        self.assertIn("mailbox o***@example.test", out)
+        self.assertIn("b***@example.net", out)
+        self.assertIn("[bounce] Undelivered Mail", out)
+        self.assertNotIn("bea.climber", out)
+        self.assertNotIn("link worked", out)  # no bodies in the listing
+        with redirect_stdout(io.StringIO()) as o:
+            self.assertEqual(self.f.main(["show", "11"]), 0)
+        self.assertIn("Thanks, the link worked.", o.getvalue())
+        self.assertIn("From:    Bea Climber <b***@example.net>", o.getvalue())
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.f.main(["show", "../x"]), 2)
+            self.assertEqual(self.f.main(["show", "99"]), 1)
+            self.assertEqual(self.f.main(["list", "--last", "0"]), 2)
+        # fetch outside the unit: no credential, refused.
+        os.environ.pop("CREDENTIALS_DIRECTORY", None)
+        with self.assertRaises(SystemExit):
+            self.f.read_password()
+
+    def test_mail_inbox_command(self):
+        log, calls = self.fake_ssh()
+        d = self.deploy(**IMAP)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(ds.cmd_mail_inbox(d, argparse.Namespace(last=5, show=None)), 0)
+            self.assertEqual(ds.cmd_mail_inbox(d, argparse.Namespace(last=20, show="11")), 0)
+        cmds = log.read_text()
+        self.assertIn("sudo -n -u ocw-mail /usr/local/lib/ocw/ocw-mail-fetch list --last 5", cmds)
+        self.assertIn("sudo -n -u ocw-mail /usr/local/lib/ocw/ocw-mail-fetch show 11", cmds)
+        log.unlink()
+        with redirect_stderr(io.StringIO()) as e:
+            self.assertEqual(ds.cmd_mail_inbox(d, argparse.Namespace(last=5, show="1; rm -rf /")), 2)
+            self.assertEqual(ds.cmd_mail_inbox(d, argparse.Namespace(last=0, show=None)), 2)
+            self.assertEqual(ds.cmd_mail_inbox(self.deploy(**RELAY), argparse.Namespace(last=5, show=None)), 2)
+        self.assertIn("mail_imap", e.getvalue())
+        self.assertFalse(log.exists())
+        self.assertEqual(ds.parser().parse_args(["mail-inbox", "ocw", "--last", "3", "--show", "7"]).show, "7")
+
+    @unittest.skipUnless(shutil.which("sh"), "no sh")
+    def test_plan_without_root_and_without_the_secret(self):
+        kit = self.tmp / "mk"
+        ds.render_mail(self.deploy(**IMAP), kit)
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        (fake / "dpkg-query").write_text("#!/bin/sh\nexit 1\n")
+        (fake / "dpkg-query").chmod(0o755)
+        r = subprocess.run(["sh", str(kit / "mail-setup.sh"), "plan", str(kit)], capture_output=True, text=True,
+                           env=dict(os.environ, PATH="%s:%s" % (fake, os.environ.get("PATH", ""))))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("system user ocw-mail", r.stdout)
+        self.assertIn("/srv/ocw/mail/inbox (0700)", r.stdout)
+        self.assertIn("/etc/ocw/mail/imap-password", r.stdout)
+        self.assertIn("ocw-mail-fetch.timer enabled", r.stdout)
+        self.assertNotIn("[done]", r.stdout)
+        r = subprocess.run(["python3", "-I", "-c", "import ast,sys; ast.parse(open(sys.argv[1]).read())",
+                            str(HERE / "kit/ocw_mail_fetch.py")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 # A made-up age public key (the bech32 alphabet, never a real one).
 FAKE_AGE = "age1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l" * 2
 FAKE_AGE = FAKE_AGE[:62]
