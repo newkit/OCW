@@ -36,6 +36,9 @@ pub const JUNCTION_LOOKAHEAD_S: f64 = 10.0;
 pub const GHOST_LATERAL_M: f64 = 1.0;
 /// Parked cars are drawn up to this far from the rider (m; spec 18B).
 pub const PARKED_VIEW_M: f64 = 400.0;
+/// "Road closed" signs are drawn up to this far from the rider (m; spec
+/// 18D, 18L): the closure notice starts at 1.5 km.
+pub const CLOSURE_SIGN_VIEW_M: f64 = 1500.0;
 /// The own Echo rider is drawn beside the predicted own rider while the
 /// server has it at most this far behind (m; spec 7 *Echo bot*: 1 m, 3 m
 /// on narrow roads); further (a teleport just now) it is drawn as sent.
@@ -2727,6 +2730,38 @@ impl ClientCore {
     pub fn live_road_wish(&mut self, wanted: bool) -> Option<Vec<u8>> {
         self.rider_id?;
         self.live_road.wish_message(wanted)
+    }
+
+    /// The "Road closed" signs at the ends of the live closures within
+    /// [`CLOSURE_SIGN_VIEW_M`] of `centre` (x, z), for the renderer (spec
+    /// 18D, 18L): on the verge where traffic would enter a closed
+    /// direction; none on a route without a road graph or without closures.
+    pub fn closure_signs_view(
+        &self,
+        centre: [f64; 2],
+    ) -> Vec<ocw_render::traffic::signs::ClosureSignView> {
+        let Some(fr) = &self.free else {
+            return Vec::new();
+        };
+        let events: Vec<_> = self
+            .live_road
+            .events(fr.net.fingerprint())
+            .into_iter()
+            .map(|(e, _)| e)
+            .filter(|e| e.kind == ocw_sim::traffic::live::LiveKind::Closed)
+            .collect();
+        if events.is_empty() {
+            return Vec::new();
+        }
+        let r2 = CLOSURE_SIGN_VIEW_M * CLOSURE_SIGN_VIEW_M;
+        ocw_sim::traffic::live::closure_signs(&fr.net, &events)
+            .into_iter()
+            .filter(|s| (s.pos[0] - centre[0]).powi(2) + (s.pos[2] - centre[1]).powi(2) <= r2)
+            .map(|s| ocw_render::traffic::signs::ClosureSignView {
+                pos: s.pos,
+                facing: s.facing,
+            })
+            .collect()
     }
 
     /// The session's traffic as the server sent it (spec 14 Phase 18).

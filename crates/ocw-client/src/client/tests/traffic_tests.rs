@@ -624,3 +624,85 @@ fn buses_and_parked_cars_are_the_same_on_the_client_and_the_server() {
     assert!(r.clients[ada].1.parked_cars().is_none());
     assert!(r.clients[ada].1.parked_view(at).is_empty());
 }
+
+/// "Road closed" signs (spec 18D, 18L): a live closure the server sends
+/// stands as a sign on the verge at its end near the rider, one far away
+/// is not drawn, and with the closure lifted (or the data not live) the
+/// sign is gone.
+#[test]
+fn live_closures_near_the_rider_get_road_closed_signs() {
+    use ocw_protocol::live_road::event_to_wire;
+    use ocw_sim::traffic::live::{Dir, EdgeEvent, LiveKind};
+    let mut r = Ride::new(RoadTraffic::Normal);
+    let ada = r.join("Ada Rider");
+    r.run(1.0, 150.0);
+    let at = r.rider_xz(ada);
+    // The secondary road east from (1750, 1000) – the rider's road, the
+    // next block – and one in the far corner of the town (> 1.5 km).
+    let edge_at = |p: [f64; 2], q: [f64; 2]| {
+        r.net
+            .graph()
+            .edges
+            .iter()
+            .position(|e| e.points[0] == p && e.points[1] == q)
+            .unwrap() as u32
+    };
+    let near = edge_at([1750.0, 1000.0], [2000.0, 1000.0]);
+    let far = edge_at([0.0, 3000.0], [250.0, 3000.0]);
+    let send = |c: &mut ClientCore, status: v1::LiveRoadStatus, edges: &[u32], t: f64| {
+        let events = edges
+            .iter()
+            .map(|&edge| {
+                event_to_wire(
+                    &EdgeEvent {
+                        edge,
+                        dir: Dir::Both,
+                        kind: LiveKind::Closed,
+                        speed_mps: None,
+                    },
+                    "B 1",
+                    0,
+                )
+            })
+            .collect();
+        let msg = v1::ServerMessage {
+            msg: Some(S::LiveRoad(v1::LiveRoadUpdate {
+                status: status as i32,
+                attribution: "Made-up feed".into(),
+                events,
+                graph_hash: 0,
+                ..Default::default()
+            })),
+        };
+        c.on_server_message(&encode(&msg), t);
+    };
+    let t = r.t;
+    let c = &mut r.clients[ada].1;
+    assert!(c.closure_signs_view(at).is_empty(), "no closures, no signs");
+    send(c, v1::LiveRoadStatus::Live, &[near, far], t);
+    let signs = c.closure_signs_view(at);
+    // The near block's west end (traffic comes from the rider's road and
+    // the cross road); its east end too (the road goes on). The far one
+    // is out of sight.
+    assert_eq!(signs.len(), 2, "{signs:?}");
+    let west = signs
+        .iter()
+        .find(|s| s.pos[0] < 1800.0)
+        .expect("at the west end");
+    assert!((west.pos[0] - 1756.0).abs() < 1e-6);
+    // On the verge: right of eastward travel (+z), off the lanes.
+    let half = r.net.edge(near as usize).width_m / 2.0;
+    assert!(west.pos[2] - 1000.0 > half, "{west:?}");
+    assert!(west.facing[0] < -0.99, "faces the traffic from the west");
+    assert!(
+        signs
+            .iter()
+            .all(|s| dist([s.pos[0], s.pos[2]], at) <= 1500.0)
+    );
+    // The source down: nothing applies, no signs.
+    send(c, v1::LiveRoadStatus::Down, &[near], t);
+    assert!(c.closure_signs_view(at).is_empty());
+    // Live again without the closure: none either.
+    send(c, v1::LiveRoadStatus::Live, &[], t);
+    assert!(c.closure_signs_view(at).is_empty());
+}

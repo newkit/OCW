@@ -224,8 +224,29 @@ pub fn summary(world: &World) -> String {
             if s.live_road { "on" } else { "off" },
             live_road_words(world, s.live_road)
         ));
+        if let Some(v) = world.get_resource::<ocw_render::RideView>()
+            && !v.closure_signs.is_empty()
+        {
+            out.push(closure_signs_line(&v.closure_signs));
+        }
     }
     out.join("\n")
+}
+
+/// "road closed signs: 2 within 1.5 km, the first at -25731,-7090" (spec
+/// 18L; local metres x, z).
+fn closure_signs_line(signs: &[ocw_render::traffic::signs::ClosureSignView]) -> String {
+    let list: Vec<String> = signs
+        .iter()
+        .take(4)
+        .map(|s| format!("{:.0},{:.0}", s.pos[0], s.pos[2]))
+        .collect();
+    format!(
+        "road closed signs: {} within 1.5 km, at {}{}",
+        signs.len(),
+        list.join(" "),
+        if signs.len() > 4 { " …" } else { "" }
+    )
 }
 
 /// "busy, drivers polite" (the server's wording).
@@ -703,5 +724,20 @@ mod tests {
         let shown = run(w, None, None).unwrap();
         assert!(shown.contains("in the desktop app only"), "{shown}");
         assert!(!shown.contains("live traffic data"), "{shown}");
+    }
+
+    #[test]
+    fn the_command_lists_the_road_closed_signs() {
+        use ocw_render::traffic::signs::ClosureSignView;
+        let sign = |x: f64| ClosureSignView {
+            pos: [x, 3.0, -7090.4],
+            facing: [1.0, 0.0],
+        };
+        assert_eq!(
+            closure_signs_line(&[sign(-25731.2), sign(-25400.0)]),
+            "road closed signs: 2 within 1.5 km, at -25731,-7090 -25400,-7090"
+        );
+        let many: Vec<_> = (0..6).map(|i| sign(f64::from(i))).collect();
+        assert!(closure_signs_line(&many).ends_with(" …"));
     }
 }

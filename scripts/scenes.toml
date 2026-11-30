@@ -6718,6 +6718,51 @@ at = ["0.3=time 2026-11-28 12:00", "0.3=weather clear", "0.5=character --body a 
 shot = 30
 pick = false
 
+# "Road closed" signs at the ends of a live closure (spec 18D, 18L, v7.59):
+# the TF-82 junction at El Tanque, rendered with the recorded feed as above
+# (OCW_LIVE_ROAD_FILE=...dgt-2026-11-28.xml). The rider is put on the farm
+# track beside the junction (teleport.xz), the signs stand on the verges.
+
+[[scene]]
+name = "closure-sign-tf82-before"
+description = "Before: the TF-82 junction at El Tanque with Live traffic data off – the statistics' traffic, no closure, no signs; a rider with dark skin and a bun in a blue band kit on a gravel bike, on the farm track beside it"
+world = "tenerife"
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 64.0\nheight_cm = 170.0\nbike = \"gravel\"\njersey_color = \"#1E6FD9\"\nhelmet_color = \"#FFD23F\"\nkit = \"band\"\n"
+args = ["--world", "{world}", "--free-ride", "--start", "-25712,-7061", "--bots", "0", "--power", "0"]
+at = ["0.3=time 2026-11-28 12:00", "0.3=weather clear", "0.5=character --body b --hair bun --hair-colour #2B1B10 --skin 5", "0.6=set --temp traffic.live_road off", "4=traffic road busy", "30=teleport.xz -25680 -7006", "30.5=camera.orbit 200 12 10", "32=traffic"]
+shot = 33
+pick = false
+
+[[scene]]
+name = "closure-sign-tf82-after"
+description = "After: the same place and rider with Live traffic data on – the DGT's closure of the TF-82 (both ways) is signed where traffic would enter it: a round sign (red ring, white field) over a red and white barrier with an amber lamp on the verge of each entry, none in a lane"
+world = "tenerife"
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 64.0\nheight_cm = 170.0\nbike = \"gravel\"\njersey_color = \"#1E6FD9\"\nhelmet_color = \"#FFD23F\"\nkit = \"band\"\n"
+args = ["--world", "{world}", "--free-ride", "--start", "-25712,-7061", "--bots", "0", "--power", "0"]
+at = ["0.3=time 2026-11-28 12:00", "0.3=weather clear", "0.5=character --body b --hair bun --hair-colour #2B1B10 --skin 5", "0.6=set --temp traffic.live_road on", "4=traffic road busy", "30=teleport.xz -25680 -7006", "30.5=camera.orbit 200 12 10", "32=traffic"]
+shot = 33
+pick = false
+
+[[scene]]
+name = "closure-sign-tf82-side"
+description = "The closure's signs at the TF-82 junction seen from the side and above: each stands beside the road on the side traffic keeps to, its face turned to the traffic coming; a tall fair-haired rider with a beard in a white stripes kit on an aero road bike"
+world = "tenerife"
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 82.0\nheight_cm = 186.0\nbike = \"road-aero\"\njersey_color = \"#F2F2EE\"\nhelmet_color = \"#202020\"\nkit = \"stripes\"\n"
+args = ["--world", "{world}", "--free-ride", "--start", "-25712,-7061", "--bots", "0", "--power", "0"]
+at = ["0.3=time 2026-11-28 12:00", "0.3=weather clear", "0.5=character --body a --hair short --hair-colour #E0C080 --skin 1 --beard 1", "0.6=set --temp traffic.live_road on", "4=traffic road busy", "30=teleport.xz -25680 -7006", "30.5=camera.orbit 140 15 14", "32=traffic"]
+shot = 33
+pick = false
+
+[[scene]]
+name = "closure-sign-tf82-east"
+description = "The closure's east end (the junctions near -25540,-6975) seen from the closed TF-82 itself: the rider may ride it (only cars are kept off), the sign stands beside the road at the junction ahead, its face turned to the traffic that would come in there; a small rider with a red-brown ponytail in a green chevron kit on a mountain bike"
+world = "tenerife"
+riders = "active = \"Cleo Sprint\"\n[[rider]]\nname = \"Cleo Sprint\"\nweight_kg = 58.0\nheight_cm = 162.0\nbike = \"mtb\"\njersey_color = \"#2E8B57\"\nhelmet_color = \"#E04040\"\nkit = \"chevron\"\n"
+args = ["--world", "{world}", "--free-ride", "--start", "-25712,-7061", "--bots", "0", "--power", "0"]
+at = ["0.3=time 2026-11-28 12:00", "0.3=weather clear", "0.5=character --body b --hair ponytail --hair-colour #A0522D --skin 3", "0.6=set --temp traffic.live_road on", "4=traffic road busy", "30=teleport.xz -25545 -6968", "30.5=camera.orbit 200 14 16", "32=traffic"]
+shot = 33
+pick = false
+
 # --- The "newk it" bike (spec 14 Phase 15, *The "newk it" bike*) --------------
 # The user's own bike design and brand, used with permission: the frameset
 # bought at the bench (it comes in its livery) and ridden; made-up riders in

@@ -290,3 +290,148 @@ fn records_map_onto_the_roads_between_their_points() {
         Ok(Vec::new())
     );
 }
+
+/// A straight road west → east: vertices 0 (x 0) – 1 (x 100) – 2 (x 200)
+/// – 3 (x 300), edges 0, 1, 2 (each from west to east), a side road at
+/// vertex 1 going south (edge 3, to vertex 4).
+fn line_net(keep_left: bool) -> RoadNetwork {
+    let g = graph(
+        &[
+            [0.0, 0.0],
+            [100.0, 0.0],
+            [200.0, 0.0],
+            [300.0, 0.0],
+            [100.0, 100.0],
+        ],
+        &[
+            (0, 1, RoadClass::Primary),
+            (1, 2, RoadClass::Primary),
+            (2, 3, RoadClass::Primary),
+            (1, 4, RoadClass::Residential),
+        ],
+    );
+    let mut net = RoadNetwork::new(g);
+    net.keep_left = keep_left;
+    net
+}
+
+#[test]
+fn a_closure_both_ways_gets_a_sign_at_each_end_on_the_verge() {
+    let net = line_net(false);
+    // Edges 1 and 2 closed both ways: one stretch from vertex 1 to 3.
+    let events = [
+        ev(1, Dir::Both, LiveKind::Closed),
+        ev(2, Dir::Both, LiveKind::Closed),
+    ];
+    let signs = live::closure_signs(&net, &events);
+    // Vertex 1 (traffic from edge 0 and the side road) → edge 1 eastwards;
+    // vertex 3 is a dead end (nobody arrives): no sign there; between the
+    // two closed edges (vertex 2) none either.
+    assert_eq!(signs.len(), 1, "{signs:?}");
+    let s = signs[0];
+    assert_eq!((s.edge, s.forward), (1, true));
+    // 6 m in from vertex 1, on the right of eastward travel (x east, z
+    // south: the right is +z), beyond the road's half width.
+    let half = net.edge(1).width_m / 2.0;
+    assert!((s.pos[0] - (100.0 + live::SIGN_IN_M)).abs() < 1e-6);
+    assert!((s.pos[2] - (half + live::SIGN_VERGE_M)).abs() < 1e-6);
+    // Its face looks west, at the traffic coming.
+    assert!((s.facing[0] + 1.0).abs() < 1e-9 && s.facing[1].abs() < 1e-9);
+
+    // The road goes on past vertex 3: a sign at that end too, for the
+    // westward direction, on its right (−z).
+    let g = graph(
+        &[
+            [0.0, 0.0],
+            [100.0, 0.0],
+            [200.0, 0.0],
+            [300.0, 0.0],
+            [400.0, 0.0],
+        ],
+        &[
+            (0, 1, RoadClass::Primary),
+            (1, 2, RoadClass::Primary),
+            (2, 3, RoadClass::Primary),
+            (3, 4, RoadClass::Primary),
+        ],
+    );
+    let net = RoadNetwork::new(g);
+    let signs = live::closure_signs(&net, &events);
+    assert_eq!(
+        signs
+            .iter()
+            .map(|s| (s.edge, s.forward))
+            .collect::<Vec<_>>(),
+        vec![(1, true), (2, false)]
+    );
+    let w = signs[1];
+    assert!((w.pos[0] - (300.0 - live::SIGN_IN_M)).abs() < 1e-6);
+    assert!(
+        w.pos[2] < -net.edge(2).width_m / 2.0,
+        "right of westward travel"
+    );
+    assert!((w.facing[0] - 1.0).abs() < 1e-9, "faces east, the traffic");
+}
+
+#[test]
+fn a_one_way_closure_is_signed_where_it_starts_and_left_hand_traffic_mirrors() {
+    let events = [ev(1, Dir::Forward, LiveKind::Closed)];
+    let right = live::closure_signs(&line_net(false), &events);
+    assert_eq!(right.len(), 1);
+    assert_eq!((right[0].edge, right[0].forward), (1, true));
+    assert!(right[0].pos[2] > 0.0);
+    let left = live::closure_signs(&line_net(true), &events);
+    assert_eq!(left.len(), 1);
+    assert!(
+        (left[0].pos[2] + right[0].pos[2]).abs() < 1e-9,
+        "the other verge"
+    );
+    assert_eq!(left[0].pos[0], right[0].pos[0]);
+    // Only the closed direction: the open eastward one gets no sign.
+    let back = live::closure_signs(&line_net(false), &[ev(1, Dir::Backward, LiveKind::Closed)]);
+    assert_eq!(back.len(), 1);
+    assert!(!back[0].forward);
+    assert!((back[0].pos[0] - (200.0 - live::SIGN_IN_M)).abs() < 1e-6);
+}
+
+#[test]
+fn only_closures_get_signs_and_the_order_of_the_events_does_not_matter() {
+    let net = line_net(false);
+    let others = [
+        ev(1, Dir::Both, LiveKind::Roadworks),
+        ev(1, Dir::Both, LiveKind::Jam),
+        ev(2, Dir::Forward, LiveKind::LaneClosed),
+        ev(0, Dir::Both, LiveKind::Obstruction),
+        ev(99, Dir::Both, LiveKind::Closed), // not on this graph: ignored
+    ];
+    assert!(live::closure_signs(&net, &others).is_empty());
+    let a = [
+        ev(3, Dir::Both, LiveKind::Closed),
+        ev(1, Dir::Forward, LiveKind::Closed),
+        ev(1, Dir::Forward, LiveKind::Closed),
+    ];
+    let mut b = a;
+    b.reverse();
+    let sa = live::closure_signs(&net, &a);
+    assert_eq!(sa, live::closure_signs(&net, &b));
+    // Edge 1 eastwards, the side road southwards from vertex 1 (its far
+    // end, vertex 4, is a dead end).
+    assert_eq!(
+        sa.iter().map(|s| (s.edge, s.forward)).collect::<Vec<_>>(),
+        vec![(1, true), (3, true)]
+    );
+    // A short edge: the sign stays within its first half.
+    let g = graph(
+        &[[0.0, 0.0], [100.0, 0.0], [104.0, 0.0], [200.0, 0.0]],
+        &[
+            (0, 1, RoadClass::Primary),
+            (1, 2, RoadClass::Primary),
+            (2, 3, RoadClass::Primary),
+        ],
+    );
+    let s = live::closure_signs(
+        &RoadNetwork::new(g),
+        &[ev(1, Dir::Forward, LiveKind::Closed)],
+    );
+    assert!((s[0].pos[0] - 102.0).abs() < 1e-6);
+}
