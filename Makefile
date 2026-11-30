@@ -295,9 +295,10 @@ clippy: ## Lint; warnings are errors (as in CI)
 test-deploy-server: ## The deploy server kit and the deploy role (spec 11.6): unit tests without a server (fake ssh/rsync check the SSH port), shellcheck when installed
 	scripts/test-deploy-server.sh
 
-test-deploy-server-container: ## The deploy server's bootstrap in a Debian 13 container with systemd (podman; run on leela: plan, apply, SSH port switch, idempotence, caddy validate)
+test-deploy-server-container: ## The deploy server's bootstrap in a Debian 13 container with systemd (podman; run on leela: plan, apply, SSH port switch, idempotence, caddy validate; the accounts kit: PostgreSQL socket only, peer, backup -> restore)
 	deploy/server/test-container.sh service
 	deploy/server/test-container.sh socket
+	deploy/server/test-container.sh accounts $(wildcard target/release/ocw-server)
 
 lint: fmt-check clippy ## fmt-check + clippy
 

@@ -85,9 +85,26 @@ tested on the deploy server – binaries come from a build machine.
     mail-test MACHINE --local | --to ADDR
                                   checks there that send nothing out, or one
                                   real test mail to ADDR
+  the accounts service (machines.toml accounts = "on"; spec 9.2 H2)
+    accounts-setup MACHINE [--dry-run] [--yes]
+                                  PostgreSQL 17 (Unix socket only, peer
+                                  authentication, no password), the
+                                  ocw-accounts unit and its config (issuer
+                                  https://GAME_DOMAIN/id), its secrets file,
+                                  the encrypted daily backup, the Caddy route
+                                  /id: the plan first, then – asked – sudo
+    accounts-deploy MACHINE DIR [--dry-run]
+                                  a `build` bundle's ocw-server as the accounts
+                                  service (backend-only), made current,
+                                  restarted, back to prev when it does not
+                                  come up; the game server is not touched
+    accounts-rollback MACHINE     the previous accounts binary
+    accounts-restore-test MACHINE the database dumped and restored into a
+                                  scratch database there, table by table
   operations
     status MACHINE                services, disks, certificates, last syncs
-    backup MACHINE [--fetch DIR]  a backup now, copied to deb
+    backup MACHINE [--fetch DIR]  a backup now, copied to deb (with accounts:
+                                  also their age-encrypted backup)
 
 Every transfer is rsync over ssh with the machine's port and key, resumable
 (--partial-dir) and checked by SHA-256 on the server afterwards (bad files
@@ -132,7 +149,8 @@ DEFAULTS = {
     "public_host": "", "connect_timeout_s": 10, "ssh_dir": "ssh", "public_https_port": 443, "route": "",
     "acme_challenge": "http", "mail": "off", "mail_domain": "", "dkim_selector": "ocw2026", "dns_zone": "",
     "mail_from": "", "relay_host": "", "relay_port": 587, "relay_tls": "", "relay_tls_verify": True,
-    "relay_user": "",
+    "relay_user": "", "accounts": "off", "google_client_id": "",
+    "backup_age_recipient": "",
 }
 # The mail relay's password: deb's config/secrets.toml [mail_relay] (never in
 # machines.toml, git or output; on the server only /etc/postfix/sasl_passwd).
@@ -152,8 +170,11 @@ _EMAIL = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 _IPV4 = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 _ARGS = re.compile(r"^[A-Za-z0-9 ._=,:/-]*$")
 _ROUTE = re.compile(r"^[\w .,()-]*$")
+_AGE = re.compile(r"^age1[02-9ac-hj-np-z]{58}$")  # an age X25519 public key (bech32)
 SECRETS = ("OCW_ADSB_LOL_KEY", "OCW_LIVEKIT_API_KEY", "OCW_LIVEKIT_API_SECRET",
-           "NC_Apikey", "NC_Apipw", "NC_CID", "NC_Apikey_Legacy")
+           "NC_Apikey", "NC_Apipw", "NC_CID", "NC_Apikey_Legacy",
+           # The accounts service (spec 9.2 H2): /etc/ocw/accounts-secrets.env.
+           "OCW_GOOGLE_CLIENT_SECRET")
 # deb's config/secrets.toml [netcup] key → the secret on the server
 # (`set-secret MACHINE --from-config`).
 NETCUP_KEYS = (("api_key", "NC_Apikey"), ("api_password", "NC_Apipw"), ("customer_number", "NC_CID"),
@@ -194,7 +215,8 @@ class Deploy:
         for k in ("arch", "data_root", "service_user", "voice", "auto_reboot", "world", "server_args",
                   "build_machine", "game_domain", "art_domain", "files_domain", "acme_email", "public_host", "route",
                   "acme_challenge", "mail", "mail_domain", "dkim_selector", "dns_zone", "mail_from", "relay_host",
-                  "relay_tls", "relay_user"):
+                  "relay_tls", "relay_user", "accounts", "google_client_id",
+                  "backup_age_recipient"):
             setattr(self, k, str(g(k) if g(k) is not None else ""))
         self.relay_port = _port(g("relay_port"), "relay_port")
         v = g("relay_tls_verify")
@@ -273,6 +295,16 @@ class Deploy:
                 out.append(("relay_host", "a lower-case host name"))
             if self.relay_user and not re.fullmatch(r"[^\s:]{1,255}", self.relay_user):
                 out.append(("relay_user", "a login without spaces or ':'"))
+        # The accounts service (spec 9.2 H2): a placeholder or nothing is
+        # fine (the provider shows as not available, the backup refuses).
+        if self.accounts not in ("off", "on"):
+            out.append(("accounts", "off or on"))
+        if self.google_client_id and not _UNFILLED.search(self.google_client_id) and not re.fullmatch(
+                r"[A-Za-z0-9._-]{8,200}\.apps\.googleusercontent\.com", self.google_client_id):
+            out.append(("google_client_id", "a Google OAuth client id (….apps.googleusercontent.com)"))
+        if self.backup_age_recipient and not _UNFILLED.search(self.backup_age_recipient) and not _AGE.match(
+                self.backup_age_recipient):
+            out.append(("backup_age_recipient", "an age public key (age1…, 62 characters)"))
         return out
 
     def relay_unfilled(self) -> list:
@@ -321,7 +353,7 @@ class Deploy:
     def secrets(self) -> list:
         return [s for s in (self.host, self.user, self.bootstrap_user, self.game_domain, self.art_domain,
                             self.files_domain, self.acme_email, self.public_host, self.mail_domain, self.relay_host,
-                            self.relay_user, self.mail_from)
+                            self.relay_user, self.mail_from, self.google_client_id)
                 if s and s != "root"]
 
     # ---- ssh
@@ -491,8 +523,9 @@ def game_site(d: Deploy) -> list:
     WebSocket upgrade (voice) → 127.0.0.1:8080 as before; /status → the
     status page (the join endpoint's /); everything else → the home page's
     files (DATA_ROOT/www/home; /imprint → imprint.html). /id/* is the
-    accounts service's (H2), routed before the home page."""
-    return [
+    accounts service's (H2), first, before the catch-all home page
+    (accounts_route; the same place kit/ocw-caddy-route puts it)."""
+    return accounts_route(d) + [
         "\t@game path %s" % " ".join(GAME_PATHS),
         "\thandle @game {", "\t\treverse_proxy 127.0.0.1:8080", "\t}",
         "\t@upgrade header Upgrade *",
@@ -566,7 +599,9 @@ SECRETS_ENV = """# Secrets of the OCW deploy server (spec 11.6): only on this ma
 #
 # The netcup DNS API for Let's Encrypt's DNS challenge (machines.toml
 # acme_challenge = "dns-netcup") is not here: it is in /etc/ocw/acme.env
-# (root only, 0600), which only ocw-acme reads.
+# (root only, 0600), which only ocw-acme reads. Nor are the accounts
+# service's (OCW_GOOGLE_CLIENT_SECRET): they are in
+# /etc/ocw/accounts-secrets.env (root only, 0600; spec 9.2 H2).
 """
 
 ACME_ENV = """# netcup's DNS API for Let's Encrypt's DNS challenge (spec 11.6; machines.toml
@@ -1063,6 +1098,313 @@ def render_mail(d: Deploy, out: Path) -> list:
         lines.append("%s %s root root" % (path, mode))
     (out / "files.list").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return lines
+
+
+# --------------------------------------------------------------------------
+# The accounts service (accounts = "on"; spec 9.2 H2): rendered for
+# accounts-setup.sh
+# --------------------------------------------------------------------------
+
+ACCOUNTS_USER = "ocw-accounts"  # its own service user
+ACCOUNTS_LISTEN = "127.0.0.1:8480"
+ACCOUNTS_PATH = "/id"  # on the game domain (Q1 (a)): https://GAME_DOMAIN[:PORT]/id
+PG_VERSION = "17"  # Debian 13's PostgreSQL
+PG_CLUSTER = "postgresql@%s-main" % PG_VERSION
+PG_DB = "ocw"
+PG_ROLE = "ocw_accounts"
+# The accounts' secrets (set-secret): /etc/ocw/accounts-secrets.env, root
+# 0600, read only by systemd for ocw-accounts – not the game server's
+# secrets.env, so neither service sees the other's.
+# Strava is postponed (spec 9.2: its API needs a paid subscription): no
+# [strava] in the rendered config, no secret for it.
+ACCOUNTS_SECRETS = ("OCW_GOOGLE_CLIENT_SECRET",)
+ACCOUNTS_SECRETS_FILE = "/etc/ocw/accounts-secrets.env"
+AGE_RECIPIENTS = "/etc/ocw/backup-age-recipients"
+# The public browser app (its page may sign in; the apps switch to this
+# server only with H3).
+WEB_APP_PAGE = "https://newkit.github.io/OCW/"
+
+
+def accounts_on(d: Deploy) -> bool:
+    return d.accounts == "on"
+
+
+def accounts_issuer(d: Deploy) -> str:
+    """https://GAME_DOMAIN[:PORT]/id – the issuer of the tokens and the
+    base of every URL the service builds (Caddy strips /id)."""
+    return d.https_url(d.game_domain) + ACCOUNTS_PATH
+
+
+def database_url() -> str:
+    """PostgreSQL on its Unix socket as the role ocw_accounts, which the
+    service user reaches by peer authentication: no password exists."""
+    return "postgres:///%s?host=/run/postgresql&user=%s" % (PG_DB, PG_ROLE)
+
+
+def accounts_route(d: Deploy) -> list:
+    """The game site's /id route (Caddy): /id/* to the accounts service with
+    the prefix stripped; nothing else of the game site changes."""
+    if not accounts_on(d):
+        return []
+    return ["\t# Accounts (spec 9.2 H2): /id/* to the accounts service, the prefix stripped (its",
+            "\t# issuer is https://GAME_DOMAIN/id: every URL it builds carries /id).",
+            "\thandle_path %s/* {" % ACCOUNTS_PATH,
+            "\t\treverse_proxy %s" % ACCOUNTS_LISTEN,
+            "\t}"]
+
+
+def _toml_str(v: str) -> str:
+    return json.dumps(v, ensure_ascii=False)
+
+
+def accounts_toml(d: Deploy) -> str:
+    """/etc/ocw/accounts.toml: no secrets (client_secret_env names them;
+    the keys are made by the service in DATA_ROOT/accounts/keys). A client
+    id not filled in stays a CHANGE-ME placeholder: the service shows that
+    provider as not available."""
+    root = d.data_root
+    gid = d.google_client_id if d.google_client_id and not _UNFILLED.search(d.google_client_id) \
+        else "CHANGE-ME.apps.googleusercontent.com"
+    origin = WEB_APP_PAGE.split("/", 3)
+    return f"""# The accounts service on the OCW deploy server (spec 9.2 H2), rendered by
+# scripts/deploy-server.sh accounts-setup from machines.toml – change the entry
+# and run it again. No secrets here: the client secrets come from
+# {ACCOUNTS_SECRETS_FILE} (client_secret_env), the signing keys and the token key
+# are made by the service in {root}/accounts/keys and never leave this machine.
+# Every key with its default: services/accounts/accounts.example.toml.
+issuer = {_toml_str(accounts_issuer(d))}
+listen = {_toml_str(ACCOUNTS_LISTEN)}
+audience = "ocw"
+
+[keys]
+dir = {_toml_str(root + "/accounts/keys/signing")}
+rotate_days = 30
+
+[storage]
+kind = "postgres"
+# PostgreSQL on its Unix socket; peer authentication maps the service user to
+# the role {PG_ROLE}: no database password exists. Migrations run at start.
+url = {_toml_str(database_url())}
+max_connections = 8
+secrets_key = {_toml_str(root + "/accounts/keys/provider-tokens.key")}
+
+[rate_limit]
+per_minute = 30
+# Caddy on this machine: X-Forwarded-For names the client.
+trusted_proxy = "127.0.0.1"
+
+# Google: until machines.toml google_client_id and the secret
+# (set-secret MACHINE OCW_GOOGLE_CLIENT_SECRET) are filled in, "not available yet".
+# The OAuth client's redirect URI: {accounts_issuer(d)}/callback/google
+[google]
+client_id = {_toml_str(gid)}
+client_secret_env = "OCW_GOOGLE_CLIENT_SECRET"
+
+# Strava: postponed (spec 9.2; its API needs a paid subscription) – no [strava].
+
+[[clients]]
+id = "ocw-desktop"
+name = "Open Cycling World"
+loopback_path = "/callback"
+
+[[clients]]
+id = "ocw-kiosk"
+name = "Open Cycling World kiosk"
+device = true
+
+[[clients]]
+id = "ocw-web"
+name = "Open Cycling World in the browser"
+redirect_uris = [{_toml_str(WEB_APP_PAGE)}]
+origins = [{_toml_str("/".join(origin[:3]))}]
+"""
+
+
+ACCOUNTS_SECRETS_ENV = """# Secrets of the OCW accounts service (spec 9.2 H2): only on this machine
+# (root 0600, read by systemd for ocw-accounts.service), never in git, never
+# printed or copied off it. Set one with
+# `scripts/deploy-server.sh set-secret MACHINE NAME` (read without echo; it
+# restarts ocw-accounts, never the game server). Until a secret is set, its
+# provider shows as "not available yet" on the sign-in page.
+#
+# Google's OAuth client secret (Google Cloud Console -> Credentials -> the
+# OAuth client of type "Web application"). Default: none. Text.
+# OCW_GOOGLE_CLIENT_SECRET=GOCSPX-placeholder-not-a-real-secret
+"""
+
+
+def age_recipients(d: Deploy) -> str:
+    """The backup's age recipient: the user's public key, or a placeholder
+    that makes ocw-accounts-backup refuse (the dumps hold personal data)."""
+    head = ("# The age public key the accounts' daily backups are encrypted to (spec 9.2 H2,\n"
+            "# Q9): the user keeps the private key offline. Rendered by accounts-setup from\n"
+            "# machines.toml backup_age_recipient.\n")
+    if d.backup_age_recipient and not _UNFILLED.search(d.backup_age_recipient):
+        return head + d.backup_age_recipient + "\n"
+    return head + ("# CHANGE-ME: no key yet – ocw-accounts-backup refuses to run until\n"
+                   "# backup_age_recipient (age1…) is in machines.toml and accounts-setup ran again.\n")
+
+
+def accounts_units(d: Deploy) -> dict:
+    root = d.data_root
+    u = {}
+    u["ocw-accounts.service"] = f"""# Open Cycling World accounts service (spec 9.2 H2; deploy/server), rendered by
+# scripts/deploy-server.sh accounts-setup. The binary is DATA_ROOT/accounts/current
+# (accounts-deploy / accounts-rollback), the game server's binary in its
+# backend-only role; never built here. Behind Caddy at https://GAME_DOMAIN/id.
+[Unit]
+Description=Open Cycling World accounts service
+After=network-online.target {PG_CLUSTER}.service
+Wants=network-online.target {PG_CLUSTER}.service
+
+[Service]
+Type=simple
+User={ACCOUNTS_USER}
+Group={ACCOUNTS_USER}
+EnvironmentFile=-{ACCOUNTS_SECRETS_FILE}
+Environment=RUST_LOG=info
+ExecStart={root}/accounts/current/ocw-server --backend-only --auth-config /etc/ocw/accounts.toml
+WorkingDirectory={root}/accounts/keys
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+ReadWritePaths={root}/accounts/keys
+
+[Install]
+WantedBy=multi-user.target
+"""
+    u["ocw-accounts-backup.service"] = f"""# The accounts' daily backup (spec 9.2 H2; {LIB}/ocw-accounts-backup): pg_dump,
+# a restore test into a scratch database, then encrypted with age to the user's
+# public key ({AGE_RECIPIENTS}); refuses while that is a placeholder.
+[Unit]
+Description=OCW accounts backup (encrypted)
+After={PG_CLUSTER}.service
+
+[Service]
+Type=oneshot
+ExecStart={LIB}/ocw-accounts-backup backup
+"""
+    u["ocw-accounts-backup.timer"] = """[Unit]
+Description=OCW accounts backup, daily
+
+[Timer]
+OnCalendar=*-*-* 03:45:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+    return u
+
+
+def postgres_files(d: Deploy) -> dict:
+    """PostgreSQL's settings (installed once the cluster exists): only the
+    Unix socket (no TCP listener at all), peer authentication only."""
+    conf = (f"# OCW deploy server (spec 9.2 H2), rendered by scripts/deploy-server.sh accounts-setup.\n"
+            f"# Only the Unix socket: no TCP port at all.\n"
+            f"listen_addresses = ''\n"
+            f"unix_socket_directories = '/run/postgresql'\n"
+            f"max_connections = 20\n"
+            f"shared_buffers = 1GB\n"
+            f"password_encryption = scram-sha-256\n")
+    hba = (f"# OCW deploy server (spec 9.2 H2), rendered by scripts/deploy-server.sh accounts-setup.\n"
+           f"# The Unix socket only, peer authentication only: no host lines, no passwords.\n"
+           f"# TYPE  DATABASE  USER          METHOD\n"
+           f"local   all       postgres      peer\n"
+           f"local   {PG_DB}       {PG_ROLE}  peer map=ocw\n")
+    ident = (f"# OCW deploy server (spec 9.2 H2): the service user {ACCOUNTS_USER} is the role {PG_ROLE}.\n"
+             f"# MAPNAME  SYSTEM-USERNAME  PG-USERNAME\n"
+             f"ocw        {ACCOUNTS_USER}     {PG_ROLE}\n")
+    base = "/etc/postgresql/%s/main" % PG_VERSION
+    return {base + "/conf.d/ocw.conf": conf, base + "/pg_hba.conf": hba, base + "/pg_ident.conf": ident}
+
+
+def accounts_env(d: Deploy) -> str:
+    return ("# The accounts kit's settings (spec 9.2 H2), rendered by scripts/deploy-server.sh accounts-setup.\n"
+            + _env_file([("OCW_DATA_ROOT", d.data_root), ("OCW_DEPLOY_USER", d.user),
+                         ("OCW_ACCOUNTS_USER", ACCOUNTS_USER), ("OCW_PG_VERSION", PG_VERSION),
+                         ("OCW_PG_DB", PG_DB), ("OCW_PG_ROLE", PG_ROLE), ("OCW_ACCOUNTS_LISTEN", ACCOUNTS_LISTEN),
+                         ("OCW_GAME_DOMAIN", d.game_domain)]))
+
+
+def render_accounts(d: Deploy, out: Path) -> list:
+    """The accounts kit for accounts-setup.sh in `out`: the script,
+    accounts.env, files/<path>, files.list (PATH MODE OWNER GROUP [keep])
+    and pgfiles.list (installed once the cluster exists)."""
+    bad = d.problems()
+    if bad:
+        raise ConfigError("machines.toml entry %s: %s" % (d.name, "; ".join("%s %s" % p for p in bad)))
+    if not accounts_on(d):
+        raise ConfigError("%s: accounts is %r in machines.toml – set accounts = \"on\" first (its commented "
+                          "example: config/machines.example.toml)" % (d.name, d.accounts))
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copy(HERE / "accounts-setup.sh", out / "accounts-setup.sh")
+    # The Caddy route goes into the server's Caddyfile as it is (whoever
+    # rendered it): ocw-caddy-route puts these lines into the game site.
+    shutil.copy(KIT / "ocw-caddy-route", out / "ocw-caddy-route")
+    (out / "caddy-route.txt").write_text("\n".join(accounts_route(d)) + "\n", encoding="utf-8")
+    (out / "accounts.env").write_text(accounts_env(d), encoding="utf-8")
+    dep = d.user
+
+    def write(lst: str, items: list) -> list:
+        lines = []
+        for path, text, mode, owner, group, keep in items:
+            dst = out / "files" / path.lstrip("/")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(text, encoding="utf-8")
+            lines.append("%s %s %s %s%s" % (path, mode, owner, group, " keep" if keep else ""))
+        (out / lst).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return lines
+    # Before the package: the cluster is not made by it (so it never listens
+    # on TCP, not even once) and lands on the data disk.
+    pre = write("prefiles.list", [(
+        "/etc/postgresql-common/createcluster.d/ocw.conf",
+        "# OCW deploy server (spec 9.2 H2): no cluster made by the package; accounts-setup\n"
+        "# creates it, configured for the Unix socket only, with its data on the data disk.\n"
+        "create_main_cluster = false\ndata_directory = '%s/postgresql/%%v/%%c'\n" % d.data_root,
+        "0644", "root", "root", False)])
+    entries = [  # (path, content, mode, owner, group, keep)
+        ("/etc/ocw/accounts.toml", accounts_toml(d), "0640", "root", ACCOUNTS_USER, False),
+        (ACCOUNTS_SECRETS_FILE, ACCOUNTS_SECRETS_ENV, "0600", "root", "root", True),
+        (AGE_RECIPIENTS, age_recipients(d), "0644", "root", "root", False),
+        ("%s/ocw-accounts-backup" % LIB, (KIT / "ocw-accounts-backup").read_text(encoding="utf-8"), "0755", "root",
+         "root", False),
+        # The kit's helpers that know the accounts (the same as bootstrap installs).
+        ("%s/ocw-secret" % LIB, (KIT / "ocw-secret").read_text(encoding="utf-8"), "0755", "root", "root", False),
+        ("%s/ocw-health" % LIB, (KIT / "ocw-health").read_text(encoding="utf-8"), "0755", "root", "root", False),
+        ("/etc/sudoers.d/ocw-accounts",
+         "# The deploy user may restart the accounts service, run its backup and restore\n"
+         "# test, nothing else (OCW deploy server, spec 9.2 H2; scripts/deploy-server.sh).\n"
+         "%s ALL=(root) NOPASSWD: /usr/bin/systemctl restart ocw-accounts, "
+         "/usr/bin/systemctl start ocw-accounts-backup.service, %s/ocw-accounts-backup restore-test\n" % (dep, LIB),
+         "0440", "root", "root", False),
+    ]
+    for name, text in accounts_units(d).items():
+        entries.append(("/etc/systemd/system/" + name, text, "0644", "root", "root", False))
+    lines = write("files.list", entries)
+    pg = write("pgfiles.list", [(p, t, "0640", "postgres", "postgres", False) for p, t in postgres_files(d).items()])
+    return pre + lines + pg
 
 
 # --------------------------------------------------------------------------
@@ -2044,8 +2386,8 @@ def cmd_status(d: Deploy, a) -> int:
     m = masker(d)
     r = ssh(d, "python3 %s/ocw-health --print 2>/dev/null; echo @@df; df -h %s / | tail -n +2; "
                "echo @@units; systemctl --no-pager list-units --all 'ocw-*' caddy.service livekit.service "
-               "nftables.service fail2ban.service --plain --no-legend 2>/dev/null"
-            % (LIB, shlex.quote(d.data_root)), check=False)
+               "nftables.service fail2ban.service %s.service --plain --no-legend 2>/dev/null"
+            % (LIB, shlex.quote(d.data_root), PG_CLUSTER), check=False)
     text = r.stdout
     health, rest = (text.split("@@df", 1) + [""])[:2]
     try:
@@ -2068,6 +2410,13 @@ def cmd_status(d: Deploy, a) -> int:
         b = h.get("backup")
         print("backup: %s" % ("%s (%d kept)" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(b["at"])), b["count"])
                               if b else "none yet"))
+        acc = h.get("accounts")
+        if acc:
+            ab = acc.get("backup")
+            print("accounts: %s; bundle current %s, prev %s; encrypted backup %s" % (
+                "answers" if acc.get("answers") else "NOT answering", acc.get("current"), acc.get("prev"),
+                ("%s (%d kept)" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(ab["at"])), ab["count"]))
+                if ab else "none yet"))
         if h.get("reboot_required"):
             print("REBOOT REQUIRED (after upgrades)")
     else:
@@ -2078,10 +2427,22 @@ def cmd_status(d: Deploy, a) -> int:
     return 0 if h else 1
 
 
+def _fetch_backup(d: Deploy, name: str, dest: Path) -> int:
+    src = "%s:%s/backups/%s" % (d.target(), d.data_root, name)
+    rc = subprocess.run([os.environ.get("OCW_DEPLOY_RSYNC", "rsync"), "-t", "-e", rsync_e(d), src,
+                         str(dest) + "/"]).returncode
+    print("backup %s → %s" % (name, dest) if rc == 0 else "copy of %s failed" % name)
+    return rc
+
+
 def cmd_backup(d: Deploy, a) -> int:
+    """A backup now, copied to deb (~/ocw-deploy-backups/MACHINE, 0700; not
+    /tmp). With accounts = "on" also the accounts' encrypted backup (spec
+    9.2 H2, Q9 (a)) – refused there while no age public key is set."""
     usable(d)
-    r = ssh(d, "sudo -n /usr/bin/systemctl start ocw-backup.service && ls -1 %s/backups/ | tail -n 1"
-            % shlex.quote(d.data_root), check=False)
+    q = shlex.quote(d.data_root)
+    r = ssh(d, "sudo -n /usr/bin/systemctl start ocw-backup.service && ls -1 %s/backups/ | "
+               "grep '^ocw-backup-' | tail -n 1" % q, check=False)
     name = (r.stdout or "").strip().splitlines()[-1:] or [""]
     name = name[0]
     if r.returncode != 0 or not re.fullmatch(r"ocw-backup-\d{8}-\d{6}\.tar\.gz", name):
@@ -2090,11 +2451,115 @@ def cmd_backup(d: Deploy, a) -> int:
     dest = Path(a.fetch or Path.home() / "ocw-deploy-backups" / d.name)
     dest.mkdir(parents=True, exist_ok=True)
     os.chmod(dest, 0o700)
-    src = "%s:%s/backups/%s" % (d.target(), d.data_root, name)
-    rc = subprocess.run([os.environ.get("OCW_DEPLOY_RSYNC", "rsync"), "-t", "-e", rsync_e(d), src,
-                         str(dest) + "/"]).returncode
-    print("backup %s → %s" % (name, dest) if rc == 0 else "copy failed")
+    rc = _fetch_backup(d, name, dest)
+    if accounts_on(d):
+        r = ssh(d, "sudo -n /usr/bin/systemctl start ocw-accounts-backup.service; s=$?; "
+                   "ls -1 %s/backups/ | grep '^ocw-accounts-.*\\.tar\\.age$' | tail -n 1; exit $s" % q, check=False)
+        acc = ((r.stdout or "").strip().splitlines()[-1:] or [""])[0]
+        if r.returncode != 0:
+            print("accounts backup refused or failed (no age public key yet? `journalctl -u ocw-accounts-backup` "
+                  "there; spec 9.2 H2)", file=sys.stderr)
+            rc |= 1
+        if re.fullmatch(r"ocw-accounts-\d{8}-\d{6}\.tar\.age", acc):
+            rc |= _fetch_backup(d, acc, dest)
     return rc
+
+
+# ---- the accounts service (spec 9.2 H2)
+
+
+def _accounts_on(d: Deploy) -> bool:
+    if not accounts_on(d):
+        print("%s: accounts is %r in machines.toml – set accounts = \"on\" (its commented example: "
+              "config/machines.example.toml)" % (d.name, d.accounts), file=sys.stderr)
+        return False
+    return True
+
+
+def cmd_accounts_setup(d: Deploy, a) -> int:
+    """PostgreSQL (socket only, peer authentication), the ocw-accounts unit,
+    its config and secrets file, the encrypted backup and the Caddy route
+    /id: the plan first, then – asked – the change with sudo."""
+    usable(d)
+    if not _accounts_on(d):
+        return 2
+    m = masker(d)
+    with tempfile.TemporaryDirectory(prefix="ocw-accounts-kit-") as tmp:
+        kit = Path(tmp) / "kit"
+        render_accounts(d, kit)
+        tar = subprocess.run(["tar", "-cf", "-", "-C", str(kit), "."], capture_output=True, check=True).stdout
+        subprocess.run(d.ssh_base() + [d.target(), "rm -rf ~/ocw-accounts-kit && mkdir -m 0700 ~/ocw-accounts-kit && "
+                                                   "tar -xf - -C ~/ocw-accounts-kit"], input=tar, check=True)
+    print("== %s: accounts plan (no change yet)" % d.name)
+    r = ssh(d, "sh ~/ocw-accounts-kit/accounts-setup.sh plan ~/ocw-accounts-kit", check=False)
+    for line in (r.stdout + r.stderr).splitlines():
+        print(m(line))
+    if r.returncode != 0 or a.dry_run:
+        ssh(d, "rm -rf ~/ocw-accounts-kit", check=False)
+        return r.returncode
+    if not a.yes:
+        ans = input("apply this on %s with sudo (it may ask for the password)? [y/N] " % d.name)
+        if ans.strip().lower() != "y":
+            print("nothing changed")
+            ssh(d, "rm -rf ~/ocw-accounts-kit", check=False)
+            return 1
+    print("== %s: apply" % d.name)
+    tty = sys.stdin.isatty()
+    sudo = "sudo -p '[sudo] password: ' " if tty else "sudo -n "
+    rc = streamed(d, "%ssh ~/ocw-accounts-kit/accounts-setup.sh apply ~/ocw-accounts-kit" % sudo, d.user, d.port, tty)
+    ssh(d, "rm -rf ~/ocw-accounts-kit", check=False)
+    if rc == 0:
+        print("next: scripts/deploy-server.sh build %s, then accounts-deploy %s DIR" % (d.name, d.name))
+    return rc
+
+
+def cmd_accounts_deploy(d: Deploy, a) -> int:
+    """A server bundle (`build`) as the accounts service's binary:
+    DATA_ROOT/accounts/bin/ID, checked on both sides, made current, the
+    service restarted and its discovery awaited – back to the previous one
+    when it does not come up. The game server is not touched."""
+    usable(d)
+    if not _accounts_on(d):
+        return 2
+    src = Path(a.dir)
+    bid = (src / "BUNDLE").read_text(encoding="utf-8").strip() if (src / "BUNDLE").is_file() else src.name
+    if not ocw_site.ID_RE.match(bid):
+        print("bad bundle id %r" % bid, file=sys.stderr)
+        return 2
+    sums = ocw_site.parse_sums((src / "SHA256SUMS").read_text(encoding="utf-8"))
+    if "ocw-server" not in sums:
+        print("SHA256SUMS lists no ocw-server", file=sys.stderr)
+        return 2
+    # Only the binary: the accounts service needs no livekit-server.
+    files = {"ocw-server": str(src / "ocw-server")}
+    if a.dry_run:
+        bad = local_verify(dict(files), {"ocw-server": sums["ocw-server"]}, "accounts " + bid)
+        print("accounts-deploy %s (dry run): bundle %s, ocw-server %s; would upload it to accounts/bin/%s, make it "
+              "current, restart ocw-accounts and wait for its discovery (the game server is not touched)"
+              % (d.name, bid, "checked" if not bad else "DOES NOT MATCH its SHA256SUMS", bid))
+        return 1 if bad else 0
+    if not push_set(d, files, {"ocw-server": sums["ocw-server"]}, "accounts/bin/%s" % bid, "accounts " + bid):
+        return 1
+    r = site(d, "activate-accounts", d.data_root, bid, check=False)
+    site(d, "prune-accounts", d.data_root, check=False)
+    site(d, "record-sync", d.data_root, "accounts", json.dumps({"bundle": bid, "ok": r.returncode == 0}), check=False)
+    return r.returncode
+
+
+def cmd_accounts_rollback(d: Deploy, a) -> int:
+    usable(d)
+    if not _accounts_on(d):
+        return 2
+    return site(d, "rollback-accounts", d.data_root, check=False).returncode
+
+
+def cmd_accounts_restore_test(d: Deploy, a) -> int:
+    """The accounts' dump restored into a scratch database there and
+    compared table by table (nothing kept; works without the age key)."""
+    usable(d)
+    if not _accounts_on(d):
+        return 2
+    return streamed(d, "sudo -n %s/ocw-accounts-backup restore-test" % LIB, d.user, d.port, False)
 
 
 COMMANDS = {
@@ -2104,7 +2569,8 @@ COMMANDS = {
     "art-sync": cmd_art_sync, "publish-release": cmd_publish_release, "publish-worlds": cmd_publish_worlds,
     "status": cmd_status, "backup": cmd_backup, "certs": cmd_certs, "session": cmd_session,
     "livekit-keys": cmd_livekit_keys, "mail-setup": cmd_mail_setup, "mail-dns": cmd_mail_dns,
-    "mail-test": cmd_mail_test,
+    "mail-test": cmd_mail_test, "accounts-setup": cmd_accounts_setup, "accounts-deploy": cmd_accounts_deploy,
+    "accounts-rollback": cmd_accounts_rollback, "accounts-restore-test": cmd_accounts_restore_test,
 }
 # The home page (spec 9.2 H1).
 COMMANDS.update({"home-sync": cmd_home_sync, "home-imprint": cmd_home_imprint})
@@ -2134,9 +2600,9 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("machine")
         if name in ("bootstrap", "trust-host"):
             p.add_argument("--yes", action="store_true", help="do not ask")
-        if name in ("bootstrap", "mail-setup", "mail-dns"):
+        if name in ("bootstrap", "mail-setup", "mail-dns", "accounts-setup", "accounts-deploy"):
             p.add_argument("--dry-run", action="store_true", help="only the plan")
-        if name == "mail-setup":
+        if name in ("mail-setup", "accounts-setup"):
             p.add_argument("--yes", action="store_true", help="do not ask")
         if name == "mail-dns":
             p.add_argument("--verify-only", action="store_true", help="only check the records with dig")
@@ -2147,7 +2613,7 @@ def parser() -> argparse.ArgumentParser:
         if name == "build":
             p.add_argument("--on", help="build machine (default: the entry's build_machine, marge)")
             p.add_argument("--out")
-        if name in ("deploy", "publish-release", "publish-worlds"):
+        if name in ("deploy", "publish-release", "publish-worlds", "accounts-deploy"):
             p.add_argument("dir")
         if name == "deploy-world":
             p.add_argument("pkg", nargs="+")

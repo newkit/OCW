@@ -255,9 +255,10 @@ async fn authorize(
     }
     let s = svc.clone();
     match blocking(move || s.authorize(&q)).await {
-        Some(Authorize::Choose { client, links }) => {
-            html(StatusCode::OK, pages::choose(&client, &links))
-        }
+        Some(Authorize::Choose { client, links }) => html(
+            StatusCode::OK,
+            pages::choose(&client, &links, &svc.unavailable_providers()),
+        ),
         Some(Authorize::Redirect(url)) => redirect(&url),
         Some(Authorize::Page(text)) => html(
             StatusCode::BAD_REQUEST,
@@ -372,12 +373,12 @@ async fn device_page(
         .find(|(k, _)| k == "user_code")
         .map(|(_, v)| v.clone());
     let Some(code) = code else {
-        return html(StatusCode::OK, pages::device_enter(None));
+        return html(StatusCode::OK, pages::device_enter(svc.issuer(), None));
     };
     if limited(&svc, peer, &headers, "device-page") {
         return html(
             StatusCode::TOO_MANY_REQUESTS,
-            pages::device_enter(Some("Too many tries; wait a minute.")),
+            pages::device_enter(svc.issuer(), Some("Too many tries; wait a minute.")),
         );
     }
     let (Some(normal), Some(client)) = (
@@ -386,13 +387,13 @@ async fn device_page(
     ) else {
         return html(
             StatusCode::OK,
-            pages::device_enter(Some("This code is unknown or has expired.")),
+            pages::device_enter(svc.issuer(), Some("This code is unknown or has expired.")),
         );
     };
     let csrf = crate::random_token();
     let mut r = html(
         StatusCode::OK,
-        pages::device_confirm(&client, &normal, &csrf, &svc.providers()),
+        pages::device_confirm(svc.issuer(), &client, &normal, &csrf, &svc.providers()),
     );
     let secure = if svc.issuer().starts_with("https://") {
         "; Secure"
@@ -418,7 +419,7 @@ async fn device_confirm(
     if limited(&svc, peer, &headers, "device-page") {
         return html(
             StatusCode::TOO_MANY_REQUESTS,
-            pages::device_enter(Some("Too many tries; wait a minute.")),
+            pages::device_enter(svc.issuer(), Some("Too many tries; wait a minute.")),
         );
     }
     // CSRF: the form's token must be the cookie's (SameSite=Strict), and
@@ -463,7 +464,7 @@ async fn device_confirm(
                     *r.status_mut() = StatusCode::SEE_OTHER;
                     r
                 }
-                Some(Err(e)) => html(StatusCode::OK, pages::device_enter(Some(&e))),
+                Some(Err(e)) => html(StatusCode::OK, pages::device_enter(svc.issuer(), Some(&e))),
                 None => html(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     pages::message("Sign-in failed", "Internal error."),

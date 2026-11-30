@@ -326,6 +326,11 @@ struct Args {
     /// secrets). The hello's access tokens are checked against its keys.
     #[arg(long, value_name = "FILE", conflicts_with = "auth_dev")]
     auth_config: Option<PathBuf>,
+    /// Run only the accounts backend of --auth-config – no game session,
+    /// no game port, no voice (spec 9.2 H2: the deploy server's own
+    /// `ocw-accounts.service`, so a game server restart signs nobody out).
+    #[arg(long, requires = "auth_config")]
+    backend_only: bool,
     /// Development sign-in: the accounts backend with in-process FAKE
     /// Google and Strava servers (every sign-in succeeds) on this address
     /// (default 127.0.0.1:8480). Never for real riders.
@@ -793,6 +798,19 @@ fn main() {
         )
         .init();
     let args = Args::parse();
+    if args.backend_only {
+        // The accounts backend alone (spec 9.2 H2): it serves on its
+        // runtime's threads and rotates its keys; this thread only waits
+        // (systemd stops it with a signal).
+        let Some(_auth) = start_backend(&args) else {
+            eprintln!("--backend-only needs --auth-config");
+            std::process::exit(2);
+        };
+        tracing::info!("backend only: no game session");
+        loop {
+            thread::park();
+        }
+    }
     let mut route_sha256 = String::new();
     let mut geo_origin = None;
     // What the join link names (spec §6.2 *Join links*): the package and
@@ -1634,6 +1652,22 @@ mod tests {
         let a = Args::try_parse_from(["ocw-server", "--listen", "--upnp"]).unwrap();
         assert!(a.upnp);
         assert!(Args::try_parse_from(["ocw-server", "--upnp"]).is_err());
+    }
+
+    /// The backend-only role (spec 9.2 H2, `ocw-accounts.service`) needs
+    /// the accounts config; the game server's options stay off.
+    #[test]
+    fn backend_only_needs_the_accounts_config() {
+        assert!(Args::try_parse_from(["ocw-server", "--backend-only"]).is_err());
+        let a = Args::try_parse_from([
+            "ocw-server",
+            "--backend-only",
+            "--auth-config",
+            "/etc/ocw/accounts.toml",
+        ])
+        .unwrap();
+        assert!(a.backend_only && a.auth_config.is_some() && a.listen.is_none());
+        assert!(!Args::try_parse_from(["ocw-server"]).unwrap().backend_only);
     }
 
     /// The memory log line's numbers come from /proc/self/status.

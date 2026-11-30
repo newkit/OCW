@@ -214,7 +214,16 @@ pub struct ClientConfig {
 #[serde(deny_unknown_fields)]
 pub struct GoogleConfig {
     pub client_id: String,
+    /// The client secret itself (development); on a server better
+    /// `client_secret_env`. Empty or a placeholder (`CHANGE-ME`): Google
+    /// is shown as not available.
+    #[serde(default)]
     pub client_secret: String,
+    /// The environment variable holding the client secret (the deploy
+    /// server: `OCW_GOOGLE_CLIENT_SECRET` from its secrets file); it wins
+    /// over `client_secret` when set and not empty.
+    #[serde(default)]
+    pub client_secret_env: Option<String>,
     /// The OpenID provider (tests: the fake's URL).
     #[serde(default = "google_issuer")]
     pub issuer: String,
@@ -228,8 +237,8 @@ impl fmt::Debug for GoogleConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "GoogleConfig {{ client_id: {}, issuer: {}, client_secret: *** }}",
-            self.client_id, self.issuer
+            "GoogleConfig {{ client_id: {}, issuer: {}, client_secret: ***, client_secret_env: {:?} }}",
+            self.client_id, self.issuer, self.client_secret_env
         )
     }
 }
@@ -238,7 +247,13 @@ impl fmt::Debug for GoogleConfig {
 #[serde(deny_unknown_fields)]
 pub struct StravaConfig {
     pub client_id: String,
+    /// As Google's: the secret itself, or `client_secret_env`.
+    #[serde(default)]
     pub client_secret: String,
+    /// The environment variable holding the client secret (the deploy
+    /// server: `OCW_STRAVA_CLIENT_SECRET`).
+    #[serde(default)]
+    pub client_secret_env: Option<String>,
     #[serde(default = "strava_authorize")]
     pub authorize_url: String,
     #[serde(default = "strava_token")]
@@ -280,8 +295,12 @@ impl fmt::Debug for StravaConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "StravaConfig {{ client_id: {}, authorize_url: {}, token_url: {}, ask_upload: {}, client_secret: *** }}",
-            self.client_id, self.authorize_url, self.token_url, self.ask_upload
+            "StravaConfig {{ client_id: {}, authorize_url: {}, token_url: {}, ask_upload: {}, client_secret: ***, client_secret_env: {:?} }}",
+            self.client_id,
+            self.authorize_url,
+            self.token_url,
+            self.ask_upload,
+            self.client_secret_env
         )
     }
 }
@@ -303,6 +322,71 @@ impl Default for RateLimit {
             per_minute: 30,
             trusted_proxy: None,
         }
+    }
+}
+
+/// A value still to be filled in: empty, or a placeholder containing
+/// `CHANGE-ME` (the deploy kit renders those until the user registers the
+/// app at the provider; spec 9.2 H2).
+pub fn unfilled(v: &str) -> bool {
+    v.trim().is_empty() || v.to_ascii_uppercase().contains("CHANGE-ME")
+}
+
+/// The client secret: the environment variable `env` names when it is set
+/// and not empty, else the configured one.
+fn resolve_secret(secret: &str, env: Option<&str>) -> String {
+    env.and_then(|n| std::env::var(n).ok())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| secret.to_owned())
+}
+
+/// Why a provider cannot be used yet (`None`: ready). Names, never values.
+fn not_ready(id: &str, secret: &str, env: Option<&str>) -> Option<String> {
+    if unfilled(id) {
+        return Some("client_id is not filled in".into());
+    }
+    if unfilled(&resolve_secret(secret, env)) {
+        return Some(match env {
+            Some(n) => format!("the client secret ({n}) is not set"),
+            None => "client_secret is not filled in".into(),
+        });
+    }
+    None
+}
+
+impl GoogleConfig {
+    /// The configuration with the secret from the environment (if named).
+    pub fn resolved(&self) -> Self {
+        let mut c = self.clone();
+        c.client_secret = resolve_secret(&self.client_secret, self.client_secret_env.as_deref());
+        c
+    }
+
+    /// Why Google cannot be used yet (placeholders, a missing secret).
+    pub fn not_ready(&self) -> Option<String> {
+        not_ready(
+            &self.client_id,
+            &self.client_secret,
+            self.client_secret_env.as_deref(),
+        )
+    }
+}
+
+impl StravaConfig {
+    /// The configuration with the secret from the environment (if named).
+    pub fn resolved(&self) -> Self {
+        let mut c = self.clone();
+        c.client_secret = resolve_secret(&self.client_secret, self.client_secret_env.as_deref());
+        c
+    }
+
+    /// Why Strava cannot be used yet (placeholders, a missing secret).
+    pub fn not_ready(&self) -> Option<String> {
+        not_ready(
+            &self.client_id,
+            &self.client_secret,
+            self.client_secret_env.as_deref(),
+        )
     }
 }
 
@@ -500,6 +584,40 @@ mod tests {
         c.storage.kind = StorageKind::File;
         assert!(c.validate().is_err());
         assert_eq!(Lifetimes::default().access_s, 600);
+    }
+
+    /// The deploy server's provider config (spec 9.2 H2): the secret by
+    /// an environment variable; placeholders and a missing secret make
+    /// the provider not ready (named, never with a value).
+    #[test]
+    fn provider_secrets_from_the_environment_and_placeholders() {
+        let g: GoogleConfig = toml::from_str(
+            r#"
+client_id = "CHANGE-ME.apps.googleusercontent.com"
+client_secret_env = "OCW_TEST_NO_SUCH_VARIABLE"
+"#,
+        )
+        .unwrap();
+        assert_eq!(g.not_ready().unwrap(), "client_id is not filled in");
+        let mut g = g;
+        g.client_id = "1234-made-up.apps.googleusercontent.com".into();
+        assert_eq!(
+            g.not_ready().unwrap(),
+            "the client secret (OCW_TEST_NO_SUCH_VARIABLE) is not set"
+        );
+        g.client_secret = "made-up-secret".into();
+        assert!(
+            g.not_ready().is_none(),
+            "the configured secret when the variable is unset"
+        );
+        assert_eq!(g.resolved().client_secret, "made-up-secret");
+        // A set variable wins (PATH is set wherever the tests run).
+        g.client_secret_env = Some("PATH".into());
+        assert_eq!(g.resolved().client_secret, std::env::var("PATH").unwrap());
+        assert!(!format!("{g:?}").contains("made-up-secret"));
+        let s: StravaConfig = toml::from_str("client_id = \"CHANGE-ME\"\n").unwrap();
+        assert!(s.not_ready().is_some());
+        assert!(unfilled("") && unfilled("  ") && unfilled("x-change-me-x") && !unfilled("12345"));
     }
 
     #[test]

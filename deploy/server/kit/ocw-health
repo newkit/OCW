@@ -15,6 +15,9 @@ which the build dashboard reads, and prints it with --print.
     backup          the newest backup's time and size
     disk            the data root's file system
     reboot_required /run/reboot-required (after unattended upgrades)
+    accounts        with the accounts service (spec 9.2 H2): does its
+                    discovery answer, its current and previous binary, the
+                    newest encrypted backup
 """
 
 from __future__ import annotations
@@ -29,7 +32,8 @@ import urllib.request
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-SERVICES = ("ocw-server", "caddy", "livekit", "nftables", "fail2ban", "unattended-upgrades")
+SERVICES = ("ocw-server", "caddy", "livekit", "nftables", "fail2ban", "unattended-upgrades", "ocw-accounts",
+            "postgresql@17-main")
 ROLES = (("game", "OCW_GAME_DOMAIN"), ("art", "OCW_ART_DOMAIN"), ("files", "OCW_FILES_DOMAIN"))
 
 
@@ -86,6 +90,14 @@ def join_ok() -> bool:
         return False
 
 
+def accounts_ok() -> bool:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8480/.well-known/openid-configuration", timeout=5) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 def link(p: Path):
     try:
         return os.readlink(p).rsplit("/", 1)[-1]
@@ -124,6 +136,13 @@ def report(env: dict) -> dict:
         h["disk"] = {"total": du.total, "free": du.free}
     except OSError:
         pass
+    if (root / "accounts").is_dir():
+        acc = {"answers": accounts_ok(), "current": link(root / "accounts" / "current"),
+               "prev": link(root / "accounts" / "prev")}
+        enc = sorted((root / "backups").glob("ocw-accounts-*.tar.age"))
+        if enc:
+            acc["backup"] = {"at": int(enc[-1].stat().st_mtime), "bytes": enc[-1].stat().st_size, "count": len(enc)}
+        h["accounts"] = acc
     h["reboot_required"] = Path("/run/reboot-required").exists()
     return h
 
