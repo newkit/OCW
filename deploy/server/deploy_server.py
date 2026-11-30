@@ -1043,6 +1043,69 @@ def relay_password(config_dir: Path) -> str:
     return v
 
 
+# Google's OAuth client for the accounts service (spec 9.2 H2): deb's
+# config/secrets.toml [google_oauth] client_id / client_secret (user,
+# 2026-11-30). The id goes into /etc/ocw/accounts.toml (it wins over the
+# machines.toml entry's google_client_id), the secret only on ssh's stdin into
+# /etc/ocw/accounts-secrets.env (root 0600) – never an argument, never printed.
+GOOGLE_OAUTH_SECTION = "google_oauth"
+GOOGLE_CLIENT_ID_RE = re.compile(r"[A-Za-z0-9._-]{8,200}\.apps\.googleusercontent\.com")
+# ocw-secret's character set for OCW_* values (sourced by systemd).
+_SECRET_CHARS = re.compile(r"[A-Za-z0-9._:+/=-]{1,500}")
+
+
+def secrets_section(config_dir: Path, sec_name: str) -> dict:
+    """One section of deb's config/secrets.toml ({} when the file or the
+    section is missing; values never printed)."""
+    p = config_dir / "secrets.toml"
+    if not p.is_file():
+        return {}
+    text = p.read_text(encoding="utf-8")
+    try:
+        import tomllib
+        sec = tomllib.loads(text).get(sec_name) or {}
+    except ImportError:  # Python < 3.11: the plain `key = "value"` lines of the section
+        sec, here = {}, False
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                here = line == "[%s]" % sec_name
+            m = re.match(r'^([A-Za-z_]+)\s*=\s*"([^"]*)"\s*(?:#.*)?$', line) if here else None
+            if m:
+                sec[m.group(1)] = m.group(2)
+    return sec if isinstance(sec, dict) else {}
+
+
+def google_oauth(config_dir: Path) -> tuple:
+    """(client_id, client_secret) from config/secrets.toml [google_oauth]:
+    "" for a value missing or still a placeholder (CHANGE-ME) – Google then
+    stays "not available yet", nothing fails. ConfigError (naming the key,
+    never the value) for a filled-in value of the wrong form."""
+    sec = secrets_section(config_dir, GOOGLE_OAUTH_SECTION)
+    out = []
+    for key in ("client_id", "client_secret"):
+        v = str(sec.get(key) or "").strip()
+        if not v or _UNFILLED.search(v):
+            v = ""
+        elif key == "client_id" and not GOOGLE_CLIENT_ID_RE.fullmatch(v):
+            raise ConfigError("%s [%s] client_id is not a Google OAuth client id (….apps.googleusercontent.com)"
+                              % (config_dir / "secrets.toml", GOOGLE_OAUTH_SECTION))
+        elif key == "client_secret" and not _SECRET_CHARS.fullmatch(v):
+            raise ConfigError("%s [%s] client_secret has characters outside A-Z a-z 0-9 . _ : + / = -"
+                              % (config_dir / "secrets.toml", GOOGLE_OAUTH_SECTION))
+        out.append(v)
+    return tuple(out)
+
+
+def google_client_id(d: Deploy) -> str:
+    """The client id for accounts.toml: secrets.toml [google_oauth] client_id,
+    else the entry's google_client_id; "" while neither is filled in."""
+    cid = google_oauth(d.config_dir)[0]
+    if cid:
+        return cid
+    return d.google_client_id if d.google_client_id and not _UNFILLED.search(d.google_client_id) else ""
+
+
 def opendkim_conf(d: Deploy) -> str:
     dom, sel = d.sender_domain(), d.dkim_selector
     return f"""# OpenDKIM for the OCW deploy server (spec 9.2 Q2), rendered by
@@ -1163,12 +1226,11 @@ def accounts_toml(d: Deploy) -> str:
     id not filled in stays a CHANGE-ME placeholder: the service shows that
     provider as not available."""
     root = d.data_root
-    gid = d.google_client_id if d.google_client_id and not _UNFILLED.search(d.google_client_id) \
-        else "CHANGE-ME.apps.googleusercontent.com"
+    gid = google_client_id(d) or "CHANGE-ME.apps.googleusercontent.com"
     origin = WEB_APP_PAGE.split("/", 3)
     return f"""# The accounts service on the OCW deploy server (spec 9.2 H2), rendered by
-# scripts/deploy-server.sh accounts-setup from machines.toml – change the entry
-# and run it again. No secrets here: the client secrets come from
+# scripts/deploy-server.sh accounts-setup from machines.toml and deb's
+# config/secrets.toml [google_oauth] – change them and run it again. No secrets here: the client secrets come from
 # {ACCOUNTS_SECRETS_FILE} (client_secret_env), the signing keys and the token key
 # are made by the service in {root}/accounts/keys and never leave this machine.
 # Every key with its default: services/accounts/accounts.example.toml.
@@ -1193,8 +1255,8 @@ per_minute = 30
 # Caddy on this machine: X-Forwarded-For names the client.
 trusted_proxy = "127.0.0.1"
 
-# Google: until machines.toml google_client_id and the secret
-# (set-secret MACHINE OCW_GOOGLE_CLIENT_SECRET) are filled in, "not available yet".
+# Google: until the client id and its secret are filled in (deb's
+# config/secrets.toml [google_oauth], pushed by accounts-setup), "not available yet".
 # The OAuth client's redirect URI: {accounts_issuer(d)}/callback/google
 [google]
 client_id = {_toml_str(gid)}
@@ -1222,9 +1284,11 @@ origins = [{_toml_str("/".join(origin[:3]))}]
 
 ACCOUNTS_SECRETS_ENV = """# Secrets of the OCW accounts service (spec 9.2 H2): only on this machine
 # (root 0600, read by systemd for ocw-accounts.service), never in git, never
-# printed or copied off it. Set one with
-# `scripts/deploy-server.sh set-secret MACHINE NAME` (read without echo; it
-# restarts ocw-accounts, never the game server). Until a secret is set, its
+# printed. `scripts/deploy-server.sh accounts-setup MACHINE` writes
+# OCW_GOOGLE_CLIENT_SECRET from deb's config/secrets.toml [google_oauth] (on
+# ssh's stdin); `set-secret MACHINE NAME` sets one by hand (read without echo).
+# Both restart ocw-accounts when the value changed, never the game server.
+# Until a secret is set, its
 # provider shows as "not available yet" on the sign-in page.
 #
 # Google's OAuth client secret (Google Cloud Console -> Credentials -> the
@@ -2479,11 +2543,22 @@ def _accounts_on(d: Deploy) -> bool:
 def cmd_accounts_setup(d: Deploy, a) -> int:
     """PostgreSQL (socket only, peer authentication), the ocw-accounts unit,
     its config and secrets file, the encrypted backup and the Caddy route
-    /id: the plan first, then – asked – the change with sudo."""
+    /id: the plan first, then – asked – the change with sudo. Google's
+    client comes from deb's config/secrets.toml [google_oauth]: the id into
+    accounts.toml, the secret – after apply, only on ssh's stdin – through
+    ocw-secret into /etc/ocw/accounts-secrets.env (ocw-accounts restarted
+    only when it changed). Placeholders: Google stays "not available yet"."""
     usable(d)
     if not _accounts_on(d):
         return 2
-    m = masker(d)
+    try:
+        cid, secret = google_oauth(d.config_dir)
+    except ConfigError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    import dashboard
+    m = dashboard.Masker([s for s in d.secrets() + [cid, secret] if s], [])
+    del cid
     with tempfile.TemporaryDirectory(prefix="ocw-accounts-kit-") as tmp:
         kit = Path(tmp) / "kit"
         render_accounts(d, kit)
@@ -2494,6 +2569,13 @@ def cmd_accounts_setup(d: Deploy, a) -> int:
     r = ssh(d, "sh ~/ocw-accounts-kit/accounts-setup.sh plan ~/ocw-accounts-kit", check=False)
     for line in (r.stdout + r.stderr).splitlines():
         print(m(line))
+    if secret:
+        print("[plan] Google's client secret from config/secrets.toml [%s]: written after apply to %s "
+              "(on ssh's stdin, value not shown; ocw-accounts restarted only if it changed)"
+              % (GOOGLE_OAUTH_SECTION, ACCOUNTS_SECRETS_FILE))
+    else:
+        print("[plan] Google's client secret: not filled in (config/secrets.toml [%s] client_secret) – "
+              "Google stays \"not available yet\"" % GOOGLE_OAUTH_SECTION)
     if r.returncode != 0 or a.dry_run:
         ssh(d, "rm -rf ~/ocw-accounts-kit", check=False)
         return r.returncode
@@ -2508,6 +2590,13 @@ def cmd_accounts_setup(d: Deploy, a) -> int:
     sudo = "sudo -p '[sudo] password: ' " if tty else "sudo -n "
     rc = streamed(d, "%ssh ~/ocw-accounts-kit/accounts-setup.sh apply ~/ocw-accounts-kit" % sudo, d.user, d.port, tty)
     ssh(d, "rm -rf ~/ocw-accounts-kit", check=False)
+    if rc == 0 and secret:
+        # The value only on stdin (ocw-secret reads it there; it is never a
+        # process argument); ocw-secret restarts ocw-accounts only if it changed.
+        r = ssh(d, "sudo -n %s/ocw-secret OCW_GOOGLE_CLIENT_SECRET" % LIB, stdin=secret + "\n", check=False)
+        print(m((r.stdout or r.stderr).strip()))
+        rc = r.returncode
+    secret = None
     if rc == 0:
         print("next: scripts/deploy-server.sh build %s, then accounts-deploy %s DIR" % (d.name, d.name))
     return rc

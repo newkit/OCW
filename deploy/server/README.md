@@ -167,7 +167,7 @@ CloudDNS in the CCP makes the REST key enough.
 | `rollback MACHINE` | Swaps `current` and `prev`, restarts. |
 | `deploy-world MACHINE PKG... [--use NAME]` | Sends packages with their manifest and the route files the manifest names to `incoming/`, checks them there, moves them into `worlds/live/` (a replaced file stays as `NAME.prev`); `--use` makes it the session's world (`config/server.env` `OCW_WORLD`) and restarts. |
 | `rollback-world MACHINE NAME` | The `.prev` files of a package back in place, restarts. |
-| `set-secret MACHINE NAME\|--from-config` | Reads a value without echo and writes it into `/etc/ocw/secrets.env` through the root helper `ocw-secret` (only `OCW_ADSB_LOL_KEY`, `OCW_LIVEKIT_API_KEY`, `OCW_LIVEKIT_API_SECRET`); restarts what uses it. `OCW_GOOGLE_CLIENT_SECRET` goes to `/etc/ocw/accounts-secrets.env` (root 0600) and restart only `ocw-accounts`, never the game server. `NC_Apikey`, `NC_Apipw`, `NC_CID`, `NC_Apikey_Legacy` (netcup's DNS API) go to `/etc/ocw/acme.env` (root 0600) instead; `--from-config` sends those set in deb's `config/secrets.toml [netcup]`. The value is never on a command line or printed. |
+| `set-secret MACHINE NAME\|--from-config` | Reads a value without echo and writes it into `/etc/ocw/secrets.env` through the root helper `ocw-secret` (only `OCW_ADSB_LOL_KEY`, `OCW_LIVEKIT_API_KEY`, `OCW_LIVEKIT_API_SECRET`); restarts what uses it. `OCW_GOOGLE_CLIENT_SECRET` goes to `/etc/ocw/accounts-secrets.env` (root 0600) and restart only `ocw-accounts`, never the game server. `NC_Apikey`, `NC_Apipw`, `NC_CID`, `NC_Apikey_Legacy` (netcup's DNS API) go to `/etc/ocw/acme.env` (root 0600) instead; `--from-config` sends those set in deb's `config/secrets.toml [netcup]`. A value already set is left alone (nothing restarted). The value is never on a command line or printed. |
 | `livekit-keys MACHINE` | With `voice = "livekit"`: fixed LiveKit keys made on the server into `/etc/ocw/secrets.env` (never shown); restart `livekit` and `ocw-server` afterwards. |
 | `session MACHINE` | The entry's `world`, `server_args`, `route` and `public_host` into the server's `config/server.env` (the bootstrap writes it only once), then a restart that waits for `/join.json`. |
 | `certs MACHINE [--staging\|--status]` | With `acme_challenge = "dns-netcup"`: the certificate for all the machine's names by the DNS challenge (`ocw-acme`): `--staging` against Let's Encrypt's staging CA (a test, nothing installed), else the real one, installed for Caddy, which starts then; `--status` its state. |
@@ -181,7 +181,7 @@ CloudDNS in the CCP makes the REST key enough.
 | `mail-setup MACHINE [--dry-run] [--yes]` | A send-only Postfix on the loopback interface – `mail = "relay"`: through the authenticated SMTP relay (its password from deb's `config/secrets.toml [mail_relay]`, refused while a placeholder); `mail = "send"`: delivering itself with DKIM signing (OpenDKIM; the key made there). The plan first (no secret in it), then – asked – `mail-setup.sh apply` with sudo. Idempotent. See *Outgoing mail*. |
 | `mail-dns MACHINE [--dry-run] [--verify-only] [--wait S]` | With `mail = "relay"`: nothing to do (says so). With `"send"`: the sender domain's SPF, DKIM and DMARC TXT records through netcup's API (deb's `config/secrets.toml [netcup]`): reads the zone and saves it to `/home/claude/tmp/netcup-dns-backups/` (0600, never printed), adds or updates only these three records, never deletes; then `dig` against netcup's authoritative servers and public resolvers (`--wait`: up to S seconds for them). `--dry-run` prints the planned records (no addresses). |
 | `mail-test MACHINE --local \| --to ADDR` | `--local`: `postfix check`; relay: the relay settings, the login file (root 0600, never shown) and the sender rewriting; send: `opendkim-testkey` (the key in DNS matches the server's), and a mail to `root@localhost` whose DKIM signature is read back – nothing leaves the machine. `--to ADDR`: one real test mail, then Postfix's log lines for it (addresses masked). |
-| `accounts-setup MACHINE [--dry-run] [--yes]` | With `accounts = "on"`: PostgreSQL 17 (socket only, peer authentication), the `ocw-accounts` unit, `/etc/ocw/accounts.toml`, the secrets file, the encrypted backup and the Caddy route `/id/*` (see *Accounts*). The plan first (no root; the Caddyfile's change shown as a diff), then – asked – `accounts-setup.sh apply` with sudo. Idempotent. |
+| `accounts-setup MACHINE [--dry-run] [--yes]` | With `accounts = "on"`: PostgreSQL 17 (socket only, peer authentication), the `ocw-accounts` unit, `/etc/ocw/accounts.toml`, the secrets file, the encrypted backup and the Caddy route `/id/*` (see *Accounts*); Google's client id and secret from deb's `config/secrets.toml [google_oauth]` (the secret only on ssh's stdin, after apply). The plan first (no root, no secret; the Caddyfile's change shown as a diff), then – asked – `accounts-setup.sh apply` with sudo. Idempotent. |
 | `accounts-deploy MACHINE DIR [--dry-run]` | The `ocw-server` of a `build` bundle as the accounts service: to `accounts/bin/<id>/` (checked on both sides), made `current` (the one before becomes `prev`), `ocw-accounts` restarted, its discovery awaited – back to the previous binary when it does not come up. Never touches the game server. `--dry-run`: the bundle checked here, nothing sent. |
 | `accounts-rollback MACHINE` | The previous accounts binary back, restarted. |
 | `accounts-restore-test MACHINE` | The accounts database dumped and restored into a scratch database there, every table's rows compared; nothing kept (works without the age key). |
@@ -508,9 +508,12 @@ server (with an MX) only if bounces are wanted later.
 The accounts service (spec 9.2 H2; the sign-in broker of 9.1.1 with its
 PostgreSQL storage) at **`https://GAME_DOMAIN[:public_https_port]/id`** –
 on `ocw`: `https://ocw.newk.it:44433/id` (Q1 (a): no new DNS name or
-certificate). In the entry: `accounts = "on"`; later `google_client_id`,
-and `backup_age_recipient` (commented examples in
-`config/machines.example.toml`). Then:
+certificate). In the entry: `accounts = "on"`; later
+`backup_age_recipient` (commented examples in
+`config/machines.example.toml`). Google's OAuth client goes into deb's
+private `config/secrets.toml` section `[google_oauth]` (`client_id`,
+`client_secret`; commented example in `config/secrets.example.toml`) –
+`accounts-setup` takes both from there. Then:
 
 ```bash
 scripts/deploy-server.sh accounts-setup ocw --dry-run    # the plan, no root
@@ -555,13 +558,21 @@ What `accounts-setup` sets up (`accounts-setup.sh`, idempotent):
   limits), the three apps (`ocw-desktop`, `ocw-kiosk`, `ocw-web` with
   `https://newkit.github.io/OCW/`), Google with
   `client_secret_env`.
+- **Google's OAuth client** from deb's `config/secrets.toml [google_oauth]`:
+  `client_id` into `/etc/ocw/accounts.toml` (it wins over the entry's
+  `google_client_id`, which still works), `client_secret` – after `apply`,
+  only on ssh's stdin to `ocw-secret`, never as an argument, never in the
+  plan, the dry run or any output – into the secrets file below.
+  `ocw-secret` leaves a value that is already set alone, so `ocw-accounts`
+  restarts only when the secret changed (never the game server).
 - **Secrets**: `/etc/ocw/accounts-secrets.env` (root 0600, read only by
   systemd for this unit – not the game server's `secrets.env`):
-  `OCW_GOOGLE_CLIENT_SECRET`, set with
-  `set-secret ocw NAME` (restarts only `ocw-accounts`). **Until a client id
-  (machines.toml) and its secret are filled in, the provider shows as "not
+  `OCW_GOOGLE_CLIENT_SECRET`, written by `accounts-setup` (above) or by hand
+  with `set-secret ocw OCW_GOOGLE_CLIENT_SECRET` (restarts only
+  `ocw-accounts`). **Until the client id and its secret are filled in
+  (missing or a `CHANGE-ME` placeholder), the provider shows as "not
   available yet"** on the sign-in page and is left out of discovery – the
-  service runs without them.
+  service runs without them, and `accounts-setup` does not fail.
 - **Caddy**: in the game site, before the join endpoint,
   `handle_path /id/* { reverse_proxy 127.0.0.1:8480 }` – nothing else of
   the Caddyfile changes (the plan shows the diff; the old file is kept as
@@ -605,7 +616,9 @@ and the recent days add 1 – 2.5 GB each. A year of art at that rate is
 `state/public-stats.json` (the status page's totals), `config/server.env`
 and `/etc/ocw/site.env` into `backups/ocw-backup-*.tar.gz` (30 kept);
 `deploy-server.sh backup` copies the newest to deb. Not in it: the secrets
-(they stay only on the server; enter them again with `set-secret`), the
+(the server's own on the server; the operator's are in deb's
+`config/secrets.toml` – push them again with `set-secret --from-config`,
+`mail-setup`, `accounts-setup` – or enter them with `set-secret`), the
 worlds, releases and art files (copies of deb's and GitHub's) and Caddy's
 certificates (issued again).
 
@@ -646,7 +659,10 @@ socket URL without a password, `client_secret_env`, peer-only `pg_hba`,
 `listen_addresses = ''`, the hardened unit, the sudoers without the game
 server), the Caddyfile differing only by the `/id` route, the plan without
 root, the backup refusing without an age key, `ocw-secret` routing the
-accounts' secrets away from the game server, `activate-accounts` /
+accounts' secrets away from the game server and restarting `ocw-accounts`
+only on a changed value, Google's client from `secrets.toml [google_oauth]`
+(placeholders → not available, its id over the entry's, the secret only on
+stdin after apply and never in the kit or the dry run), `activate-accounts` /
 `rollback-accounts` never restarting `ocw-server`, `accounts-deploy`
 against the fake server. `deploy/server/test-container.sh accounts [BIN]`
 (podman, on leela): the bootstrap and `accounts-setup` in a Debian 13

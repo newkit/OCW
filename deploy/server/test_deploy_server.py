@@ -1408,6 +1408,141 @@ class AccountsTests(Tmp):
         self.assertEqual(cfg["google"]["client_id"], "1234-abcd.apps.googleusercontent.com")
         self.assertIn("\n%s\n" % FAKE_AGE, (out / "files/etc/ocw/backup-age-recipients").read_text())
 
+    # Made-up values (never a real client): the shape Google's are.
+    G_ID = "1234-madeupclient.apps.googleusercontent.com"
+    G_SECRET = "GOCSPX-madeUpTestSecret0123456789"
+
+    def google_secrets(self, cid, secret):
+        p = self.tmp / "config" / "secrets.toml"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('[google_oauth]\nclient_id = "%s"\nclient_secret = "%s"\n' % (cid, secret))
+
+    def client_id_in(self, **kw):
+        _, out, _ = self.kit(**kw)
+        import tomllib
+        return tomllib.loads((out / "files/etc/ocw/accounts.toml").read_text())["google"]["client_id"]
+
+    def test_google_oauth_from_secrets_placeholders_and_precedence(self):
+        d = self.deploy(accounts="on")
+        # No secrets.toml, or placeholders: nothing, no failure ("not available yet").
+        self.assertEqual(ds.google_oauth(d.config_dir), ("", ""))
+        self.google_secrets("CHANGE-ME.apps.googleusercontent.com", "CHANGE-ME-google-client-secret")
+        self.assertEqual(ds.google_oauth(d.config_dir), ("", ""))
+        self.assertEqual(self.client_id_in(), "CHANGE-ME.apps.googleusercontent.com")
+        # The entry's google_client_id still works while secrets.toml has a placeholder ...
+        entry_id = "9999-entryclient.apps.googleusercontent.com"
+        self.assertEqual(self.client_id_in(google_client_id=entry_id), entry_id)
+        # ... and [google_oauth] client_id wins over it.
+        self.google_secrets(self.G_ID, self.G_SECRET)
+        self.assertEqual(ds.google_oauth(d.config_dir), (self.G_ID, self.G_SECRET))
+        self.assertEqual(self.client_id_in(google_client_id=entry_id), self.G_ID)
+        self.assertEqual(self.client_id_in(), self.G_ID)
+        # The secret is never in the kit.
+        _, out, _ = self.kit()
+        for f in out.rglob("*"):
+            if f.is_file():
+                self.assertNotIn(self.G_SECRET.encode(), f.read_bytes(), f)
+        # A filled-in value of the wrong form is named, never shown.
+        self.google_secrets("not-a-client-id", self.G_SECRET)
+        with self.assertRaises(ds.ConfigError) as e:
+            ds.google_oauth(d.config_dir)
+        self.assertIn("client_id", str(e.exception))
+        self.assertNotIn("not-a-client-id", str(e.exception))
+        self.google_secrets(self.G_ID, "bad secret$")
+        with self.assertRaises(ds.ConfigError) as e:
+            ds.google_oauth(d.config_dir)
+        self.assertNotIn("bad secret", str(e.exception))
+
+    def setup_run(self, dry_run: bool):
+        """cmd_accounts_setup with ssh, the kit upload and the apply faked:
+        (rc, output, [(cmd, stdin)] of every remote call)."""
+        calls = []
+
+        def fake_ssh(d, cmd, user=None, port=None, stdin=None, tty=False, capture=True, check=True):
+            calls.append((cmd, stdin))
+            out = "ocw-secret: OCW_GOOGLE_CLIENT_SECRET set (value not shown)" if "ocw-secret" in cmd else "plan: 0"
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        def fake_streamed(d, cmd, user, port, tty):
+            calls.append((cmd, None))
+            return 0
+
+        real_run = ds.subprocess.run
+
+        def fake_run(argv, input=None, **kw):
+            if argv[0] == "tar":
+                return real_run(argv, input=input, **kw)
+            calls.append((" ".join(map(str, argv)), input))
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        from unittest import mock
+        d = self.deploy(accounts="on")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(ds, "usable", lambda d: None), mock.patch.object(ds, "ssh", fake_ssh), \
+                mock.patch.object(ds, "streamed", fake_streamed), mock.patch.object(ds.subprocess, "run", fake_run), \
+                redirect_stdout(out), redirect_stderr(err):
+            rc = ds.cmd_accounts_setup(d, argparse.Namespace(dry_run=dry_run, yes=True))
+        return rc, out.getvalue() + err.getvalue(), calls
+
+    def test_accounts_setup_sends_the_secret_only_on_stdin_never_in_the_plan(self):
+        self.google_secrets(self.G_ID, self.G_SECRET)
+        rc, text, calls = self.setup_run(dry_run=True)
+        self.assertEqual(rc, 0, text)
+        self.assertNotIn(self.G_SECRET, text)
+        self.assertIn("value not shown", text)
+        for cmd, stdin in calls:
+            self.assertNotIn(self.G_SECRET, cmd)
+            self.assertNotIn(self.G_SECRET.encode(), stdin if isinstance(stdin, bytes) else (stdin or "").encode())
+        self.assertFalse([c for c, _ in calls if "ocw-secret" in c], "dry run sends no secret")
+        rc, text, calls = self.setup_run(dry_run=False)
+        self.assertEqual(rc, 0, text)
+        self.assertNotIn(self.G_SECRET, text)
+        sent = [(c, i) for c, i in calls if i and self.G_SECRET in (i if isinstance(i, str) else i.decode("latin-1"))]
+        self.assertEqual(sent, [("sudo -n %s/ocw-secret OCW_GOOGLE_CLIENT_SECRET" % ds.LIB, self.G_SECRET + "\n")])
+        for cmd, _ in calls:
+            self.assertNotIn(self.G_SECRET, cmd)
+        # After apply (the kit's ocw-secret is the new one).
+        self.assertLess([i for i, (c, _) in enumerate(calls) if "accounts-setup.sh apply" in c][0],
+                        [i for i, (c, _) in enumerate(calls) if "ocw-secret" in c][0])
+
+    def test_accounts_setup_with_placeholders_keeps_google_not_available(self):
+        self.google_secrets("CHANGE-ME.apps.googleusercontent.com", "CHANGE-ME-google-client-secret")
+        rc, text, calls = self.setup_run(dry_run=False)
+        self.assertEqual(rc, 0, text)
+        self.assertIn('not available yet', text)
+        self.assertFalse([c for c, _ in calls if "ocw-secret" in c])
+        self.assertTrue([c for c, _ in calls if "accounts-setup.sh apply" in c])
+
+    def test_ocw_secret_restarts_only_when_the_value_changed(self):
+        etc, bin_ = self.tmp / "etc", self.tmp / "bin"
+        etc.mkdir()
+        bin_.mkdir()
+        (etc / "site.env").write_text("OCW_SERVICE_USER=ocw\n")
+        log = self.tmp / "log"
+        for tool in ("systemctl", "chown"):
+            (bin_ / tool).write_text("#!/bin/sh\necho %s \"$@\" >>%s\n" % (tool, log))
+            (bin_ / tool).chmod(0o755)
+        script = self.tmp / "ocw-secret"
+        script.write_text((HERE / "kit/ocw-secret").read_text().replace("/etc/ocw", str(etc)))
+        env = dict(os.environ, PATH="%s:%s" % (bin_, os.environ["PATH"]))
+
+        def put(v):
+            return subprocess.run(["sh", str(script), "OCW_GOOGLE_CLIENT_SECRET"], input=v + "\n",
+                                  capture_output=True, text=True, env=env)
+        r = put(self.G_SECRET)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(self.G_SECRET, r.stdout + r.stderr)
+        self.assertIn("OCW_GOOGLE_CLIENT_SECRET=%s\n" % self.G_SECRET, (etc / "accounts-secrets.env").read_text())
+        self.assertEqual(log.read_text().count("try-restart ocw-accounts.service"), 1)
+        r = put(self.G_SECRET)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("unchanged", r.stdout)
+        self.assertEqual(log.read_text().count("try-restart ocw-accounts.service"), 1)
+        r = put(self.G_SECRET + "x")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(log.read_text().count("try-restart ocw-accounts.service"), 2)
+        self.assertNotIn("ocw-server", log.read_text())
+        self.assertEqual((etc / "accounts-secrets.env").read_text().count("OCW_GOOGLE_CLIENT_SECRET="), 1)
+
     def route_in(self, text: str, d) -> subprocess.CompletedProcess:
         cf, rt = self.tmp / "Caddyfile", self.tmp / "route"
         cf.write_text(text)
