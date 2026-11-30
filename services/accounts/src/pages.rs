@@ -1,6 +1,10 @@
-//! The backend's few HTML pages: the provider choice, the device-code
-//! entry and confirmation (RFC 8628 §3.3, with a CSRF token), and the
-//! messages after a sign-in. Plain HTML, no scripts; every value is
+//! The backend's few HTML pages: the provider choice with the e-mail
+//! sign-in, the sign-up, the mailed links' pages and the new password (9.2
+//! H5), the device-code entry and confirmation (RFC 8628 §3.3), and the
+//! messages after a sign-in. Plain HTML, no scripts; every form carries a
+//! CSRF token (a `SameSite=Strict` cookie against the field; a mailed
+//! link's page, opened from a webmail, a field bound to the link), the e-mail
+//! forms also a signed time and a hidden honeypot field; every value is
 //! escaped, the pages are never cached or framed (see `routes`).
 
 use ocw_auth::Provider;
@@ -34,10 +38,21 @@ h1 {{ font-size: 1.5rem; margin: 0 0 1rem; }}
 .code {{ font: 700 2rem/1.2 ui-monospace, monospace; letter-spacing: .15em; margin: .5rem 0 1rem; }}
 button, a.button {{ display: block; width: 100%; box-sizing: border-box; margin: .6rem 0; padding: .8rem 1rem; font: inherit; border-radius: .5rem; border: 1px solid GrayText; background: transparent; color: inherit; text-align: center; text-decoration: none; cursor: pointer; }}
 button.primary, a.primary {{ background: var(--accent); border-color: var(--accent); color: white; }}
-input {{ font: 700 1.5rem ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; width: 100%; box-sizing: border-box; padding: .6rem; border-radius: .5rem; border: 1px solid GrayText; }}
+input {{ font: inherit; width: 100%; box-sizing: border-box; padding: .6rem; border-radius: .5rem; border: 1px solid GrayText; background: Field; color: FieldText; }}
+input.code {{ font: 700 1.5rem ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; }}
+input[type=checkbox] {{ width: auto; margin: 0 .5rem 0 0; }}
+label {{ display: block; margin: .8rem 0 .2rem; font-weight: 600; }}
+label.tick {{ display: flex; align-items: flex-start; font-weight: normal; }}
+.hp {{ position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }}
+.or {{ display: flex; align-items: center; gap: .6rem; color: GrayText; margin: 1.2rem 0 .2rem; font-size: .9rem; }}
+.or::before, .or::after {{ content: ""; flex: 1; border-top: 1px solid GrayText; }}
+.links {{ display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-size: .95rem; }}
+a {{ color: var(--accent); }}
 .note {{ color: GrayText; font-size: .9rem; }}
+.hint {{ color: GrayText; font-size: .85rem; margin: .2rem 0 0; }}
 .off {{ color: GrayText; border-style: dashed; cursor: default; }}
 .error {{ color: #d0021b; }}
+p.error {{ margin: .3rem 0 0; font-size: .95rem; }}
 </style></head>
 <body><main>
 <h1>{t}</h1>
@@ -48,10 +63,93 @@ input {{ font: 700 1.5rem ui-monospace, monospace; letter-spacing: .1em; text-tr
     )
 }
 
+/// The hidden fields every e-mail form carries: the CSRF token, the signed
+/// time, the honeypot (hidden from people and screen readers).
+fn guards(csrf: &str, stamp: &str) -> String {
+    format!(
+        r#"<input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="t" value="{stamp}">
+<div class="hp" aria-hidden="true"><label>Leave this empty <input name="{hp}" tabindex="-1" autocomplete="off"></label></div>"#,
+        csrf = escape(csrf),
+        stamp = escape(stamp),
+        hp = crate::email::HONEYPOT,
+    )
+}
+
+fn field_error(errors: &[(&'static str, String)], field: &str) -> String {
+    errors
+        .iter()
+        .filter(|(f, _)| *f == field)
+        .map(|(_, e)| format!(r#"<p class="error">{}</p>"#, escape(e)))
+        .collect()
+}
+
+/// The e-mail sign-in form (9.2 H5) of the sign-in page.
+#[derive(Debug, Clone, Default)]
+pub struct EmailForm {
+    /// The issuer: forms post under it.
+    pub base: String,
+    /// The sign-in this form belongs to (`req`).
+    pub req: String,
+    pub csrf: String,
+    pub stamp: String,
+    /// The address typed before (shown again after a failure).
+    pub email: String,
+    pub error: Option<String>,
+}
+
+fn email_form(f: &EmailForm) -> String {
+    let err = f
+        .error
+        .as_deref()
+        .map(|e| format!(r#"<p class="error" role="alert">{}</p>"#, escape(e)))
+        .unwrap_or_default();
+    format!(
+        r#"{err}<form method="post" action="{action}">
+<input type="hidden" name="req" value="{req}">
+{guards}
+<label for="email">E-mail address</label>
+<input id="email" type="email" name="email" autocomplete="username" required maxlength="254" value="{email}">
+<label for="password">Password</label>
+<input id="password" type="password" name="password" autocomplete="current-password" required maxlength="512">
+<button class="primary" type="submit">Sign in</button>
+</form>
+<p class="links"><a href="{reset}">Forgot your password?</a> <a href="{signup}">Create an account</a></p>"#,
+        action = escape(&format!("{}/login", f.base)),
+        req = escape(&f.req),
+        guards = guards(&f.csrf, &f.stamp),
+        email = escape(&f.email),
+        reset = escape(&format!("{}/reset", f.base)),
+        signup = escape(&format!(
+            "{}/signup?{}",
+            f.base,
+            ocw_auth::client::form(&[("req", &f.req)])
+        )),
+    )
+}
+
+/// `/authorize?provider=password`: only the e-mail sign-in.
+pub fn password_sign_in(client: &str, form: &EmailForm) -> String {
+    page(
+        "Sign in",
+        &format!(
+            "<p>Sign in to <b>{}</b> with your e-mail address.</p>{}",
+            escape(client),
+            email_form(form)
+        ),
+    )
+}
+
 /// Which provider to sign in with (`/authorize` without `provider`); the
 /// configured providers that cannot be used yet (`unavailable`: their app
-/// is not registered) are named, without a link.
-pub fn choose(client: &str, links: &[(Provider, String)], unavailable: &[Provider]) -> String {
+/// is not registered) are named, without a link; with e-mail accounts on,
+/// the e-mail form below them.
+pub fn choose(
+    client: &str,
+    links: &[(Provider, String)],
+    unavailable: &[Provider],
+    form: Option<&EmailForm>,
+) -> String {
     let mut body = format!("<p>Sign in to <b>{}</b> with:</p>", escape(client));
     for (i, (p, url)) in links.iter().enumerate() {
         body.push_str(&format!(
@@ -67,15 +165,175 @@ pub fn choose(client: &str, links: &[(Provider, String)], unavailable: &[Provide
             escape(p.name())
         ));
     }
-    if links.is_empty() {
+    if let Some(f) = form {
+        if !links.is_empty() || !unavailable.is_empty() {
+            body.push_str(r#"<div class="or">or with your e-mail address</div>"#);
+        }
+        body.push_str(&email_form(f));
+    } else if links.is_empty() {
         body.push_str(
             r#"<p class="note">No sign-in is available yet. You can ride without an account.</p>"#,
         );
     }
     body.push_str(
-        r#"<p class="note">Open Cycling World keeps only your name and the provider's account id (and your e-mail with Google). You can ride without an account too.</p>"#,
+        r#"<p class="note">Open Cycling World keeps only your rider name, how you sign in (the provider's account id, your e-mail address) and the game's data. You can ride without an account too.</p>"#,
     );
     page("Sign in", &body)
+}
+
+/// The sign-up form (`/signup`, 9.2 H5): address, password, rider name,
+/// the age tick and the privacy policy's link.
+#[derive(Debug, Clone, Default)]
+pub struct SignupPage {
+    pub base: String,
+    /// The app's sign-in it came from (`req`), if any.
+    pub req: Option<String>,
+    pub csrf: String,
+    pub stamp: String,
+    pub email: String,
+    pub name: String,
+    pub errors: Vec<(&'static str, String)>,
+    /// The home page's privacy policy.
+    pub privacy: String,
+}
+
+pub fn signup(p: &SignupPage) -> String {
+    let req = p
+        .req
+        .as_deref()
+        .map(|r| format!(r#"<input type="hidden" name="req" value="{}">"#, escape(r)))
+        .unwrap_or_default();
+    let general = field_error(&p.errors, "form");
+    page(
+        "Create an account",
+        &format!(
+            r#"<p>With an account, your rider, bikes and hearts follow you to every app.</p>{general}
+<form method="post" action="{action}">
+{req}
+{guards}
+<label for="email">E-mail address</label>
+<input id="email" type="email" name="email" autocomplete="email" required maxlength="254" value="{email}">
+{e_email}
+<label for="password">Password</label>
+<input id="password" type="password" name="password" autocomplete="new-password" required minlength="12" maxlength="512" aria-describedby="pw-hint">
+<p class="hint" id="pw-hint">At least 12 characters – a few words in a row are easy to remember and hard to guess.</p>
+{e_password}
+<label for="name">Rider name</label>
+<input id="name" type="text" name="name" autocomplete="nickname" required maxlength="64" value="{name}" aria-describedby="name-hint">
+<p class="hint" id="name-hint">What other riders see: 2 – 20 characters. No real name needed.</p>
+{e_name}
+<label class="tick"><input type="checkbox" name="age" value="yes" required> I am at least 16 years old.</label>
+{e_age}
+<button class="primary" type="submit">Create the account</button>
+</form>
+<p class="note">We mail you a link; the account exists once you open it. We keep your address, a hash of your password and your rider name – see the <a href="{privacy}">privacy policy</a>.</p>{login}"#,
+            action = escape(&format!("{}/signup", p.base)),
+            guards = guards(&p.csrf, &p.stamp),
+            email = escape(&p.email),
+            name = escape(&p.name),
+            e_email = field_error(&p.errors, "email"),
+            e_password = field_error(&p.errors, "password"),
+            e_name = field_error(&p.errors, "name"),
+            e_age = field_error(&p.errors, "age"),
+            privacy = escape(&p.privacy),
+            login = match &p.req {
+                Some(r) => format!(
+                    r#"<p class="links"><a href="{}">I have an account</a></p>"#,
+                    escape(&format!(
+                        "{}/login?{}",
+                        p.base,
+                        ocw_auth::client::form(&[("req", r)])
+                    ))
+                ),
+                None => String::new(),
+            },
+        ),
+    )
+}
+
+/// After a sign-up: the same words whether or not the address has an
+/// account.
+pub fn signup_sent(email: &str) -> String {
+    page(
+        "Check your mail",
+        &format!(
+            r#"<p>We sent a link to <b>{}</b>. Open it within 24 hours to create your account.</p>
+<p class="note">No mail? Look in the spam folder. The link works once; without it, nothing is kept after 48 hours.</p>"#,
+            escape(email)
+        ),
+    )
+}
+
+/// The link of a confirmation mail: a button that uses it (opening the
+/// link changes nothing, so a mail scanner that follows it does no harm).
+pub fn confirm(base: &str, token: &str, csrf: &str) -> String {
+    page(
+        "Confirm your address",
+        &format!(
+            r#"<p>One step left: confirm your e-mail address.</p>
+<form method="post" action="{action}">
+<input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="token" value="{token}">
+<button class="primary" type="submit">Confirm my address</button>
+</form>"#,
+            action = escape(&format!("{base}/confirm")),
+            csrf = escape(csrf),
+            token = escape(token),
+        ),
+    )
+}
+
+/// *Forgot your password?*: the address.
+pub fn reset_request(base: &str, csrf: &str, stamp: &str, error: Option<&str>) -> String {
+    let err = error
+        .map(|e| format!(r#"<p class="error" role="alert">{}</p>"#, escape(e)))
+        .unwrap_or_default();
+    page(
+        "Forgot your password?",
+        &format!(
+            r#"<p>Enter the address of your account; we mail you a link to set a new password.</p>{err}
+<form method="post" action="{action}">
+{guards}
+<label for="email">E-mail address</label>
+<input id="email" type="email" name="email" autocomplete="email" required maxlength="254">
+<button class="primary" type="submit">Send the link</button>
+</form>"#,
+            action = escape(&format!("{base}/reset")),
+            guards = guards(csrf, stamp),
+        ),
+    )
+}
+
+/// After a reset request: the same words for every address.
+pub fn reset_sent() -> String {
+    message(
+        "Check your mail",
+        "If an account uses this address, we sent it a link to set a new password. It works once, for one hour.",
+    )
+}
+
+/// The reset link: the new password.
+pub fn reset_new(base: &str, token: &str, csrf: &str, error: Option<&str>) -> String {
+    let err = error
+        .map(|e| format!(r#"<p class="error" role="alert">{}</p>"#, escape(e)))
+        .unwrap_or_default();
+    page(
+        "Set a new password",
+        &format!(
+            r#"<p>Choose a new password. Every app and browser signed in to your account is signed out.</p>{err}
+<form method="post" action="{action}">
+<input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="token" value="{token}">
+<label for="password">New password</label>
+<input id="password" type="password" name="password" autocomplete="new-password" required minlength="12" maxlength="512" aria-describedby="pw-hint">
+<p class="hint" id="pw-hint">At least 12 characters – a few words in a row are easy to remember and hard to guess.</p>
+<button class="primary" type="submit">Save the password</button>
+</form>"#,
+            action = escape(&format!("{base}/reset/new")),
+            csrf = escape(csrf),
+            token = escape(token),
+        ),
+    )
 }
 
 /// The code entry of the device flow. `base` is the issuer: every form
@@ -90,7 +348,7 @@ pub fn device_enter(base: &str, error: Option<&str>) -> String {
         &format!(
             r#"<p>Enter the code your kiosk or headset shows.</p>{err}
 <form method="get" action="{action}">
-<input name="user_code" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX" maxlength="12" required>
+<input class="code" name="user_code" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX" maxlength="12" required>
 <button class="primary" type="submit">Continue</button>
 </form>"#,
             action = escape(&format!("{base}/device"))
@@ -98,13 +356,16 @@ pub fn device_enter(base: &str, error: Option<&str>) -> String {
     )
 }
 
-/// The confirmation: which device, which code, then the provider.
+/// The confirmation: which device, which code, then the provider – and
+/// with `email` (9.2 H5) the e-mail sign-in, `error` its last failure.
 pub fn device_confirm(
     base: &str,
     client: &str,
     user_code: &str,
     csrf: &str,
     providers: &[Provider],
+    email: bool,
+    error: Option<&str>,
 ) -> String {
     let mut buttons = String::new();
     for (i, p) in providers.iter().enumerate() {
@@ -115,6 +376,33 @@ pub fn device_confirm(
             escape(p.name())
         ));
     }
+    let email_form = if email {
+        let err = error
+            .map(|e| format!(r#"<p class="error" role="alert">{}</p>"#, escape(e)))
+            .unwrap_or_default();
+        format!(
+            r#"<div class="or">or with your e-mail address</div>{err}
+<form method="post" action="{action}">
+<input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="user_code" value="{code}">
+<label for="email">E-mail address</label>
+<input id="email" type="email" name="email" autocomplete="username" required maxlength="254">
+<label for="password">Password</label>
+<input id="password" type="password" name="password" autocomplete="current-password" required maxlength="512">
+<button{primary} type="submit">Sign in</button>
+</form>"#,
+            action = escape(&format!("{base}/device/password")),
+            csrf = escape(csrf),
+            code = escape(user_code),
+            primary = if providers.is_empty() {
+                r#" class="primary""#
+            } else {
+                ""
+            },
+        )
+    } else {
+        String::new()
+    };
     page(
         "Connect a device",
         &format!(
@@ -126,7 +414,7 @@ pub fn device_confirm(
 <input type="hidden" name="user_code" value="{code}">
 {buttons}
 <button type="submit" name="action" value="deny">Cancel</button>
-</form>"#,
+</form>{email_form}"#,
             client = escape(client),
             code = escape(user_code),
             csrf = escape(csrf),
@@ -151,6 +439,8 @@ mod tests {
             "BCDF-GHJK",
             "c\"srf",
             &[Provider::Google],
+            false,
+            None,
         );
         assert!(!p.contains("<script>x"), "{p}");
         assert!(p.contains("&lt;script&gt;") && p.contains("c&quot;srf"));
@@ -158,7 +448,8 @@ mod tests {
             choose(
                 "OCW",
                 &[(Provider::Strava, "/authorize?a=1&provider=strava".into())],
-                &[]
+                &[],
+                None
             )
             .contains("a=1&amp;provider=strava")
         );
@@ -175,7 +466,15 @@ mod tests {
             device_enter(base, None)
                 .contains(r#"action="https://ocw.example.org:44433/id/device""#)
         );
-        let p = device_confirm(base, "Kiosk", "BCDF-GHJK", "t", &[Provider::Google]);
+        let p = device_confirm(
+            base,
+            "Kiosk",
+            "BCDF-GHJK",
+            "t",
+            &[Provider::Google],
+            false,
+            None,
+        );
         assert!(p.contains(r#"action="https://ocw.example.org:44433/id/device/confirm""#));
         assert!(!p.contains(r#"action="device"#));
     }
@@ -183,7 +482,7 @@ mod tests {
     /// A provider on placeholders is named as not available, without a link.
     #[test]
     fn unavailable_providers_have_no_link() {
-        let p = choose("OCW", &[], &[Provider::Google, Provider::Strava]);
+        let p = choose("OCW", &[], &[Provider::Google, Provider::Strava], None);
         assert!(
             p.contains("Google – not available yet") && p.contains("Strava – not available yet")
         );
@@ -196,8 +495,80 @@ mod tests {
                 "https://x.example/id/authorize?provider=strava".into(),
             )],
             &[Provider::Google],
+            None,
         );
         assert_eq!(p.matches("href=").count(), 1);
         assert!(!p.contains("No sign-in"));
+    }
+
+    fn form() -> EmailForm {
+        EmailForm {
+            base: "https://ocw.example.org:44433/id".into(),
+            req: "r\"q".into(),
+            csrf: "c1".into(),
+            stamp: "100.ab".into(),
+            email: "<ada@example.org>".into(),
+            error: Some("<wrong>".into()),
+        }
+    }
+
+    /// The e-mail forms (9.2 H5): under the issuer, the CSRF token, the
+    /// signed time and the honeypot in each, values escaped, no script.
+    #[test]
+    fn email_forms() {
+        let f = form();
+        let p = choose("OCW", &[], &[Provider::Google], Some(&f));
+        assert!(
+            p.contains(r#"action="https://ocw.example.org:44433/id/login""#),
+            "{p}"
+        );
+        assert!(!p.contains("No sign-in is available"));
+        assert!(p.contains("or with your e-mail address"));
+        for page in [
+            p,
+            password_sign_in("OCW", &f),
+            signup(&SignupPage {
+                base: f.base.clone(),
+                req: Some("r\"q".into()),
+                csrf: "c1".into(),
+                stamp: "100.ab".into(),
+                email: "<ada@example.org>".into(),
+                name: "<Ada>".into(),
+                errors: vec![("password", "<weak>".into())],
+                privacy: "https://ocw.example.org:44433/privacy".into(),
+            }),
+            reset_request(&f.base, "c1", "100.ab", Some("<wrong>")),
+        ] {
+            assert!(page.contains(r#"name="csrf" value="c1""#), "{page}");
+            assert!(page.contains(r#"name="t" value="100.ab""#));
+            assert!(page.contains(r#"name="website""#) && page.contains(r#"class="hp""#));
+            assert!(!page.contains("<script") && !page.contains("javascript:"));
+            assert!(
+                !page.contains("<wrong>") && !page.contains("<weak>") && !page.contains("<Ada>")
+            );
+            assert!(!page.contains("<ada@"));
+        }
+        let s = signup(&SignupPage {
+            base: f.base.clone(),
+            errors: vec![("name", "taken".into())],
+            ..SignupPage::default()
+        });
+        assert!(s.contains(r#"action="https://ocw.example.org:44433/id/signup""#));
+        assert!(s.contains(r#"name="age""#) && s.contains("16 years"));
+        assert!(!s.contains("I have an account"), "no app to go back to");
+        let r = reset_new(&f.base, "tok", "c1", None);
+        assert!(r.contains(r#"action="https://ocw.example.org:44433/id/reset/new""#));
+        assert!(r.contains(r#"name="token" value="tok""#));
+        let c = confirm(&f.base, "tok", "c1");
+        assert!(c.contains(r#"action="https://ocw.example.org:44433/id/confirm""#));
+        assert!(signup_sent("<x@example.org>").contains("&lt;x@example.org&gt;"));
+        // The device page's e-mail form.
+        let d = device_confirm(&f.base, "Kiosk", "BCDF-GHJK", "t", &[], true, Some("<no>"));
+        assert!(d.contains(r#"action="https://ocw.example.org:44433/id/device/password""#));
+        assert!(d.contains("&lt;no&gt;"));
+        assert!(
+            !device_confirm(&f.base, "Kiosk", "BCDF-GHJK", "t", &[], false, None)
+                .contains("device/password")
+        );
     }
 }
