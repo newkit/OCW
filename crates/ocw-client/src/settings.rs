@@ -262,6 +262,14 @@ pub const SETTINGS: &[SettingDef] = &[
         apply: Apply::App,
     },
     SettingDef {
+        key: "controls.haptics",
+        kind: Kind::Bool,
+        default: "on",
+        description: "A short vibration on a touch step (10 ms: a steering tap, a faster / slower step, an exit tapped on the junction fan) and when the junction's choice locks (20 ms); only where the browser can vibrate (Chrome and Firefox on Android) – iOS and the desktop app have none (spec 3.2.3)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
         key: "controls.touch_hidden_hint_seen",
         kind: Kind::Bool,
         default: "off",

@@ -7,6 +7,7 @@
 
 use crate::client::ClientCore;
 
+pub mod haptics;
 pub mod power_zones;
 pub mod touch;
 

@@ -363,6 +363,9 @@ impl Plugin for WebUiPlugin {
         crate::strava::build(app);
         // The safe-area insets and full screen (spec §3.2.3 TS4).
         crate::screen::build(app);
+        // Haptics (spec 3.2.3 TS6): the touch system's pulses through
+        // `navigator.vibrate` where the browser has it.
+        app.add_systems(Update, play_haptics.after(ocw_ui::RideViewSet));
         if !app.world().contains_resource::<PhotoSaver>() {
             let a = app
                 .world()
@@ -432,6 +435,18 @@ impl Plugin for WebUiPlugin {
             })
             .add_systems(Update, ride_mode);
         register_commands(app);
+    }
+}
+
+/// Plays the touch system's haptic pulses (spec 3.2.3 *Haptics*): one
+/// `navigator.vibrate` per pulse on the page (guarded: nothing where the
+/// browser has no Vibration API); natively (the tests) they are only read.
+fn play_haptics(mut pulses: MessageReader<ocw_ui::touch::HapticPulse>) {
+    for p in pulses.read() {
+        #[cfg(target_arch = "wasm32")]
+        crate::browser::vibrate(p.ms);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = p;
     }
 }
 
