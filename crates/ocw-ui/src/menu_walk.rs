@@ -1,0 +1,965 @@
+//! The menu and console walk of spec 11.4.3 (T6), shared by the tests of
+//! both apps: a crawler over the shared menu (`ocw_client::menu::model`
+//! through this crate's [`crate::menu`] glue) from the top page, driven
+//! by one input device only – the keys, a gamepad or touch (the menu
+//! button and taps on the rows, the lists paged for 48 px rows as on a
+//! phone) – and a runner that gives every registered console command its
+//! `--help` and one run without arguments.
+//!
+//! The crawler follows every row and item that opens a page and records
+//! the command line of every row that would run one (it never runs them:
+//! a walk must not quit, restart, scan for devices or sign in); the apps'
+//! tests check the pages reached against [`expect`] (every page of the
+//! model, exhaustively: a new page does not compile until it says where
+//! it is reached) and the lines against the registered commands.
+
+use bevy::prelude::*;
+use ocw_client::menu::model::{Action, ItemKind, Page, Platform};
+use ocw_client::menu::pages::{self as sub, Activate};
+use ocw_render::console::{ConsoleState, Permission};
+use ocw_render::menu::{MenuFit, MenuPointer, MenuPointerEvent, MenuTouch, MenuView};
+
+use crate::menu::{MenuState, sub_rows};
+
+/// The one input device of a walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    /// Esc, ↑ / ↓ (→ in a grid), Enter, Backspace.
+    Keys,
+    /// Start, D-pad down (right in a grid), South, East.
+    Pad,
+    /// The menu button, taps on the rows, the back gesture; the lists
+    /// paged by the room of finger-sized rows ([`PHONE_HEIGHT_PX`]).
+    Touch,
+}
+
+impl Via {
+    pub const ALL: [Via; 3] = [Via::Keys, Via::Pad, Via::Touch];
+}
+
+/// The window height (logical px) of the touch walk: a phone held
+/// landscape, where 48 px rows leave room for fewer than seven items.
+pub const PHONE_HEIGHT_PX: f32 = 390.0;
+
+/// What a walk found.
+#[derive(Debug, Default, Clone)]
+pub struct Walk {
+    /// Every page reached, in the order of the first visit.
+    pub reached: Vec<Page>,
+    /// Pages a row opens together with a command the walk does not run
+    /// (a device scan, a pairing): the page and the line.
+    pub linked: Vec<(Page, String)>,
+    /// Every command line a row or item would run (Confirm, ← / →, the
+    /// questions' lines).
+    pub lines: Vec<String>,
+    /// What went wrong: an item the device could not focus, a link that
+    /// did not open its page, Back that did not come back.
+    pub problems: Vec<String>,
+    /// Key presses, button presses or taps.
+    pub inputs: usize,
+    /// List pages turned (Next).
+    pub turned: usize,
+    /// Each page as shown (its items), in the order of the walk: for the
+    /// failure messages.
+    pub trace: Vec<String>,
+}
+
+impl Walk {
+    /// Whether a page of `p`'s kind (same variant, any index) was reached
+    /// or is linked.
+    pub fn has_kind(&self, p: Page) -> bool {
+        self.reached
+            .iter()
+            .chain(self.linked.iter().map(|(p, _)| p))
+            .any(|r| same_kind(*r, p))
+    }
+}
+
+/// The same page variant (indices and calendar months aside).
+pub fn same_kind(a: Page, b: Page) -> bool {
+    match (a, b) {
+        (Page::Sub(a), Page::Sub(b)) => std::mem::discriminant(&a) == std::mem::discriminant(&b),
+        _ => std::mem::discriminant(&a) == std::mem::discriminant(&b),
+    }
+}
+
+/// Where a page is reached from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// From the top page by every device.
+    Walk,
+    /// Only with data the test app does not have (a second rider, a
+    /// connected device, a ride in the history …): may be reached.
+    Data(&'static str),
+    /// Opened by the app, not by a row (a question, a dialog).
+    App(&'static str),
+    /// By the Settings tabs (Q / E, LB / RB) or the app's own scene: the
+    /// keys and the pad must reach it, touch has no tab gesture.
+    Tabs(&'static str),
+    /// Not on this platform: must not be reached.
+    Absent(&'static str),
+}
+
+/// Every page of the model with where it is reached on `platform` – an
+/// exhaustive match: a new page does not compile until it has its row
+/// here (and in [`all_pages`]).
+pub fn expect(page: Page, platform: Platform) -> Reach {
+    use Reach::*;
+    let desktop = platform == Platform::Desktop;
+    let only_desktop = |why| if desktop { Walk } else { Absent(why) };
+    let only_browser = |why| if desktop { Absent(why) } else { Walk };
+    match page {
+        Page::Top | Page::Ride | Page::Events | Page::Navi | Page::Settings => Walk,
+        Page::ConfirmSwitch => Walk,
+        Page::ConfirmEvent => Walk,
+        Page::HostBrowser => only_browser("the desktop hosts rides"),
+        Page::ConfirmRestart => only_desktop("a reload restarts the browser app"),
+        Page::ConfirmQuit => only_desktop("the browser's tab closes"),
+        Page::Captures => only_browser("the desktop saves files"),
+        Page::WorkshopLocked => only_browser("the desktop's workshop is a scene"),
+        Page::ConfirmTrust => App("a world signed by an unknown key asks"),
+        Page::ConfirmPatch => App("OCW Studio's question"),
+        Page::ConfirmForget => Data("a trusted world key"),
+        Page::ConfirmDelete => Data("a ride in the training history"),
+        Page::Sub(p) => expect_sub(p, platform),
+    }
+}
+
+fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
+    use Reach::*;
+    use sub::Page as P;
+    let desktop = platform == Platform::Desktop;
+    let only_desktop = |why| if desktop { Walk } else { Absent(why) };
+    match page {
+        P::Controls | P::Trainer | P::Display | P::Audio | P::Account => Walk,
+        // The Settings tabs (Q / E, LB / RB) and the desktop's workshop
+        // scene (its rider corner opens the Workshop page).
+        P::Workshop | P::Riders | P::Rider(_) | P::Bike(_) => {
+            Tabs("the Settings tabs or the workshop scene")
+        }
+        P::Strava if desktop => Walk,
+        P::Strava => Tabs("the Settings tabs (Navi has no Strava row here)"),
+        P::Character
+        | P::CharacterBody
+        | P::CharacterFace
+        | P::CharacterHair
+        | P::CharacterFacialHair
+        | P::CharacterPick(_) => Tabs("the Workshop page"),
+        P::WorldHome | P::Worlds | P::WorldInfo | P::WorldSun => Walk,
+        P::WorldSources => Data("a world package (a test route has no data sources)"),
+        P::World(_) => Data("a world package in the cache"),
+        P::WorldRoutes(_) => Data("a world package not ridden now"),
+        P::WorldParts(_) => Data("a world package with neighbours"),
+        P::WorldSource(_) => Data("a world package (a test route has no data sources)"),
+        P::Weather | P::WeatherPresets | P::WeatherCustom | P::WeatherAir | P::WeatherReal => Walk,
+        P::Routes | P::Rides | P::GpxImport => only_desktop("files: desktop only"),
+        P::Workouts => Walk,
+        P::Voice | P::VoiceDevices | P::VoiceParticipants | P::VoiceSelect | P::AudioVoice => Walk,
+        P::VoiceRider(_) => Data("a rider in the voice room"),
+        P::VoiceBlocked => Walk,
+        P::TimeMachine | P::Calendar(_) | P::CalendarDates(_) | P::Season => Walk,
+        P::RidingAids | P::Graphics | P::ViewDistance | P::WorldDetail | P::Photographer => Walk,
+        P::Vr | P::Accessibility | P::Hud => Walk,
+        P::Folders => only_desktop("the browser has no folders"),
+        P::RiderList => Walk,
+        P::UnicornControls | P::UnicornFlight | P::TouchHand => Walk,
+        P::Bindings | P::BindGroup(_) | P::BindReset => Walk,
+        P::History | P::HistoryRides | P::HistoryWeeks | P::HistoryMonths | P::HistoryBests => {
+            Walk
+        }
+        P::HistoryRide(_) | P::HistoryClimbs(_) | P::HistoryRideFile(_) => {
+            Data("a ride in the training history")
+        }
+        P::HistoryWaiting => Data("Strava recordings waiting"),
+        P::StravaWaiting => App("asked when Strava's credentials come"),
+        P::EventRules => Walk,
+        P::TrustedKeys => Walk,
+        P::TrustedKey(_) => Data("a trusted world key"),
+        P::Devices | P::Bridge => Walk,
+        P::Device(_) => Data("a device found or remembered"),
+        P::Ant => only_desktop("ANT+ over USB: the desktop's"),
+        P::AntDriver | P::AntAccess => Data("an ANT stick that cannot be opened"),
+        P::HeartRate => Walk,
+        P::HeartRateScan => Walk,
+        P::HeartRateSensor(_) => Data("a heart-rate sensor found"),
+        P::Join => Walk,
+        P::HostWorld | P::HostRoute | P::HostTime | P::HostWeather | P::HostOptions => {
+            only_desktop("the desktop hosts rides")
+        }
+        P::HostSummary => only_desktop("the desktop hosts rides"),
+        P::HostLink => Data("hosting a ride"),
+        P::Start => App("the desktop's start choice"),
+        P::Traffic | P::TrafficMore => Walk,
+    }
+}
+
+/// One page of every kind (the indexed ones with index 0), for the checks
+/// over all pages.
+pub fn all_pages() -> Vec<Page> {
+    use sub::Page as P;
+    let cal = ocw_client::menu::calendar::Cal::at((2026, 11, 30));
+    let subs = [
+        P::Controls,
+        P::Trainer,
+        P::Strava,
+        P::Display,
+        P::Audio,
+        P::Riders,
+        P::Rider(0),
+        P::Workshop,
+        P::Bike(0),
+        P::Character,
+        P::CharacterBody,
+        P::CharacterFace,
+        P::CharacterHair,
+        P::CharacterFacialHair,
+        P::WorldHome,
+        P::Worlds,
+        P::World(0),
+        P::WorldRoutes(0),
+        P::WorldParts(0),
+        P::WorldInfo,
+        P::WorldSun,
+        P::WorldSources,
+        P::WorldSource(0),
+        P::Weather,
+        P::WeatherPresets,
+        P::WeatherCustom,
+        P::WeatherAir,
+        P::WeatherReal,
+        P::Routes,
+        P::Rides,
+        P::GpxImport,
+        P::Workouts,
+        P::Voice,
+        P::VoiceDevices,
+        P::VoiceParticipants,
+        P::VoiceRider(0),
+        P::VoiceBlocked,
+        P::VoiceSelect,
+        P::AudioVoice,
+        P::TimeMachine,
+        P::Calendar(cal),
+        P::CalendarDates(cal),
+        P::Season,
+        P::RidingAids,
+        P::Folders,
+        P::Graphics,
+        P::ViewDistance,
+        P::WorldDetail,
+        P::Photographer,
+        P::Vr,
+        P::RiderList,
+        P::Account,
+        P::UnicornControls,
+        P::TouchHand,
+        P::UnicornFlight,
+        P::Bindings,
+        P::BindGroup(0),
+        P::BindReset,
+        P::Accessibility,
+        P::Hud,
+        P::History,
+        P::HistoryRides,
+        P::HistoryRide(0),
+        P::HistoryClimbs(0),
+        P::HistoryRideFile(0),
+        P::HistoryWeeks,
+        P::HistoryMonths,
+        P::HistoryBests,
+        P::HistoryWaiting,
+        P::StravaWaiting,
+        P::EventRules,
+        P::TrustedKeys,
+        P::TrustedKey(0),
+        P::Devices,
+        P::Device(0),
+        P::Bridge,
+        P::Ant,
+        P::AntDriver,
+        P::AntAccess,
+        P::HeartRate,
+        P::HeartRateScan,
+        P::HeartRateSensor(0),
+        P::Join,
+        P::HostWorld,
+        P::HostRoute,
+        P::HostTime,
+        P::HostWeather,
+        P::HostOptions,
+        P::HostSummary,
+        P::HostLink,
+        P::Start,
+        P::Traffic,
+        P::TrafficMore,
+    ];
+    [
+        Page::Top,
+        Page::Ride,
+        Page::Events,
+        Page::HostBrowser,
+        Page::Navi,
+        Page::Settings,
+        Page::ConfirmRestart,
+        Page::ConfirmQuit,
+        Page::ConfirmSwitch,
+        Page::ConfirmEvent,
+        Page::Captures,
+        Page::WorkshopLocked,
+        Page::ConfirmTrust,
+        Page::ConfirmForget,
+        Page::ConfirmDelete,
+        Page::ConfirmPatch,
+    ]
+    .into_iter()
+    .chain(subs.into_iter().map(Page::Sub))
+    .chain(ocw_client::menu::character::Attr::ALL.map(|a| Page::Sub(P::CharacterPick(a))))
+    .collect()
+}
+
+/// The checks of a walk on `platform`: every [`Reach::Walk`] page
+/// reached (or linked), no [`Reach::Absent`] page reached, every page
+/// reached one of [`all_pages`]' kinds, no problem on the way. Returns
+/// the failures, one line each.
+pub fn verdict(walk: &Walk, platform: Platform, via: Via) -> Vec<String> {
+    let mut out: Vec<String> = walk
+        .problems
+        .iter()
+        .map(|p| format!("{platform:?} by {via:?}: {p}"))
+        .collect();
+    let all = all_pages();
+    for p in &all {
+        match expect(*p, platform) {
+            Reach::Tabs(why) if via != Via::Touch && !walk.has_kind(*p) => {
+                out.push(format!(
+                    "{platform:?} by {via:?}: {p:?} not reached ({why})"
+                ));
+            }
+            Reach::Walk if !walk.has_kind(*p) => {
+                out.push(format!("{platform:?} by {via:?}: {p:?} not reached"));
+            }
+            Reach::Absent(why) if walk.has_kind(*p) => {
+                out.push(format!(
+                    "{platform:?} by {via:?}: {p:?} reached, but absent here ({why})"
+                ));
+            }
+            _ => {}
+        }
+    }
+    for r in &walk.reached {
+        if !all.iter().any(|p| same_kind(*p, *r)) {
+            out.push(format!("{platform:?}: {r:?} is missing from all_pages()"));
+        }
+    }
+    out
+}
+
+/// The menu model as it is now.
+fn menu(app: &App) -> &ocw_client::menu::model::Menu {
+    &app.world().resource::<MenuState>().menu
+}
+
+/// Drives the menu with one device.
+struct Driver {
+    via: Via,
+    pad: Option<Entity>,
+    inputs: usize,
+}
+
+impl Driver {
+    fn new(app: &mut App, via: Via) -> Self {
+        let pad = (via == Via::Pad).then(|| app.world_mut().spawn(Gamepad::default()).id());
+        if via == Via::Touch {
+            app.insert_resource(MenuTouch(true));
+        }
+        Self {
+            via,
+            pad,
+            inputs: 0,
+        }
+    }
+
+    fn key(&mut self, app: &mut App, k: KeyCode) {
+        self.inputs += 1;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(k);
+        app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(k);
+        keys.clear();
+        app.update();
+    }
+
+    fn button(&mut self, app: &mut App, b: GamepadButton) {
+        self.inputs += 1;
+        let pad = self.pad.expect("the pad walk has a pad");
+        app.world_mut()
+            .get_mut::<Gamepad>(pad)
+            .expect("the pad")
+            .digital_mut()
+            .press(b);
+        app.update();
+        let mut g = app.world_mut().get_mut::<Gamepad>(pad).expect("the pad");
+        g.digital_mut().release(b);
+        g.digital_mut().clear();
+        app.update();
+    }
+
+    fn pointer(&mut self, app: &mut App, e: MenuPointerEvent) {
+        self.inputs += 1;
+        app.world_mut().resource_mut::<MenuPointer>().0.push(e);
+        app.update();
+        self.settle(app);
+    }
+
+    /// Touch: the room of finger-sized rows for the page shown, as the
+    /// renderer measures it (the menu pages its lists by it next frame).
+    fn settle(&mut self, app: &mut App) {
+        if self.via != Via::Touch {
+            return;
+        }
+        for _ in 0..2 {
+            let view = app.world().resource::<MenuView>().clone();
+            let room = ocw_render::menu::touch_room(&view, 16.0 / 9.0, 1.0, PHONE_HEIGHT_PX);
+            let mut fit = app.world_mut().resource_mut::<MenuFit>();
+            if fit.room == room {
+                break;
+            }
+            fit.room = room;
+            app.update();
+        }
+    }
+
+    fn open(&mut self, app: &mut App) {
+        match self.via {
+            Via::Keys => self.key(app, KeyCode::Escape),
+            Via::Pad => self.button(app, GamepadButton::Start),
+            Via::Touch => {
+                // The menu button (☰, `crate::touch`): it queues Open.
+                self.inputs += 1;
+                app.world_mut()
+                    .resource_mut::<MenuState>()
+                    .queue(Action::Open);
+                app.update();
+                app.update();
+                self.settle(app);
+            }
+        }
+    }
+
+    /// The next (`true`) or previous tab: E / Q, RB / LB.
+    fn tab(&mut self, app: &mut App, next: bool) {
+        match (self.via, next) {
+            (Via::Keys, true) => self.key(app, KeyCode::KeyE),
+            (Via::Keys, false) => self.key(app, KeyCode::KeyQ),
+            (_, true) => self.button(app, GamepadButton::RightTrigger),
+            (_, false) => self.button(app, GamepadButton::LeftTrigger),
+        }
+    }
+
+    fn back(&mut self, app: &mut App) {
+        match self.via {
+            Via::Keys => self.key(app, KeyCode::Backspace),
+            Via::Pad => self.button(app, GamepadButton::East),
+            Via::Touch => self.pointer(app, MenuPointerEvent::Back),
+        }
+    }
+
+    /// One focus step: down, up, right, left (the D-pad's on a pad).
+    fn nav(&mut self, app: &mut App, dir: Dir) {
+        let (k, b) = match dir {
+            Dir::Down => (KeyCode::ArrowDown, GamepadButton::DPadDown),
+            Dir::Up => (KeyCode::ArrowUp, GamepadButton::DPadUp),
+            Dir::Right => (KeyCode::ArrowRight, GamepadButton::DPadRight),
+            Dir::Left => (KeyCode::ArrowLeft, GamepadButton::DPadLeft),
+        };
+        match self.via {
+            Via::Keys => self.key(app, k),
+            _ => self.button(app, b),
+        }
+    }
+
+    /// Focuses item `i` and confirms it; `false` if the device cannot
+    /// focus it.
+    fn select(&mut self, app: &mut App, i: usize) -> bool {
+        if self.via == Via::Touch {
+            self.pointer(app, MenuPointerEvent::Click(i));
+            return true;
+        }
+        // A list moves with down (wrapping), a grid with right; the
+        // calendar's buttons over its days are reached with up from the
+        // days, then right along their row (right on a list's value row
+        // would change its value).
+        let phases: &[Dir] = if matches!(
+            menu(app).page(),
+            Some(Page::Sub(sub::Page::Calendar(_)))
+        ) {
+            &[Dir::Up, Dir::Right, Dir::Down, Dir::Right]
+        } else if menu(app).grid_columns().is_some() {
+            &[Dir::Right]
+        } else {
+            &[Dir::Down]
+        };
+        let n = menu(app).item_count().max(1);
+        for dir in phases {
+            let mut seen = vec![menu(app).focus()];
+            for _ in 0..(n + 10) {
+                if menu(app).focus() == i {
+                    break;
+                }
+                self.nav(app, *dir);
+                let f = menu(app).focus();
+                if seen.contains(&f) {
+                    break;
+                }
+                seen.push(f);
+                // Up / down only to the target's row (the calendar's rows
+                // are seven wide); along it with the next phase.
+                if matches!(dir, Dir::Up | Dir::Down) && phases.len() > 1 && f.abs_diff(i) < 7 {
+                    break;
+                }
+            }
+            if menu(app).focus() == i {
+                break;
+            }
+        }
+        if menu(app).focus() != i {
+            return false;
+        }
+        match self.via {
+            Via::Keys => self.key(app, KeyCode::Enter),
+            _ => self.button(app, GamepadButton::South),
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Dir {
+    Down,
+    Up,
+    Right,
+    Left,
+}
+
+/// What an item of the page shown does, for the walk.
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    /// Opens this page (no command).
+    Open(Page),
+    /// Opens a page with a command line the walk runs (the host wizard's
+    /// steps, which only remember the choice).
+    OpenRun(Page),
+    /// Opens a page with a command the walk does not run.
+    Linked(Page, String),
+    /// The next page of the list.
+    Next,
+    /// Nothing for the walk (Back, Previous, a command, a dimmed row).
+    Stay,
+}
+
+/// The lines that open a page and may run in a walk: the host wizard
+/// only remembers its choices (`host.plan`).
+const RUN_IN_WALK: &[&str] = &["host.plan"];
+
+/// The steps of the items shown, with the lines they would run.
+fn steps(app: &App) -> (Vec<Step>, Vec<String>) {
+    let m = menu(app);
+    let labels = m.labels();
+    let mut lines = Vec::new();
+    let mut out = Vec::new();
+    match m.page() {
+        Some(Page::Sub(p)) => {
+            let rows = sub_rows(app.world(), p);
+            for (k, shown) in m.shown_rows().into_iter().enumerate() {
+                let Some(r) = shown.and_then(|i| rows.get(i)) else {
+                    out.push(if labels[k].starts_with("Next (") {
+                        Step::Next
+                    } else {
+                        Step::Stay
+                    });
+                    continue;
+                };
+                // The calendar's arrows move its own focus and time (no
+                // lines).
+                if !matches!(p, sub::Page::Calendar(_)) {
+                    lines.extend(r.left.iter().chain(r.right.iter()).cloned());
+                }
+                out.push(match &r.confirm {
+                    Some(Activate::Open(t)) => Step::Open(Page::Sub(*t)),
+                    Some(Activate::RunOpen(line, t)) => {
+                        lines.push(line.clone());
+                        let first = line.split_whitespace().next().unwrap_or_default();
+                        if RUN_IN_WALK.contains(&first) {
+                            Step::OpenRun(Page::Sub(*t))
+                        } else {
+                            Step::Linked(Page::Sub(*t), line.clone())
+                        }
+                    }
+                    Some(Activate::Ask(line)) => {
+                        lines.push(line.clone());
+                        Step::Open(Page::ConfirmSwitch)
+                    }
+                    Some(Activate::AskForget(line)) => {
+                        lines.push(line.clone());
+                        Step::Open(Page::ConfirmForget)
+                    }
+                    Some(Activate::AskDelete(line)) => {
+                        lines.push(line.clone());
+                        Step::Open(Page::ConfirmDelete)
+                    }
+                    Some(
+                        Activate::Command(line) | Activate::Run(line) | Activate::CommandBack(line),
+                    ) => {
+                        lines.push(line.clone());
+                        Step::Stay
+                    }
+                    Some(Activate::Disabled) | None => Step::Stay,
+                });
+                // An empty line runs nothing: named by its page and row.
+                for l in lines.iter_mut().filter(|l| l.trim().is_empty()) {
+                    *l = format!("<empty line: {p:?} / {}>", r.label);
+                }
+            }
+        }
+        Some(_) => {
+            let items = m.items();
+            for label in &labels {
+                if label.starts_with("Next (") {
+                    out.push(Step::Next);
+                    continue;
+                }
+                let Some(item) = items.iter().find(|i| i.label == label) else {
+                    out.push(Step::Stay);
+                    continue;
+                };
+                out.push(match item.kind {
+                    ItemKind::Open(p) | ItemKind::Dimmed(p) => Step::Open(p),
+                    ItemKind::Hosting => Step::Open(Page::Sub(sub::Page::RiderList)),
+                    ItemKind::AskEvent(line) => {
+                        lines.push(line.to_owned());
+                        Step::Open(Page::ConfirmEvent)
+                    }
+                    ItemKind::Command { line, .. } => {
+                        lines.push(line.to_owned());
+                        Step::Stay
+                    }
+                    ItemKind::Resume
+                    | ItemKind::Back
+                    | ItemKind::RunPending
+                    | ItemKind::RunPendingBack
+                    | ItemKind::RunPendingLeaveRide => Step::Stay,
+                });
+            }
+        }
+        None => {}
+    }
+    (out, lines)
+}
+
+/// Walks the whole menu from the top page with one device (the menu is
+/// closed before and after). The app must have this crate's menu
+/// ([`crate::menu::MenuPlugin`]) and keys, pads and pointer as resources
+/// (`ButtonInput<KeyCode>` without Bevy's input plugin, which would clear
+/// the presses before the menu reads them).
+pub fn walk(app: &mut App, via: Via) -> Walk {
+    let mut d = Driver::new(app, via);
+    let mut w = Walk::default();
+    d.open(app);
+    if menu(app).page() != Some(Page::Top) {
+        w.problems
+            .push(format!("{via:?} did not open the menu: {:?}", menu(app).page()));
+        return w;
+    }
+    visit(app, &mut d, &mut w, 0);
+    // Back from the top page closes the menu.
+    d.back(app);
+    if menu(app).is_open() {
+        w.problems
+            .push(format!("Back on the top page left {:?} open", menu(app).page()));
+    }
+    w.inputs = d.inputs;
+    w.lines.sort();
+    w.lines.dedup();
+    w
+}
+
+/// The deepest page stack a walk follows (the deepest page is six down).
+const MAX_DEPTH: usize = 12;
+
+fn visit(app: &mut App, d: &mut Driver, w: &mut Walk, depth: usize) {
+    let Some(page) = menu(app).page() else {
+        return;
+    };
+    if !w.reached.contains(&page) {
+        w.reached.push(page);
+    }
+    if depth >= MAX_DEPTH {
+        w.problems.push(format!("{page:?}: deeper than {MAX_DEPTH}"));
+        return;
+    }
+    // Each page of a (paged) list; a page read again when the rows it
+    // links to changed (the host wizard's choice).
+    let mut tried: Vec<Page> = Vec::new();
+    'turn: for _turn in 0..50 {
+        let (list, lines) = steps(app);
+        w.trace
+            .push(format!("{page:?}: {}", menu(app).labels().join(" | ")));
+        w.lines.extend(lines);
+        let mut next = None;
+        for (i, step) in list.iter().enumerate() {
+            let target = match step {
+                Step::Open(t) | Step::OpenRun(t) => *t,
+                Step::Linked(t, line) => {
+                    if !w.linked.iter().any(|(p, _)| p == t) {
+                        w.linked.push((*t, line.clone()));
+                    }
+                    continue;
+                }
+                Step::Next => {
+                    next = Some(i);
+                    continue;
+                }
+                Step::Stay => continue,
+            };
+            if w.reached.contains(&target) || tried.contains(&target) {
+                continue;
+            }
+            tried.push(target);
+            let at = (menu(app).depth(), menu(app).labels());
+            if !d.select(app, i) {
+                w.problems.push(format!(
+                    "{page:?}: item {i} ({}) cannot be focused",
+                    at.1.get(i).cloned().unwrap_or_default()
+                ));
+                continue;
+            }
+            let now = menu(app).page();
+            if !now.is_some_and(|n| same_kind(n, target)) || menu(app).depth() != at.0 + 1 {
+                w.problems.push(format!(
+                    "{page:?}: item {i} ({}) opened {now:?}, not {target:?}",
+                    at.1.get(i).cloned().unwrap_or_default()
+                ));
+                if menu(app).depth() > at.0 {
+                    d.back(app);
+                }
+                if !here(app, page, at.0) {
+                    w.problems
+                        .push(format!("{page:?}: lost the page after item {i}"));
+                    return;
+                }
+                continue;
+            }
+            visit(app, d, w, depth + 1);
+            d.back(app);
+            if !here(app, page, at.0) {
+                w.problems.push(format!(
+                    "{page:?}: Back from {target:?} went to {:?}",
+                    menu(app).page()
+                ));
+                return;
+            }
+            if steps(app).0 != list {
+                continue 'turn;
+            }
+        }
+        let Some(i) = next else {
+            break;
+        };
+        let before = menu(app).labels();
+        if !d.select(app, i) {
+            w.problems
+                .push(format!("{page:?}: the list's Next cannot be focused"));
+            return;
+        }
+        w.turned += 1;
+        if menu(app).labels() == before {
+            w.problems.push(format!("{page:?}: Next did not turn the list"));
+            return;
+        }
+    }
+    tabs(app, d, w, page, depth);
+}
+
+/// Whether the menu shows `page` (its kind: the calendar's month moves)
+/// at `depth`.
+fn here(app: &App, page: Page, depth: usize) -> bool {
+    menu(app).page().is_some_and(|p| same_kind(p, page)) && menu(app).depth() == depth
+}
+
+/// The Settings and Workshop tabs (Q / E, LB / RB): from a tab page the
+/// next tab, walked, and back with the previous one. Touch has no tab
+/// gesture: its walk reaches the tab pages through their rows only.
+fn tabs(app: &mut App, d: &mut Driver, w: &mut Walk, page: Page, depth: usize) {
+    let Page::Sub(p) = page else {
+        return;
+    };
+    if d.via == Via::Touch || !sub::Page::TABS.contains(&p) {
+        return;
+    }
+    let depth_now = menu(app).depth();
+    d.tab(app, true);
+    let next = menu(app).page();
+    if next == Some(page) || menu(app).depth() != depth_now {
+        w.problems
+            .push(format!("{page:?}: the next tab opened {next:?}"));
+        return;
+    }
+    if let Some(n) = next
+        && !w.reached.contains(&n)
+    {
+        visit(app, d, w, depth + 1);
+    }
+    d.tab(app, false);
+    if menu(app).page() != Some(page) {
+        w.problems.push(format!(
+            "{page:?}: the previous tab went to {:?}",
+            menu(app).page()
+        ));
+    }
+}
+
+/// The names of the registered console commands (from `help`, with every
+/// permission).
+pub fn command_names(app: &mut App) -> Vec<String> {
+    let lines = run(app, "help", Permission::Admin);
+    lines
+        .iter()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|w| {
+            w.starts_with(|c: char| c.is_ascii_lowercase())
+                && w.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Runs `line` with `permission` (one frame, then one more for what it
+/// queued) and returns the lines it printed.
+pub fn run(app: &mut App, line: &str, permission: Permission) -> Vec<String> {
+    // A marker line: the log is trimmed when it grows long, so the lines
+    // after the last marker are this command's.
+    const MARK: &str = "--- menu_walk ---";
+    {
+        let mut c = app.world_mut().resource_mut::<ConsoleState>();
+        c.permission = permission;
+        c.print(MARK);
+        c.queue(line);
+    }
+    app.update();
+    let log = app.world().resource::<ConsoleState>().log();
+    let from = log.iter().rposition(|l| l == MARK).map_or(0, |i| i + 1);
+    log[from..]
+        .iter()
+        .filter(|l| !l.starts_with("> "))
+        .cloned()
+        .collect()
+}
+
+/// The subcommands a command's help lists ("Commands:"), without `help`.
+pub fn subcommands(help: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for l in help {
+        let l = l.strip_prefix("error: ").unwrap_or(l);
+        if l.trim_start().starts_with("Commands:") {
+            inside = true;
+            continue;
+        }
+        if inside {
+            if l.trim().is_empty() || !l.starts_with(' ') {
+                inside = false;
+                continue;
+            }
+            if let Some(w) = l.split_whitespace().next()
+                && w != "help"
+            {
+                out.push(w.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// One command's run in a [`console_walk`].
+#[derive(Debug, Clone, Default)]
+pub struct CommandRun {
+    pub name: String,
+    /// The subcommands whose `--help` printed a usage too.
+    pub subcommands: Vec<String>,
+    /// `--help` printed no usage (the command's or a subcommand's).
+    pub no_help: Vec<String>,
+    /// The panic of its `--help` or its run, if any.
+    pub panic: Option<String>,
+    /// Not run without arguments: why.
+    pub skipped: Option<&'static str>,
+}
+
+/// The message of a caught panic.
+fn panic_text(e: Box<dyn std::any::Any + Send>) -> String {
+    e.downcast_ref::<String>()
+        .cloned()
+        .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_else(|| "a panic".into())
+}
+
+/// Every registered command of the app `make` builds: its `--help` (and
+/// each subcommand's) must print a usage, and a run without arguments
+/// must not panic (`skip`: not run, with the reason – the help still is).
+/// A panic is caught and the app built again for the next command.
+pub fn console_walk(make: &dyn Fn() -> App, skip: &[(&str, &'static str)]) -> Vec<CommandRun> {
+    let mut app = make();
+    let names = command_names(&mut app);
+    let mut out = Vec::new();
+    for name in names {
+        let mut r = CommandRun {
+            name: name.clone(),
+            ..Default::default()
+        };
+        let help = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let help = run(&mut app, &format!("{name} --help"), Permission::Admin);
+            let mut no_help = Vec::new();
+            if !help.iter().any(|l| l.contains("Usage:")) {
+                no_help.push(name.clone());
+            }
+            let subs = subcommands(&help);
+            for s in &subs {
+                let h = run(&mut app, &format!("{name} {s} --help"), Permission::Admin);
+                if !h.iter().any(|l| l.contains("Usage:")) {
+                    no_help.push(format!("{name} {s}"));
+                }
+            }
+            (subs, no_help)
+        }));
+        match help {
+            Ok((subs, no_help)) => {
+                r.subcommands = subs;
+                r.no_help = no_help;
+            }
+            Err(e) => {
+                r.panic = Some(format!("--help: {}", panic_text(e)));
+                app = make();
+                out.push(r);
+                continue;
+            }
+        }
+        if let Some((_, why)) = skip.iter().find(|(n, _)| *n == name) {
+            r.skipped = Some(why);
+            out.push(r);
+            continue;
+        }
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(&mut app, &name, Permission::Admin);
+            app.update();
+            app.update();
+        }));
+        if let Err(e) = ran {
+            r.panic = Some(panic_text(e));
+            app = make();
+        }
+        out.push(r);
+    }
+    out
+}

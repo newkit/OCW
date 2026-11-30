@@ -99,6 +99,8 @@ pub mod xr;
 
 #[path = "../../desktop/src/build_id.rs"]
 mod build_id;
+#[cfg(test)]
+mod walk_tests;
 
 // Bevy renders with WebGPU or WebGL 2, chosen when it is compiled (spec
 // §14 Phase 10 B7): a browser build takes exactly one of the features.

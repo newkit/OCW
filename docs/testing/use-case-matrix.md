@@ -71,11 +71,11 @@ The 21 bindable actions of `ocw_client::bindings::Action` (Faster, Stop, SteerLe
 | Chain | Tests | Status | Gap |
 |---|---|---|---|
 | Key / button → action (mapping, rebinding, conflicts) | `ocw-ui/bindings.rs` (8), `ocw-client/bindings.rs` (8), `every_key_and_button_choice_has_a_bevy_input` | covered | – |
-| Action → `ClientCore` call | per action, scattered (`the_photo_key_…`, touch tests) | partly | no table over **all** 21 actions; ExitLeft / ExitRight, UTurn, Rejoin, Restart, Wild through the glue untested (T2) |
-| `ClientCore` → server message → server state → snapshot → view | L2 per feature | partly | in the apps' glue the exit choice is asked for every frame but never sent in any test (coverage: `connection.rs` line 644 and `plugin.rs` line 399 have 0 hits, the lines before them 12,697 and 2,645; the `ride.turn` command, lines 915 – 929, 0) (T2) |
-| Same chain in desktop and browser | `…_in_both_apps` tests for menus | partly | the ride keys: the browser's glue is a separate pump (T2 runs both) |
-| Gamepad | `the_ride_pads_read_throttle_and_stick`, `the_gamepad_reaches_every_screen` (workshop) | partly | pad → exit / U-turn / restart (T2) |
-| Touch | 30 tests in `ocw-client/input/touch.rs`, `ocw-ui/touch.rs` | covered | – |
+| Action → `ClientCore` call | **the input → effect table** (T2, built v7.75): `apps/desktop/src/input_effect.rs` (48 rows), `apps/web/src/input_effect.rs` (42 rows), cells from `ocw_ui::input_effect` | covered | rows ignored with a reason: pad bindings of Camera and Unicorn mode (both apps), Video, Fullscreen, Restart (desktop) do nothing – new bugs |
+| `ClientCore` → server message → server state → snapshot → view | T2's rows check the effect on the in-memory server (power, lateral offset, the path through a crossroads, the U-turn, back on the route, the unicorn) and the client's view against it | covered (desktop); partly (browser) | the browser's six exit rows and its two Rejoin rows fail – the chosen exit is not taken (the 2026-11-30 bug, ignored "junction fix pending"); the desktop's pass on its stepped server, the threaded / remote server is T3 |
+| Same chain in desktop and browser | T2 runs every row in both glues; `…_in_both_apps` tests for menus | covered | – |
+| Gamepad | T2's pad rows (default button, else a bound free one; stick, trigger), `the_ride_pads_read_throttle_and_stick`, `the_gamepad_reaches_every_screen` | partly | the five key-only actions above (new bugs) |
+| Touch | T2's touch rows (faster / slower zones, steering halves, the fan's arrows), 30 tests in `ocw-client/input/touch.rs`, `ocw-ui/touch.rs` | covered | – |
 | Console commands | per command, many | partly | no test that every registered command parses its `--help` and runs without a panic in a headless app (T6) |
 
 ## Menus and settings

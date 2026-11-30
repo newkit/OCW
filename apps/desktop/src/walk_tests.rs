@@ -1,0 +1,302 @@
+//! The menu and console walk in the desktop app (spec 11.4.3 T6): the
+//! shared menu walked from the top page by the keys only, a gamepad only
+//! and touch only (`ocw_ui::menu_walk`), every page of the model where
+//! [`ocw_ui::menu_walk::expect`] says, every row's line a registered
+//! command; every console command's `--help` and one run without
+//! arguments, without a panic. Headless: the stepped local server, the
+//! virtual trainer, no window, temporary folders.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use bevy::input::touch::TouchInput;
+use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
+use clap::Parser;
+use ocw_client::menu::model::Platform;
+use ocw_render::RideView;
+use ocw_render::console::{ConsoleCorePlugin, ConsoleState, Permission};
+use ocw_ui::menu_walk::{self, Via};
+use ocw_world::Route;
+
+use crate::Args;
+
+/// A temporary folder for one app (rides, config, account, data).
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ocw-walk-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    dir
+}
+
+/// A system without pkexec (the console walk runs `ant.access` too).
+struct NoPkexec;
+
+impl crate::ant_access::Runner for NoPkexec {
+    fn find(&self, _: &str) -> Option<PathBuf> {
+        None
+    }
+    fn run(&self, _: &Path, _: &[String]) -> std::io::Result<Option<i32>> {
+        panic!("pkexec must not run in tests");
+    }
+}
+
+/// The desktop's plugins as far as they run without a window, on the
+/// test loop, with everything they write in `dir`.
+fn app(dir: &Path) -> App {
+    let args = Args::parse_from([
+        "ocw-desktop",
+        "--bots",
+        "0",
+        "--virtual",
+        "--capture",
+        dir.join("capture").to_str().unwrap(),
+        // An empty world cache: the World list is the test routes only.
+        "--world-cache",
+        dir.join("no-cache").to_str().unwrap(),
+        "--start-choice",
+        "local",
+    ]);
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            20,
+        )))
+        .add_message::<AppExit>()
+        .add_message::<TouchInput>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        // The bridge's QR code is an image.
+        .init_resource::<Assets<Image>>()
+        .insert_resource(args.clone())
+        .insert_resource(RideView::new(Route::test_loop()))
+        .insert_resource(crate::connection::Ghosts(None))
+        // One rider profile (the Riders list has its page).
+        .insert_resource(crate::settings::RiderProfiles {
+            riders: ocw_client::riders::Riders {
+                active: Some("Ada Rider".into()),
+                riders: vec![ocw_client::riders::Rider {
+                    name: "Ada Rider".into(),
+                    ..Default::default()
+                }],
+            },
+            path: None,
+            riding: Default::default(),
+        })
+        // Install access for the ANT stick never reaches pkexec.
+        .insert_resource(crate::devices::AntAccess {
+            runner: std::sync::Arc::new(NoPkexec),
+            path: dir.join("udev-rule"),
+        });
+    crate::ride::insert_setup(
+        app.world_mut(),
+        crate::ride::setup::build(&args).expect("the test loop"),
+    );
+    app.add_plugins((
+        crate::settings::SettingsPlugin,
+        crate::connection::ConnectionPlugin {
+            route: Route::test_loop(),
+        },
+        crate::devices::DevicesPlugin,
+        crate::input::InputPlugin,
+        crate::god::GodPlugin,
+        crate::recording::RecordingPlugin {
+            dir: Some(dir.join("rides")),
+        },
+        crate::strava::StravaPlugin {
+            config_dir: Some(dir.join("config")),
+            ignore_env: true,
+            // No network: the stand-in answers.
+            fake_strava: true,
+        },
+        crate::activities::ActivitiesPlugin,
+        crate::restart::RestartPlugin,
+        // The null output (`--capture`): no sound device.
+        crate::audio::GameAudioPlugin {
+            backend: args.audio_backend(),
+        },
+        crate::bridge::BridgePlugin,
+    ))
+    .add_plugins((
+        crate::menu::MenuPlugin,
+        crate::workout::WorkoutPlugin,
+        crate::ride::RidePlugin,
+        crate::voice::VoicePlugin,
+        crate::timemachine::TimeMachinePlugin,
+        crate::weather::WeatherPlugin,
+        crate::workshop::WorkshopPlugin,
+        crate::riders_page::RidersPagePlugin,
+        crate::account::AccountPlugin {
+            issuer: None,
+            file: Some(dir.join("account.toml")),
+            open_url: Some(|_| Ok(())),
+            data_dir: Some(dir.join("data")),
+        },
+        crate::start::StartPlugin {
+            mode: Some(crate::start::StartMode::Go(
+                ocw_client::menu::start::Choice::Local,
+            )),
+        },
+    ));
+    app.world_mut().resource_mut::<ConsoleState>().permission = Permission::Dev;
+    for _ in 0..5 {
+        app.update();
+    }
+    app
+}
+
+/// The walk by `via` and its verdict; the lines checked against the
+/// registered commands.
+fn walk(via: Via) -> menu_walk::Walk {
+    let dir = temp(&format!("menu-{via:?}"));
+    let mut app = app(&dir);
+    let w = menu_walk::walk(&mut app, via);
+    let names = menu_walk::command_names(&mut app);
+    let mut fails = menu_walk::verdict(&w, Platform::Desktop, via);
+    for line in &w.lines {
+        let first = line.split_whitespace().next().unwrap_or_default();
+        if !names.iter().any(|n| n == first) {
+            fails.push(format!("a row runs {line:?}: no command {first:?}"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        fails.is_empty(),
+        "{} problems:\n{}\n(reached {} pages, {} lines, {} inputs)\nthe walk:\n{}",
+        fails.len(),
+        fails.join("\n"),
+        w.reached.len(),
+        w.lines.len(),
+        w.inputs,
+        w.trace.join("\n")
+    );
+    println!(
+        "desktop by {via:?}: {} pages reached, {} linked, {} lists turned, {} lines, {} inputs",
+        w.reached.len(),
+        w.linked.len(),
+        w.turned,
+        w.lines.len(),
+        w.inputs
+    );
+    w
+}
+
+#[test]
+fn menu_walk_desktop_by_keys() {
+    walk(Via::Keys);
+}
+
+#[test]
+fn menu_walk_desktop_by_pad() {
+    walk(Via::Pad);
+}
+
+#[test]
+fn menu_walk_desktop_by_touch() {
+    walk(Via::Touch);
+}
+
+/// The commands not run without arguments in the walk, and why.
+const SKIP: &[(&str, &str)] = &[
+    ("signin", "opens the browser for the accounts server"),
+    ("strava.connect", "opens the browser for Strava"),
+    ("strava.open", "opens Strava in the browser"),
+    ("net", "reaches the public game server"),
+    ("net.check", "reaches the public game server"),
+    ("join.public", "fetches the public server's join info"),
+    ("join.go", "connects to a game server"),
+    ("join.paste", "reads the system clipboard"),
+    ("copy", "writes the system clipboard"),
+    ("devices.scan", "a Bluetooth scan (hardware)"),
+    ("hr.scan", "a Bluetooth and ANT+ scan (hardware)"),
+    ("bridge.share", "opens a port on the network"),
+    ("vr", "starts the headset runtime (hardware)"),
+];
+
+/// Every console command of the desktop: `--help` prints a usage (its
+/// subcommands' too), a run without arguments does not panic. Runs in a
+/// child process whose data, config and home folders are temporary (a
+/// command without arguments may save a file there).
+#[test]
+fn console_walk_desktop() {
+    let dir = temp("console");
+    let exe = std::env::current_exe().expect("the test binary");
+    let out = std::process::Command::new(exe)
+        .args([
+            "walk_tests::console_walk_desktop_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("OCW_WALK_CHILD", "1")
+        .env("OCW_DATA_DIR", dir.join("data"))
+        .env("OCW_CONFIG_DIR", dir.join("config"))
+        .env("HOME", &dir)
+        .env("XDG_DATA_HOME", dir.join("xdg-data"))
+        .env("XDG_CONFIG_HOME", dir.join("xdg-config"))
+        .env("OCW_OPEN_URL", "true")
+        .output()
+        .expect("the child runs");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.find("WALK ").map(|i| &l[i..]))
+        .collect();
+    let count = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("WALK commands "))
+        .and_then(|n| n.trim().parse::<usize>().ok());
+    assert!(
+        out.status.success() && count.is_some_and(|n| n > 200),
+        "the child: {}\n{}\n{}",
+        out.status,
+        text,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for l in lines.iter().filter(|l| {
+        ["WALK commands", "WALK subcommands", "WALK skipped"]
+            .iter()
+            .any(|p| l.starts_with(p))
+    }) {
+        println!("desktop console: {l}");
+    }
+    let fails: Vec<&&str> = lines
+        .iter()
+        .filter(|l| l.starts_with("WALK panic") || l.starts_with("WALK no-help"))
+        .collect();
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// The child of [`console_walk_desktop`] (only with its environment).
+#[test]
+#[ignore = "run by console_walk_desktop in a child process with temporary folders"]
+fn console_walk_desktop_child() {
+    if std::env::var_os("OCW_WALK_CHILD").is_none() {
+        return;
+    }
+    let dir = temp("console-child");
+    let runs = menu_walk::console_walk(&|| app(&dir), SKIP);
+    report(&runs);
+}
+
+/// The child's lines for the parent test.
+fn report(runs: &[menu_walk::CommandRun]) {
+    let subs: usize = runs.iter().map(|r| r.subcommands.len()).sum();
+    let skipped = runs.iter().filter(|r| r.skipped.is_some()).count();
+    println!("WALK commands {}", runs.len());
+    println!("WALK subcommands {subs}");
+    println!("WALK skipped {skipped}");
+    for r in runs {
+        if let Some(p) = &r.panic {
+            println!("WALK panic {}: {}", r.name, p.replace('\n', " | "));
+        }
+        for n in &r.no_help {
+            println!("WALK no-help {n}");
+        }
+        if let Some(why) = r.skipped {
+            println!("WALK skip {}: {why}", r.name);
+        }
+    }
+}
