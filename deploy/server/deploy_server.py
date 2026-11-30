@@ -138,7 +138,7 @@ DEFAULTS = {
     "public_host": "", "connect_timeout_s": 10, "ssh_dir": "ssh", "public_https_port": 443, "route": "",
     "acme_challenge": "http", "mail": "off", "mail_domain": "", "dkim_selector": "ocw2026", "dns_zone": "",
     "mail_from": "", "relay_host": "", "relay_port": 587, "relay_tls": "", "relay_tls_verify": True,
-    "relay_user": "", "accounts": "off", "google_client_id": "", "strava_client_id": "",
+    "relay_user": "", "accounts": "off", "google_client_id": "",
     "backup_age_recipient": "",
 }
 # The mail relay's password: deb's config/secrets.toml [mail_relay] (never in
@@ -163,7 +163,7 @@ _AGE = re.compile(r"^age1[02-9ac-hj-np-z]{58}$")  # an age X25519 public key (be
 SECRETS = ("OCW_ADSB_LOL_KEY", "OCW_LIVEKIT_API_KEY", "OCW_LIVEKIT_API_SECRET",
            "NC_Apikey", "NC_Apipw", "NC_CID", "NC_Apikey_Legacy",
            # The accounts service (spec 9.2 H2): /etc/ocw/accounts-secrets.env.
-           "OCW_GOOGLE_CLIENT_SECRET", "OCW_STRAVA_CLIENT_SECRET")
+           "OCW_GOOGLE_CLIENT_SECRET")
 # deb's config/secrets.toml [netcup] key → the secret on the server
 # (`set-secret MACHINE --from-config`).
 NETCUP_KEYS = (("api_key", "NC_Apikey"), ("api_password", "NC_Apipw"), ("customer_number", "NC_CID"),
@@ -204,7 +204,7 @@ class Deploy:
         for k in ("arch", "data_root", "service_user", "voice", "auto_reboot", "world", "server_args",
                   "build_machine", "game_domain", "art_domain", "files_domain", "acme_email", "public_host", "route",
                   "acme_challenge", "mail", "mail_domain", "dkim_selector", "dns_zone", "mail_from", "relay_host",
-                  "relay_tls", "relay_user", "accounts", "google_client_id", "strava_client_id",
+                  "relay_tls", "relay_user", "accounts", "google_client_id",
                   "backup_age_recipient"):
             setattr(self, k, str(g(k) if g(k) is not None else ""))
         self.relay_port = _port(g("relay_port"), "relay_port")
@@ -291,9 +291,6 @@ class Deploy:
         if self.google_client_id and not _UNFILLED.search(self.google_client_id) and not re.fullmatch(
                 r"[A-Za-z0-9._-]{8,200}\.apps\.googleusercontent\.com", self.google_client_id):
             out.append(("google_client_id", "a Google OAuth client id (….apps.googleusercontent.com)"))
-        if self.strava_client_id and not _UNFILLED.search(self.strava_client_id) and not re.fullmatch(
-                r"\d{1,12}", self.strava_client_id):
-            out.append(("strava_client_id", "the Strava API application's number"))
         if self.backup_age_recipient and not _UNFILLED.search(self.backup_age_recipient) and not _AGE.match(
                 self.backup_age_recipient):
             out.append(("backup_age_recipient", "an age public key (age1…, 62 characters)"))
@@ -534,7 +531,7 @@ SECRETS_ENV = """# Secrets of the OCW deploy server (spec 11.6): only on this ma
 # The netcup DNS API for Let's Encrypt's DNS challenge (machines.toml
 # acme_challenge = "dns-netcup") is not here: it is in /etc/ocw/acme.env
 # (root only, 0600), which only ocw-acme reads. Nor are the accounts
-# service's (OCW_GOOGLE_CLIENT_SECRET, OCW_STRAVA_CLIENT_SECRET): they are in
+# service's (OCW_GOOGLE_CLIENT_SECRET): they are in
 # /etc/ocw/accounts-secrets.env (root only, 0600; spec 9.2 H2).
 """
 
@@ -1049,7 +1046,9 @@ PG_ROLE = "ocw_accounts"
 # The accounts' secrets (set-secret): /etc/ocw/accounts-secrets.env, root
 # 0600, read only by systemd for ocw-accounts – not the game server's
 # secrets.env, so neither service sees the other's.
-ACCOUNTS_SECRETS = ("OCW_GOOGLE_CLIENT_SECRET", "OCW_STRAVA_CLIENT_SECRET")
+# Strava is postponed (spec 9.2: its API needs a paid subscription): no
+# [strava] in the rendered config, no secret for it.
+ACCOUNTS_SECRETS = ("OCW_GOOGLE_CLIENT_SECRET",)
 ACCOUNTS_SECRETS_FILE = "/etc/ocw/accounts-secrets.env"
 AGE_RECIPIENTS = "/etc/ocw/backup-age-recipients"
 # The public browser app (its page may sign in; the apps switch to this
@@ -1097,7 +1096,6 @@ def accounts_toml(d: Deploy) -> str:
     root = d.data_root
     gid = d.google_client_id if d.google_client_id and not _UNFILLED.search(d.google_client_id) \
         else "CHANGE-ME.apps.googleusercontent.com"
-    sid = d.strava_client_id if d.strava_client_id and not _UNFILLED.search(d.strava_client_id) else "CHANGE-ME"
     origin = WEB_APP_PAGE.split("/", 3)
     return f"""# The accounts service on the OCW deploy server (spec 9.2 H2), rendered by
 # scripts/deploy-server.sh accounts-setup from machines.toml – change the entry
@@ -1133,12 +1131,7 @@ trusted_proxy = "127.0.0.1"
 client_id = {_toml_str(gid)}
 client_secret_env = "OCW_GOOGLE_CLIENT_SECRET"
 
-# Strava: machines.toml strava_client_id and set-secret MACHINE OCW_STRAVA_CLIENT_SECRET.
-# Its Authorization Callback Domain: {d.game_domain}
-[strava]
-client_id = {_toml_str(sid)}
-client_secret_env = "OCW_STRAVA_CLIENT_SECRET"
-ask_upload = true
+# Strava: postponed (spec 9.2; its API needs a paid subscription) – no [strava].
 
 [[clients]]
 id = "ocw-desktop"
@@ -1168,10 +1161,6 @@ ACCOUNTS_SECRETS_ENV = """# Secrets of the OCW accounts service (spec 9.2 H2): o
 # Google's OAuth client secret (Google Cloud Console -> Credentials -> the
 # OAuth client of type "Web application"). Default: none. Text.
 # OCW_GOOGLE_CLIENT_SECRET=GOCSPX-placeholder-not-a-real-secret
-#
-# The Strava API application's client secret (strava.com/settings/api).
-# Default: none. Text (40 hex digits).
-# OCW_STRAVA_CLIENT_SECRET=0000000000placeholder000000000000000000
 """
 
 

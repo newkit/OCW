@@ -265,10 +265,6 @@ build_machine = "marge"
 # its secret goes in by `set-secret MACHINE OCW_GOOGLE_CLIENT_SECRET`. Default:
 # none (Google shows as "not available yet").
 # google_client_id = "123456789012-made-up-placeholder.apps.googleusercontent.com"
-# The Strava API application's client id (its number; callback domain
-# GAME_DOMAIN); its secret by `set-secret MACHINE OCW_STRAVA_CLIENT_SECRET`.
-# Default: none (Strava shows as "not available yet").
-# strava_client_id = "12345"
 # The age public key the accounts' daily database backup is encrypted to
 # (`age-keygen`; the private key stays with you, offline). Default: none –
 # the backup job refuses to run until it is set (then run accounts-setup).

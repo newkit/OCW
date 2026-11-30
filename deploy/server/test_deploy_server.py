@@ -1301,17 +1301,17 @@ class AccountsTests(Tmp):
             self.assertEqual(ds.cmd_accounts_deploy(d, argparse.Namespace(dir=str(self.tmp), dry_run=True)), 2)
 
     def test_bad_fields_are_named_without_values(self):
-        d = self.deploy(accounts="yes", google_client_id="not-an-id", strava_client_id="abc",
+        d = self.deploy(accounts="yes", google_client_id="not-an-id",
                         backup_age_recipient="age1short")
         fields = {f for f, _ in d.problems()}
-        self.assertTrue({"accounts", "google_client_id", "strava_client_id", "backup_age_recipient"} <= fields, fields)
+        self.assertTrue({"accounts", "google_client_id", "backup_age_recipient"} <= fields, fields)
         for _, what in d.problems():
             self.assertNotIn("not-an-id", what)
         # Placeholders are fine: the provider shows as not available.
         self.assertEqual(self.deploy(accounts="on", google_client_id="CHANGE-ME.apps.googleusercontent.com",
-                                     strava_client_id="CHANGE-ME", backup_age_recipient="CHANGE-ME").problems(), [])
+                                     backup_age_recipient="CHANGE-ME").problems(), [])
         self.assertEqual(self.deploy(accounts="on", google_client_id="1234-abcd.apps.googleusercontent.com",
-                                     strava_client_id="12345", backup_age_recipient=FAKE_AGE).problems(), [])
+                                     backup_age_recipient=FAKE_AGE).problems(), [])
 
     def test_the_caddy_route_is_only_id_on_the_game_site(self):
         d = self.deploy(accounts="on", acme_challenge="dns-netcup", public_https_port=44433)
@@ -1355,8 +1355,7 @@ class AccountsTests(Tmp):
         # The providers on placeholders, their secrets by environment.
         self.assertEqual(cfg["google"]["client_id"], "CHANGE-ME.apps.googleusercontent.com")
         self.assertEqual(cfg["google"]["client_secret_env"], "OCW_GOOGLE_CLIENT_SECRET")
-        self.assertEqual(cfg["strava"]["client_id"], "CHANGE-ME")
-        self.assertEqual(cfg["strava"]["client_secret_env"], "OCW_STRAVA_CLIENT_SECRET")
+        self.assertNotIn("strava", cfg, "Strava is postponed: off")
         self.assertNotIn("client_secret", cfg["google"])
         self.assertIn("https://play.example.test:44433/id/callback/google", f("/etc/ocw/accounts.toml"))
         web = [c for c in cfg["clients"] if c["id"] == "ocw-web"][0]
@@ -1401,13 +1400,12 @@ class AccountsTests(Tmp):
         self.assertIn('OCW_GAME_DOMAIN="play.example.test"', (out / "accounts.env").read_text())
 
     def test_filled_in_ids_and_key(self):
-        _, out, _ = self.kit(google_client_id="1234-abcd.apps.googleusercontent.com", strava_client_id="12345",
+        _, out, _ = self.kit(google_client_id="1234-abcd.apps.googleusercontent.com",
                              backup_age_recipient=FAKE_AGE)
         import tomllib
         cfg = tomllib.loads((out / "files/etc/ocw/accounts.toml").read_text())
         self.assertEqual(cfg["issuer"], "https://play.example.test/id")
-        self.assertEqual((cfg["google"]["client_id"], cfg["strava"]["client_id"]),
-                         ("1234-abcd.apps.googleusercontent.com", "12345"))
+        self.assertEqual(cfg["google"]["client_id"], "1234-abcd.apps.googleusercontent.com")
         self.assertIn("\n%s\n" % FAKE_AGE, (out / "files/etc/ocw/backup-age-recipients").read_text())
 
     def route_in(self, text: str, d) -> subprocess.CompletedProcess:
@@ -1502,8 +1500,8 @@ class AccountsTests(Tmp):
 
     def test_set_secret_routes_accounts_secrets_away_from_the_game_server(self):
         text = (HERE / "kit/ocw-secret").read_text()
-        self.assertIn("OCW_GOOGLE_CLIENT_SECRET|OCW_STRAVA_CLIENT_SECRET) f=/etc/ocw/accounts-secrets.env ;;", text)
-        self.assertIn("OCW_GOOGLE_*|OCW_STRAVA_*) systemctl try-restart ocw-accounts.service || true; exit 0 ;;",
+        self.assertIn("OCW_GOOGLE_CLIENT_SECRET) f=/etc/ocw/accounts-secrets.env ;;", text)
+        self.assertIn("OCW_GOOGLE_*) systemctl try-restart ocw-accounts.service || true; exit 0 ;;",
                       text)
         self.assertIn("/etc/ocw/acme.env|/etc/ocw/accounts-secrets.env) chown root:root", text)
 

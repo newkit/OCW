@@ -166,7 +166,7 @@ CloudDNS in the CCP makes the REST key enough.
 | `rollback MACHINE` | Swaps `current` and `prev`, restarts. |
 | `deploy-world MACHINE PKG... [--use NAME]` | Sends packages with their manifest and the route files the manifest names to `incoming/`, checks them there, moves them into `worlds/live/` (a replaced file stays as `NAME.prev`); `--use` makes it the session's world (`config/server.env` `OCW_WORLD`) and restarts. |
 | `rollback-world MACHINE NAME` | The `.prev` files of a package back in place, restarts. |
-| `set-secret MACHINE NAME\|--from-config` | Reads a value without echo and writes it into `/etc/ocw/secrets.env` through the root helper `ocw-secret` (only `OCW_ADSB_LOL_KEY`, `OCW_LIVEKIT_API_KEY`, `OCW_LIVEKIT_API_SECRET`); restarts what uses it. `OCW_GOOGLE_CLIENT_SECRET`, `OCW_STRAVA_CLIENT_SECRET` go to `/etc/ocw/accounts-secrets.env` (root 0600) and restart only `ocw-accounts`, never the game server. `NC_Apikey`, `NC_Apipw`, `NC_CID`, `NC_Apikey_Legacy` (netcup's DNS API) go to `/etc/ocw/acme.env` (root 0600) instead; `--from-config` sends those set in deb's `config/secrets.toml [netcup]`. The value is never on a command line or printed. |
+| `set-secret MACHINE NAME\|--from-config` | Reads a value without echo and writes it into `/etc/ocw/secrets.env` through the root helper `ocw-secret` (only `OCW_ADSB_LOL_KEY`, `OCW_LIVEKIT_API_KEY`, `OCW_LIVEKIT_API_SECRET`); restarts what uses it. `OCW_GOOGLE_CLIENT_SECRET` goes to `/etc/ocw/accounts-secrets.env` (root 0600) and restart only `ocw-accounts`, never the game server. `NC_Apikey`, `NC_Apipw`, `NC_CID`, `NC_Apikey_Legacy` (netcup's DNS API) go to `/etc/ocw/acme.env` (root 0600) instead; `--from-config` sends those set in deb's `config/secrets.toml [netcup]`. The value is never on a command line or printed. |
 | `livekit-keys MACHINE` | With `voice = "livekit"`: fixed LiveKit keys made on the server into `/etc/ocw/secrets.env` (never shown); restart `livekit` and `ocw-server` afterwards. |
 | `session MACHINE` | The entry's `world`, `server_args`, `route` and `public_host` into the server's `config/server.env` (the bootstrap writes it only once), then a restart that waits for `/join.json`. |
 | `certs MACHINE [--staging\|--status]` | With `acme_challenge = "dns-netcup"`: the certificate for all the machine's names by the DNS challenge (`ocw-acme`): `--staging` against Let's Encrypt's staging CA (a test, nothing installed), else the real one, installed for Caddy, which starts then; `--status` its state. |
@@ -475,7 +475,7 @@ The accounts service (spec 9.2 H2; the sign-in broker of 9.1.1 with its
 PostgreSQL storage) at **`https://GAME_DOMAIN[:public_https_port]/id`** –
 on `ocw`: `https://ocw.newk.it:44433/id` (Q1 (a): no new DNS name or
 certificate). In the entry: `accounts = "on"`; later `google_client_id`,
-`strava_client_id` and `backup_age_recipient` (commented examples in
+and `backup_age_recipient` (commented examples in
 `config/machines.example.toml`). Then:
 
 ```bash
@@ -515,15 +515,15 @@ What `accounts-setup` sets up (`accounts-setup.sh`, idempotent):
 - **`/etc/ocw/accounts.toml`** (root:ocw-accounts 0640, rendered, no
   secret): the issuer `https://GAME_DOMAIN[:PORT]/id` – every URL the
   service builds starts with it (discovery, the provider choice, the
-  callbacks `…/id/callback/google|strava`, the device pages and their
+  callback `…/id/callback/google`, the device pages and their
   forms; tested with the prefix in `services/accounts/tests/flows.rs`) –,
   `trusted_proxy = "127.0.0.1"` (Caddy's `X-Forwarded-For` for the rate
   limits), the three apps (`ocw-desktop`, `ocw-kiosk`, `ocw-web` with
-  `https://newkit.github.io/OCW/`), Google and Strava with
+  `https://newkit.github.io/OCW/`), Google with
   `client_secret_env`.
 - **Secrets**: `/etc/ocw/accounts-secrets.env` (root 0600, read only by
   systemd for this unit – not the game server's `secrets.env`):
-  `OCW_GOOGLE_CLIENT_SECRET`, `OCW_STRAVA_CLIENT_SECRET`, set with
+  `OCW_GOOGLE_CLIENT_SECRET`, set with
   `set-secret ocw NAME` (restarts only `ocw-accounts`). **Until a client id
   (machines.toml) and its secret are filled in, the provider shows as "not
   available yet"** on the sign-in page and is left out of discovery – the

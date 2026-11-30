@@ -132,7 +132,7 @@ if [ -n "$bin" ] && [ -x "$bin" ]; then
   check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(all(v.startswith("https://play.example.org:44433/id/") for k, v in d.items() if k.endswith(("_endpoint", "_uri"))))' "$work/disc.json" 2>/dev/null)" \
     True "every endpoint under /id"
   check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ocw_providers"])' "$work/disc.json" 2>/dev/null)" \
-    "[]" "Google and Strava not available (placeholders)"
+    "[]" "Google not available (placeholder), no Strava"
   check "$(X runuser -u postgres -- psql -d ocw -tAc 'SELECT count(*) FROM _sqlx_migrations WHERE success')" \
     "$(ls services/accounts/migrations/*.sql | wc -l)" "the service ran every migration at its start"
   check "$(X sh -c 'ls /srv/ocw/accounts/keys/signing | wc -l | awk "{ print (\$1 > 0) }"')" 1 "signing key made on the server"
