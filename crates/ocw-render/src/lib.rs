@@ -218,6 +218,9 @@ pub struct RideView {
     /// The live road source's credit while its events apply to the road
     /// traffic (spec 18E T13: "Fuente: DGT"; `None`: the statistics).
     pub live_road_credit: Option<String>,
+    /// "Road closed" signs at the ends of the live closures near the local
+    /// rider (spec 18D, 18L), on the verge.
+    pub closure_signs: Vec<traffic::signs::ClosureSignView>,
     /// The simulated aircraft (spec 14 Phase 18, T8; `None`: none drawn –
     /// `traffic.air off`, or no ride).
     pub air: Option<aircraft::AirView>,
@@ -387,6 +390,7 @@ impl RideView {
             vehicle_cues: Vec::new(),
             vehicle_sound: false,
             live_road_credit: None,
+            closure_signs: Vec::new(),
             air: None,
             ufo: None,
         }
@@ -617,6 +621,8 @@ impl Plugin for OcwRenderPlugins {
         .add_plugins((
             traffic::models::VehicleModelsPlugin,
             traffic::TrafficDebugPlugin,
+            // "Road closed" signs at live closures (18D, 18L).
+            traffic::signs::ClosureSignsPlugin,
             // The UFOs, their beams, the cow and the crop circles (T9).
             ufo::UfoPlugin,
             // The mountains' shadows from the height field (spec 4.5).

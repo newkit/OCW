@@ -45,12 +45,14 @@ pub fn fill(
     view.vehicles = client.vehicles_view(now);
     view.vehicle_cues = client.vehicle_cues(now);
     // The parked cars near the rider (18B; static, from the package).
-    view.parked = view
-        .local()
-        .map(|l| {
-            let p = client.track().sample(l.state.distance).position;
-            client.parked_view([p[0], p[2]])
-        })
+    let here = view.local().map(|l| {
+        let p = client.track().sample(l.state.distance).position;
+        [p[0], p[2]]
+    });
+    view.parked = here.map(|p| client.parked_view(p)).unwrap_or_default();
+    // "Road closed" signs at the live closures near the rider (18D, 18L).
+    view.closure_signs = here
+        .map(|p| client.closure_signs_view(p))
         .unwrap_or_default();
     // Riders off the road ride the terrain's track (spec §14 Phase 13A).
     view.off_road = client.off_road_tracks(now);

@@ -442,3 +442,85 @@ pub fn closed(events: &[EdgeEvent], edge: usize, forward: bool) -> bool {
         .iter()
         .any(|e| e.kind == LiveKind::Closed && e.edge as usize == edge && e.dir.holds(forward))
 }
+
+/// A "Road closed" sign stands this far into the closed stretch from the
+/// junction where traffic would enter it (m; at most half the edge).
+pub const SIGN_IN_M: f64 = 6.0;
+/// … and this far beyond the road's edge, on the verge (m): out of the
+/// lanes, so a rider (riders may ride a closed road) never meets it.
+pub const SIGN_VERGE_M: f64 = 1.2;
+
+/// A "Road closed" sign at an end of a closure (spec 18D *What is kept and
+/// sent*: "a closure sign as a world object"; 18L): where traffic could
+/// enter a closed direction, beside the road on the side traffic keeps
+/// to, its face turned to the traffic coming.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClosureSign {
+    /// The closed edge and its closed direction this sign closes.
+    pub edge: u32,
+    pub forward: bool,
+    /// Its foot on the verge (local metres, y up: the road's height).
+    pub pos: [f64; 3],
+    /// The way its face looks (unit, x, z): against the closed direction,
+    /// towards the traffic arriving.
+    pub facing: [f64; 2],
+}
+
+/// The signs at the ends of the closures in `events` (spec 18D): one at the
+/// start of each closed (edge, direction) whose junction can be reached by
+/// an open way – an edge arriving there that is not closed itself (a
+/// closed stretch of several edges gets signs at its ends only, none
+/// where it goes on). A dead end gets none: nobody arrives. On the right
+/// of the closed direction (`keep_left`: the left), [`SIGN_VERGE_M`]
+/// beyond the edge of the road, [`SIGN_IN_M`] in. Sorted and without
+/// duplicates (the same input gives the same signs on every client).
+pub fn closure_signs(net: &RoadNetwork, events: &[EdgeEvent]) -> Vec<ClosureSign> {
+    let n = net.graph().edges.len();
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for ev in events.iter().filter(|e| e.kind == LiveKind::Closed) {
+        let e = ev.edge as usize;
+        if e >= n {
+            continue;
+        }
+        for forward in [true, false] {
+            if !ev.dir.holds(forward) || !seen.insert((e, forward)) {
+                continue;
+            }
+            let v = net.start_vertex(e, forward);
+            // Traffic can arrive at `v` along another edge that is open in
+            // the direction towards `v`.
+            let open_in = net.edges_at(v).iter().any(|&o| {
+                o != e && {
+                    let into = net.end_vertex(o, true) == v;
+                    let back = net.end_vertex(o, false) == v;
+                    (into && !closed(events, o, true)) || (back && !closed(events, o, false))
+                }
+            });
+            if !open_in {
+                continue;
+            }
+            let g = net.geometry(e);
+            let len = g.length();
+            let s_in = SIGN_IN_M.min(len / 2.0);
+            let p = g.point_at(if forward { s_in } else { len - s_in });
+            let dir = net.leaving_direction(e, forward, (2.0 * SIGN_IN_M).max(1.0));
+            // Right of travel in x / z (x east, z south): (-dz, dx).
+            let right = [-dir[1], dir[0]];
+            let side = if net.keep_left { -1.0 } else { 1.0 };
+            let out_m = net.edge(e).width_m / 2.0 + SIGN_VERGE_M;
+            out.push(ClosureSign {
+                edge: e as u32,
+                forward,
+                pos: [
+                    p[0] + right[0] * out_m * side,
+                    p[1],
+                    p[2] + right[1] * out_m * side,
+                ],
+                facing: [-dir[0], -dir[1]],
+            });
+        }
+    }
+    out.sort_by_key(|s| (s.edge, !s.forward));
+    out
+}

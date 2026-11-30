@@ -12,6 +12,7 @@ pub mod lamps;
 pub mod lod;
 pub mod look;
 pub mod models;
+pub mod signs;
 
 use std::collections::BTreeMap;
 
