@@ -732,8 +732,8 @@ on the desktop (`set KEY VALUE`, `get`). They are kept in the site's
 survive reloads. Clearing the site's data resets them.
 
 *Captures* (or the console) download files named with the time:
-- *Screenshot* (`screenshot`): a JPEG with the time in its EXIF, like the
-  desktop's.
+- *Screenshot* (`screenshot`, or the photo key P / RB while riding): a JPEG
+  with the time in its EXIF, like the desktop's.
 - *Video start / stop* (`video start|stop`): a WebM of the canvas with the
   game sound, REC in the HUD.
 - *Download this ride (FIT)* (`ride.save`): the ride's FIT file. Browsers
@@ -1319,6 +1319,7 @@ keys new-signing`.
 | Touch screen: steer (hold a side), one step (tap a side), camera (two fingers: drag, pinch), junction exit (tap its fan arrow); see [touch steering](#touch-steering-in-the-browser) | left / right side of the screen | |
 | Camera reset | C | |
 | Restart everything (as at program start; the ride is saved first); on a shared ride: back to the server's start (the ride so far is saved, a new recording starts) | R | |
+| Take a photo: as the console's `screenshot` – a JPEG with its time in EXIF into the day's folder of the activities folder (Activities/OCW/YYYY-MM-DD) with a 3 s preview in the HUD; in the browser into the chosen activities folder or a download, as Captures → Screenshot. Also in unicorn flight, not while the menu or the console is open | P | right bumper (RB / R1) |
 | Record a video (start / stop) | V | |
 | Strava recording (start / stop): the part between two presses is its own Strava activity | S | left-stick click (L3) |
 | Voice: mute / unmute your microphone | M | Select (Back / View / Share) |
@@ -1414,7 +1415,8 @@ longitude, the tile and the local time of the place; a crosshair in the
 middle names what it points at – the road (name, OSM way, class, surface,
 width, bridge / tunnel, gradient in the looking direction), a building (its
 use, levels, roof shape and height), water, the land-use area and the
-elevation. P puts a magenta pin there; `god.pins` lists the pins with their
+elevation. B puts a magenta pin there (it was P until P became the photo
+key, which works in flight too); `god.pins` lists the pins with their
 coordinates and a `--start X,Z` to copy for a free ride from that spot.
 
 The speed grows with the height above the ground (20 m/s close to it, 400 m/s
@@ -3591,7 +3593,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `god.pose X Z HEIGHT [YAW] [PITCH]` | Dev: move the unicorn to local X,Z metres, HEIGHT above the ground, heading YAW degrees (0 = north, 90 = east), PITCH up |
 | `god.cruise FORWARD [CLIMB] [TURN]` | Dev: fly by itself (−1 … 1, turn in deg/s, positive = left; `god.cruise 0` stops) – scenes and videos |
 | `god.inspect [on\|off]` | The inspection panel and the crosshair (I); without an argument: what the crosshair points at |
-| `god.pin`, `god.pins [list\|clear]` | Put a pin where the crosshair points (P); list the pins with coordinates and `--start X,Z`, or remove them |
+| `god.pin`, `god.pins [list\|clear]` | Put a pin where the crosshair points (B); list the pins with coordinates and `--start X,Z`, or remove them |
 | `ride.riders` | The riders of the ride and who of them flies in god mode |
 | `god.trail on\|off`, `god.invert on\|off` | The rainbow trail; invert the mouse's Y (settings `display.unicorn_trail`, `controls.invert_y`) |
 | **Camera** | |
@@ -3636,6 +3638,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `history.delete N` | Delete a ride and its FIT file from the training history (its Strava recordings and photos stay; the menu asks first) |
 | `history.import` | Add the saved FIT files that are in no history yet to the riding rider's |
 | `bind [ACTION [KEY \| BUTTON --pad]] [--capture] [--reset]` | Show or change the key and button bindings |
+| `key.tap KEY` (Dev) | Press and release a key for one frame, as the keyboard would – for scripted runs and scenes (`--at "5=key.tap P"` takes a photo with the photo key) |
 | `ui.scale P`, `ui.palette standard\|colour-safe`, `ui.contrast on\|off`, `ui.motion on\|off` | The accessibility options (the settings `display.*` run them) |
 | `ride.save` | End the ride, save it as FIT for the training history (a running Strava recording stops and is saved; whole rides never go to Strava); a new recording starts |
 | `ride.switch --route NAME \| --route-file FILE \| --world PKG [--free-ride] [--start X,Z] [--route NAME\|FILE] [--route-gpx FILE]` | Ride something else without restarting (the ride so far is saved, devices stay connected) |
