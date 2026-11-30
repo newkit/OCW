@@ -520,9 +520,7 @@ impl Page {
             }
             Self::Rider(_) => &["Changes apply from the next start (Restart)."],
             Self::CharacterFace => &["Age shows on face, body, skin and hair."],
-            Self::CharacterHair => &[
-                "Every style fits under every helmet. Any colour: character --hair-colour #RRGGBB.",
-            ],
+            Self::CharacterHair => &["Every style fits under every helmet."],
             Self::CharacterFacialHair => {
                 &["The colour follows your hair (greying too) or is its own."]
             }

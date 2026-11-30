@@ -239,6 +239,88 @@ pub fn natural(th: f32, ph: f32, soft: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------
+// Thinning with age (4N Q36 (c)).
+
+/// How far the hairline goes back when it recedes (degrees of the crown
+/// frame's polar angle, by the azimuth from the back, mirrored): nothing
+/// at the back, round the ears and at the sideburns; most at the temples,
+/// less at the middle of the front – the receded hairline is an M with
+/// the forelock forward.
+pub const RECEDE: [(f32, f32); 7] = [
+    (0.0, 0.0),
+    (112.0, 0.0),
+    (122.0, 10.0),
+    (132.0, 22.0),
+    (146.0, 24.0),
+    (162.0, 14.0),
+    (180.0, 9.0),
+];
+/// The receded hairline thins out over this (degrees): a band of finer,
+/// sparser hair as the natural hairline is.
+pub const RECEDE_SOFT: f32 = 9.0;
+/// The thinning crown: the whorl's radius (degrees round the crown's
+/// pole) and the share of the hair kept at its middle.
+pub const CROWN_RADIUS: f32 = 34.0;
+pub const CROWN_KEEP: f32 = 0.35;
+
+/// How far the hairline recedes (degrees) at azimuth `thd` (degrees from
+/// the back, either side).
+pub fn recede_depth(thd: f32) -> f32 {
+    let a = thd.abs().min(180.0);
+    let t = &RECEDE;
+    for k in 0..t.len() - 1 {
+        let (a0, d0) = t[k];
+        let (a1, d1) = t[k + 1];
+        if a <= a1 {
+            let u = smooth((a - a0) / (a1 - a0));
+            return d0 + (d1 - d0) * u;
+        }
+    }
+    t[t.len() - 1].1
+}
+
+/// The share of the hair kept at the crown frame's angles (rad) when the
+/// hairline recedes (1 everywhere behind the receded hairline).
+pub fn recede_keep(th: f32, ph: f32) -> f32 {
+    let (thd, phd) = (th.to_degrees(), ph.to_degrees());
+    let depth = recede_depth(thd);
+    let line = hairline(thd) - depth;
+    let keep = smooth((line - phd) / RECEDE_SOFT);
+    1.0 - (1.0 - keep) * smooth(depth / 4.0)
+}
+
+/// The share of the hair kept when the crown thins: a whorl round the
+/// crown's pole, thinnest in its middle, a little wider to the back and
+/// the left (a whorl is not round).
+pub fn crown_keep(th: f32, ph: f32) -> f32 {
+    let phd = ph.to_degrees();
+    let r = CROWN_RADIUS * (1.0 + 0.1 * (th - 0.6).cos());
+    CROWN_KEEP + (1.0 - CROWN_KEEP) * smooth(phd / r)
+}
+
+/// The thinning rank of a scalp vertex at the crown frame's angles
+/// (`TEXCOORD_0`'s `u`, `gear.wesl`): −1 … 0 the share of the hair the
+/// receding hairline takes, 0 … 1 the share the thinning crown takes; 0
+/// where neither does. The two never meet (the band of hair between them
+/// is wider than a cell of the grid), so one number carries both.
+pub fn rank(th: f32, ph: f32) -> f32 {
+    (1.0 - crown_keep(th, ph)) - (1.0 - recede_keep(th, ph))
+}
+
+/// The share of the hair kept at rank `r` with the hairline's thinning
+/// `(receding, crown)` (`ocw_core::Hairline::thinning`; the shader's
+/// twin).
+pub fn kept(r: f32, thinning: (f32, f32)) -> f32 {
+    (1.0 - thinning.0 * (-r).max(0.0)) * (1.0 - thinning.1 * r.max(0.0))
+}
+
+/// Whether a scalp of texture `t` thins with age: not the afro's coils,
+/// the locs or the cornrows (`ocw_core::character::hairline_applies`).
+pub fn thins(t: Texture) -> bool {
+    !matches!(t, Texture::Coily | Texture::Locs | Texture::Braided)
+}
+
+// ---------------------------------------------------------------------
 // The head and the helmets as the rays meet them.
 
 /// Triangles binned by their direction from a centre, for rays from it.
@@ -628,6 +710,8 @@ struct Grid {
     pole: bool,
     pos: Vec<Vec3>,
     col: Vec<[f32; 4]>,
+    /// The thinning rank per vertex ([`rank`]; empty: none).
+    uv: Vec<[f32; 2]>,
 }
 
 impl Grid {
@@ -636,6 +720,7 @@ impl Grid {
         let id = |i: usize, j: usize| if self.pole && j == 0 { 0 } else { j * nx + i };
         let mut index = vec![u32::MAX; nx * ny];
         let (mut verts, mut colours, mut tris) = (Vec::new(), Vec::new(), Vec::new());
+        let mut uvs = Vec::new();
         let cols = if self.wrap { nx } else { nx - 1 };
         for j in 0..ny - 1 {
             for i in 0..cols {
@@ -653,6 +738,7 @@ impl Grid {
                         index[n] = verts.len() as u32;
                         verts.push(self.pos[n]);
                         colours.push(self.col[n]);
+                        uvs.push(self.uv.get(n).copied().unwrap_or([0.0; 2]));
                     }
                     v[k] = index[n];
                 }
@@ -676,7 +762,11 @@ impl Grid {
                 }
             }
         }
+        let from = s.positions.len();
         add(s, &verts, &tris, &colours);
+        if !self.uv.is_empty() {
+            s.uv_from(from, |k| uvs[k]);
+        }
     }
 }
 
@@ -716,6 +806,7 @@ fn scalp(s: &mut Shape, sc: &Scalp) {
     let pole = sc.rows[0] == 0.0;
     let n = nx * ny;
     let mut d = vec![Vec3::ZERO; n];
+    let mut angles = vec![(0.0f32, 0.0f32); n];
     let mut v = vec![
         V {
             dense: 0.0,
@@ -731,6 +822,7 @@ fn scalp(s: &mut Shape, sc: &Scalp) {
             let dir = sc.frame.dir(sc.cols[i], sc.rows[j]);
             let (th, ph) = crown.angles(dir);
             d[k] = dir;
+            angles[k] = (th, ph);
             v[k] = (sc.style)(At { d: dir, th, ph });
             if v[k].dense < 0.02 {
                 v[k].dense = 0.0;
@@ -871,6 +963,14 @@ fn scalp(s: &mut Shape, sc: &Scalp) {
             }
         })
         .collect();
+    // The thinning rank (4N Q36): every scalp carries it, zero where
+    // the style does not thin ([`thins`]).
+    let uv: Vec<[f32; 2]> = (0..n)
+        .map(|k| {
+            let (th, ph) = angles[k];
+            [if thins(sc.texture) { rank(th, ph) } else { 0.0 }, 0.0]
+        })
+        .collect();
     let grid = Grid {
         nx,
         ny,
@@ -878,6 +978,7 @@ fn scalp(s: &mut Shape, sc: &Scalp) {
         pole,
         pos,
         col,
+        uv,
     };
     grid.emit(
         s,
@@ -1609,6 +1710,7 @@ fn curtain(
         pole: false,
         pos: outer.clone(),
         col: col_o.clone(),
+        uv: Vec::new(),
     }
     .emit(s, |_, _| true, centre);
     // The inside (seen from below and through the ends).
@@ -1632,6 +1734,7 @@ fn curtain(
         pole: false,
         pos: pick(&inner),
         col: pick_c(&col_i),
+        uv: Vec::new(),
     }
     .emit(s, |_, _| true, |p| -centre(p));
     // The ends: outer to inner along the bottom and the two sides.
@@ -2350,6 +2453,110 @@ mod tests {
         assert!(hairline(110.0) > 100.0);
         // The nape is lower than the forehead.
         assert!(hairline(0.0) > hairline(180.0) + 40.0);
+    }
+
+    /// The style index of piece `k` (bald has none).
+    fn style_of(k: usize) -> u8 {
+        if k < 5 { k as u8 } else { k as u8 + 1 }
+    }
+
+    /// Every piece carries the thinning rank (4N Q36, `TEXCOORD_0`'s
+    /// `u`) on every vertex, under a helmet and bare: on the styles that
+    /// thin, both the receding hairline (rank < 0) and the crown
+    /// (rank > 0); on the afro, the locs and the cornrows none – as
+    /// `ocw_core::character::hairline_applies` says. What hangs from the
+    /// head (tails, buns, braids, the long hair's curtain) never thins.
+    #[test]
+    fn every_piece_carries_the_thinning_rank() {
+        for fit in [Fit::Helmet, Fit::Bare] {
+            for (k, name) in PIECES.iter().enumerate() {
+                let p = style_parts(k, fit);
+                let s = shape(&p);
+                let u = s.uv_list();
+                assert_eq!(u.len(), s.positions.len(), "{name}");
+                assert!(
+                    u.iter()
+                        .all(|r| (-1.0..=1.0).contains(&r[0]) && r[1] == 0.0)
+                );
+                let thins = ocw_core::character::hairline_applies(style_of(k));
+                let front = u.iter().filter(|r| r[0] < -0.5).count();
+                // The whorl: its middle and the ring round it.
+                let crown = u.iter().filter(|r| r[0] > 0.3).count();
+                let middle = u.iter().any(|r| r[0] > 0.6);
+                if thins {
+                    assert!(
+                        front >= 6 && crown >= 6 && middle,
+                        "{name} {fit:?}: {front} / {crown}"
+                    );
+                } else {
+                    assert!(u.iter().all(|r| r[0] == 0.0), "{name}");
+                }
+                // Behind the face and below the head's widest line (the
+                // curtain, tails, buns, braids, the nape) nothing thins.
+                let skull = Head::get().skull;
+                for (pos, r) in s.positions.iter().zip(&u) {
+                    if pos.y < skull.y - 0.03 && pos.z > skull.z {
+                        assert_eq!(r[0], 0.0, "{name}: {pos}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The thinning stays inside the hairline: it only takes hair away
+    /// (never past the natural hairline, which is already bare), never at
+    /// the back, round the ears or at the sideburns; the receded hairline
+    /// is an M – the temples further back than the forelock –; the crown's
+    /// whorl stays on the crown; and between the two a band of full hair
+    /// stays even with both (no cell of a piece spans both).
+    #[test]
+    fn the_thinning_stays_inside_the_hairline() {
+        for a in (0..=180).step_by(3) {
+            for p in (0..=140).step_by(2) {
+                let (th, ph) = ((a as f32).to_radians(), (p as f32).to_radians());
+                let (r, c) = (recede_keep(th, ph), crown_keep(th, ph));
+                assert!((0.0..=1.0).contains(&r) && (0.0..=1.0).contains(&c));
+                assert!(r > 0.999 || c > 0.999, "{a} {p}: both thin");
+                // The back, round the ears, the sideburns: untouched.
+                if a <= 112 {
+                    assert_eq!(r, 1.0, "{a} {p}");
+                }
+                if p > 40 {
+                    assert!(c > 0.999, "the crown's whorl at {a} {p}");
+                }
+                // Only hair is taken, never added.
+                let full = natural(th, ph, 5.5);
+                let k = kept(rank(th, ph), (1.0, 1.0));
+                assert!(full * k <= full + 1e-6);
+                // One number carries both.
+                assert!((k - r * c).abs() < 1e-5, "{a} {p}");
+            }
+        }
+        let line = |a: f32| hairline(a) - recede_depth(a);
+        assert!(line(140.0) < line(180.0) - 8.0, "the temples further back");
+        assert!(line(180.0) < hairline(180.0) - 5.0, "the front too");
+        assert!(line(100.0) == hairline(100.0), "not over the ears");
+        // The whorl: thinnest in its middle, never bald.
+        assert!((crown_keep(0.0, 0.0) - CROWN_KEEP).abs() < 1e-6);
+        for fit in [Fit::Helmet, Fit::Bare] {
+            for (k, name) in PIECES.iter().enumerate() {
+                let p = style_parts(k, fit);
+                let s = shape(&p);
+                let u = s.uv_list();
+                for t in s.indices.chunks(3) {
+                    let (lo, hi) = t
+                        .iter()
+                        .map(|i| u[*i as usize][0])
+                        .fold((0.0f32, 0.0f32), |(l, h), x| (l.min(x), h.max(x)));
+                    assert!(lo > -0.02 || hi < 0.02, "{name}: a cell spans both");
+                }
+            }
+        }
+        // The shown share at full thinning: (receding, crown).
+        assert_eq!(kept(-1.0, (1.0, 0.0)), 0.0);
+        assert_eq!(kept(-1.0, (0.0, 1.0)), 1.0);
+        assert!((kept(0.8, (0.0, 1.0)) - 0.2).abs() < 1e-6);
+        assert_eq!(kept(0.0, (1.0, 1.0)), 1.0);
     }
 }
 
