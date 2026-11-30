@@ -217,21 +217,45 @@ pub fn load_course_at(
             origin,
         ));
     }
-    // One start place for everyone on the server (spec 6.1 *One start
-    // place*): a proper road, never a service road or track.
+    Ok((free_ride_on(net, seed)?, change, origin))
+}
+
+/// A free ride on `net` from its seeded start: one start place for everyone
+/// on the server (spec 6.1 *One start place*), a proper road, never a
+/// service road or track.
+pub fn free_ride_on(net: Arc<RoadNetwork>, seed: u64) -> Result<Course, String> {
     let (edge, offset_m, forward) = net.shared_start(seed).ok_or("empty road graph")?;
-    Ok((
-        Course::FreeRide {
-            net,
-            start: ocw_sim::FreeRideStart {
-                edge,
-                offset_m,
-                forward,
-            },
+    Ok(Course::FreeRide {
+        net,
+        start: ocw_sim::FreeRideStart {
+            edge,
+            offset_m,
+            forward,
         },
-        change,
-        origin,
-    ))
+    })
+}
+
+/// Whether the file at `path` is the package with SHA-256 `content_sha256`
+/// (the [`v1::WorldChange`]'s; read in pieces, never whole): a world
+/// switch to the package the session rides already keeps its road
+/// network instead of loading a second copy, which a 1 GB server cannot
+/// hold beside the first (spec 11.5 *Memory*).
+pub fn same_file(path: &std::path::Path, content_sha256: &[u8]) -> bool {
+    use sha2::Digest as _;
+    use std::io::Read as _;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut h = sha2::Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => h.update(&buf[..n]),
+            Err(_) => return false,
+        }
+    }
+    !content_sha256.is_empty() && h.finalize().as_slice() == content_sha256
 }
 
 /// The free ride's start moved to the road nearest the point `at` (local
@@ -466,5 +490,43 @@ mod tests {
             err.contains("no world \"/etc/passwd\"") && err.contains("europe/blackforest"),
             "{err}"
         );
+    }
+
+    /// A switch to the world the session rides already keeps its road
+    /// network (spec 11.5 *Memory*: a second copy of Liechtenstein beside
+    /// the first ran the 1 GB Fly machine out of memory): the file is
+    /// recognised by its bytes, any other file or a changed one is loaded.
+    #[test]
+    fn a_switch_to_the_same_package_keeps_its_road_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("strip.ocwpkg");
+        std::fs::write(&p, graph_package("Strip")).unwrap();
+        let opts = LoadOptions {
+            allow_unsigned: true,
+            ..LoadOptions::new(
+                ocw_world::manifest::TrustStore::default(),
+                ocw_worldstore::WorldCache::new(dir.path().join("cache")),
+            )
+        };
+        let spec = p.to_string_lossy().into_owned();
+        let (course, change, _) = load_course_at(&spec, None, &opts, false, 1).unwrap();
+        assert!(same_file(&p, &change.content_sha256));
+        // Missing, other bytes, no hash: not the same.
+        assert!(!same_file(
+            &dir.path().join("none.ocwpkg"),
+            &change.content_sha256
+        ));
+        assert!(!same_file(&p, &[]));
+        let other = dir.path().join("other.ocwpkg");
+        std::fs::write(&other, graph_package("Other")).unwrap();
+        assert!(!same_file(&other, &change.content_sha256));
+        // The new free ride runs on the very same network.
+        let Course::FreeRide { net, .. } = &course else {
+            panic!("a free ride");
+        };
+        let Course::FreeRide { net: again, .. } = free_ride_on(net.clone(), 1).unwrap() else {
+            panic!("a free ride");
+        };
+        assert!(Arc::ptr_eq(net, &again));
     }
 }

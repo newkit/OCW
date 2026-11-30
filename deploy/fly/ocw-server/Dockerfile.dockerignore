@@ -18,5 +18,7 @@
 # give the server no shapes.
 !artwork/3dmodels
 !deploy/fly/ocw-server/start.sh
+# The build settings: jemalloc's built-in options (spec 11.5 *Memory*).
+!.cargo/config.toml
 **/target
 **/node_modules

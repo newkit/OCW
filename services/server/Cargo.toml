@@ -71,6 +71,12 @@ dirs.workspace = true
 # §7.1.1 *Network*, §7.1.7 Q4; `portmap`): the blocking API only.
 igd-next.workspace = true
 
+# The binary's allocator on Linux (spec 11.5 *Memory*): returns the memory
+# a world load frees to the OS (glibc's malloc kept it: the 1 GB Fly
+# machine ran out of memory at a world switch).
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator.workspace = true
+
 # The voice server's job object: it ends with the host, also on a crash
 # (spec §7.1.1 *Lifecycle*; MIT OR Apache-2.0).
 [target.'cfg(windows)'.dependencies]

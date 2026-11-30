@@ -14,3 +14,13 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # scripts/build-web.sh adds the flag to it then.
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128"]
+
+# The game server's allocator (jemalloc on Linux, spec 11.5 *Memory*): no
+# transparent huge pages for its memory. Where the kernel backs memory with
+# 2 MB pages by default (`transparent_hugepage=always`, as on marge), it
+# gathered the server's sparse, mostly freed pages into huge pages, which
+# stay resident whole: RSS rose from ~90 to ~320 MB in half an hour while
+# jemalloc held 118 MB. Built into jemalloc (`--with-malloc-conf`), so
+# every build and the Fly image have it; `_RJEM_MALLOC_CONF` adds to it.
+[env]
+JEMALLOC_SYS_WITH_MALLOC_CONF = "thp:never"
