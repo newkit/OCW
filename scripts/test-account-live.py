@@ -168,10 +168,10 @@ def browser_check(issuer, page, out, check):
         while time.time() < end:
             cdp.pump(0.3)
             m = menu()
-            labels = [r.get("label") for r in m.get("rows", [])]
+            labels = list(m.get("items", []))
             if m.get("title") == "Account" and "Sign in with Strava" not in labels:
                 break
-        labels = [r.get("label") for r in m.get("rows", [])]
+        labels = list(m.get("items", []))
         lines.append("account page: %s %s" % (m.get("status"), labels))
         check("Settings -> Account offers Google", m.get("title") == "Account" and "Sign in with Google" in labels,
               labels)
