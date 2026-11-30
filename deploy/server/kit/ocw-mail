@@ -1,20 +1,23 @@
 #!/bin/sh
-# Outgoing mail on the OCW deploy server (spec 9.2 Q2, 11.6; installed by
-# deploy/server/mail-setup.sh with machines.toml mail = "send"): checks of
-# the send-only Postfix and its DKIM signing. Run as root (sudo) by
-# scripts/deploy-server.sh mail-test.
+# Outgoing mail on the OCW deploy server (spec 9.2 H4, 11.6; installed by
+# deploy/server/mail-setup.sh with machines.toml mail = "send" or "relay"):
+# checks of the send-only Postfix and its DKIM signing or relay. Run as root
+# (sudo) by scripts/deploy-server.sh mail-test.
 #
 #   ocw-mail status            postfix / opendkim running, what listens, the queue
-#   ocw-mail selftest          no mail leaves the machine: `postfix check`,
-#                              `opendkim-testkey` (the key in public DNS matches
-#                              the private key here), and a mail to
-#                              root@localhost whose DKIM-Signature is checked
+#   ocw-mail selftest          no mail leaves the machine: `postfix check`;
+#                              send: `opendkim-testkey` (the key in public DNS
+#                              matches the private key here), and a mail to
+#                              root@localhost whose DKIM-Signature is checked;
+#                              relay: the relay settings, the login file (root
+#                              0600, an entry for the relay – never shown) and
+#                              the sender rewriting
 #   ocw-mail send ADDR         one test mail from OCW_MAIL_FROM to ADDR (a real
 #                              delivery: only to an address the user gave),
 #                              then Postfix's log lines for it
 #
-# Nothing secret is printed (never the private key; addresses in the log
-# lines are masked).
+# Nothing secret is printed (never the private key or the relay's login;
+# addresses in the log lines are masked).
 set -eu
 # shellcheck disable=SC1091
 . /etc/ocw/mail.env
@@ -22,6 +25,7 @@ cmd=${1:-}
 domain=$OCW_MAIL_DOMAIN
 sel=$OCW_DKIM_SELECTOR
 from=$OCW_MAIL_FROM
+mode=${OCW_MAIL:-send}
 key=/etc/opendkim/keys/$domain/$sel.private
 
 need_root() { [ "$(id -u)" = 0 ] || { echo "ocw-mail $cmd: run as root (sudo)" >&2; exit 1; }; }
@@ -44,12 +48,37 @@ case "$cmd" in
     for u in postfix opendkim; do printf '%s: %s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null || true)"; done
     printf 'listening: %s\n' "$(ss -ltnH '( sport = :25 or sport = :8891 )' | awk '{print $4}' | mask | tr '\n' ' ')"
     printf 'queue: %s\n' "$(postqueue -p 2>/dev/null | tail -n 1)"
-    if [ -s "/etc/ocw/mail/dkim-$sel.txt" ]; then echo "DKIM: selector $sel, public record in /etc/ocw/mail/dkim-$sel.txt"
+    if [ "$mode" = relay ]; then echo "mode: relay (through ${OCW_MAIL_RELAY:-?} as $from; DKIM by the relay, our milter off)"
+    elif [ -s "/etc/ocw/mail/dkim-$sel.txt" ]; then echo "DKIM: selector $sel, public record in /etc/ocw/mail/dkim-$sel.txt"
     else echo "DKIM: no key yet (mail-setup)"; fi ;;
   selftest)
     need_root
     rc=0
     if postfix check; then echo "postfix check: ok"; else echo "postfix check: FAILED"; rc=1; fi
+    if [ "$mode" = relay ]; then
+      # The relay's settings as mail-setup made them (values that are not secret).
+      for kv in "relayhost=$OCW_MAIL_RELAY" smtp_sasl_auth_enable=yes smtp_sasl_security_options=noanonymous \
+                "smtpd_milters=" "non_smtpd_milters=" inet_interfaces=loopback-only; do
+        n=${kv%%=*}; want=${kv#*=}
+        if [ "$(postconf -h "$n" 2>/dev/null)" = "$want" ]; then echo "postfix $n: ok"
+        else echo "postfix $n: not as mail-setup set it"; rc=1; fi
+      done
+      case "$(postconf -h smtp_tls_security_level)" in
+        secure) echo "postfix TLS to the relay: required, certificate verified" ;;
+        encrypt) echo "postfix TLS to the relay: required (certificate not verified: relay_tls_verify = false)" ;;
+        *) echo "postfix TLS to the relay: NOT required"; rc=1 ;;
+      esac
+      # The login file: root's only, with an entry for the relay (not shown).
+      s=/etc/postfix/sasl_passwd
+      if [ "$(stat -c '%U:0%a' "$s" 2>/dev/null)" = "root:0600" ] && [ "$(stat -c '%U:0%a' "$s.db" 2>/dev/null)" = "root:0600" ] \
+         && postmap -q "$OCW_MAIL_RELAY" "hash:$s" >/dev/null 2>&1; then echo "relay login: present (root 0600; not shown)"
+      else echo "relay login: missing or not root 0600 (mail-setup)"; rc=1; fi
+      # Every sender becomes OCW_MAIL_FROM.
+      got=$(postmap -q "someone@localhost" "regexp:/etc/postfix/ocw-sender-canonical" 2>/dev/null || true)
+      if [ "$got" = "$from" ]; then echo "sender rewriting: every sender becomes $from"
+      else echo "sender rewriting: not set (mail-setup)"; rc=1; fi
+      exit "$rc"
+    fi
     # The key published in DNS against the private key here ("key OK");
     # "key not secure" only means the zone has no DNSSEC.
     t=$(opendkim-testkey -d "$domain" -s "$sel" -k "$key" -vvv 2>&1 || true)

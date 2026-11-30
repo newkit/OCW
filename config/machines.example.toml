@@ -215,18 +215,42 @@ server_args = "--bots 10 --echo-bot"
 # The build machine that builds the server binary (scripts/deploy-server.sh
 # build). Default "marge".
 build_machine = "marge"
-# Outgoing mail (spec 9.2 Q2): "off" or "send" – a send-only Postfix on the
-# loopback interface with DKIM signing (OpenDKIM), set up by
-# `scripts/deploy-server.sh mail-setup MACHINE`; nothing receives mail.
-# Default "off".
-# mail = "send"
-# The domain mail is sent from (envelope sender, From, HELO, DKIM d=; mail
-# goes out as noreply@ it). Default: game_domain.
+# Outgoing mail (spec 9.2 H4): "off", "relay" or "send" – a send-only Postfix
+# on the loopback interface, set up by `scripts/deploy-server.sh mail-setup
+# MACHINE`; nothing receives mail. "relay": every mail goes through an
+# authenticated SMTP relay (the From domain's own mail service, which signs
+# it; for a server without a dedicated address and reverse DNS). "send":
+# delivered by the server itself with DKIM signing (OpenDKIM; needs a
+# dedicated IPv4 whose PTR is the mail domain). Default "off".
+# mail = "relay"
+# The domain of Postfix's host name and HELO; with "send" also the sender
+# domain (envelope, From, DKIM d=; mail goes out as noreply@ it).
+# Default: game_domain.
 # mail_domain = "play.example.org"
-# The DKIM selector: the key's DNS name is SELECTOR._domainkey.MAIL_DOMAIN.
+# The sender address (envelope and header From; every sender is rewritten
+# to it with "relay" – relays usually accept only their mailbox's own
+# address). Default: noreply@MAIL_DOMAIN.
+# mail_from = "noreply@example.org"
+# The relay ("relay" only): the SMTP host of the From domain's mail service
+# (submission). Required. A host name.
+# relay_host = "smtp.example.org"
+# Its port: 587 (submission with STARTTLS) or 465 (implicit TLS). Default 587.
+# relay_port = 587
+# How TLS starts: "starttls" (587) or "tls" (implicit TLS, 465). TLS is
+# always required. Default: "tls" when relay_port is 465, else "starttls".
+# relay_tls = "starttls"
+# Check the relay's certificate against relay_host (Postfix `secure`, so
+# the password never goes to an impostor); false: encrypted but not
+# verified (`encrypt`), only for a relay whose certificate names another
+# host. Default true.
+# relay_tls_verify = true
+# The relay's login (usually the mailbox address, like mail_from). Required.
+# Its password is a secret: config/secrets.toml [mail_relay] password.
+# relay_user = "noreply@example.org"
+# The DKIM selector ("send"): the key's DNS name is SELECTOR._domainkey.MAIL_DOMAIN.
 # A DNS label (a-z, 0-9, -); a new one makes a new key. Default "ocw2026".
 # dkim_selector = "ocw2026"
-# The DNS zone at netcup that holds mail_domain's records (`mail-dns`
+# The DNS zone at netcup that holds mail_domain's records ("send"; `mail-dns`
 # writes SPF, DKIM and DMARC there through the API with the keys of
 # config/secrets.toml [netcup]). Default: mail_domain's last two labels.
 # dns_zone = "example.org"

@@ -1,19 +1,26 @@
 #!/bin/sh
-# Outgoing mail on the OCW deploy server (spec 9.2 Q2, 11.6;
+# Outgoing mail on the OCW deploy server (spec 9.2 H4, 11.6;
 # deploy/server/README.md *Outgoing mail*): a send-only Postfix on the
-# loopback interface with DKIM signing by OpenDKIM. Idempotent like
-# bootstrap.sh: every step checks first and changes only what differs.
+# loopback interface – mail = "send": delivering itself with DKIM signing by
+# OpenDKIM; mail = "relay": through the From domain's own mail service
+# (SASL login, TLS required, sender rewritten, no DKIM milter here: the
+# relay signs). Idempotent like bootstrap.sh: every step checks first and
+# changes only what differs.
 #
 #   mail-setup.sh plan  KIT    what apply would do (no change; runs without root)
 #   mail-setup.sh apply KIT    do it (as root)
 #
 # scripts/deploy-server.sh mail-setup MACHINE copies KIT (this script,
 # mail.env, postconf.list, files/ and files.list, rendered on the
-# coordinator from machines.toml, mail = "send") to the machine, runs
-# `plan`, asks, then runs `apply` with sudo.
+# coordinator from machines.toml) to the machine, runs `plan`, asks, then –
+# relay: after putting the login into KIT/sasl_passwd (0600) – runs `apply`
+# with sudo.
 #
-# KIT/mail.env: OCW_MAIL_DOMAIN (the sender domain and Postfix's host name),
-# OCW_DKIM_SELECTOR, OCW_MAIL_FROM (the default sender, e.g. noreply@DOMAIN).
+# KIT/mail.env: OCW_MAIL (send | relay), OCW_MAIL_DOMAIN (Postfix's host
+# name), OCW_DKIM_SELECTOR, OCW_MAIL_FROM (the sender), OCW_MAIL_RELAY
+# ([host]:port, relay only). KIT/sasl_passwd (apply, relay only; secret):
+# installed as /etc/postfix/sasl_passwd (root 0600, postmap'd), then deleted
+# from the kit – never printed, never compared in `plan` (no root there).
 #
 # What it never does: listen on anything but the loopback interface, relay
 # for others, receive mail from outside, copy the DKIM private key off the
@@ -29,6 +36,7 @@ kit=$(cd "$kit" && pwd)
 . "$kit/mail.env"
 domain=$OCW_MAIL_DOMAIN
 sel=$OCW_DKIM_SELECTOR
+mail=${OCW_MAIL:-send}
 plan=0
 [ "$mode" = plan ] && plan=1
 case "$mode" in plan|apply) ;; *) echo "unknown mode $mode" >&2; exit 2 ;; esac
@@ -44,7 +52,9 @@ run() { if [ "$plan" = 0 ]; then "$@"; fi; }
 # --- 1. Packages ----------------------------------------------------------
 # Postfix's debconf answers first, so the install asks nothing and starts
 # it on the loopback interface only ("Local only"); step 4 sets the rest.
-pkgs="postfix opendkim opendkim-tools ca-certificates openssl"
+# relay: libsasl2-modules has the client's PLAIN / LOGIN mechanisms.
+if [ "$mail" = relay ]; then pkgs="postfix libsasl2-modules ca-certificates"
+else pkgs="postfix opendkim opendkim-tools ca-certificates openssl"; fi
 missing=""
 for p in $pkgs; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing="$missing $p"
@@ -80,11 +90,32 @@ while read -r path fmode owner group; do
   fi
   case "$path" in
     /etc/opendkim.conf) changed_dkim=1 ;;
-    /etc/mailname) changed_postfix=1 ;;
+    /etc/mailname|/etc/postfix/*) changed_postfix=1 ;;
   esac
 done <"$kit/files.list"
 
-# --- 3. The DKIM key (made here, never copied off) -------------------------
+# --- 3. The DKIM key (made here, never copied off) – send only ------------
+# relay: the relay's login instead (secret: compared and installed as root,
+# never printed).
+if [ "$mail" = relay ]; then
+  sasl=/etc/postfix/sasl_passwd
+  if [ "$plan" = 1 ]; then
+    if [ -e "$sasl.db" ]; then say "[check] the relay login in $sasl (root 0600; compared when applied, never shown)"
+    else todo "the relay login for $OCW_MAIL_RELAY into $sasl (root 0600, postmap; never shown)"; fi
+  else
+    [ -s "$kit/sasl_passwd" ] || { echo "mail-setup: the relay login is missing in the kit (run it through scripts/deploy-server.sh mail-setup)" >&2; exit 1; }
+    if [ -s "$sasl" ] && cmp -s "$kit/sasl_passwd" "$sasl" && [ -s "$sasl.db" ] \
+       && [ "$(stat -c '%U:0%a' "$sasl")" = "root:0600" ] && [ "$(stat -c '%U:0%a' "$sasl.db")" = "root:0600" ]; then
+      ok "the relay login in $sasl (root 0600)"
+    else
+      (umask 077; install -o root -g root -m 0600 "$kit/sasl_passwd" "$sasl" && postmap "hash:$sasl")
+      chown root:root "$sasl.db"; chmod 0600 "$sasl.db"
+      say "[done] the relay login for $OCW_MAIL_RELAY into $sasl (root 0600, postmap)"
+      changed_postfix=1
+    fi
+    rm -f "$kit/sasl_passwd"
+  fi
+else
 keydir=/etc/opendkim/keys/$domain
 key=$keydir/$sel.private
 pub=/etc/ocw/mail/dkim-$sel.txt
@@ -109,6 +140,7 @@ else
     chmod 0644 "$pub.tmp"; mv "$pub.tmp" "$pub"
     changed_dkim=1
   fi
+fi
 fi
 
 # --- 4. Postfix: send only, loopback only ----------------------------------
@@ -137,7 +169,24 @@ if [ -r /etc/aliases ] && grep -q "^$user:" /etc/aliases; then ok "alias $user -
 fi
 
 # --- 5. Services -----------------------------------------------------------
-if [ "$plan" = 0 ]; then
+if [ "$plan" = 0 ] && [ "$mail" = relay ]; then
+  postfix check
+  systemctl enable --quiet postfix
+  # Our DKIM milter is off with the relay (Postfix no longer calls it); a
+  # running OpenDKIM from mail = "send" is stopped, its key kept for later.
+  if systemctl is-enabled --quiet opendkim 2>/dev/null || systemctl is-active --quiet opendkim 2>/dev/null; then
+    systemctl disable --now --quiet opendkim; say "[done] opendkim stopped and disabled (the relay signs; key kept)"
+  fi
+  if [ "$changed_postfix" = 1 ] || ! systemctl is-active --quiet postfix; then
+    systemctl restart postfix; say "[done] postfix (re)started"
+  else ok "postfix running"; fi
+  sleep 1
+  bad=$(ss -ltnH 'sport = :25' | awk '{print $4}' | grep -vE '^(127\.0\.0\.1|\[::1\]|::1):25$' || true)
+  if [ -n "$bad" ]; then echo "mail-setup: something listens on 25 beyond loopback – stopping postfix" >&2
+    systemctl stop postfix; exit 1; fi
+  ss -ltnH 'sport = :25' | grep -q . || { echo "mail-setup: postfix does not listen on 127.0.0.1:25" >&2; exit 1; }
+  ok "listening on loopback only (SMTP 25); mail goes out through the relay $OCW_MAIL_RELAY"
+elif [ "$plan" = 0 ]; then
   postfix check
   systemctl enable --quiet opendkim postfix
   if [ "$changed_dkim" = 1 ] || ! systemctl is-active --quiet opendkim; then
@@ -155,6 +204,8 @@ if [ "$plan" = 0 ]; then
   ss -ltnH 'sport = :25' | grep -q . || { echo "mail-setup: postfix does not listen on 127.0.0.1:25" >&2; exit 1; }
   ss -ltnH 'sport = :8891' | grep -q . || { echo "mail-setup: opendkim does not listen on 127.0.0.1:8891" >&2; exit 1; }
   ok "listening on loopback only (SMTP 25, DKIM milter 8891)"
+elif [ "$mail" = relay ]; then
+  say "[plan] then: postfix check, opendkim stopped and disabled if it runs (the relay signs), postfix enabled and (re)started, a check that 25 listens on loopback only"
 else
   say "[plan] then: postfix check, opendkim and postfix enabled and (re)started, a check that 25 and 8891 listen on loopback only"
 fi
