@@ -2,7 +2,8 @@
 //! sign-in, the sign-up, the mailed links' pages and the new password (9.2
 //! H5), the device-code entry and confirmation (RFC 8628 §3.3), and the
 //! messages after a sign-in. Plain HTML, no scripts; every form carries a
-//! CSRF token (a `SameSite=Strict` cookie against the field), the e-mail
+//! CSRF token (a `SameSite=Strict` cookie against the field; a mailed
+//! link's page, opened from a webmail, a field bound to the link), the e-mail
 //! forms also a signed time and a hidden honeypot field; every value is
 //! escaped, the pages are never cached or framed (see `routes`).
 

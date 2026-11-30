@@ -16,8 +16,13 @@
 #   signup-errors the form again with what is wrong
 #   sent          "We sent a link to …"
 #   confirm       the mailed link: the button
+#   confirm-click the link clicked in a "webmail" on another site and the
+#                 button pressed at once, in real Chromium (Playwright,
+#                 scripts/test-email-click.py): -page / -done ("Your
+#                 account is ready"; the bug of 2026-11-30)
 #   reset         "Forgot your password?"
 #   reset-new     the mailed reset link: the new password
+#   reset-click   the reset link likewise, a new password saved
 #   device        the kiosk's code page with the e-mail form
 #
 # Made-up names only (Ada Rider, ada.rider@example.org). Run it on marge.
@@ -84,16 +89,20 @@ wait_mail 1
 confirm=$(last_link "$issuer/confirm?token=")
 fetch "$confirm" > "$work/confirm.html"
 shot confirm "$work/confirm.html"
-send "$issuer/confirm" --data-urlencode "csrf=$(field "$work/confirm.html" csrf)" \
-  --data-urlencode "token=$(field "$work/confirm.html" token)" > "$work/ready.html"
-shot ready "$work/ready.html"
+# The link from a webmail (another site), the button pressed at once, in
+# real Chromium: what the curl walk above cannot show (the browser's own
+# Origin, cookies and Sec-Fetch-Site).
+python3 scripts/test-email-click.py "$confirm" "Your account is ready" "$out/confirm-click"
 fetch "$issuer/reset" > "$work/reset.html"
 shot reset "$work/reset.html"
 send "$issuer/reset" --data-urlencode "csrf=$(field "$work/reset.html" csrf)" \
   --data-urlencode "t=$(field "$work/reset.html" t)" --data-urlencode "email=ada.rider@example.org" > "$work/reset-sent.html"
 wait_mail 2
-fetch "$(last_link "$issuer/reset/new?token=")" > "$work/reset-new.html"
+reset_link=$(last_link "$issuer/reset/new?token=")
+fetch "$reset_link" > "$work/reset-new.html"
 shot reset-new "$work/reset-new.html"
+python3 scripts/test-email-click.py "$reset_link" "Your password is changed" "$out/reset-click" \
+  --password "copper saddle meadow"
 uri=$(curl -s -d client_id=ocw-kiosk -d scope=openid "$issuer/device_authorization" |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["verification_uri_complete"])')
 fetch "$uri" > "$work/device.html"

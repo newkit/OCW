@@ -814,8 +814,26 @@ impl DevBackend {
 #[derive(Default)]
 pub struct TestBrowser {
     cookies: Mutex<HashMap<String, String>>,
+    /// The `Referrer-Policy` of the page last shown.
+    referrer_policy: Mutex<Option<String>>,
     /// Every URL visited, in order.
     pub visited: Mutex<Vec<String>>,
+}
+
+/// How a request of [`TestBrowser`] comes about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nav {
+    /// Typed, a bookmark, or opened by an app.
+    Direct,
+    /// A link on another site (a webmail).
+    CrossSite,
+    /// A form on the page last shown.
+    Form,
+}
+
+fn origin_of(url: &str) -> &str {
+    let after = url.find("://").map_or(0, |i| i + 3);
+    url[after..].find('/').map_or(url, |i| &url[..after + i])
 }
 
 /// A page the browser ended on.
@@ -885,12 +903,18 @@ impl TestBrowser {
         }
     }
 
+    /// One request like a browser sends it. `how` decides what a real
+    /// browser adds: the cookies (`SameSite=Strict` ones are not sent on a
+    /// navigation from another site), `Sec-Fetch-Site` and, for a form, the
+    /// `Origin` – `null` when the page that holds the form was served with
+    /// `Referrer-Policy: no-referrer` (Fetch, "append a request `Origin`
+    /// header"; Chromium and Firefox do this).
     fn send(
         &self,
         method: &str,
         url: &str,
         form: Option<&str>,
-        origin: Option<&str>,
+        how: Nav,
     ) -> Result<(u16, Option<String>, String), String> {
         self.visited
             .lock()
@@ -898,11 +922,29 @@ impl TestBrowser {
             .push(url.to_owned());
         let mut b = http::Request::builder().method(method).uri(url);
         let cookies = self.cookie_header();
-        if !cookies.is_empty() {
+        if !cookies.is_empty() && how != Nav::CrossSite {
             b = b.header(header::COOKIE, cookies);
         }
-        if let Some(o) = origin {
-            b = b.header(header::ORIGIN, o);
+        b = b.header(
+            "sec-fetch-site",
+            match how {
+                Nav::Direct => "none",
+                Nav::CrossSite => "cross-site",
+                Nav::Form => "same-origin",
+            },
+        );
+        if how == Nav::Form {
+            let policy = self
+                .referrer_policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let origin = if policy.as_deref() == Some("no-referrer") {
+                "null".to_owned()
+            } else {
+                origin_of(url).to_owned()
+            };
+            b = b.header(header::ORIGIN, origin);
         }
         let body = form.unwrap_or_default().as_bytes().to_vec();
         if form.is_some() {
@@ -912,6 +954,15 @@ impl TestBrowser {
         let resp = Self::agent().run(req).map_err(|e| format!("{url}: {e}"))?;
         let (parts, mut body) = resp.into_parts();
         self.keep_cookies(&parts.headers);
+        // The page now shown decides the Origin of its forms.
+        *self
+            .referrer_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = parts
+            .headers
+            .get(header::REFERRER_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_ascii_lowercase());
         let location = parts
             .headers
             .get(header::LOCATION)
@@ -921,17 +972,21 @@ impl TestBrowser {
         Ok((parts.status.as_u16(), location, text))
     }
 
+    /// Follows redirects; a redirect after a form or a link from another
+    /// site stays a navigation of that kind.
     fn follow(
         &self,
         mut status: u16,
         mut location: Option<String>,
         mut url: String,
         mut body: String,
+        how: Nav,
     ) -> Result<Page, String> {
+        let how = if how == Nav::Form { Nav::Direct } else { how };
         for _ in 0..20 {
             match (status, location.take()) {
                 (301..=303 | 307 | 308, Some(next)) => {
-                    let (s, l, b) = self.send("GET", &next, None, None)?;
+                    let (s, l, b) = self.send("GET", &next, None, how)?;
                     (status, location, body, url) = (s, l, b, next);
                 }
                 _ => return Ok(Page { url, status, body }),
@@ -945,7 +1000,7 @@ impl TestBrowser {
     pub fn open_until(&self, url: &str, stop: &str) -> Result<String, String> {
         let mut next = url.to_owned();
         for _ in 0..20 {
-            let (status, location, body) = self.send("GET", &next, None, None)?;
+            let (status, location, body) = self.send("GET", &next, None, Nav::Direct)?;
             match location {
                 Some(l) if (300..400).contains(&status) => {
                     if l.starts_with(stop) {
@@ -964,25 +1019,38 @@ impl TestBrowser {
         Err("too many redirects".into())
     }
 
-    /// Opens `url` and follows the redirects.
+    /// Opens `url` (typed, or from an app) and follows the redirects.
     pub fn open(&self, url: &str) -> Result<Page, String> {
-        let (s, l, b) = self.send("GET", url, None, None)?;
-        self.follow(s, l, url.to_owned(), b)
+        let (s, l, b) = self.send("GET", url, None, Nav::Direct)?;
+        self.follow(s, l, url.to_owned(), b, Nav::Direct)
     }
 
-    /// Submits a form like the page would (with the page's origin).
+    /// Opens `url` from a link on another site – a mailed link clicked in
+    /// a webmail: a cross-site top-level navigation, so the browser sends
+    /// none of our `SameSite=Strict` cookies.
+    pub fn open_from_other_site(&self, url: &str) -> Result<Page, String> {
+        let (s, l, b) = self.send("GET", url, None, Nav::CrossSite)?;
+        self.follow(s, l, url.to_owned(), b, Nav::CrossSite)
+    }
+
+    /// Forgets every cookie (expired, or another browser).
+    pub fn clear_cookies(&self) {
+        self.cookies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    /// Submits a form of the page last shown, like the browser would (its
+    /// `Origin` as that page's referrer policy makes it).
     pub fn submit(&self, url: &str, pairs: &[(&str, &str)]) -> Result<Page, String> {
-        let origin_end = url.find("://").map_or(0, |i| i + 3);
-        let host_end = url[origin_end..]
-            .find('/')
-            .map_or(url.len(), |i| origin_end + i);
         let (s, l, b) = self.send(
             "POST",
             url,
             Some(&ocw_auth::client::form(pairs)),
-            Some(&url[..host_end]),
+            Nav::Form,
         )?;
-        self.follow(s, l, url.to_owned(), b)
+        self.follow(s, l, url.to_owned(), b, Nav::Form)
     }
 
     /// Submits a form and follows the redirects until one goes to a URL
@@ -994,10 +1062,6 @@ impl TestBrowser {
         pairs: &[(&str, &str)],
         stop: &str,
     ) -> Result<String, Page> {
-        let origin_end = url.find("://").map_or(0, |i| i + 3);
-        let host_end = url[origin_end..]
-            .find('/')
-            .map_or(url.len(), |i| origin_end + i);
         let fail = |e: String| Page {
             url: url.to_owned(),
             status: 0,
@@ -1008,7 +1072,7 @@ impl TestBrowser {
                 "POST",
                 url,
                 Some(&ocw_auth::client::form(pairs)),
-                Some(&url[..host_end]),
+                Nav::Form,
             )
             .map_err(fail)?;
         let mut at = url.to_owned();
@@ -1018,7 +1082,8 @@ impl TestBrowser {
                     if l.starts_with(stop) {
                         return Ok(l);
                     }
-                    (status, location, body) = self.send("GET", &l, None, None).map_err(fail)?;
+                    (status, location, body) =
+                        self.send("GET", &l, None, Nav::Direct).map_err(fail)?;
                     at = l;
                 }
                 _ => break,

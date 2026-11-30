@@ -1,9 +1,11 @@
 //! The HTTP side (axum): routes onto [`AuthService`].
 //!
 //! Security on the wire (RFC 9700, RFC 8252, RFC 8628 §5): every answer
-//! with a token is `no-store`; pages are never framed, cached or sent with
-//! a referrer; the device confirmation checks a CSRF token (a `SameSite=
-//! Strict` cookie against the form field) and the `Origin`; the token,
+//! with a token is `no-store`; pages are never framed or cached and send
+//! a referrer only to themselves (`same-origin`); every form checks a CSRF
+//! token (a `SameSite=Strict` cookie against the form field; a mailed
+//! link's page a field bound to the link) and that the browser sent it
+//! from our page (`Origin`, `Sec-Fetch-Site`); the token,
 //! device and sign-in endpoints are rate-limited per client address;
 //! repeated OAuth parameters are refused; nothing logs a query string, a
 //! code or a token.
@@ -199,9 +201,13 @@ fn html(status: StatusCode, body: String) -> Response {
     );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    // `same-origin`, not `no-referrer`: no other site sees our URLs (a
+    // mailed link's token), and the browser still sends our `Origin` with
+    // the pages' forms – under `no-referrer` it sends `Origin: null`, and
+    // every form was refused as "expired" (the live bug of 2026-11-30).
     h.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("same-origin"),
     );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -546,18 +552,54 @@ async fn device_confirm(
     }
 }
 
-/// The form's token must be the cookie's (`SameSite=Strict`) and a
-/// browser's `Origin` ours.
+/// A form sent from one of our pages, as the browser tells: its `Origin`
+/// is ours – or `null` together with `Sec-Fetch-Site: same-origin` (a
+/// page served with `Referrer-Policy: no-referrer` gets `Origin: null` on
+/// its forms; ours were until 2026-11-30, and a tab may still hold one) –
+/// and its `Sec-Fetch-Site`, when sent, `same-origin`. A client that is no
+/// browser sends neither and passes (it carries nobody's cookies).
+fn same_origin(svc: &AuthService, headers: &HeaderMap) -> bool {
+    let get = |h: &str| headers.get(h).and_then(|v| v.to_str().ok());
+    let site = get("sec-fetch-site");
+    if site.is_some_and(|s| s != "same-origin") {
+        return false;
+    }
+    match get(header::ORIGIN.as_str()) {
+        None => true,
+        Some("null") => site == Some("same-origin"),
+        Some(o) => o == origin_of(svc.issuer()),
+    }
+}
+
+/// The form's token must be the cookie's (`SameSite=Strict`) and the
+/// request [`same_origin`].
 fn csrf_ok(svc: &AuthService, headers: &HeaderMap, cookie_name: &str, field: Option<&str>) -> bool {
-    let origin_ok = headers
-        .get(header::ORIGIN)
-        .and_then(|o| o.to_str().ok())
-        .is_none_or(|o| o == origin_of(svc.issuer()));
-    let token_ok = match (cookie(headers, cookie_name), field) {
-        (Some(c), Some(f)) => !c.is_empty() && ocw_auth::constant_time_eq(&c, f),
-        _ => false,
-    };
-    origin_ok && token_ok
+    if !same_origin(svc, headers) {
+        tracing::info!("a form from another site (Origin / Sec-Fetch-Site): refused");
+        return false;
+    }
+    match (cookie(headers, cookie_name), field) {
+        (Some(c), Some(f)) if !c.is_empty() && ocw_auth::constant_time_eq(&c, f) => true,
+        (None, _) => {
+            tracing::info!("a form without its CSRF cookie: refused");
+            false
+        }
+        _ => {
+            tracing::info!("a form whose CSRF field is not its cookie's: refused");
+            false
+        }
+    }
+}
+
+/// The button of a mailed link's page (the confirmation, the new
+/// password): sent from our page ([`same_origin`]) with the field bound to
+/// the link ([`AuthService::link_form_token`]) – no cookie, no form time.
+fn link_form_ok(svc: &AuthService, headers: &HeaderMap, token: &str, field: Option<&str>) -> bool {
+    if !same_origin(svc, headers) {
+        tracing::info!("a mailed link's form from another site: refused");
+        return false;
+    }
+    field.is_some_and(|f| svc.link_form_ok(token, f))
 }
 
 // ---- e-mail accounts (spec 9.2 H5) --------------------------------------
@@ -880,29 +922,45 @@ fn link_expired() -> Response {
     )
 }
 
+/// A mailed link's page whose form does not match: another site's form,
+/// or a page shown before the service restarted.
+fn link_page_stale() -> Response {
+    html(
+        StatusCode::FORBIDDEN,
+        pages::message(
+            "Open the link again",
+            "This page could not be checked. Open the link in the mail again and press the button.",
+        ),
+    )
+}
+
+fn confirm_link_valid(svc: &AuthService, token: &str) -> bool {
+    svc.link_valid(token, Purpose::Confirm) || svc.link_valid(token, Purpose::Link)
+}
+
 /// `GET /confirm?token=…`: the button that confirms (opening the link uses
-/// nothing).
-async fn confirm_page(State(svc): Svc, headers: HeaderMap, Query(q): Query<Pairs>) -> Response {
+/// nothing). Opened from a webmail – another site – so its form carries
+/// no cookie and no form time, only a field bound to the link.
+async fn confirm_page(State(svc): Svc, Query(q): Query<Pairs>) -> Response {
     let token = field(&q, "token");
-    let valid = svc.link_valid(&token, Purpose::Confirm) || svc.link_valid(&token, Purpose::Link);
-    if !valid {
+    if !confirm_link_valid(&svc, &token) {
         return link_expired();
     }
-    let csrf = form_csrf(&svc, &headers);
-    with_csrf(
-        &svc,
-        &csrf,
-        html(StatusCode::OK, pages::confirm(svc.issuer(), &token, &csrf)),
-    )
+    let csrf = svc.link_form_token(&token);
+    html(StatusCode::OK, pages::confirm(svc.issuer(), &token, &csrf))
 }
 
 /// `POST /confirm`: the account made (or the address added).
 async fn confirm(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -> Response {
-    let fv = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    if !csrf_ok(&svc, &headers, form_cookie_name(&svc), fv("csrf")) {
-        return expired_form();
-    }
+    // A used, unknown or old link says so, whatever the form.
     let token = field(&form, "token");
+    if !confirm_link_valid(&svc, &token) {
+        return link_expired();
+    }
+    let fv = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    if !link_form_ok(&svc, &headers, &token, fv("csrf")) {
+        return link_page_stale();
+    }
     let s = svc.clone();
     match blocking(move || s.confirm(&token)).await {
         Some(Confirmed::Done(c)) => callback_response(c),
@@ -993,20 +1051,17 @@ async fn reset(
     }
 }
 
-/// `GET /reset/new?token=…`: the new password's form.
-async fn reset_new_page(State(svc): Svc, headers: HeaderMap, Query(q): Query<Pairs>) -> Response {
+/// `GET /reset/new?token=…`: the new password's form (opened from a
+/// webmail like the confirmation: its field is bound to the link).
+async fn reset_new_page(State(svc): Svc, Query(q): Query<Pairs>) -> Response {
     let token = field(&q, "token");
     if !svc.link_valid(&token, Purpose::Reset) {
         return link_expired();
     }
-    let csrf = form_csrf(&svc, &headers);
-    with_csrf(
-        &svc,
-        &csrf,
-        html(
-            StatusCode::OK,
-            pages::reset_new(svc.issuer(), &token, &csrf, None),
-        ),
+    let csrf = svc.link_form_token(&token);
+    html(
+        StatusCode::OK,
+        pages::reset_new(svc.issuer(), &token, &csrf, None),
     )
 }
 
@@ -1017,9 +1072,13 @@ async fn reset_new(
     headers: HeaderMap,
     Form(form): Form<Pairs>,
 ) -> Response {
+    let token = field(&form, "token");
+    if !svc.link_valid(&token, Purpose::Reset) {
+        return link_expired();
+    }
     let fv = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    if !csrf_ok(&svc, &headers, form_cookie_name(&svc), fv("csrf")) {
-        return expired_form();
+    if !link_form_ok(&svc, &headers, &token, fv("csrf")) {
+        return link_page_stale();
     }
     if !svc.windows.allow(
         &format!("reset-new:{}", client_ip(&svc, peer, &headers)),
@@ -1028,7 +1087,7 @@ async fn reset_new(
     ) {
         return slow_down();
     }
-    let (token, password) = (field(&form, "token"), field(&form, "password"));
+    let password = field(&form, "password");
     let s = svc.clone();
     let t = token.clone();
     match blocking(move || s.reset_finish(&t, &password)).await {
@@ -1039,17 +1098,15 @@ async fn reset_new(
                 "Every app and browser was signed out. Sign in again with your new password.",
             ),
         ),
-        Some(ResetDone::Weak(e)) => {
-            let csrf = form_csrf(&svc, &headers);
-            with_csrf(
-                &svc,
-                &csrf,
-                html(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    pages::reset_new(svc.issuer(), &token, &csrf, Some(&e)),
-                ),
-            )
-        }
+        Some(ResetDone::Weak(e)) => html(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            pages::reset_new(
+                svc.issuer(),
+                &token,
+                &svc.link_form_token(&token),
+                Some(&e),
+            ),
+        ),
         Some(ResetDone::Invalid) => link_expired(),
         None => internal(),
     }
@@ -1235,5 +1292,34 @@ mod tests {
         );
         assert_eq!(cookie(&h, "ocw_device_csrf").as_deref(), Some("abc"));
         assert_eq!(cookie(&h, "y"), None);
+    }
+
+    /// Our forms' requests as browsers send them (9.2 H5, the bug of
+    /// 2026-11-30: `Origin: null` from a `no-referrer` page).
+    #[test]
+    fn same_origin_as_the_browser_tells() {
+        let svc = AuthService::new(crate::config::Config::dev("https://id.example:44433/id")).unwrap();
+        let req = |origin: Option<&'static str>, site: Option<&'static str>| {
+            let mut h = HeaderMap::new();
+            if let Some(o) = origin {
+                h.insert(header::ORIGIN, HeaderValue::from_static(o));
+            }
+            if let Some(s) = site {
+                h.insert("sec-fetch-site", HeaderValue::from_static(s));
+            }
+            same_origin(&svc, &h)
+        };
+        let ours = Some("https://id.example:44433");
+        assert!(req(ours, Some("same-origin")));
+        assert!(req(ours, None), "an older browser");
+        assert!(req(Some("null"), Some("same-origin")), "a no-referrer page");
+        assert!(req(None, None), "no browser");
+        assert!(!req(Some("null"), None));
+        assert!(!req(Some("null"), Some("cross-site")));
+        assert!(!req(Some("https://mail.example.net"), Some("cross-site")));
+        assert!(!req(Some("https://mail.example.net"), None));
+        assert!(!req(Some("https://id.example"), None), "another port");
+        assert!(!req(ours, Some("same-site")));
+        assert!(!req(None, Some("cross-site")));
     }
 }
