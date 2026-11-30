@@ -1002,3 +1002,185 @@ fn the_mailer_retries_and_sends_once() {
     assert_eq!(e.svc.deliver_mail().dropped, 1);
     assert_eq!(e.svc.email_store().outbox_len().unwrap(), 0);
 }
+
+/// A form POSTed by a page of another site (`Origin` and `Sec-Fetch-Site`
+/// as the browser sets them).
+fn forged(url: &str, pairs: &[(&str, &str)], origin: &str) -> (u16, String) {
+    let mut r = agent()
+        .post(url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("origin", origin)
+        .header("sec-fetch-site", "cross-site")
+        .send(client::form(pairs))
+        .unwrap();
+    (r.status().as_u16(), r.body_mut().read_to_string().unwrap())
+}
+
+/// The button of a mailed link's page, pressed like a browser does: the
+/// page's `csrf` and `token` fields to `action`, `wait` seconds after the
+/// page was shown.
+fn click(e: &Env, page: &Page, action: &str, wait: i64, extra: &[(&str, &str)]) -> Page {
+    e.advance(wait);
+    let mut pairs = vec![
+        ("csrf", field(&page.body, "csrf")),
+        ("token", field(&page.body, "token")),
+    ];
+    pairs.extend(extra.iter().map(|(k, v)| (*k, v.to_string())));
+    let p: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    e.browser.submit(&e.url(action), &p).unwrap()
+}
+
+fn link_expired(p: &Page) {
+    assert_eq!(p.status, 200, "{}", p.body);
+    assert!(p.body.contains("This link has expired"), "{}", p.body);
+    assert!(!p.body.contains("The page expired"), "{}", p.body);
+}
+
+/// The live bug of 2026-11-30 (9.2 H5): the confirmation link opened from
+/// a webmail and its one button clicked answered "The page expired – This
+/// form is too old (or was sent too fast)". A mailed link's page must work
+/// opened from another site, clicked at once or hours later (within the
+/// link's validity, the form cookie long gone), say "already used /
+/// expired" for a used or old link, and still refuse another site's form.
+#[test]
+fn a_mailed_link_opened_from_a_webmail_works() {
+    let e = env();
+    let ready = |p: &Page| {
+        assert_eq!(p.status, 200, "{}", p.body);
+        assert!(p.body.contains("Your account is ready"), "{}", p.body);
+    };
+    let sign_up = |who: &str| {
+        let email = addr(who);
+        let sent = e.signup(None, &email, PW, &rider(who));
+        assert!(sent.body.contains("We sent a link to"), "{}", sent.body);
+        e.last_link(&email, "/confirm?token=")
+    };
+
+    // Clicked at once (< 2 s): a fast click is normal for one button. The
+    // link opens in a browser without our cookie (another browser, or the
+    // `SameSite=Strict` cookie not sent on the webmail's navigation).
+    let link = sign_up("Wren.Quick");
+    e.browser.clear_cookies();
+    let page = e.browser.open_from_other_site(&link).unwrap();
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.contains("Confirm my address"), "{}", page.body);
+    ready(&click(&e, &page, "/confirm", 0, &[]));
+    // The same button again (back, click): already used.
+    link_expired(&click(&e, &page, "/confirm", 1, &[]));
+
+    // Clicked two hours later: the form cookie (an hour) is gone, the
+    // link (24 hours) is still valid.
+    let link = sign_up("Wren.Slow");
+    let page = e.browser.open_from_other_site(&link).unwrap();
+    e.advance(2 * 3600);
+    e.browser.clear_cookies();
+    ready(&click(&e, &page, "/confirm", 0, &[]));
+
+    // Clicked after the link's 24 hours: the link page, not "too old".
+    let link = sign_up("Wren.Late");
+    let page = e.browser.open_from_other_site(&link).unwrap();
+    link_expired(&click(&e, &page, "/confirm", 24 * 3600 + 60, &[]));
+
+    // Another site's form with the link's fields: refused; the link stays
+    // usable.
+    let link = sign_up("Wren.Forged");
+    let page = e.browser.open_from_other_site(&link).unwrap();
+    let p = [
+        ("csrf", field(&page.body, "csrf")),
+        ("token", field(&page.body, "token")),
+    ];
+    let p: Vec<(&str, &str)> = p.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    for origin in ["https://mail.example.net", "null"] {
+        let (st, b) = forged(&e.url("/confirm"), &p, origin);
+        assert_eq!(st, 403, "{origin}: {b}");
+    }
+    // Another link's CSRF field: refused.
+    let other = sign_up("Wren.Other");
+    let other_page = e.browser.open_from_other_site(&other).unwrap();
+    let wrong = [
+        ("csrf", field(&other_page.body, "csrf")),
+        ("token", field(&page.body, "token")),
+    ];
+    let wrong: Vec<(&str, &str)> = wrong.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert_eq!(
+        e.browser.submit(&e.url("/confirm"), &wrong).unwrap().status,
+        403
+    );
+    ready(&click(&e, &page, "/confirm", 0, &[]));
+    ready(&click(&e, &other_page, "/confirm", 0, &[]));
+    // An unknown token: the link page.
+    let unknown = [("csrf", "x"), ("token", "no-such-token")];
+    link_expired(&e.browser.submit(&e.url("/confirm"), &unknown).unwrap());
+}
+
+/// The reset link likewise (an hour): from a webmail, saved at once or
+/// 50 minutes later; after the hour the link page; another site refused.
+#[test]
+fn a_reset_link_opened_from_a_webmail_works() {
+    // Five mails to one address within the hour here (3 by default).
+    let e = env_with(false, |c| {
+        let m = c.mail.as_mut().unwrap();
+        m.per_address_hour = 10;
+        m.per_address_day = 10;
+    })
+    .unwrap();
+    let email = addr("Wren.Reset");
+    e.account(&email, &rider("Wren"));
+    let reset_link = || {
+        let page = e.browser.open(&e.url("/reset")).unwrap();
+        let sent = e.send(&page, "/reset", &[("email", &email)]);
+        assert!(
+            sent.body.contains("If an account uses this address"),
+            "{}",
+            sent.body
+        );
+        e.last_link(&email, "/reset/new?token=")
+    };
+    let changed = |p: &Page| {
+        assert_eq!(p.status, 200, "{}", p.body);
+        assert!(p.body.contains("Your password is changed"), "{}", p.body);
+    };
+    // At once.
+    let link = reset_link();
+    e.browser.clear_cookies();
+    let page = e.browser.open_from_other_site(&link).unwrap();
+    assert!(page.body.contains("Set a new password"), "{}", page.body);
+    let pw = [("password", "copper saddle meadow")];
+    changed(&click(&e, &page, "/reset/new", 0, &pw));
+    link_expired(&click(&e, &page, "/reset/new", 1, &pw));
+    // 50 minutes later, the cookie gone.
+    let link = reset_link();
+    let page = e.browser.open_from_other_site(&link).unwrap();
+    e.advance(50 * 60);
+    e.browser.clear_cookies();
+    changed(&click(
+        &e,
+        &page,
+        "/reset/new",
+        0,
+        &[("password", "amber gravel summit")],
+    ));
+    // After the hour.
+    let link = reset_link();
+    let page = e.browser.open_from_other_site(&link).unwrap();
+    link_expired(&click(
+        &e,
+        &page,
+        "/reset/new",
+        3601,
+        &[("password", "quiet harbour tandem")],
+    ));
+    // Another site's form.
+    let link = reset_link();
+    let page = e.browser.open_from_other_site(&link).unwrap();
+    let p = [
+        ("csrf", field(&page.body, "csrf")),
+        ("token", field(&page.body, "token")),
+        ("password", "stolen window ladder".into()),
+    ];
+    let p: Vec<(&str, &str)> = p.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let (st, b) = forged(&e.url("/reset/new"), &p, "https://mail.example.net");
+    assert_eq!(st, 403, "{b}");
+    e.advance(5);
+    e.sign_in(&email, "amber gravel summit");
+}

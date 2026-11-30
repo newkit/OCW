@@ -226,6 +226,27 @@ impl AuthService {
         hex(&h.finalize()[..16])
     }
 
+    /// The CSRF field of a mailed link's page (the confirmation, the new
+    /// password): bound to the link's own token, not to a cookie and not to
+    /// a time – the page is opened from a webmail (a navigation from
+    /// another site, so no `SameSite=Strict` cookie comes along) and its
+    /// one button may be pressed at once or hours later; the link's own
+    /// validity (24 hours, an hour) is the only limit. Another site's form
+    /// is refused by its `Origin` / `Sec-Fetch-Site` (see `routes`).
+    pub fn link_form_token(&self, token: &str) -> String {
+        use sha2::Digest;
+        let mut h = sha2::Sha256::new();
+        h.update(self.form_key);
+        h.update(b"ocw-link-form:");
+        h.update(token.as_bytes());
+        hex(&h.finalize()[..16])
+    }
+
+    /// The field is the one [`Self::link_form_token`] made for `token`.
+    pub fn link_form_ok(&self, token: &str, field: &str) -> bool {
+        ocw_auth::constant_time_eq(field, &self.link_form_token(token))
+    }
+
     /// The form came from our page, not too fast and not too late.
     pub fn stamp_ok(&self, stamp: &str) -> bool {
         let Some((at, sig)) = stamp.split_once('.') else {
