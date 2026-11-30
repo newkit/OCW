@@ -44,9 +44,21 @@ pub struct AccountInfo {
     pub state: AccountState,
     /// The last notice or error ("Sign-in cancelled").
     pub message: Option<String>,
+    /// The providers the server offers (its discovery's `ocw_providers`,
+    /// spec 9.2 H3: the public one has Google, Strava is postponed);
+    /// `None`: not known yet – every provider is offered.
+    pub providers: Option<Vec<Provider>>,
 }
 
 impl AccountInfo {
+    /// The providers to offer: the server's, else all.
+    pub fn offered(&self) -> Vec<Provider> {
+        Provider::ALL
+            .into_iter()
+            .filter(|p| self.providers.as_ref().is_none_or(|ps| ps.contains(p)))
+            .collect()
+    }
+
     pub fn signed_in(&self) -> bool {
         matches!(self.state, AccountState::SignedIn { .. })
     }
@@ -115,7 +127,13 @@ pub fn rows(info: &AccountInfo, desktop: bool) -> Vec<Row> {
     } else {
         match &info.state {
             AccountState::SignedOut => {
-                for p in Provider::ALL {
+                if info.offered().is_empty() {
+                    out.push(info_row(
+                        "Sign-in",
+                        Some("not offered by the server yet".into()),
+                    ));
+                }
+                for p in info.offered() {
                     out.push(Row::action(
                         &format!("Sign in with {}", p.name()),
                         format!("account signin {}", p.id()),
@@ -146,6 +164,10 @@ pub fn rows(info: &AccountInfo, desktop: bool) -> Vec<Row> {
                 ));
                 for p in Provider::ALL {
                     if !providers.contains(&p) {
+                        if !info.offered().contains(&p) {
+                            // The server does not offer it (yet).
+                            continue;
+                        }
                         out.push(Row::action(
                             &format!("Link {}", p.name()),
                             format!("account link {}", p.id()),
@@ -203,6 +225,7 @@ mod tests {
             issuer: Some("https://accounts.example.org".into()),
             state,
             message: None,
+            providers: None,
         }
     }
 
@@ -224,6 +247,47 @@ mod tests {
             ["account signin google", "account signin strava"]
         );
         assert!(i.status().contains("anonymously"));
+    }
+
+    /// The public server offers Google only (Strava postponed, spec 9.2):
+    /// no Strava row to sign in or link; the code stays on the desktop.
+    #[test]
+    fn only_the_providers_the_server_offers() {
+        let mut i = info(AccountState::SignedOut);
+        i.providers = Some(vec![Provider::Google]);
+        assert_eq!(
+            lines(&rows(&i, true)),
+            [
+                "account signin google",
+                "account signin --code",
+                "open Riders",
+                "open Folders"
+            ]
+        );
+        assert_eq!(lines(&rows(&i, false)), ["account signin google"]);
+        i.state = AccountState::SignedIn {
+            name: "Ada Rider".into(),
+            providers: vec![Provider::Google],
+        };
+        assert_eq!(lines(&rows(&i, false)), ["(Signed in)", "account signout"]);
+        // A provider linked before it was switched off can still be
+        // unlinked (never the last).
+        i.state = AccountState::SignedIn {
+            name: "Ada Rider".into(),
+            providers: vec![Provider::Google, Provider::Strava],
+        };
+        assert_eq!(
+            lines(&rows(&i, false)),
+            [
+                "(Signed in)",
+                "account unlink google",
+                "account unlink strava",
+                "account signout"
+            ]
+        );
+        assert_eq!(i.offered(), [Provider::Google]);
+        i.providers = None;
+        assert_eq!(i.offered(), Provider::ALL);
     }
 
     #[test]

@@ -1358,9 +1358,26 @@ class AccountsTests(Tmp):
         self.assertNotIn("strava", cfg, "Strava is postponed: off")
         self.assertNotIn("client_secret", cfg["google"])
         self.assertIn("https://play.example.test:44433/id/callback/google", f("/etc/ocw/accounts.toml"))
-        web = [c for c in cfg["clients"] if c["id"] == "ocw-web"][0]
-        self.assertEqual((web["redirect_uris"], web["origins"]), (["https://newkit.github.io/OCW/"],
-                                                                  ["https://newkit.github.io"]))
+        # The apps (9.2 H3): the desktop on any loopback port, the kiosk by
+        # the device flow, the browser app's pages exactly – the live page
+        # (also as index.html), its WebXR page, the game domain's /ride/
+        # (Q8) – with CORS for their origins only.
+        clients = {c["id"]: c for c in cfg["clients"]}
+        self.assertEqual(sorted(clients), ["ocw-desktop", "ocw-kiosk", "ocw-web"])
+        self.assertEqual(clients["ocw-desktop"]["loopback_path"], "/callback")
+        self.assertNotIn("redirect_uris", clients["ocw-desktop"])
+        self.assertIs(clients["ocw-kiosk"]["device"], True)
+        self.assertNotIn("device", clients["ocw-web"])
+        web = clients["ocw-web"]
+        self.assertEqual(web["redirect_uris"], ["https://newkit.github.io/OCW/",
+                                                "https://newkit.github.io/OCW/index.html",
+                                                "https://newkit.github.io/OCW/xr/",
+                                                "https://newkit.github.io/OCW/xr/index.html",
+                                                "https://play.example.test:44433/ride/"])
+        self.assertEqual(web["origins"], ["https://newkit.github.io", "https://play.example.test:44433"])
+        for c in clients.values():
+            if c["id"] != "ocw-web":
+                self.assertNotIn("origins", c, "CORS only for the browser app's page")
         # The secrets file: commented examples only, made-up placeholders.
         sec = f("/etc/ocw/accounts-secrets.env")
         self.assertEqual([l for l in sec.splitlines() if l and not l.startswith("#")], [])
@@ -1398,6 +1415,26 @@ class AccountsTests(Tmp):
         self.assertNotIn("/etc/caddy/Caddyfile", paths)
         self.assertEqual((out / "caddy-route.txt").read_text(), NL.join(ds.accounts_route(d)) + NL)
         self.assertIn('OCW_GAME_DOMAIN="play.example.test"', (out / "accounts.env").read_text())
+
+    def test_the_game_server_checks_the_accounts_tokens_with_local_keys(self):
+        """9.2 H3: with the accounts service on, the game server checks its
+        issuer's tokens (anonymous riders still allowed) and reads the keys
+        on the loopback address; without it nothing changes."""
+        d = self.deploy(accounts="on", public_https_port=44433)
+        args = ds.game_server_args(d)
+        self.assertEqual(args, "--bots 10 --echo-bot --auth-issuer https://play.example.test:44433/id"
+                               " --auth-jwks-url http://127.0.0.1:8480/jwks")
+        self.assertNotIn("--auth-required", args)
+        self.assertIn("--auth-issuer %s " % ds.accounts_issuer(d), args)
+        self.assertRegex(args, ds._ARGS)
+        self.assertIn("OCW_SERVER_ARGS=" + args, ds.session_pairs(d))
+        self.assertIn("\nOCW_SERVER_ARGS=%s\n" % args, ds.server_env(d))
+        # Off: the entry's own arguments.
+        off = self.deploy(public_https_port=44433)
+        self.assertEqual(ds.game_server_args(off), "--bots 10 --echo-bot")
+        # An entry naming its own sign-in keeps it.
+        own = self.deploy(accounts="on", server_args="--bots 2 --auth-issuer https://id.example.test")
+        self.assertEqual(ds.game_server_args(own), "--bots 2 --auth-issuer https://id.example.test")
 
     def test_filled_in_ids_and_key(self):
         _, out, _ = self.kit(google_client_id="1234-abcd.apps.googleusercontent.com",

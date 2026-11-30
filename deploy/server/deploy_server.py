@@ -636,7 +636,9 @@ def server_env(d: Deploy) -> str:
             "# Default liechtenstein.ocwpkg.\n"
             "OCW_WORLD=%s\n"
             "# More ocw-server options (`ocw-server --help`). Default:\n"
-            "# 10 server bots and the Echo rider.\n"
+            "# 10 server bots and the Echo rider. With the accounts service on this\n"
+            "# machine (accounts = on) the kit adds --auth-issuer and --auth-jwks-url:\n"
+            "# signed-in riders ride under their account name (spec 9.2 H3).\n"
             "OCW_SERVER_ARGS=%s\n"
             "# A route of the world package to ride instead of a free ride (its exact\n"
             "# name, spaces allowed). Default: none (a free ride).\n"
@@ -649,7 +651,7 @@ def server_env(d: Deploy) -> str:
             "# ws://ADDRESS:7880 for everyone.\n"
             "# OCW_VOICE_PUBLIC_URL=wss://play.example.org\n"
             "# Log level of the game server. Default info.\n"
-            "# RUST_LOG=info\n") % (d.world, d.server_args,
+            "# RUST_LOG=info\n") % (d.world, game_server_args(d),
                                      ('OCW_ROUTE="%s"' % d.route) if d.route
                                      else '# OCW_ROUTE="Puerto de la Cruz - Teide"',
                                      ("OCW_PUBLIC_HOST=%s" % d.public_host) if d.public_host
@@ -1183,13 +1185,47 @@ PG_ROLE = "ocw_accounts"
 ACCOUNTS_SECRETS = ("OCW_GOOGLE_CLIENT_SECRET",)
 ACCOUNTS_SECRETS_FILE = "/etc/ocw/accounts-secrets.env"
 AGE_RECIPIENTS = "/etc/ocw/backup-age-recipients"
-# The public browser app (its page may sign in; the apps switch to this
-# server only with H3).
+# The public browser app (spec 9.2 H3: it signs in here by default). Its
+# redirect URI is the page's own address without the query: the page at
+# /OCW/ (also reached as /OCW/index.html) and the WebXR page at /OCW/xr/.
 WEB_APP_PAGE = "https://newkit.github.io/OCW/"
+WEB_APP_PAGES = (WEB_APP_PAGE, WEB_APP_PAGE + "index.html", WEB_APP_PAGE + "xr/", WEB_APP_PAGE + "xr/index.html")
+# The browser app on the game domain later (9.2 Q8, H8): /ride/ there.
+GAME_DOMAIN_WEB_PATH = "/ride/"
+# The game server reads the accounts service's keys locally (9.2 H3): on the
+# server the public name points to the LAN address, where the outside port
+# does not exist; the tokens still name the public issuer.
+ACCOUNTS_LOCAL_JWKS = "http://%s/jwks" % ACCOUNTS_LISTEN
 
 
 def accounts_on(d: Deploy) -> bool:
     return d.accounts == "on"
+
+
+def web_clients(d: Deploy) -> tuple:
+    """The browser app's redirect URIs and the origins its page calls the
+    token, user info and discovery endpoints from (CORS; spec 9.2 H3): the
+    live page on GitHub Pages and the game domain's /ride/ (Q8)."""
+    game = d.https_url(d.game_domain)
+    uris = list(WEB_APP_PAGES) + [game + GAME_DOMAIN_WEB_PATH]
+    origins = []
+    for u in uris:
+        o = "/".join(u.split("/", 3)[:3])
+        if o not in origins:
+            origins.append(o)
+    return uris, origins
+
+
+def game_server_args(d: Deploy) -> str:
+    """OCW_SERVER_ARGS: the entry's server_args, and with the accounts
+    service on this machine the token check of its issuer with its keys
+    read locally (9.2 H3; anonymous riders stay allowed – no
+    --auth-required). An entry that names --auth-… itself keeps its own."""
+    args = d.server_args
+    if accounts_on(d) and "--auth-" not in args:
+        args = ("%s --auth-issuer %s --auth-jwks-url %s"
+                % (args, accounts_issuer(d), ACCOUNTS_LOCAL_JWKS)).strip()
+    return args
 
 
 def accounts_issuer(d: Deploy) -> str:
@@ -1227,7 +1263,7 @@ def accounts_toml(d: Deploy) -> str:
     provider as not available."""
     root = d.data_root
     gid = google_client_id(d) or "CHANGE-ME.apps.googleusercontent.com"
-    origin = WEB_APP_PAGE.split("/", 3)
+    web_uris, web_origins = web_clients(d)
     return f"""# The accounts service on the OCW deploy server (spec 9.2 H2), rendered by
 # scripts/deploy-server.sh accounts-setup from machines.toml and deb's
 # config/secrets.toml [google_oauth] – change them and run it again. No secrets here: the client secrets come from
@@ -1264,21 +1300,27 @@ client_secret_env = "OCW_GOOGLE_CLIENT_SECRET"
 
 # Strava: postponed (spec 9.2; its API needs a paid subscription) – no [strava].
 
+# The apps (spec 9.2 H3). The desktop: the system browser and a loopback
+# redirect on any port (RFC 8252).
 [[clients]]
 id = "ocw-desktop"
 name = "Open Cycling World"
 loopback_path = "/callback"
 
+# Kiosks and VR headsets: the device flow (a code confirmed at /id/device).
 [[clients]]
 id = "ocw-kiosk"
 name = "Open Cycling World kiosk"
 device = true
 
+# The browser app: its pages as exact redirect URIs (the live page on GitHub
+# Pages, its WebXR page, the game domain's /ride/ for later, Q8); CORS for
+# their origins only.
 [[clients]]
 id = "ocw-web"
 name = "Open Cycling World in the browser"
-redirect_uris = [{_toml_str(WEB_APP_PAGE)}]
-origins = [{_toml_str("/".join(origin[:3]))}]
+redirect_uris = [{", ".join(_toml_str(u) for u in web_uris)}]
+origins = [{", ".join(_toml_str(o) for o in web_origins)}]
 """
 
 
@@ -1901,7 +1943,7 @@ def session_pairs(d: Deploy) -> list:
     """The entry's session values for config/server.env (`session`): the
     world, the server options, the route and the public IPv4 – a route or
     public host not given is removed (the defaults apply)."""
-    return ["OCW_WORLD=%s" % d.world, "OCW_SERVER_ARGS=%s" % d.server_args,
+    return ["OCW_WORLD=%s" % d.world, "OCW_SERVER_ARGS=%s" % game_server_args(d),
             ('OCW_ROUTE="%s"' % d.route) if d.route else "OCW_ROUTE=",
             ("OCW_PUBLIC_HOST=%s" % d.public_host) if d.public_host else "OCW_PUBLIC_HOST="]
 

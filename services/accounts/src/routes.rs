@@ -218,8 +218,11 @@ async fn preflight(State(svc): Svc, headers: HeaderMap) -> Response {
     cors(&svc, &headers, r)
 }
 
-async fn discovery(State(svc): Svc) -> Response {
-    axum::Json(svc.discovery()).into_response()
+/// Discovery, also for the browser app's page (CORS for the clients'
+/// origins: the page asks which providers to offer, spec 9.2 H3).
+async fn discovery(State(svc): Svc, headers: HeaderMap) -> Response {
+    let r = axum::Json(svc.discovery()).into_response();
+    cors(&svc, &headers, r)
 }
 
 async fn jwks(State(svc): Svc) -> Response {

@@ -38,6 +38,10 @@ pub mod net;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod portmap;
 pub mod public_stats;
+// The access token check against a separate accounts backend's JWKS
+// (`--auth-issuer`, `--auth-jwks-url`; spec 9.1.1, 9.2 H3).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod remote_auth;
 pub mod stats;
 // Snapshot timing at a client (interval, jitter, age; spec §14 Phase 10 B3).
 pub mod timing;

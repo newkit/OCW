@@ -3807,10 +3807,20 @@ The desktop keeps the sign-in in the system keyring (Secret Service on
 Linux, the Keychain on macOS, the Credential Manager on Windows), or in a
 private file `~/.config/ocw/account.json` (mode 0600) when no keyring answers,
 and renews it in the background. On a shared ride (`--server`) the server
-gets your account's name. Until OCW's public accounts server exists, name one:
-`ocw-desktop --account-server https://accounts.example.org` (or
-`OCW_ACCOUNT_SERVER`); the browser app takes the page option
-`auth=https://accounts.example.org`. Without one, sign-in is off.
+gets your account's name.
+
+**Both apps sign in at OCW's public accounts server by default**,
+`https://ocw.newk.it:44433/id` (spec 9.2 H3; Google for now – Strava is
+postponed, e-mail sign-up comes later; the Account page offers what the
+server's discovery names). The public game server on the same host checks
+the token: signed in, you ride under your account's name; anonymous riders
+stay welcome. Another accounts server: `ocw-desktop --account-server
+https://accounts.example.org` (or `OCW_ACCOUNT_SERVER`, or the setting
+`account.server` in `ocw.toml [settings.account]`: `default`, `off` or a
+URL); `--account-server off` / `account.server = "off"` turns sign-in off.
+The browser app takes the page option `auth=https://accounts.example.org`
+(`auth=off`: none); the live page names the public server in its
+`config.json` (`"signin"`).
 `OCW_OPEN_URL="firefox --new-window"` chooses the browser the desktop opens.
 
 ### Running the accounts server
@@ -3860,8 +3870,10 @@ there (`make web-serve`, page `?auth=http://127.0.0.1:8480`).
    commit them).
 5. **Run it:** `ocw-server --auth-config config/accounts.toml --listen …`
    (the game server checks the tokens with the same keys). A game server
-   elsewhere checks them with `--auth-issuer https://accounts.example.org`;
-   `--auth-required` refuses anonymous riders.
+   elsewhere checks them with `--auth-issuer https://accounts.example.org`
+   (add `--auth-jwks-url http://127.0.0.1:8480/jwks` when it reaches the
+   accounts server by another address than its public name, as the deploy
+   server does); `--auth-required` refuses anonymous riders.
 
 Redirect URIs at a glance: Google `https://<domain>/callback/google`, Strava
 callback domain `<domain>`; the desktop app uses a loopback redirect

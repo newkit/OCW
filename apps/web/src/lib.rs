@@ -1275,14 +1275,15 @@ pub fn start() {
         .unwrap_or_default();
     // Sign-in (spec §9.1): the backend's redirect brings the page back
     // with a code; the ride's options are the query it left with.
-    let (query, account_start) = account::start_page(&query);
+    // The page configuration (config.json, B8a): the worlds' base, the
+    // accounts server, and on a public page without a hosted server no
+    // multiplayer and no voice.
+    let (page, page_error) = page_config::from_page();
+    let (query, account_start) = account::start_page(&query, page.account_server());
     let dev_page = is_dev_host(&host);
     let (mut config, mut warnings) = parse_query(&query, dev_page);
     config.access_token = account::tab_access_token();
     netconn::set_default_mode(config.net_reader);
-    // The page configuration (config.json, B8a): the worlds' base, and on
-    // a public page without a hosted server no multiplayer and no voice.
-    let (page, page_error) = page_config::from_page();
     warnings.extend(page_error);
     page.apply(&mut config, dev_page, &mut warnings);
     // Riding together (`together=1`): a rejoin fetches the join info again
