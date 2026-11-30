@@ -3,10 +3,11 @@
 **Try it in your browser: <https://newkit.github.io/OCW/>** – ride solo on the
 test routes or in the worlds, or **ride together with everyone on the public
 server** (Tenerife, Puerto de la Cruz – Teide, with voice chat; who is riding:
-<https://ocw.newk.it:44433/>), with virtual power or a smart
+<https://ocw.newk.it:44433/status>), with virtual power or a smart
 trainer over Bluetooth in Chrome or Edge. It is a development build (spec 14
 Phase 10 B8a, 11.5 *Join info*); sign-in comes with the hosted version. The
-public server runs on the project's own deploy server (spec 11.6).
+public server runs on the project's own deploy server (spec 11.6), which also serves
+the project's home page: <https://ocw.newk.it:44433/>.
 
 A cross-platform indoor cycling simulation in Rust: real bicycle hardware, real
 routes from OpenStreetMap, rendered locally with Bevy, with server-authoritative

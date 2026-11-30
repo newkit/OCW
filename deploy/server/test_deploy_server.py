@@ -208,7 +208,7 @@ class RenderTests(Tmp):
         c = (out / "files/etc/caddy/Caddyfile").read_text()
         self.assertIn("auto_https off", c)
         self.assertIn("protocols h1 h2\n", c)
-        self.assertIn("https://play.example.test:443 {\n\timport ocw_tls\n\treverse_proxy 127.0.0.1:8080", c)
+        self.assertIn("https://play.example.test:443 {\n\timport ocw_tls\n\t@game path /join.json", c)
         self.assertIn("https://art.example.test:443 {\n\timport ocw_tls", c)
         self.assertIn("tls /etc/ocw/certs/fullchain.pem /etc/ocw/certs/key.pem", c)
         self.assertEqual(c.count("{"), c.count("}"))
@@ -249,11 +249,11 @@ class RenderTests(Tmp):
 
     def test_caddyfile_sites(self):
         c = ds.caddyfile(self.deploy())
-        self.assertIn("play.example.test {\n\treverse_proxy 127.0.0.1:8080", c)
+        self.assertIn("play.example.test {\n\t@game path /join.json", c)
         self.assertIn("root * /srv/ocw/www/art/site", c)
         self.assertNotIn("www/art/files", c)  # the art files moved to files_domain /art/ (2026-11-30)
         # The art site loads media only from itself and the files domain (no third parties).
-        csp = [l for l in c.splitlines() if "Content-Security-Policy" in l][0]
+        csp = [l for l in c.splitlines() if "Content-Security-Policy" in l and "media-src" in l][0]
         self.assertIn("default-src 'self'", csp)
         self.assertEqual(sorted(set(re.findall(r"https://[^ ;\"]+", csp))), ["https://files.example.test"])
         self.assertIn("\t@artfiles {\n\t\tpath /art/*", c)
@@ -580,7 +580,7 @@ class TransferTests(Tmp):
         stub.chmod(0o755)
         self.env = dict(OCW_DEPLOY_SSH=str(fake / "ssh"), OCW_DEPLOY_RSYNC=str(fake / "rsync"), FAKE_LOG=str(self.log),
                         XDG_CACHE_HOME=str(self.tmp / "cache"), OCW_SITE_SYSTEMCTL=str(stub),
-                        OCW_SITE_JOIN_URL="skip", OCW_SITE_WAIT_S="0")
+                        OCW_SITE_JOIN_URL="skip", OCW_SITE_WAIT_S="0", OCW_HOME_FETCH="off")
         self.old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         os.environ.pop("FAKE_CORRUPT", None)
