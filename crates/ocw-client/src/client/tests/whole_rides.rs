@@ -317,8 +317,8 @@ impl Two {
         let ticks = (seconds * f64::from(ocw_core::SIM_TICK_HZ)).round() as u32;
         for _ in 0..ticks {
             if (self.t * 4.0).fract() < 1e-9 {
-                for i in 0..2 {
-                    if let Some(s) = self.clients[i].on_device_event(power(watts[i], self.t)) {
+                for (i, &w) in watts.iter().enumerate() {
+                    if let Some(s) = self.clients[i].on_device_event(power(w, self.t)) {
                         self.send(i, &s);
                     }
                 }

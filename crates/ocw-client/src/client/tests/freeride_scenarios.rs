@@ -557,10 +557,15 @@ fn wild_mode_leaves_the_road_on_every_grade() {
         let mut h = Harness::on(net.clone(), start);
         h.ride(250.0, 3.0);
         h.glue();
-        let d0 = h.server_state().distance;
+        let (_, p0) = h.places_on_track();
+        // A lean to the right for 1.5 s, then upright: off the road at an
+        // angle, riding on straight.
         h.client.set_wild(true);
         h.client.set_lean(0.2);
-        for _ in 0..80 {
+        for k in 0..60 {
+            if k == 15 {
+                h.client.set_lean(0.0);
+            }
             h.ride(250.0, 0.1);
             h.glue();
         }
@@ -572,13 +577,14 @@ fn wild_mode_leaves_the_road_on_every_grade() {
             "{what}: still on the road at {:.2} m ({width} m wide)",
             st.lateral_offset
         );
+        let (c, s) = h.places_on_track();
+        let moved = (s[0] - p0[0]).hypot(s[2] - p0[2]);
+        let crash = h.client.own_crash(h.time_s).is_some();
         assert!(
-            st.distance - d0 > 20.0 && st.speed > 2.0,
-            "{what}: blocked ({:.1} m in 8 s, {:.1} m/s)",
-            st.distance - d0,
+            moved > 15.0 && st.speed > 2.0,
+            "{what}: blocked ({moved:.1} m in 6 s, {:.1} m/s, crashed: {crash})",
             st.speed
         );
-        let (c, s) = h.places_on_track();
         assert!(close(c, s, 1.0), "{what}: {c:?} vs {s:?}");
     }
 }
@@ -662,7 +668,7 @@ fn autodrive_rides_through_a_closure_gap_on_real_roads() {
                 .boards
                 .iter()
                 .flatten()
-                .any(|&(a, b)| u + half > f64::from(a) && u - half < f64::from(b));
+                .any(|&(a, b)| u + half > a && u - half < b);
             assert!(!touches, "touches a board at {u:.2}: {:?}", sign.boards);
             passed = true;
         }

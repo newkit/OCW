@@ -23,17 +23,18 @@ A use case is **covered** when its whole chain is checked at a layer that runs o
 |---|---|---|---|---|
 | Start a ride (solo, local server) | `ocw-sim` session/start_tests, `client.rs` harness, smoke runs | L1, L2, L4 | covered | – |
 | Restart a ride | `a_restart_over_the_wire_puts_the_rider_back_at_the_start`, `a_restart_on_a_server_goes_to_the_start_and_the_others_see_a_teleport`, `desktop/src/restart.rs` | L2, L2m | covered | the key / menu row → restart chain in the Bevy glue (T2) |
-| Ride a route to the end | `ocw-sim` session, `route_rides_name_the_route_and_accept_rejoins` | L1, L2 | partly | no test rides a whole route to its finish and checks the end screen, the FIT file and the history entry together (T7) |
-| Free ride: choose a junction exit (keys, pad, touch, console) | `free_ride_through_junctions_with_a_chosen_and_a_default_exit`, `exit_selection_steps_through_the_exits`, `freeride.rs` lock-point tests, `a_tap_on_a_fan_arrow_chooses_that_exit` | L1, L2, L3 (touch only) | **partly** | the 2026-11-30 bug: the choice had no effect in the real app. `ClientCore` and the server are tested; the key → `turn()` → `turn_message()` → server chain in the apps' glue, on a network server and with the riding line / autodrive on, is not (T2, T3) |
+| Ride a route to the end | `a_route_ridden_to_its_finish_ends_with_its_fit_file_and_history_entry`, `a_route_file_ridden_to_its_end_stops_there_and_the_fit_file_ends_there` (T7, v7.73), `ocw-sim` session, `route_rides_name_the_route_and_accept_rejoins` | L1, L2 | covered | – (the end in the HUD is the `RideView`'s route status; the drawn HUD is L3 territory) |
+| Free ride: choose a junction exit (keys, pad, touch, console) | `free_ride_through_junctions_with_a_chosen_and_a_default_exit`, `exit_selection_steps_through_the_exits`, `freeride.rs` lock-point tests, `a_tap_on_a_fan_arrow_chooses_that_exit`; T3 (v7.73, `freeride_scenarios.rs`): ten junctions on real roads with autodrive and by hand, beside the riding line, defaults only, a choice the server never got, junctions from 0 / +6 / −8 % on the pilot package – the chosen-exit rows ignored until the day's fix is merged (they reproduce it, and pass with it) | L1, L2, L3 (touch only) | **partly** | the 2026-11-30 bug: the choice had no effect in the real app. `ClientCore` and the server are tested; the key → `turn()` → `turn_message()` → server chain in the apps' glue, on a network server and with the riding line / autodrive on, is not (T2, T3) |
 | U-turn | `path.rs` U-turn loop, two `client.rs` tests | L1, L2 | partly | key → U-turn through the glue; others seeing the loop (T2, T1) |
 | Rejoin a route after leaving it | `route_rides_name_the_route_and_accept_rejoins`, `Rejoin` binding | L1, L2 | partly | key → rejoin through the glue (T2) |
-| Autodrive on / off, line steering | `a_tap_and_a_hold_steer_the_line_in_autodrive`, `menu_holds_autodrive_and_restores_manual_steering` | L2, L3 | covered | – |
-| Wild mode (leave the road) | `wild_mode_switches_autodrive_off_and_leaves_the_road`, `off_road_tests.rs`, 7.18 regression | L2 | partly | the others' view of an off-road rider (`OffRoadPose`) (T1) |
+| Autodrive on / off, line steering | `a_tap_and_a_hold_steer_the_line_in_autodrive`, `menu_holds_autodrive_and_restores_manual_steering`, `junctions_beside_the_riding_line` and `autodrive_rides_through_a_closure_gap_on_real_roads` (T3, v7.73) | L2, L3 | covered | – |
+| Free ride over a network (loss, delay, reordering) | – | – | **TODO** | T3's rows through 11.4.2 S2's simulated network (*home Wi-Fi*) wait for that harness – not on main on 2026-11-30 |
+| Wild mode (leave the road) | `wild_mode_switches_autodrive_off_and_leaves_the_road`, `off_road_tests.rs`, 7.18 regression, `wild_mode_leaves_the_road_on_every_grade` (T3, v7.73: flat, +6 %, −8 % on the pilot package) | L2 | partly | the others' view of an off-road rider (`OffRoadPose`) (T1) |
 | Lean steering | `lean_steering_rides_a_curve_until_straightened`, `lean_steering_turns_and_tilts_the_avatar` | L2, L3 | covered | – |
 | Collisions, crash, bumps | `session/collisions.rs` (13), `collide.rs`, `bumps_reconcile_smoothly_and_crashes_come_only_from_the_server` | L1, L2 | partly | the crashed / down state drawn on the others' screens (T1) |
 | Damage and repair | `ocw-sim` damage, `road_damage_is_ridden_alike_by_server_and_prediction`, workshop wallet | L1, L2 | partly | damage seen on another rider's bike and in their HUD (T1) |
 | Drafting and groups | `ocw-sim` session drafting | L1 | covered | – |
-| Events / races (start, standings, finish) | `services/server` events (9), `client/event.rs` | L1, L2 | partly | a whole event with two clients: countdown, standings, finish on both (T7) |
+| Events / races (start, standings, finish) | `a_race_of_two_clients_from_the_countdown_to_the_same_results` (T7, v7.73), `services/server` events (9), `client/event.rs` | L1, L2, L2m | covered | – |
 | Unicorn (god mode) flight | `god_mode_flies_others_see_the_unicorn_and_it_lands_on_the_nearest_road`, `god_state.rs`, `ocw-ui/god` | L2m, L3 | covered | – |
 | Photos (P key, photographer, drone) | `the_photo_key_takes_a_screenshot_in_the_ride_only`, `another_rider_sees_the_photographer_at_the_same_place_and_time`, `test-photographer*.sh` | L2m, L3, L4 | covered | – |
 | Video capture | `desktop/src/video.rs`, `automation.rs` | L1, L4 | partly | the browser's recording download (L6 only) |
@@ -83,7 +84,7 @@ The 21 bindable actions of `ocw_client::bindings::Action` (Faster, Stop, SteerLe
 | Use case | Tests | Status | Gap |
 |---|---|---|---|
 | Every page reachable, ten-foot rule | `every_page_fits_the_ten_foot_limits`, `damage_is_reachable_from_settings_in_both_apps`, `the_menu_reaches_every_page_of_the_weather_machine` | partly | no walk over the whole menu tree from the root (by keys only, by pad only, by touch only) that every page is reachable and every row does something (T6) |
-| Settings persist across a restart | `saved_text_round_trips_and_applies_at_the_start`, `toml_round_trip_keeps_unknown_keys`, examples tests | partly | no loop over **every** registry setting (95): set → save → new app → value applied to the system that uses it (T8) |
+| Settings persist across a restart | `every_setting_survives_a_restart_and_reaches_its_consumer` (desktop, `ocw.toml`), `every_setting_survives_a_reload_of_the_page` (browser, `localStorage`) – all 137 registry settings (T8, v7.73); `saved_text_round_trips_and_applies_at_the_start`, `toml_round_trip_keeps_unknown_keys` | covered | the effect is checked as the consumer's command accepting the value (every live setting) and, for the HUD switches, units, camera and autodrive, as the resource it changes; the other systems' effects are their own tests' |
 | World switch (host) | `a_world_switch_restarts_the_session_and_everyone_joins_again`, `only_the_host_may_switch_the_world`, `a_world_switch_drops_the_results_still_in_flight` | covered | the second client's view after the switch (T1) |
 | Character editor, workshop, garage | `ocw-ui/workshop`, `the_character_pages_are_the_same_in_both_apps`, `the_gamepad_reaches_every_screen` | covered | changes seen by others: L2m (above) |
 
@@ -113,7 +114,7 @@ The 21 bindable actions of `ocw_client::bindings::Action` (Faster, Stop, SteerLe
 
 | Use case | Tests | Status | Gap |
 |---|---|---|---|
-| FIT recording | `ocw-fit` (16), `recording.rs` (5 + 3) | covered (L1) | a whole ride → FIT → decoded back: records, laps, totals match the ride (T7) |
+| FIT recording | `ocw-fit` (16), `recording.rs` (5 + 3), T7's whole rides (v7.73: decoded back, records, distance and time within 1 %, total ascent) | covered (L1, L2) | – |
 | History, bests, photos list | `ocw-client/menu/history.rs` | covered | – |
 | Strava export, pending uploads | 62 tests (`desktop/strava/*`), `test-strava-*.sh` | covered | – |
 | Browser FIT store / downloads | `web/fitstore.rs` (2) | partly | L6 only |
