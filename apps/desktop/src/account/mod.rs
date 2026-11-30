@@ -484,7 +484,7 @@ mod tests {
         if std::env::var(ENV_SERVER).is_ok() {
             return;
         }
-        assert!(run(&mut a, "account signin google").contains("not set up"));
+        assert!(run(&mut a, "account signin google").contains("sign-in is off"));
         assert!(access_token(a.world()).is_none());
         assert!(!dir.exists());
     }
