@@ -76,6 +76,10 @@ pub struct FoundDevice {
     pub name: Option<String>,
     pub profiles: Vec<Profile>,
     pub rssi: Option<i16>,
+    /// A heart rate the scan already read (bpm): ANT+ heart-rate sensors
+    /// broadcast it, so the first page found has it (the Heart-rate sensor
+    /// page's preview); Bluetooth advertisements carry none (`None`).
+    pub heart_rate: Option<u8>,
 }
 
 /// Adds a found device to `list`, or updates the one with its id (name,
@@ -88,8 +92,17 @@ pub fn merge_found(list: &mut Vec<FoundDevice>, d: FoundDevice) -> bool {
             // A later report without a name or signal keeps the known one.
             let name = d.name.or_else(|| f.name.clone());
             let rssi = d.rssi.or(f.rssi);
-            let changed = name != f.name || rssi != f.rssi || d.profiles != f.profiles;
-            *f = FoundDevice { name, rssi, ..d };
+            let heart_rate = d.heart_rate.or(f.heart_rate);
+            let changed = name != f.name
+                || rssi != f.rssi
+                || d.profiles != f.profiles
+                || heart_rate != f.heart_rate;
+            *f = FoundDevice {
+                name,
+                rssi,
+                heart_rate,
+                ..d
+            };
             changed
         }
         None => {
@@ -110,6 +123,7 @@ mod tests {
             name: name.map(Into::into),
             profiles: vec![Profile::CyclingPower],
             rssi,
+            heart_rate: None,
         };
         let mut l = Vec::new();
         assert!(merge_found(&mut l, d("a", Some("KICKR"), None)));

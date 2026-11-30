@@ -64,7 +64,7 @@
     ("start"). Without a ride option in the query (route, world, server,
     together) the preview shows its start page instead of loading the module.
     Riding together (spec 11.5 *Join info*): when config.json's server is a
-    join info URL (https://…/join.json, the public server on Fly.io),
+    join info URL (https://…/join.json, the public server: the deploy server, spec 11.6),
     ?together=1 fetches it before the module starts – the server's
     WebTransport URL, its current certificate hashes (and the next one
     before a renewal) and its world – and rides there (server=, cert-hash=,
@@ -888,10 +888,10 @@
     let query = new URLSearchParams(location.search);
     // The public server's join info (spec 11.5): config.server names it;
     // a page whose config names no server (no `server` key, e.g. without
-    // config.json) takes the built-in public server – for now the one on
-    // Fly.io, ocw_client::public::PUBLIC_JOIN_INFO (a test keeps the two
+    // config.json) takes the built-in public server – the deploy server
+    // (spec 11.6 Q1), ocw_client::public::PUBLIC_JOIN_INFO (a test keeps the two
     // equal); `"server": ""` means none.
-    const OCW_PUBLIC_JOIN_INFO = "https://ocw-server.fly.dev/join.json";
+    const OCW_PUBLIC_JOIN_INFO = "https://ocw.newk.it:44433/join.json";
     const joinInfo = config.server === undefined || config.server === null ? OCW_PUBLIC_JOIN_INFO
       : typeof config.server === "string" && /^https:\/\/[^ ]+\.json$/.test(config.server) ? config.server : "";
     const together = !!joinInfo && query.has("together");

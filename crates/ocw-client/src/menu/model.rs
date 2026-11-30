@@ -444,8 +444,19 @@ const SETTINGS_ITEMS: &[Item] = &[
     // `menu voice`): Traffic took its place (spec 14 Phase 18, 18A; the
     // ten-foot maximum of seven items).
     item("Audio, voice", ItemKind::Open(Page::Sub(sub::Page::Audio))),
-    item("Display", ItemKind::Open(Page::Sub(sub::Page::Display))),
-    item("Traffic", ItemKind::Open(Page::Sub(sub::Page::Traffic))),
+    // Traffic is on the Display page now (Display, traffic → Traffic;
+    // console `menu traffic`): the heart-rate sensor took its place (spec
+    // 3.4.2; the ten-foot maximum of seven items).
+    item(
+        "Display, traffic",
+        ItemKind::Open(Page::Sub(sub::Page::Display)),
+    ),
+    // The one heart-rate sensor (spec 3.4.2): ANT+ or Bluetooth, discover,
+    // pair, forget.
+    item(
+        "Heart-rate sensor",
+        ItemKind::Open(Page::Sub(sub::Page::HeartRate)),
+    ),
     BACK,
 ];
 /// The browser's downloads (spec §14 Phase 10, B6; art project §2.1:
@@ -2112,8 +2123,8 @@ mod tests {
                 "Controls, input mapping",
                 "Trainer",
                 "Audio, voice",
-                "Display",
-                "Traffic",
+                "Display, traffic",
+                "Heart-rate sensor",
                 "Back"
             ]
         );

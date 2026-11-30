@@ -210,6 +210,9 @@ mod tests {
             CharacterFacialHair,
             Traffic,
             TrafficMore,
+            HeartRate,
+            HeartRateScan,
+            HeartRateSensor(0),
         ]
         .into_iter()
         .chain(ocw_client::menu::character::Attr::ALL.map(CharacterPick))
@@ -232,7 +235,7 @@ mod tests {
                 | Device(_) | Bridge | Ant | AntDriver | AntAccess | Calendar(_)
                 | CalendarDates(_) | Season | Character | CharacterBody | CharacterFace
                 | CharacterHair | CharacterFacialHair | CharacterPick(_) | Traffic
-                | TrafficMore => {}
+                | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) => {}
             }
         }
         all
@@ -1222,8 +1225,8 @@ mod tests {
         let mut app = start(&files);
         let v = view(&app);
         assert_eq!(v.title, "Open Cycling World");
-        // The public server first (spec 11.5; for now on Fly.io).
-        assert_eq!(v.items[0], "Ride on the public server (ocw-server.fly.dev)");
+        // The public server first (spec 11.5; the deploy server, 11.6 Q1).
+        assert_eq!(v.items[0], "Ride on the public server (ocw.newk.it)");
         assert_eq!(v.items[1], "Connect to a server");
         assert!(v.items[2].starts_with("Ride locally as"), "{:?}", v.items);
         assert!(v.items[2].ends_with("last choice"), "{:?}", v.items);

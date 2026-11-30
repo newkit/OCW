@@ -130,6 +130,7 @@ pub fn menu_info(
             s => s.text(),
         },
         key_set,
+        stick: granted,
         typing,
         key_file: Some(KEPT_IN.into()),
         fix: (env.linux && matches!(status, StickStatus::NoPermission(_)))
@@ -158,7 +159,7 @@ pub fn connect(devices: &mut WebDevices, id: &str) -> Result<String, String> {
 }
 
 /// `ant.scan`: a search for ANT+ sensors (`SCAN_SECONDS`).
-fn scan(devices: &mut WebDevices, now_s: f64, stop: bool) -> Result<String, String> {
+pub(crate) fn scan(devices: &mut WebDevices, now_s: f64, stop: bool) -> Result<String, String> {
     let stick = stick().ok_or("ANT+ needs WebUSB (Chrome or Edge)")?;
     if stop {
         stick.stop_scan();
@@ -439,6 +440,9 @@ pub fn frame(devices: &mut WebDevices, now_s: f64, first: bool, typing: Option<S
             .devices
             .iter()
             .filter(|d| AntDeviceId::is_ant(&d.id))
+            // The paired strap waits while *Reconnect at start* is off
+            // (spec 3.4.2).
+            .filter(|d| devices.reconnects_at_start(&d.id))
             .map(|d| d.id.clone())
             .collect();
         if !ids.is_empty() && s.has_key() {

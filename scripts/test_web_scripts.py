@@ -510,5 +510,46 @@ class PreviewWorldsIndex(unittest.TestCase):
             pwi.build(out, "web-preview-worlds")
 
 
+class PublicServerDefault(unittest.TestCase):
+    """The public server is the deploy server (spec 11.6 Q1 (b)): the live
+    page's config.json names its join info with the HTTPS port 44433 and its
+    voice, its world is the preview's Tenerife, and test-remote-web.py rides
+    there by default."""
+
+    TENERIFE = {"id": "europe/spain/tenerife", "name": "Tenerife", "version": 18, "bytes": 10,
+                "routes": [{"name": "Puerto de la Cruz - Teide", "slug": "puerto-de-la-cruz-teide",
+                            "km": 42.0}]}
+
+    def test_the_live_page_rides_on_the_deploy_server(self):
+        self.assertEqual(site.PUBLIC_SERVER["join"], "https://ocw.newk.it:44433/join.json")
+        self.assertEqual(site.PUBLIC_SERVER["voice"], "wss://ocw.newk.it:44433")
+        self.assertEqual(site.PUBLIC_SERVER["world"], "europe/spain/tenerife")
+        liechtenstein = dict(self.TENERIFE, id="liechtenstein", name="Liechtenstein")
+        found = [liechtenstein, self.TENERIFE]
+        server = site.public_server(found)
+        self.assertIs(server, self.TENERIFE)
+        rides = site.start_rides(found, 0, server)
+        self.assertEqual(rides[0]["title"], "Ride together: Tenerife (public server)")
+        self.assertEqual(rides[0]["query"], "together=1")
+        config = site.page_config(found, server, "abc", rides)
+        self.assertEqual(config["server"], "https://ocw.newk.it:44433/join.json")
+        self.assertEqual(config["voice"], "wss://ocw.newk.it:44433")
+        # Without the server's world among the preview's: no riding together.
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(site.public_server([liechtenstein]))
+        self.assertNotIn("fly.dev", Path(HERE, "web-preview-site.py").read_text())
+
+    def test_test_remote_web_defaults_to_the_public_server(self):
+        trw = load("test_remote_web", "test-remote-web.py")
+        self.assertEqual(trw.PUBLIC_SERVER["world"], "europe/spain/tenerife")
+        self.assertTrue(trw.together_config_ok({"server": "https://ocw.newk.it:44433/join.json"}))
+        self.assertTrue(trw.together_config_ok({"channel": "dev"}), "no server key: the built-in default")
+        self.assertFalse(trw.together_config_ok({"server": ""}))
+        self.assertFalse(trw.together_config_ok({"server": "https://203.0.113.9:47801"}))
+        # The page's built-in fallback is the same URL.
+        page = Path(HERE, "..", "apps", "web", "web", "index.html").read_text()
+        self.assertIn('const OCW_PUBLIC_JOIN_INFO = "https://ocw.newk.it:44433/join.json";', page)
+
+
 if __name__ == "__main__":
     unittest.main()
