@@ -1273,6 +1273,7 @@ class RelayMailTests(Tmp):
 # A made-up age public key (the bech32 alphabet, never a real one).
 FAKE_AGE = "age1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l" * 2
 FAKE_AGE = FAKE_AGE[:62]
+NL = "\n"
 
 
 class AccountsTests(Tmp):
@@ -1394,8 +1395,10 @@ class AccountsTests(Tmp):
         sudo = f("/etc/sudoers.d/ocw-accounts")
         self.assertIn("ocwdeploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart ocw-accounts,", sudo)
         self.assertNotIn("ocw-server", sudo)
-        # The Caddyfile it installs carries the route.
-        self.assertIn("handle_path /id/*", f("/etc/caddy/Caddyfile"))
+        # The Caddyfile is not replaced: only the route goes in (below).
+        self.assertNotIn("/etc/caddy/Caddyfile", paths)
+        self.assertEqual((out / "caddy-route.txt").read_text(), NL.join(ds.accounts_route(d)) + NL)
+        self.assertIn('OCW_GAME_DOMAIN="play.example.test"', (out / "accounts.env").read_text())
 
     def test_filled_in_ids_and_key(self):
         _, out, _ = self.kit(google_client_id="1234-abcd.apps.googleusercontent.com", strava_client_id="12345",
@@ -1407,9 +1410,44 @@ class AccountsTests(Tmp):
                          ("1234-abcd.apps.googleusercontent.com", "12345"))
         self.assertIn("\n%s\n" % FAKE_AGE, (out / "files/etc/ocw/backup-age-recipients").read_text())
 
+    def route_in(self, text: str, d) -> subprocess.CompletedProcess:
+        cf, rt = self.tmp / "Caddyfile", self.tmp / "route"
+        cf.write_text(text)
+        rt.write_text(NL.join(ds.accounts_route(d)) + NL)
+        return subprocess.run(["sh", str(HERE / "kit/ocw-caddy-route"), str(cf), str(rt), d.game_domain],
+                              capture_output=True, text=True)
+
+    @unittest.skipUnless(shutil.which("awk"), "no awk")
+    def test_the_route_goes_into_the_servers_caddyfile_as_it_is(self):
+        """ocw-caddy-route: the route into whatever Caddyfile the server has
+        (the bootstrap's, the home page's): the result is the kit's own
+        rendering with accounts on, and running it again changes nothing."""
+        for kw in ({}, {"acme_challenge": "dns-netcup", "public_https_port": 44433}):
+            on = self.deploy(accounts="on", **kw)
+            off = ds.caddyfile(self.deploy(**kw))
+            r = self.route_in(off, on)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout, ds.caddyfile(on))
+            again = self.route_in(r.stdout, on)
+            self.assertEqual(again.stdout, r.stdout, "idempotent")
+        # Another rendering of the game site (the home page's handle blocks)
+        # keeps every line; only the route is added, once, at the top.
+        home = off.replace("\treverse_proxy 127.0.0.1:8080\n", "\t@game path /join.json\n\thandle @game {\n"
+                           "\t\treverse_proxy 127.0.0.1:8080\n\t}\n\thandle {\n\t\tfile_server\n\t}\n", 1)
+        out = self.route_in(home, on).stdout
+        self.assertEqual(out.replace(NL.join(ds.accounts_route(on)) + NL, "", 1), home)
+        self.assertEqual(out.count("handle_path /id/*"), 1)
+        # A changed route replaces the old one.
+        old = out.replace("reverse_proxy 127.0.0.1:8480", "reverse_proxy 127.0.0.1:9999")
+        self.assertEqual(self.route_in(old, on).stdout, out)
+        # No game site: refused.
+        r = self.route_in("other.example.test {\n}\n", on)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no site block", r.stderr)
+
     @unittest.skipUnless(shutil.which("sh"), "no sh")
     def test_scripts_parse_and_plan_without_root(self):
-        for p in (HERE / "accounts-setup.sh", HERE / "kit/ocw-accounts-backup"):
+        for p in (HERE / "accounts-setup.sh", HERE / "kit/ocw-accounts-backup", HERE / "kit/ocw-caddy-route"):
             r = subprocess.run(["sh", "-n", str(p)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, "%s: %s" % (p.name, r.stderr))
         _, kit, _ = self.kit()
@@ -1419,11 +1457,21 @@ class AccountsTests(Tmp):
         fake.mkdir()
         (fake / "dpkg-query").write_text("#!/bin/sh\nexit 1\n")
         (fake / "dpkg-query").chmod(0o755)
-        env = dict(os.environ, PATH="%s:%s" % (fake, os.environ.get("PATH", "")), OCW_SITE_ENV=str(site_env))
+        cf = self.tmp / "Caddyfile"
+        cf.write_text(ds.caddyfile(self.deploy()))  # the server's, without the route yet
+        env = dict(os.environ, PATH="%s:%s" % (fake, os.environ.get("PATH", "")), OCW_SITE_ENV=str(site_env),
+                   OCW_CADDYFILE=str(cf))
         r = subprocess.run(["sh", str(kit / "accounts-setup.sh"), "plan", str(kit)], capture_output=True, text=True,
                            env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("[do]   install packages: postgresql postgresql-17 age", r.stdout)
+        # The Caddyfile's change shown: only the route's lines, all added.
+        self.assertIn("[do]   Caddy route /id/*", r.stdout)
+        shown = [l.strip() for l in r.stdout.splitlines() if l.startswith("         ")]
+        self.assertTrue(shown and all(l.startswith("+") for l in shown), shown)
+        self.assertEqual([l[1:].strip() for l in shown],
+                         [l.strip() for l in ds.accounts_route(self.deploy(accounts="on"))])
+        self.assertEqual(cf.read_text(), ds.caddyfile(self.deploy()), "plan changed nothing")
         self.assertIn("/etc/postgresql-common/createcluster.d/ocw.conf", r.stdout)
         self.assertLess(r.stdout.index("createcluster.d"), r.stdout.index("install packages"))
         self.assertIn("role ocw_accounts", r.stdout)

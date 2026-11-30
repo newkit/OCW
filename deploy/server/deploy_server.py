@@ -1286,7 +1286,8 @@ def accounts_env(d: Deploy) -> str:
     return ("# The accounts kit's settings (spec 9.2 H2), rendered by scripts/deploy-server.sh accounts-setup.\n"
             + _env_file([("OCW_DATA_ROOT", d.data_root), ("OCW_DEPLOY_USER", d.user),
                          ("OCW_ACCOUNTS_USER", ACCOUNTS_USER), ("OCW_PG_VERSION", PG_VERSION),
-                         ("OCW_PG_DB", PG_DB), ("OCW_PG_ROLE", PG_ROLE), ("OCW_ACCOUNTS_LISTEN", ACCOUNTS_LISTEN)]))
+                         ("OCW_PG_DB", PG_DB), ("OCW_PG_ROLE", PG_ROLE), ("OCW_ACCOUNTS_LISTEN", ACCOUNTS_LISTEN),
+                         ("OCW_GAME_DOMAIN", d.game_domain)]))
 
 
 def render_accounts(d: Deploy, out: Path) -> list:
@@ -1301,6 +1302,10 @@ def render_accounts(d: Deploy, out: Path) -> list:
                           "example: config/machines.example.toml)" % (d.name, d.accounts))
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(HERE / "accounts-setup.sh", out / "accounts-setup.sh")
+    # The Caddy route goes into the server's Caddyfile as it is (whoever
+    # rendered it): ocw-caddy-route puts these lines into the game site.
+    shutil.copy(KIT / "ocw-caddy-route", out / "ocw-caddy-route")
+    (out / "caddy-route.txt").write_text("\n".join(accounts_route(d)) + "\n", encoding="utf-8")
     (out / "accounts.env").write_text(accounts_env(d), encoding="utf-8")
     dep = d.user
 
@@ -1336,7 +1341,6 @@ def render_accounts(d: Deploy, out: Path) -> list:
          "%s ALL=(root) NOPASSWD: /usr/bin/systemctl restart ocw-accounts, "
          "/usr/bin/systemctl start ocw-accounts-backup.service, %s/ocw-accounts-backup restore-test\n" % (dep, LIB),
          "0440", "root", "root", False),
-        ("/etc/caddy/Caddyfile", caddyfile(d), "0644", "root", "root", False),
     ]
     for name, text in accounts_units(d).items():
         entries.append(("/etc/systemd/system/" + name, text, "0644", "root", "root", False))

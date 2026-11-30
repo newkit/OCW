@@ -22,7 +22,7 @@ rm -f "${TMPDIR:-/var/tmp}/ocw-deploy-test.$$.log"
 if command -v shellcheck >/dev/null; then
   if shellcheck -S warning deploy/server/bootstrap.sh deploy/server/kit/ocw-start deploy/server/kit/ocw-backup \
        deploy/server/kit/ocw-secret deploy/server/kit/ocw-mail deploy/server/mail-setup.sh \
-       deploy/server/accounts-setup.sh deploy/server/kit/ocw-accounts-backup \
+       deploy/server/accounts-setup.sh deploy/server/kit/ocw-accounts-backup deploy/server/kit/ocw-caddy-route \
        deploy/server/test-container.sh scripts/deploy-server.sh; then
     echo "ok   shellcheck"
   else

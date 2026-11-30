@@ -70,22 +70,13 @@ install_list() {
       ok "$path"; continue
     fi
     todo "install $path ($owner:$group $fmode)"
-    case "$path" in
-      /etc/caddy/Caddyfile)
-        # The change shown (only the /id route should differ).
-        if [ -r "$path" ]; then diff -u "$path" "$src" | sed -n '3,$p' | grep '^[-+]' | sed 's/^/         /' || true; fi ;;
-    esac
     if [ "$plan" = 0 ]; then
       case "$path" in
         /etc/sudoers.d/*) visudo -cqf "$src" || { echo "kit: $path does not pass visudo" >&2; exit 1; } ;;
       esac
-      if [ "$path" = /etc/caddy/Caddyfile ] && [ -f "$path" ] && [ ! -e "$path.ocw-pre-accounts" ]; then
-        cp -p "$path" "$path.ocw-pre-accounts"
-      fi
       install -D -o "$owner" -g "$group" -m "$fmode" "$src" "$path"
     fi
     case "$path" in
-      /etc/caddy/Caddyfile) mark caddy ;;
       /etc/systemd/*) mark systemd ;;
       /etc/ocw/accounts.toml|/etc/ocw/accounts-secrets.env) mark accounts ;;
       /etc/postgresql/*) mark postgres ;;
@@ -138,6 +129,26 @@ ok "directories under $root/accounts and $root/postgresql"
 
 # --- 4. Files (rendered from machines.toml on the coordinator) ------------
 install_list "$kit/files.list"
+
+# --- 4b. The Caddy route /id/* – only that: the rest of the Caddyfile stays
+# as it is, whoever rendered it (the bootstrap, the home page's home-sync).
+cf=${OCW_CADDYFILE:-/etc/caddy/Caddyfile}
+if [ -r "$cf" ]; then
+  new=$kit/Caddyfile.new
+  sh "$kit/ocw-caddy-route" "$cf" "$kit/caddy-route.txt" "$OCW_GAME_DOMAIN" >"$new"
+  if cmp -s "$cf" "$new"; then ok "Caddy route /id/* in $cf"
+  else
+    todo "Caddy route /id/* in $cf (the accounts service; nothing else changes):"
+    diff -u "$cf" "$new" | sed -n '3,$p' | grep '^[-+]' | sed 's/^/         /' || true
+    if [ "$plan" = 0 ]; then
+      cp -p "$cf" "$cf.ocw-pre-accounts"
+      install -o root -g root -m 0644 "$new" "$cf"
+      mark caddy
+    fi
+  fi
+else
+  echo "accounts-setup: no readable $cf – run the bootstrap first" >&2; exit 1
+fi
 
 # --- 5. The cluster: made here, socket only, peer only --------------------
 if [ -f "$etc/postgresql.conf" ]; then ok "cluster $ver/main ($(sed -n "s/^data_directory = '\(.*\)'.*/\1/p" "$etc/postgresql.conf"))"

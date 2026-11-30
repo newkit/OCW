@@ -118,6 +118,7 @@ if [ -n "$bin" ] && [ -x "$bin" ]; then
   podman cp "$bin" "$name:/srv/ocw/accounts/bin/test/ocw-server"
   X sh -c 'chmod 755 /srv/ocw/accounts/bin/test/ocw-server && ln -sfn bin/test /srv/ocw/accounts/current && systemctl restart ocw-accounts'
   for _ in $(seq 30); do X curl -fsS http://127.0.0.1:8480/.well-known/openid-configuration >"$work/disc.json" 2>/dev/null && break; sleep 1; done
+  [ -s "$work/disc.json" ] || X journalctl -u ocw-accounts --no-pager -n 25 || true
   check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issuer"])' "$work/disc.json" 2>/dev/null)" \
     "https://play.example.org:44433/id" "the service answers with the /id issuer"
   check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(all(v.startswith("https://play.example.org:44433/id/") for k, v in d.items() if k.endswith(("_endpoint", "_uri"))))' "$work/disc.json" 2>/dev/null)" \
