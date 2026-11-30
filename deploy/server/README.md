@@ -101,8 +101,9 @@ public IPv4 (the domain's A record at its authoritative name servers) and
 run `scripts/deploy-server.sh session MACHINE`; `ocw-start` refuses a
 private address it found by itself and says so in the journal.
 
-The URLs: `https://GAME_DOMAIN:44433/join.json`, the status page
-`https://GAME_DOMAIN:44433/`, `https://ART_DOMAIN:44433/`,
+The URLs: the home page `https://GAME_DOMAIN:44433/`,
+`https://GAME_DOMAIN:44433/join.json`, the status page
+`https://GAME_DOMAIN:44433/status`, `https://ART_DOMAIN:44433/`,
 `https://FILES_DOMAIN:44433/`. The join link (`ocw://IPV4:47800?…`) and
 WebTransport (`https://IPV4:47801`) go straight to UDP and do not change.
 
@@ -171,7 +172,9 @@ CloudDNS in the CCP makes the REST key enough.
 | `session MACHINE` | The entry's `world`, `server_args`, `route` and `public_host` into the server's `config/server.env` (the bootstrap writes it only once), then a restart that waits for `/join.json`. |
 | `certs MACHINE [--staging\|--status]` | With `acme_challenge = "dns-netcup"`: the certificate for all the machine's names by the DNS challenge (`ocw-acme`): `--staging` against Let's Encrypt's staging CA (a test, nothing installed), else the real one, installed for Caddy, which starts then; `--status` its state. |
 | `art-sync MACHINE [--art DIR] [--plan FILE] [--files\|--site] [--dry-run]` | From OCW-ART (`../OCW-ART`, `OCW_ART_DIR`) its publish plan (`build-history/.work/server/publish.json`, written by `diary.py publish` / `stage`: per folder each file's local path, size and SHA-256 – only privacy-checked days, never a withheld file): `days/`, `videos/`, `gallery/` and `media/DAY/` to `www/files/art/AREA/` (each file checked here, sent, checked there; then the folder's `SHA256SUMS`, an `index.html` per folder and per day by `ocw_site.py art-index`, and `MANIFEST.tsv`), and the built site (`--delete`) to `www/art/site/`. `--files` / `--site`: only that part. OCW-ART's `make publish` runs it (ART-PROJECT 6.4). |
-| `publish-release MACHINE DIR [--version X.Y.Z] [--no-latest]` | A release folder (`~/ocw-release-X.Y.Z`, with the `SHA256SUMS` of `make release-publish`) to `www/files/releases/vX.Y.Z/`; then `releases/latest.json` and `index.json`. |
+| `publish-release MACHINE DIR [--version X.Y.Z] [--no-latest]` | A release folder (`~/ocw-release-X.Y.Z`, with the `SHA256SUMS` of `make release-publish`) to `www/files/releases/vX.Y.Z/`; then `releases/latest.json` and `index.json`, and the home page sent again with the new version in its download links (`home-sync`). |
+| `home-sync MACHINE [--version X.Y.Z] [--dry-run]` | The home page of the game domain (spec 9.2 H1): built here by `deploy/server/home/build.py` (the pictures of `media.toml` fetched once from the art site into `~/.cache/ocw/home-media/`, checked by SHA-256; the page refused when its check finds a problem), sent to `www/home/` (rsync `--delete`, the filled-in legal pages kept), checked there against its `SHA256SUMS`, then the legal pages filled in from `config/home.toml` (`ocw_site.py home-legal`). The version: the README's latest release unless given. See *The home page*. |
+| `home-imprint MACHINE [--set KEY=VALUE]... [--from FILE]` | The operator's details for the imprint and the privacy pages into the server's `config/home.toml` (`[imprint]`: `name`, `street`, `postcode_city`, `country`, `managing_directors`, `register_court`, `register_number`, `vat_id`, `email`, `phone`; each value on ssh's stdin, never printed; an empty value removes a key), then the legal pages filled in again; prints the keys still missing. |
 | `publish-worlds MACHINE DIR [--set NAME] [--no-latest]` | The world files of a folder's `SHA256SUMS` (`ocw-world-*.zip`, `*-osm-source.zip`, packages, manifests, routes, `*.latest`, `preview-worlds.json` – a release folder or `target/web-preview-worlds/release/` fetched from marge) to `www/files/worlds/NAME/` (NAME: the version in the zip names, else the folder's name); then `worlds/latest.json`. |
 | `status MACHINE` | The kit's services, certificates (days left, per role), whether `/join.json` answers, the current / previous bundle and the world, the last syncs, the newest backup, "reboot required", disks and units. |
 | `backup MACHINE [--fetch DIR]` | Makes a backup now and copies it to deb (`~/ocw-deploy-backups/MACHINE/`, 0700, on disk – never `/tmp`); with `accounts = "on"` also the accounts' age-encrypted backup (refused there while no age public key is set). |
@@ -275,10 +278,14 @@ by the environment, never as an argument. The unit is hardened
 (`ProtectSystem=strict`, writes only to `tls/`, `home/`, `state/`).
 
 **TLS:** Caddy ends HTTPS for the game domain with a Let's Encrypt
-certificate and passes everything to the join endpoint on 127.0.0.1:8080:
-`/join.json` (the WebTransport URL with the certificate hashes, the voice
-URL, the world), the status page (`/`, `/stats.json`), and the voice
-WebSocket, which the join endpoint hands on to LiveKit – one TLS port for both.
+certificate and passes the game server's paths to the join endpoint on
+127.0.0.1:8080: `/join.json` (the WebTransport URL with the certificate
+hashes, the voice URL, the world), `/stats.json`, the status page's
+`/_ocw/` files, LiveKit's `/rtc…` and `/twirp/…` and every request with an
+`Upgrade` header (the voice WebSocket, which the join endpoint hands on to
+LiveKit – one TLS port for both); `/status` is rewritten to the join
+endpoint's `/` (the status page); everything else is the home page (*The
+home page*).
 **WebTransport and QUIC keep the server's own
 certificates** (`tls/`): QUIC's fingerprint is in the `ocw://` join links
 (kept across restarts and in the backup); WebTransport's is valid for 13
@@ -334,6 +341,33 @@ downloads) are served by Caddy's `file_server` for every file.
 `latest.json` (per area) names the newest version with each file's name,
 size, SHA-256 and URL; `index.json` lists all. The apps do not read it yet –
 how they could switch is spec 11.6 Q5.
+
+## The home page
+
+The root of `game_domain` is the project's home page (spec 9.2 H1): a static
+site from `deploy/server/home/` – `build.py` (the page, `home.css`,
+`home.js` for the public server's riders from `/stats.json`, the logo),
+`media.toml` (the pictures: only media the OCW Build Diary has published,
+its 1280 px web copies, each with its SHA-256 and alt text) and the legal
+texts `imprint.html.in` (the German Impressum with an English translation),
+`privacy.html.in` and `datenschutz.html.in` (drafts). `home-sync` builds it
+here and sends it to `DATA_ROOT/www/home/`; the legal pages go as
+`NAME.tmpl.html` with `{{key}}` placeholders and are filled in on the server
+from `DATA_ROOT/config/home.toml` (`home-imprint`), so the operator's
+details are kept in the server's config, not in git; a missing detail shows
+as `[to be filled in by OPERATOR: …]`. A local preview with made-up details:
+`python3 deploy/server/home/build.py OUT --legal FILE` (a `home.toml`).
+
+Caddy serves `/imprint`, `/privacy`, `/datenschutz` from `NAME.html`
+(`try_files {path} {path}.html`), answers 404 for the templates and
+`SHA256SUMS`, and sends `Content-Security-Policy: default-src 'self'; …`
+(no inline script or style, nothing from another site), `Referrer-Policy`,
+`X-Content-Type-Options: nosniff`, a `Permissions-Policy` turning off camera,
+microphone and location; pages 5 minutes, pictures a day in the cache. No
+cookies. The game domain's access log (`/var/log/caddy/game.log`) keeps the
+client address masked (IPv4 /24, IPv6 /48) and leaves LiveKit's
+`access_token` out of the logged URI. `/id/…` is reserved for the accounts
+service (9.2 H2).
 
 ## Outgoing mail
 
@@ -577,7 +611,11 @@ certificates (issued again).
 
 ## Tests
 
-`scripts/test-deploy-server.sh` (in `make test-unit`): the entry and its
+`scripts/test-deploy-server.sh` (in `make test-unit`): the home page
+(`test_home.py`: each path of the game domain's Caddy routes to the right
+place, the headers and the masked log, the site build and its check, the
+legal pages filled from the server's config, `home-sync` / `home-imprint`
+end to end); the entry and its
 checks, the rendered kit, the checksum logic on both sides, the server-side
 helper (current / prev, automatic rollback, worlds, `latest.json`), and
 every transfer end to end against a local folder with a fake ssh and rsync

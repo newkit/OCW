@@ -57,6 +57,17 @@ tested on the deploy server – binaries come from a build machine.
     publish-worlds MACHINE DIR [--set NAME] [--no-latest]
                                   a release folder / a world set with its
                                   SHA256SUMS into the download area
+  the home page (game_domain /; spec 9.2 H1)
+    home-sync MACHINE [--version X.Y.Z] [--dry-run]
+                                  build the home page here (deploy/server/home/)
+                                  and send it to DATA_ROOT/www/home (checked
+                                  there by its SHA256SUMS); the legal pages
+                                  are filled in there from config/home.toml
+    home-imprint MACHINE [--set KEY=VALUE]... [--from FILE]
+                                  the operator's details for the imprint and
+                                  privacy pages into the server's
+                                  config/home.toml (values never printed);
+                                  prints the keys still missing
   outgoing mail (machines.toml mail = "relay" | "send"; spec 9.2 H4)
     mail-setup MACHINE [--dry-run] [--yes]
                                   a send-only Postfix (loopback only): through
@@ -442,10 +453,11 @@ def caddyfile(d: Deploy) -> str:
 
     def site(domain: str) -> list:
         return ["%s {" % (("https://%s:443" % domain) if dns else domain)] + ([tls] if tls else [])
-    # The game: the join endpoint (/join.json, the status page, /stats.json)
-    # and the voice WebSocket it passes on to LiveKit – one TLS port for both.
-    out += ["# Game server: join info, status page, voice signalling (wss://)."]
-    out += site(d.game_domain) + accounts_route(d) + ["\treverse_proxy 127.0.0.1:8080", log("game") + "}", ""]
+    # The game domain: the home page at / and the game server's paths (join
+    # info, stats, the status page at /status, voice signalling).
+    out += ["# Game domain: the home page (spec 9.2 H1); join info, stats, the status page and",
+            "# voice signalling (wss://) go to the game server's join endpoint."]
+    out += site(d.game_domain) + game_site(d) + [game_log() + "}", ""]
     port = "" if d.https_port == 443 else ":%d" % d.https_port
     if d.art_domain:
         # The site loads its full-size pictures, videos and zips from
@@ -492,6 +504,63 @@ def caddyfile(d: Deploy) -> str:
                 "\tfile_server browse",
                 log("files") + "}", ""]
     return "\n".join(out)
+
+
+# ---- the game domain (spec 9.2 H1): the home page and the game server's paths
+
+HOME_DIR = "www/home"  # DATA_ROOT/www/home: the home page (home-sync)
+# The join endpoint's own paths (services/server join_http: /join.json,
+# /stats.json, the status page's /_ocw/ files) and LiveKit's signalling
+# (/rtc…, /twirp/…), which the join endpoint passes on – exactly as before
+# the home page took the root.
+GAME_PATHS = ("/join.json", "/stats.json", "/_ocw/*", "/rtc", "/rtc/*", "/twirp/*")
+HOME_CSP = ("default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+            "object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'")
+
+
+def game_site(d: Deploy) -> list:
+    """The game domain's routes: the game server's paths and every
+    WebSocket upgrade (voice) → 127.0.0.1:8080 as before; /status → the
+    status page (the join endpoint's /); everything else → the home page's
+    files (DATA_ROOT/www/home; /imprint → imprint.html). /id/* is the
+    accounts service's (H2), first, before the catch-all home page
+    (accounts_route; the same place kit/ocw-caddy-route puts it)."""
+    return accounts_route(d) + [
+        "\t@game path %s" % " ".join(GAME_PATHS),
+        "\thandle @game {", "\t\treverse_proxy 127.0.0.1:8080", "\t}",
+        "\t@upgrade header Upgrade *",
+        "\thandle @upgrade {", "\t\treverse_proxy 127.0.0.1:8080", "\t}",
+        "\thandle /status {", "\t\trewrite * /", "\t\treverse_proxy 127.0.0.1:8080", "\t}",
+        "\thandle {",
+        "\t\troot * %s/%s" % (d.data_root, HOME_DIR),
+        "\t\tencode zstd gzip",
+        "\t\theader {",
+        "\t\t\tContent-Security-Policy \"%s\"" % HOME_CSP,
+        "\t\t\tReferrer-Policy strict-origin-when-cross-origin",
+        "\t\t\tX-Content-Type-Options nosniff",
+        "\t\t\tPermissions-Policy \"camera=(), microphone=(), geolocation=()\"",
+        "\t\t}",
+        "\t\t@pages not path /media/*",
+        "\t\theader @pages Cache-Control \"public, max-age=300\"",
+        "\t\t@media path /media/*",
+        "\t\theader @media Cache-Control \"public, max-age=86400\"",
+        "\t\t@hidden path *.tmpl.html /SHA256SUMS /.ocw-verified.json /.rsync-partial/*",
+        "\t\trespond @hidden 404",
+        "\t\ttry_files {path} {path}.html",
+        "\t\tfile_server",
+        "\t}",
+    ]
+
+
+def game_log() -> str:
+    """The game domain's access log, with the client address masked (IPv4
+    /24, IPv6 /48) and LiveKit's access_token left out of the URI."""
+    return ("\tlog {\n\t\toutput file /var/log/caddy/game.log {\n\t\t\troll_size 50MiB\n\t\t\troll_keep 5\n\t\t}\n"
+            "\t\tformat filter {\n\t\t\twrap json\n\t\t\tfields {\n"
+            "\t\t\t\trequest>remote_ip ip_mask {\n\t\t\t\t\tipv4 24\n\t\t\t\t\tipv6 48\n\t\t\t\t}\n"
+            "\t\t\t\trequest>client_ip ip_mask {\n\t\t\t\t\tipv4 24\n\t\t\t\t\tipv6 48\n\t\t\t\t}\n"
+            "\t\t\t\trequest>uri query {\n\t\t\t\t\tdelete access_token\n\t\t\t\t}\n"
+            "\t\t\t}\n\t\t}\n\t}\n")
 
 
 def _env_file(pairs: list) -> str:
@@ -2144,6 +2213,111 @@ def cmd_art_sync(d: Deploy, a) -> int:
     return 0 if ok else 1
 
 
+# ---- the home page (spec 9.2 H1)
+
+HOME_LEGAL = ("imprint.html", "privacy.html", "datenschutz.html")  # filled in there (home-legal)
+
+
+def _home_build():
+    """deploy/server/home/build.py as the module ocw_home_build (loaded once)."""
+    if "ocw_home_build" not in sys.modules:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ocw_home_build", HERE / "home" / "build.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["ocw_home_build"] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules["ocw_home_build"]
+
+
+def build_home(d: Deploy, out: Path, version: str | None = None) -> list:
+    """The home page for this machine into `out` (its files and art domains
+    in the links); returns the site check's problems."""
+    hb = _home_build()
+    hb.build(out, version or hb.release_version(),
+             d.https_url(d.files_domain) if d.files_domain else hb.FILES_URL,
+             d.https_url(d.art_domain) if d.art_domain else hb.ART_URL)
+    return hb.check(out)
+
+
+def home_sync(d: Deploy, version: str | None = None, dry: bool = False) -> bool:
+    """Builds the home page here, sends it to DATA_ROOT/www/home (rsync
+    --delete; the legal pages filled in there are kept), checks it there
+    against its SHA256SUMS and fills in the legal pages from the server's
+    config/home.toml."""
+    with tempfile.TemporaryDirectory(prefix="ocw-home-") as tmp:
+        out = Path(tmp) / "site"
+        try:
+            problems = build_home(d, out, version)
+        except (OSError, ValueError) as e:
+            problems = ["the build failed: %s" % e]
+        for p in problems:
+            print("home: %s" % p, file=sys.stderr)
+        if problems:
+            print("home: the page has problems: not sent", file=sys.stderr)
+            return False
+        n = sum(1 for p in out.rglob("*") if p.is_file())
+        print("home: %d file(s) built" % n)
+        dest = "%s/%s" % (d.data_root, HOME_DIR)
+        ssh(d, "mkdir -p %s" % shlex.quote(dest))
+        keep = ["--filter=P /%s" % n for n in HOME_LEGAL + (".ocw-verified.json",)]
+        rc = rsync(d, [str(out) + "/"], HOME_DIR, ["--delete"] + keep, dry=dry)
+    if dry:
+        return rc == 0
+    ok = rc == 0
+    if ok:
+        r = site(d, "verify", dest, "%s/SHA256SUMS" % dest, "--delete-bad", check=False)
+        ok = r.returncode == 0
+        ok &= site(d, "home-legal", d.data_root, check=False).returncode == 0
+    print("home: %s" % ("synced" if ok else "FAILED (run again)"))
+    site(d, "record-sync", d.data_root, "home", json.dumps({"files": n, "ok": bool(ok)}), check=False)
+    return ok
+
+
+def cmd_home_sync(d: Deploy, a) -> int:
+    usable(d)
+    if not d.game_domain:
+        print("%s has no game_domain: no home page" % d.name, file=sys.stderr)
+        return 2
+    return 0 if home_sync(d, a.version, a.dry_run) else 1
+
+
+def home_pairs(a) -> list:
+    """--set KEY=VALUE … and --from FILE (a home.toml's [imprint]) → pairs."""
+    pairs = []
+    if a.from_file:
+        pairs += sorted(ocw_site.home_values_file(Path(a.from_file)).items(),
+                        key=lambda kv: [k for k, _ in ocw_site.HOME_KEYS].index(kv[0]))
+    for s in a.set or []:
+        k, sep, v = s.partition("=")
+        if not sep:
+            raise ValueError("--set KEY=VALUE")
+        pairs.append((k.strip(), v))
+    known = dict(ocw_site.HOME_KEYS)
+    for k, _ in pairs:
+        if k not in known:
+            raise ValueError("unknown key %r (known: %s)" % (k, " ".join(known)))
+    return pairs
+
+
+def cmd_home_imprint(d: Deploy, a) -> int:
+    """The operator's details for the imprint and the privacy pages into
+    the server's DATA_ROOT/config/home.toml (never in git, values never
+    printed), then the legal pages filled in again; lists what is missing."""
+    usable(d)
+    pairs = home_pairs(a)
+    if pairs:
+        put_text(d, "kit/ocw_site.py", (KIT / "ocw_site.py").read_text(encoding="utf-8"))
+    rc = 0
+    for k, v in pairs:
+        cmd = "python3 %s/kit/ocw_site.py home-set %s %s" % (shlex.quote(d.data_root), shlex.quote(d.data_root),
+                                                            shlex.quote(k))
+        r = ssh(d, cmd, stdin=v + "\n", check=False)
+        print(masker(d)(((r.stdout or "") + (r.stderr or "")).strip()))
+        rc |= r.returncode
+    r = site(d, "home-legal", d.data_root, check=False)
+    return rc or r.returncode
+
+
 # ---- downloads
 
 WORLD_FILE = re.compile(r"^(ocw-world-.+\.zip|.+-osm-source\.zip|.+\.ocwpkg|.+\.ocwpkg\.manifest\.json|.+\.route|"
@@ -2173,6 +2347,9 @@ def cmd_publish_release(d: Deploy, a) -> int:
         site(d, "latest", d.data_root, "releases", d.https_url(d.files_domain), check=False)
     site(d, "record-sync", d.data_root, "releases", json.dumps({"version": ver, "files": len(files), "ok": ok}),
          check=False)
+    if ok and not a.no_latest and d.game_domain and not home_sync(d, version=ver):
+        # The home page names the new version in its download links (9.2 H1).
+        print("home: not updated: run `home-sync %s --version %s` again" % (d.name, ver), file=sys.stderr)
     return 0 if ok else 1
 
 
@@ -2395,6 +2572,18 @@ COMMANDS = {
     "mail-test": cmd_mail_test, "accounts-setup": cmd_accounts_setup, "accounts-deploy": cmd_accounts_deploy,
     "accounts-rollback": cmd_accounts_rollback, "accounts-restore-test": cmd_accounts_restore_test,
 }
+# The home page (spec 9.2 H1).
+COMMANDS.update({"home-sync": cmd_home_sync, "home-imprint": cmd_home_imprint})
+
+
+def home_args(name: str, p):
+    if name == "home-sync":
+        p.add_argument("--version", help="the release the downloads name (default: the README's latest release)")
+        p.add_argument("--dry-run", action="store_true")
+    if name == "home-imprint":
+        p.add_argument("--set", action="append", metavar="KEY=VALUE",
+                       help="one detail (keys: %s)" % " ".join(k for k, _ in ocw_site.HOME_KEYS))
+        p.add_argument("--from", dest="from_file", help="a home.toml with an [imprint] table")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -2453,6 +2642,7 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--set")
         if name == "backup":
             p.add_argument("--fetch")
+        home_args(name, p)
     return ap
 
 

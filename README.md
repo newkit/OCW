@@ -3,10 +3,11 @@
 **Try it in your browser: <https://newkit.github.io/OCW/>** – ride solo on the
 test routes or in the worlds, or **ride together with everyone on the public
 server** (Tenerife, Puerto de la Cruz – Teide, with voice chat; who is riding:
-<https://ocw.newk.it:44433/>), with virtual power or a smart
+<https://ocw.newk.it:44433/status>), with virtual power or a smart
 trainer over Bluetooth in Chrome or Edge. It is a development build (spec 14
 Phase 10 B8a, 11.5 *Join info*); sign-in comes with the hosted version. The
-public server runs on the project's own deploy server (spec 11.6).
+public server runs on the project's own deploy server (spec 11.6), which also serves
+the project's home page: <https://ocw.newk.it:44433/>.
 
 A cross-platform indoor cycling simulation in Rust: real bicycle hardware, real
 routes from OpenStreetMap, rendered locally with Bevy, with server-authoritative
@@ -536,7 +537,7 @@ In about 10 s you know where it fails, e.g.:
 17:41:02Z net check: join info (https://ocw.newk.it:44433/join.json): ok: liechtenstein@14 [180 ms]
 17:41:07Z net check: game server (UDP/QUIC 203.0.113.7:47800, IPv4): no answer in 5 s – UDP 47800 seems blocked on your network (firewall / VPN?), or the server is down [5003 ms]
 17:41:02Z net check: game server (UDP/WebTransport https://203.0.113.7:47801): ok: the handshake was answered (closed again without joining) [61 ms]
-17:41:02Z net check: voice signalling (wss://ocw.newk.it:44433, LiveKit): ok: the voice server answers (HTTP 404; a call needs a token from the game server) [95 ms]
+17:41:02Z net check: voice signalling (wss://ocw.newk.it:44433, LiveKit): ok: the voice server answers (HTTP 401; a call needs a token from the game server) [95 ms]
 ```
 
 The log says which connection a line is about: `game server: …` for the

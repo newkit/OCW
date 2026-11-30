@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
 export PYTHONDONTWRITEBYTECODE=1
-for t in deploy/server/test_deploy_server.py tools/build-dashboard/test_deploy_servers.py; do
+for t in deploy/server/test_deploy_server.py deploy/server/test_home.py tools/build-dashboard/test_deploy_servers.py; do
   if python3 "$t" >"${TMPDIR:-/var/tmp}/ocw-deploy-test.$$.log" 2>&1; then
     echo "ok   $t ($(sed -n 's/^Ran \([0-9]*\) tests.*/\1/p' "${TMPDIR:-/var/tmp}/ocw-deploy-test.$$.log") tests)"
   else

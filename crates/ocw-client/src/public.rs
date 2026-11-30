@@ -310,9 +310,43 @@ pub fn install_hint(spec: &str) -> String {
     )
 }
 
+/// The URL `net check` probes for the voice server's signalling: LiveKit's
+/// `/rtc/validate` under the voice URL (`wss://HOST` → `https://HOST/rtc/validate`;
+/// it answers 401 without a token). Not the voice URL's root: on the public
+/// server that is the project's home page since spec 9.2 H1, which would
+/// answer even with LiveKit down.
+pub fn voice_probe_url(voice: &str) -> String {
+    let base = voice
+        .replacen("wss://", "https://", 1)
+        .replacen("ws://", "http://", 1);
+    let base = base
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
+    format!("{base}/rtc/validate")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spec 9.2 H1: the voice check probes LiveKit's path, not the home page.
+    #[test]
+    fn voice_probe_is_livekits_validate_path() {
+        assert_eq!(
+            voice_probe_url(PUBLIC_VOICE),
+            "https://ocw.newk.it:44433/rtc/validate"
+        );
+        assert_eq!(
+            voice_probe_url("ws://192.0.2.10:7880/"),
+            "http://192.0.2.10:7880/rtc/validate"
+        );
+        assert_eq!(
+            voice_probe_url("wss://voice.example.org/lk?x=1"),
+            "https://voice.example.org/lk/rtc/validate"
+        );
+    }
 
     const FP: &str = "0ae1fb51a5eacb8fb1beb577b107b5fa5f7b177f89ccd4cae299c8e23a86ff77";
     const SHA: &str = "e5b3f612aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaafbf8";

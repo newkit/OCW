@@ -37,6 +37,12 @@ coordinator, so both sides check files the same way. Standard library only
           TOP (www/files/art): a plain index.html per folder from its
           SHA256SUMS (name, size, SHA-256), media/DAY/SHA256SUMS split from
           media/SHA256SUMS, and TOP/index.html
+    ocw_site.py home-legal ROOT              the home page's legal pages:
+          www/home/NAME.tmpl.html → NAME.html with the operator's details
+          from config/home.toml (spec 9.2 Q7; missing ones as a visible
+          "[to be filled in by …]"); prints the missing keys
+    ocw_site.py home-set ROOT KEY            one detail into config/home.toml
+          (the value on stdin, never printed; empty removes it)
 
 Environment: OCW_SITE_SYSTEMCTL (default "sudo -n /usr/bin/systemctl"; the
 tests use a stub), OCW_SITE_JOIN_URL (default http://127.0.0.1:8080/join.json),
@@ -580,6 +586,110 @@ def record_sync(root: Path, kind: str, info: dict):
     os.replace(tmp, d / ("%s.json" % kind))
 
 
+# --------------------------------------------------------------------------
+# The home page's legal pages (spec 9.2 H1, Q7): the operator's details live
+# in DATA_ROOT/config/home.toml on the server, not in git; home-sync sends
+# the pages as NAME.tmpl.html with {{key}} placeholders and home-legal fills
+# them into NAME.html (a missing detail shows as "[to be filled in by …]").
+# --------------------------------------------------------------------------
+
+HOME_CONFIG = "config/home.toml"
+HOME_DIR = "www/home"
+HOME_KEYS = (
+    ("name", "the operator's name"),
+    ("street", "street and number"),
+    ("postcode_city", "postcode and city"),
+    ("country", "country"),
+    ("managing_directors", "managing director(s)"),
+    ("register_court", "commercial register court"),
+    ("register_number", "commercial register number (HRB …)"),
+    ("vat_id", "VAT ID (or: none)"),
+    ("email", "contact e-mail address"),
+    ("phone", "telephone number (a second quick way of contact)"),
+)
+_HOME_TOKEN = re.compile(r"\{\{([a-z_]+)\}\}")
+_COUNTRY_DE = {"Germany": "Deutschland", "Austria": "Österreich", "Switzerland": "Schweiz"}
+
+
+def home_values_file(path: Path) -> dict:
+    """The [imprint] table of a home.toml → {key: value} (known keys, text
+    values, stripped; empty ones left out)."""
+    import tomllib
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    known = {k for k, _ in HOME_KEYS}
+    t = data.get("imprint") or {}
+    return {k: str(v).strip() for k, v in t.items() if k in known and isinstance(v, str) and v.strip()}
+
+
+def fill_legal(text: str, values: dict) -> tuple:
+    """{{key}} → the escaped value, or a visible placeholder naming what is
+    missing; {{country_de}}: the country in German. → (text, missing keys)."""
+    labels = dict(HOME_KEYS)
+    missing: list = []
+    who = values.get("name") or "the operator"
+
+    def sub(m):
+        k = m.group(1)
+        if k == "country_de":
+            v = values.get("country", "")
+            v = _COUNTRY_DE.get(v, v)
+            k_lookup = "country"
+        else:
+            v = values.get(k, "")
+            k_lookup = k
+        if k_lookup not in labels:
+            return m.group(0)
+        if v:
+            if k == "email":
+                return '<a href="mailto:%s">%s</a>' % (_esc(v), _esc(v))
+            return _esc(v)
+        if k_lookup not in missing:
+            missing.append(k_lookup)
+        return '<span class="todo">[to be filled in by %s: %s]</span>' % (_esc(who), _esc(labels[k_lookup]))
+    text = _HOME_TOKEN.sub(sub, text)
+    order = [k for k, _ in HOME_KEYS]
+    return text, sorted(missing, key=order.index)
+
+
+def home_legal_dir(site_dir: Path, values: dict) -> list:
+    """Every NAME.tmpl.html in site_dir → NAME.html (world-readable);
+    returns the missing keys (sorted, each once)."""
+    missing: set = set()
+    for tmpl in sorted(site_dir.glob("*.tmpl.html")):
+        text, miss = fill_legal(tmpl.read_text(encoding="utf-8"), values)
+        missing.update(miss)
+        out = tmpl.with_name(tmpl.name[: -len(".tmpl.html")] + ".html")
+        _write(out, text)
+        os.chmod(out, 0o644)
+    order = [k for k, _ in HOME_KEYS]
+    return sorted(missing, key=order.index)
+
+
+def home_set(root: Path, key: str, value: str):
+    """One detail into DATA_ROOT/config/home.toml (other keys kept; an
+    empty value removes the key)."""
+    if key not in dict(HOME_KEYS):
+        raise ValueError("unknown key %r (known: %s)" % (key, " ".join(k for k, _ in HOME_KEYS)))
+    value = value.strip()
+    if "\n" in value or "\r" in value or len(value) > 300:
+        raise ValueError("%s: one line of at most 300 characters" % key)
+    path = root / HOME_CONFIG
+    values = home_values_file(path)
+    if value:
+        values[key] = value
+    else:
+        values.pop(key, None)
+    lines = ["# The home page's imprint (spec 9.2 Q7): set with `scripts/deploy-server.sh",
+             "# home-imprint MACHINE`; filled into the legal pages by `ocw_site.py home-legal`.",
+             "[imprint]"]
+    lines += ["%s = %s" % (k, json.dumps(values[k], ensure_ascii=False)) for k, _ in HOME_KEYS if k in values]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write(path, "\n".join(lines) + "\n")
+
+
 def main(argv=None) -> int:
     a = list(sys.argv[1:] if argv is None else argv)
     if not a or a[0] in ("-h", "--help"):
@@ -633,6 +743,19 @@ def main(argv=None) -> int:
         idx = write_latest(Path(rest[0]), rest[1], rest[2] if len(rest) > 2 else "")
         print("%s: %d version(s)%s" % (rest[1], len(idx["sets"]),
                                        (", latest " + idx["sets"][0]["version"]) if idx["sets"] else ""))
+        return 0
+    if cmd == "home-legal":
+        root = Path(rest[0])
+        missing = home_legal_dir(root / HOME_DIR, home_values_file(root / HOME_CONFIG))
+        print("home legal pages written; missing: %s" % (" ".join(missing) or "nothing"))
+        return 0
+    if cmd == "home-set":
+        try:
+            home_set(Path(rest[0]), rest[1], sys.stdin.readline())
+        except ValueError as e:
+            print("home-set: %s" % e, file=sys.stderr)
+            return 2
+        print("home-set: %s set (value not shown)" % rest[1])
         return 0
     print("unknown command %r" % cmd, file=sys.stderr)
     return 2
