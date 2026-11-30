@@ -829,11 +829,11 @@ impl Session {
             Control::Bot { .. } | Control::Echo => 1,
         };
         let width = self.start_width();
-        // Before the ride starts the field lines up slot by slot (the
-        // Echo rider stands apart: it takes no slot from the field, and
-        // nobody is put where it stands); once it runs, a rider joining
-        // later takes the first formation place at the start nobody stands
-        // on now (spec 6.1 *One start place*).
+        // Before the ride starts the field lines up slot by slot (an
+        // Echo rider rides beside its owner and takes no slot, spec 7
+        // *Echo bot*); once it runs, a rider joining later takes the first
+        // formation place at the start nobody stands on now (spec 6.1
+        // *One start place*).
         let (slot, back, rel) = if self.tick == 0 || control == Control::Echo {
             let slot = (first..)
                 .find(|s| {
@@ -841,8 +841,6 @@ impl Session {
                         .riders
                         .values()
                         .any(|r| r.slot == *s && r.control != Control::Echo)
-                        && (control == Control::Echo
-                            || self.spot_is_free(formation_slot(*s, width), None, true))
                 })
                 .expect("a free slot");
             let (back, rel) = formation_slot(slot, width);
@@ -945,17 +943,12 @@ impl Session {
     }
 
     /// Whether nobody stands or rides on the formation place `(back,
-    /// rel)` now (riders other than `except`; the Echo rider counts,
-    /// unicorns in the air do not; `echo_only`: only the Echo rider – the
-    /// field lining up before the start keeps its slots): no other bike closer than
-    /// [`START_CLEAR_ALONG_M`] along and [`START_CLEAR_ACROSS_M`] across.
-    fn spot_is_free(
-        &self,
-        (back, rel): (f64, f64),
-        except: Option<RiderId>,
-        echo_only: bool,
-    ) -> bool {
-        let counts = |r: &Rider| !echo_only || r.control == Control::Echo;
+    /// rel)` now (riders other than `except`; unicorns in the air and Echo
+    /// riders – they ride beside their owners, spec 7 *Echo bot* – do
+    /// not count): no other bike closer than [`START_CLEAR_ALONG_M`] along
+    /// and [`START_CLEAR_ACROSS_M`] across.
+    fn spot_is_free(&self, (back, rel): (f64, f64), except: Option<RiderId>) -> bool {
+        let counts = |r: &Rider| r.control != Control::Echo;
         if !self.riders.values().any(counts) {
             return true;
         }
@@ -1009,7 +1002,7 @@ impl Session {
             } else {
                 self.front_shift_m - (k - behind_rows + 1) as f64 * FORMATION_ROW_GAP_M
             };
-            if self.spot_is_free((back, rel), except, false) {
+            if self.spot_is_free((back, rel), except) {
                 return (slot, back, rel);
             }
             last = Some((slot, back, rel));

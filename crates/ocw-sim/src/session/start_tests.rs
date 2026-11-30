@@ -108,7 +108,10 @@ fn an_echo_rider_starts_and_restarts_with_its_owner() {
     let mut s = free_session();
     let me = s.add_rider("Ada Rider", RiderProfile::default());
     let echo = s.place_echo("Echo", me).expect("an Echo rider");
-    assert!(dist(xz(&s, echo), START) < 10.0, "beside its owner at the start");
+    assert!(
+        dist(xz(&s, echo), START) < 10.0,
+        "beside its owner at the start"
+    );
     pedal(&mut s, me, 1, 300.0);
     ride(&mut s, 30.0);
     let bea = s.add_rider("Bea Climber", RiderProfile::default());

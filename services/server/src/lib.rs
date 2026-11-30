@@ -6789,16 +6789,28 @@ mod tests {
         let echo_up = own.riders.iter().find(|u| u.rider_id == echo.0).unwrap();
         assert!(echo_up.echo);
         assert_eq!(echo_up.restarts, 1, "it jumps with its owner");
-        assert!(d(place(&server, echo), start) < 15.0, "at the start with its owner");
+        assert!(
+            d(place(&server, echo), start) < 15.0,
+            "at the start with its owner"
+        );
         // The connection is lost; the rejoin keeps the Echo rider.
         let new = server.connect();
         let w2 = welcome_of(&server.handle(new, &rejoin_hello(&name, Some(&w.rejoin_token))));
         assert!(w2.resumed && w2.own_echo);
         server.disconnect(old);
-        assert_eq!(server.session().echo_of(me), Some(echo), "a takeover keeps it");
+        assert_eq!(
+            server.session().echo_of(me),
+            Some(echo),
+            "a takeover keeps it"
+        );
         server.take_directed();
         let snaps = snapshots_by_conn(&mut server);
-        assert!(snaps[&new].riders.iter().any(|u| u.rider_id == echo.0 && u.echo));
+        assert!(
+            snaps[&new]
+                .riders
+                .iter()
+                .any(|u| u.rider_id == echo.0 && u.echo)
+        );
         // Leaving without a takeover takes it away.
         server.disconnect(new);
         assert_eq!(server.session().echo_of(me), None);

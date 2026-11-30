@@ -1000,7 +1000,7 @@ pub const SETTINGS: &[SettingDef] = &[
             step: 100,
         },
         default: "2000",
-        description: "Echo test: how long the Echo rider waits before playing you back (ms; 20 - 3000, default 2 s)",
+        description: "Echo test: how long the Echo rider waits before playing you back (ms)",
         scope: Scope::Live,
         apply: Apply::Command("voice.apply echo_delay_ms {}"),
     }, // Accessibility (spec §3.2.1 M9).
