@@ -1,6 +1,6 @@
 //! Diagnostic (spec 11.5 *Memory*): the game server's RSS minute by minute
-//! over a long simulated ride (as fast as it runs) with 10 bots, the Echo
-//! rider and CLIENTS riders at 500 W, with the server binary's allocator.
+//! over a long simulated ride (as fast as it runs) with 10 bots (Echo riders
+//! allowed) and CLIENTS riders at 500 W, with the server binary's allocator.
 //! The network makes each road's geometry and junction surfaces when a
 //! rider first needs them and keeps them: RSS grows while the riders find
 //! new roads, at most to what the whole world takes.
@@ -52,7 +52,6 @@ fn main() {
         ocw_server::ServerConfig {
             bots: 10,
             allow_echo_bot: true,
-            echo_bot_at_start: true,
             ..Default::default()
         },
     );

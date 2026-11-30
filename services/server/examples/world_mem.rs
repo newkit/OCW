@@ -1,5 +1,5 @@
 //! Diagnostic (spec 11.5 *Memory*): the game server's memory when it loads
-//! a world package, rides it with 10 bots and the Echo rider, and loads it
+//! a world package, rides it with 10 bots (Echo riders allowed), and loads it
 //! a second time on a thread while the first is ridden (a world switch to
 //! another package), with the server binary's allocator (jemalloc on
 //! Linux). `cargo run --release -p ocw-server --example world_mem -- PKG`
@@ -55,12 +55,11 @@ fn main() {
         ocw_server::ServerConfig {
             bots: 10,
             allow_echo_bot: true,
-            echo_bot_at_start: true,
             ..Default::default()
         },
     );
     ride(&mut server, 60);
-    report("60 s with 10 bots and Echo");
+    report("60 s with 10 bots");
     // Everything the network makes on demand, as if riders had been on
     // every road and junction of the world.
     if let ocw_server::Course::FreeRide { net, .. } = &first.0 {
