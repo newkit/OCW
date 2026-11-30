@@ -174,6 +174,9 @@ CloudDNS in the CCP makes the REST key enough.
 | `publish-worlds MACHINE DIR [--set NAME] [--no-latest]` | The world files of a folder's `SHA256SUMS` (`ocw-world-*.zip`, `*-osm-source.zip`, packages, manifests, routes, `*.latest`, `preview-worlds.json` – a release folder or `target/web-preview-worlds/release/` fetched from marge) to `www/files/worlds/NAME/` (NAME: the version in the zip names, else the folder's name); then `worlds/latest.json`. |
 | `status MACHINE` | The kit's services, certificates (days left, per role), whether `/join.json` answers, the current / previous bundle and the world, the last syncs, the newest backup, "reboot required", disks and units. |
 | `backup MACHINE [--fetch DIR]` | Makes a backup now and copies it to deb (`~/ocw-deploy-backups/MACHINE/`, 0700). |
+| `mail-setup MACHINE [--dry-run] [--yes]` | With `mail = "send"`: a send-only Postfix on the loopback interface with DKIM signing (OpenDKIM; the key made there). The plan first, then – asked – `mail-setup.sh apply` with sudo. Idempotent. See *Outgoing mail*. |
+| `mail-dns MACHINE [--dry-run] [--verify-only] [--wait S]` | The sender domain's SPF, DKIM and DMARC TXT records through netcup's API (deb's `config/secrets.toml [netcup]`): reads the zone and saves it to `/home/claude/tmp/netcup-dns-backups/` (0600, never printed), adds or updates only these three records, never deletes; then `dig` against netcup's authoritative servers and public resolvers (`--wait`: up to S seconds for them). `--dry-run` prints the planned records (no addresses). |
+| `mail-test MACHINE --local \| --to ADDR` | `--local`: `postfix check`, `opendkim-testkey` (the key in DNS matches the server's), and a mail to `root@localhost` whose DKIM signature is read back – nothing leaves the machine. `--to ADDR`: one real test mail, then Postfix's log lines for it (addresses masked). |
 
 **Every transfer** is rsync over ssh with the entry's port and key,
 resumable (`--partial-dir`; an interrupted sync goes on where it stopped)
@@ -317,6 +320,74 @@ downloads) are served by Caddy's `file_server` for every file.
 size, SHA-256 and URL; `index.json` lists all. The apps do not read it yet –
 how they could switch is spec 11.6 Q5.
 
+## Outgoing mail
+
+For the accounts' confirmation and password-reset mails (spec 9.2 Q2: the
+server sends itself). `mail = "send"` in the entry (default `"off"`;
+`mail_domain`, `dkim_selector`, `dns_zone` have commented examples in
+`config/machines.example.toml`), then:
+
+```bash
+scripts/deploy-server.sh mail-setup ocw --dry-run   # the plan
+scripts/deploy-server.sh mail-setup ocw             # asks, then applies with sudo
+scripts/deploy-server.sh mail-dns ocw --dry-run     # the three records it would write
+scripts/deploy-server.sh mail-dns ocw --wait 600    # writes them, waits for netcup's servers
+scripts/deploy-server.sh mail-test ocw --local      # checks; nothing is sent out
+scripts/deploy-server.sh mail-test ocw --to ADDR    # one real mail (only to an address the user gave)
+```
+
+**What runs on the server** (`deploy/server/mail-setup.sh`, the helper
+`/usr/local/lib/ocw/ocw-mail`):
+
+- **Postfix, send only:** `inet_interfaces = loopback-only` (nothing listens
+  outside; port 25 stays closed in the firewall too), `mynetworks =
+  127.0.0.0/8`, no relay host, `myhostname` and HELO = the sender domain
+  (default the game domain, `ocw.newk.it`), `inet_protocols = ipv4` (the SPF
+  record names the domain's A record – a mail over IPv6 would fail it),
+  outbound TLS opportunistic (`smtp_tls_security_level = may`). Mail goes
+  out as `noreply@DOMAIN` (alias to root).
+- **DKIM:** OpenDKIM signs every mail (`Mode s`, relaxed/simple, the From
+  header over-signed) on `127.0.0.1:8891`; Postfix sends nothing unsigned
+  (`milter_default_action = tempfail`). The key – RSA-2048, selector
+  `ocw2026` – is made on the server (`opendkim-genkey`) in
+  `/etc/opendkim/keys/DOMAIN/` (opendkim 0600 in a 0700 folder) and **never
+  leaves it**; only the public record is written to
+  `/etc/ocw/mail/dkim-SELECTOR.txt`, which `mail-dns` reads. A new selector
+  makes a new key (the old record can stay in DNS until no mail signed with
+  it is in flight).
+- `mail-setup.sh apply` ends with a check that 25 and 8891 listen on
+  loopback only (else it stops Postfix).
+
+**The DNS records** (`mail-dns`, at netcup in the zone `newk.it`):
+
+| Name | TXT |
+|---|---|
+| `ocw.newk.it` | `v=spf1 a:ocw.newk.it -all` – follows the A record, so it stays right when the address changes |
+| `ocw2026._domainkey.ocw.newk.it` | `v=DKIM1; h=sha256; k=rsa; s=email; p=…` (the public key) |
+| `_dmarc.ocw.newk.it` | `v=DMARC1; p=quarantine; adkim=s; aspf=s; pct=100` – no `rua=`: no mailbox is chosen for aggregate reports |
+
+Only these three are added or updated (an existing record of the same kind
+at the same name is updated in place; two of them are refused); nothing is
+ever deleted, and the apex's own SPF, DKIM and DMARC (`newk.it`,
+`_dmarc.newk.it` – `p=reject`, which a sub-domain's own `_dmarc` record
+overrides), the A records and the `_acme-challenge` records stay as they
+are. The zone as read is saved first (`/home/claude/tmp/netcup-dns-backups/`).
+
+**Bounces:** the envelope sender is `noreply@ocw.newk.it`. A receiver that
+refuses a mail during delivery makes Postfix write a bounce into root's
+mailbox on the server. A bounce a receiver sends *later* is lost for now:
+`ocw.newk.it` has no MX and nothing receives mail from outside. Receiving
+(an MX and inbound port 25) is a later step, with the dedicated address.
+
+**What waits for the user – the dedicated address:** today the server sends
+from a residential, dynamic address range, and many receivers refuse that
+outright (IONOS answers `554 … ESMTP Service not available`; others put
+such mail into spam) whatever SPF, DKIM and DMARC say. **Real sending waits
+for a dedicated IPv4 for ocw.newk.it** whose **reverse DNS (PTR) is
+`ocw.newk.it`** (set by the provider) – then the A record of `ocw` moves to
+it and the SPF record follows by itself. Inbound port 25 forwarded to the
+server (with an MX) only if bounces are wanted later.
+
 ## Disk
 
 From today's data (2026-11-29): a world set (six worlds with their OSM
@@ -345,7 +416,12 @@ checks, the rendered kit, the checksum logic on both sides, the server-side
 helper (current / prev, automatic rollback, worlds, `latest.json`), and
 every transfer end to end against a local folder with a fake ssh and rsync
 that record their arguments (the SSH port in every call), the start
-script's environment; the dashboard side (`tools/build-dashboard/test_deploy_servers.py`):
+script's environment; outgoing mail (`MailTests`: the mail fields, the
+rendered Postfix and OpenDKIM settings – loopback only, IPv4, the milter –,
+`mail-setup.sh plan` without root, the three DNS records, netcup's planning –
+update in place, add, refuse two, never delete or touch another record –,
+the API client against a fake netcup, the private zone backup, `dig`
+parsing, and `mail-dns --dry-run` printing no address); the dashboard side (`tools/build-dashboard/test_deploy_servers.py`):
 role exclusion in the janitor, `remote-gc.sh`, build settings and battery
 probes, the health poll, entries not set up. `scripts/test-remote.sh`:
 `remote.sh` refuses `run` / `sync` and reports no slots on a deploy server,

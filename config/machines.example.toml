@@ -215,4 +215,19 @@ server_args = "--bots 10 --echo-bot"
 # The build machine that builds the server binary (scripts/deploy-server.sh
 # build). Default "marge".
 build_machine = "marge"
+# Outgoing mail (spec 9.2 Q2): "off" or "send" – a send-only Postfix on the
+# loopback interface with DKIM signing (OpenDKIM), set up by
+# `scripts/deploy-server.sh mail-setup MACHINE`; nothing receives mail.
+# Default "off".
+# mail = "send"
+# The domain mail is sent from (envelope sender, From, HELO, DKIM d=; mail
+# goes out as noreply@ it). Default: game_domain.
+# mail_domain = "play.example.org"
+# The DKIM selector: the key's DNS name is SELECTOR._domainkey.MAIL_DOMAIN.
+# A DNS label (a-z, 0-9, -); a new one makes a new key. Default "ocw2026".
+# dkim_selector = "ocw2026"
+# The DNS zone at netcup that holds mail_domain's records (`mail-dns`
+# writes SPF, DKIM and DMARC there through the API with the keys of
+# config/secrets.toml [netcup]). Default: mail_domain's last two labels.
+# dns_zone = "example.org"
 notes = "Deploy server: never builds or tests (deploy/server/README.md)."
