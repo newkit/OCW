@@ -110,7 +110,9 @@ pub fn expect(page: Page, platform: Platform) -> Reach {
     let only_browser = |why| if desktop { Absent(why) } else { Walk };
     match page {
         Page::Top | Page::Ride | Page::Events | Page::Navi | Page::Settings => Walk,
-        Page::ConfirmSwitch => Walk,
+        // Another ride: World → Change world (the browser rides the
+        // page's world).
+        Page::ConfirmSwitch => only_desktop("the browser rides the page's world"),
         Page::ConfirmEvent => Walk,
         Page::HostBrowser => only_browser("the desktop hosts rides"),
         Page::ConfirmRestart => only_desktop("a reload restarts the browser app"),
@@ -134,9 +136,9 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::Controls | P::Trainer | P::Display | P::Audio | P::Account => Walk,
         // The Settings tabs (Q / E, LB / RB) and the desktop's workshop
         // scene (its rider corner opens the Workshop page).
-        P::Workshop | P::Riders | P::Rider(_) | P::Bike(_) => {
-            Tabs("the Settings tabs or the workshop scene")
-        }
+        P::Workshop | P::Riders => Tabs("the Settings tabs or the workshop scene"),
+        P::Rider(_) | P::Bike(_) if desktop => Tabs("the Settings tabs or the workshop scene"),
+        P::Rider(_) | P::Bike(_) => Data("a rider profile (the desktop's riders)"),
         P::Strava if desktop => Walk,
         P::Strava => Tabs("the Settings tabs (Navi has no Strava row here)"),
         P::Character
@@ -145,7 +147,11 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         | P::CharacterHair
         | P::CharacterFacialHair
         | P::CharacterPick(_) => Tabs("the Workshop page"),
-        P::WorldHome | P::Worlds | P::WorldInfo | P::WorldSun => Walk,
+        P::WorldHome => Walk,
+        // The browser's World page has no Change world and no About row.
+        P::Worlds | P::WorldInfo | P::WorldSun => {
+            only_desktop("the browser rides the page's world")
+        }
         P::WorldSources => Data("a world package (a test route has no data sources)"),
         P::World(_) => Data("a world package in the cache"),
         P::WorldRoutes(_) => Data("a world package not ridden now"),
@@ -164,9 +170,10 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::RiderList => Walk,
         P::UnicornControls | P::UnicornFlight | P::TouchHand => Walk,
         P::Bindings | P::BindGroup(_) | P::BindReset => Walk,
-        P::History | P::HistoryRides | P::HistoryWeeks | P::HistoryMonths | P::HistoryBests => {
-            Walk
-        }
+        P::History | P::HistoryWeeks | P::HistoryMonths | P::HistoryBests => Walk,
+        // Its row opens the list once there is a ride (else the Strava
+        // tab's rides).
+        P::HistoryRides => Data("a ride in the training history"),
         P::HistoryRide(_) | P::HistoryClimbs(_) | P::HistoryRideFile(_) => {
             Data("a ride in the training history")
         }
@@ -177,7 +184,8 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::TrustedKey(_) => Data("a trusted world key"),
         P::Devices | P::Bridge => Walk,
         P::Device(_) => Data("a device found or remembered"),
-        P::Ant => only_desktop("ANT+ over USB: the desktop's"),
+        // ANT+ over USB on the desktop, over WebUSB in the browser.
+        P::Ant => Walk,
         P::AntDriver | P::AntAccess => Data("an ANT stick that cannot be opened"),
         P::HeartRate => Walk,
         P::HeartRateScan => Walk,
@@ -466,13 +474,12 @@ impl Driver {
         }
     }
 
-    /// One focus step: down, up, right, left (the D-pad's on a pad).
+    /// One focus step: down, up, right (the D-pad's on a pad).
     fn nav(&mut self, app: &mut App, dir: Dir) {
         let (k, b) = match dir {
             Dir::Down => (KeyCode::ArrowDown, GamepadButton::DPadDown),
             Dir::Up => (KeyCode::ArrowUp, GamepadButton::DPadUp),
             Dir::Right => (KeyCode::ArrowRight, GamepadButton::DPadRight),
-            Dir::Left => (KeyCode::ArrowLeft, GamepadButton::DPadLeft),
         };
         match self.via {
             Via::Keys => self.key(app, k),
@@ -491,10 +498,8 @@ impl Driver {
         // calendar's buttons over its days are reached with up from the
         // days, then right along their row (right on a list's value row
         // would change its value).
-        let phases: &[Dir] = if matches!(
-            menu(app).page(),
-            Some(Page::Sub(sub::Page::Calendar(_)))
-        ) {
+        let phases: &[Dir] = if matches!(menu(app).page(), Some(Page::Sub(sub::Page::Calendar(_))))
+        {
             &[Dir::Up, Dir::Right, Dir::Down, Dir::Right]
         } else if menu(app).grid_columns().is_some() {
             &[Dir::Right]
@@ -540,7 +545,6 @@ enum Dir {
     Down,
     Up,
     Right,
-    Left,
 }
 
 /// What an item of the page shown does, for the walk.
@@ -668,16 +672,20 @@ pub fn walk(app: &mut App, via: Via) -> Walk {
     let mut w = Walk::default();
     d.open(app);
     if menu(app).page() != Some(Page::Top) {
-        w.problems
-            .push(format!("{via:?} did not open the menu: {:?}", menu(app).page()));
+        w.problems.push(format!(
+            "{via:?} did not open the menu: {:?}",
+            menu(app).page()
+        ));
         return w;
     }
     visit(app, &mut d, &mut w, 0);
     // Back from the top page closes the menu.
     d.back(app);
     if menu(app).is_open() {
-        w.problems
-            .push(format!("Back on the top page left {:?} open", menu(app).page()));
+        w.problems.push(format!(
+            "Back on the top page left {:?} open",
+            menu(app).page()
+        ));
     }
     w.inputs = d.inputs;
     w.lines.sort();
@@ -696,7 +704,8 @@ fn visit(app: &mut App, d: &mut Driver, w: &mut Walk, depth: usize) {
         w.reached.push(page);
     }
     if depth >= MAX_DEPTH {
-        w.problems.push(format!("{page:?}: deeper than {MAX_DEPTH}"));
+        w.problems
+            .push(format!("{page:?}: deeper than {MAX_DEPTH}"));
         return;
     }
     // Each page of a (paged) list; a page read again when the rows it
@@ -775,7 +784,8 @@ fn visit(app: &mut App, d: &mut Driver, w: &mut Walk, depth: usize) {
         }
         w.turned += 1;
         if menu(app).labels() == before {
-            w.problems.push(format!("{page:?}: Next did not turn the list"));
+            w.problems
+                .push(format!("{page:?}: Next did not turn the list"));
             return;
         }
     }

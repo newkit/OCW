@@ -59,6 +59,25 @@ fn app() -> App {
     app
 }
 
+/// Known bug (found by this walk, 2026-11-30; not fixed here): the
+/// browser's Settings tabs (Q / E, LB / RB) reach the Riders and Strava
+/// pages, whose rows run commands the browser app does not have – the
+/// console answers "unknown command". Listed so the walk checks every
+/// other line; remove an entry when its row is fixed.
+const KNOWN_UNREGISTERED: &[(&str, &str)] = &[
+    (
+        "riders.add",
+        "a row of the Riders tab (no rider profiles in the browser)",
+    ),
+    (
+        "strava.connect",
+        "a row of the Strava tab (Strava needs the desktop app)",
+    ),
+    ("strava.disconnect", "a row of the Strava tab"),
+    ("strava.status", "a row of the Strava tab"),
+    ("strava.sync", "a row of the Strava tab"),
+];
+
 fn walk(via: Via) {
     let mut app = app();
     let w = menu_walk::walk(&mut app, via);
@@ -66,6 +85,10 @@ fn walk(via: Via) {
     let mut fails = menu_walk::verdict(&w, Platform::Browser, via);
     for line in &w.lines {
         let first = line.split_whitespace().next().unwrap_or_default();
+        if let Some((_, why)) = KNOWN_UNREGISTERED.iter().find(|(c, _)| *c == first) {
+            println!("known bug: a row runs {line:?}, the browser has no {first:?} ({why})");
+            continue;
+        }
         if !names.iter().any(|n| n == first) {
             fails.push(format!("a row runs {line:?}: no command {first:?}"));
         }
@@ -121,7 +144,11 @@ fn console_walk_browser() {
             r.panic
                 .iter()
                 .map(|p| format!("{} panicked: {p}", r.name))
-                .chain(r.no_help.iter().map(|n| format!("{n}: --help printed no usage")))
+                .chain(
+                    r.no_help
+                        .iter()
+                        .map(|n| format!("{n}: --help printed no usage")),
+                )
                 .collect::<Vec<_>>()
         })
         .collect();

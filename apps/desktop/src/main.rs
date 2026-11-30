@@ -45,12 +45,12 @@ mod timemachine;
 mod video;
 mod voice;
 mod vr;
+#[cfg(test)]
+mod walk_tests;
 mod weather;
 mod workout;
 mod workshop;
 mod worlds;
-#[cfg(test)]
-mod walk_tests;
 
 // Shared with the browser app (spec §14 Phase 10): `crate::client`,
 // `crate::event` keep working for the modules here.
