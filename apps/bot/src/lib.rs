@@ -27,8 +27,8 @@ pub fn rider_name(prefix: &str, i: u32) -> String {
 /// Why `ocw-bot` has no default server (spec 11.5 *The public server as
 /// the default*): every other app offers the public server first, but the
 /// bots are test riders – the multiplayer test and the scripts start their
-/// own local server and must never load the server on Fly.io (bursts of
-/// new UDP flows get dropped there for minutes), and the public server
+/// own local server and must never load the public server (bursts of
+/// new UDP flows can get dropped on a hosting's path), and the public server
 /// rides a world's road graph, which bots cannot ride.
 pub const NO_DEFAULT_SERVER: &str = "--server HOST[:PORT] is required (or use `ocw-bot verdict`): \
 ocw-bot has no default server – its riders are for tests against your own server, and the public \

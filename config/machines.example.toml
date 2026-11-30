@@ -195,7 +195,7 @@ acme_email = "admin@example.org"
 # MACHINE`). Default "http".
 # acme_challenge = "dns-netcup"
 # Voice: "bundled" (the game server starts its own LiveKit with fresh keys,
-# as on Fly.io; no secret) or "livekit" (a livekit.service of its own, keys
+# no secret) or "livekit" (a livekit.service of its own, keys
 # in /etc/ocw/secrets.env). Default "bundled".
 voice = "bundled"
 # Reboot after unattended upgrades that need it: "false" or a time "HH:MM"
@@ -205,7 +205,7 @@ auto_reboot = "false"
 # game domain's A record.
 # public_host = "203.0.113.10"
 # The session's world (a file in DATA_ROOT/worlds/live) and server options.
-# Defaults: "liechtenstein.ocwpkg", "--bots 10 --echo-bot" (as on Fly.io).
+# Defaults: "liechtenstein.ocwpkg", "--bots 10 --echo-bot".
 world = "liechtenstein.ocwpkg"
 server_args = "--bots 10 --echo-bot"
 # A route of that package to ride instead of a free ride: its exact name,

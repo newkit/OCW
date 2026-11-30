@@ -326,7 +326,7 @@ def caddyfile(d: Deploy) -> str:
     def site(domain: str) -> list:
         return ["%s {" % (("https://%s:443" % domain) if dns else domain)] + ([tls] if tls else [])
     # The game: the join endpoint (/join.json, the status page, /stats.json)
-    # and the voice WebSocket it passes on to LiveKit – as Fly's proxy on 443.
+    # and the voice WebSocket it passes on to LiveKit – one TLS port for both.
     out += ["# Game server: join info, status page, voice signalling (wss://)."]
     out += site(d.game_domain) + ["\treverse_proxy 127.0.0.1:8080", log("game") + "}", ""]
     if d.art_domain:
@@ -447,7 +447,7 @@ def server_env(d: Deploy) -> str:
             "# The world package the session rides, a file in DATA_ROOT/worlds/live.\n"
             "# Default liechtenstein.ocwpkg.\n"
             "OCW_WORLD=%s\n"
-            "# More ocw-server options (`ocw-server --help`). Default as on Fly.io:\n"
+            "# More ocw-server options (`ocw-server --help`). Default:\n"
             "# 10 server bots and the Echo rider.\n"
             "OCW_SERVER_ARGS=%s\n"
             "# A route of the world package to ride instead of a free ride (its exact\n"

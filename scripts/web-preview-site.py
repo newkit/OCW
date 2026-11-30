@@ -59,7 +59,7 @@ TEST_RIDES = [
 ]
 
 # The public server (spec 11.5 *Join info*; since 11.6 Q1 (b) the deploy
-# server, its HTTPS on port 44433 – before it the Fly.io server): the page
+# server, its HTTPS on port 44433): the page
 # fetches its join info at runtime (the WebTransport URL and the
 # certificate hashes change at renewals and restarts) and joins with
 # ?together=1; voice goes to its voice server over wss://. `world` is the

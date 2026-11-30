@@ -537,7 +537,6 @@ class PublicServerDefault(unittest.TestCase):
         # Without the server's world among the preview's: no riding together.
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(site.public_server([liechtenstein]))
-        self.assertNotIn("fly.dev", Path(HERE, "web-preview-site.py").read_text())
 
     def test_test_remote_web_defaults_to_the_public_server(self):
         trw = load("test_remote_web", "test-remote-web.py")

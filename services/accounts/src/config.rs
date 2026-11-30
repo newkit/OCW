@@ -136,7 +136,7 @@ pub struct StorageConfig {
     pub path: Option<PathBuf>,
     /// `postgres`: the connection URL (`postgres://user:password@host/db`).
     /// It holds the password, so it is better left out here and given by
-    /// the environment variable `url_env` names (Fly.io sets
+    /// the environment variable `url_env` names (hostings often set
     /// `DATABASE_URL`).
     pub url: Option<String>,
     /// `postgres`: the environment variable with the URL (default

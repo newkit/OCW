@@ -1,7 +1,6 @@
 //! The public server (spec 11.5 *The public server as the default*, 11.6
 //! Q1): the game server every app offers first – since 11.6 Q1 (b) the
-//! deploy server (`ocw.newk.it`, HTTPS on port 44433), before it the one
-//! on Fly.io. Bevy-free and wasm-safe; no network here – the apps fetch
+//! deploy server (`ocw.newk.it`, HTTPS on port 44433). Bevy-free and wasm-safe; no network here – the apps fetch
 //! the join info themselves.
 //!
 //! - [`PUBLIC_JOIN_INFO`] / [`PUBLIC_VOICE`]: the one place the address is
@@ -25,10 +24,6 @@ pub const PUBLIC_JOIN_INFO: &str = "https://ocw.newk.it:44433/join.json";
 /// port, spec 11.6); the server's grants name it, so the apps need it
 /// only where a page names its voice server (the browser's `config.json`).
 pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it:44433";
-/// The public server before 11.6 Q1 (b), on Fly.io: still joinable
-/// explicitly (`net.public_server` set to it, `--join LINK`) only while it
-/// runs (stopped on 2026-11-29; the app is deleted after the user confirms).
-pub const FLY_JOIN_INFO: &str = "https://ocw-server.fly.dev/join.json";
 /// The setting that changes or clears [`PUBLIC_JOIN_INFO`].
 pub const SETTING: &str = "net.public_server";
 /// The largest join info read (the server's is about 600 bytes).
@@ -246,7 +241,7 @@ pub enum WorldMatch {
 
 /// The same world by its manifest id, in full or by its last part
 /// (`europe/liechtenstein` ~ `liechtenstein`): a join info may name the
-/// short id (the Fly server) or the full one (the deploy server,
+/// short id (an older server) or the full one (the deploy server,
 /// `europe/spain/tenerife`), and a package may have either; the SHA-256
 /// check then tells the builds apart.
 fn same_id(installed: &str, wanted: &str) -> bool {
@@ -322,10 +317,10 @@ mod tests {
     const FP: &str = "0ae1fb51a5eacb8fb1beb577b107b5fa5f7b177f89ccd4cae299c8e23a86ff77";
     const SHA: &str = "e5b3f612aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaafbf8";
 
-    fn fly_info() -> String {
+    fn short_id_info() -> String {
         format!(
             r#"{{"webtransport": "https://203.0.113.7:47801", "cert_hashes": ["{FP}"],
-                "voice": "wss://ocw-server.fly.dev", "world": "liechtenstein",
+                "voice": "wss://ride.example.org", "world": "liechtenstein",
                 "world_version": 10, "world_sha256": "{SHA}",
                 "join": "ocw://203.0.113.7?cert={FP}&world=liechtenstein@10"}}"#
         )
@@ -359,12 +354,6 @@ mod tests {
         assert_eq!(host_of(PUBLIC_JOIN_INFO), "ocw.newk.it");
         assert_eq!(label(PUBLIC_JOIN_INFO), "Public server (ocw.newk.it)");
         assert_eq!(host_of(PUBLIC_VOICE), "ocw.newk.it");
-        // The old Fly address (stopped 2026-11-29) is still a valid setting.
-        assert_eq!(
-            resolve(FLY_JOIN_INFO).unwrap().as_deref(),
-            Some(FLY_JOIN_INFO)
-        );
-        assert_eq!(host_of(FLY_JOIN_INFO), "ocw-server.fly.dev");
     }
 
     /// The default is the deploy server (11.6 Q1 (b)): its HTTPS port
@@ -463,18 +452,18 @@ mod tests {
 
     #[test]
     fn the_join_info_gives_the_desktop_link_and_the_world() {
-        let i = JoinInfo::parse(&fly_info()).unwrap();
+        let i = JoinInfo::parse(&short_id_info()).unwrap();
         assert_eq!(
             i.link,
             format!("ocw://203.0.113.7?cert={FP}&world=liechtenstein@10")
         );
         assert_eq!(i.world_spec().as_deref(), Some("liechtenstein@10"));
         assert_eq!(i.world_sha256.as_deref(), Some(SHA));
-        assert_eq!(i.voice.as_deref(), Some("wss://ocw-server.fly.dev"));
+        assert_eq!(i.voice.as_deref(), Some("wss://ride.example.org"));
         assert_eq!(i.world_manifest, None);
         assert!(ocw_protocol::join::JoinLink::parse(&i.link).is_ok());
         // Without `join`: the WebTransport URL with the hash.
-        let old = fly_info().replace("\"join\"", "\"old_join\"");
+        let old = short_id_info().replace("\"join\"", "\"old_join\"");
         let i = JoinInfo::parse(&old).unwrap();
         assert_eq!(
             i.link,
@@ -501,7 +490,8 @@ mod tests {
             assert!(JoinInfo::parse(&bad).is_err(), "{bad}");
         }
         // A bad world id is dropped, not used.
-        let i = JoinInfo::parse(&fly_info().replace("\"liechtenstein\"", "\"../x y\"")).unwrap();
+        let i =
+            JoinInfo::parse(&short_id_info().replace("\"liechtenstein\"", "\"../x y\"")).unwrap();
         assert_eq!(i.world, None);
     }
 
@@ -516,7 +506,7 @@ mod tests {
 
     #[test]
     fn the_world_is_found_by_sha256_else_by_id_and_version() {
-        let info = JoinInfo::parse(&fly_info()).unwrap();
+        let info = JoinInfo::parse(&short_id_info()).unwrap();
         let installed = [
             pkg("europe/liechtenstein", 9, "/w/old.ocwpkg"),
             pkg("europe/liechtenstein", 10, "/w/li.ocwpkg"),
@@ -635,22 +625,5 @@ mod tests {
             "index.html's fallback"
         );
         assert!(include_str!("../../../scripts/web-preview-site.py").contains(PUBLIC_VOICE));
-        // No copy names the Fly server as the default any more (11.6 Q1 (b)).
-        for (file, text) in [
-            (
-                "scripts/kiosk.env",
-                include_str!("../../../scripts/kiosk.env"),
-            ),
-            (
-                "scripts/web-preview-site.py",
-                include_str!("../../../scripts/web-preview-site.py"),
-            ),
-            (
-                "apps/web/web/index.html",
-                include_str!("../../../apps/web/web/index.html"),
-            ),
-        ] {
-            assert!(!text.contains("ocw-server.fly.dev"), "{file}");
-        }
     }
 }

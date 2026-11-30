@@ -152,7 +152,6 @@ echo "$dry" | grep -q "server mode: off" || { echo "FAIL: the environment wins o
 public=https://ocw.newk.it:44433/join.json
 grep -qx "OCW_KIOSK_REMOTE=$public" scripts/kiosk.env || { echo "FAIL: kiosk.env's remote server"; fail=1; }
 grep -qF "remote_url=\${OCW_KIOSK_REMOTE:-$public}" scripts/ocw-kiosk.sh || { echo "FAIL: ocw-kiosk.sh's default remote server"; fail=1; }
-if grep -q "ocw-server.fly.dev" scripts/kiosk.env; then echo "FAIL: kiosk.env still names Fly"; fail=1; fi
 printf 'tenerife world bytes\n' > "$OCW_KIOSK_DIR/tenerife.ocwpkg"
 tsha=$(sha256sum "$OCW_KIOSK_DIR/tenerife.ocwpkg" | cut -d' ' -f1)
 tlink="ocw://203.0.113.9?cert=$fp1&world=europe/spain/tenerife@18&route=Puerto%20de%20la%20Cruz%20-%20Teide"

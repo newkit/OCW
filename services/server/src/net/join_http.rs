@@ -6,7 +6,7 @@
 //! runtime instead of having it baked in when it was built. Everything
 //! else on the port is passed on unchanged to an upstream (the bundled
 //! voice server's signalling port), so one TLS port of a hosting's proxy
-//! (Fly.io: `https://APP.fly.dev`, `wss://APP.fly.dev`) serves both.
+//! (the deploy server's `https://HOST:44433`, `wss://HOST:44433`) serves both.
 //!
 //! The answer holds no secret: it is what a join link says. It is allowed
 //! for every origin (`Access-Control-Allow-Origin: *`, no credentials) and
@@ -731,7 +731,7 @@ mod tests {
     fn the_root_is_the_page_for_browsers_and_livekit_keeps_its_paths() {
         let s = status();
         let page = answer(
-            b"GET / HTTP/1.1\r\nHost: ocw-server.fly.dev\r\nAccept: text/html\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: ride.example.org\r\nAccept: text/html\r\n\r\n",
             &s,
         )
         .expect("the page");
@@ -746,8 +746,6 @@ mod tests {
         )));
         assert!(page.contains("<dd>Liechtenstein</dd>") && page.contains("<dd>10</dd>"));
         assert!(!page.contains("{{"), "every placeholder is filled");
-        // The page names no host: it runs on the deploy server (11.6 Q1).
-        assert!(!page.contains("Fly.io"), "no hosting named");
         // With a query too; HEAD: no body.
         assert!(answer(b"GET /?x=1 HTTP/1.1\r\n\r\n", &s).is_some());
         let head = answer(b"HEAD / HTTP/1.1\r\n\r\n", &s).unwrap();

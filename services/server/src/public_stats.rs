@@ -1,5 +1,5 @@
 //! The public statistics of a hosted server (spec 11.5 *Status page*):
-//! what `https://APP.fly.dev/stats.json` and the status page at `/` show –
+//! what `https://HOST/stats.json` and the status page at `/` show –
 //! riders online now (people and bots apart), today's peak, rides started
 //! and kilometres ridden today and since the counting began, the 50 Hz
 //! tick's load, the riders in voice, the riders on the road now by the

@@ -21,6 +21,6 @@ rustflags = ["-C", "target-feature=+simd128"]
 # gathered the server's sparse, mostly freed pages into huge pages, which
 # stay resident whole: RSS rose from ~90 to ~320 MB in half an hour while
 # jemalloc held 118 MB. Built into jemalloc (`--with-malloc-conf`), so
-# every build and the Fly image have it; `_RJEM_MALLOC_CONF` adds to it.
+# every build has it; `_RJEM_MALLOC_CONF` adds to it.
 [env]
 JEMALLOC_SYS_WITH_MALLOC_CONF = "thp:never"

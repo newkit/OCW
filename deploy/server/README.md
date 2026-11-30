@@ -1,8 +1,7 @@
 # The deploy server (self-hosted, Debian 13)
 
 A machine of its own for what the public sees (spec 11.6): the **game server**
-(`ocw-server` as a systemd service with its voice server, like the Fly.io one
-of spec 11.5), the **art site** (the OCW-ART gallery with the full videos, day
+(`ocw-server` as a systemd service with its voice server, spec 11.5), the **art site** (the OCW-ART gallery with the full videos, day
 zips and pictures) and the **downloads** (app releases and world packages).
 It is a new kind of machine in `config/machines.toml`: the role **`deploy`**.
 
@@ -17,8 +16,8 @@ build machine (marge) and copied; everything goes there through
 
 1. **The machine:** a plain Debian 13 (trixie) server, x86_64 (or aarch64),
    reachable from the internet with a public IPv4 (and IPv6 if you like).
-   Size: 2 CPUs and 2 GB of memory are plenty for the game server (on Fly it
-   holds 490 MB plus 80 MB for voice); **disk: at least 250 GB, better 500 GB**
+   Size: 2 CPUs and 2 GB of memory are plenty for the game server (it holds
+   about 490 MB plus 80 MB for voice); **disk: at least 250 GB, better 500 GB**
    (see *Disk* below).
 2. **SSH access once with sudo** (or as root) for the bootstrap: host name or
    IP address, the user name, and the port it answers on now (usually 22).
@@ -162,7 +161,7 @@ CloudDNS in the CCP makes the REST key enough.
 | `render MACHINE OUT` / `render --example OUT` | Writes the rendered kit (below) to a folder to read it. |
 | `bootstrap MACHINE [--dry-run] [--yes]` | Copies the kit to the server, runs `bootstrap.sh plan` (no change, no root: what it would do, step by step), asks, runs `bootstrap.sh apply` with sudo (it may ask for the sudo password), then logs in on the new SSH port as the deploy user and the bootstrap user and only then runs `close-old-ports`. Idempotent: run it again after any change of the entry or the kit. |
 | `build MACHINE [--on BUILDER] [--out DIR]` | Builds `ocw-server` (release, `--locked`) for the server's `arch` on the build machine (`build_machine`, default marge; aarch64 needs the `aarch64-unknown-linux-gnu` target and its linker there), adds the pinned `livekit-server` (`scripts/fetch-livekit-server.sh`, checksum-checked), writes `SHA256SUMS` and the bundle id (`VERSION-COMMIT-TIME`), fetches it to `$TMPDIR/ocw-deploy/<id>/` and checks it. |
-| `deploy MACHINE DIR` | Sends the bundle to `server/bin/<id>/` (checked here, then there), makes it `current` – the one before becomes `prev`, like Fly's `.prev` – restarts `ocw-server`, waits for `/join.json`; if it does not come up it goes back to the previous bundle by itself. Keeps the 5 newest bundles (never current or prev). |
+| `deploy MACHINE DIR` | Sends the bundle to `server/bin/<id>/` (checked here, then there), makes it `current` – the one before becomes `prev` – restarts `ocw-server`, waits for `/join.json`; if it does not come up it goes back to the previous bundle by itself. Keeps the 5 newest bundles (never current or prev). |
 | `rollback MACHINE` | Swaps `current` and `prev`, restarts. |
 | `deploy-world MACHINE PKG... [--use NAME]` | Sends packages with their manifest and the route files the manifest names to `incoming/`, checks them there, moves them into `worlds/live/` (a replaced file stays as `NAME.prev`); `--use` makes it the session's world (`config/server.env` `OCW_WORLD`) and restarts. |
 | `rollback-world MACHINE NAME` | The `.prev` files of a package back in place, restarts. |
@@ -254,14 +253,13 @@ provider firewall in front), the old port stays open and it says so.
 ## How the game server runs
 
 `/usr/local/lib/ocw/ocw-start` starts `server/current/ocw-server` with the
-same arguments as on Fly (`deploy/fly/ocw-server/start.sh`), without Fly's
-UDP work-arounds (no `fly-global-services`, no `--no-gso` /
-`--no-mtu-discovery`; `OCW_SERVER_ARGS` can add them): `--listen
+these arguments (`OCW_SERVER_ARGS` can add `--no-gso` /
+`--no-mtu-discovery` for a host whose UDP path needs them): `--listen
 0.0.0.0:47800 --webtransport 0.0.0.0:47801 --tls-dir DATA/tls
 --web-info-file … --join-http 127.0.0.1:8080 --public-stats-file …
 --world DATA/worlds/live/$OCW_WORLD --voice-public-host <public IPv4>
 --voice-ports 7880,7881,7882 --voice-public-url wss://GAME_DOMAIN` and
-`OCW_SERVER_ARGS` (default `--bots 10 --echo-bot`). As on Fly, every other
+`OCW_SERVER_ARGS` (default `--bots 10 --echo-bot`). Every other
 variable of its environment is dropped by name; only `OCW_ADSB_LOL_KEY`,
 `OCW_LIVE_AIR_OFFLINE` (and the LiveKit keys with `voice = "livekit"`) pass,
 by the environment, never as an argument. The unit is hardened
@@ -271,13 +269,13 @@ by the environment, never as an argument. The unit is hardened
 certificate and passes everything to the join endpoint on 127.0.0.1:8080:
 `/join.json` (the WebTransport URL with the certificate hashes, the voice
 URL, the world), the status page (`/`, `/stats.json`), and the voice
-WebSocket, which the join endpoint hands on to LiveKit – exactly what Fly's
-proxy does on 443. **WebTransport and QUIC keep the server's own
+WebSocket, which the join endpoint hands on to LiveKit – one TLS port for both.
+**WebTransport and QUIC keep the server's own
 certificates** (`tls/`): QUIC's fingerprint is in the `ocw://` join links
 (kept across restarts and in the backup); WebTransport's is valid for 13
 days, renewed by the server, and pages learn its hash from `/join.json`.
 
-**Voice:** `voice = "bundled"` (default, as on Fly): the game server starts
+**Voice:** `voice = "bundled"` (default): the game server starts
 the bundled `livekit-server` (in the bundle, next to `ocw-server`) with fresh
 keys at every start – no secret anywhere. `voice = "livekit"` (spec 11.6
 Q2 (b), what `ocw` runs): a `livekit.service` of its own with **fixed keys**:

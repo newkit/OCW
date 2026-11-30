@@ -5,9 +5,8 @@
 #   DATA_ROOT/config/server.env the session: OCW_WORLD, OCW_SERVER_ARGS, …
 #                               (written by scripts/deploy-server.sh)
 #   /etc/ocw/secrets.env        secrets (root:SERVICE 0640, only on the server)
-# The same arguments as on Fly.io (deploy/fly/ocw-server/start.sh) without
-# Fly's UDP work-arounds (fly-global-services, --no-gso, --no-mtu-discovery;
-# OCW_SERVER_ARGS can add them): QUIC on UDP 47800, WebTransport on UDP
+# Its arguments (OCW_SERVER_ARGS can add more, e.g. --no-gso or
+# --no-mtu-discovery for a host whose UDP path needs them): QUIC on UDP 47800, WebTransport on UDP
 # 47801 (the server's own certificate in tls/, 13 days, renewed by itself,
 # its hashes in /join.json), the join endpoint on 127.0.0.1:8080 behind
 # Caddy's HTTPS for the game domain (/join.json, the status page, the voice
@@ -21,7 +20,7 @@ bin=$root/server/current
 world=${OCW_WORLD:-liechtenstein.ocwpkg}
 case "$world" in /*) ;; *) world=$root/worlds/live/$world ;; esac
 
-# The public IPv4 riders reach (UDP works over IPv4 only, as on Fly): set,
+# The public IPv4 riders reach (the join link's UDP address): set,
 # else the game domain's A record.
 public=${OCW_PUBLIC_HOST:-}
 if [ -z "$public" ] && [ -n "${OCW_GAME_DOMAIN:-}" ]; then
@@ -57,7 +56,7 @@ while [ ! -f "$world" ]; do
 done
 
 # Voice: bundled (default; ocw-server starts livekit-server next to it with
-# fresh keys at every start, as on Fly) or the separate livekit.service
+# fresh keys at every start) or the separate livekit.service
 # (OCW_VOICE=livekit; its keys in secrets.env).
 voice_args=""
 keep_env='OCW_ADSB_LOL_KEY OCW_LIVE_AIR_OFFLINE'

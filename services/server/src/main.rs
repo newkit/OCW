@@ -20,7 +20,7 @@ use ocw_world::Route;
 /// jemalloc on Linux (spec 11.5 *Memory*): a world load decodes the whole
 /// package and frees most of it again; glibc's malloc kept those hundreds
 /// of MB (and more in the loading thread's own arena at a world switch),
-/// so the 1 GB Fly machine ran out of memory. jemalloc returns freed pages
+/// so a 1 GB server ran out of memory. jemalloc returns freed pages
 /// to the OS within seconds (its background thread, the workspace's
 /// `background_threads` feature, also for arenas that went idle), and keeps
 /// its memory out of transparent huge pages (`thp:never`, built in through
@@ -253,7 +253,7 @@ struct Args {
     /// hashes (and the next one a day before a renewal), the voice URL and
     /// the world, for pages that learn them at runtime (the public preview).
     /// Other requests are passed on to --join-upstream (one TLS port of a
-    /// hosting's proxy serves both, Fly.io's 443). A browser's `GET /`
+    /// hosting's proxy serves both, e.g. the deploy server's 44433). A browser's `GET /`
     /// gets the server's status page and `/stats.json` its public
     /// statistics, counts only (spec 11.5 *Status page*).
     #[arg(long, value_name = "ADDR", requires = "webtransport")]
@@ -297,7 +297,7 @@ struct Args {
     voice_public_host: Option<String>,
     /// The voice URL riders from the internet get, whole, instead of
     /// ws://HOST:SIGNAL (spec 11.5): `wss://NAME` when TLS in front of the
-    /// signalling port forwards to it (a hosting's proxy, Fly.io's on 443),
+    /// signalling port forwards to it (a hosting's proxy, the deploy server's on 44433),
     /// so browser pages served over https:// can connect. Riders on this
     /// machine and the LAN keep ws://.
     #[arg(long, value_name = "URL", requires = "listen", value_parser = parse_voice_url)]
@@ -311,13 +311,13 @@ struct Args {
     #[arg(long, requires = "listen")]
     upnp: bool,
     /// Send QUIC packets one by one, without UDP segmentation offload
-    /// (GSO): for hosts whose UDP path drops batched packets (Fly.io,
-    /// spec 11.5, where most handshakes got no answer with it).
+    /// (GSO): for hosts whose UDP path drops batched packets (spec 11.5:
+    /// on such a host most handshakes got no answer with it).
     #[arg(long, requires = "listen")]
     no_gso: bool,
     /// Keep QUIC packets at 1200 bytes (no path MTU discovery): for hosts
-    /// whose UDP path loses larger packets (Fly.io, spec 11.5, where the
-    /// replies on the reliable stream were lost once the size was raised).
+    /// whose UDP path loses larger packets (spec 11.5: there the replies on
+    /// the reliable stream were lost once the size was raised).
     #[arg(long, requires = "listen")]
     no_mtu_discovery: bool,
     /// Run the accounts backend (sign-in with Google and Strava, spec
@@ -1015,7 +1015,7 @@ fn main() {
             }
         }
         // The process's memory every 5 minutes (spec 11.5 *Memory*): an
-        // out-of-memory kill on Fly leaves its curve in the log.
+        // out-of-memory kill leaves its curve in the log.
         if memory_logged.is_none_or(|t| t.elapsed() >= MEMORY_LOG_EVERY) {
             memory_logged = Some(Instant::now());
             if let Some((rss, peak)) = std::fs::read_to_string("/proc/self/status")
@@ -1338,7 +1338,7 @@ fn announce_web(args: &Args, net: &NetServer, addr: std::net::SocketAddr) {
             "not_after_unix_s": not_after,
             "query": webtransport::page_query(&url, &hash),
         });
-        // Behind a hosting's address translation (Fly.io, spec 11.5) the
+        // Behind a hosting's address translation (spec 11.5) the
         // bound address is an inner one: pages from the internet use the
         // public host.
         if let Some(public) = public_web_url(args.voice_public_host.as_deref(), addr.port()) {
@@ -1646,7 +1646,7 @@ mod tests {
 
     /// The server gives freed memory back to the OS (spec 11.5 *Memory*:
     /// glibc's malloc kept a world load's freed hundreds of MB, and the
-    /// 1 GB Fly machine ran out of memory at a world switch). Freed small
+    /// 1 GB server ran out of memory at a world switch). Freed small
     /// blocks with a few live ones among them – what a world load leaves –
     /// are returned within jemalloc's decay time; glibc keeps them all.
     #[cfg(target_os = "linux")]

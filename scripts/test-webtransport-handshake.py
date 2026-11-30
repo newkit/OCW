@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """WebTransport handshakes from headless Chromium to a hosted ocw-server
-(spec 11.5, the Fly.io server's browser path):
+(spec 11.5, a hosted server's browser path):
 
     scripts/test-webtransport-handshake.py --url https://IPV4:47801 --hash HEX
         [--attempts 4] [--parallel 1] [--pause 20] [--timeout 15] [--net-log FILE]
@@ -9,7 +9,7 @@
 Serves an empty page on localhost (a secure context; --page: any page, e.g.
 the public preview), opens Chromium once
 and makes ATTEMPTS handshakes one after the other (each a new connection,
-PAUSE s apart: many new UDP flows in a row made Fly's path go quiet), then
+PAUSE s apart: many new UDP flows in a row can make a hosting's path go quiet), then
 prints one line per attempt (ok / the error, milliseconds) and a JSON
 summary. --net-log writes Chromium's NetLog with every QUIC packet sent and
 received, for comparing with a capture on the server. Exits 0 when every
