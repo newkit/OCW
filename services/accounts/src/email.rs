@@ -494,7 +494,13 @@ impl AuthService {
                 n
             }
             Err(e) => {
-                errors.push(("name", format!("{e}.")));
+                let e = e.to_string();
+                let mut c = e.chars();
+                let first = c.next().map(|f| f.to_uppercase().collect::<String>());
+                errors.push((
+                    "name",
+                    format!("{}{}.", first.unwrap_or_default(), c.as_str()),
+                ));
                 String::new()
             }
         };

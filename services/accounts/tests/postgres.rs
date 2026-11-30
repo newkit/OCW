@@ -256,7 +256,10 @@ fn email_accounts_and_the_outbox() {
     s.put_token(token(&h2, Purpose::Confirm, None)).unwrap();
     assert!(s.peek_token(&h1, Purpose::Confirm, 150).unwrap().is_none());
     assert!(s.peek_token(&h1, Purpose::Reset, 150).unwrap().is_some());
-    assert!(s.take_token(&h2, Purpose::Confirm, 250).unwrap().is_none(), "expired");
+    assert!(
+        s.take_token(&h2, Purpose::Confirm, 250).unwrap().is_none(),
+        "expired"
+    );
     // Two uses at once: one wins.
     let s = std::sync::Arc::new(s);
     let threads: Vec<_> = (0..4)
@@ -270,7 +273,10 @@ fn email_accounts_and_the_outbox() {
         .filter_map(|t| t.join().unwrap().then_some(()))
         .count();
     assert_eq!(wins, 1, "one use only");
-    assert!(s.take_token(&h1, Purpose::Reset, 151).unwrap().is_none(), "used");
+    assert!(
+        s.take_token(&h1, Purpose::Reset, 151).unwrap().is_none(),
+        "used"
+    );
     let got = s.peek_token(&h2, Purpose::Confirm, 150).unwrap().unwrap();
     assert_eq!(got.data["name"], "Hana Hill");
     s.drop_tokens(&a, Purpose::Reset).unwrap();
@@ -289,11 +295,16 @@ fn email_accounts_and_the_outbox() {
     .unwrap();
     assert_eq!(s.outbox_len().unwrap(), before + 1);
     let mine = |v: Vec<ocw_accounts::email_store::OutboxMail>| {
-        v.into_iter().filter(|m| m.mail.to == to).collect::<Vec<_>>()
+        v.into_iter()
+            .filter(|m| m.mail.to == to)
+            .collect::<Vec<_>>()
     };
     let due = mine(s.claim_due(1_000, 300, 1000).unwrap());
     assert_eq!(due.len(), 1);
-    assert!(mine(s.claim_due(1_001, 300, 1000).unwrap()).is_empty(), "leased");
+    assert!(
+        mine(s.claim_due(1_001, 300, 1000).unwrap()).is_empty(),
+        "leased"
+    );
     s.mail_failed(due[0].id, 1, 1_060, "451 later").unwrap();
     let again = mine(s.claim_due(1_060, 300, 1000).unwrap());
     assert_eq!(again[0].attempts, 1);
@@ -302,7 +313,13 @@ fn email_accounts_and_the_outbox() {
     // Deleting the account takes its password and links along.
     s.delete_account(&a).unwrap();
     assert!(s.password(&a).unwrap().is_none());
-    assert!(s.peek_token(&h2, Purpose::Confirm, 150).unwrap().is_some(), "a sign-up has no account");
+    assert!(
+        s.peek_token(&h2, Purpose::Confirm, 150).unwrap().is_some(),
+        "a sign-up has no account"
+    );
     assert!(s.purge_tokens(101).unwrap() >= 1);
-    assert!(s.peek_token(&h2, Purpose::Confirm, 150).unwrap().is_none(), "forgotten");
+    assert!(
+        s.peek_token(&h2, Purpose::Confirm, 150).unwrap().is_none(),
+        "forgotten"
+    );
 }
