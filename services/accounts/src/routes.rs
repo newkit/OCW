@@ -1100,12 +1100,7 @@ async fn reset_new(
         ),
         Some(ResetDone::Weak(e)) => html(
             StatusCode::UNPROCESSABLE_ENTITY,
-            pages::reset_new(
-                svc.issuer(),
-                &token,
-                &svc.link_form_token(&token),
-                Some(&e),
-            ),
+            pages::reset_new(svc.issuer(), &token, &svc.link_form_token(&token), Some(&e)),
         ),
         Some(ResetDone::Invalid) => link_expired(),
         None => internal(),
@@ -1298,7 +1293,8 @@ mod tests {
     /// 2026-11-30: `Origin: null` from a `no-referrer` page).
     #[test]
     fn same_origin_as_the_browser_tells() {
-        let svc = AuthService::new(crate::config::Config::dev("https://id.example:44433/id")).unwrap();
+        let svc =
+            AuthService::new(crate::config::Config::dev("https://id.example:44433/id")).unwrap();
         let req = |origin: Option<&'static str>, site: Option<&'static str>| {
             let mut h = HeaderMap::new();
             if let Some(o) = origin {

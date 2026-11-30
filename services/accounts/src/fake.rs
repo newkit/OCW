@@ -1044,12 +1044,7 @@ impl TestBrowser {
     /// Submits a form of the page last shown, like the browser would (its
     /// `Origin` as that page's referrer policy makes it).
     pub fn submit(&self, url: &str, pairs: &[(&str, &str)]) -> Result<Page, String> {
-        let (s, l, b) = self.send(
-            "POST",
-            url,
-            Some(&ocw_auth::client::form(pairs)),
-            Nav::Form,
-        )?;
+        let (s, l, b) = self.send("POST", url, Some(&ocw_auth::client::form(pairs)), Nav::Form)?;
         self.follow(s, l, url.to_owned(), b, Nav::Form)
     }
 
@@ -1068,12 +1063,7 @@ impl TestBrowser {
             body: e,
         };
         let (mut status, mut location, mut body) = self
-            .send(
-                "POST",
-                url,
-                Some(&ocw_auth::client::form(pairs)),
-                Nav::Form,
-            )
+            .send("POST", url, Some(&ocw_auth::client::form(pairs)), Nav::Form)
             .map_err(fail)?;
         let mut at = url.to_owned();
         for _ in 0..20 {

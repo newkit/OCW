@@ -1153,7 +1153,13 @@ fn a_reset_link_opened_from_a_webmail_works() {
     let page = e.browser.open_from_other_site(&link).unwrap();
     e.advance(50 * 60);
     e.browser.clear_cookies();
-    changed(&click(&e, &page, "/reset/new", 0, &[("password", "amber gravel summit")]));
+    changed(&click(
+        &e,
+        &page,
+        "/reset/new",
+        0,
+        &[("password", "amber gravel summit")],
+    ));
     // After the hour.
     let link = reset_link();
     let page = e.browser.open_from_other_site(&link).unwrap();
