@@ -45,6 +45,7 @@ import build_machines
 import claude_tasks
 import coordinator
 import deploy_servers
+import fix_tests
 import janitor
 import spec_questions
 
@@ -54,7 +55,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -1442,6 +1443,9 @@ class Dashboard:
         bm = getattr(self, "build_machines", None)
         if getattr(self, "art_log", None) is not None:
             status["art"] = art_status(self.art_log)
+        # Fix commits without a test at the rider's layer (spec 11.4.3 T4).
+        if getattr(self, "fix_tests", None) is not None:
+            status["fix_tests"] = self.fix_tests.status()
         add_coordinator(status, getattr(self, "coordinator", None), getattr(self, "prompt_mask", None))
         add_agents(status, bm)
         # The page shows the enable/disable and slot controls only then.
@@ -1745,6 +1749,7 @@ def format_text(status: dict) -> str:
             lines.append("  janitor: %s" % janitor_line(jr, status.get("generated_at")))
         lines.append("")
     lines += deploy_servers.text_lines(status.get("deploy_servers") or [])
+    lines += fix_tests.text(status.get("fix_tests"))
     lines += janitor_text(status.get("janitor") or {})
     if "art" in status:
         lines += art_text(status["art"])
@@ -3229,6 +3234,8 @@ def main(argv=None) -> int:
         builders, lambda m, script, timeout: run_ssh(m, script, timeout, None, dash.ctl))
     # The art project's hourly collector writes its status there (art.json).
     dash.art_log = main_repo / "test-output" / "build-log"
+    # Fix commits of the main checkout and the tests they added (11.4.3 T4).
+    dash.fix_tests = fix_tests.FixTests(main_repo)
     if a.janitor_plan:
         print(janitor_plan_text(dash.janitor, builders))
         return 0
@@ -3247,6 +3254,8 @@ def main(argv=None) -> int:
         deploy_servers.add_status(status, servers)
         status["janitor"]["mode"] = a.janitor
         status["art"] = art_status(dash.art_log)
+        dash.fix_tests.refresh()
+        status["fix_tests"] = dash.fix_tests.status()
         if dash.coordinator is not None:
             dash.coordinator.tick(block=True)
             dash.coordinator.tasks.refresh()
@@ -3275,6 +3284,7 @@ def main(argv=None) -> int:
         dash.battery.start()
     if dash.coordinator is not None:
         dash.coordinator.start()
+    threading.Thread(target=dash.fix_tests.loop, args=(dash.stop,), daemon=True, name="fix-tests").start()
     # Also with --janitor off: the thread then only measures test-output/.
     threading.Thread(target=janitor_loop, args=(dash, dash.janitor, repo / "test-output"), daemon=True,
                      name="janitor").start()

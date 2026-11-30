@@ -3884,8 +3884,10 @@ mod tests {
 
     use super::*;
 
+    mod freeride_scenarios;
     mod off_road_tests;
     mod traffic_tests;
+    mod whole_rides;
 
     fn route() -> Route {
         Route::test_loop()
