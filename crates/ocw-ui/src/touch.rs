@@ -1759,7 +1759,7 @@ mod tests {
         }
 
         /// Rides until the junction's fan is shown.
-        fn to_the_fan(&mut self) -> ocw_render::JunctionView {
+        fn ride_to_the_fan(&mut self) -> ocw_render::JunctionView {
             for _ in 0..(60 * 50) {
                 if let Some(j) = self.client.junction_view() {
                     return j;
@@ -1807,7 +1807,14 @@ mod tests {
     #[test]
     fn junction_keys_and_d_pad_choose_the_exit_the_rider_takes() {
         let b = crate::bindings::ActiveBindings::default();
-        let cases: [(&str, Option<KeyCode>, Option<GamepadButton>, [f64; 2]); 6] = [
+        // (name, key, pad button, the exit's heading (x, z) after it)
+        type Case = (
+            &'static str,
+            Option<KeyCode>,
+            Option<GamepadButton>,
+            [f64; 2],
+        );
+        let cases: [Case; 6] = [
             ("Delete", Some(KeyCode::Delete), None, [0.0, -1.0]),
             ("Q", Some(KeyCode::KeyQ), None, [0.0, -1.0]),
             (
@@ -1827,7 +1834,7 @@ mod tests {
         ];
         for (name, key, button, want) in cases {
             let mut c = Crossing::new();
-            let fan = c.to_the_fan();
+            let fan = c.ride_to_the_fan();
             assert_eq!(fan.exits.len(), 3, "{fan:?}");
             let mut keys = ButtonInput::<KeyCode>::default();
             let mut pad = Gamepad::default();
@@ -1869,7 +1876,7 @@ mod tests {
         struct CrossingRide(Crossing);
         for (dx, want) in [(-60.0f32, -1.0f64), (60.0, 1.0)] {
             let mut c = Crossing::new();
-            c.to_the_fan();
+            c.ride_to_the_fan();
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
                 .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
