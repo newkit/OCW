@@ -27,6 +27,8 @@ pub mod live_air;
 pub mod live_road;
 mod live_road_server;
 pub mod local;
+// A seeded simulated network for tests (spec 6.2.1, 11.4.2 S2).
+pub mod netsim;
 // Real weather (spec §14 Phase 9, S7): the session's feed (pure) and the
 // HTTP requests (native only, `realweather::http`).
 pub mod realweather;

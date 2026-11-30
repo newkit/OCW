@@ -342,6 +342,19 @@ pub struct Args {
     /// and DIR/still.jpg (the last frame with EXIF).
     #[arg(long, value_name = "DIR", conflicts_with = "screenshot")]
     pub capture: Option<PathBuf>,
+    /// Test only (spec 6.2.1): the local server's messages to this app go
+    /// through a seeded simulated network (`ocw_server::netsim`): lan,
+    /// home-wifi, mobile-4g, transatlantic, bad, reference (5 % loss,
+    /// 80 ± 40 ms), reordering. Off by default; never on a remote server.
+    #[arg(long, value_name = "PROFILE")]
+    pub net_sim: Option<String>,
+    /// With --net-sim: an outage START:SECONDS (game time after the
+    /// session's start), e.g. 6:1.
+    #[arg(long, value_name = "START:SECONDS")]
+    pub net_sim_outage: Option<String>,
+    /// With --net-sim: the network's seed.
+    #[arg(long, default_value_t = 1)]
+    pub net_sim_seed: u64,
     /// Frames per second of game time during capture.
     #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u32).range(1..=120))]
     pub capture_fps: u32,

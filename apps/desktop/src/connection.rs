@@ -343,6 +343,21 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
     world.insert_resource(Link {
         server: Mutex::new(server),
     });
+    // A simulated network between the local server and this app (tests,
+    // spec 6.2.1 `--net-sim`).
+    match args.net_sim.as_deref().map(|n| net_sim(n, &args, now)) {
+        Some(Ok(sim)) if !remote => {
+            info!(profile = %sim.profile().name, "simulated network on the server's messages");
+            world.insert_resource(NetSim(Mutex::new(sim)));
+        }
+        Some(Err(e)) => {
+            error!("--net-sim: {e}");
+            world.remove_resource::<NetSim>();
+        }
+        _ => {
+            world.remove_resource::<NetSim>();
+        }
+    }
     // No rejoin from the old session; a remote one keeps the link it
     // joined by (spec 6.2 *Rejoin*).
     crate::reconnect::on_new_session(world, remote);
@@ -428,6 +443,30 @@ impl ServerLink {
             _ => None,
         }
     }
+}
+
+/// The simulated network on the server's messages (`--net-sim`, spec
+/// 6.2.1): snapshots as datagrams, the rest on the stream.
+#[derive(Resource)]
+pub struct NetSim(Mutex<ocw_server::netsim::Link>);
+
+/// The `--net-sim` link: a named profile, the outage from
+/// `--net-sim-outage` (after the session's start at `start_s`).
+fn net_sim(name: &str, args: &Args, start_s: f64) -> Result<ocw_server::netsim::Link, String> {
+    let mut p = ocw_server::netsim::Profile::named(name)
+        .ok_or_else(|| format!("unknown network profile {name:?}"))?;
+    if let Some(o) = &args.net_sim_outage {
+        let (a, b) = o
+            .split_once(':')
+            .ok_or_else(|| format!("outage {o:?}: START:SECONDS"))?;
+        let parse = |x: &str| {
+            x.trim()
+                .parse::<f64>()
+                .map_err(|e| format!("outage {o:?}: {e}"))
+        };
+        p.outages.push((start_s + parse(a)?, parse(b)?));
+    }
+    Ok(ocw_server::netsim::Link::new(p, args.net_sim_seed))
 }
 
 /// Link to the server (receivers are not `Sync`, hence the mutex).
@@ -546,6 +585,7 @@ fn poll_server(
     voice: Option<ResMut<crate::voice::PendingVoiceGrants>>,
     (inbox, replay, restarted): Inboxes,
     mut events: Option<ResMut<crate::reconnect::LinkEvents>>,
+    net_sim: Option<Res<NetSim>>,
 ) {
     let mut restarted = restarted;
     let mut voice = voice;
@@ -553,8 +593,23 @@ fn poll_server(
     let mut messages = replay
         .map(|mut r| std::mem::take(&mut r.0))
         .unwrap_or_default();
-    messages.extend(link.server.lock().expect("not poisoned").receive());
     let now = time.elapsed_secs_f64();
+    let fresh = link.server.lock().expect("not poisoned").receive();
+    match &net_sim {
+        Some(sim) => {
+            let mut sim = sim.0.lock().expect("not poisoned");
+            for m in fresh {
+                let ch = if ocw_server::wire::server_unreliable(&m) {
+                    ocw_server::netsim::Channel::Datagram
+                } else {
+                    ocw_server::netsim::Channel::Stream
+                };
+                sim.send(now, ch, m);
+            }
+            messages.extend(sim.receive(now).into_iter().map(|(_, m)| m));
+        }
+        None => messages.extend(fresh),
+    }
     for bytes in messages {
         match client.0.on_server_message(&bytes, now) {
             Some(Notice::Joined { rider_id, route_id }) => {

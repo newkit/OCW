@@ -43,6 +43,11 @@ pub const CLOSURE_SIGN_VIEW_M: f64 = 1500.0;
 /// server has it at most this far behind (m; spec 7 *Echo bot*: 1 m, 3 m
 /// on narrow roads); further (a teleport just now) it is drawn as sent.
 pub const ECHO_GAP_MAX_M: f64 = 6.0;
+/// Other riders this near the own rider are drawn in the extrapolated
+/// present, not in the past (spec 6.2.1 Q3 (b); m) …
+pub const PRESENT_NEAR_M: f64 = 15.0;
+/// … and from this far on in the past, with a smooth hand-over between.
+pub const PRESENT_FAR_M: f64 = 25.0;
 /// Dead-end warnings start this far before the end (spec §2.2.2).
 pub const DEAD_END_WARNING_M: f64 = 1000.0;
 /// The arrow for a vehicle closing in from behind shows at most this long
@@ -56,9 +61,18 @@ pub struct NetStats {
     pub snapshots: u64,
     pub samples_out: u64,
     pub last_snapshot_tick: u64,
-    /// Snapshots dropped because a newer one had arrived (datagrams can be
-    /// reordered on a network link).
+    /// Snapshots older than the newest one seen (datagrams can be
+    /// reordered on a network link): not taken for the own rider and the
+    /// session state; for the others either put in their place (still
+    /// ahead of the playback: [`Self::reordered_snapshots`], spec 6.2.1
+    /// R1) or dropped.
     pub stale_snapshots: u64,
+    /// Older snapshots put in their place in the others' buffer.
+    pub reordered_snapshots: u64,
+    /// Snapshots whose others' data changed what was drawn (6.2.1 R4):
+    /// blended in, or – above the snap threshold – drawn at once.
+    pub blended: u64,
+    pub snapped: u64,
     /// Free ride: path updates received, and own-path corrections among them.
     pub path_updates: u64,
     /// Snapshots by the ticks they were read late ([`crate::arrival`]):
@@ -169,7 +183,19 @@ pub struct ClientCore {
     steer_seq: u32,
     /// Last steering intent sent ((lean mode, mrad or cm, wild)) and when.
     steer_sent: Option<((bool, i32, bool), f64)>,
+    /// The others' states by server tick (spec 6.2.1 R1, R3).
     others: SnapshotBuffer,
+    /// The tick the others are drawn at (6.2.1 R1, R2).
+    playback: ocw_sim::playback::PlaybackClock,
+    /// Each other rider's visual offset: drawn minus true (6.2.1 R4).
+    others_offset: BTreeMap<RiderId, ocw_sim::smoothing::VisualOffset>,
+    /// The others' present weights (6.2.1 Q3): (since, from, to).
+    present_w: BTreeMap<RiderId, (f64, f64, f64)>,
+    /// How old the snapshot of `others_now` is (s; 6.2.1 R3).
+    others_now_age_s: f64,
+    /// The client's time as last seen (a snapshot's read time, moved on by
+    /// every prediction step since): for what is asked without a time.
+    clock_s: f64,
     /// Latest known state of the other riders, advanced every physics tick
     /// (for predicting the local rider's drafting).
     others_now: Vec<(RiderId, RiderState)>,
@@ -372,6 +398,11 @@ impl ClientCore {
             steer_seq: 0,
             steer_sent: None,
             others: SnapshotBuffer::default(),
+            playback: Default::default(),
+            others_offset: BTreeMap::new(),
+            clock_s: 0.0,
+            others_now_age_s: 0.0,
+            present_w: BTreeMap::new(),
             others_now: Vec::new(),
             flying_others: Vec::new(),
             predict_rider_contacts: true,
@@ -704,7 +735,7 @@ impl ClientCore {
     /// others go from the road (they would stand frozen where the last
     /// snapshot left them) until the server sends them again.
     pub fn on_link_lost(&mut self) {
-        self.others = SnapshotBuffer::default();
+        self.forget_others();
         self.others_now.clear();
         self.flying_others.clear();
         self.off_now.clear();
@@ -975,6 +1006,12 @@ impl ClientCore {
                 self.rejoin_token = Some(w.rejoin_token.clone()).filter(|t| !t.is_empty());
                 self.resumed = w.resumed;
                 self.stats.last_snapshot_tick = 0;
+                // The others' buffer is timed by the server's ticks: a new
+                // session's start again (6.2.1 R1); its snapshot rate sets
+                // the shortest delay (R2; 10 Hz from an older server).
+                self.forget_others();
+                self.playback
+                    .set_rate_hz(f64::from(w.broadcast_rate_hz.max(1)).min(50.0));
                 // The server's rider has no steering intent or exit choice
                 // yet (a rejoin, a new session): send them again.
                 self.steer_sent = None;
@@ -1339,6 +1376,7 @@ impl ClientCore {
         // on the old one are not interpolated on the new one.
         if u.reset && Some(rider) != own_id && !jump {
             self.others.forget_history(rider);
+            self.others_offset.remove(&rider);
         }
     }
 
@@ -1347,13 +1385,214 @@ impl ClientCore {
         self.snapshot_age_s = age_s.clamp(0.0, 1.0);
     }
 
+    /// The others' buffer, playback and offsets start again (a lost link,
+    /// a new session).
+    fn forget_others(&mut self) {
+        self.others = SnapshotBuffer::default();
+        self.playback.reset();
+        self.others_offset.clear();
+        self.present_w.clear();
+    }
+
+    /// How rider `id` may be guessed when its data stops (6.2.1 R3): not
+    /// while crashed, held, flying or waiting for its new path; never
+    /// beyond the end of its known path or of a route that ends.
+    fn guess(&self, id: RiderId) -> ocw_sim::interpolation::Guess {
+        use ocw_sim::interpolation::Guess;
+        if self.collisions.crashed(id)
+            || self.damage.held(Some(id))
+            || self.flying_others.contains(&id)
+            || self.event.holds(Some(id))
+        {
+            return Guess::Hold;
+        }
+        let max_distance = match &self.free {
+            Some(fr) => {
+                if fr.awaiting.contains(&id) {
+                    return Guess::Hold;
+                }
+                fr.others.get(&id).map(|p| p.end_m())
+            }
+            None => (!self.route.is_loop()).then(|| self.route.length()),
+        };
+        Guess::Extrapolate { max_distance }
+    }
+
+    /// The others at playback time `tick`, without their visual offsets.
+    fn others_at(&self, tick: f64) -> BTreeMap<RiderId, ocw_sim::interpolation::Sampled> {
+        self.others.sample(tick, |id| self.guess(id))
+    }
+
+    /// How much of the playback delay rider `id` at `state` is moved
+    /// forward (6.2.1 Q3 (b)): 1 within [`PRESENT_NEAR_M`] of the own
+    /// rider (drawn in the extrapolated present, as drafting and contacts
+    /// are computed), 0 beyond [`PRESENT_FAR_M`], smooth between.
+    fn present_weight(&self, id: RiderId, state: &RiderState) -> f64 {
+        if self.rider_id.is_none() || Some(id) == self.echo_rider {
+            return 0.0;
+        }
+        let path: &dyn Track = match &self.free {
+            Some(fr) => match fr.others.get(&id) {
+                Some(p) => &**p,
+                None => return 0.0,
+            },
+            None => &self.route,
+        };
+        let a = path.sample(state.distance).position;
+        let b = self
+            .track()
+            .sample(self.predictor.state().distance)
+            .position;
+        let gap = (a[0] - b[0]).hypot(a[2] - b[2]);
+        let u = ((PRESENT_FAR_M - gap) / (PRESENT_FAR_M - PRESENT_NEAR_M)).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    }
+
+    /// Rider `id`'s [`Self::present_weight`] at `now_s`: set at every
+    /// snapshot and ramped there over a snapshot interval, so it never
+    /// steps with the own rider's 50 Hz prediction steps.
+    fn weight_at(&self, id: RiderId, now_s: f64) -> f64 {
+        self.present_w.get(&id).map_or(0.0, |(t0, from, to)| {
+            let u = ((now_s - t0) / self.playback.interval_s()).clamp(0.0, 1.0);
+            from + (to - from) * u
+        })
+    }
+
+    /// The weights' next ramp, at a snapshot at `now_s` (a new rider starts
+    /// at its weight).
+    fn update_weights(&mut self, now_s: f64) {
+        let p = self.playback.playback_tick(now_s);
+        let next: BTreeMap<RiderId, (f64, f64, f64)> = self
+            .others_at(p)
+            .into_iter()
+            .map(|(id, s)| {
+                let to = self.present_weight(id, &s.state);
+                let from = if self.present_w.contains_key(&id) {
+                    self.weight_at(id, now_s)
+                } else {
+                    to
+                };
+                (id, (now_s, from, to))
+            })
+            .collect();
+        self.present_w = next;
+    }
+
+    /// The others as drawn at client time `now_s`, without their visual
+    /// offsets: at the playback tick, the near ones moved towards the
+    /// present (6.2.1 Q3).
+    fn others_drawn(&self, now_s: f64) -> BTreeMap<RiderId, ocw_sim::interpolation::Sampled> {
+        let p = self.playback.playback_tick(now_s);
+        let ahead = self.playback.delay_s(now_s).max(0.0) / ocw_core::SIM_DT;
+        let mut out = self.others_at(p);
+        for (id, s) in out.iter_mut() {
+            let w = self.weight_at(*id, now_s);
+            if w > 0.0
+                && let Some(now) = self
+                    .others
+                    .sample_one(*id, p + w * ahead, &|id| self.guess(id))
+            {
+                *s = now;
+            }
+        }
+        out
+    }
+
+    /// Puts the others of snapshot `tick` into the buffer at client time
+    /// `now_s`: what that changes in the drawn places becomes their visual
+    /// offset (6.2.1 R4), or – above the snap threshold – is drawn at once
+    /// (R5). Returns what the buffer did.
+    fn insert_others(
+        &mut self,
+        tick: u64,
+        others: Vec<(RiderId, RiderState)>,
+        now_s: f64,
+    ) -> ocw_sim::interpolation::Inserted {
+        use ocw_sim::interpolation::Inserted;
+        // The drawn places now and a moment later (their velocity), before
+        // and after: both the place and the speed stay continuous.
+        const H: f64 = 0.01;
+        let p = self.playback.playback_tick(now_s);
+        let started = self.playback.started();
+        let before = if started {
+            (self.others_drawn(now_s), self.others_drawn(now_s + H))
+        } else {
+            Default::default()
+        };
+        let done = self.others.insert(tick, others, p);
+        if !started || matches!(done, Inserted::Duplicate | Inserted::TooLate) {
+            return done;
+        }
+        let after = (self.others_drawn(now_s), self.others_drawn(now_s + H));
+        for (id, new) in &after.0 {
+            let (Some(old), Some(old_h), Some(new_h)) =
+                (before.0.get(id), before.1.get(id), after.1.get(id))
+            else {
+                continue;
+            };
+            let d = |a: &ocw_sim::interpolation::Sampled, b: &ocw_sim::interpolation::Sampled| {
+                (
+                    a.state.distance - b.state.distance,
+                    a.state.lateral_offset - b.state.lateral_offset,
+                    a.state.heading - b.state.heading,
+                )
+            };
+            let (along, lateral, heading) = d(old, new);
+            let (along_h, lateral_h, heading_h) = d(old_h, new_h);
+            if along.abs() < 1e-4
+                && lateral.abs() < 1e-4
+                && heading.abs() < 1e-5
+                && (along_h - along).abs() < 1e-5
+            {
+                continue;
+            }
+            let c = self.others_offset.entry(*id).or_default().correct(
+                now_s,
+                [along, lateral, heading],
+                [
+                    (along_h - along) / H,
+                    (lateral_h - lateral) / H,
+                    (heading_h - heading) / H,
+                ],
+                new.state.speed,
+            );
+            match c {
+                ocw_sim::smoothing::Correction::Blended => self.stats.blended += 1,
+                ocw_sim::smoothing::Correction::Snapped => self.stats.snapped += 1,
+            }
+        }
+        self.others_offset
+            .retain(|id, o| after.0.contains_key(id) && o.active(now_s));
+        done
+    }
+
+    /// A snapshot older than the newest one (a reordered datagram): only
+    /// its others go into the buffer, in their place, if still ahead of
+    /// the playback (6.2.1 R1); everything else has newer data already.
+    fn on_older_snapshot(&mut self, s: &v1::Snapshot, now_s: f64) {
+        let others: Vec<(RiderId, RiderState)> = s
+            .riders
+            .iter()
+            .map(dequantize)
+            .filter(|(id, _)| Some(*id) != self.rider_id)
+            .collect();
+        if self.insert_others(s.server_tick, others, now_s)
+            == ocw_sim::interpolation::Inserted::InOrder
+        {
+            self.stats.reordered_snapshots += 1;
+        }
+    }
+
     fn on_snapshot(&mut self, s: &v1::Snapshot, now_s: f64, arrived_s: Option<(f64, f64)>) {
         // Datagrams may arrive out of order: an older snapshot would move
-        // everyone back in time.
+        // everyone back in time – only the others take it, in its place.
         if self.stats.snapshots > 0 && s.server_tick <= self.stats.last_snapshot_tick {
             self.stats.stale_snapshots += 1;
+            self.on_older_snapshot(s, now_s);
             return;
         }
+        let read_s = now_s;
+        self.clock_s = read_s;
         self.stats.snapshots += 1;
         self.stats.last_snapshot_tick = s.server_tick;
         // Read a frame late (see `arrival`): the prediction extrapolates
@@ -1579,8 +1818,11 @@ impl ClientCore {
         // The others off the road: their places now (moved on by the
         // snapshot's age along their travel) and for the interpolation.
         self.off_now = off_poses.iter().map(|(id, p, d)| (*id, (*p, *d))).collect();
-        self.off_others
-            .push(now_s, off_poses.iter().map(|(id, p, _)| (*id, *p)));
+        // Timed by the server's tick, as the others' states.
+        self.off_others.push(
+            s.server_tick as f64 * ocw_core::SIM_DT,
+            off_poses.iter().map(|(id, p, _)| (*id, *p)),
+        );
         if let Some((state, off)) = reconcile_with {
             // The own rider's contacts with the others are predicted from
             // where this snapshot shows them (spec §14 Phase 12, 6.1).
@@ -1623,6 +1865,7 @@ impl ClientCore {
         // The others' last known places now: the snapshot's, moved on by
         // its age (half the round trip and how late it was read).
         let age = age_s;
+        self.others_now_age_s = age;
         self.others_now = others
             .iter()
             .map(|(id, st)| {
@@ -1634,11 +1877,28 @@ impl ClientCore {
             })
             .collect();
         self.flying_others = flying;
-        self.others.push(now_s, others);
+        // The playback clock learns from the arrival (6.2.1 R1, R2); a
+        // buffer that ran dry holds the delay from shrinking.
+        if self.playback.started()
+            && self
+                .others
+                .newest_tick()
+                .is_some_and(|n| (n as f64) < self.playback.playback_tick(read_s))
+        {
+            self.playback.dry(read_s);
+        }
+        let arrival_s = match arrived_s {
+            Some((at, _)) if at > read_s - 1.0 => at,
+            _ => read_s,
+        };
+        self.playback.on_snapshot(s.server_tick, arrival_s, read_s);
+        self.insert_others(s.server_tick, others, read_s);
+        self.update_weights(read_s);
         // Restarted riders are drawn at the start at once (no slide from
-        // where they were, spec 6.1 *Restart on a server*).
+        // where they were, spec 6.1 *Restart on a server*; 6.2.1 R5).
         for id in teleported {
             self.others.forget_history(id);
+            self.others_offset.remove(&id);
         }
         self.god_others.on_snapshot(&gods, now_s);
     }
@@ -2207,6 +2467,7 @@ impl ClientCore {
     pub fn predict_step(&mut self) {
         // Counted always: snapshots are compared with these steps.
         self.arrival.step();
+        self.clock_s += ocw_core::SIM_DT;
         if self.rider_id.is_none() {
             return;
         }
@@ -2319,7 +2580,26 @@ impl ClientCore {
                 }
             }
         }
+        // Moved on as the others' guess (6.2.1 R3): at their speed for
+        // [`GUESS_S`] after their snapshot, then rolling out to a stand.
+        let ease = |age: f64| {
+            let u = ((age - ocw_sim::interpolation::GUESS_S) / ocw_sim::interpolation::ROLL_OUT_S)
+                .clamp(0.0, 1.0);
+            1.0 - 3.0 * u * u + 2.0 * u * u * u
+        };
+        let (before, after) = (
+            ease(self.others_now_age_s),
+            ease(self.others_now_age_s + ocw_core::SIM_DT),
+        );
+        self.others_now_age_s += ocw_core::SIM_DT;
         for (_, o) in &mut self.others_now {
+            if after < before {
+                o.speed = if before > 0.0 {
+                    o.speed * after / before
+                } else {
+                    0.0
+                };
+            }
             o.distance += o.speed * ocw_core::SIM_DT;
         }
     }
@@ -2453,7 +2733,16 @@ impl ClientCore {
             // The own rider never sees headphones on itself.
             signs: crate::voice::signs_seen(Some(own), &self.status, own, &self.status, false),
         }];
-        for (id, mut state) in self.others.sample(now_s - INTERPOLATION_DELAY_S) {
+        let others_tick = self.playback.playback_tick(now_s);
+        for (id, sampled) in self.others_drawn(now_s) {
+            let mut state = sampled.state;
+            // The visual offset of a correction (6.2.1 R4).
+            if let Some(o) = self.others_offset.get(&id) {
+                let (along, lateral, heading) = o.at(now_s);
+                state.distance += along;
+                state.lateral_offset += lateral;
+                state.heading += heading;
+            }
             if Some(id) == self.echo_hidden {
                 continue;
             }
@@ -2477,7 +2766,6 @@ impl ClientCore {
             } else {
                 self.with_character(id, look)
             };
-            let others_tick = tick_now - INTERPOLATION_DELAY_S / ocw_core::SIM_DT;
             let path = self
                 .free
                 .as_ref()
@@ -3109,7 +3397,59 @@ impl ClientCore {
     /// past, as their interpolated places; their photographers are drawn
     /// at it too.
     pub fn photo_time_s(&self, now_s: f64) -> Option<f64> {
-        Some(self.server_time_s(now_s)? - INTERPOLATION_DELAY_S)
+        self.server_time_s(now_s)?;
+        Some(self.playback.playback_s(now_s))
+    }
+
+    /// The server tick the other riders are drawn at, at client time
+    /// `now_s` (spec 6.2.1: the measures compare it with the truth).
+    pub fn others_playback_tick(&self, now_s: f64) -> f64 {
+        self.playback.playback_tick(now_s)
+    }
+
+    /// How far in the past the other riders are drawn (s; 6.2.1 R2).
+    pub fn others_delay_s(&self, now_s: f64) -> f64 {
+        self.playback.delay_s(now_s)
+    }
+
+    /// The server tick rider `id` is drawn at (the playback tick, moved
+    /// towards the present when near, 6.2.1 Q3).
+    pub fn other_drawn_tick(&self, id: RiderId, now_s: f64) -> Option<f64> {
+        let p = self.playback.playback_tick(now_s);
+        // Only a rider that is drawn.
+        self.others.sample_one(id, p, &|id| self.guess(id))?;
+        let ahead = self.playback.delay_s(now_s).max(0.0) / ocw_core::SIM_DT;
+        Some(p + self.weight_at(id, now_s) * ahead)
+    }
+
+    /// The delay the playback steers towards (s; 6.2.1 R2).
+    pub fn others_target_delay_s(&self) -> f64 {
+        self.playback.target_s()
+    }
+
+    /// The other riders without data for 2 s (6.2.1 R3): drawn standing,
+    /// *no data* in the rider list.
+    pub fn others_without_data(&self, now_s: f64) -> Vec<RiderId> {
+        self.others_at(self.playback.playback_tick(now_s))
+            .into_iter()
+            .filter(|(_, s)| s.no_data())
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// The longest any other rider is guessed beyond its data now (s;
+    /// 6.2.1 R3; 0 when all are interpolated).
+    pub fn others_guessed_s(&self, now_s: f64) -> f64 {
+        self.others_drawn(now_s)
+            .values()
+            .map(|s| s.guessed_s)
+            .fold(0.0, f64::max)
+    }
+
+    /// The same at the client's time as last seen (the rider list, which
+    /// has no time of its own).
+    pub fn others_without_data_now(&self) -> Vec<RiderId> {
+        self.others_without_data(self.clock_s)
     }
 
     /// The other riders' photographer shots (spec §2.11).
@@ -3774,15 +4114,14 @@ impl ClientCore {
         let Some(ground) = self.free.as_ref().and_then(|f| f.net.ground()) else {
             return out;
         };
-        let at = now_s - INTERPOLATION_DELAY_S;
-        let poses = self.off_others.sample(at);
+        let poses = self.off_others.sample(self.playback.playback_s(now_s));
         if poses.is_empty() {
             return out;
         }
-        let states = self.others.sample(at);
+        let states = self.others_at(self.playback.playback_tick(now_s));
         for (id, p) in poses {
             if let Some(st) = states.get(&id) {
-                out.insert(id, Arc::new(p.track(ground.clone(), st.distance)));
+                out.insert(id, Arc::new(p.track(ground.clone(), st.state.distance)));
             }
         }
         out
@@ -3884,6 +4223,7 @@ mod tests {
 
     use super::*;
 
+    mod net_tests;
     mod off_road_tests;
     mod traffic_tests;
 
@@ -6347,7 +6687,10 @@ mod tests {
         let t = h.client.server_time_s(h.time_s).unwrap();
         assert!((t - h.server.game_time_s()).abs() < 0.2, "{t}");
         let p = h.client.photo_time_s(h.time_s).unwrap();
-        assert!((t - p - INTERPOLATION_DELAY_S).abs() < 1e-9);
+        // The others' playback delay (spec 6.2.1 R2: 120 ms on a clean
+        // link).
+        let d = t - p;
+        assert!((0.1..0.15).contains(&d), "{d}");
     }
 
     /// The ride photographer seen by another rider (spec §2.11 Q2, v4.38):
