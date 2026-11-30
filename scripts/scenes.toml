@@ -9127,7 +9127,7 @@ description = "Settings -> Controls -> Touch and unicorn mode (spec 3.2.3 Haptic
 args = ["--route", "hills", "--bots", "2", "--power", "200"]
 riders = "active = \"Kaia Hill\"\n[[rider]]\nname = \"Kaia Hill\"\nweight_kg = 66.0\nheight_cm = 172.0\nbike = \"gravel\"\nframe_color = \"#1A237E\"\n"
 cmds = ["set controls.touch_steer on"]
-at = ["0.5=time pause", "0.5=time 2026-05-12 10:00", "1.5=character --body c --age 30s --hair two-braids --hair-colour #111111 --skin 11", "1.6=kit.design --pattern band --jersey #EF6C00 --second #1A237E --helmet #1A237E", "4=menu open", "4.4=menu down", "4.8=menu down", "5.2=menu down", "5.6=menu down", "6=menu select", "6.4=menu down", "6.8=menu select", "7.2=menu down", "7.6=menu down", "8=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-05-12 10:00", "1.5=character --body c --age 30s --hair two-braids --hair-colour #111111 --skin 11", "1.6=kit.design --pattern band --jersey #EF6C00 --second #1A237E --helmet #1A237E", "4=menu open", "4.4=menu down", "4.8=menu down", "5.2=menu down", "5.6=menu down", "5.8=menu down", "6=menu select", "6.4=menu down", "6.8=menu select", "7.2=menu down", "7.6=menu down", "8=menu select"]
 shot = 12
 pick = false
 
@@ -9137,6 +9137,6 @@ description = "Touch and unicorn mode -> Unicorn mode (spec 3.2.3 Haptics, v7.55
 args = ["--route", "hills", "--bots", "2", "--power", "200"]
 riders = "active = \"Lior Pass\"\n[[rider]]\nname = \"Lior Pass\"\nweight_kg = 80.0\nheight_cm = 184.0\nbike = \"road\"\nframe_color = \"#2E7D32\"\n"
 cmds = ["set controls.touch_steer on", "set controls.god_flight hover"]
-at = ["0.5=time pause", "0.5=time 2026-10-03 15:30", "1.5=character --body a --age 60s --hair crew-cut --hair-colour #9E9E9E --skin 3", "1.6=kit.design --pattern gradient --jersey #F5F5F5 --second #2E7D32 --helmet #2E7D32", "4=menu open", "4.4=menu down", "4.8=menu down", "5.2=menu down", "5.6=menu down", "6=menu select", "6.4=menu down", "6.8=menu select", "7.2=menu down", "7.6=menu down", "8=menu select", "8.4=menu down", "8.8=menu down", "9.2=menu down", "9.6=menu down", "10=menu down", "10.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-10-03 15:30", "1.5=character --body a --age 60s --hair crew-cut --hair-colour #9E9E9E --skin 3", "1.6=kit.design --pattern gradient --jersey #F5F5F5 --second #2E7D32 --helmet #2E7D32", "4=menu open", "4.4=menu down", "4.8=menu down", "5.2=menu down", "5.6=menu down", "5.8=menu down", "6=menu select", "6.4=menu down", "6.8=menu select", "7.2=menu down", "7.6=menu down", "8=menu select", "8.4=menu down", "8.8=menu down", "9.2=menu down", "9.6=menu down", "10=menu down", "10.4=menu select"]
 shot = 13
 pick = false
