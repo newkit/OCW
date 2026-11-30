@@ -1772,7 +1772,15 @@ mod tests {
         /// Rides through the junction: the heading (x, z) after it, on
         /// the client and on the server.
         fn through(&mut self) -> ([f64; 2], [f64; 2]) {
-            self.ride(40.0);
+            // Past the junction (its fan gone), then a few seconds along
+            // the exit (the arms end 300 m out, in a U-turn).
+            for _ in 0..(60 * 50) {
+                if self.client.junction_view().is_none() {
+                    break;
+                }
+                self.frame();
+            }
+            self.ride(3.0);
             let own = self.client.rider_id().unwrap();
             let d = self.client.state().distance;
             let c = self.client.track().sample(d);

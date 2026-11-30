@@ -1387,7 +1387,15 @@ pub(crate) mod tests {
                 want,
                 "{key:?}: {j:?}"
             );
-            for _ in 0..(40 * 50) {
+            // Past the junction (its fan gone), then a few seconds along
+            // the exit (the arms end 300 m out, in a U-turn).
+            for _ in 0..(60 * 50) {
+                if client(&app).junction_view().is_none() {
+                    break;
+                }
+                app.update();
+            }
+            for _ in 0..(3 * 50) {
                 app.update();
             }
             let c = client(&app);
