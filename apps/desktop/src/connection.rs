@@ -1283,4 +1283,142 @@ pub(crate) mod tests {
             .abs()
             < 10.0));
     }
+
+    /// A crossroads with 300 m arms: west (edge 0, towards the centre),
+    /// east (1), north (2, -z) and south (3, +z).
+    fn crossroads() -> Arc<RoadNetwork> {
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+        let vertices = vec![
+            [0.0, 0.0],
+            [300.0, 0.0],
+            [600.0, 0.0],
+            [300.0, -300.0],
+            [300.0, 300.0],
+        ];
+        let edges = [(0u32, 1u32), (1, 2), (1, 3), (1, 4)]
+            .iter()
+            .enumerate()
+            .map(|(k, &(a, b))| Edge {
+                id: EdgeId(800 + k as u64),
+                from: VertexId(a),
+                to: VertexId(b),
+                points: vec![vertices[a as usize], vertices[b as usize]],
+                class: RoadClass::Tertiary,
+                name: Some(format!("Test road {k}")),
+                width_m: 6.0,
+                bridge: false,
+                tunnel: false,
+                dead_end_m: None,
+                boundary: false,
+                oneway: Oneway::No,
+                osm_way: k as i64,
+                profile: Vec::new(),
+            })
+            .collect();
+        Arc::new(RoadNetwork::new(RoadGraph {
+            edges,
+            vertices,
+            boundary_vertices: Default::default(),
+        }))
+    }
+
+    /// Bug of 2026-11-30 ("the junction choices did not have an effect")
+    /// through the desktop's own glue: the exit key goes through the
+    /// `steer` system (`crate::input`), `send_steer` sends the choice to
+    /// the local server (stepped, at the fixed 50 Hz), and the rider takes
+    /// that exit – the client's prediction and the server alike.
+    #[test]
+    fn junction_choice_changes_the_path_desktop_keys() {
+        use bevy::time::TimeUpdateStrategy;
+        fn client(app: &App) -> &ClientCore {
+            &app.world().resource::<ClientState>().0
+        }
+        for (key, want) in [(KeyCode::PageDown, 1.0), (KeyCode::Delete, -1.0)] {
+            let dir = std::env::temp_dir().join("ocw-junction-keys-test");
+            let dir = dir.to_string_lossy().into_owned();
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, ConsoleCorePlugin, bevy::input::InputPlugin))
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                    20,
+                )))
+                .insert_resource(Args::parse_from([
+                    "ocw-desktop",
+                    "--bots",
+                    "0",
+                    "--power",
+                    "250",
+                    "--virtual",
+                    "--capture",
+                    &dir,
+                ]))
+                .insert_resource(RideView::new(Route::test_loop()))
+                .insert_resource(Ghosts(None))
+                .insert_resource(FreeRideSetup {
+                    net: crossroads(),
+                    start: FreeRideStart {
+                        edge: 0,
+                        offset_m: 100.0,
+                        forward: true,
+                    },
+                    origin: (47.14, 9.52),
+                    plan: None,
+                })
+                .add_plugins((
+                    ConnectionPlugin {
+                        route: Route::test_loop(),
+                    },
+                    crate::devices::DevicesPlugin,
+                    crate::input::InputPlugin,
+                ));
+            let mut fan = false;
+            for _ in 0..(60 * 50) {
+                app.update();
+                if client(&app).junction_view().is_some() {
+                    fan = true;
+                    break;
+                }
+            }
+            assert!(fan, "{key:?}: no junction ahead");
+            ocw_ui::bindings::tap_key(app.world_mut(), key);
+            app.update();
+            let j = client(&app).junction_view().unwrap();
+            assert_eq!(
+                j.exits[j.selected].angle_deg.signum(),
+                want,
+                "{key:?}: {j:?}"
+            );
+            // Past the junction (its fan gone), then a few seconds along
+            // the exit (the arms end 300 m out, in a U-turn).
+            for _ in 0..(60 * 50) {
+                if client(&app).junction_view().is_none() {
+                    break;
+                }
+                app.update();
+            }
+            for _ in 0..(3 * 50) {
+                app.update();
+            }
+            let c = client(&app);
+            let own = c.rider_id().unwrap();
+            let p = c.track().sample(c.state().distance);
+            assert!(
+                p.direction[0].abs() < 0.05 && p.direction[1] * want > 0.99,
+                "{key:?}: the client heads {:?}",
+                p.direction
+            );
+            let link = app.world().resource::<Link>();
+            let server = link.server.lock().unwrap();
+            let ServerLink::Stepped(s) = &*server else {
+                panic!("a stepped server")
+            };
+            let session = s.server().session();
+            let sd = session.rider_state(own).unwrap().distance;
+            let sp = session.track(own).sample(sd);
+            assert!(
+                sp.direction[0].abs() < 0.05 && sp.direction[1] * want > 0.99,
+                "{key:?}: the server heads {:?}",
+                sp.direction
+            );
+        }
+    }
 }

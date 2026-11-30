@@ -52,6 +52,48 @@ pub fn advance(
     (changed, used)
 }
 
+/// Most exit choices the server keeps for a rider (spec 6.5): the
+/// junction ahead and the one after it, which a client that predicts
+/// ahead of the server may already choose for.
+pub const PENDING_TURNS: usize = 2;
+
+/// Records a rider's choice for `junction` (`None`: back to its default)
+/// among the pending ones: one per junction, the oldest dropped beyond
+/// [`PENDING_TURNS`]. A choice for one junction never changes another's
+/// (the bug of 2026-11-30: the client's "no choice" for the next
+/// junction, sent as soon as its prediction locked the current one,
+/// wiped the server's choice for the current one before the server got
+/// there, so the rider took the default exit).
+pub fn set_pending(pending: &mut Vec<TurnChoice>, junction: VertexId, choice: Option<TurnChoice>) {
+    pending.retain(|c| c.junction != junction);
+    if let Some(c) = choice.filter(|c| c.junction == junction) {
+        pending.push(c);
+    }
+    while pending.len() > PENDING_TURNS {
+        pending.remove(0);
+    }
+}
+
+/// [`advance`] with the pending choices of several junctions (the
+/// server's side): each junction locks with its own choice, which is then
+/// used up. Returns the first changed step index.
+pub fn advance_pending(
+    path: &mut RidePath,
+    distance: f64,
+    speed: f64,
+    pending: &mut Vec<TurnChoice>,
+) -> Option<u64> {
+    let mut locked: Vec<VertexId> = Vec::new();
+    let changed = path.extend_at_speed(distance, speed, &mut |j| {
+        locked.push(j.vertex);
+        exit_index(j, pending.iter().find(|c| c.junction == j.vertex))
+    });
+    if !locked.is_empty() {
+        pending.retain(|c| !locked.contains(&c.junction));
+    }
+    changed
+}
+
 /// A bot's exit (deterministic for a `seed`): on a route always the
 /// route's; in free ride mostly the default, else another exit that is not
 /// a dead end.
@@ -97,6 +139,31 @@ pub(crate) mod tests {
     use super::*;
     use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph};
     use ocw_world::{RoadNetwork, Track};
+
+    /// Spec 6.5 (bug of 2026-11-30): one pending choice per junction; a
+    /// choice or take-back for one junction never touches another's; the
+    /// oldest goes beyond [`PENDING_TURNS`].
+    #[test]
+    fn pending_choices_are_kept_per_junction() {
+        let c = |v: u32, edge: usize| TurnChoice {
+            junction: VertexId(v),
+            edge,
+            forward: true,
+        };
+        let mut p = Vec::new();
+        set_pending(&mut p, VertexId(2), Some(c(2, 5)));
+        set_pending(&mut p, VertexId(6), None);
+        assert_eq!(p, [c(2, 5)], "a take-back for 6 keeps 2's");
+        set_pending(&mut p, VertexId(6), Some(c(6, 9)));
+        set_pending(&mut p, VertexId(2), Some(c(2, 7)));
+        assert_eq!(p, [c(6, 9), c(2, 7)], "one per junction, the newest");
+        set_pending(&mut p, VertexId(10), Some(c(10, 1)));
+        assert_eq!(p, [c(2, 7), c(10, 1)], "at most two");
+        set_pending(&mut p, VertexId(2), None);
+        assert_eq!(p, [c(10, 1)]);
+        set_pending(&mut p, VertexId(3), Some(c(4, 1)));
+        assert_eq!(p, [c(10, 1)], "a choice names its own junction");
+    }
 
     /// A crossroads at the origin with 300 m arms: west (edge 0), east (1),
     /// north (2), south (3); edges run from the centre outwards.
