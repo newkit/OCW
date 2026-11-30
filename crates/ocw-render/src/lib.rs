@@ -809,7 +809,11 @@ mod tests {
                     .query_filtered::<Has<bevy::light::NotShadowCaster>, (With<sky::BikeLamp>, With<Mesh3d>)>()
                     .iter(w)
                     .collect::<Vec<_>>();
-                assert_eq!(lamp_meshes.len(), 2, "front and rear lamp's far glow");
+                assert_eq!(
+                    lamp_meshes.len(),
+                    3,
+                    "front and rear lamp's halo, the drawn light pool"
+                );
                 assert!(lamp_meshes.iter().all(|off| *off), "lamps cast no shadow");
             }
             // A ride switch: the old sun goes with the old world.
