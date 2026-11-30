@@ -40,7 +40,9 @@ coordinator, so both sides check files the same way. Standard library only
     ocw_site.py home-legal ROOT              the home page's legal pages:
           www/home/NAME.tmpl.html → NAME.html with the operator's details
           from config/home.toml (spec 9.2 Q7; missing ones as a visible
-          "[to be filled in by …]"); prints the missing keys
+          "[to be filled in by …]"; the contact e-mail only as the images
+          www/home/imprint-contact{,-dark}.png, never as text; phone =
+          "none" leaves its line out); prints the missing keys
     ocw_site.py home-set ROOT KEY            one detail into config/home.toml
           (the value on stdin, never printed; empty removes it)
 
@@ -604,10 +606,19 @@ HOME_KEYS = (
     ("register_court", "commercial register court"),
     ("register_number", "commercial register number (HRB …)"),
     ("vat_id", "VAT ID (or: none)"),
-    ("email", "contact e-mail address"),
-    ("phone", "telephone number (a second quick way of contact)"),
+    ("email", "contact e-mail address (shown only as an image)"),
+    ("phone", "telephone number (or: none – the line is left out)"),
 )
+# Keys whose lines a template wraps in {{#key}}…{{/key}}: the value "none"
+# leaves the whole block out (no placeholder, not missing).
+HOME_OPTIONAL = ("phone",)
+# The contact e-mail is never text on the pages (user, 2026-11-30): only
+# this image, rendered on the coordinator by `home-imprint` (ffmpeg
+# drawtext), light and dark, 2x. Its names never contain the address.
+CONTACT_IMAGES = {"light": "imprint-contact.png", "dark": "imprint-contact-dark.png"}
+CONTACT_ALT = {"de": "E-Mail-Adresse (als Bild)", "en": "e-mail address (as an image)"}
 _HOME_TOKEN = re.compile(r"\{\{([a-z_]+)\}\}")
+_HOME_BLOCK = re.compile(r"\{\{#([a-z_]+)\}\}(.*?)\{\{/\1\}\}", re.S)
 _COUNTRY_DE = {"Germany": "Deutschland", "Austria": "Österreich", "Switzerland": "Schweiz"}
 
 
@@ -624,42 +635,91 @@ def home_values_file(path: Path) -> dict:
     return {k: str(v).strip() for k, v in t.items() if k in known and isinstance(v, str) and v.strip()}
 
 
-def fill_legal(text: str, values: dict) -> tuple:
+def png_size(path: Path) -> tuple | None:
+    """(width, height) from a PNG's IHDR, or None."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+    except OSError:
+        return None
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+def contact_images(site_dir: Path) -> dict | None:
+    """The contact images in site_dir → {"light"|"dark": (src with ?v=hash,
+    css width, css height)}, or None unless both are there."""
+    out = {}
+    for mode, name in CONTACT_IMAGES.items():
+        size = png_size(site_dir / name)
+        if not size:
+            return None
+        out[mode] = ("/%s?v=%s" % (name, sha256_file(site_dir / name)[:12]), max(1, size[0] // 2),
+                     max(1, size[1] // 2))
+    return out
+
+
+def contact_html(images: dict, lang: str) -> str:
+    """The contact e-mail as a picture: no text, no link, an alt that does
+    not contain the address."""
+    lsrc, w, h = images["light"]
+    dsrc = images["dark"][0]
+    return ('<picture class="mail"><source srcset="%s" media="(prefers-color-scheme: dark)">'
+            '<img src="%s" alt="%s" width="%d" height="%d"></picture>'
+            % (_esc(dsrc), _esc(lsrc), _esc(CONTACT_ALT[lang]), w, h))
+
+
+def fill_legal(text: str, values: dict, images: dict | None = None) -> tuple:
     """{{key}} → the escaped value, or a visible placeholder naming what is
-    missing; {{country_de}}: the country in German. → (text, missing keys)."""
+    missing; {{country_de}}: the country in German; {{email}} / {{email_de}}:
+    the contact image (`images`, from contact_images) with an English /
+    German alt – never the address; {{#key}}…{{/key}}: left out when the
+    key is "none". → (text, missing keys)."""
     labels = dict(HOME_KEYS)
     missing: list = []
     who = values.get("name") or "the operator"
 
+    def block(m):
+        return "" if values.get(m.group(1), "").lower() == "none" else m.group(2)
+
     def sub(m):
         k = m.group(1)
-        if k == "country_de":
-            v = values.get("country", "")
-            v = _COUNTRY_DE.get(v, v)
-            k_lookup = "country"
+        if k in ("country_de", "email_de"):
+            k_lookup = k[:-3]
         else:
-            v = values.get(k, "")
             k_lookup = k
         if k_lookup not in labels:
             return m.group(0)
+        v = values.get(k_lookup, "")
+        if k == "country_de":
+            v = _COUNTRY_DE.get(v, v)
+        if v and k_lookup == "email":
+            if images:
+                return contact_html(images, "de" if k == "email_de" else "en")
+            if "email" not in missing:
+                missing.append("email")
+            return ('<span class="todo">[the contact e-mail\'s image is missing: '
+                    'scripts/deploy-server.sh home-imprint MACHINE --set email=…]</span>')
         if v:
-            if k == "email":
-                return '<a href="mailto:%s">%s</a>' % (_esc(v), _esc(v))
             return _esc(v)
         if k_lookup not in missing:
             missing.append(k_lookup)
         return '<span class="todo">[to be filled in by %s: %s]</span>' % (_esc(who), _esc(labels[k_lookup]))
+    text = _HOME_BLOCK.sub(block, text)
     text = _HOME_TOKEN.sub(sub, text)
     order = [k for k, _ in HOME_KEYS]
     return text, sorted(missing, key=order.index)
 
 
 def home_legal_dir(site_dir: Path, values: dict) -> list:
-    """Every NAME.tmpl.html in site_dir → NAME.html (world-readable);
-    returns the missing keys (sorted, each once)."""
+    """Every NAME.tmpl.html in site_dir → NAME.html (world-readable), the
+    contact e-mail as the images in site_dir; returns the missing keys
+    (sorted, each once)."""
     missing: set = set()
+    images = contact_images(site_dir)
     for tmpl in sorted(site_dir.glob("*.tmpl.html")):
-        text, miss = fill_legal(tmpl.read_text(encoding="utf-8"), values)
+        text, miss = fill_legal(tmpl.read_text(encoding="utf-8"), values, images)
         missing.update(miss)
         out = tmpl.with_name(tmpl.name[: -len(".tmpl.html")] + ".html")
         _write(out, text)

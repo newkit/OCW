@@ -194,6 +194,8 @@ fn button_rects(
 
 /// The touch settings of this frame.
 struct TouchSettings {
+    /// `controls.touch`: touch mode for the menu (spec 3.2.2).
+    mode: TouchSetting,
     steer: TouchSetting,
     zones: ZoneHeight,
     tip_seen: bool,
@@ -209,6 +211,7 @@ struct TouchSettings {
 fn touch_settings(world: &World) -> TouchSettings {
     let Some(s) = world.get_resource::<UserSettings>() else {
         return TouchSettings {
+            mode: TouchSetting::Auto,
             steer: TouchSetting::Auto,
             zones: ZoneHeight::Full,
             tip_seen: false,
@@ -220,6 +223,7 @@ fn touch_settings(world: &World) -> TouchSettings {
     };
     let word = |k| s.settings.get(k).map(|v| v.to_string()).unwrap_or_default();
     TouchSettings {
+        mode: TouchSetting::parse(&word("controls.touch")),
         steer: TouchSetting::parse(&word("controls.touch_steer")),
         zones: ZoneHeight::parse(&word("controls.touch_zones")),
         tip_seen: word("controls.touch_tip_seen") == "on",
@@ -313,6 +317,7 @@ fn touch_steer(world: &mut World) {
         .get_resource::<Time>()
         .map_or(0.0, |t| t.delta_secs_f64());
     let TouchSettings {
+        mode,
         steer: setting,
         zones: zone_height,
         tip_seen,
@@ -548,6 +553,13 @@ fn touch_steer(world: &mut World) {
         setting
     });
     let buttons = crate::riding(world) && (ride_input || menu_open) && touch_device;
+    // Touch mode (spec 3.2.2, `controls.touch`): the menu's rows a finger
+    // high – on a touch device or after a touch (also outside a ride),
+    // off again after a key, a click or a mouse move.
+    let menu_touch = presence.shown(mode);
+    if let Some(mut t) = world.get_resource_mut::<ocw_render::menu::MenuTouch>() {
+        t.set_if_neq(ocw_render::menu::MenuTouch(menu_touch));
+    }
     // Haptics: the frame's touch moments (the lock only in a ride on a
     // touch device).
     let cues = Cues {
@@ -773,6 +785,21 @@ pub fn state_json(world: &World) -> String {
             if left_handed { "\"left\"" } else { "\"right\"" }.to_string(),
         ),
         ("hints_drawn", hud.is_some_and(|h| h.hints()).to_string()),
+        // Touch mode of the menu (spec 3.2.2) and the room it measured.
+        (
+            "menu_touch",
+            world
+                .get_resource::<ocw_render::menu::MenuTouch>()
+                .is_some_and(|t| t.0)
+                .to_string(),
+        ),
+        (
+            "menu_room",
+            world
+                .get_resource::<ocw_render::menu::MenuFit>()
+                .and_then(|f| f.room)
+                .map_or_else(|| "null".to_string(), |r| r.to_string()),
+        ),
         (
             "toast",
             hud.and_then(|h| h.toast.as_ref())

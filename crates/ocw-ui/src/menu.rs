@@ -530,6 +530,12 @@ fn menu_input(world: &mut World) {
         .map(|m| m.0)
         .unwrap_or_default();
     world.resource_mut::<MenuState>().menu.set_ride_mode(mode);
+    // Touch mode in a short window (spec 3.2.2): lists paged by the room
+    // the renderer measured for finger-sized rows.
+    let room = world
+        .get_resource::<ocw_render::menu::MenuFit>()
+        .and_then(|f| f.room);
+    world.resource_mut::<MenuState>().menu.set_room(room);
     // A text field of Ride → Join is typed into: this frame's keys are its.
     // The ANT+ network key is typed (Devices → ANT+, spec 14 Phase 17).
     if crate::join::capture(world) | crate::key_entry::capture(world) {
@@ -1273,7 +1279,19 @@ mod tests {
         assert!(
             touch
                 .iter()
-                .any(|r| row_setting(r) == Some("controls.haptics"))
+                .any(|r| row_setting(r) == Some("controls.touch"))
+        );
+        // The hand and haptics on their own page (spec 3.2.2: touch mode
+        // took a row).
+        let hand_row = Some(sub::Activate::Open(sub::Page::TouchHand));
+        assert!(touch.iter().any(|r| r.confirm == hand_row));
+        let hand = rows(&app, sub::Page::TouchHand);
+        for key in ["controls.touch_hand", "controls.haptics"] {
+            assert!(hand.iter().any(|r| row_setting(r) == Some(key)), "{key}");
+        }
+        assert_eq!(
+            sub::Page::TouchHand.parent(),
+            Some(sub::Page::UnicornControls)
         );
         let flight_row = Some(sub::Activate::Open(sub::Page::UnicornFlight));
         assert!(touch.iter().any(|r| r.confirm == flight_row));
