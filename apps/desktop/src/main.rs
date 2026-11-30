@@ -250,6 +250,12 @@ pub struct Args {
     /// ANT+ network key is still entered (any key works here).
     #[arg(long, value_name = "SENSORS")]
     pub ant_sim: Option<String>,
+    /// A simulated Bluetooth stack with these heart-rate straps instead of
+    /// the real one (spec 3.4.2; tests, screenshots – the real trainers in
+    /// range are not touched): `NAME:RSSI:BPM`, separated by commas, e.g.
+    /// `Made-up HR 0002:-58:77`.
+    #[arg(long, value_name = "STRAPS")]
+    pub ble_sim: Option<String>,
     /// Do not look for an ANT USB stick (ANT+ off).
     #[arg(long)]
     pub no_ant: bool,

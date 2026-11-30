@@ -210,6 +210,9 @@ mod tests {
             CharacterFacialHair,
             Traffic,
             TrafficMore,
+            HeartRate,
+            HeartRateScan,
+            HeartRateSensor(0),
         ]
         .into_iter()
         .chain(ocw_client::menu::character::Attr::ALL.map(CharacterPick))
@@ -232,7 +235,7 @@ mod tests {
                 | Device(_) | Bridge | Ant | AntDriver | AntAccess | Calendar(_)
                 | CalendarDates(_) | Season | Character | CharacterBody | CharacterFace
                 | CharacterHair | CharacterFacialHair | CharacterPick(_) | Traffic
-                | TrafficMore => {}
+                | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) => {}
             }
         }
         all

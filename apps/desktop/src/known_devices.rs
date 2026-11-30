@@ -30,8 +30,14 @@ pub struct KnownDevice {
 pub struct KnownDevices {
     /// The device chosen with *Use for heart rate* (spec 14 Phase 17 Q6
     /// (c)): with two straps only its heart rate is used.
+    /// It is also the **paired heart-rate sensor** of Settings → Heart-rate
+    /// sensor (spec 3.4.2): its heart rate wins over a trainer's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heart_rate: Option<String>,
+    /// *Reconnect at start* of the paired heart-rate sensor (spec 3.4.2);
+    /// missing = on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hr_reconnect: Option<bool>,
     /// The device chosen with *Use for cadence* (the same rule for a
     /// cadence sensor next to a trainer or power meter, spec 14 Phase 17,
     /// 17E).
@@ -93,6 +99,30 @@ impl KnownDevices {
             Some(d) => d.name = device.name,
             None => self.devices.push(device),
         }
+    }
+
+    /// Whether the paired heart-rate sensor connects at the start.
+    pub fn hr_reconnects(&self) -> bool {
+        self.hr_reconnect != Some(false)
+    }
+
+    /// The devices to connect at the start: all remembered ones, but not
+    /// the paired heart-rate sensor while *Reconnect at start* is off.
+    pub fn at_start(&self) -> Vec<KnownDevice> {
+        self.devices
+            .iter()
+            .filter(|d| self.hr_reconnects() || self.heart_rate.as_deref() != Some(d.id.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether a remembered device may give power (a trainer or power
+    /// meter, or of unknown kind): else the virtual trainer starts too (a
+    /// heart-rate strap alone does not ride).
+    pub fn may_give_power(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|d| !matches!(d.kind.as_deref(), Some("hr") | Some("cadence")))
     }
 
     /// Removes a device by id; returns whether it was known.
@@ -226,6 +256,46 @@ mod tests {
         k.heart_rate = Some("hci0/dev_AA".into());
         k.save_slot(&slot).unwrap();
         assert_eq!(KnownDevices::load_slot(&slot).unwrap(), k);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Settings → Heart-rate sensor (spec 3.4.2): the paired sensor and
+    /// *Reconnect at start* round-trip through ocw.toml [devices]; off
+    /// leaves only it out at the start; a strap alone gives no power.
+    #[test]
+    fn the_paired_heart_rate_sensor_and_reconnect_round_trip() {
+        let dir = temp_dir("hr-pair");
+        let slot = crate::config::ConfigFiles::in_dir(&dir).section("devices");
+        let mut k = KnownDevices::default();
+        k.remember(KnownDevice {
+            id: "ant:120:23456:1".into(),
+            name: "ANT+ heart rate 23456".into(),
+            kind: Some("hr".into()),
+            transport: Some("ant".into()),
+        });
+        k.heart_rate = Some("ant:120:23456:1".into());
+        assert!(k.hr_reconnects(), "on by default");
+        assert_eq!(k.at_start().len(), 1);
+        assert!(
+            !k.may_give_power(),
+            "a strap alone: the virtual trainer too"
+        );
+        k.hr_reconnect = Some(false);
+        k.save_slot(&slot).unwrap();
+        let text = std::fs::read_to_string(dir.join("ocw.toml")).unwrap();
+        assert!(text.contains("hr_reconnect = false"), "{text}");
+        let back = KnownDevices::load_slot(&slot).unwrap();
+        assert_eq!(back, k);
+        assert!(back.at_start().is_empty(), "not reconnected at the start");
+        // A trainer next to it still connects; an unknown kind may give power.
+        k.remember(KnownDevice {
+            id: "hci0/dev_AA".into(),
+            name: "Made-up trainer".into(),
+            kind: None,
+            transport: None,
+        });
+        assert_eq!(k.at_start().len(), 1);
+        assert!(k.may_give_power());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

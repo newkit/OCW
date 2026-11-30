@@ -59,6 +59,22 @@ pub fn load_remembered() -> Remembered {
         .unwrap_or_default()
 }
 
+/// The paired heart-rate sensor of this origin (spec 3.4.2; `ocw.hr`).
+pub fn load_hr() -> ocw_client::menu::heart_rate::HrPairing {
+    use ocw_client::menu::heart_rate::HrPairing;
+    storage()
+        .and_then(|s| s.get_item(HrPairing::STORAGE_KEY).ok().flatten())
+        .map(|t| HrPairing::parse(&t))
+        .unwrap_or_default()
+}
+
+pub fn save_hr(p: &ocw_client::menu::heart_rate::HrPairing) {
+    use ocw_client::menu::heart_rate::HrPairing;
+    if let Some(s) = storage() {
+        let _ = s.set_item(HrPairing::STORAGE_KEY, &p.to_text());
+    }
+}
+
 pub fn save_remembered(r: &Remembered) {
     if let Some(s) = storage() {
         let _ = s.set_item(Remembered::STORAGE_KEY, &r.to_text());
@@ -82,10 +98,16 @@ pub fn start() {
         *BLUETOOTH.lock().expect("not poisoned") = state;
         info!(?state, "Web Bluetooth");
         let remembered = load_remembered();
+        let hr = load_hr();
         for device in web::permitted_devices().await {
             let Some(kind) = remembered.kind_of(&device.id()) else {
                 continue;
             };
+            // The paired heart-rate strap waits while *Reconnect at start*
+            // is off (spec 3.4.2).
+            if !hr.reconnect && hr.id.as_deref() == Some(device.id().as_str()) {
+                continue;
+            }
             let backend = WebBluetoothBackend::new(device);
             say(format!(
                 "{}: permitted on this site, reconnecting as {}",

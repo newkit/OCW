@@ -375,6 +375,7 @@ impl AntDeviceId {
             name: Some(self.name()),
             profiles: vec![self.profile.role_profile()],
             rssi: rssi.map(i16::from),
+            heart_rate: None,
         }
     }
 }
