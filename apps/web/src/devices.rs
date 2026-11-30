@@ -24,9 +24,15 @@
 //! - A device is remembered (this origin's `localStorage`) once it
 //!   connected, as the desktop writes `devices.toml` then (spec §3.2.1
 //!   *Devices*); [`WebDevices::menu_info`] fills the shared Devices page.
+//! - Settings → Heart-rate sensor (spec 3.4.2): one paired strap
+//!   ([`WebDevices::pair_hr`]: from the chooser, `hr.pair bluetooth`, or an
+//!   ANT+ one by id), kept in this site's storage (`ocw.hr`,
+//!   [`HrPairing`]) with *Reconnect at start*; while it runs only its heart
+//!   rate counts (not a trainer's), as on the desktop.
 
 use ocw_client::client::ClientCore;
 use ocw_client::menu::devices::{AntInfo, BridgeInfo, DevicesInfo, Entry, Link, Role, Scan};
+use ocw_client::menu::heart_rate::{HrInfo, HrLive, HrPairing};
 use ocw_client::trainer::{TrainerControl, TrainerMode};
 use ocw_client::workout::WorkoutSession;
 use ocw_core::RiderProfile;
@@ -100,6 +106,10 @@ pub struct Device {
     pub heart_rate_bpm: Option<f64>,
     /// Power samples so far.
     pub samples: u64,
+    /// When it last sent a heart rate, when it started, its battery (%).
+    hr_at: Option<web_time::Instant>,
+    started: web_time::Instant,
+    battery: Option<u8>,
 }
 
 impl Device {
@@ -135,6 +145,18 @@ pub struct WebDevices {
     /// The ANT+ sensors the last search found (newest last).
     pub ant_found: Vec<FoundDevice>,
     ant_scan: Option<AntScan>,
+    /// An ANT+ search ran and ended (*Scan again*).
+    ant_scanned: bool,
+    /// The paired heart-rate sensor (this site's `ocw.hr`).
+    pub hr: HrPairing,
+    /// The pairing changed (the page saves it).
+    pub hr_changed: bool,
+    /// The next heart-rate strap from the chooser becomes the paired one
+    /// (`hr.pair bluetooth`).
+    pub pair_next_strap: bool,
+    /// The device whose heart rate was used last (no strap paired: the
+    /// first that sends).
+    hr_from: Option<String>,
 }
 
 impl WebDevices {
@@ -159,6 +181,106 @@ impl WebDevices {
             ant_info: None,
             ant_found: Vec::new(),
             ant_scan: None,
+            ant_scanned: false,
+            hr: HrPairing::default(),
+            hr_changed: false,
+            pair_next_strap: false,
+            hr_from: None,
+        }
+    }
+
+    /// Pairs the heart-rate sensor `id` (spec 3.4.2): it must run (the
+    /// chooser's strap, or an ANT+ one connected by id); the other straps
+    /// stop and are forgotten (one sensor at a time).
+    pub fn pair_hr(&mut self, id: &str) -> Result<String, String> {
+        let d = self
+            .devices
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| format!("{id} is not connected"))?;
+        if d.kind != DeviceKind::HeartRate {
+            return Err(format!("{} is not a heart-rate sensor", d.name));
+        }
+        let name = d.name.clone();
+        let others: Vec<String> = self
+            .devices
+            .iter()
+            .filter(|d| d.kind == DeviceKind::HeartRate && d.id != id)
+            .map(|d| d.id.clone())
+            .chain(
+                self.remembered
+                    .devices
+                    .iter()
+                    .filter(|r| r.kind == DeviceKind::HeartRate && r.id != id)
+                    .map(|r| r.id.clone()),
+            )
+            .collect();
+        for o in others {
+            self.forget(&o);
+        }
+        self.hr.id = Some(id.to_owned());
+        self.hr_changed = true;
+        self.hr_from = Some(id.to_owned());
+        let line =
+            format!("{name} is the heart-rate sensor (kept in this browser); check its heart rate");
+        self.recent.push_message(line.clone());
+        Ok(line)
+    }
+
+    /// `hr.forget`: the paired sensor disconnects and is forgotten.
+    pub fn forget_hr(&mut self) -> Result<String, String> {
+        let id = self.hr.id.clone().ok_or("no heart-rate sensor is paired")?;
+        let name = self
+            .devices
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.name.clone())
+            .or_else(|| {
+                self.remembered
+                    .devices
+                    .iter()
+                    .find(|d| d.id == id)
+                    .map(|d| d.name.clone())
+            })
+            .unwrap_or_else(|| id.clone());
+        self.forget(&id);
+        self.hr.id = None;
+        self.hr_changed = true;
+        self.hr_from = None;
+        let line = format!("forgot the heart-rate sensor {name}");
+        self.recent.push_message(line.clone());
+        Ok(line)
+    }
+
+    /// `hr.reconnect on|off`.
+    pub fn set_hr_reconnect(&mut self, on: bool) -> String {
+        self.hr.reconnect = on;
+        self.hr_changed = true;
+        let line = format!(
+            "the heart-rate sensor {} at the start",
+            if on {
+                "reconnects"
+            } else {
+                "does not reconnect"
+            }
+        );
+        self.recent.push_message(line.clone());
+        line
+    }
+
+    /// Whether a remembered device connects at the start (the paired
+    /// strap not while *Reconnect at start* is off).
+    pub fn reconnects_at_start(&self, id: &str) -> bool {
+        self.hr.reconnect || self.hr.id.as_deref() != Some(id)
+    }
+
+    /// The device whose heart rate counts now: the paired strap while it
+    /// runs, else the first that sent one (the desktop's rule).
+    fn hr_source(&self) -> Option<String> {
+        let runs = |id: &str| self.devices.iter().any(|d| d.id == id);
+        match &self.hr.id {
+            Some(p) if runs(p) => Some(p.clone()),
+            _ => self.hr_from.clone().filter(|f| runs(f)),
         }
     }
 
@@ -187,6 +309,7 @@ impl WebDevices {
     /// The search was stopped.
     pub fn end_ant_scan(&mut self) {
         self.ant_scan = None;
+        self.ant_scanned = true;
     }
 
     pub fn ant_scanning(&self) -> bool {
@@ -232,6 +355,7 @@ impl WebDevices {
         }
         if ended {
             self.ant_scan = None;
+            self.ant_scanned = true;
             let line = match self.ant_found.len() {
                 0 => "no ANT+ sensors found (worn, awake, the key right?)".to_string(),
                 n => format!("ANT+ search done: {n} found, choose one to connect it"),
@@ -289,8 +413,18 @@ impl WebDevices {
             power_w: None,
             heart_rate_bpm: None,
             samples: 0,
+            hr_at: None,
+            started: web_time::Instant::now(),
+            battery: None,
         });
-        let line = format!("{name}: connecting ({})", kind.label());
+        let mut line = format!("{name}: connecting ({})", kind.label());
+        // The strap chosen for `hr.pair bluetooth`: the paired one.
+        if kind == DeviceKind::HeartRate && std::mem::take(&mut self.pair_next_strap) {
+            match self.pair_hr(&id) {
+                Ok(l) => line = format!("{line}; {l}"),
+                Err(e) => line = format!("{line}; not paired: {e}"),
+            }
+        }
         self.recent.push_message(line.clone());
         line
     }
@@ -323,6 +457,9 @@ impl WebDevices {
     pub fn poll(&mut self, client: &mut ClientCore) -> Vec<Vec<u8>> {
         let mut samples = Vec::new();
         let mut lost_power = false;
+        // One heart rate (spec 3.4.2): the paired strap's while it runs,
+        // else the first device's that sends one.
+        let mut hr_source = self.hr_source();
         for d in &mut self.devices {
             let events: Vec<DeviceEvent> =
                 d.events.lock().expect("not poisoned").try_iter().collect();
@@ -376,12 +513,29 @@ impl WebDevices {
                         d.power_w = Some(watts);
                         d.samples += 1;
                     }
-                    DeviceEvent::HeartRate { bpm, .. } => d.heart_rate_bpm = Some(bpm),
+                    DeviceEvent::HeartRate { bpm, .. } => {
+                        if bpm > 0.0 {
+                            d.heart_rate_bpm = Some(bpm);
+                            d.hr_at = Some(web_time::Instant::now());
+                        }
+                        match &hr_source {
+                            Some(src) if *src != d.id => continue,
+                            Some(_) => {}
+                            None => {
+                                hr_source = Some(d.id.clone());
+                                self.hr_from = hr_source.clone();
+                            }
+                        }
+                    }
+                    DeviceEvent::Info(ref i) => {
+                        if i.battery_pct.is_some() {
+                            d.battery = i.battery_pct;
+                        }
+                    }
                     // ANT+ sensors only (the desktop's): nothing here yet.
                     DeviceEvent::Cadence { .. }
                     | DeviceEvent::WheelSpeed { .. }
-                    | DeviceEvent::Calibration(_)
-                    | DeviceEvent::Info(_) => {}
+                    | DeviceEvent::Calibration(_) => {}
                 }
                 // Device power earns hearts, the virtual trainer's does
                 // not (spec §14 Phase 4, 4E): the samples say which.
@@ -549,6 +703,9 @@ impl WebDevices {
             "mode": self.trainer.mode().to_string(),
             "last_command": command,
             "commands_sent": self.commands_sent,
+            // Settings → Heart-rate sensor (spec 3.4.2; the browser test).
+            "hr_paired": self.hr.id,
+            "hr_reconnect": self.hr.reconnect,
         })
     }
 
@@ -621,6 +778,50 @@ impl WebDevices {
             virtual_trainer: self.uses_virtual(),
             bridge: Some(self.bridge_info.clone()),
             ant: self.ant_info.clone(),
+            hr: self.hr_info(),
+        }
+    }
+
+    /// Settings → Heart-rate sensor's part of the page's model.
+    fn hr_info(&self) -> HrInfo {
+        let now = web_time::Instant::now();
+        let secs = |t: web_time::Instant| now.saturating_duration_since(t).as_secs() as u32;
+        let mut live: Vec<HrLive> = self
+            .devices
+            .iter()
+            .map(|d| HrLive {
+                id: d.id.clone(),
+                bpm: d.heart_rate_bpm.map(|b| b.round() as u16),
+                seen_s: d.hr_at.map(secs),
+                battery: d.battery,
+                waiting_s: d.hr_at.is_none().then(|| secs(d.started)),
+            })
+            .collect();
+        for f in &self.ant_found {
+            if let Some(b) = f.heart_rate
+                && !live.iter().any(|l| l.id == f.id)
+            {
+                live.push(HrLive {
+                    id: f.id.clone(),
+                    bpm: Some(u16::from(b)),
+                    ..Default::default()
+                });
+            }
+        }
+        HrInfo {
+            paired: self.hr.id.clone(),
+            reconnect: self.hr.reconnect,
+            live,
+            source: self
+                .hr_source()
+                .and_then(|id| self.devices.iter().find(|d| d.id == id))
+                .map(|d| d.name.clone()),
+            bluetooth: match self.bluetooth {
+                Bluetooth::Missing => Some(ocw_client::menu::heart_rate::NO_WEB_BLUETOOTH.into()),
+                Bluetooth::NoAdapter => Some("no Bluetooth adapter (or it is off)".into()),
+                Bluetooth::Unknown | Bluetooth::Available => None,
+            },
+            scanned: self.ant_scanned,
         }
     }
 
@@ -957,5 +1158,99 @@ mod tests {
         d.bluetooth = Bluetooth::NoAdapter;
         assert!(d.status(180.0).contains("(no Bluetooth adapter)"));
         assert!(NO_WEB_BLUETOOTH.contains("Firefox") && NO_WEB_BLUETOOTH.contains("Chrome"));
+    }
+
+    /// Settings → Heart-rate sensor in the browser (spec 3.4.2): the strap
+    /// the chooser gives for `hr.pair bluetooth` becomes the paired one
+    /// (kept: `hr_changed`); its heart rate wins over the trainer's; a
+    /// second strap paired replaces it (forgotten); *Reconnect at start*
+    /// off keeps it from reconnecting; Forget: the trainer's counts again.
+    #[test]
+    fn the_paired_strap_wins_and_is_kept_replaced_and_forgotten() {
+        let mut d = WebDevices::new(RiderProfile::default(), 200.0);
+        let mut client = joined_client();
+        let hr = |bpm| DeviceEvent::HeartRate {
+            bpm,
+            timestamp: Duration::from_millis(250),
+        };
+        let (kickr, k_tx, _k_cmds) = backend("KICKR");
+        d.add(kickr, DeviceKind::Trainer, "k-1".into());
+        k_tx.send(hr(99.0)).unwrap();
+        d.poll(&mut client);
+        assert_eq!(client.heart_rate_bpm(), Some(99.0));
+        assert_eq!(d.menu_info().hr.source.as_deref(), Some("KICKR"));
+        // `hr.pair bluetooth`: the chooser's strap is paired.
+        d.pair_next_strap = true;
+        let (strap, s_tx, _s_cmds) = backend("Made-up HR");
+        let line = d.add(strap, DeviceKind::HeartRate, "hr-1".into());
+        assert!(
+            line.contains("Made-up HR is the heart-rate sensor"),
+            "{line}"
+        );
+        assert!(!d.pair_next_strap);
+        assert!(std::mem::take(&mut d.hr_changed));
+        assert_eq!(d.hr.id.as_deref(), Some("hr-1"));
+        s_tx.send(DeviceEvent::Connected {
+            kind: "heart-rate sensor",
+        })
+        .unwrap();
+        s_tx.send(hr(130.0)).unwrap();
+        k_tx.send(hr(99.0)).unwrap();
+        d.poll(&mut client);
+        assert_eq!(
+            client.heart_rate_bpm(),
+            Some(130.0),
+            "the paired strap wins"
+        );
+        let info = d.menu_info();
+        let page =
+            ocw_client::menu::heart_rate::rows(ocw_client::menu::pages::Page::HeartRate, &info);
+        assert_eq!(page[0].label, "Made-up HR");
+        assert_eq!(page[0].value.as_deref(), Some("Bluetooth"));
+        assert!(page[2].value.as_deref().unwrap().starts_with("130 bpm"));
+        // A second strap paired: the first is stopped and forgotten.
+        let (other, _o_tx, _o_cmds) = backend("Made-up HR 2");
+        d.add(other, DeviceKind::HeartRate, "hr-2".into());
+        assert!(d.pair_hr("hr-2").is_ok());
+        assert!(!d.devices.iter().any(|x| x.id == "hr-1"));
+        assert!(d.remembered.kind_of("hr-1").is_none());
+        assert!(
+            d.pair_hr("k-1").is_err(),
+            "a trainer is no heart-rate sensor"
+        );
+        // Reconnect at start off: the paired strap waits, others do not.
+        assert!(d.reconnects_at_start("hr-2"));
+        d.set_hr_reconnect(false);
+        assert!(!d.reconnects_at_start("hr-2") && d.reconnects_at_start("k-1"));
+        let kept = HrPairing::parse(&d.hr.to_text());
+        assert_eq!(kept, d.hr);
+        // Forget: the trainer's heart rate counts again.
+        assert_eq!(
+            d.forget_hr().unwrap(),
+            "forgot the heart-rate sensor Made-up HR 2"
+        );
+        assert!(d.forget_hr().is_err());
+        k_tx.send(hr(101.0)).unwrap();
+        d.poll(&mut client);
+        assert_eq!(client.heart_rate_bpm(), Some(101.0));
+    }
+
+    /// Without Web Bluetooth (Safari, iOS) the page says so (not hidden).
+    #[test]
+    fn without_web_bluetooth_the_heart_rate_page_says_why() {
+        let mut d = WebDevices::new(RiderProfile::default(), 200.0);
+        d.bluetooth = Bluetooth::Missing;
+        let info = d.menu_info();
+        assert_eq!(
+            info.hr.bluetooth.as_deref(),
+            Some(ocw_client::menu::heart_rate::NO_WEB_BLUETOOTH)
+        );
+        let rows =
+            ocw_client::menu::heart_rate::rows(ocw_client::menu::pages::Page::HeartRateScan, &info);
+        assert_eq!(rows[0].label, "Bluetooth");
+        assert_eq!(
+            rows[0].confirm,
+            Some(ocw_client::menu::pages::Activate::Disabled)
+        );
     }
 }

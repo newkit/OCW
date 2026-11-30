@@ -568,7 +568,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "net.public_server",
         kind: Kind::Text,
         default: "default",
-        description: "The public server Ride -> Join and the start offer first (spec 11.5): default = ocw-server.fly.dev (for now), off = none, or another join info URL (https://.../join.json)",
+        description: "The public server Ride -> Join and the start offer first (spec 11.5, 11.6 Q1): default = the deploy server ocw.newk.it (https://ocw.newk.it:44433/join.json), off = none, or another join info URL (https://.../join.json)",
         scope: Scope::Live,
         apply: Apply::App,
     },
@@ -1134,6 +1134,17 @@ pub const SETTINGS: &[SettingDef] = &[
         "none",
         PAD_CHOICES,
         "Gamepad button: Camera mode"
+    ),
+    keys_binding!(
+        "keys.photo",
+        "P",
+        "Key: Take a photo (as the console's screenshot: the activities folder, in the browser the chosen folder or a download)"
+    ),
+    binding!(
+        "pad.photo",
+        "RB",
+        PAD_CHOICES,
+        "Gamepad button: Take a photo"
     ),
     keys_binding!("keys.video", "V", "Key: Video recording start / stop"),
     binding!(

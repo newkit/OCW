@@ -746,6 +746,8 @@ mod tests {
         )));
         assert!(page.contains("<dd>Liechtenstein</dd>") && page.contains("<dd>10</dd>"));
         assert!(!page.contains("{{"), "every placeholder is filled");
+        // The page names no host: it runs on the deploy server (11.6 Q1).
+        assert!(!page.contains("Fly.io"), "no hosting named");
         // With a query too; HEAD: no body.
         assert!(answer(b"GET /?x=1 HTTP/1.1\r\n\r\n", &s).is_some());
         let head = answer(b"HEAD / HTTP/1.1\r\n\r\n", &s).unwrap();

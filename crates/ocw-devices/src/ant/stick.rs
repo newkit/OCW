@@ -1052,7 +1052,7 @@ impl StickCore {
         };
         let slot = self.slots[i].as_mut().expect("checked");
         match e {
-            ChannelEvent::Data { rssi, .. } => {
+            ChannelEvent::Data { rssi, payload } => {
                 if let Some(id) = found_id
                     && !round
                         .found
@@ -1061,7 +1061,14 @@ impl StickCore {
                 {
                     round.found.push(id);
                     if let Some(d) = AntDeviceId::of(id) {
-                        out.push(Output::Found(d.found(rssi)));
+                        let mut f = d.found(rssi);
+                        // A heart-rate sensor's every page ends with the
+                        // computed heart rate (0: invalid): the Heart-rate
+                        // sensor page's preview while it scans.
+                        if profile == AntProfile::HeartRate {
+                            f.heart_rate = Some(payload[7]).filter(|&b| b != 0);
+                        }
+                        out.push(Output::Found(f));
                     }
                     if round.found.len() >= MAX_LIST {
                         round.done = true;
@@ -1442,7 +1449,14 @@ mod tests {
         let until = b.now + Duration::from_secs(10);
         b.core.start_scan(b.now, until);
         b.run(Duration::from_secs(10));
-        let mut ids: Vec<String> = b.found().into_iter().map(|d| d.id).collect();
+        let found = b.found();
+        // The straps' first page gives the heart-rate preview (the Heart-rate
+        // sensor page); the power meter has none.
+        let bpm = |id: &str| found.iter().find(|d| d.id == id).unwrap().heart_rate;
+        assert_eq!(bpm("ant:120:301:1"), Some(90));
+        assert_eq!(bpm("ant:120:303:1"), Some(99));
+        assert_eq!(bpm("ant:11:4004:5"), None);
+        let mut ids: Vec<String> = found.into_iter().map(|d| d.id).collect();
         ids.sort();
         assert_eq!(
             ids,

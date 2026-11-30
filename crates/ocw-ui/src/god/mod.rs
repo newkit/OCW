@@ -15,7 +15,7 @@
 //! and the console commands `god`, `god.pose`, `god.cruise`, `god.view`,
 //! `god.trail`, `god.invert`, `god.flight`, `ride.riders`.
 //! [`inspect`] is the inspection (G3: the panel and the crosshair on I,
-//! the pins on P, `god.pins`).
+//! the pins on B, `god.pins`; P is the photo key).
 //!
 //! The server decides who may fly (spec §14 Phase 13A / G4: anyone on the
 //! local servers, the host in a shared ride, nobody in an organizer's
@@ -45,10 +45,10 @@ use input::{FlightKeys, GodKey, KeyRole, LayoutKeys, PadFlight};
 pub const MENU_NAME: &str = "Unicorn mode";
 
 /// The keys line of the flight HUD.
-pub const KEYS: &str = "Up/Down: faster/slower, Left/Right: bank, +/-: climb/descend, mouse: look around (L: ahead; Esc frees the pointer), Shift: boost, Ctrl: precise, wheel: speed, G: land, Shift+G: fly back, C: first person, I: inspection, P: pin | ` or F12: console";
+pub const KEYS: &str = "Up/Down: faster/slower, Left/Right: bank, +/-: climb/descend, mouse: look around (L: ahead; Esc frees the pointer), Shift: boost, Ctrl: precise, wheel: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
 
 /// The keys line of the hover model (`controls.god_flight hover`).
-pub const KEYS_HOVER: &str = "arrows: fly, +/-: up/down, mouse: look (Esc frees the pointer), Shift: boost, Ctrl: precise, wheel: speed, G: land, Shift+G: fly back, C: first person, I: inspection, P: pin | ` or F12: console";
+pub const KEYS_HOVER: &str = "arrows: fly, +/-: up/down, mouse: look (Esc frees the pointer), Shift: boost, Ctrl: precise, wheel: speed, G: land, Shift+G: fly back, C: first person, I: inspection, B: pin, P: photo | ` or F12: console";
 
 pub struct GodPlugin;
 

@@ -49,6 +49,10 @@ pub enum Action {
     ExitLeft,
     ExitRight,
     Camera,
+    /// A photo of the window, as the console's `screenshot` (desktop:
+    /// the activities folder and the HUD's preview; browser: the chosen
+    /// folder or a download).
+    Photo,
     Video,
     Fullscreen,
     Restart,
@@ -70,9 +74,10 @@ pub enum Group {
     Riding,
     /// Autodrive, wild mode, junctions, U-turn, rejoin.
     Modes,
-    /// Camera, video, fullscreen, restart, unicorn mode, Strava.
+    /// Camera, photo, video, fullscreen, restart, unicorn mode.
     App,
-    /// Voice chat and the navigation map.
+    /// Voice chat, the navigation map and the Strava recording (moved
+    /// here from App when the photo key came: six rows per page).
     Voice,
 }
 
@@ -87,8 +92,8 @@ impl Group {
         match self {
             Group::Riding => "Power and steering",
             Group::Modes => "Autodrive and junctions",
-            Group::App => "Camera, video, app",
-            Group::Voice => "Voice chat and map",
+            Group::App => "Camera, photo, video, app",
+            Group::Voice => "Voice chat, map, Strava",
         }
     }
 }
@@ -143,7 +148,7 @@ const fn desktop(mut d: ActionDef) -> ActionDef {
 
 /// All actions with today's keys and buttons as defaults (spec §3.2.1,
 /// §3.2.2, the README's key table).
-pub const ACTIONS: [ActionDef; 20] = [
+pub const ACTIONS: [ActionDef; 21] = [
     def(
         Action::Faster,
         "faster",
@@ -222,6 +227,17 @@ pub const ACTIONS: [ActionDef; 20] = [
         "C",
         "none",
     )),
+    // The photo key (2026-11-29: "is there a hotkey for taking a photo?"
+    // → "yes, use p"): P, on the pad RB (free in the ride; Select, the
+    // View / Back button, is the microphone's). Also in unicorn flight.
+    flying(def(
+        Action::Photo,
+        "photo",
+        "Take a photo",
+        Group::App,
+        "P",
+        "RB",
+    )),
     desktop(flying(def(
         Action::Video,
         "video",
@@ -260,7 +276,7 @@ pub const ACTIONS: [ActionDef; 20] = [
         Action::Strava,
         "strava",
         "Strava recording",
-        Group::App,
+        Group::Voice,
         "S",
         "L3",
     )),
@@ -1238,6 +1254,41 @@ mod tests {
             "{}",
             r.note
         );
+    }
+
+    /// The photo key (2026-11-29: "yes, use p"): P and RB by default, in
+    /// both apps and in unicorn flight, on no other action's key or
+    /// button and off unicorn mode's flight keys.
+    #[test]
+    fn the_photo_key_is_p_and_rb_without_conflicts() {
+        let b = Bindings::default();
+        let d = Action::Photo.def();
+        assert_eq!((d.id, d.label), ("photo", "Take a photo"));
+        assert_eq!(b.key(Action::Photo), "P");
+        assert_eq!(b.pad(Action::Photo), "RB");
+        assert!(!d.desktop_only, "the browser has it too");
+        assert!(d.in_flight, "also in unicorn flight");
+        assert!(!GOD_KEYS.contains(&"P"));
+        for desktop in [true, false] {
+            assert_eq!(b.conflict_of(Action::Photo, Device::Key, desktop), None);
+            assert_eq!(b.conflict_of(Action::Photo, Device::Pad, desktop), None);
+        }
+        // P fires only the photo; Shift+P too (nothing is on Shift+P).
+        for a in &ACTIONS {
+            assert_eq!(
+                b.key_fires(a.action, |n| n == "P", false),
+                a.action == Action::Photo,
+                "{}",
+                a.id
+            );
+        }
+        assert!(b.key_fires(Action::Photo, |n| n == "P", true));
+        // Rebindable like the others: captured on F5 it leaves P free.
+        let r = b.assign(Action::Photo, Device::Key, "F5", true);
+        assert_eq!(r.changes, vec![change("keys.photo", Some("F5"))]);
+        // The Camera, photo, video, app page still fits six rows.
+        assert_eq!(d.group, Group::App);
+        assert_eq!(Action::Strava.def().group, Group::Voice);
     }
 
     #[test]

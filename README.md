@@ -2,10 +2,12 @@
 
 **Try it in your browser: <https://newkit.github.io/OCW/>** – ride solo on the
 test routes or in the worlds, or **ride together with everyone on the public
-server** on Fly.io (Liechtenstein, with voice chat and 10 bots; who is riding:
-<https://ocw-server.fly.dev/>), with virtual power or a smart
+server** (Tenerife, Puerto de la Cruz – Teide, with voice chat; who is riding:
+<https://ocw.newk.it:44433/>), with virtual power or a smart
 trainer over Bluetooth in Chrome or Edge. It is a development build (spec 14
-Phase 10 B8a, 11.5 *Join info*); sign-in comes with the hosted version.
+Phase 10 B8a, 11.5 *Join info*); sign-in comes with the hosted version. The
+public server runs on the project's own deploy server (spec 11.6); the Fly.io
+server it ran on before was stopped on 2026-11-29.
 
 A cross-platform indoor cycling simulation in Rust: real bicycle hardware, real
 routes from OpenStreetMap, rendered locally with Bevy, with server-authoritative
@@ -55,7 +57,7 @@ in [SPECIFICATION.md](SPECIFICATION.md).
   - [Accounts with PostgreSQL: workshop and hearts](#accounts-with-postgresql-workshop-and-hearts)
 - [Running the server](#running-the-server)
   - [Hosting a ride over the network](#hosting-a-ride-over-the-network)
-  - [The public server: the default, for now](#the-public-server-the-default-for-now)
+  - [The public server: the default](#the-public-server-the-default)
   - [Join links: Ride → Join](#join-links-ride--join)
   - [Hosting from the menu: Ride → Host a ride](#hosting-from-the-menu-ride--host-a-ride)
   - [Riding on a server on the internet](#riding-on-a-server-on-the-internet)
@@ -569,6 +571,19 @@ remembers its devices (`localStorage`). Where Chromium keeps the permission
 the chooser. Console: `devices.list`, `devices.connect trainer|power|hr`,
 `devices.forget <name|all>`.
 
+**A heart-rate sensor in the browser** (Settings → **Heart-rate sensor**,
+spec 3.4.2): *Discover sensors* → **Choose a Bluetooth strap** opens the
+browser's Bluetooth list (the key press or tap is the gesture Web Bluetooth
+needs); the strap you pick is paired, its heart rate shows on the page and
+the site keeps it (`localStorage` `ocw.hr`). With an ANT+ stick added
+(below), the same page runs the **ANT+ search** next to it and lists the
+ANT+ straps with their device number and heart rate; *Pair this sensor*
+pairs one. Safari, every browser on iOS (WebKit) and Firefox have neither
+Web Bluetooth nor WebUSB: the page says so ("Bluetooth: none in Safari,
+iOS, Firefox", "no WebUSB here: Chrome, Edge") instead of hiding the rows.
+Console: `hr.pair bluetooth|ID`, `hr.scan`, `hr.forget`, `hr.reconnect
+on|off`, `hr.status`.
+
 **ANT+ sensors in the browser (WebUSB, spec 14 Phase 17 A5):** in Chrome,
 Edge and the other Chromium browsers on the desktop and on Android, an
 **ANT USB stick** (ANT USB-m `0fcf:1009`, ANT USB2 `0fcf:1008`, and the
@@ -732,8 +747,8 @@ on the desktop (`set KEY VALUE`, `get`). They are kept in the site's
 survive reloads. Clearing the site's data resets them.
 
 *Captures* (or the console) download files named with the time:
-- *Screenshot* (`screenshot`): a JPEG with the time in its EXIF, like the
-  desktop's.
+- *Screenshot* (`screenshot`, or the photo key P / RB while riding): a JPEG
+  with the time in its EXIF, like the desktop's.
 - *Video start / stop* (`video start|stop`): a WebM of the canvas with the
   game sound, REC in the HUD.
 - *Download this ride (FIT)* (`ride.save`): the ride's FIT file. Browsers
@@ -1182,15 +1197,16 @@ the hosted version"). `credits.html` has the attribution, the licences and
 the privacy note.
 
 **Riding together on the public server** (spec 11.5 *Join info*): the start
-page's first ride, *Ride together: Liechtenstein (public server)*, joins the
-game server on Fly.io ([Hosting the server on Fly.io](#hosting-the-server-on-flyio))
+page's first ride, *Ride together: Tenerife (public server)*, joins the
+public game server – the deploy server (spec 11.6; before 2026-11-29 the one
+on Fly.io, [Hosting the server on Fly.io](#hosting-the-server-on-flyio)) –
 with everyone who is on it, with voice chat. The page opens `?together=1`
-and, before the app starts, fetches `https://ocw-server.fly.dev/join.json`
+and, before the app starts, fetches `https://ocw.newk.it:44433/join.json`
 (named by `config.json`'s `server`): the server's WebTransport address, its
 current certificate hash (and the next one a day before a renewal) and its
 world. The app then rides as from a join link (`server=`, `cert-hash=`,
 `world=` in the address; a reload fetches them again). Voice goes over
-`wss://ocw-server.fly.dev` (`config.json`'s `voice`); every ride starts with
+`wss://ocw.newk.it:44433` (`config.json`'s `voice`); every ride starts with
 your voice off, M turns it on. Without sign-in every rider has the default
 look; others see the name of the Riders page. The ride is offered only when
 the server's world is among the preview's worlds (the same package file).
@@ -1319,6 +1335,7 @@ keys new-signing`.
 | Touch screen: steer (hold a side), one step (tap a side), camera (two fingers: drag, pinch), junction exit (tap its fan arrow); see [touch steering](#touch-steering-in-the-browser) | left / right side of the screen | |
 | Camera reset | C | |
 | Restart everything (as at program start; the ride is saved first); on a shared ride: back to the server's start (the ride so far is saved, a new recording starts) | R | |
+| Take a photo: as the console's `screenshot` – a JPEG with its time in EXIF into the day's folder of the activities folder (Activities/OCW/YYYY-MM-DD) with a 3 s preview in the HUD; in the browser into the chosen activities folder or a download, as Captures → Screenshot. Also in unicorn flight, not while the menu or the console is open | P | right bumper (RB / R1) |
 | Record a video (start / stop) | V | |
 | Strava recording (start / stop): the part between two presses is its own Strava activity | S | left-stick click (L3) |
 | Voice: mute / unmute your microphone | M | Select (Back / View / Share) |
@@ -1414,7 +1431,8 @@ longitude, the tile and the local time of the place; a crosshair in the
 middle names what it points at – the road (name, OSM way, class, surface,
 width, bridge / tunnel, gradient in the looking direction), a building (its
 use, levels, roof shape and height), water, the land-use area and the
-elevation. P puts a magenta pin there; `god.pins` lists the pins with their
+elevation. B puts a magenta pin there (it was P until P became the photo
+key, which works in flight too); `god.pins` lists the pins with their
 coordinates and a `--start X,Z` to copy for a free ride from that spot.
 
 The speed grows with the height above the ground (20 m/s close to it, 400 m/s
@@ -2091,13 +2109,13 @@ a headset session (`--screenshot`) is the left eye; `--vr-look-down 45` (or
 **At the start: a server or local** (spec 3.2.4). When the desktop app starts
 without an option that already decides (`--server`, `--world`, a screenshot,
 the kiosk, …), the menu asks **Ride on the public server
-(ocw-server.fly.dev)**, **Connect to a server** or **Ride locally**, every
+(ocw.newk.it)**, **Connect to a server** or **Ride locally**, every
 start, with your last choice marked and focused – Enter takes it. Before you
 have chosen anything, *Ride locally* is marked: a solo ride stays on your
 computer.
 
-- *Ride on the public server* joins the public server on Fly.io (for now the
-  default server of every app, spec 11.5): see [The public server](#the-public-server-the-default-for-now).
+- *Ride on the public server* joins the public server, the deploy server (the
+  default server of every app, spec 11.5, 11.6 Q1): see [The public server](#the-public-server-the-default).
 - *Connect to a server* opens Ride → Join: type or paste the server's address
   (`ocw://HOST:PORT?cert=…`, or `HOST` on this machine) or pick one of the
   recent servers (kept in `ocw.toml [servers]`).
@@ -2576,6 +2594,36 @@ package is installed only when all its files match the manifest.
   the browser's own list, remembered in the page's `localStorage`.
   `scripts/test-devices-menu.sh [shot|shot-wayland] DIR` walks this page
   headless with the real Bluetooth stack (own config dir; screenshots in DIR).
+- **Pairing a heart-rate sensor (ANT+ or Bluetooth)** – Esc → *Settings* →
+  **Heart-rate sensor** (spec 3.4.2; console `menu hr`):
+  1. **Discover sensors** searches **ANT+ and Bluetooth at the same time**
+     for 10 s (`hr.scan`). Wear the strap and wet its electrodes so it
+     wakes up. Each strap appears as it is found, with its transport: an
+     ANT+ strap with its **device number** and already its heart rate
+     ("ANT+ 23456, 72 bpm" – ANT+ has no signal strength to show), a
+     Bluetooth strap with its signal ("Bluetooth -58 dBm"; its heart rate
+     shows once paired). *Stop the scan* ends it early, *Scan again* runs it
+     once more. If ANT+ cannot search, the list says why: *network key
+     needed* (opens *Devices → ANT+*; see **The ANT+ network key – how to
+     add it** below), *no USB stick*; the *Bluetooth* row says when there is
+     no adapter.
+  2. Choose a strap → **Pair this sensor** (`hr.pair ID`): it connects, the
+     page shows its state (*connected*, *searching ...*, *lost*; *no signal:
+     wear it, wet the strap* after 15 s without a heart rate), battery and
+     live heart rate ("142 bpm, 1 s ago") so you can check it is yours, and
+     it is kept in `ocw.toml [devices] heart_rate` – the next start
+     reconnects it by itself.
+  3. **Reconnect at start** (`hr.reconnect on|off`, `[devices]
+     hr_reconnect`) turns that off; **Forget sensor** (`hr.forget`)
+     disconnects and forgets it; **Pair a different sensor** scans again.
+  One heart-rate sensor at a time: pairing another forgets the first.
+  **The paired sensor's heart rate wins** over a trainer's or a watch's –
+  also while it is lost (the HUD then shows no heart rate rather than the
+  trainer's). With no sensor paired, the first device that sends a heart
+  rate is used. `hr.status` prints the paired sensor and where the heart
+  rate comes from. The Settings page's Display item reads *Display,
+  traffic* now: Traffic is a row of the Display page (`menu traffic`), and
+  Night brightness is under *Display → Graphics → World detail*.
 - **ANT+ heart-rate straps, power meters and speed / cadence sensors**
   (desktop; spec 3.4.1, 14 Phase 17) through an **ANT USB stick** (ANT USB-m `0fcf:1009`, ANT USB2
   `0fcf:1008`, and the clones with these ids). The same *Scan for devices*
@@ -3591,7 +3639,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `god.pose X Z HEIGHT [YAW] [PITCH]` | Dev: move the unicorn to local X,Z metres, HEIGHT above the ground, heading YAW degrees (0 = north, 90 = east), PITCH up |
 | `god.cruise FORWARD [CLIMB] [TURN]` | Dev: fly by itself (−1 … 1, turn in deg/s, positive = left; `god.cruise 0` stops) – scenes and videos |
 | `god.inspect [on\|off]` | The inspection panel and the crosshair (I); without an argument: what the crosshair points at |
-| `god.pin`, `god.pins [list\|clear]` | Put a pin where the crosshair points (P); list the pins with coordinates and `--start X,Z`, or remove them |
+| `god.pin`, `god.pins [list\|clear]` | Put a pin where the crosshair points (B); list the pins with coordinates and `--start X,Z`, or remove them |
 | `ride.riders` | The riders of the ride and who of them flies in god mode |
 | `god.trail on\|off`, `god.invert on\|off` | The rainbow trail; invert the mouse's Y (settings `display.unicorn_trail`, `controls.invert_y`) |
 | **Camera** | |
@@ -3636,6 +3684,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `history.delete N` | Delete a ride and its FIT file from the training history (its Strava recordings and photos stay; the menu asks first) |
 | `history.import` | Add the saved FIT files that are in no history yet to the riding rider's |
 | `bind [ACTION [KEY \| BUTTON --pad]] [--capture] [--reset]` | Show or change the key and button bindings |
+| `key.tap KEY` (Dev) | Press and release a key for one frame, as the keyboard would – for scripted runs and scenes (`--at "5=key.tap P"` takes a photo with the photo key) |
 | `ui.scale P`, `ui.palette standard\|colour-safe`, `ui.contrast on\|off`, `ui.motion on\|off` | The accessibility options (the settings `display.*` run them) |
 | `ride.save` | End the ride, save it as FIT for the training history (a running Strava recording stops and is saved; whole rides never go to Strava); a new recording starts |
 | `ride.switch --route NAME \| --route-file FILE \| --world PKG [--free-ride] [--start X,Z] [--route NAME\|FILE] [--route-gpx FILE]` | Ride something else without restarting (the ride so far is saved, devices stay connected) |
@@ -4012,18 +4061,21 @@ ocw-desktop --server 127.0.0.1 --insecure-dev     # server on the same machine o
 - The server runs until Ctrl+C (or SIGTERM), then closes all connections
   ("server shutting down"); `--seconds S` stops it earlier.
 
-### The public server: the default, for now
+### The public server: the default
 
-Every app offers the public server on Fly.io first (spec 11.5 *The public
-server as the default*; [Hosting the server on Fly.io](#hosting-the-server-on-flyio)).
-Its address is one constant, `ocw_client::public::PUBLIC_JOIN_INFO` =
-`https://ocw-server.fly.dev/join.json` (voice: `PUBLIC_VOICE` =
-`wss://ocw-server.fly.dev`); it will change when the server moves or a list of
-public servers comes.
+Every app offers the public server first (spec 11.5 *The public server as the
+default*). Since 2026-11-29 it is the project's own deploy server (spec 11.6
+Q1 (b), `deploy/server/`), riding Tenerife (Puerto de la Cruz – Teide); before,
+it was the one on Fly.io ([Hosting the server on Fly.io](#hosting-the-server-on-flyio),
+retired). Its address is one constant, `ocw_client::public::PUBLIC_JOIN_INFO` =
+`https://ocw.newk.it:44433/join.json` (voice: `PUBLIC_VOICE` =
+`wss://ocw.newk.it:44433`; HTTPS and voice share the external port 44433, the
+game is on UDP 47800 – QUIC – and 47801 – WebTransport); it changes when the
+server moves or a list of public servers comes.
 
 | App | Where the public server is the default |
 |---|---|
-| Desktop | Ride → Join's first row **Public server (ocw-server.fly.dev)**, the start choice's first row, `ocw-desktop --join public`, `join public` / `join.public` in the console. *Ride locally* stays the start's default. |
+| Desktop | Ride → Join's first row **Public server (ocw.newk.it)**, the start choice's first row, `ocw-desktop --join public`, `join public` / `join.public` in the console. *Ride locally* stays the start's default. |
 | Browser | `?together=1` (the preview's *Ride together*) fetches `config.json`'s `server`; a page whose `config.json` names no `server` (or has none) takes the public server. `"server": ""` turns it off. |
 | Kiosks | `OCW_KIOSK_REMOTE` (Linux and Windows) defaults to it. |
 | `ocw-bot` | No default: `--server` is required. Bots are test riders for your own servers, and the public server rides a world's road graph, which bots cannot ride. |
@@ -4031,7 +4083,7 @@ public servers comes.
 **Joining from the desktop.** *Public server* fetches the join info (10 s),
 looks for the server's world among your installed packages (by its SHA-256,
 else its id and version, like the kiosk), and then joins its link. If the world
-is missing, the page says which one (e.g. `liechtenstein@10`) and how to
+is missing, the page says which one (e.g. `europe/spain/tenerife@18`) and how to
 install it: from the release zips or the browser preview's worlds, World →
 Change world, or `--fetch-world MANIFEST-URL`. If the join info names a
 download (`world_manifest`), the page offers *Download the world and join*.
@@ -4042,7 +4094,8 @@ download (`world_manifest`), the page offers *Download the world and join*.
 ```bash
 set net.public_server off                                   # no public server rows, no `join public`
 set net.public_server https://ride.example.org/join.json   # another server's join info
-set net.public_server default                               # back to ocw-server.fly.dev
+set net.public_server https://other.example.org/join.json # any other server's join info
+set net.public_server default                               # back to the deploy server (ocw.newk.it)
 ```
 
 ### Join links: Ride → Join
@@ -4552,6 +4605,15 @@ ocw-desktop --world europe/spain/tenerife --free-ride
 
 ### Hosting the server on Fly.io
 
+**Previously the public server – retired (spec 11.6 Q1 (b)): stopped on
+2026-11-29.** The apps' default is now the deploy server
+(`https://ocw.newk.it:44433/join.json`, [The public server](#the-public-server-the-default)).
+The Fly machine is stopped (autostart off); the app, its volume and IPv4 still
+exist – deleting the app is a separate step the user confirms. The setting
+`net.public_server` (or `ocw-desktop --join LINK`) could name it again only if
+it were started again, and `deploy/fly/` stays as it was. What follows
+describes the Fly server as it ran.
+
 `deploy/fly/ocw-server/` runs `ocw-server` with its bundled voice server on [Fly.io](https://fly.io) (spec 11.5): one always-on machine in Frankfurt (`fra`), app `ocw-server`. Vercel and other serverless hosts cannot run it: the game needs a long-running process and UDP.
 
 **Deployed (November 2026):** release v4 on one machine in `fra`, dedicated IPv4 `213.188.222.85`, the world Liechtenstein (J9). Join from the desktop with `ocw://213.188.222.85?cert=0ae1fb51a5eacb8fb1beb577b107b5fa5f7b177f89ccd4cae299c8e23a86ff77&world=liechtenstein@10`. Browsers use the `public_query` of `/data/web-info.json`. Voice is on `wss://ocw-server.fly.dev` (and `ws://213.188.222.85:7880`). Outside tests from marge (`scripts/test-remote-server.sh`) passed for these:
@@ -4626,7 +4688,7 @@ ocw-desktop --server IPV4:47800 --server-cert FINGERPRINT --world data/pilot/lie
 
 The WebTransport certificate's hash changes every 11 days (browsers take only short-lived self-signed certificates). The desktop's fingerprint stays the same.
 
-The apps use this server as their default ([The public server](#the-public-server-the-default-for-now)).
+The apps used this server as their default until 2026-11-29 ([The public server](#the-public-server-the-default)).
 
 **Join info for pages** (spec 11.5 *Join info*): pages never have the hash baked in; they fetch it. `ocw-server --join-http 0.0.0.0:8080` (set by `start.sh`) answers `GET /join.json` with the public WebTransport URL, the certificate hashes, the voice URL and the world (no secret; CORS for every origin, not cached), and passes every other request on to LiveKit's signalling port (`--join-upstream`), so Fly's TLS port 443 serves both:
 
@@ -5237,21 +5299,21 @@ The server's log is `~/.local/state/ocw/server.log`. Open UDP 47800 in the machi
 
 #### Kiosk: joining a remote server
 
-**The Linux kiosks join the game server on Fly.io** ([Hosting the server on Fly.io](#hosting-the-server-on-flyio), spec 11.2 *Kiosks joining a remote server*): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw-server.fly.dev/join.json`. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
+**The Linux kiosks join the public game server, the deploy server** ([The public server](#the-public-server-the-default), spec 11.2 *Kiosks joining a remote server*, 11.6 Q1; before 2026-11-29 the Fly.io server): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw.newk.it:44433/join.json`. It rides Tenerife: the kiosk needs that package (`tenerife.ocwpkg`, the same build as the server's – v18) in `/var/tmp/ocw`, which `scripts/deploy-test.sh` installs from `data/tenerife/`. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
 
 At every start of the app the kiosk:
 
 1. fetches the join info (`curl`, 10 s timeout) – no hash is baked in, because the server's certificates change when they are renewed and on a new volume;
 2. takes its desktop join link: `join` (`ocw://IPV4?cert=…&world=liechtenstein@10`, native QUIC on UDP 47800, the server's fixed certificate). A server that does not list `join` yet gets the WebTransport link instead (`https://IPV4:47801?cert-hash=CURRENT&world=…`, which the desktop joins too);
 3. looks for the server's world among the packages in `/var/tmp/ocw` by its SHA-256 (`world_sha256`). Without a hash it uses the manifest's id and version;
-4. starts the app with `--join LINK` on that package, with `--bots 0` and no local `ocw-server`. The riders are the ones on the server (the Fly server runs no bots, only the Echo rider for the voice test: `--bots 0 --echo-bot`). The app gets its other options from `~/.local/state/ocw/remote.args`: `ocw-desktop.args` without the kiosk's own world and route, so leela's Tenerife ride becomes the server's Liechtenstein for as long as it is joined.
+4. starts the app with `--join LINK` on that package, with `--bots 0` and no local `ocw-server`. The riders are the ones on the server (the public server runs no bots, only the Echo rider for the voice test: `--bots 0 --echo-bot`). The app gets its other options from `~/.local/state/ocw/remote.args`: `ocw-desktop.args` without the kiosk's own world and route, so leela's Tenerife ride becomes the server's Liechtenstein for as long as it is joined.
 
-Voice comes from the server: its grants name `wss://ocw-server.fly.dev`, and the kiosk app is built with `voice` (where clang 21 is installed).
+Voice comes from the server: its grants name `wss://ocw.newk.it:44433`, and the kiosk app is built with `voice` (where clang 21 is installed).
 
 **When it cannot join**, the kiosk says why in `kiosk.log`:
 
 - If the join info cannot be fetched (or names no link), the kiosk tries again 3 times, after 5, 10 and 20 s.
-- If a join fails (`join failed: …` in the app log, e.g. a UDP flow Fly lost), the app is restarted with fresh join info, with the same pauses.
+- If a join fails (`join failed: …` in the app log, e.g. a lost UDP flow), the app is restarted with fresh join info, with the same pauses.
 - If the server's world package is not installed here, or differs from the server's, the kiosk does not retry.
 - In all three cases it then **falls back to the local mode**: its own `ocw-server` with bots, as before. While in that mode it checks the join info every 60 s and switches back once it can join.
 - A dropped connection the app rejoins by itself (`Connection lost: … reconnecting`, then `rejoined …`); only when it gives up (`Disconnected: …`, e.g. the restarted server has a certificate the link cannot know, or rides another world) does the kiosk restart it after 5 s with freshly fetched join info.
@@ -5261,7 +5323,7 @@ I chose to fall back rather than wait without riding: the screen keeps showing a
 | Variable | Effect |
 |---|---|
 | `OCW_KIOSK_SERVER` | `remote`: join the remote server; `1`: the local server (default without `kiosk.env`); `0`, `join` as above |
-| `OCW_KIOSK_REMOTE` | The join info URL (default `https://ocw-server.fly.dev/join.json`) |
+| `OCW_KIOSK_REMOTE` | The join info URL (default `https://ocw.newk.it:44433/join.json`, the deploy server) |
 | `OCW_KIOSK_REMOTE_TIMEOUT_S` | Fetch timeout (10) |
 | `OCW_KIOSK_REMOTE_TRIES` | Attempts in a row before the fallback (3) |
 | `OCW_KIOSK_REMOTE_DELAY_S` | First pause between attempts, doubled each time (5) |
@@ -5281,7 +5343,7 @@ These come from `/var/tmp/ocw/kiosk.env` (replaced by every deploy) and `/var/tm
 /var/tmp/ocw/ocw-kiosk.sh status                 # server mode: remote, the last join link
 ```
 
-**Turning a kiosk on** stays your step: in a terminal on the machine's desktop, run `/var/tmp/ocw/ocw-kiosk.sh install` (autostart and start) or `/var/tmp/ocw/ocw-kiosk.sh run` (this session only). It joins Fly right away.
+**Turning a kiosk on** stays your step: in a terminal on the machine's desktop, run `/var/tmp/ocw/ocw-kiosk.sh install` (autostart and start) or `/var/tmp/ocw/ocw-kiosk.sh run` (this session only). It joins the public server (the deploy server) right away.
 
 **The Windows VR kiosk** has the same mode as an option: `OCW_KIOSK_SERVER=remote` in `%LOCALAPPDATA%\OCW\kiosk\kiosk-local.env` (or the task's environment). The server's package must be in `worlds\`, and `ocw-kiosk.ps1 dry-run` shows the command. Its default stays the app's own local server (Phase 11 Q14 / Q15).
 

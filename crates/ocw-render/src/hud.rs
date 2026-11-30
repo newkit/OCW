@@ -110,9 +110,8 @@ impl Default for RideKeys {
     }
 }
 
-/// The desktop app's keys in the HUD.
-pub const DESKTOP_KEYS: &str =
-    "mouse: camera, C: camera reset, R: restart, V: video | F11: screen | ` or F12: console";
+/// The desktop app's keys in the HUD (P: the photo key, spec 3.2.5).
+pub const DESKTOP_KEYS: &str = "mouse: camera, C: camera reset, P: photo, R: restart, V: video | F11: screen | ` or F12: console";
 
 impl Default for AppKeys {
     fn default() -> Self {
@@ -2118,7 +2117,7 @@ mod tests {
         let status = "Virtual trainer 200 W (no Web Bluetooth here) | trainer SIM +1.9 % (difficulty 50 %) | autodrive | gravel";
         let keys = [
             DESKTOP_KEYS,
-            "mouse: camera, C: camera reset | ` or F12: console",
+            "mouse: camera, C: camera reset, P: photo | ` or F12: console",
         ];
         let route_keys = ROUTE_KEYS;
         let sizes = [

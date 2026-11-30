@@ -1,4 +1,11 @@
 #!/bin/sh
+# RETIRED (spec 11.6 Q1 (b)), machine STOPPED 2026-11-29: the public server moved to the deploy
+# server (https://ocw.newk.it:44433/join.json, deploy/server/). The Fly app is
+# to be deleted after the user confirms (machine stopped, autostart off, app,
+# volume and IPv4 kept); until then these files stay as they
+# were (do not deploy from them), and the Fly server can still be joined
+# by name only if it were started again (net.public_server URL).
+#
 # Starts ocw-server on a Fly.io machine (spec 11.5; README "Hosting the
 # server on Fly.io"). Runs as root only to prepare the volume, then as the
 # user `ocw`.

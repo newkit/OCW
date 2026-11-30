@@ -309,8 +309,13 @@ impl Default for BindingHooks {
 
 /// The navigation map's keys (spec §3.2 *Navigation map*): N shows or
 /// hides it, Z steps the zoom (auto → 1 … 7 → auto); both as settings
-/// (`display.map`, `display.map_zoom`), so they are kept. An app's
-/// [`BindingHooks`] may drop them or map them to its own.
+/// (`display.map`, `display.map_zoom`), so they are kept. The photo key
+/// (P, RB; spec 3.2.5) runs the console's `screenshot`: on the desktop
+/// into the activities folder with the HUD's preview, in the browser
+/// into the chosen folder or a download (as Captures → Screenshot). Only
+/// in the ride ([`ocw_render::menu::ride_input`]: not with the console
+/// or the menu open). An app's [`BindingHooks`] may drop them or map
+/// them to its own.
 #[allow(clippy::too_many_arguments)]
 pub fn map_keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
@@ -354,7 +359,13 @@ pub fn map_keys(
         let next = zoom.map(|z| z.0).unwrap_or_default().cycle();
         console.queue(format!("set display.map_zoom {}", next.label()));
     }
+    if shared(Action::Photo) {
+        console.queue(PHOTO_LINE.to_string());
+    }
 }
+
+/// The console line of the photo key: exactly what `screenshot` does.
+pub const PHOTO_LINE: &str = "screenshot";
 
 /// The bindings from the settings (when they changed).
 fn refresh(
@@ -659,7 +670,42 @@ fn register_commands(app: &mut App) {
             }
             Ok(out)
         },
+    ))
+    // A key pressed and released as the keyboard would (scripted runs and
+    // scenes, `--at "5=key.tap P"`): the ride's bindings see it the next
+    // frame, so a scene can show what a key does (the photo key's preview).
+    .console_command(ConsoleCommand::new(
+        Permission::Dev,
+        Command::new("key.tap")
+            .about("Press and release KEY for one frame, as the keyboard would (scripted runs and scenes): a key name of the input mapping without Shift, e.g. P, F5, Delete")
+            .arg(Arg::new("key").required(true)),
+        |world, m| {
+            let name = m.get_one::<String>("key").cloned().unwrap_or_default();
+            let code = ocw_client::bindings::key_name(&name)
+                .filter(|k| !k.starts_with("Shift+"))
+                .and_then(key_code)
+                .ok_or_else(|| format!("{name:?} is not a key name (bind lists them; no Shift+)"))?;
+            tap_key(world, code);
+            Ok(format!("key {name} tapped"))
+        },
     ));
+}
+
+/// Writes a press and a release of `code` (one frame's tap: the input
+/// systems mark it just pressed and up again).
+pub fn tap_key(world: &mut World, code: KeyCode) {
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        world.write_message(KeyboardInput {
+            key_code: code,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -785,6 +831,107 @@ mod tests {
         app.update();
         let s = app.world().resource::<crate::settings::UserSettings>();
         assert_eq!(s.value("display.map_zoom").to_string(), "1");
+    }
+
+    /// The photo key (2026-11-29: "yes, use p"): P or RB in the ride runs
+    /// `screenshot` – on the desktop a photo of the window (to a file,
+    /// with the preview), in the browser through its sink (the chosen
+    /// folder or a download, as Captures → Screenshot); not while the
+    /// console or the menu has the keys.
+    #[test]
+    fn key_tap_presses_a_key_through_the_keyboard_input() {
+        use ocw_render::photo_preview::PhotoShot;
+        let mut game = App::new();
+        game.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .add_plugins((crate::settings::SettingsPlugin, BindingsPlugin));
+        game.update();
+        // A Dev command (scripted runs on a local server).
+        assert!(run(&mut game, "key.tap P").contains("needs Dev"));
+        game.world_mut().resource_mut::<ConsoleState>().permission = Permission::Dev;
+        assert!(run(&mut game, "key.tap Shift+P").contains("not a key name"));
+        assert!(run(&mut game, "key.tap Escape").contains("not a key name"));
+        let out = run(&mut game, "key.tap p");
+        assert!(out.contains("key p tapped"), "{out}");
+        for _ in 0..3 {
+            game.update();
+        }
+        let mut q = game.world_mut().query::<&PhotoShot>();
+        assert_eq!(q.iter(game.world()).count(), 1, "the photo key's shot");
+        let keys = game.world().resource::<ButtonInput<KeyCode>>();
+        assert!(!keys.pressed(KeyCode::KeyP), "released again");
+    }
+
+    #[test]
+    fn the_photo_key_takes_a_screenshot_in_the_ride_only() {
+        use ocw_render::menu::InputContext;
+        use ocw_render::photo_preview::PhotoShot;
+        let shots = |app: &mut App| {
+            let mut q = app.world_mut().query::<&PhotoShot>();
+            q.iter(app.world()).count()
+        };
+        let tap = |app: &mut App, k: KeyCode| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(k);
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            app.update();
+            app.update();
+        };
+        let log = |app: &App| app.world().resource::<ConsoleState>().log().join("\n");
+        // The desktop: a photo of the window.
+        let mut game = app();
+        game.insert_resource(InputContext::Ride);
+        tap(&mut game, KeyCode::KeyP);
+        assert_eq!(shots(&mut game), 1);
+        assert!(
+            log(&game).contains("saving a screenshot of the window"),
+            "{}",
+            log(&game)
+        );
+        // The console or the menu open: P is theirs (typing), no photo.
+        for context in [InputContext::Console, InputContext::Menu] {
+            game.insert_resource(context);
+            tap(&mut game, KeyCode::KeyP);
+            assert_eq!(shots(&mut game), 1, "{context:?}");
+        }
+        // RB on a pad.
+        game.insert_resource(InputContext::Ride);
+        let mut pad = Gamepad::default();
+        pad.digital_mut().press(GamepadButton::RightTrigger);
+        let e = game.world_mut().spawn(pad).id();
+        game.update();
+        game.world_mut()
+            .get_mut::<Gamepad>(e)
+            .unwrap()
+            .digital_mut()
+            .clear();
+        game.update();
+        game.update();
+        assert_eq!(shots(&mut game), 2);
+        // Rebound to F5: P does nothing, F5 takes the photo.
+        run(&mut game, "bind photo F5");
+        game.update();
+        tap(&mut game, KeyCode::KeyP);
+        assert_eq!(shots(&mut game), 2);
+        tap(&mut game, KeyCode::F5);
+        assert_eq!(shots(&mut game), 3);
+        // The browser: its sink (folder or download), as Captures →
+        // Screenshot.
+        let mut web = app();
+        web.insert_resource(ocw_render::stamp::ShotSink(std::sync::Arc::new(
+            |name: &str, _| format!("Downloaded {name}"),
+        )));
+        tap(&mut web, KeyCode::KeyP);
+        assert_eq!(shots(&mut web), 1);
+        assert!(
+            log(&web).contains("screenshot: saving OCW-"),
+            "{}",
+            log(&web)
+        );
+        assert_eq!(PHOTO_LINE, "screenshot");
     }
 
     /// An app's hook drops or maps the shared map keys (OCW Studio: N its

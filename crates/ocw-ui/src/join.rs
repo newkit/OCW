@@ -135,7 +135,7 @@ impl Plugin for JoinPlugin {
         app.console_command(ConsoleCommand::new(
             Permission::User,
             Command::new("join.public")
-                .about("Join the public server (net.public_server; for now ocw-server.fly.dev): fetch its join info, check its world, join")
+                .about("Join the public server (net.public_server; default: the deploy server ocw.newk.it): fetch its join info, check its world, join")
                 .arg(
                     Arg::new("download")
                         .long("download")
