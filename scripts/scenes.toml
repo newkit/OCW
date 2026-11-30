@@ -6735,7 +6735,7 @@ pick = false
 
 [[scene]]
 name = "closure-sign-tf82-after"
-description = "After: the same place and rider with Live traffic data on – the DGT's closure of the TF-82 (both ways) is signed where traffic would enter it: a round sign (red ring, white field) over a red and white barrier with an amber lamp on the verge of each entry, none in a lane"
+description = "After: the same place and rider with Live traffic data on – the DGT's closure of the TF-82 (both ways) is closed where traffic would enter it by a barrier on the road: red and white striped boards from both edges with amber lamps, a 1.6 m gap in the middle to ride through, the round sign (red ring, white field) on the board of the side traffic keeps to (v7.63; before, the sign stood on the verge)"
 world = "tenerife"
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 64.0\nheight_cm = 170.0\nbike = \"gravel\"\njersey_color = \"#1E6FD9\"\nhelmet_color = \"#FFD23F\"\nkit = \"band\"\n"
 args = ["--world", "{world}", "--free-ride", "--start", "-25712,-7061", "--bots", "0", "--power", "0"]
@@ -6745,7 +6745,7 @@ pick = false
 
 [[scene]]
 name = "closure-sign-tf82-side"
-description = "The closure's signs at the TF-82 junction seen from the side and above: each stands beside the road on the side traffic keeps to, its face turned to the traffic coming; a tall fair-haired rider with a beard in a white stripes kit on an aero road bike"
+description = "The closure's barriers at the TF-82 junction seen from the side and above: each stands on the road with the gap in the middle, its sign on the side traffic keeps to and turned to the traffic coming; a tall fair-haired rider with a beard in a white stripes kit on an aero road bike"
 world = "tenerife"
 riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 82.0\nheight_cm = 186.0\nbike = \"road-aero\"\njersey_color = \"#F2F2EE\"\nhelmet_color = \"#202020\"\nkit = \"stripes\"\n"
 args = ["--world", "{world}", "--free-ride", "--start", "-25712,-7061", "--bots", "0", "--power", "0"]
@@ -6755,12 +6755,34 @@ pick = false
 
 [[scene]]
 name = "closure-sign-tf82-east"
-description = "The closure's east end (the junctions near -25540,-6975) seen from the closed TF-82 itself: the rider may ride it (only cars are kept off), the sign stands beside the road at the junction ahead, its face turned to the traffic that would come in there; a small rider with a red-brown ponytail in a green chevron kit on a mountain bike"
+description = "The closure's east end (the junctions near -25540,-6975) seen from the closed TF-82 itself: the rider may ride it (only cars are kept off), the barrier stands on the road at the junction ahead with its gap in the middle, its sign turned to the traffic that would come in there; a small rider with a red-brown ponytail in a green chevron kit on a mountain bike"
 world = "tenerife"
 riders = "active = \"Cleo Sprint\"\n[[rider]]\nname = \"Cleo Sprint\"\nweight_kg = 58.0\nheight_cm = 162.0\nbike = \"mtb\"\njersey_color = \"#2E8B57\"\nhelmet_color = \"#E04040\"\nkit = \"chevron\"\n"
 args = ["--world", "{world}", "--free-ride", "--start", "-25712,-7061", "--bots", "0", "--power", "0"]
 at = ["0.3=time 2026-11-28 12:00", "0.3=weather clear", "0.5=character --body b --hair ponytail --hair-colour #A0522D --skin 3", "0.6=set --temp traffic.live_road on", "4=traffic road busy", "30=teleport.xz -25545 -6968", "30.5=camera.orbit 200 14 16", "32=traffic"]
 shot = 33
+pick = false
+
+[[scene]]
+name = "closure-gap-tf82-west"
+description = "Through the gap of the west barrier: the rider is put on the closed TF-82 just inside its west end and rides out of the closure through the 1.6 m gap in the middle of the barrier, passing it from behind, then down the open road (v7.63); a rider with short grey hair and a beard in an orange chevron kit on a road bike"
+world = "tenerife"
+riders = "active = \"Dan Steel\"\n[[rider]]\nname = \"Dan Steel\"\nweight_kg = 76.0\nheight_cm = 178.0\nbike = \"road\"\njersey_color = \"#F28C28\"\nhelmet_color = \"#F2F2EE\"\nkit = \"chevron\"\n"
+args = ["--world", "{world}", "--free-ride", "--start", "-25712,-7061", "--bots", "0", "--power", "230"]
+at = ["0.3=time 2026-11-28 12:00", "0.3=weather clear", "0.5=character --body a --hair short --hair-colour #9A9A9A --skin 2 --beard 1", "0.6=set --temp traffic.live_road on", "4=traffic road busy", "20=teleport.xz -25672 -7006", "21=traffic"]
+warmup = 20
+video = 16
+pick = false
+
+[[scene]]
+name = "closure-gap-tf82-ride"
+description = "Riding through the gap: on the closed TF-82 at El Tanque (Live traffic data on, the DGT's closure both ways) a rider on autodrive at 230 W rides the closed road east, eases from the line on the right into the 1.6 m gap in the middle of the barrier at its east end, passes it between the striped boards and returns to the line (v7.63); a rider with short grey hair and a beard in an orange chevron kit on a road bike"
+world = "tenerife"
+riders = "active = \"Dan Steel\"\n[[rider]]\nname = \"Dan Steel\"\nweight_kg = 76.0\nheight_cm = 178.0\nbike = \"road\"\njersey_color = \"#F28C28\"\nhelmet_color = \"#F2F2EE\"\nkit = \"chevron\"\n"
+args = ["--world", "{world}", "--free-ride", "--start", "-25712,-7061", "--bots", "0", "--power", "230"]
+at = ["0.3=time 2026-11-28 12:00", "0.3=weather clear", "0.5=character --body a --hair short --hair-colour #9A9A9A --skin 2 --beard 1", "0.6=set --temp traffic.live_road on", "4=traffic road busy", "20=teleport.xz -25545 -6968", "21=traffic"]
+warmup = 20
+video = 16
 pick = false
 
 # --- The "newk it" bike (spec 14 Phase 15, *The "newk it" bike*) --------------

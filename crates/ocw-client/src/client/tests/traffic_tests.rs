@@ -625,8 +625,8 @@ fn buses_and_parked_cars_are_the_same_on_the_client_and_the_server() {
     assert!(r.clients[ada].1.parked_view(at).is_empty());
 }
 
-/// "Road closed" signs (spec 18D, 18L): a live closure the server sends
-/// stands as a sign on the verge at its end near the rider, one far away
+/// "Road closed" barriers (spec 18D, 18L): a live closure the server sends
+/// stands as a barrier on the road at its end near the rider, one far away
 /// is not drawn, and with the closure lifted (or the data not live) the
 /// sign is gone.
 #[test]
@@ -690,18 +690,26 @@ fn live_closures_near_the_rider_get_road_closed_signs() {
         .find(|s| s.pos[0] < 1800.0)
         .expect("at the west end");
     assert!((west.pos[0] - 1756.0).abs() < 1e-6);
-    // On the verge: right of eastward travel (+z), off the lanes.
+    // On the road: boards from both edges (closed both ways) with the gap
+    // in the middle, the sign over the right one of eastward travel (+z).
     let half = r.net.edge(near as usize).width_m / 2.0;
-    assert!(west.pos[2] - 1000.0 > half, "{west:?}");
+    assert!((west.pos[2] - 1000.0).abs() < 1e-6, "{west:?}");
+    assert_eq!(west.boards[0], Some((0.8, half as f32)));
+    assert_eq!(west.boards[1], Some((-half as f32, -0.8)));
+    assert!(west.post > 0.0);
     assert!(west.facing[0] < -0.99, "faces the traffic from the west");
+    // The gaps are on the client's road graph for the riding line.
+    let gates = c.free_network().unwrap().closure_gates();
+    assert_eq!(gates.on_edge(near as usize).len(), 2, "{gates:?}");
     assert!(
         signs
             .iter()
             .all(|s| dist([s.pos[0], s.pos[2]], at) <= 1500.0)
     );
-    // The source down: nothing applies, no signs.
+    // The source down: nothing applies, no signs, no gaps.
     send(c, v1::LiveRoadStatus::Down, &[near], t);
     assert!(c.closure_signs_view(at).is_empty());
+    assert!(c.free_network().unwrap().closure_gates().is_empty());
     // Live again without the closure: none either.
     send(c, v1::LiveRoadStatus::Live, &[], t);
     assert!(c.closure_signs_view(at).is_empty());

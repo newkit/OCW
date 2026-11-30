@@ -471,6 +471,8 @@ impl ClientCore {
         core.predictor.set_world(net.obstacles().cloned());
         // Off the road the drawn trees too (spec 14 Phase 13 Q10 (a)).
         core.predictor.set_woods(net.woods().cloned());
+        // The barriers on the road for a rider leaving the line (wild).
+        core.predictor.set_closures(Some(net.closure_gate_handle()));
         core.leaf_map = net.leaves().cloned();
         Self {
             free: Some(FreeRide {
@@ -1016,6 +1018,7 @@ impl ClientCore {
                 self.vehicles.clear();
                 self.live_air.on_welcome();
                 self.live_road.on_welcome();
+                self.sync_closure_gates();
                 self.damage.on_welcome(&w);
                 // A ghost to the others again for the first seconds, as
                 // the server keeps a joining rider (spec §14 Phase 12A).
@@ -1070,6 +1073,7 @@ impl ClientCore {
             }
             S::LiveRoad(u) => {
                 self.live_road.on_update(&u);
+                self.sync_closure_gates();
                 None
             }
             S::NotHearingYou(n) => {
@@ -1096,6 +1100,7 @@ impl ClientCore {
                 self.vehicles.clear();
                 self.live_air.clear();
                 self.live_road.on_welcome();
+                self.sync_closure_gates();
                 Some(Notice::WorldChange(c))
             }
             S::Event(e) => {
@@ -2585,6 +2590,7 @@ impl ClientCore {
                 limit_m: ocw_sim::physics::lateral_limit(width),
                 road_width_m: width,
                 grip: ocw_sim::weather::grip(self.predictor.weather(), self.track(), me),
+                gap: ocw_sim::avoid::GapAhead::on(self.track(), me.distance),
             },
             &others,
             ocw_sim::avoid::overtake_left(left),
@@ -2732,10 +2738,35 @@ impl ClientCore {
         self.live_road.wish_message(wanted)
     }
 
-    /// The "Road closed" signs at the ends of the live closures within
+    /// The live closures the server sent for this client's road graph.
+    fn live_closures(&self) -> Vec<ocw_sim::traffic::live::EdgeEvent> {
+        let Some(fr) = &self.free else {
+            return Vec::new();
+        };
+        self.live_road
+            .events(fr.net.fingerprint())
+            .into_iter()
+            .map(|(e, _)| e)
+            .filter(|e| e.kind == ocw_sim::traffic::live::LiveKind::Closed)
+            .collect()
+    }
+
+    /// Puts the gaps of the "Road closed" barriers of the closures in force
+    /// on the own road graph (spec 18D / 18L): the prediction's riding
+    /// line goes through them as the server's does.
+    fn sync_closure_gates(&mut self) {
+        let events = self.live_closures();
+        if let Some(fr) = &self.free {
+            fr.net
+                .set_closure_gates(ocw_sim::traffic::live::closure_gates(&fr.net, &events));
+        }
+    }
+
+    /// The "Road closed" barriers at the ends of the live closures within
     /// [`CLOSURE_SIGN_VIEW_M`] of `centre` (x, z), for the renderer (spec
-    /// 18D, 18L): on the verge where traffic would enter a closed
-    /// direction; none on a route without a road graph or without closures.
+    /// 18D, 18L): on the carriageway where traffic would enter a closed
+    /// direction, with the gap in the middle the riders' line goes
+    /// through; none on a route without a road graph or without closures.
     pub fn closure_signs_view(
         &self,
         centre: [f64; 2],
@@ -2743,23 +2774,19 @@ impl ClientCore {
         let Some(fr) = &self.free else {
             return Vec::new();
         };
-        let events: Vec<_> = self
-            .live_road
-            .events(fr.net.fingerprint())
-            .into_iter()
-            .map(|(e, _)| e)
-            .filter(|e| e.kind == ocw_sim::traffic::live::LiveKind::Closed)
-            .collect();
+        let events = self.live_closures();
         if events.is_empty() {
             return Vec::new();
         }
         let r2 = CLOSURE_SIGN_VIEW_M * CLOSURE_SIGN_VIEW_M;
         ocw_sim::traffic::live::closure_signs(&fr.net, &events)
             .into_iter()
-            .filter(|s| (s.pos[0] - centre[0]).powi(2) + (s.pos[2] - centre[1]).powi(2) <= r2)
+            .filter(|s| (s.centre[0] - centre[0]).powi(2) + (s.centre[2] - centre[1]).powi(2) <= r2)
             .map(|s| ocw_render::traffic::signs::ClosureSignView {
-                pos: s.pos,
+                pos: s.centre,
                 facing: s.facing,
+                boards: s.boards.map(|b| b.map(|(a, b)| (a as f32, b as f32))),
+                post: s.post as f32,
             })
             .collect()
     }

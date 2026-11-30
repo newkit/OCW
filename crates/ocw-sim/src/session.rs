@@ -21,6 +21,8 @@ use crate::freeride::{self, TurnChoice, UTURN_INTERVAL_S};
 use crate::physics::{self, Environment, RiderState, Steering};
 use crate::ride::{self, Controls};
 
+#[cfg(test)]
+mod closure_tests;
 mod collisions;
 mod damage;
 mod god_mode;
@@ -1970,6 +1972,7 @@ impl Session {
                         limit_m: physics::lateral_limit(width),
                         road_width_m: width,
                         grip: crate::weather::grip(weather.as_ref(), track, &rider.state),
+                        gap: avoid::GapAhead::on(track, d),
                     };
                     let plan = avoid::plan(&me, &others, overtake_left, &mut rider.avoid);
                     steering = Steering::Auto(plan.target_m - line);

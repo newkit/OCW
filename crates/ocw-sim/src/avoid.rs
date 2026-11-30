@@ -109,6 +109,43 @@ pub struct Me {
     /// The road's grip under the rider (S6; 1 = dry, also when the weather
     /// does not affect the physics).
     pub grip: f64,
+    /// The gap of a "Road closed" barrier near the rider (spec 18D / 18L):
+    /// passes only where they stay in it, and the line goes through it.
+    pub gap: Option<GapAhead>,
+}
+
+/// A "Road closed" barrier's gap near a rider (spec 18D / 18L,
+/// [`ocw_world::closure_gates`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GapAhead {
+    pub gate: ocw_world::closure_gates::PathGate,
+    /// The rider's path distance.
+    pub distance: f64,
+}
+
+impl GapAhead {
+    /// The barrier whose gap applies to a rider at `distance` on `track`.
+    pub fn on(track: &dyn ocw_world::Track, distance: f64) -> Option<Self> {
+        let gate = track.line_gate(distance)?;
+        (gate.weight(distance) > 0.0).then_some(Self { gate, distance })
+    }
+
+    /// The lines a rider may hold through the gap (lo, hi).
+    fn window(&self) -> (f64, f64) {
+        let c = ocw_world::closure_gates::GAP_CLEAR_M;
+        let (lo, hi) = (self.gate.gap.0 + c, self.gate.gap.1 - c);
+        if lo > hi {
+            let m = (self.gate.gap.0 + self.gate.gap.1) / 2.0;
+            (m, m)
+        } else {
+            (lo, hi)
+        }
+    }
+
+    fn allows(&self, lane: f64) -> bool {
+        let (lo, hi) = self.window();
+        lane >= lo - 1e-9 && lane <= hi + 1e-9
+    }
 }
 
 /// How much earlier autodrive reacts on a road of `grip`: 1 / grip (at
@@ -257,6 +294,13 @@ pub fn plan(me: &Me, others: &[Other], overtake_left: bool, state: &mut AvoidSta
     let v = me.speed;
     let k = caution(me.grip);
     let ahead_m = (LOOKAHEAD_S * v).max(MIN_LOOKAHEAD_M) * k;
+    // Near a barrier's gap no pass outside it (spec 18D / 18L): back to
+    // the own line, which goes through it.
+    if let (Some(g), Some(p)) = (me.gap, state.pass_m)
+        && !g.allows(p)
+    {
+        state.pass_m = None;
+    }
     let line = state.pass_m.unwrap_or(me.lane_m);
     // The nearest rider ahead in the line that needs a reaction.
     let blocker = others
@@ -296,6 +340,7 @@ pub fn plan(me: &Me, others: &[Other], overtake_left: bool, state: &mut AvoidSta
                 .map(|side| (side, b.lateral_m + side * shift))
                 .filter(|(side, lane)| !far || side * lane <= FAR_SIDE_M)
                 .map(|(_, lane)| lane)
+                .filter(|lane| me.gap.is_none_or(|g| g.allows(*lane)))
                 .find(|lane| free(*lane, me, others, ahead_m));
             match chosen {
                 Some(lane) => state.pass_m = Some(lane),
@@ -311,10 +356,18 @@ pub fn plan(me: &Me, others: &[Other], overtake_left: bool, state: &mut AvoidSta
             }
         }
     }
-    let target_m = state
+    let mut target_m = state
         .pass_m
         .unwrap_or(me.lane_m)
         .clamp(-me.limit_m, me.limit_m);
+    if let Some(g) = me.gap {
+        // An offset from the line (autodrive's ← / →) eases into the gap
+        // as the line does.
+        target_m = g
+            .gate
+            .apply(g.distance, target_m)
+            .clamp(-me.limit_m, me.limit_m);
+    }
     // The virtual brake: never closer than the wheel gap to a rider ahead
     // in the way (where the rider is or steers to).
     let speed_cap = others
@@ -350,6 +403,7 @@ mod tests {
             limit_m: 2.4,
             road_width_m: 6.0,
             grip: 1.0,
+            gap: None,
         }
     }
 
@@ -396,6 +450,54 @@ mod tests {
         assert!(w.speed_cap.unwrap() < d.speed_cap.unwrap(), "{d:?} {w:?}");
         assert_eq!(caution(1.0), 1.0);
         assert!((caution(0.5) - 2.0).abs() < 1e-12);
+    }
+
+    /// At a "Road closed" barrier (spec 18D / 18L) the gap in the middle
+    /// takes one rider: no pass that would leave it – the rider holds the
+    /// wheel gap instead – a pass under way ends, and an offset from the
+    /// line eases into the gap.
+    #[test]
+    fn no_pass_out_of_a_barriers_gap() {
+        let gate = ocw_world::closure_gates::PathGate {
+            at: 100.0,
+            gap: (-0.8, 0.8),
+        };
+        let at_gap = |lateral: f64| Me {
+            lateral_m: lateral,
+            lane_m: 0.3,
+            limit_m: 2.9,
+            road_width_m: 7.0,
+            gap: Some(GapAhead {
+                gate,
+                distance: 95.0,
+            }),
+            ..me(0.3, 10.0)
+        };
+        let slow = Other::rider(8.0, 0.3, 0.3, 6.0);
+        let mut st = AvoidState::default();
+        let p = plan(&at_gap(0.3), &[slow], true, &mut st);
+        assert!(p.holding && st.pass_m.is_none(), "{p:?}");
+        assert!(p.speed_cap.is_some(), "{p:?}");
+        assert!((p.target_m - 0.3).abs() < 1e-9);
+        // Without the barrier the same rider passes on the left.
+        let mut st = AvoidState::default();
+        let free = Me {
+            gap: None,
+            ..at_gap(0.3)
+        };
+        assert!(plan(&free, &[slow], true, &mut st).target_m < -0.5);
+        // A pass under way outside the gap ends.
+        let mut st = AvoidState { pass_m: Some(-1.2) };
+        let p = plan(&at_gap(-1.0), &[], true, &mut st);
+        assert_eq!(st.pass_m, None);
+        assert!((p.target_m - 0.3).abs() < 1e-9);
+        // An offset from the line (here 1.5 m right) is held in the gap.
+        let wide = Me {
+            lane_m: 1.8,
+            ..at_gap(1.8)
+        };
+        let p = plan(&wide, &[], true, &mut AvoidState::default());
+        assert!((p.target_m - 0.3).abs() < 1e-9, "{p:?}");
     }
 
     #[test]
@@ -558,6 +660,7 @@ mod tests {
             limit_m: 2.0,
             road_width_m: 6.0,
             grip: 1.0,
+            gap: None,
         };
         let beside = Other::rider(0.000_2, 0.43, 0.6, 7.07);
         let cap = plan(&me, &[beside], true, &mut AvoidState::default())

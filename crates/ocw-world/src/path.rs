@@ -1230,6 +1230,47 @@ impl RidePath {
             })
     }
 
+    /// The "Road closed" barriers' gaps this path passes from `lo` to `hi`
+    /// (path distances; spec 18D / 18L, [`crate::closure_gates`]), in the
+    /// path's frame: each gate's distance and its gap right of the
+    /// direction of travel.
+    pub fn gates_between(&self, lo: f64, hi: f64) -> Vec<crate::closure_gates::PathGate> {
+        let gates = self.net.closure_gates();
+        if gates.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let first = self.step_index_at(lo);
+        for s in &self.steps[first..] {
+            if s.start_m > hi {
+                break;
+            }
+            let Segment::Edge { edge, from_m, to_m } = s.seg else {
+                continue;
+            };
+            let fwd = to_m >= from_m;
+            for g in gates.on_edge(edge) {
+                let along = (g.along_m - from_m).abs();
+                let within =
+                    (g.along_m - from_m) * (to_m - from_m) >= 0.0 && along <= (to_m - from_m).abs();
+                if !within {
+                    continue;
+                }
+                let at = s.start_m + s.fillet_len + (along - s.trim_start);
+                if at < lo || at > hi {
+                    continue;
+                }
+                let gap = if fwd {
+                    g.gap_fwd
+                } else {
+                    (-g.gap_fwd.1, -g.gap_fwd.0)
+                };
+                out.push(crate::closure_gates::PathGate { at, gap });
+            }
+        }
+        out
+    }
+
     /// The next U-turn loop starting after `d`: (path distance, reason).
     pub fn turnaround_ahead(&self, d: f64) -> Option<(f64, TurnReason)> {
         self.steps[self.step_index_at(d)..]
@@ -1329,6 +1370,16 @@ impl Track for RidePath {
 
     fn sheltered(&self, distance: f64) -> bool {
         self.net.edge(self.step_at(distance).edge).tunnel
+    }
+
+    fn line_gate(&self, distance: f64) -> Option<crate::closure_gates::PathGate> {
+        use crate::closure_gates::{EASE_IN_M, EASE_OUT_M, HOLD_AFTER_M, HOLD_BEFORE_M};
+        self.gates_between(
+            distance - HOLD_AFTER_M - EASE_OUT_M,
+            distance + HOLD_BEFORE_M + EASE_IN_M,
+        )
+        .into_iter()
+        .min_by(|a, b| (a.at - distance).abs().total_cmp(&(b.at - distance).abs()))
     }
 
     fn speed_limit(&self, distance: f64) -> Option<f64> {

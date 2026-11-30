@@ -31,6 +31,10 @@
 //! eases over the ~30 m before it instead of jumping, and the rider is on
 //! a narrower road's line by the time it begins (never beyond the road
 //! under the wheels: the line is held within this road's edge zone).
+//!
+//! Where a "Road closed" barrier stands on the road (spec 18D / 18L, a
+//! live closure's entry) the line goes through the gap in its middle
+//! ([`crate::closure_gates`], [`Track::line_gate`]).
 
 use crate::graph::{Edge, Oneway, RoadClass};
 use crate::track::Track;
@@ -170,7 +174,13 @@ pub fn riding_line(track: &dyn Track, distance: f64) -> f64 {
         weights += w;
     }
     let cap = here.cap();
-    (sum / weights).clamp(-cap, cap)
+    let line = (sum / weights).clamp(-cap, cap);
+    // Through the gap of a "Road closed" barrier on the road (spec 18D /
+    // 18L, [`crate::closure_gates`]).
+    match track.line_gate(distance) {
+        Some(g) => g.apply(distance, line).clamp(-cap, cap),
+        None => line,
+    }
 }
 
 #[cfg(test)]

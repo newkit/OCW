@@ -11,6 +11,7 @@ pub mod bike_signs;
 pub mod border;
 pub mod bridges;
 pub mod buildings;
+pub mod closure_gates;
 pub mod flora;
 pub mod forest;
 pub mod formats;
