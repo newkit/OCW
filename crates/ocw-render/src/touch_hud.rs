@@ -945,6 +945,18 @@ pub fn flash_place(ui: Vec2, edge: PowerEdge, band: (f32, f32), x: f32) -> Vec2 
     Vec2::new(left, top.max(0.0))
 }
 
+/// The zone marks' words' side: (left, right) of their node – beside the
+/// right ticks, or beside the left ticks with `left_handed` (the buttons
+/// are at the top right then).
+pub fn zone_label_side(left_handed: bool) -> (Val, Val) {
+    let inset = px(TICK_W + 8.0);
+    if left_handed {
+        (inset, Val::Auto)
+    } else {
+        (Val::Auto, inset)
+    }
+}
+
 /// Shows and places the faster / slower zones' marks, glow and feedback.
 #[allow(clippy::type_complexity)] // Bevy queries
 fn place_power(
@@ -977,6 +989,11 @@ fn place_power(
     }
     for (mut n, l) in &mut labels {
         n.display = show(marks.is_some());
+        // At the right edge – at the left with left-handed buttons, which
+        // sit at the top right over the faster mark's place.
+        let (left, right) = zone_label_side(hud.left_handed);
+        n.left = left;
+        n.right = right;
         if let Some(band) = marks {
             // Inside its zone: above the top line, below the bottom one.
             n.top = px(match l.0 {
@@ -1404,6 +1421,9 @@ mod tests {
                     corner_buttons(ui, scale, &[], true)
                 );
             }
+            // The zone marks' words go to the other edge.
+            assert_eq!(zone_label_side(false).0, Val::Auto);
+            assert_eq!(zone_label_side(true).1, Val::Auto);
             // The note: right of the eye, or left of it when mirrored.
             let (l, r, top, max) = toast_place(ui, right[1].1, scale, false);
             assert!(r.is_none() && l.unwrap() > right[1].1.max.x && top == right[1].1.min.y);
