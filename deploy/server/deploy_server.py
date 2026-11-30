@@ -53,6 +53,19 @@ tested on the deploy server – binaries come from a build machine.
     publish-worlds MACHINE DIR [--set NAME] [--no-latest]
                                   a release folder / a world set with its
                                   SHA256SUMS into the download area
+  outgoing mail (machines.toml mail = "send"; spec 9.2 Q2)
+    mail-setup MACHINE [--dry-run] [--yes]
+                                  a send-only Postfix (loopback only) with
+                                  DKIM signing (OpenDKIM, key made there): the
+                                  plan first, then – asked – with sudo
+    mail-dns MACHINE [--dry-run] [--verify-only] [--wait S]
+                                  SPF, DKIM and DMARC TXT records of the sender
+                                  domain through netcup's API (zone read and
+                                  saved first; only these three added or
+                                  updated, nothing deleted), checked with dig
+    mail-test MACHINE --local | --to ADDR
+                                  checks there that send nothing out, or one
+                                  real test mail to ADDR
   operations
     status MACHINE                services, disks, certificates, last syncs
     backup MACHINE [--fetch DIR]  a backup now, copied to deb
@@ -98,7 +111,7 @@ DEFAULTS = {
     "auto_reboot": "false", "world": "liechtenstein.ocwpkg", "server_args": "--bots 10 --echo-bot",
     "build_machine": "marge", "game_domain": "", "art_domain": "", "files_domain": "", "acme_email": "",
     "public_host": "", "connect_timeout_s": 10, "ssh_dir": "ssh", "public_https_port": 443, "route": "",
-    "acme_challenge": "http",
+    "acme_challenge": "http", "mail": "off", "mail_domain": "", "dkim_selector": "ocw2026", "dns_zone": "",
 }
 # acme.sh for the DNS challenge (acme_challenge = "dns-netcup"): a pinned
 # release, checked by SHA-256 on the server before it is unpacked. 3.1.6
@@ -153,7 +166,7 @@ class Deploy:
         self.timeout = int(g("connect_timeout_s") or 10)
         for k in ("arch", "data_root", "service_user", "voice", "auto_reboot", "world", "server_args",
                   "build_machine", "game_domain", "art_domain", "files_domain", "acme_email", "public_host", "route",
-                  "acme_challenge"):
+                  "acme_challenge", "mail", "mail_domain", "dkim_selector", "dns_zone"):
             setattr(self, k, str(g(k) if g(k) is not None else ""))
         self.deploy_user = self.user
 
@@ -205,7 +218,29 @@ class Deploy:
             out.append(("route", "a route name of the package (letters, digits, spaces, . , ( ) -)"))
         if self.acme_challenge not in ("http", "dns-netcup"):
             out.append(("acme_challenge", "http or dns-netcup"))
+        if self.mail not in ("off", "send"):
+            out.append(("mail", "off or send"))
+        if self.mail_domain and not _DOMAIN.match(self.mail_domain):
+            out.append(("mail_domain", "not a lower-case domain name"))
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", self.dkim_selector):
+            out.append(("dkim_selector", "a DNS label (a-z, 0-9, -)"))
+        if self.dns_zone and not _DOMAIN.match(self.dns_zone):
+            out.append(("dns_zone", "not a lower-case domain name"))
+        elif self.mail == "send" and self.sender_domain() and self.zone() and not (
+                self.sender_domain() == self.zone() or self.sender_domain().endswith("." + self.zone())):
+            out.append(("dns_zone", "the mail domain is not in this zone"))
         return out
+
+    # ---- outgoing mail (spec 9.2 Q2)
+    def sender_domain(self) -> str:
+        """The domain mail is sent from (envelope, From, HELO, DKIM d=):
+        mail_domain, else the game domain."""
+        return self.mail_domain or self.game_domain
+
+    def zone(self) -> str:
+        """The netcup DNS zone that holds the sender domain's records:
+        dns_zone, else its last two labels."""
+        return self.dns_zone or ".".join(self.sender_domain().split(".")[-2:])
 
     # ---- public URLs
     def https_url(self, domain: str) -> str:
@@ -226,7 +261,8 @@ class Deploy:
 
     def secrets(self) -> list:
         return [s for s in (self.host, self.user, self.bootstrap_user, self.game_domain, self.art_domain,
-                            self.files_domain, self.acme_email, self.public_host) if s and s != "root"]
+                            self.files_domain, self.acme_email, self.public_host, self.mail_domain)
+                if s and s != "root"]
 
     # ---- ssh
     def ssh_base(self, port: int | None = None, batch: bool = True) -> list:
@@ -667,8 +703,8 @@ def other_files(d: Deploy, ssh_ports: list) -> dict:
         "%s ALL=(root) NOPASSWD: /usr/bin/systemctl restart ocw-server, /usr/bin/systemctl start ocw-server, "
         "/usr/bin/systemctl stop ocw-server, /usr/bin/systemctl restart livekit, /usr/bin/systemctl reload caddy, "
         "/usr/bin/systemctl start ocw-backup.service, /usr/bin/systemctl start ocw-health.service, %s/ocw-secret%s\n"
-        % (dep, LIB, (", /usr/bin/systemctl restart caddy, %s/ocw-acme" % LIB) if d.acme_challenge == "dns-netcup"
-           else ""))
+        % (dep, LIB, ((", /usr/bin/systemctl restart caddy, %s/ocw-acme" % LIB) if d.acme_challenge == "dns-netcup"
+                      else "") + ((", %s/ocw-mail" % LIB) if d.mail == "send" else "")))
     return f
 
 
@@ -722,6 +758,95 @@ def render(d: Deploy, out: Path, old_ports: list | None = None, pubkey: str | No
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(text, encoding="utf-8")
         lines.append("%s %s %s %s%s" % (path, mode, owner, group, " keep" if keep else ""))
+    (out / "files.list").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return lines
+
+
+# --------------------------------------------------------------------------
+# Outgoing mail (mail = "send"; spec 9.2 Q2): rendered for mail-setup.sh
+# --------------------------------------------------------------------------
+
+MAIL_ENV_HEAD = """# Outgoing mail of the OCW deploy server (spec 9.2 Q2), rendered by
+# scripts/deploy-server.sh mail-setup from machines.toml (mail = "send").
+# No secrets: the DKIM private key is only in /etc/opendkim/keys/.
+"""
+
+
+def mail_from(d: Deploy) -> str:
+    return "noreply@%s" % d.sender_domain()
+
+
+def mail_env(d: Deploy) -> str:
+    return MAIL_ENV_HEAD + _env_file([("OCW_MAIL", d.mail), ("OCW_MAIL_DOMAIN", d.sender_domain()),
+                                      ("OCW_DKIM_SELECTOR", d.dkim_selector), ("OCW_MAIL_FROM", mail_from(d))])
+
+
+def postconf(d: Deploy) -> list:
+    """Postfix's main.cf settings (NAME, VALUE): send only, nothing but the
+    loopback interface, the sender domain as host name and HELO, IPv4 only
+    (the SPF record names the domain's A record), opportunistic TLS out,
+    every mail through the DKIM milter (none leaves unsigned: tempfail)."""
+    dom = d.sender_domain()
+    return [
+        ("myhostname", dom), ("myorigin", "$myhostname"), ("mydestination", "$myhostname, localhost"),
+        ("inet_interfaces", "loopback-only"), ("inet_protocols", "ipv4"),
+        ("mynetworks", "127.0.0.0/8"), ("relayhost", ""), ("relay_domains", ""),
+        ("default_transport", "smtp"), ("relay_transport", "smtp"),
+        ("smtpd_relay_restrictions", "permit_mynetworks, reject_unauth_destination"),
+        ("smtp_helo_name", "$myhostname"),
+        ("smtp_tls_security_level", "may"), ("smtp_tls_CAfile", "/etc/ssl/certs/ca-certificates.crt"),
+        ("smtp_tls_loglevel", "1"),
+        ("smtpd_milters", "inet:127.0.0.1:8891"), ("non_smtpd_milters", "$smtpd_milters"),
+        ("milter_default_action", "tempfail"), ("milter_protocol", "6"),
+        ("disable_vrfy_command", "yes"), ("message_size_limit", "10240000"),
+    ]
+
+
+def opendkim_conf(d: Deploy) -> str:
+    dom, sel = d.sender_domain(), d.dkim_selector
+    return f"""# OpenDKIM for the OCW deploy server (spec 9.2 Q2), rendered by
+# scripts/deploy-server.sh mail-setup – change machines.toml and run it again.
+# Signs every mail Postfix sends as {dom} (selector {sel}); verifies nothing.
+Syslog                  yes
+SyslogSuccess           yes
+Mode                    s
+Domain                  {dom}
+Selector                {sel}
+KeyFile                 /etc/opendkim/keys/{dom}/{sel}.private
+Canonicalization        relaxed/simple
+SignatureAlgorithm      rsa-sha256
+OversignHeaders         From
+UserID                  opendkim
+UMask                   007
+# The milter on the loopback interface only (Postfix's smtpd_milters).
+Socket                  inet:8891@127.0.0.1
+PidFile                 /run/opendkim/opendkim.pid
+TrustAnchorFile         /usr/share/dns/root.key
+"""
+
+
+def render_mail(d: Deploy, out: Path) -> list:
+    """The mail kit for mail-setup.sh in `out`: the script, mail.env,
+    postconf.list, files/<path>, files.list (PATH MODE OWNER GROUP)."""
+    bad = d.problems()
+    if bad:
+        raise ConfigError("machines.toml entry %s: %s" % (d.name, "; ".join("%s %s" % p for p in bad)))
+    if d.mail != "send":
+        raise ConfigError("%s: mail is %r in machines.toml – set mail = \"send\" first" % (d.name, d.mail))
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copy(HERE / "mail-setup.sh", out / "mail-setup.sh")
+    env = mail_env(d)
+    (out / "mail.env").write_text(env, encoding="utf-8")
+    (out / "postconf.list").write_text("".join("%s = %s\n" % kv for kv in postconf(d)), encoding="utf-8")
+    entries = [("/etc/ocw/mail.env", env, "0644"), ("/etc/opendkim.conf", opendkim_conf(d), "0644"),
+               ("/etc/mailname", d.sender_domain() + "\n", "0644"),
+               ("%s/ocw-mail" % LIB, (KIT / "ocw-mail").read_text(encoding="utf-8"), "0755")]
+    lines = []
+    for path, text, mode in entries:
+        dst = out / "files" / path.lstrip("/")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(text, encoding="utf-8")
+        lines.append("%s %s root root" % (path, mode))
     (out / "files.list").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return lines
 
@@ -1265,6 +1390,151 @@ def cmd_certs(d: Deploy, a) -> int:
     return streamed(d, "sudo -n %s/ocw-acme %s" % (LIB, sub), d.user, d.port, False)
 
 
+# ---- outgoing mail (spec 9.2 Q2)
+
+
+def _mail_on(d: Deploy) -> bool:
+    if d.mail != "send":
+        print("%s: mail is %r in machines.toml – set mail = \"send\" (its commented example: "
+              "config/machines.example.toml)" % (d.name, d.mail), file=sys.stderr)
+        return False
+    return True
+
+
+def cmd_mail_setup(d: Deploy, a) -> int:
+    """A send-only Postfix (loopback only) with OpenDKIM on the server:
+    the plan first, then – asked – the change with sudo (mail-setup.sh)."""
+    usable(d)
+    if not _mail_on(d):
+        return 2
+    m = masker(d)
+    with tempfile.TemporaryDirectory(prefix="ocw-mail-kit-") as tmp:
+        kit = Path(tmp) / "kit"
+        render_mail(d, kit)
+        tar = subprocess.run(["tar", "-cf", "-", "-C", str(kit), "."], capture_output=True, check=True).stdout
+        subprocess.run(d.ssh_base() + [d.target(), "rm -rf ~/ocw-mail-kit && mkdir -m 0700 ~/ocw-mail-kit && "
+                                                   "tar -xf - -C ~/ocw-mail-kit"], input=tar, check=True)
+    print("== %s: mail plan (no change yet)" % d.name)
+    r = ssh(d, "sh ~/ocw-mail-kit/mail-setup.sh plan ~/ocw-mail-kit", check=False)
+    for line in (r.stdout + r.stderr).splitlines():
+        print(m(line))
+    if r.returncode != 0 or a.dry_run:
+        ssh(d, "rm -rf ~/ocw-mail-kit", check=False)
+        return r.returncode
+    if not a.yes:
+        ans = input("apply this on %s with sudo (it may ask for the password)? [y/N] " % d.name)
+        if ans.strip().lower() != "y":
+            print("nothing changed")
+            ssh(d, "rm -rf ~/ocw-mail-kit", check=False)
+            return 1
+    print("== %s: apply" % d.name)
+    tty = sys.stdin.isatty()
+    sudo = "sudo -p '[sudo] password: ' " if tty else "sudo -n "
+    rc = streamed(d, "%ssh ~/ocw-mail-kit/mail-setup.sh apply ~/ocw-mail-kit" % sudo, d.user, d.port, tty)
+    ssh(d, "rm -rf ~/ocw-mail-kit", check=False)
+    if rc == 0:
+        print("next: scripts/deploy-server.sh mail-dns %s --dry-run, then mail-dns %s, then mail-test %s --local"
+              % (d.name, d.name, d.name))
+    return rc
+
+
+def cmd_mail_test(d: Deploy, a) -> int:
+    """--local: the checks on the server that send nothing out (postfix
+    check, opendkim-testkey, a signed mail to root@localhost); --to ADDR:
+    one real test mail to an address the user gave."""
+    usable(d)
+    if not _mail_on(d):
+        return 2
+    if bool(a.to) == bool(a.local):
+        print("mail-test: give --to ADDR (a real mail) or --local (nothing leaves the machine)", file=sys.stderr)
+        return 2
+    if a.to and not re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", a.to):
+        print("mail-test: --to is not a plain e-mail address", file=sys.stderr)
+        return 2
+    sub = "selftest" if a.local else "send %s" % shlex.quote(a.to)
+    return streamed(d, "sudo -n %s/ocw-mail %s" % (LIB, sub), d.user, d.port, False)
+
+
+def dkim_record(d: Deploy) -> str:
+    """The DKIM public key record made by mail-setup (public; the private
+    key never leaves the server)."""
+    r = ssh(d, "cat /etc/ocw/mail/dkim-%s.txt" % shlex.quote(d.dkim_selector), check=False)
+    if r.returncode != 0 or not r.stdout.strip():
+        raise RuntimeError("%s has no DKIM key for selector %s yet: run mail-setup first" % (d.name, d.dkim_selector))
+    return r.stdout.strip()
+
+
+def netcup_client(d: Deploy):
+    """The CCP API client with deb's config/secrets.toml [netcup] (the
+    legacy key: api_key_legacy, else api_key; never printed)."""
+    import netcup_dns
+    pairs = dict(netcup_from_config(d.config_dir))
+    key = pairs.get("NC_Apikey_Legacy") or pairs.get("NC_Apikey") or ""
+    return netcup_dns.Client(pairs.get("NC_CID", ""), key, pairs.get("NC_Apipw", ""))
+
+
+def _short(v: str) -> str:
+    return v if len(v) <= 90 else "%s…%s (%d characters)" % (v[:60], v[-12:], len(v))
+
+
+def cmd_mail_dns(d: Deploy, a) -> int:
+    """The sender domain's SPF, DKIM and DMARC records at netcup: read the
+    zone (saved as a backup, never printed), add or update only these three
+    TXT records, never delete; then check them with dig."""
+    import netcup_dns
+    usable(d)
+    if not _mail_on(d):
+        return 2
+    dom, zone = d.sender_domain(), d.zone()
+    wanted = netcup_dns.mail_records(dom, zone, d.dkim_selector, dkim_record(d))
+    if a.verify_only:
+        return _mail_dns_verify(zone, wanted, a.wait)
+    with netcup_client(d) as c:
+        info = c.zone(zone)
+        recs = c.records(zone)
+        bdir = Path(os.environ.get("OCW_NETCUP_BACKUP_DIR") or "/home/claude/tmp/netcup-dns-backups")
+        saved = netcup_dns.backup(zone, info, recs, bdir)
+        print("zone %s read: %d records, saved to %s (not shown)" % (zone, len(recs), saved))
+        changes = netcup_dns.plan_changes(recs, wanted)
+        print("== %s: the mail records of %s in the zone %s%s" % (d.name, dom, zone, " (dry run)" if a.dry_run else ""))
+        for action, w, _ in changes:
+            print("  %-6s %-28s TXT %s" % (action, w["host"], _short(w["value"])))
+        print("  (DMARC without rua=: no mailbox is chosen for aggregate reports, and %s receives no mail)" % dom)
+        todo = netcup_dns.update_set(changes)
+        if a.dry_run:
+            print("dry run: nothing changed")
+            return 0
+        if todo:
+            c.update(zone, todo)
+            print("netcup: %d record(s) added / updated; no other record touched" % len(todo))
+        else:
+            print("nothing to change: all three are there")
+    return _mail_dns_verify(zone, wanted, a.wait)
+
+
+def _mail_dns_verify(zone: str, wanted: list, wait: int) -> int:
+    """dig against the zone's authoritative servers (each must answer all
+    three) and public resolvers (may lag behind their cache); waits up to
+    `wait` seconds for the authoritative ones."""
+    import netcup_dns
+    auth = netcup_dns.nameservers(zone)
+    end = time.time() + max(0, wait)
+    while True:
+        res = netcup_dns.verify(zone, wanted)
+        ok = bool(auth) and all(res.get(s) and all(res[s].values()) for s in auth)
+        if ok or time.time() >= end:
+            break
+        time.sleep(30)
+    for server, hosts in res.items():
+        kind = "authoritative" if server in auth else "public resolver"
+        print("  %-22s %-15s %s" % (server, kind, "  ".join("%s %s" % (h, "yes" if v else "no")
+                                                             for h, v in hosts.items())))
+    print("every authoritative server answers the three records" if ok
+          else "not yet on every authoritative server (netcup publishes changes within minutes to an hour; "
+               "check again: mail-dns MACHINE --verify-only --wait 900)")
+    return 0 if ok else 1
+
+
 # ---- OCW-ART
 
 
@@ -1481,7 +1751,8 @@ COMMANDS = {
     "deploy-world": cmd_deploy_world, "rollback-world": cmd_rollback_world, "set-secret": cmd_set_secret,
     "art-sync": cmd_art_sync, "publish-release": cmd_publish_release, "publish-worlds": cmd_publish_worlds,
     "status": cmd_status, "backup": cmd_backup, "certs": cmd_certs, "session": cmd_session,
-    "livekit-keys": cmd_livekit_keys,
+    "livekit-keys": cmd_livekit_keys, "mail-setup": cmd_mail_setup, "mail-dns": cmd_mail_dns,
+    "mail-test": cmd_mail_test,
 }
 
 
@@ -1499,8 +1770,16 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("machine")
         if name in ("bootstrap", "trust-host"):
             p.add_argument("--yes", action="store_true", help="do not ask")
-        if name == "bootstrap":
+        if name in ("bootstrap", "mail-setup", "mail-dns"):
             p.add_argument("--dry-run", action="store_true", help="only the plan")
+        if name == "mail-setup":
+            p.add_argument("--yes", action="store_true", help="do not ask")
+        if name == "mail-dns":
+            p.add_argument("--verify-only", action="store_true", help="only check the records with dig")
+            p.add_argument("--wait", type=int, default=0, help="seconds to wait for netcup's servers (default 0)")
+        if name == "mail-test":
+            p.add_argument("--to", help="send one real test mail to this address")
+            p.add_argument("--local", action="store_true", help="checks on the server; nothing is sent out")
         if name == "build":
             p.add_argument("--on", help="build machine (default: the entry's build_machine, marge)")
             p.add_argument("--out")

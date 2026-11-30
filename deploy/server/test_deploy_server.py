@@ -791,5 +791,219 @@ class ShellTests(Tmp):
         self.assertNotIn("s3cret", args + r.stderr + r.stdout)
 
 
+import netcup_dns  # noqa: E402
+
+FAKE_DKIM = "v=DKIM1; h=sha256; k=rsa; s=email; p=" + "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA" + "x" * 320 + "IDAQAB"
+
+
+class MailTests(Tmp):
+    """Outgoing mail (spec 9.2 Q2): the entry's mail fields, the rendered
+    mail kit, the DNS records and netcup's planning (never a deletion)."""
+
+    deploy = RenderTests.deploy
+
+    def test_mail_is_off_by_default_and_refused_until_send(self):
+        d = self.deploy()
+        self.assertEqual((d.mail, d.dkim_selector, d.sender_domain(), d.zone()),
+                         ("off", "ocw2026", "play.example.test", "example.test"))
+        with self.assertRaises(ds.ConfigError):
+            ds.render_mail(d, self.tmp / "mk")
+        self.assertNotIn("ocw-mail", (lambda o: (ds.render(d, o, [22]), (o / "files/etc/sudoers.d/ocw-deploy")
+                                                 .read_text())[1])(self.tmp / "k"))
+
+    def test_bad_mail_fields_are_named(self):
+        fields = {f for f, _ in self.deploy(mail="yes", dkim_selector="Bad_Sel", mail_domain="x_y").problems()}
+        self.assertTrue({"mail", "dkim_selector", "mail_domain"} <= fields, fields)
+        d = self.deploy(mail="send", dns_zone="other.test")
+        self.assertIn("dns_zone", {f for f, _ in d.problems()})
+
+    def test_render_mail_kit(self):
+        d = self.deploy(mail="send", mail_domain="mail.example.test")
+        out = self.tmp / "mk"
+        lines = ds.render_mail(d, out)
+        paths = {l.split()[0]: l.split()[1:] for l in lines}
+        self.assertEqual(paths["/usr/local/lib/ocw/ocw-mail"], ["0755", "root", "root"])
+        for p in ("/etc/ocw/mail.env", "/etc/opendkim.conf", "/etc/mailname"):
+            self.assertEqual(paths[p], ["0644", "root", "root"])
+        self.assertTrue((out / "mail-setup.sh").is_file())
+        env = (out / "mail.env").read_text()
+        self.assertIn('OCW_MAIL_DOMAIN="mail.example.test"', env)
+        self.assertIn('OCW_MAIL_FROM="noreply@mail.example.test"', env)
+        self.assertIn('OCW_DKIM_SELECTOR="ocw2026"', env)
+        pc = dict(l.split(" = ", 1) for l in (out / "postconf.list").read_text().splitlines())
+        # Send only, loopback only, no relay, IPv4 (SPF names the A record),
+        # opportunistic TLS, every mail through the milter.
+        self.assertEqual(pc["inet_interfaces"], "loopback-only")
+        self.assertEqual(pc["inet_protocols"], "ipv4")
+        self.assertEqual(pc["myhostname"], "mail.example.test")
+        self.assertEqual(pc["relayhost"], "")
+        self.assertEqual(pc["mynetworks"], "127.0.0.0/8")
+        self.assertEqual(pc["default_transport"], "smtp")
+        self.assertEqual(pc["smtp_tls_security_level"], "may")
+        self.assertEqual(pc["smtpd_milters"], "inet:127.0.0.1:8891")
+        self.assertEqual(pc["non_smtpd_milters"], "$smtpd_milters")
+        self.assertEqual(pc["milter_default_action"], "tempfail")
+        conf = (out / "files/etc/opendkim.conf").read_text()
+        self.assertIn("Socket                  inet:8891@127.0.0.1", conf)
+        self.assertIn("KeyFile                 /etc/opendkim/keys/mail.example.test/ocw2026.private", conf)
+        self.assertIn("Mode                    s", conf)
+        self.assertEqual((out / "files/etc/mailname").read_text(), "mail.example.test\n")
+        # The kit's sudoers lets the deploy user run the mail checks.
+        ds.render(d, self.tmp / "k", [22])
+        self.assertIn("/usr/local/lib/ocw/ocw-mail", (self.tmp / "k/files/etc/sudoers.d/ocw-deploy").read_text())
+
+    def test_mail_records(self):
+        recs = netcup_dns.mail_records("play.example.test", "example.test", "ocw2026", FAKE_DKIM)
+        self.assertEqual([(r["host"], r["value"]) for r in recs], [
+            ("play", "v=spf1 a:play.example.test -all"),
+            ("ocw2026._domainkey.play", FAKE_DKIM),
+            ("_dmarc.play", "v=DMARC1; p=quarantine; adkim=s; aspf=s; pct=100")])
+        self.assertNotIn("rua", recs[2]["value"])
+        apex = netcup_dns.mail_records("example.test", "example.test", "s1", FAKE_DKIM)
+        self.assertEqual([r["host"] for r in apex], ["@", "s1._domainkey", "_dmarc"])
+        with self.assertRaises(ValueError):
+            netcup_dns.mail_records("play.example.test", "example.test", "s1", "v=DKIM1; p=short")
+        with self.assertRaises(ValueError):
+            netcup_dns.rel_host("play.other.test", "example.test")
+
+    def test_norm_txt(self):
+        self.assertEqual(netcup_dns.norm_txt('"v=DKIM1; k=rsa; " "p=AB"'), "v=DKIM1; k=rsa; p=AB")
+        self.assertEqual(netcup_dns.norm_txt('"v=spf1 -all"'), "v=spf1 -all")
+        self.assertEqual(netcup_dns.norm_txt("v=spf1 -all"), "v=spf1 -all")
+
+    ZONE = [
+        {"id": "1", "hostname": "play", "type": "A", "priority": "0", "destination": "198.51.100.7"},
+        {"id": "2", "hostname": "_dmarc", "type": "TXT", "priority": "0", "destination": "v=DMARC1; p=reject"},
+        {"id": "3", "hostname": "_acme-challenge.play", "type": "TXT", "priority": "0", "destination": "tok"},
+        {"id": "4", "hostname": "play", "type": "TXT", "priority": "0", "destination": "v=spf1 mx -all"},
+        {"id": "5", "hostname": "play", "type": "TXT", "priority": "0", "destination": "google-site-verification=x"},
+    ]
+
+    def test_plan_adds_and_updates_only_the_three_and_never_deletes(self):
+        wanted = netcup_dns.mail_records("play.example.test", "example.test", "ocw2026", FAKE_DKIM)
+        changes = netcup_dns.plan_changes(self.ZONE, wanted)
+        self.assertEqual([(a, w["host"]) for a, w, _ in changes],
+                         [("update", "play"), ("add", "ocw2026._domainkey.play"), ("add", "_dmarc.play")])
+        recs = netcup_dns.update_set(changes)
+        self.assertEqual(len(recs), 3)
+        self.assertEqual(recs[0]["id"], "4")  # the old SPF record, updated in place
+        self.assertEqual(recs[0]["destination"], "v=spf1 a:play.example.test -all")
+        self.assertTrue(all(r["type"] == "TXT" and r["deleterecord"] is False for r in recs))
+        self.assertFalse({"1", "2", "3", "5"} & {r.get("id") for r in recs})  # the A, apex DMARC, ACME, other TXT
+        # Done once, nothing more to do.
+        done = self.ZONE[:3] + [dict(self.ZONE[3], destination="v=spf1 a:play.example.test -all"), self.ZONE[4],
+                                {"id": "6", "hostname": "ocw2026._domainkey.play", "type": "TXT",
+                                 "destination": '"%s" "%s"' % (FAKE_DKIM[:200], FAKE_DKIM[200:])},
+                                {"id": "7", "hostname": "_dmarc.play", "type": "TXT", "destination": wanted[2]["value"]}]
+        self.assertEqual(netcup_dns.update_set(netcup_dns.plan_changes(done, wanted)), [])
+        # Two SPF records at the host: refused, nothing guessed.
+        two = self.ZONE + [dict(self.ZONE[3], id="8", destination="v=spf1 a -all")]
+        with self.assertRaises(netcup_dns.NetcupError):
+            netcup_dns.plan_changes(two, wanted)
+
+    def fake_api(self, records, fail=None):
+        calls = []
+
+        def post(url, body):
+            calls.append(body)
+            a = body["action"]
+            if a == fail:
+                return {"status": "error", "statuscode": 4013, "shortmessage": "Validation Error."}
+            data = {"login": {"apisessionid": "sess"}, "infoDnsZone": {"name": "example.test", "ttl": "86400"},
+                    "infoDnsRecords": {"dnsrecords": records},
+                    "updateDnsRecords": {"dnsrecords": records}}.get(a, {})
+            return {"status": "success", "statuscode": 2000, "responsedata": data}
+        return post, calls
+
+    def test_client_session_and_errors_without_keys(self):
+        post, calls = self.fake_api(self.ZONE)
+        with netcup_dns.Client("12345", "KEYKEY", "PWPW", post=post) as c:
+            self.assertEqual(len(c.records("example.test")), 5)
+        self.assertEqual([b["action"] for b in calls], ["login", "infoDnsRecords", "logout"])
+        self.assertEqual(calls[0]["param"]["apipassword"], "PWPW")
+        self.assertNotIn("apipassword", calls[1]["param"])
+        self.assertEqual(calls[1]["param"]["apisessionid"], "sess")
+        post, _ = self.fake_api(self.ZONE, fail="infoDnsRecords")
+        with self.assertRaises(netcup_dns.NetcupError) as e:
+            with netcup_dns.Client("12345", "KEYKEY", "PWPW", post=post) as c:
+                c.records("example.test")
+        self.assertNotIn("KEYKEY", str(e.exception))
+        self.assertNotIn("PWPW", str(e.exception))
+        with self.assertRaises(netcup_dns.NetcupError):
+            netcup_dns.Client("12345", "KEYKEY", "")
+
+    def test_backup_is_private(self):
+        p = netcup_dns.backup("example.test", {"ttl": "1"}, self.ZONE, self.tmp / "bk")
+        self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.tmp / "bk").stat().st_mode), 0o700)
+        self.assertEqual(json.loads(p.read_text())["records"], self.ZONE)
+
+    def test_verify_with_dig(self):
+        wanted = netcup_dns.mail_records("play.example.test", "example.test", "ocw2026", FAKE_DKIM)
+        answers = {"play.example.test": '"v=spf1 a:play.example.test -all"\n"google-site-verification=x"',
+                   "ocw2026._domainkey.play.example.test": '"%s" "%s"' % (FAKE_DKIM[:255], FAKE_DKIM[255:]),
+                   "_dmarc.play.example.test": ""}
+
+        def run(argv, **kw):
+            if argv[-3] == "NS":
+                out = "ns1.example.net.\nns2.example.net.\n"
+            else:
+                out = answers[argv[-2]] if argv[-1] != "@9.9.9.9" else ""
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        res = netcup_dns.verify("example.test", wanted, run)
+        self.assertEqual(res["ns1.example.net"], {"play": True, "ocw2026._domainkey.play": True, "_dmarc.play": False})
+        self.assertEqual(res["9.9.9.9"]["play"], False)
+
+    def test_mail_dns_dry_run_changes_nothing_and_prints_no_address(self):
+        d = self.deploy(mail="send")
+        post, calls = self.fake_api(self.ZONE)
+        orig = (ds.dkim_record, ds.netcup_client, ds.usable)
+        ds.dkim_record = lambda d: FAKE_DKIM
+        ds.netcup_client = lambda d: netcup_dns.Client("1", "K", "P", post=post)
+        ds.usable = lambda d: None
+        self.addCleanup(lambda: (setattr(ds, "dkim_record", orig[0]), setattr(ds, "netcup_client", orig[1]),
+                                 setattr(ds, "usable", orig[2])))
+        os.environ["OCW_NETCUP_BACKUP_DIR"] = str(self.tmp / "bk")
+        self.addCleanup(os.environ.pop, "OCW_NETCUP_BACKUP_DIR", None)
+        out = io.StringIO()
+        a = argparse.Namespace(dry_run=True, verify_only=False, wait=0)
+        with redirect_stdout(out):
+            self.assertEqual(ds.cmd_mail_dns(d, a), 0)
+        self.assertNotIn("updateDnsRecords", [b["action"] for b in calls])
+        self.assertNotIn("198.51.100.7", out.getvalue())
+        self.assertIn("update play", re.sub(r" +", " ", out.getvalue()))
+        self.assertIn("without rua=", out.getvalue())
+        self.assertEqual(len(list((self.tmp / "bk").iterdir())), 1)
+        # The real run sends exactly the three TXT records, then checks.
+        ds_verify = ds._mail_dns_verify
+        ds._mail_dns_verify = lambda zone, wanted, wait: 0
+        self.addCleanup(setattr, ds, "_mail_dns_verify", ds_verify)
+        calls.clear()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(ds.cmd_mail_dns(d, argparse.Namespace(dry_run=False, verify_only=False, wait=0)), 0)
+        upd = [b for b in calls if b["action"] == "updateDnsRecords"]
+        self.assertEqual(len(upd), 1)
+        sent = upd[0]["param"]["dnsrecordset"]["dnsrecords"]
+        self.assertEqual(sorted(r["hostname"] for r in sent), ["_dmarc.play", "ocw2026._domainkey.play", "play"])
+
+    @unittest.skipUnless(shutil.which("sh"), "no sh")
+    def test_mail_scripts_parse_and_plan_without_root(self):
+        for p in (HERE / "mail-setup.sh", HERE / "kit/ocw-mail"):
+            r = subprocess.run(["sh", "-n", str(p)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, "%s: %s" % (p.name, r.stderr))
+        kit = self.tmp / "mk"
+        ds.render_mail(self.deploy(mail="send"), kit)
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        (fake / "dpkg-query").write_text("#!/bin/sh\nexit 1\n")
+        (fake / "dpkg-query").chmod(0o755)
+        r = subprocess.run(["sh", str(kit / "mail-setup.sh"), "plan", str(kit)], capture_output=True, text=True,
+                           env=dict(os.environ, PATH="%s:%s" % (fake, os.environ.get("PATH", ""))))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("[do]   install packages: postfix opendkim opendkim-tools", r.stdout)
+        self.assertIn("make the DKIM key ocw2026 for play.example.test", r.stdout)
+        self.assertNotIn("[done]", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

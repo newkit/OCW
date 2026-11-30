@@ -1,0 +1,97 @@
+#!/bin/sh
+# Outgoing mail on the OCW deploy server (spec 9.2 Q2, 11.6; installed by
+# deploy/server/mail-setup.sh with machines.toml mail = "send"): checks of
+# the send-only Postfix and its DKIM signing. Run as root (sudo) by
+# scripts/deploy-server.sh mail-test.
+#
+#   ocw-mail status            postfix / opendkim running, what listens, the queue
+#   ocw-mail selftest          no mail leaves the machine: `postfix check`,
+#                              `opendkim-testkey` (the key in public DNS matches
+#                              the private key here), and a mail to
+#                              root@localhost whose DKIM-Signature is checked
+#   ocw-mail send ADDR         one test mail from OCW_MAIL_FROM to ADDR (a real
+#                              delivery: only to an address the user gave),
+#                              then Postfix's log lines for it
+#
+# Nothing secret is printed (never the private key; addresses in the log
+# lines are masked).
+set -eu
+# shellcheck disable=SC1091
+. /etc/ocw/mail.env
+cmd=${1:-}
+domain=$OCW_MAIL_DOMAIN
+sel=$OCW_DKIM_SELECTOR
+from=$OCW_MAIL_FROM
+key=/etc/opendkim/keys/$domain/$sel.private
+
+need_root() { [ "$(id -u)" = 0 ] || { echo "ocw-mail $cmd: run as root (sudo)" >&2; exit 1; }; }
+mask() { sed -E 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/<ip>/g; s/\[[0-9a-fA-F:]*:[0-9a-fA-F:]+\]/[<ip6>]/g'; }
+
+# Waits until Postfix logged the end of queue id $1 (sent, deferred, bounced).
+log_of() {
+  i=0
+  while [ "$i" -lt 30 ]; do
+    out=$(journalctl -q --no-pager -t postfix/smtp -t postfix/local -t postfix/cleanup -t postfix/qmgr \
+          -t postfix/bounce --since "-10min" 2>/dev/null | grep -F "$1" || true)
+    case "$out" in *status=*) break ;; esac
+    i=$((i + 1)); sleep 1
+  done
+  printf '%s\n' "$out" | sed 's/^.*postfix\//postfix\//' | mask
+}
+
+case "$cmd" in
+  status)
+    for u in postfix opendkim; do printf '%s: %s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null || true)"; done
+    printf 'listening: %s\n' "$(ss -ltnH '( sport = :25 or sport = :8891 )' | awk '{print $4}' | mask | tr '\n' ' ')"
+    printf 'queue: %s\n' "$(postqueue -p 2>/dev/null | tail -n 1)"
+    if [ -s "/etc/ocw/mail/dkim-$sel.txt" ]; then echo "DKIM: selector $sel, public record in /etc/ocw/mail/dkim-$sel.txt"
+    else echo "DKIM: no key yet (mail-setup)"; fi ;;
+  selftest)
+    need_root
+    rc=0
+    if postfix check; then echo "postfix check: ok"; else echo "postfix check: FAILED"; rc=1; fi
+    # The key published in DNS against the private key here ("key OK");
+    # "key not secure" only means the zone has no DNSSEC.
+    t=$(opendkim-testkey -d "$domain" -s "$sel" -k "$key" -vvv 2>&1 || true)
+    printf '%s\n' "$t" | grep -E 'key OK|key not secure|record not found|mismatch|error|FAIL' | sed 's/^/opendkim-testkey: /' || true
+    case "$t" in *"key OK"*) ;; *) rc=1 ;; esac
+    # A mail to root@localhost: it goes through the milter like every mail
+    # and is delivered here, so its DKIM-Signature can be read back.
+    tok=ocw-selftest-$(date +%s)-$$
+    printf 'From: OCW deploy server <%s>\nTo: root@localhost\nSubject: %s\n\nLocal DKIM self-test (ocw-mail selftest); nothing left the machine.\n' \
+      "$from" "$tok" | /usr/sbin/sendmail -f "$from" root@localhost
+    i=0; sig=""
+    while [ "$i" -lt 20 ]; do
+      if [ -r /var/mail/root ] && grep -qF "Subject: $tok" /var/mail/root; then
+        # The headers of that message: from its "From " line to the subject.
+        sig=$(awk -v t="Subject: $tok" '/^From /{h=""} {h=h $0 "\n"} index($0,t)==1{print h; exit}' /var/mail/root \
+              | awk '/^DKIM-Signature:/{p=1} p&&/^[^ \t]/&&!/^DKIM-Signature:/{p=0} p' | tr -d '\n\t ')
+        break
+      fi
+      i=$((i + 1)); sleep 1
+    done
+    if [ -z "$sig" ]; then echo "local mail: no DKIM-Signature (or not delivered within 20 s)"; rc=1
+    else
+      d=$(printf '%s' "$sig" | tr ';' '\n' | sed -n 's/^d=//p'); s=$(printf '%s' "$sig" | tr ';' '\n' | sed -n 's/^s=//p')
+      a=$(printf '%s' "$sig" | tr ';' '\n' | sed -n 's/^a=//p')
+      echo "local mail: signed (DKIM-Signature d=$d s=$s a=$a)"
+      [ "$d" = "$domain" ] && [ "$s" = "$sel" ] || rc=1
+    fi
+    exit "$rc" ;;
+  send)
+    need_root
+    to=${2:-}
+    case "$to" in *[!A-Za-z0-9._%+@-]*|'') echo "ocw-mail send: give one plain address" >&2; exit 2 ;; esac
+    case "$to" in *@*.*) ;; *) echo "ocw-mail send: not an address" >&2; exit 2 ;; esac
+    tok=ocw-test-$(date +%Y%m%dT%H%M%S)-$$
+    printf 'From: Open Cycling World <%s>\nTo: <%s>\nSubject: OCW mail test %s\nDate: %s\nMessage-ID: <%s@%s>\n\nA test mail from the OCW deploy server (scripts/deploy-server.sh mail-test).\nNo reply needed.\n' \
+      "$from" "$to" "$tok" "$(date -R)" "$tok" "$domain" | /usr/sbin/sendmail -f "$from" "$to"
+    sleep 1
+    qid=$(journalctl -q --no-pager -t postfix/cleanup --since "-2min" 2>/dev/null | grep -F "$tok" | tail -n 1 \
+          | sed -n 's/.*: \([0-9A-F]\{6,\}\): .*/\1/p')
+    [ -n "$qid" ] || { echo "ocw-mail send: queued, but no queue id found in the journal"; exit 1; }
+    echo "queued as $qid; Postfix's log:"
+    log_of "$qid" ;;
+  *)
+    echo "usage: ocw-mail status|selftest|send ADDR" >&2; exit 2 ;;
+esac
