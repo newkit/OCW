@@ -534,13 +534,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(c.len(), 4);
+        // The sources' paths as the platform writes them (`/src\li.poly`
+        // on Windows).
+        let src = |n: &str| PathBuf::from("/src").join(n).display().to_string();
         assert_eq!(
             c[0].join(" "),
-            "package --pbf /src/li.osm.pbf --poly /src/li.poly --hgt /src/N47E009.hgt --dem /src/swissalti3d --name Liechtenstein --dem-attribution swissalti3d --out /w/patched/li.ocwpkg --patch /w/li.ocwpatch"
+            format!(
+                "package --pbf {} --poly {} --hgt {} --dem {} --name Liechtenstein --dem-attribution swissalti3d --out /w/patched/li.ocwpkg --patch /w/li.ocwpatch",
+                src("li.osm.pbf"),
+                src("li.poly"),
+                src("N47E009.hgt"),
+                src("swissalti3d")
+            )
         );
         assert_eq!(
             c[3].join(" "),
-            "vegetation --world /w/patched/li.ocwpkg --pbf /src/li.osm.pbf --crops /src/crops"
+            format!(
+                "vegetation --world /w/patched/li.ocwpkg --pbf {} --crops {}",
+                src("li.osm.pbf"),
+                src("crops")
+            )
         );
         // Missing sources are named; the commands refuse without them.
         found.remove("imagery");

@@ -1006,9 +1006,13 @@ mod tests {
         assert_eq!(
             p.lines[0].join(" "),
             format!(
-                "package --pbf {s}/li.osm.pbf --poly {s}/li.poly --hgt {s}/N47E009.hgt --dem {s}/swissalti3d --name Liechtenstein --out {o} --patch {}",
+                "package --pbf {} --poly {} --hgt {} --dem {} --name Liechtenstein --out {o} --patch {}",
+                // (As the platform writes the paths: `\` on Windows.)
+                src.join("li.osm.pbf").display(),
+                src.join("li.poly").display(),
+                src.join("N47E009.hgt").display(),
+                src.join("swissalti3d").display(),
                 patch.display(),
-                s = src.display()
             )
         );
         assert_eq!(

@@ -770,6 +770,29 @@ impl Grid {
     }
 }
 
+/// A triangle turned by [`orient`] must face its way by at least this
+/// (the cosine between its normal and the wanted direction): a decision
+/// that close to a tie could go either way with another platform's
+/// sin / cos, and the files would differ between machines.
+const ORIENT_MARGIN: f32 = 0.2;
+
+/// Turns each of `tris` (over `verts`) to face `wants[k]`; returns the
+/// smallest |cosine| between a triangle's normal and its wanted
+/// direction (how clear-cut the decisions were).
+fn orient(tris: &mut [[u32; 3]], verts: &[Vec3], wants: &[Vec3]) -> f32 {
+    let mut margin = f32::MAX;
+    for (t, want) in tris.iter_mut().zip(wants) {
+        let [a, b, c] = t.map(|k| verts[k as usize]);
+        let nn = (b - a).cross(c - a).normalize_or_zero();
+        let cos = nn.dot(want.normalize_or_zero());
+        margin = margin.min(cos.abs());
+        if cos < 0.0 {
+            t.swap(1, 2);
+        }
+    }
+    margin
+}
+
 /// Adds `tris` over `verts` with smooth normals (by angle, as Blender
 /// computes them) and the vertex colours.
 fn add(s: &mut Shape, verts: &[Vec3], tris: &[[u32; 3]], colours: &[[f32; 4]]) {
@@ -1741,7 +1764,14 @@ fn curtain(
     let mut verts = Vec::new();
     let mut colours = Vec::new();
     let mut tris = Vec::new();
-    let mut strip = |a: Vec<usize>, b: Vec<usize>| {
+    // Each strip's triangles face `want`: the bottom down, each side out
+    // of the fall round the axis (along the column's azimuth). Which way
+    // a triangle faces is decided by its strip, never by where it lies:
+    // a side lies in the vertical plane of its column, so its normal has
+    // no y but rounding, and testing that against "down" turned some
+    // triangles by the platform's sin / cos (Windows, 2026-11-30).
+    let mut wants = Vec::new();
+    let mut strip = |a: Vec<usize>, b: Vec<usize>, want: Vec3| {
         let base = verts.len() as u32;
         for (x, y) in a.iter().zip(&b) {
             verts.push(outer[*x]);
@@ -1753,35 +1783,28 @@ fn curtain(
             let (p, q) = (base + 2 * e, base + 2 * e + 2);
             tris.push([p, p + 1, q]);
             tris.push([q, p + 1, q + 1]);
+            wants.extend([want; 2]);
         }
     };
     strip(
         (0..nx).map(|i| (ny - 1) * nx + i).collect(),
         (0..nx).map(|i| (ny - 1) * nx + i).collect(),
+        Vec3::NEG_Y,
     );
     for i in [0, nx - 1] {
+        let th = cols[i];
+        let out = Vec3::new(th.cos(), 0.0, -th.sin()) * th.signum();
         strip(
             rows_in.iter().map(|j| j * nx + i).collect(),
             rows_in.iter().map(|j| j * nx + i).collect(),
+            out,
         );
     }
-    let mid: Vec3 = outer.iter().copied().sum::<Vec3>() / outer.len() as f32;
-    for t in &mut tris {
-        let [a, b, c] = t.map(|k| verts[k as usize]);
-        let nn = (b - a).cross(c - a);
-        let at = (a + b + c) / 3.0;
-        // The bottom faces down, the sides away from the middle.
-        let bottom = at.y < mid.y - 0.03 && (a.y - b.y).abs() < 0.03;
-        let want = if bottom {
-            Vec3::NEG_Y
-        } else {
-            let q = at - skull;
-            Vec3::new(q.x, 0.0, 0.0).normalize_or(Vec3::X) * 0.3 + Vec3::new(0.0, 0.0, -1.0)
-        };
-        if nn.dot(want) < 0.0 {
-            t.swap(1, 2);
-        }
-    }
+    let margin = orient(&mut tris, &verts, &wants);
+    assert!(
+        margin > ORIENT_MARGIN,
+        "a curtain's end faces its way by {margin} only"
+    );
     add(s, &verts, &tris, &colours);
 }
 
@@ -2248,6 +2271,41 @@ mod tests {
                 assert_eq!(a.colors.len(), a.positions.len());
             }
         }
+    }
+
+    /// Which way a triangle faces never hangs on a near tie (the files
+    /// are the same on every platform; bug 2026-11-30: one triangle of
+    /// `wear/hair-mid`'s side turned by Windows' sin / cos): the long
+    /// styles' curtains build (`curtain` asserts [`ORIENT_MARGIN`]), and
+    /// their sides face out of the fall, the bottom down.
+    #[test]
+    fn the_curtains_face_their_way_on_every_platform() {
+        for fit in [Fit::Helmet, Fit::Bare] {
+            for k in [2, 12, 13] {
+                let p = style_parts(k, fit);
+                let s = shape(&p);
+                assert!(!s.indices.is_empty(), "{}", PIECES[k]);
+            }
+        }
+        // A side in the vertical plane: its normal's y is rounding only,
+        // and "down" would be a tie – refused by the margin.
+        let verts = [
+            Vec3::new(0.05, 0.0, -0.04),
+            Vec3::new(0.052, 0.0, -0.042),
+            Vec3::new(0.05, -0.02, -0.04),
+        ];
+        let mut tris = [[0, 1, 2]];
+        assert!(orient(&mut tris, &verts, &[Vec3::NEG_Y]) < ORIENT_MARGIN);
+        let out = Vec3::new(0.719, 0.0, 0.695);
+        let mut a = [[0, 1, 2]];
+        let mut b = [[0, 2, 1]];
+        assert!(orient(&mut a, &verts, &[out]) > 0.9);
+        assert!(orient(&mut b, &verts, &[out]) > 0.9);
+        let n = |t: [u32; 3]| {
+            let [p, q, r] = t.map(|k| verts[k as usize]);
+            (q - p).cross(r - p)
+        };
+        assert!(n(a[0]).dot(out) > 0.0 && n(b[0]).dot(out) > 0.0);
     }
 
     /// Every piece in its file's budget (`rider_split::HAIR_BUDGET`).
