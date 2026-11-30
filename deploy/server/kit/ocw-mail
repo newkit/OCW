@@ -48,6 +48,10 @@ case "$cmd" in
     for u in postfix opendkim; do printf '%s: %s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null || true)"; done
     printf 'listening: %s\n' "$(ss -ltnH '( sport = :25 or sport = :8891 )' | awk '{print $4}' | mask | tr '\n' ' ')"
     printf 'queue: %s\n' "$(postqueue -p 2>/dev/null | tail -n 1)"
+    if [ "${OCW_MAIL_IMAP:-off}" = on ]; then
+      printf 'receiving: ocw-mail-fetch.timer %s (IMAP into %s/inbox)\n' \
+        "$(systemctl is-active ocw-mail-fetch.timer 2>/dev/null || true)" "${OCW_MAIL_DIR:-?}"
+    fi
     if [ "$mode" = relay ]; then echo "mode: relay (through ${OCW_MAIL_RELAY:-?} as $from; DKIM by the relay, our milter off)"
     elif [ -s "/etc/ocw/mail/dkim-$sel.txt" ]; then echo "DKIM: selector $sel, public record in /etc/ocw/mail/dkim-$sel.txt"
     else echo "DKIM: no key yet (mail-setup)"; fi ;;
