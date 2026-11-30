@@ -516,10 +516,9 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        assert_eq!(
-            a.world().resource::<AccountMenu>().providers.as_deref(),
-            Some(&Provider::ALL[..])
-        );
+        assert!(a.world().resource::<AccountMenu>().providers.is_some());
+        let offered = a.world().resource::<AccountMenu>().offered();
+        assert_eq!(offered, Provider::ALL, "the fakes' Google and Strava");
         run(&mut a, "account signin google");
         wait(&mut a, &|s| matches!(s, AccountState::SignedIn { .. }));
         assert_eq!(

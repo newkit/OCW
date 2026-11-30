@@ -21,20 +21,31 @@
 //! - [`keys`]: Ed25519 signing keys with rotation, [`secrets`]: provider
 //!   tokens encrypted at rest, [`limits`]: rate limits,
 //! - [`providers`]: Google and Strava, [`fake`]: in-process fake Google and
-//!   Strava servers for the tests and `ocw-server --auth-dev`.
+//!   Strava servers (and an SMTP sink) for the tests and `ocw-server
+//!   --auth-dev`,
+//! - [`email`]: e-mail accounts with a password (9.2 H5; [`password`]:
+//!   Argon2id and the rules, [`email_store`]: their storage and the mail
+//!   outbox), [`mail`] / [`templates`]: the mails (9.2 H4).
 //!
 //! Secrets (client secrets, keys, tokens) never appear in logs or debug
 //! output.
 
 pub mod config;
+// E-mail accounts (9.2 H5): sign-up, sign-in, reset, an added password.
+pub mod email;
+pub mod email_store;
 pub mod fake;
 pub mod http;
 pub mod keys;
 pub mod limits;
+// The outgoing mail (9.2 H4): the outbox, SMTP to the local Postfix.
+pub mod mail;
 pub mod pages;
+pub mod password;
 #[cfg(feature = "postgres")]
 pub mod pg;
 pub mod providers;
+pub mod templates;
 // The rider of an account (4O W5b).
 pub mod riders;
 pub mod routes;

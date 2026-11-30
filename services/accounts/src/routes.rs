@@ -20,8 +20,11 @@ use axum::routing::{delete, get, post};
 use ocw_auth::Provider;
 use ocw_auth::oidc::ErrorResponse;
 
+use crate::email::{Confirmed, ResetDone, SignIn, SignInForm, Signup, SignupForm};
+use crate::email_store::Purpose;
 use crate::pages;
 use crate::service::{AuthService, Authorize, Callback, OAuthError};
+use crate::templates::Lang;
 use crate::workshop::{ApiFail, Workshop};
 use ocw_account_api::workshop::Endpoint;
 
@@ -40,6 +43,14 @@ pub fn router(svc: Arc<AuthService>) -> Router {
         .route("/device_authorization", post(device_authorization))
         .route("/device", get(device_page))
         .route("/device/confirm", post(device_confirm))
+        // E-mail accounts (spec 9.2 H5).
+        .route("/device/password", post(device_password))
+        .route("/login", get(login_page).post(login))
+        .route("/signup", get(signup_page).post(signup))
+        .route("/confirm", get(confirm_page).post(confirm))
+        .route("/reset", get(reset_page).post(reset))
+        .route("/reset/new", get(reset_new_page).post(reset_new))
+        .route("/account/password", post(add_password).options(preflight))
         .route("/userinfo", get(userinfo).post(userinfo).options(preflight))
         .route("/account/link", post(link).options(preflight))
         .route(
@@ -72,11 +83,47 @@ pub async fn serve(
     svc: Arc<AuthService>,
     listener: tokio::net::TcpListener,
 ) -> std::io::Result<()> {
+    spawn_mailer(svc.clone());
     axum::serve(
         listener,
         router(svc).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await
+}
+
+/// The mailer (spec 9.2 H4): hands the outbox's mails to the SMTP server
+/// whenever one is written and every `mail.poll_s` seconds, and forgets
+/// pending sign-ups after 48 hours. Not started without `[mail]` or with
+/// `poll_s = 0` (the tests deliver by hand).
+pub fn spawn_mailer(svc: Arc<AuthService>) {
+    let Some(poll) = svc
+        .config()
+        .mail
+        .as_ref()
+        .map(|m| m.poll_s)
+        .filter(|&s| s > 0)
+    else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut last_purge = 0;
+        loop {
+            let s = svc.clone();
+            let now = svc.now();
+            let purge = now - last_purge >= 3600;
+            if purge {
+                last_purge = now;
+            }
+            let _ = tokio::task::spawn_blocking(move || {
+                s.deliver_mail();
+                if purge {
+                    s.forget_old_links();
+                }
+            })
+            .await;
+            svc.mail_wait(std::time::Duration::from_secs(poll)).await;
+        }
+    });
 }
 
 fn client_ip(svc: &AuthService, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
@@ -258,10 +305,31 @@ async fn authorize(
     }
     let s = svc.clone();
     match blocking(move || s.authorize(&q)).await {
-        Some(Authorize::Choose { client, links }) => html(
-            StatusCode::OK,
-            pages::choose(&client, &links, &svc.unavailable_providers()),
-        ),
+        Some(Authorize::Choose {
+            client,
+            links,
+            form,
+        }) => {
+            let csrf = form_csrf(&svc, &headers);
+            let f = form.map(|req| email_form(&svc, req, &csrf));
+            with_csrf(
+                &svc,
+                &csrf,
+                html(
+                    StatusCode::OK,
+                    pages::choose(&client, &links, &svc.unavailable_providers(), f.as_ref()),
+                ),
+            )
+        }
+        Some(Authorize::Password { client, form }) => {
+            let csrf = form_csrf(&svc, &headers);
+            let f = email_form(&svc, form, &csrf);
+            with_csrf(
+                &svc,
+                &csrf,
+                html(StatusCode::OK, pages::password_sign_in(&client, &f)),
+            )
+        }
         Some(Authorize::Redirect(url)) => redirect(&url),
         Some(Authorize::Page(text)) => html(
             StatusCode::BAD_REQUEST,
@@ -279,7 +347,7 @@ async fn callback(
     Path(provider): Path<String>,
     Query(q): Query<Pairs>,
 ) -> Response {
-    let Some(provider) = Provider::parse(&provider) else {
+    let Some(provider) = Provider::parse(&provider).filter(|p| *p != Provider::Password) else {
         return html(
             StatusCode::NOT_FOUND,
             pages::message("Not found", "Unknown provider."),
@@ -396,7 +464,15 @@ async fn device_page(
     let csrf = crate::random_token();
     let mut r = html(
         StatusCode::OK,
-        pages::device_confirm(svc.issuer(), &client, &normal, &csrf, &svc.providers()),
+        pages::device_confirm(
+            svc.issuer(),
+            &client,
+            &normal,
+            &csrf,
+            &svc.providers(),
+            svc.email_accounts(),
+            None,
+        ),
     );
     let secure = if svc.issuer().starts_with("https://") {
         "; Secure"
@@ -427,15 +503,7 @@ async fn device_confirm(
     }
     // CSRF: the form's token must be the cookie's (SameSite=Strict), and
     // a browser's Origin must be ours.
-    let origin_ok = headers
-        .get(header::ORIGIN)
-        .and_then(|o| o.to_str().ok())
-        .is_none_or(|o| o == origin_of(svc.issuer()));
-    let token_ok = match (cookie(&headers, csrf_cookie_name(&svc)), get("csrf")) {
-        (Some(c), Some(f)) => !c.is_empty() && ocw_auth::constant_time_eq(&c, f),
-        _ => false,
-    };
-    if !origin_ok || !token_ok {
+    if !csrf_ok(&svc, &headers, csrf_cookie_name(&svc), get("csrf")) {
         return html(
             StatusCode::FORBIDDEN,
             pages::message(
@@ -479,6 +547,535 @@ async fn device_confirm(
             pages::message("Not confirmed", "No choice made."),
         ),
     }
+}
+
+/// The form's token must be the cookie's (`SameSite=Strict`) and a
+/// browser's `Origin` ours.
+fn csrf_ok(svc: &AuthService, headers: &HeaderMap, cookie_name: &str, field: Option<&str>) -> bool {
+    let origin_ok = headers
+        .get(header::ORIGIN)
+        .and_then(|o| o.to_str().ok())
+        .is_none_or(|o| o == origin_of(svc.issuer()));
+    let token_ok = match (cookie(headers, cookie_name), field) {
+        (Some(c), Some(f)) => !c.is_empty() && ocw_auth::constant_time_eq(&c, f),
+        _ => false,
+    };
+    origin_ok && token_ok
+}
+
+// ---- e-mail accounts (spec 9.2 H5) --------------------------------------
+
+fn form_cookie_name(svc: &AuthService) -> &'static str {
+    if svc.issuer().starts_with("https://") {
+        "__Host-ocw_form_csrf"
+    } else {
+        "ocw_form_csrf"
+    }
+}
+
+/// The e-mail forms' CSRF token: the browser's cookie when it has one
+/// (several tabs), else a new one.
+fn form_csrf(svc: &AuthService, headers: &HeaderMap) -> String {
+    cookie(headers, form_cookie_name(svc))
+        .filter(|c| {
+            (32..=64).contains(&c.len())
+                && c.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        .unwrap_or_else(crate::random_token)
+}
+
+fn with_csrf(svc: &AuthService, csrf: &str, mut r: Response) -> Response {
+    let secure = if svc.issuer().starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
+    if let Ok(v) = HeaderValue::from_str(&format!(
+        "{}={csrf}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600{secure}",
+        form_cookie_name(svc)
+    )) {
+        r.headers_mut().append(header::SET_COOKIE, v);
+    }
+    r
+}
+
+fn email_form(svc: &AuthService, req: String, csrf: &str) -> pages::EmailForm {
+    pages::EmailForm {
+        base: svc.issuer().to_owned(),
+        req,
+        csrf: csrf.to_owned(),
+        stamp: svc.form_stamp(),
+        email: String::new(),
+        error: None,
+    }
+}
+
+fn lang(headers: &HeaderMap) -> Lang {
+    Lang::from_accept(
+        headers
+            .get(header::ACCEPT_LANGUAGE)
+            .and_then(|v| v.to_str().ok()),
+    )
+}
+
+fn field(form: &Pairs, k: &str) -> String {
+    form.iter()
+        .find(|(n, _)| n == k)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
+}
+
+fn expired_form() -> Response {
+    html(
+        StatusCode::FORBIDDEN,
+        pages::message(
+            "The page expired",
+            "This form is too old (or was sent too fast). Go back, reload the page and try again.",
+        ),
+    )
+}
+
+fn slow_down() -> Response {
+    html(
+        StatusCode::TOO_MANY_REQUESTS,
+        pages::message(
+            "Slow down",
+            "Too many tries from here. Wait a while and try again.",
+        ),
+    )
+}
+
+fn internal() -> Response {
+    html(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        pages::message("Something went wrong", "Internal error. Try again later."),
+    )
+}
+
+/// The end of a sign-in: back to the app, or the device's page.
+fn callback_response(c: Callback) -> Response {
+    match c {
+        Callback::Redirect(url) => {
+            let mut r = redirect(&url);
+            *r.status_mut() = StatusCode::SEE_OTHER;
+            r
+        }
+        Callback::Page { title, text } => html(StatusCode::OK, pages::message(&title, &text)),
+    }
+}
+
+/// `GET /login?req=…`: the e-mail sign-in of an app's sign-in (the
+/// sign-up page's "I have an account").
+async fn login_page(State(svc): Svc, headers: HeaderMap, Query(q): Query<Pairs>) -> Response {
+    let req = field(&q, "req");
+    match svc.form_client(&req) {
+        Some(client) if svc.email_accounts() => {
+            let csrf = form_csrf(&svc, &headers);
+            let f = email_form(&svc, req, &csrf);
+            with_csrf(
+                &svc,
+                &csrf,
+                html(StatusCode::OK, pages::password_sign_in(&client, &f)),
+            )
+        }
+        _ => html(
+            StatusCode::OK,
+            pages::message(
+                "Sign in from the app",
+                "This sign-in has expired. Start it again from the app.",
+            ),
+        ),
+    }
+}
+
+/// `POST /login`: the e-mail form of the sign-in page.
+async fn login(
+    State(svc): Svc,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<Pairs>,
+) -> Response {
+    if !svc.email_accounts() {
+        return html(
+            StatusCode::NOT_FOUND,
+            pages::message("Not found", "No e-mail accounts here."),
+        );
+    }
+    let fv = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    if !csrf_ok(&svc, &headers, form_cookie_name(&svc), fv("csrf")) {
+        return expired_form();
+    }
+    let f = SignInForm {
+        req: field(&form, "req"),
+        email: field(&form, "email"),
+        password: field(&form, "password"),
+        stamp: field(&form, "t"),
+        honeypot: field(&form, crate::email::HONEYPOT),
+    };
+    let ip = client_ip(&svc, peer, &headers);
+    let s = svc.clone();
+    let f2 = f.clone();
+    match blocking(move || s.password_sign_in(&f2, ip)).await {
+        Some(SignIn::Done(c)) => callback_response(c),
+        Some(SignIn::Failed) => {
+            let client = svc.form_client(&f.req).unwrap_or_default();
+            let csrf = form_csrf(&svc, &headers);
+            let mut ef = email_form(&svc, f.req, &csrf);
+            ef.email = f.email;
+            ef.error = Some(crate::email::SIGN_IN_FAILED.into());
+            with_csrf(
+                &svc,
+                &csrf,
+                html(
+                    StatusCode::UNAUTHORIZED,
+                    pages::password_sign_in(&client, &ef),
+                ),
+            )
+        }
+        Some(SignIn::Expired) => expired_form(),
+        Some(SignIn::Slow) => slow_down(),
+        None => internal(),
+    }
+}
+
+/// `POST /device/password`: the device page's e-mail form.
+async fn device_password(
+    State(svc): Svc,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<Pairs>,
+) -> Response {
+    let fv = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    if !svc.email_accounts() {
+        return html(
+            StatusCode::NOT_FOUND,
+            pages::message("Not found", "No e-mail accounts here."),
+        );
+    }
+    if !csrf_ok(&svc, &headers, csrf_cookie_name(&svc), fv("csrf")) {
+        return html(
+            StatusCode::FORBIDDEN,
+            pages::message(
+                "Not confirmed",
+                "The page expired. Open the device link again.",
+            ),
+        );
+    }
+    let code = field(&form, "user_code");
+    let (email, password) = (field(&form, "email"), field(&form, "password"));
+    let ip = client_ip(&svc, peer, &headers);
+    let s = svc.clone();
+    let c = code.clone();
+    match blocking(move || s.device_password(&c, &email, &password, ip)).await {
+        Some(SignIn::Done(c)) => callback_response(c),
+        Some(SignIn::Failed) => {
+            let client = svc.device_lookup(&code).unwrap_or_default();
+            let normal = AuthService::normalize_user_code(&code).unwrap_or_default();
+            html(
+                StatusCode::UNAUTHORIZED,
+                pages::device_confirm(
+                    svc.issuer(),
+                    &client,
+                    &normal,
+                    fv("csrf").unwrap_or_default(),
+                    &svc.providers(),
+                    true,
+                    Some(crate::email::SIGN_IN_FAILED),
+                ),
+            )
+        }
+        Some(SignIn::Expired) => html(
+            StatusCode::OK,
+            pages::device_enter(svc.issuer(), Some("This code is unknown or has expired.")),
+        ),
+        Some(SignIn::Slow) => slow_down(),
+        None => internal(),
+    }
+}
+
+fn signup_form(svc: &AuthService, req: Option<String>, csrf: &str) -> pages::SignupPage {
+    pages::SignupPage {
+        base: svc.issuer().to_owned(),
+        req,
+        csrf: csrf.to_owned(),
+        stamp: svc.form_stamp(),
+        privacy: format!("{}/privacy", origin_of(svc.issuer())),
+        ..pages::SignupPage::default()
+    }
+}
+
+/// `GET /signup[?req=…]`: the sign-up form (from an app's sign-in, or the
+/// home page's *Create an account*).
+async fn signup_page(State(svc): Svc, headers: HeaderMap, Query(q): Query<Pairs>) -> Response {
+    if !svc.email_accounts() {
+        return html(
+            StatusCode::OK,
+            pages::message(
+                "Not available yet",
+                "Accounts with an e-mail address are not available here yet.",
+            ),
+        );
+    }
+    let req = Some(field(&q, "req")).filter(|r| svc.form_client(r).is_some());
+    let csrf = form_csrf(&svc, &headers);
+    let p = signup_form(&svc, req, &csrf);
+    with_csrf(&svc, &csrf, html(StatusCode::OK, pages::signup(&p)))
+}
+
+/// `POST /signup`.
+async fn signup(
+    State(svc): Svc,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<Pairs>,
+) -> Response {
+    if !svc.email_accounts() {
+        return html(
+            StatusCode::NOT_FOUND,
+            pages::message("Not found", "No e-mail accounts here."),
+        );
+    }
+    let fv = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    if !csrf_ok(&svc, &headers, form_cookie_name(&svc), fv("csrf")) {
+        return expired_form();
+    }
+    let f = SignupForm {
+        req: fv("req").filter(|r| !r.is_empty()).map(str::to_owned),
+        email: field(&form, "email"),
+        password: field(&form, "password"),
+        name: field(&form, "name"),
+        age: fv("age").is_some(),
+        stamp: field(&form, "t"),
+        honeypot: field(&form, crate::email::HONEYPOT),
+    };
+    let ip = client_ip(&svc, peer, &headers);
+    let lang = lang(&headers);
+    let s = svc.clone();
+    let f2 = f.clone();
+    match blocking(move || s.signup(&f2, ip, lang)).await {
+        Some(Signup::Sent { email }) => html(StatusCode::OK, pages::signup_sent(&email)),
+        Some(Signup::Invalid(errors)) => {
+            let csrf = form_csrf(&svc, &headers);
+            let mut p = signup_form(&svc, f.req, &csrf);
+            p.email = f.email;
+            p.name = f.name;
+            p.errors = errors;
+            with_csrf(
+                &svc,
+                &csrf,
+                html(StatusCode::UNPROCESSABLE_ENTITY, pages::signup(&p)),
+            )
+        }
+        Some(Signup::Expired) => expired_form(),
+        Some(Signup::Slow) => slow_down(),
+        None => internal(),
+    }
+}
+
+fn link_expired() -> Response {
+    html(
+        StatusCode::OK,
+        pages::message(
+            "This link has expired",
+            "The link was already used or is too old. Sign up again, or ask for a new link with \"Forgot your password?\".",
+        ),
+    )
+}
+
+/// `GET /confirm?token=…`: the button that confirms (opening the link uses
+/// nothing).
+async fn confirm_page(State(svc): Svc, headers: HeaderMap, Query(q): Query<Pairs>) -> Response {
+    let token = field(&q, "token");
+    let valid = svc.link_valid(&token, Purpose::Confirm) || svc.link_valid(&token, Purpose::Link);
+    if !valid {
+        return link_expired();
+    }
+    let csrf = form_csrf(&svc, &headers);
+    with_csrf(
+        &svc,
+        &csrf,
+        html(StatusCode::OK, pages::confirm(svc.issuer(), &token, &csrf)),
+    )
+}
+
+/// `POST /confirm`: the account made (or the address added).
+async fn confirm(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -> Response {
+    let fv = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    if !csrf_ok(&svc, &headers, form_cookie_name(&svc), fv("csrf")) {
+        return expired_form();
+    }
+    let token = field(&form, "token");
+    let s = svc.clone();
+    match blocking(move || s.confirm(&token)).await {
+        Some(Confirmed::Done(c)) => callback_response(c),
+        Some(Confirmed::Ready { name }) => html(
+            StatusCode::OK,
+            pages::message(
+                "Your account is ready",
+                &format!(
+                    "Welcome, {name}! Sign in with your e-mail address and password in the app or the browser app."
+                ),
+            ),
+        ),
+        Some(Confirmed::Linked) => html(
+            StatusCode::OK,
+            pages::message(
+                "Address confirmed",
+                "You can now sign in with this e-mail address and your password too.",
+            ),
+        ),
+        Some(Confirmed::Invalid) => link_expired(),
+        Some(Confirmed::NameTaken) => html(
+            StatusCode::CONFLICT,
+            pages::message(
+                "The rider name was taken",
+                "Another rider took this name in the meantime. Sign up again with another name.",
+            ),
+        ),
+        Some(Confirmed::AddressTaken) => html(
+            StatusCode::CONFLICT,
+            pages::message(
+                "This address has an account",
+                "This e-mail address already signs in to an account. Sign in with it, or set a new password with \"Forgot your password?\".",
+            ),
+        ),
+        None => internal(),
+    }
+}
+
+/// `GET /reset`: *Forgot your password?*
+async fn reset_page(State(svc): Svc, headers: HeaderMap) -> Response {
+    if !svc.email_accounts() {
+        return html(
+            StatusCode::NOT_FOUND,
+            pages::message("Not found", "No e-mail accounts here."),
+        );
+    }
+    let csrf = form_csrf(&svc, &headers);
+    with_csrf(
+        &svc,
+        &csrf,
+        html(
+            StatusCode::OK,
+            pages::reset_request(svc.issuer(), &csrf, &svc.form_stamp(), None),
+        ),
+    )
+}
+
+/// `POST /reset`: the same answer for every address.
+async fn reset(
+    State(svc): Svc,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<Pairs>,
+) -> Response {
+    if !svc.email_accounts() {
+        return html(
+            StatusCode::NOT_FOUND,
+            pages::message("Not found", "No e-mail accounts here."),
+        );
+    }
+    let fv = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    if !csrf_ok(&svc, &headers, form_cookie_name(&svc), fv("csrf")) {
+        return expired_form();
+    }
+    let (email, stamp, hp) = (
+        field(&form, "email"),
+        field(&form, "t"),
+        field(&form, crate::email::HONEYPOT),
+    );
+    let ip = client_ip(&svc, peer, &headers);
+    let lang = lang(&headers);
+    let s = svc.clone();
+    match blocking(move || s.reset_request(&email, &stamp, &hp, ip, lang)).await {
+        Some(Ok(())) => html(StatusCode::OK, pages::reset_sent()),
+        Some(Err(SignIn::Slow)) => slow_down(),
+        Some(Err(_)) => expired_form(),
+        None => internal(),
+    }
+}
+
+/// `GET /reset/new?token=…`: the new password's form.
+async fn reset_new_page(State(svc): Svc, headers: HeaderMap, Query(q): Query<Pairs>) -> Response {
+    let token = field(&q, "token");
+    if !svc.link_valid(&token, Purpose::Reset) {
+        return link_expired();
+    }
+    let csrf = form_csrf(&svc, &headers);
+    with_csrf(
+        &svc,
+        &csrf,
+        html(
+            StatusCode::OK,
+            pages::reset_new(svc.issuer(), &token, &csrf, None),
+        ),
+    )
+}
+
+/// `POST /reset/new`.
+async fn reset_new(
+    State(svc): Svc,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<Pairs>,
+) -> Response {
+    let fv = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    if !csrf_ok(&svc, &headers, form_cookie_name(&svc), fv("csrf")) {
+        return expired_form();
+    }
+    if !svc.windows.allow(
+        &format!("reset-new:{}", client_ip(&svc, peer, &headers)),
+        &[(svc.config().rate_limit.signin_per_minute, 60)],
+        svc.now(),
+    ) {
+        return slow_down();
+    }
+    let (token, password) = (field(&form, "token"), field(&form, "password"));
+    let s = svc.clone();
+    let t = token.clone();
+    match blocking(move || s.reset_finish(&t, &password)).await {
+        Some(ResetDone::Done) => html(
+            StatusCode::OK,
+            pages::message(
+                "Your password is changed",
+                "Every app and browser was signed out. Sign in again with your new password.",
+            ),
+        ),
+        Some(ResetDone::Weak(e)) => {
+            let csrf = form_csrf(&svc, &headers);
+            with_csrf(
+                &svc,
+                &csrf,
+                html(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    pages::reset_new(svc.issuer(), &token, &csrf, Some(&e)),
+                ),
+            )
+        }
+        Some(ResetDone::Invalid) => link_expired(),
+        None => internal(),
+    }
+}
+
+/// `POST /account/password` (bearer): add an e-mail sign-in to the
+/// account – a link goes to the address (202 in every case).
+async fn add_password(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -> Response {
+    let a = owned_auth(&headers);
+    let lang = lang(&headers);
+    let s = svc.clone();
+    let r = match blocking(move || s.add_password(a.as_deref(), &form, lang)).await {
+        Some(Ok(())) => no_store(
+            (
+                StatusCode::ACCEPTED,
+                axum::Json(serde_json::json!({ "status": "a link was sent to the address" })),
+            )
+                .into_response(),
+        ),
+        Some(Err(e)) => json_error(e),
+        None => json_error((500, ErrorResponse::new("server_error", "internal error"))),
+    };
+    cors(&svc, &headers, r)
 }
 
 fn auth_header(headers: &HeaderMap) -> Option<&str> {

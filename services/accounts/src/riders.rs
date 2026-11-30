@@ -28,6 +28,9 @@ pub trait RiderStore: Send + Sync {
     /// the same key refuses it.
     fn put_rider(&self, account: &str, key: &str, doc: &RiderDoc) -> Result<(), PutFail>;
     fn delete_rider(&self, account: &str) -> Result<(), String>;
+    /// The account whose rider has this name key (a sign-up's check, 9.2
+    /// H5).
+    fn name_holder(&self, key: &str) -> Result<Option<String>, String>;
 }
 
 /// The riders in memory (development, tests).
@@ -59,6 +62,16 @@ impl RiderStore for MemRiders {
             .unwrap_or_else(|e| e.into_inner())
             .remove(account);
         Ok(())
+    }
+
+    fn name_holder(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(_, (k, _))| k == key)
+            .map(|(a, _)| a.clone()))
     }
 }
 

@@ -1324,6 +1324,29 @@ class AccountsTests(Tmp):
         off = ds.caddyfile(self.deploy(acme_challenge="dns-netcup", public_https_port=44433))
         self.assertEqual(text.replace("\n".join(ds.accounts_route(d)) + "\n", "", 1), off)
 
+    def test_accounts_mail_follows_the_machines_mail(self):
+        """Spec 9.2 H4: with the machine's mail set up the service sends to
+        the local Postfix as mail_from (and offers e-mail accounts, H5);
+        with mail = "off" there is no [mail]."""
+        import tomllib
+        f = lambda out, p: (out / "files" / p.lstrip("/")).read_text()  # noqa: E731
+        d, out, _ = self.kit(public_https_port=44433, **RELAY)
+        cfg = tomllib.loads(f(out, "/etc/ocw/accounts.toml"))
+        self.assertEqual(cfg["mail"]["smtp"], "127.0.0.1:25")
+        self.assertEqual(cfg["mail"]["transport"], "smtp")
+        self.assertEqual(cfg["mail"]["from"], "Open Cycling World <noreply@example.test>")
+        self.assertEqual((cfg["mail"]["per_address_hour"], cfg["mail"]["per_address_day"]), (3, 10))
+        self.assertEqual(cfg["rate_limit"]["signup_per_hour"], 5)
+        self.assertNotIn("password", cfg["mail"])
+        d2 = self.deploy(accounts="on", public_https_port=44433, mail="send", mail_domain="mail.example.test")
+        out2 = self.tmp / "ak2"
+        ds.render_accounts(d2, out2)
+        cfg2 = tomllib.loads(f(out2, "/etc/ocw/accounts.toml"))
+        self.assertEqual(cfg2["mail"]["from"], "Open Cycling World <noreply@mail.example.test>")
+        d3, out3, _ = self.kit(public_https_port=44433)
+        self.assertEqual(d3.mail, "off")
+        self.assertNotIn("mail", tomllib.loads(f(out3, "/etc/ocw/accounts.toml")))
+
     def test_render_accounts_kit(self):
         d, out, paths = self.kit(public_https_port=44433)
         self.assertEqual(paths["/etc/ocw/accounts.toml"], ["0640", "root", "ocw-accounts"])

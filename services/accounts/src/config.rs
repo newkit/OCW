@@ -46,6 +46,91 @@ pub struct Config {
     /// Who may credit hearts (spec 14 Phase 4, 4O Q19).
     #[serde(default)]
     pub hearts: HeartsConfig,
+    /// The outgoing mail (spec 9.2 H4). With it, e-mail accounts (H5) are
+    /// offered; without it (`None`), only Google and Strava.
+    #[serde(default)]
+    pub mail: Option<MailConfig>,
+    /// The passwords of the e-mail accounts (H5).
+    #[serde(default)]
+    pub password: PasswordConfig,
+}
+
+/// How the service sends its mails (spec 9.2 H4): to the machine's own
+/// Postfix on the loopback interface (no login, no TLS: nothing but the
+/// machine reaches it), which signs or relays them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MailConfig {
+    /// `smtp` (the server) or `dir` (development: each mail as a file in
+    /// `dir`, nothing sent).
+    pub transport: MailTransport,
+    /// The SMTP server, `host:port` (plain SMTP; loopback only).
+    pub smtp: String,
+    /// `transport = "dir"`: where the mails are written.
+    pub dir: Option<PathBuf>,
+    /// The sender (header From; the deploy kit renders the machine's
+    /// `mail_from`): `Open Cycling World <noreply@example.org>`.
+    pub from: String,
+    /// Mails to one address at most per hour and per day (more are
+    /// dropped silently: no answer reveals it).
+    pub per_address_hour: u32,
+    pub per_address_day: u32,
+    /// A mail not delivered within this many hours is given up.
+    pub retry_hours: i64,
+    /// Seconds between the mailer's looks at the outbox (it also wakes
+    /// at once when a mail is written); 0: no mailer task (tests).
+    pub poll_s: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MailTransport {
+    #[default]
+    Smtp,
+    Dir,
+}
+
+impl Default for MailConfig {
+    fn default() -> Self {
+        Self {
+            transport: MailTransport::Smtp,
+            smtp: "127.0.0.1:25".into(),
+            dir: None,
+            from: "Open Cycling World <noreply@example.org>".into(),
+            per_address_hour: 3,
+            per_address_day: 10,
+            retry_hours: 24,
+            poll_s: 5,
+        }
+    }
+}
+
+/// Argon2id's parameters for the e-mail accounts' passwords (spec 9.2
+/// H5; RFC 9106's second recommendation is m = 64 MiB, t = 3, p = 4 –
+/// one lane here: the server's cores serve the requests).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PasswordConfig {
+    /// Memory per hashing, KiB.
+    pub memory_kib: u32,
+    /// Passes.
+    pub iterations: u32,
+    /// Lanes.
+    pub parallelism: u32,
+    /// Hashings at once (the others wait): memory_kib × this is the most
+    /// memory passwords take.
+    pub max_parallel: usize,
+}
+
+impl Default for PasswordConfig {
+    fn default() -> Self {
+        Self {
+            memory_kib: 65_536,
+            iterations: 3,
+            parallelism: 1,
+            max_parallel: 4,
+        }
+    }
 }
 
 /// The trust of ride credits (Q19 (a)): game servers whose signing key
@@ -314,6 +399,11 @@ pub struct RateLimit {
     /// Trust `X-Forwarded-For` from this proxy address (the TLS reverse
     /// proxy in front); otherwise the peer address counts.
     pub trusted_proxy: Option<String>,
+    /// E-mail accounts (spec 9.2 H5), per client address: sign-ups per
+    /// hour, sign-ins with a password per minute, reset requests per hour.
+    pub signup_per_hour: u32,
+    pub signin_per_minute: u32,
+    pub reset_per_hour: u32,
 }
 
 impl Default for RateLimit {
@@ -321,6 +411,9 @@ impl Default for RateLimit {
         Self {
             per_minute: 30,
             trusted_proxy: None,
+            signup_per_hour: 5,
+            signin_per_minute: 10,
+            reset_per_hour: 5,
         }
     }
 }
@@ -412,6 +505,8 @@ impl Config {
             strava: None,
             rate_limit: RateLimit::default(),
             hearts: HeartsConfig::default(),
+            mail: None,
+            password: PasswordConfig::default(),
         }
     }
 
@@ -427,6 +522,17 @@ impl Config {
         }
         if self.storage.kind == StorageKind::File && self.storage.path.is_none() {
             return Err("storage.kind = \"file\" needs storage.path".into());
+        }
+        if let Some(m) = &self.mail {
+            if m.transport == MailTransport::Dir && m.dir.is_none() {
+                return Err("mail.transport = \"dir\" needs mail.dir".into());
+            }
+            if m.from.parse::<lettre::message::Mailbox>().is_err() {
+                return Err("mail.from is not a sender address (Name <address>)".into());
+            }
+            if m.transport == MailTransport::Smtp && crate::mail::smtp_addr(&m.smtp).is_none() {
+                return Err("mail.smtp must be host:port".into());
+            }
         }
         for c in self.clients() {
             for u in &c.redirect_uris {
@@ -533,7 +639,9 @@ mod tests {
             }
         }
         let mut lacking = Vec::new();
-        let sections: [(&str, &[&str]); 9] = [
+        let sections: [(&str, &[&str]); 11] = [
+            ("mail", fields::<MailConfig>()),
+            ("password", fields::<PasswordConfig>()),
             ("", fields::<Config>()),
             ("tokens", fields::<Lifetimes>()),
             ("keys", fields::<KeyConfig>()),
@@ -563,6 +671,27 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("accounts.example.toml");
         let cfg = Config::load(&path).unwrap();
         assert!(cfg.google.is_some() && cfg.strava.is_some());
+        // The mail and password sections are examples with the defaults.
+        let mail = cfg.mail.clone().expect("[mail] in the example");
+        let d = MailConfig::default();
+        assert_eq!(
+            (
+                mail.smtp.as_str(),
+                mail.per_address_hour,
+                mail.per_address_day,
+                mail.retry_hours
+            ),
+            (
+                d.smtp.as_str(),
+                d.per_address_hour,
+                d.per_address_day,
+                d.retry_hours
+            )
+        );
+        assert_eq!(
+            cfg.password.memory_kib,
+            PasswordConfig::default().memory_kib
+        );
         assert_eq!(cfg.clients().len(), 3);
         // Secrets never in debug output.
         let d = format!("{cfg:?}");
@@ -584,6 +713,22 @@ mod tests {
         c.storage.kind = StorageKind::File;
         assert!(c.validate().is_err());
         assert_eq!(Lifetimes::default().access_s, 600);
+        // The mail settings (9.2 H4).
+        let mut c = Config::dev("http://127.0.0.1:8480");
+        c.mail = Some(MailConfig::default());
+        assert!(c.validate().is_ok());
+        c.mail.as_mut().unwrap().from = "not an address".into();
+        assert!(c.validate().is_err());
+        c.mail = Some(MailConfig {
+            smtp: "nowhere".into(),
+            ..MailConfig::default()
+        });
+        assert!(c.validate().is_err());
+        c.mail = Some(MailConfig {
+            transport: MailTransport::Dir,
+            ..MailConfig::default()
+        });
+        assert!(c.validate().is_err(), "dir without mail.dir");
     }
 
     /// The deploy server's provider config (spec 9.2 H2): the secret by

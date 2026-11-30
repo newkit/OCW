@@ -10,21 +10,30 @@ pub const GRANT_DEVICE_CODE: &str = "urn:ietf:params:oauth:grant-type:device_cod
 /// What the apps ask for: an ID token, the profile, a refresh token.
 pub const APP_SCOPE: &str = "openid profile offline_access";
 
-/// The providers one can sign in with (spec §9.1).
+/// The ways one can sign in (spec §9.1, 9.2 H5): Google and Strava
+/// brokered by the backend, and an e-mail address with a password that the
+/// backend keeps itself (`password`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Google,
     Strava,
+    /// An e-mail address and a password (9.2 H5): `/authorize?provider=
+    /// password` shows the backend's own sign-in form.
+    Password,
 }
 
 impl Provider {
+    /// The external providers the backend brokers (a redirect to them).
     pub const ALL: [Provider; 2] = [Provider::Google, Provider::Strava];
+    /// Every way to sign in, the e-mail accounts included.
+    pub const EVERY: [Provider; 3] = [Provider::Google, Provider::Strava, Provider::Password];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Google => "google",
             Self::Strava => "strava",
+            Self::Password => "password",
         }
     }
 
@@ -32,11 +41,12 @@ impl Provider {
         match self {
             Self::Google => "Google",
             Self::Strava => "Strava",
+            Self::Password => "E-mail",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.id() == s)
+        Self::EVERY.into_iter().find(|p| p.id() == s)
     }
 }
 
@@ -241,9 +251,9 @@ mod tests {
         let d = Discovery::for_issuer("https://id.example", vec![Provider::Google]);
         let json = serde_json::to_string(&d).unwrap().replace(
             r#""ocw_providers":["google"]"#,
-            r#""ocw_providers":["google","password","x"]"#,
+            r#""ocw_providers":["google","passkey","x"]"#,
         );
-        assert!(json.contains("password"));
+        assert!(json.contains("passkey"));
         assert_eq!(
             serde_json::from_str::<Discovery>(&json)
                 .unwrap()
@@ -262,6 +272,13 @@ mod tests {
         assert_eq!(serde_json::from_str::<Discovery>(&json).unwrap(), d);
         assert_eq!(Provider::parse("strava"), Some(Provider::Strava));
         assert_eq!(Provider::parse("facebook"), None);
+        // E-mail accounts (9.2 H5): parsed, not one of the brokered ones.
+        assert_eq!(Provider::parse("password"), Some(Provider::Password));
+        assert!(!Provider::ALL.contains(&Provider::Password));
+        assert_eq!(
+            serde_json::to_string(&Provider::Password).unwrap(),
+            r#""password""#
+        );
     }
 
     #[test]
