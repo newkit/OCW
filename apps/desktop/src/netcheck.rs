@@ -211,12 +211,11 @@ fn web_check(url: &str, hashes: &[String], timeout: Duration) -> String {
     line(&what, start.elapsed(), &verdict)
 }
 
-/// The voice server's signalling (`wss://HOST` → `https://HOST/`).
+/// The voice server's signalling (`wss://HOST` → `https://HOST/rtc/validate`,
+/// [`public::voice_probe_url`]).
 fn voice_check(voice: &str, checker: &Checker) -> String {
     let start = Instant::now();
-    let url = voice
-        .replacen("wss://", "https://", 1)
-        .replacen("ws://", "http://", 1);
+    let url = public::voice_probe_url(voice);
     let what = format!("voice signalling ({voice}, LiveKit)");
     let verdict = match (checker.answers)(&url, checker.timeout) {
         Ok(s) => format!(
@@ -561,7 +560,7 @@ mod tests {
         Checker {
             fetch: Box::new(move |_, _| Ok(info.clone())),
             answers: Box::new(|url, _| {
-                if url.starts_with("https://voice.example.org") {
+                if url == "https://voice.example.org/rtc/validate" {
                     Ok(401)
                 } else {
                     Err("no route".into())

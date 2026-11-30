@@ -167,9 +167,7 @@ mod web {
     async fn voice_check(voice: String) {
         use wasm_bindgen::JsCast;
         use wasm_bindgen_futures::JsFuture;
-        let url = voice
-            .replacen("wss://", "https://", 1)
-            .replacen("ws://", "http://", 1);
+        let url = ocw_client::public::voice_probe_url(&voice);
         let t = now_ms();
         let name = format!("voice signalling ({voice}, LiveKit)");
         let Some(w) = web_sys::window() else { return };

@@ -411,7 +411,7 @@ server at <code>ocw.newk.it</code> (a server run by the project). Everyone on it
 ride with, your rider and where you ride; the server gets your power, cadence and steering to run the
 ride; its log notes when a rider joins and leaves, with the name and IP address. While you ride
 there, the name you ride with is also shown to anyone on the server's public status page
-(<a href="https://ocw.newk.it:44433/">ocw.newk.it</a>), with how long and how far you have ridden this
+(<a href="https://ocw.newk.it:44433/status">ocw.newk.it/status</a>), with how long and how far you have ridden this
 time – never your IP address or where you ride. Your voice is off when a ride starts; when you turn it on (M), it
 goes through the voice server to the riders who hear you, and is not recorded.</li>
 <li><b>Your settings</b> (graphics, audio, controls, the trainer's mode, remembered Bluetooth devices) are kept
