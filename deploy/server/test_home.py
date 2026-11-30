@@ -37,6 +37,8 @@ hb = ds._home_build()
 
 FAKE_JPG = b"\xff\xd8\xff\xe0" + b"made-up picture " * 40 + b"\xff\xd9"
 
+MAIL = "ada.rider@example.test"  # a made-up contact address: never as text on a page
+
 VALUES = {"name": "Example Cycling GmbH", "street": "Musterweg 1", "postcode_city": "12345 Beispielstadt",
           "country": "Germany"}
 
@@ -54,6 +56,20 @@ def media_toml(path: Path, uses=("hero", "world:tenerife", "world:liechtenstein"
                   'use = "%s"' % use]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return pics
+
+
+def fake_png(text: str, mode: str = "light") -> bytes:
+    """Stands in for ffmpeg in the tests: a small PNG whose pixels do not
+    hold the text (382 x 48, like a rendered address)."""
+    return hb.png_rgb(382, 48, bytes.fromhex(hb.CONTACT_COLOURS[mode][1]) * (382 * 48))
+
+
+def has_drawtext() -> bool:
+    try:
+        hb._ffmpeg()
+        return True
+    except hb.ContactImageError:
+        return False
 
 
 class Tmp(unittest.TestCase):
@@ -258,20 +274,116 @@ class BuildTests(Tmp):
         self.assertNotIn("imprint.html", sums)
         self.assertEqual(hb.check(out), [])
 
+    def test_legal_preview_shows_the_contact_image(self):
+        old = hb.render_contact_png
+        hb.render_contact_png = fake_png
+        self.addCleanup(setattr, hb, "render_contact_png", old)
+        legal = self.tmp / "home.toml"
+        legal.write_text('[imprint]\nname = "Example Cycling GmbH"\nemail = "%s"\nphone = "none"\n' % MAIL)
+        out, _ = self.build(legal=legal)
+        self.assertEqual(hb.check(out), [])
+        for f in out.rglob("*"):
+            if f.is_file():
+                self.assertNotIn(MAIL.encode(), f.read_bytes(), f.name)
+                self.assertNotIn(b"ada.rider", f.read_bytes(), f.name)
+        self.assertIn('<img src="/imprint-contact.png?v=', (out / "imprint.html").read_text())
+        self.assertNotIn("Telefon", (out / "imprint.html").read_text())
+
 
 class LegalTests(unittest.TestCase):
     def test_fill_escapes_and_names_what_is_missing(self):
-        v = dict(VALUES, managing_directors="Ada <Rider>", email="hello@example.test")
+        v = dict(VALUES, managing_directors="Ada <Rider>")
         text, missing = ocw_site.fill_legal("{{name}} {{managing_directors}} {{country_de}} {{email}} "
                                             "{{register_number}} {{vat_id}} {{unknown}}", v)
         self.assertIn("Example Cycling GmbH Ada &lt;Rider&gt; Deutschland", text)
-        self.assertIn('<a href="mailto:hello@example.test">hello@example.test</a>', text)
         self.assertIn("[to be filled in by Example Cycling GmbH: commercial register number (HRB …)]", text)
         self.assertIn("{{unknown}}", text)  # not ours: left as it is
-        self.assertEqual(missing, ["register_number", "vat_id"])
+        self.assertEqual(missing, ["register_number", "vat_id", "email"])
+
+    def legal_site(self, values: dict, images: bool = True) -> dict:
+        """The three legal pages filled in a scratch www/home → {name: html}."""
+        site = Path(tempfile.mkdtemp(prefix="ocw-home-mail-"))
+        self.addCleanup(shutil.rmtree, site, True)
+        for name in hb.LEGAL:
+            (site / ("%s.tmpl.html" % name)).write_text(hb.legal_html(name, "0.2.8"))
+        if images:
+            for mode, n in ocw_site.CONTACT_IMAGES.items():
+                (site / n).write_bytes(fake_png(MAIL, mode))
+        self.missing = ocw_site.home_legal_dir(site, values)
+        self.site = site
+        return {n: (site / ("%s.html" % n)).read_text() for n in hb.LEGAL}
+
+    def test_the_contact_email_is_only_an_image(self):
+        pages = self.legal_site(dict(VALUES, email=MAIL))
+        self.assertNotIn("email", self.missing)
+        for name, text in pages.items():
+            self.assertNotIn(MAIL, text, name)
+            self.assertNotIn("ada.rider", text, name)
+            self.assertNotIn("mailto:", text, name)
+            self.assertRegex(text, r'<picture class="mail"><source srcset="/imprint-contact-dark\.png\?v=[0-9a-f]{12}" '
+                                   r'media="\(prefers-color-scheme: dark\)"><img src="/imprint-contact\.png\?v=[0-9a-f]{12}" '
+                                   r'alt="[^"@]+" width="191" height="24"></picture>')
+        self.assertIn('alt="E-Mail-Adresse (als Bild)"', pages["imprint"])
+        self.assertIn('alt="e-mail address (as an image)"', pages["imprint"])
+        self.assertNotIn('alt="e-mail address (as an image)"', pages["datenschutz"])
+        self.assertNotIn('alt="E-Mail-Adresse (als Bild)"', pages["privacy"])
+        # The file names never carry the address; the page check finds them.
+        self.assertEqual(sorted(p.name for p in self.site.glob("*.png")),
+                         ["imprint-contact-dark.png", "imprint-contact.png"])
+        self.assertEqual([p for p in hb.check(self.site) if "contact" in p], [])
+
+    def test_without_its_image_the_email_is_still_not_text(self):
+        pages = self.legal_site(dict(VALUES, email=MAIL), images=False)
+        self.assertIn("email", self.missing)
+        for name, text in pages.items():
+            self.assertNotIn(MAIL, text, name)
+            self.assertNotIn("mailto:", text, name)
+            self.assertIn("image is missing", text, name)
+
+    def test_phone_none_leaves_the_line_out(self):
+        pages = self.legal_site(dict(VALUES, email=MAIL, phone="none"))
+        self.assertNotIn("phone", self.missing)
+        self.assertNotIn("Telefon", pages["imprint"])
+        self.assertNotIn("Telephone", pages["imprint"])
+        self.assertNotIn("{{", pages["imprint"])
+        self.assertIn('<img src="/imprint-contact.png', pages["imprint"].split("Kontakt")[1].split("</p>")[0])
+        pages = self.legal_site(dict(VALUES, email=MAIL, phone="+49 000 0000"))
+        self.assertIn("Telefon: +49 000 0000</p>", pages["imprint"])
+        self.assertIn("Telephone: +49 000 0000</p>", pages["imprint"])
+        pages = self.legal_site(dict(VALUES, email=MAIL))
+        self.assertIn("phone", self.missing)
+        self.assertIn("telephone number (or: none", pages["imprint"])
+
+    @unittest.skipUnless(has_drawtext(), "ffmpeg with drawtext and DejaVu Sans not here")
+    def test_render_the_contact_image(self):
+        light, dark = hb.render_contact_png(MAIL, "light"), hb.render_contact_png(MAIL, "dark")
+        self.assertEqual(light, hb.render_contact_png(MAIL, "light"))  # the same every time
+        for data in (light, dark):
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+            w, h = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+            self.assertEqual(h, 48)
+            self.assertEqual(w % 2, 0)
+            self.assertTrue(200 < w < 600, w)  # cropped to the text
+            self.assertNotIn(b"ada", data)
+            for chunk in (b"tEXt", b"iTXt", b"zTXt", b"eXIf"):
+                self.assertNotIn(chunk, data)
+        self.assertNotEqual(light, dark)
+
+    def test_no_drawtext_is_refused_never_text(self):
+        old = hb.shutil.which
+        hb.shutil.which = lambda name: None
+        self.addCleanup(setattr, hb.shutil, "which", old)
+        env = os.environ.pop("OCW_FFMPEG", None)
+        self.addCleanup(lambda: env is not None and os.environ.__setitem__("OCW_FFMPEG", env))
+        with self.assertRaisesRegex(hb.ContactImageError, "only as an image"):
+            hb.render_contact_png(MAIL)
+        os.environ["OCW_FFMPEG"] = "/nonexistent/ffmpeg"
+        self.addCleanup(os.environ.pop, "OCW_FFMPEG", None)
+        with self.assertRaisesRegex(hb.ContactImageError, "only as an image"):
+            hb.render_contact_png(MAIL)
 
     def test_every_template_key_is_known(self):
-        known = {k for k, _ in ocw_site.HOME_KEYS} | {"country_de"}
+        known = {k for k, _ in ocw_site.HOME_KEYS} | {"country_de", "email_de"}
         for name in hb.LEGAL:
             src = (HERE / "home" / ("%s.html.in" % name)).read_text()
             self.assertTrue(set(re.findall(r"\{\{([a-z_]+)\}\}", src)) <= known, name)
@@ -399,6 +511,53 @@ class SyncTests(Tmp):
         self.assertEqual(self.quiet(ds.cmd_home_sync, self.d, a), 1)
         self.assertIn("not sent", self.out)
         self.assertFalse((self.root / "www/home").exists())
+
+    def test_imprint_email_as_image_then_resync(self):
+        old = hb.render_contact_png
+        hb.render_contact_png = fake_png
+        self.addCleanup(setattr, hb, "render_contact_png", old)
+        home = self.root / "www/home"
+        self.assertEqual(self.quiet(ds.cmd_home_sync, self.d, argparse.Namespace(version="0.2.8", dry_run=False)),
+                         0, self.out)
+        a = argparse.Namespace(set=["email=" + MAIL, "phone=none"], from_file=None)
+        self.assertEqual(self.quiet(ds.cmd_home_imprint, self.d, a), 0, self.out)
+        self.assertNotIn(MAIL, self.out)
+        self.assertNotIn("phone", self.out.split("missing:")[-1])
+        self.assertNotIn("email", self.out.split("missing:")[-1])
+        self.assertNotIn(MAIL, self.log.read_text())  # never on a command line
+        for n in ocw_site.CONTACT_IMAGES.values():
+            self.assertTrue((home / n).is_file(), n)
+        self.assertIn(MAIL, (self.root / ocw_site.HOME_CONFIG).read_text())  # only in the server's config
+
+        def no_address():
+            for f in home.rglob("*"):
+                if f.is_file():
+                    self.assertNotIn(MAIL.encode(), f.read_bytes(), f.name)
+        no_address()
+        self.assertIn('<img src="/imprint-contact.png?v=', (home / "imprint.html").read_text())
+        # home-sync keeps the images (not in git) and the pages show them again.
+        self.assertEqual(self.quiet(ds.cmd_home_sync, self.d, argparse.Namespace(version="0.2.9", dry_run=False)),
+                         0, self.out)
+        for n in ocw_site.CONTACT_IMAGES.values():
+            self.assertTrue((home / n).is_file(), n)
+        self.assertIn('<img src="/imprint-contact.png?v=', (home / "privacy.html").read_text())
+        no_address()
+        # Removing the e-mail removes its images.
+        a = argparse.Namespace(set=["email="], from_file=None)
+        self.assertEqual(self.quiet(ds.cmd_home_imprint, self.d, a), 0, self.out)
+        self.assertFalse((home / "imprint-contact.png").exists())
+
+    def test_imprint_email_refused_without_drawtext(self):
+        def broken(text, mode="light"):
+            raise hb.ContactImageError("ffmpeg is not installed here: the contact e-mail is shown only as an image")
+        old = hb.render_contact_png
+        hb.render_contact_png = broken
+        self.addCleanup(setattr, hb, "render_contact_png", old)
+        a = argparse.Namespace(set=["email=" + MAIL], from_file=None)
+        self.assertEqual(self.quiet(ds.cmd_home_imprint, self.d, a), 2)
+        self.assertIn("only as an image", self.out)
+        self.assertNotIn(MAIL, self.out)
+        self.assertFalse((self.root / ocw_site.HOME_CONFIG).exists())  # nothing set
 
     def test_unknown_imprint_key(self):
         a = argparse.Namespace(set=["password=x"], from_file=None)

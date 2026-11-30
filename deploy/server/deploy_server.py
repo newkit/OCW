@@ -67,7 +67,10 @@ tested on the deploy server – binaries come from a build machine.
                                   the operator's details for the imprint and
                                   privacy pages into the server's
                                   config/home.toml (values never printed);
-                                  prints the keys still missing
+                                  email is rendered here as an image (ffmpeg
+                                  drawtext; refused without it), never text;
+                                  phone=none leaves its line out; prints the
+                                  keys still missing
   outgoing mail (machines.toml mail = "relay" | "send"; spec 9.2 H4)
     mail-setup MACHINE [--dry-run] [--yes]
                                   a send-only Postfix (loopback only): through
@@ -2323,7 +2326,10 @@ def home_sync(d: Deploy, version: str | None = None, dry: bool = False) -> bool:
         print("home: %d file(s) built" % n)
         dest = "%s/%s" % (d.data_root, HOME_DIR)
         ssh(d, "mkdir -p %s" % shlex.quote(dest))
-        keep = ["--filter=P /%s" % n for n in HOME_LEGAL + (".ocw-verified.json",)]
+        # Kept there: the filled-in legal pages and the contact e-mail's
+        # images (sent by home-imprint, never built from git).
+        keep = ["--filter=P /%s" % n for n in HOME_LEGAL + tuple(ocw_site.CONTACT_IMAGES.values())
+                + (".ocw-verified.json",)]
         rc = rsync(d, [str(out) + "/"], HOME_DIR, ["--delete"] + keep, dry=dry)
     if dry:
         return rc == 0
@@ -2369,9 +2375,28 @@ def cmd_home_imprint(d: Deploy, a) -> int:
     printed), then the legal pages filled in again; lists what is missing."""
     usable(d)
     pairs = home_pairs(a)
-    if pairs:
-        put_text(d, "kit/ocw_site.py", (KIT / "ocw_site.py").read_text(encoding="utf-8"))
-    rc = 0
+    with tempfile.TemporaryDirectory(prefix="ocw-contact-") as tmp:
+        # The contact e-mail only as an image (9.2 H1): rendered here first,
+        # so a missing ffmpeg / drawtext refuses before anything is set.
+        email = [v for k, v in pairs if k == "email"]
+        images = []
+        if email and email[-1].strip():
+            try:
+                _home_build().write_contact_images(email[-1], Path(tmp))
+            except Exception as e:  # ContactImageError, OSError
+                print("home-imprint: %s" % e, file=sys.stderr)
+                return 2
+            images = [str(Path(tmp) / n) for n in ocw_site.CONTACT_IMAGES.values()]
+        if pairs:
+            put_text(d, "kit/ocw_site.py", (KIT / "ocw_site.py").read_text(encoding="utf-8"))
+        rc = 0
+        if images:
+            ssh(d, "mkdir -p %s" % shlex.quote("%s/%s" % (d.data_root, HOME_DIR)))
+            rc |= rsync(d, images, HOME_DIR)
+            print("home: the contact e-mail's images sent (%s)" % ", ".join(ocw_site.CONTACT_IMAGES.values()))
+        elif email:
+            ssh(d, "rm -f %s" % " ".join(shlex.quote("%s/%s/%s" % (d.data_root, HOME_DIR, n))
+                                        for n in ocw_site.CONTACT_IMAGES.values()), check=False)
     for k, v in pairs:
         cmd = "python3 %s/kit/ocw_site.py home-set %s %s" % (shlex.quote(d.data_root), shlex.quote(d.data_root),
                                                             shlex.quote(k))

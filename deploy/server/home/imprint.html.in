@@ -14,8 +14,8 @@
 <p>Geschäftsführung: {{managing_directors}}</p>
 
 <h2>Kontakt</h2>
-<p>E-Mail: {{email}}<br>
-Telefon: {{phone}}</p>
+<p>E-Mail: {{email_de}}{{#phone}}<br>
+Telefon: {{phone}}{{/phone}}</p>
 
 <h2>Registereintrag</h2>
 <p>Eintragung im Handelsregister.<br>
@@ -48,8 +48,8 @@ Verbraucherschlichtungsstelle teilzunehmen.</p>
 <p>Managing director(s): {{managing_directors}}</p>
 
 <h2>Contact</h2>
-<p>E-mail: {{email}}<br>
-Telephone: {{phone}}</p>
+<p>E-mail: {{email}}{{#phone}}<br>
+Telephone: {{phone}}{{/phone}}</p>
 
 <h2>Commercial register</h2>
 <p>Register court: {{register_court}}<br>
