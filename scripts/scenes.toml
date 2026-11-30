@@ -655,12 +655,12 @@ shot = 4
 
 [[scene]]
 name = "freeride-junction-left-right"
-description = "Video: free ride in Vaduz taking the chosen exits at two junctions – left at the first, right at the second (bug of 2026-11-30: the choices had no effect; spec 2.2.1, 6.5)"
+description = "Video: free ride in Vaduz taking the chosen exits at the junctions – left into Postgass, then off the default at the next ones (bug of 2026-11-30: the choices had no effect; spec 2.2.1, 6.5)"
 world = true
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0", "--power", "260"]
-at = ["1=camera.orbit 0 30 16", "2.5=ride.turn left", "4=ride.junction", "6=ride.junction", "8=ride.junction", "10=ride.junction", "12=ride.junction", "14=ride.junction", "16=ride.junction", "18=ride.junction", "20=ride.junction", "22=ride.junction", "24=ride.junction"]
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0", "--power", "300"]
+at = ["1=camera.orbit 0 30 16", "2.5=ride.turn left", "14=ride.turn left", "16=ride.junction", "24=ride.junction", "28=ride.junction", "32=ride.junction", "36=ride.junction", "40=ride.junction", "44=ride.junction", "48=ride.junction"]
 warmup = 2
-video = 24
+video = 50
 
 # God mode (spec §14 Phase 13): the rider turns into the unicorn and flies.
 [[scene]]
