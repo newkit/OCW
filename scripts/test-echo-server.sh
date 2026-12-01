@@ -78,7 +78,7 @@ secret=$(tr '\0' '\n' <"/proc/$lk/environ" 2>/dev/null | sed -n 's/^LIVEKIT_KEYS
 # 2. The app, alone on the server: the echo test page's server test.
 (OCW_APP=target/debug/ocw-desktop OCW_TEST_OUTPUT=off .claude/skills/run-ocw/drive.sh shot "$out/echo-server.jpg" 55 -- \
    --server "127.0.0.1:$game" --server-cert "$fp" --route hills --name "Ines Rouleur" \
-   --settings-file "$work/settings.toml" --cmd "set voice.my_voice everybody" --cmd "voice.mute-mic off" \
+   --settings-file "$work/settings.toml" --cmd "set voice.my_voice everybody" --cmd "voice.mute-mic off" --cmd "voice.status" --at "15=voice.status" \
    --cmd "character --body b --hair bun --hair-colour #5D4037 --skin 5" \
    --at "3=voice.echo-test-fake speech" --at "3.5=menu echo-test" --at "5=voice.echo-test server" \
    --at "20=voice.echo-test state" --at "30=voice.echo-test state" --at "40=voice.echo-test state" \

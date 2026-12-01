@@ -4231,7 +4231,7 @@ trip** in ms – without a voice server or Echo bot the page says so and the
 local test still works. The microphone is open only while the page is
 (the browser asks for it then). Console: `voice.echo-test
 [open|record|server|stop|state]`; `voice.echo-test-fake tone|speech|loud|quiet|silence|off
-[--echo MS]` (Dev) feeds a made-up microphone and a simulated Echo bot for
+[--echo MS]` feeds a made-up microphone and a simulated Echo bot for
 tests. `make test-web-echo` (part of `make test-web`) checks it in Chromium
 with a fake microphone.
 

@@ -21,8 +21,8 @@
 //!   threshold, the devices, the Echo rider on the road.
 //!
 //! Closing the page closes the microphone. `voice.echo-test` drives it
-//! from the console (`record`, `server`, `stop`, `state`), and the Dev
-//! command `voice.echo-test-fake` feeds a made-up microphone (a tone,
+//! from the console (`record`, `server`, `stop`, `state`), and
+//! `voice.echo-test-fake` feeds a made-up microphone (a tone,
 //! speech-like bursts, clipping, too quiet, silence; `--echo MS` also a
 //! simulated Echo bot) for scenes and tests without a device.
 
@@ -211,7 +211,10 @@ impl Plugin for EchoTestPlugin {
             },
         ))
         .console_command(ConsoleCommand::new(
-            Permission::Dev,
+            // User: it changes nothing but the own page (and, in its server
+            // test, what the own microphone sends) – the end-to-end test
+            // runs it on a remote server.
+            Permission::User,
             Command::new("voice.echo-test-fake")
                 .about("A made-up microphone for the echo test page (scenes, tests): tone (-18 dBFS), speech, loud (clipping), quiet, silence or off; --echo MS also a simulated Echo bot")
                 .arg(

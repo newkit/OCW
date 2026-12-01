@@ -619,7 +619,7 @@ impl VoiceController {
                 .filter_map(|p| p.rider)
                 .chain(self.apart.iter().copied())
                 .collect();
-            let allowed: Vec<String> = match (self.heard_by(), &self.hearing) {
+            let mut allowed: Vec<String> = match (self.heard_by(), &self.hearing) {
                 (HeardBy::NoOne, _) | (_, None) => Vec::new(),
                 (heard_by, Some(h)) => h
                     .heard_by
@@ -633,6 +633,15 @@ impl VoiceController {
                     .map(|r| ocw_protocol::voice_identity(*r))
                     .collect(),
             };
+            // The echo test page's server test (spec 7.1.14): the Echo bot
+            // hears the own voice at any distance while My voice is on.
+            if self.echo.tap
+                && self.heard_by() != HeardBy::NoOne
+                && let Some(id) = self.echo_bot_identity()
+                && !allowed.contains(&id)
+            {
+                allowed.push(id);
+            }
             Some(allowed)
         };
         if want != self.subscribers {
@@ -1118,6 +1127,15 @@ impl VoiceController {
                     );
                 }
             }
+        }
+        // The echo test page's server test (spec 7.1.14): the Echo bot's
+        // voice is received and played in the middle at full volume,
+        // wherever its rider stands.
+        if self.echo.tap
+            && let Some(id) = self.echo_bot_identity()
+        {
+            let gain = riders::gain(1.0, volume, pct(&id));
+            want.insert(id, (gain, 0.0));
         }
         let gone: Vec<String> = self
             .placed
@@ -2145,6 +2163,24 @@ mod tests {
         c.update(1.0, &[]);
         assert_eq!(b.0.lock().unwrap().tap.as_deref(), Some("rider-3"));
         assert_eq!(c.echo_bot_identity().as_deref(), Some("rider-3"));
+        // Far away and not in the server's range: still received, at full
+        // volume in the middle, and it may hear the own voice.
+        c.set_hearing(hearing(&[2], &[2]));
+        c.update(1.1, &[peer(3, 250.0)]);
+        let sent = b.take_sent();
+        assert!(
+            sent.iter().any(
+                |s| matches!(s, BackendCommand::SetPlacement { identity, gain, pan }
+                if identity == "rider-3" && (*gain - 1.0).abs() < 1e-6 && *pan == 0.0)
+            ),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .any(|s| matches!(s, BackendCommand::SetSubscribers(Some(a))
+                if a.contains(&"rider-3".to_owned()))),
+            "{sent:?}"
+        );
         b.0.lock().unwrap().tapped = vec![0.25; 480];
         let (got, rate) = c.take_echo_tap();
         assert_eq!((got.len(), rate), (480, 48_000));

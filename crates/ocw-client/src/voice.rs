@@ -794,7 +794,9 @@ impl VoiceDriver {
         // Only where a voice server can bring the Echo bot: on a solo ride
         // the page's local test is the test (no Echo rider on the road).
         let server_test = self.echo_page_server && client.is_some_and(ClientCore::voice_offered);
-        if server_test && !c.echo_on() {
+        // The Echo rider is only asked for when none is on the road: the
+        // server's (`--echo-bot`) is the one its Echo bot joins as.
+        if server_test && !c.echo_on() && c.echo_rider().is_none() {
             c.set_echo(true);
             self.echo_page_turned_on = true;
         } else if !server_test && self.echo_page_turned_on {
