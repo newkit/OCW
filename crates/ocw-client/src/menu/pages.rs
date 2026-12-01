@@ -178,6 +178,9 @@ pub enum Page {
     /// Display → Accessibility (M9): HUD size, status colours, contrast,
     /// reduced motion, camera shake.
     Accessibility,
+    /// Display → Camera (spec 3.2.6 C4): the perspective, the right
+    /// stick, the spring back, the stick's speed, invert Y.
+    Camera,
     /// Display → HUD (spec §3.2 *Navigation map*): the HUD, the
     /// navigation map and its zoom, the GPS line.
     Hud,
@@ -349,6 +352,7 @@ impl Page {
                 .map_or("Keys", |g| g.label()),
             Self::BindReset => "Reset the input mapping?",
             Self::Accessibility => "Accessibility",
+            Self::Camera => "Camera",
             Self::Hud => "HUD",
             Self::History => "Training history",
             Self::HistoryRides => "Rides",
@@ -541,7 +545,7 @@ impl Page {
             Self::Voice => Some(Self::Audio),
             Self::RidingAids | Self::UnicornControls | Self::Bindings => Some(Self::Controls),
             Self::BindGroup(_) | Self::BindReset => Some(Self::Bindings),
-            Self::Graphics | Self::Accessibility | Self::Hud => Some(Self::Display),
+            Self::Graphics | Self::Accessibility | Self::Hud | Self::Camera => Some(Self::Display),
             Self::Vr => Some(Self::Hud),
             Self::ViewDistance | Self::WorldDetail | Self::Photographer => Some(Self::Graphics),
             Self::TrustedKey(_) => Some(Self::TrustedKeys),
@@ -715,6 +719,9 @@ impl Page {
             ],
             Self::Accessibility => &[
                 "Status colours always come with an icon and a word. Reduced motion: no camera shake, no flashing warnings.",
+            ],
+            Self::Camera => &[
+                "Right stick: turn the camera around you, LB + stick: zoom, R3: reset (mouse: drag, wheel, middle click; keys: Shift + arrows, + / -, C).",
             ],
             Self::History => &[
                 "Your rides (this rider profile), the totals by week and month and your personal bests. Kept on this device.",
@@ -1118,6 +1125,24 @@ fn photographer_summary(settings: &Settings) -> String {
     } else {
         format!("{own}, others hidden")
     }
+}
+
+/// The Camera row's value (spec 3.2.6 C4): "chase, spring".
+fn camera_summary(settings: &Settings) -> String {
+    let get = |k: &str, d: &str| {
+        settings
+            .get(k)
+            .map_or_else(|_| d.to_string(), |v| v.to_string())
+    };
+    let mut s = format!(
+        "{}, {}",
+        get("display.camera", "chase"),
+        get("controls.camera_return", "spring")
+    );
+    if get("controls.camera_stick", "orbit") == "off" {
+        s.push_str(", stick off");
+    }
+    s
 }
 
 /// The Accessibility row's value: what is on ("125 %, colour-safe").
@@ -1541,6 +1566,13 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             setting_row(settings, "vr.computer_size", "Bike computer size"),
             setting_row(settings, "vr.computer_tilt", "Bike computer tilt"),
         ],
+        Page::Camera => vec![
+            setting_row(settings, "display.camera", "Perspective"),
+            setting_row(settings, "controls.camera_stick", "Right stick"),
+            setting_row(settings, "controls.camera_return", "Return"),
+            setting_row(settings, "controls.camera_sensitivity", "Stick speed (%)"),
+            setting_row(settings, "controls.invert_y", "Invert Y"),
+        ],
         Page::Accessibility => vec![
             setting_row(settings, "display.ui_scale", "HUD size (%)"),
             setting_row(settings, "display.palette", "Status colours"),
@@ -1654,7 +1686,9 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             // rule: six rows).
             open_row("HUD", Some(hud_summary(settings)), Page::Hud),
             setting_row(settings, "display.units", "Units"),
-            setting_row(settings, "display.camera", "Camera"),
+            // Its own page (spec 3.2.6 C4: the right stick's settings; the
+            // ten-foot rule: six rows).
+            open_row("Camera", Some(camera_summary(settings)), Page::Camera),
             // Traffic moved to World → Traffic (spec 3.4.2 Q1).
             // M9 (the FPS counter moved to Graphics: six rows).
             open_row(
@@ -2044,10 +2078,38 @@ mod tests {
                 .as_deref(),
             Some("on, no map")
         );
+        // Display → Camera (spec 3.2.6 C4): a page of its own.
         let cam = row(&display, "Camera");
-        assert_eq!(cam.value.as_deref(), Some("side"));
-        assert_eq!(cam.right.as_deref(), Some("set display.camera top"));
-        assert_eq!(cam.left.as_deref(), Some("set display.camera chase"));
+        assert_eq!(cam.value.as_deref(), Some("side, spring"));
+        assert_eq!(cam.confirm, Some(Activate::Open(Page::Camera)));
+        assert_eq!(Page::Camera.parent(), Some(Page::Display));
+        let page = rows(Page::Camera, &s, &Riders::default());
+        assert!(page.len() <= 6, "the ten-foot rule");
+        let persp = row(&page, "Perspective");
+        assert_eq!(persp.value.as_deref(), Some("side"));
+        assert_eq!(persp.right.as_deref(), Some("set display.camera top"));
+        assert_eq!(persp.left.as_deref(), Some("set display.camera chase"));
+        assert_eq!(row(&page, "Return").value.as_deref(), Some("spring"));
+        assert_eq!(
+            row(&page, "Return").right.as_deref(),
+            Some("set controls.camera_return stay")
+        );
+        assert_eq!(row(&page, "Right stick").value.as_deref(), Some("orbit"));
+        assert_eq!(row(&page, "Stick speed (%)").value.as_deref(), Some("100"));
+        assert_eq!(
+            row(&page, "Stick speed (%)").right.as_deref(),
+            Some("set controls.camera_sensitivity 110")
+        );
+        assert_eq!(row(&page, "Invert Y").value.as_deref(), Some("off"));
+        let (off, _) =
+            Settings::parse("[controls]\ncamera_return = \"stay\"\ncamera_stick = \"off\"\n")
+                .unwrap();
+        assert_eq!(
+            row(&rows(Page::Display, &off, &Riders::default()), "Camera")
+                .value
+                .as_deref(),
+            Some("chase, stay, stick off")
+        );
         assert_eq!(
             row(&display, "Units").confirm,
             cmd("set display.units imperial")

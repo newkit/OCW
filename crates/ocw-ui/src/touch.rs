@@ -64,6 +64,7 @@ impl Plugin for TouchSteerPlugin {
             .init_resource::<TouchPower>()
             .init_resource::<TouchBlocked>()
             .init_resource::<CameraOrbit>()
+            .init_resource::<ocw_render::camera::CameraInput>()
             .add_message::<HapticPulse>()
             .add_systems(Update, touch_steer.after(crate::RideViewSet));
     }
@@ -515,6 +516,16 @@ fn touch_steer(world: &mut World) {
             Vec2::new(frame.camera_drag.0, frame.camera_drag.1),
             frame.camera_zoom as f32,
         );
+        // Camera input: the spring back waits (spec 3.2.6).
+        if let Some(mut input) = world.get_resource_mut::<ocw_render::camera::CameraInput>() {
+            input.0.moved = true;
+        }
+    }
+    // A two-finger double tap resets the camera (spec 3.2.6 Q4).
+    if frame.camera_reset
+        && let Some(mut input) = world.get_resource_mut::<ocw_render::camera::CameraInput>()
+    {
+        input.0.reset = true;
     }
     // The hints follow the last input device.
     if let Some(p) = first_touch {

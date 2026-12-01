@@ -40,6 +40,7 @@ detail) row in the summary.
 
 import json
 import os
+import re
 import time
 
 KEYS = {
@@ -76,6 +77,7 @@ FAKE_PAD = """
                vibrationActuator: null, hapticActuators: []};
   window.ocwTestPad = {
     set(i, on) { buttons[i].pressed = on; buttons[i].value = on ? 1 : 0; pad.timestamp = performance.now(); },
+    axis(i, v) { pad.axes[i] = v; pad.timestamp = performance.now(); },
   };
   navigator.getGamepads = () => [pad, null, null, null];
   return true;
@@ -897,6 +899,34 @@ class UiTest:
                    (z0.get("auto"), z0.get("level"), z1.get("auto"), z1.get("level"), z2.get("level")))
         self.console("set display.map_zoom auto")
         self.pump(0.7)
+        # Spec 3.2.6 C6: the right stick (standard mapping: axes 2 / 3)
+        # turns the chase camera; a before / after screenshot pair. The
+        # orbit stays for the picture (Return: stay), then springs again.
+        self.console("set controls.camera_return stay")
+
+        def yaw():
+            self.console("camera.where")
+            st = self.wait_console(lambda s: any("camera orbit yaw" in l for l in s.get("log", [])[-3:]))
+            for l in reversed(st.get("log", [])):
+                m = re.search(r"camera orbit yaw (-?\d+)", l)
+                if m:
+                    return float(m.group(1))
+            return None
+
+        y0 = yaw()
+        self.shot("pad-camera-before")
+        cdp.eval("window.ocwTestPad.axis(2, 1)")
+        self.pump(1.0)
+        cdp.eval("window.ocwTestPad.axis(2, 0)")
+        self.pump(0.5)
+        y1 = yaw()
+        self.shot("pad-camera-after")
+        turned = None if y0 is None or y1 is None else abs((y1 - y0 + 180) % 360 - 180)
+        self.check("gamepad: the right stick turns the camera (spec 3.2.6)",
+                   turned is not None and turned > 30, (y0, y1, turned))
+        self.console("set controls.camera_return spring")
+        self.console("camera.orbit 0 22 7")
+        self.pump(0.6)
         st = self.devices_panel_state()
         self.check("page: the Devices panel is back (its buttons open the chooser) once the menu closes",
                    st.get("visible") and st.get("buttons", 0) == 3, st)

@@ -12,7 +12,7 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseSc
 use bevy::prelude::*;
 use ocw_render::RideView;
 use ocw_sim::god::{Bounds, Flight, FlightModel};
-use ocw_ui::god::input::{FlightKeys, LayoutKeys, PadFlight, flight_input, look_delta};
+use ocw_ui::god::input::{FlightKeys, LayoutKeys, PadFlight, flight_input, look_delta_feel};
 use ocw_ui::god::{flight_keys, pad_flight};
 
 /// The keys line of the studio's flight HUD.
@@ -165,7 +165,10 @@ fn fly(
     mut trigger_rest: Local<bevy::platform::collections::HashMap<Entity, [Option<f32>; 2]>>,
     (focus, layout, console, menu): InputParams,
     (ground, obstacles, trees, package): WorldParams,
-    mut state: ResMut<StudioFlight>,
+    (mut state, feel): (
+        ResMut<StudioFlight>,
+        Option<Res<ocw_render::camera::CameraFeel>>,
+    ),
     mut view: ResMut<RideView>,
 ) {
     let dt = time.delta_secs_f64();
@@ -190,7 +193,10 @@ fn fly(
         Some(m) if held && focus.over_view && !dialog => (m.delta.x, m.delta.y),
         _ => (0.0, 0.0),
     };
-    let look = look_delta(mouse, &pad_list, false, dt);
+    // The shared stick feel (spec 3.2.6 C5): dead zone, curve, the
+    // sensitivity and invert Y of the shared settings.
+    let feel = feel.map(|f| f.settings.feel).unwrap_or_default();
+    let look = look_delta_feel(mouse, &pad_list, &feel, dt);
     let wheel = match scroll.as_deref() {
         Some(s) if focus.over_view && !dialog => f64::from(match s.unit {
             MouseScrollUnit::Line => s.delta.y,

@@ -208,9 +208,39 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "controls.invert_y",
         kind: Kind::Bool,
         default: "off",
-        description: "Unicorn mode: moving the mouse up looks down (spec §14 Phase 13B)",
+        description: "Invert Y: moving the mouse or the right stick up looks down, for the ride's camera and the unicorn's look (spec §14 Phase 13B, 3.2.6 Q6)",
         scope: Scope::Live,
         apply: Apply::Command("god.invert {}"),
+    },
+    // The camera with the right stick (spec 3.2.6): read by
+    // `ocw_ui::controls` every frame.
+    SettingDef {
+        key: "controls.camera_stick",
+        kind: Kind::Choice(&["orbit", "off"]),
+        default: "orbit",
+        description: "The gamepad's right stick orbits the chase camera in a ride (LB + stick: zoom, R3: reset); off for a pad whose right stick drifts (the mouse, keys and touch still orbit) (spec 3.2.6)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: "controls.camera_return",
+        kind: Kind::Choice(&["spring", "stay"]),
+        default: "spring",
+        description: "spring: the chase camera eases back behind the rider 1.5 s after the last camera input (0.6 - 1.0 s, the zoom kept); stay: it stays where it was put until a reset (spec 3.2.6 Q1)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: "controls.camera_sensitivity",
+        kind: Kind::Int {
+            min: 50,
+            max: 200,
+            step: 10,
+        },
+        default: "100",
+        description: "Right-stick camera speed in percent (and Shift + arrows): 180 deg/s around the rider and 90 deg/s up / down at 100; also the workshop's, the unicorn's and the studio's stick (spec 3.2.6)",
+        scope: Scope::Live,
+        apply: Apply::App,
     },
     SettingDef {
         key: "controls.god_flight",
@@ -1163,12 +1193,16 @@ pub const SETTINGS: &[SettingDef] = &[
         PAD_CHOICES,
         "Gamepad button: Junction: the exit to the right"
     ),
-    keys_binding!("keys.camera", "C", "Key: Camera mode"),
+    keys_binding!(
+        "keys.camera",
+        "C",
+        "Key: Camera reset (the chase camera back behind the rider, spec 3.2.6)"
+    ),
     binding!(
         "pad.camera",
-        "none",
+        "R3",
         PAD_CHOICES,
-        "Gamepad button: Camera mode"
+        "Gamepad button: Camera reset (R3, the right stick's click, spec 3.2.6 Q3)"
     ),
     keys_binding!(
         "keys.photo",
@@ -1226,9 +1260,9 @@ pub const SETTINGS: &[SettingDef] = &[
     keys_binding!("keys.mute_voices", "Shift+M", "Key: Mute the voices"),
     binding!(
         "pad.mute_voices",
-        "R3",
+        "HoldSelect",
         PAD_CHOICES,
-        "Gamepad button: Mute the voices"
+        "Gamepad button: Mute the voices (HoldSelect: Select held for 1 s, a short press stays the microphone's; spec 3.2.6 Q3)"
     ),
     keys_binding!("keys.map", "N", "Key: Navigation map on / off"),
     binding!(

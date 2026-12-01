@@ -37,6 +37,25 @@
 //! There the camera (in every mode) blends into a tunnel camera close
 //! behind the rider inside the tube, below the terrain; terrain and
 //! buildings above do not move it, and the mouse orbit is ignored.
+//!
+//! # The right stick, the spring back and the reset (spec 3.2.6)
+//!
+//! Every device moves the one [`CameraOrbit`]: the mouse and the fingers
+//! directly, the right stick, Shift + arrows and + / − through
+//! [`CameraInput`] and [`orbit_step`] (the pure maths in
+//! [`crate::camera_stick`]: dead zone, curve, rate ramp, zoom). After
+//! 1.5 s without camera input the orbit springs back behind the rider
+//! (`controls.camera_return spring`), the zoom kept; a reset (C, R3, the
+//! middle click, a two-finger double tap) eases everything home over
+//! 0.4 s. An orbit set by a command or the character editor stays until
+//! the next camera input. [`follow`] smooths the orbit in orbit space and
+//! carries the eye along the circle (a fast sweep keeps its distance),
+//! moves the eye in towards the rider before it lifts it when orbited to
+//! the side or the front, and reports a lifted elevation ([`CameraLift`])
+//! so pushing further into the ground does not wind up. The stick is
+//! ignored when the orbit is not what the camera shows ([`OrbitShown`]:
+//! side and top views, tunnels, close-ups, sky looks, guided paths, the
+//! drone camera, unicorn flight, VR).
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
@@ -60,11 +79,16 @@ impl Plugin for CameraPlugin {
             .init_resource::<CameraTilt>()
             .init_resource::<CloseUp>()
             .init_resource::<crate::drone_camera::DroneCamera>()
+            .init_resource::<CameraInput>()
+            .init_resource::<CameraFeel>()
+            .init_resource::<OrbitControl>()
+            .init_resource::<OrbitShown>()
+            .init_resource::<CameraLift>()
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, orbit_input)
             .add_systems(
                 PostUpdate,
-                (follow, crate::drone_camera::drone_camera)
+                (orbit_step, follow, crate::drone_camera::drone_camera)
                     .chain()
                     .before(TransformSystems::Propagate),
             );
@@ -515,12 +539,29 @@ pub struct RiderHand {
 /// The middle of the palm in the hand node's frame.
 pub const PALM_IN_HAND: Vec3 = Vec3::new(0.0, -0.06, 0.0);
 
-pub const MIN_PITCH: f32 = -0.05;
-pub const MAX_PITCH: f32 = 1.45;
-pub const MIN_DISTANCE: f32 = 2.5;
-pub const MAX_DISTANCE: f32 = 80.0;
+pub use crate::camera_stick::{MAX_DISTANCE, MAX_PITCH, MIN_DISTANCE, MIN_PITCH};
 /// Radians per pixel of mouse movement.
 const DRAG_SENSITIVITY: f32 = 0.005;
+
+impl From<CameraOrbit> for crate::camera_stick::Pose {
+    fn from(o: CameraOrbit) -> Self {
+        Self {
+            yaw: o.yaw,
+            pitch: o.pitch,
+            distance: o.distance,
+        }
+    }
+}
+
+impl From<crate::camera_stick::Pose> for CameraOrbit {
+    fn from(p: crate::camera_stick::Pose) -> Self {
+        Self {
+            yaw: p.yaw,
+            pitch: p.pitch,
+            distance: p.distance,
+        }
+    }
+}
 
 impl CameraOrbit {
     /// Applies a mouse drag (pixels) and wheel steps; keeps the limits.
@@ -626,6 +667,8 @@ pub(crate) struct TiltState {
     /// 12C): taken off again before the smoothing, so the shake never
     /// drags the camera.
     shaken: Vec3,
+    /// The chase orbit smoothed in orbit space (spec 3.2.6 C3).
+    orbit: Option<CameraOrbit>,
 }
 
 /// The chase orbit widened while the own rider is down (spec §14 Phase
@@ -652,11 +695,85 @@ pub fn shake_offset(cam: &Transform, fx: &crate::CameraFx) -> Vec3 {
         + cam.forward().as_vec3() * fx.shake[2]
 }
 
-/// Mouse orbit (left button drag) and zoom (wheel), only in the ride's
-/// input context (not while the menu or the console is open). The reset
-/// is a bindable action (C or its key / pad button, spec 3.2.5): the
-/// shared bindings' `ocw_ui::bindings::camera_reset`, which reads key and
-/// pad alike.
+/// This frame's camera input of the devices that do not move the orbit
+/// themselves (spec 3.2.6 C2): the right stick, Shift + arrows, + / −,
+/// the resets (R3, C, the middle click, a two-finger double tap), and
+/// whether the mouse or the fingers moved it. Written in `Update`
+/// (`ocw_ui::controls`, [`orbit_input`], `ocw_ui::touch`), taken by
+/// [`orbit_step`] in `PostUpdate`.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct CameraInput(pub crate::camera_stick::Input);
+
+impl CameraInput {
+    /// Adds a look (the larger deflection per axis wins).
+    pub fn look(&mut self, look: (f32, f32)) {
+        let pick = |a: f32, b: f32| if b.abs() > a.abs() { b } else { a };
+        self.0.look = (pick(self.0.look.0, look.0), pick(self.0.look.1, look.1));
+    }
+
+    /// Adds a zoom (−1 … 1; the larger wins).
+    pub fn zoom(&mut self, z: f32) {
+        if z.abs() > self.0.zoom.abs() {
+            self.0.zoom = z;
+        }
+    }
+}
+
+/// The rider's camera settings (spec 3.2.6; written by `ocw_ui` from
+/// `controls.camera_*`, `controls.invert_y`, `display.reduced_motion`).
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct CameraFeel {
+    pub settings: crate::camera_stick::Settings,
+    /// `controls.camera_stick orbit` (off: the stick does nothing; the
+    /// mouse, keys and touch still orbit).
+    pub stick: bool,
+}
+
+impl Default for CameraFeel {
+    fn default() -> Self {
+        Self {
+            settings: Default::default(),
+            stick: true,
+        }
+    }
+}
+
+/// The orbit's controller ([`crate::camera_stick::Control`]) and what
+/// [`orbit_step`] wrote last (an orbit set by anyone else – a command,
+/// the character editor – stays there until the next camera input).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct OrbitControl {
+    pub control: crate::camera_stick::Control,
+    written: Option<CameraOrbit>,
+    held: bool,
+}
+
+/// Whether the chase orbit is what the camera shows now (written by
+/// [`follow`]): not in the side or top view, a tunnel, a close-up, a sky
+/// look, a guided path, the drone camera or unicorn flight. The stick
+/// only moves the orbit while it is.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrbitShown(pub bool);
+
+impl Default for OrbitShown {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// The elevation (rad, in the orbit's frame) the solids hold the eye at
+/// while they lift it above the orbit's; `None` while they do not
+/// (written by [`follow`], read by [`orbit_step`]: no wind-up).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct CameraLift(pub Option<f32>);
+
+/// Mouse orbit (left button drag), zoom (wheel) and reset (the middle
+/// button, spec 3.2.6), only in the ride's input context (not while the
+/// menu or the console is open). The drag and the wheel move the orbit at
+/// once (`controls.invert_y` turns the drag's up and down round); the
+/// reset goes through [`CameraInput`] (eased). The bindable reset (C or
+/// its key / pad button, spec 3.2.5) is the shared bindings'
+/// `ocw_ui::bindings::camera_reset`, into [`CameraInput`] too.
 #[allow(clippy::too_many_arguments)] // a Bevy system
 fn orbit_input(
     buttons: Res<ButtonInput<MouseButton>>,
@@ -665,7 +782,11 @@ fn orbit_input(
     context: Option<Res<InputContext>>,
     view: Option<Res<RideView>>,
     touches: Option<Res<bevy::input::touch::Touches>>,
-    mut orbit: ResMut<CameraOrbit>,
+    (mut orbit, mut input, feel): (
+        ResMut<CameraOrbit>,
+        ResMut<CameraInput>,
+        Option<Res<CameraFeel>>,
+    ),
 ) {
     if !crate::menu::ride_input(context) {
         return;
@@ -675,13 +796,19 @@ fn orbit_input(
     if view.is_some_and(|v| v.flight.is_some()) {
         return;
     }
+    if buttons.just_pressed(MouseButton::Middle) {
+        input.0.reset = true;
+        return;
+    }
     // A finger is not the mouse (spec §3.2.3 Q7: one finger steers, two
     // move the camera – `ocw_ui::touch`): the mouse Windows emulates
     // from a touch does not orbit.
     let touching = touches
         .is_some_and(|t| t.iter().next().is_some() || t.iter_just_released().next().is_some());
+    let invert = feel.is_some_and(|f| f.settings.feel.invert_y);
     let drag = if buttons.pressed(MouseButton::Left) && !touching {
-        motion.delta
+        let d = motion.delta;
+        if invert { Vec2::new(d.x, -d.y) } else { d }
     } else {
         Vec2::ZERO
     };
@@ -691,7 +818,57 @@ fn orbit_input(
     };
     if drag != Vec2::ZERO || steps != 0.0 {
         orbit.apply(drag, steps);
+        input.0.moved = true;
     }
+}
+
+/// One frame of the orbit's controller (spec 3.2.6 C1 / C3): the stick's
+/// look and zoom (only while the orbit is shown and no headset shows the
+/// ride), the reset, the spring back, no wind-up against a lifted eye.
+#[allow(clippy::too_many_arguments)] // a Bevy system
+pub fn orbit_step(
+    time: Res<Time>,
+    mut input: ResMut<CameraInput>,
+    feel: Option<Res<CameraFeel>>,
+    shown: Option<Res<OrbitShown>>,
+    lift: Option<Res<CameraLift>>,
+    vr: Option<Res<crate::vr::VrSession>>,
+    mut ctl: ResMut<OrbitControl>,
+    mut orbit: ResMut<CameraOrbit>,
+) {
+    let mut i = std::mem::take(&mut input.0);
+    let feel = feel.as_deref().copied().unwrap_or_default();
+    let in_vr = vr.is_some_and(|v| v.shown);
+    if !shown.is_none_or(|s| s.0) || in_vr || !feel.stick {
+        i.look = (0.0, 0.0);
+        i.zoom = 0.0;
+        i.zoom_held = false;
+    }
+    if in_vr {
+        // The head is the camera (spec 3.2.6 Q5): R3 recentres there
+        // (`ocw_ui::controls`), the orbit stays.
+        i.reset = false;
+    }
+    // Someone else set the orbit (a command, the character editor): it
+    // stays there until the next camera input.
+    if ctl.written.is_none_or(|w| w != *orbit) && !i.moved {
+        ctl.held = true;
+    }
+    if i.any() {
+        ctl.held = false;
+    }
+    let mut s = feel.settings;
+    if ctl.held {
+        s.return_mode = crate::camera_stick::ReturnMode::Stay;
+    }
+    let mut pose: crate::camera_stick::Pose = (*orbit).into();
+    ctl.control.step(&mut pose, &i, &s, time.delta_secs());
+    ctl.control.unwind(&mut pose, lift.and_then(|l| l.0));
+    let next = CameraOrbit::from(pose);
+    if next != *orbit {
+        *orbit = next;
+    }
+    ctl.written = Some(*orbit);
 }
 
 fn spawn_camera(mut commands: Commands) {
@@ -754,6 +931,76 @@ pub fn clear_line_of_sight(
 pub fn place_eye(eye: Vec3, rider_head: Vec3, solid: &dyn Fn(f64, f64) -> Option<f64>) -> Vec3 {
     let eye = above_ground(eye, solid(f64::from(eye.x), f64::from(eye.z)));
     clear_line_of_sight(eye, rider_head, solid)
+}
+
+/// The closest the eye moves in towards the rider before it lifts (m;
+/// spec 3.2.6: orbits to the side and the front).
+pub const MOVE_IN_MIN_M: f32 = 2.5;
+
+/// How much an orbit at `yaw` moves in before it lifts: 0 behind the
+/// rider (up to 20° off), 1 from 40° off (half at the 30° of spec 3.2.6),
+/// smooth in between.
+pub fn move_in_weight(yaw: f32) -> f32 {
+    let off = crate::camera_stick::short_way(yaw, 0.0).abs().to_degrees();
+    crate::camera_stick::smoothstep((off - 20.0) / 20.0)
+}
+
+/// [`place_eye`] for an orbit to the side or the front (`weight` from
+/// [`move_in_weight`]): where the solids would lift the eye (the
+/// hillside beside the road would put it high above the rider), it
+/// first moves in along the line to `rider_head`, down to
+/// [`MOVE_IN_MIN_M`] (by `weight`), and only lifts what is still needed
+/// there.
+pub fn place_eye_moving_in(
+    eye: Vec3,
+    rider_head: Vec3,
+    solid: &dyn Fn(f64, f64) -> Option<f64>,
+    weight: f32,
+) -> Vec3 {
+    let plain = place_eye(eye, rider_head, solid);
+    let free = |e: Vec3| place_eye(e, rider_head, solid).distance_squared(e) < 1e-6;
+    if weight <= 0.0 || plain.distance_squared(eye) < 1e-6 {
+        return plain;
+    }
+    let off = eye - rider_head;
+    let d0 = off.length();
+    if d0 <= MOVE_IN_MIN_M {
+        return plain;
+    }
+    let dir = off / d0;
+    let floor = d0 + (MOVE_IN_MIN_M - d0) * weight.clamp(0.0, 1.0);
+    const STEPS: usize = 24;
+    let mut blocked = d0;
+    for i in 1..=STEPS {
+        let d = d0 + (floor - d0) * i as f32 / STEPS as f32;
+        if free(rider_head + dir * d) {
+            // Between the last blocked and this free distance: the
+            // farthest free one (bisection; no jumps from frame to frame).
+            let (mut lo, mut hi) = (d, blocked);
+            for _ in 0..10 {
+                let mid = 0.5 * (lo + hi);
+                if free(rider_head + dir * mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            return rider_head + dir * lo;
+        }
+        blocked = d;
+    }
+    place_eye(rider_head + dir * floor, rider_head, solid)
+}
+
+/// The orbit smoothed towards `goal` by `k` (0 … 1) in orbit space: the
+/// yaw the short way round, the elevation and the distance.
+pub fn smooth_orbit(from: CameraOrbit, goal: CameraOrbit, k: f32) -> CameraOrbit {
+    let dyaw = crate::camera_stick::short_way(from.yaw, goal.yaw);
+    CameraOrbit {
+        yaw: (from.yaw + dyaw * k).rem_euclid(std::f32::consts::TAU),
+        pitch: from.pitch + (goal.pitch - from.pitch) * k,
+        distance: from.distance + (goal.distance - from.distance) * k,
+    }
 }
 
 /// Bevy's default vertical field of view (rad).
@@ -842,6 +1089,30 @@ type CloseUpParams<'w, 's> = (
     Local<'s, Option<Vec3>>,
 );
 
+/// What [`follow`] tells [`orbit_step`] (spec 3.2.6 C3) and the drone
+/// camera's mode (the orbit is not shown while the drone has the camera).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct OrbitLink<'w> {
+    shown: Option<ResMut<'w, OrbitShown>>,
+    lift: Option<ResMut<'w, CameraLift>>,
+    drone: Option<Res<'w, crate::drone_camera::DroneCamera>>,
+}
+
+impl OrbitLink<'_> {
+    fn set(&mut self, shown: bool, lift: Option<f32>) {
+        if let Some(s) = self.shown.as_deref_mut()
+            && s.0 != shown
+        {
+            s.0 = shown;
+        }
+        if let Some(l) = self.lift.as_deref_mut()
+            && l.0 != lift
+        {
+            l.0 = lift;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
 pub(crate) fn follow(
     view: Res<RideView>,
@@ -858,9 +1129,11 @@ pub(crate) fn follow(
     mut focus: ResMut<CameraFocus>,
     mut smoothed_target: Local<Option<Vec3>>,
     mut tilt: Local<TiltState>,
-    sky_look: Option<Res<SkyLook>>,
+    (sky_look, mut link): (Option<Res<SkyLook>>, OrbitLink),
     close: CloseUpParams,
 ) {
+    // Not the orbit until the chase view below says so.
+    link.set(false, None);
     // A guided camera path (spec §14 Phase 13 G5, flyover videos): the
     // camera stands where the path says, whatever the rider does.
     if let Some(g) = &view.guided_camera {
@@ -886,6 +1159,7 @@ pub(crate) fn follow(
         focus.set_if_neq(CameraFocus(Some(eye + look * 20.0)));
         tilt.rider = None;
         tilt.shaken = Vec3::ZERO;
+        tilt.orbit = None;
         *smoothed_target = None;
         return;
     }
@@ -918,6 +1192,7 @@ pub(crate) fn follow(
         // Back on the road the chase camera starts afresh.
         tilt.rider = None;
         tilt.shaken = Vec3::ZERO;
+        tilt.orbit = None;
         *smoothed_target = None;
         return;
     }
@@ -951,6 +1226,7 @@ pub(crate) fn follow(
         focus.set_if_neq(CameraFocus(Some(rider.translation + Vec3::Y * 1.2)));
         *smoothed_target = None;
         tilt.shaken = Vec3::ZERO;
+        tilt.orbit = None;
         return;
     }
     let p = track.sample(local.state.distance);
@@ -982,13 +1258,24 @@ pub(crate) fn follow(
     } else {
         crate::tunnel::smooth_blend(tilt.tunnel, in_tunnel, time.delta_secs())
     };
+    // The chase orbit, smoothed in orbit space (spec 3.2.6 C3): a fast
+    // sweep runs along the circle instead of cutting its chord; the eye
+    // of last frame is carried along by the orbit's own move below.
+    let k = 1.0 - (-8.0 * time.delta_secs()).exp();
+    let goal_orbit = widened(&orbit, &view.camera_fx);
+    let (smooth, carry) = match tilt.orbit {
+        Some(old) if !jumped && *mode == CameraMode::Chase => {
+            let new = smooth_orbit(old, goal_orbit, k);
+            let (a, _) = old.eye_and_target_tilted(rider.translation, forward, tilt.tilt);
+            let (b, _) = new.eye_and_target_tilted(rider.translation, forward, tilt.tilt);
+            (new, b - a)
+        }
+        _ => (goal_orbit, Vec3::ZERO),
+    };
+    tilt.orbit = (*mode == CameraMode::Chase).then_some(smooth);
     let (eye, target) = match *mode {
         // Wider while the rider is down after a crash (spec §14 Phase 12C).
-        CameraMode::Chase => widened(&orbit, &view.camera_fx).eye_and_target_tilted(
-            rider.translation,
-            forward,
-            tilt.tilt,
-        ),
+        CameraMode::Chase => smooth.eye_and_target_tilted(rider.translation, forward, tilt.tilt),
         CameraMode::Side => (
             rider.translation + right * 7.0 + Vec3::Y * 1.5,
             rider.translation + Vec3::Y * 0.9,
@@ -1044,10 +1331,13 @@ pub(crate) fn follow(
     };
     // Smooth the eye position; snap if far away (teleport, mode switch at start).
     // While the tunnel camera is (partly) on, the chase eye is kept apart.
-    let k = 1.0 - (-8.0 * time.delta_secs()).exp();
     let mut prev = match tilt.outside_eye {
         Some(e) if was_in_tunnel => e,
         _ => cam.translation - tilt.shaken,
+    } + if head_now.is_none() {
+        carry
+    } else {
+        Vec3::ZERO
     };
     // In a close-up the camera rides along: smoothed in the rider's frame
     // (in the world's it would trail a metre behind a rider at speed –
@@ -1083,7 +1373,29 @@ pub(crate) fn follow(
     // (the rider, not the look-ahead point: uphill that is in the slope).
     // Trees are see-through: they fade out instead (see_through.rs).
     let solid = |x: f64, z: f64| solid_height(ground.as_deref(), &obstacles, x, z);
-    cam.translation = place_eye(cam.translation, rider_head, &solid);
+    // Orbited to the side or the front, the eye moves in towards the
+    // rider before the hillside lifts it (spec 3.2.6).
+    let chase = *mode == CameraMode::Chase && head_now.is_none();
+    let weight = if chase {
+        move_in_weight(smooth.yaw)
+    } else {
+        0.0
+    };
+    let wanted = cam.translation;
+    cam.translation = place_eye_moving_in(wanted, rider_head, &solid, weight);
+    let drone = link
+        .drone
+        .as_deref()
+        .is_some_and(|d| *d != crate::drone_camera::DroneCamera::Off)
+        && crate::drone_camera::drone_of(&view).is_some();
+    let shown = chase && tilt.tunnel < 1e-3 && !drone;
+    // Lifted above the orbit's eye: the elevation it is held at, in the
+    // orbit's (untilted) frame – no wind-up (spec 3.2.6 C1).
+    let lift = (shown && cam.translation.y > wanted.y + 0.05).then(|| {
+        let rel = cam.translation - rider.translation;
+        (rel.y / rel.length().max(1e-3)).clamp(-1.0, 1.0).asin() + tilt.tilt * smooth.yaw.cos()
+    });
+    link.set(shown, lift);
     let mut target = target;
     if let Some(g) = ground.as_deref() {
         // The look-ahead point stays above the ground too, but not so far
@@ -1698,34 +2010,385 @@ mod tests {
         assert_eq!(o.distance, MAX_DISTANCE);
     }
 
-    /// The reset (C or its pad button) is `ocw_ui::bindings::camera_reset`
-    /// (tested there and in the apps' input → effect rows).
+    /// The mouse / key part of the orbit with the controller, 20 ms a
+    /// frame.
+    fn orbit_app(orbit: CameraOrbit) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(20),
+            ))
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<CameraInput>()
+            .init_resource::<OrbitControl>()
+            .insert_resource(orbit)
+            .add_systems(Update, orbit_input)
+            .add_systems(PostUpdate, orbit_step);
+        app.update();
+        app
+    }
+
+    fn frames(app: &mut App, n: usize) {
+        for _ in 0..n {
+            app.update();
+        }
+    }
+
+    const ASIDE: CameraOrbit = CameraOrbit {
+        yaw: 2.0,
+        pitch: 1.0,
+        distance: 30.0,
+    };
+
+    fn near(a: CameraOrbit, b: CameraOrbit) -> bool {
+        crate::camera_stick::short_way(a.yaw, b.yaw).abs() < 1e-3
+            && (a.pitch - b.pitch).abs() < 1e-3
+            && (a.distance - b.distance).abs() < 1e-2
+    }
+
+    /// The middle click and a reset through [`CameraInput`] (C, R3: the
+    /// shared bindings' `camera_reset`) reset the orbit, eased over 0.4 s
+    /// (spec 3.2.6: before, C jumped).
+    #[test]
+    fn the_middle_click_and_the_reset_input_ease_the_orbit_home() {
+        for middle in [false, true] {
+            let mut app = orbit_app(ASIDE);
+            if middle {
+                app.world_mut()
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .press(MouseButton::Middle);
+            } else {
+                app.world_mut().resource_mut::<CameraInput>().0.reset = true;
+            }
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .clear();
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .clear();
+            let o = *app.world().resource::<CameraOrbit>();
+            assert!(!near(o, ASIDE) && !near(o, CameraOrbit::default()), "{o:?}");
+            frames(&mut app, 20);
+            assert!(
+                near(
+                    *app.world().resource::<CameraOrbit>(),
+                    CameraOrbit::default()
+                ),
+                "middle {middle}"
+            );
+        }
+    }
+
     #[test]
     fn the_mouse_does_not_move_the_camera_while_the_menu_is_open() {
-        let mut app = App::new();
-        let orbit = CameraOrbit {
-            yaw: 2.0,
-            pitch: 1.0,
-            distance: 30.0,
-        };
-        app.add_plugins(MinimalPlugins)
-            .init_resource::<ButtonInput<MouseButton>>()
-            .insert_resource(AccumulatedMouseMotion {
-                delta: Vec2::new(40.0, 10.0),
-            })
-            .init_resource::<AccumulatedMouseScroll>()
-            .insert_resource(InputContext::Menu)
-            .insert_resource(orbit)
-            .add_systems(Update, orbit_input);
+        let mut app = orbit_app(ASIDE);
+        app.insert_resource(AccumulatedMouseMotion {
+            delta: Vec2::new(40.0, 10.0),
+        })
+        .insert_resource(InputContext::Menu);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Middle);
+        app.update();
+        assert_eq!(*app.world().resource::<CameraOrbit>(), ASIDE);
+        // An orbit set from outside stays (no spring back).
+        frames(&mut app, 150);
+        assert_eq!(*app.world().resource::<CameraOrbit>(), ASIDE);
+        // Back in the ride: the middle click resets.
+        *app.world_mut().resource_mut::<InputContext>() = InputContext::Ride;
+        app.insert_resource(AccumulatedMouseMotion::default());
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        frames(&mut app, 25);
+        assert!(near(
+            *app.world().resource::<CameraOrbit>(),
+            CameraOrbit::default()
+        ));
+    }
+
+    /// The mouse's drag springs back too (spec 3.2.6 Q1: one setting for
+    /// every device); with `stay` it stays; `invert_y` turns the drag's
+    /// up and down round.
+    #[test]
+    fn a_mouse_drag_springs_back_or_stays() {
+        for stay in [false, true] {
+            let mut app = orbit_app(CameraOrbit::default());
+            if stay {
+                app.insert_resource(CameraFeel {
+                    settings: crate::camera_stick::Settings {
+                        return_mode: crate::camera_stick::ReturnMode::Stay,
+                        ..Default::default()
+                    },
+                    stick: true,
+                });
+            }
+            app.insert_resource(AccumulatedMouseMotion {
+                delta: Vec2::new(-200.0, 0.0),
+            });
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .release(MouseButton::Left);
+            app.insert_resource(AccumulatedMouseMotion::default());
+            let moved = *app.world().resource::<CameraOrbit>();
+            assert!((moved.yaw - 1.0).abs() < 1e-4, "{moved:?}");
+            frames(&mut app, 70);
+            assert_eq!(*app.world().resource::<CameraOrbit>(), moved, "waits 1.5 s");
+            frames(&mut app, 40);
+            let o = *app.world().resource::<CameraOrbit>();
+            assert_eq!(near(o, CameraOrbit::default()), !stay, "stay {stay}: {o:?}");
+        }
+        let mut app = orbit_app(CameraOrbit::default());
+        app.insert_resource(CameraFeel {
+            settings: crate::camera_stick::Settings {
+                feel: crate::camera_stick::Feel {
+                    invert_y: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            stick: true,
+        })
+        .insert_resource(AccumulatedMouseMotion {
+            delta: Vec2::new(0.0, -40.0),
+        });
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);
         app.update();
-        assert_eq!(*app.world().resource::<CameraOrbit>(), orbit);
-        // Back in the ride: the drag turns it.
-        *app.world_mut().resource_mut::<InputContext>() = InputContext::Ride;
+        assert!(
+            app.world().resource::<CameraOrbit>().pitch > CameraOrbit::default().pitch,
+            "inverted: up looks down"
+        );
+    }
+
+    /// The stick's look through [`CameraInput`]: 180°/s at full right;
+    /// nothing while the orbit is not shown (side / top views, tunnels,
+    /// the overrides), but R3's reset still works there.
+    #[test]
+    fn the_stick_turns_the_orbit_only_while_it_is_shown() {
+        let push = |app: &mut App, n: usize| {
+            for _ in 0..n {
+                app.world_mut()
+                    .resource_mut::<CameraInput>()
+                    .look((1.0, 0.0));
+                app.update();
+            }
+        };
+        let mut app = orbit_app(CameraOrbit::default());
+        app.init_resource::<OrbitShown>();
+        push(&mut app, 25);
+        let turned = crate::camera_stick::short_way(app.world().resource::<CameraOrbit>().yaw, 0.0)
+            .abs()
+            .to_degrees();
+        assert!((turned - (90.0 - 14.4)).abs() < 3.0, "{turned}");
+        let mut app = orbit_app(ASIDE);
+        app.insert_resource(OrbitShown(false));
+        push(&mut app, 25);
+        assert_eq!(*app.world().resource::<CameraOrbit>(), ASIDE, "ignored");
+        app.world_mut().resource_mut::<CameraInput>().0.reset = true;
+        frames(&mut app, 25);
+        assert!(near(
+            *app.world().resource::<CameraOrbit>(),
+            CameraOrbit::default()
+        ));
+        // A headset shows the ride: the head is the camera (Q5).
+        let mut app = orbit_app(CameraOrbit::default());
+        app.insert_resource(crate::vr::VrSession {
+            shown: true,
+            ..Default::default()
+        });
+        push(&mut app, 25);
+        assert_eq!(
+            *app.world().resource::<CameraOrbit>(),
+            CameraOrbit::default()
+        );
+    }
+
+    /// A hillside rising beside the road (to −z of a rider riding +x).
+    fn hillside(_x: f64, z: f64) -> Option<f64> {
+        Some(if z < -2.0 { (-z - 2.0) * 1.2 } else { -0.1 })
+    }
+
+    /// Orbited to the side over a hillside, the eye moves in along the
+    /// line to the rider before it lifts (spec 3.2.6).
+    #[test]
+    fn at_the_side_the_eye_moves_in_before_it_lifts() {
+        let rider = Vec3::ZERO;
+        let head = rider + Vec3::Y * 1.2;
+        let forward = Vec3::X;
+        // Yaw 90° one way puts the eye over the slope.
+        let side = [
+            std::f32::consts::FRAC_PI_2,
+            3.0 * std::f32::consts::FRAC_PI_2,
+        ]
+        .into_iter()
+        .map(|yaw| CameraOrbit {
+            yaw,
+            ..CameraOrbit::default()
+        })
+        .find(|o| o.eye_and_target(rider, forward).0.z < -2.0)
+        .expect("one side is the hill");
+        let (eye, _) = side.eye_and_target(rider, forward);
+        let lifted = place_eye(eye, head, &hillside);
+        assert!(
+            lifted.y > eye.y + 2.0,
+            "plain: lifted high {eye} → {lifted}"
+        );
+        let moved = place_eye_moving_in(eye, head, &hillside, move_in_weight(side.yaw));
+        let d = moved.distance(head);
+        assert!(d < eye.distance(head) - 0.5, "moved in: {d}");
+        assert!(d >= MOVE_IN_MIN_M - 1e-3);
+        assert!(
+            moved.y < lifted.y - 1.0,
+            "lower than the lift: {moved} vs {lifted}"
+        );
+        // Still clear: above the ground, the line of sight free.
+        assert!(place_eye(moved, head, &hillside).distance(moved) < 0.05);
+        // Behind the rider it does not move in (the plain lift).
+        assert_eq!(move_in_weight(0.0), 0.0);
+        assert_eq!(move_in_weight(std::f32::consts::PI), 1.0);
+        assert!((move_in_weight(30f32.to_radians()) - 0.5).abs() < 1e-3);
+    }
+
+    /// On a slope and beside a wall, for every yaw in 15° steps and every
+    /// elevation, the placed eye is at least 0.6 m above the ground and
+    /// the rider in view.
+    #[test]
+    fn every_orbit_stays_above_the_solids_with_the_rider_in_view() {
+        let walls = SolidFootprints::new([(
+            vec![[-3.0, 3.0], [12.0, 3.0], [12.0, 4.0], [-3.0, 4.0]],
+            6.0,
+        )]);
+        let slope = move |x: f64, z: f64| {
+            let g = x * 0.08 + if z < -2.0 { (-z - 2.0) * 0.9 } else { 0.0 };
+            Some(match walls.top_at(x, z) {
+                Some(w) => g.max(w),
+                None => g,
+            })
+        };
+        let rider = Vec3::ZERO;
+        let head = rider + Vec3::Y * 1.2;
+        for yaw_step in 0..24 {
+            let yaw = (yaw_step as f32 * 15.0).to_radians();
+            for pitch_step in 0..=10 {
+                let pitch = MIN_PITCH + (MAX_PITCH - MIN_PITCH) * pitch_step as f32 / 10.0;
+                for distance in [MIN_DISTANCE, 7.0, 20.0] {
+                    let o = CameraOrbit {
+                        yaw,
+                        pitch,
+                        distance,
+                    };
+                    let (eye, _) = o.eye_and_target(rider, Vec3::X);
+                    let p = place_eye_moving_in(eye, head, &slope, move_in_weight(yaw));
+                    let g = slope(f64::from(p.x), f64::from(p.z)).unwrap() as f32;
+                    assert!(
+                        p.y >= g + MIN_CAMERA_CLEARANCE_M - 1e-3,
+                        "{o:?}: {p} over {g}"
+                    );
+                    assert!(
+                        clear_line_of_sight(p, head, &slope).distance(p) < 0.05,
+                        "{o:?}: the rider hidden from {p}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A fast sweep of the orbit (the stick's full 180°/s) keeps the eye's
+    /// distance to the rider within 5 % (orbit-space smoothing: no chord
+    /// cut towards the rider); the side view is not the orbit.
+    #[test]
+    fn a_fast_sweep_keeps_the_distance() {
+        use ocw_core::RiderId;
+        use ocw_world::Route;
+        let pts: Vec<[f64; 3]> = (0..=100).map(|i| [f64::from(i) * 5.0, 0.0, 0.0]).collect();
+        let route = Route::from_points("flat", "Flat", pts, false, 6.0).unwrap();
+        let mut view = RideView::new(route);
+        view.riders.push(crate::RiderView {
+            id: RiderId(1),
+            name: "me".into(),
+            state: ocw_sim::RiderState {
+                distance: 200.0,
+                ..default()
+            },
+            power_w: 0.0,
+            cadence_rpm: None,
+            heart_rate_bpm: None,
+            is_local: true,
+            bike: Default::default(),
+            look: None,
+            parts: Vec::new(),
+            crash: None,
+            wobble: 0.0,
+            damage: None,
+            cue: Default::default(),
+            signs: Default::default(),
+        });
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(16),
+            ))
+            .insert_resource(view)
+            .insert_resource(CameraTilt {
+                enabled: false,
+                ..default()
+            })
+            .init_resource::<CameraMode>()
+            .init_resource::<CameraOrbit>()
+            .init_resource::<CameraObstacles>()
+            .init_resource::<CameraFocus>()
+            .init_resource::<CameraInput>()
+            .init_resource::<OrbitControl>()
+            .init_resource::<OrbitShown>()
+            .init_resource::<CameraLift>()
+            .add_systems(Update, (orbit_step, follow).chain());
+        let cam = app
+            .world_mut()
+            .spawn((Transform::from_xyz(1e4, 0.0, 1e4), FollowCamera))
+            .id();
+        frames(&mut app, 30);
+        let rider = Vec3::new(200.0, 0.0, 0.0);
+        let dist = |app: &App| {
+            app.world()
+                .get::<Transform>(cam)
+                .unwrap()
+                .translation
+                .distance(rider)
+        };
+        let d0 = dist(&app);
+        let mut turned = 0.0f32;
+        let mut last = app.world().resource::<CameraOrbit>().yaw;
+        for _ in 0..90 {
+            app.world_mut()
+                .resource_mut::<CameraInput>()
+                .look((1.0, 0.0));
+            app.update();
+            let d = dist(&app);
+            assert!((d - d0).abs() < 0.05 * d0, "{d} vs {d0}");
+            let yaw = app.world().resource::<CameraOrbit>().yaw;
+            turned += crate::camera_stick::short_way(last, yaw).abs();
+            last = yaw;
+        }
+        assert!(turned.to_degrees() > 200.0, "swept {}", turned.to_degrees());
+        assert!(app.world().resource::<OrbitShown>().0);
+        // The side view: not the orbit.
+        app.insert_resource(CameraMode::Side);
         app.update();
-        assert_ne!(*app.world().resource::<CameraOrbit>(), orbit);
+        assert!(!app.world().resource::<OrbitShown>().0);
     }
 
     /// God mode (spec §14 Phase 13D): behind and above the unicorn,
