@@ -229,9 +229,9 @@ impl Plugin for MenuPlugin {
                         Some("device") => Action::OpenSub(sub::Page::Device(
                             m.get_one::<usize>("n").copied().unwrap_or(1).max(1) - 1,
                         )),
-                        // Settings → Traffic (spec 14 Phase 18; scenes).
+                        // World → Traffic (spec 14 Phase 18, 3.4.2 Q1; scenes).
                         Some("traffic") => Action::OpenSub(sub::Page::Traffic),
-                        // Settings → Heart-rate sensor, its Discover list
+                        // Settings → Trainer → Heart-rate sensor, its Discover list
                         // and a found sensor (spec 3.4.2; scenes, tests).
                         Some("hr") => Action::OpenSub(sub::Page::HeartRate),
                         Some("hr-scan") => Action::OpenSub(sub::Page::HeartRateScan),
@@ -365,7 +365,7 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
             .unwrap_or_default();
         ocw_client::menu::weather::rows(page, &w)
     } else if ocw_client::menu::traffic::is_traffic_page(page) {
-        // Settings → Traffic (spec 14 Phase 18): the session's road
+        // World → Traffic (spec 14 Phase 18): the session's road
         // traffic and who decides it.
         let info = crate::traffic::menu_info(world, platform(world));
         ocw_client::menu::traffic::rows(page, s, &info)
@@ -398,6 +398,16 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         {
             r.value = Some(info.trainer_value());
         }
+        // ... and its Heart-rate sensor row the paired sensor (spec 3.4.2
+        // Q1: the heart-rate sensor is under Trainer).
+        if page == sub::Page::Trainer
+            && let Some(info) = world.get_resource::<DevicesMenu>()
+            && let Some(r) = rows
+                .iter_mut()
+                .find(|r| r.confirm == Some(sub::Activate::Open(sub::Page::HeartRate)))
+        {
+            r.value = Some(ocw_client::menu::heart_rate::summary(&info.0));
+        }
         // Graphics says when the shadows are off and why (spec 14 Phase
         // 10, 10G: off by default on iOS WebKit with WebGL 2).
         if page == sub::Page::Graphics
@@ -420,6 +430,19 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         }
         rows
     };
+    let mut rows = rows;
+    // World → Traffic (spec 3.4.2 Q1): the row of both apps' World page
+    // shows the master switch.
+    if page == sub::Page::WorldHome
+        && let Some(r) = rows
+            .iter_mut()
+            .find(|r| r.confirm == Some(sub::Activate::Open(sub::Page::Traffic)))
+    {
+        r.value = Some(
+            s.get("traffic.enabled")
+                .map_or_else(|_| "-".into(), |v| v.to_string()),
+        );
+    }
     for_platform(rows, platform(world))
 }
 
@@ -1277,6 +1300,183 @@ mod tests {
         assert_eq!(view(&app).items.last().unwrap(), "Quit");
     }
 
+    /// How a menu walk is driven: the keys, a pad's D-pad and South, or
+    /// taps on the rows in a phone's room (touch mode pages earlier, spec
+    /// 3.2.2).
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum By {
+        Keys,
+        Pad,
+        Touch,
+    }
+
+    fn pad_tap(app: &mut App, button: GamepadButton) {
+        let world = app.world_mut();
+        let mut q = world.query::<&mut Gamepad>();
+        q.single_mut(world).unwrap().digital_mut().press(button);
+        app.update();
+        let world = app.world_mut();
+        let mut q = world.query::<&mut Gamepad>();
+        let mut pad = q.single_mut(world).unwrap();
+        pad.digital_mut().release(button);
+        pad.digital_mut().clear();
+        app.update();
+    }
+
+    /// Opens the menu and goes along `path` (each step: the item whose
+    /// label starts with it, turning a paged list's pages on the way),
+    /// checking the ten-foot rule on every page; returns the view.
+    fn walk(app: &mut App, by: By, path: &[&str]) -> MenuView {
+        use ocw_client::menu::model::MAX_ITEMS;
+        match by {
+            By::Pad => pad_tap(app, GamepadButton::Start),
+            By::Keys | By::Touch => tap(app, KeyCode::Escape),
+        }
+        for step in path {
+            for _ in 0..8 {
+                let v = view(app);
+                assert!(
+                    v.open && v.items.len() <= MAX_ITEMS,
+                    "{by:?}: {:?}",
+                    v.items
+                );
+                let at = |p: &str| v.items.iter().position(|i| i.starts_with(p));
+                let (i, found) = match at(step) {
+                    Some(i) => (i, true),
+                    None => (
+                        at("Next (")
+                            .unwrap_or_else(|| panic!("{by:?}: no {step} in {:?}", v.items)),
+                        false,
+                    ),
+                };
+                match by {
+                    By::Touch => {
+                        app.world_mut()
+                            .resource_mut::<MenuPointer>()
+                            .0
+                            .push(MenuPointerEvent::Click(i));
+                        app.update();
+                    }
+                    By::Keys | By::Pad => {
+                        let (n, key, button) = if i >= v.focused {
+                            (i - v.focused, KeyCode::ArrowDown, GamepadButton::DPadDown)
+                        } else {
+                            (v.focused - i, KeyCode::ArrowUp, GamepadButton::DPadUp)
+                        };
+                        for _ in 0..n {
+                            if by == By::Keys {
+                                tap(app, key);
+                            } else {
+                                pad_tap(app, button);
+                            }
+                        }
+                        assert_eq!(view(app).focused, i, "{by:?}: {step}");
+                        if by == By::Keys {
+                            tap(app, KeyCode::Enter);
+                        } else {
+                            pad_tap(app, GamepadButton::South);
+                        }
+                    }
+                }
+                if found {
+                    break;
+                }
+            }
+        }
+        view(app)
+    }
+
+    /// Spec 3.4.2 Q1 (2026-12-01): Traffic is on the World page (next to
+    /// Time and Weather), the heart-rate sensor under Settings → Trainer –
+    /// in both apps, by keys, by a pad and by touch (a phone's room), every
+    /// page within the ten-foot rule; Settings has no Traffic or
+    /// heart-rate item any more.
+    #[test]
+    fn traffic_is_under_world_and_the_heart_rate_sensor_under_trainer() {
+        for platform in [Platform::Desktop, Platform::Browser] {
+            for by in [By::Keys, By::Pad, By::Touch] {
+                let fresh = || {
+                    let mut app = app(platform);
+                    app.insert_resource(MenuHooks {
+                        rows: |w, p| {
+                            (p == sub::Page::WorldHome).then(|| {
+                                sub::world_home_rows(
+                                    &world_home("Test loop"),
+                                    &w.resource::<TimeMachine>().0,
+                                    &w.resource::<WeatherMenu>().0,
+                                )
+                            })
+                        },
+                        ..MenuHooks::default()
+                    });
+                    app.world_mut().spawn(Gamepad::default());
+                    if by == By::Touch {
+                        app.insert_resource(ocw_render::menu::MenuFit {
+                            room: Some(5),
+                            ..Default::default()
+                        });
+                    }
+                    app.update();
+                    app
+                };
+                let what = format!("{platform:?} by {by:?}");
+                let v = walk(&mut fresh(), by, &["World"]);
+                assert_eq!(v.title, "World", "{what}");
+                assert!(
+                    v.items.iter().any(|i| i.starts_with("Traffic:  ")),
+                    "{what}: the World page's Traffic row shows the master switch: {:?}",
+                    v.items
+                );
+                let v = walk(&mut fresh(), by, &["World", "Traffic"]);
+                assert_eq!(v.title, "Traffic", "{what}");
+                // (Paged in the phone's room: the master switch first.)
+                assert!(
+                    v.items.iter().any(|i| i.starts_with("Traffic:  "))
+                        && (by == By::Touch || v.items.iter().any(|i| i.starts_with("Aircraft"))),
+                    "{what}: {:?}",
+                    v.items
+                );
+                let v = walk(&mut fresh(), by, &["Settings"]);
+                assert!(
+                    !v.items.iter().any(
+                        |i| i.starts_with("Heart-rate") || i.to_lowercase().contains("traffic")
+                    ),
+                    "{what}: {:?}",
+                    v.items
+                );
+                let v = walk(
+                    &mut fresh(),
+                    by,
+                    &["Settings", "Trainer, heart rate", "Heart-rate sensor"],
+                );
+                assert_eq!(v.title, "Heart-rate sensor", "{what}");
+                assert!(
+                    v.items.iter().any(|i| i.starts_with("Discover sensors")),
+                    "{what}: {:?}",
+                    v.items
+                );
+            }
+        }
+        // The pages' parents (tabs): Traffic under World, the sensor under
+        // Trainer, About this world under Change world.
+        assert_eq!(sub::Page::Traffic.parent(), Some(sub::Page::WorldHome));
+        assert_eq!(sub::Page::HeartRate.parent(), Some(sub::Page::Trainer));
+        assert_eq!(sub::Page::WorldInfo.parent(), Some(sub::Page::Worlds));
+        // Trainer and Display within the ten-foot rule; Display has no
+        // Traffic row any more.
+        let app = app(Platform::Browser);
+        let trainer = sub_rows(app.world(), sub::Page::Trainer);
+        assert!(trainer.len() <= 6, "{trainer:?}");
+        assert!(
+            trainer
+                .iter()
+                .any(|r| r.confirm == Some(sub::Activate::Open(sub::Page::HeartRate)))
+        );
+        let display = sub_rows(app.world(), sub::Page::Display);
+        assert!(display.len() <= 6, "{display:?}");
+        assert!(display.iter().all(|r| r.label != "Traffic"));
+    }
+
     #[test]
     fn browser_settings_pages_leave_out_what_it_does_not_have() {
         let mut app = app(Platform::Browser);
@@ -1293,10 +1493,9 @@ mod tests {
             [
                 "Account",
                 "Controls, input mapping",
-                "Trainer",
+                "Trainer, heart rate",
                 "Audio, voice",
-                "Display, traffic",
-                "Heart-rate sensor",
+                "Display",
                 "Back"
             ]
         );

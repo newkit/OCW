@@ -202,7 +202,7 @@ fn flights_now(world: &mut World) -> Result<Now, String> {
 }
 
 /// The live aircraft's state for the `air` and `traffic` commands and
-/// Settings → Traffic (`None`: live is not chosen).
+/// World → Traffic (`None`: live is not chosen).
 pub fn live_state(world: &mut World) -> Option<ocw_client::live_air::LiveState> {
     let f = frame_inputs(world).or_else(|| {
         // Not riding: what the settings ask.

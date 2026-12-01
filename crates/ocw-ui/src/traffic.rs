@@ -1,7 +1,7 @@
 //! Traffic in both apps (spec 14 Phase 18, 18A, T1): the `[traffic]`
 //! settings as a resource, the `traffic` console command (show, and set
 //! within the access rules), the road-traffic request a new session's
-//! local server gets, and the Settings → Traffic page's session info.
+//! local server gets, and the World → Traffic page's session info.
 //!
 //! Road traffic is the session's (the server decides: the single player on
 //! the local servers, the host of a shared ride, the organiser in events,
@@ -75,7 +75,7 @@ pub fn live_air_state(world: &World) -> Option<LiveState> {
     })
 }
 
-/// What the Settings → Traffic page shows of the session.
+/// What the World → Traffic page shows of the session.
 pub fn menu_info(world: &World, platform: Platform) -> TrafficMenuInfo {
     let live_air = live_air_state(world);
     let wants_road = world

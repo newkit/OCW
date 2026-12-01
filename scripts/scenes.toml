@@ -198,7 +198,7 @@ shot = 5.5
 
 [[scene]]
 name = "menu-traffic"
-description = "In-game menu: Settings -> Traffic (spec 14 Phase 18, T1): the master switch, road traffic busy and driver manners mostly polite (desktop only), aircraft simulated, UFOs rare, Sound and live data; a rider on a red road bike in a chevron kit behind it"
+description = "In-game menu: World -> Traffic (spec 14 Phase 18, T1): the master switch, road traffic busy and driver manners mostly polite (desktop only), aircraft simulated, UFOs rare, Sound and live data; a rider on a red road bike in a chevron kit behind it"
 args = ["--route", "hills", "--bots", "3"]
 riders = """
 active = "Cleo Sprinter"
@@ -218,7 +218,7 @@ shot = 5
 
 [[scene]]
 name = "menu-traffic-more"
-description = "In-game menu: Settings -> Traffic -> Sound and live data (spec 14 Phase 18, T1): Sound, Aircraft: live and Live traffic data dimmed until their sources are built (Q5, Q6); a rider on a blue gravel bike in a stripes kit"
+description = "In-game menu: World -> Traffic -> Sound and live data (spec 14 Phase 18, T1): Sound, Aircraft: live and Live traffic data dimmed until their sources are built (Q5, Q6); a rider on a blue gravel bike in a stripes kit"
 args = ["--route", "hills", "--bots", "2"]
 riders = """
 active = "Dora Gravel"
@@ -235,6 +235,63 @@ kit = "stripes"
 """
 at = ["2=menu traffic", "2.4=menu down", "2.8=menu down", "3.2=menu down", "3.6=menu down", "4=menu down", "4.4=menu select"]
 shot = 6.5
+
+# --- Traffic under World, the heart-rate sensor under Trainer (spec 3.4.2
+# Q1, v7.78): reached by keys from the top of the menu --------------------
+
+[[scene]]
+name = "menu-world-traffic"
+description = "In-game menu: World with the Traffic row (spec 3.4.2 Q1): Change world, Routes, Time, Weather, Traffic (focused, the master switch), Unicorn mode; a rider on a green gravel bike in a dots kit"
+args = ["--route", "hills", "--bots", "3"]
+riders = """
+active = "Edda Rouleur"
+
+[[rider]]
+name = "Edda Rouleur"
+weight_kg = 72.0
+ftp_w = 240
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#6A1B9A"
+helmet_color = "#FDD835"
+kit = "dots"
+"""
+at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu select", "3.6=menu down", "4=menu down", "4.4=menu down", "4.8=menu down"]
+shot = 6
+
+[[scene]]
+name = "menu-world-traffic-page"
+description = "In-game menu: World -> Traffic by keys (spec 3.4.2 Q1): the master switch, road traffic, driver manners, aircraft, UFOs, Sound and live data"
+args = ["--route", "hills", "--bots", "3"]
+at = ["1.5=set --temp traffic.road normal", "2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu select", "3.6=menu down", "4=menu down", "4.4=menu down", "4.8=menu down", "5.2=menu select"]
+shot = 6.5
+
+[[scene]]
+name = "menu-trainer-hr"
+description = "In-game menu: Settings -> Trainer, heart rate: difficulty, virtual trainer power, wheel, Devices and the Heart-rate sensor row (focused; spec 3.4.2 Q1); a rider on an orange road bike"
+args = ["--route", "loop", "--bots", "2"]
+riders = """
+active = "Fenna Climber"
+
+[[rider]]
+name = "Fenna Climber"
+weight_kg = 55.0
+ftp_w = 205
+bike = "road"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+"""
+at = ["2=menu open", "2.3=menu down", "2.6=menu down", "2.9=menu down", "3.2=menu down", "3.5=menu down", "3.8=menu select", "4.2=menu down", "4.6=menu down", "5=menu select", "5.4=menu down", "5.8=menu down", "6.2=menu down", "6.6=menu down"]
+shot = 7.5
+
+[[scene]]
+name = "menu-trainer-hr-page"
+description = "In-game menu: Settings -> Trainer, heart rate -> Heart-rate sensor by keys (spec 3.4.2 Q1): Discover sensors, ANT+, Bluetooth, the heart rate now"
+args = ["--route", "loop", "--bots", "2"]
+at = ["2=menu open", "2.3=menu down", "2.6=menu down", "2.9=menu down", "3.2=menu down", "3.5=menu down", "3.8=menu select", "4.2=menu down", "4.6=menu down", "5=menu select", "5.4=menu down", "5.8=menu down", "6.2=menu down", "6.6=menu down", "7=menu select"]
+shot = 8
 
 [[scene]]
 name = "menu-workouts"
@@ -390,7 +447,7 @@ name = "menu-accessibility"
 description = "Settings -> Display -> Accessibility with HUD 150 %, colour-safe colours and high contrast on"
 args = ["--route", "hills", "--bots", "2"]
 cmds = ["set display.ui_scale 150", "set display.palette colour-safe", "set display.high_contrast on"]
-at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu down", "3.6=menu down", "4=menu down", "4.4=menu select", "4.8=menu down", "5.2=menu down", "5.6=menu down", "6=menu down", "6.4=menu select", "6.8=menu down", "7.2=menu down", "7.6=menu down", "8=menu down", "8.4=menu select"]
+at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu down", "3.6=menu down", "4=menu down", "4.4=menu select", "5.2=menu down", "5.6=menu down", "6=menu down", "6.4=menu select", "6.8=menu down", "7.2=menu down", "7.6=menu down", "8=menu down", "8.4=menu select"]
 shot = 9.5
 
 [[scene]]
@@ -1482,21 +1539,21 @@ shot = 10
 name = "menu-time-machine"
 description = "In-game menu: World -> Time, the time machine (world time, day, speed, preset, mode, who sets the time)"
 args = ["--route", "hills", "--bots", "4"]
-at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu select", "3.6=menu down", "4=menu down", "4.4=menu down", "4.8=menu select"]
+at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu select", "4=menu down", "4.4=menu down", "4.8=menu select"]
 shot = 7
 
 [[scene]]
 name = "menu-time-calendar"
 description = "In-game menu: World -> Time -> Calendar (spec 9J, S9a): October 2026 at the rider's place (Vaduz), each day banded with its look (summer, autumn colours, bare), the moon's main phases, the focused day's sun times, leaves and snow line; the buttons over the grid, the time stepper and Back under it"
 args = ["--route", "hills", "--bots", "4"]
-at = ["1.5=time 2026-10-20 15:00", "2=menu open", "2.6=menu down", "3.2=menu down", "3.8=menu select", "4.8=menu down", "5.4=menu down", "6=menu down", "6.6=menu select", "7.4=menu down", "8=menu select", "8.8=menu right", "9.4=menu right"]
+at = ["1.5=time 2026-10-20 15:00", "2=menu open", "2.6=menu down", "3.2=menu down", "3.8=menu select", "5.4=menu down", "6=menu down", "6.6=menu select", "7.4=menu down", "8=menu select", "8.8=menu right", "9.4=menu right"]
 shot = 20
 
 [[scene]]
 name = "menu-time-calendar-select"
 description = "In-game menu: World -> Time -> Calendar with the focus on Select (spec 9J, v4.45): Thursday 22 October chosen by the arrows, then down past the last week to the Select button under the grid ('Select Thu 29 Oct 2026', framed in the focus colour) between the time stepper and Back"
 args = ["--route", "hills", "--bots", "4"]
-at = ["1.5=time 2026-10-20 15:00", "2=menu open", "2.6=menu down", "3.2=menu down", "3.8=menu select", "4.8=menu down", "5.4=menu down", "6=menu down", "6.6=menu select", "7.4=menu down", "8=menu select", "8.8=menu right", "9.4=menu right", "10=menu down", "10.6=menu down"]
+at = ["1.5=time 2026-10-20 15:00", "2=menu open", "2.6=menu down", "3.2=menu down", "3.8=menu select", "5.4=menu down", "6=menu down", "6.6=menu select", "7.4=menu down", "8=menu select", "8.8=menu right", "9.4=menu right", "10=menu down", "10.6=menu down"]
 shot = 20
 
 [[scene]]
@@ -1920,7 +1977,7 @@ shot = 12
 
 [[scene]]
 name = "menu-world"
-description = "In-game menu: World (change world, about this world, routes, time, weather)"
+description = "In-game menu: World (change world, routes, time, weather, traffic)"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
 at = ["3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select"]
@@ -1928,7 +1985,7 @@ shot = 6
 
 [[scene]]
 name = "menu-world-change"
-description = "In-game menu: World -> Change world: the packages found (Liechtenstein, the Black Forest next to it) and the test routes"
+description = "In-game menu: World -> Change world: About this world, the packages found (Liechtenstein, the Black Forest next to it) and the test routes"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
 at = ["3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu select"]
@@ -1936,26 +1993,26 @@ shot = 7
 
 [[scene]]
 name = "menu-world-info"
-description = "In-game menu: World -> About this world (package, area and elevation, sun and time, data sources, routes)"
+description = "In-game menu: World -> Change world -> About this world (package, area and elevation, sun and time, data sources, routes)"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
-at = ["3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu down", "5=menu select"]
+at = ["3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu select", "5=menu select"]
 shot = 7
 
 [[scene]]
 name = "menu-world-sun"
-description = "In-game menu: World -> About -> Sun and time (time zone, world time, sunrise / sunset, twilight at the rider)"
+description = "In-game menu: World -> Change world -> About -> Sun and time (time zone, world time, sunrise / sunset, twilight at the rider)"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
-at = ["3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu down", "5=menu select", "5.4=menu down", "5.8=menu down", "6.2=menu down", "6.6=menu select"]
+at = ["3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu select", "5=menu select", "5.4=menu down", "5.8=menu down", "6.2=menu down", "6.6=menu select"]
 shot = 8.5
 
 [[scene]]
 name = "menu-world-source"
-description = "In-game menu: World -> About -> Data sources -> OpenStreetMap: licence and the full credit notice"
+description = "In-game menu: World -> Change world -> About -> Data sources -> OpenStreetMap: licence and the full credit notice"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
-at = ["3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu down", "5=menu select", "5.4=menu down", "5.8=menu down", "6.2=menu down", "6.6=menu down", "7=menu select", "7.4=menu select"]
+at = ["3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu select", "5=menu select", "5.4=menu down", "5.8=menu down", "6.2=menu down", "6.6=menu down", "7=menu select", "7.4=menu select"]
 shot = 9
 
 [[scene]]
@@ -1963,7 +2020,7 @@ name = "menu-world-weather"
 description = "In-game menu: World -> Weather, the weather machine (Phase 9 S5): mode, real weather (coming with S7, dimmed), presets, custom, transition, random weather; the weather now and who sets it under the title"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
-at = ["1=time pause", "1=time 2026-06-21 15:00", "1=weather fair", "3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu down", "5=menu down", "5.4=menu down", "5.8=menu down", "6.2=menu select"]
+at = ["1=time pause", "1=time 2026-06-21 15:00", "1=weather fair", "3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "5=menu down", "5.4=menu down", "5.8=menu down", "6.2=menu select"]
 shot = 8
 
 # --- Weather machine (spec §14 Phase 9, S5): presets, custom, transitions --
@@ -1977,7 +2034,7 @@ name = "menu-weather-presets"
 description = "Weather machine: the 17 presets as a grid with icons (World -> Weather -> Presets), rain marked as the weather now, the focus on the thunderstorm with its description and the transition (1 min)"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
-at = ["1=time pause", "1=time 2026-06-21 15:00", "1=weather rain", "3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu down", "5=menu down", "5.4=menu down", "5.8=menu down", "6.2=menu select", "6.6=menu down", "7=menu down", "7.4=menu select", "7.8=menu down", "8.2=menu down"]
+at = ["1=time pause", "1=time 2026-06-21 15:00", "1=weather rain", "3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "5=menu down", "5.4=menu down", "5.8=menu down", "6.2=menu select", "6.6=menu down", "7=menu down", "7.4=menu select", "7.8=menu down", "8.2=menu down"]
 shot = 10
 
 [[scene]]
@@ -1985,7 +2042,7 @@ name = "menu-weather-custom"
 description = "Weather machine: the custom editor (World -> Weather -> Custom): cloud cover, cloud type, precipitation and intensity, fog, wind and temperature, each with its arrows; values from a light rain"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
-at = ["1=time pause", "1=time 2026-06-21 15:00", "1=weather light-rain", "3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu down", "5=menu down", "5.4=menu down", "5.8=menu down", "6.2=menu select", "6.6=menu down", "7=menu down", "7.4=menu down", "7.8=menu select", "8.2=menu down", "8.6=menu down"]
+at = ["1=time pause", "1=time 2026-06-21 15:00", "1=weather light-rain", "3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "5=menu down", "5.4=menu down", "5.8=menu down", "6.2=menu select", "6.6=menu down", "7=menu down", "7.4=menu down", "7.8=menu select", "8.2=menu down", "8.6=menu down"]
 shot = 10.5
 
 # --- Real weather (spec §14 Phase 9, S7): from the providers, via the server -
@@ -2001,7 +2058,7 @@ name = "menu-weather-real"
 description = "Weather machine: World -> Weather -> Real weather in Vaduz (Phase 9 S7): real weather on (Automatic: the MeteoSwiss station Vaduz and MET Norway's forecast), the data source, ride a day, the station and time of the data; the attribution (Weather: MeteoSwiss, MET Norway, CC BY 4.0) under the title"
 world = true
 args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "3"]
-at = ["1=weather real", "3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu down", "5=menu down", "5.4=menu down", "5.8=menu down", "6.2=menu select", "6.6=menu down", "7=menu select"]
+at = ["1=weather real", "3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "5=menu down", "5.4=menu down", "5.8=menu down", "6.2=menu select", "6.6=menu down", "7=menu select"]
 shot = 10
 
 [[scene]]
@@ -2042,7 +2099,7 @@ name = "world-switch-blackforest"
 description = "Video: World -> Change world -> Black Forest -> Ride in the running app: the Liechtenstein ride is saved, the Black Forest loads and the new ride starts (no restart)"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
-at = ["3.5=menu open", "4=menu down", "4.4=menu down", "4.8=menu select", "5.4=menu select", "6.2=menu down", "6.8=menu select", "7.6=menu select", "8.2=menu up", "8.8=menu select"]
+at = ["3.5=menu open", "4=menu down", "4.4=menu down", "4.8=menu select", "5.4=menu select", "5.9=menu down", "6.3=menu down", "6.8=menu select", "7.6=menu select", "8.2=menu up", "8.8=menu select"]
 warmup = 3
 video = 16
 

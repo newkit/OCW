@@ -571,8 +571,8 @@ remembers its devices (`localStorage`). Where Chromium keeps the permission
 the chooser. Console: `devices.list`, `devices.connect trainer|power|hr`,
 `devices.forget <name|all>`.
 
-**A heart-rate sensor in the browser** (Settings → **Heart-rate sensor**,
-spec 3.4.2): *Discover sensors* → **Choose a Bluetooth strap** opens the
+**A heart-rate sensor in the browser** (Settings → *Trainer, heart rate* →
+**Heart-rate sensor**, spec 3.4.2): *Discover sensors* → **Choose a Bluetooth strap** opens the
 browser's Bluetooth list (the key press or tap is the gesture Web Bluetooth
 needs); the strap you pick is paired, its heart rate shows on the page and
 the site keeps it (`localStorage` `ocw.hr`). With an ANT+ stick added
@@ -1638,8 +1638,9 @@ more on marge's GPU.
 
 ### The World menu: changing the world without restarting
 
-*World* (spec §3.2.1, *World menu*) has *Change world*, *About this world*,
-*Routes*, *Time* (the time machine) and *Weather*.
+*World* (spec §3.2.1, *World menu*) has *Change world*, *Routes*, *Time* (the
+time machine), *Weather* and *Traffic* (spec 3.4.2 Q1); *About this world* is
+the first row of *Change world*.
 
 *Change world* lists the world packages found – the cache, the package given
 with `--world` and the packages next to it (the kiosk installs several in
@@ -1657,7 +1658,7 @@ stays, a video recording goes on; a running event ends. Every switch asks
 first (*Change the ride?*). After a switch, R restarts the current ride in the
 app.
 
-*About this world* shows the package (id, version, build date, signature),
+*Change world → About this world* shows the package (id, version, build date, signature),
 the area and the elevation range, the time zone with today's sunrise, sunset
 and twilight times at your position, the data sources with their full credit
 notices, and the routes with their length and climbing. *Weather* is the
@@ -2158,7 +2159,7 @@ computer.
   turning further than ~83° to the road (or reaching 60 m) takes you on
   into the terrain, where you can ride full circles.
 
-**Traffic** (spec 14 Phase 18; *Settings → Traffic*, console `traffic`): the
+**Traffic** (spec 14 Phase 18; *World → Traffic*, console `traffic`): the
 switches are built, the vehicles come in the next steps. *Traffic* turns
 everything off; *Road traffic* (off, light, normal, busy, lunatic – drivers
 who speed and overtake in stupid places) and *Driver manners* (polite, mostly
@@ -2594,7 +2595,7 @@ package is installed only when all its files match the manifest.
   `scripts/test-devices-menu.sh [shot|shot-wayland] DIR` walks this page
   headless with the real Bluetooth stack (own config dir; screenshots in DIR).
 - **Pairing a heart-rate sensor (ANT+ or Bluetooth)** – Esc → *Settings* →
-  **Heart-rate sensor** (spec 3.4.2; console `menu hr`):
+  *Trainer, heart rate* → **Heart-rate sensor** (spec 3.4.2; console `menu hr`):
   1. **Discover sensors** searches **ANT+ and Bluetooth at the same time**
      for 10 s (`hr.scan`). Wear the strap and wet its electrodes so it
      wakes up. Each strap appears as it is found, with its transport: an
@@ -3190,7 +3191,7 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `keys.<action>`, `pad.<action>` | a key name or two with a comma (`A`, `Up`, `PageUp`, `F5`, `Num+`, `Shift+M`, `Delete,Q`, `none`) / a pad button (`South`, `East`, `North`, `West`, `LB`, `RB`, `Select`, `L3`, `R3`, `DPadUp` …, `none`): the input mapping (`bind` lists the actions; only the changed ones are saved, in `[settings.keys]` / `[settings.pad]` of `ocw.toml`) | at once |
 | `ride.damage` | on / off (off): damage – hits hurt the rider and damage the bike (only with collisions on; carried over to the next ride, repairs in the workshop; in a shared ride the host decides, `ocw-server --damage`); while on, the HUD always shows the rider's health and the bike's condition; Settings → Controls → Damage (the old `display.damage` switch is gone: a value left in `settings.toml` is reported as unknown and ignored) | at once |
 | `display.gps` | on / off (on): the GPS line in the HUD, bottom left (console `hud.gps`; world packages and route files only) | at once |
-| `traffic.enabled` | on / off (on): traffic – the master switch; off = empty roads and sky (a shared ride's road traffic stays: the host decides it); Settings → Traffic | at once |
+| `traffic.enabled` | on / off (on): traffic – the master switch; off = empty roads and sky (a shared ride's road traffic stays: the host decides it); World → Traffic | at once |
 | `traffic.road` | off / light / normal / busy / lunatic (off): road traffic of the rides you decide – solo rides and the rides you host (in a shared ride the host decides, in events the organiser, races have none; `ocw-server --traffic`); desktop app only; nothing drives yet (spec 14 Phase 18, T1) | at once |
 | `traffic.manners` | polite / mostly_polite / some_realism (polite): how drivers behave around riders – legal distance and no horns, an occasional honk, now and then a close pass that never touches (`ocw-server --driver-manners`); desktop app only | at once |
 | `traffic.air` | off / simulated / live (simulated): aircraft in your sky, for you only (the same flights for every rider of a ride, from the server's air seed); live: the real aircraft from adsb.lol through the game server, the simulated sky while they cannot be had | at once |

@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Settings → Traffic in the browser (spec 14 Phase 18, T1; Q9; 11.4).
+"""World → Traffic in the browser (spec 14 Phase 18, T1; Q9; 11.4).
 
     scripts/test-web-traffic.py [--out test-output/web-traffic] [--dir target/web]
                                 [--chromium chromium] [--size 1280x720]
 
 One headless Chromium (WebGPU) rides the Hills test route with a varied
-rider (`character …`), opens Settings → Traffic (`menu traffic`) and its
+rider (`character …`), opens World → Traffic by keys (Esc menu → World →
+Traffic, spec 3.4.2 Q1; also at phone size) and its
 *Sound and live data* page. The browser has no road traffic (Q9 (b)): no
 *Road traffic*, *Driver manners* or *Live traffic data* rows; *Traffic*,
 *Aircraft*, *UFOs* and the dimmed *Aircraft: live* are there, and the
 `traffic` command says road traffic is the desktop's.
 
-  OUT/web-traffic-<time>-traffic.jpg        Settings → Traffic
+  OUT/web-traffic-<time>-world.jpg          World (with the Traffic row)
+  OUT/web-traffic-<time>-traffic.jpg        World → Traffic
+  OUT/web-traffic-<time>-traffic-phone.jpg  … at phone size (390 x 844)
+  OUT/web-traffic-<time>-world-phone.jpg    World at phone size
   OUT/web-traffic-<time>-traffic-more.jpg   … → Sound and live data
   OUT/web-traffic-<time>.json / .log        the menu rows, checks
 
@@ -97,10 +101,43 @@ def main():
         ui.console("traffic")
         ui.pump(0.5)
         log_lines = [str(x) for x in (ui.console_state().get("log") or [])]
-        ui.console("menu traffic")
+        # By keys from the top (spec 3.4.2 Q1): Esc menu -> World -> Traffic.
+        def go(prefix):
+            m = ui.wait_menu(lambda m: m.get("open") and any(
+                i.startswith(prefix) for i in m.get("items", [])), timeout=5.0)
+            its = m.get("items", [])
+            at = next((i for i, x in enumerate(its) if x.startswith(prefix)), None)
+            if at is None:
+                return m
+            for _ in range((at - m.get("focused", 0)) % len(its)):
+                ui.console("menu down")
+            ui.console("menu select")
+            return m
+        ui.console("menu open")
+        go("World")
+        world_page = ui.wait_menu(lambda m: m.get("open") and m.get("title") == "World", timeout=5.0)
+        ui.shot("world")
+        go("Traffic")
         main_page = ui.wait_menu(lambda m: m.get("open") and any(
             i.startswith("UFOs") for i in m.get("items", [])), timeout=5.0)
+        ui.check("World has the Traffic row next to Time and Weather (spec 3.4.2 Q1)",
+                 any(i.startswith("Traffic") for i in world_page.get("items", []))
+                 and main_page.get("title") == "Traffic", world_page.get("items", []))
         ui.shot("traffic")
+        # Phone portrait (the touch layout pages the rows, spec 3.2.2).
+        cdp.call("Emulation.setDeviceMetricsOverride",
+                 {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
+        ui.pump(1.5)
+        ui.shot("traffic-phone")
+        ui.console("menu back")
+        ui.pump(1.0)
+        ui.shot("world-phone")
+        cdp.call("Emulation.setDeviceMetricsOverride",
+                 {"width": int(w), "height": int(h), "deviceScaleFactor": 1, "mobile": False})
+        ui.pump(1.0)
+        ui.console("menu traffic")
+        ui.wait_menu(lambda m: m.get("open") and any(
+            i.startswith("UFOs") for i in m.get("items", [])), timeout=5.0)
         for _ in range(3):
             ui.console("menu down")
         ui.console("menu select")

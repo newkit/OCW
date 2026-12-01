@@ -441,24 +441,19 @@ const SETTINGS_ITEMS: &[Item] = &[
         "Controls, input mapping",
         ItemKind::Open(Page::Sub(sub::Page::Controls)),
     ),
-    item("Trainer", ItemKind::Open(Page::Sub(sub::Page::Trainer))),
+    // The heart-rate sensor is a row of the Trainer page (Trainer, heart
+    // rate → Heart-rate sensor; console `menu hr`; spec 3.4.2 Q1: with the
+    // trainer and the other devices).
+    item(
+        "Trainer, heart rate",
+        ItemKind::Open(Page::Sub(sub::Page::Trainer)),
+    ),
     // Voice chat is on the Audio page now (Audio, voice → Voice; console
-    // `menu voice`): Traffic took its place (spec 14 Phase 18, 18A; the
-    // ten-foot maximum of seven items).
+    // `menu voice`; the ten-foot maximum of seven items).
     item("Audio, voice", ItemKind::Open(Page::Sub(sub::Page::Audio))),
-    // Traffic is on the Display page now (Display, traffic → Traffic;
-    // console `menu traffic`): the heart-rate sensor took its place (spec
-    // 3.4.2; the ten-foot maximum of seven items).
-    item(
-        "Display, traffic",
-        ItemKind::Open(Page::Sub(sub::Page::Display)),
-    ),
-    // The one heart-rate sensor (spec 3.4.2): ANT+ or Bluetooth, discover,
-    // pair, forget.
-    item(
-        "Heart-rate sensor",
-        ItemKind::Open(Page::Sub(sub::Page::HeartRate)),
-    ),
+    // Traffic is on the World page (World → Traffic, next to Time and
+    // Weather; console `menu traffic`; spec 3.4.2 Q1).
+    item("Display", ItemKind::Open(Page::Sub(sub::Page::Display))),
     BACK,
 ];
 /// The browser's downloads (spec §14 Phase 10, B6; art project §2.1:
@@ -2251,10 +2246,9 @@ mod tests {
             [
                 "Account",
                 "Controls, input mapping",
-                "Trainer",
+                "Trainer, heart rate",
                 "Audio, voice",
-                "Display, traffic",
-                "Heart-rate sensor",
+                "Display",
                 "Back"
             ]
         );
@@ -2330,16 +2324,22 @@ mod tests {
         // An item on the second page opens what it opens.
         m.apply(Action::Click(1));
         assert_eq!(m.page(), Some(Page::Settings));
-        // Settings (six items and Back) is paged as well; Back is on its
-        // last page.
+        // Settings (five items and Back since spec 3.4.2 Q1) fits the room
+        // of six: not paged.
         let l = m.labels();
-        assert_eq!(l.len(), 5, "{l:?}");
-        assert_eq!(l[4], "Next (1/2)");
-        m.apply(Action::Click(4));
+        assert_eq!(l.len(), 6, "{l:?}");
+        assert_eq!(l[5], "Back");
+        // In a room of five it is paged; Back is on its last page.
+        m.set_room(Some(5));
+        let l = m.labels();
+        assert_eq!(l.len(), 4, "{l:?}");
+        assert_eq!(l[3], "Next (1/2)");
+        m.apply(Action::Click(3));
         let l = m.labels();
         assert_eq!(&l[l.len() - 2..], ["Back", "Previous (2/2)"]);
         m.apply(Action::Click(l.len() - 2));
         assert_eq!(m.page(), Some(Page::Top));
+        m.set_room(Some(6));
         // Room for all: as before.
         m.set_room(None);
         assert_eq!(m.labels(), all);

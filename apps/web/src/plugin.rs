@@ -777,7 +777,7 @@ fn register_commands(app: &mut App) {
             connect_device(kind)
         },
     ))
-    // Settings → Heart-rate sensor (spec 3.4.2).
+    // Settings → Trainer → Heart-rate sensor (spec 3.4.2).
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("hr.scan")

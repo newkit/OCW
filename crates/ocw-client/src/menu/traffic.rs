@@ -1,4 +1,4 @@
-//! Settings → Traffic (spec 14 Phase 18, 18A, T1): one shared page for
+//! World → Traffic (spec 14 Phase 18, 18A, T1): one shared page for
 //! both apps. The master switch, the road traffic and the driver manners
 //! (the session's: solo the rider's, in a shared ride the host's, in an
 //! event the organiser's, Q2 – dimmed with who decides when it is not the
@@ -20,7 +20,7 @@ use super::model::Platform;
 use super::pages::{Activate, Page, Row, open_row, setting_row};
 use crate::settings::Settings;
 
-/// The page note of Settings → Traffic.
+/// The page note of World → Traffic.
 pub const NOTE: &str = "Road traffic is the ride's: solo yours, in a shared ride the host's, in events the organiser's (races: none). Aircraft and UFOs are for you only.";
 /// … of its second page (with the live aircraft's credit, 18D).
 pub const MORE_NOTE: &str =

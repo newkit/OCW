@@ -52,7 +52,7 @@ impl TrafficLevel {
     }
 }
 
-/// How drivers behave around riders (Q8, Settings → Traffic → *Driver
+/// How drivers behave around riders (Q8, World → Traffic → *Driver
 /// manners*; the host's choice in group rides). Used by the overtaking
 /// of T4; T3 carries it in the configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

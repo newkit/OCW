@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Settings -> Heart-rate sensor without hardware (spec 3.4.2): runs the
+# Settings -> Trainer -> Heart-rate sensor without hardware (spec 3.4.2): runs the
 # desktop app headless (drive.sh, X11 or Wayland) with a simulated ANT stick
 # (`--ant-sim`) and a simulated Bluetooth stack (`--ble-sim`, so no real
 # device in range is touched) and screenshots each step, in three runs with

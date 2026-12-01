@@ -46,7 +46,9 @@ drags touch pointers on the canvas):
 - the menu by touch: ☰ opens the menu the Esc key opens, the zones are off
   under it, a tap on *Settings* opens it, on into *Controls* and *Touch
   and unicorn mode*, the › / ‹ of *Touch controls* hides and shows the
-  controls, *Back* goes up page by page, ☰ closes the menu;
+  controls, *Back* goes up page by page, World → Traffic and Settings →
+  Trainer, heart rate → Heart-rate sensor by taps (spec 3.4.2 Q1), ☰
+  closes the menu;
 - (phone) a text field: Ride → Join's link field starts typing, the page's
   text bar shows, a tap into it and typed text reach the field (the
   on-screen keyboard's path), Backspace and Done work;
@@ -733,6 +735,25 @@ def main():
             pg.evaluate("window.ocw.console('menu close')")
             pg.wait_for_timeout(500)
             tap(*menu_at, wait=900)
+        # World -> Traffic and Settings -> Trainer, heart rate -> Heart-rate
+        # sensor by touch (spec 3.4.2 Q1), and back to the top.
+        for path, want, name in ((["World", "Traffic"], "Traffic", "menu-world-traffic"),
+                                 (["Settings", "Trainer, heart rate", "Heart-rate sensor"], "Heart-rate sensor",
+                                  "menu-trainer-hr")):
+            went = []
+            for p in path:
+                r, m = tap_item(p)
+                if not r:
+                    break
+                went.append(p)
+            m = menu()
+            check(f"{label}: {' -> '.join(path)} by touch", went == path and m.get("title") == want,
+                  {"went": went, "title": m.get("title"), "items": m.get("items")})
+            shot(name)
+            for _ in went:
+                pg.wait_for_timeout(300)
+                if not tap_item("Back")[0]:
+                    break
         st = steer()
         check(f"{label}: the menu button stays over the open menu, at its place", st.get("buttons") and menu().get("open")
               and max(abs(a - b) for a, b in zip(centre(st["menu_button"]), menu_at)) < 1.5,
