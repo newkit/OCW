@@ -288,20 +288,41 @@ pub(crate) fn pad_just_pressed<'a>(
 }
 
 /// The voice hotkeys of this frame (spec §2.4): the mute toggles of the
-/// bound keys and buttons (defaults M / Shift+M, Select / R3).
+/// bound keys and buttons (defaults M / Shift+M, Select / Select held
+/// for 1 s – spec 3.2.6 Q3: R3 is the camera's reset now). While an
+/// action is on [`ocw_client::bindings::HOLD_SELECT`], a short Select
+/// press is decided on its release (`hold`, `dt`: the frame's seconds).
 pub fn voice_toggles<'a>(
     b: Option<&ActiveBindings>,
     keys: Option<&ButtonInput<KeyCode>>,
     pads: impl IntoIterator<Item = &'a Gamepad>,
+    hold: &mut crate::controls::SelectHold,
+    dt: f64,
 ) -> Vec<ocw_voice::hotkeys::Toggle> {
+    use ocw_client::bindings::HOLD_SELECT;
     use ocw_voice::hotkeys::Toggle;
+    let default = ActiveBindings::default();
+    let bound = b.unwrap_or(&default);
     let pads: Vec<&Gamepad> = pads.into_iter().collect();
+    let hold_bound = ACTIONS.iter().any(|d| bound.pad(d.action) == HOLD_SELECT);
+    let select = pads.iter().any(|p| p.pressed(GamepadButton::Select));
+    let chord = pads
+        .iter()
+        .any(|p| p.just_pressed(GamepadButton::North) || p.just_pressed(GamepadButton::West));
+    let press = hold.step(select, chord, dt);
     let mut out = Vec::new();
     for (a, t) in [
         (Action::MuteMic, Toggle::Mic),
         (Action::MuteVoices, Toggle::Speaker),
     ] {
-        if action_just_pressed(b, a, keys, pads.iter().copied()) {
+        let fired = match bound.pad(a) {
+            HOLD_SELECT => press.long || keys.is_some_and(|k| key_just_pressed(b, a, k)),
+            "Select" if hold_bound => {
+                press.short || keys.is_some_and(|k| key_just_pressed(b, a, k))
+            }
+            _ => action_just_pressed(b, a, keys, pads.iter().copied()),
+        };
+        if fired {
             out.push(t);
         }
     }
@@ -321,9 +342,22 @@ impl Plugin for BindingsPlugin {
         app.init_resource::<ActiveBindings>()
             .init_resource::<BindCapture>()
             .init_resource::<ocw_render::hud::RideKeys>()
+            // The camera with the right stick (spec 3.2.6 C2).
+            .init_resource::<ocw_render::camera::CameraInput>()
+            .init_resource::<ocw_render::camera::CameraFeel>()
+            .init_resource::<crate::controls::PadHint>()
             .add_systems(PreUpdate, refresh)
-            .add_systems(Update, (map_keys, camera_reset));
+            .add_systems(
+                Update,
+                (
+                    map_keys,
+                    camera_reset,
+                    crate::controls::camera_feel,
+                    crate::controls::camera_input,
+                ),
+            );
         register_commands(app);
+        crate::controls::register_camera_commands(app);
     }
 }
 
@@ -412,24 +446,26 @@ pub fn map_keys(
     }
 }
 
-/// The camera reset (C, or its bound key or pad button; spec 3.2.5): the
-/// orbit back to its default, in the ride only and not in unicorn flight
+/// The camera reset (C, or its bound key or pad button – R3 by default;
+/// spec 3.2.5, 3.2.6): the orbit eased back to its default, in the ride only and not in unicorn flight
 /// (there the binding switches to first person: `god`). Runs where the
 /// app has the orbit camera (`ocw_render::camera::CameraPlugin`).
 pub fn camera_reset(
     input: ActionInput,
     context: Option<Res<ocw_render::menu::InputContext>>,
     view: Option<Res<ocw_render::RideView>>,
-    orbit: Option<ResMut<ocw_render::camera::CameraOrbit>>,
+    camera: Option<ResMut<ocw_render::camera::CameraInput>>,
 ) {
-    let Some(mut orbit) = orbit else { return };
+    let Some(mut camera) = camera else { return };
     if !ocw_render::menu::ride_input(context)
         || view.is_some_and(|v| v.flight.is_some())
         || !input.just_pressed(Action::Camera)
     {
         return;
     }
-    *orbit = ocw_render::camera::CameraOrbit::default();
+    // Eased home over 0.4 s by `ocw_render::camera::orbit_step` (spec
+    // 3.2.6); in VR it recentres the view instead (`controls`).
+    camera.0.reset = true;
 }
 
 /// The console line of the photo key: exactly what `screenshot` does.
@@ -456,6 +492,8 @@ fn refresh(
             free: h.free,
             plain: h.plain,
             junction: h.junction,
+            pad: h.pad,
+            pad_active: hud.pad_active,
         };
         // The voice status panel's hint: the key that turns My voice on.
         if let Some(v) = voice.as_deref_mut() {
@@ -786,10 +824,12 @@ mod tests {
         }
         for p in ocw_client::bindings::PAD_CHOICES
             .iter()
-            .filter(|p| **p != "none")
+            .filter(|p| **p != "none" && **p != ocw_client::bindings::HOLD_SELECT)
         {
             assert!(pad_button(p).is_some(), "{p}");
         }
+        // Select held 1 s is read by `voice_toggles` (spec 3.2.6 Q3).
+        assert_eq!(pad_button(ocw_client::bindings::HOLD_SELECT), None);
         assert_eq!(key_name_of(KeyCode::Escape), None);
         assert_eq!(key_name_of(KeyCode::Backquote), None);
         assert_eq!(pad_name_of(GamepadButton::Start), None);
@@ -830,7 +870,7 @@ mod tests {
         // the camera key follows its binding.
         let out = run(&mut app, "bind camera V");
         assert!(
-            out.ends_with("Camera: V (V was taken: Video recording now has C)"),
+            out.ends_with("Camera reset: V (V was taken: Video recording now has C)"),
             "{out}"
         );
         app.update();
@@ -841,7 +881,7 @@ mod tests {
         // set makes a double binding: marked and listed.
         run(&mut app, "set keys.video V");
         app.update();
-        assert!(run(&mut app, "bind").contains("Conflict: V: Camera and Video recording"));
+        assert!(run(&mut app, "bind").contains("Conflict: V: Camera reset and Video recording"));
         assert!(run(&mut app, "bind camera Escape").contains("cannot be bound"));
         // Two keys.
         assert!(run(&mut app, "bind u_turn U,F6").contains("keys.u_turn = U,F6"));
@@ -864,8 +904,8 @@ mod tests {
         let h = Bindings::default().hud_lines();
         let d = ocw_render::hud::RideKeys::default();
         assert_eq!(
-            (h.route, h.free, h.plain, h.junction),
-            (d.route, d.free, d.plain, d.junction)
+            (h.route, h.free, h.plain, h.junction, h.pad),
+            (d.route, d.free, d.plain, d.junction, d.pad)
         );
         let mut app = app();
         run(&mut app, "bind exit_left F5");
@@ -1153,31 +1193,53 @@ mod tests {
         let mut app = app();
         app.insert_resource(turned)
             .insert_resource(InputContext::Ride)
-            .insert_resource(ocw_render::RideView::new(ocw_world::Route::test_loop()));
-        let orbit = |app: &App| *app.world().resource::<CameraOrbit>();
+            .insert_resource(ocw_render::RideView::new(ocw_world::Route::test_loop()))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(20),
+            ))
+            .init_resource::<ocw_render::camera::OrbitControl>()
+            .add_systems(PostUpdate, ocw_render::camera::orbit_step);
+        let orbit = |app: &mut App| {
+            // Eased home over 0.4 s (spec 3.2.6).
+            for _ in 0..25 {
+                app.update();
+            }
+            *app.world().resource::<CameraOrbit>()
+        };
+        let home = |o: CameraOrbit| {
+            let d = CameraOrbit::default();
+            ocw_client::camera_stick::short_way(o.yaw, d.yaw).abs() < 1e-3
+                && (o.pitch - d.pitch).abs() < 1e-3
+                && (o.distance - d.distance).abs() < 1e-2
+        };
         // C.
         crate::input_effect::tap_key(&mut app, Action::Camera);
-        assert_eq!(orbit(&app), CameraOrbit::default());
+        assert!(home(orbit(&mut app)));
+        // R3, its default pad button (spec 3.2.6 Q3).
+        app.insert_resource(turned);
+        app.update();
+        crate::input_effect::tap_button(&mut app, GamepadButton::RightThumb);
+        assert!(home(orbit(&mut app)), "R3");
         // A pad button bound to it (as Settings → Controls → Input
         // mapping does).
         run(&mut app, "bind --pad camera LB");
         app.update();
         app.insert_resource(turned);
         crate::input_effect::tap_button(&mut app, GamepadButton::LeftTrigger);
-        assert_eq!(orbit(&app), CameraOrbit::default(), "the pad's camera");
+        assert!(home(orbit(&mut app)), "the pad's camera");
         // Not with the menu open.
         app.insert_resource(turned)
             .insert_resource(InputContext::Menu);
         crate::input_effect::tap_button(&mut app, GamepadButton::LeftTrigger);
         crate::input_effect::tap_key(&mut app, Action::Camera);
-        assert_eq!(orbit(&app), turned, "the menu has the keys");
+        assert_eq!(orbit(&mut app), turned, "the menu has the keys");
         // Not in unicorn flight (the binding is first person there).
         app.insert_resource(InputContext::Ride);
         app.world_mut()
             .resource_mut::<ocw_render::RideView>()
             .flight = Some(Default::default());
         crate::input_effect::tap_button(&mut app, GamepadButton::LeftTrigger);
-        assert_eq!(orbit(&app), turned, "flying");
+        assert_eq!(orbit(&mut app), turned, "flying");
     }
 
     /// The shared reader: key or pad, either counts; the pads alone

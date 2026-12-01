@@ -370,7 +370,10 @@ in-page local server, with 5 bots and the virtual trainer at 200 W, as
   J rides back to the route.
 - A switches autodrive, W wild mode, ← / → move the line (autodrive) or
   lean (manual).
-- Mouse: the camera. C resets it.
+- The camera: mouse drag / wheel, Shift + arrows / + and −, the gamepad's
+  right stick (LB + stick: zoom); C, the middle click or R3 reset it. It
+  springs back behind you 1.5 s after you let go (*Settings → Display →
+  Camera*: *Return* `stay` keeps it where you left it).
 - M / Shift+M mute the microphone / the voices.
 - Esc (gamepad Start) opens the menu. `` ` `` or F12 opens the console
   (`help` lists the commands, e.g. `sim.power 250`, `teleport 2.5`,
@@ -730,7 +733,7 @@ machines, give the server a LiveKit URL they can reach (`--bind 0.0.0.0`,
 TCP 7880 and 7881 open plus its UDP media port: 7882 with `rtc.udp_port`
 set, as the bundled voice server does, else LiveKit's range 50000–60000).
 Every ride starts with *My voice* off (muted): M / Shift+M (gamepad Select
-/ R3) switch your voice / the voices; *Settings → Audio, voice → Voice* has *My voice*
+/ Select held for 1 s) switch your voice / the voices; *Settings → Audio, voice → Voice* has *My voice*
 (who hears you) and *I hear* (whom you hear) as two rows, as on the
 desktop.
 
@@ -800,7 +803,9 @@ pressed or held ← / →.
 - **Junctions** (free ride): the halves keep steering; tap an arrow of the
   junction fan at the bottom centre to choose that exit.
 - **Two fingers move the camera**: drag to orbit, pinch to come closer or
-  go further back. One finger only steers.
+  go further back, tap twice with two fingers to reset it (it also springs
+  back behind you by itself 1.5 s after you let go). One finger only
+  steers.
 - Not steering: the band in the middle (12 % of the width), the band at the
   top (15 % of the height), 16 px at every edge, the junction fan, the
   menu and hide buttons – and, without a trainer, the top and bottom
@@ -1330,15 +1335,16 @@ keys new-signing`.
 | Free ride: the next junction's exit one step to the left / right | Delete or Q / Page Down or E | D-pad left / right |
 | Free ride: U-turn | U | East button (B / ○) |
 | Route ride: back to the route after leaving it | J | North button (Y / △) |
-| Camera: orbit / zoom | mouse drag / wheel | |
-| Touch screen: steer (hold a side), one step (tap a side), camera (two fingers: drag, pinch), junction exit (tap its fan arrow); see [touch steering](#touch-steering-in-the-browser) | left / right side of the screen | |
-| Camera reset | C | |
+| Camera: orbit around the rider (180°/s, up / down 90°/s at *Stick speed* 100 %; springs back behind you 1.5 s after the last camera input unless *Return* is `stay`) | mouse drag, Shift + arrows | right stick |
+| Camera: zoom (2.5 – 80 m) | mouse wheel, + / − | hold LB and push the right stick up (closer) / down |
+| Touch screen: steer (hold a side), one step (tap a side), camera (two fingers: drag, pinch, double tap: reset), junction exit (tap its fan arrow); see [touch steering](#touch-steering-in-the-browser) | left / right side of the screen | |
+| Camera reset (eased back behind the rider in 0.4 s) | C, middle mouse button | right-stick click (R3) |
 | Restart everything (as at program start; the ride is saved first); on a shared ride: back to the server's start (the ride so far is saved, a new recording starts) | R | |
 | Take a photo: as the console's `screenshot` – a JPEG with its time in EXIF into the day's folder of the activities folder (Activities/OCW/YYYY-MM-DD) with a 3 s preview in the HUD; in the browser into the chosen activities folder or a download, as Captures → Screenshot. Also in unicorn flight, not while the menu or the console is open | P | right bumper (RB / R1) |
 | Record a video (start / stop) | V | |
 | Strava recording (start / stop): the part between two presses is its own Strava activity | S | left-stick click (L3) |
 | Voice: mute / unmute your microphone | M | Select (Back / View / Share) |
-| Voice: mute / unmute the speaker (all voices; game sounds stay) | Shift+M | right-stick click (R3) |
+| Voice: mute / unmute the speaker (all voices; game sounds stay) | Shift+M | hold Select for 1 s (a short press is the microphone) |
 | Navigation map (bottom right) on / off | N | |
 | Navigation map zoom: auto (by speed, closer at junctions), then 1 (closest) … 7, then auto | Z | D-pad down |
 | Next screen | F11 | |
@@ -1395,6 +1401,17 @@ set keys.exit_left Delete,Q    # two keys
 red-green colour blindness; icons and words stay), *High-contrast HUD*
 (opaque panels, white text), *Reduced motion* (no camera shake, no
 flashing warnings) and *Camera shake*.
+
+**Camera** (*Settings → Display → Camera*, spec 3.2.6): *Perspective*
+(`display.camera`: chase, side, top), *Right stick* (`controls.camera_stick`:
+`orbit`, or `off` for a pad whose stick drifts), *Return*
+(`controls.camera_return`: `spring` – back behind you 1.5 s after the last
+camera input, eased over 0.6 – 1.0 s, the zoom kept; `stay` – where you
+left it until a reset), *Stick speed* (`controls.camera_sensitivity`, 50 –
+200 %, also the workshop's and the unicorn's stick) and *Invert Y*
+(`controls.invert_y`, the same for the unicorn's look). The right stick
+does nothing in the side and top views, in tunnels and in VR (there R3
+recentres the view); *Reduced motion* halves the return's speed.
 
 **Unicorn mode** (spec §14 Phase 13; *World → Unicorn mode*, console `god`): the rider
 turns into a unicorn and flies freely over the world – like a plane: it always

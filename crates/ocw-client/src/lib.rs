@@ -46,6 +46,7 @@ pub mod audio;
 pub mod bindings;
 pub mod camera_fx;
 pub mod camera_path;
+pub mod camera_stick;
 pub mod client;
 pub mod collisions;
 pub mod damage;

@@ -173,6 +173,7 @@ mod tests {
             BindGroup(3),
             BindReset,
             Accessibility,
+            Camera,
             Hud,
             History,
             HistoryRides,
@@ -229,15 +230,15 @@ mod tests {
                 | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal | RidingAids
                 | Folders | Graphics | ViewDistance | WorldDetail | Photographer | Vr
                 | RiderList | UnicornControls | UnicornFlight | TouchHand | Bindings
-                | BindGroup(_) | BindReset | Accessibility | Hud | History | HistoryRides
-                | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks
-                | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting | EventRules
-                | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute
-                | HostTime | HostWeather | HostOptions | HostSummary | HostLink | Start
-                | Devices | Device(_) | Bridge | Ant | AntDriver | AntAccess | Calendar(_)
-                | CalendarDates(_) | Season | Character | CharacterBody | CharacterFace
-                | CharacterHair | CharacterFacialHair | CharacterPick(_) | Traffic
-                | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) => {}
+                | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
+                | HistoryRides | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_)
+                | HistoryWeeks | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting
+                | EventRules | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld
+                | HostRoute | HostTime | HostWeather | HostOptions | HostSummary | HostLink
+                | Start | Devices | Device(_) | Bridge | Ant | AntDriver | AntAccess
+                | Calendar(_) | CalendarDates(_) | Season | Character | CharacterBody
+                | CharacterFace | CharacterHair | CharacterFacialHair | CharacterPick(_)
+                | Traffic | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) => {}
             }
         }
         all
@@ -405,7 +406,7 @@ mod tests {
                     // The longest device message (cut to 56).
                     Page::Sub(settings_pages::Page::Devices) => "Wahoo KICKR 0001: connected (smart trainer (Wahoo...".into(),
                     Page::Sub(settings_pages::Page::BindGroup(_)) => {
-                        "Conflict: V: Camera and Video recording; L: Camera and unicorn mode's flight keys".into()
+                        "Conflict: V: Camera reset and Video recording; L: Camera reset and unicorn mode's flight keys".into()
                     }
                     // The focused tile's name (the longest) under the
                     // pictures (spec §14 Phase 4, 4N).

@@ -184,12 +184,30 @@ pub fn flight_input(k: &FlightKeys, pads: &[PadFlight]) -> FlightInput {
 /// right sticks: moving right turns right (the yaw turns left for
 /// positive values), moving up looks up (unless `invert_y`).
 pub fn look_delta(mouse: (f32, f32), pads: &[PadFlight], invert_y: bool, dt: f64) -> (f64, f64) {
-    let y = if invert_y { -1.0 } else { 1.0 };
+    let feel = ocw_client::camera_stick::Feel {
+        invert_y,
+        ..Default::default()
+    };
+    look_delta_feel(mouse, pads, &feel, dt)
+}
+
+/// [`look_delta`] with the shared feel of every right-stick camera (spec
+/// 3.2.6 C5): the stick's radial 0.15 dead zone and expo curve,
+/// `controls.camera_sensitivity` (the stick only; the rate stays the
+/// look's own [`PAD_LOOK_RAD_S`]) and `controls.invert_y` (both).
+pub fn look_delta_feel(
+    mouse: (f32, f32),
+    pads: &[PadFlight],
+    feel: &ocw_client::camera_stick::Feel,
+    dt: f64,
+) -> (f64, f64) {
+    let y = if feel.invert_y { -1.0 } else { 1.0 };
     let mut yaw = -f64::from(mouse.0) * LOOK_RAD_PER_PX;
     let mut pitch = -f64::from(mouse.1) * LOOK_RAD_PER_PX * y;
     for p in pads {
-        yaw -= dead(p.right_x) * PAD_LOOK_RAD_S * dt;
-        pitch += dead(p.right_y) * PAD_LOOK_RAD_S * dt * y;
+        let (x, up) = feel.look(ocw_client::camera_stick::shape(p.right_x, p.right_y));
+        yaw -= f64::from(x) * PAD_LOOK_RAD_S * dt;
+        pitch += f64::from(up) * PAD_LOOK_RAD_S * dt;
     }
     (yaw, pitch)
 }
@@ -290,7 +308,36 @@ mod tests {
             ..Default::default()
         };
         let (yaw, _) = look_delta((0.0, 0.0), &[stick], false, 0.5);
-        assert!((yaw + PAD_LOOK_RAD_S * 0.5).abs() < 1e-9);
+        assert!((yaw + PAD_LOOK_RAD_S * 0.5).abs() < 1e-6);
+        // The shared feel (spec 3.2.6 C5): the radial dead zone, the
+        // sensitivity scales the stick (not the mouse), invert Y.
+        let at = |x: f32, y: f32, f: ocw_client::camera_stick::Feel| {
+            let p = PadFlight {
+                right_x: x,
+                right_y: y,
+                ..Default::default()
+            };
+            look_delta_feel((0.0, 0.0), &[p], &f, 1.0)
+        };
+        let plain = ocw_client::camera_stick::Feel::default();
+        assert_eq!(at(0.14, 0.0, plain), (0.0, 0.0));
+        assert_ne!(at(0.12, 0.12, plain), (0.0, 0.0), "radial, not per axis");
+        let half = ocw_client::camera_stick::Feel {
+            sensitivity: 0.5,
+            ..plain
+        };
+        assert!((at(1.0, 0.0, half).0 + PAD_LOOK_RAD_S * 0.5).abs() < 1e-6);
+        assert!(at(0.0, 1.0, plain).1 > 0.0, "stick up looks up");
+        let inv = ocw_client::camera_stick::Feel {
+            invert_y: true,
+            ..plain
+        };
+        assert!(at(0.0, 1.0, inv).1 < 0.0);
+        assert_eq!(
+            look_delta_feel((10.0, 0.0), &[], &half, 1.0),
+            look_delta((10.0, 0.0), &[], false, 1.0),
+            "the mouse is not scaled"
+        );
     }
 
     fn ch(s: &str) -> Key {

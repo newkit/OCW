@@ -219,13 +219,15 @@ pub const ACTIONS: [ActionDef; 21] = [
         "PageDown,E",
         "DPadRight",
     ),
+    // The camera reset (spec 3.2.6 Q3, decided 2026-11-30: R3 resets the
+    // camera; mute voices moved to holding Select for 1 s).
     flying(def(
         Action::Camera,
         "camera",
-        "Camera",
+        "Camera reset",
         Group::App,
         "C",
-        "none",
+        "R3",
     )),
     // The photo key (2026-11-29: "is there a hotkey for taking a photo?"
     // → "yes, use p"): P, on the pad RB (free in the ride; Select, the
@@ -288,13 +290,15 @@ pub const ACTIONS: [ActionDef; 21] = [
         "M",
         "Select",
     )),
+    // Select held for 1 s (spec 3.2.6 Q3: R3 is the camera's reset now;
+    // a short Select press stays the microphone, decided on release).
     flying(def(
         Action::MuteVoices,
         "mute_voices",
         "Mute voices",
         Group::Voice,
         "Shift+M",
-        "R3",
+        HOLD_SELECT,
     )),
     // The HUD's navigation map (spec §3.2 *Navigation map*).
     // Both also in unicorn flight, where the map shows centred on the
@@ -469,9 +473,17 @@ pub const KEY_CHOICES: &[&str] = &[
     "Shift+Z",
 ];
 
+/// The pad "button" that is Select held for [`HOLD_S`] (spec 3.2.6 Q3:
+/// mute all voices); a short Select press is the button `Select` (decided
+/// on release while some action is on this one).
+pub const HOLD_SELECT: &str = "HoldSelect";
+/// How long Select is held for [`HOLD_SELECT`] (s).
+pub const HOLD_S: f64 = 1.0;
+
 /// The gamepad buttons a binding can take ("none" first). Not offered:
 /// Start (the menu), the triggers LT / RT (the throttle and the brake,
-/// read as analog values).
+/// read as analog values), LB (held, it makes the right stick zoom the
+/// camera, spec 3.2.6 Q2 – still bindable for actions without a default).
 pub const PAD_CHOICES: &[&str] = &[
     "none",
     "South",
@@ -487,6 +499,7 @@ pub const PAD_CHOICES: &[&str] = &[
     "DPadDown",
     "DPadLeft",
     "DPadRight",
+    HOLD_SELECT,
 ];
 
 /// Unicorn mode's fixed flight keys (spec §14 Phase 13B, Q3): the cursor
@@ -506,6 +519,22 @@ pub const GOD_KEYS: &[&str] = &[
     "L",
 ];
 
+/// The keys that, with Shift held, orbit the chase camera in a ride
+/// (spec 3.2.6 Q4): bound to an action, they do not fire with Shift
+/// (the arrows neither steer nor change the power then).
+pub const ORBIT_KEYS: &[&str] = &["Up", "Down", "Left", "Right"];
+
+/// The keys that zoom the chase camera in a ride (spec 3.2.6 Q4: + / −,
+/// the keypad's and the layouts' as in unicorn flight; in flight they
+/// climb / descend). A key bound to an action is that action's only.
+pub const ZOOM_IN_KEYS: &[&str] = &["Num+", "Equal", "BracketRight"];
+pub const ZOOM_OUT_KEYS: &[&str] = &["Num-", "Minus", "Slash"];
+
+/// The pad's camera hint (spec 3.2.6 C4): the HUD's key line while a pad
+/// is the active device, and for 5 s the first time one is used in a
+/// ride.
+pub const PAD_CAMERA_HINT: &str = "R-stick: camera, R3: reset, LB + R-stick: zoom";
+
 /// A pad button as shown: "D-pad up", "A / Cross (South)".
 pub fn pad_label(name: &str) -> &str {
     match name {
@@ -517,6 +546,7 @@ pub fn pad_label(name: &str) -> &str {
         "DPadDown" => "D-pad down",
         "DPadLeft" => "D-pad left",
         "DPadRight" => "D-pad right",
+        HOLD_SELECT => "Select held 1 s",
         "none" => "-",
         other => other,
     }
@@ -844,10 +874,13 @@ impl Bindings {
     /// Whether `a`'s key fires: `down(name)` says whether the key `name`
     /// (without Shift) is down / went down this frame, `shift` whether
     /// Shift is held. `Shift+X` needs Shift; a plain `X` does not fire
-    /// with Shift when another action is on `Shift+X`.
+    /// with Shift when another action is on `Shift+X`, a plain arrow
+    /// never with Shift ([`ORBIT_KEYS`]: the camera's).
     pub fn key_fires(&self, a: Action, down: impl Fn(&str) -> bool, shift: bool) -> bool {
         self.keys_of(a).any(|k| match k.strip_prefix("Shift+") {
             Some(base) => shift && down(base),
+            // Shift + an arrow orbits the camera (spec 3.2.6 Q4).
+            None if shift && ORBIT_KEYS.contains(&k) => false,
             None => {
                 down(k)
                     && !(shift
@@ -910,7 +943,20 @@ impl Bindings {
                 k(Action::ExitLeft),
                 k(Action::ExitRight)
             ),
+            pad: match self.pad(Action::Camera) {
+                "R3" => PAD_CAMERA_HINT.to_string(),
+                "none" => "R-stick: camera, LB + R-stick: zoom".to_string(),
+                b => format!(
+                    "R-stick: camera, {}: reset, LB + R-stick: zoom",
+                    pad_label(b)
+                ),
+            },
         }
+    }
+
+    /// Whether `name` (a key) is bound to some action.
+    pub fn key_bound(&self, name: &str) -> bool {
+        self.keys.iter().any(|k| key_list(k).any(|x| x == name))
     }
 }
 
@@ -922,6 +968,9 @@ pub struct HudKeys {
     pub plain: String,
     /// Under the junction fan: "Del/Q  < exit >  PgDn/E".
     pub junction: String,
+    /// The pad's camera line (spec 3.2.6 C4): while a pad is the active
+    /// device.
+    pub pad: String,
 }
 
 /// The step from `current` through `choices` (wrapping), skipping
@@ -1021,7 +1070,7 @@ mod tests {
             b.conflict_of(Action::Video, Device::Key, true)
                 .unwrap()
                 .describe(),
-            "V: Video recording and Camera"
+            "V: Video recording and Camera reset"
         );
         // Video is a desktop key: no conflict in the browser.
         assert_eq!(b.conflicts(false), []);
@@ -1057,7 +1106,10 @@ mod tests {
         b.set(Action::Camera, Device::Key, "L");
         let c = b.conflict_of(Action::Camera, Device::Key, true).unwrap();
         assert_eq!(c.with, None);
-        assert_eq!(c.describe(), "L: Camera and unicorn mode's flight keys");
+        assert_eq!(
+            c.describe(),
+            "L: Camera reset and unicorn mode's flight keys"
+        );
         // The browser flies too (Phase 13 G5).
         assert!(b.conflict_of(Action::Camera, Device::Key, false).is_some());
     }
@@ -1250,7 +1302,7 @@ mod tests {
         // A flight key of unicorn mode stays a marked conflict.
         let r = b.assign(Action::Camera, Device::Key, "L", true);
         assert!(
-            r.note.contains("conflict: L: Camera and unicorn"),
+            r.note.contains("conflict: L: Camera reset and unicorn"),
             "{}",
             r.note
         );
@@ -1259,6 +1311,45 @@ mod tests {
     /// The photo key (2026-11-29: "yes, use p"): P and RB by default, in
     /// both apps and in unicorn flight, on no other action's key or
     /// button and off unicorn mode's flight keys.
+    /// Spec 3.2.6 Q3 / Q4: R3 resets the camera, Select held 1 s mutes
+    /// the voices (a short Select stays the microphone), no conflicts;
+    /// Shift + an arrow fires no action (it orbits the camera); the HUD's
+    /// pad line names the camera's button.
+    #[test]
+    fn r3_resets_the_camera_and_select_held_mutes_the_voices() {
+        let b = Bindings::default();
+        assert_eq!(b.pad(Action::Camera), "R3");
+        assert_eq!(b.pad(Action::MuteVoices), HOLD_SELECT);
+        assert_eq!(b.pad(Action::MuteMic), "Select");
+        assert!(PAD_CHOICES.contains(&HOLD_SELECT));
+        assert_eq!(pad_label(HOLD_SELECT), "Select held 1 s");
+        assert_eq!(pad_name("holdselect"), Some(HOLD_SELECT));
+        for desktop in [true, false] {
+            assert_eq!(b.conflicts(desktop), []);
+        }
+        for a in &ACTIONS {
+            for arrow in ORBIT_KEYS {
+                assert!(
+                    !b.key_fires(a.action, |n| n == *arrow, true),
+                    "Shift + {arrow} fires {}",
+                    a.id
+                );
+            }
+        }
+        assert!(b.key_fires(Action::SteerLeft, |n| n == "Left", false));
+        assert_eq!(b.hud_lines().pad, PAD_CAMERA_HINT);
+        let mut other = b.clone();
+        other.set(Action::Camera, Device::Pad, "North");
+        assert_eq!(
+            other.hud_lines().pad,
+            "R-stick: camera, North (Y): reset, LB + R-stick: zoom"
+        );
+        // + / − are no action's key by default (they zoom in a ride).
+        for k in ZOOM_IN_KEYS.iter().chain(ZOOM_OUT_KEYS) {
+            assert!(!b.key_bound(k), "{k}");
+        }
+    }
+
     #[test]
     fn the_photo_key_is_p_and_rb_without_conflicts() {
         let b = Bindings::default();
@@ -1295,6 +1386,7 @@ mod tests {
     fn stepping_through_the_choices_wraps() {
         assert_eq!(step_choice(KEY_CHOICES, "A", 1), "B");
         assert_eq!(step_choice(KEY_CHOICES, "none", -1), "Shift+Z");
-        assert_eq!(step_choice(PAD_CHOICES, "DPadRight", 1), "none");
+        assert_eq!(step_choice(PAD_CHOICES, "DPadRight", 1), HOLD_SELECT);
+        assert_eq!(step_choice(PAD_CHOICES, HOLD_SELECT, 1), "none");
     }
 }

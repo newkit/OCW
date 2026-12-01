@@ -12,6 +12,7 @@ pub mod bridges;
 pub mod building_material;
 pub mod camera;
 pub mod camera_smooth;
+pub mod camera_stick;
 pub mod completion;
 pub mod console;
 pub mod damage_hud;

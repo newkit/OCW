@@ -46,6 +46,12 @@ pub const EDGE_PX: f32 = 16.0;
 /// Two fingers become the camera once their centre or their distance
 /// moved this far (px); until then they are two steering fingers.
 pub const CAMERA_START_PX: f32 = 12.0;
+/// Two fingers that come down within this of each other (s) and lift as
+/// taps are a two-finger tap; two of those within [`DOUBLE_TAP_S`] reset
+/// the camera (spec 3.2.6 Q4).
+pub const PAIR_S: f64 = 0.15;
+/// The longest pause between the two two-finger taps of a reset (s).
+pub const DOUBLE_TAP_S: f64 = 0.4;
 /// Mouse events this soon after a touch, near it, are the system's
 /// emulated mouse (s, px).
 pub const EMULATED_MOUSE_S: f64 = 0.5;
@@ -326,6 +332,9 @@ struct Finger {
     lean0: f64,
     /// The other side was held at some point: a tap does nothing (Q4).
     blocked: bool,
+    /// Came down with another finger (a two-finger tap): its tap does not
+    /// steer (spec 3.2.6).
+    paired: bool,
 }
 
 /// One touch event (from Bevy's `TouchInput` / `Touches`, or the tests).
@@ -370,6 +379,8 @@ pub struct TouchFrame {
     pub camera_drag: (f32, f32),
     /// … and pinch, as wheel steps (positive: spread = closer).
     pub camera_zoom: f64,
+    /// A two-finger double tap: the camera's reset (spec 3.2.6 Q4).
+    pub camera_reset: bool,
     /// The junction exit tapped (leftmost = 0).
     pub exit: Option<usize>,
     /// The sides held now (both: nothing steers).
@@ -388,6 +399,10 @@ pub struct TouchSteer {
     events: Vec<(TouchEvent, f64)>,
     /// The upright pause of [`lean_ramp`] (as the keys').
     upright_pause: f64,
+    /// A two-finger tap under way: still only taps so far.
+    pair_ok: Option<bool>,
+    /// When the last two-finger tap ended (for the double tap).
+    last_pair_tap: Option<f64>,
 }
 
 impl TouchSteer {
@@ -454,8 +469,22 @@ impl TouchSteer {
                     } else {
                         Role::Steer
                     };
-                    self.fingers
-                        .insert(id, finger(role, pos, now, target.lean()));
+                    let mut f = finger(role, pos, now, target.lean());
+                    // A second finger at (almost) the same time: maybe a
+                    // two-finger tap.
+                    if role == Role::Steer
+                        && let Some(o) = self.fingers.values_mut().find(|o| {
+                            o.role == Role::Steer
+                                && !o.paired
+                                && now - o.down_s < PAIR_S
+                                && o.moved_px < TAP_MAX_MOVE_PX
+                        })
+                    {
+                        o.paired = true;
+                        f.paired = true;
+                        self.pair_ok = Some(true);
+                    }
+                    self.fingers.insert(id, f);
                 }
                 TouchEvent::Move { id, pos } => {
                     if let Some(f) = self.fingers.get_mut(&id) {
@@ -468,6 +497,27 @@ impl TouchSteer {
                     if let Some(mut f) = self.fingers.remove(&id) {
                         f.pos = pos;
                         f.moved_px = f.moved_px.max(pos.distance(f.start));
+                        if f.paired {
+                            let tap = f.role == Role::Steer
+                                && now - f.down_s < TAP_MAX_S
+                                && f.moved_px < TAP_MAX_MOVE_PX;
+                            if let Some(ok) = self.pair_ok.as_mut() {
+                                *ok &= tap;
+                            }
+                            if !self.fingers.values().any(|o| o.paired) {
+                                if self.pair_ok.take() == Some(true) {
+                                    match self.last_pair_tap {
+                                        Some(t) if now - t <= DOUBLE_TAP_S => {
+                                            out.camera_reset = true;
+                                            self.last_pair_tap = None;
+                                        }
+                                        _ => self.last_pair_tap = Some(now),
+                                    }
+                                } else {
+                                    self.last_pair_tap = None;
+                                }
+                            }
+                        }
                         if let Some(side) = self.tap_side(&f, zones, now) {
                             self.top_up(&f, side, autodrive, target);
                             out.tap = Some(side);
@@ -556,7 +606,7 @@ impl TouchSteer {
     /// The side a lifted finger tapped, if it was a tap that counts.
     fn tap_side(&self, f: &Finger, zones: &TouchZones, now: f64) -> Option<Side> {
         let tap = now - f.down_s < TAP_MAX_S && f.moved_px < TAP_MAX_MOVE_PX;
-        if f.role != Role::Steer || !tap || f.blocked {
+        if f.role != Role::Steer || !tap || f.blocked || f.paired {
             return None;
         }
         let side = zones.zone_at(f.pos)?;
@@ -612,6 +662,7 @@ fn finger(role: Role, pos: Pos, now: f64, lean: f64) -> Finger {
         steered: 0.0,
         lean0: lean,
         blocked: false,
+        paired: false,
     }
 }
 
@@ -1088,6 +1139,61 @@ mod tests {
         run.press(&mut r, 2, RIGHT, 0.1, 1.0 / 60.0);
         assert!(r.autodrive);
         assert_eq!(r.lean, 0.0, "the line moved, no lean");
+    }
+
+    /// Two fingers tapped twice within 0.4 s reset the camera (spec 3.2.6
+    /// Q4); their taps do not steer; one two-finger tap, or two too far
+    /// apart, do nothing.
+    #[test]
+    fn a_two_finger_double_tap_resets_the_camera() {
+        let dt = 1.0 / 60.0;
+        let mut r = line_rider();
+        let mut run = Run::new();
+        let (a, b) = (Pos::new(150.0, 400.0), Pos::new(200.0, 400.0));
+        let tap = |run: &mut Run, r: &mut _, ids: (u64, u64)| {
+            run.frame(
+                r,
+                dt,
+                &[
+                    TouchEvent::Start { id: ids.0, pos: a },
+                    TouchEvent::Start { id: ids.1, pos: b },
+                ],
+            );
+            run.frame(
+                r,
+                dt,
+                &[
+                    TouchEvent::End { id: ids.0, pos: a },
+                    TouchEvent::End { id: ids.1, pos: b },
+                ],
+            )
+        };
+        let line = r.line;
+        let f = tap(&mut run, &mut r, (1, 2));
+        assert!(!f.camera_reset, "one two-finger tap");
+        run.frame(&mut r, dt, &[]);
+        let f = tap(&mut run, &mut r, (3, 4));
+        assert!(f.camera_reset, "the second within 0.4 s");
+        // No tap step (0.5 m): only the frame each pair was held.
+        assert!(
+            (r.line - line).abs() < 0.1,
+            "the taps did not step: {}",
+            r.line - line
+        );
+        // Too far apart: no reset.
+        for _ in 0..40 {
+            run.frame(&mut r, dt, &[]);
+        }
+        assert!(!tap(&mut run, &mut r, (5, 6)).camera_reset);
+        for _ in 0..40 {
+            run.frame(&mut r, dt, &[]);
+        }
+        assert!(!tap(&mut run, &mut r, (7, 8)).camera_reset);
+        // A single finger's taps still steer.
+        let before = r.line;
+        run.frame(&mut r, dt, &[TouchEvent::Start { id: 9, pos: a }]);
+        run.frame(&mut r, dt, &[TouchEvent::End { id: 9, pos: a }]);
+        assert!(r.line < before, "a tap on the left steers left");
     }
 
     #[test]

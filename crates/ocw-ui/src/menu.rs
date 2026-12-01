@@ -174,6 +174,7 @@ impl Plugin for MenuPlugin {
                                 "hr-scan",
                                 "hr-sensor",
                                 "riders",
+                                "camera",
                             ])
                             .default_value("toggle"),
                     )
@@ -231,6 +232,8 @@ impl Plugin for MenuPlugin {
                         )),
                         // World → Traffic (spec 14 Phase 18, 3.4.2 Q1; scenes).
                         Some("traffic") => Action::OpenSub(sub::Page::Traffic),
+                        // Settings → Display → Camera (spec 3.2.6 C4; scenes).
+                        Some("camera") => Action::OpenSub(sub::Page::Camera),
                         // Settings → Trainer → Heart-rate sensor, its Discover list
                         // and a found sensor (spec 3.4.2; scenes, tests).
                         Some("hr") => Action::OpenSub(sub::Page::HeartRate),
