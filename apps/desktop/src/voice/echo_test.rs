@@ -178,6 +178,15 @@ fn run(shared: Arc<Shared>, rx: mpsc::Receiver<Cmd>) {
             shared.rate.store(0, Ordering::Relaxed);
             continue;
         };
+        // Unit tests never open a real device: the menu walk opens every
+        // page in several test apps at once, and their parallel WASAPI
+        // streams crashed the Windows test run (0xC0000005).
+        if cfg!(test) {
+            if let Ok(mut err) = shared.error.lock() {
+                *err = Some("no audio devices in unit tests".into());
+            }
+            continue;
+        }
         let host = cpal::default_host();
         match open_input(&host, input.as_deref(), shared.clone()) {
             Ok(s) => streams.push(s),
