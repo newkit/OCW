@@ -6498,6 +6498,37 @@ args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "1791
 at = ["0.5=time pause", "0.5=time 2026-10-14 18:30", "0.5=weather clear", "0.5=quality high", "0.5=hud off", "0.5=hud.profile off", "2=god.flight hover", "3=god on", "4=god.pose 18000 -76400 220 255 -4"]
 shot = 9
 
+# The unicorn over the Hornisgrinde at golden hour (14 October, 18:15, a few
+# fair-weather clouds), quality High, no HUD: three scenes made on 2026-11-26,
+# saved here 2026-12-01 at the user's request (pictures and video in the art
+# archive, 2026-11-26). Render with OCW_FPS=0, the video with OCW_CAPTURE_FPS=30.
+
+[[scene]]
+name = "unicorn-hornisgrinde-tower"
+description = "The unicorn flying up the western slope of the Hornisgrinde at golden hour: wings spread, rainbow trail over the autumn forest and the hairpins of the Hornisgrinde roads, the summit's TV tower on the right, the hills towards the Rhine plain in the evening light"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "17913,-75221", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-10-14 18:15", "0.5=weather fair clouds=0.35", "0.5=quality high", "0.5=hud off", "0.5=hud.profile off", "2=god.flight plane", "3=god on", "4=god.pose 17300 -76200 220 60 -3", "4.2=god.cruise 0.35 0 0", "4.2=camera.orbit 40 10 14"]
+shot = 9
+
+[[scene]]
+name = "unicorn-hornisgrinde-plateau"
+description = "The unicorn seen from the front, lit by the low sun, flying west off the Hornisgrinde: the summit plateau with its bog pools and buildings on the right, the forested ridge and the northern Black Forest behind"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "17913,-75221", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-10-14 18:15", "0.5=weather fair clouds=0.35", "0.5=quality high", "0.5=hud off", "0.5=hud.profile off", "2=god.flight plane", "3=god on", "4=god.pose 18100 -76500 150 265 -3", "4.2=god.cruise 0.35 0 0", "4.2=camera.orbit 130 10 14"]
+shot = 9
+
+[[scene]]
+name = "unicorn-hornisgrinde-orbit-video"
+description = "Video (1080p): the unicorn circles over the Hornisgrinde at golden hour, climbing slightly; the camera at its side swings round with it – the summit plateau and its TV tower, the forested slopes, the hills towards the Rhine plain"
+world = "blackforest-north"
+args = ["--window", "1920x1080", "--world", "{world}", "--no-neighbours", "--free-ride", "--start", "17913,-75221", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-10-14 18:15", "0.5=weather fair clouds=0.35", "0.5=quality high", "0.5=hud off", "0.5=hud.profile off", "2=god.flight plane", "3=god on", "4=god.pose 17700 -76500 200 0 -3", "4.2=god.cruise 0.35 0.08 -18", "4.2=camera.orbit 60 12 15"]
+warmup = 5
+video = 15
+max_video_mb = 8
+
 [[scene]]
 name = "lh-hornisgrinde-sunset-simple"
 description = "wg-hornisgrinde-far with the simple sky (the WebGL 2 browser's sky path): the land haze towards the low sun without the atmosphere (no HUD)"
