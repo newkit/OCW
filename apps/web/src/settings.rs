@@ -299,7 +299,12 @@ mod tests {
         for d in SETTINGS {
             let default = d.default_value();
             let v = match d.kind {
-                Kind::Text if d.key == ocw_client::public::SETTING => "off".to_string(),
+                Kind::Text
+                    if d.key == ocw_client::public::SETTING
+                        || d.key == ocw_client::public::ACCOUNT_SETTING =>
+                {
+                    "off".to_string()
+                }
                 Kind::Text => "Ada Headset".to_string(),
                 _ => {
                     let up = d.step(&default, 1);

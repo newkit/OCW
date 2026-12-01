@@ -20,7 +20,7 @@ fn other_value(d: &SettingDef, dir: &Path) -> String {
     let default = d.default_value();
     match d.kind {
         Kind::Text => match d.key {
-            ocw_client::public::SETTING => "off".into(),
+            ocw_client::public::SETTING | ocw_client::public::ACCOUNT_SETTING => "off".into(),
             "activities.folder" => dir.join("Ada Rider rides").to_string_lossy().into_owned(),
             _ => "Ada Headset".into(),
         },
