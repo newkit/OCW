@@ -464,11 +464,23 @@ impl Page {
         matches!(self, Self::Bindings | Self::BindGroup(_) | Self::BindReset)
     }
 
-    /// Whether `platform` has this page (both have every page since the
-    /// browser flies too, Phase 13 G5; kept for pages one app lacks).
+    /// Whether `platform` has this page: rows opening it and the Settings
+    /// tabs leave it out where it is not (spec 3.2.1: what a platform
+    /// cannot do is left out).
     pub fn on(self, platform: super::model::Platform) -> bool {
-        // The browser keeps its own start page (spec 3.2.4 Q6).
-        !(self == Self::Start && platform == super::model::Platform::Browser)
+        if platform == super::model::Platform::Desktop {
+            return true;
+        }
+        // The browser keeps its own start page (spec 3.2.4 Q6); its
+        // anonymous rider has no rider profiles (the desktop's
+        // `riders.toml`, `riders.*`; 14 Phase 10 Q5) and Strava's account
+        // and API upload need the desktop app (2.8.1: the browser uploads
+        // in the browser, from a ride's page) – 11.4.3 T6 found their
+        // rows running commands the browser does not have.
+        !matches!(
+            self,
+            Self::Start | Self::Riders | Self::Rider(_) | Self::Strava
+        )
     }
 
     /// Settings → Trainer → Heart-rate sensor and its pages

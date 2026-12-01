@@ -63,8 +63,7 @@ fn switched(world: &World) -> bool {
 }
 
 fn reset_key(
-    keys: Res<ButtonInput<KeyCode>>,
-    bindings: Option<Res<ocw_ui::bindings::ActiveBindings>>,
+    input: ocw_ui::bindings::ActionInput,
     current: Option<Res<crate::ride::CurrentRide>>,
     console: Option<ResMut<ocw_render::console::ConsoleState>>,
     args: Option<Res<crate::Args>>,
@@ -73,9 +72,8 @@ fn reset_key(
 ) {
     // On a shared ride the server restarts it (the `reset` command).
     let shared = hosting.is_some() || args.is_some_and(|a| a.server.is_some());
-    // R, or the key bound to Restart (spec §3.2.1 M9).
-    use ocw_client::bindings::Action;
-    if !ocw_ui::bindings::key_just_pressed(bindings.as_deref(), Action::Restart, &keys) {
+    // R, or the key or pad button bound to Restart (spec 3.2.5).
+    if !input.just_pressed(ocw_client::bindings::Action::Restart) {
         return;
     }
     if let (Some(c), Some(mut console)) = (current, console)

@@ -301,17 +301,12 @@ fn observe(time: Res<Time>, session: Option<Res<Session>>, mut s: ResMut<WebStra
 
 /// S or its pad button.
 fn key(
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    pads: Query<&Gamepad>,
-    bindings: Option<Res<ocw_ui::bindings::ActiveBindings>>,
+    input: ocw_ui::bindings::ActionInput,
     context: Option<Res<ocw_render::menu::InputContext>>,
     mut commands: Commands,
 ) {
-    use ocw_client::bindings::Action;
-    let Some(keys) = keys else { return };
     if ocw_render::menu::ride_input(context)
-        && (ocw_ui::bindings::key_just_pressed(bindings.as_deref(), Action::Strava, &keys)
-            || ocw_ui::bindings::pad_just_pressed(bindings.as_deref(), Action::Strava, pads.iter()))
+        && input.just_pressed(ocw_client::bindings::Action::Strava)
     {
         commands.queue(|world: &mut World| match record(world, "toggle") {
             Ok(m) => info!("{m}"),
