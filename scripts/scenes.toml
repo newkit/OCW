@@ -447,7 +447,7 @@ name = "menu-accessibility"
 description = "Settings -> Display -> Accessibility with HUD 150 %, colour-safe colours and high contrast on"
 args = ["--route", "hills", "--bots", "2"]
 cmds = ["set display.ui_scale 150", "set display.palette colour-safe", "set display.high_contrast on"]
-at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu down", "3.6=menu down", "4=menu down", "4.4=menu select", "5.2=menu down", "5.6=menu down", "6=menu down", "6.4=menu select", "6.8=menu down", "7.2=menu down", "7.6=menu down", "8=menu down", "8.4=menu select"]
+at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu down", "3.6=menu down", "4=menu down", "4.4=menu select", "4.8=menu down", "5.2=menu down", "5.6=menu down", "6=menu down", "6.4=menu select", "7.2=menu down", "7.6=menu down", "8=menu down", "8.4=menu select"]
 shot = 9.5
 
 [[scene]]
