@@ -891,9 +891,9 @@ mod tests {
         );
         // A slow tap is no tap; a long press compares (once).
         g.event(down(3, 400.0, 2.0));
-        assert_eq!(g.tick(2.3), vec![]);
-        assert_eq!(g.tick(2.55), vec![Act::Compare]);
-        assert_eq!(g.tick(2.8), vec![]);
+        assert_eq!(g.tick(2.45), vec![]);
+        assert_eq!(g.tick(2.65), vec![Act::Compare]);
+        assert_eq!(g.tick(2.9), vec![]);
         assert_eq!(g.event(up(3, 400.0, 3.0)), vec![]);
     }
 
