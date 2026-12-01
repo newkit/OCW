@@ -652,25 +652,14 @@ pub fn shake_offset(cam: &Transform, fx: &crate::CameraFx) -> Vec3 {
         + cam.forward().as_vec3() * fx.shake[2]
 }
 
-/// The camera key (spec §3.2.1 M9: rebindable, `keys.camera`; the apps
-/// set it from the bindings, `None`: unbound).
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CameraKey(pub Option<KeyCode>);
-
-impl Default for CameraKey {
-    fn default() -> Self {
-        Self(Some(KeyCode::KeyC))
-    }
-}
-
-/// Mouse orbit (left button drag), zoom (wheel) and reset (`C`, the
-/// [`CameraKey`]), only in the ride's input context (not while the menu or
-/// the console is open).
+/// Mouse orbit (left button drag) and zoom (wheel), only in the ride's
+/// input context (not while the menu or the console is open). The reset
+/// is a bindable action (C or its key / pad button, spec 3.2.5): the
+/// shared bindings' `ocw_ui::bindings::camera_reset`, which reads key and
+/// pad alike.
 #[allow(clippy::too_many_arguments)] // a Bevy system
 fn orbit_input(
     buttons: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    camera_key: Option<Res<CameraKey>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     context: Option<Res<InputContext>>,
@@ -681,14 +670,9 @@ fn orbit_input(
     if !crate::menu::ride_input(context) {
         return;
     }
-    // In god mode the mouse looks, the wheel sets the speed and C is the
-    // first-person view (the app's god module).
+    // In god mode the mouse looks and the wheel sets the speed (the app's
+    // god module).
     if view.is_some_and(|v| v.flight.is_some()) {
-        return;
-    }
-    let key = camera_key.map_or(Some(KeyCode::KeyC), |k| k.0);
-    if key.is_some_and(|k| keys.just_pressed(k)) {
-        *orbit = CameraOrbit::default();
         return;
     }
     // A finger is not the mouse (spec §3.2.3 Q7: one finger steers, two
@@ -1714,32 +1698,10 @@ mod tests {
         assert_eq!(o.distance, MAX_DISTANCE);
     }
 
+    /// The reset (C or its pad button) is `ocw_ui::bindings::camera_reset`
+    /// (tested there and in the apps' input → effect rows).
     #[test]
-    fn c_resets_the_orbit() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<AccumulatedMouseMotion>()
-            .init_resource::<AccumulatedMouseScroll>()
-            .insert_resource(CameraOrbit {
-                yaw: 2.0,
-                pitch: 1.0,
-                distance: 30.0,
-            })
-            .add_systems(Update, orbit_input);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyC);
-        app.update();
-        assert_eq!(
-            *app.world().resource::<CameraOrbit>(),
-            CameraOrbit::default()
-        );
-    }
-
-    #[test]
-    fn the_mouse_and_c_do_not_move_the_camera_while_the_menu_is_open() {
+    fn the_mouse_does_not_move_the_camera_while_the_menu_is_open() {
         let mut app = App::new();
         let orbit = CameraOrbit {
             yaw: 2.0,
@@ -1748,7 +1710,6 @@ mod tests {
         };
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<ButtonInput<KeyCode>>()
             .insert_resource(AccumulatedMouseMotion {
                 delta: Vec2::new(40.0, 10.0),
             })
@@ -1759,18 +1720,12 @@ mod tests {
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyC);
         app.update();
         assert_eq!(*app.world().resource::<CameraOrbit>(), orbit);
-        // Back in the ride: C resets.
+        // Back in the ride: the drag turns it.
         *app.world_mut().resource_mut::<InputContext>() = InputContext::Ride;
         app.update();
-        assert_eq!(
-            *app.world().resource::<CameraOrbit>(),
-            CameraOrbit::default()
-        );
+        assert_ne!(*app.world().resource::<CameraOrbit>(), orbit);
     }
 
     /// God mode (spec §14 Phase 13D): behind and above the unicorn,

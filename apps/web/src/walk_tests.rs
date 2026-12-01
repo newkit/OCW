@@ -59,24 +59,11 @@ fn app() -> App {
     app
 }
 
-/// Known bug (found by this walk, 2026-11-30; not fixed here): the
-/// browser's Settings tabs (Q / E, LB / RB) reach the Riders and Strava
-/// pages, whose rows run commands the browser app does not have – the
-/// console answers "unknown command". Listed so the walk checks every
-/// other line; remove an entry when its row is fixed.
-const KNOWN_UNREGISTERED: &[(&str, &str)] = &[
-    (
-        "riders.add",
-        "a row of the Riders tab (no rider profiles in the browser)",
-    ),
-    (
-        "strava.connect",
-        "a row of the Strava tab (Strava needs the desktop app)",
-    ),
-    ("strava.disconnect", "a row of the Strava tab"),
-    ("strava.status", "a row of the Strava tab"),
-    ("strava.sync", "a row of the Strava tab"),
-];
+/// Rows known to run a command the browser does not have (the walk then
+/// prints them instead of failing); empty since v7.89 – the Riders and
+/// Strava pages this walk found (2026-11-30: `riders.add`, `strava.*`)
+/// are left out of the browser's menu (`Page::on`). An entry is a bug.
+const KNOWN_UNREGISTERED: &[(&str, &str)] = &[];
 
 fn walk(via: Via) {
     let mut app = app();

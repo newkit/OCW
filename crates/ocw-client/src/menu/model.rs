@@ -1067,8 +1067,15 @@ impl Menu {
         let Some(at) = sub::Page::TABS.iter().position(|t| *t == p) else {
             return;
         };
+        // The next tab this platform has (the browser has no Riders or
+        // Strava page).
         let n = sub::Page::TABS.len() as isize;
-        let next = sub::Page::TABS[(at as isize + dir).rem_euclid(n) as usize];
+        let Some(next) = (1..n)
+            .map(|k| sub::Page::TABS[(at as isize + dir * k).rem_euclid(n) as usize])
+            .find(|t| t.on(self.platform))
+        else {
+            return;
+        };
         self.stack.pop();
         self.push(Page::Sub(next));
         self.rows.clear();
@@ -1497,6 +1504,11 @@ impl Menu {
             return self.open_dialog(Page::ConfirmPatch);
         }
         if let Action::OpenSub(p) = action {
+            // Not a page this platform lacks (`menu strava` in the
+            // browser).
+            if !p.on(self.platform) {
+                return Effect::None;
+            }
             let opened = !self.is_open();
             self.stack.clear();
             self.rows.clear();
@@ -2046,6 +2058,45 @@ mod tests {
         top.apply(Action::Open);
         top.apply(Action::TabNext);
         assert_eq!(top.page(), Some(Page::Top));
+    }
+
+    /// The browser's tabs skip the Riders and Strava pages (no rider
+    /// profiles, Strava's account needs the desktop app – 11.4.3 T6 found
+    /// their rows running commands the browser does not have); `menu
+    /// strava` does not open it either.
+    #[test]
+    fn the_browsers_tabs_leave_out_riders_and_strava() {
+        let (s, r) = (Settings::default(), riders());
+        let mut m = Menu::for_platform(Platform::Browser);
+        act(&mut m, Action::RiderPage, &s, &r);
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Workshop)));
+        let mut seen = Vec::new();
+        for _ in 0..sub::Page::TABS.len() {
+            act(&mut m, Action::TabNext, &s, &r);
+            seen.push(m.page());
+        }
+        assert_eq!(
+            seen,
+            [
+                sub::Page::Controls,
+                sub::Page::Trainer,
+                sub::Page::Audio,
+                sub::Page::Display,
+                sub::Page::Workshop,
+                sub::Page::Controls,
+                sub::Page::Trainer,
+            ]
+            .map(|p| Some(Page::Sub(p)))
+        );
+        act(&mut m, Action::TabPrev, &s, &r);
+        act(&mut m, Action::TabPrev, &s, &r);
+        act(&mut m, Action::TabPrev, &s, &r);
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Display)), "wraps");
+        m.apply(Action::OpenSub(sub::Page::Strava));
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Display)));
+        for p in [sub::Page::Riders, sub::Page::Rider(0), sub::Page::Strava] {
+            assert!(!p.on(Platform::Browser) && p.on(Platform::Desktop), "{p:?}");
+        }
     }
 
     #[test]

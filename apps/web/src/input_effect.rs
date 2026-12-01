@@ -478,12 +478,10 @@ rows! {
     exit_right_by_pad: ExitRight, Pad;
     exit_right_by_touch: ExitRight, Touch;
     camera_by_key: Camera, Key;
-    #[ignore = "new bug: a pad button bound to Camera does nothing (ocw_render::camera::orbit_input reads only the key)"]
     camera_by_pad: Camera, Pad;
     photo_by_key: Photo, Key;
     photo_by_pad: Photo, Pad;
     god_by_key: GodMode, Key;
-    #[ignore = "new bug: a pad button bound to Unicorn mode does nothing (ocw_ui::god::god_keys reads only the key; the pad has only the fixed Select chords)"]
     god_by_pad: GodMode, Pad;
     strava_by_key: Strava, Key;
     strava_by_pad: Strava, Pad;
@@ -501,4 +499,15 @@ rows! {
 #[test]
 fn every_action_has_a_row_on_every_device() {
     assert_eq!(ie::missing(Glue::Browser, ROWS), Vec::<String>::new());
+}
+
+/// A pad binding works exactly like the key (spec 3.2.5): no pad row may
+/// be ignored – an ignored one hides an action system that reads only the
+/// key (the camera reset and unicorn mode did until v7.89).
+#[test]
+fn no_pad_row_is_ignored() {
+    assert_eq!(
+        ie::ignored_pad_rows(include_str!("input_effect.rs")),
+        Vec::<String>::new()
+    );
 }

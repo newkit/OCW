@@ -228,22 +228,14 @@ pub fn stop(world: &mut World) {
 }
 
 fn strava_key(
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    pads: Query<&Gamepad>,
-    bindings: Option<Res<ocw_ui::bindings::ActiveBindings>>,
+    input: ocw_ui::bindings::ActionInput,
     context: Option<Res<ocw_render::menu::InputContext>>,
     mut commands: Commands,
 ) {
-    let Some(keys) = keys else {
-        return;
-    };
     if !ocw_render::menu::ride_input(context) {
         return;
     }
-    use ocw_client::bindings::Action;
-    let key = ocw_ui::bindings::key_just_pressed(bindings.as_deref(), Action::Strava, &keys);
-    let pad = ocw_ui::bindings::pad_just_pressed(bindings.as_deref(), Action::Strava, pads.iter());
-    if key || pad {
+    if input.just_pressed(ocw_client::bindings::Action::Strava) {
         commands.queue(|world: &mut World| {
             let now = crate::recording::game_now(world);
             let out = world.resource_mut::<StravaRec>().0.toggle(now);
