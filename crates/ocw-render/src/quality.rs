@@ -123,6 +123,13 @@ pub struct QualityPreset {
     /// The other riders drawn at most: the nearest along the road (`None`:
     /// all; the own rider and the ghost always; `crate::riders`).
     pub max_riders: Option<usize>,
+    /// The other riders whose bike lamps are real light sources – a front
+    /// spot light on the road and a small red rear light, no shadows – at
+    /// most: the nearest within [`crate::sky::RIDER_LIGHT_RANGE_M`] of the
+    /// camera (the own rider's always are). Everyone else's lamps are
+    /// glowing lenses, halos and a drawn light pool on the road (spec 14
+    /// Phase 9, 9I-S2 *Bike lights*: the light budget).
+    pub rider_lights: usize,
 }
 
 impl QualityPreset {
@@ -147,6 +154,7 @@ impl QualityPreset {
                 ground_detail: 1.0,
                 ground_detail_m: 80.0,
                 max_riders: None,
+                rider_lights: 4,
             },
             QualityLevel::Medium => Self {
                 level,
@@ -165,6 +173,7 @@ impl QualityPreset {
                 ground_detail: 0.6,
                 ground_detail_m: 55.0,
                 max_riders: None,
+                rider_lights: 3,
             },
             // VR (Phase 11): each eye costs about a flat frame, at 72–90 Hz.
             // One cascade over the near road (v4.70: every eye draws its own
@@ -193,6 +202,7 @@ impl QualityPreset {
                 ground_detail: 0.35,
                 ground_detail_m: 40.0,
                 max_riders: None,
+                rider_lights: 2,
             },
             // WebGL 2 and phones: one cascade (WebGL 2 has no more) over
             // the rider's surroundings, no MSAA.
@@ -213,6 +223,8 @@ impl QualityPreset {
                 ground_detail: 0.25,
                 ground_detail_m: 35.0,
                 max_riders: None,
+                // WebGL 2 and phones: few lights per cluster.
+                rider_lights: 2,
             },
             // The Quest 1 in WebXR (14I W3): Low's one cascade at half the
             // map over the nearest 40 m, no MSAA, half Low's view (4 km)
@@ -236,6 +248,7 @@ impl QualityPreset {
                 ground_detail: 0.1,
                 ground_detail_m: 20.0,
                 max_riders: Some(QUEST1_MAX_RIDERS),
+                rider_lights: 1,
             },
         }
     }

@@ -5,8 +5,11 @@
 //! based atmosphere (Hillaire 2020; or a plain sky colour,
 //! `display.sky simple`), shadows following the sun; at night the same
 //! directional light is the moon (bluish, by phase and height, soft
-//! shadows when it is bright; S2), and the bike lights of the riders who
-//! fitted lights in the workshop (decision Q3). The light model itself is
+//! shadows when it is bright; S2), and the bike lights of every rider
+//! (decision Q3: the default lamps or a fitted light set; every rider's
+//! the same way – halos, a beam and a red rear light within the light
+//! budget, a drawn light pool beyond it; the bug of 2026-11-30). The light
+//! model itself is
 //! pure (`ocw_sky::light`, `ocw_sky::night`); moon disc, planets and Milky
 //! Way are in [`crate::night_sky`], street lamps in
 //! [`crate::street_lamps`].
@@ -151,9 +154,9 @@ pub struct Sun;
 #[derive(Component)]
 struct SkyAtmosphere;
 
-/// The bike lights of a rider (children of the avatar).
+/// The bike lights of a rider were built (for these lamp anchors).
 #[derive(Component)]
-struct BikeLamps;
+struct BikeLamps(Option<crate::riders::LampAnchors>);
 
 /// One lamp of an avatar's bike (its default lamps or the fitted light
 /// set): shown while the lights are on.
@@ -253,8 +256,9 @@ type CameraParts = (
     Option<&'static mut Exposure>,
     Option<&'static mut AtmosphereSettings>,
 );
-/// Lamp mesh, white and red lamp materials.
+/// Halo and pool meshes, white and red halo materials.
 type LampAssets = (
+    Handle<Mesh>,
     Handle<Mesh>,
     Handle<StandardMaterial>,
     Handle<StandardMaterial>,
@@ -619,6 +623,29 @@ pub const REF_REAR_LM: f32 = 15.0;
 /// exposure and floor (`display.night_brightness`), not photometric.
 pub const BEAM_LM_PER_LM: f32 = 40.0;
 
+/// How far from the camera another rider's lamps may be real light
+/// sources (m; the light budget, [`crate::quality::QualityPreset::rider_lights`]).
+pub const RIDER_LIGHT_RANGE_M: f32 = 60.0;
+/// How far from the camera a rider's drawn light pool shows (m).
+pub const POOL_VIEW_M: f32 = 300.0;
+/// From this distance from the camera (m) on, a lamp's halo grows with the
+/// distance, so it stays a few pixels wide: a lamp is seen from afar.
+pub const HALO_REF_M: f32 = 20.0;
+/// The halos' radius at [`HALO_REF_M`] (m), front and rear, for a lamp of
+/// size 1 ([`LampLook::front_size`]).
+const HALO_FRONT_M: f32 = 0.045;
+const HALO_REAR_M: f32 = 0.035;
+/// The halo's glow: a share of the lens's.
+const HALO_SHARE: f32 = 0.5;
+/// The rear light's red light on the road: Bevy lm per lamp lm and reach.
+const REAR_LM_PER_LM: f32 = 8.0;
+const REAR_REACH_M: f32 = 4.0;
+/// The rear light's cone (outer half angle, rad): wide, backwards.
+const REAR_CONE: f32 = 0.9;
+/// The drawn light pool's glow for the reference set (linear, added to
+/// the road's colour; unlit, so tuned against the night's exposure).
+const POOL_GLOW: f32 = 0.22;
+
 /// What a bike's lamps look like in the ride (spec §14 Phase 9 Q3:
 /// brightness and colour from the part – the default lamps or the fitted
 /// light set).
@@ -640,6 +667,13 @@ pub struct LampLook {
     /// How steeply the beam points down (drop per metre ahead): a small
     /// lamp lights the road just ahead, a strong one farther on.
     pub beam_drop: f32,
+    /// The rear lamp's red light on the road behind (Bevy lm, reach m).
+    pub rear_light_lm: f32,
+    pub rear_light_range_m: f32,
+    /// The drawn light pool on the road ahead (riders without a real beam,
+    /// beyond the light budget): its glow (linear, added) and its length (m).
+    pub pool: LinearRgba,
+    pub pool_m: f32,
 }
 
 fn hex_linear(c: u32) -> LinearRgba {
@@ -673,6 +707,10 @@ pub fn lamp_look(spec: &ocw_assets::parts::LightSpec) -> LampLook {
         beam_outer: 0.3 + 0.12 * cone,
         beam_inner: 0.14 + 0.08 * cone,
         beam_drop: 0.2 - 0.08 * cone,
+        rear_light_lm: spec.rear_lm as f32 * REAR_LM_PER_LM,
+        rear_light_range_m: REAR_REACH_M * rear.sqrt().clamp(0.6, 1.5),
+        pool: hex_linear(spec.front_colour) * (POOL_GLOW * front.sqrt().clamp(0.5, 1.6)),
+        pool_m: (0.5 * (45.0 * front.sqrt()).clamp(15.0, 90.0)).max(6.0),
     }
 }
 
@@ -713,11 +751,27 @@ pub fn fitted_lights(parts: &[String]) -> Option<ocw_assets::parts::LightSpec> {
 /// What a [`BikeLamp`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LampKind {
-    /// The front / rear lamp's glow beyond the near model's range.
+    /// The front / rear lamp's halo: a glow around the lens that grows with
+    /// the distance from the camera, so a lamp is seen from afar.
     FrontGlow,
     RearGlow,
-    /// The local rider's beam on the road (a spot light).
+    /// The front lamp's beam on the road (a spot light, no shadows): every
+    /// rider has one, lit for the own rider and the nearest others within
+    /// the light budget ([`lit_riders`]).
     Beam,
+    /// The rear lamp's red light on the road behind (a dim spot light backwards and down,
+    /// no shadows), under the same budget as the beam.
+    RearLight,
+    /// The drawn light pool on the road ahead of a rider beyond the budget
+    /// (no real beam): its light still shows on the road.
+    Pool,
+}
+
+impl LampKind {
+    /// A real light source (under the light budget).
+    pub fn is_light(self) -> bool {
+        matches!(self, Self::Beam | Self::RearLight)
+    }
 }
 
 /// Unlit: the base colour is what shows (an unlit material ignores the
@@ -732,37 +786,131 @@ fn lamp_material(c: LinearRgba) -> StandardMaterial {
     }
 }
 
+/// How a lamp's glow material is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum GlowKind {
+    /// The lens itself (opaque).
+    Lens,
+    /// The halo around it: added to what is behind, through the fog.
+    Halo,
+    /// The light pool on the road: added, in the fog.
+    Pool,
+}
+
+fn glow_material(c: LinearRgba, kind: GlowKind) -> StandardMaterial {
+    match kind {
+        GlowKind::Lens => lamp_material(c),
+        GlowKind::Halo | GlowKind::Pool => StandardMaterial {
+            alpha_mode: AlphaMode::Add,
+            fog_enabled: kind == GlowKind::Pool,
+            cull_mode: None,
+            ..lamp_material(c)
+        },
+    }
+}
+
+/// The drawn light pool (unit size): a fan on the ground from the front
+/// wheel (z 0) to 1 ahead (-Z), half as wide as long at the far end
+/// (scaled by the beam's cone), brightest near the bike and in its middle,
+/// fading to nothing at the sides and the far end (vertex colours; added).
+pub fn pool_mesh() -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    const ROWS: u32 = 10;
+    let (mut positions, mut colours) = (Vec::new(), Vec::new());
+    for i in 0..=ROWS {
+        let t = i as f32 / ROWS as f32;
+        let half = 0.15 + 0.85 * t;
+        // Fades in over the first tenth, out towards the far end.
+        let k = (t / 0.1).min(1.0) * (1.0 - t).powf(1.4);
+        for (x, c) in [
+            (-half, 0.0),
+            (-0.45 * half, 0.6 * k),
+            (0.0, k),
+            (0.45 * half, 0.6 * k),
+            (half, 0.0),
+        ] {
+            positions.push([x, 0.0, -t]);
+            colours.push([c, c, c, 1.0]);
+        }
+    }
+    let mut indices = Vec::new();
+    for i in 0..ROWS {
+        for j in 0..4 {
+            let a = i * 5 + j;
+            let (b, c, d) = (a + 1, a + 5, a + 6);
+            // Counter-clockwise seen from above (+Y).
+            indices.extend([a, c, b, b, c, d]);
+        }
+    }
+    let n = positions.len();
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
 /// Gives every rider (the avatar's [`crate::riders::LampAnchors`], from
 /// the lenses of its bike model – every exported bike has its default
-/// lamps, Phase 9 Q3; not the ghost) the far glow of its front and rear
-/// lamp; the local rider's front lamp also lights the road (a spot light).
-/// The others' front lamps are glowing lenses only (no light per rider:
-/// cheap with many riders). The near lenses glow themselves
-/// ([`crate::riders::BikeLens`]). A model without lenses gets none.
+/// lamps, Phase 9 Q3; not the ghost) the same lamps: halos around its
+/// front and rear lens, a front beam (spot light) and a red rear light
+/// (a dim spot light backwards), both lit only within the light budget, and the drawn
+/// light pool on the road for when they are not (spec 14 Phase 9, 9I-S2
+/// *Bike lights*; the bug of 2026-11-30: before, only the own rider had a
+/// beam and the others' lamps were tiny lenses). The near lenses glow
+/// themselves ([`crate::riders::BikeLens`]). A model without lenses gets
+/// none.
+///
+/// The lamps follow the anchors: an avatar whose lamp anchors change (or
+/// arrive late) gets its lamps again – the old ones go – so no rebuild of
+/// a rider's model ever leaves it without lamps (a rebuilt avatar is a new
+/// entity anyway, [`crate::riders`]).
 fn add_bike_lamps(
     mut commands: Commands,
-    avatars: Query<(Entity, &Avatar, Option<&crate::riders::LampAnchors>), Without<BikeLamps>>,
+    avatars: Query<(
+        Entity,
+        &Avatar,
+        Option<&crate::riders::LampAnchors>,
+        Option<&BikeLamps>,
+    )>,
+    existing: Query<(Entity, &BikeLamp)>,
     meshes: Option<ResMut<Assets<Mesh>>>,
     materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut cache: Local<Option<LampAssets>>,
 ) {
-    if avatars.is_empty() {
+    let stale: Vec<Entity> = avatars
+        .iter()
+        .filter(|(_, _, anchors, built)| built.is_none_or(|b| b.0 != anchors.copied()))
+        .map(|(e, ..)| e)
+        .collect();
+    if stale.is_empty() {
         return;
     }
     let (Some(mut meshes), Some(mut materials)) = (meshes, materials) else {
         return;
     };
-    let (mesh, white, red) = cache
+    // Lamps built for other anchors (still alive if their nodes are).
+    for (l, lamp) in &existing {
+        if stale.contains(&lamp.avatar) {
+            commands.entity(l).try_despawn();
+        }
+    }
+    let (halo, pool, white, red) = cache
         .get_or_insert_with(|| {
             (
-                meshes.add(Cuboid::new(0.07, 0.05, 0.05)),
-                materials.add(lamp_material(LAMP_WHITE)),
-                materials.add(lamp_material(LAMP_RED)),
+                meshes.add(Sphere::new(1.0).mesh().ico(2).expect("ico sphere")),
+                meshes.add(pool_mesh()),
+                materials.add(glow_material(LAMP_WHITE * HALO_SHARE, GlowKind::Halo)),
+                materials.add(glow_material(LAMP_RED * HALO_SHARE, GlowKind::Halo)),
             )
         })
         .clone();
-    for (e, avatar, anchors) in &avatars {
-        commands.entity(e).insert(BikeLamps);
+    for (e, avatar, anchors, _) in stale.iter().filter_map(|e| avatars.get(*e).ok()) {
+        commands.entity(e).insert(BikeLamps(anchors.copied()));
         let Some(anchors) = anchors.filter(|_| avatar.id != GHOST_ID) else {
             continue;
         };
@@ -773,18 +921,16 @@ fn add_bike_lamps(
             let Some((node, at)) = anchor else { continue };
             commands.spawn((
                 BikeLamp { avatar: e, kind },
-                Mesh3d(mesh.clone()),
+                Mesh3d(halo.clone()),
                 MeshMaterial3d(material),
-                Transform::from_translation(at),
+                Transform::from_translation(at).with_scale(Vec3::splat(HALO_FRONT_M)),
                 Visibility::Hidden,
                 NotShadowCaster,
-                crate::riders::far_range(),
+                bevy::light::NotShadowReceiver,
                 ChildOf(node),
             ));
         }
-        if avatar.is_local
-            && let Some((node, at)) = anchors.front
-        {
+        if let Some((node, at)) = anchors.front {
             commands.spawn((
                 BikeLamp {
                     avatar: e,
@@ -804,6 +950,46 @@ fn add_bike_lamps(
                 Visibility::Hidden,
                 ChildOf(node),
             ));
+            // On the avatar's root (on the road), held level against the
+            // lean every frame.
+            commands.spawn((
+                BikeLamp {
+                    avatar: e,
+                    kind: LampKind::Pool,
+                },
+                Mesh3d(pool.clone()),
+                MeshMaterial3d(white.clone()),
+                Transform::default(),
+                Visibility::Hidden,
+                NotShadowCaster,
+                bevy::light::NotShadowReceiver,
+                ChildOf(e),
+            ));
+        }
+        if let Some((node, at)) = anchors.rear {
+            commands.spawn((
+                BikeLamp {
+                    avatar: e,
+                    kind: LampKind::RearLight,
+                },
+                // A wide cone backwards and down (+Z is behind): onto the road,
+                // not onto the rider's own legs.
+                SpotLight {
+                    color: Color::srgb(1.0, 0.1, 0.05),
+                    intensity: 4.0 * REAR_LM_PER_LM,
+                    range: REAR_REACH_M,
+                    radius: 0.02,
+                    outer_angle: REAR_CONE,
+                    inner_angle: 0.5 * REAR_CONE,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                // Just behind the lens.
+                Transform::from_translation(at + Vec3::Z * 0.04)
+                    .looking_to(Vec3::new(0.0, -0.45, 1.0), Vec3::Y),
+                Visibility::Hidden,
+                ChildOf(node),
+            ));
         }
     }
 }
@@ -814,13 +1000,41 @@ fn beam_dir(drop: f32) -> Vec3 {
     Vec3::new(0.0, -drop, -1.0)
 }
 
-/// Whether the bike lights are on.
+/// Whether the bike lights are on (the viewer's `display.bike_lights` and
+/// the light of the shared world clock: the same on every client).
 pub fn lamps_on(mode: LightsMode, light: Option<&ocw_sky::Light>) -> bool {
     match mode {
         LightsMode::On => true,
         LightsMode::Off => false,
         LightsMode::Auto => light.is_some_and(|l| l.lights_on),
     }
+}
+
+/// Whether a rider's lamps are on: [`lamps_on`], or in `auto` while the
+/// rider is in a tunnel (`daylight` its share of direct sunlight there,
+/// [`crate::tunnel::daylight_share`]; 1 outside) – each rider by its own
+/// place, so a rider in a tunnel switches on alone.
+pub fn rider_lamps_on(mode: LightsMode, light: Option<&ocw_sky::Light>, daylight: f32) -> bool {
+    lamps_on(mode, light) || (mode == LightsMode::Auto && light.is_some() && daylight < 1.0)
+}
+
+/// The riders whose lamps are real light sources (the light budget):
+/// every local one, and of the others (`(id, local, distance from the
+/// camera in m)`, lights on) the `budget` nearest within `range_m`.
+pub fn lit_riders<T: Copy>(riders: &[(T, bool, f32)], budget: usize, range_m: f32) -> Vec<T> {
+    let mut out: Vec<T> = riders.iter().filter(|r| r.1).map(|r| r.0).collect();
+    let mut others: Vec<&(T, bool, f32)> =
+        riders.iter().filter(|r| !r.1 && r.2 <= range_m).collect();
+    others.sort_by(|a, b| a.2.total_cmp(&b.2));
+    out.extend(others.into_iter().take(budget).map(|r| r.0));
+    out
+}
+
+/// A lamp halo's scale: its radius at the lamp's `size`, growing with the
+/// `distance` from the camera beyond [`HALO_REF_M`].
+pub fn halo_scale(rear: bool, size: f32, distance: f32) -> f32 {
+    let r = if rear { HALO_REAR_M } else { HALO_FRONT_M };
+    r * size * (distance / HALO_REF_M).max(1.0)
 }
 
 /// Share of direct sunlight at the local rider: 0 deep in a tunnel
@@ -832,34 +1046,40 @@ pub fn daylight_at_rider(view: Option<&RideView>, tunnels: Option<&crate::tunnel
     }
 }
 
-/// The glow materials of the lamps, by colour.
+/// The glow materials of the lamps, by colour and kind.
 #[derive(Default)]
-struct GlowMaterials(std::collections::HashMap<[u32; 3], Handle<StandardMaterial>>);
+struct GlowMaterials(std::collections::HashMap<([u32; 3], GlowKind), Handle<StandardMaterial>>);
 
 impl GlowMaterials {
     fn get(
         &mut self,
         assets: &mut Assets<StandardMaterial>,
         c: LinearRgba,
+        kind: GlowKind,
     ) -> Handle<StandardMaterial> {
-        let key = [c.red.to_bits(), c.green.to_bits(), c.blue.to_bits()];
+        let key = ([c.red.to_bits(), c.green.to_bits(), c.blue.to_bits()], kind);
         self.0
             .entry(key)
-            .or_insert_with(|| assets.add(lamp_material(c)))
+            .or_insert_with(|| assets.add(glow_material(c, kind)))
             .clone()
     }
 }
 
+/// Per frame: which riders' lamps are on (each by its own place), which
+/// of them get real lights (the budget), and every lamp's look.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
 fn bike_lamps(
     view: Option<Res<RideView>>,
     settings: Res<SkySettings>,
     tunnels: Option<Res<crate::tunnel::Tunnels>>,
-    avatars: Query<&Avatar>,
+    quality: Option<Res<crate::quality::RenderQuality>>,
+    avatars: Query<(Entity, &Avatar, &GlobalTransform)>,
+    cameras: Query<&GlobalTransform, With<FollowCamera>>,
     mut lamps: Query<(
         &BikeLamp,
         &mut Visibility,
         &mut Transform,
+        &GlobalTransform,
         Option<&mut SpotLight>,
         Option<&mut MeshMaterial3d<StandardMaterial>>,
     )>,
@@ -873,18 +1093,43 @@ fn bike_lamps(
     materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut glows: Local<GlowMaterials>,
 ) {
+    use std::collections::HashMap;
     let light = view
         .as_ref()
         .and_then(|v| v.sky.as_ref())
         .map(|s| s.sky.light);
-    // In a tunnel the lights go on, as cyclists switch them on there.
-    let in_tunnel = view.as_ref().is_some_and(|v| v.sky.is_some())
-        && settings.lights == LightsMode::Auto
-        && daylight_at_rider(view.as_deref(), tunnels.as_deref()) < 1.0;
-    let on = in_tunnel || lamps_on(settings.lights, light.as_ref());
+    let sky_on = lamps_on(settings.lights, light.as_ref());
+    // Each rider by its own place: in a tunnel the lights go on, as
+    // cyclists switch them on there (the tunnels are known on the local
+    // rider's track: for the riders on it).
+    let on_of: HashMap<ocw_core::RiderId, bool> = view
+        .as_ref()
+        .map(|v| {
+            let local_track = v
+                .local()
+                .map(|l| v.track(l.id) as *const dyn ocw_world::Track);
+            v.riders
+                .iter()
+                .map(|r| {
+                    let same = local_track
+                        .is_some_and(|t| std::ptr::addr_eq(t, v.track(r.id) as *const _));
+                    let daylight = match tunnels.as_deref() {
+                        Some(t) if same => {
+                            crate::tunnel::daylight_share(&t.stretches, r.state.distance)
+                        }
+                        _ => 1.0,
+                    };
+                    (
+                        r.id,
+                        rider_lamps_on(settings.lights, light.as_ref(), daylight),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     // Every bike has lamps (Q3, changed 2026-11-19): the fitted light set
     // (the upgrade) or its default ones, as bright as the part says.
-    let looks: std::collections::HashMap<ocw_core::RiderId, LampLook> = view
+    let looks: HashMap<ocw_core::RiderId, LampLook> = view
         .as_ref()
         .map(|v| {
             v.riders
@@ -894,16 +1139,51 @@ fn bike_lamps(
         })
         .unwrap_or_default();
     let fallback = lamp_look(&default_lights(ocw_core::ProfileId::Road));
-    let look_of = |avatar: Entity| {
-        avatars
-            .get(avatar)
-            .ok()
-            .map(|a| looks.get(&a.id).copied().unwrap_or(fallback))
+    // The avatar's lamps' look and whether they are on.
+    let state_of = |avatar: Entity| {
+        avatars.get(avatar).ok().map(|(_, a, g)| {
+            (
+                looks.get(&a.id).copied().unwrap_or(fallback),
+                on_of.get(&a.id).copied().unwrap_or(sky_on),
+                a.is_local,
+                *g,
+            )
+        })
     };
+    // The light budget: the own rider's lamps and the nearest others'.
+    let camera = cameras
+        .iter()
+        .next()
+        .map(GlobalTransform::translation)
+        .or_else(|| {
+            avatars
+                .iter()
+                .find(|(_, a, _)| a.is_local)
+                .map(|(_, _, g)| g.translation())
+        });
+    let distance = |p: Vec3| camera.map_or(0.0, |c| p.distance(c));
+    let candidates: Vec<(Entity, bool, f32)> = avatars
+        .iter()
+        .filter(|(_, a, _)| a.id != GHOST_ID && on_of.get(&a.id).copied().unwrap_or(sky_on))
+        .map(|(e, a, g)| (e, a.is_local, distance(g.translation())))
+        .collect();
+    let budget = quality.map_or(crate::quality::QualityPreset::default().rider_lights, |q| {
+        q.0.rider_lights
+    });
+    let lit = lit_riders(&candidates, budget, RIDER_LIGHT_RANGE_M);
     let mut materials = materials;
-    for (lamp, mut v, mut t, spot, material) in &mut lamps {
-        let look = look_of(lamp.avatar);
-        let want = if on && look.is_some() {
+    for (lamp, mut v, mut t, g, spot, material) in &mut lamps {
+        let state = state_of(lamp.avatar);
+        let shown = state.is_some_and(|(_, on, _, ag)| {
+            on && match lamp.kind {
+                LampKind::Beam | LampKind::RearLight => lit.contains(&lamp.avatar),
+                LampKind::Pool => {
+                    !lit.contains(&lamp.avatar) && distance(ag.translation()) <= POOL_VIEW_M
+                }
+                LampKind::FrontGlow | LampKind::RearGlow => true,
+            }
+        });
+        let want = if shown {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -911,9 +1191,19 @@ fn bike_lamps(
         if *v != want {
             *v = want;
         }
-        let Some(look) = look else { continue };
+        let Some((look, _, _, ag)) = state else {
+            continue;
+        };
+        if !shown {
+            continue;
+        }
         if let Some(mut s) = spot {
-            if s.intensity != look.beam_lm
+            if lamp.kind == LampKind::RearLight {
+                if s.intensity != look.rear_light_lm || s.range != look.rear_light_range_m {
+                    s.intensity = look.rear_light_lm;
+                    s.range = look.rear_light_range_m;
+                }
+            } else if s.intensity != look.beam_lm
                 || s.range != look.beam_range_m
                 || s.outer_angle != look.beam_outer
             {
@@ -926,33 +1216,57 @@ fn bike_lamps(
             }
             continue;
         }
-        let size = if lamp.kind == LampKind::RearGlow {
-            look.rear_size
-        } else {
-            look.front_size
+        let (colour, kind) = match lamp.kind {
+            LampKind::Pool => {
+                // Level on the road ahead: the bike's heading and the road's
+                // pitch, not its lean (its -Z keeps those).
+                let rot = ag.rotation();
+                let level = Transform::default()
+                    .looking_to(rot * Vec3::NEG_Z, Vec3::Y)
+                    .rotation;
+                let local = rot.inverse() * level;
+                let to = local * Vec3::new(0.0, 0.04, -0.5);
+                let scale = Vec3::new(look.pool_m * look.beam_outer.tan(), 1.0, look.pool_m);
+                if t.rotation != local || t.translation != to || t.scale != scale {
+                    *t = Transform {
+                        translation: to,
+                        rotation: local,
+                        scale,
+                    };
+                }
+                (look.pool, GlowKind::Pool)
+            }
+            kind => {
+                let rear = kind == LampKind::RearGlow;
+                let size = if rear {
+                    look.rear_size
+                } else {
+                    look.front_size
+                };
+                let s = halo_scale(rear, size, distance(g.translation()));
+                if (t.scale.x - s).abs() > 1e-4 * s {
+                    t.scale = Vec3::splat(s);
+                }
+                let c = if rear { look.rear } else { look.front };
+                (c * HALO_SHARE, GlowKind::Halo)
+            }
         };
-        if t.scale.x != size {
-            t.scale = Vec3::splat(size);
-        }
         if let (Some(mut m), Some(assets)) = (material, materials.as_deref_mut()) {
-            let c = if lamp.kind == LampKind::RearGlow {
-                look.rear
-            } else {
-                look.front
-            };
-            let h = glows.get(assets, c);
+            let h = glows.get(assets, colour, kind);
             if m.0 != h {
                 m.0 = h;
             }
         }
     }
-    // The near lenses glow while the lights are on.
+    // The near lenses glow while the rider's lights are on.
     for (lens, mut m) in &mut lenses {
-        let look = look_of(lens.avatar);
-        let h = match (on, look.as_ref(), materials.as_deref_mut()) {
-            (true, Some(look), Some(assets)) => {
-                glows.get(assets, if lens.rear { look.rear } else { look.front })
-            }
+        let state = state_of(lens.avatar);
+        let h = match (state, materials.as_deref_mut()) {
+            (Some((look, true, _, _)), Some(assets)) => glows.get(
+                assets,
+                if lens.rear { look.rear } else { look.front },
+                GlowKind::Lens,
+            ),
             _ => lens.off.clone(),
         };
         if m.0 != h {
@@ -1420,15 +1734,34 @@ mod tests {
                 assert!(l.iter().any(|x| x.2 == a && x.0 == kind), "{a:?} {kind:?}");
             }
         }
-        // One light only: the own beam (others' lamps are lenses).
+        // Every rider has the same lamps (the bug of 2026-11-30: only the
+        // own rider had a beam): a beam, a rear light, a light pool.
+        for a in [own, set, other] {
+            for kind in [LampKind::Beam, LampKind::RearLight, LampKind::Pool] {
+                assert_eq!(
+                    l.iter().filter(|x| x.2 == a && x.0 == kind).count(),
+                    1,
+                    "{a:?} {kind:?}"
+                );
+            }
+        }
         let spots: Vec<_> = l.iter().filter(|x| x.3).collect();
-        assert_eq!(spots.len(), 1);
-        assert_eq!((spots[0].0, spots[0].2), (LampKind::Beam, own));
-        assert!(l.iter().all(|x| x.1 == Visibility::Inherited), "night: on");
+        assert_eq!(spots.len(), 6, "a beam and a rear light each");
+        // Near together and within the budget: every rider's lamps are
+        // real lights, so no drawn pool.
+        assert!(
+            l.iter()
+                .all(|x| (x.1 == Visibility::Inherited) == (x.0 != LampKind::Pool)),
+            "night: on"
+        );
         // The own beam: the default commuter lamp's.
         let beam = {
             let w = app.world_mut();
-            *w.query::<&SpotLight>().single(w).unwrap()
+            *w.query::<(&SpotLight, &BikeLamp)>()
+                .iter(w)
+                .find(|(_, b)| b.avatar == own)
+                .unwrap()
+                .0
         };
         let d = lamp_look(&default_lights(ocw_core::ProfileId::Road));
         assert_eq!((beam.intensity, beam.range), (d.beam_lm, d.beam_range_m));
@@ -1465,7 +1798,11 @@ mod tests {
         // At night again, but `sky.lights off` (display.bike_lights off).
         app.world_mut().resource_mut::<RideView>().sky = Some(sky_at("night"));
         app.update();
-        assert!(lamps(&mut app).iter().all(|x| x.1 == Visibility::Inherited));
+        assert!(
+            lamps(&mut app)
+                .iter()
+                .all(|x| (x.1 == Visibility::Inherited) == (x.0 != LampKind::Pool))
+        );
         app.world_mut()
             .resource_mut::<crate::console::ConsoleState>()
             .queue("sky.lights off");
@@ -1477,9 +1814,10 @@ mod tests {
         // be the lamp's (it was black).
         let w = app.world_mut();
         let handles: Vec<Handle<StandardMaterial>> = w
-            .query_filtered::<&MeshMaterial3d<StandardMaterial>, With<BikeLamp>>()
+            .query::<(&MeshMaterial3d<StandardMaterial>, &BikeLamp)>()
             .iter(w)
-            .map(|m| m.0.clone())
+            .filter(|(_, b)| b.kind != LampKind::Pool)
+            .map(|(m, _)| m.0.clone())
             .collect();
         let mats = app.world().resource::<Assets<StandardMaterial>>();
         assert!(!handles.is_empty());
@@ -1491,6 +1829,231 @@ mod tests {
                 m.base_color
             );
         }
+    }
+
+    /// The light budget (bug 2026-11-30): the own rider and the nearest
+    /// others within 60 m of the camera get real lights, at most the
+    /// preset's number; the rest are drawn (halos and pools).
+    #[test]
+    fn the_light_budget_takes_the_own_and_the_nearest_riders() {
+        let riders: Vec<(u32, bool, f32)> =
+            (0..20).map(|i| (i, i == 7, 5.0 + 9.0 * i as f32)).collect();
+        let lit = lit_riders(&riders, 4, RIDER_LIGHT_RANGE_M);
+        assert_eq!(lit, vec![7, 0, 1, 2, 3], "the own first, then the nearest");
+        // Fewer within reach than the budget: only those.
+        // (5 + 9 i ≤ 60: riders 0 – 6, the own one beyond.)
+        assert_eq!(lit_riders(&riders, 40, RIDER_LIGHT_RANGE_M).len(), 1 + 7);
+        // A budget of none: the own rider only.
+        assert_eq!(lit_riders(&riders, 0, RIDER_LIGHT_RANGE_M), vec![7]);
+        // Every preset has a budget, smaller for weaker GPUs.
+        use crate::quality::{QualityLevel, QualityPreset};
+        let b = |l| QualityPreset::of(l).rider_lights;
+        assert!(b(QualityLevel::High) >= b(QualityLevel::Medium));
+        assert!(b(QualityLevel::Medium) >= b(QualityLevel::Low));
+        assert!(b(QualityLevel::Low) >= b(QualityLevel::Quest1) && b(QualityLevel::Quest1) >= 1);
+        assert!(b(QualityLevel::High) <= 4, "a few lights per rider only");
+    }
+
+    /// Each rider's lamps by its own place: a rider in a tunnel switches
+    /// on alone (auto), never with `off`; the halo stays a few pixels wide
+    /// far away.
+    #[test]
+    fn each_rider_switches_by_its_own_place() {
+        let night = ocw_sky::light::light(-10.0, 0.1);
+        let day = ocw_sky::light::light(30.0, 0.1);
+        assert!(rider_lamps_on(LightsMode::Auto, Some(&day), 0.2));
+        assert!(!rider_lamps_on(LightsMode::Auto, Some(&day), 1.0));
+        assert!(!rider_lamps_on(LightsMode::Off, Some(&day), 0.0));
+        assert!(!rider_lamps_on(LightsMode::Off, Some(&night), 1.0));
+        assert!(rider_lamps_on(LightsMode::Auto, Some(&night), 1.0));
+        assert!(!rider_lamps_on(LightsMode::Auto, None, 0.0), "no sky yet");
+        assert_eq!(
+            halo_scale(false, 1.0, 5.0),
+            halo_scale(false, 1.0, HALO_REF_M)
+        );
+        let far = halo_scale(false, 1.0, 200.0);
+        assert!((far / halo_scale(false, 1.0, 100.0) - 2.0).abs() < 1e-4);
+        assert!(halo_scale(true, 1.0, 50.0) < halo_scale(false, 1.0, 50.0));
+    }
+
+    /// 20 riders at night in a row ahead of the camera: the light budget
+    /// holds (own + the preset's number of spot lights for beams and rear lights, no
+    /// shadows), the riders beyond it show a drawn light pool, and every
+    /// rider's halos show; a rider in a tunnel on the same track lights up
+    /// alone by day.
+    #[test]
+    fn the_light_budget_holds_with_twenty_riders() {
+        let mut view = RideView::new(ocw_world::Route::test_loop());
+        view.sky = Some(sky_at("night"));
+        for i in 1..=20 {
+            view.riders.push(rider_view(i, &[]));
+        }
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(view)
+            .insert_resource(GlobalAmbientLight::default())
+            .insert_resource(ClearColor::default())
+            .insert_resource(crate::quality::RenderQuality(
+                crate::quality::QualityPreset::of(crate::quality::QualityLevel::Low),
+            ))
+            .add_plugins(crate::console::ConsoleCorePlugin)
+            .add_plugins(SkyPlugin);
+        app.world_mut()
+            .spawn((FollowCamera, Transform::from_xyz(0.0, 2.0, 5.0)));
+        // Rider i at 15 m × (i − 1) ahead: 1–5 within 60 m.
+        let mut avatars = Vec::new();
+        for i in 1..=20u32 {
+            let a = app
+                .world_mut()
+                .spawn((
+                    Avatar {
+                        id: ocw_core::RiderId(i),
+                        is_local: i == 1,
+                    },
+                    Transform::from_xyz(0.0, 0.0, -15.0 * (i - 1) as f32),
+                    Visibility::default(),
+                ))
+                .id();
+            anchor(&mut app, a);
+            avatars.push(a);
+        }
+        for _ in 0..3 {
+            app.update();
+        }
+        let shown = |app: &mut App, kind: LampKind| {
+            let w = app.world_mut();
+            let mut q = w.query::<(&BikeLamp, &Visibility)>();
+            q.iter(w)
+                .filter(|(b, v)| b.kind == kind && **v != Visibility::Hidden)
+                .map(|(b, _)| b.avatar)
+                .collect::<Vec<_>>()
+        };
+        let budget =
+            crate::quality::QualityPreset::of(crate::quality::QualityLevel::Low).rider_lights;
+        let beams = shown(&mut app, LampKind::Beam);
+        let rears = shown(&mut app, LampKind::RearLight);
+        assert_eq!(beams.len(), 1 + budget, "{beams:?}");
+        assert_eq!(rears.len(), 1 + budget);
+        assert!(beams.contains(&avatars[0]) && beams.contains(&avatars[1]));
+        assert!(!beams.contains(&avatars[budget + 1]), "the nearest only");
+        // No lamp light casts shadows.
+        let w = app.world_mut();
+        assert!(
+            w.query::<&SpotLight>()
+                .iter(w)
+                .all(|s| !s.shadow_maps_enabled)
+        );
+        assert!(
+            w.query::<&PointLight>()
+                .iter(w)
+                .all(|p| !p.shadow_maps_enabled)
+        );
+        // The others have a drawn pool on the road (within 300 m), halos
+        // for all 20.
+        let pools = shown(&mut app, LampKind::Pool);
+        assert_eq!(pools.len(), 20 - 1 - budget, "{pools:?}");
+        assert!(!pools.iter().any(|a| beams.contains(a)));
+        assert_eq!(shown(&mut app, LampKind::FrontGlow).len(), 20);
+        assert_eq!(shown(&mut app, LampKind::RearGlow).len(), 20);
+        // The far halos are bigger (a few pixels from afar).
+        let scale_of = |app: &mut App, a: Entity| {
+            let w = app.world_mut();
+            w.query::<(&BikeLamp, &Transform)>()
+                .iter(w)
+                .find(|(b, _)| b.avatar == a && b.kind == LampKind::FrontGlow)
+                .map(|(_, t)| t.scale.x)
+                .unwrap()
+        };
+        assert!(scale_of(&mut app, avatars[19]) > 5.0 * scale_of(&mut app, avatars[0]));
+        // The pool lies on the road ahead of its bike: level, forward.
+        let w = app.world_mut();
+        let pool = w
+            .query::<(&BikeLamp, &GlobalTransform)>()
+            .iter(w)
+            .find(|(b, _)| b.avatar == avatars[10] && b.kind == LampKind::Pool)
+            .map(|(_, g)| g.compute_transform())
+            .unwrap();
+        assert!((pool.translation.y - 0.04).abs() < 1e-3, "{pool:?}");
+        assert!(pool.translation.z < -150.0, "ahead of rider 11: {pool:?}");
+        assert!((pool.rotation * Vec3::Y).y > 0.999, "level");
+        // A Quest 1's budget: the own rider and one other.
+        app.insert_resource(crate::quality::RenderQuality(
+            crate::quality::QualityPreset::of(crate::quality::QualityLevel::Quest1),
+        ));
+        app.update();
+        assert_eq!(shown(&mut app, LampKind::Beam).len(), 2);
+        // By day, rider 3 alone in a tunnel on the local rider's track.
+        {
+            let mut v = app.world_mut().resource_mut::<RideView>();
+            v.sky = Some(sky_at("noon"));
+            v.riders[2].state.distance = 1000.0;
+        }
+        let mut tunnels = crate::tunnel::Tunnels::default();
+        tunnels.stretches = vec![(800.0, 1200.0)];
+        app.insert_resource(tunnels);
+        app.update();
+        assert_eq!(shown(&mut app, LampKind::FrontGlow), vec![avatars[2]]);
+        assert_eq!(shown(&mut app, LampKind::Beam), vec![avatars[2]]);
+    }
+
+    /// Lamp anchors that arrive late or change on the same avatar build its
+    /// lamps (again): one set, at the new anchors.
+    #[test]
+    fn late_or_changed_anchors_build_the_lamps_again() {
+        let mut view = RideView::new(ocw_world::Route::test_loop());
+        view.sky = Some(sky_at("night"));
+        view.riders.push(rider_view(1, &[]));
+        view.riders.push(rider_view(2, &[]));
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(view)
+            .insert_resource(GlobalAmbientLight::default())
+            .insert_resource(ClearColor::default())
+            .add_plugins(crate::console::ConsoleCorePlugin)
+            .add_plugins(SkyPlugin);
+        let own = avatar(&mut app, 1, true);
+        anchor(&mut app, own);
+        let remote = avatar(&mut app, 2, false);
+        app.update();
+        let kinds = |app: &mut App, a: Entity| {
+            let w = app.world_mut();
+            let mut k: Vec<String> = w
+                .query::<&BikeLamp>()
+                .iter(w)
+                .filter(|b| b.avatar == a)
+                .map(|b| format!("{:?}", b.kind))
+                .collect();
+            k.sort();
+            k
+        };
+        assert!(kinds(&mut app, remote).is_empty(), "no anchors yet");
+        anchor(&mut app, remote);
+        app.update();
+        app.update();
+        let all = ["Beam", "FrontGlow", "Pool", "RearGlow", "RearLight"];
+        assert_eq!(kinds(&mut app, remote), all, "built when they arrive");
+        app.world_mut()
+            .entity_mut(remote)
+            .insert(crate::riders::LampAnchors {
+                front: Some((remote, Vec3::new(0.0, 1.0, -0.7))),
+                rear: Some((remote, Vec3::new(0.0, 0.8, 0.5))),
+            });
+        app.update();
+        app.update();
+        assert_eq!(kinds(&mut app, remote), all, "one set again");
+        let w = app.world_mut();
+        let beam = w
+            .query::<(&BikeLamp, &Transform)>()
+            .iter(w)
+            .find(|(b, _)| b.avatar == remote && b.kind == LampKind::Beam)
+            .map(|(_, t)| t.translation)
+            .unwrap();
+        assert_eq!(beam, Vec3::new(0.0, 1.0, -0.7), "at the new anchor");
+        assert_eq!(kinds(&mut app, own), all, "the own untouched");
     }
 
     /// At night the one directional light is the moon: bluish, shadows
@@ -1601,10 +2164,14 @@ mod tests {
         assert_eq!(light(&app).illuminance, 0.0, "sun in the tunnel");
         assert!(!light(&app).shadow_maps_enabled);
         let w = app.world_mut();
-        let mut q = w.query_filtered::<&Visibility, With<BikeLamp>>();
-        let lamps: Vec<_> = q.iter(w).copied().collect();
-        assert_eq!(lamps.len(), 3);
-        assert!(lamps.iter().all(|v| *v == Visibility::Inherited));
+        let mut q = w.query::<(&Visibility, &BikeLamp)>();
+        let lamps: Vec<_> = q.iter(w).map(|(v, b)| (*v, b.kind)).collect();
+        assert_eq!(lamps.len(), 5, "halos, beam, rear light, pool");
+        assert!(
+            lamps
+                .iter()
+                .all(|(v, k)| (*v == Visibility::Inherited) == (*k != LampKind::Pool))
+        );
         // Out of the tunnel: full noon sun with shadows, lamps off.
         app.world_mut().resource_mut::<RideView>().riders[0]
             .state
@@ -1685,15 +2252,17 @@ mod tests {
         let lamps = |app: &mut App| {
             let w = app.world_mut();
             let mut q = w.query::<(&BikeLamp, &Visibility, &ChildOf)>();
+            // The own rider's pool shows only without its real beam.
             q.iter(w)
+                .filter(|(b, _, _)| b.kind != LampKind::Pool)
                 .map(|(_, v, c)| (*v, c.parent()))
                 .collect::<Vec<_>>()
         };
         let l = lamps(&mut app);
         assert_eq!(
             l.len(),
-            3,
-            "front, rear and the spot light of the local rider"
+            4,
+            "front and rear halo, beam and rear light of the local rider"
         );
         assert!(
             l.iter()
