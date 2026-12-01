@@ -108,7 +108,8 @@ def main():
     # The portrait worker on the same machine, as on the deploy server
     # (software Vulkan when Mesa's lavapipe is there).
     wenv = dict(env)
-    for icd in ("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"):
+    for icd in ("/usr/share/vulkan/icd.d/lvp_icd.json", "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+                "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"):
         if os.path.exists(icd):
             wenv["VK_ICD_FILENAMES"] = icd
             break

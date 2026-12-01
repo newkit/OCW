@@ -1417,8 +1417,14 @@ PORTRAIT_MEMORY_MAX = "1500M"
 
 
 def lvp_icd(d) -> str:
-    """Mesa's lavapipe (software Vulkan) for the machine's architecture."""
-    return "/usr/share/vulkan/icd.d/lvp_icd.%s.json" % ("x86_64" if d.arch == "x86_64" else "aarch64")
+    """Mesa's lavapipe (software Vulkan): Debian 13's mesa-vulkan-drivers
+    names its ICD lvp_icd.json on every architecture (older Mesa packages:
+    lvp_icd.ARCH.json) – without it wgpu finds no adapter at all (the
+    first deploy, 2026-12-01: "Unable to find a GPU")."""
+    del d
+    return "/usr/share/vulkan/icd.d/lvp_icd.json"
+
+
 AGE_RECIPIENTS = "/etc/ocw/backup-age-recipients"
 # The public browser app (spec 9.2 H3: it signs in here by default). Its
 # redirect URI is the page's own address without the query: the page at
