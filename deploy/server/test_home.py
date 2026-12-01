@@ -222,12 +222,28 @@ class BuildTests(Tmp):
                      'href="/imprint"', 'href="/privacy"', 'href="/datenschutz"', 'href="/status"',
                      'src="/home.js"', "OpenStreetMap contributors", "SPECIFICATION.md", "OCW-ART"):
             self.assertIn(want, page)
-        self.assertNotIn("/id/signup", page)  # accounts are not live yet (H2 / H5)
+        self.assertNotIn("/id/signup", page)  # no accounts service: coming soon
+        self.assertNotIn("Settings → Account", page)
         self.assertIn('fetch("/stats.json"', (out / "home.js").read_text())
         # Every picture's alt text from media.toml; the first one not lazy.
         for i in range(len(self.pics)):
             self.assertIn('alt="Made-up picture %d"' % i, page)
         self.assertNotIn('loading="lazy"', page.split("pic-0.jpg")[1].split(">")[0])
+
+    def test_create_an_account_with_accounts_on(self):
+        out, _ = self.build(accounts_url="https://play.example.test:44433/id")
+        self.assertEqual(hb.check(out), [])
+        page = (out / "index.html").read_text()
+        self.assertIn('<a class="btn" href="https://play.example.test:44433/id/signup">Create an account</a>', page)
+        self.assertIn("Sign in from the app (Settings → Account) or with Google there.", page)
+        self.assertNotIn("coming soon", page)
+        # Nothing from another site: the link is on the game domain, and the
+        # page still loads only its own files.
+        self.assertNotIn("google.com", page)
+        self.assertNotIn("accounts.google", page)
+        for kind in ("src", "srcset"):
+            for ref in re.findall(r'\b%s="([^"]*)"' % kind, page):
+                self.assertTrue(ref.startswith("/"), ref)
 
     def test_check_finds_problems(self):
         out, _ = self.build()
@@ -508,6 +524,23 @@ class SyncTests(Tmp):
         for l in self.log.read_text().splitlines():
             self.assertIn("2222", l)
         self.assertIn("home", [p.stem for p in (self.root / "state/syncs").glob("*.json")])
+
+    def test_sync_links_the_signup_only_with_accounts_on(self):
+        home = self.root / "www/home"
+        a = argparse.Namespace(version="0.2.8", dry_run=False)
+        self.assertEqual(self.quiet(ds.cmd_home_sync, self.d, a), 0, self.out)
+        page = (home / "index.html").read_text()
+        self.assertIn("coming soon", page)
+        self.assertNotIn("/signup", page)
+        self.d.accounts = "on"
+        for f in home.rglob("*"):  # rsync's quick check: see test_sync_fill_resync
+            st = f.lstat()
+            os.utime(f, (st.st_atime - 3600, st.st_mtime - 3600), follow_symlinks=False)
+        self.assertEqual(self.quiet(ds.cmd_home_sync, self.d, a), 0, self.out)
+        page = (home / "index.html").read_text()
+        self.assertIn('href="%s/signup"' % ds.accounts_issuer(self.d), page)
+        self.assertTrue(ds.accounts_issuer(self.d).startswith("https://play.example.test"))
+        self.assertNotIn("coming soon", page)
 
     def test_a_broken_page_is_not_sent(self):
         old = hb.check

@@ -723,7 +723,7 @@ fn rides_under_impairment_are_no_worse_than_the_baseline() {
 /// 6.2.1 N1 – N5 they were placed by arrival time and stopped when no
 /// snapshot was newer than the render time – a lost, late or reordered
 /// snapshot or an outage showed as a step and a stop. Met since N1 – N5
-/// (v7.84).
+/// (v7.85).
 #[test]
 fn the_others_meet_the_6_2_1_rules_under_impairment() {
     use ocw_server::netsim::Profile;
@@ -759,7 +759,7 @@ fn the_others_meet_the_6_2_1_rules_under_impairment() {
 /// their drawn speed changes by up to 0.1 m/s at each snapshot (1 m/s² at
 /// 10 Hz; measured p99 1.0 m/s², jerk 19 m/s³).
 #[test]
-#[ignore = "known failing after 6.2.1 N1 – N5 (v7.84): the others' drawn speed is still 1.0 m/s² off the physics at p99, jerk 19.5 m/s³ (cm-rounded snapshots; needs the sent speed in the interpolation, 6.2.1 R3)"]
+#[ignore = "known failing after 6.2.1 N1 – N5 (v7.85): the others' drawn speed is still 1.0 m/s² off the physics at p99, jerk 19.5 m/s³ (cm-rounded snapshots; needs the sent speed in the interpolation, 6.2.1 R3)"]
 fn the_others_drawn_speed_follows_the_physics_on_a_lan() {
     let r = NetRide::default().ideal(0.0);
     let broken: Vec<_> = r
@@ -777,7 +777,7 @@ fn the_others_drawn_speed_follows_the_physics_on_a_lan() {
 /// jittery clock the others' arrival times jitter with the frames (drawn
 /// acceleration 17 m/s² at p99).
 #[test]
-#[ignore = "known failing after 6.2.1 N1 – N5 (v7.84): a 150 ms stall still pulls the own rider (42 corrections > 25 cm a minute) and the others' drawn speed is off as above – needs O4 (N10)"]
+#[ignore = "known failing after 6.2.1 N1 – N5 (v7.85): a 150 ms stall still pulls the own rider (42 corrections > 25 cm a minute) and the others' drawn speed is off as above – needs O4 (N10)"]
 fn stalled_and_jittery_frames_do_not_move_anyone() {
     for clock in [Clock::Stalls(60.0), Clock::Jittery(0x0c3a_11e7)] {
         let r = NetRide {

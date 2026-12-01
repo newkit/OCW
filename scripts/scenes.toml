@@ -9217,7 +9217,7 @@ at = ["0.5=time pause", "0.5=time 2026-10-03 15:30", "1.5=character --body a --a
 shot = 13
 pick = false
 
-# --- Climbing next to the distance (spec 3.2, v7.79) ---------------------------
+# --- Climbing next to the distance (spec 3.2, v7.80) ---------------------------
 
 [[scene]]
 name = "climb-malbun"

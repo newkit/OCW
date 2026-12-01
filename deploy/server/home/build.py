@@ -5,7 +5,7 @@ MACHINE` (DATA_ROOT/www/home, served by Caddy at the root of game_domain).
 
     python3 deploy/server/home/build.py OUT [--version X.Y.Z]
             [--files-url URL] [--art-url URL] [--media-cache DIR]
-            [--legal FILE]
+            [--legal FILE] [--accounts-url ISSUER]
 
 writes OUT/: index.html, home.css, home.js, ocw.svg, media/*.jpg (the
 pictures of media.toml, fetched once into the cache and checked by SHA-256),
@@ -22,7 +22,9 @@ What the page is (9.2 *The home page*): what OCW is, pictures from the
 published art, the worlds, how to ride (browser, desktop downloads, VR),
 the code, the releases, the build diary, the public server's riders from
 /stats.json (same origin; the page works without it), "Create an account"
-as coming soon until the accounts are live (H2 / H5). No cookies, no
+as a link to the accounts service's sign-up page (ISSUER/signup, on the game
+domain: same origin) when the machine has `accounts = "on"`, otherwise as
+coming soon (`--accounts-url`; home-sync passes it). No cookies, no
 tracking, nothing from another site: every file is this site's own, so the
 policy is `default-src 'self'` (no inline script or style either).
 
@@ -307,7 +309,17 @@ def img(pic: dict, lazy: bool = True) -> str:
             % (esc(pic["name"]), esc(pic["alt"]), " loading=\"lazy\" decoding=\"async\"" if lazy else ""))
 
 
-def index_html(media: dict, version: str | None, files_url: str, art_url: str) -> str:
+def account_html(accounts_url: str | None) -> str:
+    """The hero's account button: the sign-up page of the accounts service
+    (its issuer URL + /signup) when it is on, otherwise coming soon."""
+    if not accounts_url:
+        return ("<span class=\"btn soon\" title=\"Accounts open soon\">Create an account "
+                "<small>(coming soon)</small></span>")
+    return "<a class=\"btn\" href=\"%s/signup\">Create an account</a>" % esc(accounts_url.rstrip("/"))
+
+
+def index_html(media: dict, version: str | None, files_url: str, art_url: str,
+               accounts_url: str | None = None) -> str:
     by_use = {p["use"]: p for p in media["pictures"]}
     hero = by_use.get("hero")
     rel = ("<a href=\"%s/releases/tag/v%s\">OCW %s on GitHub</a> · <a href=\"%s/releases/v%s/\">the same files "
@@ -320,9 +332,10 @@ def index_html(media: dict, version: str | None, files_url: str, art_url: str) -
          "with real gradients. Connect a smart trainer, ride alone or with everyone on the public server, and "
          "talk while you ride. It runs in your browser, on Linux, Windows and macOS, and in a VR headset.</p>\n"
          "<div class=\"btns\"><a class=\"btn main\" href=\"%s\">Ride now in your browser</a>"
-         "<a class=\"btn\" href=\"#ride\">Download</a>"
-         "<span class=\"btn soon\" title=\"Accounts open soon\">Create an account <small>(coming soon)</small>"
-         "</span></div>\n</div>\n" % WEB_APP]
+         "<a class=\"btn\" href=\"#ride\">Download</a>%s</div>\n%s</div>\n"
+         % (WEB_APP, account_html(accounts_url),
+            "<p class=\"small\">Sign in from the app (Settings → Account) or with Google there.</p>\n"
+            if accounts_url else "")]
     if hero:
         b.append("<div class=\"shot\">%s</div>\n" % img(hero, lazy=False))
     b.append("</div>\n</div>\n")
@@ -501,15 +514,17 @@ def write_contact_images(text: str, out_dir: Path) -> dict:
 
 def build(out: Path, version: str | None = None, files_url: str = FILES_URL, art_url: str = ART_URL,
           media_cache: Path | None = None, media_path: Path | None = None, legal: Path | None = None,
-          fetch=None) -> dict:
-    """Writes the site into `out` (emptied first); returns {name: sha256}."""
+          fetch=None, accounts_url: str | None = None) -> dict:
+    """Writes the site into `out` (emptied first); returns {name: sha256}.
+    `accounts_url`: the accounts service's issuer (https://GAME_DOMAIN[:PORT]/id)
+    when it is on: the page links to its sign-up page."""
     media = load_media(media_path)
     pics = fetch_media(media, media_cache or default_cache(), fetch=fetch)
     if out.exists():
         shutil.rmtree(out)
     (out / "media").mkdir(parents=True)
     files = {
-        "index.html": index_html(media, version, files_url.rstrip("/"), art_url.rstrip("/")),
+        "index.html": index_html(media, version, files_url.rstrip("/"), art_url.rstrip("/"), accounts_url),
         "home.css": CSS,
         "home.js": JS,
     }
@@ -619,10 +634,13 @@ def main(argv=None) -> int:
     ap.add_argument("--art-url", default=ART_URL)
     ap.add_argument("--media-cache", help="default ~/.cache/ocw/home-media")
     ap.add_argument("--legal", help="a home.toml to fill the legal pages here (preview)")
+    ap.add_argument("--accounts-url", help="the accounts service's issuer (https://GAME_DOMAIN[:PORT]/id) when it "
+                    "is on: links Create an account to its sign-up page (default: coming soon)")
     a = ap.parse_args(argv)
     out = Path(a.out)
     sums = build(out, a.version or release_version(), a.files_url, a.art_url,
-                 Path(a.media_cache) if a.media_cache else None, legal=Path(a.legal) if a.legal else None)
+                 Path(a.media_cache) if a.media_cache else None, legal=Path(a.legal) if a.legal else None,
+                 accounts_url=a.accounts_url)
     problems = check(out)
     for p in problems:
         print("problem: " + p, file=sys.stderr)
