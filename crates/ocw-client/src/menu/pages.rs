@@ -151,9 +151,9 @@ pub enum Page {
     /// Navi → Riders in this ride (spec §14 Phase 13E, 12F; rows from
     /// `rider_list`): who rides, where, who flies, who is hurt.
     RiderList,
-    /// Settings → Account (spec §9.1; rows from `crate::account`): sign in
-    /// with Google or Strava, with a code on a kiosk, link the other
-    /// provider, sign out.
+    /// Settings → Account (spec §9.1; rows from `crate::account`): one
+    /// generic sign-in at the account server's page, with a code on a
+    /// kiosk; signed in, manage the account on the server, sign out.
     Account,
     /// Controls → Touch and unicorn: touch mode (spec 3.2.2), touch
     /// steering (spec §3.2.3: auto / on / off, the zones' height, the
@@ -674,7 +674,7 @@ impl Page {
             Self::Workouts => &[
                 "Structured workouts in ERG mode: yours from the workouts folder (.toml, .erg, .mrc), then the examples. % FTP targets use the rider's FTP.",
             ],
-            // The note names the server's providers: `AccountInfo::note`.
+            // The generic note: `AccountInfo::note`.
             Self::Account => &[],
             Self::UnicornControls => &[
                 "Touch: sides steer, top faster, bottom slower. Touch mode: menu rows a finger high.",

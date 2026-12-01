@@ -3,21 +3,36 @@
 //! → the page's rows (each a console line of the `account` command), its
 //! text and status line. Anonymous riding stays (Phase 10 Q5): signing in
 //! is optional.
+//!
+//! One generic *Sign in* (9.1.1, decided 2026-12-01: "the in game function
+//! should be generic sign in and use the sign in function of ocw.newk.it"):
+//! it opens the account server's own sign-in page (`/authorize` without
+//! `provider`), where the rider picks Google, an e-mail address and
+//! password, or later Strava – the apps name no provider. Signed in,
+//! *Manage account* opens the server's account page (9.2 H6).
 
 pub use ocw_auth::Provider;
 
 use crate::menu::pages::{Activate, Page, Row};
 
-/// The page's explanation after "Sign in with <the providers shown>".
-const NOTE_TAIL: &str = " to keep your account across devices; you can always ride without one. OCW keeps only your name and the provider's account id.";
+/// The page's explanation: generic, no provider names (the server's page
+/// shows the ways to sign in).
+pub const NOTE: &str = "Sign in to keep your rider, bikes and hearts on every device - the account server's page lets you choose how. You can always ride without an account.";
+
+/// The account server's account page (9.2 H6): `<issuer>/account`.
+pub fn manage_url(issuer: &str) -> String {
+    format!("{}/account", issuer.trim_end_matches('/'))
+}
 
 /// Where a sign-in stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AccountState {
     #[default]
     SignedOut,
-    /// The browser is open at the provider (or the backend's choice page).
+    /// The browser is open at the server's sign-in page (or a provider's).
     Waiting {
+        /// The provider asked for (`account signin google`); `None`: the
+        /// server's own page with its choice.
         provider: Option<Provider>,
         /// Linking it to the signed-in account.
         linking: bool,
@@ -44,31 +59,29 @@ pub struct AccountInfo {
     pub state: AccountState,
     /// The last notice or error ("Sign-in cancelled").
     pub message: Option<String>,
-    /// The providers the server offers (its discovery's `ocw_providers`,
-    /// spec 9.2 H3: the public one has Google, Strava is postponed);
-    /// `None`: not known yet – every provider is offered.
+    /// The ways to sign in the server offers (its discovery's
+    /// `ocw_providers`, spec 9.2 H3: the public one has Google and e-mail,
+    /// Strava is postponed); `None`: not known yet. It only decides
+    /// whether sign-in is offered at all – the server's page shows the
+    /// choice.
     pub providers: Option<Vec<Provider>>,
 }
 
 impl AccountInfo {
-    /// The providers to offer: the server's, else all.
-    pub fn offered(&self) -> Vec<Provider> {
-        Provider::ALL
-            .into_iter()
-            .filter(|p| self.providers.as_ref().is_none_or(|ps| ps.contains(p)))
-            .collect()
+    /// Whether the server offers any way to sign in (its discovery names
+    /// one, or it is not known yet).
+    pub fn offers_sign_in(&self) -> bool {
+        self.providers.as_ref().is_none_or(|ps| !ps.is_empty())
     }
 
-    /// The page's explanation, naming only the providers the page shows
-    /// (the public server: Google; Strava is postponed, spec 9.2 H3).
+    /// The page's explanation: generic, no provider names.
     pub fn note(&self) -> String {
-        let names: Vec<_> = self.offered().into_iter().map(Provider::name).collect();
-        let with = match names.as_slice() {
-            [] => String::new(),
-            [one] => format!(" with {one}"),
-            [rest @ .., last] => format!(" with {} or {last}", rest.join(", ")),
-        };
-        format!("Sign in{with}{NOTE_TAIL}")
+        NOTE.into()
+    }
+
+    /// The account server's account page, if sign-in is set up.
+    pub fn manage_url(&self) -> Option<String> {
+        self.issuer.as_deref().map(manage_url)
     }
 
     pub fn signed_in(&self) -> bool {
@@ -82,15 +95,11 @@ impl AccountInfo {
         }
         match &self.state {
             AccountState::SignedOut => "Not signed in: riding anonymously".into(),
-            AccountState::Waiting { provider, linking } => format!(
-                "{} {} in your browser ...",
-                if *linking {
-                    "Linking"
-                } else {
-                    "Signing in with"
-                },
-                provider.map_or("your provider", Provider::name)
-            ),
+            AccountState::Waiting { provider, linking } => match (provider, linking) {
+                (Some(p), true) => format!("Linking {} in your browser ...", p.name()),
+                (Some(p), false) => format!("Signing in with {} in your browser ...", p.name()),
+                (None, _) => "Signing in in your browser ...".into(),
+            },
             AccountState::DeviceCode { user_code, .. } => {
                 format!("Waiting for the code {user_code} ...")
             }
@@ -138,20 +147,19 @@ pub fn rows(info: &AccountInfo, desktop: bool) -> Vec<Row> {
         out.push(info_row("Sign-in", Some("not set up in this app".into())));
     } else {
         match &info.state {
+            AccountState::SignedOut if !info.offers_sign_in() => {
+                out.push(info_row(
+                    "Sign-in",
+                    Some("not offered by the server yet".into()),
+                ));
+            }
             AccountState::SignedOut => {
-                if info.offered().is_empty() {
-                    out.push(info_row(
-                        "Sign-in",
-                        Some("not offered by the server yet".into()),
-                    ));
-                }
-                for p in info.offered() {
-                    out.push(Row::action(
-                        &format!("Sign in with {}", p.name()),
-                        format!("account signin {}", p.id()),
-                    ));
-                }
+                // One generic row: the server's page offers the ways to
+                // sign in (Google, e-mail, later Strava).
+                out.push(Row::action("Sign in", "account signin"));
                 if desktop {
+                    // The device flow; its page on the server offers the
+                    // same ways.
                     out.push(Row::action(
                         "Sign in with a code (kiosk)",
                         "account signin --code",
@@ -174,24 +182,9 @@ pub fn rows(info: &AccountInfo, desktop: bool) -> Vec<Row> {
                             .join(", ")
                     )),
                 ));
-                for p in Provider::ALL {
-                    if !providers.contains(&p) {
-                        if !info.offered().contains(&p) {
-                            // The server does not offer it (yet).
-                            continue;
-                        }
-                        out.push(Row::action(
-                            &format!("Link {}", p.name()),
-                            format!("account link {}", p.id()),
-                        ));
-                    } else if providers.len() > 1 {
-                        // Never the last way to sign in.
-                        out.push(Row::action(
-                            &format!("Unlink {}", p.name()),
-                            format!("account unlink {}", p.id()),
-                        ));
-                    }
-                }
+                // Linking, unlinking, the password and the rest: the
+                // server's account page (9.2 H6).
+                out.push(Row::action("Manage account", "account manage"));
                 out.push(Row::action("Sign out", "account signout"));
             }
         }
@@ -241,117 +234,139 @@ mod tests {
         }
     }
 
+    /// Signed out: one generic *Sign in* (the server's page offers the
+    /// choice) and on the desktop the code – whatever the server offers.
     #[test]
-    fn signed_out_offers_both_providers_and_the_code() {
-        let i = info(AccountState::SignedOut);
-        assert_eq!(
-            lines(&rows(&i, true)),
-            [
-                "account signin google",
-                "account signin strava",
-                "account signin --code",
-                "open Riders",
-                "open Folders"
-            ]
-        );
-        assert_eq!(
-            lines(&rows(&i, false)),
-            ["account signin google", "account signin strava"]
-        );
+    fn signed_out_offers_one_sign_in_and_the_code() {
+        let mut i = info(AccountState::SignedOut);
+        for providers in [
+            None,
+            Some(vec![Provider::Google]),
+            Some(vec![Provider::Google, Provider::Password]),
+            Some(Provider::EVERY.to_vec()),
+        ] {
+            i.providers = providers;
+            assert_eq!(
+                lines(&rows(&i, true)),
+                [
+                    "account signin",
+                    "account signin --code",
+                    "open Riders",
+                    "open Folders"
+                ]
+            );
+            assert_eq!(lines(&rows(&i, false)), ["account signin"]);
+            assert_eq!(rows(&i, true)[0].label, "Sign in");
+            assert_eq!(rows(&i, true)[1].label, "Sign in with a code (kiosk)");
+            for r in rows(&i, true) {
+                for p in Provider::EVERY {
+                    assert!(!r.label.contains(p.name()), "{}", r.label);
+                }
+            }
+        }
         assert!(i.status().contains("anonymously"));
-    }
-
-    /// The public server offers Google only (Strava postponed, spec 9.2):
-    /// no Strava row to sign in or link; the code stays on the desktop.
-    #[test]
-    fn only_the_providers_the_server_offers() {
-        let mut i = info(AccountState::SignedOut);
-        i.providers = Some(vec![Provider::Google]);
+        // A server that offers no way to sign in says so.
+        i.providers = Some(vec![]);
         assert_eq!(
             lines(&rows(&i, true)),
-            [
-                "account signin google",
-                "account signin --code",
-                "open Riders",
-                "open Folders"
-            ]
+            ["(Sign-in)", "open Riders", "open Folders"]
         );
-        assert_eq!(lines(&rows(&i, false)), ["account signin google"]);
-        i.state = AccountState::SignedIn {
-            name: "Ada Rider".into(),
-            providers: vec![Provider::Google],
-        };
-        assert_eq!(lines(&rows(&i, false)), ["(Signed in)", "account signout"]);
-        // A provider linked before it was switched off can still be
-        // unlinked (never the last).
-        i.state = AccountState::SignedIn {
-            name: "Ada Rider".into(),
-            providers: vec![Provider::Google, Provider::Strava],
-        };
+        assert_eq!(lines(&rows(&i, false)), ["(Sign-in)"]);
         assert_eq!(
-            lines(&rows(&i, false)),
-            [
-                "(Signed in)",
-                "account unlink google",
-                "account unlink strava",
-                "account signout"
-            ]
+            rows(&i, false)[0].value.as_deref(),
+            Some("not offered by the server yet")
         );
-        assert_eq!(i.offered(), [Provider::Google]);
-        i.providers = None;
-        assert_eq!(i.offered(), Provider::ALL);
     }
 
+    /// Signed in: the name with the linked providers, *Manage account*
+    /// (the server's account page) and *Sign out* – no link rows.
     #[test]
-    fn signed_in_links_the_other_and_never_unlinks_the_last() {
-        let one = info(AccountState::SignedIn {
+    fn signed_in_manages_the_account_on_the_server() {
+        for providers in [
+            vec![Provider::Google],
+            vec![Provider::Password],
+            vec![Provider::Google, Provider::Strava],
+        ] {
+            let i = info(AccountState::SignedIn {
+                name: "Ada Rider".into(),
+                providers,
+            });
+            assert_eq!(
+                lines(&rows(&i, false)),
+                ["(Signed in)", "account manage", "account signout"]
+            );
+            assert_eq!(rows(&i, false)[1].label, "Manage account");
+            assert_eq!(
+                lines(&rows(&i, true)),
+                [
+                    "(Signed in)",
+                    "account manage",
+                    "account signout",
+                    "open Riders",
+                    "open Folders"
+                ]
+            );
+        }
+        let i = info(AccountState::SignedIn {
             name: "Ada Rider".into(),
-            providers: vec![Provider::Google],
+            providers: vec![Provider::Google, Provider::Password],
         });
         assert_eq!(
-            lines(&rows(&one, false)),
-            ["(Signed in)", "account link strava", "account signout"]
+            rows(&i, false)[0].value.as_deref(),
+            Some("Ada Rider (Google, E-mail)")
+        );
+        assert_eq!(i.status(), "Signed in as Ada Rider (Google, E-mail)");
+        assert_eq!(
+            i.manage_url().as_deref(),
+            Some("https://accounts.example.org/account")
         );
         assert_eq!(
-            rows(&one, false)[0].value.as_deref(),
-            Some("Ada Rider (Google)")
+            manage_url("https://ocw.example.org:44433/id/"),
+            "https://ocw.example.org:44433/id/account"
         );
-        let both = info(AccountState::SignedIn {
-            name: "Ada Rider".into(),
-            providers: vec![Provider::Google, Provider::Strava],
-        });
-        assert_eq!(
-            lines(&rows(&both, false)),
-            [
-                "(Signed in)",
-                "account unlink google",
-                "account unlink strava",
-                "account signout"
-            ]
-        );
-        assert_eq!(both.status(), "Signed in as Ada Rider (Google, Strava)");
+        assert_eq!(AccountInfo::default().manage_url(), None);
     }
 
-    /// The note names only the providers shown: the public server offers
-    /// Google, so no "Strava" in the text (spec 9.2 H3).
+    /// The note is generic: no provider names (the server's page has the
+    /// choice; 9.1.1, 2026-12-01).
     #[test]
-    fn the_note_names_only_the_providers_shown() {
+    fn the_note_names_no_provider() {
         let mut i = info(AccountState::SignedOut);
-        i.providers = Some(vec![Provider::Google, Provider::Password]);
-        assert!(
-            i.note().starts_with("Sign in with Google to keep"),
-            "{}",
-            i.note()
-        );
-        assert!(!i.note().contains("Strava"));
-        i.providers = None;
-        assert!(
-            i.note()
-                .starts_with("Sign in with Google or Strava to keep")
-        );
-        i.providers = Some(vec![]);
-        assert!(i.note().starts_with("Sign in to keep"));
-        assert!(i.note().is_ascii());
+        for providers in [
+            None,
+            Some(vec![Provider::Google]),
+            Some(Provider::EVERY.to_vec()),
+        ] {
+            i.providers = providers;
+            let n = i.note();
+            assert!(
+                n.starts_with("Sign in to keep your rider, bikes and hearts"),
+                "{n}"
+            );
+            for p in Provider::EVERY {
+                assert!(!n.contains(p.name()), "{n}");
+            }
+            assert!(n.is_ascii());
+        }
+    }
+
+    #[test]
+    fn waiting_names_a_provider_only_when_one_was_asked_for() {
+        let mut w = info(AccountState::Waiting {
+            provider: None,
+            linking: false,
+        });
+        assert_eq!(w.status(), "Signing in in your browser ...");
+        w.state = AccountState::Waiting {
+            provider: Some(Provider::Google),
+            linking: false,
+        };
+        assert_eq!(w.status(), "Signing in with Google in your browser ...");
+        w.state = AccountState::Waiting {
+            provider: Some(Provider::Strava),
+            linking: true,
+        };
+        assert_eq!(w.status(), "Linking Strava in your browser ...");
     }
 
     #[test]
@@ -374,15 +389,16 @@ mod tests {
         );
         let none = AccountInfo::default();
         assert_eq!(lines(&rows(&none, false)), ["(Sign-in)"]);
-        // The ten-foot rule: at most six rows.
+        // The ten-foot rule: at most six rows (the shared menu adds
+        // *Trusted world keys*, so five here).
         for s in [
             AccountState::SignedOut,
             AccountState::SignedIn {
                 name: "x".into(),
-                providers: Provider::ALL.to_vec(),
+                providers: Provider::EVERY.to_vec(),
             },
         ] {
-            assert!(rows(&info(s), true).len() <= 6);
+            assert!(rows(&info(s), true).len() <= 5);
         }
     }
 }

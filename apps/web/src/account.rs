@@ -23,8 +23,11 @@
 //!   `signin` – the public page names the public accounts server,
 //!   `https://ocw.newk.it:44433/id` – else that server; without one
 //!   sign-in is off and everyone rides anonymously (Phase 10 Q5).
-//! - The Account page offers the providers the server's discovery names
-//!   (the public one: Google; Strava is postponed).
+//! - The Account page has one generic *Sign in* (9.1.1, 2026-12-01): the
+//!   server's own sign-in page (`/authorize` without `provider`) offers
+//!   Google and the e-mail form (later Strava); the server's discovery
+//!   only decides whether sign-in is offered at all. Signed in, *Manage
+//!   account* opens the server's account page in a new tab.
 
 use bevy::prelude::*;
 use ocw_auth::Provider;
@@ -47,6 +50,13 @@ pub struct SavedLogin {
     /// The page's query before it left (the ride's options).
     pub query: String,
     pub linking: bool,
+}
+
+/// The URL the browser goes to for a sign-in: the server's `/authorize`
+/// with the page as the redirect (no `provider` for the generic sign-in:
+/// the server's choice page).
+pub fn sign_in_url(issuer: &str, login: &PendingLogin) -> String {
+    login.authorize_url(&format!("{issuer}/authorize"), ocw_auth::CLIENT_WEB)
 }
 
 /// What the page start found (`lib.rs` → the plugin).
@@ -207,11 +217,12 @@ impl Plugin for WebAccountPlugin {
         app.console_command(ConsoleCommand::new(
             Permission::User,
             clap::Command::new("account")
-                .about("Sign in with Google or Strava (spec 9.1): status, signin, link, unlink, signout")
+                .about("Sign in at the account server's page (spec 9.1): status, signin, manage, link, unlink, signout")
                 .subcommand(clap::Command::new("status"))
                 .subcommand(clap::Command::new("signin").arg(provider()).arg(
                     clap::Arg::new("code").long("code").action(clap::ArgAction::SetTrue),
                 ))
+                .subcommand(clap::Command::new("manage").about("Open the account server's account page in a new tab"))
                 .subcommand(clap::Command::new("link").arg(provider().required(true)))
                 .subcommand(clap::Command::new("unlink").arg(provider().required(true)))
                 .subcommand(clap::Command::new("signout"))
@@ -226,7 +237,7 @@ impl Plugin for WebAccountPlugin {
                     None | Some(("status", _)) => Ok(a.info().status()),
                     Some(("signin", sub)) => {
                         if sub.get_flag("code") {
-                            return Err("in the browser, sign in with Google or Strava".into());
+                            return Err("in the browser, use `account signin` (the account server's page)".into());
                         }
                         a.state = AccountState::Waiting {
                             provider: p(sub),
@@ -234,6 +245,11 @@ impl Plugin for WebAccountPlugin {
                         };
                         go(&mut a, p(sub), false);
                         Ok("going to the sign-in …".into())
+                    }
+                    Some(("manage", _)) => {
+                        let url = a.info().manage_url().ok_or("sign-in is off")?;
+                        open_tab(&url);
+                        Ok(format!("opening {url} in a new tab …"))
                     }
                     Some(("link", sub)) => {
                         let pr = p(sub).ok_or("which provider?")?;
@@ -354,6 +370,7 @@ mod net {
     //! Natively (the tests) there is no page: nothing is sent.
     use super::*;
 
+    pub fn open_tab(_: &str) {}
     pub fn go(a: &mut WebAccount, _: Option<Provider>, _: bool) {
         a.message = Some("sign-in needs the browser".into());
     }
@@ -558,6 +575,13 @@ mod net {
         b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
+    /// Opens `url` in a new tab (the account page; the ride stays).
+    pub fn open_tab(url: &str) {
+        if let Some(w) = window() {
+            let _ = w.open_with_url_and_target(url, "_blank");
+        }
+    }
+
     /// Saves the login and goes to the backend (with a link ticket first
     /// when linking).
     pub fn go(a: &mut WebAccount, provider: Option<Provider>, linking: bool) {
@@ -612,9 +636,7 @@ mod net {
                 Ok(json) => session_set(PENDING_KEY, &json),
                 Err(e) => return fail(e.to_string()),
             }
-            let url = saved
-                .login
-                .authorize_url(&format!("{issuer}/authorize"), ocw_auth::CLIENT_WEB);
+            let url = super::sign_in_url(&issuer, &saved.login);
             if let Some(w) = window() {
                 let _ = w.location().assign(&url);
             }
@@ -819,7 +841,7 @@ mod net {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use net::{call_json, local_get, local_set, random_key};
-use net::{exchange, forget, go, keep, providers, refresh, sign_out, unlink};
+use net::{exchange, forget, go, keep, open_tab, providers, refresh, sign_out, unlink};
 
 /// The page start (wasm): the redirect's code, the original query back
 /// into the address bar, the kept session.
@@ -963,22 +985,51 @@ mod tests {
         );
     }
 
-    /// The page offers the providers of the server's discovery (the
-    /// public one: Google only).
+    /// One generic *Sign in* whatever the server offers (9.1.1,
+    /// 2026-12-01); it goes to the server's `/authorize` with the page as
+    /// the redirect and no provider, so the server shows its choice page.
     #[test]
-    fn the_page_offers_the_servers_providers() {
+    fn the_page_has_one_generic_sign_in() {
         let mut a = WebAccount {
-            issuer: Some("https://accounts.example.org".into()),
+            issuer: Some("https://accounts.example.org/id".into()),
             ..WebAccount::default()
         };
-        assert_eq!(a.info().offered(), Provider::ALL);
-        a.providers = Some(vec![Provider::Google]);
+        for p in [
+            None,
+            Some(vec![Provider::Google]),
+            Some(Provider::EVERY.to_vec()),
+        ] {
+            a.providers = p;
+            assert_eq!(
+                ocw_client::account::rows(&a.info(), false)
+                    .iter()
+                    .map(|r| r.label.as_str())
+                    .collect::<Vec<_>>(),
+                ["Sign in"]
+            );
+        }
+        let page = "https://newkit.github.io/OCW/";
+        let login = PendingLogin::new(&[7; 96], page, None);
+        let url = sign_in_url("https://accounts.example.org/id", &login);
+        assert!(
+            url.starts_with("https://accounts.example.org/id/authorize?"),
+            "{url}"
+        );
+        assert!(!url.contains("provider="), "{url}");
+        assert!(url.contains("client_id=ocw-web"), "{url}");
+        assert!(
+            url.contains("redirect_uri=https%3A%2F%2Fnewkit.github.io%2FOCW%2F"),
+            "{url}"
+        );
+        // A provider by name (`account signin google`) still goes straight
+        // there.
+        let google = PendingLogin::new(&[7; 96], page, Some(Provider::Google));
+        assert!(
+            sign_in_url("https://accounts.example.org/id", &google).contains("provider=google")
+        );
         assert_eq!(
-            ocw_client::account::rows(&a.info(), false)
-                .iter()
-                .map(|r| r.label.as_str())
-                .collect::<Vec<_>>(),
-            ["Sign in with Google"]
+            a.info().manage_url().as_deref(),
+            Some("https://accounts.example.org/id/account")
         );
     }
 

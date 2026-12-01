@@ -5,12 +5,16 @@ backend with in-process fake Google and Strava; nothing leaves 127.0.0.1).
 
     scripts/test-web-account.py [--out test-output/web] [--server target/debug/ocw-server]
 
-Loads the page with `auth=<backend>`, signs in with Google through the
-redirect (the page goes to the backend, the fake Google approves, the
+Loads the page with `auth=<backend>`, checks Settings → Account's one
+generic *Sign in* (spec 9.1.1, 2026-12-01: no provider rows), presses it:
+the page goes to the backend's own sign-in page (`/authorize` without
+`provider`; screenshot OUT/web-account-<time>-choice.jpg) with Google and
+the e-mail form, Google is pressed there (the fake Google approves, the
 backend's redirect brings the page back with the code; the page exchanges
 it with fetch() over CORS), checks that the code left the address bar and
-the ride's options came back, opens Settings → Account (screenshot
-OUT/web-account-<time>-signed-in.jpg), links Strava (the link ticket over
+the ride's options came back, opens Settings → Account (*Manage account*,
+*Sign out*; screenshot OUT/web-account-<time>-signed-in.jpg), links Strava
+by the console (`account link strava`: the link ticket over
 CORS with the bearer token, a second redirect), buys carbon wheels on the
 account and opens the workshop (OUT/web-account-<time>-workshop.jpg; 4O
 part 3), signs out. Exits 0 when
@@ -60,9 +64,12 @@ def main():
     page = f"http://127.0.0.1:{httpd.server_address[1]}/"
     info = tempfile.mktemp(suffix=".json")
     srv_log = open(base + "-server.log", "w")
+    # E-mail accounts on (their mails would be files there), so the
+    # choice page shows the e-mail form as the live one does.
+    env = dict(os.environ, OCW_AUTH_DEV_MAIL_DIR=tempfile.mkdtemp(prefix="ocw-mail-"))
     server = subprocess.Popen([a.server, "--auth-dev", "127.0.0.1:0", "--auth-dev-web", page,
                                "--auth-info-file", info, "--bots", "0"],
-                              stdout=srv_log, stderr=subprocess.STDOUT)
+                              stdout=srv_log, stderr=subprocess.STDOUT, env=env)
     for _ in range(300):
         if os.path.exists(info) and os.path.getsize(info) > 0:
             break
@@ -128,9 +135,45 @@ def main():
         check("page runs", said("local server running", a.timeout) is not None)
         m = account_page()
         check("Account page signed out", "anonymously" in m.get("status", ""), m.get("status"))
+        items = m.get("items", [])
+        check("one generic Sign in, no provider rows",
+              "Sign in" in items and not any(p in i for i in items for p in ("Google", "Strava", "E-mail")),
+              items)
+        text = " ".join(m.get("text", []))
+        check("the note names no provider", "Sign in to keep your rider" in text and "Google" not in text, text)
         cdp.screenshot(base + "-signed-out.jpg")
+        # The same page on a phone (390 x 844, touch).
+        cdp.call("Emulation.setDeviceMetricsOverride",
+                 {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True})
+        cdp.pump(2.0)
+        m = account_page()
+        check("phone: one generic Sign in", "Sign in" in m.get("items", []), m.get("items"))
+        cdp.screenshot(base + "-signed-out-phone.jpg")
+        cdp.call("Emulation.setDeviceMetricsOverride",
+                 {"width": 1280, "height": 720, "deviceScaleFactor": 1, "mobile": False})
+        cdp.pump(2.0)
         console("menu close")
-        console("account signin google")
+        console("account signin")
+        # The backend's own sign-in page: no provider in the URL.
+        end = time.time() + 30
+        at = ""
+        while time.time() < end and not at.startswith(issuer + "/authorize"):
+            cdp.pump(0.3)
+            at = cdp.eval("location.href") or ""
+        check("the server's sign-in page, no provider asked for",
+              at.startswith(issuer + "/authorize") and "provider=" not in at, at)
+        # Nothing about the page's look is assumed (the accounts service's
+        # pages change, 9.2 H6): it loads, and it has a way to the fake
+        # Google (a link whose URL names google).
+        end = time.time() + 10
+        google = None
+        while time.time() < end and not google:
+            cdp.pump(0.3)
+            google = cdp.eval("(() => { const a = [...document.querySelectorAll('a[href]')]"
+                              ".find(a => /google/i.test(a.href)); return a ? a.href : null; })()")
+        check("the server's page loads with a way to Google", bool(google), google)
+        cdp.screenshot(base + "-choice.jpg")
+        cdp.eval("[...document.querySelectorAll('a[href]')].find(a => /google/i.test(a.href)).click()")
         t = said("signed in as", a.timeout)
         check("signed in through the redirect", t is not None and "Ada Rider" in t, t)
         said("local server running", 30)
@@ -138,7 +181,9 @@ def main():
         check("the code left the address bar, the options came back", search == query, search)
         m = account_page()
         check("Account page signed in", m.get("status") == "Signed in as Ada Rider (Google)", m.get("status"))
-        check("Link Strava offered", "Link Strava" in m.get("items", []), m.get("items"))
+        check("Manage account and Sign out, no link rows",
+              "Manage account" in m.get("items", []) and "Sign out" in m.get("items", [])
+              and not any("Link" in i for i in m.get("items", [])), m.get("items"))
         cdp.screenshot(base + "-signed-in.jpg")
         console("menu close")
         console("account link strava")
@@ -188,7 +233,7 @@ def main():
     log.close()
     for c in checks:
         print(f"{'ok  ' if c['ok'] else 'FAIL'} {c['check']}: {c['detail']}")
-    print(f"log: {base}.log  screenshots: {base}-signed-out.jpg {base}-signed-in.jpg {base}-linked.jpg {base}-workshop.jpg")
+    print(f"log: {base}.log  screenshots: {base}-signed-out.jpg {base}-signed-out-phone.jpg {base}-choice.jpg {base}-signed-in.jpg {base}-linked.jpg {base}-workshop.jpg")
     sys.exit(0 if ok else 1)
 
 

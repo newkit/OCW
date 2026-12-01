@@ -3781,24 +3781,25 @@ workouts and are refused. FIT workout files are not imported yet.
 
 Riding needs no account: without one you ride anonymously (in the browser
 with the plain bike and character). Signing in keeps an **Open Cycling World
-account** across devices (spec §9.1). You sign in with **Google** or
-**Strava**; OCW's own accounts server brokers the sign-in and keeps only your
-name, the provider's account id (and your e-mail with Google). One account
-can have both linked.
+account** across devices (spec §9.1). You sign in on OCW's own accounts
+server's page, which offers **Google** or an **e-mail address with a
+password** (Strava later); it keeps only your name, how you sign in and the
+game's data. One account can have several ways linked.
 
 **Settings → Account** (console: `account …`):
 
-- *Sign in with Google* / *Sign in with Strava*: the desktop app opens your
-  browser; after the sign-in the browser tab says you can close it and the
-  page shows *Signed in as …*. In the browser app the page goes to the sign-in
-  and comes back.
+- *Sign in*: the desktop app opens the accounts server's sign-in page in
+  your browser, where you choose Google or your e-mail address (or create an
+  account); after the sign-in the browser tab says you can close it and the
+  page shows *Signed in as …*. In the browser app the page goes to the
+  sign-in and comes back. (`account signin google` goes straight to Google.)
 - *Sign in with a code (kiosk)*: for a kiosk, a trainer PC without a keyboard
   or a headset. The page shows a URL and a code like `BCDF-GHJK`; open the URL
   on your phone, check that the code matches, sign in there.
-- Signed in: *Link Strava* / *Link Google* adds the other provider to the same
-  account, *Unlink* removes one (never the last), *Sign out* ends the sign-in
-  on the server too. Strava asks whether OCW may upload activities: allow it
-  and the later Strava upload needs no second consent.
+- Signed in: *Manage account* opens the server's account page (in a new tab
+  in the browser app), *Sign out* ends the sign-in on the server too. The
+  console's `account link google|strava` adds another provider to the same
+  account, `account unlink …` removes one (never the last).
 - `account status`, `account export ocw-account.json` (your data as JSON),
   `account delete --yes` (deletes the account; needs a sign-in in the last
   15 minutes), `account cancel`.

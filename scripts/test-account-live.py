@@ -13,11 +13,14 @@ see it – no real sign-in, no password anywhere:
   code expires by itself;
 - the browser app's sign-in: /authorize with the live page's exact redirect
   URI, PKCE and provider=google answers with a redirect to Google's
-  sign-in page (not followed further).
-- `--browser` (headless Chromium; on a build machine): the live page opens
-  Settings -> Account (screenshot OUT/account-live-<time>-page.jpg), its
-  "Sign in with Google" goes through the accounts server to Google's page
-  (screenshot …-google.jpg); the run stops there.
+  sign-in page (not followed further); without provider (the apps' generic
+  "Sign in") the server's own sign-in page.
+- `--browser` (headless Chromium; on a build machine): the page opens
+  Settings -> Account (screenshot OUT/account-live-<time>-page.jpg; `--phone`:
+  a phone's 390 x 844), its generic "Sign in" (`account signin`, spec 9.1.1,
+  2026-12-01) reaches the accounts server's own sign-in page – no
+  provider asked for (screenshot …-choice.jpg); the run stops there,
+  nothing is pressed.
 
 Exits 0 when every check passed. Network: only the accounts server, the
 page and (with --browser) Google's sign-in page.
@@ -70,7 +73,7 @@ def authorize_url(issuer, page, provider="google"):
         "response_type": "code", "client_id": "ocw-web", "redirect_uri": page,
         "scope": "openid profile", "state": secrets.token_urlsafe(16),
         "nonce": secrets.token_urlsafe(16), "code_challenge": challenge,
-        "code_challenge_method": "S256", "provider": provider})
+        "code_challenge_method": "S256", **({"provider": provider} if provider else {})})
     return f"{issuer}/authorize?{q}"
 
 
@@ -114,11 +117,16 @@ def http_checks(issuer, page, check):
     host = urllib.parse.urlsplit(loc).hostname
     check("authorize with the live page's redirect goes to Google", st in (302, 303) and host in GOOGLE_HOSTS,
           f"HTTP {st} -> {host}")
+    # The apps' generic "Sign in" (9.1.1, 2026-12-01): no provider, the
+    # server's own page with Google and the e-mail form.
+    st, _, body = call(authorize_url(issuer, page, provider=None), follow=False)
+    check("authorize without a provider shows the server's sign-in page", st == 200 and "<html" in body.lower(),
+          f"HTTP {st}")
     st, h, _ = call(authorize_url(issuer, "https://evil.example/"), follow=False)
     check("an unregistered redirect gets no redirect", st not in (301, 302, 303, 307, 308), f"HTTP {st}")
 
 
-def browser_check(issuer, page, out, check):
+def browser_check(issuer, page, out, check, phone=False):
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, here)
     import importlib.util
@@ -131,7 +139,8 @@ def browser_check(issuer, page, out, check):
     base = os.path.join(out, "account-live-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     profile = tempfile.mkdtemp(prefix="ocw-chromium-")
     log = open(base + ".log", "w")
-    proc, cdp = tw.start_browser(web_browser.find(), tw.chromium_flags(profile, 1280, 720), log)
+    w, h = (390, 844) if phone else (1280, 720)
+    proc, cdp = tw.start_browser(web_browser.find(), tw.chromium_flags(profile, w, h), log)
     lines = []
     try:
         targets = cdp.call("Target.getTargets", session=False)["targetInfos"]
@@ -141,7 +150,9 @@ def browser_check(issuer, page, out, check):
         for m in ("Runtime.enable", "Page.enable"):
             cdp.call(m)
         cdp.call("Emulation.setDeviceMetricsOverride",
-                 {"width": 1280, "height": 720, "deviceScaleFactor": 1, "mobile": False})
+                 {"width": w, "height": h, "deviceScaleFactor": 2 if phone else 1, "mobile": phone})
+        if phone:
+            cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
         # The live page names the public server itself (config.json); auth=
         # only when another issuer is checked or the page predates H3.
         query = "?route=hills&name=Ada" + ("" if os.environ.get("OCW_LIVE_PAGE_DEFAULT") else
@@ -169,32 +180,37 @@ def browser_check(issuer, page, out, check):
             cdp.pump(0.3)
             m = menu()
             labels = list(m.get("items", []))
-            if m.get("title") == "Account" and "Sign in with Strava" not in labels:
+            if m.get("title") == "Account" and labels:
                 break
         labels = list(m.get("items", []))
         lines.append("account page: %s %s" % (m.get("status"), labels))
-        check("Settings -> Account offers Google", m.get("title") == "Account" and "Sign in with Google" in labels,
+        check("Settings -> Account offers one Sign in", m.get("title") == "Account" and "Sign in" in labels,
               labels)
-        check("no Strava, no e-mail row (the server offers Google)",
-              not any(l and ("Strava" in l or "mail" in l) for l in labels), labels)
+        check("no provider rows (the server's page has the choice)",
+              not any(l and ("Google" in l or "Strava" in l or "mail" in l) for l in labels), labels)
         cdp.screenshot(base + "-page.jpg")
         console("menu close")
-        console("account signin google")
-        host = None
+        console("account signin")
+        at, body = "", ""
         end = time.time() + 30
+        target = issuer + "/authorize"
         while time.time() < end:
             cdp.pump(0.5)
             try:
-                host = urllib.parse.urlsplit(cdp.eval("location.href") or "").hostname
+                at = cdp.eval("location.href") or ""
+                body = cdp.eval("document.body ? document.body.innerText : ''") or ""
             except Exception:  # noqa: BLE001 – the page is navigating
                 continue
-            if host in GOOGLE_HOSTS:
+            if at.startswith(target) and body.strip():
                 break
-        check("Sign in with Google reaches Google's page", host in GOOGLE_HOSTS, host)
-        time.sleep(2)
+        # Only that a page from the account server loads (its look changes
+        # with 9.2 H6); nothing is pressed.
+        check("Sign in reaches a page of the account server, no provider asked for",
+              at.startswith(target) and "provider=" not in at and bool(body.strip()), at.split("?")[0])
+        time.sleep(1)
         cdp.pump(0.5)
-        cdp.screenshot(base + "-google.jpg")
-        print(f"screenshots: {base}-page.jpg {base}-google.jpg")
+        cdp.screenshot(base + "-choice.jpg")
+        print(f"screenshots: {base}-page.jpg {base}-choice.jpg")
     finally:
         try:
             cdp.send("Browser.close", session=False)
@@ -272,6 +288,7 @@ def main():
     p.add_argument("--issuer", default=PUBLIC_ACCOUNT_SERVER)
     p.add_argument("--page", default=LIVE_PAGE)
     p.add_argument("--browser", action="store_true")
+    p.add_argument("--phone", action="store_true", help="--browser at a phone's size (390 x 844, touch)")
     p.add_argument("--form", action="store_true",
                    help="a real browser's e-mail sign-in form post with a wrong password (expects 401)")
     p.add_argument("--out", default="test-output/account-live")
@@ -285,7 +302,7 @@ def main():
     http_checks(a.issuer.rstrip("/"), a.page, check)
     if a.browser:
         try:
-            browser_check(a.issuer.rstrip("/"), a.page, a.out, check)
+            browser_check(a.issuer.rstrip("/"), a.page, a.out, check, a.phone)
         except Exception as e:  # noqa: BLE001 – reported
             check("browser run", False, repr(e))
     if a.form:

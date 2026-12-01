@@ -753,6 +753,17 @@ impl DevBackend {
     /// port). `web` is the browser app's page and origin, allowed as its
     /// redirect URI.
     pub async fn start(listen: &str, web: Option<(String, String)>) -> Result<Self, String> {
+        Self::start_with(listen, web, None).await
+    }
+
+    /// [`Self::start`] with e-mail accounts whose mail goes to `mail` (a
+    /// [`FakeSmtp`]'s config; tests of the apps' generic sign-in through
+    /// the server's choice page). `None`: `OCW_AUTH_DEV_MAIL_DIR` decides.
+    pub async fn start_with(
+        listen: &str,
+        web: Option<(String, String)>,
+        mail: Option<crate::config::MailConfig>,
+    ) -> Result<Self, String> {
         let google = FakeGoogle::start().await.map_err(|e| e.to_string())?;
         let strava = FakeStrava::start().await.map_err(|e| e.to_string())?;
         let listener = tokio::net::TcpListener::bind(listen)
@@ -775,7 +786,11 @@ impl DevBackend {
         // E-mail accounts in development (9.2 H5): with
         // OCW_AUTH_DEV_MAIL_DIR set, the mails are files there (nothing is
         // sent; the screenshots read the links from them).
-        if let Some(dir) = std::env::var_os("OCW_AUTH_DEV_MAIL_DIR").filter(|d| !d.is_empty()) {
+        if mail.is_some() {
+            cfg.mail = mail;
+        } else if let Some(dir) =
+            std::env::var_os("OCW_AUTH_DEV_MAIL_DIR").filter(|d| !d.is_empty())
+        {
             cfg.mail = Some(crate::config::MailConfig {
                 transport: crate::config::MailTransport::Dir,
                 dir: Some(dir.into()),
@@ -1083,6 +1098,33 @@ impl TestBrowser {
             url: at,
             status,
             body,
+        })
+    }
+
+    /// The first link (`href`, unescaped) on a page whose URL contains
+    /// `needle` (e.g. `google`: the choice page's way to Google, whatever
+    /// the page looks like).
+    pub fn link_containing(body: &str, needle: &str) -> Option<String> {
+        body.split("href=\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .map(|h| h.replace("&amp;", "&"))
+            .find(|h| h.to_ascii_lowercase().contains(needle))
+    }
+
+    /// The `action` (unescaped) of the first form on a page that has a
+    /// field `name` (e.g. `password`: the e-mail sign-in, wherever the
+    /// page puts it).
+    pub fn form_with_field(body: &str, name: &str) -> Option<String> {
+        let field = format!("name=\"{name}\"");
+        body.split("<form").skip(1).find_map(|f| {
+            let f = f.split("</form>").next()?;
+            if !f.contains(&field) {
+                return None;
+            }
+            let at = f.find("action=\"")? + 8;
+            let end = f[at..].find('"')? + at;
+            Some(f[at..end].replace("&amp;", "&"))
         })
     }
 
