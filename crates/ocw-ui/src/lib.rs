@@ -52,6 +52,8 @@ pub mod menu;
 // The menu walk of spec 11.4.3 T6 (keys, pad, touch; both platforms).
 pub mod menu_walk;
 pub mod photographer;
+// The riding rider's portrait, `portrait` (spec 9.2.1 P1).
+pub mod portrait;
 pub mod profiles;
 pub mod quality;
 pub mod riders_page;

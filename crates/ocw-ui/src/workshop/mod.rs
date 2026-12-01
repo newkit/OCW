@@ -227,6 +227,10 @@ impl Plugin for WorkshopPlugin {
         if !app.is_plugin_added::<WorkshopCorePlugin>() {
             app.add_plugins(WorkshopCorePlugin);
         }
+        // The rider's portrait, `portrait` (spec 9.2.1 P1; both apps).
+        if !app.is_plugin_added::<crate::portrait::PortraitCommandPlugin>() {
+            app.add_plugins(crate::portrait::PortraitCommandPlugin);
+        }
         // Ride locally rides in Training mode (spec 3.2.4 Q4): its own
         // garage, everything free. Campaign mode (postponed) will use the
         // wallet with its hearts.

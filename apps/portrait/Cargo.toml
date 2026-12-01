@@ -1,0 +1,33 @@
+[package]
+name = "ocw-portrait"
+description = "Open Cycling World portrait worker (spec 9.2.1 P1, P4): renders riders' portraits headlessly (software Vulkan on the deploy server) for the accounts service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ocw-portrait"
+path = "src/main.rs"
+
+# A Bevy app of its own (spec 9.2.1 P4: the server crates stay Bevy-free,
+# spec 10): no window, no input; it renders the shared portrait scene
+# (`ocw_render::portrait`) and talks to the accounts service on the
+# loopback interface only.
+[dependencies]
+ocw-core.workspace = true
+ocw-assets.workspace = true
+ocw-render.workspace = true
+# The rider document's look (`ocw_client::riders::Rider`).
+ocw-client.workspace = true
+# The look hash and the worker's job and upload (shared with the service).
+ocw-account-api.workspace = true
+bevy.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+base64.workspace = true
+
+[lints]
+workspace = true
