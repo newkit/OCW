@@ -21,7 +21,7 @@ needs the user gesture).
   devices + this origin's memory); a browser without Web Bluetooth
   (`#nobt`): virtual power and the message.
 
---mode hr (`make test-web-hr`): Settings -> Heart-rate sensor (spec 3.4.2)
+--mode hr (`make test-web-hr`): Settings -> Trainer -> Heart-rate sensor (spec 3.4.2)
   with the same fake: the page unpaired (Discover, ANT+ / Bluetooth rows),
   Discover -> *Choose a Bluetooth strap* by Enter (the key press is the
   chooser's user gesture), the strap paired and kept (`ocw.hr`), its heart
@@ -305,7 +305,7 @@ def fake_mode(r, url):
 
 
 def hr_mode(r, url):
-    """Settings -> Heart-rate sensor in the browser (spec 3.4.2)."""
+    """Settings -> Trainer -> Heart-rate sensor in the browser (spec 3.4.2)."""
     from web_ui_test import KEYS
 
     def key(name, times=1):
@@ -357,14 +357,23 @@ def hr_mode(r, url):
     r.click('button[data-kind="trainer"]')
     r.wait("the trainer", lambda j: j["devices"] and j["devices"][0]["state"] == "connected", 15)
 
-    # Esc -> Settings: the Heart-rate sensor item.
+    # Esc -> Settings -> Trainer, heart rate -> Heart-rate sensor (spec
+    # 3.4.2 Q1: the sensor is under Trainer, Traffic under World).
     key("Escape")
     m = wait_menu(lambda m: m.get("items"))
     focus("Settings")
     key("Enter")
     m = wait_menu(lambda m: m.get("title") == "Settings")
-    r.check("Settings has the Heart-rate sensor item", "Heart-rate sensor" in m.get("items", [])
-            and "Display, traffic" in m.get("items", []), json.dumps(m.get("items")))
+    its = m.get("items", [])
+    r.check("Settings has Trainer, heart rate and Display (no Heart-rate sensor, no traffic item)",
+            "Trainer, heart rate" in its and "Display" in its
+            and not any(i.startswith("Heart-rate sensor") or "traffic" in i.lower() for i in its),
+            json.dumps(its))
+    focus("Trainer, heart rate")
+    key("Enter")
+    m = wait_menu(lambda m: m.get("title") == "Trainer")
+    r.check("Trainer has the Heart-rate sensor row", any(i.startswith("Heart-rate sensor") for i in items()),
+            json.dumps(items()))
     focus("Heart-rate sensor")
     r.pump(0.4)
     r.shot("hr-settings")

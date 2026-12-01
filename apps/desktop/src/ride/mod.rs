@@ -1847,10 +1847,11 @@ mod tests {
         for line in ["menu open", "menu down", "menu down", "menu select"] {
             run(&mut app, line);
         }
-        // World → Change world → (no packages here) → Test route: Hills →
-        // "Change the ride?" → Ride now.
+        // World → Change world → (About this world, no packages here) →
+        // Test route: Hills → "Change the ride?" → Ride now.
         for line in [
             "menu select",
+            "menu down",
             "menu down",
             "menu select",
             "menu up",

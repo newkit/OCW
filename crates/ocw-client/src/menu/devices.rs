@@ -418,7 +418,7 @@ pub struct DevicesInfo {
     pub bridge: Option<BridgeInfo>,
     /// ANT+ (`None`: the app has none, the browser).
     pub ant: Option<AntInfo>,
-    /// Settings → Heart-rate sensor (`menu::heart_rate`): the paired sensor,
+    /// Settings → Trainer → Heart-rate sensor (`menu::heart_rate`): the paired sensor,
     /// the live heart rates, Bluetooth here.
     pub hr: super::heart_rate::HrInfo,
 }
@@ -786,7 +786,7 @@ fn device_rows(e: &Entry, info: &DevicesInfo) -> Vec<Row> {
         r.value = Some(if used { "yes" } else { "no" }.into());
         out.push(r);
     }
-    // Settings → Heart-rate sensor: pair this strap there (one sensor at a
+    // Settings → Trainer → Heart-rate sensor: pair this strap there (one sensor at a
     // time), or open its page once it is the paired one.
     if e.role == Role::HeartRate {
         if info.hr.paired.as_deref() == Some(e.id.as_str()) {

@@ -24,7 +24,7 @@
 //! - A device is remembered (this origin's `localStorage`) once it
 //!   connected, as the desktop writes `devices.toml` then (spec §3.2.1
 //!   *Devices*); [`WebDevices::menu_info`] fills the shared Devices page.
-//! - Settings → Heart-rate sensor (spec 3.4.2): one paired strap
+//! - Settings → Trainer → Heart-rate sensor (spec 3.4.2): one paired strap
 //!   ([`WebDevices::pair_hr`]: from the chooser, `hr.pair bluetooth`, or an
 //!   ANT+ one by id), kept in this site's storage (`ocw.hr`,
 //!   [`HrPairing`]) with *Reconnect at start*; while it runs only its heart
@@ -703,7 +703,7 @@ impl WebDevices {
             "mode": self.trainer.mode().to_string(),
             "last_command": command,
             "commands_sent": self.commands_sent,
-            // Settings → Heart-rate sensor (spec 3.4.2; the browser test).
+            // Settings → Trainer → Heart-rate sensor (spec 3.4.2; the browser test).
             "hr_paired": self.hr.id,
             "hr_reconnect": self.hr.reconnect,
         })
@@ -782,7 +782,7 @@ impl WebDevices {
         }
     }
 
-    /// Settings → Heart-rate sensor's part of the page's model.
+    /// Settings → Trainer → Heart-rate sensor's part of the page's model.
     fn hr_info(&self) -> HrInfo {
         let now = web_time::Instant::now();
         let secs = |t: web_time::Instant| now.saturating_duration_since(t).as_secs() as u32;
@@ -1160,7 +1160,7 @@ mod tests {
         assert!(NO_WEB_BLUETOOTH.contains("Firefox") && NO_WEB_BLUETOOTH.contains("Chrome"));
     }
 
-    /// Settings → Heart-rate sensor in the browser (spec 3.4.2): the strap
+    /// Settings → Trainer → Heart-rate sensor in the browser (spec 3.4.2): the strap
     /// the chooser gives for `hr.pair bluetooth` becomes the paired one
     /// (kept: `hr_changed`); its heart rate wins over the trainer's; a
     /// second strap paired replaces it (forgotten); *Reconnect at start*

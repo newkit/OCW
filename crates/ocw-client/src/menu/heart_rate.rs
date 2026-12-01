@@ -1,4 +1,4 @@
-//! Settings → Heart-rate sensor (spec 3.4.2 *Heart-rate sensor*), Bevy-free
+//! Settings → Trainer → Heart-rate sensor (spec 3.4.2 *Heart-rate sensor*), Bevy-free
 //! and shared by both apps: the paired sensor (name, ANT+ or Bluetooth, its
 //! ANT+ device number or Bluetooth signal, battery, live heart rate and when
 //! it last sent, connected / searching / lost), **Discover** (ANT+ and
@@ -157,6 +157,15 @@ pub fn sensors(info: &DevicesInfo) -> Vec<usize> {
 pub fn paired(info: &DevicesInfo) -> Option<(usize, &Entry)> {
     let id = info.hr.paired.as_deref()?;
     info.entries.iter().enumerate().find(|(_, e)| e.id == id)
+}
+
+/// The Trainer page's *Heart-rate sensor* row value (spec 3.4.2 Q1): the
+/// paired sensor's name, or "not paired".
+pub fn summary(info: &DevicesInfo) -> String {
+    match paired(info) {
+        Some((_, e)) => short_label(&e.name, 20),
+        None => "not paired".into(),
+    }
 }
 
 /// "ANT+ 23456" / "Bluetooth -61 dBm" / "Bluetooth".

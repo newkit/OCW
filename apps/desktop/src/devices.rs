@@ -913,7 +913,7 @@ impl Devices {
         Ok(line)
     }
 
-    /// `hr.pair <id|name|n>`: Settings → Heart-rate sensor → Pair (spec
+    /// `hr.pair <id|name|n>`: Settings → Trainer → Heart-rate sensor → Pair (spec
     /// 3.4.2). The sensor becomes *the* heart-rate sensor: remembered and
     /// kept as `[devices] heart_rate` at once (the next start reconnects
     /// it), connected if it is not, and its heart rate wins over a
@@ -1969,7 +1969,7 @@ fn register_commands(app: &mut App) {
             world.resource_mut::<Devices>().use_for_heart_rate(&which)
         },
     ))
-    // Settings → Heart-rate sensor (spec 3.4.2).
+    // Settings → Trainer → Heart-rate sensor (spec 3.4.2).
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("hr.scan")
@@ -3501,7 +3501,7 @@ mod tests {
         assert!(r.iter().any(|r| r.label == "Last try"), "{r:?}");
     }
 
-    // Settings → Heart-rate sensor (spec 3.4.2).
+    // Settings → Trainer → Heart-rate sensor (spec 3.4.2).
 
     fn hr_rows(app: &App, page: Page) -> Vec<ocw_client::menu::pages::Row> {
         ocw_client::menu::heart_rate::rows(page, &menu(app))

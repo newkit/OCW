@@ -62,7 +62,7 @@ mod tests {
                 crate::ride::world::rows(p, &Default::default(), &Default::default(), &w)
             }
         };
-        m.apply_with(Action::Click(4), world_rows);
+        m.apply_with(Action::Click(3), world_rows);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::Weather)));
         // Presets: a grid of 17 and Back.
         m.apply_with(Action::Click(2), world_rows);

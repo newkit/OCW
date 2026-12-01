@@ -235,7 +235,7 @@ pub enum Page {
     /// Devices -> ANT+ -> Install access for the ANT stick (Linux, when
     /// opening fails for permission; 14 Phase 17 Q8 (b)): the udev rule.
     AntAccess,
-    /// Settings → Heart-rate sensor (spec 3.4.2; rows from
+    /// Settings → Trainer → Heart-rate sensor (spec 3.4.2; rows from
     /// `menu::heart_rate`): the paired sensor, its state and heart rate,
     /// Pair a different sensor, Reconnect at start, Forget sensor.
     HeartRate,
@@ -264,7 +264,7 @@ pub enum Page {
     /// The desktop's start choice (spec 3.2.4; rows from `menu::start`):
     /// Connect to a server, or Ride locally.
     Start,
-    /// Settings → Traffic (spec 14 Phase 18, 18A; rows from
+    /// World → Traffic (spec 14 Phase 18, 18A; spec 3.4.2 Q1; rows from
     /// `menu::traffic`): the master switch, road traffic and driver
     /// manners (desktop), aircraft, UFOs.
     Traffic,
@@ -471,7 +471,8 @@ impl Page {
         !(self == Self::Start && platform == super::model::Platform::Browser)
     }
 
-    /// Settings → Heart-rate sensor and its pages (`menu::heart_rate`).
+    /// Settings → Trainer → Heart-rate sensor and its pages
+    /// (`menu::heart_rate`).
     pub fn is_heart_rate_page(self) -> bool {
         matches!(
             self,
@@ -543,7 +544,14 @@ impl Page {
             Self::HostOptions => Some(Self::HostWeather),
             Self::HostSummary => Some(Self::HostOptions),
             Self::TrafficMore => Some(Self::Traffic),
-            Self::Traffic => Some(Self::Display),
+            // World → Traffic (spec 3.4.2 Q1: a condition of the ride, next
+            // to Time and Weather).
+            Self::Traffic => Some(Self::WorldHome),
+            // Settings → Trainer → Heart-rate sensor (spec 3.4.2 Q1).
+            Self::HeartRate => Some(Self::Trainer),
+            // Change world → About this world (spec 3.4.2 Q1: Traffic took
+            // its row on the World page).
+            Self::WorldInfo => Some(Self::Worlds),
             Self::UnicornFlight | Self::TouchHand => Some(Self::UnicornControls),
             _ => None,
         }
@@ -919,10 +927,15 @@ pub struct WorldHome {
     pub switch: bool,
     /// God mode's row (spec §14 Phase 13A): its label, when the app has it.
     pub god: Option<&'static str>,
+    /// The Traffic row's value (the master switch, `traffic.enabled`);
+    /// `ocw_ui::menu` fills it in from the settings for both apps.
+    pub traffic: Option<String>,
 }
 
 /// The rows of the top World page (spec §3.2.1): change world (or just
-/// its name), about it, routes, Time, Weather, god mode.
+/// its name), routes, Time, Weather, Traffic, god mode – six rows, the
+/// ten-foot rule (*About this world* is the first row of *Change world*
+/// since Traffic came here, spec 3.4.2 Q1).
 pub fn world_home_rows(
     home: &WorldHome,
     tm: &super::time::TimeMachineInfo,
@@ -947,7 +960,6 @@ pub fn world_home_rows(
             Some(short_label(&home.name, 28)),
             Page::Worlds,
         ));
-        out.push(open_row("About this world", None, Page::WorldInfo));
         out.push(open_row(
             "Routes",
             Some(home.routes.to_string()),
@@ -958,6 +970,10 @@ pub fn world_home_rows(
     }
     out.push(open_row("Time", Some(time), Page::TimeMachine));
     out.push(open_row("Weather", Some(weather.summary()), Page::Weather));
+    // Traffic (spec 14 Phase 18; spec 3.4.2 Q1: a condition of the ride,
+    // next to Time and Weather). The value is the master switch,
+    // `traffic.enabled`.
+    out.push(open_row("Traffic", home.traffic.clone(), Page::Traffic));
     if let Some(label) = home.god {
         // God mode (spec §14 Phase 13A; the Ride page is full, the
         // ten-foot rule): fly over this world as a unicorn.
@@ -1559,7 +1575,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::HostLink
         // The start choice (`menu::start`).
         | Page::Start => Vec::new(),
-        // Settings → Traffic (`menu::traffic`; the app passes the session).
+        // World → Traffic (`menu::traffic`; the app passes the session).
         Page::Traffic | Page::TrafficMore => super::traffic::rows(
             page,
             settings,
@@ -1597,6 +1613,10 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             // Scan, connect, forget (spec §3.2.1 *Devices*; the value
             // comes from the app's devices, `ocw_ui::menu`).
             open_row("Devices", None, Page::Devices),
+            // The one heart-rate sensor (spec 3.4.2 Q1: under Trainer, with
+            // the other devices; the value is the paired sensor, from the
+            // app's devices, `ocw_ui::menu`).
+            open_row("Heart-rate sensor", None, Page::HeartRate),
         ],
         Page::Strava => vec![
             // The simple way, for every rider (spec §2.8.1 *Simple
@@ -1623,18 +1643,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             open_row("HUD", Some(hud_summary(settings)), Page::Hud),
             setting_row(settings, "display.units", "Units"),
             setting_row(settings, "display.camera", "Camera"),
-            // Traffic (spec 14 Phase 18; Settings' item went to the
-            // heart-rate sensor, spec 3.4.2): Night brightness moved to
-            // Graphics → World detail (the ten-foot rule: six rows).
-            open_row(
-                "Traffic",
-                Some(
-                    settings
-                        .get("traffic.enabled")
-                        .map_or_else(|_| "-".into(), |v| v.to_string()),
-                ),
-                Page::Traffic,
-            ),
+            // Traffic moved to World → Traffic (spec 3.4.2 Q1).
             // M9 (the FPS counter moved to Graphics: six rows).
             open_row(
                 "Accessibility",
