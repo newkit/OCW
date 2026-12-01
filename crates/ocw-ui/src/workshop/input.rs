@@ -31,6 +31,13 @@ pub enum Act {
     Back,
     SlotPrev,
     SlotNext,
+    /// The dressing room's tabs (4C *Dressing room*, v7.96): the previous
+    /// / next tab (Shift+Tab / Tab, LT / RT), a tab clicked or tapped, a
+    /// slot of the open tab clicked or tapped.
+    SectionPrev,
+    SectionNext,
+    Section(usize),
+    Tab(usize),
     /// Secondary: pin / unpin a part for comparing.
     Compare,
     /// Tertiary: the focused row's action (buy, equip, sell …).
@@ -116,6 +123,13 @@ pub fn keyboard(keys: &ButtonInput<KeyCode>, dt: f32) -> Vec<Act> {
     if any(&[KeyCode::KeyE, KeyCode::PageDown]) {
         out.push(Act::SlotNext);
     }
+    if tap(KeyCode::Tab) {
+        out.push(if shift {
+            Act::SectionPrev
+        } else {
+            Act::SectionNext
+        });
+    }
     if tap(KeyCode::KeyC) {
         out.push(Act::Compare);
     }
@@ -171,6 +185,9 @@ pub struct Pad {
     /// Analog triggers (0 … 1).
     pub lt: f32,
     pub rt: f32,
+    /// The triggers pressed this frame (the dressing room's tabs).
+    pub lt_tap: bool,
+    pub rt_tap: bool,
 }
 
 impl Pad {
@@ -193,6 +210,8 @@ impl Pad {
             right: Vec2::new(axis(A::RightStickX), axis(A::RightStickY)),
             lt: p.get(B::LeftTrigger2).unwrap_or(0.0),
             rt: p.get(B::RightTrigger2).unwrap_or(0.0),
+            lt_tap: p.just_pressed(B::LeftTrigger2),
+            rt_tap: p.just_pressed(B::RightTrigger2),
         }
     }
 
@@ -265,6 +284,8 @@ pub fn gamepad(
         (p.west, Act::Action),
         (p.lb, Act::SlotPrev),
         (p.rb, Act::SlotNext),
+        (p.lt_tap, Act::SectionPrev),
+        (p.rt_tap, Act::SectionNext),
         (p.r3, Act::ResetView),
     ] {
         if on {
@@ -362,10 +383,13 @@ pub struct Gestures {
     velocity: Vec2,
 }
 
-/// Movement under this is still a tap (px).
-pub const TAP_SLOP_PX: f32 = 10.0;
-pub const TAP_MAX_S: f64 = 0.3;
-pub const LONG_PRESS_S: f64 = 0.5;
+/// Movement under this is still a tap (px; a finger on a phone wobbles).
+pub const TAP_SLOP_PX: f32 = 14.0;
+/// A tap's longest press (s): a real finger on a phone at a low frame
+/// rate takes longer than a mouse click (v7.96: taps on the body did
+/// nothing on a phone).
+pub const TAP_MAX_S: f64 = 0.45;
+pub const LONG_PRESS_S: f64 = 0.6;
 /// A drag released faster than this is a swipe (px / ms).
 pub const SWIPE_PX_MS: f32 = 0.5;
 
@@ -489,6 +513,12 @@ impl Gestures {
 /// The hint bar's text for `device` in the scene state `ctx`.
 pub fn hint(device: ActiveInput, ctx: HintCtx) -> String {
     use ActiveInput::*;
+    let tabs = match device {
+        Keyboard => "Tab / Q E: tabs",
+        Mouse => "Click a tab or the body",
+        Gamepad => "LT RT tabs, LB RB items",
+        Touch => "Tap the body or a tab",
+    };
     let (sel, back, cmp, act, slot, orbit, cycle) = match device {
         Keyboard => (
             "Enter select",
@@ -518,12 +548,12 @@ pub fn hint(device: ActiveInput, ctx: HintCtx) -> String {
             "◀/▶ bikes",
         ),
         Touch => (
-            "Tap to select",
-            "Two-finger tap: back",
-            "Long press: compare",
+            "Tap: choose",
+            "‹ Back",
+            "Hold: compare",
             "Tap the buttons",
             "Tap a marker",
-            "Drag / pinch: view",
+            "Drag: turn",
             "Swipe: bikes",
         ),
     };
@@ -533,7 +563,8 @@ pub fn hint(device: ActiveInput, ctx: HintCtx) -> String {
         HintCtx::Picker => vec![sel, cmp, act, slot, back],
         HintCtx::Dialog => vec![sel, back],
         HintCtx::Corner => vec![sel, back],
-        HintCtx::Dress => vec![slot, sel, orbit, back],
+        HintCtx::Dress => vec![tabs, sel, orbit, back],
+        HintCtx::DressPicker => vec![sel, tabs, back],
         HintCtx::TryOn => vec![orbit, back],
     };
     let parts: Vec<&str> = parts
@@ -566,6 +597,8 @@ pub enum HintCtx {
     Dress,
     /// *Try on the bike*.
     TryOn,
+    /// A picker open in the dressing room (the tabs stay).
+    DressPicker,
 }
 
 #[cfg(test)]
@@ -605,6 +638,48 @@ mod tests {
         );
         assert!(matches!(k(&[KeyCode::Equal])[0], Act::Zoom(z) if z > 0.0));
         assert!(matches!(k(&[KeyCode::Minus])[0], Act::Zoom(z) if z < 0.0));
+        // The dressing room's tabs (4C *Dressing room*, v7.96): Tab the
+        // next, Shift+Tab the previous.
+        assert_eq!(k(&[KeyCode::Tab]), vec![Act::SectionNext]);
+        assert_eq!(
+            k(&[KeyCode::ShiftLeft, KeyCode::Tab]),
+            vec![Act::SectionPrev]
+        );
+    }
+
+    /// The dressing room's tabs on the pad (4C *Dressing room*, v7.96):
+    /// a pull of RT / LT steps the tabs (held, the analog zoom of the
+    /// stand view goes on as before); the hint names every device's way.
+    #[test]
+    fn the_triggers_step_the_dressing_rooms_tabs() {
+        let mut latch = StickLatch::default();
+        let mut g = |p: Pad| gamepad(&p, &mut latch, 0.1, &Default::default());
+        assert_eq!(
+            g(Pad {
+                rt_tap: true,
+                ..Default::default()
+            }),
+            vec![Act::SectionNext]
+        );
+        assert_eq!(
+            g(Pad {
+                lt_tap: true,
+                ..Default::default()
+            }),
+            vec![Act::SectionPrev]
+        );
+        for (device, words) in [
+            (ActiveInput::Keyboard, "Tab"),
+            (ActiveInput::Gamepad, "LT RT tabs"),
+            (ActiveInput::Mouse, "Click a tab or the body"),
+            (ActiveInput::Touch, "Tap the body or a tab"),
+        ] {
+            assert!(hint(device, HintCtx::Dress).contains(words), "{device:?}");
+            assert!(
+                hint(device, HintCtx::DressPicker).contains(words),
+                "{device:?}"
+            );
+        }
     }
 
     #[test]
@@ -816,9 +891,9 @@ mod tests {
         );
         // A slow tap is no tap; a long press compares (once).
         g.event(down(3, 400.0, 2.0));
-        assert_eq!(g.tick(2.3), vec![]);
-        assert_eq!(g.tick(2.55), vec![Act::Compare]);
-        assert_eq!(g.tick(2.8), vec![]);
+        assert_eq!(g.tick(2.45), vec![]);
+        assert_eq!(g.tick(2.65), vec![Act::Compare]);
+        assert_eq!(g.tick(2.9), vec![]);
         assert_eq!(g.event(up(3, 400.0, 3.0)), vec![]);
     }
 
@@ -867,7 +942,7 @@ mod tests {
     fn hints_follow_the_device() {
         assert!(hint(ActiveInput::Keyboard, HintCtx::Room).contains("Enter"));
         assert!(hint(ActiveInput::Gamepad, HintCtx::Picker).contains("Ⓨ compare"));
-        assert!(hint(ActiveInput::Touch, HintCtx::Picker).contains("Long press"));
+        assert!(hint(ActiveInput::Touch, HintCtx::Picker).contains("Hold: compare"));
         assert!(hint(ActiveInput::Mouse, HintCtx::Stand).contains("Drag"));
         assert!(hint(ActiveInput::Touch, HintCtx::Room).contains("Swipe"));
     }

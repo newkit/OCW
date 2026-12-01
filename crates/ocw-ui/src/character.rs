@@ -161,6 +161,26 @@ pub fn command() -> Command {
                 .help("The hairline (by-age: the one the age proposes)"),
         )
         .arg(index_arg("glasses", GLASSES.len()))
+        .arg(
+            Arg::new("lens")
+                .long("lens")
+                .value_name("LENS|#RRGGBB|standard")
+                .value_parser(|s: &str| {
+                    if s.trim().eq_ignore_ascii_case("standard") {
+                        Ok(None)
+                    } else {
+                        ch::lens_parse(s).map(Some).ok_or_else(|| {
+                            format!(
+                                "{s:?}: standard, {} or #RRGGBB",
+                                ch::LENSES
+                                    .map(|(n, _)| n.to_lowercase().replace(' ', "-"))
+                                    .join(", ")
+                            )
+                        })
+                    }
+                })
+                .help("The glasses' lens (standard: the glasses' own; a dark lens on round frames makes sunglasses)"),
+        )
         .arg(Arg::new("eyes").long("eyes").value_parser(|s: &str| {
             ch::list_parse(&ch::EYES, s).ok_or_else(|| {
                 format!("no eye colour {s:?}: brown, dark-brown, hazel, amber, green, blue or grey")
@@ -225,6 +245,9 @@ pub fn apply(
     }
     if let Some(v) = idx("glasses") {
         c.glasses = v;
+    }
+    if let Some(v) = m.get_one::<Option<Rgb>>("lens") {
+        c.lens = *v;
     }
     if let Some(v) = m.get_one::<u8>("eyes") {
         c.eyes = *v;
@@ -488,6 +511,16 @@ mod tests {
         run(&mut c, "--hairline by-age", 75.0).unwrap();
         assert_eq!(c.hairline, None);
         assert!(run(&mut c, "--hairline mullet", 75.0).is_err());
+        // The lens (the dressing room's glasses, v7.96): by name, by
+        // colour, back to the glasses' own.
+        run(&mut c, "--lens mirror-blue", 75.0).unwrap();
+        assert_eq!(c.lens, Some(Rgb(0x2F6FD6)));
+        assert!(ch::lens_mirrored(c.lens.unwrap()));
+        run(&mut c, "--lens #112233", 75.0).unwrap();
+        assert_eq!(c.lens, Some(Rgb(0x112233)));
+        run(&mut c, "--lens standard", 75.0).unwrap();
+        assert_eq!(c.lens, None);
+        assert!(run(&mut c, "--lens tinfoil", 75.0).is_err());
         assert!(run(&mut c, "--age 90s", 75.0).is_err());
     }
 

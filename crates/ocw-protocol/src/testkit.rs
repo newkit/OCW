@@ -98,6 +98,7 @@ pub fn random_look(r: &mut Rng) -> RiderLook {
             glasses: small(r, GLASSES.len()),
             eyes: small(r, EYE_COLOURS.len()),
             hairline: r.coin().then(|| r.pick(&Hairline::ALL)),
+            lens: r.some_rgb(),
         },
         design: KitDesign {
             second: r.some_rgb(),
@@ -126,7 +127,7 @@ mod tests {
         let l = fields("RiderLook");
         assert!(l.iter().any(|f| f == "hairline"), "{l:?}");
         // The reserved number 27 is no field.
-        assert_eq!(l.len(), 32, "{l:?}");
+        assert_eq!(l.len(), 33, "{l:?}");
         assert!(fields("NoSuchMessage").is_empty());
     }
 

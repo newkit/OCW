@@ -109,6 +109,10 @@ pub fn kind_of(slot: &str, node: &str) -> GearKind {
 /// How much a clear lens covers what is behind it (its alpha).
 pub const CLEAR_LENS_COVER: f32 = 0.16;
 
+/// How much a light lens chosen in the dressing room (clear, yellow,
+/// rose) covers the eyes behind it (4C, v7.96).
+pub const LIGHT_LENS_COVER: f32 = 0.35;
+
 /// The flake's cell (m): one flake per cell, a share of them glinting.
 pub const FLAKE_SIZE_M: f32 = 0.0011;
 
@@ -180,6 +184,7 @@ pub fn garment_of(slot: &str) -> Option<Garment> {
         "jersey" => Some(Garment::Jersey),
         "shorts" => Some(Garment::Shorts),
         "helmet" => Some(Garment::Helmet),
+        "sock" | "sock_aero" => Some(Garment::Socks),
         _ => None,
     }
 }
@@ -200,6 +205,10 @@ pub struct GearLook {
     pub third: Vec4,
     /// Per texture layer: mean albedo (linear), repeat size (m).
     pub layers: [Vec4; 3],
+    /// The rider's name on the newk.it kit's jersey and shorts
+    /// (`ocw_core::kit::newkit::pack_name`; zero on everything else, so
+    /// other parts still share their materials across riders).
+    pub name: UVec4,
 }
 
 pub const FLAG_THREE: u32 = 1;
@@ -398,7 +407,12 @@ pub fn surface(
         }
         GearKind::Plain => {}
     }
-    let garment = garment_of(slot);
+    // Socks carry a design only in the newk.it kit (its pink band); in
+    // the others they stay one shared material.
+    let garment = match garment_of(slot) {
+        Some(Garment::Socks) if kit.pattern != KitPattern::Newkit => None,
+        g => g,
+    };
     let jersey = colours.jersey;
     let mut pattern = KitPattern::Plain;
     let mut number = 0;
@@ -420,8 +434,17 @@ pub fn surface(
                 first = base;
             }
         }
+        Some(Garment::Socks) => pattern = kit.pattern,
         None => {}
     }
+    // The newk.it kit prints the rider's name (jersey and shorts only).
+    let name = if pattern == KitPattern::Newkit
+        && matches!(garment, Some(Garment::Jersey | Garment::Shorts))
+    {
+        UVec4::from_array(kit.name)
+    } else {
+        UVec4::ZERO
+    };
     let mut flags = 0;
     if kit.three && garment.is_some() {
         flags |= FLAG_THREE;
@@ -451,13 +474,38 @@ pub fn surface(
     } else {
         (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO)
     };
-    if kind == GearKind::Knit && garment == Some(Garment::Jersey) {
+    // The mesh side panels (not under the newk.it kit's lettering).
+    if kind == GearKind::Knit && garment == Some(Garment::Jersey) && pattern != KitPattern::Newkit {
         flags |= FLAG_MESH_PANELS;
     }
     // The round glasses' lenses: a faint tint over the eyes.
-    let clear = slot == "lens_clear";
+    let mut clear = slot == "lens_clear";
     if clear {
         base = base.with_alpha(CLEAR_LENS_COVER);
+    }
+    // The lens chosen in the dressing room (4C, v7.96) on the glasses
+    // (not the time-trial visor or a bike's lamp): its tint; a light lens
+    // shows the eyes, a dark one is a sunglass lens, a mirror lens shines.
+    if node.starts_with("glasses")
+        && matches!(slot, "lens" | "lens_clear")
+        && let Some((tint, mirrored)) = colours.lens
+    {
+        let [r, g, b, _] = tint.to_srgba().to_u8_array();
+        let light = ocw_core::character::lens_light(ocw_core::Rgb(
+            (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+        ));
+        clear = light;
+        base = if light {
+            tint.with_alpha(LIGHT_LENS_COVER)
+        } else {
+            tint
+        };
+        if mirrored {
+            (metallic, roughness, clearcoat, clearcoat_roughness) = (0.85, 0.08, 1.0, 0.03);
+            reflectance = 0.9;
+        } else {
+            (metallic, roughness, clearcoat, clearcoat_roughness) = (0.0, 0.1, 1.0, 0.04);
+        }
     }
     GearSurface {
         kind,
@@ -482,6 +530,7 @@ pub fn surface(
             second,
             third,
             layers: DEFAULT_LAYERS,
+            name,
         },
     }
 }
@@ -534,6 +583,7 @@ impl GearSurface {
             .flat_map(|v| v.to_array())
             .map(f32::to_bits)
             .collect();
+        k.extend(l.name.to_array());
         k.extend(
             [
                 self.metallic,
@@ -831,6 +881,60 @@ mod tests {
         avatar_colours(RiderId(1), true, Some(look))
     }
 
+    /// The glasses' lens of the dressing room (4C, v7.96): none keeps the
+    /// glasses' own; a light lens is see-through over the eyes, a dark
+    /// one an opaque sunglass lens (round frames too), a mirror lens
+    /// metallic and shiny; the time-trial visor and a bike's lamp keep
+    /// theirs.
+    #[test]
+    fn the_glasses_lens_is_tinted_light_dark_or_mirrored() {
+        use ocw_core::character::LENSES;
+        let with = |lens| {
+            colours(&RiderLook {
+                character: ocw_core::Character {
+                    lens,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let model = [0.006, 0.007, 0.009, 1.0];
+        let own = surface("lens", "glasses_sport", model, &with(None));
+        assert!(!own.clear);
+        let blue = Some(LENSES[5].1);
+        let m = surface("lens", "glasses_sport", model, &with(blue));
+        assert!(!m.clear && m.metallic > 0.5 && m.reflectance > 0.8, "{m:?}");
+        assert_eq!(m.base, Color::srgb_u8(0x2F, 0x6F, 0xD6));
+        assert_ne!(m.key(false), own.key(false));
+        let clear = surface(
+            "lens_clear",
+            "glasses_round",
+            model,
+            &with(Some(LENSES[0].1)),
+        );
+        assert!(clear.clear);
+        assert_eq!(clear.base.alpha(), LIGHT_LENS_COVER);
+        let smoke = surface(
+            "lens_clear",
+            "glasses_round",
+            model,
+            &with(Some(LENSES[1].1)),
+        );
+        assert!(!smoke.clear, "round sunglasses");
+        assert_eq!(smoke.plain_material().alpha_mode, AlphaMode::Opaque);
+        // Not the visor of the time-trial helmet, not a lamp's lens.
+        let visor = surface("lens", "helmet_tt", model, &with(blue));
+        assert_eq!(
+            visor.key(false),
+            surface("lens", "helmet_tt", model, &with(None)).key(false)
+        );
+        let lamp = surface("lens", "bike", model, &with(blue));
+        assert_eq!(
+            lamp.key(false),
+            surface("lens", "bike", model, &with(None)).key(false)
+        );
+    }
+
     /// The surfaces carry the look: the jersey's pattern, colours and
     /// number, the shorts' colour with the pattern's side panels, the
     /// helmet's finish and (optionally) the pattern, the free kit colours;
@@ -1052,6 +1156,135 @@ mod tests {
         let src = include_str!("gear.wesl");
         assert!(src.contains(&format!("const AXLE_R: f32 = {AXLE_R};")));
         assert!(src.contains("fn h_brushed(") && src.contains("mode == BRUSH_LINEAR"));
+    }
+
+    /// The newk.it kit (spec 14 Phase 8, 8E): the jersey and the shorts
+    /// carry the rider's name (riders in it get their own materials, all
+    /// other parts stay shared), no texture of its own (the procedural
+    /// pattern: nothing for the phone's texture budget, 16 bytes per
+    /// material), and the shader has the Rust twin's layout and font.
+    #[test]
+    fn the_newkit_kit_prints_each_riders_name() {
+        use ocw_core::kit::newkit::{self, NAME_GLYPHS, layout as nl};
+        let look = newkit::dress(RiderLook::default());
+        let named = |n: &str| {
+            let mut c = colours(&look);
+            c.kit.name = crate::riders::kit_name(Some(&look), n);
+            c
+        };
+        let (ada, bea) = (named("Ada Rider"), named("Bea Climber"));
+        let j = |c: &AvatarColours| surface("jersey", "torso", [1.0; 4], c);
+        assert_eq!(
+            j(&ada).look.name,
+            UVec4::from_array(newkit::pack_name("Ada Rider"))
+        );
+        assert_eq!(j(&ada).look.mode.z, KitPattern::Newkit.wire() as f32);
+        // No mesh side panels under the lettering (no seam cuts it).
+        assert_eq!(j(&ada).look.flags() & FLAG_MESH_PANELS, 0);
+        assert_ne!(j(&ada).key(false), j(&bea).key(false));
+        let s = surface("shorts", "pelvis", [0.01, 0.01, 0.01, 1.0], &bea);
+        assert_eq!(s.look.name.w, 11);
+        assert_eq!(s.look.third, lin(Color::srgb_u8(0xCE, 0x0F, 0x69)), "pink");
+        // The socks: the pink band, no name.
+        let sock = surface("sock", "shin_l", [1.0; 4], &ada);
+        assert_eq!(sock.garment, Some(Garment::Socks));
+        assert_eq!(sock.look.mode.y, 4.0);
+        assert_eq!(sock.look.name, UVec4::ZERO);
+        assert_eq!(
+            surface("sock", "shin_l", [1.0; 4], &colours(&RiderLook::default())).garment,
+            None,
+            "plain socks in other kits"
+        );
+        for (slot, node) in [
+            ("sock", "shin_l"),
+            ("helmet", "helmet_road"),
+            ("skin", "head"),
+        ] {
+            let a = surface(slot, node, [1.0; 4], &ada);
+            assert_eq!(a.look.name, UVec4::ZERO, "{slot}");
+            assert_eq!(a.key(false), surface(slot, node, [1.0; 4], &bea).key(false));
+        }
+        assert_eq!(
+            crate::riders::kit_name(Some(&RiderLook::default()), "Ada"),
+            [0; 4]
+        );
+        // No texture of its own.
+        let m = j(&ada).material(false);
+        assert!(m.extension.albedo.is_none() && m.extension.normal.is_none());
+        assert_eq!(std::mem::size_of::<UVec4>(), 16);
+        // The shader's twin: the font, the layout.
+        let src = include_str!("gear.wesl");
+        let table = NAME_GLYPHS
+            .iter()
+            .map(|g| format!("{g}u"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(src.contains(&table), "the name font");
+        for (name, v) in [
+            ("NK_END", nl::END),
+            ("NK_DOT_CENTRE", nl::DOT_CENTRE),
+            ("NK_AXIS_Z", nl::AXIS_Z),
+            ("NK_ROUND", nl::ROUND),
+            ("NK_CELL_GAP", nl::CELL_GAP),
+            ("NK_CELL_STROKE", nl::CELL_STROKE),
+            ("NK_CELL_RADIUS", nl::CELL_RADIUS),
+            ("NK_COLLAR", nl::COLLAR),
+            ("NK_COLLAR_X", nl::COLLAR_X),
+            ("NK_CHEST_XH", nl::CHEST_XH),
+            ("NK_CHEST_BASE", nl::CHEST_BASE),
+            ("NK_OUTLINE", nl::OUTLINE),
+            ("NK_BACK_XH", nl::BACK_XH),
+            ("NK_BACK_TOP", nl::BACK_TOP),
+            ("NK_BACK_BASE", nl::BACK_BASE),
+            ("NK_BACK_IT_XH", nl::BACK_IT_XH),
+            ("NK_BACK_IT_TOP", nl::BACK_IT_TOP),
+            ("NK_BACK_IT_BASE", nl::BACK_IT_BASE),
+            ("NK_SLEEVE_LINE", nl::SLEEVE_LINE),
+            ("NK_SLEEVE_LINE_HALF", nl::SLEEVE_LINE_HALF),
+            ("NK_CUFF", nl::CUFF),
+            ("NK_SLEEVE_R", nl::SLEEVE_R),
+            ("NK_THIGH_R", nl::THIGH_R),
+            ("NK_LEG_XH", nl::LEG_XH),
+            ("NK_LEG_BOTTOM", nl::LEG_BOTTOM),
+            ("NK_LEG_BASE", nl::LEG_BASE),
+            ("NK_SQUARE_HALF", nl::SQUARE_HALF),
+            ("NK_SQUARE_RADIUS", nl::SQUARE_RADIUS),
+            ("NK_SQUARE_STROKE", nl::SQUARE_STROKE),
+            ("NK_SHORTS_BACK_Z", nl::SHORTS_BACK_Z),
+            ("NK_CHEST_SQUEEZE", nl::CHEST_SQUEEZE),
+            ("NK_SOCK_BAND", nl::SOCK_BAND),
+            ("NK_SOCK_BAND_HALF", nl::SOCK_BAND_HALF),
+        ] {
+            assert!(
+                src.contains(&format!("const {name}: f32 = {v};")),
+                "{name} {v}"
+            );
+        }
+        let starts = nl::STARTS.map(|v| format!("{v:.2}")).join(", ");
+        assert!(
+            src.contains(&format!("array<f32, 7>({starts})")),
+            "{starts}"
+        );
+        for (name, v) in [
+            ("NK_SEMI", nl::SEMI),
+            ("NK_COLS", nl::COLS),
+            ("NK_SLEEVE_AXIS", nl::SLEEVE_AXIS),
+            ("NK_THIGH_AXIS", nl::THIGH_AXIS),
+        ] {
+            let a = |x: f32| {
+                if x.fract() == 0.0 {
+                    format!("{x:.1}")
+                } else {
+                    format!("{x}")
+                }
+            };
+            let want = format!(
+                "const {name}: vec2<f32> = vec2<f32>({}, {});",
+                a(v[0]),
+                a(v[1])
+            );
+            assert!(src.contains(&want), "{want}");
+        }
     }
 
     #[test]

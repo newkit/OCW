@@ -58,6 +58,7 @@ pub const LOOK_KEYS: &[&str] = &[
     "face_shape",
     "hairline",
     "facial_hair_color",
+    "lens",
     "skin_tone",
     // The kit's colours.
     "jersey_color",

@@ -2129,10 +2129,14 @@ mod tests {
         assert_eq!(tabbed.page(), Some(Page::Sub(sub::Page::Riders)));
         act(&mut m, Action::Back, &s, &r);
         assert_eq!(m.page(), Some(Page::Sub(sub::Page::Workshop)));
-        // "Character" opens the character's pages (spec §14 Phase 4, 4N).
+        // "Character" opens the dressing room's Character tab and closes
+        // the menu (4C *Dressing room*, v7.96: one place for the look).
         let mut ch = m.clone();
-        act(&mut ch, Action::Click(3), &s, &r);
-        assert_eq!(ch.page(), Some(Page::Sub(sub::Page::Character)));
+        assert_eq!(
+            act(&mut ch, Action::Click(3), &s, &r),
+            Effect::Command(sub::DRESSING_ROOM_LINE.into())
+        );
+        assert!(!ch.is_open());
         // "Edit riders" opens the list, a rider opens the editor.
         act(&mut m, Action::Click(4), &s, &r);
         assert_eq!(m.page(), Some(Page::Sub(sub::Page::Riders)));

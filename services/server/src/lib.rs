@@ -570,6 +570,12 @@ pub fn bot_bike(i: u32) -> (ocw_core::ProfileId, ocw_core::RiderLook) {
         frame: bike.default_paint().unwrap_or(look.frame),
         ..look
     };
+    // The newk.it kit in its own colours (its riders' names on it).
+    let look = if look.pattern == ocw_core::KitPattern::Newkit {
+        ocw_core::kit::newkit::dress(look)
+    } else {
+        look
+    };
     (bike, look)
 }
 

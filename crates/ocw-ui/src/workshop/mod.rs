@@ -49,7 +49,6 @@ use bevy::window::PrimaryWindow;
 use clap::{Arg, ArgAction, Command};
 use ocw_assets::parts::{Catalogue, Slot};
 use ocw_core::{ProfileId, Rgb, RiderLook};
-use ocw_render::RideView;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_render::menu::InputContext;
 use ocw_render::thumbs::{PartThumb, ThumbKey};
@@ -374,6 +373,78 @@ fn register_commands(app: &mut App) {
                     Ok(String::new())
                 }
             }
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("workshop.dress")
+            .about("The dressing room: open a tab (character, head, face, torso, hands, legs, feet, try-on) and one of its slots (e.g. jersey, jersey-designs, socks, glasses); opens the workshop and goes to the mirror first; no tab: what is open")
+            .arg(Arg::new("tab"))
+            .arg(Arg::new("slot")),
+        |world, m| {
+            locked(world)?;
+            let Some(tab) = m.get_one::<String>("tab").map(String::as_str) else {
+                let s = world.resource::<WorkshopState>();
+                return Ok(match &s.scene {
+                    Some(w) if matches!(w.view(), camera::View::Dress { .. }) => format!(
+                        "dressing room: {} – {}{}",
+                        w.dress.section().name(),
+                        w.dress.slot().name(),
+                        if w.picker.is_some() { " (open)" } else { "" }
+                    ),
+                    _ => "the dressing room is not open".into(),
+                });
+            };
+            let section = picker::Section::parse(tab).ok_or_else(|| {
+                format!(
+                    "no tab {tab:?}: {}",
+                    picker::Section::ALL
+                        .map(|s| picker::slug(s.name()))
+                        .join(", ")
+                )
+            })?;
+            let i = picker::Section::ALL
+                .iter()
+                .position(|s| *s == section)
+                .unwrap_or(0);
+            let slot = match m.get_one::<String>("slot") {
+                Some(name) => {
+                    let s = picker::MirrorSlot::parse(name)
+                        .and_then(|s| section.slots().iter().position(|x| *x == s));
+                    Some(s.ok_or_else(|| {
+                        format!(
+                            "no slot {name:?} in {}: {}",
+                            section.name(),
+                            section
+                                .slots()
+                                .iter()
+                                .map(|s| picker::slug(s.name()))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })?)
+                }
+                None => None,
+            };
+            if world.resource::<WorkshopState>().scene.is_none() {
+                open(world)?;
+            }
+            let mut s = world.resource_mut::<WorkshopState>();
+            let dressing = s.scene.as_ref().is_some_and(|w| {
+                matches!(w.view(), camera::View::Dress { .. })
+            });
+            if !dressing {
+                s.queued.extend([Act::Down, Act::Down, Act::Confirm]);
+            }
+            s.queued.push(Act::Section(i));
+            if let Some(j) = slot {
+                s.queued.push(Act::Tab(j));
+            }
+            Ok(format!(
+                "dressing room: {}{}",
+                section.name(),
+                slot.map_or_else(String::new, |j| format!(" – {}", section.slots()[j].name()))
+            ))
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -942,10 +1013,10 @@ fn kit_design_command() -> Command {
                 .long("pattern")
                 .value_parser(|s: &str| {
                     ocw_core::KitPattern::parse(s).ok_or_else(|| {
-                        "plain, band, sash, stripes, chevrons or gradient".to_string()
+                        "plain, band, sash, stripes, chevrons, gradient or newkit".to_string()
                     })
                 })
-                .help("plain, band, sash, stripes, chevrons, gradient"),
+                .help("plain, band, sash, stripes, chevrons, gradient, newkit (the newk.it kit: its colours and the rider's name)"),
         )
         .arg(
             Arg::new("jersey")
@@ -1027,7 +1098,10 @@ fn kit_design_command() -> Command {
 /// The `kit.design` options in `m` applied to `l`.
 fn apply_design_args(l: &mut RiderLook, m: &clap::ArgMatches) {
     if let Some(p) = m.get_one::<ocw_core::KitPattern>("pattern") {
+        let before = l.pattern;
         l.pattern = *p;
+        // The newk.it kit comes in its colours; colours given here win.
+        *l = ocw_core::kit::newkit::on_pattern_change(before, *l);
     }
     if let Some(c) = m.get_one::<Rgb>("jersey") {
         l.jersey = *c;
@@ -1821,6 +1895,17 @@ fn workshop_input(
             }
             acts.extend(a);
         }
+        // A click or a tap on the scene's own buttons (a tab, a tile, a
+        // swatch …) is theirs, not the body's behind them (v7.96: on an
+        // upright phone the tabs lie over the rider).
+        if pointer_events.iter().any(|e| {
+            !matches!(
+                e,
+                WorkshopPointerEvent::Row(_) | WorkshopPointerEvent::Swatch(_)
+            )
+        }) {
+            acts.retain(|a| !matches!(a, Act::Activate(_)));
+        }
         acts.extend(pointer_events.into_iter().map(|e| match e {
             WorkshopPointerEvent::Row(i) => Act::Row(i),
             WorkshopPointerEvent::RowClick(i) => Act::RowClick(i),
@@ -1828,6 +1913,8 @@ fn workshop_input(
             WorkshopPointerEvent::SwatchClick(i) => Act::SwatchClick(i),
             WorkshopPointerEvent::Button(i) => Act::Button(i),
             WorkshopPointerEvent::Back => Act::BackButton,
+            WorkshopPointerEvent::Section(i) => Act::Section(i),
+            WorkshopPointerEvent::Tab(i) => Act::Tab(i),
         }));
     }
     let name = riders.as_ref().map_or_else(
@@ -1889,7 +1976,6 @@ fn workshop_input(
 fn write_view(
     state: Res<WorkshopState>,
     models: Res<BikeModels>,
-    ride: Option<Res<RideView>>,
     riders: Option<Res<RiderProfiles>>,
     ride_now: Res<RideNow>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -1965,9 +2051,12 @@ fn write_view(
             })
         })
         .collect();
-    let dress = matches!(scene.view(), camera::View::Dress { .. }) && !scene.cam.moving();
+    let at_the_mirror = matches!(scene.view(), camera::View::Dress { .. });
+    let dress = at_the_mirror && !scene.cam.moving();
+    let rider_screen = scene.rider_points(&ctx);
     let rider_points_label = |i: usize, r: picker::Region| HotspotView {
         damage: None,
+        screen: rider_screen.get(i).copied().flatten(),
         pos: spots[i],
         label: if i == scene.dress.hotspot {
             let slot = scene.dress.slot();
@@ -1982,7 +2071,7 @@ fn write_view(
         },
         focused: i == scene.dress.hotspot,
     };
-    let hotspots = if dress && scene.picker.is_none() {
+    let hotspots = if dress {
         picker::Region::ALL
             .iter()
             .enumerate()
@@ -2013,6 +2102,7 @@ fn write_view(
                     label.push_str(&format!("\n{}", picker::repair_line(cat(), g, b, p)));
                 }
                 HotspotView {
+                    screen: None,
                     pos: *pos,
                     label,
                     focused: i == scene.hotspot,
@@ -2048,12 +2138,15 @@ fn write_view(
         RiderShow {
             look,
             kit,
+            name: rider.name.clone(),
             on_stand: scene.trying_on(),
             yaw: scene.dress.yaw,
         }
     });
     let hint_ctx = if scene.picker.as_ref().is_some_and(|p| p.dialog.is_some()) {
         HintCtx::Dialog
+    } else if scene.picker.is_some() && at_the_mirror {
+        HintCtx::DressPicker
     } else if scene.picker.is_some() {
         HintCtx::Picker
     } else {
@@ -2079,7 +2172,28 @@ fn write_view(
             .map(|b| repair_card(g, b, balance))
             .unwrap_or_default()
     };
+    // The dressing room's tabs (4C *Dressing room*, v7.96): the character
+    // editor and the body's regions, the open tab's slots under it.
+    // (Also while the camera moves between the whole rider and the face:
+    // the tabs stay put.)
+    let tabs = at_the_mirror.then(|| ocw_render::workshop::DressTabsView {
+        sections: picker::Section::ALL
+            .iter()
+            .map(|s| s.name().to_string())
+            .collect(),
+        section: scene.dress.section,
+        slots: scene
+            .dress
+            .section()
+            .slots()
+            .iter()
+            .map(|s| s.name().to_string())
+            .collect(),
+        slot: scene.dress.slot,
+        open: scene.picker.is_some(),
+    });
     let new = WorkshopView {
+        tabs,
         condition,
         open: true,
         eye: pose.eye,
@@ -2092,9 +2206,9 @@ fn write_view(
         plus_focused: scene.plus,
         hotspots,
         picker,
-        status: ride
-            .as_deref()
-            .map_or_else(String::new, ocw_client::menu::status_line),
+        // No ride HUD in the workshop (the user, 2026-12-01; v7.96): only
+        // the hearts at the top.
+        status: String::new(),
         hearts: balance_label(&state, balance),
         hint: input::hint(state.active, hint_ctx),
         caption: scene.caption.clone(),
@@ -2244,6 +2358,19 @@ fn picker_view(
                 ]
             })
         }
+        _ if p.is_patterns() => {
+            let newkit = p
+                .focused()
+                .is_some_and(|r| r.kind == picker::Kind::Pattern(ocw_core::KitPattern::Newkit));
+            vec![
+                if newkit {
+                    "The newk.it kit: black with white panels, pink lettering and your name on it; white socks with a pink band – free.".into()
+                } else {
+                    "Free – the jersey in its colour (the row above); the jersey designer has the second and third colour and the race number.".into()
+                },
+                "Confirm or a click applies; everyone sees it.".into(),
+            ]
+        }
         _ if p.character.is_some() => {
             let f = p.preview_free();
             let mut d = vec![
@@ -2317,6 +2444,7 @@ fn picker_view(
             p.design.map_or("Jersey designer", |(page, _)| page.name())
         ),
         Some(c) => format!("{} – your rider", c.name()),
+        None if p.is_patterns() => "Jersey designs – your kit".to_string(),
         None if p.slot.is_kit() => format!("{} – your kit", p.slot.name()),
         None => format!("{} – {}", p.slot.name(), bike.map_or("", |b| b.name())),
     };
@@ -2449,9 +2577,25 @@ fn fill_rider_tiles(v: &mut PickerView, p: &picker::Picker, scene: &Workshop, ct
                 );
             }
             picker::Kind::Free(picker::Free::HairColour(c)) => row.swatch = Some(c),
+            picker::Kind::Free(picker::Free::FacialHairColour(c)) => {
+                row.swatch = Some(c.unwrap_or_else(|| ctx.character.hair_shown()));
+            }
+            picker::Kind::Pattern(pattern) => {
+                let (character, kit) = scene.rider_look_with(ctx, None);
+                row.thumb = Some(ThumbKey::Rider(RiderThumb {
+                    look: ocw_core::RiderLook {
+                        character,
+                        ..picker::with_pattern(p.design.map_or(look, |(_, l)| l), pattern)
+                    },
+                    kit,
+                    shot,
+                }));
+            }
             picker::Kind::Design(_) => {}
             _ => {
-                let (character, mut kit) = scene.rider_look_with(ctx, Some(r));
+                let (mut character, mut kit) = scene.rider_look_with(ctx, Some(r));
+                // The glasses' tiles in the lens of the colour row.
+                character.lens = look.character.lens;
                 if scene.helmet_off() {
                     kit.push(ocw_assets::rider::HELMET_OFF.to_string());
                 }
@@ -2480,7 +2624,10 @@ pub fn swatch_row_view(s: &picker::Swatches) -> ocw_render::workshop::SwatchRowV
     ocw_render::workshop::SwatchRowView {
         label: format!(
             "Colour of the {}: {}",
-            s.field.name().to_lowercase(),
+            match s.field {
+                designer::Field::First => "jersey".to_string(),
+                f => f.name().to_lowercase(),
+            },
             s.name(s.focus.swatch)
         ),
         colours: (0..s.colours.len()).map(|i| s.shown(i)).collect(),

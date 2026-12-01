@@ -376,10 +376,13 @@ fn to_mirror(app: &mut App) {
     );
 }
 
-/// The changing corner with the keyboard (spec 4C, W4): the rider's five
-/// hotspots, E / Q through the slots, the helmet picker (owned / shop /
-/// locked), buying and wearing the TT helmet, a free choice applies at
-/// once, *Try on the bike* and back; leaving sends the look and the kit.
+/// The dressing room with the keyboard (spec 4C, W4; the tabs, v7.96):
+/// the rider's six hotspots, the tabs on the left (the Character tab and
+/// the body's regions) with the torso's open first, E / Q through its
+/// slots, Tab / Shift+Tab through the tabs (each opens its first slot),
+/// the helmet picker (owned / shop / locked), buying and wearing the TT
+/// helmet, the glasses and a mirror lens applied at once, *Try on the
+/// bike* and back; leaving sends the look and the kit.
 #[test]
 fn the_character_corner_with_the_keyboard() {
     let mut app = app();
@@ -388,25 +391,45 @@ fn the_character_corner_with_the_keyboard() {
     let rider = v.rider.clone().expect("the rider at the mirror");
     assert!(!rider.on_stand && rider.kit.is_empty(), "the base kit");
     assert!(v.mirror, "the reflection");
-    assert_eq!(v.hotspots.len(), 5, "head, torso, hands, legs, feet");
+    assert_eq!(
+        v.hotspots.len(),
+        6,
+        "head, face and eyes, torso, hands, legs, feet"
+    );
+    let tabs = v.tabs.clone().expect("the dressing room's tabs");
+    assert_eq!(tabs.sections[0], "Character");
+    assert_eq!(tabs.sections[tabs.section], "Torso");
+    assert_eq!(tabs.slots[0], "Jersey & colour");
+    assert!(tabs.slots.iter().any(|s| s == "Jersey designs"));
     assert_eq!(
         scene(&app).dress.slot(),
-        picker::MirrorSlot::Kit(Slot::Helmet)
+        picker::MirrorSlot::Kit(Slot::Jersey)
     );
-    // E steps to the cap, Q back to the helmet.
+    // E steps to the jersey designs, Q back to the jersey.
     tap(&mut app, KeyCode::KeyE);
-    assert_eq!(scene(&app).dress.slot(), picker::MirrorSlot::Kit(Slot::Cap));
+    assert_eq!(scene(&app).dress.slot(), picker::MirrorSlot::Pattern);
     tap(&mut app, KeyCode::KeyQ);
-    // Down in screen space: from the head to the torso.
-    tap(&mut app, KeyCode::ArrowDown);
-    assert_ne!(scene(&app).dress.hotspot, 0);
+    // Down / up in screen space between the hotspots.
+    let torso = scene(&app).dress.hotspot;
     tap(&mut app, KeyCode::ArrowUp);
-    assert_eq!(scene(&app).dress.hotspot, 0);
-    // The helmet picker: the TT helmet (500 ♥) is locked at 500 − 1 ♥.
+    assert_ne!(scene(&app).dress.hotspot, torso);
+    tap(&mut app, KeyCode::ArrowDown);
+    assert_eq!(scene(&app).dress.hotspot, torso);
+    // Shift+Tab twice: the head's tab, its helmet picker open at once.
+    // The TT helmet (500 ♥) is locked at 500 − 1 ♥.
     run(&mut app, &format!("hearts.grant {}", 499 - START));
-    tap(&mut app, KeyCode::Enter);
+    for _ in 0..2 {
+        shift_tab(&mut app);
+    }
+    assert_eq!(
+        scene(&app).dress.section(),
+        picker::Section::Head,
+        "{:?}",
+        view(&app).tabs
+    );
     let p = view(&app).picker.expect("the helmet picker");
     assert!(p.title.starts_with("Helmet"), "{}", p.title);
+    assert!(p.swatches.is_some(), "the helmet's colour row");
     assert_eq!(p.rows[0].group.as_deref(), Some("Equipped"));
     let tt = p
         .rows
@@ -441,9 +464,8 @@ fn the_character_corner_with_the_keyboard() {
     let st = app.world().resource::<WorkshopState>();
     let g = st.wallet.get("Rider").unwrap();
     assert_eq!(g.kit_on(cat(), Slot::Helmet).unwrap().id, "helmet.tt.top");
-    // E in the picker: the next slot's picker (free: glasses after the cap).
-    tap(&mut app, KeyCode::KeyE);
-    tap(&mut app, KeyCode::KeyE);
+    // Tab in the picker: the face's tab, the glasses (free).
+    tap(&mut app, KeyCode::Tab);
     let p = view(&app).picker.unwrap();
     assert!(p.title.starts_with("Glasses"), "{}", p.title);
     assert_eq!(p.rows[0].right, "free");
@@ -453,7 +475,22 @@ fn the_character_corner_with_the_keyboard() {
     frames(&mut app, 3);
     let riding = &app.world().resource::<RiderProfiles>().riding;
     assert_eq!(riding.character().glasses, 2);
-    // Back, then *Try on the bike* (the last slot).
+    // ↑ to the lenses, → to the blue mirror lens, Enter: sunglasses.
+    tap(&mut app, KeyCode::ArrowUp);
+    for _ in 0..6 {
+        tap(&mut app, KeyCode::ArrowRight);
+    }
+    let shown = view(&app).rider.unwrap().look.character.lens;
+    assert_eq!(
+        shown,
+        ocw_core::character::lens_parse("mirror-blue"),
+        "live"
+    );
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    let riding = &app.world().resource::<RiderProfiles>().riding;
+    assert_eq!(riding.lens.as_deref(), Some("mirror-blue"), "kept");
+    // Back, then *Try on the bike* (the last tab).
     tap(&mut app, KeyCode::Escape);
     while scene(&app).dress.slot() != picker::MirrorSlot::TryOn {
         tap(&mut app, KeyCode::KeyE);
@@ -466,7 +503,7 @@ fn the_character_corner_with_the_keyboard() {
     frames(&mut app, 40);
     assert!(!view(&app).rider.unwrap().on_stand, "Back: standing again");
     // Leaving applies: the server rides with the TT helmet (Open, free
-    // ride) and has the character.
+    // ride) and has the character with the lens.
     for _ in 0..3 {
         tap(&mut app, KeyCode::Escape);
     }
@@ -482,8 +519,25 @@ fn the_character_corner_with_the_keyboard() {
     );
 }
 
-/// The same corner with the gamepad (LB / RB, A, B), the mouse (hover and
-/// click on the rider's hotspots) and touch (a tap on a hotspot).
+/// Shift+Tab: the previous tab of the dressing room.
+fn shift_tab(app: &mut App) {
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.press(KeyCode::ShiftLeft);
+    keys.press(KeyCode::Tab);
+    app.update();
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.release(KeyCode::Tab);
+    keys.release(KeyCode::ShiftLeft);
+    keys.clear();
+    app.update();
+}
+
+/// The same dressing room with the gamepad (LB / RB the slots, LT / RT
+/// the tabs, A, B), the mouse (hover and click on the rider's body, also
+/// while a picker is open; the tabs) and touch (a tap on the body and on
+/// a tab): the torso opens the jerseys, the feet the socks with their
+/// colour, the face the glasses with their lenses, the Character tab the
+/// whole editor (spec 4C *Dressing room*, v7.96).
 #[test]
 fn the_character_corner_with_gamepad_mouse_and_touch() {
     use bevy::input::gamepad::{Gamepad, GamepadButton};
@@ -503,10 +557,26 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
         app.update();
     };
     press(&mut app, GamepadButton::RightTrigger);
-    assert_eq!(scene(&app).dress.slot(), picker::MirrorSlot::Kit(Slot::Cap));
+    assert_eq!(scene(&app).dress.slot(), picker::MirrorSlot::Pattern);
     press(&mut app, GamepadButton::LeftTrigger);
-    press(&mut app, GamepadButton::LeftTrigger);
-    assert_eq!(scene(&app).dress.slot(), picker::MirrorSlot::TryOn, "wraps");
+    assert_eq!(
+        scene(&app).dress.slot(),
+        picker::MirrorSlot::Kit(Slot::Jersey)
+    );
+    // RT: the next tab (the hands), its gloves open; B closes.
+    press(&mut app, GamepadButton::RightTrigger2);
+    assert_eq!(scene(&app).dress.section(), picker::Section::Hands);
+    assert!(view(&app).picker.unwrap().title.starts_with("Gloves"));
+    press(&mut app, GamepadButton::East);
+    assert!(scene(&app).picker.is_none());
+    // RB on to *Try on the bike* (past the legs and the feet), A.
+    for _ in 0..8 {
+        if scene(&app).dress.slot() == picker::MirrorSlot::TryOn {
+            break;
+        }
+        press(&mut app, GamepadButton::RightTrigger);
+    }
+    assert_eq!(scene(&app).dress.slot(), picker::MirrorSlot::TryOn);
     press(&mut app, GamepadButton::South);
     frames(&mut app, 40);
     assert_eq!(scene(&app).view(), camera::View::TryOn);
@@ -521,7 +591,7 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
         }
     );
     // The hotspots' screen positions (the 1280 × 720 default window).
-    let points = {
+    let points = |app: &App| {
         let st = app.world().resource::<WorkshopState>();
         let s = st.scene.as_ref().unwrap();
         let layout = ocw_assets::workshop::layout(s.bikes.len());
@@ -530,33 +600,83 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
             .rider_hotspots(1.0)
             .map(|p| pose.to_screen(Vec2::new(1280.0, 720.0), p))
     };
-    // Touch: a tap on the feet opens the shoes' picker.
-    let feet = points[4].expect("the feet in view");
+    // Touch: a tap on the feet opens the socks with their colour row.
+    let feet = points(&app)[5].expect("the feet in view");
     touch(&mut app, TouchPhase::Started, 7, feet);
     touch(&mut app, TouchPhase::Ended, 7, feet);
     frames(&mut app, 2);
     assert_eq!(
         scene(&app).dress.slot(),
-        picker::MirrorSlot::Kit(Slot::Shoes)
+        picker::MirrorSlot::Kit(Slot::Socks)
     );
-    let p = view(&app).picker.expect("the shoes picker");
-    assert!(p.title.starts_with("Shoes"), "{}", p.title);
-    // Back with the on-screen button; then a mouse click on the torso.
+    let p = view(&app).picker.expect("the socks picker");
+    assert!(p.title.starts_with("Socks"), "{}", p.title);
+    let row = p.swatches.expect("the socks' colour row");
+    assert!(row.label.contains("socks"), "{}", row.label);
+    // A tap on a swatch applies the socks' colour (kept in the rider).
     app.world_mut()
         .resource_mut::<WorkshopPointer>()
         .0
-        .push(WorkshopPointerEvent::Back);
-    frames(&mut app, 2);
-    assert!(scene(&app).picker.is_none());
-    let torso = points[1].unwrap();
-    let mut s = app.world_mut().resource_mut::<WorkshopState>();
-    s.queued.push(Act::Activate(torso));
+        .push(WorkshopPointerEvent::SwatchClick(4));
+    frames(&mut app, 3);
+    let socks = app
+        .world()
+        .resource::<RiderProfiles>()
+        .riding
+        .look()
+        .design
+        .socks;
+    assert_eq!(socks, Some(ocw_core::bike::PALETTE[3]));
+    // The mouse: a click on the torso while the socks are open – the
+    // jerseys with their colour row.
+    frames(&mut app, 40);
+    let torso = points(&app)[2].unwrap();
+    app.world_mut()
+        .resource_mut::<WorkshopState>()
+        .queued
+        .push(Act::Activate(torso + Vec2::new(10.0, 18.0)));
     frames(&mut app, 2);
     assert_eq!(
         scene(&app).dress.slot(),
         picker::MirrorSlot::Kit(Slot::Jersey)
     );
-    assert!(view(&app).picker.is_some());
+    let p = view(&app).picker.expect("the jerseys");
+    assert!(p.swatches.is_some(), "the jersey's colour row");
+    // The tabs by touch or click: the torso's jersey designs, the newk.it
+    // kit applied (with the rider's name on it, its colours).
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Tab(1));
+    frames(&mut app, 2);
+    let p = view(&app).picker.expect("the jersey designs");
+    let newkit = p
+        .rows
+        .iter()
+        .position(|r| r.left.contains("newk.it"))
+        .expect("the newk.it kit");
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::RowClick(newkit));
+    frames(&mut app, 3);
+    let look = app.world().resource::<RiderProfiles>().riding.look();
+    assert_eq!(look.pattern, ocw_core::KitPattern::Newkit);
+    // The Character tab: the whole editor, its eye colours too.
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Section(0));
+    frames(&mut app, 2);
+    let tabs = view(&app).tabs.unwrap();
+    assert_eq!(tabs.sections[tabs.section], "Character");
+    let eyes = tabs.slots.iter().position(|s| s == "Eye colour").unwrap();
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Tab(eyes));
+    frames(&mut app, 2);
+    assert!(view(&app).picker.unwrap().title.starts_with("Eye colour"));
 }
 
 /// `character` sets the free choices; `workshop.mirror off` gives the

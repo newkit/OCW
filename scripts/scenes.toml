@@ -971,7 +971,7 @@ name = "readme-mirror"
 description = "README: the workshop mirror with the character editor – the body shapes as tiles of the whole rider (face, hands, kit), the rider in the mirror"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 66.0\nheight_cm = 172.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.5=character --hair long --hair-colour auburn --glasses 1", "2=workshop open", "2.6=workshop mirror", "4=workshop slot-prev", "4.3=workshop slot-prev", "4.6=workshop slot-prev", "4.9=workshop slot-prev", "5.2=workshop slot-prev", "5.5=workshop slot-prev", "5.8=workshop slot-prev", "6.1=workshop slot-prev", "6.6=workshop select", "7.2=workshop right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.5=character --hair long --hair-colour auburn --glasses 1", "2=workshop open", "2.6=workshop.dress torso body-shape", "7.2=workshop right"]
 shot = 35
 
 [[scene]]
@@ -2833,7 +2833,7 @@ shot = 45
 name = "workshop-try-on"
 description = "Character corner: Try on the bike – the rider (1.92 m, raised saddle) on the road bike on the repair stand, pedalling slowly in the riding animation, in a skinsuit and the aero road helmet"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 2000", "2.1=workshop.buy jersey.skinsuit.top", "2.2=workshop.buy helmet.aero-road.top", "2.3=workshop.buy socks.aero.upper", "2.4=character --face 2 --hair 2", "2.6=workshop open", "3.2=workshop mirror", "4.6=workshop slot-prev", "5=workshop select"]
+at = ["2=hearts.grant 2000", "2.1=workshop.buy jersey.skinsuit.top", "2.2=workshop.buy helmet.aero-road.top", "2.3=workshop.buy socks.aero.upper", "2.4=character --face 2 --hair 2", "2.6=workshop open", "3.2=workshop.dress try-on"]
 riders = """
 active = "Tall"
 
@@ -2895,35 +2895,35 @@ shot = 24
 name = "workshop-gloves-colour"
 description = "Character corner (spec §14 Phase 4, 4N Q30 (a)): the gloves picked from tiles (a picture of the hands each, prices and locks as on the stand) with the row of colour swatches above them – the focus on the row, the third swatch selected (outlined) and shown live on the rider's hands"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2.2=workshop open", "2.8=workshop mirror", "4.4=workshop slot-next", "4.6=workshop slot-next", "4.8=workshop slot-next", "5.0=workshop slot-next", "5.2=workshop slot-next", "5.4=workshop slot-next", "5.6=workshop slot-next", "5.8=workshop slot-next", "6.0=workshop slot-next", "6.2=workshop slot-next", "6.4=workshop slot-next", "6.6=workshop slot-next", "6.8=workshop slot-next", "7.2=workshop select", "8.0=workshop up", "8.4=workshop right", "8.8=workshop right", "9.2=workshop right"]
+at = ["2.2=workshop open", "2.8=workshop.dress hands gloves", "8.0=workshop up", "8.4=workshop right", "8.8=workshop right", "9.2=workshop right"]
 shot = 24
 
 [[scene]]
 name = "workshop-gloves-colour-phone"
 description = "Phone-shaped window (1688 × 780, a phone held sideways; spec §14 Phase 4, 4N Q30 (a)): the gloves picked from tiles (a picture of the hands each, prices and locks as on the stand) with the row of colour swatches above them – the focus on the row, the third swatch selected (outlined) and shown live on the rider's hands"
 args = ["--route", "hills", "--bots", "3", "--power", "250", "--window", "1688x780"]
-at = ["2.2=workshop open", "2.8=workshop mirror", "4.4=workshop slot-next", "4.6=workshop slot-next", "4.8=workshop slot-next", "5.0=workshop slot-next", "5.2=workshop slot-next", "5.4=workshop slot-next", "5.6=workshop slot-next", "5.8=workshop slot-next", "6.0=workshop slot-next", "6.2=workshop slot-next", "6.4=workshop slot-next", "6.6=workshop slot-next", "6.8=workshop slot-next", "7.2=workshop select", "8.0=workshop up", "8.4=workshop right", "8.8=workshop right", "9.2=workshop right"]
+at = ["2.2=workshop open", "2.8=workshop.dress hands gloves", "8.0=workshop up", "8.4=workshop right", "8.8=workshop right", "9.2=workshop right"]
 shot = 24
 
 [[scene]]
 name = "workshop-shorts-colour"
 description = "Character corner (spec §14 Phase 4, 4N Q30 (a)): the shorts as tiles (a picture of the legs each) with the swatch row above – blue selected (outlined, the standard swatch marked std) and shown on the rider, the focus back down on the worn shorts' tile"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2.2=workshop open", "2.8=workshop mirror", "4.4=workshop slot-next", "4.6=workshop slot-next", "4.8=workshop slot-next", "5.0=workshop slot-next", "5.2=workshop slot-next", "5.4=workshop slot-next", "5.6=workshop slot-next", "5.8=workshop slot-next", "6.0=workshop slot-next", "6.2=workshop slot-next", "6.4=workshop slot-next", "6.6=workshop slot-next", "6.8=workshop slot-next", "7.0=workshop slot-next", "7.4=workshop select", "8.2=workshop up", "8.6=workshop right", "9.0=workshop right", "9.4=workshop right", "9.8=workshop right", "10.2=workshop right", "10.6=workshop right", "11.0=workshop right", "11.4=workshop down"]
+at = ["2.2=workshop open", "2.8=workshop.dress legs shorts", "8.2=workshop up", "8.6=workshop right", "9.0=workshop right", "9.4=workshop right", "9.8=workshop right", "10.2=workshop right", "10.6=workshop right", "11.0=workshop right", "11.4=workshop down"]
 shot = 24
 
 [[scene]]
 name = "workshop-socks-tiles"
 description = "Character corner (spec §14 Phase 4, 4N Q30 (a)): the socks as tiles (a picture of the legs each) with the swatch row above – the second item focused and previewed on the rider, the standard colour selected"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2.2=workshop open", "2.8=workshop mirror", "4.4=workshop slot-next", "4.6=workshop slot-next", "4.8=workshop slot-next", "5.0=workshop slot-next", "5.2=workshop slot-next", "5.4=workshop slot-next", "5.6=workshop slot-next", "5.8=workshop slot-next", "6.0=workshop slot-next", "6.2=workshop slot-next", "6.4=workshop slot-next", "6.6=workshop slot-next", "6.8=workshop slot-next", "7.0=workshop slot-next", "7.2=workshop slot-next", "7.6=workshop select", "8.4=workshop right"]
+at = ["2.2=workshop open", "2.8=workshop.dress feet socks", "8.4=workshop right"]
 shot = 24
 
 [[scene]]
 name = "workshop-shoes-colour"
 description = "Character corner (spec §14 Phase 4, 4N Q30 (a)): the shoes as tiles (a picture of the feet each) with the swatch row above – a colour chosen on the row and applied with Enter, the focus back on the shoes' tiles"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2.2=workshop open", "2.8=workshop mirror", "4.4=workshop slot-next", "4.6=workshop slot-next", "4.8=workshop slot-next", "5.0=workshop slot-next", "5.2=workshop slot-next", "5.4=workshop slot-next", "5.6=workshop slot-next", "5.8=workshop slot-next", "6.0=workshop slot-next", "6.2=workshop slot-next", "6.4=workshop slot-next", "6.6=workshop slot-next", "6.8=workshop slot-next", "7.0=workshop slot-next", "7.2=workshop slot-next", "7.4=workshop slot-next", "7.6=workshop slot-next", "8.0=workshop select", "8.8=workshop up", "9.2=workshop right", "9.6=workshop right", "10.0=workshop select", "10.4=workshop down"]
+at = ["2.2=workshop open", "2.8=workshop.dress feet shoes", "8.8=workshop up", "9.2=workshop right", "9.6=workshop right", "10.0=workshop select", "10.4=workshop down"]
 shot = 24
 
 [[scene]]
@@ -3030,14 +3030,14 @@ shot = 8
 name = "t6-jersey-designer"
 description = "Phase 8 T6: the jersey designer in the character corner – the page's fields (pattern, three colours, race number, pattern on the helmet) with the focused field's card; the draft live on the rider: over the shoulder the back with the race number, in the mirror the front with the chevrons"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=kit.design --pattern chevrons --jersey #1E88E5 --second #F2F2EE --third #E53935 --number 27 --helmet-pattern on --shorts #1E1E22 --gloves #F2F2EE", "2.6=workshop open", "3.2=workshop mirror", "5=workshop slot-next", "5.1=workshop slot-next", "5.2=workshop slot-next", "5.3=workshop slot-next", "5.4=workshop slot-next", "5.5=workshop slot-next", "5.6=workshop slot-next", "6.4=workshop select", "7.4=workshop down", "7.8=workshop down", "8.2=workshop down", "8.6=workshop down"]
+at = ["2=kit.design --pattern chevrons --jersey #1E88E5 --second #F2F2EE --third #E53935 --number 27 --helmet-pattern on --shorts #1E1E22 --gloves #F2F2EE", "2.6=workshop open", "3.2=workshop.dress torso jersey-designer", "7.4=workshop down", "7.8=workshop down", "8.2=workshop down", "8.6=workshop down"]
 shot = 40
 
 [[scene]]
 name = "t6-designer-video"
 description = "Video (Phase 8 T6): the jersey designer – stepping through the patterns live on the rider in the mirror (chest band, sash, stripes, chevrons), the colours, a race number, the pattern onto the helmet, applying it; then the kit colours page (shorts, socks, shoes, gloves, a matte helmet)"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2.4=workshop open", "3.4=workshop mirror", "5.2=workshop slot-next", "5.3=workshop slot-next", "5.4=workshop slot-next", "5.5=workshop slot-next", "5.6=workshop slot-next", "5.7=workshop slot-next", "5.8=workshop slot-next", "6.4=workshop select", "7.2=workshop right", "8.2=workshop right", "9.2=workshop right", "10.2=workshop right", "11=workshop down", "11.5=workshop right", "12=workshop right", "12.6=workshop down", "13.1=workshop right", "13.6=workshop down", "14.1=workshop right", "14.5=workshop right", "15.2=workshop down", "15.6=workshop right", "16=workshop right", "16.4=workshop right", "17=workshop down", "17.5=workshop right", "18.4=workshop select", "19.4=workshop slot-next", "19.6=workshop slot-next", "19.8=workshop slot-next", "20=workshop slot-next", "20.2=workshop slot-next", "20.4=workshop slot-next", "21.2=workshop right", "21.8=workshop down", "22.3=workshop right", "22.8=workshop down", "23.3=workshop right", "23.8=workshop down", "24.3=workshop right", "24.8=workshop down", "25.1=workshop down", "25.5=workshop right", "26.2=workshop select"]
+at = ["2.4=workshop open", "3.4=workshop.dress torso jersey-designer", "7.2=workshop right", "8.2=workshop right", "9.2=workshop right", "10.2=workshop right", "11=workshop down", "11.5=workshop right", "12=workshop right", "12.6=workshop down", "13.1=workshop right", "13.6=workshop down", "14.1=workshop right", "14.5=workshop right", "15.2=workshop down", "15.6=workshop right", "16=workshop right", "16.4=workshop right", "17=workshop down", "17.5=workshop right", "18.4=workshop select", "19.4=workshop.dress legs kit-colours", "21.2=workshop right", "21.8=workshop down", "22.3=workshop right", "22.8=workshop down", "23.3=workshop right", "23.8=workshop down", "24.3=workshop right", "24.8=workshop down", "25.1=workshop down", "25.5=workshop right", "26.2=workshop select"]
 warmup = 2
 video = 26
 
@@ -4820,7 +4820,7 @@ name = "char-editor-mirror-hair"
 description = "Character editor in the workshop's changing corner: the mirror with the hair picker open"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop mirror", "4=workshop slot-next", "4.4=workshop slot-next", "4.8=workshop slot-next", "5.2=workshop select", "5.8=workshop down"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop.dress head hair", "5.8=workshop down"]
 shot = 8
 pick = false
 
@@ -5012,7 +5012,7 @@ name = "char2-mirror-hair-tiles"
 description = "The workshop mirror (4N step 2): the hair picker as picture tiles, the face close-up in the mirror, the focused style on the rider"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop mirror", "4=workshop slot-next", "4.4=workshop slot-next", "4.8=workshop slot-next", "5.2=workshop select", "5.8=workshop right", "6.2=workshop right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop.dress head hair", "5.8=workshop right", "6.2=workshop right"]
 shot = 40
 pick = false
 
@@ -5030,7 +5030,7 @@ name = "char2-mirror-shape-tiles"
 description = "The workshop mirror (4N step 2): the body shape picker as tiles of the whole rider"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop mirror", "4=workshop slot-prev", "4.3=workshop slot-prev", "4.6=workshop slot-prev", "4.9=workshop slot-prev", "5.2=workshop slot-prev", "5.5=workshop slot-prev", "5.8=workshop slot-prev", "6.1=workshop slot-prev", "6.6=workshop select", "7.2=workshop right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop.dress torso body-shape", "7.2=workshop right"]
 shot = 35
 pick = false
 
@@ -5058,7 +5058,7 @@ name = "char2-mirror-skin-tiles"
 description = "The workshop mirror (4N): the skin tone picker as 16 swatch tiles, the face close-up, the focused tone on the rider"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop mirror", "4=workshop slot-prev", "4.3=workshop slot-prev", "4.6=workshop slot-prev", "4.9=workshop slot-prev", "5.2=workshop slot-prev", "5.5=workshop slot-prev", "5.8=workshop slot-prev", "6.4=workshop select", "7.0=workshop down", "7.4=workshop down", "7.8=workshop right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop.dress face skin-tone", "7.0=workshop down", "7.4=workshop down", "7.8=workshop right"]
 shot = 12
 pick = false
 
@@ -5197,7 +5197,7 @@ name = "bare-mirror-helmet-hook"
 description = "Helmet off (4N Q28): the workshop mirror with the hair slot chosen, the rider bare-headed, the helmet hanging on its hook beside the mirror"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair long --hair-colour blond", "2.2=workshop open", "2.8=workshop mirror", "4=workshop slot-next", "4.4=workshop slot-next", "4.8=workshop slot-next"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair long --hair-colour blond", "2.2=workshop open", "2.8=workshop mirror", "4=workshop.dress head hair"]
 shot = 10
 pick = false
 
@@ -5206,7 +5206,7 @@ name = "bare-mirror-hair-tiles"
 description = "Helmet off (4N Q28): the mirror's hair picker as tiles, the bare head in the close-up and in every picture"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair-colour auburn", "2.2=workshop open", "2.8=workshop mirror", "4=workshop slot-next", "4.4=workshop slot-next", "4.8=workshop slot-next", "5.2=workshop select", "5.8=workshop right", "6.2=workshop right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair-colour auburn", "2.2=workshop open", "2.8=workshop.dress head hair", "5.8=workshop right", "6.2=workshop right"]
 shot = 40
 pick = false
 
@@ -5322,7 +5322,7 @@ name = "fix-helmet-hook"
 description = "Helmet off (4N Q28): the hair slot at the mirror, the rider's helmet hanging upright on the peg between the window and the mirror, its shell facing the room"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair long --hair-colour blond", "2.2=workshop open", "2.8=workshop mirror", "4=workshop slot-next", "4.4=workshop slot-next", "4.8=workshop slot-next", "6=workshop orbit 35"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair long --hair-colour blond", "2.2=workshop open", "2.8=workshop mirror", "4=workshop.dress head hair", "6=workshop orbit 35"]
 shot = 12
 pick = false
 
@@ -9651,3 +9651,295 @@ kit = "band"
 at = ["0.5=time 2026-06-12 10:30", "4=camera.stick 1 0 2.1", "6.6=camera.stick -1 0 0.6"]
 video = 9
 max_video_mb = 6
+# --- The newk.it kit (spec 14 Phase 8, 8E; the design and the name newk.it are
+# the user's, used with permission). Made-up riders only. ----------------------
+
+[[scene]]
+name = "newkit-mirror"
+description = "The newk.it kit in the workshop mirror (spec 14 Phase 8, 8E): over the shoulder the back with the pink vertical \"newk\" and \".it\", in the mirror the front – the white-outlined panels, the outlined \"newk.it\" across the chest with its dot on the zip, the rider's name MIRA VELO in pink on the left chest and sleeve, the white right sleeve and collar"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = """
+active = "Mira Velo"
+
+[[rider]]
+name = "Mira Velo"
+weight_kg = 63.0
+ftp_w = 230
+bike = "road"
+frame_color = "#1E1E22"
+helmet_color = "#F2F2EE"
+"""
+at = ["1.5=character --body b --hair ponytail --hair-colour #8D5524 --skin 3", "2=kit.design --pattern newkit", "2.6=workshop open", "3.2=workshop mirror"]
+shot = 8
+
+[[scene]]
+name = "newkit-mirror-left"
+description = "The newk.it kit from the rider's left (turned 90°): the black left sleeve with the white line and the name in pink, the side panels, the pink \"newk.it\" up the left thigh of the bib shorts"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = """
+active = "Mira Velo"
+
+[[rider]]
+name = "Mira Velo"
+weight_kg = 63.0
+ftp_w = 230
+bike = "road"
+frame_color = "#1E1E22"
+helmet_color = "#F2F2EE"
+"""
+at = ["1.5=character --body b --hair ponytail --hair-colour #8D5524 --skin 3", "2=kit.design --pattern newkit", "2.6=workshop open", "3.2=workshop mirror", "6=workshop orbit 90"]
+shot = 9
+
+[[scene]]
+name = "newkit-mirror-right"
+description = "The newk.it kit from the rider's right (turned -90°): the white right sleeve with its black line, the side panels, the logo's three squares on the right thigh of the bib shorts"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = """
+active = "Mira Velo"
+
+[[rider]]
+name = "Mira Velo"
+weight_kg = 63.0
+ftp_w = 230
+bike = "road"
+frame_color = "#1E1E22"
+helmet_color = "#F2F2EE"
+"""
+at = ["1.5=character --body b --hair ponytail --hair-colour #8D5524 --skin 3", "2=kit.design --pattern newkit", "2.6=workshop open", "3.2=workshop mirror", "6=workshop orbit -90"]
+shot = 9
+
+[[scene]]
+name = "newkit-mirror-back"
+description = "The newk.it kit turned round (180°): the front over the shoulder and the back in the mirror – the pink \"newk\" down the back's left half, \".it\" on the white panel at the bottom right, the name MIRA VELO in pink across the back of the bib shorts"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = """
+active = "Mira Velo"
+
+[[rider]]
+name = "Mira Velo"
+weight_kg = 63.0
+ftp_w = 230
+bike = "road"
+frame_color = "#1E1E22"
+helmet_color = "#F2F2EE"
+"""
+at = ["1.5=character --body b --hair ponytail --hair-colour #8D5524 --skin 3", "2=kit.design --pattern newkit", "2.6=workshop open", "3.2=workshop mirror", "6=workshop orbit 180"]
+shot = 9
+
+[[scene]]
+name = "newkit-bf-front"
+description = "Two made-up riders in the newk.it kit at a race start on the Titisee - Feldberg road in the Black Forest, from the front – each with their own name on the chest and sleeve (KAI LINDQVIST, the own rider; JUNO PACE, a bot), among bots in other kits"
+world = "blackforest"
+args = ["--world", "{world}", "--route-file", "{world_dir}/titisee-feldberg.route", "--no-neighbours", "--bots", "7", "--power", "250"]
+riders = """
+active = "Kai Lindqvist"
+
+[[rider]]
+name = "Kai Lindqvist"
+weight_kg = 76.0
+ftp_w = 270
+bike = "road-aero"
+frame_color = "#F2F2EE"
+helmet_color = "#1E1E22"
+"""
+at = ["0.3=time 2026-06-20 10:30", "0.3=weather clear", "1=character --body a --hair short --hair-colour #3B2A1E --skin 5 --beard 1", "1=dev.bot_bike 7 --name \"Juno Pace\"", "1.5=kit.design --pattern newkit", "2.5=event race --km 3", "2.5=camera.orbit 165 12 5"]
+shot = 13
+
+[[scene]]
+name = "newkit-bf-back"
+description = "The same start from behind: the pink vertical \"newk\" and \".it\" on the backs (the race number's paper bib over the middle), the names across the bib shorts"
+world = "blackforest"
+args = ["--world", "{world}", "--route-file", "{world_dir}/titisee-feldberg.route", "--no-neighbours", "--bots", "7", "--power", "250"]
+riders = """
+active = "Kai Lindqvist"
+
+[[rider]]
+name = "Kai Lindqvist"
+weight_kg = 76.0
+ftp_w = 270
+bike = "road-aero"
+frame_color = "#F2F2EE"
+helmet_color = "#1E1E22"
+"""
+at = ["0.3=time 2026-06-20 10:30", "0.3=weather clear", "1=character --body a --hair short --hair-colour #3B2A1E --skin 5 --beard 1", "1=dev.bot_bike 7 --name \"Juno Pace\"", "1.5=kit.design --pattern newkit", "2.5=event race --km 3", "2.5=camera.orbit 15 14 5"]
+shot = 13
+
+[[scene]]
+name = "newkit-bf-ride"
+description = "A made-up rider (Kai Lindqvist) riding up the B317 towards the Feldberg in the newk.it kit, orbit camera from the front left close up – the outlined wordmark across the chest, the name on the chest and the left sleeve, the pink lettering on the left thigh"
+world = "blackforest"
+args = ["--world", "{world}", "--route-file", "{world_dir}/titisee-feldberg.route", "--no-neighbours", "--bots", "0", "--power", "260"]
+riders = """
+active = "Kai Lindqvist"
+
+[[rider]]
+name = "Kai Lindqvist"
+weight_kg = 76.0
+ftp_w = 270
+bike = "road-aero"
+frame_color = "#F2F2EE"
+helmet_color = "#1E1E22"
+"""
+at = ["0.3=time 2026-06-20 10:30", "0.3=weather clear", "1=character --body a --hair short --hair-colour #3B2A1E --skin 5 --beard 1", "1.5=kit.design --pattern newkit", "2.5=teleport 4.2", "2.5=camera.orbit 140 10 2.6"]
+shot = 9
+
+[[scene]]
+name = "newkit-bf-ride-video"
+description = "Video: Kai Lindqvist in the newk.it kit riding on the B317 in the Black Forest, the orbit camera circling slowly from the front to the back"
+world = "blackforest"
+args = ["--world", "{world}", "--route-file", "{world_dir}/titisee-feldberg.route", "--no-neighbours", "--bots", "0", "--power", "260"]
+riders = """
+active = "Kai Lindqvist"
+
+[[rider]]
+name = "Kai Lindqvist"
+weight_kg = 76.0
+ftp_w = 270
+bike = "road-aero"
+frame_color = "#F2F2EE"
+helmet_color = "#1E1E22"
+"""
+at = ["0.3=time 2026-06-20 10:30", "0.3=weather clear", "1=character --body a --hair short --hair-colour #3B2A1E --skin 5 --beard 1", "1.5=kit.design --pattern newkit", "2.5=teleport 4.2", "2.5=camera.orbit 170 10 3.2", "4=camera.orbit 120 10 3.2", "5.5=camera.orbit 60 12 3.2", "7=camera.orbit 10 14 3.2"]
+warmup = 3
+video = 7
+pick = false
+
+[[scene]]
+name = "newkit-front-straight-skinny"
+description = "The newk.it kit from straight ahead on a skinny rider (Lio Brandt) in the workshop: the whole \"newk.it\" across the chest – \"newk\" on the rider's right, \".it\" on the left, the dot on the zip – no panel outline through the letters, the name in pink on the left chest, the pink band of the socks"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = """
+active = "Lio Brandt"
+
+[[rider]]
+name = "Lio Brandt"
+weight_kg = 58.0
+ftp_w = 230
+bike = "gravel"
+frame_color = "#2E7D32"
+helmet_color = "#F2F2EE"
+"""
+at = ["1.5=character --shape skinny --body c --hair 3 --skin 2", "2=kit.design --pattern newkit", "2.6=workshop open", "3.2=workshop mirror", "6=workshop orbit 180"]
+shot = 9
+
+[[scene]]
+name = "newkit-front-right-skinny"
+description = "The newk.it kit from the front right on a skinny rider (Lio Brandt) in the workshop: the whole \"newk.it\" across the chest – \"newk\" on the rider's right, \".it\" on the left, the dot on the zip – no panel outline through the letters, the name in pink on the left chest, the pink band of the socks"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = """
+active = "Lio Brandt"
+
+[[rider]]
+name = "Lio Brandt"
+weight_kg = 58.0
+ftp_w = 230
+bike = "gravel"
+frame_color = "#2E7D32"
+helmet_color = "#F2F2EE"
+"""
+at = ["1.5=character --shape skinny --body c --hair 3 --skin 2", "2=kit.design --pattern newkit", "2.6=workshop open", "3.2=workshop mirror", "6=workshop orbit 215"]
+shot = 9
+
+[[scene]]
+name = "newkit-front-straight-fat"
+description = "The newk.it kit from straight ahead on a heavier rider (Ona Rauch) in the workshop: the whole \"newk.it\" across the chest – \"newk\" on the rider's right, \".it\" on the left, the dot on the zip – no panel outline through the letters, the name in pink on the left chest, the pink band of the socks"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = """
+active = "Ona Rauch"
+
+[[rider]]
+name = "Ona Rauch"
+weight_kg = 92.0
+ftp_w = 230
+bike = "gravel"
+frame_color = "#2E7D32"
+helmet_color = "#F2F2EE"
+"""
+at = ["1.5=character --shape fat --body b --hair 5 --skin 9", "2=kit.design --pattern newkit", "2.6=workshop open", "3.2=workshop mirror", "6=workshop orbit 180"]
+shot = 9
+
+[[scene]]
+name = "newkit-front-right-fat"
+description = "The newk.it kit from the front right on a heavier rider (Ona Rauch) in the workshop: the whole \"newk.it\" across the chest – \"newk\" on the rider's right, \".it\" on the left, the dot on the zip – no panel outline through the letters, the name in pink on the left chest, the pink band of the socks"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = """
+active = "Ona Rauch"
+
+[[rider]]
+name = "Ona Rauch"
+weight_kg = 92.0
+ftp_w = 230
+bike = "gravel"
+frame_color = "#2E7D32"
+helmet_color = "#F2F2EE"
+"""
+at = ["1.5=character --shape fat --body b --hair 5 --skin 9", "2=kit.design --pattern newkit", "2.6=workshop open", "3.2=workshop mirror", "6=workshop orbit 215"]
+shot = 9
+
+# --- The dressing room (spec 14 Phase 4, 4C *Dressing room*, v7.96) ---------
+# The character editor and the kit on the body: the tabs on the left, a
+# region's choices on the right. Made-up riders, each in a look of their own.
+
+[[scene]]
+name = "dressing-room-torso-jerseys"
+description = "Dressing room: the tabs on the left (Character, Head, Face & eyes, Torso …), the torso's jerseys with the jersey's colour row above the tiles, a teal colour previewed live on the rider (Cleo Sprint: curly hair, slim)"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Cleo Sprint\"\n[[rider]]\nname = \"Cleo Sprint\"\nweight_kg = 58.0\nheight_cm = 166.0\nbike = \"road\"\njersey_color = \"#E53935\"\nhelmet_color = \"#F2F2EE\"\nkit = \"band\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1=character --body b --shape slim --hair 6 --hair-colour #3B2A20 --skin 11 --glasses 1", "1.2=kit.design --pattern band --jersey #E53935 --second #F2F2EE --shorts #1E1E22", "2=workshop.dress torso jersey", "5=workshop up", "5.4=workshop right", "5.8=workshop right", "6.2=workshop right", "6.6=workshop right", "7=workshop right"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "dressing-room-newkit-jersey"
+description = "Dressing room: the torso's jersey designs as tiles (plain, band, sash, stripes, chevrons, gradient, the newk.it kit) – the newk.it kit applied, the rider's name on it (Ada Rider: bun, glasses)"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 63.0\nheight_cm = 171.0\nbike = \"road\"\njersey_color = \"#1E88E5\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1=character --body b --hair bun --hair-colour #6B4426 --skin 5 --glasses 2", "1.2=kit.design --pattern stripes --jersey #1E88E5 --second #F2F2EE", "2=workshop.dress torso jersey-designs", "5=workshop down", "5.5=workshop down", "6.5=workshop select"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "dressing-room-socks-colour"
+description = "Dressing room: a click on the feet – the socks with their colour row, a yellow chosen and applied on the tall socks (Bea Climber: short grey hair, beard)"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 72.0\nheight_cm = 180.0\nbike = \"road\"\njersey_color = \"#43A047\"\nhelmet_color = \"#F2F2EE\"\nkit = \"chevrons\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1=character --body a --age 50s --hair 1 --beard full --skin 3", "1.2=kit.design --pattern chevrons --jersey #43A047 --second #F2F2EE --shorts #1E1E22", "1.4=hearts.grant 500", "1.6=workshop.buy socks.tall.entry", "2=workshop.dress feet socks", "5=workshop up", "5.4=workshop right", "5.8=workshop right", "6.2=workshop right", "6.6=workshop right", "7=workshop right", "7.4=workshop right", "8=workshop select"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "dressing-room-sunglasses"
+description = "Dressing room: a click on the face – the glasses (none, sport wrap, round) with their lenses as the row above: round frames with a blue mirror lens, sunglasses (Dara Hill: afro, dark skin)"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Dara Hill\"\n[[rider]]\nname = \"Dara Hill\"\nweight_kg = 80.0\nheight_cm = 186.0\nbike = \"road\"\njersey_color = \"#FDD835\"\nhelmet_color = \"#1E1E22\"\nkit = \"sash\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1=character --body a --hair afro --hair-colour #1C1410 --skin 14 --glasses 3", "1.2=kit.design --pattern sash --jersey #FDD835 --second #1E1E22", "2=workshop.dress face glasses", "5=workshop up", "5.4=workshop right", "5.8=workshop right", "6.2=workshop right", "6.6=workshop right", "7=workshop right", "7.4=workshop right", "8=workshop select"]
+shot = 13
+pick = false
+
+[[scene]]
+name = "dressing-room-character-tab"
+description = "Dressing room: the Character tab – the whole character editor (body, shape, skin, face, age, eye colour, hair, hair colour, grey hair, hairline, moustache, beard, beard colour, glasses) as chips, the eye colours as tiles (Ena Brook: long red hair)"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Ena Brook\"\n[[rider]]\nname = \"Ena Brook\"\nweight_kg = 66.0\nheight_cm = 174.0\nbike = \"road\"\njersey_color = \"#8E24AA\"\nhelmet_color = \"#F2F2EE\"\nkit = \"gradient\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1=character --body b --hair long --hair-colour #B3482A --skin 2 --glasses 1", "1.2=kit.design --pattern gradient --jersey #8E24AA --second #1E88E5", "2=workshop.dress character eye-colour", "5=workshop right", "5.4=workshop right"]
+shot = 22
+pick = false
+
+[[scene]]
+name = "dressing-room-ride-result"
+description = "The result in the ride: Ada Rider in the newk.it kit (her name on it), pink socks, round sunglasses with a red mirror lens, riding the hills route beside two riders, the side camera close"
+args = ["--route", "hills", "--bots", "2", "--power", "220"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 63.0\nheight_cm = 171.0\nbike = \"road\"\njersey_color = \"#1E88E5\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.5=hud off", "1=character --body b --hair bun --hair-colour #6B4426 --skin 5 --glasses 3 --lens mirror-red", "1.2=kit.design --pattern newkit", "1.4=kit.design --socks #FF2A93", "3=camera.orbit 115 4 1.7"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "dressing-room-video"
+description = "Video: the dressing room – the torso's jerseys and their colour, the jersey designs with the newk.it kit applied, the feet's socks in a new colour, the face's glasses with a mirror lens, the Character tab (Fia Coast: ponytail)"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Fia Coast\"\n[[rider]]\nname = \"Fia Coast\"\nweight_kg = 60.0\nheight_cm = 169.0\nbike = \"road\"\njersey_color = \"#1E88E5\"\nhelmet_color = \"#F2F2EE\"\nkit = \"plain\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1=character --body b --hair ponytail --hair-colour #D8B27A --skin 6 --glasses 2", "2=workshop.dress torso jersey", "4=workshop up", "4.5=workshop right", "5=workshop right", "5.5=workshop select", "6.5=workshop.dress torso jersey-designs", "8=workshop down", "8.6=workshop down", "9.4=workshop select", "10.5=workshop.dress feet socks", "12=workshop up", "12.5=workshop right", "13=workshop right", "13.5=workshop right", "14=workshop select", "15=workshop.dress face glasses", "17=workshop up", "17.5=workshop right", "18=workshop right", "18.5=workshop right", "19=workshop right", "19.5=workshop right", "20=workshop right", "20.5=workshop select", "21.5=workshop.dress character"]
+video = 20
+warmup = 2
+pick = false

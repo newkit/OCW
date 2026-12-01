@@ -129,6 +129,10 @@ pub enum Kind {
     Free(Free),
     /// A field of the jersey designer (Phase 8 T6; free).
     Design(Field),
+    /// A jersey design of the dressing room's *Jersey design* tiles
+    /// (4C *Dressing room*, v7.96; free): plain, the patterns, the
+    /// special newk.it kit.
+    Pattern(ocw_core::KitPattern),
     /// The bench catalogue (spec 4D, [`super::bench`]): a page to open.
     Page(super::bench::BenchPage),
     /// A frameset to buy as a new bike (the row's part).
@@ -154,6 +158,12 @@ pub enum Free {
     Moustache(u8),
     Beard(u8),
     Glasses(u8),
+    /// The editor's other choices in the dressing room (4C *Dressing
+    /// room*, v7.96; before only in the menu's character pages).
+    Eyes(u8),
+    Greying(bool),
+    Hairline(Option<ch::Hairline>),
+    FacialHairColour(Option<Rgb>),
 }
 
 impl Free {
@@ -170,6 +180,13 @@ impl Free {
             Self::Moustache(i) => format!("character --moustache {}", ch::list_id(&MOUSTACHES, i)),
             Self::Beard(i) => format!("character --beard {}", ch::list_id(&BEARDS, i)),
             Self::Glasses(i) => format!("character --glasses {}", i + 1),
+            Self::Eyes(i) => format!("character --eyes {}", ch::list_id(&ch::EYES, i)),
+            Self::Greying(on) => format!("character --greying {}", if on { "on" } else { "off" }),
+            Self::Hairline(h) => format!("character --hairline {}", h.map_or("by-age", |h| h.id())),
+            Self::FacialHairColour(c) => format!(
+                "character --facial-hair-colour {}",
+                c.map_or_else(|| "hair".to_string(), |c| c.to_string())
+            ),
         }
     }
 
@@ -189,6 +206,13 @@ impl Free {
             Self::Moustache(i) => Character { moustache: i, ..c },
             Self::Beard(i) => Character { beard: i, ..c },
             Self::Glasses(i) => Character { glasses: i, ..c },
+            Self::Eyes(i) => Character { eyes: i, ..c },
+            Self::Greying(greying) => Character { greying, ..c },
+            Self::Hairline(hairline) => Character { hairline, ..c },
+            Self::FacialHairColour(facial_hair_colour) => Character {
+                facial_hair_colour,
+                ..c
+            },
         }
     }
 
@@ -207,7 +231,18 @@ impl Free {
             ),
             Self::Moustache(i) => format!("Moustache: {}", MOUSTACHES[i as usize]),
             Self::Beard(i) => format!("Beard: {}", BEARDS[i as usize]),
+            Self::Glasses(1) => "Sport wrap (sunglasses)".to_string(),
             Self::Glasses(i) => GLASSES[i as usize].to_string(),
+            Self::Eyes(i) => format!("Eyes: {}", ch::EYES[i as usize]),
+            Self::Greying(true) => "Grey hair with age".to_string(),
+            Self::Greying(false) => "Keep my hair colour".to_string(),
+            Self::Hairline(None) => "Hairline by age".to_string(),
+            Self::Hairline(Some(h)) => format!("Hairline: {}", h.name()),
+            Self::FacialHairColour(None) => "Beard: the hair's colour".to_string(),
+            Self::FacialHairColour(Some(c)) => format!(
+                "Beard: {}",
+                ch::hair_colour_name(c).map_or_else(|| c.to_string(), str::to_string)
+            ),
         }
     }
 }
@@ -230,6 +265,12 @@ pub enum CharSlot {
     Moustache,
     Beard,
     Glasses,
+    /// The eye colour, grey hair with age, the hairline and the facial
+    /// hair's colour (4C *Dressing room*, v7.96).
+    Eyes,
+    Greying,
+    Hairline,
+    FacialHairColour,
 }
 
 impl CharSlot {
@@ -245,6 +286,10 @@ impl CharSlot {
             Self::Moustache => "Moustache",
             Self::Beard => "Beard",
             Self::Glasses => "Glasses",
+            Self::Eyes => "Eye colour",
+            Self::Greying => "Grey hair",
+            Self::Hairline => "Hairline",
+            Self::FacialHairColour => "Beard colour",
         }
     }
 
@@ -263,6 +308,16 @@ impl CharSlot {
             Self::Moustache => n(MOUSTACHES.len()).map(Free::Moustache).collect(),
             Self::Beard => n(BEARDS.len()).map(Free::Beard).collect(),
             Self::Glasses => n(GLASSES.len()).map(Free::Glasses).collect(),
+            Self::Eyes => n(ch::EYES.len()).map(Free::Eyes).collect(),
+            Self::Greying => vec![Free::Greying(true), Free::Greying(false)],
+            Self::Hairline => std::iter::once(None)
+                .chain(ch::Hairline::ALL.into_iter().map(Some))
+                .map(Free::Hairline)
+                .collect(),
+            Self::FacialHairColour => std::iter::once(None)
+                .chain(HAIR_COLOURS.into_iter().map(Some))
+                .map(Free::FacialHairColour)
+                .collect(),
         }
     }
 
@@ -280,75 +335,91 @@ impl CharSlot {
             Self::Moustache => Free::Moustache(c.moustache),
             Self::Beard => Free::Beard(c.beard),
             Self::Glasses => Free::Glasses(c.glasses),
+            Self::Eyes => Free::Eyes(c.eyes),
+            Self::Greying => Free::Greying(c.greying),
+            Self::Hairline => Free::Hairline(c.hairline),
+            Self::FacialHairColour => Free::FacialHairColour(c.facial_hair_colour),
         }
     }
 }
 
-/// The slots of the character corner, in list order (LB / RB step
-/// through them): the free character, the kit, *Try on the bike*.
+/// The slots of the dressing room (the character corner), each once, in
+/// the order of the body's regions ([`Section`] groups them in tabs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MirrorSlot {
     Char(CharSlot),
     Kit(Slot),
     /// A page of the jersey designer (Phase 8 T6).
     Design(DesignPage),
+    /// The jersey designs as tiles with the jersey's colour (4C
+    /// *Dressing room*, v7.96): plain, the patterns, the newk.it kit.
+    Pattern,
     TryOn,
 }
 
 impl MirrorSlot {
-    pub const ALL: [MirrorSlot; 20] = [
+    pub const ALL: [MirrorSlot; 25] = [
         MirrorSlot::Kit(Slot::Helmet),
         MirrorSlot::Kit(Slot::Cap),
-        MirrorSlot::Char(CharSlot::Glasses),
         MirrorSlot::Char(CharSlot::Hair),
         MirrorSlot::Char(CharSlot::HairColour),
+        MirrorSlot::Char(CharSlot::Greying),
+        MirrorSlot::Char(CharSlot::Hairline),
+        MirrorSlot::Char(CharSlot::Glasses),
+        MirrorSlot::Char(CharSlot::Face),
+        MirrorSlot::Char(CharSlot::Eyes),
+        MirrorSlot::Char(CharSlot::Age),
+        MirrorSlot::Char(CharSlot::Skin),
         MirrorSlot::Char(CharSlot::Moustache),
         MirrorSlot::Char(CharSlot::Beard),
-        MirrorSlot::Char(CharSlot::Face),
-        MirrorSlot::Char(CharSlot::Age),
+        MirrorSlot::Char(CharSlot::FacialHairColour),
         MirrorSlot::Kit(Slot::Jersey),
+        MirrorSlot::Pattern,
         MirrorSlot::Design(DesignPage::Jersey),
         MirrorSlot::Char(CharSlot::Body),
         MirrorSlot::Char(CharSlot::Shape),
-        MirrorSlot::Char(CharSlot::Skin),
         MirrorSlot::Kit(Slot::Gloves),
         MirrorSlot::Kit(Slot::Shorts),
-        MirrorSlot::Kit(Slot::Socks),
         MirrorSlot::Design(DesignPage::Kit),
+        MirrorSlot::Kit(Slot::Socks),
         MirrorSlot::Kit(Slot::Shoes),
         MirrorSlot::TryOn,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Char(CharSlot::Glasses) => "Glasses & lenses",
             Self::Char(c) => c.name(),
+            Self::Kit(Slot::Jersey) => "Jersey & colour",
+            Self::Kit(Slot::Shorts) => "Shorts & colour",
+            Self::Kit(Slot::Socks) => "Socks & colour",
+            Self::Kit(Slot::Shoes) => "Shoes & colour",
+            Self::Kit(Slot::Gloves) => "Gloves & colour",
+            Self::Kit(Slot::Helmet) => "Helmet & colour",
             Self::Kit(s) => s.name(),
             Self::Design(p) => p.name(),
+            Self::Pattern => "Jersey designs",
             Self::TryOn => "Try on the bike",
         }
     }
 
-    /// The rider's hotspot it belongs to (spec 4C: head, torso, hands,
-    /// legs, feet; *Try on the bike*: none).
     /// Whether its picker frames the head in a close-up (spec §14 Phase 4,
-    /// 4N): the head's slots and the skin tone (the face's page in the
-    /// menu).
+    /// 4N): the head's and the face's slots.
     pub fn frames_face(self) -> bool {
-        self.region() == Some(Region::Head) || self == Self::Char(CharSlot::Skin)
+        matches!(self.region(), Some(Region::Head | Region::Face))
     }
 
     /// What its tiles' pictures frame (spec §14 Phase 4, 4N).
     pub fn shot(self) -> ocw_render::thumbs::RiderShot {
         use ocw_render::thumbs::RiderShot;
         match self {
-            Self::Char(CharSlot::Glasses) => RiderShot::FaceFront,
-            Self::Char(CharSlot::Skin) => RiderShot::Face,
+            Self::Char(CharSlot::Glasses | CharSlot::Eyes) => RiderShot::FaceFront,
             // The kit tiles of the legs (4N Q30 (a)): the shorts from the
             // waist to the knees, the socks with the feet.
             Self::Kit(Slot::Shorts) => RiderShot::Legs,
             Self::Kit(Slot::Socks) => RiderShot::Feet,
             s => match s.region() {
-                Some(Region::Head) => RiderShot::Face,
+                Some(Region::Head | Region::Face) => RiderShot::Face,
                 Some(Region::Hands) => RiderShot::Hands,
                 Some(Region::Feet) => RiderShot::Feet,
                 _ => RiderShot::Body,
@@ -356,33 +427,38 @@ impl MirrorSlot {
         }
     }
 
+    /// The rider's region it belongs to (the hotspot that opens it; *Try
+    /// on the bike*: none).
     pub fn region(self) -> Option<Region> {
-        Some(match self {
-            Self::Kit(Slot::Helmet | Slot::Cap)
-            | Self::Char(
-                CharSlot::Glasses
-                | CharSlot::Hair
-                | CharSlot::HairColour
-                | CharSlot::Moustache
-                | CharSlot::Beard
-                | CharSlot::Face
-                | CharSlot::Age,
-            ) => Region::Head,
-            Self::Kit(Slot::Jersey)
-            | Self::Design(DesignPage::Jersey)
-            | Self::Char(CharSlot::Body | CharSlot::Shape | CharSlot::Skin) => Region::Torso,
-            Self::Kit(Slot::Gloves) => Region::Hands,
-            Self::Kit(Slot::Shorts | Slot::Socks) | Self::Design(DesignPage::Kit) => Region::Legs,
-            Self::Kit(Slot::Shoes) => Region::Feet,
-            _ => return None,
-        })
+        Region::ALL
+            .into_iter()
+            .find(|r| Section::of_region(*r).slots().contains(&self))
+    }
+
+    /// The slot by its console name (`workshop.dress jersey-designs`): the
+    /// name in lower case with dashes, "&" and what follows dropped.
+    pub fn parse(s: &str) -> Option<Self> {
+        let want = slug(s);
+        Self::ALL.into_iter().find(|m| slug(m.name()) == want)
     }
 }
 
-/// The rider's hotspots in the character corner.
+/// "Jersey & colour" → "jersey", "Try on the bike" → "try-on-the-bike".
+pub fn slug(s: &str) -> String {
+    let s = s.split('&').next().unwrap_or(s).trim().to_lowercase();
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// The rider's hotspots in the dressing room: a click or a tap on the body
+/// opens the region's choices (4C *Dressing room*, v7.96: the face and
+/// eyes have their own – the glasses).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Region {
     Head,
+    Face,
     Torso,
     Hands,
     Legs,
@@ -390,8 +466,9 @@ pub enum Region {
 }
 
 impl Region {
-    pub const ALL: [Region; 5] = [
+    pub const ALL: [Region; 6] = [
         Region::Head,
+        Region::Face,
         Region::Torso,
         Region::Hands,
         Region::Legs,
@@ -401,6 +478,7 @@ impl Region {
     pub fn name(self) -> &'static str {
         match self {
             Self::Head => "Head",
+            Self::Face => "Face & eyes",
             Self::Torso => "Torso",
             Self::Hands => "Hands",
             Self::Legs => "Legs",
@@ -408,12 +486,153 @@ impl Region {
         }
     }
 
-    /// The first slot of the region in the list.
+    /// The region's first slot (in [`MirrorSlot::ALL`]).
     pub fn first_slot(self) -> usize {
+        let first = Section::of_region(self).slots()[0];
         MirrorSlot::ALL
             .iter()
-            .position(|s| s.region() == Some(self))
+            .position(|s| *s == first)
             .unwrap_or(0)
+    }
+}
+
+/// The dressing room's tabs (4C *Dressing room*, v7.96; the user,
+/// 2026-12-01: "i miss the character editor in the dressing room …
+/// link that all onto the torso"): the whole character editor in one tab,
+/// then one tab per region of the body – what a click on that part of
+/// the rider opens – and *Try on the bike*.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Character,
+    Head,
+    Face,
+    Torso,
+    Hands,
+    Legs,
+    Feet,
+    TryOn,
+}
+
+impl Section {
+    pub const ALL: [Section; 8] = [
+        Section::Character,
+        Section::Head,
+        Section::Face,
+        Section::Torso,
+        Section::Hands,
+        Section::Legs,
+        Section::Feet,
+        Section::TryOn,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Character => "Character",
+            Self::Head => "Head",
+            Self::Face => "Face & eyes",
+            Self::Torso => "Torso",
+            Self::Hands => "Hands",
+            Self::Legs => "Legs",
+            Self::Feet => "Feet",
+            Self::TryOn => "Try on",
+        }
+    }
+
+    /// Its slots, in tab order.
+    pub fn slots(self) -> &'static [MirrorSlot] {
+        use CharSlot as C;
+        use MirrorSlot as M;
+        match self {
+            // Everything of the menu's character editor (4N): body, face,
+            // hair, facial hair, glasses.
+            Self::Character => &[
+                M::Char(C::Body),
+                M::Char(C::Shape),
+                M::Char(C::Skin),
+                M::Char(C::Face),
+                M::Char(C::Age),
+                M::Char(C::Eyes),
+                M::Char(C::Hair),
+                M::Char(C::HairColour),
+                M::Char(C::Greying),
+                M::Char(C::Hairline),
+                M::Char(C::Moustache),
+                M::Char(C::Beard),
+                M::Char(C::FacialHairColour),
+                M::Char(C::Glasses),
+            ],
+            Self::Head => &[
+                M::Kit(Slot::Helmet),
+                M::Kit(Slot::Cap),
+                M::Char(C::Hair),
+                M::Char(C::HairColour),
+                M::Char(C::Greying),
+                M::Char(C::Hairline),
+            ],
+            Self::Face => &[
+                M::Char(C::Glasses),
+                M::Char(C::Face),
+                M::Char(C::Eyes),
+                M::Char(C::Age),
+                M::Char(C::Skin),
+                M::Char(C::Moustache),
+                M::Char(C::Beard),
+                M::Char(C::FacialHairColour),
+            ],
+            Self::Torso => &[
+                M::Kit(Slot::Jersey),
+                M::Pattern,
+                M::Design(DesignPage::Jersey),
+                M::Char(C::Body),
+                M::Char(C::Shape),
+            ],
+            Self::Hands => &[M::Kit(Slot::Gloves)],
+            Self::Legs => &[M::Kit(Slot::Shorts), M::Design(DesignPage::Kit)],
+            Self::Feet => &[M::Kit(Slot::Socks), M::Kit(Slot::Shoes)],
+            Self::TryOn => &[M::TryOn],
+        }
+    }
+
+    /// The tab of a region of the body.
+    pub fn of_region(r: Region) -> Self {
+        match r {
+            Region::Head => Self::Head,
+            Region::Face => Self::Face,
+            Region::Torso => Self::Torso,
+            Region::Hands => Self::Hands,
+            Region::Legs => Self::Legs,
+            Region::Feet => Self::Feet,
+        }
+    }
+
+    /// The region it is the tab of (the character editor and *Try on*:
+    /// none).
+    pub fn region(self) -> Option<Region> {
+        Region::ALL
+            .into_iter()
+            .find(|r| Self::of_region(*r) == self)
+    }
+
+    /// The tab by its console name ("character", "face", "torso" …).
+    pub fn parse(s: &str) -> Option<Self> {
+        let want = slug(s);
+        Self::ALL
+            .into_iter()
+            .find(|x| slug(x.name()) == want || (want == "eyes" && *x == Self::Face))
+    }
+}
+
+/// `l` in jersey design `p` (the newk.it kit comes in its colours).
+pub fn with_pattern(l: ocw_core::RiderLook, p: ocw_core::KitPattern) -> ocw_core::RiderLook {
+    ocw_core::kit::newkit::on_pattern_change(l.pattern, ocw_core::RiderLook { pattern: p, ..l })
+}
+
+/// A jersey design's tile name.
+pub fn pattern_name(p: ocw_core::KitPattern) -> String {
+    match p {
+        ocw_core::KitPattern::Newkit => "newk.it kit (special)".into(),
+        ocw_core::KitPattern::Plain => "Plain".into(),
+        p => p.name().to_string(),
     }
 }
 
@@ -570,6 +789,7 @@ pub fn group(kind: &Kind) -> &'static str {
         Kind::Paint(_) => "Paint (free)",
         Kind::Free(_) => "Free choice",
         Kind::Design(_) => "Free design – ← / → change, Confirm applies",
+        Kind::Pattern(_) => "Jersey designs (free)",
         Kind::Page(_) => "The bench",
         Kind::Frameset => "Framesets – a new bike on a new hook",
         Kind::Build(_) => "Complete builds – one purchase, the sum of the prices",
@@ -598,6 +818,14 @@ pub fn row_text(cat: &Catalogue, row: &Row, balance: i64) -> (String, String, bo
     }
     if let Kind::Design(f) = row.kind {
         return (f.name().into(), "free".into(), false);
+    }
+    if let Kind::Pattern(p) = row.kind {
+        let right = if p == ocw_core::KitPattern::Newkit {
+            "free – its colours, your name"
+        } else {
+            "free"
+        };
+        return (pattern_name(p), right.into(), false);
     }
     let Some(p) = row.part.as_deref().and_then(|id| cat.get(id)) else {
         return ("?".into(), String::new(), false);
@@ -632,7 +860,9 @@ pub fn row_text(cat: &Catalogue, row: &Row, balance: i64) -> (String, String, bo
                 (left, hearts(price), false)
             }
         }
-        Kind::Paint(_) | Kind::Free(_) | Kind::Design(_) => unreachable!("handled above"),
+        Kind::Paint(_) | Kind::Free(_) | Kind::Design(_) | Kind::Pattern(_) => {
+            unreachable!("handled above")
+        }
         // The bench's rows: `super::bench::row_text`.
         Kind::Page(_)
         | Kind::Frameset
@@ -1156,6 +1386,7 @@ pub fn dialog(
         Kind::Paint(_)
         | Kind::Free(_)
         | Kind::Design(_)
+        | Kind::Pattern(_)
         | Kind::Page(_)
         | Kind::Frameset
         | Kind::Build(_)
@@ -1202,7 +1433,7 @@ pub struct Swatches {
 impl Swatches {
     /// The row of `field` with the colour of `look` selected.
     pub fn new(field: Field, look: &ocw_core::RiderLook) -> Self {
-        let colours = super::designer::kit_colours();
+        let colours = field.swatch_colours();
         let now = field.kit_colour(look).flatten();
         let swatch = colours.iter().position(|c| *c == now).unwrap_or(0);
         Self {
@@ -1241,9 +1472,12 @@ impl Swatches {
 }
 
 /// The colour field of a kit slot (spec 4C: the kit's own colours, looks
-/// only): shorts, socks, shoes and gloves.
+/// only): shorts, socks, shoes and gloves; since v7.96 (4C *Dressing
+/// room*) the jersey's main colour and the helmet's.
 pub fn kit_colour_field(slot: Slot) -> Option<Field> {
     Some(match slot {
+        Slot::Jersey => Field::First,
+        Slot::Helmet => Field::Helmet,
         Slot::Shorts => Field::Shorts,
         Slot::Socks => Field::Socks,
         Slot::Shoes => Field::Shoes,
@@ -1366,19 +1600,80 @@ impl Picker {
         }
     }
 
-    /// The picker of a free character slot, the current choice focused.
-    pub fn character(slot: CharSlot, now: &Character) -> Self {
+    /// The picker of a free character slot, the current choice focused;
+    /// the glasses with their lenses as a colour row (v7.96).
+    pub fn character(slot: CharSlot, look: &ocw_core::RiderLook) -> Self {
+        let now = &look.character;
         let rows = free_rows(slot);
         let cur = slot.current(now);
         let focus = rows
             .iter()
             .position(|r| r.kind == Kind::Free(cur))
             .unwrap_or(0);
-        Self {
+        let lens = (slot == CharSlot::Glasses).then_some(Field::Lens);
+        let mut p = Self {
             character: Some(slot),
             focus,
+            design: lens.map(|_| (DesignPage::Kit, *look)),
+            swatches: lens.map(|f| Swatches::new(f, look)),
             ..Self::new(Slot::Paint, rows)
+        };
+        if let Some(s) = &mut p.swatches {
+            s.focus.tile = focus;
         }
+        p
+    }
+
+    /// The jersey designs (4C *Dressing room*, v7.96): plain, the
+    /// patterns and the special newk.it kit as tiles of the rider, the
+    /// jersey's colour as the row above; the worn design focused.
+    pub fn patterns(look: ocw_core::RiderLook) -> Self {
+        let rows: Vec<Row> = ocw_core::KitPattern::ALL
+            .iter()
+            .map(|p| Row {
+                part: None,
+                kind: Kind::Pattern(*p),
+            })
+            .collect();
+        let focus = rows
+            .iter()
+            .position(|r| r.kind == Kind::Pattern(look.pattern))
+            .unwrap_or(0);
+        let mut s = Swatches::new(Field::First, &look);
+        s.focus.tile = focus;
+        Self {
+            focus,
+            design: Some((DesignPage::Jersey, look)),
+            swatches: Some(s),
+            ..Self::new(Slot::Jersey, rows)
+        }
+    }
+
+    /// The jersey designs' picker.
+    pub fn is_patterns(&self) -> bool {
+        self.rows
+            .first()
+            .is_some_and(|r| matches!(r.kind, Kind::Pattern(_)))
+    }
+
+    /// The look the rider shows while this picker is open: the draft of
+    /// the designer or the colour row, with the focused jersey design (the
+    /// newk.it kit in its colours).
+    pub fn draft_look(&self) -> Option<ocw_core::RiderLook> {
+        let (_, l) = self.design?;
+        Some(match self.focused().map(|r| &r.kind) {
+            Some(Kind::Pattern(p)) => with_pattern(l, *p),
+            _ => l,
+        })
+    }
+
+    /// The `kit.design` line of the focused jersey design (with the row's
+    /// colour), if this is the jersey designs' picker.
+    pub fn pattern_line(&self) -> Option<String> {
+        if !self.is_patterns() {
+            return None;
+        }
+        self.draft_look().map(|l| super::designer::line(&l))
     }
 
     /// The free choice focused (character pickers).
@@ -1854,7 +2149,7 @@ mod tests {
         assert!(d.iter().any(|l| l.contains("drivetrain +0.1 %")), "{d:?}");
         assert_eq!(d.iter().filter(|l| l.starts_with("Benefit:")).count(), 1);
         // Free rows: the current choice focused, a character line.
-        let p = Picker::character(CharSlot::Skin, &Character::default());
+        let p = Picker::character(CharSlot::Skin, &ocw_core::RiderLook::default());
         assert_eq!(p.preview_free(), Some(Free::Skin(4)));
         assert_eq!(Free::Skin(4).line(), "character --skin 5");
         assert_eq!(Free::Glasses(2).apply(Character::default()).glasses, 2);
@@ -1869,6 +2164,207 @@ mod tests {
         }
         for r in Region::ALL {
             assert_eq!(MirrorSlot::ALL[r.first_slot()].region(), Some(r));
+        }
+    }
+
+    /// The dressing room's tabs (4C *Dressing room*, v7.96; the user,
+    /// 2026-12-01: "i miss the character editor in the dressing room …"):
+    /// the Character tab holds every choice of the menu's character
+    /// editor, every slot is in exactly one region's tab, a click on the
+    /// torso opens the jerseys (items with their colour, the designs with
+    /// the newk.it kit, the designer), the legs the shorts, the feet the
+    /// socks with their colour, the face the glasses with their lenses.
+    #[test]
+    fn the_dressing_rooms_tabs_hold_the_editor_and_the_kit_by_region() {
+        use ocw_client::menu::character::Attr;
+        // Every choice of the menu's editor (its tiles) is in the
+        // Character tab.
+        let tab = Section::Character.slots();
+        for a in Attr::ALL {
+            let want = match a {
+                Attr::Base => CharSlot::Body,
+                Attr::Shape => CharSlot::Shape,
+                Attr::FaceShape => CharSlot::Face,
+                Attr::Age => CharSlot::Age,
+                Attr::Skin => CharSlot::Skin,
+                Attr::Glasses => CharSlot::Glasses,
+                Attr::HairStyle => CharSlot::Hair,
+                Attr::HairColour => CharSlot::HairColour,
+                Attr::Moustache => CharSlot::Moustache,
+                Attr::Beard => CharSlot::Beard,
+                Attr::FacialColour => CharSlot::FacialHairColour,
+            };
+            assert!(tab.contains(&MirrorSlot::Char(want)), "{a:?}");
+        }
+        // And the rows of its pages (eyes, grey hair, the hairline).
+        for c in [CharSlot::Eyes, CharSlot::Greying, CharSlot::Hairline] {
+            assert!(tab.contains(&MirrorSlot::Char(c)), "{c:?}");
+        }
+        // Each slot in one region's tab (and the free ones in Character).
+        for s in MirrorSlot::ALL {
+            let n = Region::ALL
+                .iter()
+                .filter(|r| Section::of_region(**r).slots().contains(&s))
+                .count();
+            assert_eq!(n, usize::from(s != MirrorSlot::TryOn), "{s:?}");
+            if let MirrorSlot::Char(_) = s {
+                assert!(tab.contains(&s), "{s:?} in the Character tab");
+            }
+        }
+        let first = |r: Region| Section::of_region(r).slots()[0];
+        assert_eq!(first(Region::Torso), MirrorSlot::Kit(Slot::Jersey));
+        assert!(Section::Torso.slots().contains(&MirrorSlot::Pattern));
+        assert_eq!(first(Region::Legs), MirrorSlot::Kit(Slot::Shorts));
+        assert_eq!(first(Region::Feet), MirrorSlot::Kit(Slot::Socks));
+        assert_eq!(first(Region::Face), MirrorSlot::Char(CharSlot::Glasses));
+        assert_eq!(first(Region::Head), MirrorSlot::Kit(Slot::Helmet));
+        // The console names.
+        assert_eq!(Section::parse("torso"), Some(Section::Torso));
+        assert_eq!(Section::parse("Face & eyes"), Some(Section::Face));
+        assert_eq!(Section::parse("eyes"), Some(Section::Face));
+        assert_eq!(Section::parse("try-on"), Some(Section::TryOn));
+        assert_eq!(
+            MirrorSlot::parse("jersey-designs"),
+            Some(MirrorSlot::Pattern)
+        );
+        assert_eq!(
+            MirrorSlot::parse("socks"),
+            Some(MirrorSlot::Kit(Slot::Socks))
+        );
+        assert_eq!(
+            MirrorSlot::parse("glasses"),
+            Some(MirrorSlot::Char(CharSlot::Glasses))
+        );
+        for s in MirrorSlot::ALL {
+            assert_eq!(MirrorSlot::parse(&slug(s.name())), Some(s), "{s:?}");
+        }
+    }
+
+    /// The colour rows of the dressing room: the jersey's main colour on
+    /// the jerseys, the socks' on the socks, the lenses on the glasses;
+    /// each applies as one line, live on the rider before.
+    #[test]
+    fn jerseys_socks_and_glasses_have_their_colour_rows() {
+        use ocw_core::RiderLook;
+        let look = RiderLook::default();
+        // The jersey: its items with the jersey colour above.
+        let mut p = Picker::kit(Slot::Jersey, Vec::new(), look);
+        let s = p.swatches.as_ref().unwrap();
+        assert_eq!(s.field, Field::First);
+        assert_eq!(s.selected(), None, "the standard colour");
+        p.focus_swatch(3);
+        let draft = p.draft_look().unwrap();
+        assert_eq!(draft.jersey, PALETTE[2]);
+        assert!(
+            Field::First
+                .apply_line(&draft)
+                .contains(&format!("--jersey {}", PALETTE[2]))
+        );
+        // The socks: their own colour.
+        let mut p = Picker::kit(Slot::Socks, Vec::new(), look);
+        p.focus_swatch(5);
+        let draft = p.draft_look().unwrap();
+        assert_eq!(draft.design.socks, Some(PALETTE[4]));
+        assert!(
+            Field::Socks
+                .apply_line(&draft)
+                .contains(&format!("--socks {}", PALETTE[4]))
+        );
+        // The glasses: sport wrap, round, none – and the lenses.
+        let mut p = Picker::character(CharSlot::Glasses, &look);
+        let s = p.swatches.as_ref().unwrap();
+        assert_eq!(s.field, Field::Lens);
+        assert_eq!(s.colours.len(), ocw_core::character::LENSES.len() + 1);
+        assert_eq!(
+            p.preview_free(),
+            Some(Free::Glasses(1)),
+            "the worn sport wrap"
+        );
+        let blue = 1 + ocw_core::character::LENSES
+            .iter()
+            .position(|(n, _)| *n == "Mirror blue")
+            .unwrap();
+        p.focus_swatch(blue);
+        let draft = p.draft_look().unwrap();
+        assert!(ocw_core::character::lens_mirrored(
+            draft.character.lens.unwrap()
+        ));
+        assert_eq!(
+            Field::Lens.apply_line(&draft),
+            "character --lens mirror-blue"
+        );
+        p.focus_swatch(0);
+        assert_eq!(
+            Field::Lens.apply_line(&p.draft_look().unwrap()),
+            "character --lens standard"
+        );
+        assert_eq!(Free::Glasses(1).name(), "Sport wrap (sunglasses)");
+    }
+
+    /// The jersey designs (4C *Dressing room*, v7.96): plain, the
+    /// patterns and the newk.it kit as tiles, the worn one focused; the
+    /// focused design is the draft (the newk.it kit in its colours), its
+    /// line a `kit.design` line.
+    #[test]
+    fn the_jersey_designs_offer_the_newkit_kit() {
+        use ocw_core::{KitPattern, RiderLook};
+        let look = RiderLook {
+            pattern: KitPattern::Stripes,
+            ..RiderLook::default()
+        };
+        let mut p = Picker::patterns(look);
+        assert!(p.is_patterns() && p.tiles() && p.of_the_rider());
+        assert_eq!(p.rows.len(), KitPattern::ALL.len());
+        assert_eq!(
+            p.focused().unwrap().kind,
+            Kind::Pattern(KitPattern::Stripes)
+        );
+        let newkit = p
+            .rows
+            .iter()
+            .position(|r| r.kind == Kind::Pattern(KitPattern::Newkit))
+            .expect("the newk.it kit is a jersey design");
+        let (left, right, locked) = row_text(cat(), &p.rows[newkit], 0);
+        assert!(left.contains("newk.it") && right.starts_with("free") && !locked);
+        p.focus_tile(newkit);
+        let draft = p.draft_look().unwrap();
+        assert_eq!(draft.pattern, KitPattern::Newkit);
+        assert_eq!(draft.jersey, ocw_core::kit::newkit::BLACK, "in its colours");
+        let line = p.pattern_line().unwrap();
+        assert!(line.starts_with("kit.design --pattern newkit"), "{line}");
+        // Not a pattern picker: no pattern line.
+        assert!(
+            Picker::kit(Slot::Jersey, Vec::new(), look)
+                .pattern_line()
+                .is_none()
+        );
+    }
+
+    /// The editor's choices that were only in the menu: the eye colour,
+    /// grey hair, the hairline and the beard's colour – each a
+    /// `character` line that the command takes.
+    #[test]
+    fn the_editors_other_choices_are_character_lines() {
+        let c = Character::default();
+        for slot in [
+            CharSlot::Eyes,
+            CharSlot::Greying,
+            CharSlot::Hairline,
+            CharSlot::FacialHairColour,
+        ] {
+            let choices = slot.choices();
+            assert!(choices.len() >= 2, "{slot:?}");
+            assert!(choices.contains(&slot.current(&c)), "{slot:?}");
+            for f in choices {
+                let line = f.line();
+                let args = line.split_whitespace();
+                let m = crate::character::command()
+                    .try_get_matches_from(args)
+                    .unwrap_or_else(|e| panic!("{line}: {e}"));
+                let mut got = c;
+                crate::character::apply(&mut got, &m, 75.0, Some(178.0)).unwrap();
+                assert_eq!(got, f.apply(c).validated(), "{line}");
+            }
         }
     }
 }
