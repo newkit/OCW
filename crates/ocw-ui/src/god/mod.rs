@@ -247,17 +247,15 @@ fn god_keys(world: &mut World) {
     if !ride_keys(world) {
         return;
     }
-    // G and C, or their bound keys (spec §3.2.1 M9); the pad's chords
-    // stay fixed.
-    let bindings = world.get_resource::<crate::bindings::ActiveBindings>();
-    let (g, shift, c_key) = match world.get_resource::<ButtonInput<KeyCode>>() {
-        Some(k) => (
-            crate::bindings::key_just_pressed(bindings, ocw_client::bindings::Action::GodMode, k),
-            k.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
-            crate::bindings::key_just_pressed(bindings, ocw_client::bindings::Action::Camera, k),
-        ),
-        None => (false, false, false),
-    };
+    // G and C, or their bound keys and pad buttons (spec 3.2.5: a pad
+    // binding works exactly like the key); the pad's Select chords stay
+    // too.
+    use ocw_client::bindings::Action;
+    let g = crate::bindings::world_just_pressed(world, Action::GodMode);
+    let c_key = crate::bindings::world_just_pressed(world, Action::Camera);
+    let shift = world
+        .get_resource::<ButtonInput<KeyCode>>()
+        .is_some_and(|k| k.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
     let (select, north, west) = {
         let mut q = world.query::<&Gamepad>();
         let pads: Vec<&Gamepad> = q.iter(world).collect();

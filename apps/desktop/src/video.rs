@@ -714,17 +714,15 @@ impl Finish {
 
 #[allow(clippy::too_many_arguments)] // a Bevy system
 fn video_key(
-    keys: Res<ButtonInput<KeyCode>>,
-    bindings: Option<Res<ocw_ui::bindings::ActiveBindings>>,
+    input: ocw_ui::bindings::ActionInput,
     time: Res<Time>,
     now: Res<ocw_render::stamp::MediaNow>,
     label: Option<Res<ocw_render::hud::VersionLabel>>,
     audio: Option<Res<crate::audio::GameAudio>>,
     mut rec: ResMut<VideoRecorder>,
 ) {
-    // V, or the key bound to Video (spec §3.2.1 M9).
-    use ocw_client::bindings::Action;
-    if !ocw_ui::bindings::key_just_pressed(bindings.as_deref(), Action::Video, &keys) {
+    // V, or the key or pad button bound to Video (spec 3.2.5).
+    if !input.just_pressed(ocw_client::bindings::Action::Video) {
         return;
     }
     let meta = ShotMeta::new(&now, label.as_deref());

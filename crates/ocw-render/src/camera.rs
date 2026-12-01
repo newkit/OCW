@@ -695,17 +695,6 @@ pub fn shake_offset(cam: &Transform, fx: &crate::CameraFx) -> Vec3 {
         + cam.forward().as_vec3() * fx.shake[2]
 }
 
-/// The camera key (spec §3.2.1 M9: rebindable, `keys.camera`; the apps
-/// set it from the bindings, `None`: unbound).
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CameraKey(pub Option<KeyCode>);
-
-impl Default for CameraKey {
-    fn default() -> Self {
-        Self(Some(KeyCode::KeyC))
-    }
-}
-
 /// This frame's camera input of the devices that do not move the orbit
 /// themselves (spec 3.2.6 C2): the right stick, Shift + arrows, + / −,
 /// the resets (R3, C, the middle click, a two-finger double tap), and
@@ -778,16 +767,16 @@ impl Default for OrbitShown {
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub struct CameraLift(pub Option<f32>);
 
-/// Mouse orbit (left button drag), zoom (wheel) and reset (`C`, the
-/// [`CameraKey`]; the middle button), only in the ride's input context
-/// (not while the menu or the console is open). The drag and the wheel
-/// move the orbit at once (`controls.invert_y` turns the drag's up and
-/// down round); the reset goes through [`CameraInput`] (eased).
+/// Mouse orbit (left button drag), zoom (wheel) and reset (the middle
+/// button, spec 3.2.6), only in the ride's input context (not while the
+/// menu or the console is open). The drag and the wheel move the orbit at
+/// once (`controls.invert_y` turns the drag's up and down round); the
+/// reset goes through [`CameraInput`] (eased). The bindable reset (C or
+/// its key / pad button, spec 3.2.5) is the shared bindings'
+/// `ocw_ui::bindings::camera_reset`, into [`CameraInput`] too.
 #[allow(clippy::too_many_arguments)] // a Bevy system
 fn orbit_input(
     buttons: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    camera_key: Option<Res<CameraKey>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     context: Option<Res<InputContext>>,
@@ -802,13 +791,12 @@ fn orbit_input(
     if !crate::menu::ride_input(context) {
         return;
     }
-    // In god mode the mouse looks, the wheel sets the speed and C is the
-    // first-person view (the app's god module).
+    // In god mode the mouse looks and the wheel sets the speed (the app's
+    // god module).
     if view.is_some_and(|v| v.flight.is_some()) {
         return;
     }
-    let key = camera_key.map_or(Some(KeyCode::KeyC), |k| k.0);
-    if key.is_some_and(|k| keys.just_pressed(k)) || buttons.just_pressed(MouseButton::Middle) {
+    if buttons.just_pressed(MouseButton::Middle) {
         input.0.reset = true;
         return;
     }
@@ -2061,10 +2049,11 @@ mod tests {
             && (a.distance - b.distance).abs() < 1e-2
     }
 
-    /// C (and the middle click) reset the orbit, eased over 0.4 s (spec
-    /// 3.2.6: before, C jumped).
+    /// The middle click and a reset through [`CameraInput`] (C, R3: the
+    /// shared bindings' `camera_reset`) reset the orbit, eased over 0.4 s
+    /// (spec 3.2.6: before, C jumped).
     #[test]
-    fn c_and_the_middle_click_reset_the_orbit_eased() {
+    fn the_middle_click_and_the_reset_input_ease_the_orbit_home() {
         for middle in [false, true] {
             let mut app = orbit_app(ASIDE);
             if middle {
@@ -2072,9 +2061,7 @@ mod tests {
                     .resource_mut::<ButtonInput<MouseButton>>()
                     .press(MouseButton::Middle);
             } else {
-                app.world_mut()
-                    .resource_mut::<ButtonInput<KeyCode>>()
-                    .press(KeyCode::KeyC);
+                app.world_mut().resource_mut::<CameraInput>().0.reset = true;
             }
             app.update();
             app.world_mut()
@@ -2097,7 +2084,7 @@ mod tests {
     }
 
     #[test]
-    fn the_mouse_and_c_do_not_move_the_camera_while_the_menu_is_open() {
+    fn the_mouse_does_not_move_the_camera_while_the_menu_is_open() {
         let mut app = orbit_app(ASIDE);
         app.insert_resource(AccumulatedMouseMotion {
             delta: Vec2::new(40.0, 10.0),
@@ -2107,19 +2094,19 @@ mod tests {
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);
         app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyC);
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Middle);
         app.update();
         assert_eq!(*app.world().resource::<CameraOrbit>(), ASIDE);
         // An orbit set from outside stays (no spring back).
         frames(&mut app, 150);
         assert_eq!(*app.world().resource::<CameraOrbit>(), ASIDE);
-        // Back in the ride: C resets.
+        // Back in the ride: the middle click resets.
         *app.world_mut().resource_mut::<InputContext>() = InputContext::Ride;
         app.insert_resource(AccumulatedMouseMotion::default());
         app.update();
         app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
+            .resource_mut::<ButtonInput<MouseButton>>()
             .clear();
         frames(&mut app, 25);
         assert!(near(

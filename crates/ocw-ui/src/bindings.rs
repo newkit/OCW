@@ -5,6 +5,7 @@
 //! ([`BindCapture`], `bind --capture ID`) and the console command
 //! `bind`.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, Command};
 use ocw_client::bindings::{
@@ -211,9 +212,59 @@ impl ActiveBindings {
     }
 }
 
+/// A bindable action's input, read from its key **and** its pad button
+/// (spec 3.2.5: a binding works exactly like the key) – the one way the
+/// apps' action systems read an action, so a new action cannot forget
+/// the pad again (11.4.3 T2: before v7.89 the camera reset, unicorn
+/// mode, video, fullscreen and restart read only the key; the test
+/// `no_action_system_reads_only_the_key` scans the sources). Without
+/// inserted bindings the defaults count, without a keyboard the pads
+/// alone.
+#[derive(SystemParam)]
+pub struct ActionInput<'w, 's> {
+    keys: Option<Res<'w, ButtonInput<KeyCode>>>,
+    pads: Query<'w, 's, &'static Gamepad>,
+    bindings: Option<Res<'w, ActiveBindings>>,
+}
+
+impl ActionInput<'_, '_> {
+    /// `a`'s key or pad button went down this frame.
+    pub fn just_pressed(&self, a: Action) -> bool {
+        action_just_pressed(
+            self.bindings.as_deref(),
+            a,
+            self.keys.as_deref(),
+            self.pads.iter(),
+        )
+    }
+}
+
+/// [`ActionInput::just_pressed`] for code without the system parameter.
+pub fn action_just_pressed<'a>(
+    b: Option<&ActiveBindings>,
+    a: Action,
+    keys: Option<&ButtonInput<KeyCode>>,
+    pads: impl IntoIterator<Item = &'a Gamepad>,
+) -> bool {
+    keys.is_some_and(|k| key_just_pressed(b, a, k)) || pad_just_pressed(b, a, pads)
+}
+
+/// [`ActionInput::just_pressed`] in an exclusive system.
+pub fn world_just_pressed(world: &mut World, a: Action) -> bool {
+    let mut q = world.query::<&Gamepad>();
+    let pads: Vec<&Gamepad> = q.iter(world).collect();
+    action_just_pressed(
+        world.get_resource::<ActiveBindings>(),
+        a,
+        world.get_resource::<ButtonInput<KeyCode>>(),
+        pads,
+    )
+}
+
 /// Whether `a`'s key went down this frame, with `b` or (none inserted)
-/// the default bindings.
-pub fn key_just_pressed(
+/// the default bindings. Only the key: an action's system reads
+/// [`ActionInput`].
+pub(crate) fn key_just_pressed(
     b: Option<&ActiveBindings>,
     a: Action,
     keys: &ButtonInput<KeyCode>,
@@ -225,7 +276,7 @@ pub fn key_just_pressed(
 }
 
 /// Whether `a`'s pad button went down this frame on any pad.
-pub fn pad_just_pressed<'a>(
+pub(crate) fn pad_just_pressed<'a>(
     b: Option<&ActiveBindings>,
     a: Action,
     pads: impl IntoIterator<Item = &'a Gamepad>,
@@ -264,12 +315,14 @@ pub fn voice_toggles<'a>(
         (Action::MuteMic, Toggle::Mic),
         (Action::MuteVoices, Toggle::Speaker),
     ] {
-        let pad = match bound.pad(a) {
-            HOLD_SELECT => press.long,
-            "Select" if hold_bound => press.short,
-            _ => pad_just_pressed(b, a, pads.iter().copied()),
+        let fired = match bound.pad(a) {
+            HOLD_SELECT => press.long || keys.is_some_and(|k| key_just_pressed(b, a, k)),
+            "Select" if hold_bound => {
+                press.short || keys.is_some_and(|k| key_just_pressed(b, a, k))
+            }
+            _ => action_just_pressed(b, a, keys, pads.iter().copied()),
         };
-        if keys.is_some_and(|k| key_just_pressed(b, a, k)) || pad {
+        if fired {
             out.push(t);
         }
     }
@@ -288,7 +341,6 @@ impl Plugin for BindingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ActiveBindings>()
             .init_resource::<BindCapture>()
-            .init_resource::<ocw_render::camera::CameraKey>()
             .init_resource::<ocw_render::hud::RideKeys>()
             // The camera with the right stick (spec 3.2.6 C2).
             .init_resource::<ocw_render::camera::CameraInput>()
@@ -299,6 +351,7 @@ impl Plugin for BindingsPlugin {
                 Update,
                 (
                     map_keys,
+                    camera_reset,
                     crate::controls::camera_feel,
                     crate::controls::camera_input,
                 ),
@@ -364,7 +417,7 @@ pub fn map_keys(
         return;
     }
     let b = bindings.as_deref();
-    let pressed = |a: Action| key_just_pressed(b, a, &keys) || pad_just_pressed(b, a, pads.iter());
+    let pressed = |a: Action| action_just_pressed(b, a, Some(&*keys), pads.iter());
     let hook = hooks.map_or(BindingHooks::default().action, |h| h.action);
     // `true`: the shared behaviour.
     let mut shared = |a: Action| {
@@ -393,6 +446,28 @@ pub fn map_keys(
     }
 }
 
+/// The camera reset (C, or its bound key or pad button – R3 by default;
+/// spec 3.2.5, 3.2.6): the orbit eased back to its default, in the ride only and not in unicorn flight
+/// (there the binding switches to first person: `god`). Runs where the
+/// app has the orbit camera (`ocw_render::camera::CameraPlugin`).
+pub fn camera_reset(
+    input: ActionInput,
+    context: Option<Res<ocw_render::menu::InputContext>>,
+    view: Option<Res<ocw_render::RideView>>,
+    camera: Option<ResMut<ocw_render::camera::CameraInput>>,
+) {
+    let Some(mut camera) = camera else { return };
+    if !ocw_render::menu::ride_input(context)
+        || view.is_some_and(|v| v.flight.is_some())
+        || !input.just_pressed(Action::Camera)
+    {
+        return;
+    }
+    // Eased home over 0.4 s by `ocw_render::camera::orbit_step` (spec
+    // 3.2.6); in VR it recentres the view instead (`controls`).
+    camera.0.reset = true;
+}
+
 /// The console line of the photo key: exactly what `screenshot` does.
 pub const PHOTO_LINE: &str = "screenshot";
 
@@ -400,7 +475,6 @@ pub const PHOTO_LINE: &str = "screenshot";
 fn refresh(
     settings: Option<Res<UserSettings>>,
     mut active: ResMut<ActiveBindings>,
-    mut camera: ResMut<ocw_render::camera::CameraKey>,
     mut hud: ResMut<ocw_render::hud::RideKeys>,
     mut voice: Option<ResMut<ocw_render::voice_panel::VoiceKeys>>,
 ) {
@@ -410,7 +484,6 @@ fn refresh(
     }
     let b = Bindings::from_settings(&s.settings);
     if active.0 != b || hud.is_added() {
-        camera.0 = key_code(b.first_key(Action::Camera));
         // The HUD's key lines and the junction fan's hint say the keys
         // in effect (spec 3.2.5).
         let h = b.hud_lines();
@@ -801,11 +874,8 @@ mod tests {
             "{out}"
         );
         app.update();
-        assert_eq!(
-            app.world().resource::<ocw_render::camera::CameraKey>().0,
-            Some(KeyCode::KeyV)
-        );
         let b = app.world().resource::<ActiveBindings>().clone();
+        assert_eq!(b.key(Action::Camera), "V");
         assert_eq!(b.key(Action::Video), "C");
         assert_eq!(b.conflicts(true), []);
         // set makes a double binding: marked and listed.
@@ -1107,5 +1177,233 @@ mod tests {
             app.world().resource::<ActiveBindings>().pad(Action::UTurn),
             "LB"
         );
+    }
+
+    /// The camera reset (spec 3.2.5): C, a bound pad button the same –
+    /// only in the ride, not in unicorn flight.
+    #[test]
+    fn the_camera_resets_by_its_key_and_its_pad_button() {
+        use ocw_render::camera::CameraOrbit;
+        use ocw_render::menu::InputContext;
+        let turned = CameraOrbit {
+            yaw: 2.0,
+            pitch: 1.0,
+            distance: 30.0,
+        };
+        let mut app = app();
+        app.insert_resource(turned)
+            .insert_resource(InputContext::Ride)
+            .insert_resource(ocw_render::RideView::new(ocw_world::Route::test_loop()))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(20),
+            ))
+            .init_resource::<ocw_render::camera::OrbitControl>()
+            .add_systems(PostUpdate, ocw_render::camera::orbit_step);
+        let orbit = |app: &mut App| {
+            // Eased home over 0.4 s (spec 3.2.6).
+            for _ in 0..25 {
+                app.update();
+            }
+            *app.world().resource::<CameraOrbit>()
+        };
+        let home = |o: CameraOrbit| {
+            let d = CameraOrbit::default();
+            ocw_client::camera_stick::short_way(o.yaw, d.yaw).abs() < 1e-3
+                && (o.pitch - d.pitch).abs() < 1e-3
+                && (o.distance - d.distance).abs() < 1e-2
+        };
+        // C.
+        crate::input_effect::tap_key(&mut app, Action::Camera);
+        assert!(home(orbit(&mut app)));
+        // R3, its default pad button (spec 3.2.6 Q3).
+        app.insert_resource(turned);
+        app.update();
+        crate::input_effect::tap_button(&mut app, GamepadButton::RightThumb);
+        assert!(home(orbit(&mut app)), "R3");
+        // A pad button bound to it (as Settings → Controls → Input
+        // mapping does).
+        run(&mut app, "bind --pad camera LB");
+        app.update();
+        app.insert_resource(turned);
+        crate::input_effect::tap_button(&mut app, GamepadButton::LeftTrigger);
+        assert!(home(orbit(&mut app)), "the pad's camera");
+        // Not with the menu open.
+        app.insert_resource(turned)
+            .insert_resource(InputContext::Menu);
+        crate::input_effect::tap_button(&mut app, GamepadButton::LeftTrigger);
+        crate::input_effect::tap_key(&mut app, Action::Camera);
+        assert_eq!(orbit(&mut app), turned, "the menu has the keys");
+        // Not in unicorn flight (the binding is first person there).
+        app.insert_resource(InputContext::Ride);
+        app.world_mut()
+            .resource_mut::<ocw_render::RideView>()
+            .flight = Some(Default::default());
+        crate::input_effect::tap_button(&mut app, GamepadButton::LeftTrigger);
+        assert_eq!(orbit(&mut app), turned, "flying");
+    }
+
+    /// The shared reader: key or pad, either counts; the pads alone
+    /// without a keyboard.
+    #[test]
+    fn an_action_fires_by_its_key_or_its_pad_button() {
+        let b = ActiveBindings::default();
+        let photo = |k: &ButtonInput<KeyCode>, p: &Gamepad| {
+            action_just_pressed(Some(&b), Action::Photo, Some(k), [p])
+        };
+        let mut keys = ButtonInput::<KeyCode>::default();
+        let mut pad = Gamepad::default();
+        assert!(!photo(&keys, &pad));
+        keys.press(KeyCode::KeyP);
+        assert!(photo(&keys, &pad));
+        keys.clear();
+        pad.digital_mut().press(GamepadButton::RightTrigger);
+        assert!(action_just_pressed(None, Action::Photo, None, [&pad]));
+        assert!(photo(&keys, &pad));
+    }
+
+    /// Spec 11.4.3 T2 *Structural safeguards*: no system reads a bindable
+    /// action by its key alone. The camera reset, unicorn mode, video,
+    /// fullscreen and restart once did (a pad button bound to them did
+    /// nothing, found by the input → effect rows); every action system
+    /// reads through [`ActionInput`] / [`action_just_pressed`], which take
+    /// the key and the pad button alike. Scans the apps' and crates'
+    /// sources: a function that reads an action's key alone
+    /// (`key_just_pressed`, `key_pressed`, `key_fires`, or the key of a
+    /// binding turned into a `KeyCode`) fails unless listed below with
+    /// why its pad side is read next to it – and then every
+    /// `key(Action::X)` there needs its `pad(Action::X)`.
+    #[test]
+    fn no_action_system_reads_only_the_key() {
+        // (file, function, why the key is read on its own there).
+        const PAIRED: &[(&str, &str, &str)] = &[
+            (
+                "crates/ocw-ui/src/controls.rs",
+                "throttle_keys",
+                "each key with the pads' throttle (`RidePads::read_bound`)",
+            ),
+            (
+                "crates/ocw-ui/src/controls.rs",
+                "free_ride_keys",
+                "the pad side is held back by Select / the results panel",
+            ),
+            (
+                "apps/desktop/src/input.rs",
+                "steer",
+                "the pad side is held back by Select / the results panel",
+            ),
+            (
+                "crates/ocw-ui/src/input_effect.rs",
+                "binding_keys",
+                "the test rows press the key itself",
+            ),
+        ];
+        // The readers themselves and the pure bindings model.
+        const READERS: &[&str] = &[
+            "crates/ocw-ui/src/bindings.rs",
+            "crates/ocw-client/src/bindings.rs",
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for top in ["apps", "crates", "services"] {
+            let Ok(dirs) = std::fs::read_dir(root.join(top)) else {
+                continue;
+            };
+            for d in dirs.flatten() {
+                rs_files(&d.path().join("src"), &mut files);
+            }
+        }
+        assert!(files.len() > 50, "the sources: {}", files.len());
+        let mut fails = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for f in &files {
+            let rel = f
+                .strip_prefix(&root)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if READERS.contains(&rel.as_str()) {
+                continue;
+            }
+            let text = std::fs::read_to_string(f).unwrap_or_default();
+            // Without the unit tests.
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
+            for (name, body) in functions(code) {
+                // (egui's `key_pressed(egui::Key::…)` is text input.)
+                let key_only = ["key_just_pressed(", "key_pressed(", "key_fires("]
+                    .iter()
+                    .any(|p| {
+                        body.match_indices(p)
+                            .any(|(i, _)| !body[i + p.len()..].starts_with("egui::"))
+                    })
+                    || (body.contains("first_key(") && body.contains("key_code("));
+                if !key_only {
+                    continue;
+                }
+                let Some((_, _, why)) = PAIRED.iter().find(|(p, n, _)| *p == rel && *n == name)
+                else {
+                    fails.push(format!(
+                        "{rel}: fn {name} reads an action's key alone – read it with \
+                         ocw_ui::bindings::ActionInput (key and pad button)"
+                    ));
+                    continue;
+                };
+                seen.insert((rel.clone(), name.clone()));
+                // Closures `key(Action::X)` and `pad(Action::X)`.
+                for (i, _) in body.match_indices("key(Action::") {
+                    let rest = &body[i + "key(".len()..];
+                    let action = &rest[..rest.find(')').unwrap_or(rest.len())];
+                    if !body.contains(&format!("pad({action})")) {
+                        fails.push(format!("{rel}: fn {name} ({why}): {action} alone"));
+                    }
+                }
+            }
+        }
+        for (p, n, _) in PAIRED {
+            assert!(
+                seen.contains(&(p.to_string(), n.to_string())),
+                "{p}: fn {n} is listed but reads no key alone any more"
+            );
+        }
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+    }
+
+    fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                rs_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// The functions of a source file (name, body without comments), by
+    /// their `fn` lines.
+    fn functions(code: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for line in code.lines() {
+            let code_part = line.split("//").next().unwrap_or("");
+            let t = code_part.trim_start();
+            let t = t
+                .strip_prefix("pub(crate) ")
+                .or_else(|| t.strip_prefix("pub "))
+                .unwrap_or(t);
+            if let Some(rest) = t.strip_prefix("fn ") {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                out.push((name, String::new()));
+            }
+            if let Some((_, body)) = out.last_mut() {
+                body.push_str(code_part);
+                body.push('\n');
+            }
+        }
+        out
     }
 }
