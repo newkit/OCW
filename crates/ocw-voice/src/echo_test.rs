@@ -531,7 +531,9 @@ pub struct RoundTrip {
 /// `sent`), nothing came back, or no lag correlates by
 /// [`MIN_CORRELATION`].
 pub fn estimate_delay(sent: &[f32], returned: &[f32], max_lag: usize) -> Option<(usize, f32)> {
-    let min_overlap = 50;
+    // At least 1.5 s side by side: a shorter overlap at a long lag
+    // correlates by chance (an unrelated signal passed 0.7 at 3.5 s).
+    let min_overlap = 150;
     let mut best: Option<(usize, f32)> = None;
     for lag in 0..=max_lag {
         if lag >= returned.len() {

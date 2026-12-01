@@ -425,6 +425,17 @@ fn row(a: Action, via: Via) {
                 assert_eq!(before.0, after.0);
             }
         }
+        Action::EchoTest => {
+            // Shift+E (or its bound pad button) asks for the echo test page
+            // (spec 7.1.14) through the console's `menu echo-test`.
+            r.press(a, via, 1);
+            r.frames(2);
+            assert!(
+                r.log().contains("> menu echo-test"),
+                "the echo test page asked for: {}",
+                r.log()
+            );
+        }
         Action::Map => {
             let shown = |r: &Rig| r.app.world().resource::<ocw_render::navi_map::ShowMap>().0;
             let before = shown(&r);
@@ -495,6 +506,8 @@ rows! {
     mute_mic_by_pad: MuteMic, Pad;
     mute_voices_by_key: MuteVoices, Key;
     mute_voices_by_pad: MuteVoices, Pad;
+    echo_test_by_key: EchoTest, Key;
+    echo_test_by_pad: EchoTest, Pad;
     map_by_key: Map, Key;
     map_by_pad: Map, Pad;
     map_zoom_by_key: MapZoom, Key;

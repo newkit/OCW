@@ -2185,10 +2185,20 @@ mod tests {
             ),
             "{sent:?}"
         );
+        // Rider 3 is no longer in the server's range, but it still hears
+        // the own voice (the set kept, so nothing new was sent for it).
         assert!(
-            sent.iter()
+            c.subscribers
+                .as_ref()
+                .is_some_and(|a| a.contains(&"rider-3".to_owned())),
+            "{:?}",
+            c.subscribers
+        );
+        assert!(
+            !sent
+                .iter()
                 .any(|s| matches!(s, BackendCommand::SetSubscribers(Some(a))
-                if a.contains(&"rider-3".to_owned()))),
+                if !a.contains(&"rider-3".to_owned()))),
             "{sent:?}"
         );
         b.0.lock().unwrap().tapped = vec![0.25; 480];

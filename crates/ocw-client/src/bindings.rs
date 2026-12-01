@@ -150,7 +150,7 @@ const fn desktop(mut d: ActionDef) -> ActionDef {
 
 /// All actions with today's keys and buttons as defaults (spec §3.2.1,
 /// §3.2.2, the README's key table).
-pub const ACTIONS: [ActionDef; 21] = [
+pub const ACTIONS: [ActionDef; 22] = [
     def(
         Action::Faster,
         "faster",

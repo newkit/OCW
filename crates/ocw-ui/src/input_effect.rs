@@ -85,6 +85,7 @@ pub fn pad_press(a: Action) -> PadPress {
         | Action::Strava
         | Action::MuteMic
         | Action::MuteVoices
+        | Action::EchoTest
         | Action::Map
         | Action::MapZoom => bound(a.def().pad),
     }
@@ -129,6 +130,7 @@ pub fn touch_control(a: Action) -> Result<TouchControl, &'static str> {
         Action::GodMode => Err("the menu's Unicorn row; in flight its own touch controls"),
         Action::Strava => Err("the menu's Captures page"),
         Action::MuteMic | Action::MuteVoices => Err("the menu's Voice page"),
+        Action::EchoTest => Err("the menu's Voice page (Devices and options → Echo test)"),
         Action::Map => Err("Settings → Display (the map is on by default)"),
         Action::MapZoom => Err("Settings → Display"),
     }

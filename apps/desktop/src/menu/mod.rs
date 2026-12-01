@@ -227,10 +227,10 @@ mod tests {
                 | Bike(_) | WorldHome | Worlds | World(_) | WorldRoutes(_) | WorldParts(_)
                 | WorldInfo | WorldSun | WorldSources | WorldSource(_) | Weather | Routes
                 | Rides | GpxImport | Workouts | Voice | VoiceDevices | VoiceParticipants
-                | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | EchoTest | TimeMachine
-                | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal | RidingAids
-                | Folders | Graphics | ViewDistance | WorldDetail | Photographer | Vr
-                | RiderList | UnicornControls | UnicornFlight | TouchHand | Bindings
+                | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | EchoTest
+                | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal
+                | RidingAids | Folders | Graphics | ViewDistance | WorldDetail | Photographer
+                | Vr | RiderList | UnicornControls | UnicornFlight | TouchHand | Bindings
                 | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
                 | HistoryRides | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_)
                 | HistoryWeeks | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting

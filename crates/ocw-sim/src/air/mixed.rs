@@ -375,6 +375,7 @@ mod tests {
             start_s: start_ms as f64 / 1000.0,
             path: b.build(None, 0.0, 0.05),
             look: 0,
+            model: 0,
             runway: None,
             field_m: 300.0,
         }
