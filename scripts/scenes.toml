@@ -9216,3 +9216,70 @@ cmds = ["set controls.touch_steer on", "set controls.god_flight hover"]
 at = ["0.5=time pause", "0.5=time 2026-10-03 15:30", "1.5=character --body a --age 60s --hair crew-cut --hair-colour #9E9E9E --skin 3", "1.6=kit.design --pattern gradient --jersey #F5F5F5 --second #2E7D32 --helmet #2E7D32", "4=menu open", "4.4=menu down", "4.8=menu down", "5.2=menu down", "5.6=menu down", "5.8=menu down", "6=menu select", "6.4=menu down", "6.8=menu select", "7.2=menu down", "7.6=menu down", "8=menu select", "8.4=menu down", "8.8=menu down", "9.2=menu down", "9.6=menu down", "10=menu down", "10.4=menu select"]
 shot = 13
 pick = false
+
+# --- Climbing next to the distance (spec 3.2, v7.79) ---------------------------
+
+[[scene]]
+name = "climb-malbun"
+description = "Vaduz-Malbun after a minute's climb from km 3: the bike computer's place line with the distance and the climbing (after) or the distance alone (before); rider Mira Valley"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "3", "--power", "480"]
+riders = """
+active = "Mira Valley"
+
+[[rider]]
+name = "Mira Valley"
+weight_kg = 64.0
+ftp_w = 230
+bike = "road"
+frame_color = "#8E24AA"
+jersey_color = "#F2F2EE"
+helmet_color = "#212121"
+kit = "band"
+"""
+at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "2.5=teleport 3"]
+shot = 70
+
+[[scene]]
+name = "climb-teide-imperial"
+description = "Puerto de la Cruz - Teide (Tenerife) after a minute's climb from km 6, imperial units: miles and feet climbed; rider Bea Climber"
+world = "tenerife"
+args = ["--world", "{world}", "--route-file", "{world_dir}/puerto-teide.route", "--bots", "2", "--power", "500"]
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 165.0
+ftp_w = 250
+bike = "road"
+frame_color = "#1E88E5"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+at = ["0.5=time pause", "0.5=time 2026-11-13 15:00", "0.6=hud.units imperial", "2.5=teleport 6"]
+shot = 70
+
+[[scene]]
+name = "climb-malbun-unicorn"
+description = "Vaduz-Malbun: after a minute's climb the rider takes the unicorn - the flight panel keeps the distance and the climbing, the navigation map north-up below; rider Cleo Pedal"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "2", "--power", "480"]
+riders = """
+active = "Cleo Pedal"
+
+[[rider]]
+name = "Cleo Pedal"
+weight_kg = 75.0
+height_cm = 183.0
+ftp_w = 280
+bike = "road"
+frame_color = "#2E7D32"
+jersey_color = "#D32F2F"
+helmet_color = "#212121"
+kit = "band"
+"""
+at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "2.5=teleport 4", "62=god on"]
+shot = 72

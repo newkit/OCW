@@ -254,6 +254,12 @@ pub struct ClientCore {
     restarts: BTreeMap<RiderId, u32>,
     /// The own rider restarted (shown once by the next snapshot notice).
     restarted: bool,
+    /// The own ride's climbing (spec 3.2 *Climbing next to the
+    /// distance*): the elevation gain since the ride's start along the
+    /// road ridden, with the FIT summary's hysteresis; and the distance of
+    /// its last step.
+    climbing: ocw_fit::Ascent,
+    climbing_at: Option<f64>,
     /// The server credits the hearts of this ride itself
     /// (`Welcome.hearts_credited`, spec 14 Phase 4, 4O Q19).
     hearts_credited: bool,
@@ -409,6 +415,8 @@ impl ClientCore {
             ride_restart: false,
             restarts: BTreeMap::new(),
             restarted: false,
+            climbing: ocw_fit::Ascent::new(),
+            climbing_at: None,
             hearts_credited: false,
             echo_rider: None,
             clock: ocw_sky::ClockPredictor::default(),
@@ -1008,6 +1016,10 @@ impl ClientCore {
                     self.restarts.insert(RiderId(w.rider_id), n);
                 }
                 self.restarted = false;
+                // A new ride on this server (a rejoin keeps its climbing).
+                if !w.resumed {
+                    self.reset_climbing();
+                }
                 self.hearts_credited = w.hearts_credited;
                 self.world_access = Some(ocw_protocol::access_from_wire(w.world_access));
                 self.god_access = Some(ocw_protocol::access_from_wire(w.god_access));
@@ -1465,6 +1477,7 @@ impl ClientCore {
                     // (autodrive's line, as after joining), a ghost to the
                     // others for the first seconds as the server keeps it.
                     self.restarted = true;
+                    self.reset_climbing();
                     self.lateral_target = None;
                     self.lean = None;
                     self.steer_sent = None;
@@ -2316,6 +2329,8 @@ impl ClientCore {
         // shake and the sound of a bump.
         self.road_bumps
             .observe(track, &self.prev_state, &self.predictor.state());
+        // The climbing next to the distance (spec 3.2).
+        self.observe_climbing();
         // The predicted contacts moved the others too (until the next
         // snapshot says where they are).
         for (id, r) in self.predictor.other_responses() {
@@ -2333,6 +2348,40 @@ impl ClientCore {
         for (_, o) in &mut self.others_now {
             o.distance += o.speed * ocw_core::SIM_DT;
         }
+    }
+
+    /// One step of the own ride's climbing (spec 3.2 *Climbing next to the
+    /// distance*): the altitude of the rider's place on the road (as the
+    /// ride recording takes it) after the distance ridden; a jump of the
+    /// distance (a teleport, leaving the road, a large correction) is no
+    /// climbing.
+    fn observe_climbing(&mut self) {
+        /// The most a step may move the rider (m): 50 m/s and a margin.
+        const MAX_STEP_M: f64 = 50.0 * ocw_core::SIM_DT + 5.0;
+        let s = self.predictor.state();
+        let alt = self
+            .track()
+            .sample(s.distance)
+            .offset_position(s.lateral_offset)[1];
+        match self.climbing_at.map(|d| s.distance - d) {
+            Some(ds) if (-MAX_STEP_M..=MAX_STEP_M).contains(&ds) => {
+                self.climbing.step(alt, ds.max(0.0));
+            }
+            _ => self.climbing.rebase(alt),
+        }
+        self.climbing_at = Some(s.distance);
+    }
+
+    /// Starts the climbing over (a new ride, a restart).
+    fn reset_climbing(&mut self) {
+        self.climbing.reset();
+        self.climbing_at = None;
+    }
+
+    /// The own ride's elevation gain so far (m; spec 3.2 *Climbing next to
+    /// the distance*): shown next to the distance ridden.
+    pub fn climbing_m(&self) -> f64 {
+        self.climbing.gain_m()
     }
 
     /// The other riders as the prediction's collision bodies (spec §14
@@ -4712,6 +4761,68 @@ mod tests {
             "{server:?}"
         );
         assert_eq!(h.server.session().restarts(own), 1);
+    }
+
+    /// Spec 3.2 *Climbing next to the distance*: the HUD's climbing is the
+    /// gain of the road ridden (the route's profile from the start to the
+    /// rider, with the same hysteresis), the FIT file's total ascent of
+    /// the same ride agrees with it, and a restart starts it over.
+    #[test]
+    fn the_climbing_follows_the_road_ridden_agrees_with_the_fit_and_restarts() {
+        let server = GameServer::new(
+            Route::test_hills(),
+            ServerConfig {
+                bots: 0,
+                start_m: 0.0,
+                voice: None,
+                ..Default::default()
+            },
+        );
+        let client = ClientCore::new(Route::test_hills(), "Tester", RiderProfile::default());
+        let mut h = Harness::with(server, client);
+        let mut rec = crate::recording::RideRecorder::new("Test Hills");
+        assert_eq!(h.client.climbing_m(), 0.0);
+        for _ in 0..240 {
+            h.ride(320.0, 1.0);
+            crate::recording::observe_client(&mut rec, &h.client, h.time_s, 1_762_862_400);
+        }
+        let ridden = h.client.state().distance;
+        assert!(ridden > 1000.0, "{ridden}");
+        // The road's own gain over the stretch ridden, metre by metre.
+        let route = Route::test_hills();
+        let mut want = ocw_fit::Ascent::new();
+        for i in 0..=(ridden as usize) {
+            want.push(route.sample(i as f64).position[1]);
+        }
+        let got = h.client.climbing_m();
+        assert!(want.gain_m() > 10.0, "a hilly stretch: {}", want.gain_m());
+        assert!(
+            (got - want.gain_m()).abs() < 1.5,
+            "HUD {got} m, road {} m",
+            want.gain_m()
+        );
+        // The FIT summary of the recording: the same climbing.
+        let fit = ocw_fit::Summary::of(rec.records()).ascent_m;
+        assert!((fit - got).abs() < 1.5, "FIT {fit} m, HUD {got} m");
+        // The view carries it to the HUD.
+        let mut view = ocw_render::RideView::new(Route::test_hills());
+        crate::view::fill(
+            &mut view,
+            &h.client,
+            h.time_s,
+            0.0,
+            0.0,
+            Default::default(),
+            false,
+        );
+        assert_eq!(view.climbing_m, Some(got));
+        // A restart: back to the start, the climbing starts over.
+        let msg = h.client.restart_message().unwrap();
+        h.send(&msg);
+        h.ride(320.0, 1.0);
+        assert!(h.notices.iter().any(|n| matches!(n, Notice::Restarted)));
+        assert!(h.client.state().distance < 100.0);
+        assert!(h.client.climbing_m() < 1.0, "{}", h.client.climbing_m());
     }
 
     /// Regression (the desktop test under load): a restart asked for right

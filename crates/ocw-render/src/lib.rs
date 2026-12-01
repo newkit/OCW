@@ -136,6 +136,9 @@ pub struct RideView {
     /// (`None` before the first snapshot) – the riders' grip schedule
     /// (spec 14 Phase 4 Q31).
     pub game_s: Option<f64>,
+    /// The own ride's elevation gain so far (m; spec 3.2 *Climbing next
+    /// to the distance*): shown next to the distance ridden, "↑ 1234 m".
+    pub climbing_m: Option<f64>,
     /// Device and trainer status for the HUD.
     pub status: String,
     /// The status in the compact HUD (a phone, spec 3.2 *Phone layout*):
@@ -356,6 +359,7 @@ impl RideView {
             echo: None,
             elapsed_s: 0.0,
             game_s: None,
+            climbing_m: None,
             status: String::new(),
             status_compact: None,
             terrain_base: None,

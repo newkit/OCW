@@ -15,8 +15,10 @@
 //! writes FIT courses for head units (the studio's route export, spec §14
 //! Phase 16).
 
+mod ascent;
 mod course;
 mod decode;
+pub use ascent::{ASCENT_HYSTERESIS_M, ASCENT_JUMP_GRADE, ASCENT_JUMP_SLACK_M, Ascent};
 pub use course::{Course, CoursePoint, encode_course};
 pub use decode::{DecodeError, decode};
 
@@ -225,6 +227,8 @@ pub struct Summary {
     pub max_heart_rate_bpm: Option<f64>,
     pub avg_cadence_rpm: Option<f64>,
     pub max_cadence_rpm: Option<f64>,
+    /// Elevation gain and loss, counted by [`Ascent`] (hysteresis, jumps
+    /// left out) – the same as the HUD's climbing next to the distance.
     pub ascent_m: f64,
     pub descent_m: f64,
     /// Mechanical work in kJ; at ~24 % efficiency this is also ≈ kcal.
@@ -251,15 +255,19 @@ impl Summary {
         let (avg_power_w, max_power_w) = stat(|r| r.power_w);
         let (avg_heart_rate_bpm, max_heart_rate_bpm) = stat(|r| r.heart_rate_bpm);
         let (avg_cadence_rpm, max_cadence_rpm) = stat(|r| r.cadence_rpm);
-        let (mut ascent_m, mut descent_m, mut work_j) = (0.0, 0.0, 0.0);
-        for w in records.windows(2) {
-            if let (Some(a), Some(b)) = (w[0].altitude_m, w[1].altitude_m) {
-                if b > a {
-                    ascent_m += b - a;
-                } else {
-                    descent_m += a - b;
-                }
+        // Climbing with the HUD's hysteresis ([`Ascent`]): the same total
+        // as the ride's "↑" next to the distance.
+        let mut climbing = Ascent::new();
+        let mut last_distance = first.distance_m;
+        for r in records {
+            if let Some(alt) = r.altitude_m {
+                climbing.step(alt, r.distance_m - last_distance);
+                last_distance = r.distance_m;
             }
+        }
+        let (ascent_m, descent_m) = (climbing.gain_m(), climbing.loss_m());
+        let mut work_j = 0.0;
+        for w in records.windows(2) {
             let dt = (w[1].elapsed_s - w[0].elapsed_s).max(0.0);
             work_j += w[1].power_w.unwrap_or(0.0) * dt;
         }
