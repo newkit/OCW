@@ -738,7 +738,7 @@ fn open_close(
 
 fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
     let font = |vh: f32| TextFont {
-        font_size: FontSize::Vh(vh),
+        font_size: FontSize::VMin(vh),
         ..default()
     };
     commands
@@ -1158,7 +1158,7 @@ fn draw_ui(
         *last = None;
     }
     let font = |vh: f32| TextFont {
-        font_size: FontSize::Vh(vh),
+        font_size: FontSize::VMin(vh),
         ..default()
     };
     if let Ok(mut t) = texts.p0().single_mut() {
@@ -2143,7 +2143,7 @@ fn spawn_picker(
     images: &mut Assets<Image>,
 ) {
     let font = |vh: f32| TextFont {
-        font_size: FontSize::Vh(vh),
+        font_size: FontSize::VMin(vh),
         ..default()
     };
     // At most this many rows around the focus (ten-foot sizes).
@@ -2487,7 +2487,7 @@ fn spawn_swatches(c: &mut ChildSpawnerCommands, s: &SwatchRowView, inner_w: f32)
     c.spawn((
         Text::new(s.label.clone()),
         TextFont {
-            font_size: FontSize::Vh(SWATCH_LABEL),
+            font_size: FontSize::VMin(SWATCH_LABEL),
             ..default()
         },
         TextColor(if s.focused {
@@ -2543,7 +2543,7 @@ fn spawn_swatches(c: &mut ChildSpawnerCommands, s: &SwatchRowView, inner_w: f32)
                         m.spawn((
                             Text::new("std"),
                             TextFont {
-                                font_size: FontSize::Vh(size * 0.3),
+                                font_size: FontSize::VMin(size * 0.3),
                                 ..default()
                             },
                             TextColor(if light {
@@ -2604,7 +2604,7 @@ fn spawn_tabs(c: &mut ChildSpawnerCommands, t: &DressTabsView) {
             children![(
                 Text::new(label),
                 TextFont {
-                    font_size: FontSize::Vh(if small { 1.9 } else { 2.2 }),
+                    font_size: FontSize::VMin(if small { 1.9 } else { 2.2 }),
                     ..default()
                 },
                 TextColor(if chosen { FOCUS } else { Color::WHITE }),
@@ -2660,7 +2660,7 @@ fn spawn_tiles(
     images: &[Option<Handle<Image>>],
 ) {
     let font = |vh: f32| TextFont {
-        font_size: FontSize::Vh(vh),
+        font_size: FontSize::VMin(vh),
         ..default()
     };
     let dim = Color::srgb(0.7, 0.72, 0.76);
@@ -2771,7 +2771,7 @@ fn spawn_tiles(
 
 fn spawn_dialog(commands: &mut Commands, root: Entity, d: &DialogView) {
     let font = |vh: f32| TextFont {
-        font_size: FontSize::Vh(vh),
+        font_size: FontSize::VMin(vh),
         ..default()
     };
     commands.entity(root).with_children(|c| {
