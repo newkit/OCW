@@ -131,6 +131,24 @@ retry_hours = 24
 # parallelism = 1
 # max_parallel = 4
 
+# The account page's *Download OCW* (spec 9.2 H6): the newest release with
+# its files per platform, read from the files site's releases/latest.json
+# (written by `deploy-server.sh publish-release`) and kept refresh_s
+# seconds. Without `latest` (or when it cannot be read) the page links the
+# latest release on `releases` instead.
+[downloads]
+# A local path (the deploy server: DATA_ROOT/www/files/releases/latest.json)
+# or an https:// URL. Default: none – only the fallback link.
+# latest = "/srv/ocw/www/files/releases/latest.json"
+# Seconds a reading is kept before it is read again (default 300).
+# refresh_s = 300
+# The release pages: …/tag/vX.Y.Z ("All files and release notes"),
+# …/latest without latest.json (an https:// URL).
+# releases = "https://github.com/newkit/OCW/releases"
+# "Play in the browser": the live browser app (an https:// URL).
+# Default: ride_app above.
+# play = "https://ride.example.org/"
+
 # Google: Google Cloud Console → APIs & Services → Credentials → Create
 # credentials → OAuth client ID → "Web application". Authorized redirect
 # URI: https://accounts.example.org/callback/google (exactly; the issuer

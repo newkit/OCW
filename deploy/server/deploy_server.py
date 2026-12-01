@@ -1500,6 +1500,14 @@ audience = "ocw"
 # (later the game domain's /ride/, 9.2 Q8).
 ride_app = {_toml_str(WEB_APP_PAGE)}
 
+# The account page's Download OCW (spec 9.2 H6): the newest release from the files
+# site's releases/latest.json on this machine (publish-release writes it), read again
+# every 5 minutes; without it the page links GitHub's latest release.
+[downloads]
+latest = {_toml_str(root + "/www/files/releases/latest.json")}
+refresh_s = 300
+play = {_toml_str(WEB_APP_PAGE)}
+
 [keys]
 dir = {_toml_str(root + "/accounts/keys/signing")}
 rotate_days = 30

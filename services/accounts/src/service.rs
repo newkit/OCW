@@ -225,6 +225,9 @@ pub struct AuthService {
     pub(crate) windows: crate::limits::Windows,
     /// Signs the forms' times (a random key per start).
     pub(crate) form_key: [u8; 32],
+    /// The account page's *Download OCW*: `releases/latest.json`, cached
+    /// (9.2 H6).
+    pub(crate) downloads: crate::downloads::Downloads,
 }
 
 /// The configured mail sender.
@@ -365,6 +368,7 @@ impl AuthService {
             mailer,
             windows: crate::limits::Windows::default(),
             form_key: crate::random_bytes::<32>(),
+            downloads: crate::downloads::Downloads::new(cfg.downloads.clone()),
             cfg,
         })
     }

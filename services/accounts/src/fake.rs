@@ -786,6 +786,15 @@ impl DevBackend {
         }
         cfg.clients = clients;
         cfg.rate_limit.per_minute = 600;
+        // The account page's *Download OCW* in development (9.2 H6): with
+        // OCW_AUTH_DEV_LATEST set, that releases/latest.json (a path).
+        if let Some(latest) = std::env::var("OCW_AUTH_DEV_LATEST")
+            .ok()
+            .filter(|p| !p.is_empty())
+        {
+            cfg.downloads.latest = Some(latest);
+            cfg.downloads.play = Some("https://newkit.github.io/OCW/".into());
+        }
         // E-mail accounts in development (9.2 H5): with
         // OCW_AUTH_DEV_MAIL_DIR set, the mails are files there (nothing is
         // sent; the screenshots read the links from them).
@@ -841,7 +850,13 @@ pub struct TestBrowser {
     referrer_policy: Mutex<Option<String>>,
     /// Every URL visited, in order.
     pub visited: Mutex<Vec<String>>,
+    /// The `User-Agent` sent (default: Firefox on Linux).
+    user_agent: Mutex<Option<String>>,
 }
+
+/// The `User-Agent` a [`TestBrowser`] sends unless told otherwise.
+pub const FIREFOX_LINUX: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
 
 /// How a request of [`TestBrowser`] comes about.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -933,6 +948,11 @@ impl TestBrowser {
             .insert(name.into(), (value.into(), strict));
     }
 
+    /// Another browser and system (`User-Agent`).
+    pub fn set_user_agent(&self, ua: &str) {
+        *self.user_agent.lock().unwrap_or_else(|e| e.into_inner()) = Some(ua.into());
+    }
+
     /// The browser's languages (`Accept-Language`).
     pub fn set_language(&self, accept: &str) {
         *self.language.lock().unwrap_or_else(|e| e.into_inner()) = Some(accept.into());
@@ -987,10 +1007,13 @@ impl TestBrowser {
         {
             b = b.header(header::ACCEPT_LANGUAGE, l);
         }
-        b = b.header(
-            header::USER_AGENT,
-            "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
-        );
+        let ua = self
+            .user_agent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| FIREFOX_LINUX.to_owned());
+        b = b.header(header::USER_AGENT, ua);
         b = b.header(
             "sec-fetch-site",
             match how {

@@ -554,20 +554,7 @@ impl AuthService {
     /// account's rider renamed (made when it has none yet) and the
     /// account's display name. `Err`: the words to show.
     pub fn web_rename(&self, account: &str, name: &str, lang: Lang) -> Result<String, String> {
-        let name = ocw_core::name::check(name).map_err(|e| {
-            let e = e.to_string();
-            let mut c = e.chars();
-            match lang {
-                Lang::De => format!("Dieser Name geht nicht: {e}."),
-                Lang::En => format!(
-                    "{}{}.",
-                    c.next()
-                        .map(|f| f.to_uppercase().collect::<String>())
-                        .unwrap_or_default(),
-                    c.as_str()
-                ),
-            }
-        })?;
+        let name = ocw_core::name::check(name).map_err(|e| name_words(&e.to_string(), lang))?;
         let key = ocw_core::name::key(&name);
         let now = self.now();
         let doc = match self.rider_store().rider(account) {
@@ -585,12 +572,7 @@ impl AuthService {
         match self.rider_store().put_rider(account, &key, &doc) {
             Ok(()) => {}
             Err(crate::riders::PutFail::NameTaken) => {
-                return Err(match lang {
-                    Lang::En => format!("{name} is taken by another rider: choose another name."),
-                    Lang::De => {
-                        format!("{name} hat schon ein anderer Fahrer: Wähle einen anderen Namen.")
-                    }
-                });
+                return Err(taken_words(&name, lang));
             }
             Err(crate::riders::PutFail::Io(e)) => {
                 tracing::warn!(error = %e, "rider storage");
@@ -648,6 +630,114 @@ impl AuthService {
         if let Err(e) = self.email.set_locale(account, lang.id()) {
             tracing::warn!(error = %e, "the mail language");
         }
+    }
+
+    /// *Save changes* on the Profile page (blocking; spec 9.2 H6, the
+    /// user's request of 2026-12-01: one button saving all changes): every
+    /// field is checked first – nothing is written while any is wrong –
+    /// then what changed is written, the name first (the only write that
+    /// can still be refused: taken meanwhile) and the language after it; if
+    /// the language cannot be written, the name goes back. `Ok`: the
+    /// fields that changed (`name`, `lang`; empty: nothing to save).
+    /// `Err`: each wrong field with the words to show.
+    pub fn web_save_profile(
+        &self,
+        account: &str,
+        current_name: &str,
+        form: ProfileForm<'_>,
+        page: Lang,
+    ) -> Result<Vec<&'static str>, Vec<(&'static str, String)>> {
+        let mut errors = Vec::new();
+        // The rider name: 4N's rules, unique among the riders.
+        let name = match form.name.map(ocw_core::name::check) {
+            None => None,
+            Some(Ok(n)) => Some(n),
+            Some(Err(e)) => {
+                errors.push(("name", name_words(&e.to_string(), page)));
+                None
+            }
+        };
+        let name = name.filter(|n| n != current_name);
+        if let Some(n) = &name {
+            match self.rider_store().name_holder(&ocw_core::name::key(n)) {
+                Ok(Some(holder)) if holder != account => {
+                    errors.push(("name", taken_words(n, page)));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "rider storage");
+                    errors.push(("form", storage_words(page)));
+                }
+            }
+        }
+        // The mails' language: English or German.
+        let shown = self.mail_lang(account).unwrap_or(page);
+        let lang = match form.lang {
+            None => None,
+            Some("en") => Some(Lang::En),
+            Some("de") => Some(Lang::De),
+            Some(_) => {
+                errors.push((
+                    "lang",
+                    match page {
+                        Lang::En => "Choose English or Deutsch.".into(),
+                        Lang::De => "Wähle English oder Deutsch.".into(),
+                    },
+                ));
+                None
+            }
+        };
+        let lang = lang.filter(|l| *l != shown);
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let mut changed = Vec::new();
+        if let Some(n) = &name {
+            self.web_rename(account, n, page)
+                .map_err(|e| vec![("name", e)])?;
+            changed.push("name");
+        }
+        if let Some(l) = lang {
+            if let Err(e) = self.email.set_locale(account, l.id()) {
+                tracing::warn!(error = %e, "the mail language");
+                if name.is_some() {
+                    // All or nothing: the name goes back.
+                    let _ = self.web_rename(account, current_name, page);
+                }
+                return Err(vec![("form", storage_words(page))]);
+            }
+            changed.push("lang");
+        }
+        Ok(changed)
+    }
+}
+
+/// The Profile form's fields as sent (`None`: not in the form).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProfileForm<'a> {
+    pub name: Option<&'a str>,
+    pub lang: Option<&'a str>,
+}
+
+/// A refused rider name in the page's language.
+fn name_words(e: &str, lang: Lang) -> String {
+    let mut c = e.chars();
+    match lang {
+        Lang::De => format!("Dieser Name geht nicht: {e}."),
+        Lang::En => format!(
+            "{}{}.",
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>())
+                .unwrap_or_default(),
+            c.as_str()
+        ),
+    }
+}
+
+fn taken_words(name: &str, lang: Lang) -> String {
+    match lang {
+        Lang::En => format!("{name} is taken by another rider: choose another name."),
+        Lang::De => format!("{name} hat schon ein anderer Fahrer: Wähle einen anderen Namen."),
     }
 }
 

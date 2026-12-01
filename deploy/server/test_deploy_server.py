@@ -1769,6 +1769,10 @@ class AccountsTests(Tmp):
         # (Q8) – with CORS for their origins only.
         # The account page's Workshop / Dressing room open the live page (9.2.1 P5).
         self.assertEqual(cfg["ride_app"], "https://newkit.github.io/OCW/")
+        # Download OCW (9.2 H6): the files site's latest.json on this machine.
+        self.assertEqual(cfg["downloads"]["latest"], "/srv/ocw/www/files/releases/latest.json")
+        self.assertEqual(cfg["downloads"]["play"], "https://newkit.github.io/OCW/")
+        self.assertEqual(cfg["downloads"]["refresh_s"], 300)
         clients = {c["id"]: c for c in cfg["clients"]}
         self.assertEqual(sorted(clients), ["ocw-account-web", "ocw-desktop", "ocw-kiosk", "ocw-web"])
         # The account page's own client (9.2 H6): only the issuer's callback.

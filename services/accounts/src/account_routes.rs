@@ -1,6 +1,10 @@
-//! The account page's HTTP side (spec 9.2 H6): `/account` and its forms,
-//! the website's sign-in (`/account/callback`, `/account/reauth`) and
-//! "Continue as …" (`/authorize/continue`).
+//! The account pages' HTTP side (spec 9.2 H6): the four pages (`/account`
+//! Overview, `/account/profile`, `/account/security`, `/account/data`) and
+//! their forms, the website's sign-in (`/account/callback`,
+//! `/account/reauth`) and "Continue as …" (`/authorize/continue`). After
+//! an action the browser goes back to the page of its form (the notice
+//! decides: [`Tab::of_notice`]); the old form paths (`/account/rider`,
+//! `/account/language`) still work and land on the Profile page.
 //!
 //! Every form is checked like the other pages' (`routes::csrf_ok`: the
 //! `SameSite=Strict` cookie against the field, our `Origin` /
@@ -18,7 +22,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use ocw_auth::Provider;
 
-use crate::account_page::{self, AccountView, Extras};
+use crate::account_page::{self, AccountView, DownloadView, Extras, Shell, Tab};
+use crate::downloads::Platform;
 use crate::routes::{
     blocking, callback_response, cookie, csrf_ok, form_cookie_name, form_csrf, html, internal,
     lang, no_store, with_csrf,
@@ -45,6 +50,10 @@ pub fn routes() -> Router<Arc<AuthService>> {
         .route("/account/password/change", post(change_password))
         .route("/account/email", post(change_email))
         .route("/account/language", post(language))
+        .route("/account/profile", get(profile_page).post(save_profile))
+        .route("/account/security", get(security_page))
+        .route("/account/data", get(data_page))
+        .route("/health/downloads", get(downloads_health))
         .route("/account/delete", get(delete_page).post(delete))
         .route("/authorize/continue", post(continue_as))
         .route("/create", get(create_page))
@@ -108,10 +117,26 @@ fn see_other(url: &str) -> Response {
     no_store(r)
 }
 
+/// The page an action's notice belongs to, with the notice
+/// (`None`: the overview).
 fn account_url(svc: &AuthService, notice: Option<&str>) -> String {
     match notice {
-        Some(m) => format!("{}/account?m={m}", svc.issuer()),
+        Some(m) => format!("{}{}?m={m}", svc.issuer(), Tab::of_notice(m).path()),
         None => format!("{}/account", svc.issuer()),
+    }
+}
+
+/// *Saved* on the Profile page with the fields that changed.
+fn saved_url(svc: &AuthService, changed: &[&str]) -> String {
+    if changed.is_empty() {
+        account_url(svc, Some("unchanged"))
+    } else {
+        format!(
+            "{}{}?m=saved&changed={}",
+            svc.issuer(),
+            Tab::Profile.path(),
+            changed.join(",")
+        )
     }
 }
 
@@ -201,15 +226,35 @@ fn extras(svc: &AuthService, account: &str) -> Extras {
     }
 }
 
-/// The page for this session, with a notice or errors.
+/// The bar and tabs of every account page.
+fn shell(svc: &AuthService, headers: &HeaderMap, csrf: &str, name: &str) -> Shell {
+    Shell {
+        lang: lang(headers),
+        base: svc.issuer().to_owned(),
+        home: account_page::home_of(svc.issuer()),
+        csrf: csrf.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+/// The Profile form as typed (shown again after an error).
+#[derive(Default)]
+struct Typed {
+    name: Option<String>,
+    lang: Option<String>,
+}
+
+/// A page (`tab`) for this session, with a notice or errors.
+#[allow(clippy::too_many_arguments)]
 fn render(
     svc: &AuthService,
     headers: &HeaderMap,
+    tab: Tab,
     s: &WebSession,
     a: crate::store::Account,
     notice: Option<String>,
     errors: Vec<(&'static str, String)>,
-    name_typed: Option<String>,
+    typed: Typed,
 ) -> Response {
     let l = lang(headers);
     let csrf = form_csrf(svc, headers);
@@ -218,10 +263,19 @@ fn render(
     } else {
         StatusCode::UNPROCESSABLE_ENTITY
     };
+    let download = (tab == Tab::Overview).then(|| DownloadView {
+        offer: svc
+            .downloads
+            .offer(svc.now(), svc.config().ride_app.as_deref()),
+        first: Platform::of_agent(
+            headers
+                .get(header::USER_AGENT)
+                .and_then(|v| v.to_str().ok()),
+        ),
+    });
     let v = AccountView {
-        lang: l,
-        base: svc.issuer().to_owned(),
-        csrf: csrf.clone(),
+        shell: shell(svc, headers, &csrf, &a.display_name),
+        tab,
         rows: svc.session_rows(s),
         hearts: svc.hearts(&a.id),
         google: svc.providers().contains(&Provider::Google),
@@ -230,35 +284,108 @@ fn render(
         account: a,
         notice,
         errors,
-        name_typed,
+        name_typed: typed.name,
+        lang_typed: typed.lang,
         extras: extras(svc, &s.account),
+        download,
     };
     with_csrf(svc, &csrf, html(status, account_page::account(&v)))
 }
 
-/// `GET /account`: the page, or the sign-in when signed out.
+/// The notice of `?m=…` (`saved` with `changed=…`).
+fn notice_of(l: Lang, q: Option<&str>) -> Option<String> {
+    let q = q?;
+    let get = |k: &str| {
+        form_urlencoded::parse(q.as_bytes())
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.into_owned())
+    };
+    match get("m")?.as_str() {
+        "saved" => Some(account_page::saved(l, &get("changed").unwrap_or_default())),
+        m => account_page::notice(l, m).map(str::to_owned),
+    }
+}
+
+/// `GET` of an account page: the page, or the sign-in when signed out.
+async fn show(svc: Arc<AuthService>, headers: HeaderMap, q: Option<String>, tab: Tab) -> Response {
+    blocking(move || {
+        let Some((s, a)) = session_of(&svc, &headers) else {
+            return start(&svc, WebPurpose::SignIn, None, None);
+        };
+        let notice = notice_of(lang(&headers), q.as_deref());
+        render(
+            &svc,
+            &headers,
+            tab,
+            &s,
+            a,
+            notice,
+            Vec::new(),
+            Typed::default(),
+        )
+    })
+    .await
+    .unwrap_or_else(internal)
+}
+
+/// `GET /account`: the overview.
 pub(crate) async fn account_page(
     State(svc): Svc,
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    let s2 = svc.clone();
+    show(svc, headers, q, Tab::Overview).await
+}
+
+/// `GET /account/profile`.
+async fn profile_page(State(svc): Svc, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
+    show(svc, headers, q, Tab::Profile).await
+}
+
+/// `GET /account/security`.
+async fn security_page(State(svc): Svc, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
+    show(svc, headers, q, Tab::Security).await
+}
+
+/// `GET /account/data`.
+async fn data_page(State(svc): Svc, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
+    show(svc, headers, q, Tab::Data).await
+}
+
+/// `GET /health/downloads`: whether *Download OCW* has the release (a
+/// line without a path or URL; signed out, for the deploy's check).
+async fn downloads_health(State(svc): Svc) -> Response {
     blocking(move || {
-        let svc = s2;
-        let Some((s, a)) = session_of(&svc, &headers) else {
-            return start(&svc, WebPurpose::SignIn, None, None);
-        };
-        let l = lang(&headers);
-        let notice = q.as_deref().and_then(|q| {
-            form_urlencoded::parse(q.as_bytes())
-                .find(|(k, _)| k == "m")
-                .and_then(|(_, v)| account_page::notice(l, &v))
-                .map(str::to_owned)
-        });
-        render(&svc, &headers, &s, a, notice, Vec::new(), None)
+        let mut r = (StatusCode::OK, svc.downloads.health(svc.now())).into_response();
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        r
     })
     .await
     .unwrap_or_else(internal)
+}
+
+/// `POST /account/profile`: *Save changes* – every plain setting at once
+/// (the rider name, the mails' language); nothing is saved while a field
+/// is wrong.
+async fn save_profile(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -> Response {
+    act(svc, headers, form, |svc, h, form, s, a| {
+        let fields = crate::web::ProfileForm {
+            name: get_field(form, "name"),
+            lang: get_field(form, "lang"),
+        };
+        match svc.web_save_profile(&s.account, &a.display_name, fields, lang(h)) {
+            Ok(changed) => see_other(&saved_url(svc, &changed)),
+            Err(errors) => {
+                let typed = Typed {
+                    name: fields.name.map(str::to_owned),
+                    lang: fields.lang.map(str::to_owned),
+                };
+                render(svc, h, Tab::Profile, &s, a, None, errors, typed)
+            }
+        }
+    })
+    .await
 }
 
 /// `GET /account/callback`: the end of the website's sign-in.
@@ -395,13 +522,14 @@ async fn end_row(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -
         if svc.end_row(&s.account, id) {
             see_other(&account_url(svc, Some("ended")))
         } else {
-            see_other(&account_url(svc, None))
+            see_other(&format!("{}{}", svc.issuer(), Tab::Security.path()))
         }
     })
     .await
 }
 
-/// `POST /account/rider`: the rider name.
+/// `POST /account/rider` (the former name form): the rider name alone,
+/// like *Save changes* on the Profile page.
 pub(crate) async fn rename(
     State(svc): Svc,
     headers: HeaderMap,
@@ -409,9 +537,19 @@ pub(crate) async fn rename(
 ) -> Response {
     act(svc, headers, form, |svc, h, form, s, a| {
         let name = get_field(form, "name").unwrap_or_default().to_owned();
-        match svc.web_rename(&s.account, &name, lang(h)) {
-            Ok(_) => see_other(&account_url(svc, Some("renamed"))),
-            Err(e) => render(svc, h, &s, a, None, vec![("name", e)], Some(name)),
+        let fields = crate::web::ProfileForm {
+            name: Some(&name),
+            lang: None,
+        };
+        match svc.web_save_profile(&s.account, &a.display_name, fields, lang(h)) {
+            Ok(changed) => see_other(&saved_url(svc, &changed)),
+            Err(errors) => {
+                let typed = Typed {
+                    name: Some(name.clone()),
+                    lang: None,
+                };
+                render(svc, h, Tab::Profile, &s, a, None, errors, typed)
+            }
         }
     })
     .await
@@ -423,7 +561,7 @@ async fn add_provider(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pair
             Some(p) if p != Provider::Password && svc.providers().contains(&p) => {
                 start(svc, WebPurpose::Link, Some(p), Some(&s.account))
             }
-            _ => see_other(&account_url(svc, None)),
+            _ => see_other(&format!("{}{}", svc.issuer(), Tab::Security.path())),
         }
     })
     .await
@@ -432,7 +570,7 @@ async fn add_provider(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pair
 async fn unlink(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -> Response {
     act(svc, headers, form, |svc, h, form, s, a| {
         let Some(p) = get_field(form, "provider").and_then(Provider::parse) else {
-            return see_other(&account_url(svc, None));
+            return see_other(&format!("{}{}", svc.issuer(), Tab::Security.path()));
         };
         match svc.unlink_account(&s.account, p) {
             Ok(()) => see_other(&account_url(svc, Some("unlinked"))),
@@ -441,6 +579,7 @@ async fn unlink(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) ->
                 render(
                     svc,
                     h,
+                    Tab::Security,
                     &s,
                     a,
                     None,
@@ -453,7 +592,7 @@ async fn unlink(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) ->
                         )
                         .to_owned(),
                     )],
-                    None,
+                    Typed::default(),
                 )
             }
         }
@@ -487,7 +626,16 @@ async fn add_email(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>)
                     .to_owned(),
                     _ => e.error_description.unwrap_or(e.error),
                 };
-                render(svc, h, &s, a, None, vec![("add", why)], None)
+                render(
+                    svc,
+                    h,
+                    Tab::Security,
+                    &s,
+                    a,
+                    None,
+                    vec![("add", why)],
+                    Typed::default(),
+                )
             }
         }
     })
@@ -512,7 +660,7 @@ async fn change_password(State(svc): Svc, headers: HeaderMap, Form(form): Form<P
                     "account" | "storage" => t(l, "Something went wrong. Try again later.", "Etwas ist schiefgegangen. Versuche es später noch einmal.").to_owned(),
                     other => other.to_owned(),
                 };
-                render(svc, h, &s, a, None, vec![("password", why)], None)
+                render(svc, h, Tab::Security, &s, a, None, vec![("password", why)], Typed::default())
             }
         }
     })
@@ -537,13 +685,15 @@ async fn change_email(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pair
                     ),
                     _ => t(l, "Something went wrong. Try again later.", "Etwas ist schiefgegangen. Versuche es später noch einmal."),
                 };
-                render(svc, h, &s, a, None, vec![("email", why.to_owned())], None)
+                render(svc, h, Tab::Security, &s, a, None, vec![("email", why.to_owned())], Typed::default())
             }
         }
     })
     .await
 }
 
+/// `POST /account/language` (the former language form): lands on the
+/// Profile page.
 async fn language(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -> Response {
     act(svc, headers, form, |svc, _, form, s, _| {
         if let Some(l) = get_field(form, "lang").filter(|l| ["en", "de"].contains(l)) {
@@ -603,9 +753,7 @@ fn delete_form(
                 StatusCode::OK
             },
             account_page::delete(
-                lang(headers),
-                svc.issuer(),
-                &csrf,
+                &shell(svc, headers, &csrf, &a.display_name),
                 recent,
                 has_password,
                 error,
