@@ -252,9 +252,11 @@ impl std::fmt::Debug for Ownership {
     }
 }
 
-/// The profile riders fall back to without a bike of their own (the
-/// accounts' starter bike, 4O).
-pub const STARTER_PROFILE: ocw_core::ProfileId = ocw_core::ProfileId::Road;
+/// The profile riders fall back to without a bike of their own: a new
+/// account's starter bike, the folding bike (4O; the user, 2026-12-01).
+/// An account that owns no bike of the profile asked for keeps a bike it
+/// owns (an account started before 2026-12-01 has the road starter).
+pub const STARTER_PROFILE: ocw_core::ProfileId = ocw_core::NEW_RIDER_BIKE;
 
 /// `parts` and `bike` as they count with ownership checked: only owned
 /// parts, base parts (free) and nothing unknown; a profile the rider has
@@ -268,6 +270,11 @@ pub fn owned_build(
     let table = ocw_sim::PartTable::shipped();
     let bike = match owned {
         Some(o) if o.profiles.contains(bike.id()) => bike,
+        Some(o) if !o.profiles.contains(STARTER_PROFILE.id()) => o
+            .profiles
+            .iter()
+            .find_map(|p| ocw_core::ProfileId::parse(p))
+            .unwrap_or(STARTER_PROFILE),
         _ => STARTER_PROFILE,
     };
     let parts = parts
@@ -7120,9 +7127,12 @@ mod auth_tests {
             };
         s.handle(signed, &change("road"));
         expect(&s, signed, ocw_core::ProfileId::Road, &[OWNED]);
+        // An anonymous rider rides the plain default bike: a new rider's
+        // folding bike (the user, 2026-12-01), base parts only.
         s.handle(anon, &change("road"));
-        expect(&s, anon, ocw_core::ProfileId::Road, &[]);
-        // A time-trial bike the garage does not have: the starter's road.
+        expect(&s, anon, ocw_core::ProfileId::Folding, &[]);
+        // A time-trial bike the garage does not have: a bike it owns (an
+        // account started before 2026-12-01 has the road starter).
         s.handle(signed, &change("tt"));
         expect(&s, signed, ocw_core::ProfileId::Road, &[OWNED]);
         // The tyres bought meanwhile: the garage arrives, the bike asked

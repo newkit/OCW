@@ -2,7 +2,9 @@
 //! riding, measured by the server from the power it accepted.
 //!
 //! Decided rates (4L Q3): **1 ♥ per 10 kJ** of mechanical work and **1 ♥
-//! per 20 m** of climbing, no daily cap, 500 ♥ at the start. Never earned
+//! per 20 m** of climbing, no daily cap, 1,000 ♥ at the start (the user,
+//! 2026-12-01: "give him 1000 hearts as a start"; before: 500 ♥ locally,
+//! 5,000 ♥ for an account). Never earned
 //! with virtual power, in god mode, while down after a crash, by bots, in
 //! the kiosk / show mode or in captures; the server ([`HeartsMeter`]) and
 //! the client's wallet leave those out.
@@ -11,8 +13,10 @@
 pub const WORK_J_PER_HEART: f64 = 10_000.0;
 /// Climbing that earns one heart (m).
 pub const CLIMB_M_PER_HEART: f64 = 20.0;
-/// Hearts every rider starts with.
-pub const START_HEARTS: u32 = 500;
+/// Hearts every new rider starts with: a new account (the backend's
+/// `start` ledger entry, `ocw_account_api::START_HEARTS`) and a new local
+/// rider's wallet alike (the user, 2026-12-01).
+pub const START_HEARTS: u32 = 1_000;
 
 /// Hearts for `work_j` joules of work and `climb_m` metres of climbing:
 /// whole hearts of each, added (rounded down: a part heart waits for more).

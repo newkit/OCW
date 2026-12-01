@@ -222,7 +222,7 @@ impl WebSession {
         let client = ClientCore::new(
             config.route.clone(),
             config.name.clone(),
-            RiderProfile::default(),
+            RiderProfile::new_rider(),
         )
         .with_look(RiderLook::anonymous());
         Self::start(config.route.clone().into(), client, &config, transport)
@@ -929,6 +929,15 @@ pub(crate) mod tests {
         let me = riders.iter().find(|r| r.is_local).unwrap();
         assert_eq!(me.look, Some(RiderLook::anonymous()));
         assert!(s.stats_text().starts_with("local"));
+    }
+
+    /// The browser's signed-out rider is a new rider: the folding bike
+    /// (the user, 2026-12-01), with the plain anonymous look.
+    #[test]
+    fn the_signed_out_rider_rides_the_folding_bike() {
+        let s = WebSession::new(SessionConfig::default(), None);
+        assert_eq!(s.client.profile().bike, ocw_core::ProfileId::Folding);
+        assert_eq!(s.client.profile(), RiderProfile::new_rider());
     }
 
     #[test]

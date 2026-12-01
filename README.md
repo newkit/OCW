@@ -1482,8 +1482,8 @@ paged (*Previous* / *Next*, or ← / → on a list row).
 the running ride (spec §14 Phase 4, W1 – W4): the ride goes on in autodrive
 underneath and shows in a small live ride window (top right; `workshop.ride_window off`
 hides it). Your bike stands on the repair stand in front, your other bikes hang
-on the wall – every rider starts with six starter bikes, one per physics
-profile, and **500 ♥**. Hearts are earned only by riding: **1 ♥ per 10 kJ** of
+on the wall – every new rider starts with seven starter bikes, one per
+physics profile, on the **folding bike** (it hangs first), and **1,000 ♥**. Hearts are earned only by riding: **1 ♥ per 10 kJ** of
 work and **1 ♥ per 20 m** climbed, credited by the local server from the power
 it accepted – never for virtual power (the virtual trainer, keyboard power,
 `sim.power`), in god mode, while down after a crash, for bots, in captures or
@@ -3892,10 +3892,14 @@ With PostgreSQL the backend keeps each account's **workshop and hearts**
 credit and debit with its reason – start, ride, purchase, sale … – and a
 reference), the bikes, parts and kit, purchases and sales at the parts
 catalogue's prices (`assets/parts.toml`), and the hearts of rides. Every new
-account starts fresh with **5,000 ♥** and nothing bought: a free starter bike
-with its base parts, the base kit (Q21 (a); local test wallets are not
-imported). A frameset bought is a complete bike with base parts in every slot
-(Q18 (a)), so 5,000 ♥ buys an entry or mid-tier bike and kit. The balance
+account starts fresh with **1,000 ♥** and nothing bought: a free starter bike –
+the **folding bike** – with its base parts, the base kit (Q21 (a); local test
+wallets are not imported, also when the first sign-in adopts a local rider).
+Accounts made before 2026-12-01 keep their bikes; those with fewer than
+1,000 ♥ were topped up to 1,000 ♥ once (migration `0009_start_hearts.sql`). A
+frameset bought is a complete bike with base parts in every slot (Q18 (a));
+the cheapest costs 1,390 ♥, so a new rider buys kit and the folding bike's
+computer first. The balance
 never goes below zero (checked in the transaction and by the database).
 
 **The configuration** (in `config/accounts.toml`, git-ignored):
@@ -3956,7 +3960,7 @@ memory store.
 **In the desktop app:** signed in (*Settings → Account*, with
 `--account-server URL` or `OCW_ACCOUNT_SERVER`), the workshop is the
 account's: its balance, bikes, parts and kit; the balance line reads
-"5,000 ♥ · account". Buying, selling, fitting, selecting and painting are sent
+"1,000 ♥ · account" for a new account. Buying, selling, fitting, selecting and painting are sent
 to the backend and answered a moment later – the app never waits for it
 (the line reads "saving …" meanwhile; the answer is printed in the console).
 Opening the workshop fetches the account's balance and garage again.

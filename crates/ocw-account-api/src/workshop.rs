@@ -113,10 +113,12 @@ fn first_item() -> u32 {
 /// The id of the free starter bike every account gets.
 pub const STARTER_BIKE: &str = "starter";
 
-/// The profile of the starter bike. Q16 decided an old, rusty city bike;
-/// until it has a model and a physics profile of its own, the starter is
-/// the plain road bike with its base parts.
-pub const STARTER_PROFILE: &str = "road";
+/// The profile of a new account's starter bike: the folding bike (the
+/// user, 2026-12-01: "make the default bike for a new rider the foldable
+/// bike"; `ocw_core::NEW_RIDER_BIKE`). Q16's old, rusty city bike has no
+/// model; before 2026-12-01 the starter was the plain road bike, and
+/// accounts made then keep theirs.
+pub const STARTER_PROFILE: &str = "folding";
 
 impl Garage {
     /// A new account's garage (Q16–Q18, Q21 (a)): nothing bought – the free
@@ -128,7 +130,10 @@ impl Garage {
             bikes: vec![Bike {
                 id: STARTER_BIKE.into(),
                 profile: STARTER_PROFILE.into(),
-                paint: None,
+                // The folding bike's own sky blue, as the local wall's.
+                paint: ocw_core::ProfileId::parse(STARTER_PROFILE)
+                    .and_then(|p| p.default_paint())
+                    .map(|c| c.to_string()),
                 parts: BTreeMap::new(),
                 starter: true,
                 condition: BTreeMap::new(),
@@ -190,7 +195,7 @@ impl Garage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Reason {
-    /// The 5,000 ♥ of a new account.
+    /// The start hearts of a new account ([`crate::START_HEARTS`]).
     Start,
     Ride,
     Workout,
@@ -395,6 +400,20 @@ mod tests {
         assert!(g.bikes[0].starter && g.bikes[0].parts.is_empty());
         assert!(g.items.is_empty() && g.kit.is_empty());
         assert_eq!(g.active, STARTER_BIKE);
+    }
+
+    /// A new account starts on the folding bike in its sky blue (the user,
+    /// 2026-12-01), the same bike a new local rider gets.
+    #[test]
+    fn a_new_account_starts_on_the_folding_bike() {
+        let g = Garage::starter("Ada Rider");
+        assert_eq!(STARTER_PROFILE, ocw_core::NEW_RIDER_BIKE.id());
+        assert_eq!(g.bikes[0].profile, "folding");
+        assert_eq!(
+            g.bikes[0].paint.as_deref(),
+            Some(ocw_core::bike::FOLDING_SKY_BLUE.to_string().as_str())
+        );
+        assert_eq!(crate::START_HEARTS, 1_000);
     }
 
     #[test]
