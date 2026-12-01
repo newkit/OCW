@@ -136,11 +136,16 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::Controls | P::Trainer | P::Display | P::Audio | P::Account => Walk,
         // The Settings tabs (Q / E, LB / RB) and the desktop's workshop
         // scene (its rider corner opens the Workshop page).
-        P::Workshop | P::Riders => Tabs("the Settings tabs or the workshop scene"),
-        P::Rider(_) | P::Bike(_) if desktop => Tabs("the Settings tabs or the workshop scene"),
-        P::Rider(_) | P::Bike(_) => Data("a rider profile (the desktop's riders)"),
+        P::Workshop => Tabs("the Settings tabs or the workshop scene"),
+        P::Riders | P::Rider(_) | P::Bike(_) if desktop => {
+            Tabs("the Settings tabs or the workshop scene")
+        }
+        // The browser's anonymous rider has no profiles (`riders.*`).
+        P::Riders | P::Rider(_) => Absent("no rider profiles in the browser"),
+        P::Bike(_) => Data("a rider profile (the desktop's riders)"),
         P::Strava if desktop => Walk,
-        P::Strava => Tabs("the Settings tabs (Navi has no Strava row here)"),
+        // Strava's account and API upload need the desktop app (2.8.1).
+        P::Strava => Absent("Strava's account needs the desktop app"),
         P::Character
         | P::CharacterBody
         | P::CharacterFace

@@ -138,6 +138,32 @@ pub fn cells(glue: Glue) -> Vec<(Action, Via)> {
     out
 }
 
+/// The pad rows of a table's source (its `rows!` list) that are
+/// `#[ignore]`d: a bound pad button must work exactly like the key
+/// (spec 3.2.5), so an ignored pad row hides an action system that reads
+/// only the key (11.4.3 T2 found five; `ocw_ui::bindings::ActionInput`).
+pub fn ignored_pad_rows(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut ignored = false;
+    for line in source.lines().map(str::trim) {
+        if line.starts_with("#[ignore") {
+            ignored = true;
+            continue;
+        }
+        if line.starts_with("#[") || line.starts_with("//") {
+            continue;
+        }
+        if ignored
+            && let Some((name, _)) = line.split_once(": ")
+            && name.ends_with("_by_pad")
+        {
+            out.push(format!("{name} is ignored"));
+        }
+        ignored = false;
+    }
+    out
+}
+
 /// The cells `rows` lacks and the rows that are no cell (an action the
 /// app does not offer, a touch row without a control), as lines; empty
 /// when the table is complete.
