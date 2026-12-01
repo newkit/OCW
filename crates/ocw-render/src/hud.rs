@@ -88,6 +88,11 @@ pub struct RideKeys {
     pub plain: String,
     /// Under the junction fan.
     pub junction: String,
+    /// The pad's camera line (spec 3.2.6 C4) …
+    pub pad: String,
+    /// … shown instead of the keys while a pad is the active device (and
+    /// for 5 s after the first pad use in a ride; `ocw_ui::controls`).
+    pub pad_active: bool,
 }
 
 /// The route ride's keys by default.
@@ -98,6 +103,9 @@ pub const FREE_KEYS: &str = "up: faster, down: stop, left/right: steer, Del/Q Pg
 pub const PLAIN_KEYS: &str = "up: faster, down: stop, left/right: steer, A: autodrive, W: wild";
 /// The junction fan's key hint by default.
 pub const JUNCTION_KEYS: &str = "Del/Q  < exit >  PgDn/E";
+/// The pad's camera hint by default (spec 3.2.6 C4; as
+/// `ocw_client::bindings::PAD_CAMERA_HINT`).
+pub const PAD_KEYS: &str = "R-stick: camera, R3: reset, LB + R-stick: zoom";
 
 impl Default for RideKeys {
     fn default() -> Self {
@@ -106,6 +114,8 @@ impl Default for RideKeys {
             free: FREE_KEYS.into(),
             plain: PLAIN_KEYS.into(),
             junction: JUNCTION_KEYS.into(),
+            pad: PAD_KEYS.into(),
+            pad_active: false,
         }
     }
 }
@@ -1598,7 +1608,11 @@ fn update_hud(
             lines = format!("{conditions}\n{lines}");
         }
     }
-    if !touching {
+    if !touching && rk.pad_active {
+        // A pad is the active device: its camera line (spec 3.2.6 C4).
+        lines.push('\n');
+        lines.push_str(&rk.pad);
+    } else if !touching {
         lines.push('\n');
         lines.push_str(&format!("{keys} | {}", app_keys.0));
     }

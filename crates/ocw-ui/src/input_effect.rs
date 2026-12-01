@@ -49,6 +49,9 @@ pub enum PadPress {
     StickX(f32),
     /// The fixed left trigger, pulled (stop).
     LeftTrigger,
+    /// The button held this many frames (Select held 1 s: mute voices,
+    /// spec 3.2.6 Q3).
+    Hold(GamepadButton, usize),
 }
 
 /// The pad input of each action's row. Exhaustive: a new action does not
@@ -56,6 +59,10 @@ pub enum PadPress {
 pub fn pad_press(a: Action) -> PadPress {
     let bound = |name: &str| match crate::bindings::pad_button(name) {
         Some(b) => PadPress::Button(b),
+        // Select held for 1 s (55 frames of 20 ms).
+        None if name == ocw_client::bindings::HOLD_SELECT => {
+            PadPress::Hold(GamepadButton::Select, 55)
+        }
         None => PadPress::Bound(GamepadButton::LeftTrigger),
     };
     match a {
@@ -96,6 +103,8 @@ pub enum TouchControl {
     /// A tap on the junction fan's left / right arrow.
     FanLeft,
     FanRight,
+    /// Two fingers tapped twice (the camera's reset, spec 3.2.6 Q4).
+    TwoFingerDoubleTap,
 }
 
 /// The touch control of each action, or why it has none (its way on a
@@ -113,7 +122,7 @@ pub fn touch_control(a: Action) -> Result<TouchControl, &'static str> {
             Err("no on-screen control: Settings → Controls (the menu button)")
         }
         Action::UTurn | Action::Rejoin => Err("no on-screen control: the menu's Ride page"),
-        Action::Camera => Err("two fingers move the camera; no reset control"),
+        Action::Camera => Ok(TouchControl::TwoFingerDoubleTap),
         Action::Photo | Action::Video => Err("the menu's Captures page"),
         Action::Fullscreen => Err("the desktop's window key; a phone is fullscreen"),
         Action::Restart => Err("the menu's Ride page"),
@@ -322,6 +331,134 @@ pub fn touch_at(c: TouchControl) -> Vec2 {
         TouchControl::RightHalf => Vec2::new(1100.0, 400.0),
         TouchControl::FanLeft => Vec2::new(fan.pivot.x - 60.0, fan.pivot.y - 2.0),
         TouchControl::FanRight => Vec2::new(fan.pivot.x + 60.0, fan.pivot.y - 2.0),
+        TouchControl::TwoFingerDoubleTap => Vec2::new(600.0, 400.0),
+    }
+}
+
+/// Two fingers tapped twice, 60 ms apart (the camera's reset).
+pub fn two_finger_double_tap(app: &mut App, at: Vec2) {
+    let b = at + Vec2::new(80.0, 0.0);
+    for ids in [(51, 52), (53, 54)] {
+        touch(app, ids.0, TouchPhase::Started, at);
+        touch(app, ids.1, TouchPhase::Started, b);
+        app.update();
+        touch(app, ids.0, TouchPhase::Ended, at);
+        touch(app, ids.1, TouchPhase::Ended, b);
+        app.update();
+    }
+}
+
+// ------------------------------------------- the camera (spec 3.2.6)
+
+/// The camera's moves that are no bindable action: orbit and zoom (the
+/// reset is [`Action::Camera`]). Each has a row by key, pad and touch in
+/// both apps' tables ([`camera_cells`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CameraMove {
+    /// Shift + →, the right stick, a two-finger drag.
+    Orbit,
+    /// +, LB + the right stick up, a pinch.
+    Zoom,
+}
+
+/// Every camera cell an app's table must have.
+pub fn camera_cells() -> Vec<(CameraMove, Via)> {
+    let mut out = Vec::new();
+    for m in [CameraMove::Orbit, CameraMove::Zoom] {
+        for v in [Via::Key, Via::Pad, Via::Touch] {
+            out.push((m, v));
+        }
+    }
+    out
+}
+
+/// The camera cells `rows` lacks, as lines.
+pub fn camera_missing(rows: &[(CameraMove, Via)]) -> Vec<String> {
+    camera_cells()
+        .into_iter()
+        .filter(|c| !rows.contains(c))
+        .map(|(m, v)| format!("no camera row for {m:?} by {v:?}"))
+        .collect()
+}
+
+/// Does `m` through `via` for `frames` frames: Shift + → / + held, the
+/// right stick right / LB + up held, two fingers dragged right / spread.
+pub fn press_camera(app: &mut App, m: CameraMove, via: Via, frames: usize) {
+    let frames = frames.max(2);
+    match via {
+        Via::Key => {
+            let keys: &[KeyCode] = match m {
+                CameraMove::Orbit => &[KeyCode::ShiftLeft, KeyCode::ArrowRight],
+                CameraMove::Zoom => &[KeyCode::Equal],
+            };
+            {
+                let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                for k in keys {
+                    input.press(*k);
+                }
+            }
+            for _ in 0..frames {
+                app.update();
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .clear();
+            }
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.release_all();
+            input.clear();
+            app.update();
+        }
+        Via::Pad => {
+            let set = |app: &mut App, on: bool| {
+                let v = if on { 1.0 } else { 0.0 };
+                with_pad(app, |p| match m {
+                    CameraMove::Orbit => {
+                        p.analog_mut().set(GamepadAxis::RightStickX, v);
+                    }
+                    CameraMove::Zoom => {
+                        p.analog_mut().set(GamepadAxis::RightStickY, v);
+                        if on {
+                            p.digital_mut().press(GamepadButton::LeftTrigger);
+                        } else {
+                            p.digital_mut().release(GamepadButton::LeftTrigger);
+                        }
+                    }
+                });
+            };
+            set(app, true);
+            for _ in 0..frames {
+                app.update();
+                with_pad(app, |p| p.digital_mut().clear());
+            }
+            set(app, false);
+            with_pad(app, |p| p.digital_mut().clear());
+            app.update();
+        }
+        Via::Touch => {
+            let (a0, b0) = (Vec2::new(500.0, 400.0), Vec2::new(700.0, 400.0));
+            touch(app, 61, TouchPhase::Started, a0);
+            touch(app, 62, TouchPhase::Started, b0);
+            app.update();
+            let (mut a, mut b) = (a0, b0);
+            for _ in 0..frames {
+                match m {
+                    CameraMove::Orbit => {
+                        a.x += 8.0;
+                        b.x += 8.0;
+                    }
+                    CameraMove::Zoom => {
+                        a.x -= 8.0;
+                        b.x += 8.0;
+                    }
+                }
+                touch(app, 61, TouchPhase::Moved, a);
+                touch(app, 62, TouchPhase::Moved, b);
+                app.update();
+            }
+            touch(app, 61, TouchPhase::Ended, a);
+            touch(app, 62, TouchPhase::Ended, b);
+            app.update();
+        }
     }
 }
 
@@ -339,9 +476,14 @@ pub fn press(app: &mut App, a: Action, via: Via, hold: usize) {
             }
             PadPress::StickX(x) => hold_stick_x(app, x, hold.max(1)),
             PadPress::LeftTrigger => pull_left_trigger(app),
+            PadPress::Hold(b, frames) => hold_button(app, b, frames),
         },
         Via::Touch => {
             let c = touch_control(a).unwrap_or_else(|why| panic!("{}: {why}", a.def().id));
+            if c == TouchControl::TwoFingerDoubleTap {
+                two_finger_double_tap(app, touch_at(c));
+                return;
+            }
             let frames = match c {
                 TouchControl::LeftHalf | TouchControl::RightHalf => hold.max(1),
                 _ => 1,
@@ -393,8 +535,9 @@ mod tests {
                 d.id
             );
         }
-        // Six touch controls: power, steering, the fan's arrows.
-        assert_eq!(desktop.iter().filter(|c| c.1 == Via::Touch).count(), 6);
+        // Seven touch controls: power, steering, the fan's arrows, the
+        // camera's reset (spec 3.2.6 Q4).
+        assert_eq!(desktop.iter().filter(|c| c.1 == Via::Touch).count(), 7);
         assert_eq!(missing(Glue::Desktop, &desktop), Vec::<String>::new());
         let mut short = desktop.clone();
         short.retain(|c| *c != (Action::ExitLeft, Via::Key));
@@ -418,6 +561,18 @@ mod tests {
             pad_press(Action::Restart),
             PadPress::Bound(GamepadButton::LeftTrigger)
         );
+        // Spec 3.2.6 Q3: R3 resets the camera, Select held 1 s mutes the
+        // voices.
+        assert_eq!(
+            pad_press(Action::Camera),
+            PadPress::Button(GamepadButton::RightThumb)
+        );
+        assert_eq!(
+            pad_press(Action::MuteVoices),
+            PadPress::Hold(GamepadButton::Select, 55)
+        );
+        assert_eq!(camera_cells().len(), 6);
+        assert_eq!(camera_missing(&camera_cells()), Vec::<String>::new());
         // The free button is no action's default.
         assert!(ACTIONS.iter().all(|d| d.pad != "LB"));
     }

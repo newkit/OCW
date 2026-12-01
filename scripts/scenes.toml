@@ -9340,3 +9340,124 @@ kit = "band"
 """
 at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "2.5=teleport 4", "62=god on"]
 shot = 72
+
+# --- Camera with the right stick (spec 3.2.6 C6) ------------------------------
+# `camera.stick X Y [SECONDS]` feeds the same path as a gamepad's right stick
+# (scenes cannot plug in a pad); `set controls.camera_return stay` keeps the
+# view for the still pictures, the video shows the spring back.
+
+[[scene]]
+name = "camera-stick-side"
+description = "Right-stick camera (spec 3.2.6): the stick held right for 0.5 s turned the chase camera about 90° to the rider's side (Return: stay); rider Lina Brookfield, gravel bike, stripes kit"
+args = ["--route", "hills", "--bots", "2", "--power", "240"]
+riders = """
+active = "Lina Brookfield"
+
+[[rider]]
+name = "Lina Brookfield"
+weight_kg = 58.0
+ftp_w = 210
+height_cm = 164.0
+bike = "gravel"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#263238"
+kit = "stripes"
+"""
+cmds = ["set controls.camera_return stay"]
+at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "3=camera.stick 1 0 0.5"]
+shot = 10
+
+[[scene]]
+name = "camera-stick-front"
+description = "Right-stick camera (spec 3.2.6): the stick held right for 1 s turned the chase camera round to the front of the rider (Return: stay); rider Oskar Fenwick, road bike, chevrons kit"
+args = ["--route", "hills", "--bots", "2", "--power", "280"]
+riders = """
+active = "Oskar Fenwick"
+
+[[rider]]
+name = "Oskar Fenwick"
+weight_kg = 86.0
+ftp_w = 290
+height_cm = 191.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#1E88E5"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+cmds = ["set controls.camera_return stay"]
+at = ["0.5=time pause", "0.5=time 2026-06-12 15:30", "3=camera.stick 1 0 1"]
+shot = 10
+
+[[scene]]
+name = "camera-stick-top"
+description = "Right-stick camera (spec 3.2.6): stick down tilted the chase camera up to look down on the rider, LB + stick down zoomed out (Return: stay); rider Ines Calloway, TT bike, sash kit"
+args = ["--route", "hills", "--bots", "3", "--power", "260"]
+riders = """
+active = "Ines Calloway"
+
+[[rider]]
+name = "Ines Calloway"
+weight_kg = 67.0
+ftp_w = 250
+height_cm = 172.0
+bike = "tt"
+frame_color = "#212121"
+jersey_color = "#E91E63"
+helmet_color = "#E91E63"
+kit = "sash"
+"""
+cmds = ["set controls.camera_return stay"]
+at = ["0.5=time pause", "0.5=time 2026-06-12 13:00", "3=camera.stick -0.4 -1 0.7", "4.5=camera.stick 0 -1 0.5 --zoom"]
+shot = 10
+
+[[scene]]
+name = "camera-stick-return"
+description = "Right-stick camera (spec 3.2.6): turned to the side, then let go - 1.5 s later it eased back behind the rider by itself (Return: spring, the default); rider Pavel Ashdown, mountain bike, dots kit"
+args = ["--route", "hills", "--bots", "2", "--power", "220"]
+riders = """
+active = "Pavel Ashdown"
+
+[[rider]]
+name = "Pavel Ashdown"
+weight_kg = 74.0
+ftp_w = 230
+height_cm = 178.0
+bike = "mtb"
+frame_color = "#FF6F00"
+jersey_color = "#43A047"
+helmet_color = "#FFEB3B"
+kit = "dots"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-12 17:30", "3=camera.stick 1 0 0.5"]
+shot = 10
+
+[[scene]]
+name = "menu-camera-page"
+description = "Settings -> Display -> Camera (spec 3.2.6 C4): Perspective, Right stick, Return, Stick speed, Invert Y"
+args = ["--route", "hills", "--bots", "2"]
+at = ["0.5=time pause", "0.5=time 2026-06-12 12:00", "2=menu open", "2.5=menu camera"]
+shot = 6
+
+[[scene]]
+name = "camera-stick-video"
+description = "Right-stick camera (spec 3.2.6 C6): a full circle around the rider with the stick held right, back the other way, let go - the spring back behind the rider 1.5 s later; rider Mara Quillon, folding bike, band kit"
+args = ["--route", "hills", "--bots", "3", "--power", "250"]
+riders = """
+active = "Mara Quillon"
+
+[[rider]]
+name = "Mara Quillon"
+weight_kg = 62.0
+ftp_w = 220
+height_cm = 168.0
+bike = "folding"
+frame_color = "#5E35B1"
+jersey_color = "#FF7043"
+helmet_color = "#26A69A"
+kit = "band"
+"""
+at = ["0.5=time 2026-06-12 10:30", "4=camera.stick 1 0 2.1", "6.6=camera.stick -1 0 0.6"]
+video = 9
+max_video_mb = 6

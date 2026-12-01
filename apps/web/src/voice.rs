@@ -136,16 +136,26 @@ fn default_backend() -> Box<dyn VoiceBackend> {
     unavailable(NO_SHIM)
 }
 
-/// `M` / `Shift+M` and the gamepad's Select / R3 (the browser's Gamepad
-/// API through Bevy's gilrs, B6) → the mute commands, as on the desktop.
-/// The keys and buttons are the bindings' (spec §3.2.1 M9).
+/// `M` / `Shift+M` and the gamepad's Select / Select held 1 s (spec
+/// 3.2.6 Q3; the browser's Gamepad API through Bevy's gilrs, B6) → the
+/// mute commands, as on the desktop. The keys and buttons are the
+/// bindings' (spec §3.2.1 M9).
 fn hotkeys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     pads: Query<&Gamepad>,
     bindings: Option<Res<ocw_ui::bindings::ActiveBindings>>,
+    time: Option<Res<Time>>,
+    mut hold: Local<ocw_ui::controls::SelectHold>,
     mut console: ResMut<ConsoleState>,
 ) {
-    for t in ocw_ui::bindings::voice_toggles(bindings.as_deref(), keys.as_deref(), pads.iter()) {
+    let dt = time.map_or(0.0, |t| t.delta_secs_f64());
+    for t in ocw_ui::bindings::voice_toggles(
+        bindings.as_deref(),
+        keys.as_deref(),
+        pads.iter(),
+        &mut hold,
+        dt,
+    ) {
         console.queue(t.command());
     }
 }

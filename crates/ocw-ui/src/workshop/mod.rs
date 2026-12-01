@@ -1727,7 +1727,10 @@ fn workshop_input(
     mut touches: MessageReader<TouchInput>,
     pads: Query<&Gamepad>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    context: Res<InputContext>,
+    (context, feel): (
+        Res<InputContext>,
+        Option<Res<ocw_render::camera::CameraFeel>>,
+    ),
     mut pointer: ResMut<WorkshopPointer>,
     models: Res<BikeModels>,
     riders: Option<Res<RiderProfiles>>,
@@ -1759,7 +1762,10 @@ fn workshop_input(
             if p.active() {
                 st.active = ActiveInput::Gamepad;
             }
-            acts.extend(input::gamepad(&p, &mut latch, dt));
+            // The shared stick feel (spec 3.2.6 C5): dead zone, curve,
+            // sensitivity, invert Y.
+            let f = feel.as_deref().map(|f| f.settings.feel).unwrap_or_default();
+            acts.extend(input::gamepad(&p, &mut latch, dt, &f));
         }
         st.latch = latch;
         for t in &touch_events {

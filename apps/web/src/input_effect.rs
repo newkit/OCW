@@ -356,18 +356,23 @@ fn row(a: Action, via: Via) {
             r.assert_view_follows_server();
         }
         Action::Camera => {
-            r.app
-                .world_mut()
-                .insert_resource(ocw_render::camera::CameraOrbit {
-                    yaw: 1.0,
-                    pitch: 0.4,
-                    distance: 12.0,
-                });
+            use ocw_render::camera::CameraOrbit;
+            r.app.world_mut().insert_resource(CameraOrbit {
+                yaw: 1.0,
+                pitch: 0.4,
+                distance: 12.0,
+            });
+            r.frames(2);
             r.press(a, via, 1);
-            assert_eq!(
-                *r.app.world().resource::<ocw_render::camera::CameraOrbit>(),
-                ocw_render::camera::CameraOrbit::default(),
-                "the camera reset"
+            // Eased home over 0.4 s (spec 3.2.6).
+            r.frames(25);
+            let o = *r.app.world().resource::<CameraOrbit>();
+            let home = CameraOrbit::default();
+            assert!(
+                ocw_client::camera_stick::short_way(o.yaw, home.yaw).abs() < 1e-3
+                    && (o.pitch - home.pitch).abs() < 1e-3
+                    && (o.distance - home.distance).abs() < 1e-2,
+                "the camera reset: {o:?}"
             );
         }
         Action::Photo => {
@@ -478,8 +483,8 @@ rows! {
     exit_right_by_pad: ExitRight, Pad;
     exit_right_by_touch: ExitRight, Touch;
     camera_by_key: Camera, Key;
-    #[ignore = "new bug: a pad button bound to Camera does nothing (ocw_render::camera::orbit_input reads only the key)"]
     camera_by_pad: Camera, Pad;
+    camera_by_touch: Camera, Touch;
     photo_by_key: Photo, Key;
     photo_by_pad: Photo, Pad;
     god_by_key: GodMode, Key;
@@ -495,6 +500,54 @@ rows! {
     map_by_pad: Map, Pad;
     map_zoom_by_key: MapZoom, Key;
     map_zoom_by_pad: MapZoom, Pad;
+}
+
+/// A camera row (spec 3.2.6): orbit or zoom by `via` through the app's
+/// real glue moves the chase orbit.
+fn camera_row(m: ie::CameraMove, via: Via) {
+    use ocw_render::camera::CameraOrbit;
+    let mut r = Rig::new(Fixture::Route);
+    let before = *r.app.world().resource::<CameraOrbit>();
+    ie::press_camera(&mut r.app, m, via, 10);
+    let after = *r.app.world().resource::<CameraOrbit>();
+    match m {
+        ie::CameraMove::Orbit => assert!(
+            ocw_client::camera_stick::short_way(before.yaw, after.yaw).abs() > 0.1,
+            "orbited by {via:?}: {before:?} → {after:?}"
+        ),
+        ie::CameraMove::Zoom => assert!(
+            after.distance < before.distance - 0.2,
+            "closer by {via:?}: {before:?} → {after:?}"
+        ),
+    }
+}
+
+/// The camera rows: `name: Move, Via;`.
+macro_rules! camera_rows {
+    ($($name:ident: $m:ident, $v:ident;)*) => {
+        const CAMERA_ROWS: &[(ie::CameraMove, Via)] = &[$((ie::CameraMove::$m, Via::$v)),*];
+        $(
+            #[test]
+            fn $name() {
+                camera_row(ie::CameraMove::$m, Via::$v);
+            }
+        )*
+    };
+}
+
+camera_rows! {
+    camera_orbit_by_key: Orbit, Key;
+    camera_orbit_by_pad: Orbit, Pad;
+    camera_orbit_by_touch: Orbit, Touch;
+    camera_zoom_by_key: Zoom, Key;
+    camera_zoom_by_pad: Zoom, Pad;
+    camera_zoom_by_touch: Zoom, Touch;
+}
+
+/// Every camera move has its rows (spec 3.2.6 C2).
+#[test]
+fn every_camera_move_has_a_row_on_every_device() {
+    assert_eq!(ie::camera_missing(CAMERA_ROWS), Vec::<String>::new());
 }
 
 /// Exhaustive by construction (spec 11.4.3 *Structural safeguards*).

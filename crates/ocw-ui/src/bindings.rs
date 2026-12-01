@@ -237,22 +237,39 @@ pub fn pad_just_pressed<'a>(
 }
 
 /// The voice hotkeys of this frame (spec §2.4): the mute toggles of the
-/// bound keys and buttons (defaults M / Shift+M, Select / R3).
+/// bound keys and buttons (defaults M / Shift+M, Select / Select held
+/// for 1 s – spec 3.2.6 Q3: R3 is the camera's reset now). While an
+/// action is on [`ocw_client::bindings::HOLD_SELECT`], a short Select
+/// press is decided on its release (`hold`, `dt`: the frame's seconds).
 pub fn voice_toggles<'a>(
     b: Option<&ActiveBindings>,
     keys: Option<&ButtonInput<KeyCode>>,
     pads: impl IntoIterator<Item = &'a Gamepad>,
+    hold: &mut crate::controls::SelectHold,
+    dt: f64,
 ) -> Vec<ocw_voice::hotkeys::Toggle> {
+    use ocw_client::bindings::HOLD_SELECT;
     use ocw_voice::hotkeys::Toggle;
+    let default = ActiveBindings::default();
+    let bound = b.unwrap_or(&default);
     let pads: Vec<&Gamepad> = pads.into_iter().collect();
+    let hold_bound = ACTIONS.iter().any(|d| bound.pad(d.action) == HOLD_SELECT);
+    let select = pads.iter().any(|p| p.pressed(GamepadButton::Select));
+    let chord = pads
+        .iter()
+        .any(|p| p.just_pressed(GamepadButton::North) || p.just_pressed(GamepadButton::West));
+    let press = hold.step(select, chord, dt);
     let mut out = Vec::new();
     for (a, t) in [
         (Action::MuteMic, Toggle::Mic),
         (Action::MuteVoices, Toggle::Speaker),
     ] {
-        if keys.is_some_and(|k| key_just_pressed(b, a, k))
-            || pad_just_pressed(b, a, pads.iter().copied())
-        {
+        let pad = match bound.pad(a) {
+            HOLD_SELECT => press.long,
+            "Select" if hold_bound => press.short,
+            _ => pad_just_pressed(b, a, pads.iter().copied()),
+        };
+        if keys.is_some_and(|k| key_just_pressed(b, a, k)) || pad {
             out.push(t);
         }
     }
@@ -273,9 +290,21 @@ impl Plugin for BindingsPlugin {
             .init_resource::<BindCapture>()
             .init_resource::<ocw_render::camera::CameraKey>()
             .init_resource::<ocw_render::hud::RideKeys>()
+            // The camera with the right stick (spec 3.2.6 C2).
+            .init_resource::<ocw_render::camera::CameraInput>()
+            .init_resource::<ocw_render::camera::CameraFeel>()
+            .init_resource::<crate::controls::PadHint>()
             .add_systems(PreUpdate, refresh)
-            .add_systems(Update, map_keys);
+            .add_systems(
+                Update,
+                (
+                    map_keys,
+                    crate::controls::camera_feel,
+                    crate::controls::camera_input,
+                ),
+            );
         register_commands(app);
+        crate::controls::register_camera_commands(app);
     }
 }
 
@@ -390,6 +419,8 @@ fn refresh(
             free: h.free,
             plain: h.plain,
             junction: h.junction,
+            pad: h.pad,
+            pad_active: hud.pad_active,
         };
         // The voice status panel's hint: the key that turns My voice on.
         if let Some(v) = voice.as_deref_mut() {
@@ -720,10 +751,12 @@ mod tests {
         }
         for p in ocw_client::bindings::PAD_CHOICES
             .iter()
-            .filter(|p| **p != "none")
+            .filter(|p| **p != "none" && **p != ocw_client::bindings::HOLD_SELECT)
         {
             assert!(pad_button(p).is_some(), "{p}");
         }
+        // Select held 1 s is read by `voice_toggles` (spec 3.2.6 Q3).
+        assert_eq!(pad_button(ocw_client::bindings::HOLD_SELECT), None);
         assert_eq!(key_name_of(KeyCode::Escape), None);
         assert_eq!(key_name_of(KeyCode::Backquote), None);
         assert_eq!(pad_name_of(GamepadButton::Start), None);
@@ -764,7 +797,7 @@ mod tests {
         // the camera key follows its binding.
         let out = run(&mut app, "bind camera V");
         assert!(
-            out.ends_with("Camera: V (V was taken: Video recording now has C)"),
+            out.ends_with("Camera reset: V (V was taken: Video recording now has C)"),
             "{out}"
         );
         app.update();
@@ -778,7 +811,7 @@ mod tests {
         // set makes a double binding: marked and listed.
         run(&mut app, "set keys.video V");
         app.update();
-        assert!(run(&mut app, "bind").contains("Conflict: V: Camera and Video recording"));
+        assert!(run(&mut app, "bind").contains("Conflict: V: Camera reset and Video recording"));
         assert!(run(&mut app, "bind camera Escape").contains("cannot be bound"));
         // Two keys.
         assert!(run(&mut app, "bind u_turn U,F6").contains("keys.u_turn = U,F6"));
@@ -801,8 +834,8 @@ mod tests {
         let h = Bindings::default().hud_lines();
         let d = ocw_render::hud::RideKeys::default();
         assert_eq!(
-            (h.route, h.free, h.plain, h.junction),
-            (d.route, d.free, d.plain, d.junction)
+            (h.route, h.free, h.plain, h.junction, h.pad),
+            (d.route, d.free, d.plain, d.junction, d.pad)
         );
         let mut app = app();
         run(&mut app, "bind exit_left F5");

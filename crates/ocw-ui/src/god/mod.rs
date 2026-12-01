@@ -381,10 +381,11 @@ fn gather_flight(
         Res<GodStatus>,
     ),
     (touches, windows, mut flight_touch): TouchParams,
-    time: Res<Time>,
+    (time, world_feel): (Res<Time>, Option<Res<ocw_render::camera::CameraFeel>>),
     mut frame: ResMut<FlightFrame>,
     mut trigger_rest: Local<TriggerRest>,
 ) {
+    let world_feel = world_feel.as_deref();
     let mut out = FlightFrame::default();
     if !status.active && !status.asking {
         frame.set_if_neq(out);
@@ -440,7 +441,13 @@ fn gather_flight(
         }
         _ => (0.0, 0.0),
     };
-    let mut look = input::look_delta(mouse, &pad_list, settings.invert_y, dt);
+    // The shared stick feel (spec 3.2.6 C5); invert Y from the flight
+    // settings (`god.invert`, the same `controls.invert_y`).
+    let feel = ocw_client::camera_stick::Feel {
+        invert_y: settings.invert_y,
+        sensitivity: world_feel.map_or(1.0, |f| f.settings.feel.sensitivity),
+    };
+    let mut look = input::look_delta_feel(mouse, &pad_list, &feel, dt);
     look.0 += by_touch.look.0;
     look.1 += by_touch.look.1;
     out.look = look;

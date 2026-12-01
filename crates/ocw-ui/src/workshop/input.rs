@@ -243,8 +243,16 @@ impl StickLatch {
     }
 }
 
-/// A gamepad's actions this frame.
-pub fn gamepad(p: &Pad, latch: &mut StickLatch, dt: f32) -> Vec<Act> {
+/// A gamepad's actions this frame. The right stick orbits with the
+/// shared feel of every right-stick camera (spec 3.2.6 C5: the radial
+/// 0.15 dead zone, the expo curve, `controls.camera_sensitivity`,
+/// `controls.invert_y`); its rate and limits stay the workshop's.
+pub fn gamepad(
+    p: &Pad,
+    latch: &mut StickLatch,
+    dt: f32,
+    feel: &ocw_client::camera_stick::Feel,
+) -> Vec<Act> {
     let mut out = Vec::new();
     for (on, a) in [
         (p.dpad_left, Act::Left),
@@ -264,8 +272,10 @@ pub fn gamepad(p: &Pad, latch: &mut StickLatch, dt: f32) -> Vec<Act> {
         }
     }
     out.extend(latch.update(p.left));
-    if p.right.length() > DEAD_ZONE {
-        out.push(Act::Orbit(p.right * STICK_ORBIT_RAD_S * dt, 0.0));
+    let shaped = ocw_client::camera_stick::shape(p.right.x, p.right.y);
+    if shaped != (0.0, 0.0) {
+        let (x, y) = feel.look(shaped);
+        out.push(Act::Orbit(Vec2::new(x, y) * STICK_ORBIT_RAD_S * dt, 0.0));
     }
     let zoom = p.rt - p.lt;
     if zoom.abs() > DEAD_ZONE {
@@ -600,7 +610,7 @@ mod tests {
     #[test]
     fn gamepad_maps_every_action() {
         let mut latch = StickLatch::default();
-        let mut g = |p: Pad| gamepad(&p, &mut latch, 0.1);
+        let mut g = |p: Pad| gamepad(&p, &mut latch, 0.1, &Default::default());
         assert_eq!(
             g(Pad {
                 south: true,
@@ -673,6 +683,41 @@ mod tests {
         });
         assert!(matches!(a[0], Act::Orbit(d, _) if d.x > 0.0));
         assert!(matches!(a[1], Act::Zoom(z) if z > 0.0));
+        // The shared feel (spec 3.2.6 C5): the radial dead zone (0.12 on
+        // each axis is 0.17 off the centre: it moves), the sensitivity
+        // scales the rate, invert Y turns the pitch round.
+        let orbit = |right: Vec2, f: ocw_client::camera_stick::Feel| {
+            gamepad(
+                &Pad {
+                    right,
+                    ..Default::default()
+                },
+                &mut StickLatch::default(),
+                0.1,
+                &f,
+            )
+            .into_iter()
+            .find_map(|a| match a {
+                Act::Orbit(d, _) => Some(d),
+                _ => None,
+            })
+        };
+        let plain = ocw_client::camera_stick::Feel::default();
+        assert_eq!(orbit(Vec2::new(0.14, 0.0), plain), None);
+        assert!(orbit(Vec2::new(0.12, 0.12), plain).is_some());
+        let full = orbit(Vec2::new(1.0, 0.0), plain).unwrap();
+        assert!((full.x - STICK_ORBIT_RAD_S * 0.1).abs() < 1e-5);
+        let double = ocw_client::camera_stick::Feel {
+            sensitivity: 2.0,
+            ..plain
+        };
+        assert!((orbit(Vec2::new(1.0, 0.0), double).unwrap().x - 2.0 * full.x).abs() < 1e-5);
+        let inv = ocw_client::camera_stick::Feel {
+            invert_y: true,
+            ..plain
+        };
+        assert!(orbit(Vec2::new(0.0, 1.0), plain).unwrap().y > 0.0);
+        assert!(orbit(Vec2::new(0.0, 1.0), inv).unwrap().y < 0.0);
         assert!(
             Pad {
                 lt: 0.5,

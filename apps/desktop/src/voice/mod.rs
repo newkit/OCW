@@ -93,15 +93,23 @@ pub fn pad_input(button: GamepadButton) -> Option<Input> {
 }
 
 /// The bound keys and buttons (spec §3.2.1 M9; defaults M / Shift+M,
-/// Select / R3) → the mute commands.
+/// Select / Select held 1 s, spec 3.2.6 Q3) → the mute commands.
 fn hotkeys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     pads: Query<&Gamepad>,
     bindings: Option<Res<ocw_ui::bindings::ActiveBindings>>,
+    time: Option<Res<Time>>,
+    mut hold: Local<ocw_ui::controls::SelectHold>,
     mut console: ResMut<ConsoleState>,
 ) {
-    let toggles =
-        ocw_ui::bindings::voice_toggles(bindings.as_deref(), keys.as_deref(), pads.iter());
+    let dt = time.map_or(0.0, |t| t.delta_secs_f64());
+    let toggles = ocw_ui::bindings::voice_toggles(
+        bindings.as_deref(),
+        keys.as_deref(),
+        pads.iter(),
+        &mut hold,
+        dt,
+    );
     for t in toggles {
         console.queue(t.command());
     }
