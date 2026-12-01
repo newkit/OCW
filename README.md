@@ -145,9 +145,19 @@ integration tests), `test-wasm`, `test-kiosk`, `test-screenshot` /
 and kiosk on one build machine, bot riders on the others; see
 [Multiplayer test](#multiplayer-test-across-machines)) and
 `test-multiplayer-local` (server and three bot riders on this machine over
-loopback, as in CI). The old names `smoke`,
+loopback, as in CI); `test-smoke` also runs `test-relaunch` (the app stays
+in the foreground across its restarts). The old names `smoke`,
 `screenshot`, `screenshot-wayland`, `video`, `video-wayland` and `wasm` still
 work for now but are deprecated.
+
+**Started from a terminal, the app stays in the foreground** (spec 3.2
+*Launch and restart*): the shell gets its prompt back when the app quits,
+Ctrl+C stops it, the exit code and the log are the app's – also after R
+(restart) and after the graphics adapter retry. On Linux and macOS a restart
+replaces the process (`exec`, same process id); on Windows the first process
+waits for the restarted one and exits with its code (the restarted app ends
+with it). On Windows a start from Explorer shows no console window; its log
+is in `%LOCALAPPDATA%\OCW\Logs\ocw-desktop.log`.
 
 **Ground, road, house and gear textures** (spec §4.6): `make materials`
 (`scripts/fetch-materials.sh`) downloads the material library once – 31 CC0

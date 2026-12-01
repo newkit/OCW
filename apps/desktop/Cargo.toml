@@ -91,6 +91,8 @@ keyring = { workspace = true, features = ["apple-native"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { workspace = true, features = ["windows-native"] }
+# The restarted app dies with the waiting parent (restart.rs).
+win32job.workspace = true
 
 [build-dependencies]
 # The logo icon and version info of the Windows .exe (spec §11.3).
@@ -110,5 +112,11 @@ voice = ["ocw-voice/livekit"]
 # default; `--vr-sim` works without it.
 vr = ["ocw-render/openxr", "dep:ocw-xr-openxr"]
 
-[lints]
-workspace = true
+# The workspace forbids unsafe code; here it is denied, and allowed only in
+# `winconsole`'s two kernel32 calls (the Windows console, spec 3.2 *Launch
+# and restart*), as in ocw-devices.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
