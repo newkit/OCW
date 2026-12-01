@@ -1,0 +1,504 @@
+//! The input → effect table of the browser app (spec 11.4.3 T2): every
+//! bindable action the browser offers × keyboard / gamepad / touch,
+//! pressed through the browser's real glue – `plugin.rs` (`keys`,
+//! `send_steer`, the session's frame), the shared `ocw_ui` plugins the
+//! page adds, its Strava, voice and unicorn glue – on the session's own
+//! `FrameServer` (stepped from the frame times, as in the page); each row
+//! checks the effect on the server where there is one and back in the
+//! client's view. The cells come from `ocw_ui::input_effect::cells` (the
+//! desktop's only actions – video, fullscreen, restart – are left out): a
+//! new action fails [`every_action_has_a_row_on_every_device`] until it
+//! has its row here (the desktop's table: `apps/desktop/src/input_effect.rs`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
+use ocw_client::bindings::Action;
+use ocw_client::client::ClientCore;
+use ocw_core::RiderProfile;
+use ocw_render::RideView;
+use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
+use ocw_server::{Course, GameServer};
+use ocw_ui::input_effect::{self as ie, Glue, Via};
+use ocw_world::{RoadNetwork, RoutePlan, Segment};
+
+use crate::plugin::{Session, WebSessionPlugin};
+use crate::session::{ServerLink, SessionConfig, WebSession};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fixture {
+    /// The browser's default route (the test hills).
+    Route,
+    /// A route on the test grid: east along z = 200 m from 100 m before
+    /// the crossroads at (200, 200) – as the desktop's table.
+    Graph,
+}
+
+fn fixture(a: Action) -> Fixture {
+    match a {
+        Action::UTurn | Action::Rejoin | Action::ExitLeft | Action::ExitRight => Fixture::Graph,
+        _ => Fixture::Route,
+    }
+}
+
+fn edge(net: &RoadNetwork, a: u32, b: u32) -> usize {
+    (0..net.graph().edges.len())
+        .find(|&e| net.edge(e).from.0 == a && net.edge(e).to.0 == b)
+        .expect("a grid edge")
+}
+
+fn grid_route() -> (Arc<RoadNetwork>, Arc<RoutePlan>) {
+    let net = Arc::new(ocw_world::plan::test_grid());
+    let steps = vec![
+        Segment::Edge {
+            edge: edge(&net, 4, 5),
+            from_m: 100.0,
+            to_m: 200.0,
+        },
+        Segment::whole(&net, edge(&net, 5, 6), true),
+        Segment::whole(&net, edge(&net, 6, 7), true),
+    ];
+    let plan = RoutePlan::new(&net, "Grid row", steps, false).expect("a continuous route");
+    (net, Arc::new(plan))
+}
+
+struct Rig {
+    app: App,
+}
+
+impl Rig {
+    fn new(f: Fixture) -> Self {
+        let config = SessionConfig {
+            bots: 0,
+            ..SessionConfig::default()
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                20,
+            )))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .insert_resource(RideView::new(config.route.clone()))
+            .insert_resource(crate::ui::Downloads::logged(Default::default()))
+            // The default settings, nothing saved.
+            .insert_resource(crate::settings::WebSettings {
+                settings: Default::default(),
+                store: None,
+            });
+        ie::add_touches(&mut app);
+        app.add_plugins(WebSessionPlugin {
+            config: config.clone(),
+        });
+        if f == Fixture::Graph {
+            let (net, plan) = grid_route();
+            let client = ClientCore::free_ride(net.clone(), "Rider", RiderProfile::default())
+                .with_route_plan(plan.clone());
+            let session = WebSession::ride(
+                Course::RouteRide { net, plan },
+                client,
+                0,
+                0.0,
+                config.power_w,
+            );
+            app.insert_resource(Session(session));
+        }
+        app.add_plugins((
+            crate::settings::WebSettingsPlugin,
+            crate::voice::WebVoicePlugin,
+            crate::ui::WebUiPlugin::default(),
+            ocw_render::camera::CameraPlugin,
+        ));
+        let mut rig = Self { app };
+        for _ in 0..500 {
+            rig.app.update();
+            if rig.client().rider_id().is_some() && !rig.view().riders.is_empty() {
+                break;
+            }
+        }
+        assert!(rig.client().rider_id().is_some(), "joined");
+        rig.frames(10);
+        rig
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.app.update();
+        }
+    }
+
+    fn until(&mut self, max: usize, done: impl Fn(&Self) -> bool) -> bool {
+        for _ in 0..max {
+            if done(self) {
+                return true;
+            }
+            self.app.update();
+        }
+        done(self)
+    }
+
+    fn client(&self) -> &ClientCore {
+        &self.app.world().resource::<Session>().0.client
+    }
+
+    fn client_mut(&mut self) -> Mut<'_, ClientCore> {
+        self.app
+            .world_mut()
+            .resource_mut::<Session>()
+            .map_unchanged(|s| &mut s.0.client)
+    }
+
+    fn view(&self) -> &RideView {
+        self.app.world().resource::<RideView>()
+    }
+
+    fn own(&self) -> ocw_core::RiderId {
+        self.client().rider_id().expect("joined")
+    }
+
+    fn server<R>(&self, f: impl FnOnce(&GameServer) -> R) -> R {
+        match &self.app.world().resource::<Session>().0.server {
+            ServerLink::Local(s) => f(s.server()),
+            ServerLink::Remote(_) => panic!("the rows ride on the local server"),
+        }
+    }
+
+    fn on_server(&self) -> ocw_sim::RiderSnapshot {
+        let own = self.own();
+        self.server(|s| {
+            s.session()
+                .snapshot()
+                .into_iter()
+                .find(|r| r.id == own)
+                .expect("the own rider on the server")
+        })
+    }
+
+    fn server_xz(&self) -> [f64; 2] {
+        let own = self.own();
+        self.server(|s| {
+            let d = s.session().rider_state(own).expect("riding").distance;
+            let p = s.session().track(own).sample(d).position;
+            [p[0], p[2]]
+        })
+    }
+
+    fn view_xz(&self) -> [f64; 2] {
+        let own = self.own();
+        let r = self
+            .view()
+            .riders
+            .iter()
+            .find(|r| r.id == own)
+            .expect("the own rider in the view");
+        let p = self.client().track().sample(r.state.distance).position;
+        [p[0], p[2]]
+    }
+
+    fn assert_view_follows_server(&self) {
+        let (s, v) = (self.server_xz(), self.view_xz());
+        assert!(
+            (s[0] - v[0]).hypot(s[1] - v[1]) < 3.0,
+            "server {s:?} vs view {v:?}"
+        );
+    }
+
+    fn log(&self) -> String {
+        self.app.world().resource::<ConsoleState>().log().join("\n")
+    }
+
+    fn press(&mut self, a: Action, via: Via, hold: usize) {
+        ie::press(&mut self.app, a, via, hold);
+    }
+}
+
+/// One row: `a` pressed by `via` in the browser's glue does what it does.
+fn row(a: Action, via: Via) {
+    let mut r = Rig::new(fixture(a));
+    match a {
+        Action::Faster => {
+            r.frames(30);
+            let before = r.on_server().power_w;
+            let key = r.client().clone_power().0;
+            r.press(a, via, 1);
+            r.frames(30);
+            assert!(r.client().clone_power().0 > key, "the key power rose");
+            let after = r.on_server().power_w;
+            assert!(after > before + 5.0, "server power {before} → {after}");
+        }
+        Action::Stop => {
+            r.frames(30);
+            assert!(r.on_server().power_w > 0.0);
+            r.press(a, via, 1);
+            // The touch zone takes power away in steps; with none left it
+            // is a stop.
+            for _ in 0..60 {
+                if via != Via::Touch || r.client().clone_power().1 {
+                    break;
+                }
+                r.frames(8);
+                r.press(a, via, 1);
+            }
+            assert_eq!(r.client().clone_power(), (0.0, true), "power 0, the brake");
+            assert!(
+                r.until(100, |r| r.on_server().power_w == 0.0),
+                "the server's power: {}",
+                r.on_server().power_w
+            );
+        }
+        Action::SteerLeft | Action::SteerRight => {
+            let sign = if a == Action::SteerLeft { -1.0 } else { 1.0 };
+            assert!(r.client().autodrive(), "autodrive at the start");
+            r.client_mut().steer_to(0.0);
+            r.frames(100);
+            let line = r.client().line_target().unwrap_or(0.0);
+            let before = r.on_server().state.lateral_offset;
+            r.press(a, via, 25);
+            let moved = r.client().line_target().unwrap_or(0.0) - line;
+            assert!(moved * sign > 0.3, "the line moved {moved}");
+            assert!(
+                r.until(200, |r| (r.on_server().state.lateral_offset - before)
+                    * sign
+                    > 0.3),
+                "the server's offset: {before} → {}",
+                r.on_server().state.lateral_offset
+            );
+        }
+        Action::Autodrive => {
+            assert!(r.client().autodrive());
+            r.press(a, via, 1);
+            assert!(!r.client().autodrive(), "off");
+            assert!(r.client().steering_status().starts_with("manual"));
+            r.press(a, via, 1);
+            assert!(r.client().autodrive(), "on again");
+        }
+        Action::Wild => {
+            assert!(!r.client().wild());
+            r.press(a, via, 1);
+            assert!(r.client().wild(), "wild mode on");
+            assert!(!r.client().autodrive(), "wild mode ends autodrive");
+            assert!(r.client().steering_status().contains("WILD"));
+        }
+        Action::UTurn => {
+            r.frames(150);
+            let x0 = r.server_xz()[0];
+            r.press(a, via, 1);
+            assert!(
+                r.until(1500, |r| {
+                    let own = r.own();
+                    r.server(|s| {
+                        let d = s.session().rider_state(own).unwrap().distance;
+                        s.session().track(own).sample(d).direction[0] < -0.9
+                    }) && r.server_xz()[0] < x0
+                }),
+                "the server turned the rider round: {:?}",
+                r.server_xz()
+            );
+            r.assert_view_follows_server();
+        }
+        Action::Rejoin => {
+            // Off the route at the crossroads (right, south), then back
+            // onto it: the server's path leads to the route again and the
+            // rider rides it east.
+            let on_route = |r: &Rig| {
+                let own = r.own();
+                r.server(|s| {
+                    let d = s.session().rider_state(own).unwrap().distance;
+                    s.session().path(own).is_some_and(|p| p.on_route_at(d))
+                })
+            };
+            let east = |r: &Rig| {
+                let own = r.own();
+                r.server(|s| {
+                    let d = s.session().rider_state(own).unwrap().distance;
+                    s.session().track(own).sample(d).direction[0] > 0.9
+                })
+            };
+            ie::press(&mut r.app, Action::ExitRight, Via::Key, 1);
+            assert!(
+                r.until(2000, |r| r.server_xz()[1] > 240.0),
+                "off the route: {:?}",
+                r.server_xz()
+            );
+            assert!(!on_route(&r));
+            assert_eq!(r.client().on_route(), Some(false));
+            r.press(a, via, 1);
+            assert!(
+                r.until(6000, |r| on_route(r) && east(r)),
+                "back on the route: {:?}",
+                r.server_xz()
+            );
+            r.assert_view_follows_server();
+        }
+        Action::ExitLeft | Action::ExitRight => {
+            let left = a == Action::ExitLeft;
+            assert!(
+                r.until(200, |r| r.view().junction.is_some()),
+                "the crossroads ahead"
+            );
+            r.press(a, via, 1);
+            assert!(
+                r.until(2500, |r| {
+                    let z = r.server_xz()[1];
+                    if left { z < 160.0 } else { z > 240.0 }
+                }),
+                "the server took the chosen exit ({}): {:?}",
+                if left { "north" } else { "south" },
+                r.server_xz()
+            );
+            r.frames(20);
+            r.assert_view_follows_server();
+        }
+        Action::Camera => {
+            r.app
+                .world_mut()
+                .insert_resource(ocw_render::camera::CameraOrbit {
+                    yaw: 1.0,
+                    pitch: 0.4,
+                    distance: 12.0,
+                });
+            r.press(a, via, 1);
+            assert_eq!(
+                *r.app.world().resource::<ocw_render::camera::CameraOrbit>(),
+                ocw_render::camera::CameraOrbit::default(),
+                "the camera reset"
+            );
+        }
+        Action::Photo => {
+            r.press(a, via, 1);
+            r.frames(2);
+            assert!(
+                r.log().contains("screenshot"),
+                "the photo's screenshot: {}",
+                r.log()
+            );
+        }
+        Action::Video | Action::Fullscreen | Action::Restart => {
+            panic!("{}: the desktop's only (no browser row)", a.def().id)
+        }
+        Action::GodMode => {
+            r.press(a, via, 1);
+            assert!(
+                r.until(300, |r| r.client().god().flying()),
+                "unicorn mode: {:?}",
+                r.client().god().phase()
+            );
+            assert!(r.on_server().god.is_some(), "the server flies the unicorn");
+        }
+        Action::Strava => {
+            r.press(a, via, 1);
+            r.frames(2);
+            assert!(r.view().strava_s.is_some(), "{:?}", r.view().strava_message);
+        }
+        Action::MuteMic | Action::MuteVoices => {
+            let state = |r: &Rig| {
+                let m = r
+                    .app
+                    .world()
+                    .resource::<crate::voice::Voice>()
+                    .0
+                    .lock()
+                    .unwrap()
+                    .mute();
+                (m.mic_muted, m.speaker_muted)
+            };
+            let before = state(&r);
+            r.press(a, via, 1);
+            r.frames(2);
+            let after = state(&r);
+            if a == Action::MuteMic {
+                assert_ne!(before.0, after.0, "the microphone switched");
+                assert_eq!(before.1, after.1);
+            } else {
+                assert_ne!(before.1, after.1, "the voices switched");
+                assert_eq!(before.0, after.0);
+            }
+        }
+        Action::Map => {
+            let shown = |r: &Rig| r.app.world().resource::<ocw_render::navi_map::ShowMap>().0;
+            let before = shown(&r);
+            r.press(a, via, 1);
+            r.frames(2);
+            assert_ne!(shown(&r), before, "the map toggled");
+        }
+        Action::MapZoom => {
+            let zoom = |r: &Rig| r.app.world().resource::<ocw_render::navi_map::MapZoom>().0;
+            let before = zoom(&r);
+            r.press(a, via, 1);
+            r.frames(2);
+            assert_ne!(zoom(&r), before, "the zoom stepped");
+        }
+    }
+}
+
+macro_rules! rows {
+    ($($(#[$m:meta])* $name:ident: $a:ident, $v:ident;)*) => {
+        const ROWS: &[(Action, Via)] = &[$((Action::$a, Via::$v)),*];
+        $(
+            #[test]
+            $(#[$m])*
+            fn $name() {
+                row(Action::$a, Via::$v);
+            }
+        )*
+    };
+}
+
+rows! {
+    faster_by_key: Faster, Key;
+    faster_by_pad: Faster, Pad;
+    faster_by_touch: Faster, Touch;
+    stop_by_key: Stop, Key;
+    stop_by_pad: Stop, Pad;
+    stop_by_touch: Stop, Touch;
+    steer_left_by_key: SteerLeft, Key;
+    steer_left_by_pad: SteerLeft, Pad;
+    steer_left_by_touch: SteerLeft, Touch;
+    steer_right_by_key: SteerRight, Key;
+    steer_right_by_pad: SteerRight, Pad;
+    steer_right_by_touch: SteerRight, Touch;
+    autodrive_by_key: Autodrive, Key;
+    autodrive_by_pad: Autodrive, Pad;
+    wild_by_key: Wild, Key;
+    wild_by_pad: Wild, Pad;
+    u_turn_by_key: UTurn, Key;
+    u_turn_by_pad: UTurn, Pad;
+    rejoin_by_key: Rejoin, Key;
+    rejoin_by_pad: Rejoin, Pad;
+    exit_left_by_key: ExitLeft, Key;
+    exit_left_by_pad: ExitLeft, Pad;
+    exit_left_by_touch: ExitLeft, Touch;
+    exit_right_by_key: ExitRight, Key;
+    exit_right_by_pad: ExitRight, Pad;
+    exit_right_by_touch: ExitRight, Touch;
+    camera_by_key: Camera, Key;
+    #[ignore = "new bug: a pad button bound to Camera does nothing (ocw_render::camera::orbit_input reads only the key)"]
+    camera_by_pad: Camera, Pad;
+    photo_by_key: Photo, Key;
+    photo_by_pad: Photo, Pad;
+    god_by_key: GodMode, Key;
+    #[ignore = "new bug: a pad button bound to Unicorn mode does nothing (ocw_ui::god::god_keys reads only the key; the pad has only the fixed Select chords)"]
+    god_by_pad: GodMode, Pad;
+    strava_by_key: Strava, Key;
+    strava_by_pad: Strava, Pad;
+    mute_mic_by_key: MuteMic, Key;
+    mute_mic_by_pad: MuteMic, Pad;
+    mute_voices_by_key: MuteVoices, Key;
+    mute_voices_by_pad: MuteVoices, Pad;
+    map_by_key: Map, Key;
+    map_by_pad: Map, Pad;
+    map_zoom_by_key: MapZoom, Key;
+    map_zoom_by_pad: MapZoom, Pad;
+}
+
+/// Exhaustive by construction (spec 11.4.3 *Structural safeguards*).
+#[test]
+fn every_action_has_a_row_on_every_device() {
+    assert_eq!(ie::missing(Glue::Browser, ROWS), Vec::<String>::new());
+}

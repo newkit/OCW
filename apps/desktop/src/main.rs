@@ -24,6 +24,8 @@ mod ghost;
 mod god;
 mod icon;
 mod input;
+#[cfg(test)]
+mod input_effect;
 mod known_devices;
 mod logfile;
 mod menu;
@@ -43,6 +45,8 @@ mod timemachine;
 mod video;
 mod voice;
 mod vr;
+#[cfg(test)]
+mod walk_tests;
 mod weather;
 mod workout;
 mod workshop;

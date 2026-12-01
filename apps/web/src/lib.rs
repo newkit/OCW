@@ -74,6 +74,8 @@ pub mod fitstore;
 pub mod god;
 pub mod gpu_memory;
 pub mod heap;
+#[cfg(test)]
+mod input_effect;
 pub mod memory;
 #[cfg(test)]
 mod memory_report;
@@ -97,6 +99,8 @@ pub mod xr;
 
 #[path = "../../desktop/src/build_id.rs"]
 mod build_id;
+#[cfg(test)]
+mod walk_tests;
 
 // Bevy renders with WebGPU or WebGL 2, chosen when it is compiled (spec
 // §14 Phase 10 B7): a browser build takes exactly one of the features.
