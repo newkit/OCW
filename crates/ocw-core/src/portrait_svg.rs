@@ -57,7 +57,7 @@ fn flat(hair: u8) -> Flat {
 
 /// The face's half width and half height (px in the 128 box) per face
 /// shape ([`crate::character::FACES`]).
-fn face_size(face: u8) -> (u32, u32) {
+fn face_size(face: u8) -> (i32, i32) {
     match face {
         1 => (23, 31), // fine
         2 => (27, 30), // square

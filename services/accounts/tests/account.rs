@@ -691,6 +691,10 @@ fn the_portrait_on_the_account_pages() {
     assert!(state(&e).helmet);
     let second = src(&e.account_page(&e.browser).body);
     assert_ne!(second, first, "the helmet is part of the look");
+    // The drawing with the helmet is served too (it once overflowed).
+    let mut r = agent().get(&second).call().unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert!(r.body_mut().read_to_string().unwrap().starts_with("<svg"));
     assert_eq!(
         agent().get(&first).call().unwrap().status().as_u16(),
         404,
