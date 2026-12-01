@@ -8,9 +8,11 @@
 //! with a keyboard and a screen reader (labels, `role="status"` /
 //! `role="alert"`), one column on a phone.
 //!
-//! **Planned (9.2.1, not shown yet):** the rider's portrait and the
-//! *Workshop* / *Dressing room* buttons that open the browser app – the
-//! hooks are [`Extras`]; while they are empty nothing of them is drawn.
+//! **9.2.1:** under the rider a read-only summary (the hearts, the bikes
+//! and the one on the stand) and the *Workshop* / *Dressing room* buttons
+//! that open the browser app signed in (P5, plain links: no script, the
+//! CSP unchanged); the portrait's hook (P1 – P4) stays empty – the hooks
+//! are [`Extras`], and what is empty is not drawn.
 
 use ocw_auth::Provider;
 
@@ -43,14 +45,35 @@ pub fn day(unix: i64) -> String {
     format!("{:04}-{m:02}-{d:02}", if m <= 2 { y + 1 } else { y })
 }
 
-/// The 9.2.1 hooks: empty today, so nothing of them shows.
+/// The 9.2.1 hooks: what is empty is not drawn.
 #[derive(Debug, Clone, Default)]
 pub struct Extras {
-    /// The rider's portrait (an image URL on our origin), when rendered.
+    /// The rider's portrait (an image URL on our origin), when rendered
+    /// (P1 – P4: not yet).
     pub portrait: Option<String>,
     /// *Workshop* and *Dressing room*: the browser app's URLs
-    /// (`open=workshop` / `open=mirror`).
+    /// (`open=workshop` / `open=mirror`, [`ride_links`]).
     pub ride_links: Option<(String, String)>,
+    /// The garage, read-only (`None`: the workshop was never opened).
+    pub garage: Option<GarageSummary>,
+}
+
+/// The garage as the account page shows it (read-only, 9.2.1 P5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GarageSummary {
+    pub bikes: usize,
+    /// The bike on the stand (its name as the workshop shows it).
+    pub current: String,
+}
+
+/// The browser app's URLs for *Workshop* and *Dressing room* (9.2.1 P5 /
+/// P6): `app` (config `ride_app`, maybe with options of its own) with
+/// `open=workshop` / `open=mirror` and `return=` the account page.
+pub fn ride_links(app: &str, account_page: &str) -> (String, String) {
+    let ret: String = form_urlencoded::byte_serialize(account_page.as_bytes()).collect();
+    let sep = if app.contains('?') { '&' } else { '?' };
+    let link = |open: &str| format!("{app}{sep}open={open}&return={ret}");
+    (link("workshop"), link("mirror"))
 }
 
 /// Everything the account page shows.
@@ -156,24 +179,72 @@ fn provider_label(lang: Lang, p: Provider) -> &'static str {
     }
 }
 
-/// The 9.2.1 parts (nothing while [`Extras`] is empty).
-fn extras(v: &AccountView) -> String {
-    let mut out = String::new();
-    if let Some(src) = &v.extras.portrait {
-        out.push_str(&format!(
+/// The 9.2.1 portrait (nothing while it is empty).
+fn portrait(v: &AccountView) -> String {
+    match &v.extras.portrait {
+        Some(src) => format!(
             r#"<p><img src="{}" alt="{}" width="256" height="256"></p>"#,
             escape(src),
             escape(t(v.lang, "Your rider", "Dein Fahrer"))
+        ),
+        None => String::new(),
+    }
+}
+
+/// Under the rider (9.2.1 P5): the hearts, the bikes, and the buttons
+/// into the browser app's workshop and changing corner – or, without
+/// them, where the workshop is.
+fn rider_summary(v: &AccountView) -> String {
+    let l = v.lang;
+    let mut rows = Vec::new();
+    if let Some(h) = v.hearts {
+        rows.push(format!(
+            "<li><span>{}</span> <b>{h}</b></li>",
+            t(l, "Hearts", "Herzen")
         ));
     }
-    if let Some((workshop, mirror)) = &v.extras.ride_links {
-        out.push_str(&format!(
-            r#"<p class="links"><a class="button" href="{}">{}</a> <a class="button" href="{}">{}</a></p>"#,
-            escape(workshop),
-            escape(t(v.lang, "Workshop", "Werkstatt")),
-            escape(mirror),
-            escape(t(v.lang, "Dressing room", "Umkleide")),
+    if let Some(g) = &v.extras.garage {
+        rows.push(format!(
+            "<li><span>{}</span> <b>{}</b></li>",
+            t(l, "Bikes", "Räder"),
+            g.bikes
         ));
+        rows.push(format!(
+            "<li><span>{}</span> <b>{}</b></li>",
+            t(l, "On the stand", "Auf dem Montageständer"),
+            escape(&g.current)
+        ));
+    }
+    let mut out = String::new();
+    if !rows.is_empty() {
+        out.push_str(&format!(
+            r#"<ul class="rows summary" aria-label="{}">{}</ul>"#,
+            t(l, "Your rider in the apps", "Dein Fahrer in den Apps"),
+            rows.concat()
+        ));
+    }
+    match &v.extras.ride_links {
+        Some((workshop, mirror)) => out.push_str(&format!(
+            r#"<p class="ride-links"><a class="button primary" href="{}">{}</a><a class="button" href="{}">{}</a></p>
+<p class="note">{}</p>"#,
+            escape(workshop),
+            t(l, "Workshop", "Werkstatt"),
+            escape(mirror),
+            t(l, "Dressing room", "Umkleide"),
+            t(
+                l,
+                "They open the browser app signed in: your bikes and parts, your rider's look and kit. Changes are saved to your account; Back to my account brings you here again. The desktop app has the same workshop.",
+                "Sie öffnen die Browser-App angemeldet: deine Räder und Teile, Aussehen und Trikot deines Fahrers. Änderungen werden in deinem Konto gespeichert; „Zurück zu meinem Konto“ bringt dich hierher zurück. Die Desktop-App hat dieselbe Werkstatt."
+            ),
+        )),
+        None => out.push_str(&format!(
+            r#"<p class="note">{}</p>"#,
+            t(
+                l,
+                "Your rider's look, the bikes and the workshop are in the apps.",
+                "Das Aussehen deines Fahrers, die Räder und die Werkstatt findest du in den Apps."
+            )
+        )),
     }
     out
 }
@@ -199,8 +270,8 @@ pub fn account(v: &AccountView) -> String {
         ));
     }
     b.push_str(&error_of(&v.errors, "form"));
-    // 9.2.1: the portrait and the Workshop / Dressing room buttons.
-    b.push_str(&extras(v));
+    // 9.2.1: the portrait (P1 – P4, empty until then).
+    b.push_str(&portrait(v));
 
     // The rider.
     let name = v.name_typed.as_deref().unwrap_or(&a.display_name);
@@ -213,7 +284,7 @@ pub fn account(v: &AccountView) -> String {
 {err}
 <button type="submit">{save}</button>
 </form>
-{hearts}<p class="note">{apps}</p></section>"#,
+{summary}</section>"#,
         h = t(l, "Your rider", "Dein Fahrer"),
         action = post("/account/rider"),
         label = t(l, "Rider name", "Fahrername"),
@@ -225,18 +296,7 @@ pub fn account(v: &AccountView) -> String {
         ),
         err = error_of(&v.errors, "name"),
         save = t(l, "Save the name", "Namen speichern"),
-        hearts = v
-            .hearts
-            .map(|h| format!(
-                "<p>{} <b>{h}</b></p>",
-                t(l, "Hearts:", "Herzen:")
-            ))
-            .unwrap_or_default(),
-        apps = t(
-            l,
-            "Your rider's look, the bikes and the workshop are in the apps.",
-            "Das Aussehen deines Fahrers, die Räder und die Werkstatt findest du in den Apps."
-        ),
+        summary = rider_summary(v),
     ));
 
     // Sign-ins.
@@ -684,9 +744,106 @@ mod tests {
                 "https://ride.example.org/?open=workshop".into(),
                 "https://ride.example.org/?open=mirror".into(),
             )),
+            garage: None,
         };
         let p = account(&v);
         assert!(p.contains("Dressing room") && p.contains("portrait.png"));
+    }
+
+    /// 9.2.1 P5: the links into the browser app, built from its page and
+    /// the account page (encoded), also when the page has options.
+    #[test]
+    fn the_ride_links_open_the_app_and_come_back() {
+        let (w, m) = ride_links(
+            "https://newkit.github.io/OCW/",
+            "https://ocw.newk.it:44433/id/account",
+        );
+        assert_eq!(
+            w,
+            "https://newkit.github.io/OCW/?open=workshop&return=https%3A%2F%2Focw.newk.it%3A44433%2Fid%2Faccount"
+        );
+        assert_eq!(
+            m,
+            "https://newkit.github.io/OCW/?open=mirror&return=https%3A%2F%2Focw.newk.it%3A44433%2Fid%2Faccount"
+        );
+        let (w, _) = ride_links(
+            "http://127.0.0.1:8000/?auth=http://127.0.0.1:9000",
+            "http://127.0.0.1:9000/account",
+        );
+        assert_eq!(
+            w,
+            "http://127.0.0.1:8000/?auth=http://127.0.0.1:9000&open=workshop&return=http%3A%2F%2F127.0.0.1%3A9000%2Faccount"
+        );
+    }
+
+    /// 9.2.1 P5: under the rider the summary (hearts, bikes, the bike on
+    /// the stand) and the two buttons, in both languages; plain links –
+    /// no script, no form, no image (the portrait comes with P1 – P4).
+    #[test]
+    fn the_rider_summary_and_the_buttons() {
+        for (lang, words) in [
+            (
+                Lang::En,
+                [
+                    "Hearts",
+                    "Bikes",
+                    "On the stand",
+                    "Workshop",
+                    "Dressing room",
+                ],
+            ),
+            (
+                Lang::De,
+                [
+                    "Herzen",
+                    "Räder",
+                    "Auf dem Montageständer",
+                    "Werkstatt",
+                    "Umkleide",
+                ],
+            ),
+        ] {
+            let mut v = view(lang);
+            v.extras = Extras {
+                portrait: None,
+                ride_links: Some(ride_links(
+                    "https://newkit.github.io/OCW/",
+                    "https://ocw.example.org:44433/id/account",
+                )),
+                garage: Some(GarageSummary {
+                    bikes: 3,
+                    current: "Road – <aero> 2".into(),
+                }),
+            };
+            let plain = account(&view(lang));
+            let p = account(&v);
+            for w in words {
+                assert!(p.contains(w), "{lang:?}: {w}");
+            }
+            assert!(p.contains("<b>120</b>") && p.contains("<b>3</b>"));
+            assert!(p.contains("Road – &lt;aero&gt; 2"), "escaped");
+            assert!(p.contains(
+                r#"href="https://newkit.github.io/OCW/?open=workshop&amp;return=https%3A%2F%2Focw.example.org%3A44433%2Fid%2Faccount""#
+            ));
+            assert!(p.contains("?open=mirror&amp;return="));
+            // Inside the rider's section, after the name.
+            let rider = p.find(r#"id="h-rider""#).unwrap();
+            let next = p[rider..].find("<section").map_or(p.len(), |i| rider + i);
+            let at = p.find("open=workshop").unwrap();
+            assert!(at > rider && at < next);
+            // No script and no new form; no image until the portrait.
+            assert!(!p.contains("<script") && !p.contains("<img"));
+            assert_eq!(p.matches("<form ").count(), plain.matches("<form ").count());
+            // Without the buttons the page says where the workshop is.
+            assert!(
+                !plain.contains("open=workshop")
+                    && plain.contains(if lang == Lang::En {
+                        "in the apps"
+                    } else {
+                        "in den Apps"
+                    })
+            );
+        }
     }
 
     #[test]

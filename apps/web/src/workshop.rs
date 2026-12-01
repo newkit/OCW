@@ -424,6 +424,18 @@ impl Plugin for WebWorkshopPlugin {
                     i.rider_put = Some(d);
                 }
             },
+            // The browser's anonymous "Rider" takes the account's name
+            // when the account has no rider yet (9.2.1 P6).
+            account_name: |w| {
+                session(w)?;
+                Some(
+                    w.get_resource::<WebAccount>()?
+                        .session
+                        .as_ref()?
+                        .name
+                        .clone(),
+                )
+            },
         })
         .add_plugins(ocw_ui::profiles::RiderAccountPlugin);
         app.insert_resource(host(self.local))

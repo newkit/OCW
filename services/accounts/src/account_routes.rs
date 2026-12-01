@@ -187,6 +187,20 @@ fn guard(
     session_of(svc, headers).ok_or_else(|| Box::new(see_other(&account_url(svc, None))))
 }
 
+/// The 9.2.1 parts of the page (P5): the garage read-only and the
+/// buttons into the browser app (config `ride_app`; back to this page).
+fn extras(svc: &AuthService, account: &str) -> Extras {
+    Extras {
+        portrait: None,
+        ride_links: svc
+            .config()
+            .ride_app
+            .as_deref()
+            .map(|app| account_page::ride_links(app, &account_url(svc, None))),
+        garage: crate::workshop::garage_summary(svc.workshop_store().as_ref(), account, svc.now()),
+    }
+}
+
 /// The page for this session, with a notice or errors.
 fn render(
     svc: &AuthService,
@@ -217,7 +231,7 @@ fn render(
         notice,
         errors,
         name_typed,
-        extras: Extras::default(),
+        extras: extras(svc, &s.account),
     };
     with_csrf(svc, &csrf, html(status, account_page::account(&v)))
 }

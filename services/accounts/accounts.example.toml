@@ -20,6 +20,13 @@ issuer = "https://accounts.example.org"
 listen = "127.0.0.1:8480"
 # The audience the game servers check (`ocw-server --auth-audience`).
 audience = "ocw"
+# The browser app's page (spec 9.2.1 P5): the account page's *Workshop*
+# and *Dressing room* buttons open it signed in, with `open=workshop` /
+# `open=mirror` and `return=` the account page (ISSUER/account). An
+# https:// URL (http only on the loopback address), it may carry options
+# of its own (`?auth=…`). Default: none – no buttons, the page says the
+# workshop is in the apps.
+# ride_app = "https://ride.example.org/"
 
 [tokens]
 # Seconds. Short access tokens; refresh tokens rotate on every use.

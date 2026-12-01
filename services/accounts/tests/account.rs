@@ -63,6 +63,10 @@ fn postgres() -> Option<Arc<ocw_accounts::pg::PgStore>> {
 }
 
 fn env_with(pg: bool) -> Option<Env> {
+    env_cfg(pg, |_| {})
+}
+
+fn env_cfg(pg: bool, more: impl FnOnce(&mut Config) + Send + 'static) -> Option<Env> {
     #[cfg(feature = "postgres")]
     let store = if pg { Some(postgres()?) } else { None };
     #[cfg(not(feature = "postgres"))]
@@ -90,6 +94,7 @@ fn env_with(pg: bool) -> Option<Env> {
         cfg.rate_limit.signup_per_hour = 1000;
         cfg.rate_limit.signin_per_minute = 1000;
         cfg.rate_limit.reset_per_hour = 1000;
+        more(&mut cfg);
         let mut svc =
             AuthService::with_clock(cfg, Arc::new(move || c.load(Ordering::SeqCst))).unwrap();
         #[cfg(feature = "postgres")]
@@ -1243,5 +1248,69 @@ fn the_account_page_speaks_german() {
     assert_eq!(
         e.svc.mail_lang(&e.id_of(&email)),
         Some(ocw_accounts::templates::Lang::De)
+    );
+}
+
+/// Spec 9.2.1 P5: signed in, the account page shows under the rider the
+/// hearts, and once the workshop was opened the bikes and the one on the
+/// stand – reading it books nothing – and the *Workshop* / *Dressing room*
+/// buttons open the configured browser app with `return=` this page.
+/// Without `ride_app` there are no buttons.
+#[test]
+fn the_account_page_shows_the_rider_summary_and_the_workshop_links() {
+    let e = env_cfg(false, |c| {
+        c.ride_app = Some("https://ride.example.org/".into())
+    })
+    .unwrap();
+    let email = addr("Uma.Uphill");
+    let name = rider("Uma");
+    e.account(&email, &name);
+    let page = e.web_sign_in(&email, PW);
+    let ret: String =
+        form_urlencoded::byte_serialize(format!("{}/account", e.issuer).as_bytes()).collect();
+    for open in ["workshop", "mirror"] {
+        let want = format!(r#"href="https://ride.example.org/?open={open}&amp;return={ret}""#);
+        assert!(page.body.contains(&want), "{want}: {}", page.body);
+    }
+    assert!(page.body.contains(">Workshop</a>") && page.body.contains(">Dressing room</a>"));
+    // The workshop never opened: no garage, and reading started none.
+    let id = e.id_of(&email);
+    assert!(!page.body.contains("On the stand"), "{}", page.body);
+    assert_eq!(e.svc.hearts(&id), Some(0));
+    // The app opened it (GET /workshop): the bikes and the one on the stand.
+    let ws = ocw_accounts::workshop::Workshop::new(e.svc.clone());
+    let state = ws.state_of(&id, &name).unwrap();
+    let hearts = e.svc.hearts(&id);
+    let again = e.browser.open(&e.url("/account")).unwrap();
+    let active = state
+        .garage
+        .bikes
+        .iter()
+        .find(|b| b.id == state.garage.active)
+        .unwrap();
+    for w in [
+        format!("Bikes</span> <b>{}</b>", state.garage.bikes.len()),
+        format!(
+            "On the stand</span> <b>{}</b>",
+            ocw_accounts::workshop::bike_label(active)
+        ),
+        format!("Hearts</span> <b>{}</b>", state.hearts),
+    ] {
+        assert!(again.body.contains(&w), "{w}: {}", again.body);
+    }
+    assert_eq!(e.svc.hearts(&id), hearts, "the page only reads");
+    // The same in German.
+    e.browser.set_language("de-DE,de;q=0.9");
+    let de = e.browser.open(&e.url("/account")).unwrap();
+    assert!(de.body.contains(">Werkstatt</a>") && de.body.contains(">Umkleide</a>"));
+    // No ride_app: no buttons, the note says where the workshop is.
+    let plain = env();
+    let other = addr("Vic.Velo");
+    plain.account(&other, &rider("Vic"));
+    let p = plain.web_sign_in(&other, PW);
+    assert!(
+        !p.body.contains("open=workshop") && p.body.contains("in the apps"),
+        "{}",
+        p.body
     );
 }

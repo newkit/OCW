@@ -69,6 +69,7 @@ mod browser_audio;
 mod browser_devices;
 #[cfg(target_arch = "wasm32")]
 mod browser_voice;
+pub mod deep_link;
 pub mod devices;
 pub mod fitstore;
 pub mod god;
@@ -238,8 +239,10 @@ fn unescape(value: &str) -> String {
 /// `trust-root=HEX` (a root public key). A remote server (B3): `server`
 /// (`https://HOST[:PORT]`) and `cert-hash` (its certificate's SHA-256 in
 /// hex, several separated by commas). `origin=LAT,LON` gives the test
-/// route a geographic origin (the GPS line). Unknown keys and bad values
-/// are reported and ignored.
+/// route a geographic origin (the GPS line). `open=workshop|mirror` and
+/// `return=URL` open the workshop from the account page (spec 9.2.1 P6,
+/// [`deep_link`]: no world, no server, no bots). Unknown keys and bad
+/// values are reported and ignored.
 pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) {
     let mut config = SessionConfig::default();
     let mut warnings = Vec::new();
@@ -372,6 +375,14 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             ("together", _) => {}
             // The accounts server (spec §9.1; `account`).
             ("auth", _) => {}
+            // A deep link from the account page (spec 9.2.1 P6).
+            ("open", _) => match deep_link::Open::parse(value) {
+                Some(o) => config.open = Some(o),
+                None => bad(),
+            },
+            ("return", _) if !value.trim().is_empty() => {
+                config.return_to = Some(value.trim().into())
+            }
             ("origin", None) => {}
             _ => bad(),
         }
@@ -448,6 +459,12 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
     config.world = world;
     config.remote = remote;
     config.bisect = bisect::Bisect::from_pairs(&pairs, &mut warnings);
+    if config.open.is_some() {
+        deep_link::quiet(&mut config, Some(&mut warnings));
+    } else if let Some(r) = &config.return_to {
+        warnings.push(format!("return={r}: ignored (no open=)"));
+        config.return_to = None;
+    }
     (config, warnings)
 }
 
@@ -1104,6 +1121,23 @@ pub fn page_menu() -> String {
     ui::menu_json()
 }
 
+/// `window.ocw.deepLink()`: the account page's deep link (spec 9.2.1 P6)
+/// as JSON – the scene, the accepted `return=`, the phase and its line
+/// ("" when the page was not opened from the account page).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = deepLink)]
+pub fn page_deep_link() -> String {
+    deep_link::view_json()
+}
+
+/// `window.ocw.deepLinkBack()`: *Back to my account* pressed (the page
+/// leaves once the last changes reached the account; twice: at once).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = deepLinkBack)]
+pub fn page_deep_link_back() {
+    deep_link::press_back();
+}
+
 /// `window.ocw.consoleState()`: the console (open, input line, completion
 /// candidates, selected, the last log lines) and the HUD's GPS line as
 /// JSON (spec 3.40).
@@ -1299,10 +1333,33 @@ pub fn start() {
     // The world's options as the app sets them (a phone's residency and
     // course): the driver decodes the base with them.
     apply_memory_mode(&mut config, &device_info());
+    // A deep link from the account page (spec 9.2.1 P6): standing still
+    // whatever the settings say, `return=` checked against this page's
+    // and the accounts server's origins.
+    let deep = config.open.map(|open| {
+        deep_link::quiet(&mut config, None);
+        let page_origin = location
+            .as_ref()
+            .and_then(|l| l.origin().ok())
+            .unwrap_or_default();
+        let back = config
+            .return_to
+            .as_deref()
+            .map(|r| deep_link::resolve_return(r, &page_origin, account_start.issuer.as_deref()))
+            .transpose();
+        if let Err(e) = &back {
+            warnings.push(e.clone());
+        }
+        deep_link::DeepLink::new(open, back, account_start.callback.is_some())
+    });
     let world = config.world.clone();
     let mut app = app_with_settings(config, settings, settings_warnings);
     app.insert_resource(account_start)
         .add_plugins(account::WebAccountPlugin);
+    if let Some(d) = deep {
+        app.insert_resource(d)
+            .add_plugins(deep_link::DeepLinkPlugin);
+    }
     for w in warnings {
         warn!("page options: {w}");
     }
@@ -1455,6 +1512,60 @@ mod tests {
         assert_eq!(c.route.length(), Route::test_loop().length());
         let (c, w) = parse_query("origin=north", false);
         assert_eq!((w.len(), c.route.geo_origin()), (1, None));
+    }
+
+    /// The account page's deep link (spec 9.2.1 P6): `open=` and
+    /// `return=` parsed, bad values reported; the mode downloads no world
+    /// and joins nothing (a `world=` / `server=` beside it is dropped with a
+    /// note), no bots, standing still.
+    #[test]
+    fn deep_link_options() {
+        let ret = "https%3A%2F%2Focw.newk.it%3A44433%2Fid%2Faccount";
+        let (c, w) = parse_query(&format!("?open=workshop&return={ret}"), false);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.open, Some(deep_link::Open::Workshop));
+        assert_eq!(
+            c.return_to.as_deref(),
+            Some("https://ocw.newk.it:44433/id/account")
+        );
+        assert!(c.world.is_none() && c.remote.is_none());
+        assert_eq!(
+            (c.bots, c.power_w, c.autodrive, c.record),
+            (0, 0.0, false, false)
+        );
+        let (c, _) = parse_query("open=mirror", false);
+        assert_eq!(c.open, Some(deep_link::Open::Mirror));
+        assert_eq!(c.return_to, None);
+        // No world download, no server in this mode.
+        let (c, w) = parse_query(
+            "open=mirror&world=liechtenstein&route=vaduz-malbun&server=https://ride.example.org:47801&bots=3",
+            false,
+        );
+        assert!(c.world.is_none() && c.remote.is_none() && c.bots == 0);
+        assert!(
+            w.iter()
+                .any(|w| w.starts_with("world=liechtenstein: not loaded")),
+            "{w:?}"
+        );
+        // Bad values reported and ignored.
+        let (c, w) = parse_query("open=garage&return=", false);
+        assert_eq!(c.open, None);
+        assert_eq!(w.len(), 2, "{w:?}");
+        // return= without open= means nothing.
+        let (c, w) = parse_query(&format!("route=loop&return={ret}"), false);
+        assert!(c.return_to.is_none() && w.len() == 1, "{w:?}");
+        // A foreign return= is refused at the start (the page's origin and
+        // the accounts server's only).
+        let (c, _) = parse_query(
+            "open=workshop&return=https://evil.example/id/account",
+            false,
+        );
+        let r = deep_link::resolve_return(
+            c.return_to.as_deref().unwrap(),
+            "https://newkit.github.io",
+            Some("https://ocw.newk.it:44433/id"),
+        );
+        assert!(r.unwrap_err().contains("refused"));
     }
 
     /// The world options (B2): with `world`, `route` names a package route;

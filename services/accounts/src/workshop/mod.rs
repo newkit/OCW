@@ -147,6 +147,57 @@ fn begin(w: &mut Wallet, rider: &str) -> Vec<Booking> {
     vec![Booking::new(START_HEARTS, Reason::Start, "")]
 }
 
+/// The account's garage for the account page (spec 9.2.1 P5), read
+/// only: the store's transaction is rolled back (a refusal of our own),
+/// so reading never starts a workshop or books its start hearts. `None`:
+/// the workshop was never opened (or the store failed).
+pub fn garage_summary(
+    store: &dyn WorkshopStore,
+    account: &str,
+    now: i64,
+) -> Option<crate::account_page::GarageSummary> {
+    let mut seen = None;
+    let _ = store.transact(
+        Tx {
+            account,
+            key: None,
+            window: None,
+            now,
+        },
+        &mut |w| {
+            if w.started {
+                seen = Some(w.garage.clone());
+            }
+            Err(ApiFail::new(409, "read_only", "read only"))
+        },
+    );
+    let g = seen?;
+    let current = g
+        .bikes
+        .iter()
+        .find(|b| b.id == g.active)
+        .or(g.bikes.first())
+        .map(bike_label)
+        .unwrap_or_default();
+    Some(crate::account_page::GarageSummary {
+        bikes: g.bikes.len(),
+        current,
+    })
+}
+
+/// A bike's name as the workshop shows it: its profile's ("Road – aero"),
+/// a bought one's with its number ("Road – aero 2"; `ocw_ui`'s
+/// `Bike::label`).
+pub fn bike_label(b: &ocw_account_api::workshop::Bike) -> String {
+    let name = ocw_core::ProfileId::from_wire(Some(&b.profile)).name();
+    match b.id.rsplit_once('-').map(|(_, n)| n) {
+        Some(n) if !b.starter && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => {
+            format!("{name} {n}")
+        }
+        _ => name.to_string(),
+    }
+}
+
 /// The workshop and rides endpoints over an [`AuthService`] (its bearer
 /// tokens, its workshop store, its trust in game servers).
 pub struct Workshop {

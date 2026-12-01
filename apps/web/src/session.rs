@@ -91,6 +91,12 @@ pub struct SessionConfig {
     /// and the world and route it named: a rejoin fetches it again (spec
     /// 6.2 *Rejoin*).
     pub join_info: Option<(String, ocw_client::reconnect::InfoWorld)>,
+    /// A deep link from the account page (spec 9.2.1 P6, `open=workshop`
+    /// / `open=mirror`): the workshop opens signed in, no world is loaded.
+    pub open: Option<crate::deep_link::Open>,
+    /// `return=` as written (checked at the start against the page's and
+    /// the accounts server's origins, [`crate::deep_link::resolve_return`]).
+    pub return_to: Option<String>,
 }
 
 impl Default for SessionConfig {
@@ -115,6 +121,8 @@ impl Default for SessionConfig {
             net_reader: Default::default(),
             bisect: Default::default(),
             join_info: None,
+            open: None,
+            return_to: None,
         }
     }
 }

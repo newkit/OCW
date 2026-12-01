@@ -778,6 +778,9 @@ impl DevBackend {
         if let Some((page, origin)) = web
             && let Some(c) = clients.iter_mut().find(|c| c.id == ocw_auth::CLIENT_WEB)
         {
+            // The account page's Workshop / Dressing room open this page,
+            // signing in here (9.2.1 P5).
+            cfg.ride_app = Some(format!("{page}?auth={issuer}"));
             c.redirect_uris.push(page);
             c.origins.push(origin);
         }
