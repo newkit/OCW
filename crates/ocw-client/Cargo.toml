@@ -47,5 +47,10 @@ ocw-auth.workspace = true
 # The account's wire types (spec 14 Phase 4, 4O): the ride summary.
 ocw-account-api.workspace = true
 
+[dev-dependencies]
+# The schema's field lists and random looks for the remote-parity table
+# (spec 11.4.3 T1).
+ocw-protocol = { workspace = true, features = ["testkit"] }
+
 [lints]
 workspace = true

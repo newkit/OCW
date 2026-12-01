@@ -195,6 +195,8 @@ cpal = "0.17"
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 prost = "0.14"
 prost-build = "0.14"
+# The compiled schema's descriptors (ocw-protocol's `testkit` feature).
+prost-types = "0.14"
 protox = "0.10"
 clap = { version = "4.6", features = ["derive"] }
 # Rider names (spec §14 Phase 4, 4N N1): NFC, general categories and

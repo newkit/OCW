@@ -7189,6 +7189,7 @@ dependencies = [
  "ocw-world",
  "prost",
  "prost-build",
+ "prost-types",
  "protox",
  "thiserror 2.0.21",
 ]
