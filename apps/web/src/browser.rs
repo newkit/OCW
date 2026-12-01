@@ -477,7 +477,7 @@ async fn storage_estimate(ask: bool) -> (Option<u64>, Option<bool>) {
 
 /// Starts the world's driver task (with `?world=`) and the loading screen.
 pub fn start_world(app: &mut App, world: Option<WorldOptions>) {
-    app.add_systems(Update, loading_screen);
+    app.add_systems(Update, (loading_screen, mark_the_workshop));
     let Some(opts) = world else { return };
     let Some(shared) = app
         .world()
@@ -547,6 +547,34 @@ async fn drive(
         }
         sleep(25).await;
     }
+}
+
+/// The workshop and the dressing room show no ride HUD (the user,
+/// 2026-12-01: "in the dressing room and the workshop, do not show any
+/// hud"; 4C *Dressing room*, v7.96): while the scene is open the page's
+/// root carries `data-scene="workshop"`, and the page's own ride
+/// controls (the preview's line, the devices button and panel) are hidden
+/// by its style sheet.
+fn mark_the_workshop(
+    state: Option<Res<ocw_ui::workshop::WorkshopState>>,
+    mut shown: Local<Option<bool>>,
+) {
+    let open = state.is_some_and(|s| s.scene.is_some());
+    if *shown == Some(open) {
+        return;
+    }
+    *shown = Some(open);
+    let Some(root) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    else {
+        return;
+    };
+    let _ = if open {
+        root.set_attribute("data-scene", "workshop")
+    } else {
+        root.remove_attribute("data-scene")
+    };
 }
 
 /// The page's status element shows the loading screen until the ride

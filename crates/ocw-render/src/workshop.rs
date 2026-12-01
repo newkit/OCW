@@ -70,6 +70,9 @@ pub struct HotspotView {
     /// takes the status colour (the label says the condition in words);
     /// `None`: as new.
     pub damage: Option<ocw_sim::damage::Status>,
+    /// Where the scene's model puts it on the window (logical px; the
+    /// browser tests tap there, `window.ocw.workshop()`).
+    pub screen: Option<Vec2>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -769,14 +772,14 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                 },
                 Markers,
             ));
-            // The status strip.
+            // The status strip: the hearts, top right (no ride status line
+            // in the workshop, v7.96).
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     top: vh(1.5),
-                    left: vw(2.0),
                     right: vw(2.0),
-                    justify_content: JustifyContent::SpaceBetween,
+                    justify_content: JustifyContent::FlexEnd,
                     align_items: AlignItems::Center,
                     column_gap: vh(3.0),
                     padding: UiRect::axes(vh(1.5), vh(0.8)),
@@ -1386,6 +1389,32 @@ fn draw_ui(
         .map_or(16.0 / 9.0, |s| s.x / s.y.max(1.0));
     let resized = (aspect - *last_aspect).abs() > 0.01;
     *last_aspect = aspect;
+    // A phone held upright (4C *Dressing room*, v7.96): the picker below
+    // the rider across the width, the tabs across the top – not a narrow
+    // column at the side.
+    if resized {
+        let upright = aspect < 1.0;
+        if let Ok((_, mut n)) = nodes.p0().single_mut() {
+            (n.top, n.bottom, n.left, n.right, n.width) = if upright {
+                (
+                    vh(PORTRAIT_PANEL_TOP * 100.0),
+                    vh(6.5),
+                    vw(2.0),
+                    vw(2.0),
+                    Val::Auto,
+                )
+            } else {
+                (vh(8.5), vh(8.0), Val::Auto, vw(1.5), vw(40.0))
+            };
+        }
+        if let Ok((_, mut n)) = nodes.p5().single_mut() {
+            (n.top, n.width) = if upright {
+                (vh(14.0), vw(95.0))
+            } else {
+                (vh(16.0), vw(21.0))
+            };
+        }
+    }
     let tabs_changed = resized || last.as_ref().is_none_or(|l| l.tabs != view.tabs);
     if tabs_changed && let Ok((tabs, mut n)) = nodes.p5().single_mut() {
         n.display = if view.tabs.is_some() {
@@ -1427,6 +1456,10 @@ fn draw_ui(
     }
     *last = Some(view.clone());
 }
+
+/// Where the picker starts on an upright window (a share of its height;
+/// the model leaves taps there to the panel).
+pub const PORTRAIT_PANEL_TOP: f32 = 0.52;
 
 /// The mirror's render layer: the mirror's picture is seen by the
 /// workshop camera only, never by the mirror camera itself.

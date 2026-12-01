@@ -338,7 +338,16 @@ impl Workshop {
     /// a seventh of the rider's height on the screen; not under the open
     /// picker's panel on the right).
     pub fn rider_hit(&self, ctx: &Ctx, at: Vec2) -> Option<usize> {
-        if self.picker.is_some() && at.x > ctx.size.x * PANEL_LEFT {
+        // Not under the open picker: on the right, or on an upright phone
+        // below the rider.
+        let upright = ctx.size.y > ctx.size.x;
+        if self.picker.is_some()
+            && (if upright {
+                at.y > ctx.size.y * ocw_render::workshop::PORTRAIT_PANEL_TOP
+            } else {
+                at.x > ctx.size.x * PANEL_LEFT
+            })
+        {
             return None;
         }
         let points = self.rider_points(ctx);

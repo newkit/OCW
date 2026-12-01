@@ -383,10 +383,13 @@ pub struct Gestures {
     velocity: Vec2,
 }
 
-/// Movement under this is still a tap (px).
-pub const TAP_SLOP_PX: f32 = 10.0;
-pub const TAP_MAX_S: f64 = 0.3;
-pub const LONG_PRESS_S: f64 = 0.5;
+/// Movement under this is still a tap (px; a finger on a phone wobbles).
+pub const TAP_SLOP_PX: f32 = 14.0;
+/// A tap's longest press (s): a real finger on a phone at a low frame
+/// rate takes longer than a mouse click (v7.96: taps on the body did
+/// nothing on a phone).
+pub const TAP_MAX_S: f64 = 0.45;
+pub const LONG_PRESS_S: f64 = 0.6;
 /// A drag released faster than this is a swipe (px / ms).
 pub const SWIPE_PX_MS: f32 = 0.5;
 
@@ -514,7 +517,7 @@ pub fn hint(device: ActiveInput, ctx: HintCtx) -> String {
         Keyboard => "Tab / Q E: tabs",
         Mouse => "Click a tab or the body",
         Gamepad => "LT RT tabs, LB RB items",
-        Touch => "Tap a tab or the body",
+        Touch => "Tap the body or a tab",
     };
     let (sel, back, cmp, act, slot, orbit, cycle) = match device {
         Keyboard => (
@@ -545,12 +548,12 @@ pub fn hint(device: ActiveInput, ctx: HintCtx) -> String {
             "◀/▶ bikes",
         ),
         Touch => (
-            "Tap to select",
-            "Two-finger tap: back",
-            "Long press: compare",
+            "Tap: choose",
+            "‹ Back",
+            "Hold: compare",
             "Tap the buttons",
             "Tap a marker",
-            "Drag / pinch: view",
+            "Drag: turn",
             "Swipe: bikes",
         ),
     };
@@ -669,7 +672,7 @@ mod tests {
             (ActiveInput::Keyboard, "Tab"),
             (ActiveInput::Gamepad, "LT RT tabs"),
             (ActiveInput::Mouse, "Click a tab or the body"),
-            (ActiveInput::Touch, "Tap a tab or the body"),
+            (ActiveInput::Touch, "Tap the body or a tab"),
         ] {
             assert!(hint(device, HintCtx::Dress).contains(words), "{device:?}");
             assert!(
@@ -939,7 +942,7 @@ mod tests {
     fn hints_follow_the_device() {
         assert!(hint(ActiveInput::Keyboard, HintCtx::Room).contains("Enter"));
         assert!(hint(ActiveInput::Gamepad, HintCtx::Picker).contains("Ⓨ compare"));
-        assert!(hint(ActiveInput::Touch, HintCtx::Picker).contains("Long press"));
+        assert!(hint(ActiveInput::Touch, HintCtx::Picker).contains("Hold: compare"));
         assert!(hint(ActiveInput::Mouse, HintCtx::Stand).contains("Drag"));
         assert!(hint(ActiveInput::Touch, HintCtx::Room).contains("Swipe"));
     }

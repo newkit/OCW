@@ -259,6 +259,10 @@
       overflow: hidden; text-overflow: ellipsis; }
     #ocw-preview-bar a { color: #88c0d0; text-decoration: none; }
     #ocw-preview-bar[hidden] { display: none; }
+    /* The workshop and the dressing room show no ride HUD (4C, v7.96). */
+    html[data-scene="workshop"] #ocw-preview-bar,
+    html[data-scene="workshop"] #ocw-devices-show,
+    html[data-scene="workshop"] #ocw-devices { display: none !important; }
     /* Opened from the account page (spec 9.2.1 P6): the way back, top left
        above the scene, large enough for a finger. */
     #ocw-back { position: fixed; top: calc(8px + var(--safe-top)); left: calc(8px + var(--safe-left)); z-index: 20;
@@ -943,7 +947,7 @@
       // The preview's start page: nothing big is fetched until a ride is chosen.
       startPage();
     } else if (!together || await joinTogether()) {
-      if (preview) previewBar();
+      if (preview && !deepLink) previewBar();
       // Voice (B5): LiveKit's SDK, unless this page has no voice (B8a) or
       // the address turns it off (novoice=1, ios=safe; 10G). It is loaded
       // only when a voice room is joined (ocw-voice.js): a solo ride never

@@ -1156,6 +1156,15 @@ pub fn page_hud_map() -> String {
     ui::map_json()
 }
 
+/// `window.ocw.workshop()`: the workshop's scene as JSON (open, the
+/// dressing room's tab, the hotspots on the window, the picker, the
+/// rider's kit; 4C *Dressing room*, v7.96 – the browser tests tap with it).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = workshop)]
+pub fn page_workshop() -> String {
+    ui::workshop_json()
+}
+
 /// `window.ocw.hudLayout()`: the HUD's layout as JSON (compact on a
 /// phone, the scale, the boxes of the top panel, the top-right column and
 /// the profile in CSS px, the top panel's lines; spec 3.2 *Phone layout*).

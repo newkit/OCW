@@ -381,6 +381,78 @@ def main():
         cdp.eval(f"window.ocw.console({json.dumps('kit.design --jersey ' + JERSEY)})")
         collect(1.5)
         shot("07-mirror-jersey", f"Dressing room: jersey changed to {JERSEY}", phone_too=False)
+
+        # On a phone held upright (the user, 2026-12-01: "in the dressing
+        # room and the workshop, do not show any hud … also the touch
+        # controls do not work there"; 4C *Dressing room*, v7.96): no ride
+        # HUD in the page or the scene, real touch taps on the body open
+        # its choices, a choice changes the rider.
+        def ws():
+            try:
+                return json.loads(cdp.eval("window.ocw && window.ocw.workshop ? window.ocw.workshop() : '{}'") or "{}")
+            except ValueError:
+                return {}
+
+        def tap(x, y):
+            cdp.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+            collect(0.12)
+            cdp.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            collect(1.5)
+
+        def spot(name):
+            for h in ws().get("hotspots", []):
+                if h.get("label", "").startswith(name) and h.get("at"):
+                    return h["at"]
+            return None
+
+        def no_hud(where):
+            page = cdp.eval("JSON.stringify({scene: document.documentElement.dataset.scene || '', "
+                            "bars: ['ocw-preview-bar', 'ocw-devices-show', 'ocw-devices'].map((id) => { "
+                            "const e = document.getElementById(id); return !!e && !e.hidden && "
+                            "getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0; })})") or "{}"
+            page = json.loads(page)
+            w = ws()
+            check(f"{where}: no ride HUD – the page marks the scene, its ride controls hidden, no status line",
+                  page.get("scene") == "workshop" and not any(page.get("bars", [True])) and w.get("status") == "",
+                  {"page": page, "status": w.get("status"), "hint": w.get("hint")})
+
+        metrics(PHONE)
+        cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
+        collect(4.0)
+        no_hud("dressing room, phone upright")
+        torso = wait(lambda: spot("Torso"), 10)
+        if torso:
+            tap(torso[0] + 6, torso[1] + 14)
+        state = dress_state()
+        check("phone: a tap on the torso opens the jerseys", "Torso – Jersey & colour (open)" in state, [torso, state])
+        shot("09-phone-mirror-torso", "Phone upright 390×844: a tap on the torso – the jerseys below the rider, the tabs on top, no ride HUD",
+             phone_too=False, settle=2.0)
+        cdp.eval("window.ocw.console('workshop back')")
+        collect(2.0)
+        legs = wait(lambda: spot("Legs"), 10)
+        before = (ws().get("rider") or {}).get("shorts")
+        if legs:
+            tap(legs[0], legs[1])
+        state = dress_state()
+        check("phone: a tap on the legs opens the shorts", "Legs – Shorts & colour (open)" in state, [legs, state])
+        for line in ("workshop up", "workshop right", "workshop right", "workshop select"):
+            cdp.eval(f"window.ocw.console({json.dumps(line)})")
+            collect(0.6)
+        collect(1.5)
+        after = (ws().get("rider") or {}).get("shorts")
+        check("phone: a shorts colour chosen changes the rider", after and after != before, [before, after])
+        shot("10-phone-mirror-shorts", "Phone upright 390×844: the shorts and their colour row, a colour chosen",
+             phone_too=False, settle=2.0)
+        for _ in range(3):
+            cdp.eval("window.ocw.console('workshop back')")
+            collect(1.5)
+        collect(2.0)
+        no_hud("workshop, phone upright")
+        shot("11-phone-workshop", "Phone upright 390×844: the workshop's room – no ride HUD, the hearts top right",
+             phone_too=False, settle=2.0)
+        cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
+        metrics(DESKTOP)
+        collect(2.0)
         token = (cdp.eval("sessionStorage.getItem('ocw.account.access') || ''") or "").split(" ", 1)[-1]
         press_back()
         saw = wait(lambda: deep().get("phase") in ("saving", "leave") or href().startswith(account), 5, 0.1)

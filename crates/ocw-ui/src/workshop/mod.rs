@@ -49,7 +49,6 @@ use bevy::window::PrimaryWindow;
 use clap::{Arg, ArgAction, Command};
 use ocw_assets::parts::{Catalogue, Slot};
 use ocw_core::{ProfileId, Rgb, RiderLook};
-use ocw_render::RideView;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_render::menu::InputContext;
 use ocw_render::thumbs::{PartThumb, ThumbKey};
@@ -1966,7 +1965,6 @@ fn workshop_input(
 fn write_view(
     state: Res<WorkshopState>,
     models: Res<BikeModels>,
-    ride: Option<Res<RideView>>,
     riders: Option<Res<RiderProfiles>>,
     ride_now: Res<RideNow>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -2044,8 +2042,10 @@ fn write_view(
         .collect();
     let at_the_mirror = matches!(scene.view(), camera::View::Dress { .. });
     let dress = at_the_mirror && !scene.cam.moving();
+    let rider_screen = scene.rider_points(&ctx);
     let rider_points_label = |i: usize, r: picker::Region| HotspotView {
         damage: None,
+        screen: rider_screen.get(i).copied().flatten(),
         pos: spots[i],
         label: if i == scene.dress.hotspot {
             let slot = scene.dress.slot();
@@ -2091,6 +2091,7 @@ fn write_view(
                     label.push_str(&format!("\n{}", picker::repair_line(cat(), g, b, p)));
                 }
                 HotspotView {
+                    screen: None,
                     pos: *pos,
                     label,
                     focused: i == scene.hotspot,
@@ -2194,9 +2195,9 @@ fn write_view(
         plus_focused: scene.plus,
         hotspots,
         picker,
-        status: ride
-            .as_deref()
-            .map_or_else(String::new, ocw_client::menu::status_line),
+        // No ride HUD in the workshop (the user, 2026-12-01; v7.96): only
+        // the hearts at the top.
+        status: String::new(),
         hearts: balance_label(&state, balance),
         hint: input::hint(state.active, hint_ctx),
         caption: scene.caption.clone(),
