@@ -164,6 +164,21 @@ fn field(body: &str, name: &str) -> String {
     TestBrowser::field(body, name).unwrap_or_else(|| panic!("no {name} in {body}"))
 }
 
+/// The `value` of the text field `name` (unescaped).
+fn field_value(body: &str, name: &str) -> String {
+    let at = body
+        .find(&format!(r#"name="{name}""#))
+        .unwrap_or_else(|| panic!("no {name} in {body}"));
+    let v = body[at..].find("value=\"").unwrap() + at + 7;
+    let end = body[v..].find('"').unwrap() + v;
+    body[v..end]
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
 /// The `href` of the link whose text is `text` (unescaped).
 fn href(body: &str, text: &str) -> String {
     let end = body
@@ -269,6 +284,15 @@ impl Env {
 
     fn account_page(&self, b: &TestBrowser) -> Page {
         b.open(&self.url("/account")).unwrap()
+    }
+
+    /// One of the account pages (`/account/profile`, `/account/security`,
+    /// `/account/data`), signed in.
+    fn tab(&self, b: &TestBrowser, path: &str) -> Page {
+        let p = b.open(&self.url(path)).unwrap();
+        assert_eq!(p.status, 200, "{}", p.body);
+        assert!(p.url.ends_with(path), "{}", p.url);
+        p
     }
 
     /// An app's (the desktop's) sign-in with e-mail and password: its
@@ -381,7 +405,11 @@ fn website_sign_up_and_sign_in(e: &Env) {
         done.body
     );
     assert!(done.body.contains(&name), "{}", done.body);
-    assert!(done.body.contains("Firefox on Linux (this browser)"));
+    assert!(
+        e.tab(&e.browser, "/account/security")
+            .body
+            .contains("Firefox on Linux (this browser)")
+    );
     // Sign out: the cookie is cleared, the page asks to sign in again.
     let out = e.send(&done, "/account/signout", &[]);
     assert!(out.body.contains("You are signed out"), "{}", out.body);
@@ -403,10 +431,18 @@ fn the_website_flow_on_postgres() {
     if let Some(e) = env_with(true) {
         website_sign_up_and_sign_in(&e);
         // Sessions on PostgreSQL: listed, renamed, ended everywhere.
-        let page = e.account_page(&e.browser);
+        let page = e.tab(&e.browser, "/account/profile");
         let renamed = rider("Ada Two");
-        let r = e.send(&page, "/account/rider", &[("name", &renamed)]);
-        assert!(r.body.contains("Your rider name is saved"), "{}", r.body);
+        let r = e.send(
+            &page,
+            "/account/profile",
+            &[("name", &renamed), ("lang", "de")],
+        );
+        assert!(
+            r.body.contains("Saved: rider name, language of our mails."),
+            "{}",
+            r.body
+        );
         let all = e.send(&r, "/account/signout-everywhere", &[]);
         assert!(all.body.contains("You are signed out"));
         e.login_page(&e.browser);
@@ -477,6 +513,7 @@ fn account_forms_refuse_forgeries() {
     let session = e.browser.cookie(COOKIE).unwrap();
     let csrf = field(&page.body, "csrf");
     let forms = [
+        "/account/profile",
         "/account/rider",
         "/account/signout",
         "/account/signout-everywhere",
@@ -603,36 +640,351 @@ fn renaming_the_rider() {
     let taken = rider("Fay");
     e.account(&a, &rider("Eli"));
     e.account(&b, &taken);
-    let page = e.web_sign_in(&a, PW);
+    e.web_sign_in(&a, PW);
+    let page = e.tab(&e.browser, "/account/profile");
     let new = rider("Eli Two");
-    let done = e.send(&page, "/account/rider", &[("name", &new)]);
+    let done = e.send(&page, "/account/profile", &[("name", &new), ("lang", "en")]);
     assert!(
-        done.body.contains("Your rider name is saved"),
+        done.body.contains("Saved: rider name.") && done.url.contains("/account/profile?m=saved"),
         "{}",
         done.body
     );
     let id = e.id_of(&a);
     assert_eq!(e.svc.store().account(&id).unwrap().display_name, new);
     assert_eq!(e.svc.rider_store().rider(&id).unwrap().unwrap().name, new);
-    let refused = e.send(&done, "/account/rider", &[("name", &taken.to_uppercase())]);
+    let refused = e.send(
+        &done,
+        "/account/profile",
+        &[("name", &taken.to_uppercase()), ("lang", "en")],
+    );
     assert_eq!(refused.status, 422);
     assert!(
         refused.body.contains("is taken by another rider"),
         "{}",
         refused.body
     );
-    let bad = e.send(&refused, "/account/rider", &[("name", "x")]);
+    let bad = e.send(
+        &refused,
+        "/account/profile",
+        &[("name", "x"), ("lang", "en")],
+    );
     assert_eq!(bad.status, 422);
     assert_eq!(e.svc.store().account(&id).unwrap().display_name, new);
     // German.
     e.browser.set_language("de-DE,de;q=0.9");
-    let de = e.send(&bad, "/account/rider", &[("name", &taken)]);
+    let de = e.send(
+        &bad,
+        "/account/profile",
+        &[("name", &taken), ("lang", "en")],
+    );
     assert!(
         de.body.contains("hat schon ein anderer Fahrer"),
         "{}",
         de.body
     );
-    assert!(de.body.contains("<title>Dein Konto"), "{}", de.body);
+    assert!(de.body.contains("<title>Profil"), "{}", de.body);
+    // The former name form still works and lands on the Profile page.
+    e.browser.set_language("en");
+    let page = e.tab(&e.browser, "/account/profile");
+    let third = rider("Eli Three");
+    let old = e.send(&page, "/account/rider", &[("name", &third)]);
+    assert!(
+        old.url.contains("/account/profile?m=saved") && old.body.contains("Saved: rider name."),
+        "{}",
+        old.url
+    );
+    assert_eq!(e.svc.store().account(&id).unwrap().display_name, third);
+}
+
+/// The Profile page (spec 9.2 H6, the user's request of 2026-12-01: one
+/// button saving all changes): one form saves the name and the language
+/// together; a wrong field saves nothing, its error next to it; nothing
+/// changed says so; a forged form changes nothing.
+#[test]
+fn one_save_button_saves_every_setting_or_none() {
+    let e = env();
+    let (a, b) = (addr("Ada.Rider"), addr("Bea.Climber"));
+    let taken = rider("Bea");
+    e.account(&a, &rider("Ada"));
+    e.account(&b, &taken);
+    e.web_sign_in(&a, PW);
+    let id = e.id_of(&a);
+    let page = e.tab(&e.browser, "/account/profile");
+    // One form with the name and the language, one button.
+    let at = page.body.find(r#"class="profile""#).unwrap();
+    let form = &page.body[at..page.body[at..].find("</form>").unwrap() + at];
+    assert!(form.contains(r#"name="name""#) && form.contains(r#"name="lang""#));
+    assert_eq!(form.matches("<button").count(), 1);
+    assert!(form.contains("Save changes"));
+    assert_eq!(page.body.matches("Save changes").count(), 1);
+    // Both at once.
+    let name = rider("Ada Rider");
+    let saved = e.send(
+        &page,
+        "/account/profile",
+        &[("name", &name), ("lang", "de")],
+    );
+    assert_eq!(saved.status, 200);
+    assert!(
+        saved.body.contains(r#"role="status""#)
+            && saved
+                .body
+                .contains("Saved: rider name, language of our mails."),
+        "{}",
+        saved.body
+    );
+    assert_eq!(e.svc.store().account(&id).unwrap().display_name, name);
+    assert_eq!(e.svc.rider_store().rider(&id).unwrap().unwrap().name, name);
+    assert_eq!(
+        e.svc.mail_lang(&id),
+        Some(ocw_accounts::templates::Lang::De)
+    );
+    assert!(saved.body.contains(r#"<option value="de" selected>"#));
+    // A taken name with a new language: nothing saved, the error at the name.
+    let refused = e.send(
+        &saved,
+        "/account/profile",
+        &[("name", &taken), ("lang", "en")],
+    );
+    assert_eq!(refused.status, 422);
+    assert!(
+        refused.body.contains("is taken by another rider"),
+        "{}",
+        refused.body
+    );
+    let name_at = refused.body.find(r#"id="name""#).unwrap();
+    let err_at = refused.body.find(r#"id="name-error""#).unwrap();
+    let lang_at = refused.body.find(r#"id="lang""#).unwrap();
+    assert!(
+        name_at < err_at && err_at < lang_at,
+        "the error next to the name"
+    );
+    assert!(
+        refused.body.contains(&format!(r#"value="{taken}""#)),
+        "as typed"
+    );
+    assert!(
+        refused.body.contains(r#"<option value="en" selected>"#),
+        "as chosen"
+    );
+    assert_eq!(e.svc.store().account(&id).unwrap().display_name, name);
+    assert_eq!(
+        e.svc.mail_lang(&id),
+        Some(ocw_accounts::templates::Lang::De),
+        "the language not saved either"
+    );
+    // A bad language with a good name: nothing saved.
+    let other = rider("Ada New");
+    let bad = e.send(
+        &refused,
+        "/account/profile",
+        &[("name", &other), ("lang", "fr")],
+    );
+    assert_eq!(bad.status, 422);
+    assert!(bad.body.contains(r#"id="lang-error""#), "{}", bad.body);
+    assert_eq!(e.svc.store().account(&id).unwrap().display_name, name);
+    // Nothing changed: said so.
+    let page = e.tab(&e.browser, "/account/profile");
+    let same = e.send(
+        &page,
+        "/account/profile",
+        &[("name", &name), ("lang", "de")],
+    );
+    assert!(
+        same.body.contains("there was nothing to save"),
+        "{}",
+        same.body
+    );
+    // Only the language.
+    let lang = e.send(
+        &same,
+        "/account/profile",
+        &[("name", &name), ("lang", "en")],
+    );
+    assert!(
+        lang.body.contains("Saved: language of our mails."),
+        "{}",
+        lang.body
+    );
+    // CSRF: another site's form, and one without the token, change nothing.
+    let forged = e.send(
+        &lang,
+        "/account/profile",
+        &[("name", "Mallory"), ("lang", "de"), ("csrf", "made-up")],
+    );
+    assert_eq!(forged.status, 403);
+    assert!(forged.body.contains("The page expired"), "{}", forged.body);
+    assert_eq!(e.svc.store().account(&id).unwrap().display_name, name);
+    assert_eq!(
+        e.svc.mail_lang(&id),
+        Some(ocw_accounts::templates::Lang::En)
+    );
+}
+
+/// The four pages (spec 9.2 H6, the user's 2026-12-01 "restructure the
+/// account site"): each renders signed in with the bar and the tabs,
+/// signed out each leads to the Log in page; each action lands on its
+/// page.
+#[test]
+fn the_account_pages_and_their_tabs() {
+    let e = env();
+    let email = addr("Cleo.Crank");
+    e.account(&email, &rider("Cleo"));
+    e.web_sign_in(&email, PW);
+    for (path, title, has) in [
+        ("/account", "Your account", "Download OCW"),
+        ("/account/profile", "Profile", "Save changes"),
+        (
+            "/account/security",
+            "Sign-in &amp; security",
+            "Sign out everywhere",
+        ),
+        ("/account/data", "Your data", "Download my data (JSON)"),
+    ] {
+        let p = e.tab(&e.browser, path);
+        assert!(
+            p.body.contains(&format!("<title>{title} – ")),
+            "{path}: {}",
+            p.body
+        );
+        assert!(p.body.contains(has), "{path}: {has}");
+        for other in [
+            "/account",
+            "/account/profile",
+            "/account/security",
+            "/account/data",
+        ] {
+            assert!(
+                p.body.contains(&format!(r#"href="{}""#, e.url(other))),
+                "{path} → {other}"
+            );
+        }
+        let cur = p.body.find(r#"aria-current="page""#).unwrap();
+        assert!(
+            p.body[..cur]
+                .trim_end()
+                .ends_with(&format!(r#"href="{}""#, e.url(path))),
+            "{path}"
+        );
+        assert!(p.body.contains(r#"<a class="brand" href=""#) && p.body.contains("Sign out"));
+        // Signed out: the Log in page.
+        let out = TestBrowser::new();
+        let l = out.open(&e.url(path)).unwrap();
+        assert!(l.url.contains("/authorize?"), "{path}: {}", l.url);
+    }
+    // The delete page belongs to Your data.
+    let d = e.tab(&e.browser, "/account/delete");
+    let cur = d.body.find(r#"aria-current="page""#).unwrap();
+    assert!(
+        d.body[..cur]
+            .trim_end()
+            .ends_with(&format!(r#"href="{}""#, e.url("/account/data")))
+    );
+    // The former language form lands on the Profile page.
+    let page = e.tab(&e.browser, "/account/profile");
+    let l = e.send(&page, "/account/language", &[("lang", "de")]);
+    assert!(l.url.ends_with("/account/profile?m=language"), "{}", l.url);
+    // The health line of the downloads (no path, no URL).
+    let (st, b) = {
+        let mut r = agent().get(&e.url("/health/downloads")).call().unwrap();
+        (r.status().as_u16(), r.body_mut().read_to_string().unwrap())
+    };
+    assert_eq!(st, 200);
+    assert!(b.contains("not configured"), "{b}");
+}
+
+/// *Download OCW* on the overview (spec 9.2 H6, the user's request of
+/// 2026-12-01): the version and the links of a releases/latest.json, the
+/// visitor's system first (from the User-Agent), Play in the browser, the
+/// release page; the GitHub fallback while the file is missing.
+#[test]
+fn the_download_section_reads_latest_json() {
+    let dir = std::env::temp_dir().join(format!("ocw-latest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("latest.json");
+    let _ = std::fs::remove_file(&path);
+    let p = path.to_string_lossy().into_owned();
+    let e = env_cfg(false, move |c| {
+        c.downloads.latest = Some(p);
+        c.downloads.refresh_s = 60;
+        c.downloads.play = Some("https://ride.example.org/".into());
+    })
+    .unwrap();
+    let email = addr("Dot.Drafting");
+    e.account(&email, &rider("Dot"));
+    let page = e.web_sign_in(&email, PW);
+    // Missing: the fallback.
+    assert!(
+        page.body.contains(
+            r#"href="https://github.com/newkit/OCW/releases/latest">Download the latest release</a>"#
+        ),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains(r#"href="https://ride.example.org/">Play in the browser</a>"#)
+    );
+    // Published: read again once refresh_s is over.
+    let f = |n: &str| {
+        format!(
+            r#"{{"name": "OpenCyclingWorld-0.3.1-abcdef12-{n}", "sha256": "00", "size": 150000000, "url": "https://files.example.org/releases/v0.3.1/OpenCyclingWorld-0.3.1-abcdef12-{n}"}}"#
+        )
+    };
+    let json = format!(
+        r#"{{"area": "releases", "version": "v0.3.1", "updated_unix": 1, "files": [{}, {}, {}, {}, {}]}}"#,
+        f("linux-x86_64.tar.xz"),
+        f("macos-arm64.dmg"),
+        f("windows-x86_64.zip"),
+        f("x86_64.AppImage"),
+        f("web.zip"),
+    );
+    std::fs::write(&path, json).unwrap();
+    e.advance(61);
+    let page = e.account_page(&e.browser);
+    let b = &page.body;
+    assert!(b.contains("<b>0.3.1</b>"), "{b}");
+    for n in [
+        "x86_64.AppImage",
+        "linux-x86_64.tar.xz",
+        "windows-x86_64.zip",
+        "macos-arm64.dmg",
+    ] {
+        assert!(
+            b.contains(&format!(
+                r#"href="https://files.example.org/releases/v0.3.1/OpenCyclingWorld-0.3.1-abcdef12-{n}""#
+            )),
+            "{n}"
+        );
+    }
+    assert!(!b.contains("web.zip"));
+    assert!(b.contains(
+        r#"<a href="https://github.com/newkit/OCW/releases/tag/v0.3.1">All files and release notes</a>"#
+    ));
+    let at = |b: &str, id: &str| b.find(&format!(r#"data-platform="{id}""#)).unwrap();
+    // Firefox on Linux: Linux first.
+    assert!(at(b, "linux") < at(b, "windows") && at(b, "windows") < at(b, "macos"));
+    assert!(at(b, "macos") < at(b, "browser"));
+    // A Mac: macOS first, the rest after.
+    e.browser.set_user_agent(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+    );
+    let mac = e.account_page(&e.browser).body;
+    assert!(at(&mac, "macos") < at(&mac, "linux") && at(&mac, "linux") < at(&mac, "windows"));
+    let tag = mac.find("your system").unwrap();
+    assert!(tag > at(&mac, "macos") && tag < at(&mac, "linux"));
+    // A phone: the browser app first.
+    e.browser.set_user_agent(
+        "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    );
+    let phone = e.account_page(&e.browser).body;
+    assert!(at(&phone, "browser") < at(&phone, "linux"));
+    // The health line names the version, not the path.
+    let mut r = agent().get(&e.url("/health/downloads")).call().unwrap();
+    let h = r.body_mut().read_to_string().unwrap();
+    assert!(h.contains("v0.3.1") && h.contains("(file)"), "{h}");
+    assert!(!h.contains(&dir.to_string_lossy().into_owned()), "{h}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Linking Google through the account page (a link ticket bound to the
@@ -642,13 +994,18 @@ fn link_google_and_unlink_never_the_last() {
     let e = env();
     let email = addr("Gus.Gravel");
     e.account(&email, &rider("Gus"));
-    let page = e.web_sign_in(&email, PW);
+    e.web_sign_in(&email, PW);
+    let page = e.tab(&e.browser, "/account/security");
     assert!(!page.body.contains("/account/unlink"), "only one sign-in");
     assert!(page.body.contains("cannot be removed"));
     e.google
         .set_user("google-gus-1", "Gus Gravel", &addr("Gus.Google"));
     let linked = e.send(&page, "/account/add-provider", &[("provider", "google")]);
-    assert!(linked.url.ends_with("/account?m=linked"), "{}", linked.url);
+    assert!(
+        linked.url.ends_with("/account/security?m=linked"),
+        "{}",
+        linked.url
+    );
     assert!(linked.body.contains("Google is added"), "{}", linked.body);
     let id = e.id_of(&email);
     assert_eq!(
@@ -863,7 +1220,8 @@ fn the_sessions_list_and_sign_out_everywhere() {
     let app2 = e.app_session(&email);
     let other = TestBrowser::new();
     e.web_sign_in_in(&other, &email, PW);
-    let page = e.web_sign_in(&email, PW);
+    e.web_sign_in(&email, PW);
+    let page = e.tab(&e.browser, "/account/security");
     let b = &page.body;
     assert!(b.contains("Firefox on Linux (this browser)"), "{b}");
     assert_eq!(b.matches("Open Cycling World</b> · App").count(), 2, "{b}");
@@ -1232,16 +1590,34 @@ fn the_account_page_speaks_german() {
     for w in [
         "<html lang=\"de\">",
         "Dein Konto",
-        "Wo du angemeldet bist",
-        "Überall abmelden",
-        "Konto löschen",
-        "dieser Browser",
+        "Übersicht",
+        "OCW herunterladen",
     ] {
         assert!(page.body.contains(w), "{w}: {}", page.body);
     }
-    let lang = e.send(&page, "/account/language", &[("lang", "de")]);
+    let sec = e.tab(&e.browser, "/account/security");
+    for w in [
+        "Wo du angemeldet bist",
+        "Überall abmelden",
+        "dieser Browser",
+    ] {
+        assert!(sec.body.contains(w), "{w}: {}", sec.body);
+    }
     assert!(
-        lang.body.contains("Die Sprache ist gespeichert"),
+        e.tab(&e.browser, "/account/data")
+            .body
+            .contains("Konto löschen")
+    );
+    let profile = e.tab(&e.browser, "/account/profile");
+    assert!(profile.body.contains("Änderungen speichern"));
+    let name = field_value(&profile.body, "name");
+    let lang = e.send(
+        &profile,
+        "/account/profile",
+        &[("name", &name), ("lang", "de")],
+    );
+    assert!(
+        lang.body.contains("Gespeichert: Sprache unserer Mails."),
         "{}",
         lang.body
     );

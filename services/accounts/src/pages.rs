@@ -30,55 +30,86 @@ fn page(title: &str, body: &str) -> String {
 
 /// A page in `lang` (`en`, `de`); `wide` for the account page's sections.
 pub(crate) fn page_in(lang: &str, title: &str, body: &str, wide: bool) -> String {
+    page_full(lang, title, "", body, wide)
+}
+
+/// The look of every page: the home page's colours (deploy/server/home,
+/// `home.css`: the same tokens, light and dark), inline – the CSP allows
+/// inline styles only.
+const CSS: &str = r#":root{--bg:#fbfaf7;--fg:#1d1a24;--muted:#5d5670;--card:#fff;--line:#e4e0ea;--accent:#c2185b;--accent-fg:#fff;--soft:#f3eff8;--error:#b3261e;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#15121d;--fg:#ece8f4;--muted:#a99fbd;--card:#1f1a2b;--line:#3a3150;--accent:#ff5c9d;--accent-fg:#15121d;--soft:#2a2338;--error:#ff8a80}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{font:17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:var(--bg);color:var(--fg)}
+body.wide{display:block}
+main{max-width:28rem;padding:1.5rem}
+main.wide{max-width:46rem;width:100%;margin:0 auto;padding:0 16px 2.5rem}
+h1{font-size:1.6rem;line-height:1.2;margin:.4rem 0 1rem}
+.code{font:700 2rem/1.2 ui-monospace,monospace;letter-spacing:.15em;margin:.5rem 0 1rem}
+button,a.button{display:block;width:100%;margin:.6rem 0;padding:.75rem 1rem;font:inherit;font-weight:600;border-radius:10px;border:2px solid var(--accent);background:transparent;color:var(--accent);text-align:center;text-decoration:none;cursor:pointer}
+button.primary,a.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+input{font:inherit;width:100%;padding:.6rem;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+input.code{font:700 1.5rem ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase}
+input[type=checkbox]{width:auto;margin:0 .5rem 0 0}
+label{display:block;margin:.8rem 0 .2rem;font-weight:600}
+label.tick{display:flex;align-items:flex-start;font-weight:normal}
+.hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
+.or{display:flex;align-items:center;gap:.6rem;color:var(--muted);margin:1.2rem 0 .2rem;font-size:.9rem}
+.or::before,.or::after{content:"";flex:1;border-top:1px solid var(--line)}
+.links{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;font-size:.95rem}
+a{color:var(--accent)}
+.note{color:var(--muted);font-size:.9rem}
+.hint{color:var(--muted);font-size:.85rem;margin:.2rem 0 0}
+.off{color:var(--muted);border-color:var(--line);border-style:dashed;cursor:default}
+.error{color:var(--error)}
+p.error{margin:.3rem 0 0;font-size:.95rem}
+section{border-top:1px solid var(--line);margin:1.6rem 0 0;padding:.4rem 0 0}
+h2{font-size:1.2rem;margin:.8rem 0 .4rem}
+ul.rows{list-style:none;padding:0;margin:.4rem 0}
+ul.rows li{display:flex;justify-content:space-between;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.55rem 0;border-bottom:1px dashed var(--line)}
+ul.rows li form{margin:0}
+button.small,a.button.small{display:inline-block;width:auto;margin:0;padding:.35rem .8rem;font-size:.95rem}
+button.danger,a.danger{border-color:var(--error);color:var(--error);background:transparent}
+.notice{border:1px solid var(--accent);background:var(--soft);border-radius:10px;padding:.6rem .8rem}
+select{font:inherit;width:100%;padding:.55rem;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+details summary{cursor:pointer;color:var(--accent);margin:.6rem 0}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+header.bar{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;padding:18px 0 6px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--fg)}
+.brand svg{width:40px;height:40px;flex:none}
+.brand b{font-size:19px}
+.who{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:.95rem}
+.who form{margin:0}
+nav.tabs{display:flex;flex-wrap:wrap;gap:2px 4px;margin:6px 0 0;border-bottom:1px solid var(--line)}
+nav.tabs a{padding:8px 10px;text-decoration:none;color:var(--muted);border-bottom:3px solid transparent;font-weight:600;margin-bottom:-1px}
+nav.tabs a[aria-current=page]{color:var(--accent);border-bottom-color:var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:4px 16px 12px;margin:.8rem 0}
+.card h2{margin-top:.6rem}
+.dl{display:flex;flex-wrap:wrap;gap:8px}
+.dl a.button{margin:0}
+.mine{border-color:var(--accent)}
+.tag{display:inline-block;font-size:.8rem;font-weight:600;color:var(--accent-fg);background:var(--accent);border-radius:999px;padding:0 .55rem;margin-left:.4rem;vertical-align:1px}
+.save{margin-top:1.2rem}
+.lead{font-size:1.1rem;margin:.2rem 0 0}"#;
+
+/// A page with a header above its title (the account pages' bar and tabs).
+pub(crate) fn page_full(lang: &str, title: &str, header: &str, body: &str, wide: bool) -> String {
     format!(
         r#"<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>{t} – Open Cycling World</title>
 <style>
-:root {{ color-scheme: light dark; --accent: #ff1472; }}
-body {{ font: 18px/1.5 system-ui, sans-serif; margin: 0; display: grid; place-items: center; min-height: 100vh; background: Canvas; color: CanvasText; }}
-main {{ max-width: 28rem; padding: 1.5rem; }}
-h1 {{ font-size: 1.5rem; margin: 0 0 1rem; }}
-.code {{ font: 700 2rem/1.2 ui-monospace, monospace; letter-spacing: .15em; margin: .5rem 0 1rem; }}
-button, a.button {{ display: block; width: 100%; box-sizing: border-box; margin: .6rem 0; padding: .8rem 1rem; font: inherit; border-radius: .5rem; border: 1px solid GrayText; background: transparent; color: inherit; text-align: center; text-decoration: none; cursor: pointer; }}
-button.primary, a.primary {{ background: var(--accent); border-color: var(--accent); color: white; }}
-input {{ font: inherit; width: 100%; box-sizing: border-box; padding: .6rem; border-radius: .5rem; border: 1px solid GrayText; background: Field; color: FieldText; }}
-input.code {{ font: 700 1.5rem ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; }}
-input[type=checkbox] {{ width: auto; margin: 0 .5rem 0 0; }}
-label {{ display: block; margin: .8rem 0 .2rem; font-weight: 600; }}
-label.tick {{ display: flex; align-items: flex-start; font-weight: normal; }}
-.hp {{ position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }}
-.or {{ display: flex; align-items: center; gap: .6rem; color: GrayText; margin: 1.2rem 0 .2rem; font-size: .9rem; }}
-.or::before, .or::after {{ content: ""; flex: 1; border-top: 1px solid GrayText; }}
-.links {{ display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-size: .95rem; }}
-a {{ color: var(--accent); }}
-.note {{ color: GrayText; font-size: .9rem; }}
-.hint {{ color: GrayText; font-size: .85rem; margin: .2rem 0 0; }}
-.off {{ color: GrayText; border-style: dashed; cursor: default; }}
-.error {{ color: #d0021b; }}
-p.error {{ margin: .3rem 0 0; font-size: .95rem; }}
-main.wide {{ max-width: 40rem; width: 100%; box-sizing: border-box; }}
-section {{ border-top: 1px solid GrayText; margin: 1.6rem 0 0; padding: .4rem 0 0; }}
-h2 {{ font-size: 1.15rem; margin: .8rem 0 .4rem; }}
-ul.rows {{ list-style: none; padding: 0; margin: .4rem 0; }}
-ul.rows li {{ display: flex; justify-content: space-between; align-items: center; gap: .8rem; flex-wrap: wrap; padding: .5rem 0; border-bottom: 1px dashed GrayText; }}
-ul.rows li form {{ margin: 0; }}
-button.small {{ display: inline-block; width: auto; margin: 0; padding: .35rem .8rem; font-size: .95rem; }}
-button.danger, a.danger {{ border-color: #d0021b; color: #d0021b; }}
-.notice {{ border: 1px solid var(--accent); border-radius: .5rem; padding: .6rem .8rem; }}
-.top {{ display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }}
-.top form {{ margin: 0; }}
-select {{ font: inherit; padding: .5rem; border-radius: .5rem; border: 1px solid GrayText; background: Field; color: FieldText; }}
-details summary {{ cursor: pointer; color: var(--accent); margin: .6rem 0; }}
-:focus-visible {{ outline: 3px solid var(--accent); outline-offset: 2px; }}
+{CSS}
 </style></head>
-<body><main{wide}>
-<h1>{t}</h1>
+<body{bwide}><main{wide}>
+{header}<h1>{t}</h1>
 {body}
 </main></body></html>
 "#,
         t = escape(title),
+        bwide = if wide { r#" class="wide""# } else { "" },
         wide = if wide { r#" class="wide""# } else { "" },
     )
 }

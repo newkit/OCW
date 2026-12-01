@@ -1,22 +1,33 @@
-//! The account page on the website (spec 9.2 H6), in English and German
-//! (`Accept-Language`): the rider name, the sign-ins (add Google, add an
-//! e-mail sign-in, remove – never the last), the password and the e-mail
-//! address, the mails' language, where the account is signed in (the
-//! browsers' web sessions and the apps) with *Sign out everywhere*, the
-//! data export and the deletion. Server-rendered like the other pages:
-//! no script, every form with the CSRF token, every value escaped, usable
-//! with a keyboard and a screen reader (labels, `role="status"` /
-//! `role="alert"`), one column on a phone.
+//! The account pages on the website (spec 9.2 H6), in English and German
+//! (`Accept-Language`), in four parts with a small navigation (the user,
+//! 2026-12-01: "restructure the account site in a reasonable way"):
 //!
-//! **9.2.1:** under the rider a read-only summary (the hearts, the bikes
-//! and the one on the stand) and the *Workshop* / *Dressing room* buttons
-//! that open the browser app signed in (P5, plain links: no script, the
-//! CSP unchanged); the portrait's hook (P1 – P4) stays empty – the hooks
-//! are [`Extras`], and what is empty is not drawn.
+//! - **Overview** (`/account`): the greeting, the rider's read-only
+//!   summary (hearts, bikes, the bike on the stand) with *Workshop* and
+//!   *Dressing room* (9.2.1 P5 / P6), the portrait's hook, and *Download
+//!   OCW* (the latest release per platform, the visitor's system first).
+//! - **Profile** (`/account/profile`): every plain setting – the rider
+//!   name, the mails' language – in **one form with one *Save changes***
+//!   (the user, 2026-12-01: "instead of having multiple save buttons in
+//!   there, reduce it to one, saving all changes").
+//! - **Sign-in & security** (`/account/security`): the sign-ins (add
+//!   Google, add an e-mail sign-in, remove – never the last), the password,
+//!   the e-mail address, where the account is signed in with *Sign out
+//!   everywhere*. These keep their own buttons: they are actions, not
+//!   settings, and each needs its own proof (the current password, a
+//!   mailed link, a sign-in at the provider).
+//! - **Your data** (`/account/data`): the export and the deletion.
+//!
+//! Every page has the bar (the logo to the home page, who is signed in,
+//! *Sign out*) and the tabs. Server-rendered like the other pages: no
+//! script, every form with the CSRF token, every value escaped, usable
+//! with a keyboard and a screen reader (labels, `aria-current`,
+//! `role="status"` / `role="alert"`), one column on a phone.
 
 use ocw_auth::Provider;
 
-use crate::pages::{escape, page_in};
+use crate::downloads::{Offer, Platform};
+use crate::pages::{escape, page_full, page_in};
 use crate::store::Account;
 use crate::templates::Lang;
 use crate::web::SessionRow;
@@ -43,6 +54,129 @@ pub fn day(unix: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     format!("{:04}-{m:02}-{d:02}", if m <= 2 { y + 1 } else { y })
+}
+
+/// The four parts of the account pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Overview,
+    Profile,
+    Security,
+    Data,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 4] = [Tab::Overview, Tab::Profile, Tab::Security, Tab::Data];
+
+    /// The page's path under the issuer.
+    pub fn path(self) -> &'static str {
+        match self {
+            Tab::Overview => "/account",
+            Tab::Profile => "/account/profile",
+            Tab::Security => "/account/security",
+            Tab::Data => "/account/data",
+        }
+    }
+
+    fn label(self, l: Lang) -> &'static str {
+        match self {
+            Tab::Overview => t(l, "Overview", "Übersicht"),
+            Tab::Profile => t(l, "Profile", "Profil"),
+            Tab::Security => t(l, "Sign-in & security", "Anmeldung & Sicherheit"),
+            Tab::Data => t(l, "Your data", "Deine Daten"),
+        }
+    }
+
+    /// The page's title.
+    fn title(self, l: Lang) -> &'static str {
+        match self {
+            Tab::Overview => t(l, "Your account", "Dein Konto"),
+            _ => self.label(l),
+        }
+    }
+
+    /// The page a notice (`?m=…`) belongs to: after an action the browser
+    /// comes back to the page of its form.
+    pub fn of_notice(key: &str) -> Tab {
+        match key {
+            "saved" | "unchanged" | "renamed" | "language" => Tab::Profile,
+            "linked" | "unlinked" | "password" | "email" | "added" | "ended" => Tab::Security,
+            _ => Tab::Overview,
+        }
+    }
+}
+
+/// What every account page has: the bar and the tabs.
+#[derive(Debug, Clone)]
+pub struct Shell {
+    pub lang: Lang,
+    /// The issuer: forms post under it.
+    pub base: String,
+    /// The home page (the game domain's root).
+    pub home: String,
+    pub csrf: String,
+    /// The rider name (who is signed in).
+    pub name: String,
+}
+
+/// The home page of an issuer: its origin's root
+/// (`https://ocw.example.org:44433/id` → `https://ocw.example.org:44433/`).
+pub fn home_of(issuer: &str) -> String {
+    let after = issuer.find("://").map_or(0, |i| i + 3);
+    match issuer[after..].find('/') {
+        Some(i) => format!("{}/", &issuer[..after + i]),
+        None => format!("{issuer}/"),
+    }
+}
+
+/// The logo (`artwork/logos/ocw.svg`) inline: the CSP loads no image.
+fn logo() -> String {
+    const SVG: &str = include_str!("../../../artwork/logos/ocw.svg");
+    let at = SVG.find("<svg").unwrap_or(0);
+    SVG[at..].trim_end().replacen(
+        r#"width="512" height="512""#,
+        r#"width="40" height="40" aria-hidden="true" focusable="false""#,
+        1,
+    )
+}
+
+/// The bar (logo → home page, who, *Sign out*) and the tabs.
+fn bar(s: &Shell, tab: Tab) -> String {
+    let l = s.lang;
+    let tabs: String = Tab::ALL
+        .iter()
+        .map(|tb| {
+            format!(
+                r#"<a href="{}"{}>{}</a>"#,
+                escape(&format!("{}{}", s.base, tb.path())),
+                if *tb == tab {
+                    r#" aria-current="page""#
+                } else {
+                    ""
+                },
+                escape(tb.label(l))
+            )
+        })
+        .collect();
+    format!(
+        r#"<header class="bar"><a class="brand" href="{home}">{logo}<b>Open Cycling World</b></a>
+<div class="who"><span>{as_} <b>{name}</b></span><form method="post" action="{out}">{csrf}<button class="small" type="submit">{sign_out}</button></form></div></header>
+<nav class="tabs" aria-label="{nav}">{tabs}</nav>
+"#,
+        home = escape(&s.home),
+        logo = logo(),
+        as_ = t(l, "Signed in as", "Angemeldet als"),
+        name = escape(&s.name),
+        out = escape(&format!("{}/account/signout", s.base)),
+        csrf = csrf_field(&s.csrf),
+        sign_out = t(l, "Sign out", "Abmelden"),
+        nav = t(l, "Your account", "Dein Konto"),
+    )
+}
+
+/// An account page: the bar, the tabs, the title, the body.
+fn shell_page(s: &Shell, tab: Tab, title: &str, body: &str) -> String {
+    page_full(s.lang.id(), title, &bar(s, tab), body, true)
 }
 
 /// The 9.2.1 hooks: what is empty is not drawn.
@@ -76,13 +210,19 @@ pub fn ride_links(app: &str, account_page: &str) -> (String, String) {
     (link("workshop"), link("mirror"))
 }
 
-/// Everything the account page shows.
+/// *Download OCW* as the overview shows it: what to offer and the
+/// visitor's system (first).
+#[derive(Debug, Clone)]
+pub struct DownloadView {
+    pub offer: Offer,
+    pub first: Platform,
+}
+
+/// Everything the account pages show.
 #[derive(Debug, Clone)]
 pub struct AccountView {
-    pub lang: Lang,
-    /// The issuer: forms post under it.
-    pub base: String,
-    pub csrf: String,
+    pub shell: Shell,
+    pub tab: Tab,
     pub account: Account,
     pub rows: Vec<SessionRow>,
     pub hearts: Option<i64>,
@@ -95,18 +235,27 @@ pub struct AccountView {
     pub notice: Option<String>,
     /// A form's field and what is wrong (`role="alert"`).
     pub errors: Vec<(&'static str, String)>,
-    /// The rider name as typed (shown again after an error).
+    /// The Profile form as typed (shown again after an error): the rider
+    /// name and the language.
     pub name_typed: Option<String>,
+    pub lang_typed: Option<String>,
     pub extras: Extras,
+    /// *Download OCW* (the overview).
+    pub download: Option<DownloadView>,
 }
 
-/// The words of the notices after an action (`/account?m=…`).
+/// The words of the notices after an action (`?m=…`).
 pub fn notice(lang: Lang, key: &str) -> Option<&'static str> {
     Some(match key {
         "renamed" => t(
             lang,
             "Your rider name is saved.",
             "Dein Fahrername ist gespeichert.",
+        ),
+        "unchanged" => t(
+            lang,
+            "Nothing changed: there was nothing to save.",
+            "Nichts geändert: Es gab nichts zu speichern.",
         ),
         "linked" => t(
             lang,
@@ -157,11 +306,34 @@ pub fn notice(lang: Lang, key: &str) -> Option<&'static str> {
     })
 }
 
+/// *Saved* after the Profile form, with what changed (`changed`: the
+/// fields `name`, `lang`, comma-separated; unknown ones are left out).
+pub fn saved(lang: Lang, changed: &str) -> String {
+    let what: Vec<&str> = changed
+        .split(',')
+        .filter_map(|f| match f {
+            "name" => Some(t(lang, "rider name", "Fahrername")),
+            "lang" => Some(t(lang, "language of our mails", "Sprache unserer Mails")),
+            _ => None,
+        })
+        .collect();
+    if what.is_empty() {
+        t(lang, "Saved.", "Gespeichert.").to_owned()
+    } else {
+        format!("{}: {}.", t(lang, "Saved", "Gespeichert"), what.join(", "))
+    }
+}
+
 fn error_of(errors: &[(&'static str, String)], field: &str) -> String {
     errors
         .iter()
         .filter(|(f, _)| *f == field)
-        .map(|(_, e)| format!(r#"<p class="error" role="alert">{}</p>"#, escape(e)))
+        .map(|(_, e)| {
+            format!(
+                r#"<p class="error" role="alert" id="{field}-error">{}</p>"#,
+                escape(e)
+            )
+        })
         .collect()
 }
 
@@ -185,7 +357,7 @@ fn portrait(v: &AccountView) -> String {
         Some(src) => format!(
             r#"<p><img src="{}" alt="{}" width="256" height="256"></p>"#,
             escape(src),
-            escape(t(v.lang, "Your rider", "Dein Fahrer"))
+            escape(t(v.shell.lang, "Your rider", "Dein Fahrer"))
         ),
         None => String::new(),
     }
@@ -195,7 +367,7 @@ fn portrait(v: &AccountView) -> String {
 /// into the browser app's workshop and changing corner – or, without
 /// them, where the workshop is.
 fn rider_summary(v: &AccountView) -> String {
-    let l = v.lang;
+    let l = v.shell.lang;
     let mut rows = Vec::new();
     if let Some(h) = v.hearts {
         rows.push(format!(
@@ -225,7 +397,7 @@ fn rider_summary(v: &AccountView) -> String {
     }
     match &v.extras.ride_links {
         Some((workshop, mirror)) => out.push_str(&format!(
-            r#"<p class="ride-links"><a class="button primary" href="{}">{}</a><a class="button" href="{}">{}</a></p>
+            r#"<p class="ride-links dl"><a class="button primary" href="{}">{}</a><a class="button" href="{}">{}</a></p>
 <p class="note">{}</p>"#,
             escape(workshop),
             t(l, "Workshop", "Werkstatt"),
@@ -249,20 +421,141 @@ fn rider_summary(v: &AccountView) -> String {
     out
 }
 
-/// `/account`.
-pub fn account(v: &AccountView) -> String {
-    let l = v.lang;
-    let a = &v.account;
-    let post = |path: &str| escape(&format!("{}{path}", v.base));
-    let csrf = csrf_field(&v.csrf);
+fn platform_name(l: Lang, p: Platform) -> &'static str {
+    match p {
+        Platform::Linux => "Linux",
+        Platform::Windows => "Windows",
+        Platform::MacOs => "macOS",
+        Platform::Browser => t(l, "In the browser", "Im Browser"),
+    }
+}
+
+/// A file's size in MB (decimal, as the release page shows it).
+fn mb(bytes: u64) -> String {
+    format!("{} MB", (bytes + 500_000) / 1_000_000)
+}
+
+/// *Download OCW*: the version, per platform its files (the visitor's
+/// system first, marked), *Play in the browser*, and the release page.
+/// Without `latest.json`: the latest release's page.
+fn download(l: Lang, d: &DownloadView) -> String {
+    let o = &d.offer;
+    let mut rows = String::new();
+    for p in Platform::order(d.first) {
+        let links: String = match p {
+            Platform::Browser => match &o.play {
+                Some(play) => format!(
+                    r#"<a class="button small{}" href="{}">{}</a>"#,
+                    if p == d.first { " primary" } else { "" },
+                    escape(play),
+                    t(l, "Play in the browser", "Im Browser spielen")
+                ),
+                None => continue,
+            },
+            _ => {
+                let Some(r) = &o.release else { continue };
+                let files: Vec<_> = r.files.iter().filter(|f| f.platform == p).collect();
+                if files.is_empty() {
+                    continue;
+                }
+                files
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        format!(
+                            r#"<a class="button small{}" href="{}" title="{}">{} · {}</a>"#,
+                            if p == d.first && i == 0 {
+                                " primary"
+                            } else {
+                                ""
+                            },
+                            escape(&f.url),
+                            escape(&f.name),
+                            f.kind,
+                            mb(f.size)
+                        )
+                    })
+                    .collect()
+            }
+        };
+        let mine = if p == d.first {
+            format!(
+                r#"<span class="tag">{}</span>"#,
+                t(l, "your system", "dein System")
+            )
+        } else {
+            String::new()
+        };
+        rows.push_str(&format!(
+            r#"<li data-platform="{id}"><span><b>{name}</b>{mine}</span><span class="dl">{links}</span></li>"#,
+            id = match p {
+                Platform::Linux => "linux",
+                Platform::Windows => "windows",
+                Platform::MacOs => "macos",
+                Platform::Browser => "browser",
+            },
+            name = platform_name(l, p),
+        ));
+    }
+    let head = match &o.release {
+        Some(r) => format!(
+            r#"<p>{} <b>{}</b> – {}</p>"#,
+            t(l, "The latest release:", "Die neueste Version:"),
+            escape(&r.version),
+            t(
+                l,
+                "free, for Linux, Windows and macOS, or right here in the browser.",
+                "kostenlos, für Linux, Windows und macOS oder gleich hier im Browser."
+            )
+        ),
+        None => format!(
+            r#"<p>{}</p><p><a class="button primary" href="{}">{}</a></p>"#,
+            t(
+                l,
+                "Get the app for Linux, Windows and macOS from the release page, or ride right here in the browser.",
+                "Hol dir die App für Linux, Windows und macOS von der Release-Seite oder fahr gleich hier im Browser."
+            ),
+            escape(&o.release_page),
+            t(
+                l,
+                "Download the latest release",
+                "Neueste Version herunterladen"
+            )
+        ),
+    };
+    let list = if rows.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<ul class="rows downloads">{rows}</ul>"#)
+    };
+    let all = if o.release.is_some() {
+        format!(
+            r#"<p class="links"><a href="{}">{}</a></p>"#,
+            escape(&o.release_page),
+            t(
+                l,
+                "All files and release notes",
+                "Alle Dateien und Versionshinweise"
+            )
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<section aria-labelledby="h-download"><h2 id="h-download">{h}</h2>
+{head}{list}{all}<p class="note">{sign}</p></section>"#,
+        h = t(l, "Download OCW", "OCW herunterladen"),
+        sign = t(
+            l,
+            "Sign in with this account in the app too: your rider, workshop and hearts come along.",
+            "Melde dich auch in der App mit diesem Konto an: Fahrer, Werkstatt und Herzen kommen mit."
+        ),
+    )
+}
+
+/// The notice and the page's own errors (`form`).
+fn status(v: &AccountView) -> String {
     let mut b = String::new();
-    b.push_str(&format!(
-        r#"<div class="top"><p>{} <b>{}</b></p><form method="post" action="{}">{csrf}<button class="small" type="submit">{}</button></form></div>"#,
-        t(l, "Signed in as", "Angemeldet als"),
-        escape(&a.display_name),
-        post("/account/signout"),
-        t(l, "Sign out", "Abmelden"),
-    ));
     if let Some(n) = &v.notice {
         b.push_str(&format!(
             r#"<p class="notice" role="status">{}</p>"#,
@@ -270,34 +563,117 @@ pub fn account(v: &AccountView) -> String {
         ));
     }
     b.push_str(&error_of(&v.errors, "form"));
+    b
+}
+
+/// Overview: the rider, the 9.2.1 parts, *Download OCW*.
+fn overview(v: &AccountView) -> String {
+    let l = v.shell.lang;
+    let mut b = status(v);
+    b.push_str(&format!(
+        r#"<p class="lead">{} <b>{}</b>!</p>"#,
+        t(l, "Hello,", "Hallo,"),
+        escape(&v.account.display_name)
+    ));
     // 9.2.1: the portrait (P1 – P4, empty until then).
     b.push_str(&portrait(v));
-
-    // The rider.
-    let name = v.name_typed.as_deref().unwrap_or(&a.display_name);
     b.push_str(&format!(
         r#"<section aria-labelledby="h-rider"><h2 id="h-rider">{h}</h2>
-<form method="post" action="{action}">{csrf}
-<label for="name">{label}</label>
-<input id="name" type="text" name="name" autocomplete="nickname" required maxlength="64" value="{name}" aria-describedby="name-hint">
-<p class="hint" id="name-hint">{hint}</p>
-{err}
-<button type="submit">{save}</button>
-</form>
-{summary}</section>"#,
+{summary}<p class="links"><a href="{profile}">{change}</a></p></section>"#,
         h = t(l, "Your rider", "Dein Fahrer"),
-        action = post("/account/rider"),
+        summary = rider_summary(v),
+        profile = escape(&format!("{}{}", v.shell.base, Tab::Profile.path())),
+        change = t(
+            l,
+            "Change the rider name and language in Profile",
+            "Fahrername und Sprache änderst du im Profil"
+        ),
+    ));
+    if let Some(d) = &v.download {
+        b.push_str(&download(l, d));
+    }
+    b
+}
+
+/// Profile: every plain setting in one form, one *Save changes*.
+fn profile(v: &AccountView) -> String {
+    let l = v.shell.lang;
+    let name = v.name_typed.as_deref().unwrap_or(&v.account.display_name);
+    let chosen = v
+        .lang_typed
+        .as_deref()
+        .unwrap_or(v.mail_lang.id())
+        .to_owned();
+    let opt = |id: &str, label: &str| {
+        format!(
+            r#"<option value="{id}"{}>{label}</option>"#,
+            if chosen == id { " selected" } else { "" },
+        )
+    };
+    let described = |field: &str, hint: &str| {
+        if v.errors.iter().any(|(f, _)| *f == field) {
+            format!(r#" aria-describedby="{hint} {field}-error" aria-invalid="true""#)
+        } else {
+            format!(r#" aria-describedby="{hint}""#)
+        }
+    };
+    let mut b = status(v);
+    b.push_str(&format!(
+        r#"<form method="post" action="{action}" class="profile">{csrf}
+<section aria-labelledby="h-rider"><h2 id="h-rider">{rider}</h2>
+<label for="name">{label}</label>
+<input id="name" type="text" name="name" autocomplete="nickname" required maxlength="64" value="{name}"{name_desc}>
+<p class="hint" id="name-hint">{hint}</p>
+{name_err}</section>
+<section aria-labelledby="h-lang"><h2 id="h-lang">{lang_h}</h2>
+<label for="lang">{lang_label}</label>
+<select id="lang" name="lang"{lang_desc}>{en}{de}</select>
+<p class="hint" id="lang-hint">{lang_hint}</p>
+{lang_err}</section>
+<button class="primary save" type="submit">{save}</button>
+</form>
+<p class="note">{other}</p>"#,
+        action = escape(&format!("{}{}", v.shell.base, Tab::Profile.path())),
+        csrf = csrf_field(&v.shell.csrf),
+        rider = t(l, "Your rider", "Dein Fahrer"),
         label = t(l, "Rider name", "Fahrername"),
         name = escape(name),
+        name_desc = described("name", "name-hint"),
         hint = t(
             l,
             "What other riders see: 2 – 20 characters. No real name needed.",
             "Was andere Fahrer sehen: 2 – 20 Zeichen. Kein echter Name nötig."
         ),
-        err = error_of(&v.errors, "name"),
-        save = t(l, "Save the name", "Namen speichern"),
-        summary = rider_summary(v),
+        name_err = error_of(&v.errors, "name"),
+        lang_h = t(l, "Language", "Sprache"),
+        lang_label = t(l, "Language of our mails", "Sprache unserer Mails"),
+        lang_desc = described("lang", "lang-hint"),
+        en = opt("en", "English"),
+        de = opt("de", "Deutsch"),
+        lang_hint = t(
+            l,
+            "The mails we send you: links to confirm an address, a new password, notices about your account.",
+            "Die Mails, die wir dir schicken: Links zum Bestätigen einer Adresse, ein neues Passwort, Hinweise zu deinem Konto."
+        ),
+        lang_err = error_of(&v.errors, "lang"),
+        save = t(l, "Save changes", "Änderungen speichern"),
+        other = t(
+            l,
+            "Password, e-mail address and sign-ins are under Sign-in & security: each has its own button there, since it needs your current password or a confirmation.",
+            "Passwort, E-Mail-Adresse und Anmeldungen findest du unter Anmeldung & Sicherheit: Jede hat dort einen eigenen Knopf, weil sie dein aktuelles Passwort oder eine Bestätigung braucht."
+        ),
     ));
+    b
+}
+
+/// Sign-in & security: the sign-ins, the password and the address, the
+/// sessions.
+fn security(v: &AccountView) -> String {
+    let l = v.shell.lang;
+    let a = &v.account;
+    let post = |path: &str| escape(&format!("{}{path}", v.shell.base));
+    let csrf = csrf_field(&v.shell.csrf);
+    let mut b = status(v);
 
     // Sign-ins.
     let only_one = a.identities.len() <= 1;
@@ -437,30 +813,6 @@ pub fn account(v: &AccountView) -> String {
         ));
     }
 
-    // The mails' language.
-    let opt = |lang: Lang, label: &str| {
-        format!(
-            r#"<option value="{}"{}>{}</option>"#,
-            lang.id(),
-            if v.mail_lang == lang { " selected" } else { "" },
-            label
-        )
-    };
-    b.push_str(&format!(
-        r#"<section aria-labelledby="h-lang"><h2 id="h-lang">{h}</h2>
-<form method="post" action="{action}">{csrf}
-<label for="lang">{label}</label>
-<select id="lang" name="lang">{en}{de}</select>
-<button type="submit">{save}</button>
-</form></section>"#,
-        h = t(l, "Language", "Sprache"),
-        action = post("/account/language"),
-        label = t(l, "Language of our mails", "Sprache unserer Mails"),
-        en = opt(Lang::En, "English"),
-        de = opt(Lang::De, "Deutsch"),
-        save = t(l, "Save", "Speichern"),
-    ));
-
     // Sessions.
     let mut list = String::new();
     for r in &v.rows {
@@ -512,42 +864,68 @@ pub fn account(v: &AccountView) -> String {
             "Beendet jede Anmeldung, auch die dieses Browsers. Apps hören innerhalb von 10 Minuten auf."
         ),
     ));
+    b
+}
 
-    // Your data.
+/// Your data: the export and the deletion.
+fn data(v: &AccountView) -> String {
+    let l = v.shell.lang;
+    let post = |path: &str| escape(&format!("{}{path}", v.shell.base));
+    let mut b = status(v);
     b.push_str(&format!(
-        r#"<section aria-labelledby="h-data"><h2 id="h-data">{h}</h2>
-<form method="post" action="{export}">{csrf}<button type="submit">{dl}</button></form>
-<a class="button danger" href="{delete}">{del}</a>
-<p class="note">{privacy}</p></section>"#,
-        h = t(l, "Your data", "Deine Daten"),
-        export = post("/account/export"),
-        dl = t(
-            l,
-            "Download my data (JSON)",
-            "Meine Daten herunterladen (JSON)"
-        ),
-        delete = post("/account/delete"),
-        del = t(l, "Delete the account …", "Konto löschen …"),
+        r#"<p>{privacy}</p>
+<section aria-labelledby="h-export"><h2 id="h-export">{h1}</h2>
+<p class="note">{what}</p>
+<form method="post" action="{export}">{csrf}<button type="submit">{dl}</button></form></section>
+<section aria-labelledby="h-delete"><h2 id="h-delete">{h2}</h2>
+<p class="note">{gone}</p>
+<a class="button danger" href="{delete}">{del}</a></section>"#,
         privacy = t(
             l,
             "We keep your rider name, how you sign in and the game's data – nothing else.",
             "Wir speichern deinen Fahrernamen, wie du dich anmeldest, und die Daten des Spiels – sonst nichts."
         ),
+        h1 = t(l, "Download your data", "Deine Daten herunterladen"),
+        what = t(
+            l,
+            "One JSON file: the account, the sign-ins (no passwords), the rider, the workshop and the hearts, where you are signed in.",
+            "Eine JSON-Datei: das Konto, die Anmeldungen (ohne Passwörter), der Fahrer, die Werkstatt und die Herzen, wo du angemeldet bist."
+        ),
+        export = post("/account/export"),
+        csrf = csrf_field(&v.shell.csrf),
+        dl = t(
+            l,
+            "Download my data (JSON)",
+            "Meine Daten herunterladen (JSON)"
+        ),
+        h2 = t(l, "Delete the account", "Konto löschen"),
+        gone = t(
+            l,
+            "Deletes the account and everything kept with it at once. You confirm on the next page.",
+            "Löscht das Konto und alles, was dazu gespeichert ist, sofort. Du bestätigst es auf der nächsten Seite."
+        ),
+        delete = post("/account/delete"),
+        del = t(l, "Delete the account …", "Konto löschen …"),
     ));
-    page_in(l.id(), t(l, "Your account", "Dein Konto"), &b, true)
+    b
 }
 
-/// `/account/delete`: the tick, and – when the last sign-in is older than
-/// 15 minutes – the password or a new sign-in.
-pub fn delete(
-    lang: Lang,
-    base: &str,
-    csrf: &str,
-    recent: bool,
-    has_password: bool,
-    error: Option<&str>,
-) -> String {
-    let l = lang;
+/// An account page (`v.tab`).
+pub fn account(v: &AccountView) -> String {
+    let body = match v.tab {
+        Tab::Overview => overview(v),
+        Tab::Profile => profile(v),
+        Tab::Security => security(v),
+        Tab::Data => data(v),
+    };
+    shell_page(&v.shell, v.tab, v.tab.title(v.shell.lang), &body)
+}
+
+/// `/account/delete` (under *Your data*): the tick, and – when the last
+/// sign-in is older than 15 minutes – the password or a new sign-in.
+pub fn delete(shell: &Shell, recent: bool, has_password: bool, error: Option<&str>) -> String {
+    let l = shell.lang;
+    let base = &shell.base;
     let proof = if recent {
         String::new()
     } else if has_password {
@@ -592,8 +970,9 @@ pub fn delete(
     } else {
         String::new()
     };
-    page_in(
-        l.id(),
+    shell_page(
+        shell,
+        Tab::Data,
         t(l, "Delete the account", "Konto löschen"),
         &format!(
             r#"<p>{what}</p>{err}
@@ -602,23 +981,22 @@ pub fn delete(
 {proof}
 {button}
 </form>{again}
-<p class="links"><a href="{export}">{back}</a></p>"#,
+<p class="links"><a href="{back}">{back_t}</a></p>"#,
             what = t(
                 l,
                 "This deletes your account and everything kept with it at once: the rider, the workshop, the hearts, the sign-ins. Backups roll over within 30 days. Download your data first if you want to keep it.",
                 "Das löscht dein Konto und alles, was dazu gespeichert ist, sofort: den Fahrer, die Werkstatt, die Herzen, die Anmeldungen. Sicherungen werden innerhalb von 30 Tagen überschrieben. Lade vorher deine Daten herunter, wenn du sie behalten willst."
             ),
             action = escape(&format!("{base}/account/delete")),
-            csrf = csrf_field(csrf),
+            csrf = csrf_field(&shell.csrf),
             tick = t(
                 l,
                 "I understand: this cannot be undone.",
                 "Ich verstehe: Das lässt sich nicht rückgängig machen."
             ),
-            export = escape(&format!("{base}/account")),
-            back = t(l, "Back to the account", "Zurück zum Konto"),
+            back = escape(&format!("{base}{}", Tab::Data.path())),
+            back_t = t(l, "Back to your data", "Zurück zu deinen Daten"),
         ),
-        false,
     )
 }
 
@@ -650,13 +1028,19 @@ pub fn note(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::downloads::{File, Release};
     use crate::store::Identity;
 
-    fn view(lang: Lang) -> AccountView {
+    fn view(lang: Lang, tab: Tab) -> AccountView {
         AccountView {
-            lang,
-            base: "https://ocw.example.org:44433/id".into(),
-            csrf: "c\"1".into(),
+            shell: Shell {
+                lang,
+                base: "https://ocw.example.org:44433/id".into(),
+                home: home_of("https://ocw.example.org:44433/id"),
+                csrf: "c\"1".into(),
+                name: "<Ada Rider>".into(),
+            },
+            tab,
             account: Account {
                 id: "acc_1".into(),
                 display_name: "<Ada Rider>".into(),
@@ -695,7 +1079,48 @@ mod tests {
             notice: Some("<saved>".into()),
             errors: vec![("name", "<taken>".into())],
             name_typed: None,
+            lang_typed: None,
             extras: Extras::default(),
+            download: None,
+        }
+    }
+
+    fn release() -> Offer {
+        let f = |platform, kind, name: &str| File {
+            platform,
+            kind,
+            name: name.into(),
+            url: format!("https://files.example.org/releases/v0.2.9/{name}"),
+            size: 150_161_912,
+        };
+        Offer {
+            release: Some(Release {
+                version: "0.2.9".into(),
+                files: vec![
+                    f(
+                        Platform::Linux,
+                        "AppImage",
+                        "OpenCyclingWorld-0.2.9-x86_64.AppImage",
+                    ),
+                    f(
+                        Platform::Linux,
+                        "tar.xz",
+                        "OpenCyclingWorld-0.2.9-linux-x86_64.tar.xz",
+                    ),
+                    f(
+                        Platform::Windows,
+                        "zip",
+                        "OpenCyclingWorld-0.2.9-windows-x86_64.zip",
+                    ),
+                    f(
+                        Platform::MacOs,
+                        "dmg",
+                        "OpenCyclingWorld-0.2.9-macos-arm64.dmg",
+                    ),
+                ],
+            }),
+            release_page: "https://github.com/newkit/OCW/releases/tag/v0.2.9".into(),
+            play: Some("https://ride.example.org/".into()),
         }
     }
 
@@ -708,46 +1133,168 @@ mod tests {
     }
 
     #[test]
-    fn the_page_escapes_and_posts_every_form_with_its_token() {
+    fn home_is_the_issuers_root() {
+        assert_eq!(
+            home_of("https://ocw.example.org:44433/id"),
+            "https://ocw.example.org:44433/"
+        );
+        assert_eq!(home_of("http://127.0.0.1:9000"), "http://127.0.0.1:9000/");
+    }
+
+    /// Every page: escaped, every form with the token under the issuer,
+    /// the bar (logo → home, Sign out) and the four tabs, this one marked.
+    #[test]
+    fn every_page_escapes_and_posts_every_form_with_its_token() {
         for lang in [Lang::En, Lang::De] {
-            let p = account(&view(lang));
-            assert!(!p.contains("<Ada") && p.contains("&lt;Ada Rider&gt;"));
-            assert!(!p.contains("<saved>") && !p.contains("<taken>"));
-            assert!(!p.contains("<script") && !p.contains("javascript:"));
-            let forms = p.matches("<form ").count();
-            assert!(forms >= 8, "{forms}");
-            assert_eq!(p.matches(r#"name="csrf" value="c&quot;1""#).count(), forms);
-            assert_eq!(
-                p.matches(r#"method="post" action="https://ocw.example.org:44433/id/account"#)
-                    .count(),
-                forms,
-                "every form posts under the issuer"
-            );
-            // The only sign-in has no remove button; Google can be added.
-            assert!(!p.contains("/account/unlink"));
-            assert!(p.contains("/account/add-provider"));
-            // This browser's row cannot be ended on its own (Sign out).
-            assert_eq!(p.matches("/account/sessions/end").count(), 1);
-            assert!(p.contains(r#"<option value="de" selected>"#));
-            assert!(p.contains("2025-12-01"));
-            // 9.2.1 not shown yet.
-            assert!(!p.contains("<img") && !p.contains("open=mirror"));
-            assert!(p.contains(r#"role="status""#) && p.contains(r#"role="alert""#));
+            for tab in Tab::ALL {
+                let p = account(&view(lang, tab));
+                assert!(
+                    !p.contains("<Ada") && p.contains("&lt;Ada Rider&gt;"),
+                    "{tab:?}"
+                );
+                assert!(!p.contains("<saved>") && !p.contains("<taken>"));
+                assert!(!p.contains("<script") && !p.contains("javascript:"));
+                let forms = p.matches("<form ").count();
+                assert!(forms >= 1, "{tab:?}");
+                assert_eq!(p.matches(r#"name="csrf" value="c&quot;1""#).count(), forms);
+                assert_eq!(
+                    p.matches(r#"method="post" action="https://ocw.example.org:44433/id/account"#)
+                        .count(),
+                    forms,
+                    "every form posts under the issuer"
+                );
+                // The bar and the tabs.
+                assert!(p.contains(r#"<a class="brand" href="https://ocw.example.org:44433/">"#));
+                assert!(p.contains("<svg") && !p.contains("<img src=\"/ocw.svg"));
+                assert!(p.contains("/account/signout"));
+                for other in Tab::ALL {
+                    assert!(p.contains(&format!(
+                        r#"href="https://ocw.example.org:44433/id{}""#,
+                        other.path()
+                    )));
+                }
+                assert_eq!(p.matches(r#"aria-current="page""#).count(), 1);
+                let cur = p.find(r#"aria-current="page""#).unwrap();
+                assert!(p[..cur].trim_end().ends_with(&format!(
+                    r#"href="https://ocw.example.org:44433/id{}""#,
+                    tab.path()
+                )));
+                assert!(p.contains(r#"role="status""#));
+            }
         }
-        assert!(account(&view(Lang::De)).contains(r#"<html lang="de">"#));
-        assert!(account(&view(Lang::De)).contains("Überall abmelden"));
-        assert!(account(&view(Lang::En)).contains("Sign out everywhere"));
-        let mut v = view(Lang::En);
-        v.extras = Extras {
-            portrait: Some("/id/account/portrait.png".into()),
-            ride_links: Some((
-                "https://ride.example.org/?open=workshop".into(),
-                "https://ride.example.org/?open=mirror".into(),
-            )),
-            garage: None,
-        };
+        // What each page has, and has not.
+        let o = account(&view(Lang::En, Tab::Overview));
+        assert!(o.contains("<b>120</b>") && !o.contains("/account/unlink"));
+        assert!(!o.contains(r#"name="name""#) && !o.contains("Sign out everywhere"));
+        let s = account(&view(Lang::En, Tab::Security));
+        assert!(!s.contains("/account/unlink"), "the only sign-in");
+        assert!(s.contains("/account/add-provider"));
+        assert_eq!(s.matches("/account/sessions/end").count(), 1);
+        assert!(s.contains("2025-12-01") && s.contains("Sign out everywhere"));
+        assert!(s.contains("/account/password/change") && s.contains("/account/email"));
+        assert!(!s.contains(r#"name="lang""#));
+        let d = account(&view(Lang::En, Tab::Data));
+        assert!(d.contains("/account/export") && d.contains("/account/delete"));
+        let de = account(&view(Lang::De, Tab::Security));
+        assert!(de.contains(r#"<html lang="de">"#) && de.contains("Überall abmelden"));
+        assert!(de.contains("Anmeldung &amp; Sicherheit"));
+    }
+
+    /// The Profile page: one form with every plain setting and one button;
+    /// the errors next to their field.
+    #[test]
+    fn the_profile_is_one_form_with_one_save_button() {
+        for (lang, save) in [
+            (Lang::En, "Save changes"),
+            (Lang::De, "Änderungen speichern"),
+        ] {
+            let p = account(&view(lang, Tab::Profile));
+            // Two forms: Sign out in the bar and the profile.
+            assert_eq!(p.matches("<form ").count(), 2, "{p}");
+            let at = p.find(r#"class="profile""#).unwrap();
+            let form = &p[at..p[at..].find("</form>").unwrap() + at];
+            assert!(form.contains(r#"name="name""#) && form.contains(r#"name="lang""#));
+            assert_eq!(form.matches("<button").count(), 1);
+            assert!(form.contains(save));
+            assert!(p.contains(r#"action="https://ocw.example.org:44433/id/account/profile""#));
+            assert!(p.contains(r#"<option value="de" selected>"#));
+            // The name's error under the name, the field marked.
+            let name = form.find(r#"id="name""#).unwrap();
+            let err = form.find("&lt;taken&gt;").unwrap();
+            let lang_at = form.find(r#"id="lang""#).unwrap();
+            assert!(name < err && err < lang_at);
+            assert!(
+                form.contains(r#"aria-describedby="name-hint name-error" aria-invalid="true""#)
+            );
+            // No password, address or sign-in here.
+            assert!(!p.contains(r#"type="password""#) && !p.contains("/account/unlink"));
+        }
+        // As typed after an error.
+        let mut v = view(Lang::En, Tab::Profile);
+        v.name_typed = Some("Bea <Climber>".into());
+        v.lang_typed = Some("en".into());
         let p = account(&v);
-        assert!(p.contains("Dressing room") && p.contains("portrait.png"));
+        assert!(p.contains(r#"value="Bea &lt;Climber&gt;""#));
+        assert!(p.contains(r#"<option value="en" selected>"#));
+        assert_eq!(
+            saved(Lang::En, "name,lang"),
+            "Saved: rider name, language of our mails."
+        );
+        assert_eq!(
+            saved(Lang::De, "lang"),
+            "Gespeichert: Sprache unserer Mails."
+        );
+        assert_eq!(saved(Lang::En, "<x>"), "Saved.");
+        assert_eq!(Tab::of_notice("saved"), Tab::Profile);
+        assert_eq!(Tab::of_notice("password"), Tab::Security);
+        assert_eq!(Tab::of_notice("welcome"), Tab::Overview);
+    }
+
+    /// *Download OCW*: the version, the files per platform with the
+    /// visitor's system first, Play in the browser, the release page; the
+    /// fallback without latest.json.
+    #[test]
+    fn the_download_section() {
+        let mut v = view(Lang::En, Tab::Overview);
+        v.download = Some(DownloadView {
+            offer: release(),
+            first: Platform::Windows,
+        });
+        let p = account(&v);
+        assert!(p.contains("Download OCW") && p.contains("<b>0.2.9</b>"));
+        let order: Vec<usize> = ["windows", "linux", "macos", "browser"]
+            .iter()
+            .map(|id| p.find(&format!(r#"data-platform="{id}""#)).unwrap())
+            .collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+        assert_eq!(p.matches("your system").count(), 1);
+        assert!(p.contains(
+            r#"<a class="button small primary" href="https://files.example.org/releases/v0.2.9/OpenCyclingWorld-0.2.9-windows-x86_64.zip""#
+        ));
+        assert!(p.contains("AppImage · 150 MB") && p.contains("tar.xz") && p.contains("dmg"));
+        assert!(p.contains(r#"href="https://ride.example.org/">Play in the browser</a>"#));
+        assert!(p.contains(
+            r#"<a href="https://github.com/newkit/OCW/releases/tag/v0.2.9">All files and release notes</a>"#
+        ));
+        // The fallback: the latest release's page.
+        v.download = Some(DownloadView {
+            offer: Offer {
+                release: None,
+                release_page: "https://github.com/newkit/OCW/releases/latest".into(),
+                play: Some("https://ride.example.org/".into()),
+            },
+            first: Platform::Linux,
+        });
+        let p = account(&v);
+        assert!(p.contains(r#"href="https://github.com/newkit/OCW/releases/latest">Download the latest release</a>"#));
+        assert!(
+            !p.contains(r#"data-platform="linux""#) && p.contains(r#"data-platform="browser""#)
+        );
+        let de = {
+            v.shell.lang = Lang::De;
+            account(&v)
+        };
+        assert!(de.contains("OCW herunterladen") && de.contains("Neueste Version herunterladen"));
     }
 
     /// 9.2.1 P5: the links into the browser app, built from its page and
@@ -776,7 +1323,7 @@ mod tests {
         );
     }
 
-    /// 9.2.1 P5: under the rider the summary (hearts, bikes, the bike on
+    /// 9.2.1 P5: on the overview the summary (hearts, bikes, the bike on
     /// the stand) and the two buttons, in both languages; plain links –
     /// no script, no form, no image (the portrait comes with P1 – P4).
     #[test]
@@ -803,7 +1350,7 @@ mod tests {
                 ],
             ),
         ] {
-            let mut v = view(lang);
+            let mut v = view(lang, Tab::Overview);
             v.extras = Extras {
                 portrait: None,
                 ride_links: Some(ride_links(
@@ -815,7 +1362,7 @@ mod tests {
                     current: "Road – <aero> 2".into(),
                 }),
             };
-            let plain = account(&view(lang));
+            let plain = account(&view(lang, Tab::Overview));
             let p = account(&v);
             for w in words {
                 assert!(p.contains(w), "{lang:?}: {w}");
@@ -826,7 +1373,7 @@ mod tests {
                 r#"href="https://newkit.github.io/OCW/?open=workshop&amp;return=https%3A%2F%2Focw.example.org%3A44433%2Fid%2Faccount""#
             ));
             assert!(p.contains("?open=mirror&amp;return="));
-            // Inside the rider's section, after the name.
+            // Inside the rider's section.
             let rider = p.find(r#"id="h-rider""#).unwrap();
             let next = p[rider..].find("<section").map_or(p.len(), |i| rider + i);
             let at = p.find("open=workshop").unwrap();
@@ -844,17 +1391,23 @@ mod tests {
                     })
             );
         }
+        let mut v = view(Lang::En, Tab::Overview);
+        v.extras.portrait = Some("/id/account/portrait.png".into());
+        assert!(account(&v).contains("portrait.png"));
     }
 
     #[test]
     fn the_delete_page_asks_for_proof_when_the_sign_in_is_old() {
-        let base = "https://ocw.example.org/id";
-        let recent = delete(Lang::En, base, "c", true, true, None);
+        let shell = view(Lang::En, Tab::Data).shell;
+        let recent = delete(&shell, true, true, None);
         assert!(!recent.contains(r#"name="password""#) && recent.contains("Delete my account"));
-        let old = delete(Lang::En, base, "c", false, true, Some("<wrong>"));
+        assert!(recent.contains(r#"aria-current="page""#) && recent.contains("Your data"));
+        let old = delete(&shell, false, true, Some("<wrong>"));
         assert!(old.contains(r#"name="password""#) && old.contains("/account/reauth"));
         assert!(old.contains("&lt;wrong&gt;"));
-        let google = delete(Lang::De, base, "c", false, false, None);
+        let mut de = shell.clone();
+        de.lang = Lang::De;
+        let google = delete(&de, false, false, None);
         assert!(!google.contains("Mein Konto löschen") && google.contains("Neu anmelden"));
     }
 }

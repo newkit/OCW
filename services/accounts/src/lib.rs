@@ -34,6 +34,8 @@
 pub mod account_page;
 mod account_routes;
 pub mod config;
+// The account page's *Download OCW* (9.2 H6): the newest release.
+pub mod downloads;
 // E-mail accounts (9.2 H5): sign-up, sign-in, reset, an added password.
 pub mod email;
 pub mod email_store;

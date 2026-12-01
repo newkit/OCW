@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""The account page in a real browser (spec 9.2 H6): headless Chromium
+"""The account pages in a real browser (spec 9.2 H6): headless Chromium
 (Playwright) against a local development backend (`ocw-server --auth-dev`,
-e-mail accounts on, every mail written as a .eml file – nothing is sent),
-walking what a rider does from the home page:
+e-mail accounts on, every mail written as a .eml file – nothing is sent;
+a made-up releases/latest.json for *Download OCW*), walking what a rider
+does from the home page:
 
   Log in (/account, signed out) → the Log in page → No account? Create one
   → Create an account → Use e-mail → the sign-up form → "Check your mail" →
-  the mailed link → Confirm my address → the account page (signed in) →
-  rename the rider → Sign out → Log in again with e-mail and password →
-  the delete page.
+  the mailed link → Confirm my address → Overview (signed in, Download
+  OCW) → Profile: rider name and language, one *Save changes* → Sign-in &
+  security → Your data → the delete page → Sign out → Log in again with
+  e-mail and password.
 
 Each page is saved as a screenshot at desktop (1280 px) and phone (390 px)
-width, light and dark, the account page also in German; OUT/index.md lists
-them. Exit 0 when every step ended where it should. Made-up names only
+width, light and dark, the overview and the profile also in German;
+OUT/index.md lists them. Exit 0 when every step ended where it should. Made-up names only
 (Ada Rider, ada.rider@example.org).
 
   test-account-page.py [OUT_DIR]     (default test-output/account-page)
@@ -80,7 +82,16 @@ def main():
     mail = os.path.join(work, "mail")
     os.makedirs(mail)
     info = os.path.join(work, "info.json")
-    env = dict(os.environ, OCW_AUTH_DEV_MAIL_DIR=mail)
+    # Download OCW: a made-up release in the files site's latest.json shape.
+    latest = os.path.join(work, "latest.json")
+    base = "https://files.example.org/releases/v0.2.9/OpenCyclingWorld-0.2.9-5cf5ea02-"
+    json.dump({"area": "releases", "version": "v0.2.9", "updated_unix": 1764547200,
+               "files": [{"name": "OpenCyclingWorld-0.2.9-5cf5ea02-" + n, "sha256": "0" * 64, "size": size,
+                          "url": base + n}
+                         for n, size in (("linux-x86_64.tar.xz", 156301316), ("macos-arm64.dmg", 144862681),
+                                         ("windows-x86_64.zip", 203228696), ("x86_64.AppImage", 150161912))]},
+              open(latest, "w"))
+    env = dict(os.environ, OCW_AUTH_DEV_MAIL_DIR=mail, OCW_AUTH_DEV_LATEST=latest)
     log = open(os.path.join(out, "server.log"), "w")
     server = subprocess.Popen([os.path.join(REPO, "target", "debug", "ocw-server"), "--auth-dev", "127.0.0.1:0",
                                "--auth-info-file", info, "--bots", "0"], env=env, stdout=log, stderr=log)
@@ -143,37 +154,70 @@ def main():
             page.goto(link)
             page.click("button.primary")
             page.wait_for_load_state()
-            check("the link signs in: the account page", page.title().startswith("Your account")
+            check("the link signs in: the overview", page.title().startswith("Your account")
                   and "Welcome!" in page.content(), page.url)
-            shot("04-account", "Account page after the sign-up's link (welcome notice)")
+            check("the tabs: Overview, Profile, Sign-in & security, Your data",
+                  page.locator("nav.tabs a").all_inner_texts()
+                  == ["Overview", "Profile", "Sign-in & security", "Your data"],
+                  page.locator("nav.tabs a").all_inner_texts())
+            check("Download OCW: 0.2.9, Linux first (a Linux browser), Play in the browser",
+                  "0.2.9" in page.inner_text("#h-download + p")
+                  and page.locator("ul.downloads li").first.get_attribute("data-platform") == "linux"
+                  and page.get_by_text("Play in the browser").count() == 1
+                  and page.get_by_text("All files and release notes").count() == 1)
+            shot("04-overview", "Overview after the sign-up's link: rider, Download OCW (welcome notice)")
+            page.get_by_role("link", name="Profile", exact=True).click()
+            check("Profile: one form, one Save changes",
+                  page.locator("form.profile").count() == 1
+                  and page.locator("form.profile button").count() == 1
+                  and page.get_by_role("button", name="Save changes").count() == 1)
+            shot("05-profile", "Profile: rider name and the mails' language, one Save changes")
+            page.fill('input[name="name"]', "x")
+            page.select_option('select[name="lang"]', "de")
+            page.get_by_role("button", name="Save changes").click()
+            check("a wrong name saves nothing", page.locator("#name-error").count() == 1
+                  and "Saved" not in page.content())
+            shot("06-profile-error", "Profile: a wrong name, its error next to it, nothing saved")
             page.fill('input[name="name"]', "Ada Climber")
-            page.get_by_role("button", name="Save the name").click()
-            check("renamed", "Your rider name is saved" in page.content() and "Ada Climber" in page.content())
-            shot("05-renamed", "Account page: rider renamed")
+            page.select_option('select[name="lang"]', "de")
+            page.get_by_role("button", name="Save changes").click()
+            check("name and language saved together",
+                  "Saved: rider name, language of our mails." in page.content()
+                  and "Ada Climber" in page.content(), page.url)
+            shot("07-profile-saved", "Profile: name and language saved with one button")
+            page.get_by_role("link", name="Sign-in & security").click()
+            check("Sign-in & security", page.get_by_role("button", name="Sign out everywhere").count() == 1
+                  and page.get_by_role("button", name="Change the password").count() == 1)
+            shot("08-security", "Sign-in & security: sign-ins, password, e-mail address, sessions")
+            page.get_by_role("link", name="Your data").click()
+            check("Your data", page.get_by_role("button", name="Download my data (JSON)").count() == 1)
+            shot("09-data", "Your data: export, delete")
             # German.
             de = browser.new_context(viewport={"width": 1280, "height": 900}, locale="de-DE",
                                      storage_state=ctx.storage_state())
             dp = de.new_page()
-            dp.goto(issuer + "/account")
-            check("German account page", dp.title().startswith("Dein Konto"), dp.title())
-            for scheme in ("light", "dark"):
-                for label, size in (("desktop", (1280, 900)), ("phone", (390, 844))):
-                    c = browser.new_context(viewport={"width": size[0], "height": size[1]}, color_scheme=scheme,
-                                            device_scale_factor=2 if label == "phone" else 1)
-                    p = c.new_page()
-                    p.set_content(dp.content())
-                    path = os.path.join(out, f"06-account-de-{label}-{scheme}.png")
-                    p.screenshot(path=path, full_page=True)
-                    shots.append((os.path.basename(path), f"Account page in German ({label}, {scheme})"))
-                    c.close()
+            for path, name, what in (("/account", "10-overview-de", "Overview in German"),
+                                     ("/account/profile", "11-profile-de", "Profile in German")):
+                dp.goto(issuer + path)
+                check(what, "lang=\"de\"" in dp.content(), dp.title())
+                for scheme in ("light", "dark"):
+                    for label, size in (("desktop", (1280, 900)), ("phone", (390, 844))):
+                        c = browser.new_context(viewport={"width": size[0], "height": size[1]}, color_scheme=scheme,
+                                                device_scale_factor=2 if label == "phone" else 1)
+                        p = c.new_page()
+                        p.set_content(dp.content())
+                        f = os.path.join(out, f"{name}-{label}-{scheme}.png")
+                        p.screenshot(path=f, full_page=True)
+                        shots.append((os.path.basename(f), f"{what} ({label}, {scheme})"))
+                        c.close()
             de.close()
             page.goto(issuer + "/account/delete")
             check("delete page", page.title().startswith("Delete the account"))
-            shot("07-delete", "Delete the account (recent sign-in: the tick only)")
+            shot("12-delete", "Delete the account (under Your data; recent sign-in: the tick only)")
             page.goto(issuer + "/account")
             page.get_by_role("button", name="Sign out", exact=True).first.click()
             check("signed out", "You are signed out" in page.inner_text("h1"), page.inner_text("h1"))
-            shot("08-signed-out", "Signed out")
+            shot("13-signed-out", "Signed out")
             page.goto(issuer + "/account")
             page.fill('input[name="email"]', "ada.rider@example.org")
             page.fill('input[name="password"]', PW)
@@ -197,14 +241,14 @@ def main():
             page = ctx.new_page()
             page.goto(uri)
             check("device page with the Log in parts", page.get_by_text("No account? Create one").count() == 1)
-            shot("09-device", "Kiosk device page: code, e-mail Log in, Create, Google")
+            shot("14-device", "Kiosk device page: code, e-mail Log in, Create, Google")
             browser.close()
     finally:
         server.terminate()
         server.wait()
         shutil.rmtree(work, ignore_errors=True)
     with open(os.path.join(out, "index.md"), "w") as f:
-        f.write("# The account page (spec 9.2 H6)\n\n")
+        f.write("# The account pages (spec 9.2 H6): Overview, Profile, Sign-in & security, Your data\n\n")
         f.write("Real Chromium (Playwright) against `ocw-server --auth-dev` (fake Google, mails as files), "
                 "made-up rider Ada Rider / ada.rider@example.org. `scripts/test-account-page.py`.\n\n")
         for name, what in shots:

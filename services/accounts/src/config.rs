@@ -60,6 +60,39 @@ pub struct Config {
     /// buttons (the page says the workshop is in the apps).
     #[serde(default)]
     pub ride_app: Option<String>,
+    /// *Download OCW* on the account page (spec 9.2 H6): where the newest
+    /// release is read.
+    #[serde(default)]
+    pub downloads: DownloadsConfig,
+}
+
+/// The account page's *Download OCW* (spec 9.2 H6): the files site's
+/// `releases/latest.json` (`deploy-server.sh publish-release`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DownloadsConfig {
+    /// `releases/latest.json`: a local path (the deploy server's files
+    /// site) or an `https://` URL. `None`: the page links `releases`'
+    /// latest release only.
+    pub latest: Option<String>,
+    /// Seconds a reading is kept before the file is read again.
+    pub refresh_s: u64,
+    /// The release pages (GitHub): `…/tag/vX.Y.Z` for the version read,
+    /// `…/latest` without one.
+    pub releases: String,
+    /// *Play in the browser*: the live page (`None`: `ride_app`).
+    pub play: Option<String>,
+}
+
+impl Default for DownloadsConfig {
+    fn default() -> Self {
+        Self {
+            latest: None,
+            refresh_s: 300,
+            releases: "https://github.com/newkit/OCW/releases".into(),
+            play: None,
+        }
+    }
 }
 
 /// How the service sends its mails (spec 9.2 H4): to the machine's own
@@ -522,6 +555,7 @@ impl Config {
             mail: None,
             password: PasswordConfig::default(),
             ride_app: None,
+            downloads: DownloadsConfig::default(),
         }
     }
 
@@ -545,6 +579,19 @@ impl Config {
                         .into(),
                 );
             }
+        }
+        for (key, url) in [
+            ("downloads.releases", Some(&self.downloads.releases)),
+            ("downloads.play", self.downloads.play.as_ref()),
+        ] {
+            if let Some(u) = url
+                && (!u.starts_with("https://") || u.contains(['#', ' ', '"', '<', '>', '\'']))
+            {
+                return Err(format!("{key} must be an https:// URL"));
+            }
+        }
+        if self.downloads.refresh_s == 0 {
+            return Err("downloads.refresh_s must be at least 1".into());
         }
         if self.storage.kind == StorageKind::File && self.storage.path.is_none() {
             return Err("storage.kind = \"file\" needs storage.path".into());
@@ -687,7 +734,7 @@ mod tests {
             }
         }
         let mut lacking = Vec::new();
-        let sections: [(&str, &[&str]); 11] = [
+        let sections: [(&str, &[&str]); 12] = [
             ("mail", fields::<MailConfig>()),
             ("password", fields::<PasswordConfig>()),
             ("", fields::<Config>()),
@@ -699,6 +746,7 @@ mod tests {
             ("strava", fields::<StravaConfig>()),
             ("rate_limit", fields::<RateLimit>()),
             ("hearts", fields::<HeartsConfig>()),
+            ("downloads", fields::<DownloadsConfig>()),
         ];
         for (s, keys) in sections {
             for k in keys {
