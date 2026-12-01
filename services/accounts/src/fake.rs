@@ -813,7 +813,12 @@ impl DevBackend {
 /// forms. Synchronous (call it outside the Tokio runtime's threads).
 #[derive(Default)]
 pub struct TestBrowser {
-    cookies: Mutex<HashMap<String, String>>,
+    /// name → (value, `SameSite=Strict`).
+    cookies: Mutex<HashMap<String, (String, bool)>>,
+    /// Every `Set-Cookie` line received, in order (the flags' tests).
+    pub set_cookies: Mutex<Vec<String>>,
+    /// The `Accept-Language` sent (none by default).
+    language: Mutex<Option<String>>,
     /// The `Referrer-Policy` of the page last shown.
     referrer_policy: Mutex<Option<String>>,
     /// Every URL visited, in order.
@@ -858,30 +863,61 @@ impl TestBrowser {
             .into()
     }
 
-    fn cookie_header(&self) -> String {
+    /// The cookies a request carries: on a navigation from another site
+    /// only those that are not `SameSite=Strict` (`Lax` goes along with a
+    /// top-level navigation).
+    fn cookie_header(&self, cross_site: bool) -> String {
         self.cookies
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .map(|(k, v)| format!("{k}={v}"))
+            .filter(|(_, (_, strict))| !(cross_site && *strict))
+            .map(|(k, (v, _))| format!("{k}={v}"))
             .collect::<Vec<_>>()
             .join("; ")
     }
 
     fn keep_cookies(&self, headers: &http::HeaderMap) {
         for v in headers.get_all(header::SET_COOKIE) {
-            if let Some((k, v)) = v
-                .to_str()
-                .ok()
-                .and_then(|s| s.split(';').next())
-                .and_then(|kv| kv.split_once('='))
-            {
-                self.cookies
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(k.trim().into(), v.trim().into());
+            let Ok(line) = v.to_str() else { continue };
+            self.set_cookies
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(line.to_owned());
+            let lower = line.to_ascii_lowercase();
+            let strict = lower.contains("samesite=strict");
+            let gone = lower.contains("max-age=0");
+            if let Some((k, v)) = line.split(';').next().and_then(|kv| kv.split_once('=')) {
+                let mut c = self.cookies.lock().unwrap_or_else(|e| e.into_inner());
+                if gone {
+                    c.remove(k.trim());
+                } else {
+                    c.insert(k.trim().into(), (v.trim().into(), strict));
+                }
             }
         }
+    }
+
+    /// A cookie's value as the browser keeps it.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.cookies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .map(|(v, _)| v.clone())
+    }
+
+    /// Sets a cookie by hand (another browser's stolen or forged one).
+    pub fn put_cookie(&self, name: &str, value: &str, strict: bool) {
+        self.cookies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.into(), (value.into(), strict));
+    }
+
+    /// The browser's languages (`Accept-Language`).
+    pub fn set_language(&self, accept: &str) {
+        *self.language.lock().unwrap_or_else(|e| e.into_inner()) = Some(accept.into());
     }
 
     fn resolve(base: &str, location: &str) -> String {
@@ -921,10 +957,22 @@ impl TestBrowser {
             .unwrap_or_else(|e| e.into_inner())
             .push(url.to_owned());
         let mut b = http::Request::builder().method(method).uri(url);
-        let cookies = self.cookie_header();
-        if !cookies.is_empty() && how != Nav::CrossSite {
+        let cookies = self.cookie_header(how == Nav::CrossSite);
+        if !cookies.is_empty() {
             b = b.header(header::COOKIE, cookies);
         }
+        if let Some(l) = self
+            .language
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            b = b.header(header::ACCEPT_LANGUAGE, l);
+        }
+        b = b.header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+        );
         b = b.header(
             "sec-fetch-site",
             match how {

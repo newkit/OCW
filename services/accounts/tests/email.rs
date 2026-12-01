@@ -349,11 +349,11 @@ fn sign_up_from_an_app(e: &Env) {
     let choice = e.authorize(&p, CLIENT_DESKTOP);
     assert_eq!(choice.status, 200);
     assert!(
-        choice.body.contains("or with your e-mail address"),
+        choice.body.contains("Forgot your password?"),
         "{}",
         choice.body
     );
-    assert!(choice.body.contains("Create an account"));
+    assert!(choice.body.contains("No account? Create one"));
     let req = field(&choice.body, "req");
     let email = addr("Ada.Rider");
     let name = rider("Ada");

@@ -173,6 +173,11 @@ pub struct Lifetimes {
     pub link_ticket_s: i64,
     /// Account deletion wants a sign-in at most this old.
     pub recent_auth_s: i64,
+    /// A web session of the account page (spec 9.2 H6) unused this long
+    /// ends (idle timeout).
+    pub web_idle_s: i64,
+    /// A web session ends this long after its sign-in at the latest.
+    pub web_max_s: i64,
 }
 
 impl Default for Lifetimes {
@@ -188,6 +193,8 @@ impl Default for Lifetimes {
             device_interval_s: 5,
             link_ticket_s: 300,
             recent_auth_s: 900,
+            web_idle_s: 86_400,
+            web_max_s: 14 * 86_400,
         }
     }
 }
@@ -547,11 +554,33 @@ impl Config {
     /// The configured apps, or the built-in desktop, browser and kiosk
     /// clients (the browser's redirect URI is the issuer's `/app/` page
     /// only in development).
+    ///
+    /// The account page's own client (`ocw-account-web`, spec 9.2 H6) is
+    /// always there: first-party, its one redirect URI the issuer's
+    /// `/account/callback` – a configured entry of that id replaces it.
     pub fn clients(&self) -> Vec<ClientConfig> {
-        if !self.clients.is_empty() {
-            return self.clients.clone();
+        let mut c = if self.clients.is_empty() {
+            Self::default_clients()
+        } else {
+            self.clients.clone()
+        };
+        if !c.iter().any(|c| c.id == ocw_auth::CLIENT_ACCOUNT_WEB) {
+            c.push(self.account_client());
         }
-        Self::default_clients()
+        c
+    }
+
+    /// The account page's client: redirect only to this issuer's
+    /// `/account/callback`, no CORS, no device flow.
+    pub fn account_client(&self) -> ClientConfig {
+        ClientConfig {
+            id: ocw_auth::CLIENT_ACCOUNT_WEB.into(),
+            name: "your Open Cycling World account".into(),
+            redirect_uris: vec![format!("{}/account/callback", self.issuer)],
+            loopback_path: None,
+            device: false,
+            origins: Vec::new(),
+        }
     }
 
     pub fn default_clients() -> Vec<ClientConfig> {
@@ -692,7 +721,18 @@ mod tests {
             cfg.password.memory_kib,
             PasswordConfig::default().memory_kib
         );
-        assert_eq!(cfg.clients().len(), 3);
+        // The example's three apps and the account page's own client.
+        let clients = cfg.clients();
+        assert_eq!(clients.len(), 4);
+        let page = clients
+            .iter()
+            .find(|c| c.id == ocw_auth::CLIENT_ACCOUNT_WEB)
+            .unwrap();
+        assert_eq!(
+            page.redirect_uris,
+            [format!("{}/account/callback", cfg.issuer)]
+        );
+        assert!(page.origins.is_empty() && !page.device && page.loopback_path.is_none());
         // Secrets never in debug output.
         let d = format!("{cfg:?}");
         assert!(

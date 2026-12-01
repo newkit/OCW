@@ -661,8 +661,23 @@ What `accounts-setup` sets up (`accounts-setup.sh`, idempotent):
   the live page's exact redirect URIs `https://newkit.github.io/OCW/`,
   `…/OCW/index.html`, `…/OCW/xr/`, `…/OCW/xr/index.html` and the game
   domain's `/ride/` for later (Q8); CORS for discovery, token, user info
-  and the account calls from those two origins only), Google with
-  `client_secret_env`.
+  and the account calls from those two origins only), the account page's
+  own client `ocw-account-web` (spec 9.2 H6: its one redirect URI
+  `…/id/account/callback`, no CORS; the service adds it by itself when a
+  config lacks it), Google with `client_secret_env`.
+- **The account page** (spec 9.2 H6): `…/id/account` – signed out the Log
+  in page (e-mail and password, *No account? Create one* → `…/id/create`:
+  *Use e-mail* / *Use Google*, *Sign in with Google*), signed in the rider
+  name, the sign-ins, password and address, the sessions with *Sign out
+  everywhere*, the export and the deletion. Its web sessions are rows of
+  `web_sessions` (migration `0008`, applied at the service's start; only
+  the cookie's SHA-256) behind the cookie `__Host-ocw_session` (`Secure`,
+  `HttpOnly`, `SameSite=Lax`; a day idle, 14 days at most –
+  `[tokens] web_idle_s` / `web_max_s`). The home page links it: *Log in* →
+  `…/id/account`, *Create an account* → `…/id/create` (`home-sync`). A
+  quick check: `curl -sI https://GAME_DOMAIN:PORT/id/account` answers 303
+  to `…/id/authorize?client_id=ocw-account-web…`; signed-in sessions as
+  `postgres` in `ocw`: `SELECT count(*) FROM web_sessions`.
 - **The game server checks the tokens** (spec 9.2 H3): with `accounts =
   "on"` the kit adds `--auth-issuer https://GAME_DOMAIN[:PORT]/id
   --auth-jwks-url http://127.0.0.1:8480/jwks` to `OCW_SERVER_ARGS`

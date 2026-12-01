@@ -25,7 +25,8 @@ use sqlx::types::Json;
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::email_store::{EmailStore, EmailToken, NewMail, OutboxMail, PasswordRecord, Purpose};
-use crate::store::{Account, Identity, RefreshRecord, SealedSecret, Store, StoreError};
+use crate::store::{Account, Family, Identity, RefreshRecord, SealedSecret, Store, StoreError};
+use crate::web::{SessionStore, WebSession};
 use crate::workshop::ApiFail;
 use crate::workshop::store::{
     Change, Done, RideRecord, StoreFail, Tx, TxError, TxFn, Wallet, WorkshopStore,
@@ -483,6 +484,36 @@ impl Store for PgStore {
                 .await
                 .map(|_| ())
                 .map_err(io)
+        })
+    }
+
+    fn families(&self, account: &str) -> Vec<Family> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        self.run(async move {
+            let rows = sqlx::query(
+                "SELECT family, min(client_id) AS client_id, min(family_created) AS signed_in,
+                        max(created_at) AS last_used
+                 FROM refresh_tokens WHERE account = $1 AND NOT revoked
+                 GROUP BY family ORDER BY signed_in, family",
+            )
+            .bind(&account)
+            .fetch_all(&pool)
+            .await?;
+            rows.iter()
+                .map(|r| {
+                    Ok(Family {
+                        family: r.try_get("family")?,
+                        client_id: r.try_get("client_id")?,
+                        signed_in: r.try_get("signed_in")?,
+                        last_used: r.try_get("last_used")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()
+        })
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "signed-in apps");
+            Vec::new()
         })
     }
 
@@ -1393,6 +1424,131 @@ impl EmailStore for PgStore {
                 .await
         })
         .map(|n| n.max(0) as usize)
+        .map_err(|e| e.to_string())
+    }
+}
+
+// ---- web sessions (spec 9.2 H6, migration 0008) ---------------------------
+
+const SESSION_COLS: &str = "hash, account, created_at, last_seen, expires_at, auth_time, label";
+
+fn web_session(r: &PgRow) -> Result<WebSession, sqlx::Error> {
+    Ok(WebSession {
+        hash: r.try_get("hash")?,
+        account: r.try_get("account")?,
+        created_at: r.try_get("created_at")?,
+        last_seen: r.try_get("last_seen")?,
+        expires_at: r.try_get("expires_at")?,
+        auth_time: r.try_get("auth_time")?,
+        label: r.try_get("label")?,
+    })
+}
+
+impl SessionStore for PgStore {
+    fn put_session(&self, w: &WebSession) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let w = w.clone();
+        self.run(async move {
+            sqlx::query(&format!(
+                "INSERT INTO web_sessions ({SESSION_COLS}) VALUES ($1, $2, $3, $4, $5, $6, $7)"
+            ))
+            .bind(&w.hash)
+            .bind(&w.account)
+            .bind(w.created_at)
+            .bind(w.last_seen)
+            .bind(w.expires_at)
+            .bind(w.auth_time)
+            .bind(&w.label)
+            .execute(&pool)
+            .await
+            .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn session(&self, hash: &str) -> Result<Option<WebSession>, String> {
+        let pool = self.pool.clone();
+        let hash = hash.to_owned();
+        self.run(async move {
+            let r = sqlx::query(&format!(
+                "SELECT {SESSION_COLS} FROM web_sessions WHERE hash = $1"
+            ))
+            .bind(&hash)
+            .fetch_optional(&pool)
+            .await?;
+            r.as_ref().map(web_session).transpose()
+        })
+        .map_err(|e: sqlx::Error| e.to_string())
+    }
+
+    fn touch_session(&self, hash: &str, now: i64) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let hash = hash.to_owned();
+        self.run(async move {
+            sqlx::query("UPDATE web_sessions SET last_seen = $2 WHERE hash = $1 AND last_seen < $2")
+                .bind(&hash)
+                .bind(now)
+                .execute(&pool)
+                .await
+                .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn set_session_auth(&self, hash: &str, auth_time: i64) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let hash = hash.to_owned();
+        self.run(async move {
+            sqlx::query("UPDATE web_sessions SET auth_time = $2 WHERE hash = $1")
+                .bind(&hash)
+                .bind(auth_time)
+                .execute(&pool)
+                .await
+                .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn sessions(&self, account: &str) -> Result<Vec<WebSession>, String> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        self.run(async move {
+            let rows = sqlx::query(&format!(
+                "SELECT {SESSION_COLS} FROM web_sessions WHERE account = $1 ORDER BY created_at, hash"
+            ))
+            .bind(&account)
+            .fetch_all(&pool)
+            .await?;
+            rows.iter().map(web_session).collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|e: sqlx::Error| e.to_string())
+    }
+
+    fn end_session(&self, hash: &str) -> Result<(), String> {
+        self.exec(
+            "DELETE FROM web_sessions WHERE hash = $1",
+            vec![hash.to_owned()],
+        )
+        .map(|_| ())
+    }
+
+    fn end_sessions(&self, account: &str, keep: Option<&str>) -> Result<u64, String> {
+        self.exec(
+            "DELETE FROM web_sessions WHERE account = $1 AND hash <> $2",
+            vec![account.to_owned(), keep.unwrap_or_default().to_owned()],
+        )
+    }
+
+    fn purge_sessions(&self, now: i64, idle_before: i64) -> Result<u64, String> {
+        let pool = self.pool.clone();
+        self.run(async move {
+            sqlx::query("DELETE FROM web_sessions WHERE expires_at <= $1 OR last_seen < $2")
+                .bind(now)
+                .bind(idle_before)
+                .execute(&pool)
+                .await
+                .map(|r| r.rows_affected())
+        })
         .map_err(|e| e.to_string())
     }
 }

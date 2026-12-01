@@ -323,3 +323,73 @@ fn email_accounts_and_the_outbox() {
         "forgotten"
     );
 }
+
+/// The account page's storage on PostgreSQL (spec 9.2 H6, migration
+/// 0008): web sessions by hash (touched, re-authenticated, ended alone,
+/// all but one, purged when idle or past their end, gone with the
+/// account) and the signed-in apps (refresh-token families).
+#[test]
+fn web_sessions_and_signed_in_apps() {
+    use ocw_accounts::web::{SessionStore, WebSession};
+    let Some(s) = store() else { return };
+    let a = id("acc");
+    s.create_account(account(&a, ident(Provider::Google, &id("g"))))
+        .unwrap();
+    let w = |h: &str, last: i64, end: i64| WebSession {
+        hash: h.into(),
+        account: a.clone(),
+        created_at: 1,
+        last_seen: last,
+        expires_at: end,
+        auth_time: 1,
+        label: "Firefox on Linux".into(),
+    };
+    let (h1, h2, h3) = (id("w1"), id("w2"), id("w3"));
+    s.put_session(&w(&h1, 10, 1000)).unwrap();
+    s.put_session(&w(&h2, 10, 1000)).unwrap();
+    s.put_session(&w(&h3, 10, 50)).unwrap();
+    assert_eq!(s.sessions(&a).unwrap().len(), 3);
+    s.touch_session(&h1, 40).unwrap();
+    s.touch_session(&h1, 30).unwrap();
+    s.set_session_auth(&h1, 39).unwrap();
+    let one = s.session(&h1).unwrap().unwrap();
+    assert_eq!(
+        (one.last_seen, one.auth_time),
+        (40, 39),
+        "never back in time"
+    );
+    // At 60: h3 past its end; idle limit 20: h2 (seen at 10) goes too.
+    assert!(s.purge_sessions(60, 20).unwrap() >= 2);
+    assert!(s.session(&h2).unwrap().is_none() && s.session(&h3).unwrap().is_none());
+    s.put_session(&w(&h2, 50, 1000)).unwrap();
+    assert_eq!(s.end_sessions(&a, Some(&h1)).unwrap(), 1);
+    assert_eq!(s.sessions(&a).unwrap().len(), 1);
+    s.end_session(&h1).unwrap();
+    assert!(s.sessions(&a).unwrap().is_empty());
+    // The signed-in apps: one family per sign-in, its newest token.
+    let fam = id("fam");
+    for (n, at) in [(1, 100), (2, 200)] {
+        s.put_refresh(RefreshRecord {
+            hash: id(&format!("rt{n}")),
+            family: fam.clone(),
+            account: a.clone(),
+            client_id: "ocw-desktop".into(),
+            scope: "openid".into(),
+            auth_time: 90,
+            family_created: 90,
+            created_at: at,
+            used: n == 1,
+            revoked: false,
+        })
+        .unwrap();
+    }
+    let f = s.families(&a);
+    assert_eq!(f.len(), 1);
+    assert_eq!((f[0].signed_in, f[0].last_used), (90, 200));
+    assert_eq!(f[0].client_id, "ocw-desktop");
+    s.revoke_family(&fam).unwrap();
+    assert!(s.families(&a).is_empty());
+    s.put_session(&w(&h1, 10, 1000)).unwrap();
+    s.delete_account(&a).unwrap();
+    assert!(s.session(&h1).unwrap().is_none(), "gone with the account");
+}

@@ -30,6 +30,9 @@
 //! Secrets (client secrets, keys, tokens) never appear in logs or debug
 //! output.
 
+// The account page on the website (9.2 H6).
+pub mod account_page;
+mod account_routes;
 pub mod config;
 // E-mail accounts (9.2 H5): sign-up, sign-in, reset, an added password.
 pub mod email;
@@ -52,6 +55,8 @@ pub mod routes;
 pub mod secrets;
 pub mod service;
 pub mod store;
+// Web sessions of the website (9.2 H6).
+pub mod web;
 pub mod workshop;
 
 use std::sync::Arc;

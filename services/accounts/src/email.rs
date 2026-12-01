@@ -159,10 +159,16 @@ pub enum Signup {
 pub enum Confirmed {
     /// Signed in for the app that started it, or a device approved.
     Done(Callback),
-    /// The account is ready (opened without the app): sign in there.
-    Ready { name: String },
+    /// The account is ready (opened without an app – the home page's
+    /// sign-up): this browser is signed in to the account page (9.2 H6).
+    Ready { name: String, account: String },
+    /// Signed up from the account page's sign-in (9.2 H6): a web session
+    /// for the new account.
+    Website { account: String, auth_time: i64 },
     /// The address now signs in to the account (a password added).
     Linked,
+    /// The account's address changed to this one (9.2 H6).
+    Changed,
     /// The link is unknown, used or expired.
     Invalid,
     /// The rider name was taken meanwhile: sign up again.
@@ -271,6 +277,43 @@ impl AuthService {
 
     fn form_target(&self, id: &str) -> Option<Target> {
         self.eph().forms.get(id).map(|(t, _)| t.clone())
+    }
+
+    /// "Continue as …" (9.2 H6): an app's sign-in (`req` of its choice
+    /// page) finished with the browser's web session – the account and the
+    /// session's sign-in time, so a deletion still wants a fresh sign-in.
+    pub(crate) fn continue_as(&self, req: &str, account: &str, auth_time: i64) -> Option<Callback> {
+        let target = self.form_target(req)?;
+        if !matches!(&target, Target::App(r) if r.link.is_none()) {
+            return None;
+        }
+        self.eph().forms.remove(req);
+        tracing::info!(%account, "signed in to an app with the web session");
+        Some(self.finish(target, account.to_owned(), auth_time, None))
+    }
+
+    /// The device page's sign-in as a form id (its *No account? Create
+    /// one*, 9.2 H6), while the code is pending.
+    pub(crate) fn device_form(&self, user_code: &str) -> Option<String> {
+        let hash = self.device_target(user_code)?;
+        Some(self.new_form(Target::Device(hash)))
+    }
+
+    /// *Create an account* → *Use Google* for a sign-in in progress (an
+    /// app's or a device's `req`): Google's sign-in for that target, which
+    /// makes the account the first time. `None`: unknown sign-in or
+    /// provider.
+    pub(crate) fn provider_for_form(
+        &self,
+        req: &str,
+        provider: Provider,
+    ) -> Option<Result<String, String>> {
+        let target = self.form_target(req)?;
+        if matches!(&target, Target::App(r) if r.link.is_some()) {
+            return None;
+        }
+        let up = self.upstream(provider)?;
+        Some(self.start_provider(up, target))
     }
 
     /// The app's name for a form (the page's heading), if it is known.
@@ -391,7 +434,6 @@ impl AuthService {
     /// The account of an address and password, with the same work and the
     /// same answer for every failure. `Ok(account)` when right.
     fn check_password(&self, email: &str, pw: &str) -> Option<String> {
-        let now = self.now();
         let Some(account) = self
             .store()
             .find_identity(Provider::Password, &email_key(email))
@@ -399,17 +441,26 @@ impl AuthService {
             self.hasher.waste(pw);
             return None;
         };
+        self.account_password_ok(&account, pw).then_some(account)
+    }
+
+    /// The account's password is `pw` – with the growing delay after
+    /// failures and the same work when it has none (the sign-in, and the
+    /// account page asking for the current password, 9.2 H6).
+    pub(crate) fn account_password_ok(&self, account: &str, pw: &str) -> bool {
+        let now = self.now();
+        let account = account.to_owned();
         let rec = match self.email.password(&account) {
             Ok(Some(r)) => r,
             _ => {
                 self.hasher.waste(pw);
-                return None;
+                return false;
             }
         };
         if now < rec.next_try_at {
             // In the delay: not even a right password counts.
             self.hasher.waste(pw);
-            return None;
+            return false;
         }
         match self.hasher.verify(pw, &rec.phc) {
             Verified::No => {
@@ -418,18 +469,18 @@ impl AuthService {
                     .email
                     .password_failed(&account, failed, now + delay_after(failed));
                 tracing::info!(account = %account, failed, "wrong password");
-                None
+                false
             }
             Verified::Yes => {
                 if rec.failed > 0 {
                     let _ = self.email.password_ok(&account);
                 }
-                Some(account)
+                true
             }
             Verified::YesRehashed(phc) => {
                 // Stronger parameters since: the new hash replaces it.
                 let _ = self.email.set_password(&account, &phc, rec.changed_at);
-                Some(account)
+                true
             }
         }
     }
@@ -716,16 +767,24 @@ impl AuthService {
             .and_then(|a| serde_json::from_value::<AppRequest>(a.clone()).ok())
             && self.client(&req.client_id).is_some()
         {
+            if req.client_id == ocw_auth::CLIENT_ACCOUNT_WEB {
+                // The website's own sign-in: no code to wait for (it may
+                // be long gone) – the session is made at once.
+                return Confirmed::Website {
+                    account: id,
+                    auth_time: now,
+                };
+            }
             return Confirmed::Done(self.finish(Target::App(req), id, now, None));
         }
         if let Some(hash) = d.get("device").and_then(|h| h.as_str())
             && let Callback::Page { title, text } =
-                self.finish(Target::Device(hash.to_owned()), id, now, None)
+                self.finish(Target::Device(hash.to_owned()), id.clone(), now, None)
             && title == "Device connected"
         {
             return Confirmed::Done(Callback::Page { title, text });
         }
-        Confirmed::Ready { name }
+        Confirmed::Ready { name, account: id }
     }
 
     fn confirm_link(&self, t: EmailToken) -> Confirmed {
@@ -733,6 +792,19 @@ impl AuthService {
             return Confirmed::Invalid;
         };
         let now = self.now();
+        // An e-mail change (9.2 H6): the old address, told afterwards.
+        let change = t.data["change"].as_str().map(str::to_owned);
+        if change.is_some() {
+            let has_password = self.store().account(&account).is_some_and(|a| {
+                a.identities
+                    .iter()
+                    .any(|i| i.provider == Provider::Password)
+            });
+            if !has_password {
+                // Removed meanwhile: nothing to change.
+                return Confirmed::Invalid;
+            }
+        }
         let r = self.store().link(
             &account,
             Identity {
@@ -752,9 +824,127 @@ impl AuthService {
         if let Some(phc) = t.data["phc"].as_str() {
             let _ = self.email.set_password(&account, phc, now);
         }
+        if let Some(old) = change {
+            tracing::info!(account = %account, "e-mail address changed");
+            let lang = self
+                .email
+                .locale(&account)
+                .ok()
+                .flatten()
+                .map_or(Lang::En, |l| Lang::parse(&l));
+            // The old address learns where the account went; the new one
+            // has just proved itself.
+            self.queue_mail(templates::address_changed(lang, &old, &t.email));
+            return Confirmed::Changed;
+        }
         tracing::info!(account = %account, "e-mail sign-in added");
         self.notify_change(&account, Change::Linked(Provider::Password));
         Confirmed::Linked
+    }
+
+    /// The account page's *Change e-mail address* (9.2 H6): the current
+    /// password, then a link to the new address; the address changes when
+    /// it is opened, and the old one is told. The same answer when the new
+    /// address belongs to another account (no link then).
+    pub(crate) fn change_email(
+        &self,
+        account: &str,
+        new: &str,
+        current_pw: &str,
+        lang: Lang,
+    ) -> Result<String, &'static str> {
+        let new = new.trim().to_owned();
+        if !valid_email(&new) {
+            return Err("email");
+        }
+        let Some(a) = self.store().account(account) else {
+            return Err("account");
+        };
+        let Some(old) = a
+            .identities
+            .iter()
+            .find(|i| i.provider == Provider::Password)
+            .and_then(|i| i.email.clone())
+        else {
+            return Err("account");
+        };
+        if email_key(&old) == email_key(&new) {
+            return Err("same");
+        }
+        if !self.account_password_ok(account, current_pw) {
+            return Err("password");
+        }
+        if self
+            .store()
+            .find_identity(Provider::Password, &email_key(&new))
+            .is_some()
+        {
+            tracing::info!(to = %mask(&new), "an address change to another account's address: no link");
+            return Ok(new);
+        }
+        let _ = self.email.drop_tokens(account, Purpose::Link);
+        if let Some(t) = self.put_link(
+            Purpose::Link,
+            Some(account),
+            &new,
+            json!({ "change": old }),
+            CONFIRM_S,
+        ) {
+            let lang = self
+                .email
+                .locale(account)
+                .ok()
+                .flatten()
+                .map_or(lang, |l| Lang::parse(&l));
+            self.queue_limited(templates::confirm_change(
+                lang,
+                &new,
+                &a.display_name,
+                &self.link("/confirm", &t),
+            ));
+            tracing::info!(%account, to = %mask(&new), "address change: link mailed");
+        }
+        Ok(new)
+    }
+
+    /// The account page's *Change password* (9.2 H6): the current one
+    /// asked again; every other sign-in ends (the apps' refresh tokens,
+    /// the other web sessions; this one stays) and a notice is mailed.
+    pub(crate) fn change_password(
+        &self,
+        account: &str,
+        keep_session: &str,
+        current: &str,
+        new: &str,
+    ) -> Result<(), String> {
+        let Some(a) = self.store().account(account) else {
+            return Err("account".into());
+        };
+        let Some(email) = a
+            .identities
+            .iter()
+            .find(|i| i.provider == Provider::Password)
+            .and_then(|i| i.email.clone())
+        else {
+            return Err("account".into());
+        };
+        if !self.account_password_ok(account, current) {
+            return Err("current".into());
+        }
+        password::check(new, &email, &a.display_name).map_err(|w| w.to_string())?;
+        let phc = self.hasher.hash(new);
+        self.email
+            .set_password(account, &phc, self.now())
+            .map_err(|e| {
+                tracing::warn!(error = %e, "storing the new password");
+                "storage".to_owned()
+            })?;
+        let _ = self.email.drop_tokens(account, Purpose::Reset);
+        let _ = self.store().revoke_account(account);
+        let _ = self.sessions.end_sessions(account, Some(keep_session));
+        tracing::info!(%account, "password changed: every other sign-in ended");
+        self.notify_change(account, Change::PasswordChanged);
+        Ok(())
     }
 
     // ---- reset -----------------------------------------------------------
@@ -822,6 +1012,7 @@ impl AuthService {
             return ResetDone::Invalid;
         }
         let _ = self.store().revoke_account(&account);
+        let _ = self.sessions.end_sessions(&account, None);
         tracing::info!(account = %account, "password reset: every sign-in ended");
         self.notify_change(&account, Change::PasswordChanged);
         ResetDone::Done
@@ -841,8 +1032,25 @@ impl AuthService {
     ) -> Result<(), OAuthError> {
         let c = self.bearer(authorization)?;
         let get = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        let email = get("email").unwrap_or_default().trim().to_owned();
-        let pw = get("password").unwrap_or_default();
+        self.add_password_to(
+            &c.sub,
+            get("email").unwrap_or_default(),
+            get("password").unwrap_or_default(),
+            lang,
+        )
+    }
+
+    /// Adds an e-mail sign-in to the account once the address is confirmed
+    /// (the API and the account page, 9.2 H6): the link goes out only when
+    /// the address belongs to no account, the answer is the same.
+    pub(crate) fn add_password_to(
+        &self,
+        account_id: &str,
+        email: &str,
+        pw: &str,
+        lang: Lang,
+    ) -> Result<(), OAuthError> {
+        let email = email.trim().to_owned();
         let bad = |d: String| {
             (
                 400,
@@ -854,7 +1062,7 @@ impl AuthService {
         }
         let account = self
             .store()
-            .account(&c.sub)
+            .account(account_id)
             .ok_or_else(|| bad("no account".into()))?;
         if account
             .identities
@@ -881,14 +1089,14 @@ impl AuthService {
             None => {
                 if let Some(t) = self.put_link(
                     Purpose::Link,
-                    Some(&c.sub),
+                    Some(account_id),
                     &email,
                     json!({ "phc": phc }),
                     CONFIRM_S,
                 ) {
                     let lang = self
                         .email
-                        .locale(&c.sub)
+                        .locale(account_id)
                         .ok()
                         .flatten()
                         .map_or(lang, |l| Lang::parse(&l));

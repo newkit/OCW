@@ -57,6 +57,18 @@ pub struct RefreshRecord {
     pub revoked: bool,
 }
 
+/// One signed-in app (a refresh-token family, spec 9.2 H6's sessions
+/// list): which app, when it signed in and when it last refreshed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Family {
+    pub family: String,
+    pub client_id: String,
+    /// The sign-in that started the family.
+    pub signed_in: i64,
+    /// Its newest token (the last refresh).
+    pub last_used: i64,
+}
+
 /// A provider token, encrypted ([`crate::secrets`]).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealedSecret {
@@ -116,6 +128,9 @@ pub trait Store: Send + Sync {
     fn purge_refresh(&self, before: i64) -> Result<(), StoreError>;
     fn revoke_family(&self, family: &str) -> Result<(), StoreError>;
     fn revoke_account(&self, account: &str) -> Result<(), StoreError>;
+    /// The account's refresh-token families that are not revoked (the
+    /// signed-in apps; the caller drops the expired ones), oldest first.
+    fn families(&self, account: &str) -> Vec<Family>;
 
     fn put_secret(
         &self,
@@ -365,6 +380,29 @@ impl Store for MemStore {
                 r.revoked = true;
             }
             Ok(())
+        })
+    }
+
+    fn families(&self, account: &str) -> Vec<Family> {
+        self.read(|d| {
+            let mut by: BTreeMap<&str, Family> = BTreeMap::new();
+            for r in d
+                .refresh
+                .values()
+                .filter(|r| r.account == account && !r.revoked)
+            {
+                let f = by.entry(&r.family).or_insert_with(|| Family {
+                    family: r.family.clone(),
+                    client_id: r.client_id.clone(),
+                    signed_in: r.family_created,
+                    last_used: r.created_at,
+                });
+                f.last_used = f.last_used.max(r.created_at);
+                f.signed_in = f.signed_in.min(r.family_created);
+            }
+            let mut v: Vec<Family> = by.into_values().collect();
+            v.sort_by_key(|f| (f.signed_in, f.family.clone()));
+            v
         })
     }
 
