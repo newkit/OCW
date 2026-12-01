@@ -893,7 +893,7 @@ fn signed_in_the_workshop_is_the_accounts() {
     {
         let dir2 = dir.with_extension("second");
         let _ = std::fs::remove_dir_all(&dir2);
-        let mut second = app();
+        let mut second = self::app();
         second.insert_resource(PlayMode::Training);
         second
             .init_resource::<ocw_ui::menu::AccountMenu>()
