@@ -15,9 +15,12 @@ it with fetch() over CORS), checks that the code left the address bar and
 the ride's options came back, opens Settings → Account (*Manage account*,
 *Sign out*; screenshot OUT/web-account-<time>-signed-in.jpg), links Strava
 by the console (`account link strava`: the link ticket over
-CORS with the bearer token, a second redirect), buys carbon wheels on the
-account and opens the workshop (OUT/web-account-<time>-workshop.jpg; 4O
-part 3), signs out. Exits 0 when
+CORS with the bearer token, a second redirect), buys a bike computer for
+the new account's folding bike out of its 1,000 ♥ (the user, 2026-12-01)
+and opens the workshop (OUT/web-account-<time>-workshop.jpg; 4O part 3),
+signs out, then signs in again as a second client – everything the page
+kept cleared, as a fresh browser – and finds the same item and balance
+from the backend (OUT/web-account-<time>-second-client.jpg). Exits 0 when
 every check passed; the checks and the console go to OUT/web-account-<time>.log.
 """
 
@@ -194,14 +197,15 @@ def main():
         cdp.screenshot(base + "-linked.jpg")
         console("menu close")
         # The account's workshop in the browser (spec 14 Phase 4, 4O part
-        # 3): a look of its own, carbon wheels bought on the account (the
-        # answer of a fetch() a moment later), then the workshop opened.
+        # 3): a look of its own, a bike computer bought on the account for
+        # the new account's folding bike out of its 1,000 ♥ (the answer of
+        # a fetch() a moment later), then the workshop opened.
         console("character --body a --shape normal --age 40s --hair 5 --hair-colour #2B2B2B")
         console("kit.design --pattern stripes --jersey #1565C0 --second #FFFFFF --number 8")
         cdp.pump(2.0)
-        console("workshop.buy wheels.road-carbon.mid")
-        t = said("balance 3,585", 30)
-        check("carbon wheels bought on the account", t is not None, t)
+        console("workshop.buy computer.top")
+        t = said("balance 340", 30)
+        check("a bike computer bought on the account (1,000 - 660 hearts)", t is not None, t)
         console("workshop.paint #F9A825")
         said("balance", 15)
         console("workshop open")
@@ -218,6 +222,44 @@ def main():
         m = account_page()
         check("signed out", "anonymously" in m.get("status", ""), m.get("status"))
         check("localStorage cleared", not cdp.eval("localStorage.getItem('ocw.account.session')"), None)
+        # A second client (4O: the workshop lives in the account): the page
+        # forgets everything it kept, as a fresh browser, and signs in
+        # again – the backend's garage and balance come back.
+        cdp.eval("localStorage.clear()")
+        cdp.call("Page.navigate", {"url": url})
+        check("second client: page runs", said("local server running", a.timeout) is not None)
+        def quiet_eval(expr):
+            # The page navigates meanwhile: an evaluation may meet it gone.
+            try:
+                return cdp.eval(expr)
+            except RuntimeError:
+                return None
+
+        quiet_eval("window.ocw && window.ocw.console(\"account signin\")")
+
+        end = time.time() + 30
+        google = None
+        while time.time() < end and not google:
+            cdp.pump(0.3)
+            at = quiet_eval("location.href") or ""
+            if at.startswith(issuer + "/authorize"):
+                google = quiet_eval("(() => { const a = [...document.querySelectorAll('a[href]')]"
+                                    ".find(a => /google/i.test(a.href)); return a ? a.href : null; })()")
+        check("second client: the server's sign-in page", bool(google), google)
+        quiet_eval("[...document.querySelectorAll('a[href]')].find(a => /google/i.test(a.href)).click()")
+        t = said("signed in as", a.timeout)
+        check("second client: signed in again", t is not None, t)
+        t = said("your account's workshop, 340", 60)
+        check("second client: the same balance from the account", t is not None, t)
+        cached = cdp.eval("(() => { const k = Object.keys(localStorage).find(k => k.endsWith('.workshop'));"
+                          " return k ? localStorage.getItem(k) : ''; })()") or ""
+        check("second client: the bike computer is there", "computer.top" in cached, len(cached))
+        console("workshop open")
+        cdp.pump(5.0)
+        cdp.screenshot(base + "-second-client.jpg")
+        console("workshop close")
+        console("account signout")
+        cdp.pump(1.0)
         ok = all(c["ok"] for c in checks)
     except Exception as e:  # noqa: BLE001 – reported
         check("no exception", False, repr(e))
@@ -233,7 +275,7 @@ def main():
     log.close()
     for c in checks:
         print(f"{'ok  ' if c['ok'] else 'FAIL'} {c['check']}: {c['detail']}")
-    print(f"log: {base}.log  screenshots: {base}-signed-out.jpg {base}-signed-out-phone.jpg {base}-choice.jpg {base}-signed-in.jpg {base}-linked.jpg {base}-workshop.jpg")
+    print(f"log: {base}.log  screenshots: {base}-signed-out.jpg {base}-signed-out-phone.jpg {base}-choice.jpg {base}-signed-in.jpg {base}-linked.jpg {base}-workshop.jpg {base}-second-client.jpg")
     sys.exit(0 if ok else 1)
 
 

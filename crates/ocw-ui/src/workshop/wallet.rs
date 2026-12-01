@@ -4,7 +4,8 @@
 //! append-only ledger, `hearts-ledger.jsonl`. Bevy-free.
 //!
 //! Rules: every rider starts with the seven starter bikes (one per physics
-//! profile, base parts) and 500 ♥; parts are bought at the catalogue's
+//! profile, base parts; a new rider's folding bike on the stand) and 1,000 ♥ (`ocw_core::hearts::START_HEARTS`); parts are
+//! bought at the catalogue's
 //! price, only if they fit the bike (bike type, or the frame's profile
 //! for framesets) and the balance covers them; a bought part is equipped
 //! at once, the one it replaces goes to the spare parts; selling refunds
@@ -320,8 +321,8 @@ impl Garage {
         }
     }
 
-    /// The starter bikes (one per profile), base parts, the default road
-    /// bike active.
+    /// The starter bikes (one per profile), base parts, `active` on the
+    /// stand (a new rider's: the folding bike – the user, 2026-12-01).
     pub fn starter(rider: &str, active: ProfileId) -> Self {
         Self {
             rider: rider.into(),
@@ -658,10 +659,10 @@ pub struct AccountView {
 pub fn garage_of(g: &ocw_account_api::workshop::Garage, rider: &str) -> Garage {
     let mut out: Garage = serde_json::to_value(g)
         .and_then(serde_json::from_value)
-        .unwrap_or_else(|_| Garage::starter(rider, ProfileId::default()));
+        .unwrap_or_else(|_| Garage::starter(rider, ocw_core::NEW_RIDER_BIKE));
     out.rider = rider.into();
     if out.bikes.is_empty() {
-        out = Garage::starter(rider, ProfileId::default());
+        out = Garage::starter(rider, ocw_core::NEW_RIDER_BIKE);
     }
     out
 }
@@ -1543,7 +1544,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_rider_has_seven_starter_bikes_and_500_hearts() {
+    fn a_new_rider_has_seven_starter_bikes_and_1000_hearts() {
         let mut w = wallet();
         let g = w.garage("Ann", ProfileId::Road);
         assert_eq!(g.bikes.len(), 7);
@@ -1556,10 +1557,10 @@ mod tests {
         assert_eq!(g.bike("road").unwrap().paint(), None);
         assert!(g.bikes.iter().all(|b| b.starter && b.parts.is_empty()));
         assert_eq!(g.active, "road");
-        assert_eq!(w.balance("Ann"), 500);
+        assert_eq!(w.balance("Ann"), 1_000);
         // Asking again changes nothing (no second start grant).
         w.garage("Ann", ProfileId::Road);
-        assert_eq!(w.balance("Ann"), 500);
+        assert_eq!(w.balance("Ann"), 1_000);
         assert_eq!(w.balance("Bob"), 0);
         // Every slot has a part on every starter bike: the base parts.
         let g = w.get("Ann").unwrap();
@@ -1579,7 +1580,7 @@ mod tests {
         let tyres = road_part(Slot::Tyres);
         let r = w.buy(cat(), "Ann", "road", &tyres.id).unwrap();
         assert_eq!(r.paid, tyres.hearts);
-        assert_eq!(r.balance, 500 - i64::from(tyres.hearts));
+        assert_eq!(r.balance, 1_000 - i64::from(tyres.hearts));
         let g = w.get("Ann").unwrap();
         assert_eq!(g.equipped("road", Slot::Tyres).unwrap().part, tyres.id);
         assert_eq!(g.part_ids(g.bike("road").unwrap()), vec![tyres.id.clone()]);
@@ -1819,7 +1820,7 @@ mod tests {
         let mut w = wallet();
         w.credit("Ann", 7, "session 1");
         w.credit("Ann", 0, "nothing");
-        assert_eq!(w.balance("Ann"), 507);
+        assert_eq!(w.balance("Ann"), 1_007);
         let h = w.history("Ann", 5);
         assert_eq!(h.len(), 2);
         assert_eq!((h[0].reason.as_str(), h[0].delta), ("ride", 7));
@@ -1853,7 +1854,7 @@ mod tests {
         w.save().unwrap();
         let (back, warn) = Wallet::load(&dir);
         assert!(warn.is_empty(), "{warn:?}");
-        assert_eq!(back.balance("Ann"), 500 - i64::from(p.hearts) + 3);
+        assert_eq!(back.balance("Ann"), 1_000 - i64::from(p.hearts) + 3);
         let g = back.get("Ann").unwrap();
         assert_eq!(g, w.get("Ann").unwrap());
         assert_eq!(g.active, "tt");
@@ -2019,8 +2020,8 @@ mod tests {
             );
         }
         assert!(g.kit_ids().is_empty());
-        // Too dear: the TT helmet costs 500 ♥, the start balance is 500 ♥.
-        w.grant("Ann", -1);
+        // Too dear: the TT helmet costs 500 ♥, the balance 499 ♥.
+        w.grant("Ann", -501);
         let e = w.buy(cat(), "Ann", "road", "helmet.tt.top").unwrap_err();
         assert!(
             e.contains("1 more needed") || e.contains("more needed"),
@@ -2126,12 +2127,12 @@ mod tests {
     #[test]
     fn a_frameset_is_bought_as_a_new_bike_with_the_base_parts() {
         let mut w = wallet();
-        // 500 ♥ do not buy a frameset: nothing is booked.
+        // 1,000 ♥ do not buy a frameset: nothing is booked.
         let e = w
             .buy_bike(cat(), "Ann", "frame.road.upper", &[])
             .unwrap_err();
         assert!(e.contains("more needed"), "{e}");
-        assert_eq!(w.balance("Ann"), 500);
+        assert_eq!(w.balance("Ann"), 1_000);
         assert_eq!(w.get("Ann").unwrap().bikes.len(), 7);
         // Base frames and other parts are not framesets for sale.
         assert!(w.buy_bike(cat(), "Ann", "frame.road.base", &[]).is_err());
@@ -2139,7 +2140,7 @@ mod tests {
         w.grant("Ann", 3_000);
         let r = w.buy_bike(cat(), "Ann", "frame.road.upper", &[]).unwrap();
         assert_eq!((r.bike.as_str(), r.paid), ("road-2", 2_839));
-        assert_eq!(w.balance("Ann"), 3_500 - 2_839);
+        assert_eq!(w.balance("Ann"), 4_000 - 2_839);
         let g = w.get("Ann").unwrap();
         assert_eq!(g.bikes.len(), 8);
         assert_eq!(g.active, "road", "the stand keeps its bike");

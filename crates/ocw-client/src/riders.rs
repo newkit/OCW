@@ -159,14 +159,19 @@ pub struct Rider {
 }
 
 impl Default for Rider {
-    /// The default rider: 75 kg, as the physics default (§3.2.1).
+    /// The default rider: 75 kg, as the physics default (§3.2.1), on the
+    /// folding bike – the bike of every new rider (the user, 2026-12-01;
+    /// [`ocw_core::NEW_RIDER_BIKE`]): a new profile, the first start
+    /// without one and the browser's signed-out rider. A profile read from
+    /// a file without a `bike` key keeps the road bike (existing riders
+    /// keep their bike).
     fn default() -> Self {
         Self {
             name: "Rider".into(),
             weight_kg: RiderProfile::default().rider_mass_kg,
             height_cm: None,
             ftp_w: None,
-            bike: None,
+            bike: Some(ocw_core::NEW_RIDER_BIKE.id().into()),
             frame_color: None,
             jersey_color: None,
             helmet_color: None,
@@ -875,8 +880,36 @@ mod tests {
     fn no_profiles_means_the_default_rider() {
         let r = Riders::default();
         assert_eq!(r.active(), Rider::default());
-        assert_eq!(r.active().physics(), RiderProfile::default());
+        // A new rider rides the folding bike (the user, 2026-12-01).
+        assert_eq!(r.active().bike(), ProfileId::Folding);
+        assert_eq!(
+            r.active().physics(),
+            RiderProfile::curated(ProfileId::Folding, RiderProfile::default().rider_mass_kg)
+        );
         assert!(!r.is_active("Rider"));
+    }
+
+    /// The folding bike is a new rider's (the user, 2026-12-01: "make the
+    /// default bike for a new rider the foldable bike"); a rider saved
+    /// before without a bike key keeps the road bike.
+    #[test]
+    fn new_riders_get_the_folding_bike_existing_ones_keep_theirs() {
+        let mut r = Riders::default();
+        r.add(rider("Ada Rider", 64.0)).unwrap();
+        assert_eq!(r.active().bike(), ProfileId::Folding);
+        let text = r.to_toml();
+        assert!(text.contains("bike = \"folding\""), "{text}");
+        let (old, warnings) = Riders::parse(
+            "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 58.0\n",
+        )
+        .unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(old.active().bike(), ProfileId::Road, "kept");
+        let (gravel, _) = Riders::parse(
+            "active = \"Cleo Sprinter\"\n[[rider]]\nname = \"Cleo Sprinter\"\nweight_kg = 70.0\nbike = \"gravel\"\n",
+        )
+        .unwrap();
+        assert_eq!(gravel.active().bike(), ProfileId::Gravel);
     }
 
     #[test]
@@ -892,7 +925,11 @@ mod tests {
         assert!(r.add(rider("Say \"hi\"", 70.0)).is_err());
         assert_eq!(r.select("ANNA").unwrap().name, "Anna");
         assert_eq!(r.active().physics().rider_mass_kg, 61.5);
-        assert_eq!(r.active().physics().total_mass_kg(), 69.5);
+        // A new rider's folding bike (2026-12-01).
+        assert_eq!(
+            r.active().physics().total_mass_kg(),
+            RiderProfile::curated(ProfileId::Folding, 61.5).total_mass_kg()
+        );
         // Renaming the active rider keeps it active.
         let e = r
             .edit(
@@ -950,8 +987,8 @@ mod tests {
         let (again, warnings) = Riders::parse(&text).unwrap();
         assert!(warnings.is_empty());
         assert_eq!(again, r);
-        // No bike keys until a bike is chosen.
-        assert!(!text.contains("bike"), "{text}");
+        // New riders are written with their folding bike.
+        assert_eq!(text.matches("bike = \"folding\"").count(), 2, "{text}");
     }
 
     /// Bike and look (spec §2.5): persisted per rider, read back, and only

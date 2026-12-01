@@ -686,8 +686,21 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ocw_account_api::START_HEARTS;
     use ocw_account_api::workshop::STARTER_BIKE;
+
+    /// The rules are the same for any balance: these tests buy framesets,
+    /// so they start from 5,000 ♥ (an account of before 2026-12-01; a new
+    /// one starts with 1,000 ♥, `ocw_account_api::START_HEARTS`).
+    const START_HEARTS: i64 = 5_000;
+
+    /// An account's garage of before 2026-12-01: the road starter (a new
+    /// account's is the folding bike, whose parts these tests do not buy).
+    fn road_starter(rider: &str) -> Garage {
+        let mut g = Garage::starter(rider);
+        g.bikes[0].profile = "road".into();
+        g.bikes[0].paint = None;
+        g
+    }
 
     fn cat() -> &'static Catalogue {
         ocw_assets::shipped::catalogue()
@@ -703,7 +716,7 @@ mod tests {
 
     #[test]
     fn the_start_buys_a_complete_bike_with_its_base_parts() {
-        let mut g = Garage::starter("Ada Rider");
+        let mut g = road_starter("Ada Rider");
         let mut bal = START_HEARTS;
         // The starter bike is complete with base parts.
         let starter = g.bike(STARTER_BIKE).unwrap().clone();
@@ -727,7 +740,7 @@ mod tests {
         assert!(resolved(cat(), &g, &b).iter().all(|(_, p)| p.is_some()));
         assert_eq!(bal, START_HEARTS - 2839);
         // A full mid-tier build with kit fits in 5,000 ♥.
-        let mut g = Garage::starter("Bea Climber");
+        let mut g = road_starter("Bea Climber");
         let mut bal = START_HEARTS;
         run(
             &mut g,
@@ -758,7 +771,7 @@ mod tests {
 
     #[test]
     fn never_below_zero() {
-        let mut g = Garage::starter("Cleo Sprinter");
+        let mut g = road_starter("Cleo Sprinter");
         let mut bal = START_HEARTS;
         let e = run(
             &mut g,
@@ -771,7 +784,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(e, RuleError::Insufficient { .. }), "{e}");
         assert_eq!(bal, START_HEARTS);
-        assert_eq!(g, Garage::starter("Cleo Sprinter"), "nothing changed");
+        assert_eq!(g, road_starter("Cleo Sprinter"), "nothing changed");
         // A complete build that is a little too much is refused whole.
         let e = run(
             &mut g,
@@ -788,7 +801,7 @@ mod tests {
 
     #[test]
     fn groupsets_fit_their_parts_and_sell_with_them() {
-        let mut g = Garage::starter("Dana Tempo");
+        let mut g = road_starter("Dana Tempo");
         let mut bal = START_HEARTS;
         let r = run(
             &mut g,
@@ -830,7 +843,7 @@ mod tests {
 
     #[test]
     fn selling_rules() {
-        let mut g = Garage::starter("Eli Rouleur");
+        let mut g = road_starter("Eli Rouleur");
         let mut bal = START_HEARTS;
         assert!(
             run(
@@ -898,7 +911,7 @@ mod tests {
 
     #[test]
     fn equip_and_paint() {
-        let mut g = Garage::starter("Fay Descender");
+        let mut g = road_starter("Fay Descender");
         let mut bal = START_HEARTS;
         let w = run(
             &mut g,
@@ -972,7 +985,7 @@ mod tests {
     /// to repair, an unknown part or too few hearts are refused.
     #[test]
     fn damage_is_kept_and_repaired_at_the_local_price() {
-        let mut g = Garage::starter("Gus Gravel");
+        let mut g = road_starter("Gus Gravel");
         let mut bal = START_HEARTS;
         let bike = STARTER_BIKE.to_string();
         let nothing = run(

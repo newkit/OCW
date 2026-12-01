@@ -20,11 +20,17 @@ use ocw_account_api::workshop::{Action, ActionAnswer, Reason, STARTER_BIKE, Work
 use ocw_accounts::AuthService;
 use ocw_accounts::config::{Config, StorageKind};
 use ocw_accounts::fake::{FakeGoogle, TestBrowser};
+use ocw_accounts::workshop::rules::Booking;
+use ocw_accounts::workshop::store::{Change, Tx};
 use ocw_auth::client::{self, Callback, PendingLogin, Session};
 use ocw_auth::{CLIENT_DESKTOP, Provider};
 use ocw_world::manifest::{RootKeyPair, SigningKeyPair, TrustStore};
 
 const APP: &str = "http://127.0.0.1:5999/callback";
+
+/// The balance [`Env::fund`] gives a test that buys framesets (more than
+/// the 1,000 ♥ start).
+const FUNDS: i64 = 5_000;
 
 struct Env {
     _rt: tokio::runtime::Runtime,
@@ -123,10 +129,20 @@ impl Env {
 
     /// A new account (a fresh fake Google user) and its access token.
     fn sign_in(&self, name: &str) -> String {
+        self.sign_in_as(&Self::new_subject(), name)
+    }
+
+    /// A fresh fake Google subject.
+    fn new_subject() -> String {
         let n = SUBJECT.fetch_add(1, Ordering::SeqCst);
-        let sub = format!("ws-{}-{n}-{}", std::process::id(), real_now());
+        format!("ws-{}-{n}-{}", std::process::id(), real_now())
+    }
+
+    /// Signs in as the Google user `sub` (again: the same account, as a
+    /// second device or a repeated sign-in) and returns a new token.
+    fn sign_in_as(&self, sub: &str, name: &str) -> String {
         self.google
-            .set_user(&sub, name, &format!("rider{n}@example.org"));
+            .set_user(sub, name, &format!("rider-{sub}@example.org"));
         let mut r = [0u8; 96];
         getrandom::fill(&mut r).unwrap();
         let p = PendingLogin::new(&r, APP, Some(Provider::Google));
@@ -209,6 +225,32 @@ impl Env {
 
     fn account_of(&self, token: &str) -> String {
         self.state(token).account
+    }
+
+    /// Hearts for a test that buys dear things: a `grant` straight in the
+    /// store (the account's workshop started first), so the balance is
+    /// [`FUNDS`].
+    fn fund(&self, token: &str) {
+        let st = self.state(token);
+        let more = FUNDS - st.hearts;
+        self.svc
+            .workshop_store()
+            .transact(
+                Tx {
+                    account: &st.account,
+                    key: None,
+                    window: None,
+                    now: self.now(),
+                },
+                &mut |_| {
+                    Ok(Change {
+                        bookings: vec![Booking::new(more, Reason::Grant, "test funds")],
+                        ..Change::default()
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(self.state(token).hearts, FUNDS);
     }
 
     /// The ledger's sum equals the cached balance; never negative.
@@ -300,6 +342,17 @@ fn start_balance_and_base_parts(e: &Env) {
     let again = e.state(&t);
     assert_eq!((again.hearts, again.ledger.len()), (START_HEARTS, 1));
     e.assert_books(&t);
+    // 1,000 ♥ do not buy a frameset (2,839 ♥).
+    let (s, b) = e.act(
+        &t,
+        Some("k-dear"),
+        &Action::BuyBike {
+            frame: "frame.road.upper".into(),
+            with: vec![],
+        },
+    );
+    assert_eq!(s, 409, "{b}");
+    e.fund(&t);
     // A frameset comes with its base parts: one item, a complete bike.
     let a = e.act_ok(
         &t,
@@ -310,7 +363,7 @@ fn start_balance_and_base_parts(e: &Env) {
         },
     );
     let bike = a.bike.unwrap();
-    assert_eq!(a.hearts, START_HEARTS - 2839);
+    assert_eq!(a.hearts, FUNDS - 2839);
     let b = a.garage.bikes.iter().find(|b| b.id == bike).unwrap();
     assert_eq!(b.parts.len(), 1);
     // No bearer, no workshop.
@@ -319,6 +372,7 @@ fn start_balance_and_base_parts(e: &Env) {
 
 fn buying_selling_and_idempotency(e: &Env) {
     let t = e.sign_in("Bea Climber");
+    e.fund(&t);
     let buy = Action::BuyBike {
         frame: "frame.road.mid".into(),
         with: vec!["wheels.road-alloy.entry".into()],
@@ -327,13 +381,13 @@ fn buying_selling_and_idempotency(e: &Env) {
     assert_eq!(e.act(&t, None, &buy).0, 400);
     let a = e.act_ok(&t, "k1", &buy);
     assert_eq!(a.paid, 1390 + 299);
-    assert_eq!(a.hearts, START_HEARTS - 1689);
+    assert_eq!(a.hearts, FUNDS - 1689);
     // The same request again: the first answer, nothing booked twice.
     let again = e.act_ok(&t, "k1", &buy);
     assert_eq!(again.hearts, a.hearts);
     assert_eq!(again.bike, a.bike);
     let st = e.state(&t);
-    assert_eq!(st.hearts, START_HEARTS - 1689);
+    assert_eq!(st.hearts, FUNDS - 1689);
     assert_eq!(st.garage.bikes.len(), 2);
     let purchases = st
         .ledger
@@ -373,7 +427,7 @@ fn buying_selling_and_idempotency(e: &Env) {
     let sold = e.act_ok(&t, "k4", &Action::SellBike { bike: bike.clone() });
     assert_eq!(sold.refund, 1689);
     assert_eq!(sold.garage.active, STARTER_BIKE);
-    assert_eq!(sold.hearts, START_HEARTS - 268);
+    assert_eq!(sold.hearts, FUNDS - 268);
     // Selling it again: not found, nothing changes.
     assert_eq!(e.act(&t, Some("k5"), &Action::SellBike { bike }).0, 404);
     // The starter bike is not for sale.
@@ -404,6 +458,7 @@ fn balance_never_negative(e: &Env) {
     assert_eq!(s, 409, "{b}");
     assert!(b.contains("insufficient_hearts"));
     assert_eq!(e.state(&t).hearts, START_HEARTS);
+    e.fund(&t);
     // Eight purchases at once of 1,390 ♥ each: three fit in 5,000 ♥.
     let ok = std::thread::scope(|sc| {
         let hs: Vec<_> = (0..8)
@@ -428,7 +483,7 @@ fn balance_never_negative(e: &Env) {
             .count()
     });
     assert_eq!(ok, 3);
-    assert_eq!(e.state(&t).hearts, START_HEARTS - 3 * 1390);
+    assert_eq!(e.state(&t).hearts, FUNDS - 3 * 1390);
     e.assert_books(&t);
 }
 
@@ -538,7 +593,7 @@ fn summaries_and_plausibility(e: &Env) {
         "w",
         &Action::BuyPart {
             bike: STARTER_BIKE.into(),
-            part: "wheels.road-alloy.entry".into(),
+            part: "computer.top".into(),
         },
     );
     let mut s5 = hour_ride("app-ride-5", now - 2 * 3600 + 1);
@@ -558,7 +613,7 @@ fn summaries_and_plausibility(e: &Env) {
             item: w.item.unwrap(),
         },
     );
-    assert_eq!(sold.refund, 299 / 2);
+    assert_eq!(sold.refund, 660 / 2);
     e.assert_books(&t);
 }
 
@@ -743,6 +798,138 @@ fn rider_of_the_account(e: &Env) {
     assert_eq!(s, 200, "{b}");
 }
 
+/// A new account (the user, 2026-12-01: "make the default bike for a new
+/// rider the foldable bike. give him 1000 hearts as a start"): the folding
+/// bike on the stand and one `start` entry of 1,000 ♥ – once, however
+/// often the rider signs in again and the workshop is fetched, retries
+/// included.
+fn a_new_account_gets_the_folding_bike_and_1000_hearts_once(e: &Env) {
+    let sub = Env::new_subject();
+    let t = e.sign_in_as(&sub, "Kai Cadence");
+    let st = e.state(&t);
+    assert_eq!(st.hearts, 1_000);
+    assert_eq!(st.garage.active, STARTER_BIKE);
+    let bike = st.garage.bike(STARTER_BIKE).unwrap();
+    assert_eq!(bike.profile, "folding");
+    assert!(bike.starter && bike.parts.is_empty());
+    assert_eq!(bike.paint.as_deref(), Some("#6FB3E0"), "its sky blue");
+    // Signed in again (another token, the same account), fetched in
+    // parallel as retries would: still one start.
+    let t2 = e.sign_in_as(&sub, "Kai Cadence");
+    assert_eq!(e.account_of(&t2), st.account);
+    std::thread::scope(|sc| {
+        for tok in [&t, &t2, &t, &t2] {
+            sc.spawn(move || assert_eq!(e.state(tok).hearts, 1_000));
+        }
+    });
+    let st = e.state(&t2);
+    let starts: Vec<_> = st
+        .ledger
+        .iter()
+        .filter(|l| l.reason == Reason::Start)
+        .collect();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].delta, 1_000);
+    assert_eq!(st.hearts, 1_000);
+    e.assert_books(&t2);
+}
+
+/// What the rider buys and equips is the account's (4O): a purchase is a
+/// server action that debits the ledger and adds the item, equipping and
+/// the bike on the stand are kept, and a second device signing in to the
+/// same account sees the same items, worn kit, bikes, parts and hearts –
+/// and the rider with its folding bike.
+fn a_second_device_sees_the_same_workshop(e: &Env) {
+    let sub = Env::new_subject();
+    let a = e.sign_in_as(&sub, "Lea Lanterne");
+    assert_eq!(e.state(&a).hearts, 1_000);
+    // Device A: a bike computer for the folding bike (660 ♥) and a cap
+    // (30 ♥, worn at once).
+    let computer = e.act_ok(
+        &a,
+        "a-computer",
+        &Action::BuyPart {
+            bike: STARTER_BIKE.into(),
+            part: "computer.top".into(),
+        },
+    );
+    assert_eq!(computer.paid, 660);
+    assert_eq!(computer.hearts, 1_000 - 660);
+    let cap = e.act_ok(
+        &a,
+        "a-cap",
+        &Action::BuyPart {
+            bike: STARTER_BIKE.into(),
+            part: "cap.cotton.entry".into(),
+        },
+    );
+    assert_eq!(cap.hearts, 1_000 - 690);
+    assert!(cap.garage.kit.contains_key("cap"), "worn");
+    // Take the computer off and put it on again: kept on the account.
+    let item = computer.item.unwrap();
+    let (s, b) = e.act(
+        &a,
+        None,
+        &Action::Unequip {
+            bike: STARTER_BIKE.into(),
+            slot: "computer".into(),
+        },
+    );
+    assert_eq!(s, 200, "{b}");
+    assert!(
+        !e.state(&a)
+            .garage
+            .bike(STARTER_BIKE)
+            .unwrap()
+            .parts
+            .contains_key("computer")
+    );
+    let (s, b) = e.act(
+        &a,
+        None,
+        &Action::Equip {
+            bike: STARTER_BIKE.into(),
+            item,
+        },
+    );
+    assert_eq!(s, 200, "{b}");
+    // The ledger has the start and both purchases.
+    let purchases: i64 = e
+        .state(&a)
+        .ledger
+        .iter()
+        .filter(|l| l.reason == Reason::Purchase)
+        .map(|l| l.delta)
+        .sum();
+    assert_eq!(purchases, -690);
+    e.assert_books(&a);
+    // The rider, kept by device A.
+    let name = format!("Lea L{}", SUBJECT.load(Ordering::SeqCst));
+    let doc = serde_json::json!({
+        "name": name,
+        "rider": {"name": name, "weight_kg": 58.0, "bike": "folding"},
+    })
+    .to_string();
+    let (s, b) = e.put("/account/rider", &a, &doc);
+    assert_eq!(s, 200, "{b}");
+    let on_a = e.state(&a);
+    // Device B: a new sign-in to the same account.
+    let b_tok = e.sign_in_as(&sub, "Lea Lanterne");
+    let on_b = e.state(&b_tok);
+    assert_eq!(on_b.account, on_a.account);
+    assert_eq!(on_b.hearts, 310);
+    assert_eq!(on_b.garage, on_a.garage, "the same garage");
+    let bike = on_b.garage.bike(STARTER_BIKE).unwrap();
+    assert_eq!(bike.profile, "folding");
+    assert_eq!(bike.parts.get("computer"), Some(&item), "equipped");
+    assert_eq!(on_b.garage.items.len(), 2);
+    assert!(on_b.garage.kit.contains_key("cap"));
+    let (s, body) = e.get("/account/rider", Some(&b_tok));
+    assert_eq!(s, 200, "{body}");
+    let r: ocw_account_api::rider::RiderDoc = serde_json::from_str(&body).unwrap();
+    assert_eq!(r.rider["bike"], "folding");
+}
+
 // ---- memory and PostgreSQL ------------------------------------------------
 
 fn pg_url() -> Option<String> {
@@ -784,4 +971,6 @@ both!(
     export_and_deletion,
     damage_and_repairs,
     rider_of_the_account,
+    a_new_account_gets_the_folding_bike_and_1000_hearts_once,
+    a_second_device_sees_the_same_workshop,
 );

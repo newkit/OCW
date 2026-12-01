@@ -319,7 +319,7 @@ pub fn world_ride(
             .with_driving_side_of(pkg),
     );
     stage("ride: road network");
-    let profile = RiderProfile::default();
+    let profile = RiderProfile::new_rider();
     let route_name = match (&opts.route, opts.free_ride) {
         (_, true) => None,
         (Some(r), false) => Some(r.clone()),

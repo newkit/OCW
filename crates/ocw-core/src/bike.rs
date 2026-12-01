@@ -172,6 +172,14 @@ impl ProfileId {
     }
 }
 
+/// The bike a new rider starts on (the user, 2026-12-01: "make the default
+/// bike for a new rider the foldable bike"; spec 14 Phase 4, 4E / 4O): a
+/// new account's starter bike, a new local rider's bike and the browser's
+/// signed-out rider. A rider saved without a bike key keeps the plain road
+/// bike ([`ProfileId::default`], the server's default for an unknown id),
+/// so existing riders keep their bike.
+pub const NEW_RIDER_BIKE: ProfileId = ProfileId::Folding;
+
 /// The folding bike's frame and fork paint (the user's photo, 2026-11-28).
 pub const FOLDING_SKY_BLUE: Rgb = Rgb(0x6FB3E0);
 

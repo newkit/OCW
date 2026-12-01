@@ -1937,12 +1937,15 @@ mod tests {
             weight_kg: 78.0,
             height_cm: None,
             ftp_w: Some(250),
+            // Saved before 2026-12-01 without a bike: the road bike.
+            bike: None,
             ..Rider::default()
         })
         .unwrap();
         r.add(Rider {
             name: "Anna".into(),
             weight_kg: 61.5,
+            bike: None,
             ..Rider::default()
         })
         .unwrap();

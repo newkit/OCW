@@ -393,3 +393,119 @@ fn web_sessions_and_signed_in_apps() {
     s.delete_account(&a).unwrap();
     assert!(s.session(&h1).unwrap().is_none(), "gone with the account");
 }
+
+/// One number from a query with the account bound.
+fn scalar(s: &PgStore, q: &'static str, account: &str) -> i64 {
+    let pool = s.pool();
+    let account = account.to_owned();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async move {
+            sqlx::query_scalar::<_, i64>(q)
+                .bind(&account)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        })
+}
+
+/// The one-time top-up to 1,000 ♥ (migration `0009_start_hearts.sql`; the
+/// user, 2026-12-01: "give him 1000 hearts as a start"): an account that
+/// started with fewer gets a `grant` up to 1,000 ♥, once – the migration
+/// run again changes nothing; an account with more keeps its balance, one
+/// whose workshop never started gets the new start later. Run here on this
+/// test's accounts only (the database is shared by the tests).
+#[test]
+fn the_start_top_up_to_1000_runs_once() {
+    let Some(s) = store() else { return };
+    let prefix = id("topup");
+    let (low, rich, fresh) = (
+        format!("{prefix}-low"),
+        format!("{prefix}-rich"),
+        format!("{prefix}-fresh"),
+    );
+    for a in [&low, &rich, &fresh] {
+        s.create_account(account(a, ident(Provider::Google, &id(a))))
+            .unwrap();
+    }
+    // Accounts of before: 5,000 ♥ start, then 4,700 ♥ (300 ♥ left) or
+    // 1,000 ♥ (4,000 ♥ left) spent.
+    for (a, spend) in [
+        (
+            &low,
+            "INSERT INTO hearts_ledger (account, delta, reason, reference, at) VALUES ($1, -4700, 'purchase', 'frame', 0)",
+        ),
+        (
+            &rich,
+            "INSERT INTO hearts_ledger (account, delta, reason, reference, at) VALUES ($1, -1000, 'purchase', 'frame', 0)",
+        ),
+    ] {
+        sql(
+            &s,
+            "INSERT INTO hearts_ledger (account, delta, reason, reference, at) VALUES ($1, 5000, 'start', '', 0)",
+            a,
+        )
+        .unwrap();
+        sql(&s, spend, a).unwrap();
+        sql(
+            &s,
+            "UPDATE accounts SET workshop_started = TRUE, hearts = (SELECT SUM(delta) FROM hearts_ledger WHERE account = $1) WHERE id = $1",
+            a,
+        )
+        .unwrap();
+    }
+    let migration = include_str!("../migrations/0009_start_hearts.sql").replace(
+        "WHERE a.workshop_started",
+        &format!("WHERE a.id LIKE '{prefix}-%' AND a.workshop_started"),
+    );
+    assert!(migration.contains(&prefix), "the statement is limited");
+    let run = || {
+        let pool = s.pool();
+        let m = migration.clone();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move { sqlx::raw_sql(&m).execute(&pool).await.unwrap() });
+    };
+    let hearts = |a: &str| scalar(&s, "SELECT hearts FROM accounts WHERE id = $1", a);
+    let sum = |a: &str| {
+        scalar(
+            &s,
+            "SELECT COALESCE(SUM(delta), 0)::BIGINT FROM hearts_ledger WHERE account = $1",
+            a,
+        )
+    };
+    let top_ups = |a: &str| {
+        scalar(
+            &s,
+            "SELECT COUNT(*) FROM hearts_ledger WHERE account = $1 AND reason = 'grant' AND reference = 'start-top-up-1000'",
+            a,
+        )
+    };
+    assert_eq!(hearts(&low), 300);
+    run();
+    run();
+    assert_eq!(hearts(&low), 1000);
+    assert_eq!(sum(&low), 1000, "the ledger and the balance agree");
+    assert_eq!(top_ups(&low), 1, "once");
+    assert_eq!(hearts(&rich), 4000, "kept");
+    assert_eq!(top_ups(&rich), 0);
+    assert_eq!(hearts(&fresh), 0, "not started: the start comes later");
+    assert_eq!(top_ups(&fresh), 0);
+    // The database refuses a second top-up even by hand.
+    assert!(
+        sql(
+            &s,
+            "INSERT INTO hearts_ledger (account, delta, reason, reference, at) VALUES ($1, 1, 'grant', 'start-top-up-1000', 0)",
+            &low,
+        )
+        .is_err()
+    );
+    assert_eq!(ocw_account_api::TOP_UP_REFERENCE, "start-top-up-1000");
+    for a in [&low, &rich, &fresh] {
+        s.delete_account(a).unwrap();
+    }
+}

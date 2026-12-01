@@ -26,5 +26,12 @@ pub mod rides;
 pub mod workshop;
 
 /// Hearts every account starts with (4O, Q21 (a): everybody starts fresh,
-/// nothing imported).
-pub const START_HEARTS: i64 = 5_000;
+/// nothing imported; 1,000 ♥ since the user's "give him 1000 hearts as a
+/// start", 2026-12-01 – before 5,000 ♥). Accounts that had fewer get a
+/// one-time top-up to this ([`TOP_UP_REFERENCE`]).
+pub const START_HEARTS: i64 = ocw_core::hearts::START_HEARTS as i64;
+
+/// The ledger reference of the one-time top-up to [`START_HEARTS`] of the
+/// accounts that existed before 2026-12-01 with fewer hearts (reason
+/// `grant`; migration `0009_start_hearts.sql`, at most one per account).
+pub const TOP_UP_REFERENCE: &str = "start-top-up-1000";

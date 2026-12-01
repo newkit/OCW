@@ -1735,6 +1735,8 @@ mod tests {
             r.add(Rider {
                 name: name.into(),
                 weight_kg: kg,
+                // Saved before 2026-12-01 without a bike: the road bike.
+                bike: None,
                 ..Rider::default()
             })
             .unwrap();

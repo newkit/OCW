@@ -12,7 +12,8 @@ pub mod timestamp;
 pub mod traffic;
 
 pub use bike::{
-    BikeType, ECHO_CYAN, ECHO_FRAME, KitPattern, PhysicsProfile, ProfileId, Rgb, RiderLook,
+    BikeType, ECHO_CYAN, ECHO_FRAME, KitPattern, NEW_RIDER_BIKE, PhysicsProfile, ProfileId, Rgb,
+    RiderLook,
 };
 pub use character::{Age, BaseBody, BodyBuild, BodyShape, Character, Hairline};
 pub use kit::{Finish, KitDesign};
@@ -117,6 +118,16 @@ impl Default for RiderProfile {
     /// A 75 kg rider on an 8 kg road bike on the hoods, on smooth asphalt.
     fn default() -> Self {
         Self::curated(ProfileId::Road, 75.0)
+    }
+}
+
+impl RiderProfile {
+    /// A new rider's physics (the user, 2026-12-01): 75 kg on the folding
+    /// bike ([`NEW_RIDER_BIKE`]) – the browser's signed-out rider. The
+    /// [`Default`] stays the road bike, the server's profile for an
+    /// unknown id.
+    pub fn new_rider() -> Self {
+        Self::curated(NEW_RIDER_BIKE, Self::default().rider_mass_kg)
     }
 }
 

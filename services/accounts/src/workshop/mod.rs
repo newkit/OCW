@@ -4,8 +4,14 @@
 //! and the hearts of rides.
 //!
 //! - **Start** (Q18 (a), Q21 (a)): the first time an account's workshop is
-//!   touched it gets 5,000 ♥ (ledger reason `start`) and the free starter
-//!   bike with its base parts; nothing is imported from a local wallet.
+//!   touched it gets [`START_HEARTS`] – 1,000 ♥ since 2026-12-01, 5,000 ♥
+//!   before – (ledger reason `start`, once per account) and the free
+//!   starter bike – the folding bike since 2026-12-01 – with its base
+//!   parts; nothing is imported from a local wallet, also when the first
+//!   sign-in adopts a local rider (Q21 (a): a local wallet is not
+//!   server-verified). Accounts started before with fewer than 1,000 ♥
+//!   got a one-time top-up (`grant`, [`ocw_account_api::TOP_UP_REFERENCE`],
+//!   migration `0009_start_hearts.sql` on PostgreSQL).
 //! - **Actions** ([`Workshop::act`]): `POST /workshop/purchase`, `/sell`
 //!   (an `Idempotency-Key` header is required: a repeated request gets the
 //!   first answer and changes nothing) and `/garage` (equip, unequip,

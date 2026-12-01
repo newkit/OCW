@@ -24,11 +24,24 @@ use ocw_render::workshop::{WorkshopPointer, WorkshopPointerEvent, WorkshopView};
 use ocw_ui::workshop::input::Act;
 use ocw_ui::workshop::model::Workshop;
 
+/// A new local rider's hearts (1,000 ♥ since 2026-12-01).
+const START: i64 = ocw_core::hearts::START_HEARTS as i64;
+
 fn cat() -> &'static Catalogue {
     ocw_assets::shipped::catalogue()
 }
 
+/// The app with a rider saved before 2026-12-01 (no bike key: the road
+/// bike), as most of these tests expect on the stand.
 fn app() -> App {
+    app_with(ocw_client::riders::Rider {
+        bike: None,
+        ..Default::default()
+    })
+}
+
+/// The app with `riding` as the riding rider.
+fn app_with(riding: ocw_client::riders::Rider) -> App {
     let capture = std::env::temp_dir().join(format!("ocw-workshop-test-{}", std::process::id()));
     let args = Args::parse_from([
         "ocw-desktop",
@@ -53,7 +66,7 @@ fn app() -> App {
         .insert_resource(RiderProfiles {
             riders: Default::default(),
             path: None,
-            riding: Default::default(),
+            riding,
         })
         .add_plugins((
             ConnectionPlugin {
@@ -120,6 +133,25 @@ fn open_from_menu(app: &mut App) {
     frames(app, 3);
 }
 
+/// A new rider (the user, 2026-12-01: "make the default bike for a new
+/// rider the foldable bike. give him 1000 hearts as a start"): signed out,
+/// the local wallet's 1,000 ♥ and the folding bike on the stand, ridden.
+#[test]
+fn a_new_rider_rides_the_folding_bike_with_1000_hearts() {
+    let mut app = app_with(ocw_client::riders::Rider::default());
+    open_from_menu(&mut app);
+    let v = view(&app);
+    assert_eq!(v.hearts, "1,000 ♥ · local test wallet");
+    assert_eq!(v.bikes.len(), 7);
+    {
+        let s = app.world().resource::<WorkshopState>();
+        let g = s.wallet.get("Rider").unwrap();
+        assert_eq!(g.active_bike().profile(), ProfileId::Folding);
+    }
+    let c = &app.world().resource::<ClientState>().0;
+    assert_eq!(c.profile().bike, ProfileId::Folding, "ridden");
+}
+
 #[test]
 fn the_menu_opens_the_scene_and_leaving_returns_to_it() {
     let mut app = app();
@@ -128,7 +160,7 @@ fn the_menu_opens_the_scene_and_leaving_returns_to_it() {
     assert!(v.open, "the scene is open");
     assert_eq!(v.bikes.len(), 7, "the seven starter bikes");
     assert_eq!(
-        v.hearts, "500 ♥ · local test wallet",
+        v.hearts, "1,000 ♥ · local test wallet",
         "signed out: marked local"
     );
     assert!(!app.world().resource::<ocw_render::menu::MenuView>().open);
@@ -177,7 +209,7 @@ fn keyboard_cycles_swaps_and_leaving_applies_the_bike() {
 fn the_stand_hotspots_and_the_picker_with_the_keyboard() {
     let mut app = app();
     run(&mut app, "hearts.grant 1000");
-    assert_eq!(balance(&app), 1500);
+    assert_eq!(balance(&app), START + 1000);
     run(&mut app, "workshop open");
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 40);
@@ -207,16 +239,20 @@ fn console_commands_buy_sell_and_list() {
     let mut app = app();
     run(&mut app, "hearts.grant 500");
     run(&mut app, "workshop.buy tyres.road.performance --bike road");
-    assert_eq!(balance(&app), 1000 - 164);
+    assert_eq!(balance(&app), START + 500 - 164);
     let st = app.world().resource::<WorkshopState>();
     let g = st.wallet.get("Rider").unwrap();
     let item = g.equipped("road", Slot::Tyres).expect("fitted").id;
     run(&mut app, &format!("workshop.sell {item}"));
-    assert_eq!(balance(&app), 1000, "full refund before the first ride");
+    assert_eq!(
+        balance(&app),
+        START + 500,
+        "full refund before the first ride"
+    );
     // Not fitting, not affordable: refused, nothing booked.
     run(&mut app, "workshop.buy tyres.mtb.xc --bike road");
     run(&mut app, "workshop.buy frame.tt.top --bike tt");
-    assert_eq!(balance(&app), 1000);
+    assert_eq!(balance(&app), START + 500);
     run(&mut app, "workshop.paint #43A047 --bike gravel");
     let st = app.world().resource::<WorkshopState>();
     let g = st.wallet.get("Rider").unwrap();
@@ -234,7 +270,7 @@ fn virtual_power_earns_no_hearts() {
     frames(&mut app, 50 * 30);
     let c = &app.world().resource::<ClientState>().0;
     assert_eq!(c.server_hearts(), 0, "the virtual trainer earns nothing");
-    assert_eq!(balance(&app), 500);
+    assert_eq!(balance(&app), START);
 }
 
 fn touch(app: &mut App, phase: TouchPhase, id: u64, at: Vec2) {
@@ -367,7 +403,7 @@ fn the_character_corner_with_the_keyboard() {
     tap(&mut app, KeyCode::ArrowUp);
     assert_eq!(scene(&app).dress.hotspot, 0);
     // The helmet picker: the TT helmet (500 ♥) is locked at 500 − 1 ♥.
-    run(&mut app, "hearts.grant -1");
+    run(&mut app, &format!("hearts.grant {}", 499 - START));
     tap(&mut app, KeyCode::Enter);
     let p = view(&app).picker.expect("the helmet picker");
     assert!(p.title.starts_with("Helmet"), "{}", p.title);
@@ -599,14 +635,14 @@ fn bikes_are_bought_onto_the_plus_hook_and_sold() {
     assert_eq!(view(&app).bikes.len(), 8);
     assert_eq!(view(&app).bikes[7].profile, ProfileId::RoadAero);
     assert_eq!(view(&app).bikes[7].card[0], "Road - aero 2");
-    assert_eq!(balance(&app), 10_500 - 5_279 - 1_817 - 600);
+    assert_eq!(balance(&app), START + 10_000 - 5_279 - 1_817 - 600);
     // A starter bike is never sold; the bought one is.
     run(&mut app, "bikes.sell road");
     assert_eq!(scene(&app).bikes.len(), 8);
     run(&mut app, "bikes.sell road-aero-2");
     frames(&mut app, 2);
     assert_eq!(view(&app).bikes.len(), 7);
-    assert!(balance(&app) > 10_500 - 5_279 - 1_817 - 600);
+    assert!(balance(&app) > START + 10_000 - 5_279 - 1_817 - 600);
 }
 
 /// The kit's colours (spec 4C) go into the garage with `kit.design`, also
@@ -775,7 +811,7 @@ fn the_bike_stand_tiles_with_every_device() {
 }
 
 /// The account's workshop (spec 14 Phase 4, 4O): signed in, the workshop
-/// is the account's – its 5,000 ♥ and starter bike, not the local test
+/// is the account's – its 1,000 ♥ and folding starter bike, not the local test
 /// wallet – a purchase is sent and answered without blocking a frame, and
 /// signed out the local wallet is back, marked local; offline the
 /// workshop is read-only (Q20 (a)).
@@ -841,22 +877,87 @@ fn signed_in_the_workshop_is_the_accounts() {
         assert_eq!(g.bikes.len(), 1, "only the starter bike");
         assert!(g.items.is_empty());
     }
+    // A new account (the user, 2026-12-01): 1,000 ♥, the folding bike on
+    // the stand and ridden.
+    assert_eq!(balance(&app), 1_000);
+    {
+        let s = app.world().resource::<WorkshopState>();
+        let g = s.wallet.get("Rider").unwrap();
+        assert_eq!(g.active_bike().profile(), ProfileId::Folding);
+    }
+    frames(&mut app, 3);
+    assert_eq!(
+        app.world().resource::<RiderProfiles>().riding.bike(),
+        ProfileId::Folding,
+        "rides the account's folding bike"
+    );
     // A purchase: sent at once, answered later.
-    run(&mut app, "workshop.buy wheels.road-alloy.mid");
+    run(&mut app, "workshop.buy computer.top");
     assert!(logged(&app, "sent to your account"));
     wait(&mut app, "the purchase", &|a| {
-        balance(a) == ocw_account_api::START_HEARTS - 600
+        balance(a) == ocw_account_api::START_HEARTS - 660
     });
     {
         let s = app.world().resource::<WorkshopState>();
         let g = s.wallet.get("Rider").unwrap();
         assert_eq!(g.items.len(), 1);
-        assert_eq!(g.items[0].part, "wheels.road-alloy.mid");
+        assert_eq!(g.items[0].part, "computer.top");
+    }
+    // A cap, worn at once.
+    run(&mut app, "workshop.buy cap.cotton.entry");
+    wait(&mut app, "the cap", &|a| {
+        balance(a) == ocw_account_api::START_HEARTS - 690
+    });
+    // A second device (a fresh desktop profile, its own data folder)
+    // signs in to the same account: the same items, worn kit, bike and
+    // hearts, from the backend - nothing from the first app's files.
+    {
+        let dir2 = dir.with_extension("second");
+        let _ = std::fs::remove_dir_all(&dir2);
+        let mut second = self::app();
+        second.insert_resource(PlayMode::Training);
+        second
+            .init_resource::<ocw_ui::menu::AccountMenu>()
+            .add_plugins(crate::account::AccountPlugin {
+                issuer: Some(dev.issuer.clone()),
+                file: Some(dir2.join("account.json")),
+                open_url: Some(browser),
+                data_dir: Some(dir2.clone()),
+            });
+        run(&mut second, "account signin google");
+        wait(&mut second, "the second device's workshop", &|a| {
+            a.world().resource::<WorkshopState>().wallet.is_account()
+        });
+        let ws = |a: &App| {
+            let s = a.world().resource::<WorkshopState>();
+            let g = s.wallet.get("Rider").unwrap().clone();
+            (s.wallet.balance("Rider"), g)
+        };
+        let (h1, g1) = ws(&app);
+        let (h2, g2) = ws(&second);
+        assert_eq!(h2, ocw_account_api::START_HEARTS - 690);
+        assert_eq!(h1, h2);
+        // (The metres ridden locally since the last sync are the first
+        // app's own count until its next ride upload: compare the rest.)
+        let items = |g: &ocw_ui::workshop::wallet::Garage| {
+            g.items
+                .iter()
+                .map(|i| (i.id, i.part.clone(), i.paid, i.bought.clone(), i.with))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(items(&g2), items(&g1), "the same items");
+        assert_eq!(g2.kit, g1.kit, "the same worn kit");
+        assert_eq!(g2.bikes, g1.bikes, "the same bikes and parts");
+        assert_eq!(g2.active, g1.active);
+        assert_eq!(g2.active_bike().profile(), ProfileId::Folding);
+        assert!(g2.items.iter().any(|i| i.part == "computer.top"));
+        assert!(g2.items.iter().any(|i| i.part == "cap.cotton.entry"));
+        let _ = std::fs::remove_dir_all(&dir2);
     }
     // Refused by the backend: too expensive; the balance stays.
     run(&mut app, "bikes.buy frame.tt.top");
     wait(&mut app, "the refusal", &|a| logged(a, "more needed"));
-    assert_eq!(balance(&app), ocw_account_api::START_HEARTS - 600);
+    assert_eq!(balance(&app), ocw_account_api::START_HEARTS - 690);
     // Repairs go to the account (4O part 4): nothing to repair yet.
     run(&mut app, "workshop.repair all");
     wait(&mut app, "the repair's answer", &|a| {
