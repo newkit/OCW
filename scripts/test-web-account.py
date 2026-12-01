@@ -228,14 +228,25 @@ def main():
         cdp.eval("localStorage.clear()")
         cdp.call("Page.navigate", {"url": url})
         check("second client: page runs", said("local server running", a.timeout) is not None)
-        console("account signin")
+        def quiet_eval(expr):
+            # The page navigates meanwhile: an evaluation may meet it gone.
+            try:
+                return cdp.eval(expr)
+            except RuntimeError:
+                return None
+
+        quiet_eval("window.ocw && window.ocw.console(\"account signin\")")
+
         end = time.time() + 30
         google = None
         while time.time() < end and not google:
             cdp.pump(0.3)
-            google = cdp.eval("(() => { const a = [...document.querySelectorAll('a[href]')]"
-                              ".find(a => /google/i.test(a.href)); return a ? a.href : null; })()")
-        cdp.eval("[...document.querySelectorAll('a[href]')].find(a => /google/i.test(a.href)).click()")
+            at = quiet_eval("location.href") or ""
+            if at.startswith(issuer + "/authorize"):
+                google = quiet_eval("(() => { const a = [...document.querySelectorAll('a[href]')]"
+                                    ".find(a => /google/i.test(a.href)); return a ? a.href : null; })()")
+        check("second client: the server's sign-in page", bool(google), google)
+        quiet_eval("[...document.querySelectorAll('a[href]')].find(a => /google/i.test(a.href)).click()")
         t = said("signed in as", a.timeout)
         check("second client: signed in again", t is not None, t)
         t = said("your account's workshop, 340", 60)
