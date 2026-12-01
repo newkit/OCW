@@ -1767,6 +1767,8 @@ class AccountsTests(Tmp):
         # the device flow, the browser app's pages exactly – the live page
         # (also as index.html), its WebXR page, the game domain's /ride/
         # (Q8) – with CORS for their origins only.
+        # The account page's Workshop / Dressing room open the live page (9.2.1 P5).
+        self.assertEqual(cfg["ride_app"], "https://newkit.github.io/OCW/")
         clients = {c["id"]: c for c in cfg["clients"]}
         self.assertEqual(sorted(clients), ["ocw-account-web", "ocw-desktop", "ocw-kiosk", "ocw-web"])
         # The account page's own client (9.2 H6): only the issuer's callback.

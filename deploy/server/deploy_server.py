@@ -1495,6 +1495,10 @@ def accounts_toml(d: Deploy) -> str:
 issuer = {_toml_str(accounts_issuer(d))}
 listen = {_toml_str(ACCOUNTS_LISTEN)}
 audience = "ocw"
+# The account page's Workshop / Dressing room buttons (spec 9.2.1 P5) open the
+# live browser app with open=workshop|mirror and return= {accounts_issuer(d)}/account
+# (later the game domain's /ride/, 9.2 Q8).
+ride_app = {_toml_str(WEB_APP_PAGE)}
 
 [keys]
 dir = {_toml_str(root + "/accounts/keys/signing")}

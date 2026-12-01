@@ -60,6 +60,12 @@ pub struct RiderAccount {
     pub fetched: fn(&World) -> FetchedRider,
     /// Sends the rider to the account (answered by a new generation).
     pub put: fn(&World, RiderDoc),
+    /// The account's name as signed in (`None`: not known). An account
+    /// without a rider whose riding rider has no valid name yet – the
+    /// browser's anonymous "Rider", opened from the account page (spec
+    /// 9.2.1 P6) – gets the riding rider under this name, so the
+    /// workshop's changes can be saved.
+    pub account_name: fn(&World) -> Option<String>,
 }
 
 use ocw_account_api::rider::RiderDoc;
@@ -103,6 +109,7 @@ pub fn follow_rider(world: &mut World) {
         .get_resource::<Time>()
         .map_or(0.0, |t| t.delta_secs_f64());
     let fetched = (acc.fetched)(world);
+    let account_name = (acc.account_name)(world).filter(|n| ocw_core::name::check(n).is_ok());
     let riding = local_rider(world);
     let mut put = None;
     let mut take = None;
@@ -141,11 +148,19 @@ pub fn follow_rider(world: &mut World) {
                         if sync.local.is_none() {
                             sync.local = Some(riding.clone());
                         }
-                        let now = serde_json::to_value(&riding).ok();
+                        // No valid name yet: the account's (9.2.1 P6).
+                        let mut offer = riding.clone();
+                        if ocw_core::name::check(&offer.name).is_err()
+                            && let Some(n) = account_name
+                        {
+                            offer.name = n;
+                            take = Some(offer.clone());
+                        }
+                        let now = serde_json::to_value(&offer).ok();
                         if sync.kept != now {
                             sync.kept = now;
-                            if ocw_core::name::check(&riding.name).is_ok() {
-                                put = doc_of(&riding);
+                            if ocw_core::name::check(&offer.name).is_ok() {
+                                put = doc_of(&offer);
                             }
                         }
                     }
@@ -183,6 +198,24 @@ pub fn follow_rider(world: &mut World) {
     if let Some(d) = put {
         (acc.put)(world, d);
     }
+}
+
+/// Signed in, a change of the riding rider that has not gone to the
+/// account yet (waiting its [`RIDER_PUT_DELAY_S`]): a page leaving for
+/// the account page waits for it (spec 9.2.1 P6).
+pub fn rider_unsent(world: &World) -> bool {
+    let Some(sync) = world.get_resource::<RiderSync>() else {
+        return false;
+    };
+    if sync.due_in.is_some() {
+        return true;
+    }
+    let Some(kept) = &sync.kept else {
+        return false;
+    };
+    let riding = local_rider(world);
+    serde_json::to_value(&riding).ok().as_ref() != Some(kept)
+        && ocw_core::name::check(&riding.name).is_ok()
 }
 
 /// Adds [`follow_rider`] (an app with a [`RiderAccount`]).
@@ -233,6 +266,7 @@ mod tests {
             .insert_resource(RiderAccount {
                 fetched: |_| FETCHED.lock().unwrap().clone(),
                 put: |_, d| PUT.lock().unwrap().push(d),
+                account_name: |_| None,
             })
             .add_plugins(RiderAccountPlugin);
         let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.clone();
