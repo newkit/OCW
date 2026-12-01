@@ -1378,6 +1378,8 @@ mod tests {
         assert_eq!(v.items[0], "World:  Test Hills");
         assert!(v.items[1].starts_with("Time:"), "{:?}", v.items);
         assert!(v.items[2].starts_with("Weather:"), "{:?}", v.items);
+        // Traffic next to Time and Weather (spec 3.4.2 Q1).
+        assert!(v.items[3].starts_with("Traffic:  "), "{:?}", v.items);
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::Enter);

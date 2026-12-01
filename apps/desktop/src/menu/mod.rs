@@ -819,7 +819,7 @@ mod tests {
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::Enter);
         assert_eq!(view(&app).title, "World");
-        for _ in 0..4 {
+        for _ in 0..3 {
             tap(&mut app, KeyCode::ArrowDown);
         }
         tap(&mut app, KeyCode::Enter);
@@ -939,7 +939,7 @@ mod tests {
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::Enter);
-        for _ in 0..4 {
+        for _ in 0..3 {
             tap(&mut app, KeyCode::ArrowDown);
         }
         tap(&mut app, KeyCode::Enter);
@@ -1035,7 +1035,7 @@ mod tests {
         press(&mut app, GamepadButton::DPadDown);
         press(&mut app, GamepadButton::DPadDown);
         press(&mut app, GamepadButton::South);
-        for _ in 0..4 {
+        for _ in 0..3 {
             press(&mut app, GamepadButton::DPadDown);
         }
         press(&mut app, GamepadButton::South);
@@ -1101,7 +1101,7 @@ mod tests {
                 assert_eq!(view(&app).focused, 2);
             }
             push(&mut app, MenuPointerEvent::Click(2));
-            push(&mut app, MenuPointerEvent::Click(4));
+            push(&mut app, MenuPointerEvent::Click(3));
             assert_eq!(view(&app).title, "Weather machine");
             // Presets: tap / click a cell.
             push(&mut app, MenuPointerEvent::Click(2));
@@ -1172,7 +1172,7 @@ mod tests {
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::Enter);
-        for _ in 0..4 {
+        for _ in 0..3 {
             tap(&mut app, KeyCode::ArrowDown);
         }
         tap(&mut app, KeyCode::Enter);
