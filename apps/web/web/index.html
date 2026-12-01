@@ -259,6 +259,18 @@
       overflow: hidden; text-overflow: ellipsis; }
     #ocw-preview-bar a { color: #88c0d0; text-decoration: none; }
     #ocw-preview-bar[hidden] { display: none; }
+    /* Opened from the account page (spec 9.2.1 P6): the way back, top left
+       above the scene, large enough for a finger. */
+    #ocw-back { position: fixed; top: calc(8px + var(--safe-top)); left: calc(8px + var(--safe-left)); z-index: 20;
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap; max-width: calc(100% - 16px - var(--safe-left) - var(--safe-right));
+      font: 15px system-ui, sans-serif; color: #e5e9f0; }
+    #ocw-back[hidden] { display: none; }
+    #ocw-back a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 8px;
+      background: #ff1472; color: #fff; font-weight: 600; text-decoration: none; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+    #ocw-back a:focus-visible { outline: 3px solid #88c0d0; outline-offset: 2px; }
+    #ocw-back a[hidden] { display: none; }
+    #ocw-back span { background: rgba(10, 13, 18, 0.7); border-radius: 6px; padding: 6px 10px; }
+    #ocw-back span:empty { display: none; }
   </style>
 </head>
 <body>
@@ -284,6 +296,7 @@
   <div id="ocw-sound-hint" hidden></div>
   <div id="ocw-gpu-note" hidden></div>
   <div id="ocw-preview-bar" hidden></div>
+  <nav id="ocw-back" hidden aria-label="Account"><a id="ocw-back-link" hidden>← Back to my account</a><span id="ocw-back-status" role="status"></span></nav>
   <div id="ocw-screen-tip" hidden role="status"></div>
   <div id="ocw-safe-probe"></div>
   <section id="ocw-start" hidden aria-label="Start">
@@ -894,8 +907,23 @@
     const OCW_PUBLIC_JOIN_INFO = "https://ocw.newk.it:44433/join.json";
     const joinInfo = config.server === undefined || config.server === null ? OCW_PUBLIC_JOIN_INFO
       : typeof config.server === "string" && /^https:\/\/[^ ]+\.json$/.test(config.server) ? config.server : "";
-    const together = !!joinInfo && query.has("together");
-    const riding = ["route", "world", "server", "together"].some((k) => query.has(k));
+    // A sign-in coming back (?code=…&state=…): the ride's options are the
+    // query the page left with, kept in the pending login (account.rs) –
+    // the app takes them again; the page needs them too (a ride, not the
+    // start page; the deep link below).
+    const pendingQuery = (() => {
+      try {
+        const p = JSON.parse(sessionStorage.getItem("ocw.account.pending") || "null");
+        return query.has("state") && p && typeof p.query === "string" ? new URLSearchParams(p.query) : null;
+      } catch (e) { return null; }
+    })();
+    const options = pendingQuery || query;
+    // Opened from the account page (spec 9.2.1 P6): the workshop, no world,
+    // no server – never the start page, never riding together, no watch for
+    // a page that died in the ride (it leaves for the sign-in at once).
+    const deepLink = options.has("open");
+    const together = !!joinInfo && query.has("together") && !deepLink;
+    const riding = ["route", "world", "server", "together", "open"].some((k) => options.has(k));
     const loadScript = (src) => new Promise((ok) => {
       const el = document.createElement("script");
       el.crossOrigin = "anonymous";
@@ -1196,9 +1224,9 @@
     }
 
     async function ride() {
-    const death = afterDeath();
+    const death = deepLink ? {go: true, died: 0} : afterDeath();
     if (!death.go) return;
-    addEventListener("pagehide", () => ocwGpuChoice.rideClosed(tabStorage));
+    if (!deepLink) addEventListener("pagehide", () => ocwGpuChoice.rideClosed(tabStorage));
     // A phone in WebKit draws at a smaller pixel ratio (ocw-gpu.js
     // pixelRatioCap: the render targets at 3 × took ~9 × the memory).
     {
@@ -1245,14 +1273,14 @@
         }
       }
       started = true;
-      ocwGpuChoice.rideStarted(tabStorage, location.href, death.died);
+      if (!deepLink) ocwGpuChoice.rideStarted(tabStorage, location.href, death.died);
       performance.mark("ocw-started");
       console.log(`ocw-web: module started in ${(performance.now() - t0).toFixed(0)} ms`);
       // The app hides the status (or shows a world's loading screen in it).
       document.getElementById("ocw-canvas").focus();
       // Riding (spec 3.2.3 TS4): gestures blocked, the screen kept on.
       window.ocwScreen.ride();
-      devicesPanel();
+      if (deepLink) backBar(window.ocw); else devicesPanel();
       soundHint();
       if (gpu.xr) ocwXr.offer(window.ocw);
     }
@@ -1315,6 +1343,30 @@
     // The devices panel (spec §14 Phase 10 B4): the buttons open the
     // browser's chooser in their click handler (Web Bluetooth needs the
     // user gesture); the list follows window.ocw.devices() (JSON).
+    // Opened from the account page (spec 9.2.1 P6): "Back to my account"
+    // and the deep link's state (signing in, loading, saving). The app
+    // checked return= (this site or the account server's only) and leaves
+    // once the last changes reached the account; a second press leaves at once.
+    function backBar(ocw) {
+      if (!ocw || !ocw.deepLink) return;
+      const bar = document.getElementById("ocw-back");
+      const link = document.getElementById("ocw-back-link");
+      const note = document.getElementById("ocw-back-status");
+      link.addEventListener("click", (e) => { e.preventDefault(); ocw.deepLinkBack(); });
+      const show = () => {
+        let d = {};
+        try { d = JSON.parse(ocw.deepLink() || "{}"); } catch (e) { return; }
+        if (!d.open) return;
+        bar.hidden = false;
+        if (d.back) { link.href = d.back; link.textContent = "← " + (d.label || "Back to my account"); }
+        link.hidden = !d.back;
+        const text = d.refused ? d.refused : d.status || "";
+        if (note.textContent !== text) note.textContent = text;
+      };
+      show();
+      setInterval(show, 400);
+    }
+
     function devicesPanel() {
       const panel = document.getElementById("ocw-devices");
       const show = document.getElementById("ocw-devices-show");

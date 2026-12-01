@@ -53,6 +53,13 @@ pub struct Config {
     /// The passwords of the e-mail accounts (H5).
     #[serde(default)]
     pub password: PasswordConfig,
+    /// The browser app's page (spec 9.2.1 P5): the account page's
+    /// *Workshop* and *Dressing room* buttons open it with `open=workshop`
+    /// / `open=mirror` and `return=` this service's account page. It may
+    /// carry options of its own (`?auth=…` in development). `None`: no
+    /// buttons (the page says the workshop is in the apps).
+    #[serde(default)]
+    pub ride_app: Option<String>,
 }
 
 /// How the service sends its mails (spec 9.2 H4): to the machine's own
@@ -514,6 +521,7 @@ impl Config {
             hearts: HeartsConfig::default(),
             mail: None,
             password: PasswordConfig::default(),
+            ride_app: None,
         }
     }
 
@@ -526,6 +534,17 @@ impl Config {
             || self.issuer.starts_with("http://[::1]");
         if !self.issuer.starts_with("https://") && !local {
             return Err("issuer must be https:// (http only on the loopback address)".into());
+        }
+        if let Some(app) = &self.ride_app {
+            let local = app.starts_with("http://127.0.0.1")
+                || app.starts_with("http://localhost")
+                || app.starts_with("http://[::1]");
+            if !(app.starts_with("https://") || local) || app.contains(['#', ' ', '"', '<', '>']) {
+                return Err(
+                    "ride_app must be an https:// URL (http only on the loopback address) without a fragment"
+                        .into(),
+                );
+            }
         }
         if self.storage.kind == StorageKind::File && self.storage.path.is_none() {
             return Err("storage.kind = \"file\" needs storage.path".into());

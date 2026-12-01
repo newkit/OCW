@@ -250,6 +250,8 @@ impl Plugin for AccountPlugin {
                     a.put_rider(d);
                 }
             },
+            // The desktop's local rider has its own name (4N).
+            account_name: |_| None,
         })
         .add_plugins(ocw_ui::profiles::RiderAccountPlugin);
         register_commands(app);

@@ -310,6 +310,21 @@ fn begin(start: Option<Res<AccountStart>>, mut a: ResMut<WebAccount>) {
     }
 }
 
+/// Starts the generic sign-in at the page's accounts server (the deep
+/// link's, spec 9.2.1 P6: the server's page, one click with its web
+/// session). `false`: no server, or a token call on its way.
+pub fn start_sign_in(a: &mut WebAccount) -> bool {
+    if a.issuer.is_none() || a.busy {
+        return false;
+    }
+    a.state = AccountState::Waiting {
+        provider: None,
+        linking: false,
+    };
+    go(a, None, false);
+    true
+}
+
 /// Handles the answers, refreshes the access token before it expires and
 /// shows the state on the Account page.
 fn update(mut a: ResMut<WebAccount>, menu: Option<ResMut<ocw_ui::menu::AccountMenu>>) {

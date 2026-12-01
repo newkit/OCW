@@ -158,6 +158,12 @@ impl WorkshopState {
         self.dirty = false;
         self.wallet.save()
     }
+
+    /// Account actions sent and not answered yet (a page waits for them
+    /// before it leaves, spec 9.2.1 P6).
+    pub fn waiting(&self) -> bool {
+        !self.pending.is_empty()
+    }
 }
 
 fn cat() -> &'static Catalogue {
