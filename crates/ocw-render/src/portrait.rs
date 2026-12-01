@@ -338,6 +338,9 @@ fn start_job(world: &mut World, req: PortraitRequest) {
                 let (root, _) = crate::workshop::spawn_rider_model(
                     &mut commands,
                     &req.look,
+                    // No name on the newk.it kit in the portrait (the
+                    // request carries only the look; 8E).
+                    "",
                     &portrait_kit(&req.kit),
                     layer(),
                     scale,
