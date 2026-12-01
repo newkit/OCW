@@ -2038,7 +2038,8 @@ fn write_view(
             })
         })
         .collect();
-    let dress = matches!(scene.view(), camera::View::Dress { .. }) && !scene.cam.moving();
+    let at_the_mirror = matches!(scene.view(), camera::View::Dress { .. });
+    let dress = at_the_mirror && !scene.cam.moving();
     let rider_points_label = |i: usize, r: picker::Region| HotspotView {
         damage: None,
         pos: spots[i],
@@ -2128,7 +2129,7 @@ fn write_view(
     });
     let hint_ctx = if scene.picker.as_ref().is_some_and(|p| p.dialog.is_some()) {
         HintCtx::Dialog
-    } else if scene.picker.is_some() && dress {
+    } else if scene.picker.is_some() && at_the_mirror {
         HintCtx::DressPicker
     } else if scene.picker.is_some() {
         HintCtx::Picker
@@ -2157,7 +2158,9 @@ fn write_view(
     };
     // The dressing room's tabs (4C *Dressing room*, v7.95): the character
     // editor and the body's regions, the open tab's slots under it.
-    let tabs = dress.then(|| ocw_render::workshop::DressTabsView {
+    // (Also while the camera moves between the whole rider and the face:
+    // the tabs stay put.)
+    let tabs = at_the_mirror.then(|| ocw_render::workshop::DressTabsView {
         sections: picker::Section::ALL
             .iter()
             .map(|s| s.name().to_string())

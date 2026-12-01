@@ -264,19 +264,21 @@ def main():
             """The dressing room's tab and slot, as `workshop.dress` says."""
             mark = len(lines)
             cdp.eval("window.ocw.console('workshop.dress')")
-            collect(1.0)
-            said = [l for l in lines[mark:] if "dressing room:" in l]
-            return said[-1] if said else ""
+
+            def said():
+                found = [l for l in lines[mark:] if "dressing room:" in l]
+                return found[-1] if found else ""
+            return wait(said, 8.0) or ""
 
         # A click on the rider's torso (spec 14 Phase 4, 4C *Dressing room*,
         # v7.95): the jerseys with their colour row. The torso stands at
         # about 46 % of the width, 48 % of the height in the mirror view.
-        def click(x, y):
+        def mouse_click(x, y):
             for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
                 cdp.call("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": "left",
                                                       "clickCount": 1})
                 collect(0.15)
-        click(DESKTOP["width"] * 0.46, DESKTOP["height"] * 0.49)
+        mouse_click(DESKTOP["width"] * 0.46, DESKTOP["height"] * 0.49)
         collect(2.0)
         state = dress_state()
         check("a click on the torso opens the jerseys", "Torso – Jersey & colour (open)" in state, state)
