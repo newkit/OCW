@@ -782,8 +782,8 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             .iter()
             .map(|&s| s.to_owned())
             .chain(page_text(world, page))
-            // The note naming the providers shown, the device flow's code
-            // and URL, the last sign-in message.
+            // The generic note, the device flow's code and URL, the last
+            // sign-in message.
             .chain(match page {
                 Page::Sub(sub::Page::Account) => {
                     let empty = AccountMenu::default();
@@ -1152,15 +1152,17 @@ mod tests {
         assert_eq!(v.items, ["Back"]);
     }
 
-    /// Settings → Account's note names only the providers the page shows:
-    /// the public server offers Google (and e-mail), so no "Strava" in the
-    /// text the rider reads (spec 9.2 H3), in both apps.
+    /// Settings → Account in both apps: signed out one generic *Sign in*
+    /// (the server's page offers the ways, 9.1.1, 2026-12-01) – and on the
+    /// desktop the code –, a note without provider names; signed in
+    /// *Manage account* and *Sign out*; at most six rows (the ten-foot
+    /// rule).
     #[test]
-    fn the_account_page_note_names_only_the_providers_shown() {
-        use ocw_client::account::Provider;
+    fn the_account_page_has_one_generic_sign_in() {
+        use ocw_client::account::{AccountInfo, AccountState, Provider};
         for platform in [Platform::Desktop, Platform::Browser] {
             let mut app = app(platform);
-            app.world_mut().resource_mut::<AccountMenu>().0 = ocw_client::account::AccountInfo {
+            app.world_mut().resource_mut::<AccountMenu>().0 = AccountInfo {
                 issuer: Some("https://accounts.example.org/id".into()),
                 providers: Some(vec![Provider::Google, Provider::Password]),
                 ..Default::default()
@@ -1187,16 +1189,40 @@ mod tests {
             let m = found.expect("the Account page");
             let v = view_of(app.world(), &m);
             assert!(
-                v.text[0].starts_with("Sign in with Google to keep"),
+                v.text[0].starts_with("Sign in to keep your rider, bikes and hearts"),
                 "{platform:?}: {:?}",
                 v.text
             );
-            assert!(v.text.iter().all(|t| !t.contains("Strava")), "{:?}", v.text);
-            assert!(
-                v.items.iter().all(|t| !t.contains("Strava")),
-                "{:?}",
-                v.items
+            for p in Provider::EVERY {
+                assert!(v.text.iter().all(|t| !t.contains(p.name())), "{:?}", v.text);
+                assert!(
+                    v.items.iter().all(|t| !t.contains(p.name())),
+                    "{:?}",
+                    v.items
+                );
+            }
+            let rows = sub_rows(app.world(), sub::Page::Account);
+            let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
+            assert_eq!(labels[0], "Sign in", "{platform:?}");
+            assert_eq!(
+                labels.contains(&"Sign in with a code (kiosk)"),
+                platform == Platform::Desktop,
+                "{labels:?}"
             );
+            assert!(rows.len() <= 6, "{labels:?}");
+            // Signed in: the server's account page and sign out.
+            app.world_mut().resource_mut::<AccountMenu>().0.state = AccountState::SignedIn {
+                name: "Ada Rider".into(),
+                providers: vec![Provider::Google],
+            };
+            let rows = sub_rows(app.world(), sub::Page::Account);
+            let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
+            assert_eq!(
+                labels[..3],
+                ["Signed in", "Manage account", "Sign out"],
+                "{labels:?}"
+            );
+            assert!(rows.len() <= 6, "{labels:?}");
         }
     }
 

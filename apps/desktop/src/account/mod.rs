@@ -1,7 +1,9 @@
 //! Sign-in on the desktop (spec §9.1): Settings → Account and the
-//! `account` console command. The system browser signs in at the
-//! accounts backend (Google or Strava) and comes back to a loopback
-//! redirect; kiosks use a code confirmed on a phone. The session is kept
+//! `account` console command. *Sign in* opens the accounts backend's own
+//! sign-in page in the system browser (`/authorize` without `provider`:
+//! the rider picks Google or an e-mail address there, 9.1.1) and comes
+//! back to a loopback redirect; kiosks use a code confirmed on a phone;
+//! *Manage account* opens the server's account page. The session is kept
 //! in the OS keyring (else a private file) and refreshed in the
 //! background; the access token goes into the hello of a shared ride.
 //!
@@ -49,6 +51,10 @@ pub struct AccountPlugin {
 #[derive(Resource)]
 pub struct Account {
     worker: Option<Worker>,
+    /// The accounts backend (for *Manage account*).
+    issuer: Option<String>,
+    /// Opens a URL in the system browser (tests: their own).
+    open_url: worker::OpenUrl,
 }
 
 /// What changed in the account's workshop (shared with the browser).
@@ -193,7 +199,8 @@ impl Plugin for AccountPlugin {
                 warn!("sign-in is off: {e}");
                 None
             });
-        let worker = issuer.and_then(|issuer| {
+        let open_url = self.open_url.unwrap_or(flow::open_browser);
+        let worker = issuer.clone().and_then(|issuer| {
             // `OCW_ACCOUNT_FILE`: a private file instead of the keyring
             // (scripts, headless runs).
             let file = self
@@ -224,13 +231,17 @@ impl Plugin for AccountPlugin {
                 issuer,
                 client_id: ocw_auth::CLIENT_DESKTOP.into(),
                 store,
-                open_url: self.open_url.unwrap_or(flow::open_browser),
+                open_url,
             })
             .map_err(|e| warn!("sign-in: cannot start its thread: {e}"))
             .ok()
         });
-        app.insert_resource(Account { worker })
-            .add_systems(Update, (print_messages, refresh_menu));
+        app.insert_resource(Account {
+            worker,
+            issuer,
+            open_url,
+        })
+        .add_systems(Update, (print_messages, refresh_menu));
         // The account's rider is the riding rider when signed in (W5b).
         app.insert_resource(ocw_ui::profiles::RiderAccount {
             fetched: |w| w.get_resource::<Account>().and_then(Account::rider),
@@ -294,12 +305,12 @@ fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("account")
-            .about("Sign in with Google or Strava (spec 9.1): status, signin, link, unlink, signout, cancel, export, delete")
+            .about("Sign in at the account server's page (spec 9.1): status, signin, manage, link, unlink, signout, cancel, export, delete")
             .subcommand_required(false)
             .subcommand(Command::new("status").about("Show who is signed in"))
             .subcommand(
                 Command::new("signin")
-                    .about("Sign in in the browser (or with a code on a kiosk)")
+                    .about("Sign in on the account server's page in the browser (it offers Google and e-mail; a provider goes straight there), or with a code on a kiosk")
                     .arg(provider_arg())
                     .arg(
                         Arg::new("code")
@@ -308,6 +319,7 @@ fn register_commands(app: &mut App) {
                             .help("Sign in with a code confirmed on a phone (kiosk, headset)"),
                     ),
             )
+            .subcommand(Command::new("manage").about("Open the account server's account page in the browser"))
             .subcommand(Command::new("link").about("Link the other provider").arg(provider_arg().required(true)))
             .subcommand(
                 Command::new("unlink")
@@ -343,9 +355,24 @@ fn register_commands(app: &mut App) {
                         w.send(Cmd::Code);
                         Ok("asking the account server for a code …".into())
                     } else {
-                        w.send(Cmd::SignIn(provider(sub)));
-                        Ok("opening the sign-in in your browser …".into())
+                        let p = provider(sub);
+                        w.send(Cmd::SignIn(p));
+                        Ok(match p {
+                            Some(p) => format!("opening the {p} sign-in in your browser …"),
+                            None => "opening the account server's sign-in page in your browser …".into(),
+                        })
                     }
+                }
+                Some(("manage", _)) => {
+                    worker(world)?;
+                    let a = world.resource::<Account>();
+                    let url = a
+                        .issuer
+                        .as_deref()
+                        .map(ocw_client::account::manage_url)
+                        .ok_or("sign-in is off")?;
+                    (a.open_url)(&url)?;
+                    Ok(format!("opening {url} in your browser …"))
                 }
                 Some(("link", sub)) => {
                     let p = provider(sub).ok_or("which provider?")?;
@@ -391,14 +418,38 @@ mod tests {
 
     use super::*;
 
+    /// Every URL the tests' "system browser" was asked to open.
+    static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
     /// The "system browser" of the tests: follows the redirects (the
-    /// fake providers approve at once).
+    /// fake providers approve at once); on the server's choice page (the
+    /// generic sign-in) it follows its link to the fake Google.
     fn test_browser(url: &str) -> Result<(), String> {
+        OPENED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(url.to_owned());
         let url = url.to_owned();
         std::thread::spawn(move || {
-            let _ = TestBrowser::new().open(&url);
+            let b = TestBrowser::new();
+            if let Ok(page) = b.open(&url)
+                && page.status == 200
+                && let Some(google) = TestBrowser::link_containing(&page.body, "google")
+            {
+                let _ = b.open(&google);
+            }
         });
         Ok(())
+    }
+
+    fn opened_with(part: &str) -> Option<String> {
+        OPENED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .rev()
+            .find(|u| u.contains(part))
+            .cloned()
     }
 
     fn app(issuer: Option<String>, file: PathBuf) -> App {
@@ -517,10 +568,30 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert!(a.world().resource::<AccountMenu>().providers.is_some());
-        let offered = a.world().resource::<AccountMenu>().offered();
-        assert_eq!(offered, Provider::ALL, "the fakes' Google and Strava");
-        run(&mut a, "account signin google");
+        assert!(a.world().resource::<AccountMenu>().offers_sign_in());
+        // Signed out: one generic row (9.1.1, 2026-12-01).
+        let rows = ocw_client::account::rows(&a.world().resource::<AccountMenu>().0, true);
+        assert_eq!(rows[0].label, "Sign in");
+        assert_eq!(
+            rows[0].confirm,
+            Some(ocw_client::menu::pages::Activate::Command(
+                "account signin".into()
+            ))
+        );
+        // The generic sign-in: the server's choice page (no provider in
+        // the URL), Google pressed there.
+        assert!(run(&mut a, "account signin").contains("sign-in page"));
         wait(&mut a, &|s| matches!(s, AccountState::SignedIn { .. }));
+        let url = opened_with(&dev.issuer).expect("the sign-in opened");
+        assert!(
+            url.starts_with(&format!("{}/authorize?", dev.issuer)),
+            "{url}"
+        );
+        assert!(!url.contains("provider="), "{url}");
+        assert!(
+            url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"),
+            "{url}"
+        );
         assert_eq!(
             a.world().resource::<AccountMenu>().status(),
             "Signed in as Ada Rider (Google)"
@@ -536,6 +607,15 @@ mod tests {
         );
         // Kept in the file (the tests' store), private.
         assert!(dir.join("account.json").exists());
+        // Signed in: *Manage account* opens the server's account page.
+        let rows = ocw_client::account::rows(&a.world().resource::<AccountMenu>().0, true);
+        assert_eq!(rows[1].label, "Manage account");
+        assert!(run(&mut a, "account manage").contains("/account"));
+        assert_eq!(
+            opened_with("/account").as_deref(),
+            Some(format!("{}/account", dev.issuer).as_str())
+        );
+        // A provider by name still works (tests, scripts).
         run(&mut a, "account link strava");
         wait(
             &mut a,
