@@ -747,6 +747,27 @@ impl VoiceDriver {
         now_s: f64,
     ) -> VoiceFrame {
         let mut out = VoiceFrame::default();
+        // The echo test page's server test (spec 7.1.14): the echo test on
+        // (the server puts the Echo rider on the road, its Echo bot joins
+        // the call as it), the call joined even alone, the bot's voice
+        // tapped. Turned off, the echo test goes back to the setting.
+        // Only where a voice server can bring the Echo bot: on a solo ride
+        // the page's local test is the test (no Echo rider on the road).
+        // Before the Echo rider's request below, so a settings change that
+        // re-applies `audio.echo_bot` (the first call's notice) never takes
+        // the page's Echo rider away for a frame.
+        let server_test = self.echo_page_server && client.is_some_and(ClientCore::voice_offered);
+        // The own Echo rider is only asked for when none is on the road
+        // yet (one per rider, spec 7 *Echo bot*); kept on while the page
+        // turned it on.
+        if server_test && !c.echo_on() && (self.echo_page_turned_on || c.echo_rider().is_none()) {
+            c.set_echo(true);
+            self.echo_page_turned_on = true;
+        } else if !server_test && self.echo_page_turned_on {
+            c.set_echo(false);
+            self.echo_page_turned_on = false;
+        }
+        c.set_echo_tap(server_test);
         if let Some(client) = client {
             // A new session or its welcome: the call of the old one ends;
             // whether the new server offers voice.
@@ -800,23 +821,6 @@ impl VoiceDriver {
         for g in grants {
             c.on_grant(&g, now_s);
         }
-        // The echo test page's server test (spec 7.1.14): the echo test on
-        // (the server puts the Echo rider on the road, its Echo bot joins
-        // the call as it), the call joined even alone, the bot's voice
-        // tapped. Turned off, the echo test goes back to the setting.
-        // Only where a voice server can bring the Echo bot: on a solo ride
-        // the page's local test is the test (no Echo rider on the road).
-        let server_test = self.echo_page_server && client.is_some_and(ClientCore::voice_offered);
-        // The own Echo rider is only asked for when none is on the road
-        // yet (one per rider, spec 7 *Echo bot*).
-        if server_test && !c.echo_on() && c.echo_rider().is_none() {
-            c.set_echo(true);
-            self.echo_page_turned_on = true;
-        } else if !server_test && self.echo_page_turned_on {
-            c.set_echo(false);
-            self.echo_page_turned_on = false;
-        }
-        c.set_echo_tap(server_test);
         let peers = view.map(peers).unwrap_or_default();
         if let Some(req) = c.update(now_s, &peers) {
             out.send.push(ClientCore::voice_request_message(req));
@@ -2271,6 +2275,30 @@ mod tests {
         assert_eq!(f.menu.echo, NO_ECHO_TEST);
         assert!(f.hud.echo.unwrap().text.contains(NO_ECHO_TEST));
         assert!(w.server.session().echoes().is_empty());
+    }
+
+    /// The echo test page's server test keeps its Echo rider (spec
+    /// 7.1.14): a settings change that re-applies `audio.echo_bot` off
+    /// (the first call's notice does, at once after joining) turns the
+    /// echo off for a frame – the page turns it on again before the
+    /// request, so the server never takes the Echo rider away and gives a
+    /// new one (whose identity the Echo bot would not have).
+    #[test]
+    fn the_echo_pages_server_test_keeps_its_echo_rider() {
+        let mut w = Trio::with_echo();
+        w.run(30);
+        w.sides[0].d.echo_page_server = true;
+        w.run(30);
+        let echo = w.sides[0]
+            .client
+            .echo_rider()
+            .expect("the page's Echo rider");
+        w.sides[0].c.set_echo(false);
+        w.run(30);
+        assert_eq!(w.sides[0].client.echo_rider(), Some(echo), "the same Echo rider");
+        w.sides[0].d.echo_page_server = false;
+        w.run(30);
+        assert_eq!(w.sides[0].client.echo_rider(), None, "gone with the test");
     }
 
     #[test]

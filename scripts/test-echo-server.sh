@@ -76,7 +76,10 @@ key=$(tr '\0' '\n' <"/proc/$lk/environ" 2>/dev/null | sed -n 's/^LIVEKIT_KEYS=\(
 secret=$(tr '\0' '\n' <"/proc/$lk/environ" 2>/dev/null | sed -n 's/^LIVEKIT_KEYS=[^:]*: //p')
 [ -n "$fp" ] && [ -n "$key" ]; check "the server with its voice server" $?
 
-# 2. The app, alone on the server: the echo test page's server test.
+# 2. The app, alone on the server: the echo test page's server test (its
+# log is appended to by drive.sh: start it fresh, or an older run's room
+# is read below).
+rm -f "$out/echo-server.log" "$out/echo.log"
 (OCW_APP=target/debug/ocw-desktop OCW_TEST_OUTPUT=off .claude/skills/run-ocw/drive.sh shot "$out/echo-server.jpg" 55 -- \
    --server "127.0.0.1:$game" --server-cert "$fp" --route hills --name "Ines Rouleur" \
    --settings-file "$work/settings.toml" --cmd "set voice.my_voice everybody" --cmd "voice.mute-mic off" --cmd "voice.status" --at "15=voice.status" \
@@ -99,6 +102,10 @@ for _ in $(seq 1 300); do
   echo_line=$(plain "$work/server" | grep 'echo rider placed beside its owner' | head -n 1)
   [ -n "$echo_line" ] && break; kill -0 "$dr" 2>/dev/null || break; sleep 0.1
 done
+# The latest one after a moment (the page keeps its Echo rider; should it
+# ever be replaced, the echo participant joins as the new one).
+sleep 2
+echo_line=$(plain "$work/server" | grep 'echo rider placed beside its owner' | tail -n 1)
 echo_id=$(printf '%s' "$echo_line" | sed -n 's/.*identity=rider-\([0-9]*\).*/\1/p')
 owner=$(printf '%s' "$echo_line" | sed -n 's/.*rider=#\([0-9]*\).*/\1/p')
 [ -n "$echo_id" ] && [ -n "$owner" ]; check "the page's server test puts the own Echo rider on the road" $? "$echo_line"
