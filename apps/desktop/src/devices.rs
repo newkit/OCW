@@ -3236,14 +3236,16 @@ mod tests {
                 .0
                 .cadence_from_sensor()
         );
-        // Its page: the cadence and the speed (the road bike's 2105 mm).
+        // Its page: the cadence and the speed – a new rider's folding bike
+        // (2026-12-01) and its 1515 mm wheel: what the road bike's 2105 mm
+        // made 32.0 km/h.
         until_app(&mut app, "the reading", 5, |a| {
             entry(a, ANT_SPDCAD)
                 .reading
-                .is_some_and(|r| r.contains("92 rpm") && r.contains("32.0 km/h"))
+                .is_some_and(|r| r.contains("92 rpm") && r.contains("23.0 km/h"))
         });
         let speed = app.world().resource::<ClientState>().0.sensor_speed_mps();
-        assert!(near(speed.map(|v| v * 3.6), 32.0, 0.2), "{speed:?}");
+        assert!(near(speed.map(|v| v * 3.6), 23.0, 0.2), "{speed:?}");
         assert_eq!(entry(&app, ANT_SPDCAD).calibration, None);
 
         // The meter: torque pages only, 250 W; the virtual trainer goes.

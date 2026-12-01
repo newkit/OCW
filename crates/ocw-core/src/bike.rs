@@ -170,13 +170,6 @@ impl ProfileId {
             _ => None,
         }
     }
-
-    /// The starter bikes on a new rider's wall (4E): the
-    /// [`NEW_RIDER_BIKE`] first, then the others in their usual order.
-    pub fn starter_order() -> impl Iterator<Item = ProfileId> {
-        std::iter::once(NEW_RIDER_BIKE)
-            .chain(Self::ALL.into_iter().filter(|p| *p != NEW_RIDER_BIKE))
-    }
 }
 
 /// The bike a new rider starts on (the user, 2026-12-01: "make the default

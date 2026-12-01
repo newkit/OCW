@@ -31,7 +31,17 @@ fn cat() -> &'static Catalogue {
     ocw_assets::shipped::catalogue()
 }
 
+/// The app with a rider saved before 2026-12-01 (no bike key: the road
+/// bike), as most of these tests expect on the stand.
 fn app() -> App {
+    app_with(ocw_client::riders::Rider {
+        bike: None,
+        ..Default::default()
+    })
+}
+
+/// The app with `riding` as the riding rider.
+fn app_with(riding: ocw_client::riders::Rider) -> App {
     let capture = std::env::temp_dir().join(format!("ocw-workshop-test-{}", std::process::id()));
     let args = Args::parse_from([
         "ocw-desktop",
@@ -56,7 +66,7 @@ fn app() -> App {
         .insert_resource(RiderProfiles {
             riders: Default::default(),
             path: None,
-            riding: Default::default(),
+            riding,
         })
         .add_plugins((
             ConnectionPlugin {
@@ -123,6 +133,25 @@ fn open_from_menu(app: &mut App) {
     frames(app, 3);
 }
 
+/// A new rider (the user, 2026-12-01: "make the default bike for a new
+/// rider the foldable bike. give him 1000 hearts as a start"): signed out,
+/// the local wallet's 1,000 ♥ and the folding bike on the stand, ridden.
+#[test]
+fn a_new_rider_rides_the_folding_bike_with_1000_hearts() {
+    let mut app = app_with(ocw_client::riders::Rider::default());
+    open_from_menu(&mut app);
+    let v = view(&app);
+    assert_eq!(v.hearts, "1,000 ♥ · local test wallet");
+    assert_eq!(v.bikes.len(), 7);
+    {
+        let s = app.world().resource::<WorkshopState>();
+        let g = s.wallet.get("Rider").unwrap();
+        assert_eq!(g.active_bike().profile(), ProfileId::Folding);
+    }
+    let c = &app.world().resource::<ClientState>().0;
+    assert_eq!(c.profile().bike, ProfileId::Folding, "ridden");
+}
+
 #[test]
 fn the_menu_opens_the_scene_and_leaving_returns_to_it() {
     let mut app = app();
@@ -130,18 +159,10 @@ fn the_menu_opens_the_scene_and_leaving_returns_to_it() {
     let v = view(&app);
     assert!(v.open, "the scene is open");
     assert_eq!(v.bikes.len(), 7, "the seven starter bikes");
-    // A new rider (the user, 2026-12-01): 1,000 ♥ and the folding bike,
-    // first on the wall and on the stand.
     assert_eq!(
         v.hearts, "1,000 ♥ · local test wallet",
         "signed out: marked local"
     );
-    {
-        let s = app.world().resource::<WorkshopState>();
-        let g = s.wallet.get("Rider").unwrap();
-        assert_eq!(g.bikes[0].profile(), ProfileId::Folding);
-        assert_eq!(g.active_bike().profile(), ProfileId::Folding);
-    }
     assert!(!app.world().resource::<ocw_render::menu::MenuView>().open);
     assert_eq!(
         *app.world().resource::<InputContext>(),
@@ -916,7 +937,15 @@ fn signed_in_the_workshop_is_the_accounts() {
         let (h2, g2) = ws(&second);
         assert_eq!(h2, ocw_account_api::START_HEARTS - 690);
         assert_eq!(h1, h2);
-        assert_eq!(g2.items, g1.items, "the same items");
+        // (The metres ridden locally since the last sync are the first
+        // app's own count until its next ride upload: compare the rest.)
+        let items = |g: &ocw_ui::workshop::wallet::Garage| {
+            g.items
+                .iter()
+                .map(|i| (i.id, i.part.clone(), i.paid, i.bought.clone(), i.with))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(items(&g2), items(&g1), "the same items");
         assert_eq!(g2.kit, g1.kit, "the same worn kit");
         assert_eq!(g2.bikes, g1.bikes, "the same bikes and parts");
         assert_eq!(g2.active, g1.active);

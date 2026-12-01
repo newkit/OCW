@@ -1483,7 +1483,7 @@ the running ride (spec §14 Phase 4, W1 – W4): the ride goes on in autodrive
 underneath and shows in a small live ride window (top right; `workshop.ride_window off`
 hides it). Your bike stands on the repair stand in front, your other bikes hang
 on the wall – every new rider starts with seven starter bikes, one per
-physics profile, on the **folding bike** (it hangs first), and **1,000 ♥**. Hearts are earned only by riding: **1 ♥ per 10 kJ** of
+physics profile, on the **folding bike** (on the stand), and **1,000 ♥**. Hearts are earned only by riding: **1 ♥ per 10 kJ** of
 work and **1 ♥ per 20 m** climbed, credited by the local server from the power
 it accepted – never for virtual power (the virtual trainer, keyboard power,
 `sim.power`), in god mode, while down after a crash, for bots, in captures or

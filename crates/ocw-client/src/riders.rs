@@ -925,7 +925,11 @@ mod tests {
         assert!(r.add(rider("Say \"hi\"", 70.0)).is_err());
         assert_eq!(r.select("ANNA").unwrap().name, "Anna");
         assert_eq!(r.active().physics().rider_mass_kg, 61.5);
-        assert_eq!(r.active().physics().total_mass_kg(), 69.5);
+        // A new rider's folding bike (2026-12-01).
+        assert_eq!(
+            r.active().physics().total_mass_kg(),
+            RiderProfile::curated(ProfileId::Folding, 61.5).total_mass_kg()
+        );
         // Renaming the active rider keeps it active.
         let e = r
             .edit(

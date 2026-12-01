@@ -4,8 +4,7 @@
 //! append-only ledger, `hearts-ledger.jsonl`. Bevy-free.
 //!
 //! Rules: every rider starts with the seven starter bikes (one per physics
-//! profile, base parts; the folding bike first and, for a new rider, on
-//! the stand) and 1,000 ♥ (`ocw_core::hearts::START_HEARTS`); parts are
+//! profile, base parts; a new rider's folding bike on the stand) and 1,000 ♥ (`ocw_core::hearts::START_HEARTS`); parts are
 //! bought at the catalogue's
 //! price, only if they fit the bike (bike type, or the frame's profile
 //! for framesets) and the balance covers them; a bought part is equipped
@@ -323,13 +322,12 @@ impl Garage {
     }
 
     /// The starter bikes (one per profile), base parts, `active` on the
-    /// stand (a new rider's: the folding bike, which hangs first – the
-    /// user, 2026-12-01).
+    /// stand (a new rider's: the folding bike – the user, 2026-12-01).
     pub fn starter(rider: &str, active: ProfileId) -> Self {
         Self {
             rider: rider.into(),
             active: active.id().into(),
-            bikes: ProfileId::starter_order().map(Bike::starter).collect(),
+            bikes: ProfileId::ALL.into_iter().map(Bike::starter).collect(),
             items: Vec::new(),
             next_item: 1,
             kit: BTreeMap::new(),
@@ -1559,8 +1557,6 @@ mod tests {
         assert_eq!(g.bike("road").unwrap().paint(), None);
         assert!(g.bikes.iter().all(|b| b.starter && b.parts.is_empty()));
         assert_eq!(g.active, "road");
-        // The folding bike hangs first (a new rider's bike, 2026-12-01).
-        assert_eq!(g.bikes[0].profile(), ProfileId::Folding);
         assert_eq!(w.balance("Ann"), 1_000);
         // Asking again changes nothing (no second start grant).
         w.garage("Ann", ProfileId::Road);
@@ -1824,7 +1820,7 @@ mod tests {
         let mut w = wallet();
         w.credit("Ann", 7, "session 1");
         w.credit("Ann", 0, "nothing");
-        assert_eq!(w.balance("Ann"), 507);
+        assert_eq!(w.balance("Ann"), 1_007);
         let h = w.history("Ann", 5);
         assert_eq!(h.len(), 2);
         assert_eq!((h[0].reason.as_str(), h[0].delta), ("ride", 7));
