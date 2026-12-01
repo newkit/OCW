@@ -303,6 +303,14 @@ pub struct Args {
     /// Run a console command at startup (repeatable).
     #[arg(long = "cmd", value_name = "COMMAND")]
     pub commands: Vec<String>,
+    /// Render the riding rider's portrait (head and shoulders, transparent
+    /// background, 512 px PNG; spec 9.2.1 P1) into PATH and exit. The
+    /// helmet is off, as on the account; --portrait-helmet keeps it.
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["screenshot", "capture"])]
+    pub portrait: Option<PathBuf>,
+    /// --portrait with the helmet on.
+    #[arg(long, requires = "portrait")]
+    pub portrait_helmet: bool,
     /// Start at a random point of the route (everyone, bots too). Default:
     /// on, except for --screenshot / --capture runs (reproducible).
     #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
@@ -512,7 +520,7 @@ fn main() -> AppExit {
     // Desktop entry and icons for menus, docks and file managers (not for
     // the headless screenshot / capture runs).
     #[cfg(target_os = "linux")]
-    if args.screenshot.is_none() && args.capture.is_none() {
+    if args.screenshot.is_none() && args.capture.is_none() && args.portrait.is_none() {
         match icon::install_desktop_integration() {
             Ok(0) => {}
             Ok(n) => info!("desktop integration: {n} files written"),
@@ -802,11 +810,58 @@ fn startup_commands(
     for cmd in &args.commands {
         console.queue(cmd.clone());
     }
+    if let Some(p) = &args.portrait {
+        console.queue(portrait_line(p, args.portrait_helmet));
+    }
+}
+
+/// `--portrait PATH`: the console line that renders it and exits.
+fn portrait_line(path: &std::path::Path, helmet: bool) -> String {
+    format!(
+        "portrait \"{}\" --exit{}",
+        path.display(),
+        if helmet { " --helmet" } else { "" }
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--portrait PATH` (spec 9.2.1 P1): the console line, the helmet
+    /// only with --portrait-helmet, not with a screenshot run.
+    #[test]
+    fn portrait_option() {
+        let a = Args::parse_from(["ocw-desktop", "--portrait", "out dir/p.png"]);
+        assert_eq!(
+            a.portrait.as_deref(),
+            Some(std::path::Path::new("out dir/p.png"))
+        );
+        assert_eq!(
+            portrait_line(a.portrait.as_deref().unwrap(), a.portrait_helmet),
+            "portrait \"out dir/p.png\" --exit"
+        );
+        let a = Args::parse_from(["ocw-desktop", "--portrait", "p.png", "--portrait-helmet"]);
+        assert!(
+            portrait_line(a.portrait.as_deref().unwrap(), a.portrait_helmet)
+                .ends_with("--exit --helmet")
+        );
+        assert!(Args::try_parse_from(["ocw-desktop", "--portrait-helmet"]).is_err());
+        assert!(
+            Args::try_parse_from([
+                "ocw-desktop",
+                "--portrait",
+                "p.png",
+                "--screenshot",
+                "s.jpg"
+            ])
+            .is_err()
+        );
+        assert_eq!(
+            start::decided_by(&Args::parse_from(["ocw-desktop", "--portrait", "p.png"])),
+            Some("--portrait")
+        );
+    }
 
     #[test]
     fn remote_server_options() {

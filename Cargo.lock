@@ -7179,6 +7179,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocw-portrait"
+version = "0.2.9"
+dependencies = [
+ "base64 0.22.1",
+ "bevy",
+ "clap",
+ "ocw-account-api",
+ "ocw-assets",
+ "ocw-client",
+ "ocw-core",
+ "ocw-render",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "ocw-protocol"
 version = "0.2.9"
 dependencies = [
