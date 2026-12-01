@@ -1406,6 +1406,25 @@ PG_ROLE = "ocw_accounts"
 # [strava] in the rendered config, no secret for it.
 ACCOUNTS_SECRETS = ("OCW_GOOGLE_CLIENT_SECRET",)
 ACCOUNTS_SECRETS_FILE = "/etc/ocw/accounts-secrets.env"
+# The portrait worker (spec 9.2.1 P4): its own user, its token shared with the
+# accounts service through this file (root 0600, made by accounts-setup, read by
+# systemd for both units; never in git, never printed).
+PORTRAIT_UNIT = "ocw-portrait"
+PORTRAIT_USER = "ocw-portrait"
+PORTRAIT_TOKEN_FILE = "/etc/ocw/portrait-token.env"
+# Measured with lavapipe (spec 9.2.1 P1); the limit leaves room above it.
+PORTRAIT_MEMORY_MAX = "1500M"
+
+
+def lvp_icd(d) -> str:
+    """Mesa's lavapipe (software Vulkan): Debian 13's mesa-vulkan-drivers
+    names its ICD lvp_icd.json on every architecture (older Mesa packages:
+    lvp_icd.ARCH.json) – without it wgpu finds no adapter at all (the
+    first deploy, 2026-12-01: "Unable to find a GPU")."""
+    del d
+    return "/usr/share/vulkan/icd.d/lvp_icd.json"
+
+
 AGE_RECIPIENTS = "/etc/ocw/backup-age-recipients"
 # The public browser app (spec 9.2 H3: it signs in here by default). Its
 # redirect URI is the page's own address without the query: the page at
@@ -1468,8 +1487,12 @@ def accounts_route(d: Deploy) -> list:
     if not accounts_on(d):
         return []
     return ["\t# Accounts (spec 9.2 H2): /id/* to the accounts service, the prefix stripped (its",
-            "\t# issuer is https://GAME_DOMAIN/id: every URL it builds carries /id).",
+            "\t# issuer is https://GAME_DOMAIN/id: every URL it builds carries /id). The portrait",
+            "\t# worker's door /id/internal/* is for the machine itself (spec 9.2.1 P4): never",
+            "\t# from outside (the service refuses proxied requests there too).",
             "\thandle_path %s/* {" % ACCOUNTS_PATH,
+            "\t\t@internal path /internal/*",
+            "\t\trespond @internal 404",
             "\t\treverse_proxy %s" % ACCOUNTS_LISTEN,
             "\t}"]
 
@@ -1499,6 +1522,16 @@ audience = "ocw"
 # live browser app with open=workshop|mirror and return= {accounts_issuer(d)}/account
 # (later the game domain's /ride/, 9.2 Q8).
 ride_app = {_toml_str(WEB_APP_PAGE)}
+
+# The rider's portrait (spec 9.2.1 P4): the portrait worker (ocw-portrait.service,
+# software Vulkan) renders it; its token comes from {PORTRAIT_TOKEN_FILE}
+# (made by accounts-setup, read by systemd for both units). Without the token: the
+# flat drawing only.
+[portraits]
+worker_token_env = "OCW_PORTRAIT_TOKEN"
+debounce_s = 10
+per_account_s = 60
+job_timeout_s = 120
 
 # The account page's Download OCW (spec 9.2 H6): the newest release from the files
 # site's releases/latest.json on this machine (publish-release writes it), read again
@@ -1638,6 +1671,7 @@ Type=simple
 User={ACCOUNTS_USER}
 Group={ACCOUNTS_USER}
 EnvironmentFile=-{ACCOUNTS_SECRETS_FILE}
+EnvironmentFile=-{PORTRAIT_TOKEN_FILE}
 Environment=RUST_LOG=info
 ExecStart={root}/accounts/current/ocw-server --backend-only --auth-config /etc/ocw/accounts.toml
 WorkingDirectory={root}/accounts/keys
@@ -1665,6 +1699,60 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=
 SystemCallArchitectures=native
 ReadWritePaths={root}/accounts/keys
+
+[Install]
+WantedBy=multi-user.target
+"""
+    u[PORTRAIT_UNIT + ".service"] = f"""# The portrait worker (spec 9.2.1 P4; deploy/server), rendered by
+# scripts/deploy-server.sh accounts-setup. It renders the riders' portraits with
+# software Vulkan (Mesa's lavapipe, no GPU) from the looks the accounts service
+# hands it on the loopback interface, and hands the PNGs back the same way –
+# nothing else: no network beyond the loopback, its own user, a memory limit.
+# The binary is DATA_ROOT/accounts/current/ocw-portrait (accounts-deploy).
+[Unit]
+Description=Open Cycling World portrait worker
+After=ocw-accounts.service
+Wants=ocw-accounts.service
+
+[Service]
+Type=simple
+User={PORTRAIT_USER}
+Group={PORTRAIT_USER}
+EnvironmentFile={PORTRAIT_TOKEN_FILE}
+Environment=RUST_LOG=info
+Environment=VK_ICD_FILENAMES={lvp_icd(d)}
+Environment=XDG_CACHE_HOME=/var/cache/ocw-portrait
+ExecStart={root}/accounts/current/ocw-portrait serve --accounts http://{ACCOUNTS_LISTEN} --token-env OCW_PORTRAIT_TOKEN
+CacheDirectory=ocw-portrait
+WorkingDirectory=/var/cache/ocw-portrait
+Restart=always
+RestartSec=10
+TimeoutStopSec=15
+Nice=10
+MemoryMax={PORTRAIT_MEMORY_MAX}
+CPUQuota=400%
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# (No MemoryDenyWriteExecute: lavapipe compiles its shaders with LLVM at run time.)
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target
@@ -1719,7 +1807,8 @@ def postgres_files(d: Deploy) -> dict:
 def accounts_env(d: Deploy) -> str:
     return ("# The accounts kit's settings (spec 9.2 H2), rendered by scripts/deploy-server.sh accounts-setup.\n"
             + _env_file([("OCW_DATA_ROOT", d.data_root), ("OCW_DEPLOY_USER", d.user),
-                         ("OCW_ACCOUNTS_USER", ACCOUNTS_USER), ("OCW_PG_VERSION", PG_VERSION),
+                         ("OCW_ACCOUNTS_USER", ACCOUNTS_USER), ("OCW_PORTRAIT_USER", PORTRAIT_USER),
+                         ("OCW_PORTRAIT_TOKEN_FILE", PORTRAIT_TOKEN_FILE), ("OCW_PG_VERSION", PG_VERSION),
                          ("OCW_PG_DB", PG_DB), ("OCW_PG_ROLE", PG_ROLE), ("OCW_ACCOUNTS_LISTEN", ACCOUNTS_LISTEN),
                          ("OCW_GAME_DOMAIN", d.game_domain)]))
 
@@ -1773,6 +1862,7 @@ def render_accounts(d: Deploy, out: Path) -> list:
          "# The deploy user may restart the accounts service, run its backup and restore\n"
          "# test, nothing else (OCW deploy server, spec 9.2 H2; scripts/deploy-server.sh).\n"
          "%s ALL=(root) NOPASSWD: /usr/bin/systemctl restart ocw-accounts, "
+         "/usr/bin/systemctl restart ocw-portrait, /usr/bin/systemctl stop ocw-portrait, "
          "/usr/bin/systemctl start ocw-accounts-backup.service, %s/ocw-accounts-backup restore-test\n" % (dep, LIB),
          "0440", "root", "root", False),
     ]
@@ -2130,10 +2220,16 @@ def cmd_build(d: Deploy, a) -> int:
     target = "" if d.arch == "x86_64" else " --target aarch64-unknown-linux-gnu"
     plat = "linux-amd64" if d.arch == "x86_64" else "linux-arm64"
     exe = "target/release/ocw-server" if d.arch == "x86_64" else "target/aarch64-unknown-linux-gnu/release/ocw-server"
-    cmd = ("set -e; cargo build --release --locked -p ocw-server --bin ocw-server%s; rm -rf target/deploy-bundle; "
-           "scripts/fetch-livekit-server.sh %s target/deploy-bundle; cp %s target/deploy-bundle/; "
+    # The portrait worker (spec 9.2.1 P4) rides in the same bundle: the
+    # accounts service's machine runs it (accounts-deploy), never the game
+    # server's deploy.
+    portrait = exe.replace("ocw-server", "ocw-portrait")
+    cmd = ("set -e; cargo build --release --locked -p ocw-server --bin ocw-server -p ocw-portrait --bin ocw-portrait%s; "
+           "rm -rf target/deploy-bundle; "
+           "scripts/fetch-livekit-server.sh %s target/deploy-bundle; cp %s %s target/deploy-bundle/; "
            "echo %s > target/deploy-bundle/BUNDLE; cd target/deploy-bundle; "
-           "sha256sum ocw-server livekit-server > SHA256SUMS; cat SHA256SUMS") % (target, plat, exe, bid)
+           "sha256sum ocw-server livekit-server ocw-portrait > SHA256SUMS; cat SHA256SUMS") % (target, plat, exe,
+                                                                                            portrait, bid)
     print("building %s on %s (%s)" % (bid, builder, d.arch))
     if subprocess.run([str(REPO / "scripts" / "remote.sh"), builder, "run", cmd]).returncode != 0:
         return 1
@@ -2968,15 +3064,20 @@ def cmd_accounts_deploy(d: Deploy, a) -> int:
     if "ocw-server" not in sums:
         print("SHA256SUMS lists no ocw-server", file=sys.stderr)
         return 2
-    # Only the binary: the accounts service needs no livekit-server.
-    files = {"ocw-server": str(src / "ocw-server")}
+    # The binaries the accounts service needs: ocw-server (its backend-only
+    # role) and, when the bundle has it, the portrait worker (spec 9.2.1 P4);
+    # no livekit-server.
+    names = [n for n in ("ocw-server", "ocw-portrait") if n in sums]
+    files = {n: str(src / n) for n in names}
+    want = {n: sums[n] for n in names}
     if a.dry_run:
-        bad = local_verify(dict(files), {"ocw-server": sums["ocw-server"]}, "accounts " + bid)
-        print("accounts-deploy %s (dry run): bundle %s, ocw-server %s; would upload it to accounts/bin/%s, make it "
-              "current, restart ocw-accounts and wait for its discovery (the game server is not touched)"
-              % (d.name, bid, "checked" if not bad else "DOES NOT MATCH its SHA256SUMS", bid))
+        bad = local_verify(dict(files), dict(want), "accounts " + bid)
+        print("accounts-deploy %s (dry run): bundle %s, %s %s; would upload them to accounts/bin/%s, make it "
+              "current, restart ocw-accounts (and ocw-portrait) and wait for its discovery (the game server is "
+              "not touched)" % (d.name, bid, " ".join(names), "checked" if not bad else "DO NOT MATCH their SHA256SUMS",
+                                bid))
         return 1 if bad else 0
-    if not push_set(d, files, {"ocw-server": sums["ocw-server"]}, "accounts/bin/%s" % bid, "accounts " + bid):
+    if not push_set(d, files, want, "accounts/bin/%s" % bid, "accounts " + bid):
         return 1
     r = site(d, "activate-accounts", d.data_root, bid, check=False)
     site(d, "prune-accounts", d.data_root, check=False)

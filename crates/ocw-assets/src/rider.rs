@@ -1083,6 +1083,12 @@ pub fn optional() -> Vec<&'static str> {
 /// the bare-head hair ([`HAIR_BARE`]).
 pub const HELMET_OFF: &str = "helmet-off";
 
+/// Only the helmet taken off, the cap kept (spec 9.2.1 Q3: the portrait
+/// shows the head without the helmet, "glasses and cap stay as worn"): a
+/// pseudo kit id; with it [`visible`] shows no helmet, a worn cap with the
+/// hair under it, and without a cap the bare-head hair as [`HELMET_OFF`].
+pub const HELMET_HIDDEN: &str = "helmet-hidden";
+
 /// Every hair piece and its bare-head shape (not pressed under a helmet:
 /// its full volume; `crate::hair`, [`crate::hair::Fit::Bare`]).
 pub const HAIR_BARE: [(&str, &str); 20] = [
@@ -1142,11 +1148,17 @@ pub fn hair_nodes(i: u8) -> &'static [&'static str] {
 /// of W4 stay in the model for older apps but are never shown.
 pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'static str> {
     let c = character.validated();
-    let bare = variants.contains(&HELMET_OFF);
+    // The helmet off (Q28): no helmet, no cap. Only the helmet (9.2.1 Q3):
+    // the cap stays; without one the head is bare too.
+    let hidden = variants.contains(&HELMET_HIDDEN);
+    let cap = variants
+        .iter()
+        .filter_map(|id| variant(id))
+        .any(|v| v.slot == "cap");
+    let bare = variants.contains(&HELMET_OFF) || (hidden && !cap);
     let mut out: Vec<&'static str> = Vec::new();
     for slot in KIT_SLOTS {
-        // The helmet off (Q28): no helmet, no cap.
-        if bare && (slot == "helmet" || slot == "cap") {
+        if ((bare || hidden) && slot == "helmet") || (bare && slot == "cap") {
             continue;
         }
         match variants
@@ -3663,6 +3675,26 @@ mod tests {
             );
         }
         eprintln!("the cuffs {:.4} … {:.4} m over the skin", worst.0, worst.1);
+    }
+
+    /// Only the helmet off (spec 9.2.1 Q3, the portrait): a worn cap stays
+    /// with the hair under it; without a cap the bare head as with
+    /// HELMET_OFF; the glasses stay (no TT visor replaces them).
+    #[test]
+    fn only_the_helmet_off_keeps_the_cap() {
+        let c = ocw_core::Character {
+            glasses: 1,
+            ..Default::default()
+        };
+        let capped = visible(&c, &["cap-cotton", HELMET_HIDDEN]);
+        assert!(capped.contains(&CAP) && !capped.contains(&HELMET_ROAD));
+        assert!(capped.iter().all(|n| !n.ends_with("_bare")));
+        assert_eq!(visible(&c, &[HELMET_HIDDEN]), visible(&c, &[HELMET_OFF]));
+        let tt = visible(&c, &["helmet-tt", "cap-cotton", HELMET_HIDDEN]);
+        assert!(!tt.contains(&HELMET_AERO) && tt.contains(&CAP));
+        assert!(tt.contains(&opt::GLASSES_SPORT));
+        // The workshop's helmet off is unchanged: no cap either.
+        assert!(!visible(&c, &["cap-cotton", HELMET_OFF]).contains(&CAP));
     }
 
     /// The helmet off (spec §14 Phase 4, 4N Q28): no helmet or cap shown,

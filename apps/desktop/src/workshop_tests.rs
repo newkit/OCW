@@ -376,7 +376,7 @@ fn to_mirror(app: &mut App) {
     );
 }
 
-/// The dressing room with the keyboard (spec 4C, W4; the tabs, v7.95):
+/// The dressing room with the keyboard (spec 4C, W4; the tabs, v7.96):
 /// the rider's six hotspots, the tabs on the left (the Character tab and
 /// the body's regions) with the torso's open first, E / Q through its
 /// slots, Tab / Shift+Tab through the tabs (each opens its first slot),
@@ -537,7 +537,7 @@ fn shift_tab(app: &mut App) {
 /// while a picker is open; the tabs) and touch (a tap on the body and on
 /// a tab): the torso opens the jerseys, the feet the socks with their
 /// colour, the face the glasses with their lenses, the Character tab the
-/// whole editor (spec 4C *Dressing room*, v7.95).
+/// whole editor (spec 4C *Dressing room*, v7.96).
 #[test]
 fn the_character_corner_with_gamepad_mouse_and_touch() {
     use bevy::input::gamepad::{Gamepad, GamepadButton};

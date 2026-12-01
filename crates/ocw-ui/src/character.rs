@@ -511,7 +511,7 @@ mod tests {
         run(&mut c, "--hairline by-age", 75.0).unwrap();
         assert_eq!(c.hairline, None);
         assert!(run(&mut c, "--hairline mullet", 75.0).is_err());
-        // The lens (the dressing room's glasses, v7.95): by name, by
+        // The lens (the dressing room's glasses, v7.96): by name, by
         // colour, back to the glasses' own.
         run(&mut c, "--lens mirror-blue", 75.0).unwrap();
         assert_eq!(c.lens, Some(Rgb(0x2F6FD6)));

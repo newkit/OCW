@@ -227,6 +227,10 @@ impl Plugin for WorkshopPlugin {
         if !app.is_plugin_added::<WorkshopCorePlugin>() {
             app.add_plugins(WorkshopCorePlugin);
         }
+        // The rider's portrait, `portrait` (spec 9.2.1 P1; both apps).
+        if !app.is_plugin_added::<crate::portrait::PortraitCommandPlugin>() {
+            app.add_plugins(crate::portrait::PortraitCommandPlugin);
+        }
         // Ride locally rides in Training mode (spec 3.2.4 Q4): its own
         // garage, everything free. Campaign mode (postponed) will use the
         // wallet with its hearts.
@@ -2156,7 +2160,7 @@ fn write_view(
             .map(|b| repair_card(g, b, balance))
             .unwrap_or_default()
     };
-    // The dressing room's tabs (4C *Dressing room*, v7.95): the character
+    // The dressing room's tabs (4C *Dressing room*, v7.96): the character
     // editor and the body's regions, the open tab's slots under it.
     // (Also while the camera moves between the whole rider and the face:
     // the tabs stay put.)

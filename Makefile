@@ -91,7 +91,7 @@ VIDEO ?= /tmp/ocw.mp4
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
-.PHONY: help test-deploy-server test-deploy-server-container test-accounts test-web-account test-web-account-workshop test-web-trust test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
+.PHONY: help test-portrait test-deploy-server test-deploy-server-container test-accounts test-web-account test-web-account-workshop test-web-trust test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
 	test test-unit test-wasm test-web-build test-web test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-web-unicorn test-web-multiplayer test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-livekit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado \
@@ -368,8 +368,9 @@ test-web-account: web ## Headless Chromium: sign in with the fake Google through
 	$(CARGO) build -p ocw-server
 	scripts/test-web-account.py --out test-output/web
 
-test-web-account-workshop: web ## Headless Chromium: the account page's Workshop / Dressing room into the web app signed in ("Continue as"), a jersey change, Back to my account, the change in GET /account/rider (spec 9.2.1 P5/P6, ocw-server --auth-dev); screenshots into test-output/account-workshop/
+test-web-account-workshop: web ## Headless Chromium: the account page's Workshop / Dressing room into the web app signed in ("Continue as"), a jersey change, Back to my account, the change in GET /account/rider; the portrait drawn, rendered by ocw-portrait (lavapipe) and rendered again after the change; two tabs saving at once (412, the merge, the one-line note) (spec 9.2.1 P1-P6, ocw-server --auth-dev); screenshots into test-output/account-workshop/
 	$(CARGO) build -p ocw-server
+	$(CARGO) build --release -p ocw-portrait
 	scripts/test-web-account-workshop.py --out test-output/account-workshop
 
 test-web-xr: web-xr ## Headless Chromium with the Immersive Web Emulation Runtime (iwer, Quest 1 profile): Enter VR, a stereo frame of the test route, head tracking, the copy into a framebuffer, exit (14I W1); eyes and the emulated view into test-output/web-xr/
@@ -445,6 +446,9 @@ BRIDGE_DEVICES ?=
 BRIDGE_SECONDS ?= 120
 test-bridge: web web-worlds ## The sensor bridge end to end (spec 14 Phase 10, 10D.2): the desktop shares its devices ($(BRIDGE_DEVICES): a devices file, e.g. marge's KICKR; default the virtual trainer), headless Chromium pairs by the code and rides $(WEB_WORLD_ROUTE) $(BRIDGE_SECONDS) s; latency, control, screenshots into test-output/bridge/
 	scripts/test-bridge.py --out test-output/bridge --seconds $(BRIDGE_SECONDS) --world $(WEB_WORLD) --route $(WEB_WORLD_ROUTE) $(if $(BRIDGE_DEVICES),--devices-file $(BRIDGE_DEVICES))
+
+test-portrait: ## The rider's portrait (spec 9.2.1 P1): three seeded looks rendered by ocw-portrait on lavapipe, each three times (the same pixels), against the golden images (≤ 2 % of the pixels off by > 8 levels); times and peak memory and the worker's hand-over against a fake accounts service (UPDATE=1: new golden images; marge, leela)
+	CARGO="$(CARGO)" scripts/test-portrait.sh
 
 test-accounts: ## The accounts backend with its workshop and hearts against a throw-away PostgreSQL 17 (spec 14 Phase 4, 4O; pinned portable binaries in ~/.cache/ocw, nothing installed; Linux x86_64: marge, leela)
 	CARGO="$(CARGO)" scripts/test-accounts.sh

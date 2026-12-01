@@ -31,7 +31,7 @@ pub enum Act {
     Back,
     SlotPrev,
     SlotNext,
-    /// The dressing room's tabs (4C *Dressing room*, v7.95): the previous
+    /// The dressing room's tabs (4C *Dressing room*, v7.96): the previous
     /// / next tab (Shift+Tab / Tab, LT / RT), a tab clicked or tapped, a
     /// slot of the open tab clicked or tapped.
     SectionPrev,
@@ -635,7 +635,7 @@ mod tests {
         );
         assert!(matches!(k(&[KeyCode::Equal])[0], Act::Zoom(z) if z > 0.0));
         assert!(matches!(k(&[KeyCode::Minus])[0], Act::Zoom(z) if z < 0.0));
-        // The dressing room's tabs (4C *Dressing room*, v7.95): Tab the
+        // The dressing room's tabs (4C *Dressing room*, v7.96): Tab the
         // next, Shift+Tab the previous.
         assert_eq!(k(&[KeyCode::Tab]), vec![Act::SectionNext]);
         assert_eq!(
@@ -644,7 +644,7 @@ mod tests {
         );
     }
 
-    /// The dressing room's tabs on the pad (4C *Dressing room*, v7.95):
+    /// The dressing room's tabs on the pad (4C *Dressing room*, v7.96):
     /// a pull of RT / LT steps the tabs (held, the analog zoom of the
     /// stand view goes on as before); the hint names every device's way.
     #[test]

@@ -29,7 +29,7 @@ use crate::config::{self, ConfigFiles};
 
 /// The option that decides the start, if one does (`None`: ask).
 pub fn decided_by(args: &Args) -> Option<&'static str> {
-    let flags: [(bool, &'static str); 17] = [
+    let flags: [(bool, &'static str); 18] = [
         (args.server.is_some(), "--server"),
         (args.join.is_some(), "--join"),
         (args.world.is_some(), "--world"),
@@ -41,6 +41,7 @@ pub fn decided_by(args: &Args) -> Option<&'static str> {
         (args.workout.is_some(), "--workout"),
         (args.screenshot.is_some(), "--screenshot"),
         (args.capture.is_some(), "--capture"),
+        (args.portrait.is_some(), "--portrait"),
         // The kiosk's show mode (scripts/kiosk-show.args).
         (args.no_hearts, "--no-hearts"),
         (args.fetch_world.is_some(), "--fetch-world"),

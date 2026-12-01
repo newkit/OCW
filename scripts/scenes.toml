@@ -9802,7 +9802,7 @@ helmet_color = "#F2F2EE"
 at = ["1.5=character --shape fat --body b --hair 5 --skin 9", "2=kit.design --pattern newkit", "2.6=workshop open", "3.2=workshop mirror", "6=workshop orbit 215"]
 shot = 9
 
-# --- The dressing room (spec 14 Phase 4, 4C *Dressing room*, v7.95) ---------
+# --- The dressing room (spec 14 Phase 4, 4C *Dressing room*, v7.96) ---------
 # The character editor and the kit on the body: the tabs on the left, a
 # region's choices on the right. Made-up riders, each in a look of their own.
 

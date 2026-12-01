@@ -179,12 +179,29 @@ fn shell_page(s: &Shell, tab: Tab, title: &str, body: &str) -> String {
     page_full(s.lang.id(), title, &bar(s, tab), body, true)
 }
 
+/// The rider's portrait as the overview shows it (spec 9.2.1 P4 / P5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PortraitView {
+    /// The 512 px picture on our origin (`/id/p/<public id>/…`): the
+    /// rendered PNG, or the drawing while the render waits.
+    pub src: String,
+    /// The flat drawing is shown (not rendered yet, or no worker).
+    pub drawing: bool,
+    /// A render of the current look waits for the worker.
+    pub rendering: bool,
+    /// *Render again* is offered (a worker renders on this server).
+    pub render_again: bool,
+    /// *Show my picture* on the public pages (Q6 (c), default off).
+    pub public: bool,
+    /// The helmet in the picture (Q3 (c), default off).
+    pub helmet: bool,
+}
+
 /// The 9.2.1 hooks: what is empty is not drawn.
 #[derive(Debug, Clone, Default)]
 pub struct Extras {
-    /// The rider's portrait (an image URL on our origin), when rendered
-    /// (P1 – P4: not yet).
-    pub portrait: Option<String>,
+    /// The rider's portrait (P4: the worker's rendering, or the drawing).
+    pub portrait: Option<PortraitView>,
     /// *Workshop* and *Dressing room*: the browser app's URLs
     /// (`open=workshop` / `open=mirror`, [`ride_links`]).
     pub ride_links: Option<(String, String)>,
@@ -247,6 +264,11 @@ pub struct AccountView {
 /// The words of the notices after an action (`?m=…`).
 pub fn notice(lang: Lang, key: &str) -> Option<&'static str> {
     Some(match key {
+        "portrait" => t(
+            lang,
+            "Your picture will be rendered again in a minute.",
+            "Dein Bild wird in einer Minute neu erstellt.",
+        ),
         "renamed" => t(
             lang,
             "Your rider name is saved.",
@@ -314,6 +336,7 @@ pub fn saved(lang: Lang, changed: &str) -> String {
         .filter_map(|f| match f {
             "name" => Some(t(lang, "rider name", "Fahrername")),
             "lang" => Some(t(lang, "language of our mails", "Sprache unserer Mails")),
+            "portrait" => Some(t(lang, "your picture", "dein Bild")),
             _ => None,
         })
         .collect();
@@ -351,16 +374,54 @@ fn provider_label(lang: Lang, p: Provider) -> &'static str {
     }
 }
 
-/// The 9.2.1 portrait (nothing while it is empty).
+/// The 9.2.1 portrait beside the greeting (nothing without one): the
+/// picture on the theme's backdrop (the PNG is transparent: one file for
+/// the light and the dark page), a line while a new one is rendered, and
+/// *Render again*.
 fn portrait(v: &AccountView) -> String {
-    match &v.extras.portrait {
-        Some(src) => format!(
-            r#"<p><img src="{}" alt="{}" width="256" height="256"></p>"#,
-            escape(src),
-            escape(t(v.shell.lang, "Your rider", "Dein Fahrer"))
-        ),
-        None => String::new(),
-    }
+    let Some(p) = &v.extras.portrait else {
+        return String::new();
+    };
+    let l = v.shell.lang;
+    let caption = if p.rendering {
+        t(
+            l,
+            "Your new picture is being rendered – reload in a minute.",
+            "Dein neues Bild wird gerade erstellt – lade die Seite in einer Minute neu.",
+        )
+    } else if p.drawing {
+        t(
+            l,
+            "A drawing of your rider's look.",
+            "Eine Zeichnung vom Aussehen deines Fahrers.",
+        )
+    } else {
+        t(
+            l,
+            "Your rider, as you dressed them.",
+            "Dein Fahrer, so wie du ihn angezogen hast.",
+        )
+    };
+    let again = if p.render_again && !p.rendering {
+        format!(
+            r#"<form method="post" action="{}">{}<button class="small" type="submit">{}</button></form>"#,
+            escape(&format!("{}/account/portrait/again", v.shell.base)),
+            csrf_field(&v.shell.csrf),
+            t(l, "Render again", "Neu erstellen")
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<figure class="portrait"><img src="{src}" alt="{alt}" width="160" height="160" data-kind="{kind}"><figcaption role="status">{caption}</figcaption>{again}</figure>"#,
+        src = escape(&p.src),
+        alt = escape(&format!(
+            "{} – {}",
+            t(l, "Portrait of your rider", "Bild deines Fahrers"),
+            v.account.display_name
+        )),
+        kind = if p.drawing { "drawing" } else { "rendered" },
+    )
 }
 
 /// Under the rider (9.2.1 P5): the hearts, the bikes, and the buttons
@@ -570,13 +631,13 @@ fn status(v: &AccountView) -> String {
 fn overview(v: &AccountView) -> String {
     let l = v.shell.lang;
     let mut b = status(v);
+    // 9.2.1: the portrait beside the greeting (P4 / P5).
     b.push_str(&format!(
-        r#"<p class="lead">{} <b>{}</b>!</p>"#,
+        r#"<div class="hello">{}<p class="lead">{} <b>{}</b>!</p></div>"#,
+        portrait(v),
         t(l, "Hello,", "Hallo,"),
         escape(&v.account.display_name)
     ));
-    // 9.2.1: the portrait (P1 – P4, empty until then).
-    b.push_str(&portrait(v));
     b.push_str(&format!(
         r#"<section aria-labelledby="h-rider"><h2 id="h-rider">{h}</h2>
 {summary}<p class="links"><a href="{profile}">{change}</a></p></section>"#,
@@ -630,7 +691,7 @@ fn profile(v: &AccountView) -> String {
 <select id="lang" name="lang"{lang_desc}>{en}{de}</select>
 <p class="hint" id="lang-hint">{lang_hint}</p>
 {lang_err}</section>
-<button class="primary save" type="submit">{save}</button>
+{picture}<button class="primary save" type="submit">{save}</button>
 </form>
 <p class="note">{other}</p>"#,
         action = escape(&format!("{}{}", v.shell.base, Tab::Profile.path())),
@@ -656,6 +717,7 @@ fn profile(v: &AccountView) -> String {
             "Die Mails, die wir dir schicken: Links zum Bestätigen einer Adresse, ein neues Passwort, Hinweise zu deinem Konto."
         ),
         lang_err = error_of(&v.errors, "lang"),
+        picture = picture_settings(v),
         save = t(l, "Save changes", "Änderungen speichern"),
         other = t(
             l,
@@ -664,6 +726,52 @@ fn profile(v: &AccountView) -> String {
         ),
     ));
     b
+}
+
+/// The picture's settings in the Profile form (spec 9.2.1 Q3 (c), Q6 (c)):
+/// *Show my picture* on the public pages and the helmet, saved with the
+/// other settings by the one *Save changes* (`portrait=1` says the form
+/// had them: an unticked box sends nothing).
+fn picture_settings(v: &AccountView) -> String {
+    let Some(p) = &v.extras.portrait else {
+        return String::new();
+    };
+    let l = v.shell.lang;
+    let tick = |name: &str, on: bool, label: &str, hint: &str| {
+        format!(
+            r#"<label class="tick"><input type="checkbox" name="{name}" value="1"{}>{label}</label><p class="hint">{hint}</p>"#,
+            if on { " checked" } else { "" },
+        )
+    };
+    format!(
+        r#"<section aria-labelledby="h-picture"><h2 id="h-picture">{h}</h2><input type="hidden" name="portrait" value="1">{public}{helmet}</section>
+"#,
+        h = t(l, "Your picture", "Dein Bild"),
+        public = tick(
+            "portrait_public",
+            p.public,
+            t(
+                l,
+                "Show my picture on the public pages",
+                "Mein Bild auf den öffentlichen Seiten zeigen"
+            ),
+            t(
+                l,
+                "Beside your rider name on the home page and the status page. In rides the others always see your rider.",
+                "Neben deinem Fahrernamen auf der Startseite und der Statusseite. In Fahrten sehen die anderen deinen Fahrer immer."
+            ),
+        ),
+        helmet = tick(
+            "portrait_helmet",
+            p.helmet,
+            t(l, "Helmet on in my picture", "Helm im Bild aufsetzen"),
+            t(
+                l,
+                "Off, your picture shows your face and hair; glasses and a cap stay as worn.",
+                "Ohne Helm zeigt dein Bild Gesicht und Haare; Brille und Kappe bleiben wie getragen."
+            ),
+        ),
+    )
 }
 
 /// Sign-in & security: the sign-ins, the password and the address, the
@@ -1391,9 +1499,76 @@ mod tests {
                     })
             );
         }
-        let mut v = view(Lang::En, Tab::Overview);
-        v.extras.portrait = Some("/id/account/portrait.png".into());
-        assert!(account(&v).contains("portrait.png"));
+    }
+
+    /// 9.2.1 P4 / P5: the portrait beside the greeting – the picture (an
+    /// image of our origin: the CSP's `img-src 'self'`), the line while a
+    /// new one renders, *Render again* as a CSRF form; its settings in the
+    /// Profile form with the one *Save changes*; escaped; no script.
+    #[test]
+    fn the_portrait_on_the_overview_and_its_settings() {
+        let pv = PortraitView {
+            src: "/id/p/AbC_dEf-123/0123456789abcdef-512.png".into(),
+            drawing: false,
+            rendering: false,
+            render_again: true,
+            public: false,
+            helmet: false,
+        };
+        for lang in [Lang::En, Lang::De] {
+            let mut v = view(lang, Tab::Overview);
+            v.extras.portrait = Some(pv.clone());
+            let p = account(&v);
+            assert!(p.contains(r#"<img src="/id/p/AbC_dEf-123/0123456789abcdef-512.png""#));
+            assert!(p.contains(r#"data-kind="rendered""#));
+            assert!(p.contains("/account/portrait/again") && p.contains(r#"name="csrf""#));
+            assert!(!p.contains("<script"));
+            // Before the greeting's name, inside the hello row.
+            assert!(p.find("<figure").unwrap() < p.find("class=\"lead\"").unwrap());
+            // While a render waits: the line, no *Render again*.
+            v.extras.portrait = Some(PortraitView {
+                drawing: true,
+                rendering: true,
+                src: "/id/p/x/0123456789abcdef-512.svg".into(),
+                ..pv.clone()
+            });
+            let p = account(&v);
+            assert!(p.contains(r#"data-kind="drawing""#));
+            assert!(p.contains(if lang == Lang::En {
+                "reload in a minute"
+            } else {
+                "in einer Minute neu"
+            }));
+            assert!(!p.contains("/account/portrait/again"));
+            // The settings: in the one Profile form, unticked by default.
+            let mut pr = view(lang, Tab::Profile);
+            pr.extras.portrait = Some(pv.clone());
+            let p = account(&pr);
+            assert_eq!(
+                p.matches("<form ").count() - 1,
+                view_forms(lang, Tab::Profile)
+            );
+            assert!(p.contains(r#"name="portrait" value="1""#));
+            assert!(p.contains(r#"name="portrait_public" value="1">"#));
+            assert!(p.contains(r#"name="portrait_helmet" value="1">"#));
+            pr.extras.portrait = Some(PortraitView {
+                public: true,
+                helmet: true,
+                ..pv.clone()
+            });
+            let p = account(&pr);
+            assert!(p.contains(r#"name="portrait_public" value="1" checked>"#));
+            assert!(p.contains(r#"name="portrait_helmet" value="1" checked>"#));
+        }
+        // No portrait: nothing drawn, no settings.
+        let p = account(&view(Lang::En, Tab::Profile));
+        assert!(!p.contains("portrait_public") && !p.contains("<img"));
+    }
+
+    /// The forms of a page without the portrait (the Profile's one plus
+    /// the bar's *Sign out*).
+    fn view_forms(lang: Lang, tab: Tab) -> usize {
+        account(&view(lang, tab)).matches("<form ").count() - 1
     }
 
     #[test]

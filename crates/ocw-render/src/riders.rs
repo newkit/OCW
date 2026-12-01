@@ -373,7 +373,7 @@ pub struct AvatarColours {
     pub lips: Color,
     /// The iris (4N *Faces*: the character's eye colour).
     pub eye: Color,
-    /// The glasses' lens (4C *Dressing room*, v7.95; `None`: the glasses'
+    /// The glasses' lens (4C *Dressing room*, v7.96; `None`: the glasses'
     /// own) and whether it is a mirror lens.
     pub lens: Option<(Color, bool)>,
     /// How far the hair thins (4N Q36 (c): the hairline as drawn,

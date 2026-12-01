@@ -65,7 +65,7 @@ pub enum Field {
     HelmetFinish,
     ShoeFinish,
     /// The glasses' lens (the glasses' colour row in the dressing room,
-    /// 4C *Dressing room*, v7.95; a `character` line, not `kit.design`).
+    /// 4C *Dressing room*, v7.96; a `character` line, not `kit.design`).
     Lens,
 }
 
@@ -178,7 +178,7 @@ impl Field {
             Self::Socks => d.socks,
             Self::Shoes => d.shoes,
             Self::Gloves => d.gloves,
-            // The jersey's and the helmet's colour (v7.95): the standard
+            // The jersey's and the helmet's colour (v7.96): the standard
             // one is the default look's.
             Self::First => (l.jersey != base.jersey).then_some(l.jersey),
             Self::Helmet => (l.helmet != base.helmet).then_some(l.helmet),

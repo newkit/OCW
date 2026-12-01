@@ -64,6 +64,52 @@ pub struct Config {
     /// release is read.
     #[serde(default)]
     pub downloads: DownloadsConfig,
+    /// The rider's portrait (spec 9.2.1 P4): the worker's token and the
+    /// queue's rules.
+    #[serde(default)]
+    pub portraits: PortraitsConfig,
+}
+
+/// The rider's portrait (spec 9.2.1 P4): the worker (`ocw-portrait serve`
+/// on the same machine) fetches jobs and hands the PNGs back on the
+/// loopback interface with this token; the queue waits for a look to
+/// settle and renders an account at most once a minute.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PortraitsConfig {
+    /// The environment variable that holds the worker's token (the deploy
+    /// server: `OCW_PORTRAIT_TOKEN` from `/etc/ocw/portrait-token.env`).
+    /// `None`, unset or shorter than 32 characters: no worker – the pages
+    /// show the flat drawing (P2).
+    pub worker_token_env: Option<String>,
+    /// Seconds a change waits before it is rendered (later changes within
+    /// it are coalesced).
+    pub debounce_s: i64,
+    /// Seconds between two renders of one account.
+    pub per_account_s: i64,
+    /// Seconds a job handed to the worker may take before it is handed
+    /// out again.
+    pub job_timeout_s: i64,
+}
+
+impl Default for PortraitsConfig {
+    fn default() -> Self {
+        Self {
+            worker_token_env: None,
+            debounce_s: 10,
+            per_account_s: 60,
+            job_timeout_s: 120,
+        }
+    }
+}
+
+impl PortraitsConfig {
+    /// The worker's token, when one is set (≥ 32 characters).
+    pub fn worker_token(&self) -> Option<String> {
+        let v = std::env::var(self.worker_token_env.as_deref()?).ok()?;
+        let v = v.trim().to_owned();
+        (v.len() >= 32).then_some(v)
+    }
 }
 
 /// The account page's *Download OCW* (spec 9.2 H6): the files site's
@@ -556,6 +602,11 @@ impl Config {
             password: PasswordConfig::default(),
             ride_app: None,
             downloads: DownloadsConfig::default(),
+            // The development worker: with OCW_PORTRAIT_TOKEN set (spec 9.2.1 P4).
+            portraits: PortraitsConfig {
+                worker_token_env: Some("OCW_PORTRAIT_TOKEN".into()),
+                ..PortraitsConfig::default()
+            },
         }
     }
 
@@ -734,7 +785,7 @@ mod tests {
             }
         }
         let mut lacking = Vec::new();
-        let sections: [(&str, &[&str]); 12] = [
+        let sections: [(&str, &[&str]); 13] = [
             ("mail", fields::<MailConfig>()),
             ("password", fields::<PasswordConfig>()),
             ("", fields::<Config>()),
@@ -747,6 +798,7 @@ mod tests {
             ("rate_limit", fields::<RateLimit>()),
             ("hearts", fields::<HeartsConfig>()),
             ("downloads", fields::<DownloadsConfig>()),
+            ("portraits", fields::<PortraitsConfig>()),
         ];
         for (s, keys) in sections {
             for k in keys {

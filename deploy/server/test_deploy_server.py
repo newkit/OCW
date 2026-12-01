@@ -1695,12 +1695,34 @@ class AccountsTests(Tmp):
         self.assertEqual(self.deploy(accounts="on", google_client_id="1234-abcd.apps.googleusercontent.com",
                                      backup_age_recipient=FAKE_AGE).problems(), [])
 
+    def test_the_portrait_worker_unit(self):
+        """Spec 9.2.1 P4: the worker on lavapipe – Debian 13's ICD name (the
+        first deploy found no adapter with lvp_icd.x86_64.json) –, its own
+        user, the token file, loopback only, a memory limit, no W^X lock
+        (lavapipe's JIT); the accounts service reads the same token file."""
+        d = self.deploy(accounts="on")
+        units = ds.accounts_units(d)
+        w = units["ocw-portrait.service"]
+        self.assertIn("Environment=VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json", w)
+        self.assertIn("User=ocw-portrait", w)
+        self.assertIn("EnvironmentFile=/etc/ocw/portrait-token.env", w)
+        self.assertIn("IPAddressDeny=any", w)
+        self.assertIn("IPAddressAllow=localhost", w)
+        self.assertIn("MemoryMax=", w)
+        self.assertNotIn("\nMemoryDenyWriteExecute", w)
+        self.assertIn("serve --accounts http://127.0.0.1:8480 --token-env OCW_PORTRAIT_TOKEN", w)
+        self.assertIn("EnvironmentFile=-/etc/ocw/portrait-token.env", units["ocw-accounts.service"])
+        self.assertIn('worker_token_env = "OCW_PORTRAIT_TOKEN"', ds.accounts_toml(d))
+
     def test_the_caddy_route_is_only_id_on_the_game_site(self):
         d = self.deploy(accounts="on", acme_challenge="dns-netcup", public_https_port=44433)
         text = ds.caddyfile(d)
         self.assertEqual(text.count("handle_path /id/*"), 1)
         game = text.split("https://play.example.test:443 {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("handle_path /id/* {\n\t\treverse_proxy 127.0.0.1:8480\n\t}", game)
+        # The portrait worker's door /id/internal/* answers 404 from outside
+        # (spec 9.2.1 P4); everything else goes to the service.
+        self.assertIn("handle_path /id/* {\n\t\t@internal path /internal/*\n\t\trespond @internal 404\n"
+                      "\t\treverse_proxy 127.0.0.1:8480\n\t}", game)
         self.assertLess(game.index("handle_path /id/*"), game.index("reverse_proxy 127.0.0.1:8080"))
         # Nothing else of the file changes.
         off = ds.caddyfile(self.deploy(acme_challenge="dns-netcup", public_https_port=44433))

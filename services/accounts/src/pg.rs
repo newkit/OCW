@@ -1001,54 +1001,89 @@ impl WorkshopStore for PgStore {
     }
 }
 
+fn rider_doc(r: &PgRow) -> Result<RiderDoc, sqlx::Error> {
+    Ok(RiderDoc {
+        name: r.try_get("name")?,
+        rider: r.try_get::<Json<serde_json::Value>, _>("doc")?.0,
+        updated_at: r.try_get("updated_at")?,
+        revision: r.try_get::<i64, _>("revision")?.max(0) as u64,
+    })
+}
+
 impl crate::riders::RiderStore for PgStore {
     fn rider(&self, account: &str) -> Result<Option<RiderDoc>, String> {
         let pool = self.pool.clone();
         let account = account.to_owned();
         self.run(async move {
-            let r = sqlx::query("SELECT name, doc, updated_at FROM riders WHERE account = $1")
-                .bind(&account)
-                .fetch_optional(&pool)
-                .await?;
-            r.map(|r| {
-                Ok(RiderDoc {
-                    name: r.try_get("name")?,
-                    rider: r.try_get::<Json<serde_json::Value>, _>("doc")?.0,
-                    updated_at: r.try_get("updated_at")?,
-                })
-            })
-            .transpose()
+            let r = sqlx::query(
+                "SELECT name, doc, updated_at, revision FROM riders WHERE account = $1",
+            )
+            .bind(&account)
+            .fetch_optional(&pool)
+            .await?;
+            r.as_ref().map(rider_doc).transpose()
         })
         .map_err(|e: sqlx::Error| e.to_string())
     }
 
+    /// The revision check and the save in one transaction, the account's
+    /// row locked (spec 9.2.1 P3): two devices saving at once are
+    /// serialized, the second one's `If-Match` is then stale.
     fn put_rider(
         &self,
         account: &str,
         key: &str,
         doc: &RiderDoc,
-    ) -> Result<(), crate::riders::PutFail> {
+        if_match: Option<u64>,
+    ) -> Result<RiderDoc, crate::riders::PutFail> {
+        use crate::riders::PutFail;
         let pool = self.pool.clone();
         let (account, key, doc) = (account.to_owned(), key.to_owned(), doc.clone());
         self.run(async move {
-            sqlx::query(
-                "INSERT INTO riders (account, name, name_key, doc, updated_at)
-                 VALUES ($1, $2, $3, $4, $5)
+            let mut t = pool.begin().await?;
+            // The account's row: a first rider is serialized too.
+            sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE")
+                .bind(&account)
+                .execute(&mut *t)
+                .await?;
+            let current = sqlx::query(
+                "SELECT name, doc, updated_at, revision FROM riders WHERE account = $1",
+            )
+            .bind(&account)
+            .fetch_optional(&mut *t)
+            .await?
+            .as_ref()
+            .map(rider_doc)
+            .transpose()?;
+            if crate::riders::stale(current.as_ref(), if_match) {
+                return Ok(Err(PutFail::Stale(Box::new(current.expect("stale")))));
+            }
+            let revision: i64 = sqlx::query_scalar(
+                "INSERT INTO riders (account, name, name_key, doc, updated_at, revision)
+                 VALUES ($1, $2, $3, $4, $5, 1)
                  ON CONFLICT (account) DO UPDATE
-                 SET name = $2, name_key = $3, doc = $4, updated_at = $5",
+                 SET name = $2, name_key = $3, doc = $4, updated_at = $5,
+                     revision = riders.revision + 1
+                 RETURNING revision",
             )
             .bind(&account)
             .bind(&doc.name)
             .bind(&key)
             .bind(Json(&doc.rider))
             .bind(doc.updated_at)
-            .execute(&pool)
-            .await
-            .map(|_| ())
+            .fetch_one(&mut *t)
+            .await?;
+            t.commit().await?;
+            Ok(Ok(RiderDoc {
+                revision: revision.max(0) as u64,
+                ..doc
+            }))
         })
-        .map_err(|e| match code(&e).as_deref() {
-            Some("23505") => crate::riders::PutFail::NameTaken,
-            _ => crate::riders::PutFail::Io(e.to_string()),
+        .unwrap_or_else(|e: sqlx::Error| {
+            Err(match code(&e).as_deref() {
+                Some("23505") => PutFail::NameTaken,
+                _ => PutFail::Io(e.to_string()),
+            })
         })
     }
 
@@ -1069,6 +1104,146 @@ impl crate::riders::RiderStore for PgStore {
         let account = account.to_owned();
         self.run(async move {
             sqlx::query("DELETE FROM riders WHERE account = $1")
+                .bind(&account)
+                .execute(&pool)
+                .await
+                .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+}
+
+// ---- the riders' portraits (spec 9.2.1 P4) ---------------------------------
+
+const PORTRAIT_COLS: &str = "account, public_id, show_public, helmet, look_hash, png_512, png_128, png_64, rendered_at, render_ms";
+
+fn portrait_row(r: &PgRow) -> Result<(String, crate::portraits::PortraitRecord), sqlx::Error> {
+    let hash: Option<String> = r.try_get("look_hash")?;
+    let png = |c: &str| r.try_get::<Option<Vec<u8>>, _>(c);
+    let rendered = match (hash, png("png_512")?, png("png_128")?, png("png_64")?) {
+        (Some(hash), Some(a), Some(b), Some(c)) => Some(crate::portraits::Rendered {
+            hash,
+            png: [a, b, c],
+            at: r.try_get::<Option<i64>, _>("rendered_at")?.unwrap_or(0),
+            render_ms: r
+                .try_get::<Option<i64>, _>("render_ms")?
+                .unwrap_or(0)
+                .max(0) as u64,
+        }),
+        _ => None,
+    };
+    Ok((
+        r.try_get("account")?,
+        crate::portraits::PortraitRecord {
+            public_id: r.try_get("public_id")?,
+            public: r.try_get("show_public")?,
+            helmet: r.try_get("helmet")?,
+            rendered,
+        },
+    ))
+}
+
+impl crate::portraits::PortraitStore for PgStore {
+    fn portrait(&self, account: &str) -> Result<Option<crate::portraits::PortraitRecord>, String> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        self.run(async move {
+            let q = format!("SELECT {PORTRAIT_COLS} FROM portraits WHERE account = $1");
+            sqlx::query(&q)
+                .bind(&account)
+                .fetch_optional(&pool)
+                .await?
+                .as_ref()
+                .map(|r| portrait_row(r).map(|(_, p)| p))
+                .transpose()
+        })
+        .map_err(|e: sqlx::Error| e.to_string())
+    }
+
+    fn by_public_id(
+        &self,
+        public_id: &str,
+    ) -> Result<Option<(String, crate::portraits::PortraitRecord)>, String> {
+        let pool = self.pool.clone();
+        let pid = public_id.to_owned();
+        self.run(async move {
+            let q = format!("SELECT {PORTRAIT_COLS} FROM portraits WHERE public_id = $1");
+            sqlx::query(&q)
+                .bind(&pid)
+                .fetch_optional(&pool)
+                .await?
+                .as_ref()
+                .map(portrait_row)
+                .transpose()
+        })
+        .map_err(|e: sqlx::Error| e.to_string())
+    }
+
+    fn ensure(
+        &self,
+        account: &str,
+        public_id: &str,
+    ) -> Result<crate::portraits::PortraitRecord, String> {
+        let pool = self.pool.clone();
+        let (account, pid) = (account.to_owned(), public_id.to_owned());
+        self.run(async move {
+            sqlx::query(
+                "INSERT INTO portraits (account, public_id) VALUES ($1, $2)
+                 ON CONFLICT (account) DO NOTHING",
+            )
+            .bind(&account)
+            .bind(&pid)
+            .execute(&pool)
+            .await?;
+            let q = format!("SELECT {PORTRAIT_COLS} FROM portraits WHERE account = $1");
+            let r = sqlx::query(&q).bind(&account).fetch_one(&pool).await?;
+            portrait_row(&r).map(|(_, p)| p)
+        })
+        .map_err(|e: sqlx::Error| e.to_string())
+    }
+
+    fn set_settings(&self, account: &str, public: bool, helmet: bool) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        self.run(async move {
+            sqlx::query("UPDATE portraits SET show_public = $2, helmet = $3 WHERE account = $1")
+                .bind(&account)
+                .bind(public)
+                .bind(helmet)
+                .execute(&pool)
+                .await
+                .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn put_rendered(&self, account: &str, r: &crate::portraits::Rendered) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let (account, r) = (account.to_owned(), r.clone());
+        self.run(async move {
+            sqlx::query(
+                "UPDATE portraits SET look_hash = $2, png_512 = $3, png_128 = $4, png_64 = $5,
+                 rendered_at = $6, render_ms = $7 WHERE account = $1",
+            )
+            .bind(&account)
+            .bind(&r.hash)
+            .bind(&r.png[0])
+            .bind(&r.png[1])
+            .bind(&r.png[2])
+            .bind(r.at)
+            .bind(r.render_ms.min(i64::MAX as u64) as i64)
+            .execute(&pool)
+            .await
+            .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        self.run(async move {
+            sqlx::query("DELETE FROM portraits WHERE account = $1")
                 .bind(&account)
                 .execute(&pool)
                 .await

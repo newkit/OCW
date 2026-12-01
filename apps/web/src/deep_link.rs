@@ -769,6 +769,7 @@ mod app_tests {
             name: rider.name.clone(),
             rider: serde_json::to_value(&rider).unwrap(),
             updated_at: 1,
+            revision: 1,
         };
         {
             let ws = app.world().resource::<WebWorkshop>().clone();
@@ -820,7 +821,7 @@ mod app_tests {
             if let Some(d) = i.rider_put.take() {
                 i.rider_busy = false;
                 sent = Some(d.clone());
-                i.rider_arrived(Some(d));
+                i.rider_came(Some(d), ocw_ui::profiles::Arrival::Saved);
                 break;
             }
         }

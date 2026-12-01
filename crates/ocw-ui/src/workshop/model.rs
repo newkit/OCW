@@ -101,7 +101,7 @@ pub struct Ctx<'a> {
     pub rider_spots: &'a [Vec3],
 }
 
-/// The dressing room's state (spec 4C, W4; the tabs since v7.95).
+/// The dressing room's state (spec 4C, W4; the tabs since v7.96).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Dress {
     /// The tab: an index into [`Section::ALL`].
@@ -333,7 +333,7 @@ impl Workshop {
             .collect()
     }
 
-    /// The part of the rider under `at` (4C *Dressing room*, v7.95: a
+    /// The part of the rider under `at` (4C *Dressing room*, v7.96: a
     /// click anywhere on the torso, the legs … – the nearest hotspot within
     /// a seventh of the rider's height on the screen; not under the open
     /// picker's panel on the right).
@@ -392,7 +392,7 @@ impl Workshop {
         row: Option<&picker::Row>,
     ) -> (ocw_core::Character, Vec<String>) {
         let mut character = ctx.character;
-        // A lens chosen on the glasses' colour row (v7.95), live.
+        // A lens chosen on the glasses' colour row (v7.96), live.
         if let Some(d) = self.design_preview() {
             character.lens = d.character.lens;
         }
@@ -716,7 +716,7 @@ impl Workshop {
             return None;
         }
         // The dressing room's tabs and the body (4C *Dressing room*,
-        // v7.95): a tab, a slot of the tab, Tab / LT / RT, a click on a
+        // v7.96): a tab, a slot of the tab, Tab / LT / RT, a click on a
         // part of the rider – also while a picker is open (not over its
         // dialog).
         if matches!(self.view(), View::Dress { .. })
@@ -1500,7 +1500,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The dressing room's body and tabs (4C *Dressing room*, v7.95; the
+    /// The dressing room's body and tabs (4C *Dressing room*, v7.96; the
     /// user, 2026-12-01: "link that all onto the torso in the dressing
     /// room"): a click or a tap anywhere on a part of the rider opens its
     /// choices – the torso the jerseys with their colour, the legs the
@@ -1917,7 +1917,7 @@ pub(crate) mod tests {
         assert!(w.picker.is_none());
         assert!(w.design_preview().is_none());
         // The helmet and the jersey have their colour rows too since the
-        // dressing room (4C, v7.95): the shell's and the jersey's colour.
+        // dressing room (4C, v7.96): the shell's and the jersey's colour.
         let helmet = Picker::kit(Slot::Helmet, Vec::new(), ocw_core::RiderLook::default());
         assert_eq!(
             helmet.swatches.as_ref().map(|s| s.field),

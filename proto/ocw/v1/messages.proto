@@ -694,7 +694,7 @@ message RiderLook {
   // 2 thinning crown, 3 both; absent (or unknown): the one the age
   // proposes for the base body (ocw_core::character::proposed_hairline).
   optional uint32 hairline = 37;
-  // The glasses' lens tint (spec 14 Phase 4, 4C *Dressing room*, v7.95):
+  // The glasses' lens tint (spec 14 Phase 4, 4C *Dressing room*, v7.96):
   // 0xRRGGBB; absent: the glasses' own lens (the sport wrap's dark smoke,
   // the round frames' clear glass). The mirror lenses are drawn shiny.
   optional fixed32 lens_rgb = 38;

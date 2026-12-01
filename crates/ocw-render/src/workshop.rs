@@ -184,7 +184,7 @@ pub struct WorkshopView {
     /// The helmet off (spec §14 Phase 4, 4N Q28): the worn kit's variants
     /// while it hangs on the hook beside the mirror; `None`: worn.
     pub helmet_on_hook: Option<Vec<String>>,
-    /// The dressing room's tabs (4C *Dressing room*, v7.95), while the
+    /// The dressing room's tabs (4C *Dressing room*, v7.96), while the
     /// rider stands at the mirror.
     pub tabs: Option<DressTabsView>,
 }
@@ -858,7 +858,7 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                 BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.25)),
                 Panel,
             ));
-            // The dressing room's tabs (4C *Dressing room*, v7.95), on
+            // The dressing room's tabs (4C *Dressing room*, v7.96), on
             // the left below the touch Back button.
             root.spawn((
                 Node {
@@ -2536,7 +2536,7 @@ fn spawn_swatches(c: &mut ChildSpawnerCommands, s: &SwatchRowView, inner_w: f32)
     });
 }
 
-/// The dressing room's tabs (4C *Dressing room*, v7.95): the tabs as
+/// The dressing room's tabs (4C *Dressing room*, v7.96): the tabs as
 /// chips that wrap, then the open tab's slots as smaller chips; the chosen
 /// ones in the focus colour; a chip at least 40 px high for a finger.
 fn spawn_tabs(c: &mut ChildSpawnerCommands, t: &DressTabsView) {

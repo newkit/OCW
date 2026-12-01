@@ -147,7 +147,7 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         // Strava's account and API upload need the desktop app (2.8.1).
         P::Strava => Absent("Strava's account needs the desktop app"),
         // The Workshop page's Character row opens the dressing room's
-        // Character tab instead (4C *Dressing room*, v7.95).
+        // Character tab instead (4C *Dressing room*, v7.96).
         P::Character
         | P::CharacterBody
         | P::CharacterFace

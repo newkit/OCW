@@ -626,7 +626,7 @@ pub const GREY: Rgb = Rgb(0xC4C2BE);
 pub const GLASSES: [&str; 3] = ["None", "Sport wrap", "Round"];
 
 /// The lenses of the glasses (free, the dressing room's glasses picker,
-/// 14 Phase 4, 4C *Dressing room*, v7.95): the tint as painted; a lens
+/// 14 Phase 4, 4C *Dressing room*, v7.96): the tint as painted; a lens
 /// of [`MIRROR_LENSES`] is drawn mirrored. `Character::lens` `None` is
 /// the glasses' own lens: the sport wrap's dark smoke, the round frames'
 /// clear glass. Round frames with a dark lens are sunglasses.

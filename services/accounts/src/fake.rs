@@ -786,6 +786,12 @@ impl DevBackend {
         }
         cfg.clients = clients;
         cfg.rate_limit.per_minute = 600;
+        // The portrait worker in development (9.2.1 P4): with
+        // OCW_PORTRAIT_TOKEN set, `ocw-portrait serve` renders here – after
+        // 2 s instead of 10, an account again after 5 s instead of a
+        // minute (the browser test waits for it).
+        cfg.portraits.debounce_s = 2;
+        cfg.portraits.per_account_s = 5;
         // The account page's *Download OCW* in development (9.2 H6): with
         // OCW_AUTH_DEV_LATEST set, that releases/latest.json (a path).
         if let Some(latest) = std::env::var("OCW_AUTH_DEV_LATEST")

@@ -70,8 +70,22 @@ pub struct RiderAccount {
 
 use ocw_account_api::rider::RiderDoc;
 
-/// The account's rider as fetched, with its generation ([`RiderAccount`]).
-pub type FetchedRider = Option<(u64, Option<RiderDoc>)>;
+/// How the account's rider arrived (spec 9.2.1 P3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrival {
+    /// Read (`GET /account/rider`; also after a refused `PUT`).
+    Read,
+    /// This device's `PUT` was kept: the account's rider with its new
+    /// revision.
+    Saved,
+    /// This device's `PUT` was stale (412): another device saved in
+    /// between; the account's rider now, to merge with.
+    Stale,
+}
+
+/// The account's rider as fetched, with its generation and how it came
+/// ([`RiderAccount`]).
+pub type FetchedRider = Option<(u64, Option<RiderDoc>, Arrival)>;
 
 /// What [`follow_rider`] remembers.
 #[derive(Resource, Default)]
@@ -79,28 +93,41 @@ pub struct RiderSync {
     seen: u64,
     /// The local riding rider, set aside while the account's rides.
     local: Option<Rider>,
-    /// The rider as the account last had it (JSON).
-    kept: Option<serde_json::Value>,
+    /// The account's rider as this device last read it (JSON as this app
+    /// writes it): the base copy a merge compares both sides with (spec
+    /// 9.2.1 P3).
+    base: Option<serde_json::Value>,
+    /// Its revision (the `If-Match` of the next `PUT`; 0: none yet).
+    base_rev: u64,
+    /// A `PUT` on its way: what was sent.
+    sent: Option<serde_json::Value>,
     /// A change waits this long (s) before it is sent (typing a name, a
     /// slider).
     due_in: Option<f64>,
+    /// The last merge's note (a part of this device dropped), shown once.
+    pub note: Option<String>,
 }
 
 /// How long a change of the rider waits before it goes to the account.
 pub const RIDER_PUT_DELAY_S: f64 = 2.0;
 
-fn doc_of(r: &Rider) -> Option<RiderDoc> {
+/// The rider document of `r` based on `revision` (sent as `If-Match`).
+fn doc_of(r: &Rider, revision: u64) -> Option<RiderDoc> {
     Some(RiderDoc {
         name: r.name.clone(),
         rider: serde_json::to_value(r).ok()?,
         updated_at: 0,
+        revision,
     })
 }
 
-/// Follows the account's rider (spec 14 Phase 4, 4O W5b): takes it as the
-/// riding rider when it arrives, sends the riding rider when the account
-/// has none yet or when it changed, and brings the local rider back when
-/// signed out.
+/// Follows the account's rider (spec 14 Phase 4, 4O W5b; 9.2.1 P3): takes
+/// it as the riding rider when it arrives – merged field by field with
+/// this device's changes that the account has not seen (another device
+/// saved in between: `412`, or changes made offline) –, sends the riding
+/// rider when the account has none yet or when it changed (with the
+/// revision it is based on), and brings the local rider back when signed
+/// out.
 pub fn follow_rider(world: &mut World) {
     let Some(acc) = world.get_resource::<RiderAccount>().copied() else {
         return;
@@ -113,6 +140,7 @@ pub fn follow_rider(world: &mut World) {
     let riding = local_rider(world);
     let mut put = None;
     let mut take = None;
+    let mut note = None;
     {
         let mut sync = world.get_resource_or_insert_with(RiderSync::default);
         match fetched {
@@ -122,22 +150,68 @@ pub fn follow_rider(world: &mut World) {
                     take = Some(local);
                 }
                 sync.seen = 0;
-                sync.kept = None;
+                sync.base = None;
+                sync.base_rev = 0;
+                sync.sent = None;
                 sync.due_in = None;
             }
-            Some((g, doc)) if g != sync.seen => {
+            Some((g, doc, how)) if g != sync.seen => {
                 sync.seen = g;
-                match doc.and_then(|d| serde_json::from_value::<Rider>(d.rider).ok()) {
-                    Some(r) => {
+                let parsed = doc.as_ref().and_then(|d| {
+                    serde_json::from_value::<Rider>(d.rider.clone())
+                        .ok()
+                        .map(|r| (r, d.revision))
+                });
+                match parsed {
+                    Some((theirs, rev)) => {
                         if sync.local.is_none() {
                             sync.local = Some(riding.clone());
                         }
                         // As this app writes it (keys of a newer app are
                         // not ours to compare).
-                        sync.kept = serde_json::to_value(&r).ok();
+                        let theirs_v = serde_json::to_value(&theirs).unwrap_or_default();
+                        let mine_v = serde_json::to_value(&riding).unwrap_or_default();
+                        let sent = sync.sent.take();
+                        // What the account had when this device's changes
+                        // were made: for an answer to our `PUT`, what we
+                        // sent; else the base copy.
+                        let base = match how {
+                            Arrival::Saved => sent.clone().or_else(|| sync.base.clone()),
+                            _ => sync.base.clone(),
+                        };
+                        let refused = how == Arrival::Read && sent.is_some();
+                        let merged = match base {
+                            // A refused `PUT` (a name taken): the
+                            // account's rider again, as before.
+                            _ if refused => None,
+                            Some(b) if b != mine_v => {
+                                Some(ocw_account_api::rider::merge(&b, &mine_v, &theirs_v))
+                            }
+                            _ => None,
+                        };
+                        let result = match &merged {
+                            Some(m) => {
+                                note = m.note();
+                                serde_json::from_value::<Rider>(m.rider.clone())
+                                    .unwrap_or_else(|_| theirs.clone())
+                            }
+                            None => theirs.clone(),
+                        };
+                        sync.base = Some(theirs_v.clone());
+                        sync.base_rev = rev;
                         sync.due_in = None;
-                        if r != riding {
-                            take = Some(r);
+                        if result != riding {
+                            take = Some(result.clone());
+                        }
+                        // After a conflict the merge goes up at once
+                        // (other merges wait for the usual moment).
+                        let result_v = serde_json::to_value(&result).unwrap_or_default();
+                        if how == Arrival::Stale
+                            && result_v != theirs_v
+                            && ocw_core::name::check(&result.name).is_ok()
+                        {
+                            sync.sent = Some(result_v);
+                            put = doc_of(&result, rev);
                         }
                     }
                     // None yet: the rider ridden now becomes the account's
@@ -157,10 +231,13 @@ pub fn follow_rider(world: &mut World) {
                             take = Some(offer.clone());
                         }
                         let now = serde_json::to_value(&offer).ok();
-                        if sync.kept != now {
-                            sync.kept = now;
+                        sync.sent = None;
+                        sync.base_rev = 0;
+                        if sync.base != now {
+                            sync.base = now.clone();
                             if ocw_core::name::check(&offer.name).is_ok() {
-                                put = doc_of(&offer);
+                                sync.sent = now;
+                                put = doc_of(&offer, 0);
                             }
                         }
                     }
@@ -168,21 +245,25 @@ pub fn follow_rider(world: &mut World) {
             }
             Some(_) => {
                 // Signed in: a change of the riding rider goes up after a
-                // moment (a valid name only).
+                // moment (a valid name only; one `PUT` at a time).
                 let now = serde_json::to_value(&riding).ok();
-                if sync.kept.is_some()
-                    && now != sync.kept
+                if sync.base.is_some()
+                    && sync.sent.is_none()
+                    && now != sync.base
                     && ocw_core::name::check(&riding.name).is_ok()
                 {
                     let left = sync.due_in.get_or_insert(RIDER_PUT_DELAY_S);
                     *left -= dt;
                     if *left <= 0.0 {
                         sync.due_in = None;
-                        sync.kept = now;
-                        put = doc_of(&riding);
+                        sync.sent = now;
+                        put = doc_of(&riding, sync.base_rev);
                     }
                 }
             }
+        }
+        if note.is_some() {
+            sync.note.clone_from(&note);
         }
     }
     if let Some(r) = take
@@ -195,26 +276,39 @@ pub fn follow_rider(world: &mut World) {
             c.queue("workshop.apply");
         }
     }
+    if let Some(n) = note {
+        // One line where the rider looks: the console and, in the
+        // workshop or the changing corner, its caption (spec 9.2.1 P3).
+        info!("{n}");
+        if let Some(mut c) = world.get_resource_mut::<ocw_render::console::ConsoleState>() {
+            c.print(format!("account: {n}"));
+        }
+        if let Some(mut w) = world.get_resource_mut::<crate::workshop::WorkshopState>()
+            && let Some(scene) = w.scene.as_mut()
+        {
+            scene.caption = Some(n);
+        }
+    }
     if let Some(d) = put {
         (acc.put)(world, d);
     }
 }
 
-/// Signed in, a change of the riding rider that has not gone to the
-/// account yet (waiting its [`RIDER_PUT_DELAY_S`]): a page leaving for
-/// the account page waits for it (spec 9.2.1 P6).
+/// Signed in, a change of the riding rider that has not reached the
+/// account yet (waiting its [`RIDER_PUT_DELAY_S`], or on its way): a page
+/// leaving for the account page waits for it (spec 9.2.1 P6).
 pub fn rider_unsent(world: &World) -> bool {
     let Some(sync) = world.get_resource::<RiderSync>() else {
         return false;
     };
-    if sync.due_in.is_some() {
+    if sync.due_in.is_some() || sync.sent.is_some() {
         return true;
     }
-    let Some(kept) = &sync.kept else {
+    let Some(base) = &sync.base else {
         return false;
     };
     let riding = local_rider(world);
-    serde_json::to_value(&riding).ok().as_ref() != Some(kept)
+    serde_json::to_value(&riding).ok().as_ref() != Some(base)
         && ocw_core::name::check(&riding.name).is_ok()
 }
 
@@ -273,7 +367,7 @@ mod tests {
         app.update();
         // The reserved default name is never offered.
         app.world_mut().resource_mut::<RiderProfiles>().riding = rider("Rider", 80.0);
-        *FETCHED.lock().unwrap() = Some((1, None));
+        *FETCHED.lock().unwrap() = Some((1, None, Arrival::Read));
         app.update();
         assert!(PUT.lock().unwrap().is_empty(), "\"Rider\" is not offered");
         *FETCHED.lock().unwrap() = None;
@@ -282,7 +376,7 @@ mod tests {
         app.update();
         assert!(PUT.lock().unwrap().is_empty(), "signed out: nothing sent");
         // Signed in, the account has no rider yet: the local one goes up.
-        *FETCHED.lock().unwrap() = Some((1, None));
+        *FETCHED.lock().unwrap() = Some((1, None, Arrival::Read));
         app.update();
         let sent = PUT.lock().unwrap().pop().expect("the local rider sent");
         assert_eq!(sent.name, "Kai Local");
@@ -295,7 +389,9 @@ mod tests {
                 name: lea.name.clone(),
                 rider: serde_json::to_value(&lea).unwrap(),
                 updated_at: 1,
+                revision: 4,
             }),
+            Arrival::Read,
         ));
         app.update();
         assert_eq!(riding(&app), lea);
@@ -312,9 +408,199 @@ mod tests {
         let sent = PUT.lock().unwrap().clone();
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(sent[0].rider["weight_kg"], 59.0);
+        // Based on the revision read (sent as If-Match, spec 9.2.1 P3).
+        assert_eq!(sent[0].revision, 4);
         // Signed out: the local rider again.
         *FETCHED.lock().unwrap() = None;
         app.update();
         assert_eq!(riding(&app).name, "Kai Local");
+    }
+
+    // ---- two devices editing at once (spec 9.2.1 P3) -------------------
+
+    /// The account's rider with its revision, as the backend keeps it:
+    /// `If-Match` of an older revision is refused with the current one.
+    static BACKEND: Mutex<Option<RiderDoc>> = Mutex::new(None);
+    static FETCHED_A: Mutex<FetchedRider> = Mutex::new(None);
+    static FETCHED_B: Mutex<FetchedRider> = Mutex::new(None);
+    static PUT_A: Mutex<Vec<RiderDoc>> = Mutex::new(Vec::new());
+    static PUT_B: Mutex<Vec<RiderDoc>> = Mutex::new(Vec::new());
+
+    fn backend_put(d: RiderDoc) -> (Option<RiderDoc>, Arrival) {
+        let mut b = BACKEND.lock().unwrap();
+        let cur = b.clone().expect("a rider");
+        if d.revision > 0 && d.revision != cur.revision {
+            return (Some(cur), Arrival::Stale);
+        }
+        let kept = RiderDoc {
+            revision: cur.revision + 1,
+            ..d
+        };
+        *b = Some(kept.clone());
+        (Some(kept), Arrival::Saved)
+    }
+
+    fn device(
+        fetched: fn(&World) -> FetchedRider,
+        put: fn(&World, RiderDoc),
+        riding: Rider,
+    ) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                500,
+            )))
+            .insert_resource(RiderProfiles {
+                riding,
+                ..RiderProfiles::default()
+            })
+            .insert_resource(RiderAccount {
+                fetched,
+                put,
+                account_name: |_| None,
+            })
+            .add_plugins(RiderAccountPlugin);
+        app
+    }
+
+    /// Answers a device's waiting `PUT`s from the backend (`deliver`:
+    /// false keeps them queued – the device offline).
+    fn answer(app: &mut App, puts: &Mutex<Vec<RiderDoc>>, fetched: &Mutex<FetchedRider>) -> usize {
+        let docs: Vec<RiderDoc> = std::mem::take(&mut *puts.lock().unwrap());
+        let n = docs.len();
+        for d in docs {
+            let (doc, how) = backend_put(d);
+            let g = fetched.lock().unwrap().as_ref().map_or(0, |f| f.0) + 1;
+            *fetched.lock().unwrap() = Some((g, doc, how));
+            app.update();
+        }
+        n
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..8 {
+            app.update();
+        }
+    }
+
+    fn hair(app: &App) -> Option<String> {
+        app.world()
+            .resource::<RiderProfiles>()
+            .riding
+            .hair_style
+            .clone()
+    }
+
+    fn jersey(app: &App) -> Option<String> {
+        app.world()
+            .resource::<RiderProfiles>()
+            .riding
+            .jersey_color
+            .clone()
+    }
+
+    fn set(app: &mut App, f: impl FnOnce(&mut Rider)) {
+        f(&mut app.world_mut().resource_mut::<RiderProfiles>().riding);
+    }
+
+    /// Two devices change the same rider at once (spec 9.2.1 P3): the
+    /// second `PUT` is stale; the app merges field by field – what only
+    /// it changed is kept, what only the other changed is taken, the same
+    /// part changed on both keeps the account's and says so in one line –
+    /// and sends the merge again; nothing is lost silently, both devices
+    /// end on the account's rider.
+    #[test]
+    fn two_devices_editing_at_once_are_merged() {
+        let ada = Rider {
+            name: "Ada Rider".into(),
+            hair_style: Some("bob".into()),
+            jersey_color: Some("#C62828".into()),
+            ..Rider::default()
+        };
+        let first = RiderDoc {
+            name: ada.name.clone(),
+            rider: serde_json::to_value(&ada).unwrap(),
+            updated_at: 1,
+            revision: 1,
+        };
+        *BACKEND.lock().unwrap() = Some(first.clone());
+        let mut a = device(
+            |_| FETCHED_A.lock().unwrap().clone(),
+            |_, d| PUT_A.lock().unwrap().push(d),
+            Rider::default(),
+        );
+        let mut b = device(
+            |_| FETCHED_B.lock().unwrap().clone(),
+            |_, d| PUT_B.lock().unwrap().push(d),
+            Rider::default(),
+        );
+        // Both read the account's rider (revision 1).
+        *FETCHED_A.lock().unwrap() = Some((1, Some(first.clone()), Arrival::Read));
+        *FETCHED_B.lock().unwrap() = Some((1, Some(first), Arrival::Read));
+        a.update();
+        b.update();
+        assert_eq!(hair(&a).as_deref(), Some("bob"));
+        assert_eq!(hair(&b).as_deref(), Some("bob"));
+        // A changes the hair, B the jersey – at the same time.
+        set(&mut a, |r| r.hair_style = Some("bun".into()));
+        set(&mut b, |r| r.jersey_color = Some("#1565C0".into()));
+        settle(&mut a);
+        settle(&mut b);
+        assert!(rider_unsent(a.world()) && rider_unsent(b.world()));
+        // A's PUT first: kept (revision 2).
+        assert_eq!(answer(&mut a, &PUT_A, &FETCHED_A), 1);
+        assert_eq!(BACKEND.lock().unwrap().as_ref().unwrap().revision, 2);
+        // B's PUT is stale: merged (A's hair taken, B's jersey kept) and
+        // sent again at once, based on revision 2.
+        assert_eq!(answer(&mut b, &PUT_B, &FETCHED_B), 1);
+        assert_eq!(
+            hair(&b).as_deref(),
+            Some("bun"),
+            "the other device's hair taken"
+        );
+        assert_eq!(
+            jersey(&b).as_deref(),
+            Some("#1565C0"),
+            "this device's jersey kept"
+        );
+        assert!(
+            b.world().resource::<RiderSync>().note.is_none(),
+            "no conflict"
+        );
+        assert_eq!(PUT_B.lock().unwrap().last().unwrap().revision, 2);
+        assert_eq!(answer(&mut b, &PUT_B, &FETCHED_B), 1);
+        let acc = BACKEND.lock().unwrap().clone().unwrap();
+        assert_eq!(acc.revision, 3);
+        assert_eq!(acc.rider["hair_style"], "bun");
+        assert_eq!(acc.rider["jersey_color"], "#1565C0");
+        settle(&mut b);
+        assert!(!rider_unsent(b.world()));
+        // A sees B's jersey at its next read.
+        *FETCHED_A.lock().unwrap() = Some((9, Some(acc.clone()), Arrival::Read));
+        a.update();
+        assert_eq!(jersey(&a).as_deref(), Some("#1565C0"));
+        assert!(!rider_unsent(a.world()));
+
+        // The same part on both: B offline changes the hair, A changes it
+        // too and saves first; B's queued change comes back stale – the
+        // account's hair wins, B says so once, and nothing goes up again.
+        set(&mut b, |r| r.hair_style = Some("pixie".into()));
+        settle(&mut b);
+        assert_eq!(PUT_B.lock().unwrap().len(), 1, "queued while offline");
+        set(&mut a, |r| r.hair_style = Some("afro".into()));
+        settle(&mut a);
+        answer(&mut a, &PUT_A, &FETCHED_A);
+        assert_eq!(answer(&mut b, &PUT_B, &FETCHED_B), 1);
+        assert_eq!(hair(&b).as_deref(), Some("afro"), "the account's wins");
+        assert_eq!(
+            b.world().resource::<RiderSync>().note.as_deref(),
+            Some("Your character change from another device kept; this one dropped")
+        );
+        assert!(PUT_B.lock().unwrap().is_empty(), "nothing left to send");
+        settle(&mut b);
+        assert!(PUT_B.lock().unwrap().is_empty() && !rider_unsent(b.world()));
+        let acc = BACKEND.lock().unwrap().clone().unwrap();
+        assert_eq!(acc.rider["hair_style"], "afro");
+        assert_eq!(acc.rider["jersey_color"], "#1565C0");
     }
 }

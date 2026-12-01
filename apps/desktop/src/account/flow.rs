@@ -365,6 +365,15 @@ impl AuthClient {
     }
 }
 
+/// What `PUT /account/rider` answered (spec 9.2.1 P3).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PutRider {
+    /// Kept: the account's rider with its new revision.
+    Kept(ocw_account_api::rider::RiderDoc),
+    /// Another device saved in between (412): the account's rider now.
+    Stale(ocw_account_api::rider::RiderDoc),
+}
+
 /// Why a workshop or rides call got no answer (spec 14 Phase 4, 4O).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
@@ -446,19 +455,38 @@ impl AuthClient {
     }
 
     /// `PUT /account/rider`: keeps the rider (its name checked, unique).
+    /// With the revision the change is based on (`doc.revision`, spec
+    /// 9.2.1 P3) as `If-Match`: another device saved in between →
+    /// [`PutRider::Stale`] with the account's rider, for the merge.
     pub fn put_rider(
         &self,
         s: &Session,
         doc: &ocw_account_api::rider::RiderDoc,
-    ) -> Result<ocw_account_api::rider::RiderDoc, ApiError> {
+    ) -> Result<PutRider, ApiError> {
         let body = serde_json::to_string(doc).map_err(|e| ApiError::Refused(e.to_string()))?;
-        Self::api(
-            self.agent
-                .put(&format!("{}/account/rider", self.issuer))
-                .header("authorization", &format!("Bearer {}", s.access_token))
-                .header("content-type", "application/json")
-                .send(&body),
-        )
+        let mut req = self
+            .agent
+            .put(&format!("{}/account/rider", self.issuer))
+            .header("authorization", &format!("Bearer {}", s.access_token))
+            .header("content-type", "application/json");
+        if doc.revision > 0 {
+            req = req.header("if-match", &ocw_account_api::rider::etag(doc.revision));
+        }
+        let r = req.send(&body);
+        let (status, text) = Self::read(r).map_err(|e| ApiError::Offline(e.to_string()))?;
+        if status == 412 {
+            return serde_json::from_str::<ocw_account_api::rider::Stale>(&text)
+                .map(|st| PutRider::Stale(st.rider))
+                .map_err(|e| ApiError::Refused(e.to_string()));
+        }
+        match status {
+            200 => serde_json::from_str(&text)
+                .map(PutRider::Kept)
+                .map_err(|e| ApiError::Offline(e.to_string())),
+            401 => Err(ApiError::SignedOut),
+            s if s >= 500 || s == 429 => Err(ApiError::Offline(error_text(s, &text))),
+            s => Err(ApiError::Refused(error_text(s, &text))),
+        }
     }
 
     /// `POST /rides/summary`: a ride's summary, credited once.

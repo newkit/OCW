@@ -1053,7 +1053,7 @@ mod tests {
     }
 
     /// The Workshop page's *Character* row opens the dressing room's
-    /// Character tab (4C *Dressing room*, v7.95): the menu closes and runs
+    /// Character tab (4C *Dressing room*, v7.96): the menu closes and runs
     /// `workshop.dress character`; the tiles are chosen there with every
     /// input (`ocw_ui::workshop` tests).
     #[test]

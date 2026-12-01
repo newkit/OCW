@@ -110,7 +110,7 @@ pub fn kind_of(slot: &str, node: &str) -> GearKind {
 pub const CLEAR_LENS_COVER: f32 = 0.16;
 
 /// How much a light lens chosen in the dressing room (clear, yellow,
-/// rose) covers the eyes behind it (4C, v7.95).
+/// rose) covers the eyes behind it (4C, v7.96).
 pub const LIGHT_LENS_COVER: f32 = 0.35;
 
 /// The flake's cell (m): one flake per cell, a share of them glinting.
@@ -483,7 +483,7 @@ pub fn surface(
     if clear {
         base = base.with_alpha(CLEAR_LENS_COVER);
     }
-    // The lens chosen in the dressing room (4C, v7.95) on the glasses
+    // The lens chosen in the dressing room (4C, v7.96) on the glasses
     // (not the time-trial visor or a bike's lamp): its tint; a light lens
     // shows the eyes, a dark one is a sunglass lens, a mirror lens shines.
     if node.starts_with("glasses")
@@ -881,7 +881,7 @@ mod tests {
         avatar_colours(RiderId(1), true, Some(look))
     }
 
-    /// The glasses' lens of the dressing room (4C, v7.95): none keeps the
+    /// The glasses' lens of the dressing room (4C, v7.96): none keeps the
     /// glasses' own; a light lens is see-through over the eyes, a dark
     /// one an opaque sunglass lens (round frames too), a mirror lens
     /// metallic and shiny; the time-trial visor and a bike's lamp keep

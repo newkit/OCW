@@ -130,7 +130,7 @@ pub enum Kind {
     /// A field of the jersey designer (Phase 8 T6; free).
     Design(Field),
     /// A jersey design of the dressing room's *Jersey design* tiles
-    /// (4C *Dressing room*, v7.95; free): plain, the patterns, the
+    /// (4C *Dressing room*, v7.96; free): plain, the patterns, the
     /// special newk.it kit.
     Pattern(ocw_core::KitPattern),
     /// The bench catalogue (spec 4D, [`super::bench`]): a page to open.
@@ -159,7 +159,7 @@ pub enum Free {
     Beard(u8),
     Glasses(u8),
     /// The editor's other choices in the dressing room (4C *Dressing
-    /// room*, v7.95; before only in the menu's character pages).
+    /// room*, v7.96; before only in the menu's character pages).
     Eyes(u8),
     Greying(bool),
     Hairline(Option<ch::Hairline>),
@@ -266,7 +266,7 @@ pub enum CharSlot {
     Beard,
     Glasses,
     /// The eye colour, grey hair with age, the hairline and the facial
-    /// hair's colour (4C *Dressing room*, v7.95).
+    /// hair's colour (4C *Dressing room*, v7.96).
     Eyes,
     Greying,
     Hairline,
@@ -352,7 +352,7 @@ pub enum MirrorSlot {
     /// A page of the jersey designer (Phase 8 T6).
     Design(DesignPage),
     /// The jersey designs as tiles with the jersey's colour (4C
-    /// *Dressing room*, v7.95): plain, the patterns, the newk.it kit.
+    /// *Dressing room*, v7.96): plain, the patterns, the newk.it kit.
     Pattern,
     TryOn,
 }
@@ -453,7 +453,7 @@ pub fn slug(s: &str) -> String {
 }
 
 /// The rider's hotspots in the dressing room: a click or a tap on the body
-/// opens the region's choices (4C *Dressing room*, v7.95: the face and
+/// opens the region's choices (4C *Dressing room*, v7.96: the face and
 /// eyes have their own – the glasses).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Region {
@@ -496,7 +496,7 @@ impl Region {
     }
 }
 
-/// The dressing room's tabs (4C *Dressing room*, v7.95; the user,
+/// The dressing room's tabs (4C *Dressing room*, v7.96; the user,
 /// 2026-12-01: "i miss the character editor in the dressing room …
 /// link that all onto the torso"): the whole character editor in one tab,
 /// then one tab per region of the body – what a click on that part of
@@ -1472,7 +1472,7 @@ impl Swatches {
 }
 
 /// The colour field of a kit slot (spec 4C: the kit's own colours, looks
-/// only): shorts, socks, shoes and gloves; since v7.95 (4C *Dressing
+/// only): shorts, socks, shoes and gloves; since v7.96 (4C *Dressing
 /// room*) the jersey's main colour and the helmet's.
 pub fn kit_colour_field(slot: Slot) -> Option<Field> {
     Some(match slot {
@@ -1601,7 +1601,7 @@ impl Picker {
     }
 
     /// The picker of a free character slot, the current choice focused;
-    /// the glasses with their lenses as a colour row (v7.95).
+    /// the glasses with their lenses as a colour row (v7.96).
     pub fn character(slot: CharSlot, look: &ocw_core::RiderLook) -> Self {
         let now = &look.character;
         let rows = free_rows(slot);
@@ -1624,7 +1624,7 @@ impl Picker {
         p
     }
 
-    /// The jersey designs (4C *Dressing room*, v7.95): plain, the
+    /// The jersey designs (4C *Dressing room*, v7.96): plain, the
     /// patterns and the special newk.it kit as tiles of the rider, the
     /// jersey's colour as the row above; the worn design focused.
     pub fn patterns(look: ocw_core::RiderLook) -> Self {
@@ -2167,7 +2167,7 @@ mod tests {
         }
     }
 
-    /// The dressing room's tabs (4C *Dressing room*, v7.95; the user,
+    /// The dressing room's tabs (4C *Dressing room*, v7.96; the user,
     /// 2026-12-01: "i miss the character editor in the dressing room …"):
     /// the Character tab holds every choice of the menu's character
     /// editor, every slot is in exactly one region's tab, a click on the
@@ -2301,7 +2301,7 @@ mod tests {
         assert_eq!(Free::Glasses(1).name(), "Sport wrap (sunglasses)");
     }
 
-    /// The jersey designs (4C *Dressing room*, v7.95): plain, the
+    /// The jersey designs (4C *Dressing room*, v7.96): plain, the
     /// patterns and the newk.it kit as tiles, the worn one focused; the
     /// focused design is the draft (the newk.it kit in its colours), its
     /// line a `kit.design` line.

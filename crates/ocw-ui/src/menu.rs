@@ -979,7 +979,7 @@ mod tests {
         let browser = app(Platform::Browser);
         let workshop = sub_rows(browser.world(), sub::Page::Workshop);
         // Its Character row opens the dressing room in both apps (4C
-        // *Dressing room*, v7.95: one place for the rider's look).
+        // *Dressing room*, v7.96: one place for the rider's look).
         for world in [desktop.world(), browser.world()] {
             assert!(
                 sub_rows(world, sub::Page::Workshop)

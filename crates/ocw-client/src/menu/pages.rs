@@ -1038,7 +1038,7 @@ pub enum Activate {
 }
 
 /// The line of the Workshop page's *Character* row (4C *Dressing room*,
-/// v7.95): the workshop's dressing room at its Character tab.
+/// v7.96): the workshop's dressing room at its Character tab.
 pub const DRESSING_ROOM_LINE: &str = "workshop.dress character";
 
 /// One row of a page.
@@ -1904,7 +1904,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             });
             // The character of the rider who rides next (spec §14 Phase 4,
             // 4N N10): body, face and age, hair, facial hair – edited in
-            // the dressing room's Character tab since v7.95 (4C *Dressing
+            // the dressing room's Character tab since v7.96 (4C *Dressing
             // room*: one place for the rider's look; the menu closes).
             out.push(Row {
                 label: "Character".into(),
@@ -2205,7 +2205,7 @@ mod tests {
         assert_eq!(
             w[3].confirm,
             Some(Activate::Run(DRESSING_ROOM_LINE.into())),
-            "the dressing room (4C, v7.95)"
+            "the dressing room (4C, v7.96)"
         );
         assert!(w[3].value.as_deref().unwrap().contains("body a, normal"));
         assert_eq!(w[4].confirm, Some(Activate::Open(Page::Riders)));

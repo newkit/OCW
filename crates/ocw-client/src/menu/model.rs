@@ -2130,7 +2130,7 @@ mod tests {
         act(&mut m, Action::Back, &s, &r);
         assert_eq!(m.page(), Some(Page::Sub(sub::Page::Workshop)));
         // "Character" opens the dressing room's Character tab and closes
-        // the menu (4C *Dressing room*, v7.95: one place for the look).
+        // the menu (4C *Dressing room*, v7.96: one place for the look).
         let mut ch = m.clone();
         assert_eq!(
             act(&mut ch, Action::Click(3), &s, &r),

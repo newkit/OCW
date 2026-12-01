@@ -2893,7 +2893,7 @@ mod tests {
         assert_eq!(back.face_shape, None);
     }
 
-    /// The glasses' lens (4C *Dressing room*, v7.95) crosses the wire in
+    /// The glasses' lens (4C *Dressing room*, v7.96) crosses the wire in
     /// `lens_rgb` (38): every lens round trips, a look without it (an
     /// older app) has the glasses' own lens; it reaches the other riders
     /// with the rest of the look.
