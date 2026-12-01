@@ -28,6 +28,8 @@ pub struct Entry {
     /// The own Echo rider (spec 7 *Echo bot*): marked with its speaker,
     /// "voice test", and not counted as a rider.
     pub echo: bool,
+    /// No data from the server for 2 s (spec 6.2.1 R3): drawn standing.
+    pub no_data: bool,
 }
 
 /// One row of the list.
@@ -85,6 +87,9 @@ pub fn rows(entries: &[Entry], free: bool) -> Vec<Row> {
         } else if e.down {
             detail = format!("down, {detail}");
         }
+        if e.no_data {
+            detail = format!("no data, {detail}");
+        }
         out.push(Row {
             id: e.id,
             label: if e.is_local {
@@ -115,6 +120,14 @@ pub fn rows(entries: &[Entry], free: bool) -> Vec<Row> {
     out
 }
 
+/// Marks the riders without data (spec 6.2.1 R3,
+/// [`crate::client::ClientCore::others_without_data_now`]).
+pub fn mark_no_data(entries: &mut [Entry], silent: &[RiderId]) {
+    for e in entries {
+        e.no_data = !e.is_local && silent.contains(&e.id);
+    }
+}
+
 /// The entries of the riders in `view` (the own one marked), who flies
 /// from its unicorns, the damage dots from `dot`.
 pub fn entries(view: &ocw_render::RideView, dot: impl Fn(RiderId) -> Option<Status>) -> Vec<Entry> {
@@ -139,6 +152,7 @@ pub fn entries(view: &ocw_render::RideView, dot: impl Fn(RiderId) -> Option<Stat
                 down: r.crash.is_some(),
                 dot: dot(r.id),
                 echo: Some(r.id) == view.echo,
+                no_data: false,
             }
         })
         .collect()
@@ -216,6 +230,7 @@ mod tests {
             down: false,
             dot: None,
             echo: false,
+            no_data: false,
         }
     }
 
@@ -239,6 +254,13 @@ mod tests {
             dot: Some(Status::Warning),
             ..entry(5, "Bot 5", 12_380.0)
         };
+        // Its data stopped 2 s ago (spec 6.2.1 R3).
+        let silent = Entry {
+            no_data: true,
+            ..entry(6, "Cleo Sprinter", 12_000.0)
+        };
+        let r = rows(&[silent], false);
+        assert_eq!(r[0].detail, "no data, km 12.0");
         let r = rows(&[ahead.clone(), behind, me, flying, hurt], false);
         let labels: Vec<&str> = r.iter().map(|r| r.label.as_str()).collect();
         // The own rider first, then by gap.

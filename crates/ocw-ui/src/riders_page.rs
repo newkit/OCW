@@ -30,7 +30,12 @@ fn refresh(world: &mut World) {
             return;
         };
         let client = crate::client(world);
-        let entries = rider_list::entries(view, |id| client.and_then(|c| c.damage_state().dot(id)));
+        let mut entries =
+            rider_list::entries(view, |id| client.and_then(|c| c.damage_state().dot(id)));
+        // Riders whose data stopped 2 s ago (spec 6.2.1 R3).
+        if let Some(c) = client {
+            rider_list::mark_no_data(&mut entries, &c.others_without_data_now());
+        }
         rider_list::rows(&entries, view.free_ride)
     };
     let mut info = world.resource_mut::<RiderList>();
