@@ -2295,7 +2295,11 @@ mod tests {
             .expect("the page's Echo rider");
         w.sides[0].c.set_echo(false);
         w.run(30);
-        assert_eq!(w.sides[0].client.echo_rider(), Some(echo), "the same Echo rider");
+        assert_eq!(
+            w.sides[0].client.echo_rider(),
+            Some(echo),
+            "the same Echo rider"
+        );
         w.sides[0].d.echo_page_server = false;
         w.run(30);
         assert_eq!(w.sides[0].client.echo_rider(), None, "gone with the test");
