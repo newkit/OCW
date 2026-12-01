@@ -2600,11 +2600,13 @@ def _home_build():
 
 def build_home(d: Deploy, out: Path, version: str | None = None) -> list:
     """The home page for this machine into `out` (its files and art domains
-    in the links); returns the site check's problems."""
+    in the links; Create an account to the accounts service's sign-up page
+    when it is on); returns the site check's problems."""
     hb = _home_build()
     hb.build(out, version or hb.release_version(),
              d.https_url(d.files_domain) if d.files_domain else hb.FILES_URL,
-             d.https_url(d.art_domain) if d.art_domain else hb.ART_URL)
+             d.https_url(d.art_domain) if d.art_domain else hb.ART_URL,
+             accounts_url=accounts_issuer(d) if accounts_on(d) else None)
     return hb.check(out)
 
 
