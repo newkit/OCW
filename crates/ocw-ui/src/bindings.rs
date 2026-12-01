@@ -437,6 +437,10 @@ pub fn map_keys(
         let on = show.is_some_and(|s| s.0);
         console.queue(format!("set display.map {}", if on { "off" } else { "on" }));
     }
+    // The echo test page (spec 7.1.14).
+    if shared(Action::EchoTest) {
+        console.queue("menu echo-test".to_owned());
+    }
     if shared(Action::MapZoom) {
         let next = zoom.map(|z| z.0).unwrap_or_default().cycle();
         console.queue(format!("set display.map_zoom {}", next.label()));

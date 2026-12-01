@@ -122,6 +122,9 @@ pub struct MenuView {
     /// editor: the rider framed in the free space, spec §14 Phase 4, 4N
     /// *Visual editor*).
     pub side: bool,
+    /// The echo test page's meters and waveforms between the text and the
+    /// items (spec 7.1.14), drawn from [`crate::echo_scope::EchoScope`].
+    pub scope: bool,
 }
 
 /// A month view (World → Time → Calendar): the buttons over the grid (items
@@ -310,6 +313,8 @@ pub struct MenuPointer(pub Vec<MenuPointerEvent>);
 pub struct MenuBoxes {
     pub rows: Vec<Option<[f32; 4]>>,
     pub arrows: Vec<(usize, i8, [f32; 4])>,
+    /// The echo test page's meters (spec 7.1.14), while shown.
+    pub scope: Option<[f32; 4]>,
 }
 
 /// A value row's ‹ or › arrow (the item, −1 / +1).
@@ -317,7 +322,7 @@ pub struct MenuBoxes {
 struct MenuArrow(usize, i8);
 
 /// Measures [`MenuBoxes`] while the menu is open.
-#[allow(clippy::type_complexity)] // Bevy queries
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // Bevy queries
 fn measure_menu(
     view: Res<MenuView>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -325,6 +330,7 @@ fn measure_menu(
     scale: Option<Res<UiScale>>,
     rows: Query<(&ComputedNode, &UiGlobalTransform, &MenuRow)>,
     arrows: Query<(&ComputedNode, &UiGlobalTransform, &MenuArrow)>,
+    scope: Query<(&ComputedNode, &UiGlobalTransform), With<crate::echo_scope::EchoScopeNode>>,
     mut boxes: ResMut<MenuBoxes>,
 ) {
     if !view.open {
@@ -346,6 +352,10 @@ fn measure_menu(
     let mut out = MenuBoxes {
         rows: vec![None; view.items.len()],
         arrows: Vec::new(),
+        scope: scope
+            .iter()
+            .find(|(c, _)| view.scope && c.size().x > 0.0)
+            .map(|(c, t)| rect(c, t)),
     };
     for (c, t, r) in &rows {
         if c.size().x > 0.0
@@ -412,6 +422,7 @@ impl Plugin for MenuPlugin {
             app.add_plugins(crate::thumbs::ThumbnailPlugin);
         }
         app.init_resource::<MenuBoxes>()
+            .init_resource::<crate::echo_scope::EchoScope>()
             .add_systems(Startup, spawn_menu)
             .add_systems(
                 Update,
@@ -419,6 +430,7 @@ impl Plugin for MenuPlugin {
                     draw_menu,
                     fit_rows.after(draw_menu),
                     draw_chart,
+                    crate::echo_scope::draw,
                     measure_menu,
                 ),
             );
@@ -503,7 +515,7 @@ pub(crate) const ROW_PAD_X_VH: f32 = 2.5;
 pub(crate) const ROW_PAD_Y_VH: f32 = 0.7;
 pub(crate) const ROW_BORDER_VH: f32 = 0.45;
 /// Bevy's default line height, in font sizes.
-const LINE_HEIGHT: f32 = 1.2;
+pub(crate) const LINE_HEIGHT: f32 = 1.2;
 /// Advance of every glyph of the UI font (Fira Mono: 600 / 1000 em).
 const ADVANCE_EM: f32 = 0.6;
 
@@ -743,8 +755,14 @@ pub fn page_height_rows_vh(
                 + PANEL_GAP_VH
         }
     };
+    let scope = if view.scope {
+        crate::echo_scope::scope_height_vh() + PANEL_GAP_VH
+    } else {
+        0.0
+    };
     2.0 * (PANEL_PAD_Y_VH + PANEL_BORDER_VH)
         + chart
+        + scope
         + 4.0 * PANEL_GAP_VH
         + lines(&view.title, TITLE_VH)
         + lines(&view.status, TEXT_VH)
@@ -1030,7 +1048,7 @@ pub(crate) fn font(vh: f32) -> TextFont {
     }
 }
 
-fn spawn_menu(mut commands: Commands) {
+fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands
         .spawn((
             Node {
@@ -1115,6 +1133,8 @@ fn spawn_menu(mut commands: Commands) {
                     },
                     MenuChartNode,
                 ));
+                // The echo test page's meters (spec 7.1.14).
+                crate::echo_scope::spawn(panel, &mut images);
                 panel.spawn((
                     Node {
                         flex_direction: FlexDirection::Column,
@@ -2760,7 +2780,8 @@ mod tests {
                 .count();
             let icons = app
                 .world_mut()
-                .query::<&ImageNode>()
+                // The echo test's strips (hidden) are not icons.
+                .query_filtered::<&ImageNode, Without<crate::echo_scope::EchoScopeImage>>()
                 .iter(app.world())
                 .count();
             (rows, icons)

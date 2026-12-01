@@ -62,6 +62,9 @@ struct Shared {
     echo: Mutex<EchoLoop>,
     /// The microphone path of the current call (48 kHz mono blocks).
     capture: Mutex<Option<tmpsc::Sender<Vec<f32>>>>,
+    /// The echo test page's tap (spec 7.1.14): the participant whose
+    /// received voice is copied, and the copy (48 kHz mono).
+    tap: Mutex<(Option<String>, Vec<f32>)>,
     /// No audio devices: samples come from [`LiveKitBackend::push_microphone`]
     /// and go to [`LiveKitBackend::pull_output`] (tests, servers without
     /// sound cards).
@@ -124,6 +127,7 @@ impl LiveKitBackend {
             mic_muted: AtomicBool::new(false),
             echo: Mutex::new(EchoLoop::new()),
             capture: Mutex::new(None),
+            tap: Mutex::new((None, Vec::new())),
             headless,
         });
         let worker_shared = shared.clone();
@@ -223,6 +227,28 @@ impl VoiceBackend for LiveKitBackend {
 
     fn poll(&mut self) -> Vec<BackendEvent> {
         self.events.try_iter().collect()
+    }
+
+    fn set_tap(&mut self, identity: Option<String>) {
+        if let Ok(mut tap) = self.shared.tap.lock()
+            && tap.0 != identity
+        {
+            *tap = (identity, Vec::new());
+        }
+    }
+
+    fn push_test_microphone(&mut self, samples: &[f32]) {
+        self.push_microphone(samples);
+    }
+
+    fn take_tap(&mut self) -> (Vec<f32>, u32) {
+        let samples = self
+            .shared
+            .tap
+            .lock()
+            .map(|mut t| std::mem::take(&mut t.1))
+            .unwrap_or_default();
+        (samples, VOICE_RATE)
     }
 
     fn levels(&self) -> Levels {
@@ -855,6 +881,14 @@ impl Worker {
                     while let Some(frame) = stream.next().await {
                         if let Ok(mut mx) = shared.mixer.lock() {
                             mx.push(&id, &frame.data);
+                        }
+                        if let Ok(mut tap) = shared.tap.lock()
+                            && tap.0.as_deref() == Some(id.as_str())
+                        {
+                            tap.1
+                                .extend(frame.data.iter().map(|&s| f32::from(s) / 32768.0));
+                            let over = tap.1.len().saturating_sub(crate::backend::MAX_TAP_SAMPLES);
+                            tap.1.drain(..over);
                         }
                     }
                 });

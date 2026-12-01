@@ -1049,6 +1049,20 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("voice.apply output {}"),
     },
+    // The echo test page (spec 7.1.14): its voice threshold, drawn on
+    // the level meter and set there with ← / →.
+    SettingDef {
+        key: "voice.gate_db",
+        kind: Kind::Int {
+            min: ocw_voice::echo_test::MIN_GATE_DB,
+            max: ocw_voice::echo_test::MAX_GATE_DB,
+            step: 1,
+        },
+        default: "-45",
+        description: "Voice threshold in dBFS (-70 to -10): above it the microphone counts as speaking - the echo test's speaking lamp and the line on its level meter",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     SettingDef {
         key: "audio.echo_bot",
         kind: Kind::Bool,
@@ -1263,6 +1277,17 @@ pub const SETTINGS: &[SettingDef] = &[
         "HoldSelect",
         PAD_CHOICES,
         "Gamepad button: Mute the voices (HoldSelect: Select held for 1 s, a short press stays the microphone's; spec 3.2.6 Q3)"
+    ),
+    keys_binding!(
+        "keys.echo_test",
+        "Shift+E",
+        "Key: Open the echo test (the microphone's level, record and play back)"
+    ),
+    binding!(
+        "pad.echo_test",
+        "none",
+        PAD_CHOICES,
+        "Gamepad button: Open the echo test"
     ),
     keys_binding!("keys.map", "N", "Key: Navigation map on / off"),
     binding!(

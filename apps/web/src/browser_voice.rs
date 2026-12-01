@@ -67,6 +67,15 @@ impl VoiceShim for JsShim {
     fn levels(&self) -> String {
         text("levels")
     }
+
+    /// The echo test page's tap (spec 7.1.14): the Echo bot's voice.
+    fn take_tap(&mut self) -> (Vec<f32>, u32) {
+        let samples = crate::browser_echo::floats(call("takeTap", &[]));
+        let rate = call("tapRate", &[])
+            .and_then(|v| v.as_f64())
+            .unwrap_or(48_000.0) as u32;
+        (samples, rate)
+    }
 }
 
 /// The browser's voice backend.

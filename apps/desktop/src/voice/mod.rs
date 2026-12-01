@@ -44,6 +44,8 @@ pub struct Voice(pub Mutex<VoiceController>);
 /// the browser app: `ocw_ui::menu::VoiceMenu`).
 pub use ocw_ui::menu::VoiceMenu as VoiceMenuInfo;
 
+pub mod echo_test;
+
 pub struct VoicePlugin;
 
 impl Plugin for VoicePlugin {
@@ -64,6 +66,8 @@ impl Plugin for VoicePlugin {
         {
             controller.set_echo(true);
         }
+        // The echo test page's microphone and playback (spec 7.1.14).
+        app.insert_resource(echo_test::host());
         app.insert_resource(Voice(Mutex::new(controller)))
             .init_resource::<PendingVoiceGrants>()
             .init_resource::<VoiceMenuInfo>()
@@ -133,8 +137,14 @@ fn drive(
     mut hud: ResMut<VoiceHud>,
     mut console: ResMut<ConsoleState>,
     mut driver: Local<ocw_client::voice::VoiceDriver>,
+    echo_link: Option<ResMut<ocw_ui::echo_test::EchoServerLink>>,
 ) {
     let mut c = voice.0.lock().expect("not poisoned");
+    // The echo test page's server test (spec 7.1.14).
+    driver.echo_page_server = echo_link.as_ref().is_some_and(|l| l.want);
+    if let Some(l) = echo_link.as_deref() {
+        c.push_test_microphone(&l.test_mic);
+    }
     let frame = driver.frame(
         &mut c,
         client.as_deref().map(|c| &c.0),
@@ -157,6 +167,15 @@ fn drive(
     }
     menu.set_if_neq(VoiceMenuInfo(frame.menu));
     hud.set_if_neq(frame.hud);
+    if let Some(mut l) = echo_link {
+        l.test_mic.clear();
+        l.state = frame.server_echo;
+        let (samples, rate) = frame.echo_returned;
+        if !samples.is_empty() {
+            l.rate = rate;
+            l.returned.extend(samples);
+        }
+    }
 }
 
 // ------------------------------------------------------------- commands

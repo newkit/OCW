@@ -22,12 +22,16 @@ pub struct RideFacts {
     pub human_riders: u32,
     /// A voice group chosen by the rider (`voice.group NAME`).
     pub group: Option<String>,
+    /// The echo test page's server test runs (spec 7.1.14): the Echo bot
+    /// is someone to talk to, so the call is joined even alone.
+    pub echo_test: bool,
 }
 
 impl RideFacts {
     /// A shared ride: someone else to talk to, or a group to wait in.
     pub fn shared(&self) -> bool {
-        self.server_offers_voice && (self.human_riders >= 2 || self.group.is_some())
+        self.server_offers_voice
+            && (self.human_riders >= 2 || self.group.is_some() || self.echo_test)
     }
 }
 
@@ -95,6 +99,7 @@ mod tests {
             server_offers_voice: offers,
             human_riders: humans,
             group: None,
+            echo_test: false,
         }
     }
 
@@ -121,6 +126,20 @@ mod tests {
         // But not on a server without voice.
         f.server_offers_voice = false;
         assert!(!p.wanted(&f, true, 0.0));
+    }
+
+    #[test]
+    fn the_echo_test_page_joins_alone() {
+        let mut p = JoinPolicy::default();
+        let mut f = facts(true, 1);
+        assert!(!p.wanted(&f, true, 0.0));
+        f.echo_test = true;
+        assert!(
+            p.wanted(&f, true, 1.0),
+            "the Echo bot is someone to talk to"
+        );
+        f.server_offers_voice = false;
+        assert!(!p.wanted(&f, true, 2.0), "not without voice on the server");
     }
 
     #[test]

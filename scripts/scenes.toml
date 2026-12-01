@@ -104,10 +104,46 @@ shot = 7
 
 [[scene]]
 name = "menu-audio-voice"
-description = "In-game menu: Settings -> Audio, voice -> Voice -> Devices and options -> Volume and echo test with the voice echo test (spec 7, Echo bot: on, 2000 ms delay) and the own Echo rider riding beside"
+description = "In-game menu: Settings -> Audio, voice -> Voice -> Devices and options -> Echo test -> Echo rider on the road with the voice echo test (spec 7, Echo bot: on, 2000 ms delay) and the own Echo rider riding beside"
 args = ["--route", "hills", "--bots", "0", "--echo-bot"]
-at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu down", "3.6=menu down", "4=menu down", "4.4=menu select", "4.8=menu down", "5.2=menu down", "5.6=menu down", "6=menu select", "6.4=menu down", "6.8=menu down", "7.2=menu down", "7.6=menu select", "8.0=menu down", "8.3=menu down", "8.6=menu down", "8.9=menu down", "9.2=menu down", "9.6=menu select", "10.0=menu down", "10.3=menu down", "10.6=menu down", "10.9=menu down", "11.2=menu down", "11.6=menu select"]
-shot = 13.5
+at = ["2=menu open", "2.4=menu down", "2.8=menu down", "3.2=menu down", "3.6=menu down", "4=menu down", "4.4=menu select", "4.8=menu down", "5.2=menu down", "5.6=menu down", "6=menu select", "6.4=menu down", "6.8=menu down", "7.2=menu down", "7.6=menu select", "8.0=menu down", "8.3=menu down", "8.6=menu down", "8.9=menu down", "9.2=menu down", "9.6=menu select", "10.0=menu down", "10.3=menu down", "10.6=menu down", "10.9=menu down", "11.2=menu down", "11.6=menu select", "12.0=menu down", "12.3=menu down", "12.6=menu down", "12.9=menu down", "13.6=menu select"]
+shot = 15.5
+
+[[scene]]
+name = "menu-echo-test"
+description = "The echo test page (spec 7.1.14) with a made-up microphone (speech-like bursts): the level meter in dBFS with the green range, the peak-hold marker, the voice threshold line, the speaking lamp, the scrolling waveform, the device and its rate; rows Record and play back, Test via server (no voice server on a solo ride), the threshold, the devices"
+args = ["--route", "hills", "--bots", "2"]
+at = ["0.5=time 2026-06-21 11:00", "0.6=character --body c --hair short --hair-colour #3E2723 --skin 8", "1=voice.echo-test-fake speech", "1.2=menu echo-test"]
+shot = 7
+
+[[scene]]
+name = "menu-echo-test-record"
+description = "The echo test page's Record and play back (spec 7.1.14): 5 s recorded from the made-up microphone, then played back - the playback strip's meter and waveform move"
+args = ["--route", "hills", "--bots", "1"]
+at = ["0.5=time 2026-09-12 16:30", "0.6=character --body a --hair ponytail --hair-colour #F9A825 --skin 3", "1=voice.echo-test-fake speech", "1.2=menu echo-test", "2=voice.echo-test record"]
+shot = 10
+
+[[scene]]
+name = "menu-echo-test-echo-bot"
+description = "The echo test page's Test via server with a simulated Echo bot (voice.echo-test-fake speech --echo 300, spec 7.1.14): the returned echo's level and waveform, the round trip measured near 300 ms"
+args = ["--route", "hills", "--bots", "0"]
+at = ["0.5=time 2026-03-20 09:15", "0.6=character --body b --hair bun --hair-colour #6D4C41 --skin 10 --glasses 1", "1=voice.echo-test-fake speech --echo 300", "1.2=menu echo-test", "2=voice.echo-test server"]
+shot = 11
+
+[[scene]]
+name = "menu-echo-test-clip"
+description = "The echo test page with a made-up microphone that is far too loud (voice.echo-test-fake loud, spec 7.1.14): the red range, the clip lamp and the warning Clipping"
+args = ["--route", "hills", "--bots", "2"]
+at = ["0.5=time 2026-06-21 19:00", "0.6=character --body c --hair long --hair-colour #212121 --skin 14", "1=voice.echo-test-fake loud", "1.2=menu echo-test"]
+shot = 6
+
+[[scene]]
+name = "menu-echo-test-video"
+description = "The echo test page (spec 7.1.14): the level meter and the waveform reacting to made-up speech, then Record and play back"
+args = ["--route", "hills", "--bots", "2"]
+at = ["0.5=time 2026-06-21 11:00", "0.6=character --body a --hair short --hair-colour #8D6E63 --skin 6", "1=voice.echo-test-fake speech", "1.2=menu echo-test", "6=voice.echo-test record"]
+video = 14
+warmup = 2
 
 [[scene]]
 name = "echo-beside-chase"

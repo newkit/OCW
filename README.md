@@ -712,8 +712,10 @@ starts with your first gesture. *Settings → Audio* has the volumes (with a
 test sound), Mute and the output device (Chromium). *Settings → Audio, voice →
 Voice* has the voice switches, the participants, the microphone and
 speaker, spatial voice, the voice volume and the echo test (*… → Devices and
-options → Volume and echo test*, or `voice.echo on`; `menu voice` opens the
-page at once). These are the desktop's pages and settings.
+options → Echo test*, Shift+E or `menu echo-test`: the microphone's level and
+waveform, record and play back, the server's Echo bot – the browser asks for
+the microphone only when this page opens; `menu voice` opens the Voice page
+at once). These are the desktop's pages and settings.
 
 Voice needs a shared ride on a server that knows a LiveKit server. Solo rides
 in the page never connect. Start [LiveKit](#voice-chat) and the game server
@@ -1345,6 +1347,7 @@ keys new-signing`.
 | Strava recording (start / stop): the part between two presses is its own Strava activity | S | left-stick click (L3) |
 | Voice: mute / unmute your microphone | M | Select (Back / View / Share) |
 | Voice: mute / unmute the speaker (all voices; game sounds stay) | Shift+M | hold Select for 1 s (a short press is the microphone) |
+| Voice: the echo test page (microphone level, waveform, record and play back) | Shift+E | – |
 | Navigation map (bottom right) on / off | N | |
 | Navigation map zoom: auto (by speed, closer at junctions), then 1 (closest) … 7, then auto | Z | D-pad down |
 | Next screen | F11 | |
@@ -4297,7 +4300,7 @@ RIDER [on|off|toggle]`, `voice.group NAME` (a private room; `--leave` goes
 back), `voice.devices`, `voice.echo` (the echo test, below); settings
 `voice.my_voice` (`everybody`, `selected`), `voice.i_hear` (`everybody`,
 `selected`, `nobody`), `voice.volume`, `voice.spatial`,
-`voice.max_voices`, `voice.input`, `voice.output`, `audio.echo_bot`,
+`voice.max_voices`, `voice.input`, `voice.output`, `voice.gate_db` (the echo test page's threshold), `audio.echo_bot`,
 `audio.echo_delay_ms`. Settings from before (`voice.heard_by`,
 `voice.room`, `voice.enabled`) are read once and saved as the new ones:
 *No one* / *All nearby* → My voice Everybody (off at the start anyway),
@@ -4408,8 +4411,28 @@ session as a rider: with a bot as the second human rider its voice joins by
 itself, LiveKit lists it with its microphone on, and the echo participant
 (joined as the Echo rider) hears it. Results in `test-output/voice-live/`.
 
+**The echo test page** (spec 7.1.14). **Shift+E** (or Settings → Audio,
+voice → Voice → Devices and options → *Echo test*, `menu echo-test`) opens
+the microphone and shows it live: the level in dBFS as a bar (speech belongs
+in the **green range, −30 to −6 dBFS** – "Speak - the bar should move into
+the green range"), a peak-hold marker, a clip lamp, the voice threshold
+(row *Voice threshold*, setting `voice.gate_db`, default −45 dBFS) with the
+*speaking* lamp, a scrolling waveform of the last 4 s, the device and its
+rate. It warns when the microphone sends nothing ("No input"), clips or is
+too quiet. *Record and play back* records 5 s and plays them back here (no
+network), with the playback's level and waveform; *Test via server* talks
+to the server's Echo bot (your own Echo rider, below, with the echo
+participant joining the voice room as it) and shows the echo's level, waveform and the **round
+trip** in ms – without a voice server or Echo bot the page says so and the
+local test still works. The microphone is open only while the page is
+(the browser asks for it then). Console: `voice.echo-test
+[open|record|server|stop|state]`; `voice.echo-test-fake tone|speech|loud|quiet|silence|off
+[--echo MS]` feeds a made-up microphone and a simulated Echo bot for
+tests. `make test-web-echo` (part of `make test-web`) checks it in Chromium
+with a fake microphone.
+
 **Echo test** (spec 7 *Echo bot*). To check your microphone and voice
-alone: `voice.echo on` (or Settings → Audio → Voice → Echo test, or start
+alone: `voice.echo on` (or the echo test page → *Echo rider on the road* → Echo test, or start
 with `--echo-bot`) gives you **your own Echo rider**: it rides **beside
 you** – 1.5 m to the overtaking side (towards the road's centre), 1 m back,
 3 m behind on a path too narrow to ride beside – at your speed, follows you

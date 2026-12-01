@@ -401,6 +401,7 @@ impl Plugin for WebUiPlugin {
                 publish_steer,
                 publish_map,
                 publish_hud_layout,
+                publish_echo,
             ),
         );
         // The trusted world keys in the page's localStorage (spec §4.7
@@ -552,6 +553,20 @@ pub fn steer_json() -> String {
 
 fn publish_steer(world: &mut World) {
     *STEER_JSON.lock().expect("not poisoned") = ocw_ui::touch::state_json(world);
+}
+
+/// The echo test page's state for the page (`window.ocw.echoTest()`, spec
+/// 7.1.14: the browser test reads the levels and the waveform).
+static ECHO_JSON: Mutex<String> = Mutex::new(String::new());
+
+pub fn echo_json() -> String {
+    ECHO_JSON.lock().expect("not poisoned").clone()
+}
+
+fn publish_echo(world: &mut World) {
+    if world.contains_resource::<ocw_ui::echo_test::EchoTestState>() {
+        *ECHO_JSON.lock().expect("not poisoned") = ocw_ui::echo_test::state_json(world);
+    }
 }
 
 /// The menu as it shows now, as JSON.
@@ -763,6 +778,8 @@ pub fn view_json_with_boxes(
 ) -> String {
     let mut j: serde_json::Value = serde_json::from_str(&view_json(v)).unwrap_or_default();
     j["rows"] = serde_json::json!(boxes.rows);
+    // The echo test page's meters (spec 7.1.14).
+    j["scope"] = serde_json::json!(boxes.scope);
     j["arrows"] = serde_json::json!(
         boxes
             .arrows

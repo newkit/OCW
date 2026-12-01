@@ -40,6 +40,7 @@ pub mod calendar;
 pub mod character;
 pub mod collisions;
 pub mod controls;
+pub mod echo_test;
 pub mod events;
 pub mod god;
 pub mod history;

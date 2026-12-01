@@ -68,6 +68,8 @@ mod browser_audio;
 #[cfg(target_arch = "wasm32")]
 mod browser_devices;
 #[cfg(target_arch = "wasm32")]
+mod browser_echo;
+#[cfg(target_arch = "wasm32")]
 mod browser_voice;
 pub mod deep_link;
 pub mod devices;
@@ -1136,6 +1138,15 @@ pub fn page_deep_link() -> String {
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = deepLinkBack)]
 pub fn page_deep_link_back() {
     deep_link::press_back();
+}
+
+/// `window.ocw.echoTest()`: the echo test page as JSON (open, mode, the
+/// microphone's level, peak hold, clip, speaking, the waveform's peak, the
+/// playback's level, the round trip; spec 7.1.14 – the browser test).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = echoTest)]
+pub fn page_echo_test() -> String {
+    ui::echo_json()
 }
 
 /// `window.ocw.consoleState()`: the console (open, input line, completion

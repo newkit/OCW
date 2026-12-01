@@ -111,6 +111,11 @@ pub enum Page {
     /// Audio → Voice: the voice volume and the echo test (spec §7 *Echo
     /// bot*; rows from `voice::page`, the Audio page is full).
     AudioVoice,
+    /// Voice → Devices and options → Echo test (spec 7.1.14; rows from
+    /// `voice::page`, the meters and the waveform drawn by the menu): the
+    /// live microphone level, *Record and play back*, the test over the
+    /// server's Echo bot, the voice threshold, the devices.
+    EchoTest,
     /// World → Time machine (spec §14 Phase 9; rows from `timemachine`).
     TimeMachine,
     /// World → Time → Calendar (spec §14 Phase 9 S9a; rows and the grid
@@ -330,6 +335,7 @@ impl Page {
             Self::VoiceBlocked => "Blocked riders",
             Self::VoiceSelect => "Choose riders",
             Self::AudioVoice => "Audio: voice",
+            Self::EchoTest => "Echo test",
             Self::TimeMachine => "Time machine",
             Self::Calendar(_) => "Calendar",
             Self::CalendarDates(_) => "Calendar: dates",
@@ -521,6 +527,7 @@ impl Page {
                 | Self::VoiceBlocked
                 | Self::VoiceSelect
                 | Self::AudioVoice
+                | Self::EchoTest
         )
     }
 
@@ -539,9 +546,12 @@ impl Page {
             Self::WorldSource(_) => Some(Self::WorldSources),
             Self::VoiceDevices | Self::VoiceParticipants | Self::VoiceSelect => Some(Self::Voice),
             Self::VoiceRider(_) | Self::VoiceBlocked => Some(Self::VoiceParticipants),
+            Self::EchoTest => Some(Self::VoiceDevices),
+            // The Echo rider on the road (spec 7 *Echo bot*), from the echo
+            // test page (spec 7.1.14).
+            Self::AudioVoice => Some(Self::EchoTest),
             // Settings → Audio, voice → Voice (spec 14 Phase 18: Traffic
             // took Voice's place on the Settings page).
-            Self::AudioVoice => Some(Self::VoiceDevices),
             Self::Voice => Some(Self::Audio),
             Self::RidingAids | Self::UnicornControls | Self::Bindings => Some(Self::Controls),
             Self::BindGroup(_) | Self::BindReset => Some(Self::Bindings),
@@ -654,6 +664,8 @@ impl Page {
                 "Mute: for this ride. Volume and Block are remembered. Blocked: neither of you hears the other; they are not told.",
             ],
             Self::VoiceBlocked => &["Riders you blocked, here or not. Confirm unblocks one."],
+            // Its status line says what to do (spec 7.1.14).
+            Self::EchoTest => &[],
             Self::AudioVoice => &[
                 "Voice volume (Enter plays a test sound). Echo test: your own Echo rider rides beside you and plays your microphone back, delayed.",
             ],
@@ -1847,7 +1859,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::VoiceRider(_)
         | Page::VoiceBlocked
         | Page::VoiceSelect
-        | Page::AudioVoice => Vec::new(),
+        | Page::AudioVoice
+        | Page::EchoTest => Vec::new(),
         // From the world clock (`timemachine::rows`).
         Page::TimeMachine | Page::Calendar(_) | Page::CalendarDates(_) | Page::Season => Vec::new(),
         // From the session weather (`weather::rows`).

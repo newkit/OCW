@@ -26,7 +26,9 @@
 //!   `{"op":"echo","active":bool,"delay_ms":n,"record_gain":f}`,
 //!   `{"op":"subscribers","allowed":[identities]|null}` (who may subscribe
 //!   to the own microphone: LiveKit's track subscription permissions; null
-//!   = everybody; spec §7.1.7 Q9);
+//!   = everybody; spec §7.1.7 Q9), `{"op":"tap","identity":…|null}` (copy
+//!   that participant's received voice for the echo test page, spec
+//!   7.1.14; read with `takeTap()`);
 //! - events (an array): `{"type":"connected","room":…}`, `reconnecting`,
 //!   `reconnected`, `{"type":"disconnected","reason":…}`,
 //!   `{"type":"connect_failed","error":…}`,
@@ -55,6 +57,12 @@ pub trait VoiceShim: Send {
     fn devices(&mut self) -> String;
     /// The levels (JSON).
     fn levels(&self) -> String;
+    /// What the tap of the echo test page's server test received since
+    /// the last call (`ocwVoice.takeTap()`: mono samples and their rate;
+    /// spec 7.1.14). A shim without it: nothing.
+    fn take_tap(&mut self) -> (Vec<f32>, u32) {
+        (Vec::new(), crate::mix::VOICE_RATE)
+    }
 }
 
 /// A command as the shim's JSON; `None` for the cue (played by the app).
@@ -265,6 +273,15 @@ impl<S: VoiceShim> VoiceBackend for WebVoiceBackend<S> {
 
     fn levels(&self) -> Levels {
         decode_levels(&self.shim.levels())
+    }
+
+    fn set_tap(&mut self, identity: Option<String>) {
+        self.shim
+            .command(&json!({"op": "tap", "identity": identity}).to_string());
+    }
+
+    fn take_tap(&mut self) -> (Vec<f32>, u32) {
+        self.shim.take_tap()
     }
 }
 

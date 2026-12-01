@@ -115,6 +115,10 @@ impl Plugin for MenuPlugin {
         if !app.is_plugin_added::<crate::history::HistoryPlugin>() {
             app.add_plugins(crate::history::HistoryPlugin);
         }
+        // The echo test page (spec 7.1.14).
+        if !app.is_plugin_added::<crate::echo_test::EchoTestPlugin>() {
+            app.add_plugins(crate::echo_test::EchoTestPlugin);
+        }
         // The trust dialog and the trusted world keys (spec §4.7).
         if !app.is_plugin_added::<crate::trust::TrustPlugin>() {
             app.add_plugins(crate::trust::TrustPlugin);
@@ -175,6 +179,7 @@ impl Plugin for MenuPlugin {
                                 "hr-sensor",
                                 "riders",
                                 "camera",
+                                "echo-test",
                             ])
                             .default_value("toggle"),
                     )
@@ -241,6 +246,8 @@ impl Plugin for MenuPlugin {
                         Some("hr-sensor") => Action::OpenSub(sub::Page::HeartRateSensor(
                             hr_at.ok_or_else(|| format!("no heart-rate sensor {}", hr_n + 1))?,
                         )),
+                        // The echo test page (spec 7.1.14; Shift+E, scenes).
+                        Some("echo-test") => Action::OpenSub(sub::Page::EchoTest),
                         _ if open => Action::Close,
                         _ => Action::Open,
                     };
@@ -372,6 +379,15 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         // traffic and who decides it.
         let info = crate::traffic::menu_info(world, platform(world));
         ocw_client::menu::traffic::rows(page, s, &info)
+    } else if page == sub::Page::EchoTest {
+        // The echo test page (spec 7.1.14): its mode and the server test.
+        let empty = VoiceMenuInfo::default();
+        let info = world.get_resource::<VoiceMenu>().map_or(&empty, |v| &v.0);
+        let state = world
+            .get_resource::<crate::echo_test::EchoTestState>()
+            .map(|e| e.page.clone())
+            .unwrap_or_default();
+        ocw_client::menu::voice::echo_test_rows(s, info, &state)
     } else if page.is_voice_page() {
         let empty = VoiceMenuInfo::default();
         let info = world.get_resource::<VoiceMenu>().map_or(&empty, |v| &v.0);
@@ -876,10 +892,19 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             )),
             _ => None,
         },
+        scope: false,
     };
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {
         view.title = c.title.clone();
+    }
+    // The echo test page (spec 7.1.14): its live status, the server
+    // test's lines and the meters; wide, so the strips' labels fit.
+    if page == Page::Sub(sub::Page::EchoTest) {
+        view.status = crate::echo_test::status(world);
+        view.text = crate::echo_test::text(world);
+        view.scope = true;
+        view.wide = true;
     }
     view
 }
