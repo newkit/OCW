@@ -1908,7 +1908,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             // room*: one place for the rider's look; the menu closes).
             out.push(Row {
                 label: "Character".into(),
-                value: Some(format!("{} – dressing room", active.character().summary())),
+                value: Some(format!("{} - dressing room", active.character().summary())),
                 left: None,
                 right: None,
                 confirm: Some(Activate::Run(DRESSING_ROOM_LINE.into())),

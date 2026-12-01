@@ -1052,12 +1052,12 @@ mod tests {
         );
     }
 
-    /// The tiles are selectable with every input (4N *Visual editor*):
-    /// the arrows (keyboard and pad) move the focus over the grid – right
-    /// one tile, down a row –, the pointer's hover focuses a tile and its
-    /// click applies it, Confirm applies the focused one.
+    /// The Workshop page's *Character* row opens the dressing room's
+    /// Character tab (4C *Dressing room*, v7.95): the menu closes and runs
+    /// `workshop.dress character`; the tiles are chosen there with every
+    /// input (`ocw_ui::workshop` tests).
     #[test]
-    fn tiles_are_selected_with_keys_pad_and_pointer() {
+    fn the_character_row_opens_the_dressing_room() {
         use crate::menu::model::{Action, Effect, Menu, Page as M};
         use crate::riders::Riders;
         let s = crate::settings::Settings::default();
@@ -1070,33 +1070,10 @@ mod tests {
         act(&mut m, Action::RiderPage);
         assert_eq!(m.page(), Some(M::Sub(Page::Workshop)));
         // Workshop: the rider, Bike, Character, Edit riders.
-        act(&mut m, Action::Click(2));
-        assert_eq!(m.page(), Some(M::Sub(Page::Character)));
-        act(&mut m, Action::Click(2));
-        assert_eq!(m.page(), Some(M::Sub(Page::CharacterHair)));
-        act(&mut m, Action::Click(0));
-        assert_eq!(m.page(), Some(M::Sub(Page::CharacterPick(Attr::HairStyle))));
-        assert_eq!(m.grid_columns(), Some(TILE_COLUMNS));
-        let at = m.focus();
-        act(&mut m, Action::Right);
-        assert_eq!(m.focus(), at + 1);
-        act(&mut m, Action::Down);
-        assert_eq!(m.focus(), at + 1 + TILE_COLUMNS);
         assert_eq!(
-            act(&mut m, Action::Confirm),
-            Effect::Command(format!(
-                "character --hair {}",
-                ch::hair_id((at + 1 + TILE_COLUMNS) as u8)
-            ))
+            act(&mut m, Action::Click(2)),
+            Effect::Command(super::super::pages::DRESSING_ROOM_LINE.into())
         );
-        act(&mut m, Action::Hover(11));
-        assert_eq!(m.focus(), 11);
-        assert_eq!(
-            act(&mut m, Action::Click(16)),
-            Effect::Command("character --hair single-braid".into())
-        );
-        // Back goes to the category page.
-        act(&mut m, Action::Back);
-        assert_eq!(m.page(), Some(M::Sub(Page::CharacterHair)));
+        assert!(!m.is_open());
     }
 }

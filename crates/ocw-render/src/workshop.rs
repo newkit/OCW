@@ -2605,7 +2605,7 @@ fn spawn_tabs(c: &mut ChildSpawnerCommands, t: &DressTabsView) {
         c.spawn(row()).with_children(|r| {
             for (j, slot) in t.slots.iter().enumerate() {
                 let label = if j == t.slot && t.open {
-                    format!("▸ {slot}")
+                    format!("› {slot}")
                 } else {
                     slot.clone()
                 };

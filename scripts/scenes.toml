@@ -9848,7 +9848,7 @@ description = "Dressing room: the Character tab – the whole character editor (
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Ena Brook\"\n[[rider]]\nname = \"Ena Brook\"\nweight_kg = 66.0\nheight_cm = 174.0\nbike = \"road\"\njersey_color = \"#8E24AA\"\nhelmet_color = \"#F2F2EE\"\nkit = \"gradient\"\n"
 at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1=character --body b --hair long --hair-colour #B3482A --skin 2 --glasses 1", "1.2=kit.design --pattern gradient --jersey #8E24AA --second #1E88E5", "2=workshop.dress character eye-colour", "5=workshop right", "5.4=workshop right"]
-shot = 12
+shot = 22
 pick = false
 
 [[scene]]
@@ -9856,7 +9856,7 @@ name = "dressing-room-ride-result"
 description = "The result in the ride: Ada Rider in the newk.it kit (her name on it), pink socks, round sunglasses with a red mirror lens, riding the hills route beside two riders, the side camera close"
 args = ["--route", "hills", "--bots", "2", "--power", "220"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 63.0\nheight_cm = 171.0\nbike = \"road\"\njersey_color = \"#1E88E5\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.5=hud off", "1=character --body b --hair bun --hair-colour #6B4426 --skin 5 --glasses 3 --lens mirror-red", "1.2=kit.design --pattern newkit", "1.4=kit.design --socks #FF2A93", "3=camera.orbit 75 6 3.2"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.5=hud off", "1=character --body b --hair bun --hair-colour #6B4426 --skin 5 --glasses 3 --lens mirror-red", "1.2=kit.design --pattern newkit", "1.4=kit.design --socks #FF2A93", "3=camera.orbit 115 4 1.7"]
 shot = 12
 pick = false
 

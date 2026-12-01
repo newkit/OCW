@@ -2605,7 +2605,10 @@ pub fn swatch_row_view(s: &picker::Swatches) -> ocw_render::workshop::SwatchRowV
     ocw_render::workshop::SwatchRowView {
         label: format!(
             "Colour of the {}: {}",
-            s.field.name().to_lowercase(),
+            match s.field {
+                designer::Field::First => "jersey".to_string(),
+                f => f.name().to_lowercase(),
+            },
             s.name(s.focus.swatch)
         ),
         colours: (0..s.colours.len()).map(|i| s.shown(i)).collect(),
