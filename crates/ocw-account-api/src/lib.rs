@@ -13,6 +13,8 @@
 //! - [`plausibility`]: the checks of spec 6.4 a summary must pass before
 //!   its hearts are credited (power curve, spikes, cadence, constant power,
 //!   heart rate, device trust),
+//! - [`portrait`]: the rider's portrait – the look hash, the worker's
+//!   jobs and uploads, `GET /account/portrait` (spec 9.2.1),
 //! - [`offline`]: the apps' side of Q20 (a) – the garage last synced for
 //!   read-only riding offline and the queue of ride summaries uploaded once
 //!   the backend answers.
@@ -21,6 +23,10 @@
 
 pub mod offline;
 pub mod plausibility;
+// The rider's portrait (spec 9.2.1 P1 – P4).
+pub mod portrait;
+// The rider profile (moved from ocw_client::riders, spec 9.2.1 P2 / P3).
+pub mod profile;
 pub mod rider;
 pub mod rides;
 pub mod workshop;

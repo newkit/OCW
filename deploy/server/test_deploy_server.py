@@ -1700,7 +1700,10 @@ class AccountsTests(Tmp):
         text = ds.caddyfile(d)
         self.assertEqual(text.count("handle_path /id/*"), 1)
         game = text.split("https://play.example.test:443 {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("handle_path /id/* {\n\t\treverse_proxy 127.0.0.1:8480\n\t}", game)
+        # The portrait worker's door /id/internal/* answers 404 from outside
+        # (spec 9.2.1 P4); everything else goes to the service.
+        self.assertIn("handle_path /id/* {\n\t\t@internal path /internal/*\n\t\trespond @internal 404\n"
+                      "\t\treverse_proxy 127.0.0.1:8480\n\t}", game)
         self.assertLess(game.index("handle_path /id/*"), game.index("reverse_proxy 127.0.0.1:8080"))
         # Nothing else of the file changes.
         off = ds.caddyfile(self.deploy(acme_challenge="dns-netcup", public_https_port=44433))

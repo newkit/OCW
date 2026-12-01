@@ -18,7 +18,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Form, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use ocw_auth::Provider;
 use ocw_auth::oidc::ErrorResponse;
 
@@ -78,6 +78,12 @@ pub fn router(svc: Arc<AuthService>) -> Router {
                 .post(crate::account_routes::rename)
                 .options(preflight),
         )
+        // The rider's portrait (spec 9.2.1 P4): its state for the apps, the
+        // public files, the worker's loopback hand-over.
+        .route("/account/portrait", get(portrait_state).options(preflight))
+        .route("/p/{public_id}/{file}", get(portrait_file))
+        .route("/internal/portrait/next", get(portrait_next))
+        .route("/internal/portrait/{job}", put(portrait_upload))
         .route("/workshop", get(workshop_state).options(preflight))
         .route("/workshop/ledger", get(workshop_ledger).options(preflight))
         .route(
@@ -231,7 +237,9 @@ pub(crate) fn html(status: StatusCode, body: String) -> Response {
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+            // `img-src 'self'`: the rider's portrait on the account page,
+            // served by this service on the same origin (spec 9.2.1 P4).
+            "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
         ),
     );
     r
@@ -264,6 +272,11 @@ fn cors(svc: &AuthService, headers: &HeaderMap, mut r: Response) -> Response {
         let h = r.headers_mut();
         h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
         h.insert(header::VARY, HeaderValue::from_static("Origin"));
+        // The rider's revision (spec 9.2.1 P3).
+        h.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("ETag"),
+        );
     }
     r
 }
@@ -277,7 +290,7 @@ async fn preflight(State(svc): Svc, headers: HeaderMap) -> Response {
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("authorization, content-type, idempotency-key"),
+        HeaderValue::from_static("authorization, content-type, idempotency-key, if-match"),
     );
     h.insert(
         header::ACCESS_CONTROL_MAX_AGE,
@@ -1322,18 +1335,60 @@ async fn workshop_garage(State(svc): Svc, headers: HeaderMap, body: Bytes) -> Re
     workshop_action(svc, headers, Endpoint::Garage, body).await
 }
 
+/// The rider with its revision as the `ETag` (spec 9.2.1 P3).
+fn rider_answer(d: &ocw_account_api::rider::RiderDoc) -> Response {
+    let mut r = json_ok(d);
+    if let Ok(v) = HeaderValue::from_str(&ocw_account_api::rider::etag(d.revision)) {
+        r.headers_mut().insert(header::ETAG, v);
+    }
+    r
+}
+
 async fn rider_get(State(svc): Svc, headers: HeaderMap) -> Response {
     let a = owned_auth(&headers);
     let s = svc.clone();
     let r = blocking(move || crate::riders::Riders::new(s).get(a.as_deref())).await;
-    cors(&svc, &headers, api(r))
+    let r = match r {
+        Some(Ok(d)) => rider_answer(&d),
+        other => api(other),
+    };
+    cors(&svc, &headers, r)
 }
 
+/// `PUT /account/rider` with `If-Match` (spec 9.2.1 P3): a stale revision
+/// is answered `412` with the account's rider (`Stale`).
 async fn rider_put(State(svc): Svc, headers: HeaderMap, body: Bytes) -> Response {
     let a = owned_auth(&headers);
+    let if_match = headers
+        .get(header::IF_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(ocw_account_api::rider::parse_if_match);
     let s = svc.clone();
-    let r = blocking(move || crate::riders::Riders::new(s).put(a.as_deref(), &body)).await;
-    cors(&svc, &headers, api(r))
+    let r =
+        blocking(move || crate::riders::Riders::new(s).put(a.as_deref(), if_match, &body)).await;
+    let r = match r {
+        Some(Ok(crate::riders::PutAnswer::Kept(d))) => rider_answer(&d),
+        Some(Ok(crate::riders::PutAnswer::Stale(current))) => {
+            let mut r = no_store(
+                (
+                    StatusCode::PRECONDITION_FAILED,
+                    axum::Json(ocw_account_api::rider::Stale {
+                        error: "stale".into(),
+                        error_description: "another device saved the rider in between".into(),
+                        rider: (*current).clone(),
+                    }),
+                )
+                    .into_response(),
+            );
+            if let Ok(v) = HeaderValue::from_str(&ocw_account_api::rider::etag(current.revision)) {
+                r.headers_mut().insert(header::ETAG, v);
+            }
+            r
+        }
+        Some(Err(e)) => api::<()>(Some(Err(e))),
+        None => api::<()>(None),
+    };
+    cors(&svc, &headers, r)
 }
 
 async fn workshop_repair(State(svc): Svc, headers: HeaderMap, body: Bytes) -> Response {
@@ -1350,6 +1405,124 @@ async fn rides_summary(State(svc): Svc, headers: HeaderMap, body: Bytes) -> Resp
     let s = svc.clone();
     let r = blocking(move || Workshop::new(s).summary(a.as_deref(), &body)).await;
     cors(&svc, &headers, api(r))
+}
+
+/// `GET /account/portrait` (spec 9.2.1 P4): the signed-in rider's
+/// portrait – its public id, the URLs of the sizes (rendered PNGs, or the
+/// drawing while the render waits), the settings.
+async fn portrait_state(State(svc): Svc, headers: HeaderMap) -> Response {
+    let a = owned_auth(&headers);
+    let s = svc.clone();
+    let r = blocking(move || {
+        let c = s.bearer(a.as_deref()).map_err(ApiFail::from)?;
+        s.portraits()
+            .state(&s, &c.sub)
+            .ok_or_else(|| ApiFail::new(500, "server_error", "storage error"))
+    })
+    .await;
+    cors(&svc, &headers, api(r))
+}
+
+/// `GET /p/<public id>/<hash>-<size>.png|svg`: a portrait's file, cached
+/// for a year (a new look is a new name), usable from any origin (the
+/// browser app on GitHub Pages): `Cross-Origin-Resource-Policy:
+/// cross-origin`, CORS `*`, `nosniff`; an unknown or old name is 404.
+async fn portrait_file(
+    State(svc): Svc,
+    Path((public_id, file)): Path<(String, String)>,
+) -> Response {
+    let s = svc.clone();
+    let f = blocking(move || s.portraits().file(&s, &public_id, &file))
+        .await
+        .flatten();
+    let Some(f) = f else {
+        let mut r = (StatusCode::NOT_FOUND, "not found").into_response();
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return r;
+    };
+    let mut r = (StatusCode::OK, f.bytes).into_response();
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(f.content_type),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("cross-origin"),
+    );
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    // Opened on its own (the SVG as a document): nothing runs, nothing loads.
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    );
+    r
+}
+
+/// The worker's hand-over is for the machine itself: from the loopback
+/// address, never through the proxy (which adds `X-Forwarded-For` – Caddy
+/// on the same machine connects from the loopback too), with the worker's
+/// token.
+fn worker_allowed(svc: &AuthService, peer: SocketAddr, headers: &HeaderMap) -> bool {
+    let proxied = [
+        "x-forwarded-for",
+        "forwarded",
+        "x-forwarded-host",
+        "x-real-ip",
+    ]
+    .iter()
+    .any(|h| headers.contains_key(*h));
+    let bearer = auth_header(headers).and_then(|h| h.strip_prefix("Bearer "));
+    peer.ip().is_loopback() && !proxied && svc.portraits().worker_token_ok(bearer)
+}
+
+fn worker_refused() -> Response {
+    no_store((StatusCode::FORBIDDEN, "forbidden").into_response())
+}
+
+/// `GET /internal/portrait/next`: the worker's next job (204: none).
+async fn portrait_next(
+    State(svc): Svc,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if !worker_allowed(&svc, peer, &headers) {
+        return worker_refused();
+    }
+    let s = svc.clone();
+    match blocking(move || s.portraits().next_job(&s)).await.flatten() {
+        Some(job) => json_ok(&job),
+        None => no_store(StatusCode::NO_CONTENT.into_response()),
+    }
+}
+
+/// `PUT /internal/portrait/{job}`: the worker's PNGs (checked: type, size,
+/// dimensions).
+async fn portrait_upload(
+    State(svc): Svc,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(job): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !worker_allowed(&svc, peer, &headers) {
+        return worker_refused();
+    }
+    let s = svc.clone();
+    let r = blocking(move || s.portraits().upload(&s, &job, &body).map(|()| "kept")).await;
+    api(r)
 }
 
 #[cfg(test)]

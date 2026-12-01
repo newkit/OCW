@@ -557,26 +557,40 @@ impl AuthService {
         let name = ocw_core::name::check(name).map_err(|e| name_words(&e.to_string(), lang))?;
         let key = ocw_core::name::key(&name);
         let now = self.now();
-        let doc = match self.rider_store().rider(account) {
-            Ok(Some(d)) => d.named(&name, now),
-            Ok(None) => ocw_account_api::rider::RiderDoc {
-                name: name.clone(),
-                rider: serde_json::json!({ "name": name, "weight_kg": 75.0 }),
-                updated_at: now,
-            },
-            Err(e) => {
-                tracing::warn!(error = %e, "rider storage");
-                return Err(storage_words(lang));
-            }
-        };
-        match self.rider_store().put_rider(account, &key, &doc) {
-            Ok(()) => {}
-            Err(crate::riders::PutFail::NameTaken) => {
-                return Err(taken_words(&name, lang));
-            }
-            Err(crate::riders::PutFail::Io(e)) => {
-                tracing::warn!(error = %e, "rider storage");
-                return Err(storage_words(lang));
+        // Read, rename, save over the revision read (spec 9.2.1 P3): an app
+        // saving in between makes it stale – read again, at most 3 times.
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let (doc, base) = match self.rider_store().rider(account) {
+                Ok(Some(d)) => {
+                    let r = d.revision;
+                    (d.named(&name, now), Some(r))
+                }
+                Ok(None) => (
+                    ocw_account_api::rider::RiderDoc {
+                        name: name.clone(),
+                        rider: serde_json::json!({ "name": name, "weight_kg": 75.0 }),
+                        updated_at: now,
+                        revision: 0,
+                    },
+                    None,
+                ),
+                Err(e) => {
+                    tracing::warn!(error = %e, "rider storage");
+                    return Err(storage_words(lang));
+                }
+            };
+            match self.rider_store().put_rider(account, &key, &doc, base) {
+                Ok(_) => break,
+                Err(crate::riders::PutFail::Stale(_)) if tries < 3 => continue,
+                Err(crate::riders::PutFail::NameTaken) => {
+                    return Err(taken_words(&name, lang));
+                }
+                Err(crate::riders::PutFail::Stale(_)) | Err(crate::riders::PutFail::Io(_)) => {
+                    tracing::warn!("rider storage: not saved");
+                    return Err(storage_words(lang));
+                }
             }
         }
         if let Err(e) = self.store().rename(account, &name) {
@@ -708,6 +722,16 @@ impl AuthService {
             }
             changed.push("lang");
         }
+        if let Some((public, helmet)) = form.portrait {
+            match self.portraits().set_settings(self, account, public, helmet) {
+                Ok(true) => changed.push("portrait"),
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "the picture's settings");
+                    return Err(vec![("form", storage_words(page))]);
+                }
+            }
+        }
         Ok(changed)
     }
 }
@@ -717,6 +741,9 @@ impl AuthService {
 pub struct ProfileForm<'a> {
     pub name: Option<&'a str>,
     pub lang: Option<&'a str>,
+    /// The picture's settings (spec 9.2.1): (*Show my picture* on the
+    /// public pages, the helmet on).
+    pub portrait: Option<(bool, bool)>,
 }
 
 /// A refused rider name in the page's language.

@@ -156,6 +156,25 @@ pub fn garage_summary(
     account: &str,
     now: i64,
 ) -> Option<crate::account_page::GarageSummary> {
+    let g = garage_read(store, account, now)?;
+    let current = g
+        .bikes
+        .iter()
+        .find(|b| b.id == g.active)
+        .or(g.bikes.first())
+        .map(bike_label)
+        .unwrap_or_default();
+    Some(crate::account_page::GarageSummary {
+        bikes: g.bikes.len(),
+        current,
+    })
+}
+
+/// The account's garage, read only (the store's transaction rolled back:
+/// reading never starts a workshop); `None`: never opened, or the store
+/// failed. The account page's summary and the portrait's worn kit (spec
+/// 9.2.1).
+pub fn garage_read(store: &dyn WorkshopStore, account: &str, now: i64) -> Option<Garage> {
     let mut seen = None;
     let _ = store.transact(
         Tx {
@@ -171,18 +190,7 @@ pub fn garage_summary(
             Err(ApiFail::new(409, "read_only", "read only"))
         },
     );
-    let g = seen?;
-    let current = g
-        .bikes
-        .iter()
-        .find(|b| b.id == g.active)
-        .or(g.bikes.first())
-        .map(bike_label)
-        .unwrap_or_default();
-    Some(crate::account_page::GarageSummary {
-        bikes: g.bikes.len(),
-        current,
-    })
+    seen
 }
 
 /// A bike's name as the workshop shows it: its profile's ("Road – aero"),
@@ -358,6 +366,10 @@ impl Workshop {
             .map_err(|e| ApiFail::new(500, "server_error", e.to_string()))?;
         if done.repeated {
             a.message = format!("{} (answered before)", a.message);
+        } else {
+            // A kit item bought, worn or taken off: the portrait follows
+            // (spec 9.2.1 P4; a look unchanged is not rendered again).
+            self.auth.portraits().look_changed(&self.auth, &account);
         }
         Ok(a)
     }

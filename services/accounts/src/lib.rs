@@ -51,6 +51,8 @@ pub mod password;
 pub mod pg;
 pub mod providers;
 pub mod templates;
+// The rider's portrait (spec 9.2.1 P2, P4).
+pub mod portraits;
 // The rider of an account (4O W5b).
 pub mod riders;
 pub mod routes;

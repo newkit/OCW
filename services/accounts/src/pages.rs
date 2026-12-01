@@ -90,7 +90,12 @@ nav.tabs a[aria-current=page]{color:var(--accent);border-bottom-color:var(--acce
 .mine{border-color:var(--accent)}
 .tag{display:inline-block;font-size:.8rem;font-weight:600;color:var(--accent-fg);background:var(--accent);border-radius:999px;padding:0 .55rem;margin-left:.4rem;vertical-align:1px}
 .save{margin-top:1.2rem}
-.lead{font-size:1.1rem;margin:.2rem 0 0}"#;
+.lead{font-size:1.1rem;margin:.2rem 0 0}
+.hello{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:.8rem 0 0}
+.portrait{margin:0;flex:none}
+.portrait img{display:block;width:160px;height:160px;border-radius:16px;background:linear-gradient(180deg,var(--soft),var(--card));border:1px solid var(--line)}
+.portrait figcaption{font-size:.85rem;color:var(--muted);max-width:160px;margin:.3rem 0 0}
+.portrait form{margin:.3rem 0 0}"#;
 
 /// A page with a header above its title (the account pages' bar and tabs).
 pub(crate) fn page_full(lang: &str, title: &str, header: &str, body: &str, wide: bool) -> String {

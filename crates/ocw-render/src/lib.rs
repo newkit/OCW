@@ -53,6 +53,8 @@ pub mod package;
 pub mod photo_preview;
 pub mod photographer;
 pub mod platform;
+// The rider's portrait (spec 9.2.1 P1): head and shoulders, transparent.
+pub mod portrait;
 pub mod quality;
 pub mod ragdoll;
 pub mod region_look;

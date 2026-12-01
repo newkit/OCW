@@ -23,6 +23,19 @@ The rider's way, made-up names only (the fake Google's Ada Rider):
     (waits until the rider is saved) → the account page;
  5. `GET /account/rider` with the app's token has the new jersey colour.
 
+With the portrait worker (spec 9.2.1 P1 – P4; `--portrait`, default
+target/release/ocw-portrait, on Mesa's lavapipe when it is installed):
+
+ 6. the overview's portrait: the drawing at once, then the worker's
+    rendering (light and dark, desktop and phone);
+ 7. after the dressing room's change the overview shows a new rendering
+    (a new file name);
+ 8. two devices at once (spec 9.2.1 P3): two tabs in the dressing room;
+    the first changes the hair and saves, the second changes the hair
+    too – its save is stale, the account's hair is kept and the second
+    tab says so in one line (screenshot), `GET /account/rider` has the
+    first tab's hair.
+
 Screenshots of each step at desktop (1280 x 720) and phone (390 x 844)
 width into OUT/<time>/ with an index.md; exit 0 when every check passed.
 Run it on marge (WebGPU in headless Chromium).
@@ -59,6 +72,8 @@ def main():
     p.add_argument("--dir", default="target/web")
     p.add_argument("--out", default="test-output/account-workshop")
     p.add_argument("--server", default="target/debug/ocw-server")
+    p.add_argument("--portrait", default="target/release/ocw-portrait",
+                   help="the portrait worker (spec 9.2.1 P4); missing: the portrait checks fail")
     p.add_argument("--chromium", default=None)
     p.add_argument("--timeout", type=float, default=120.0)
     a = p.parse_args()
@@ -78,7 +93,8 @@ def main():
     work = tempfile.mkdtemp(prefix="ocw-account-workshop-")
     info = os.path.join(work, "info.json")
     srv_log = open(os.path.join(out, "server.log"), "w")
-    env = dict(os.environ, OCW_AUTH_DEV_MAIL_DIR=os.path.join(work, "mail"))
+    token = "test-portrait-" + os.urandom(16).hex()
+    env = dict(os.environ, OCW_AUTH_DEV_MAIL_DIR=os.path.join(work, "mail"), OCW_PORTRAIT_TOKEN=token)
     os.makedirs(env["OCW_AUTH_DEV_MAIL_DIR"])
     server = subprocess.Popen([a.server, "--auth-dev", "127.0.0.1:0", "--auth-dev-web", page,
                                "--auth-info-file", info, "--bots", "0"],
@@ -89,6 +105,18 @@ def main():
         time.sleep(0.1)
     issuer = json.load(open(info))["issuer"]
     account = issuer + "/account"
+    # The portrait worker on the same machine, as on the deploy server
+    # (software Vulkan when Mesa's lavapipe is there).
+    wenv = dict(env)
+    for icd in ("/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"):
+        if os.path.exists(icd):
+            wenv["VK_ICD_FILENAMES"] = icd
+            break
+    worker_log = open(os.path.join(out, "portrait-worker.log"), "w")
+    worker = None
+    if os.path.exists(a.portrait):
+        worker = subprocess.Popen([a.portrait, "serve", "--accounts", issuer, "--token-env", "OCW_PORTRAIT_TOKEN",
+                                   "--poll-s", "1"], stdout=worker_log, stderr=subprocess.STDOUT, env=wenv)
     profile = tempfile.mkdtemp(prefix="ocw-chromium-")
     log = open(os.path.join(out, "browser.log"), "w")
     proc, cdp = tw.start_browser(chromium, tw.chromium_flags(profile, 1280, 720), log)
@@ -197,6 +225,44 @@ def main():
     def account_page_text():
         return cdp.eval("document.body ? document.body.innerText : ''") or ""
 
+    def portrait_now():
+        """The overview's portrait: (kind, src, loaded)."""
+        raw = cdp.eval("(() => { const i = document.querySelector('figure.portrait img'); if (!i) return '';"
+                       " return JSON.stringify([i.dataset.kind, i.getAttribute('src'),"
+                       " i.complete && i.naturalWidth > 0]); })()") or ""
+        return tuple(json.loads(raw)) if raw else (None, None, False)
+
+    def wait_rendered(before=None, timeout=150):
+        """Reloads the overview until it shows a rendered portrait (another
+        one than `before`), loaded."""
+        end = time.time() + timeout
+        while time.time() < end:
+            kind, src, loaded = portrait_now()
+            if kind == "rendered" and src != before and loaded:
+                return src
+            collect(3.0)
+            cdp.call("Page.reload")
+            wait(lambda: "Signed in as" in account_page_text(), 20)
+            collect(1.0)
+        return None
+
+    def scheme(dark):
+        cdp.call("Emulation.setEmulatedMedia",
+                 {"features": [{"name": "prefers-color-scheme", "value": "dark" if dark else "light"}]})
+
+    def rider_now():
+        req = urllib.request.Request(issuer + "/account/rider", headers={"Authorization": "Bearer " + token_now()})
+        try:
+            return json.loads(urllib.request.urlopen(req, timeout=10).read().decode())
+        except Exception as e:  # noqa: BLE001 – reported
+            return {"error": repr(e)}
+
+    def token_now():
+        return (cdp.eval("sessionStorage.getItem('ocw.account.access') || ''") or "").split(" ", 1)[-1]
+
+    def console_has(text):
+        return any(e["method"] == "Runtime.consoleAPICalled" and text in tw.console_text(e) for e in cdp.events)
+
     ok = False
     try:
         targets = cdp.call("Target.getTargets", session=False)["targetInfos"]
@@ -221,7 +287,19 @@ def main():
               workshop == f"{page}?auth={issuer}&open=workshop&return={ret}", workshop)
         check("the Dressing room button: open=mirror", mirror == f"{page}?auth={issuer}&open=mirror&return={ret}", mirror)
         check("the summary: the hearts", "Hearts" in text, None)
-        shot("02-account", "Account page signed in: the rider, the hearts, Workshop and Dressing room", reload=True)
+        kind, src, _ = portrait_now()
+        check("the overview has the portrait at once (the drawing until the worker renders it)",
+              kind in ("drawing", "rendered") and (src or "").startswith(issuer + "/p/"), (kind, src))
+        shot("02-account", "Account page signed in: the portrait, the rider, the hearts, Workshop and Dressing room",
+             reload=True)
+        # 6. The worker's rendering on the overview, light and dark.
+        first = wait_rendered()
+        check("the worker rendered the portrait; the overview shows it", bool(first), portrait_now())
+        shot("02b-portrait-light", "Overview with the rendered portrait (light)")
+        scheme(True)
+        collect(1.0)
+        shot("02c-portrait-dark", "Overview with the rendered portrait (dark)")
+        scheme(False)
         # 2. Workshop: no world, the sign-in at the backend, Continue as …
         cdp.call("Page.navigate", {"url": workshop})
         at = wait(lambda: (href().startswith(issuer + "/authorize") or href().startswith(issuer + "/login")) and href(),
@@ -269,6 +347,11 @@ def main():
         wait(lambda: href().startswith(account) and "Signed in as" in account_page_text(), 30)
         check("Back to my account after the change: the account page", href().startswith(account) and bool(saw), href())
         shot("08-account-after", "Account page after the dressing room", reload=True)
+        # 7. The new look rendered: a new file on the overview.
+        after = wait_rendered(before=first)
+        check("after the dressing room the overview shows a new rendering (a new name)",
+              bool(after) and after != first, (first, after))
+        shot("09-portrait-after-change", f"Overview: the portrait rendered again after the jersey change to {JERSEY}")
         # 5. The change is the account's.
         req = urllib.request.Request(issuer + "/account/rider", headers={"Authorization": "Bearer " + token})
         try:
@@ -279,6 +362,42 @@ def main():
         check("GET /account/rider has the new jersey colour", JERSEY.lower() in body.lower()
               or str(tuple(int(JERSEY[i:i + 2], 16) for i in (1, 3, 5))).replace(" ", "") in body.replace(" ", ""),
               body[:300])
+        # 8. Two devices at once (P3): two tabs in the dressing room.
+        cdp.call("Page.navigate", {"url": mirror})
+        check("tab 1: the dressing room", phase("open", a.timeout), deep())
+        first_tab = cdp.session
+        first_target = cdp.call("Target.getTargets", session=False)["targetInfos"]
+        first_target = next(t["targetId"] for t in first_target if t["type"] == "page")
+        second_target = cdp.call("Target.createTarget", {"url": mirror}, session=False)["targetId"]
+        second_tab = cdp.call("Target.attachToTarget", {"targetId": second_target, "flatten": True},
+                              session=False)["sessionId"]
+        cdp.session = second_tab
+        for m in ("Runtime.enable", "Log.enable", "Page.enable"):
+            cdp.call(m)
+        metrics(DESKTOP)
+        cdp.call("Target.activateTarget", {"targetId": second_target}, session=False)
+        check("tab 2: the dressing room, signed in", phase("open", a.timeout), deep())
+        collect(3.0)
+        # Tab 1 changes the hair and saves.
+        cdp.session = first_tab
+        cdp.call("Target.activateTarget", {"targetId": first_target}, session=False)
+        cdp.eval("window.ocw.console('character --hair afro')")
+        saved = wait(lambda: rider_now().get("rider", {}).get("hair_style") == "afro", 30, 0.5)
+        check("tab 1's hair saved to the account", saved, rider_now().get("revision"))
+        # Tab 2 changes the hair too, from the revision it read before.
+        cdp.session = second_tab
+        cdp.call("Target.activateTarget", {"targetId": second_target}, session=False)
+        cdp.eval("window.ocw.console('character --hair pixie')")
+        note = "change from another device kept; this one dropped"
+        told = wait(lambda: console_has(note), 40, 0.5)
+        check("tab 2's save was stale: the account's hair kept, tab 2 says so in one line", told, None)
+        collect(2.0)
+        shot("10-conflict", "Two devices at once: the second tab's hair change met the first tab's – "
+             "the account's kept, said in one line", phone_too=False, settle=2.0)
+        r = rider_now()
+        check("the account keeps tab 1's hair", r.get("rider", {}).get("hair_style") == "afro",
+              (r.get("revision"), r.get("rider", {}).get("hair_style")))
+        cdp.session = first_tab
         ok = all(c["ok"] for c in checks)
     except Exception as e:  # noqa: BLE001 – reported
         check("no exception", False, repr(e))
@@ -289,11 +408,13 @@ def main():
         except Exception:  # noqa: BLE001
             proc.kill()
         server.kill()
+        if worker:
+            worker.kill()
         httpd.shutdown()
     log.write("\n".join(lines) + "\n" + json.dumps(checks, indent=2) + "\n")
     log.close()
     with open(os.path.join(out, "index.md"), "w") as f:
-        f.write("# Account page → Workshop / Dressing room (spec 9.2.1 P5 / P6)\n\n"
+        f.write("# Account page → Workshop / Dressing room, the portrait, two devices (spec 9.2.1 P1 – P6)\n\n"
                 "Headless Chromium (WebGPU) against `ocw-server --auth-dev` (fake Google, made-up rider "
                 "Ada Rider) and the locally built web app; " + ("all checks passed" if ok else "SOME CHECKS FAILED")
                 + ". Log: `browser.log`.\n\n")
