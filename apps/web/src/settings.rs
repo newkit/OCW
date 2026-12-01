@@ -283,4 +283,65 @@ mod tests {
         assert_eq!((c.bots, c.power_w), (7, 200.0));
         assert_eq!(query_keys("?a=1&b&&c=x=y"), ["a", "b", "c"]);
     }
+
+    /// Every setting survives a reload of the page (spec 11.4.3 T8): set
+    /// to a value other than its default, saved to the page's store (here
+    /// the in-memory `localStorage`), read again by a new page – the
+    /// value is back, saved; a setting the browser has applies through its
+    /// line at the start, one it has not is kept without applying; the
+    /// ones read at the start reach the session's config.
+    #[test]
+    fn every_setting_survives_a_reload_of_the_page() {
+        use ocw_client::settings::{Apply, Kind, SETTINGS, Source, applies};
+        let mem = MemoryStore::default();
+        let (mut ws, _) = WebSettings::load(Some(Box::new(mem.clone())));
+        let mut wanted = Vec::new();
+        for d in SETTINGS {
+            let default = d.default_value();
+            let v = match d.kind {
+                Kind::Text if d.key == ocw_client::public::SETTING => "off".to_string(),
+                Kind::Text => "Ada Headset".to_string(),
+                _ => {
+                    let up = d.step(&default, 1);
+                    if up == default {
+                        d.step(&default, -1)
+                    } else {
+                        up
+                    }
+                    .to_string()
+                }
+            };
+            let v = ws.settings.set(d.key, &v).expect("a valid value");
+            assert_ne!(v, default, "{}", d.key);
+            wanted.push((d, v));
+        }
+        SettingsStore::save(&mut ws).unwrap();
+        let (again, warnings) = WebSettings::load(Some(Box::new(mem.clone())));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let lines = again.startup_commands(Platform::Browser);
+        for (d, v) in &wanted {
+            assert_eq!(
+                again.settings.get_with_source(d.key).unwrap(),
+                (v.clone(), Source::File),
+                "{} after the reload",
+                d.key
+            );
+            if let Apply::Command(_) = d.apply {
+                let line = d.apply_command(v).unwrap();
+                assert_eq!(
+                    lines.contains(&line),
+                    applies(d.key, Platform::Browser),
+                    "{}: {line}",
+                    d.key
+                );
+            }
+        }
+        let mut c = SessionConfig::default();
+        apply_to_config(&again, &mut c, &[]);
+        let value = |k: &str| wanted.iter().find(|(d, _)| d.key == k).unwrap().1.clone();
+        assert_eq!(Value::Int(i64::from(c.bots)), value("ride.bots"));
+        assert_eq!(Value::Int(c.power_w as i64), value("trainer.virtual_power"));
+        assert_eq!(Value::Bool(c.record), value("ride.record"));
+        assert_eq!(Value::Bool(c.autodrive), value("controls.autodrive"));
+    }
 }

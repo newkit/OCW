@@ -447,6 +447,25 @@ fn execute(world: &mut World, words: &[String]) -> Result<String, String> {
     handler(world, &matches)
 }
 
+/// Whether `line` would run: a registered command, its arguments valid
+/// for its definition – without running it (the tests that check a
+/// setting's apply line reaches its consumer, spec 11.4.3 T8). The error
+/// is the one the console would print.
+pub fn check_line(world: &World, line: &str) -> Result<(), String> {
+    let words = split_line(line);
+    let name = words.first().ok_or("an empty line")?;
+    let command = world
+        .get_resource::<ConsoleCommands>()
+        .and_then(|c| c.0.get(name))
+        .ok_or_else(|| format!("unknown command '{name}' – type 'help'"))?;
+    command
+        .command
+        .clone()
+        .try_get_matches_from(&words)
+        .map(|_| ())
+        .map_err(|e| e.render().to_string().trim_end().to_owned())
+}
+
 fn toggle_console(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<ConsoleState>) {
     if keys.just_pressed(KeyCode::Backquote) || keys.just_pressed(KeyCode::F12) {
         state.open = !state.open;
@@ -1548,5 +1567,18 @@ mod tests {
         let out = run(&mut app, "rider.gps");
         assert_eq!(out[1], "47.13996° N  9.52151° E  455 m");
         assert_eq!(out[2], "47.139961, 9.521512");
+    }
+
+    /// `check_line` says whether a line would run without running it
+    /// (spec 11.4.3 T8).
+    #[test]
+    fn check_line_checks_without_running() {
+        let app = app();
+        assert_eq!(check_line(app.world(), "hud.units imperial"), Ok(()));
+        assert_eq!(*app.world().resource::<Units>(), Units::Metric, "not run");
+        assert!(check_line(app.world(), "hud.units furlongs").is_err());
+        let e = check_line(app.world(), "no.such.command 1").unwrap_err();
+        assert!(e.starts_with("unknown command"), "{e}");
+        assert!(check_line(app.world(), "").is_err());
     }
 }
