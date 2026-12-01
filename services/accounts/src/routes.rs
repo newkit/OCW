@@ -59,11 +59,24 @@ pub fn router(svc: Arc<AuthService>) -> Router {
             "/account/providers/{provider}",
             delete(unlink).options(preflight),
         )
-        .route("/account/export", get(export).options(preflight))
-        .route("/account", delete(delete_account).options(preflight))
+        .route(
+            "/account/export",
+            get(export)
+                .post(crate::account_routes::export_download)
+                .options(preflight),
+        )
+        .route(
+            "/account",
+            get(crate::account_routes::account_page)
+                .delete(delete_account)
+                .options(preflight),
+        )
         .route(
             "/account/rider",
-            get(rider_get).put(rider_put).options(preflight),
+            get(rider_get)
+                .put(rider_put)
+                .post(crate::account_routes::rename)
+                .options(preflight),
         )
         .route("/workshop", get(workshop_state).options(preflight))
         .route("/workshop/ledger", get(workshop_ledger).options(preflight))
@@ -77,6 +90,8 @@ pub fn router(svc: Arc<AuthService>) -> Router {
         .route("/rides/credit", post(rides_credit))
         .route("/rides/summary", post(rides_summary).options(preflight))
         .route("/health", get(|| async { "ok" }))
+        // The account page and web sessions (spec 9.2 H6).
+        .merge(crate::account_routes::routes())
         .with_state(svc)
 }
 
@@ -128,7 +143,7 @@ pub fn spawn_mailer(svc: Arc<AuthService>) {
     });
 }
 
-fn client_ip(svc: &AuthService, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
+pub(crate) fn client_ip(svc: &AuthService, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
     let trusted = svc.config().rate_limit.trusted_proxy.as_deref();
     if trusted.is_some_and(|p| p.parse::<IpAddr>().ok() == Some(peer.ip()))
         && let Some(ip) = headers
@@ -166,7 +181,7 @@ fn has_duplicates(pairs: &Pairs) -> bool {
     keys.windows(2).any(|w| w[0] == w[1])
 }
 
-fn no_store(mut r: Response) -> Response {
+pub(crate) fn no_store(mut r: Response) -> Response {
     let h = r.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
@@ -192,7 +207,7 @@ fn json_error((status, body): OAuthError) -> Response {
     r
 }
 
-fn html(status: StatusCode, body: String) -> Response {
+pub(crate) fn html(status: StatusCode, body: String) -> Response {
     let mut r = (status, body).into_response();
     let h = r.headers_mut();
     h.insert(
@@ -222,7 +237,7 @@ fn html(status: StatusCode, body: String) -> Response {
     r
 }
 
-fn redirect(url: &str) -> Response {
+pub(crate) fn redirect(url: &str) -> Response {
     match HeaderValue::from_str(url) {
         Ok(v) => {
             let mut r = StatusCode::FOUND.into_response();
@@ -287,7 +302,9 @@ async fn jwks(State(svc): Svc) -> Response {
     r
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     tokio::task::spawn_blocking(f).await.ok()
 }
 
@@ -310,30 +327,77 @@ async fn authorize(
         );
     }
     let s = svc.clone();
+    let session = cookie(&headers, svc.session_cookie_name());
+    // The browser's web session (9.2 H6): its rider name for "Continue as …".
+    let signed_in = |s: Arc<AuthService>| async move {
+        blocking(move || {
+            s.web_session(session.as_deref())
+                .map(|(_, a)| a.display_name)
+        })
+        .await
+        .flatten()
+    };
     match blocking(move || s.authorize(&q)).await {
         Some(Authorize::Choose {
             client,
             links,
             form,
+            req,
+            fresh,
         }) => {
             let csrf = form_csrf(&svc, &headers);
+            let name = if fresh {
+                None
+            } else {
+                signed_in(svc.clone()).await
+            };
+            let cont = name.map(|name| pages::ContinueAs {
+                base: svc.issuer().to_owned(),
+                req,
+                csrf: csrf.clone(),
+                name,
+            });
             let f = form.map(|req| email_form(&svc, req, &csrf));
             with_csrf(
                 &svc,
                 &csrf,
                 html(
                     StatusCode::OK,
-                    pages::choose(&client, &links, &svc.unavailable_providers(), f.as_ref()),
+                    pages::choose(
+                        &client,
+                        &links,
+                        &svc.unavailable_providers(),
+                        f.as_ref(),
+                        cont.as_ref(),
+                    ),
                 ),
             )
         }
-        Some(Authorize::Password { client, form }) => {
+        Some(Authorize::Password {
+            client,
+            form,
+            fresh,
+        }) => {
             let csrf = form_csrf(&svc, &headers);
+            let name = if fresh {
+                None
+            } else {
+                signed_in(svc.clone()).await
+            };
+            let cont = name.map(|name| pages::ContinueAs {
+                base: svc.issuer().to_owned(),
+                req: form.clone(),
+                csrf: csrf.clone(),
+                name,
+            });
             let f = email_form(&svc, form, &csrf);
             with_csrf(
                 &svc,
                 &csrf,
-                html(StatusCode::OK, pages::password_sign_in(&client, &f)),
+                html(
+                    StatusCode::OK,
+                    pages::password_sign_in(&client, &f, cont.as_ref()),
+                ),
             )
         }
         Some(Authorize::Redirect(url)) => redirect(&url),
@@ -420,7 +484,7 @@ fn csrf_cookie_name(svc: &AuthService) -> &'static str {
     }
 }
 
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -431,7 +495,7 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.to_owned())
 }
 
-fn origin_of(url: &str) -> &str {
+pub(crate) fn origin_of(url: &str) -> &str {
     let after = url.find("://").map_or(0, |i| i + 3);
     match url[after..].find('/') {
         Some(i) => &url[..after + i],
@@ -468,6 +532,11 @@ async fn device_page(
         );
     };
     let csrf = crate::random_token();
+    // The device's sign-in for *No account? Create one* (9.2 H6).
+    let dreq = svc
+        .email_accounts()
+        .then(|| svc.device_form(&normal))
+        .flatten();
     let mut r = html(
         StatusCode::OK,
         pages::device_confirm(
@@ -476,7 +545,7 @@ async fn device_page(
             &normal,
             &csrf,
             &svc.providers(),
-            svc.email_accounts(),
+            dreq.as_deref(),
             None,
         ),
     );
@@ -576,7 +645,12 @@ fn same_origin(svc: &AuthService, headers: &HeaderMap) -> bool {
 
 /// The form's token must be the cookie's (`SameSite=Strict`) and the
 /// request [`same_origin`].
-fn csrf_ok(svc: &AuthService, headers: &HeaderMap, cookie_name: &str, field: Option<&str>) -> bool {
+pub(crate) fn csrf_ok(
+    svc: &AuthService,
+    headers: &HeaderMap,
+    cookie_name: &str,
+    field: Option<&str>,
+) -> bool {
     if !same_origin(svc, headers) {
         tracing::info!("a form from another site (Origin / Sec-Fetch-Site): refused");
         return false;
@@ -607,7 +681,7 @@ fn link_form_ok(svc: &AuthService, headers: &HeaderMap, token: &str, field: Opti
 
 // ---- e-mail accounts (spec 9.2 H5) --------------------------------------
 
-fn form_cookie_name(svc: &AuthService) -> &'static str {
+pub(crate) fn form_cookie_name(svc: &AuthService) -> &'static str {
     if svc.issuer().starts_with("https://") {
         "__Host-ocw_form_csrf"
     } else {
@@ -617,7 +691,7 @@ fn form_cookie_name(svc: &AuthService) -> &'static str {
 
 /// The e-mail forms' CSRF token: the browser's cookie when it has one
 /// (several tabs), else a new one.
-fn form_csrf(svc: &AuthService, headers: &HeaderMap) -> String {
+pub(crate) fn form_csrf(svc: &AuthService, headers: &HeaderMap) -> String {
     cookie(headers, form_cookie_name(svc))
         .filter(|c| {
             (32..=64).contains(&c.len())
@@ -627,7 +701,7 @@ fn form_csrf(svc: &AuthService, headers: &HeaderMap) -> String {
         .unwrap_or_else(crate::random_token)
 }
 
-fn with_csrf(svc: &AuthService, csrf: &str, mut r: Response) -> Response {
+pub(crate) fn with_csrf(svc: &AuthService, csrf: &str, mut r: Response) -> Response {
     let secure = if svc.issuer().starts_with("https://") {
         "; Secure"
     } else {
@@ -653,7 +727,7 @@ fn email_form(svc: &AuthService, req: String, csrf: &str) -> pages::EmailForm {
     }
 }
 
-fn lang(headers: &HeaderMap) -> Lang {
+pub(crate) fn lang(headers: &HeaderMap) -> Lang {
     Lang::from_accept(
         headers
             .get(header::ACCEPT_LANGUAGE)
@@ -661,14 +735,14 @@ fn lang(headers: &HeaderMap) -> Lang {
     )
 }
 
-fn field(form: &Pairs, k: &str) -> String {
+pub(crate) fn field(form: &Pairs, k: &str) -> String {
     form.iter()
         .find(|(n, _)| n == k)
         .map(|(_, v)| v.clone())
         .unwrap_or_default()
 }
 
-fn expired_form() -> Response {
+pub(crate) fn expired_form() -> Response {
     html(
         StatusCode::FORBIDDEN,
         pages::message(
@@ -678,7 +752,7 @@ fn expired_form() -> Response {
     )
 }
 
-fn slow_down() -> Response {
+pub(crate) fn slow_down() -> Response {
     html(
         StatusCode::TOO_MANY_REQUESTS,
         pages::message(
@@ -688,7 +762,7 @@ fn slow_down() -> Response {
     )
 }
 
-fn internal() -> Response {
+pub(crate) fn internal() -> Response {
     html(
         StatusCode::INTERNAL_SERVER_ERROR,
         pages::message("Something went wrong", "Internal error. Try again later."),
@@ -696,7 +770,7 @@ fn internal() -> Response {
 }
 
 /// The end of a sign-in: back to the app, or the device's page.
-fn callback_response(c: Callback) -> Response {
+pub(crate) fn callback_response(c: Callback) -> Response {
     match c {
         Callback::Redirect(url) => {
             let mut r = redirect(&url);
@@ -718,7 +792,7 @@ async fn login_page(State(svc): Svc, headers: HeaderMap, Query(q): Query<Pairs>)
             with_csrf(
                 &svc,
                 &csrf,
-                html(StatusCode::OK, pages::password_sign_in(&client, &f)),
+                html(StatusCode::OK, pages::password_sign_in(&client, &f, None)),
             )
         }
         _ => html(
@@ -771,7 +845,7 @@ async fn login(
                 &csrf,
                 html(
                     StatusCode::UNAUTHORIZED,
-                    pages::password_sign_in(&client, &ef),
+                    pages::password_sign_in(&client, &ef, None),
                 ),
             )
         }
@@ -814,6 +888,7 @@ async fn device_password(
         Some(SignIn::Failed) => {
             let client = svc.device_lookup(&code).unwrap_or_default();
             let normal = AuthService::normalize_user_code(&code).unwrap_or_default();
+            let dreq = svc.device_form(&normal).unwrap_or_default();
             html(
                 StatusCode::UNAUTHORIZED,
                 pages::device_confirm(
@@ -822,7 +897,7 @@ async fn device_password(
                     &normal,
                     fv("csrf").unwrap_or_default(),
                     &svc.providers(),
-                    true,
+                    Some(&dreq),
                     Some(crate::email::SIGN_IN_FAILED),
                 ),
             )
@@ -967,20 +1042,24 @@ async fn confirm(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -
     let s = svc.clone();
     match blocking(move || s.confirm(&token)).await {
         Some(Confirmed::Done(c)) => callback_response(c),
-        Some(Confirmed::Ready { name }) => html(
-            StatusCode::OK,
-            pages::message(
-                "Your account is ready",
-                &format!(
-                    "Welcome, {name}! Sign in with your e-mail address and password in the app or the browser app."
-                ),
-            ),
-        ),
+        Some(Confirmed::Ready { name, account }) => {
+            crate::account_routes::signed_up(svc, headers, account, None, Some(name)).await
+        }
+        Some(Confirmed::Website { account, auth_time }) => {
+            crate::account_routes::signed_up(svc, headers, account, Some(auth_time), None).await
+        }
         Some(Confirmed::Linked) => html(
             StatusCode::OK,
             pages::message(
                 "Address confirmed",
                 "You can now sign in with this e-mail address and your password too.",
+            ),
+        ),
+        Some(Confirmed::Changed) => html(
+            StatusCode::OK,
+            pages::message(
+                "Address changed",
+                "Your account now signs in with this e-mail address and your password. We told the old address.",
             ),
         ),
         Some(Confirmed::Invalid) => link_expired(),

@@ -21,10 +21,11 @@ by `deploy-server.sh home-imprint`; user, 2026-11-30).
 What the page is (9.2 *The home page*): what OCW is, pictures from the
 published art, the worlds, how to ride (browser, desktop downloads, VR),
 the code, the releases, the build diary, the public server's riders from
-/stats.json (same origin; the page works without it), "Create an account"
-as a link to the accounts service's sign-up page (ISSUER/signup, on the game
-domain: same origin) when the machine has `accounts = "on"`, otherwise as
-coming soon (`--accounts-url`; home-sync passes it). No cookies, no
+/stats.json (same origin; the page works without it), "Log in" and
+"Create an account" as links to the accounts service's Log in page
+(ISSUER/account) and its choice of e-mail or Google (ISSUER/create; on the
+game domain: same origin; spec 9.2 H6) when the machine has
+`accounts = "on"`, otherwise "Create an account" as coming soon (`--accounts-url`; home-sync passes it). No cookies, no
 tracking, nothing from another site: every file is this site's own, so the
 policy is `default-src 'self'` (no inline script or style either).
 
@@ -310,12 +311,18 @@ def img(pic: dict, lazy: bool = True) -> str:
 
 
 def account_html(accounts_url: str | None) -> str:
-    """The hero's account button: the sign-up page of the accounts service
-    (its issuer URL + /signup) when it is on, otherwise coming soon."""
+    """The hero's account buttons when the accounts service is on (spec 9.2
+    H6, the user's decision of 2026-12-01: "Login -> new formular: enter
+    email and password. button there: no account? create. new dialog: use
+    email, use google"): *Log in* → ISSUER/account (the Log in page when
+    signed out, else the account page) and *Create an account* → ISSUER/create
+    (the choice: e-mail or Google); otherwise coming soon."""
     if not accounts_url:
         return ("<span class=\"btn soon\" title=\"Accounts open soon\">Create an account "
                 "<small>(coming soon)</small></span>")
-    return "<a class=\"btn\" href=\"%s/signup\">Create an account</a>" % esc(accounts_url.rstrip("/"))
+    base = esc(accounts_url.rstrip("/"))
+    return ("<a class=\"btn\" href=\"%s/account\">Log in</a>"
+            "<a class=\"btn\" href=\"%s/create\">Create an account</a>" % (base, base))
 
 
 def index_html(media: dict, version: str | None, files_url: str, art_url: str,
@@ -334,7 +341,7 @@ def index_html(media: dict, version: str | None, files_url: str, art_url: str,
          "<div class=\"btns\"><a class=\"btn main\" href=\"%s\">Ride now in your browser</a>"
          "<a class=\"btn\" href=\"#ride\">Download</a>%s</div>\n%s</div>\n"
          % (WEB_APP, account_html(accounts_url),
-            "<p class=\"small\">Sign in from the app (Settings → Account) or with Google there.</p>\n"
+            "<p class=\"small\">One account for the website and every app: your rider, bikes and hearts go with you.</p>\n"
             if accounts_url else "")]
     if hero:
         b.append("<div class=\"shot\">%s</div>\n" % img(hero, lazy=False))
@@ -635,7 +642,7 @@ def main(argv=None) -> int:
     ap.add_argument("--media-cache", help="default ~/.cache/ocw/home-media")
     ap.add_argument("--legal", help="a home.toml to fill the legal pages here (preview)")
     ap.add_argument("--accounts-url", help="the accounts service's issuer (https://GAME_DOMAIN[:PORT]/id) when it "
-                    "is on: links Create an account to its sign-up page (default: coming soon)")
+                    "is on: links Log in and Create an account to it (default: coming soon)")
     a = ap.parse_args(argv)
     out = Path(a.out)
     sums = build(out, a.version or release_version(), a.files_url, a.art_url,

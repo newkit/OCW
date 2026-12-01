@@ -162,6 +162,65 @@ pub fn confirm_link(lang: Lang, to: &str, name: &str, link: &str) -> NewMail {
     }
 }
 
+/// Confirm the new address of an account (the account page's *Change
+/// e-mail address*, 9.2 H6; the link: 24 hours, once).
+pub fn confirm_change(lang: Lang, to: &str, name: &str, link: &str) -> NewMail {
+    match lang {
+        Lang::En => mail(
+            to,
+            "Confirm the new address of your Open Cycling World account".into(),
+            &[
+                format!(
+                    "Hello {name}, please confirm this address: once you do, you sign in to your Open Cycling World account with it instead of the old one:"
+                ),
+                "The link works once, for 24 hours. Your password stays the same.".into(),
+                "If you did not ask for this, ignore this mail: nothing changes.".into(),
+            ],
+            Some(("Confirm my address", link)),
+        ),
+        Lang::De => mail(
+            to,
+            "Bestätige die neue Adresse deines Open-Cycling-World-Kontos".into(),
+            &[
+                format!(
+                    "Hallo {name}, bitte bestätige diese Adresse: Danach meldest du dich damit statt mit der alten bei deinem Open-Cycling-World-Konto an:"
+                ),
+                "Der Link funktioniert einmal, 24 Stunden lang. Dein Passwort bleibt gleich."
+                    .into(),
+                "Wenn du das nicht angefordert hast, ignoriere diese Mail: Es ändert sich nichts."
+                    .into(),
+            ],
+            Some(("Adresse bestätigen", link)),
+        ),
+    }
+}
+
+/// To the old address after an address change (9.2 H6): where the account
+/// went (the new address masked).
+pub fn address_changed(lang: Lang, old: &str, new: &str) -> NewMail {
+    let new = crate::mail::mask(new);
+    match lang {
+        Lang::En => mail(
+            old,
+            "Your Open Cycling World sign-in changed".into(),
+            &[
+                format!("Your Open Cycling World account now signs in with the address {new} instead of this one."),
+                "If this was you, nothing to do. If not, write to the contact address in the imprint at once.".into(),
+            ],
+            None,
+        ),
+        Lang::De => mail(
+            old,
+            "Die Anmeldung deines Open-Cycling-World-Kontos hat sich geändert".into(),
+            &[
+                format!("Dein Open-Cycling-World-Konto meldet sich jetzt mit der Adresse {new} statt mit dieser an."),
+                "Wenn du das warst, ist nichts zu tun. Wenn nicht, schreibe sofort an die Kontaktadresse im Impressum.".into(),
+            ],
+            None,
+        ),
+    }
+}
+
 /// A sign-up with an address that already has an account: the page says
 /// the same as for a new address, the mail tells the owner.
 pub fn already_registered(lang: Lang, to: &str, reset_link: &str) -> NewMail {
@@ -319,6 +378,7 @@ mod tests {
                 confirm_link(lang, to, "Ada Rider", LINK),
                 already_registered(lang, to, LINK),
                 reset(lang, to, LINK),
+                confirm_change(lang, to, "Ada Rider", LINK),
             ];
             for m in &with_link {
                 assert!(m.text.contains(LINK), "{}", m.text);
@@ -331,6 +391,7 @@ mod tests {
                 changed(lang, to, Change::Linked(Provider::Google)),
                 changed(lang, to, Change::Unlinked(Provider::Password)),
                 deleted(lang, to),
+                address_changed(lang, to, "bea.climber@example.org"),
             ] {
                 assert!(!m.text.contains("http://"));
                 assert_eq!(m.to, to);
@@ -356,6 +417,9 @@ mod tests {
                 .text
                 .contains("eine Stunde")
         );
+        // The old address sees the new one only masked.
+        let m = address_changed(Lang::De, "ada.rider@example.org", "bea.climber@example.org");
+        assert!(m.text.contains("b***@e***.org") && !m.text.contains("bea.climber"));
         // A rider name with markup stays text.
         let m = confirm(Lang::En, "a@example.org", "<b>Ada</b>", LINK);
         assert!(m.html.contains("&lt;b&gt;Ada"));

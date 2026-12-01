@@ -1547,6 +1547,14 @@ id = "ocw-web"
 name = "Open Cycling World in the browser"
 redirect_uris = [{", ".join(_toml_str(u) for u in web_uris)}]
 origins = [{", ".join(_toml_str(o) for o in web_origins)}]
+
+# The account page on the website (spec 9.2 H6): the service's own first-party
+# client; its sign-in becomes a web session (cookie __Host-ocw_session), never
+# tokens. Its one redirect URI is the issuer's /account/callback; no CORS.
+[[clients]]
+id = "ocw-account-web"
+name = "your Open Cycling World account"
+redirect_uris = [{_toml_str(accounts_issuer(d) + "/account/callback")}]
 """
 
 
@@ -2600,8 +2608,8 @@ def _home_build():
 
 def build_home(d: Deploy, out: Path, version: str | None = None) -> list:
     """The home page for this machine into `out` (its files and art domains
-    in the links; Create an account to the accounts service's sign-up page
-    when it is on); returns the site check's problems."""
+    in the links; Log in and Create an account to the accounts service's
+    pages when it is on); returns the site check's problems."""
     hb = _home_build()
     hb.build(out, version or hb.release_version(),
              d.https_url(d.files_domain) if d.files_domain else hb.FILES_URL,

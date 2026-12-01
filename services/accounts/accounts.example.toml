@@ -33,6 +33,8 @@ device_interval_s = 5
 # login_s = 600              # a sign-in at Google / Strava must come back within 10 minutes (default 600)
 # link_ticket_s = 300        # a ticket linking a second provider lives 5 minutes (default 300)
 # recent_auth_s = 900        # deleting the account wants a sign-in at most 15 minutes old (default 900)
+# web_idle_s = 86400         # the account page's web session ends after a day unused (default 86400)
+# web_max_s = 1209600        # ... and 14 days after its sign-in at the latest (default 1209600)
 
 [keys]
 # The Ed25519 signing keys (created on first start, mode 0600), rotated

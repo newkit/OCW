@@ -25,9 +25,14 @@ pub fn escape(s: &str) -> String {
 }
 
 fn page(title: &str, body: &str) -> String {
+    page_in("en", title, body, false)
+}
+
+/// A page in `lang` (`en`, `de`); `wide` for the account page's sections.
+pub(crate) fn page_in(lang: &str, title: &str, body: &str, wide: bool) -> String {
     format!(
         r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{t} – Open Cycling World</title>
 <style>
@@ -53,13 +58,28 @@ a {{ color: var(--accent); }}
 .off {{ color: GrayText; border-style: dashed; cursor: default; }}
 .error {{ color: #d0021b; }}
 p.error {{ margin: .3rem 0 0; font-size: .95rem; }}
+main.wide {{ max-width: 40rem; width: 100%; box-sizing: border-box; }}
+section {{ border-top: 1px solid GrayText; margin: 1.6rem 0 0; padding: .4rem 0 0; }}
+h2 {{ font-size: 1.15rem; margin: .8rem 0 .4rem; }}
+ul.rows {{ list-style: none; padding: 0; margin: .4rem 0; }}
+ul.rows li {{ display: flex; justify-content: space-between; align-items: center; gap: .8rem; flex-wrap: wrap; padding: .5rem 0; border-bottom: 1px dashed GrayText; }}
+ul.rows li form {{ margin: 0; }}
+button.small {{ display: inline-block; width: auto; margin: 0; padding: .35rem .8rem; font-size: .95rem; }}
+button.danger, a.danger {{ border-color: #d0021b; color: #d0021b; }}
+.notice {{ border: 1px solid var(--accent); border-radius: .5rem; padding: .6rem .8rem; }}
+.top {{ display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }}
+.top form {{ margin: 0; }}
+select {{ font: inherit; padding: .5rem; border-radius: .5rem; border: 1px solid GrayText; background: Field; color: FieldText; }}
+details summary {{ cursor: pointer; color: var(--accent); margin: .6rem 0; }}
+:focus-visible {{ outline: 3px solid var(--accent); outline-offset: 2px; }}
 </style></head>
-<body><main>
+<body><main{wide}>
 <h1>{t}</h1>
 {body}
 </main></body></html>
 "#,
-        t = escape(title)
+        t = escape(title),
+        wide = if wide { r#" class="wide""# } else { "" },
     )
 }
 
@@ -98,6 +118,11 @@ pub struct EmailForm {
     pub error: Option<String>,
 }
 
+/// The e-mail form of the Log in page (9.2 H6, the user's decision of
+/// 2026-12-01: "Login -> new formular: enter email and password. button
+/// there: no account? create"): address, password, *Log in*, *Forgot your
+/// password?* and the button *No account? Create one* (the sign-in's own
+/// `req`, so an app's or device's sign-in goes on after the detour).
 fn email_form(f: &EmailForm) -> String {
     let err = f
         .error
@@ -112,49 +137,98 @@ fn email_form(f: &EmailForm) -> String {
 <input id="email" type="email" name="email" autocomplete="username" required maxlength="254" value="{email}">
 <label for="password">Password</label>
 <input id="password" type="password" name="password" autocomplete="current-password" required maxlength="512">
-<button class="primary" type="submit">Sign in</button>
+<button class="primary" type="submit">Log in</button>
 </form>
-<p class="links"><a href="{reset}">Forgot your password?</a> <a href="{signup}">Create an account</a></p>"#,
+<p class="links"><a href="{reset}">Forgot your password?</a></p>
+<a class="button" href="{create}">No account? Create one</a>"#,
         action = escape(&format!("{}/login", f.base)),
         req = escape(&f.req),
         guards = guards(&f.csrf, &f.stamp),
         email = escape(&f.email),
         reset = escape(&format!("{}/reset", f.base)),
-        signup = escape(&format!(
-            "{}/signup?{}",
-            f.base,
-            ocw_auth::client::form(&[("req", &f.req)])
-        )),
+        create = escape(&create_url(&f.base, Some(&f.req))),
+    )
+}
+
+/// The *Create an account* choice page's URL (with the sign-in's `req`).
+pub fn create_url(base: &str, req: Option<&str>) -> String {
+    match req.filter(|r| !r.is_empty()) {
+        Some(r) => format!("{base}/create?{}", ocw_auth::client::form(&[("req", r)])),
+        None => format!("{base}/create"),
+    }
+}
+
+/// "Continue as …" (9.2 H6): the browser is signed in on the website, so
+/// the app's sign-in needs one button – a form (CSRF token, `req`) that
+/// posts to `/authorize/continue`.
+#[derive(Debug, Clone, Default)]
+pub struct ContinueAs {
+    pub base: String,
+    pub req: String,
+    pub csrf: String,
+    /// The account's rider name.
+    pub name: String,
+}
+
+fn continue_as(c: Option<&ContinueAs>) -> String {
+    let Some(c) = c else {
+        return String::new();
+    };
+    format!(
+        r#"<form method="post" action="{action}">
+<input type="hidden" name="req" value="{req}">
+<input type="hidden" name="csrf" value="{csrf}">
+<button class="primary" type="submit">Continue as {name}</button>
+</form>
+<p class="note">Not you? Log in with another account below.</p>
+<div class="or">or</div>"#,
+        action = escape(&format!("{}/authorize/continue", c.base)),
+        req = escape(&c.req),
+        csrf = escape(&c.csrf),
+        name = escape(&c.name),
     )
 }
 
 /// `/authorize?provider=password`: only the e-mail sign-in.
-pub fn password_sign_in(client: &str, form: &EmailForm) -> String {
+pub fn password_sign_in(client: &str, form: &EmailForm, cont: Option<&ContinueAs>) -> String {
     page(
-        "Sign in",
+        "Log in",
         &format!(
-            "<p>Sign in to <b>{}</b> with your e-mail address.</p>{}",
+            "<p>Log in to <b>{}</b> with your e-mail address.</p>{}{}",
             escape(client),
+            continue_as(cont),
             email_form(form)
         ),
     )
 }
 
-/// Which provider to sign in with (`/authorize` without `provider`); the
-/// configured providers that cannot be used yet (`unavailable`: their app
-/// is not registered) are named, without a link; with e-mail accounts on,
-/// the e-mail form below them.
+/// The **Log in** page (`/authorize` without `provider` – the website's and
+/// every app's sign-in; 9.2 H6, the user's decision of 2026-12-01): with
+/// e-mail accounts on, the e-mail form first (*Log in*, *Forgot your
+/// password?*, *No account? Create one*), then smaller *Sign in with
+/// Google* for accounts made with Google; the configured providers that
+/// cannot be used yet (`unavailable`) are named without a link. Without
+/// e-mail accounts, the providers alone.
 pub fn choose(
     client: &str,
     links: &[(Provider, String)],
     unavailable: &[Provider],
     form: Option<&EmailForm>,
+    cont: Option<&ContinueAs>,
 ) -> String {
-    let mut body = format!("<p>Sign in to <b>{}</b> with:</p>", escape(client));
+    let mut body = format!("<p>Log in to <b>{}</b>.</p>", escape(client));
+    body.push_str(&continue_as(cont));
+    let primary = form.is_none() && cont.is_none();
+    if let Some(f) = form {
+        body.push_str(&email_form(f));
+        if !links.is_empty() || !unavailable.is_empty() {
+            body.push_str(r#"<div class="or">or, if you made your account with it</div>"#);
+        }
+    }
     for (i, (p, url)) in links.iter().enumerate() {
         body.push_str(&format!(
-            r#"<a class="button{}" href="{}">{}</a>"#,
-            if i == 0 { " primary" } else { "" },
+            r#"<a class="button{}" href="{}">Sign in with {}</a>"#,
+            if i == 0 && primary { " primary" } else { "" },
             escape(url),
             escape(p.name())
         ));
@@ -165,12 +239,7 @@ pub fn choose(
             escape(p.name())
         ));
     }
-    if let Some(f) = form {
-        if !links.is_empty() || !unavailable.is_empty() {
-            body.push_str(r#"<div class="or">or with your e-mail address</div>"#);
-        }
-        body.push_str(&email_form(f));
-    } else if links.is_empty() {
+    if form.is_none() && links.is_empty() {
         body.push_str(
             r#"<p class="note">No sign-in is available yet. You can ride without an account.</p>"#,
         );
@@ -178,7 +247,37 @@ pub fn choose(
     body.push_str(
         r#"<p class="note">Open Cycling World keeps only your rider name, how you sign in (the provider's account id, your e-mail address) and the game's data. You can ride without an account too.</p>"#,
     );
-    page("Sign in", &body)
+    page("Log in", &body)
+}
+
+/// **Create an account** (`/create`, the user's decision of 2026-12-01:
+/// "no account? create. new dialog: use email, use google"): *Use e-mail*
+/// (the sign-up form, `/signup`) or *Use Google* (Google's sign-in, which
+/// makes the account the first time), both keeping the sign-in's `req`.
+pub fn create_choice(base: &str, req: Option<&str>, google: bool, back: Option<&str>) -> String {
+    let q = req
+        .filter(|r| !r.is_empty())
+        .map(|r| format!("?{}", ocw_auth::client::form(&[("req", r)])))
+        .unwrap_or_default();
+    let mut body = String::from("<p>How do you want to sign in to your new account?</p>");
+    body.push_str(&format!(
+        r#"<a class="button primary" href="{}">Use e-mail</a>"#,
+        escape(&format!("{base}/signup{q}"))
+    ));
+    if google {
+        body.push_str(&format!(
+            r#"<a class="button" href="{}">Use Google</a>
+<p class="note">With Google, your account is made the first time you sign in; we keep your Google account's id, its e-mail address and the rider name you choose.</p>"#,
+            escape(&format!("{base}/create/google{q}"))
+        ));
+    }
+    if let Some(b) = back {
+        body.push_str(&format!(
+            r#"<p class="links"><a href="{}">I have an account</a></p>"#,
+            escape(b)
+        ));
+    }
+    page("Create an account", &body)
 }
 
 /// The sign-up form (`/signup`, 9.2 H5): address, password, rider name,
@@ -356,48 +455,59 @@ pub fn device_enter(base: &str, error: Option<&str>) -> String {
     )
 }
 
-/// The confirmation: which device, which code, then the provider – and
-/// with `email` (9.2 H5) the e-mail sign-in, `error` its last failure.
+/// The confirmation: which device, which code, then the Log in page's
+/// parts (9.2 H6): with `email` (e-mail accounts on; the device sign-in's
+/// `req` for *No account? Create one*) the e-mail form first, *Forgot your
+/// password?*, *No account? Create one*, then the providers smaller;
+/// `error` the e-mail form's last failure. *Cancel* denies the device.
 pub fn device_confirm(
     base: &str,
     client: &str,
     user_code: &str,
     csrf: &str,
     providers: &[Provider],
-    email: bool,
+    email: Option<&str>,
     error: Option<&str>,
 ) -> String {
     let mut buttons = String::new();
     for (i, p) in providers.iter().enumerate() {
         buttons.push_str(&format!(
             r#"<button{} type="submit" name="action" value="{}">Sign in with {}</button>"#,
-            if i == 0 { r#" class="primary""# } else { "" },
+            if i == 0 && email.is_none() {
+                r#" class="primary""#
+            } else {
+                ""
+            },
             p.id(),
             escape(p.name())
         ));
     }
-    let email_form = if email {
+    let email_form = if let Some(req) = email {
         let err = error
             .map(|e| format!(r#"<p class="error" role="alert">{}</p>"#, escape(e)))
             .unwrap_or_default();
         format!(
-            r#"<div class="or">or with your e-mail address</div>{err}
-<form method="post" action="{action}">
+            r#"{err}<form method="post" action="{action}">
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="user_code" value="{code}">
 <label for="email">E-mail address</label>
 <input id="email" type="email" name="email" autocomplete="username" required maxlength="254">
 <label for="password">Password</label>
 <input id="password" type="password" name="password" autocomplete="current-password" required maxlength="512">
-<button{primary} type="submit">Sign in</button>
-</form>"#,
+<button class="primary" type="submit">Log in</button>
+</form>
+<p class="links"><a href="{reset}">Forgot your password?</a></p>
+<a class="button" href="{create}">No account? Create one</a>
+{or}"#,
             action = escape(&format!("{base}/device/password")),
             csrf = escape(csrf),
             code = escape(user_code),
-            primary = if providers.is_empty() {
-                r#" class="primary""#
-            } else {
+            reset = escape(&format!("{base}/reset")),
+            create = escape(&create_url(base, Some(req))),
+            or = if providers.is_empty() {
                 ""
+            } else {
+                r#"<div class="or">or, if you made your account with it</div>"#
             },
         )
     } else {
@@ -409,12 +519,12 @@ pub fn device_confirm(
             r#"<p><b>{client}</b> asks to sign in to your Open Cycling World account.</p>
 <div class="code">{code}</div>
 <p class="note">Only continue if you started this on a device in front of you and it shows this code.</p>
-<form method="post" action="{action}">
+{email_form}<form method="post" action="{action}">
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="user_code" value="{code}">
 {buttons}
 <button type="submit" name="action" value="deny">Cancel</button>
-</form>{email_form}"#,
+</form>"#,
             client = escape(client),
             code = escape(user_code),
             csrf = escape(csrf),
@@ -439,7 +549,7 @@ mod tests {
             "BCDF-GHJK",
             "c\"srf",
             &[Provider::Google],
-            false,
+            None,
             None,
         );
         assert!(!p.contains("<script>x"), "{p}");
@@ -449,6 +559,7 @@ mod tests {
                 "OCW",
                 &[(Provider::Strava, "/authorize?a=1&provider=strava".into())],
                 &[],
+                None,
                 None
             )
             .contains("a=1&amp;provider=strava")
@@ -472,7 +583,7 @@ mod tests {
             "BCDF-GHJK",
             "t",
             &[Provider::Google],
-            false,
+            None,
             None,
         );
         assert!(p.contains(r#"action="https://ocw.example.org:44433/id/device/confirm""#));
@@ -482,7 +593,13 @@ mod tests {
     /// A provider on placeholders is named as not available, without a link.
     #[test]
     fn unavailable_providers_have_no_link() {
-        let p = choose("OCW", &[], &[Provider::Google, Provider::Strava], None);
+        let p = choose(
+            "OCW",
+            &[],
+            &[Provider::Google, Provider::Strava],
+            None,
+            None,
+        );
         assert!(
             p.contains("Google – not available yet") && p.contains("Strava – not available yet")
         );
@@ -495,6 +612,7 @@ mod tests {
                 "https://x.example/id/authorize?provider=strava".into(),
             )],
             &[Provider::Google],
+            None,
             None,
         );
         assert_eq!(p.matches("href=").count(), 1);
@@ -517,16 +635,16 @@ mod tests {
     #[test]
     fn email_forms() {
         let f = form();
-        let p = choose("OCW", &[], &[Provider::Google], Some(&f));
+        let p = choose("OCW", &[], &[Provider::Google], Some(&f), None);
         assert!(
             p.contains(r#"action="https://ocw.example.org:44433/id/login""#),
             "{p}"
         );
         assert!(!p.contains("No sign-in is available"));
-        assert!(p.contains("or with your e-mail address"));
+        assert!(p.contains("No account? Create one") && p.contains("/create?req="));
         for page in [
             p,
-            password_sign_in("OCW", &f),
+            password_sign_in("OCW", &f, None),
             signup(&SignupPage {
                 base: f.base.clone(),
                 req: Some("r\"q".into()),
@@ -563,11 +681,20 @@ mod tests {
         assert!(c.contains(r#"action="https://ocw.example.org:44433/id/confirm""#));
         assert!(signup_sent("<x@example.org>").contains("&lt;x@example.org&gt;"));
         // The device page's e-mail form.
-        let d = device_confirm(&f.base, "Kiosk", "BCDF-GHJK", "t", &[], true, Some("<no>"));
+        let d = device_confirm(
+            &f.base,
+            "Kiosk",
+            "BCDF-GHJK",
+            "t",
+            &[],
+            Some("dreq"),
+            Some("<no>"),
+        );
+        assert!(d.contains("/create?req=dreq") && d.contains("No account? Create one"));
         assert!(d.contains(r#"action="https://ocw.example.org:44433/id/device/password""#));
         assert!(d.contains("&lt;no&gt;"));
         assert!(
-            !device_confirm(&f.base, "Kiosk", "BCDF-GHJK", "t", &[], false, None)
+            !device_confirm(&f.base, "Kiosk", "BCDF-GHJK", "t", &[], None, None)
                 .contains("device/password")
         );
     }

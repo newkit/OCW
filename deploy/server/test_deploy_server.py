@@ -1768,7 +1768,12 @@ class AccountsTests(Tmp):
         # (also as index.html), its WebXR page, the game domain's /ride/
         # (Q8) – with CORS for their origins only.
         clients = {c["id"]: c for c in cfg["clients"]}
-        self.assertEqual(sorted(clients), ["ocw-desktop", "ocw-kiosk", "ocw-web"])
+        self.assertEqual(sorted(clients), ["ocw-account-web", "ocw-desktop", "ocw-kiosk", "ocw-web"])
+        # The account page's own client (9.2 H6): only the issuer's callback.
+        page = clients["ocw-account-web"]
+        self.assertEqual(page["redirect_uris"], ["https://play.example.test:44433/id/account/callback"])
+        self.assertNotIn("origins", page)
+        self.assertNotIn("device", page)
         self.assertEqual(clients["ocw-desktop"]["loopback_path"], "/callback")
         self.assertNotIn("redirect_uris", clients["ocw-desktop"])
         self.assertIs(clients["ocw-kiosk"]["device"], True)

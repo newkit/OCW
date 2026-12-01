@@ -38,6 +38,10 @@ pub const DEFAULT_AUDIENCE: &str = "ocw";
 pub const CLIENT_DESKTOP: &str = "ocw-desktop";
 pub const CLIENT_WEB: &str = "ocw-web";
 pub const CLIENT_KIOSK: &str = "ocw-kiosk";
+/// The accounts service's own account page (spec 9.2 H6): a first-party
+/// client whose only redirect URI is the issuer's `/account/callback`; it
+/// never gets tokens, its sign-in becomes a web session.
+pub const CLIENT_ACCOUNT_WEB: &str = "ocw-account-web";
 
 /// Base64url without padding (JWS, PKCE).
 pub(crate) fn b64(bytes: &[u8]) -> String {

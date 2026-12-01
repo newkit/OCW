@@ -234,8 +234,12 @@ class BuildTests(Tmp):
         out, _ = self.build(accounts_url="https://play.example.test:44433/id")
         self.assertEqual(hb.check(out), [])
         page = (out / "index.html").read_text()
-        self.assertIn('<a class="btn" href="https://play.example.test:44433/id/signup">Create an account</a>', page)
-        self.assertIn("Sign in from the app (Settings → Account) or with Google there.", page)
+        # 9.2 H6 (2026-12-01): Log in → the account page (the Log in page when
+        # signed out), Create an account → the choice (e-mail or Google).
+        self.assertIn('<a class="btn" href="https://play.example.test:44433/id/account">Log in</a>', page)
+        self.assertIn('<a class="btn" href="https://play.example.test:44433/id/create">Create an account</a>', page)
+        self.assertIn("One account for the website and every app", page)
+        self.assertNotIn("Google there", page, "the line names no provider")
         self.assertNotIn("coming soon", page)
         # Nothing from another site: the link is on the game domain, and the
         # page still loads only its own files.
@@ -531,14 +535,15 @@ class SyncTests(Tmp):
         self.assertEqual(self.quiet(ds.cmd_home_sync, self.d, a), 0, self.out)
         page = (home / "index.html").read_text()
         self.assertIn("coming soon", page)
-        self.assertNotIn("/signup", page)
+        self.assertNotIn("/id/create", page)
         self.d.accounts = "on"
         for f in home.rglob("*"):  # rsync's quick check: see test_sync_fill_resync
             st = f.lstat()
             os.utime(f, (st.st_atime - 3600, st.st_mtime - 3600), follow_symlinks=False)
         self.assertEqual(self.quiet(ds.cmd_home_sync, self.d, a), 0, self.out)
         page = (home / "index.html").read_text()
-        self.assertIn('href="%s/signup"' % ds.accounts_issuer(self.d), page)
+        self.assertIn('href="%s/create"' % ds.accounts_issuer(self.d), page)
+        self.assertIn('href="%s/account"' % ds.accounts_issuer(self.d), page)
         self.assertTrue(ds.accounts_issuer(self.d).startswith("https://play.example.test"))
         self.assertNotIn("coming soon", page)
 
