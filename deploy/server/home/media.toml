@@ -35,10 +35,10 @@ alt = "A rider on a lane between the vineyards above Vaduz, the town and the Rhi
 use = "world:liechtenstein"
 
 [[picture]]
-name = "andorra-tunnel.jpg"
-source = "2026-11-28/182203-scenes-fix-after4-andorra-tunnel-arcalis-video.jpg"
-sha256 = "139af4ab9e84a6315e9671559734ce6308138385570443791abc2bedfe2dd6e9"
-alt = "A rider in a yellow jersey riding through a lit road tunnel in Andorra towards its bright exit"
+name = "andorra-grau-roig.jpg"
+source = "2026-12-01/141512-scenes-2026-12-01-home-andorra-r2-home-andorra-grau-roig-wide.jpg"
+sha256 = "55bd88864b4dbd55dbfc8724c4bca2585e9e32aec7e34f80be6ece06d74b8d26"
+alt = "Five riders on the Port d'Envalira road below Grau Roig in Andorra, pine-dotted slopes falling to the valley and the snowy Pyrenees ridges behind under a clear sky"
 use = "world:andorra"
 
 [[picture]]
