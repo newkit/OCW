@@ -741,7 +741,15 @@ def main():
                                  (["Settings", "Trainer, heart rate", "Heart-rate sensor"], "Heart-rate sensor",
                                   "menu-trainer-hr")):
             went = []
+            # The top page may show its last page (a phone turned pages it):
+            # back to its first.
+            for _ in range(4):
+                if not any(t.strip().startswith("Previous (") for t in menu().get("items") or []):
+                    break
+                pg.wait_for_timeout(300)
+                tap_item("Previous (")
             for p in path:
+                pg.wait_for_timeout(400)
                 r, m = tap_item(p)
                 if not r:
                     break
