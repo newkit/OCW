@@ -51,6 +51,8 @@ pub fn routes() -> Router<Arc<AuthService>> {
         .route("/account/email", post(change_email))
         .route("/account/language", post(language))
         .route("/account/profile", get(profile_page).post(save_profile))
+        // The portrait's *Render again* (spec 9.2.1 P4 / P5).
+        .route("/account/portrait/again", post(render_again))
         .route("/account/security", get(security_page))
         .route("/account/data", get(data_page))
         .route("/health/downloads", get(downloads_health))
@@ -215,8 +217,21 @@ fn guard(
 /// The 9.2.1 parts of the page (P5): the garage read-only and the
 /// buttons into the browser app (config `ride_app`; back to this page).
 fn extras(svc: &AuthService, account: &str) -> Extras {
+    // The portrait (P4): the rendered PNG of the current look, or its
+    // drawing while the worker renders it (on our origin: `img-src 'self'`).
+    let portrait = svc.portraits().state(svc, account).map(|p| {
+        let drawing = p.kind == ocw_account_api::portrait::PortraitKind::Drawing;
+        account_page::PortraitView {
+            src: p.url_512,
+            drawing,
+            rendering: p.rendering,
+            render_again: svc.portraits().worker(),
+            public: p.public,
+            helmet: p.helmet,
+        }
+    });
     Extras {
-        portrait: None,
+        portrait,
         ride_links: svc
             .config()
             .ride_app
@@ -373,6 +388,14 @@ async fn save_profile(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pair
         let fields = crate::web::ProfileForm {
             name: get_field(form, "name"),
             lang: get_field(form, "lang"),
+            // The picture's settings (9.2.1 Q3, Q6): ticked or not, when
+            // the form had them.
+            portrait: get_field(form, "portrait").map(|_| {
+                (
+                    get_field(form, "portrait_public").is_some(),
+                    get_field(form, "portrait_helmet").is_some(),
+                )
+            }),
         };
         match svc.web_save_profile(&s.account, &a.display_name, fields, lang(h)) {
             Ok(changed) => see_other(&saved_url(svc, &changed)),
@@ -384,6 +407,16 @@ async fn save_profile(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pair
                 render(svc, h, Tab::Profile, &s, a, None, errors, typed)
             }
         }
+    })
+    .await
+}
+
+/// `POST /account/portrait/again`: *Render again* – the portrait rendered
+/// anew soon (at most once a minute), back to the overview.
+async fn render_again(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -> Response {
+    act(svc, headers, form, |svc, _, _, s, _| {
+        svc.portraits().render_again(svc, &s.account);
+        see_other(&account_url(svc, Some("portrait")))
     })
     .await
 }
@@ -540,6 +573,7 @@ pub(crate) async fn rename(
         let fields = crate::web::ProfileForm {
             name: Some(&name),
             lang: None,
+            portrait: None,
         };
         match svc.web_save_profile(&s.account, &a.display_name, fields, lang(h)) {
             Ok(changed) => see_other(&saved_url(svc, &changed)),

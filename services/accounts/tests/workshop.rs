@@ -89,6 +89,7 @@ fn env(pg: Option<&str>) -> Env {
             AuthService::with_clock(cfg, Arc::new(move || c.load(Ordering::SeqCst)))
                 .unwrap()
                 .with_hearts_trust(trust)
+                .with_portrait_worker(WORKER)
         })
         .await
         .unwrap();
@@ -744,6 +745,361 @@ fn damage_and_repairs(e: &Env) {
     e.assert_books(&t);
 }
 
+/// The portrait worker's token in the tests (spec 9.2.1 P4).
+const WORKER: &str = "test-portrait-worker-token-0123456789abcdef";
+
+impl Env {
+    /// A `PUT` with an optional `If-Match`: (status, body, `ETag`).
+    fn put_if(
+        &self,
+        path: &str,
+        token: &str,
+        body: &str,
+        if_match: Option<&str>,
+    ) -> (u16, String, Option<String>) {
+        let mut req = agent()
+            .put(&self.url(path))
+            .header("content-type", "application/json")
+            .header("authorization", &format!("Bearer {token}"));
+        if let Some(m) = if_match {
+            req = req.header("if-match", m);
+        }
+        let mut r = req.send(body).unwrap();
+        let etag = r
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        (
+            r.status().as_u16(),
+            r.body_mut().read_to_string().unwrap(),
+            etag,
+        )
+    }
+
+    /// A `GET` with headers: (status, headers, body bytes).
+    fn fetch(&self, url: &str, headers: &[(&str, &str)]) -> (u16, ureq::http::HeaderMap, Vec<u8>) {
+        let mut req = agent().get(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let mut r = req.call().unwrap();
+        let h = r.headers().clone();
+        (r.status().as_u16(), h, r.body_mut().read_to_vec().unwrap())
+    }
+
+    /// The worker's `GET /internal/portrait/next` (204: none).
+    fn next_job(&self) -> Option<ocw_account_api::portrait::PortraitJob> {
+        let (s, _, b) = self.fetch(
+            &self.url("/internal/portrait/next"),
+            &[("authorization", &format!("Bearer {WORKER}"))],
+        );
+        match s {
+            204 => None,
+            200 => Some(serde_json::from_slice(&b).unwrap()),
+            s => panic!("{s} {}", String::from_utf8_lossy(&b)),
+        }
+    }
+
+    fn portrait(&self, token: &str) -> ocw_account_api::portrait::PortraitState {
+        let (s, b) = self.get("/account/portrait", Some(token));
+        assert_eq!(s, 200, "{b}");
+        serde_json::from_str(&b).unwrap()
+    }
+
+    fn advance(&self, secs: i64) {
+        self.clock.fetch_add(secs, Ordering::SeqCst);
+    }
+}
+
+/// A PNG's signature and `IHDR` of `size` (what the service checks; the
+/// rest is the worker's real image).
+fn fake_png(size: u32, fill: u8) -> Vec<u8> {
+    let mut p = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+    p.extend_from_slice(b"IHDR");
+    p.extend_from_slice(&size.to_be_bytes());
+    p.extend_from_slice(&size.to_be_bytes());
+    p.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    p.extend(std::iter::repeat_n(fill, 64));
+    p
+}
+
+fn upload_of(hash: &str, sizes: [u32; 3]) -> String {
+    use base64::Engine;
+    let b = base64::engine::general_purpose::STANDARD;
+    serde_json::to_string(&ocw_account_api::portrait::PortraitUpload {
+        hash: hash.into(),
+        png_512: b.encode(fake_png(sizes[0], 1)),
+        png_128: b.encode(fake_png(sizes[1], 2)),
+        png_64: b.encode(fake_png(sizes[2], 3)),
+        render_ms: 1234,
+    })
+    .unwrap()
+}
+
+/// Rider revisions over HTTP (spec 9.2.1 P3): the `ETag` grows with every
+/// save; a stale `If-Match` is refused (412 `stale`) with the account's
+/// rider; a `PUT` without one keeps working (older apps: last write wins);
+/// two devices saving at once over the same revision – one is kept, the
+/// other told; the name rules still apply.
+fn rider_revisions_and_two_devices(e: &Env) {
+    let sub = Env::new_subject();
+    let phone = e.sign_in_as(&sub, "Kim Revision");
+    let laptop = e.sign_in_as(&sub, "Kim Revision");
+    let name = format!("Kim R{}", SUBJECT.load(Ordering::SeqCst));
+    let doc = |hair: &str, jersey: &str| {
+        serde_json::json!({
+            "name": name,
+            "rider": {"name": name, "weight_kg": 64.0, "hair_style": hair, "jersey_color": jersey},
+        })
+        .to_string()
+    };
+    // The first rider (no If-Match): revision 1.
+    let (s, b, tag) = e.put_if("/account/rider", &phone, &doc("bob", "#C62828"), None);
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(tag.as_deref(), Some("\"r1\""));
+    let r: ocw_account_api::rider::RiderDoc = serde_json::from_str(&b).unwrap();
+    assert_eq!(r.revision, 1);
+    // Both devices read it.
+    let (s, h, _) = e.fetch(
+        &e.url("/account/rider"),
+        &[("authorization", &format!("Bearer {laptop}"))],
+    );
+    assert_eq!(s, 200);
+    assert_eq!(h.get("etag").unwrap(), "\"r1\"");
+    // The phone saves over r1: kept, r2.
+    let (s, b, tag) = e.put_if(
+        "/account/rider",
+        &phone,
+        &doc("bun", "#C62828"),
+        Some("\"r1\""),
+    );
+    assert_eq!((s, tag.as_deref()), (200, Some("\"r2\"")), "{b}");
+    // The laptop's change over r1 is stale: 412 with the account's rider.
+    let (s, b, tag) = e.put_if(
+        "/account/rider",
+        &laptop,
+        &doc("bob", "#1565C0"),
+        Some("\"r1\""),
+    );
+    assert_eq!(s, 412, "{b}");
+    assert_eq!(tag.as_deref(), Some("\"r2\""));
+    let st: ocw_account_api::rider::Stale = serde_json::from_str(&b).unwrap();
+    assert_eq!(st.error, "stale");
+    assert_eq!(st.rider.revision, 2);
+    assert_eq!(st.rider.rider["hair_style"], "bun");
+    // The laptop merges (its jersey, the phone's hair) and saves over r2.
+    let (s, b, tag) = e.put_if(
+        "/account/rider",
+        &laptop,
+        &doc("bun", "#1565C0"),
+        Some("\"r2\""),
+    );
+    assert_eq!((s, tag.as_deref()), (200, Some("\"r3\"")), "{b}");
+    // An older app without If-Match: last write wins, the revision grows.
+    let (s, b, tag) = e.put_if("/account/rider", &phone, &doc("bun", "#1565C0"), None);
+    assert_eq!((s, tag.as_deref()), (200, Some("\"r4\"")), "{b}");
+    // The name rules still apply over the right revision.
+    let bad =
+        serde_json::json!({"name": "x", "rider": {"name": "x", "weight_kg": 64.0}}).to_string();
+    let (s, _, _) = e.put_if("/account/rider", &phone, &bad, Some("\"r4\""));
+    assert_eq!(s, 400);
+    // Two devices at the very same moment over r4: one kept, one stale.
+    let results: Vec<u16> = std::thread::scope(|sc| {
+        let hs: Vec<_> = [(&phone, "afro"), (&laptop, "pixie")]
+            .into_iter()
+            .map(|(t, hair)| {
+                let body = doc(hair, "#1565C0");
+                sc.spawn(move || e.put_if("/account/rider", t, &body, Some("\"r4\"")).0)
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut sorted = results.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, [200, 412], "{results:?}");
+    let (_, b) = e.get("/account/rider", Some(&phone));
+    let now: ocw_account_api::rider::RiderDoc = serde_json::from_str(&b).unwrap();
+    assert_eq!(now.revision, 5);
+    // The browser app may send If-Match (CORS preflight).
+    let r = agent().options(&e.url("/account/rider")).call().unwrap();
+    let allow = r
+        .headers()
+        .get("access-control-allow-headers")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(allow.contains("if-match"), "{allow}");
+}
+
+/// The portrait over HTTP (spec 9.2.1 P2, P4): the drawing at once (SVG,
+/// small, no script), the render queued with the debounce and handed to
+/// the worker only on the loopback with its token (never through the
+/// proxy), the PNGs checked (type, size) and served immutable with CORP,
+/// CORS `*` and nosniff; a new look is a new name (the old one 404), one
+/// render a minute per account; the export holds the PNGs; deleted with
+/// the account.
+fn portraits_over_http(e: &Env) {
+    let t = e.sign_in("Lou Portrait");
+    let name = format!("Lou P{}", SUBJECT.load(Ordering::SeqCst));
+    let doc = |hair: &str| {
+        serde_json::json!({
+            "name": name,
+            "rider": {"name": name, "weight_kg": 70.0, "hair_style": hair, "jersey_color": "#2E7D32"},
+        })
+        .to_string()
+    };
+    let (s, b, _) = e.put_if("/account/rider", &t, &doc("bun"), None);
+    assert_eq!(s, 200, "{b}");
+    let p = e.portrait(&t);
+    assert_eq!(p.kind, ocw_account_api::portrait::PortraitKind::Drawing);
+    assert!(p.rendering && !p.public && !p.helmet, "{p:?}");
+    assert!(
+        p.url_64.ends_with(&format!("{}-64.svg", p.hash)),
+        "{}",
+        p.url_64
+    );
+    assert!(p.url_512.starts_with(&e.url("/p/")));
+    assert!(!p.public_id.is_empty() && !p.url_512.contains(&e.account_of(&t)));
+    // The drawing: the current look's, with the file headers.
+    let (s, h, svg) = e.fetch(&p.url_64, &[]);
+    assert_eq!(s, 200);
+    assert_eq!(h.get("content-type").unwrap(), "image/svg+xml");
+    assert_eq!(
+        h.get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(
+        h.get("cross-origin-resource-policy").unwrap(),
+        "cross-origin"
+    );
+    assert_eq!(h.get("access-control-allow-origin").unwrap(), "*");
+    assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff");
+    let svg = String::from_utf8(svg).unwrap();
+    assert!(svg.starts_with("<svg") && svg.len() <= 8192 && !svg.contains("<script"));
+    // No PNG yet; unknown ids and names 404.
+    let png_url = p.url_512.clone();
+    assert!(png_url.ends_with(".svg"));
+    let png_url = png_url.replace("-512.svg", "-512.png");
+    assert_eq!(e.fetch(&png_url, &[]).0, 404);
+    assert_eq!(
+        e.fetch(&e.url("/p/nobody/0123456789abcdef-64.svg"), &[]).0,
+        404
+    );
+    assert_eq!(
+        e.fetch(&p.url_64.replace(&p.hash, "0123456789abcdef"), &[])
+            .0,
+        404
+    );
+    // The worker's door: the token, the loopback, never through the proxy.
+    let next = e.url("/internal/portrait/next");
+    assert_eq!(e.fetch(&next, &[]).0, 403, "no token");
+    assert_eq!(
+        e.fetch(
+            &next,
+            &[(
+                "authorization",
+                "Bearer wrong-token-wrong-token-wrong-token"
+            )]
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        e.fetch(
+            &next,
+            &[
+                ("authorization", &format!("Bearer {WORKER}")),
+                ("x-forwarded-for", "198.51.100.7")
+            ]
+        )
+        .0,
+        403,
+        "through the proxy"
+    );
+    // The debounce: nothing within 10 s of the change.
+    assert!(e.next_job().is_none());
+    e.advance(11);
+    let job = e.next_job().expect("a job after the debounce");
+    assert_eq!(job.hash, p.hash);
+    assert_eq!(job.rider["hair_style"], "bun");
+    assert!(job.kit.iter().any(|k| k == "helmet-off"), "{:?}", job.kit);
+    assert!(e.next_job().is_none(), "one at a time");
+    // A wrong size is refused; the right one kept.
+    let put = |body: &str, job: &str, extra: Option<(&str, &str)>| {
+        let mut req = agent()
+            .put(&e.url(&format!("/internal/portrait/{job}")))
+            .header("authorization", &format!("Bearer {WORKER}"))
+            .header("content-type", "application/json");
+        if let Some((k, v)) = extra {
+            req = req.header(k, v);
+        }
+        let mut r = req.send(body).unwrap();
+        (r.status().as_u16(), r.body_mut().read_to_string().unwrap())
+    };
+    let (s, _) = put(
+        &upload_of(&job.hash, [512, 128, 64]),
+        &job.job,
+        Some(("x-forwarded-for", "198.51.100.7")),
+    );
+    assert_eq!(s, 403);
+    let (s, b) = put(&upload_of(&job.hash, [256, 128, 64]), &job.job, None);
+    assert_eq!(s, 400, "{b}");
+    let (s, b) = put(&upload_of(&job.hash, [512, 128, 64]), &job.job, None);
+    assert_eq!(s, 200, "{b}");
+    let (s, _) = put(&upload_of(&job.hash, [512, 128, 64]), &job.job, None);
+    assert_eq!(s, 409, "the job is done");
+    let p2 = e.portrait(&t);
+    assert_eq!(p2.kind, ocw_account_api::portrait::PortraitKind::Rendered);
+    assert!(!p2.rendering && p2.url_512.ends_with(&format!("{}-512.png", p.hash)));
+    let (s, h, png) = e.fetch(&p2.url_512, &[]);
+    assert_eq!(s, 200);
+    assert_eq!(h.get("content-type").unwrap(), "image/png");
+    assert_eq!(png, fake_png(512, 1));
+    assert_eq!(e.fetch(&p2.url_64, &[]).2, fake_png(64, 3));
+    // A new look: a new name; the old PNG is 404, the drawing shows.
+    let (s, b, _) = e.put_if("/account/rider", &t, &doc("afro"), None);
+    assert_eq!(s, 200, "{b}");
+    let p3 = e.portrait(&t);
+    assert_ne!(p3.hash, p.hash);
+    assert_eq!(p3.kind, ocw_account_api::portrait::PortraitKind::Drawing);
+    assert_eq!(e.fetch(&p2.url_512, &[]).0, 404, "the old look");
+    // One render a minute per account: the debounce passed, the minute not.
+    e.advance(11);
+    assert!(e.next_job().is_none(), "at most one a minute");
+    e.advance(50);
+    let job = e.next_job().expect("after the minute");
+    assert_eq!(job.hash, p3.hash);
+    let (s, _) = put(&upload_of(&job.hash, [512, 128, 64]), &job.job, None);
+    assert_eq!(s, 200);
+    // The export holds the PNGs.
+    let (s, b) = e.get("/account/export", Some(&t));
+    assert_eq!(s, 200);
+    let v: serde_json::Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(
+        v["modules"]["portrait"]["rendered"]["hash"],
+        p3.hash.as_str()
+    );
+    assert!(
+        v["modules"]["portrait"]["rendered"]["png_512"]
+            .as_str()
+            .unwrap()
+            .len()
+            > 40
+    );
+    // Gone with the account.
+    let url = e.portrait(&t).url_512;
+    assert_eq!(e.fetch(&url, &[]).0, 200);
+    let r = agent()
+        .delete(&e.url("/account"))
+        .header("authorization", &format!("Bearer {t}"))
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 204);
+    assert_eq!(e.fetch(&url, &[]).0, 404, "deleted with the account");
+}
+
 /// The rider of an account (4O W5b): none at first, kept with its name
 /// checked and unique on the backend, the account's name follows it (the
 /// next token carries it), in the export, gone with the account.
@@ -973,4 +1329,6 @@ both!(
     rider_of_the_account,
     a_new_account_gets_the_folding_bike_and_1000_hearts_once,
     a_second_device_sees_the_same_workshop,
+    rider_revisions_and_two_devices,
+    portraits_over_http,
 );

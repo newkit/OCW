@@ -147,9 +147,16 @@ impl Inner {
 
     /// The account's rider arrived (`None`: it has none yet).
     pub fn rider_arrived(&mut self, doc: Option<RiderDoc>) {
+        self.rider_came(doc, ocw_ui::profiles::Arrival::Read);
+    }
+
+    /// The account's rider as a `PUT` left it (`Saved`), or as another
+    /// device saved it in between (`Stale`, spec 9.2.1 P3: merged by the
+    /// app and sent again).
+    pub fn rider_came(&mut self, doc: Option<RiderDoc>, how: ocw_ui::profiles::Arrival) {
         self.rider_busy = false;
         self.generation += 1;
-        self.rider = Some((self.generation, doc));
+        self.rider = Some((self.generation, doc, how));
     }
 
     /// What to do about the rider now: a `PUT` waiting, or the first
@@ -491,19 +498,30 @@ fn get_rider(ws: WebWorkshop, (issuer, token, _): (String, String, String)) {
 fn put_rider(ws: WebWorkshop, (issuer, token, _): (String, String, String), doc: RiderDoc) {
     wasm_bindgen_futures::spawn_local(async move {
         let body = serde_json::to_string(&doc).unwrap_or_default();
-        let r = crate::account::call_json(
+        // The revision the change is based on (spec 9.2.1 P3).
+        let if_match = (doc.revision > 0).then(|| ocw_account_api::rider::etag(doc.revision));
+        let r = crate::account::call_json_if_match(
             "PUT",
             &format!("{issuer}/account/rider"),
             Some(&body),
             &token,
             None,
+            if_match.as_deref(),
         )
         .await;
         let mut inner = ws.lock();
         match r {
             Ok((200, body)) => match serde_json::from_str::<RiderDoc>(&body) {
-                Ok(d) => inner.rider_arrived(Some(d)),
+                Ok(d) => inner.rider_came(Some(d), ocw_ui::profiles::Arrival::Saved),
                 Err(_) => inner.rider_busy = false,
+            },
+            // Another device saved in between: the account's rider, merged.
+            Ok((412, body)) => match serde_json::from_str::<ocw_account_api::rider::Stale>(&body) {
+                Ok(st) => inner.rider_came(Some(st.rider), ocw_ui::profiles::Arrival::Stale),
+                Err(_) => {
+                    inner.rider_busy = false;
+                    inner.rider = None;
+                }
             },
             Ok((s, body)) if s < 500 && s != 429 => {
                 // Refused (a name taken): the account's rider again.

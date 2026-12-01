@@ -209,10 +209,7 @@ pub fn png_size(bytes: &[u8]) -> Result<(u32, u32), String> {
 /// Checks an uploaded PNG of `size`: a PNG, that size, not too large.
 pub fn check_png(bytes: &[u8], size: u32) -> Result<(), String> {
     if bytes.len() > MAX_PNG_BYTES {
-        return Err(format!(
-            "{} bytes, at most {MAX_PNG_BYTES}",
-            bytes.len()
-        ));
+        return Err(format!("{} bytes, at most {MAX_PNG_BYTES}", bytes.len()));
     }
     let (w, h) = png_size(bytes)?;
     if (w, h) != (size, size) {

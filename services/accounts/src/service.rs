@@ -209,6 +209,9 @@ pub struct AuthService {
     workshop: Arc<dyn WorkshopStore>,
     /// The accounts' riders (4O W5b).
     riders: Arc<dyn crate::riders::RiderStore>,
+    /// The riders' portraits (spec 9.2.1 P4): the store, the render queue,
+    /// the worker's token.
+    portraits: crate::portraits::Portraits,
     /// The roots whose servers credit hearts directly (Q19 (a)).
     hearts_trust: TrustStore,
     /// The e-mail accounts' passwords, links and the mail outbox (9.2
@@ -281,14 +284,16 @@ impl AuthService {
             Arc<dyn crate::riders::RiderStore>,
             Arc<dyn EmailStore>,
             Arc<dyn SessionStore>,
+            Arc<dyn crate::portraits::PortraitStore>,
         );
-        let (store, workshop, riders, email, sessions): Stores = match cfg.storage.kind {
+        let (store, workshop, riders, email, sessions, portraits): Stores = match cfg.storage.kind {
             StorageKind::Memory => (
                 Arc::new(MemStore::memory()),
                 Arc::new(MemWorkshop::new()),
                 Arc::new(crate::riders::MemRiders::default()),
                 Arc::new(MemEmail::default()),
                 Arc::new(MemSessions::default()),
+                Arc::new(crate::portraits::MemPortraits::default()),
             ),
             StorageKind::File => (
                 Arc::new(
@@ -299,6 +304,7 @@ impl AuthService {
                 Arc::new(crate::riders::MemRiders::default()),
                 Arc::new(MemEmail::default()),
                 Arc::new(MemSessions::default()),
+                Arc::new(crate::portraits::MemPortraits::default()),
             ),
             #[cfg(feature = "postgres")]
             StorageKind::Postgres => {
@@ -306,7 +312,14 @@ impl AuthService {
                     &cfg.storage.database_url()?,
                     cfg.storage.max_connections.unwrap_or(8),
                 )?);
-                (pg.clone(), pg.clone(), pg.clone(), pg.clone(), pg)
+                (
+                    pg.clone(),
+                    pg.clone(),
+                    pg.clone(),
+                    pg.clone(),
+                    pg.clone(),
+                    pg,
+                )
             }
             #[cfg(not(feature = "postgres"))]
             StorageKind::Postgres => {
@@ -357,7 +370,10 @@ impl AuthService {
             unavailable,
             eph: Mutex::new(Ephemeral::default()),
             secrets,
-            hooks: RwLock::new(Self::builtin_hooks(&workshop, &riders, &email, &sessions)),
+            hooks: RwLock::new(Self::builtin_hooks(
+                &workshop, &riders, &email, &sessions, &portraits,
+            )),
+            portraits: crate::portraits::Portraits::new(portraits, &cfg.portraits),
             clock,
             workshop,
             riders,
@@ -378,6 +394,7 @@ impl AuthService {
         riders: &Arc<dyn crate::riders::RiderStore>,
         email: &Arc<dyn EmailStore>,
         sessions: &Arc<dyn SessionStore>,
+        portraits: &Arc<dyn crate::portraits::PortraitStore>,
     ) -> Vec<Arc<dyn AccountHooks>> {
         vec![
             Arc::new(WorkshopHooks {
@@ -392,6 +409,9 @@ impl AuthService {
             Arc::new(crate::web::SessionHooks {
                 store: sessions.clone(),
             }),
+            Arc::new(crate::portraits::PortraitHooks {
+                store: portraits.clone(),
+            }),
         ]
     }
 
@@ -401,6 +421,7 @@ impl AuthService {
             &self.riders,
             &self.email,
             &self.sessions,
+            self.portraits.store(),
         ));
     }
 
@@ -451,6 +472,35 @@ impl AuthService {
     /// The accounts' riders (4O W5b).
     pub fn rider_store(&self) -> &Arc<dyn crate::riders::RiderStore> {
         &self.riders
+    }
+
+    /// The riders' portraits (spec 9.2.1 P4).
+    pub fn portraits(&self) -> &crate::portraits::Portraits {
+        &self.portraits
+    }
+
+    /// A portrait worker with this token (tests; the server reads it from
+    /// `portraits.worker_token_env`).
+    pub fn with_portrait_worker(mut self, token: &str) -> Self {
+        let store = self.portraits.store().clone();
+        self.portraits = crate::portraits::Portraits::with_token(
+            store,
+            &self.cfg.portraits,
+            Some(token.to_owned()),
+        );
+        self
+    }
+
+    /// Uses another portrait store (tests: PostgreSQL's) and `cfg` (the
+    /// worker's token).
+    pub fn with_portrait_store(
+        mut self,
+        store: Arc<dyn crate::portraits::PortraitStore>,
+        cfg: &crate::config::PortraitsConfig,
+    ) -> Self {
+        self.portraits = crate::portraits::Portraits::new(store, cfg);
+        self.reset_hooks();
+        self
     }
 
     /// Trusts these roots' servers to credit hearts (tests).
@@ -1602,6 +1652,7 @@ impl AuthService {
         for h in self.hooks.read().unwrap_or_else(|e| e.into_inner()).iter() {
             h.delete(account);
         }
+        self.portraits.forget(account);
         self.store
             .delete_account(account)
             .map_err(|e| err(500, "server_error", e.to_string()))?;

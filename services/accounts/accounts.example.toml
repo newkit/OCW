@@ -149,6 +149,26 @@ retry_hours = 24
 # Default: ride_app above.
 # play = "https://ride.example.org/"
 
+# The rider's portrait (spec 9.2.1): a head-and-shoulders rendering of the
+# rider's look, made by the portrait worker (`ocw-portrait serve` on this
+# machine, software Vulkan) and served at /p/<public id>/<hash>-<size>.png;
+# until it is rendered – or without a worker – a flat SVG drawing of the
+# same look. The worker fetches its jobs on the loopback interface with a
+# token; requests through a proxy (X-Forwarded-For) are refused.
+[portraits]
+# The environment variable holding the worker's token (≥ 32 characters;
+# the deploy server: OCW_PORTRAIT_TOKEN from /etc/ocw/portrait-token.env,
+# made by accounts-setup). Default: none – no worker, the drawing only.
+# worker_token_env = "OCW_PORTRAIT_TOKEN"
+# Seconds a change of the look waits before it is rendered; changes within
+# it are rendered once (default 10).
+# debounce_s = 10
+# Seconds between two renders of one account (default 60).
+# per_account_s = 60
+# Seconds a job given to the worker may take before it is given out
+# again (default 120).
+# job_timeout_s = 120
+
 # Google: Google Cloud Console → APIs & Services → Credentials → Create
 # credentials → OAuth client ID → "Web application". Authorized redirect
 # URI: https://accounts.example.org/callback/google (exactly; the issuer

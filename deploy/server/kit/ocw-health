@@ -33,7 +33,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 SERVICES = ("ocw-server", "caddy", "livekit", "nftables", "fail2ban", "unattended-upgrades", "ocw-accounts",
-            "postgresql@17-main")
+            "ocw-portrait", "postgresql@17-main")
 ROLES = (("game", "OCW_GAME_DOMAIN"), ("art", "OCW_ART_DOMAIN"), ("files", "OCW_FILES_DOMAIN"))
 
 

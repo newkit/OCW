@@ -536,6 +536,19 @@ mod net {
         bearer: &str,
         idempotency_key: Option<&str>,
     ) -> Result<(u16, String), String> {
+        call_json_if_match(method, url, body, bearer, idempotency_key, None).await
+    }
+
+    /// [`call_json`] with an `If-Match` (the rider's revision, spec 9.2.1
+    /// P3).
+    pub async fn call_json_if_match(
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        bearer: &str,
+        idempotency_key: Option<&str>,
+        if_match: Option<&str>,
+    ) -> Result<(u16, String), String> {
         let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
         let w = window().ok_or("no window")?;
         let init = web_sys::RequestInit::new();
@@ -552,6 +565,9 @@ mod net {
         }
         if let Some(k) = idempotency_key {
             headers.set("idempotency-key", k).map_err(js)?;
+        }
+        if let Some(m) = if_match {
+            headers.set("if-match", m).map_err(js)?;
         }
         init.set_headers(&headers);
         let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(js)?;
@@ -855,7 +871,7 @@ mod net {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use net::{call_json, local_get, local_set, random_key};
+pub(crate) use net::{call_json, call_json_if_match, local_get, local_set, random_key};
 use net::{exchange, forget, go, keep, open_tab, providers, refresh, sign_out, unlink};
 
 /// The page start (wasm): the redirect's code, the original query back

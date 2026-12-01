@@ -273,7 +273,7 @@ def activate_server(root: Path, bid: str, wait_s: float | None = None, area: str
         print("activate: bundle %s does not match its SHA256SUMS: %s" % (bid, " ".join(res["bad"] + res["missing"])),
               file=sys.stderr)
         return 1
-    for f in ("ocw-server", "livekit-server"):
+    for f in ("ocw-server", "livekit-server", "ocw-portrait"):
         p = root / area / "bin" / bid / f
         if p.exists():
             p.chmod(0o755)
@@ -288,6 +288,7 @@ def activate_server(root: Path, bid: str, wait_s: float | None = None, area: str
     systemctl("restart", unit)
     if wait_up(wait_s, area):
         print("activate: %s is up (%s)" % (unit, sign))
+        portrait_follow(root, area)
         return 0
     print("activate: %s did not come up with %s" % (unit, bid), file=sys.stderr)
     if cur:
@@ -296,6 +297,7 @@ def activate_server(root: Path, bid: str, wait_s: float | None = None, area: str
         systemctl("restart", unit)
         print("activate: rolled back to %s (%s)" % (cur, "up" if wait_up(wait_s, area) else "STILL DOWN"),
               file=sys.stderr)
+        portrait_follow(root, area)
     return 1
 
 
@@ -310,7 +312,30 @@ def rollback_server(root: Path, wait_s: float | None = None, area: str = "server
     systemctl("restart", unit)
     up = wait_up(wait_s, area)
     print("rollback: current %s (prev %s): %s" % (prev, cur, "up" if up else "NOT up"))
+    portrait_follow(root, area)
     return 0 if up else 1
+
+
+# The portrait worker (spec 9.2.1 P4): its binary is in the accounts bundle
+# (accounts/current/ocw-portrait); its unit is installed by accounts-setup.
+PORTRAIT_UNIT = "ocw-portrait"
+
+
+def portrait_follow(root: Path, area: str) -> None:
+    """After the accounts binary changed: restart the portrait worker of the
+    same bundle (only ocw-portrait – never the game server), when its unit
+    and binary are there."""
+    if area != "accounts":
+        return
+    unit_file = Path(os.environ.get("OCW_SITE_UNIT_DIR", "/etc/systemd/system")) / (PORTRAIT_UNIT + ".service")
+    if not unit_file.exists():
+        return
+    if (root / area / "current" / "ocw-portrait").exists():
+        print("activate: restarting %s (the portrait worker of this bundle)" % PORTRAIT_UNIT)
+        systemctl("restart", PORTRAIT_UNIT)
+    else:
+        print("activate: this bundle has no ocw-portrait; %s stopped (the pages show the drawing)" % PORTRAIT_UNIT)
+        systemctl("stop", PORTRAIT_UNIT)
 
 
 def prune_bundles(root: Path, keep: int = 5, area: str = "server") -> list:

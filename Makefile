@@ -368,8 +368,9 @@ test-web-account: web ## Headless Chromium: sign in with the fake Google through
 	$(CARGO) build -p ocw-server
 	scripts/test-web-account.py --out test-output/web
 
-test-web-account-workshop: web ## Headless Chromium: the account page's Workshop / Dressing room into the web app signed in ("Continue as"), a jersey change, Back to my account, the change in GET /account/rider (spec 9.2.1 P5/P6, ocw-server --auth-dev); screenshots into test-output/account-workshop/
+test-web-account-workshop: web ## Headless Chromium: the account page's Workshop / Dressing room into the web app signed in ("Continue as"), a jersey change, Back to my account, the change in GET /account/rider; the portrait drawn, rendered by ocw-portrait (lavapipe) and rendered again after the change; two tabs saving at once (412, the merge, the one-line note) (spec 9.2.1 P1-P6, ocw-server --auth-dev); screenshots into test-output/account-workshop/
 	$(CARGO) build -p ocw-server
+	$(CARGO) build --release -p ocw-portrait
 	scripts/test-web-account-workshop.py --out test-output/account-workshop
 
 test-web-xr: web-xr ## Headless Chromium with the Immersive Web Emulation Runtime (iwer, Quest 1 profile): Enter VR, a stereo frame of the test route, head tracking, the copy into a framebuffer, exit (14I W1); eyes and the emulated view into test-output/web-xr/

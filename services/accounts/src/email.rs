@@ -740,10 +740,11 @@ impl AuthService {
             name: name.clone(),
             rider: json!({ "name": name, "weight_kg": 75.0 }),
             updated_at: now,
+            revision: 0,
         };
         if self
             .rider_store()
-            .put_rider(&id, &ocw_core::name::key(&name), &doc)
+            .put_rider(&id, &ocw_core::name::key(&name), &doc, None)
             .is_err()
         {
             // Taken meanwhile: no half-made account.

@@ -599,13 +599,108 @@ fn account_forms_refuse_forgeries() {
     let h = r.headers();
     assert_eq!(h.get("x-frame-options").unwrap(), "DENY");
     assert_eq!(h.get("cache-control").unwrap(), "no-store");
+    let csp = h
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(csp.starts_with("default-src 'none'"), "{csp}");
+    // Images only from our own origin: the portrait (spec 9.2.1 P4); no
+    // script, nothing from elsewhere.
     assert!(
-        h.get("content-security-policy")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("default-src 'none'")
+        csp.contains("img-src 'self'") && !csp.contains("script-src"),
+        "{csp}"
     );
+}
+
+/// The portrait on the account pages (spec 9.2.1 P2, P4, P5; Q3 (c), Q6
+/// (c)): the overview shows it at once – the drawing of the rider's look on
+/// our own origin while no worker renders it (no *Render again* then) –;
+/// its settings are in the Profile's one form: *Show my picture* on the
+/// public pages (default off) and the helmet (default off, a new look:
+/// a new picture name), saved by the one *Save changes*.
+#[test]
+fn the_portrait_on_the_account_pages() {
+    let e = env();
+    let a = addr("pia");
+    e.account(&a, &rider("Pia"));
+    let page = e.web_sign_in(&a, PW);
+    let overview = e.account_page(&e.browser);
+    assert!(
+        overview.body.contains(r#"<figure class="portrait">"#),
+        "{}",
+        page.body
+    );
+    assert!(overview.body.contains(r#"data-kind="drawing""#));
+    assert!(
+        !overview.body.contains("/account/portrait/again"),
+        "no worker: no Render again"
+    );
+    let src = |body: &str| {
+        let at = body.find(r#"<img src=""#).unwrap() + 10;
+        body[at..at + body[at..].find('"').unwrap()].to_owned()
+    };
+    let first = src(&overview.body);
+    assert!(
+        first.starts_with(&e.url("/p/")) && first.ends_with("-512.svg"),
+        "{first}"
+    );
+    let mut r = agent().get(&first).call().unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.headers().get("content-type").unwrap(), "image/svg+xml");
+    let svg = r.body_mut().read_to_string().unwrap();
+    assert!(svg.starts_with("<svg") && !svg.contains("<script"));
+    // The settings: in the Profile form, unticked.
+    let profile = e.tab(&e.browser, "/account/profile");
+    assert!(
+        profile
+            .body
+            .contains(r#"name="portrait_public" value="1">"#)
+    );
+    assert!(
+        profile
+            .body
+            .contains(r#"name="portrait_helmet" value="1">"#)
+    );
+    let id = e.id_of(&a);
+    let state = |e: &Env| e.svc.portraits().store().portrait(&id).unwrap().unwrap();
+    assert!(
+        !state(&e).public && !state(&e).helmet,
+        "both off by default"
+    );
+    // Show my picture: saved with the one button.
+    let done = e.send(
+        &profile,
+        "/account/profile",
+        &[("portrait", "1"), ("portrait_public", "1")],
+    );
+    assert!(done.body.contains("Saved: your picture."), "{}", done.body);
+    assert!(state(&e).public && !state(&e).helmet);
+    // The helmet on: another look, another picture name.
+    let done = e.send(
+        &done,
+        "/account/profile",
+        &[
+            ("portrait", "1"),
+            ("portrait_public", "1"),
+            ("portrait_helmet", "1"),
+        ],
+    );
+    assert!(done.body.contains("Saved: your picture."), "{}", done.body);
+    assert!(state(&e).helmet);
+    let second = src(&e.account_page(&e.browser).body);
+    assert_ne!(second, first, "the helmet is part of the look");
+    assert_eq!(
+        agent().get(&first).call().unwrap().status().as_u16(),
+        404,
+        "the old name"
+    );
+    // Both unticked again; the same again changes nothing.
+    let done = e.send(&done, "/account/profile", &[("portrait", "1")]);
+    assert!(!state(&e).public && !state(&e).helmet);
+    let same = e.send(&done, "/account/profile", &[("portrait", "1")]);
+    assert!(!same.body.contains("Saved: your picture."), "{}", same.body);
 }
 
 /// A session unused for a day ends; one used every 12 hours ends 14 days

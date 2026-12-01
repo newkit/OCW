@@ -20,7 +20,11 @@
 # `ocw-accounts` reaches (pg_ident map); the unit ocw-accounts.service
 # (started once a binary is deployed: accounts-deploy), its config and
 # secrets file (placeholders until set-secret), the daily encrypted backup
-# (ocw-accounts-backup.timer; age), the Caddy route /id/*.
+# (ocw-accounts-backup.timer; age), the Caddy route /id/*; the portrait
+# worker (spec 9.2.1 P4): Mesa's software Vulkan (lavapipe), its user
+# `ocw-portrait`, its token file shared with ocw-accounts (made once, root
+# 0600, never shown) and ocw-portrait.service (started once a bundle with
+# ocw-portrait is deployed).
 # OCW_ACCOUNTS_SKIP: words of steps to leave out (packages, services) – for
 # the container test only.
 set -eu
@@ -33,6 +37,8 @@ kit=$(cd "$kit" && pwd)
 root=$OCW_DATA_ROOT
 dep=$OCW_DEPLOY_USER
 svc=$OCW_ACCOUNTS_USER
+psvc=${OCW_PORTRAIT_USER:-ocw-portrait}
+ptoken=${OCW_PORTRAIT_TOKEN_FILE:-/etc/ocw/portrait-token.env}
 ver=$OCW_PG_VERSION
 db=$OCW_PG_DB
 role=$OCW_PG_ROLE
@@ -88,7 +94,8 @@ install_list() {
 install_list "$kit/prefiles.list"
 
 # --- 2. Packages -----------------------------------------------------------
-pkgs="postgresql postgresql-$ver age"
+# mesa-vulkan-drivers: lavapipe, the portrait worker's software Vulkan (9.2.1).
+pkgs="postgresql postgresql-$ver age mesa-vulkan-drivers libvulkan1"
 if ! skipped packages; then
   missing=""
   for p in $pkgs; do
@@ -111,6 +118,10 @@ if id "$svc" >/dev/null 2>&1; then ok "service user $svc"; else
   todo "create the service user $svc (system, no login, no home)"
   run useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$svc"
 fi
+if id "$psvc" >/dev/null 2>&1; then ok "service user $psvc (the portrait worker)"; else
+  todo "create the service user $psvc (the portrait worker: system, no login, no home)"
+  run useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$psvc"
+fi
 # owner group mode path (postgres exists once the package is in)
 dirs="$dep:$dep:0755:$root/accounts
 $dep:$dep:0755:$root/accounts/bin
@@ -129,6 +140,21 @@ ok "directories under $root/accounts and $root/postgresql"
 
 # --- 4. Files (rendered from machines.toml on the coordinator) ------------
 install_list "$kit/files.list"
+
+# --- 4a. The portrait worker's token (spec 9.2.1 P4): made once, root 0600,
+# read by systemd for ocw-accounts and ocw-portrait; never printed.
+if [ -e "$ptoken" ]; then ok "$ptoken (kept as it is)"; else
+  todo "make the portrait worker's token $ptoken (root 0600, random, not shown)"
+  if [ "$plan" = 0 ]; then
+    umask 077
+    { printf '%s\n' "# The portrait worker's token (spec 9.2.1 P4): made by accounts-setup, shared by"
+      printf '%s\n' "# ocw-accounts and ocw-portrait (systemd reads it as root). Never in git, never printed."
+      printf 'OCW_PORTRAIT_TOKEN=%s\n' "$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
+    } >"$ptoken"
+    chown root:root "$ptoken"; chmod 0600 "$ptoken"
+    mark accounts
+  fi
+fi
 
 # --- 4b. The Caddy route /id/* – only that: the rest of the Caddyfile stays
 # as it is, whoever rendered it (the bootstrap, the home page's home-sync).
@@ -211,6 +237,15 @@ if ! skipped services; then
     else
       systemctl enable --quiet ocw-accounts; ok "ocw-accounts enabled (starts with the first accounts-deploy)"
     fi
+    # The portrait worker: with a bundle that has it (accounts-deploy).
+    if [ -x "$root/accounts/current/ocw-portrait" ]; then
+      systemctl enable --quiet ocw-portrait
+      if was accounts || was systemd || ! systemctl is-active --quiet ocw-portrait; then
+        systemctl restart ocw-portrait; say "[done] ocw-portrait (re)started"
+      else ok "ocw-portrait running"; fi
+    else
+      ok "ocw-portrait (enabled and started with the first bundle that has it)"
+    fi
     if was caddy; then
       if caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
         systemctl reload caddy && say "[done] caddy reloaded (the /id route)"
@@ -221,7 +256,7 @@ if ! skipped services; then
       fi
     fi
   else
-    say "[plan] then: daemon-reload, ocw-accounts-backup.timer enabled, ocw-accounts enabled ((re)started when a binary is deployed), caddy validated and reloaded if its file changed"
+    say "[plan] then: daemon-reload, ocw-accounts-backup.timer enabled, ocw-accounts and ocw-portrait enabled ((re)started when a binary is deployed), caddy validated and reloaded if its file changed"
   fi
 fi
 

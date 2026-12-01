@@ -25,6 +25,8 @@ pub mod offline;
 pub mod plausibility;
 // The rider's portrait (spec 9.2.1 P1 – P4).
 pub mod portrait;
+// The rider profile (moved from ocw_client::riders, spec 9.2.1 P2 / P3).
+pub mod profile;
 pub mod rider;
 pub mod rides;
 pub mod workshop;

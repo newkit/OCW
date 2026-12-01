@@ -217,9 +217,14 @@ impl Thread {
         self.publish_workshop();
     }
 
-    fn publish_rider(&mut self, doc: Option<ocw_account_api::rider::RiderDoc>) {
+    fn publish_rider(
+        &mut self,
+        doc: Option<ocw_account_api::rider::RiderDoc>,
+        how: ocw_ui::profiles::Arrival,
+    ) {
         self.generation += 1;
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).rider = Some((self.generation, doc));
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).rider =
+            Some((self.generation, doc, how));
     }
 
     /// Fetches the account's rider (W5b); offline: tried again later.
@@ -233,7 +238,7 @@ impl Thread {
             return;
         }
         match self.client.rider(&s) {
-            Ok(doc) => self.publish_rider(doc),
+            Ok(doc) => self.publish_rider(doc, ocw_ui::profiles::Arrival::Read),
             Err(e) => tracing::debug!(%e, "account rider"),
         }
     }
@@ -245,7 +250,14 @@ impl Thread {
             return;
         };
         match self.client.put_rider(&s, &doc) {
-            Ok(kept) => self.publish_rider(Some(kept)),
+            Ok(super::flow::PutRider::Kept(kept)) => {
+                self.publish_rider(Some(kept), ocw_ui::profiles::Arrival::Saved)
+            }
+            // Another device saved in between (spec 9.2.1 P3): the
+            // account's rider, merged by the app and sent again.
+            Ok(super::flow::PutRider::Stale(current)) => {
+                self.publish_rider(Some(current), ocw_ui::profiles::Arrival::Stale)
+            }
             Err(super::flow::ApiError::Offline(e)) => {
                 tracing::debug!(%e, "account rider: later");
                 self.rider_put = Some(doc);
@@ -253,7 +265,7 @@ impl Thread {
             Err(e) => {
                 self.say(format!("account: the rider was not saved: {e}"));
                 match self.client.rider(&s) {
-                    Ok(d) => self.publish_rider(d),
+                    Ok(d) => self.publish_rider(d, ocw_ui::profiles::Arrival::Read),
                     Err(e) => tracing::debug!(%e, "account rider"),
                 }
             }
