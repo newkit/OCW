@@ -1040,6 +1040,122 @@ warmup = 4
 video = 13
 max_video_mb = 6
 
+# --- Home page picture of Andorra (spec 9.2 H1, home-andorra-*) --------------
+# Candidates for the home page's world:andorra picture: what makes Andorra
+# recognisable at a glance – a high Pyrenees valley, steep green and rocky
+# slopes, snow left on the peaks (May / early June), a winding mountain
+# road with a few riders. Midday, clear, the High preset, no HUD; a
+# different made-up rider and kit in each. Render with OCW_PROFILE=release.
+# Chosen (2026-12-01, v7.93): home-andorra-grau-roig-wide.
+
+[[scene]]
+name = "home-andorra-envalira"
+description = "Home page: a group on the Port d'Envalira hairpins above Grau Roig (km 26.3, 2,300 m) on a clear late-May noon, snow left on the peaks (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "9080,-220", "--bots", "5", "--power", "250"]
+riders = "active = \"Uma Lacets\"\n[[rider]]\nname = \"Uma Lacets\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road\"\nframe_color = \"#0D47A1\"\njersey_color = \"#FF5252\"\nhelmet_color = \"#FAFAFA\"\nkit = \"band\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-05-28 12:30", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #6D4C41 --skin 4", "1=dev.bot_bike 2 --bike gravel", "2.5=camera.orbit 200 16 26"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-grau-roig"
+description = "Home page: riders on the Port d'Envalira road below Grau Roig (Envalira route km 23, 2,080 m), green pastures and rock, snowy peaks behind, a clear early-June noon (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "8192,-910", "--bots", "4", "--power", "240"]
+riders = "active = \"Vic Grimpeur\"\n[[rider]]\nname = \"Vic Grimpeur\"\nweight_kg = 72.0\nheight_cm = 180.0\nbike = \"road\"\nframe_color = \"#FAFAFA\"\njersey_color = \"#1E88E5\"\nhelmet_color = \"#212121\"\nkit = \"sash\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-06-04 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #3E2723 --skin 9 --beard 1", "1=dev.bot_bike 1 --bike gravel", "2.5=camera.orbit 160 12 20"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-arcalis"
+description = "Home page: the Arcalís hairpins near the tree line (Ordino - Arcalís km 14.8, 2,020 m), high pastures, mountain pines and the cirque's snowy rock walls, a clear early-June noon (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "-8350,-9890", "--bots", "4", "--power", "250"]
+riders = "active = \"Wen Cols\"\n[[rider]]\nname = \"Wen Cols\"\nweight_kg = 57.0\nheight_cm = 163.0\nbike = \"road\"\nframe_color = \"#43A047\"\njersey_color = \"#FFEB3B\"\nhelmet_color = \"#43A047\"\nkit = \"plain\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-06-04 12:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair bun --hair-colour #1A1A1A --skin 12", "1=dev.bot_bike 3 --bike mtb", "2.5=camera.orbit 165 12 20"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-gallina"
+description = "Home page: the Coll de la Gallina's ramps above Sant Julià de Lòria (km 9.4, 1,590 m), the Valira valley and the high peaks behind, a clear late-May late morning (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "-11940,9900", "--bots", "4", "--power", "270"]
+riders = "active = \"Xan Rampe\"\n[[rider]]\nname = \"Xan Rampe\"\nweight_kg = 79.0\nheight_cm = 185.0\nbike = \"road\"\nframe_color = \"#212121\"\njersey_color = \"#FF9800\"\nhelmet_color = \"#FF9800\"\nkit = \"band\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-05-28 11:30", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair long --hair-colour #A1887F --skin 6", "1=dev.bot_bike 2 --bike gravel", "2.5=camera.orbit 150 14 20"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-vella"
+description = "Home page: riders on the CG-2 through Andorra la Vella (Envalira route km 0.6), stone-clad houses with slate roofs, the steep green slopes and snowy peaks above the town, a clear late-May noon (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "-6250,3640", "--bots", "4", "--power", "200"]
+riders = "active = \"Yara Valira\"\n[[rider]]\nname = \"Yara Valira\"\nweight_kg = 66.0\nheight_cm = 171.0\nbike = \"road\"\nframe_color = \"#C2185B\"\njersey_color = \"#00ACC1\"\nhelmet_color = \"#FAFAFA\"\nkit = \"sash\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-05-28 12:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair pixie --hair-colour #D7B377 --skin 2", "1=dev.bot_bike 1 --bike mtb", "2.5=camera.orbit 165 18 26"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-envalira-high"
+description = "Home page: the Port d'Envalira hairpins from high beside the road (km 26.3, 2,300 m): the road winding up the bare slope, riders on it, the snowy peaks around, a clear early-June late morning (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "9080,-220", "--bots", "5", "--power", "250"]
+riders = "active = \"Zeno Pass\"\n[[rider]]\nname = \"Zeno Pass\"\nweight_kg = 68.0\nheight_cm = 176.0\nbike = \"gravel\"\nframe_color = \"#FFB300\"\njersey_color = \"#5E35B1\"\nhelmet_color = \"#FFB300\"\nkit = \"plain\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-06-04 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body c --hair afro --hair-colour #111111 --skin 15", "1=dev.bot_bike 4 --bike road", "2.5=camera.orbit 120 28 45"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-grau-roig-early"
+description = "Home page: the Port d'Envalira road below Grau Roig (km 23, 2,080 m) in early May, snow still on the high peaks, riders on the green slope (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "8192,-910", "--bots", "4", "--power", "240"]
+riders = "active = \"Ada Serpentine\"\n[[rider]]\nname = \"Ada Serpentine\"\nweight_kg = 70.0\nheight_cm = 177.0\nbike = \"road\"\nframe_color = \"#263238\"\njersey_color = \"#E53935\"\nhelmet_color = \"#FAFAFA\"\nkit = \"band\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-05-08 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair long --hair-colour #4E342E --skin 7", "1=dev.bot_bike 1 --bike gravel", "2.5=camera.orbit 160 12 20"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-grau-roig-low"
+description = "Home page: the Port d'Envalira road below Grau Roig (km 23, 2,080 m) from low in front, the road winding up towards the snowy peaks, mid-May noon (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "8192,-910", "--bots", "4", "--power", "240"]
+riders = "active = \"Ben Ascent\"\n[[rider]]\nname = \"Ben Ascent\"\nweight_kg = 70.0\nheight_cm = 177.0\nbike = \"road\"\nframe_color = \"#F4511E\"\njersey_color = \"#7CB342\"\nhelmet_color = \"#7CB342\"\nkit = \"plain\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-05-18 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #212121 --skin 11 --beard 2", "1=dev.bot_bike 2 --bike mtb", "2.5=camera.orbit 175 8 18"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-grau-roig-wide"
+description = "Home page: the Port d'Envalira road below Grau Roig (km 23, 2,080 m) from the side and above, the valley and the snowy ridges behind, mid-May noon (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "8192,-910", "--bots", "4", "--power", "240"]
+riders = "active = \"Cora Lacet\"\n[[rider]]\nname = \"Cora Lacet\"\nweight_kg = 70.0\nheight_cm = 177.0\nbike = \"road\"\nframe_color = \"#FFFFFF\"\njersey_color = \"#8E24AA\"\nhelmet_color = \"#8E24AA\"\nkit = \"sash\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-05-12 12:30", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair bun --hair-colour #C49A6C --skin 3", "1=dev.bot_bike 3 --bike gravel", "2.5=camera.orbit 140 14 26"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-envalira-may"
+description = "Home page: the Port d'Envalira hairpins above Grau Roig (km 26.3, 2,300 m) in mid-May, snow on the peaks around (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "9080,-220", "--bots", "5", "--power", "240"]
+riders = "active = \"Dag Summit\"\n[[rider]]\nname = \"Dag Summit\"\nweight_kg = 70.0\nheight_cm = 177.0\nbike = \"road\"\nframe_color = \"#1565C0\"\njersey_color = \"#FDD835\"\nhelmet_color = \"#1565C0\"\nkit = \"band\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-05-12 12:30", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair bald --skin 14 --beard 1", "1=dev.bot_bike 1 --bike gravel", "2.5=camera.orbit 200 16 26"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-arcalis-low"
+description = "Home page: the Arcalís hairpins near the tree line (km 14.8, 2,020 m) from low in front, the cirque's rock walls and snow above, mid-May noon (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "-8350,-9890", "--bots", "4", "--power", "240"]
+riders = "active = \"Eva Kehre\"\n[[rider]]\nname = \"Eva Kehre\"\nweight_kg = 70.0\nheight_cm = 177.0\nbike = \"road\"\nframe_color = \"#FF7043\"\njersey_color = \"#00897B\"\nhelmet_color = \"#FAFAFA\"\nkit = \"plain\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-05-18 12:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #8D5524 --skin 5", "1=dev.bot_bike 2 --bike gravel", "2.5=camera.orbit 175 6 14"]
+shot = 14
+
+[[scene]]
+name = "home-andorra-encamp"
+description = "Home page: riders on the CG-2 in the Valira d'Orient at Encamp (km 7.5, 1,360 m), steep green slopes and the high snowy peaks up the valley, mid-May noon (no HUD)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "-675,133", "--bots", "4", "--power", "240"]
+riders = "active = \"Fil Valle\"\n[[rider]]\nname = \"Fil Valle\"\nweight_kg = 70.0\nheight_cm = 177.0\nbike = \"road\"\nframe_color = \"#FDD835\"\njersey_color = \"#3949AB\"\nhelmet_color = \"#3949AB\"\nkit = \"sash\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-05-12 12:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body c --hair afro --hair-colour #2B1B14 --skin 13", "1=dev.bot_bike 1 --bike mtb", "2.5=camera.orbit 160 10 18"]
+shot = 14
+
 # --- Andorra tunnels (spec 3.2, 4.3, v7.22) -------------------------------
 # Before / after the same camera: OCW_TUNNELS=legacy with the live package,
 # then the shaped package (scripts/tunnels-build.sh) with the new look. Tunnel
