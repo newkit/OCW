@@ -1895,6 +1895,17 @@ fn workshop_input(
             }
             acts.extend(a);
         }
+        // A click or a tap on the scene's own buttons (a tab, a tile, a
+        // swatch …) is theirs, not the body's behind them (v7.96: on an
+        // upright phone the tabs lie over the rider).
+        if pointer_events.iter().any(|e| {
+            !matches!(
+                e,
+                WorkshopPointerEvent::Row(_) | WorkshopPointerEvent::Swatch(_)
+            )
+        }) {
+            acts.retain(|a| !matches!(a, Act::Activate(_)));
+        }
         acts.extend(pointer_events.into_iter().map(|e| match e {
             WorkshopPointerEvent::Row(i) => Act::Row(i),
             WorkshopPointerEvent::RowClick(i) => Act::RowClick(i),

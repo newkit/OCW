@@ -1407,11 +1407,13 @@ fn draw_ui(
                 (vh(8.5), vh(8.0), Val::Auto, vw(1.5), vw(40.0))
             };
         }
+        // Upright the rider stands at the left (the mirror on the right):
+        // the tabs over the mirror.
         if let Ok((_, mut n)) = nodes.p5().single_mut() {
-            (n.top, n.width) = if upright {
-                (vh(14.0), vw(95.0))
+            (n.top, n.left, n.right, n.width) = if upright {
+                (vh(14.0), Val::Auto, vw(2.0), vw(56.0))
             } else {
-                (vh(16.0), vw(21.0))
+                (vh(16.0), vw(1.5), Val::Auto, vw(21.0))
             };
         }
     }
