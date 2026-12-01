@@ -978,12 +978,17 @@ mod tests {
         let desktop = app(Platform::Desktop);
         let browser = app(Platform::Browser);
         let workshop = sub_rows(browser.world(), sub::Page::Workshop);
-        assert!(
-            workshop
-                .iter()
-                .any(|r| r.confirm == Some(sub::Activate::Open(sub::Page::Character))),
-            "the browser's Workshop has the Character row"
-        );
+        // Its Character row opens the dressing room in both apps (4C
+        // *Dressing room*, v7.95: one place for the rider's look).
+        for world in [desktop.world(), browser.world()] {
+            assert!(
+                sub_rows(world, sub::Page::Workshop)
+                    .iter()
+                    .any(|r| r.confirm == Some(sub::Activate::Run(sub::DRESSING_ROOM_LINE.into()))),
+                "the Workshop page's Character row opens the dressing room"
+            );
+        }
+        let _ = workshop;
         for page in std::iter::once(sub::Page::Character).chain(ocw_client::menu::character::PAGES)
         {
             let d = sub_rows(desktop.world(), page);
@@ -995,89 +1000,6 @@ mod tests {
                     assert!(line.starts_with("character "), "{page:?}: {line}");
                 }
             }
-        }
-    }
-
-    /// The character editor's live view (spec §14 Phase 4, 4N *Visual
-    /// editor*), the same in both apps: the editor's pages dock the panel
-    /// at the side; on a tile page the rider previews the focused tile at
-    /// once (moved by the keys, the pad's arrows or the pointer's hover)
-    /// and the camera frames the face; leaving puts the camera back and
-    /// the saved character on the rider.
-    #[test]
-    fn the_character_editor_shows_the_rider_and_previews_the_focused_tile() {
-        use ocw_client::menu::character::Attr;
-        use ocw_render::camera::CameraOrbit;
-        for platform in [Platform::Desktop, Platform::Browser] {
-            let mut app = app(platform);
-            app.insert_resource(CameraOrbit::default());
-            app.init_resource::<ocw_render::camera::CloseUp>();
-            let go = |app: &mut App, a: Action| {
-                app.world_mut().resource_mut::<MenuState>().queue(a);
-                app.update();
-                app.update();
-            };
-            go(&mut app, Action::RiderPage);
-            let workshop = sub_rows(app.world(), sub::Page::Workshop);
-            let at = workshop
-                .iter()
-                .position(|r| r.confirm == Some(sub::Activate::Open(sub::Page::Character)))
-                .expect("the Character row");
-            go(&mut app, Action::Click(at));
-            assert!(view(&app).side, "{platform:?}: the panel at the side");
-            assert!(view(&app).open);
-            go(&mut app, Action::Click(2)); // Hair
-            go(&mut app, Action::Click(0)); // Hair style
-            let v = view(&app);
-            assert_eq!(v.title, "Hair style");
-            let grid = v.grid.expect("tiles");
-            assert_eq!(grid.cells.len(), 22, "21 styles and Back");
-            assert!(grid.cells[0].marked, "the current style (short)");
-            // The camera turned to the face.
-            let orbit = *app.world().resource::<CameraOrbit>();
-            assert_eq!(
-                orbit,
-                crate::character::editor_orbit(sub::Page::CharacterPick(Attr::HairStyle))
-            );
-            assert!(orbit.yaw > 2.0, "in front of the rider");
-            assert_eq!(
-                app.world().resource::<ocw_render::camera::CloseUp>().0,
-                Some(ocw_render::camera::CloseUpShot::THREE_QUARTER),
-                "{platform:?}: the head in a close-up"
-            );
-            assert!(
-                crate::character::helmet_off(app.world()),
-                "{platform:?}: the helmet off for the hair (4N Q28)"
-            );
-            // The focused tile is previewed, by the arrows and the pointer.
-            go(&mut app, Action::Right);
-            assert_eq!(
-                crate::character::previewed(app.world()).map(|c| c.hair),
-                Some(1)
-            );
-            go(&mut app, Action::Hover(16));
-            assert_eq!(
-                crate::character::previewed(app.world()).map(|c| c.hair),
-                Some(16)
-            );
-            // Back to the category, then out: no preview, the camera back.
-            go(&mut app, Action::Back);
-            assert_eq!(crate::character::previewed(app.world()), None);
-            go(&mut app, Action::Close);
-            assert!(!view(&app).side);
-            assert_eq!(
-                app.world().resource::<ocw_render::camera::CloseUp>().0,
-                None
-            );
-            assert!(
-                !crate::character::helmet_off(app.world()),
-                "back on when it closes"
-            );
-            assert_eq!(
-                *app.world().resource::<CameraOrbit>(),
-                CameraOrbit::default(),
-                "{platform:?}: the camera put back"
-            );
         }
     }
 

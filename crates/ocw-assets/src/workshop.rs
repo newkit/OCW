@@ -328,12 +328,15 @@ impl Layout {
         }
     }
 
-    /// The rider's hotspots standing in the changing corner (head, torso,
-    /// hands, legs, feet), for a rider `scale` times the default height.
-    pub fn rider_hotspots(&self, scale: f32) -> [Vec3; 5] {
+    /// The rider's hotspots standing in the changing corner (head, face
+    /// and eyes – at the temple, where the glasses' arm is, seen over the
+    /// shoulder –, torso, hands, legs, feet), for a rider `scale` times
+    /// the default height.
+    pub fn rider_hotspots(&self, scale: f32) -> [Vec3; 6] {
         let (feet, rot) = self.mirror_rider();
         [
             Vec3::new(0.0, 1.68, -0.02),
+            Vec3::new(0.085, 1.585, -0.05),
             Vec3::new(0.0, 1.3, 0.0),
             Vec3::new(0.23, 0.86, -0.02),
             Vec3::new(-0.09, 0.6, 0.0),

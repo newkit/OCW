@@ -1037,6 +1037,10 @@ pub enum Activate {
     RunOpen(String, Page),
 }
 
+/// The line of the Workshop page's *Character* row (4C *Dressing room*,
+/// v7.95): the workshop's dressing room at its Character tab.
+pub const DRESSING_ROOM_LINE: &str = "workshop.dress character";
+
 /// One row of a page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -1899,13 +1903,15 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
                     .map(|i| Activate::Open(Page::Bike(i))),
             });
             // The character of the rider who rides next (spec §14 Phase 4,
-            // 4N N10): body, face and age, hair, facial hair.
+            // 4N N10): body, face and age, hair, facial hair – edited in
+            // the dressing room's Character tab since v7.95 (4C *Dressing
+            // room*: one place for the rider's look; the menu closes).
             out.push(Row {
                 label: "Character".into(),
-                value: Some(active.character().summary()),
+                value: Some(format!("{} – dressing room", active.character().summary())),
                 left: None,
                 right: None,
-                confirm: Some(Activate::Open(Page::Character)),
+                confirm: Some(Activate::Run(DRESSING_ROOM_LINE.into())),
             });
             out.push(Row {
                 label: "Edit riders".into(),
@@ -2196,7 +2202,11 @@ mod tests {
         assert_eq!(w[2].confirm, Some(Activate::Open(Page::Bike(0))));
         // The character (spec §14 Phase 4, 4N N10).
         assert_eq!(w[3].label, "Character");
-        assert_eq!(w[3].confirm, Some(Activate::Open(Page::Character)));
+        assert_eq!(
+            w[3].confirm,
+            Some(Activate::Run(DRESSING_ROOM_LINE.into())),
+            "the dressing room (4C, v7.95)"
+        );
         assert!(w[3].value.as_deref().unwrap().contains("body a, normal"));
         assert_eq!(w[4].confirm, Some(Activate::Open(Page::Riders)));
         // Without profiles: the default rider, and the way to the editor.
@@ -2204,7 +2214,7 @@ mod tests {
         assert_eq!(w[0].value.as_deref(), Some("75 kg - riding (default)"));
         assert_eq!(w[0].confirm, None);
         assert_eq!(w[1].confirm, None, "no profile to give a bike");
-        assert_eq!(w[2].confirm, Some(Activate::Open(Page::Character)));
+        assert_eq!(w[2].confirm, Some(Activate::Run(DRESSING_ROOM_LINE.into())));
         assert_eq!(w[3].confirm, Some(Activate::Open(Page::Riders)));
         // The character's pages come from `menu::character`, for the
         // active rider; they go back to the Workshop.

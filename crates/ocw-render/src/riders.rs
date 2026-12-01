@@ -373,6 +373,9 @@ pub struct AvatarColours {
     pub lips: Color,
     /// The iris (4N *Faces*: the character's eye colour).
     pub eye: Color,
+    /// The glasses' lens (4C *Dressing room*, v7.95; `None`: the glasses'
+    /// own) and whether it is a mirror lens.
+    pub lens: Option<(Color, bool)>,
     /// How far the hair thins (4N Q36 (c): the hairline as drawn,
     /// `ocw_core::Hairline::thinning`): the receding front, the crown.
     pub hairline: (f32, f32),
@@ -497,6 +500,10 @@ pub fn avatar_colours(id: RiderId, is_local: bool, look: Option<&RiderLook>) -> 
         skin_line: rgb(character.skin_line_colour()),
         lips: rgb(character.lip_colour()),
         eye: rgb(character.eye_colour()),
+        lens: character
+            .validated()
+            .lens
+            .map(|c| (rgb(c), ocw_core::character::lens_mirrored(c))),
         hairline: character.hairline_shown().thinning(),
         gloved_tips: false,
         kit,

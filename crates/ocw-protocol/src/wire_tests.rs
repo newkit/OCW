@@ -130,6 +130,7 @@ fn a_full_look_fills_every_wire_field() {
             glasses: 2,
             eyes: 5,
             hairline: Some(Hairline::Both),
+            lens: Some(Rgb(0x2F6FD6)),
         },
         design: KitDesign {
             second: Some(Rgb(0x010203)),

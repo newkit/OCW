@@ -64,6 +64,9 @@ pub enum Field {
     Helmet,
     HelmetFinish,
     ShoeFinish,
+    /// The glasses' lens (the glasses' colour row in the dressing room,
+    /// 4C *Dressing room*, v7.95; a `character` line, not `kit.design`).
+    Lens,
 }
 
 /// The palette with "none" first (optional colours).
@@ -105,6 +108,7 @@ impl Field {
             Self::Helmet => "Helmet colour",
             Self::HelmetFinish => "Helmet finish",
             Self::ShoeFinish => "Shoe finish",
+            Self::Lens => "Lens",
         }
     }
 
@@ -128,6 +132,9 @@ impl Field {
             }
             Self::Helmet => "The shell's colour without the pattern.",
             Self::HelmetFinish | Self::ShoeFinish => "Gloss: a clear coat; matte: rough, no shine.",
+            Self::Lens => {
+                "Standard: the glasses' own (dark on the sport wrap, clear on round frames); a dark lens makes sunglasses, the mirror lenses shine."
+            }
         }
     }
 
@@ -154,6 +161,10 @@ impl Field {
             Self::Helmet => l.helmet.to_string(),
             Self::HelmetFinish => d.helmet_finish.name().into(),
             Self::ShoeFinish => d.shoe_finish.name().into(),
+            Self::Lens => l.character.lens.map_or_else(
+                || "standard (the glasses' own)".into(),
+                |c| ocw_core::character::lens_name(c).map_or_else(|| c.to_string(), str::to_string),
+            ),
         }
     }
 
@@ -161,11 +172,17 @@ impl Field {
     /// (`Some(None)`: the standard colour); `None` for the other fields.
     pub fn kit_colour(self, l: &RiderLook) -> Option<Option<Rgb>> {
         let d = &l.design;
+        let base = RiderLook::default();
         Some(match self {
             Self::Shorts => d.shorts,
             Self::Socks => d.socks,
             Self::Shoes => d.shoes,
             Self::Gloves => d.gloves,
+            // The jersey's and the helmet's colour (v7.95): the standard
+            // one is the default look's.
+            Self::First => (l.jersey != base.jersey).then_some(l.jersey),
+            Self::Helmet => (l.helmet != base.helmet).then_some(l.helmet),
+            Self::Lens => l.character.lens,
             _ => return None,
         })
     }
@@ -178,15 +195,46 @@ impl Field {
             Self::Socks => d.socks = c,
             Self::Shoes => d.shoes = c,
             Self::Gloves => d.gloves = c,
+            Self::First => l.jersey = c.unwrap_or(RiderLook::default().jersey),
+            Self::Helmet => l.helmet = c.unwrap_or(RiderLook::default().helmet),
+            Self::Lens => l.character.lens = c,
             _ => {}
         }
         l
+    }
+
+    /// The colours of this field's swatch row (`None`: the standard one):
+    /// the lenses for the glasses, the palette for the kit.
+    pub fn swatch_colours(self) -> Vec<Option<Rgb>> {
+        match self {
+            Self::Lens => std::iter::once(None)
+                .chain(ocw_core::character::LENSES.iter().map(|(_, c)| Some(*c)))
+                .collect(),
+            _ => kit_colours(),
+        }
+    }
+
+    /// The console line that applies the field of `l` (the lens: a
+    /// `character` line; everything else the whole `kit.design` line).
+    pub fn apply_line(self, l: &RiderLook) -> String {
+        match self {
+            Self::Lens => format!(
+                "character --lens {}",
+                l.character
+                    .lens
+                    .map_or_else(|| "standard".to_string(), ocw_core::character::lens_id)
+            ),
+            _ => line(l),
+        }
     }
 
     /// The standard colour of a kit field as its swatch shows it (the
     /// model's own: black shorts and gloves, white socks and shoes).
     pub fn standard_colour(self) -> Rgb {
         match self {
+            Self::First => RiderLook::default().jersey,
+            Self::Helmet => RiderLook::default().helmet,
+            Self::Lens => ocw_core::character::LENSES[1].1,
             Self::Socks | Self::Shoes => Rgb(0xF2F2EE),
             _ => Rgb(0x1E1E22),
         }
@@ -218,6 +266,12 @@ impl Field {
             Self::Helmet => l.helmet = step_colour(l.helmet, d),
             Self::HelmetFinish => k.helmet_finish = step_finish(k.helmet_finish, d),
             Self::ShoeFinish => k.shoe_finish = step_finish(k.shoe_finish, d),
+            Self::Lens => {
+                let all = self.swatch_colours();
+                let n = all.len() as i32;
+                let i = all.iter().position(|c| *c == l.character.lens).unwrap_or(0) as i32;
+                l.character.lens = all[(i + d).rem_euclid(n) as usize];
+            }
         }
         l
     }

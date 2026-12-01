@@ -454,6 +454,19 @@ pub fn hand() -> Vec<Example> {
                     .join(", ")
             ),
         ),
+        ex(
+            C,
+            rider,
+            "lens",
+            s("mirror-blue"),
+            format!(
+                "The glasses' lens; default: none (the glasses' own: dark on the sport wrap, \
+                 clear on round frames); {} or \"#RRGGBB\"",
+                ch::LENSES
+                    .map(|(n, _)| n.to_lowercase().replace(' ', "-"))
+                    .join(", ")
+            ),
+        ),
         ex(C, rider, "kit_second", s("#FDD835"), colour("The kit's second colour")),
         ex(C, rider, "kit_third", s("#1E1E22"), colour("The kit's third colour")),
         ex(

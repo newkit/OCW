@@ -127,6 +127,7 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             glasses,
             eyes,
             hairline,
+            lens,
         } = c;
         let ocw_core::KitDesign {
             second,
@@ -159,6 +160,7 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             eye_colour: (eyes != 0).then_some(u32::from(eyes)),
             face_shape: (face != 0).then_some(u32::from(face)),
             hairline: hairline.map(ocw_core::Hairline::wire),
+            lens_rgb: lens.map(|c| c.0),
             body_type: Some(base.wire()),
             appearance_age: Some(age.wire()),
             moustache: Some(u32::from(moustache)),
@@ -258,6 +260,7 @@ pub fn character(l: &v1::RiderLook) -> ocw_core::Character {
         glasses: small(l.glasses, d.glasses),
         eyes: small(l.eye_colour, d.eyes),
         hairline: l.hairline.and_then(ocw_core::Hairline::from_wire),
+        lens: l.lens_rgb.map(ocw_core::Rgb::from_wire),
     }
     .validated()
 }
@@ -318,6 +321,7 @@ impl From<&v1::RiderLook> for ocw_core::RiderLook {
             skin_tone: _,
             face_shape: _,
             hairline: _,
+            lens_rgb: _,
             // Read by `kit_design`:
             kit_second_rgb: _,
             kit_third_rgb: _,
@@ -2889,6 +2893,36 @@ mod tests {
         assert_eq!(back.face_shape, None);
     }
 
+    /// The glasses' lens (4C *Dressing room*, v7.95) crosses the wire in
+    /// `lens_rgb` (38): every lens round trips, a look without it (an
+    /// older app) has the glasses' own lens; it reaches the other riders
+    /// with the rest of the look.
+    #[test]
+    fn the_lens_round_trips_and_older_looks_keep_the_glasses_own() {
+        for lens in
+            std::iter::once(None).chain(ocw_core::character::LENSES.iter().map(|(_, c)| Some(*c)))
+        {
+            let look = ocw_core::RiderLook {
+                character: ocw_core::Character {
+                    glasses: 2,
+                    lens,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let wire = v1::RiderLook::from(look);
+            assert_eq!(wire.lens_rgb, lens.map(|c| c.0));
+            let bytes = prost::Message::encode_to_vec(&wire);
+            let back: v1::RiderLook = prost::Message::decode(bytes.as_slice()).unwrap();
+            assert_eq!(look_from_client(&back).character.lens, lens);
+        }
+        let older = v1::RiderLook {
+            lens_rgb: None,
+            ..v1::RiderLook::from(ocw_core::RiderLook::default())
+        };
+        assert_eq!(character(&older).lens, None);
+    }
+
     /// The hairline (4N Q36 (c)) crosses the wire in `hairline` (37) only
     /// when it was picked by hand; a look without the field – an older
     /// app's, or one following the age – shows the age's proposal, and an
@@ -2973,6 +3007,7 @@ mod tests {
                 eyes: 6,
                 hairline: Some(Hairline::Both),
                 face: (ocw_core::character::FACES.len() - 1) as u8,
+                lens: rgb,
             },
             design: ocw_core::KitDesign {
                 second: rgb,

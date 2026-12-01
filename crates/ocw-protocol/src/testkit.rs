@@ -98,6 +98,7 @@ pub fn random_look(r: &mut Rng) -> RiderLook {
             glasses: small(r, GLASSES.len()),
             eyes: small(r, EYE_COLOURS.len()),
             hairline: r.coin().then(|| r.pick(&Hairline::ALL)),
+            lens: r.some_rgb(),
         },
         design: KitDesign {
             second: r.some_rgb(),

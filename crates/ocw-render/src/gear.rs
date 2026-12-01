@@ -109,6 +109,10 @@ pub fn kind_of(slot: &str, node: &str) -> GearKind {
 /// How much a clear lens covers what is behind it (its alpha).
 pub const CLEAR_LENS_COVER: f32 = 0.16;
 
+/// How much a light lens chosen in the dressing room (clear, yellow,
+/// rose) covers the eyes behind it (4C, v7.95).
+pub const LIGHT_LENS_COVER: f32 = 0.35;
+
 /// The flake's cell (m): one flake per cell, a share of them glinting.
 pub const FLAKE_SIZE_M: f32 = 0.0011;
 
@@ -475,9 +479,33 @@ pub fn surface(
         flags |= FLAG_MESH_PANELS;
     }
     // The round glasses' lenses: a faint tint over the eyes.
-    let clear = slot == "lens_clear";
+    let mut clear = slot == "lens_clear";
     if clear {
         base = base.with_alpha(CLEAR_LENS_COVER);
+    }
+    // The lens chosen in the dressing room (4C, v7.95) on the glasses
+    // (not the time-trial visor or a bike's lamp): its tint; a light lens
+    // shows the eyes, a dark one is a sunglass lens, a mirror lens shines.
+    if node.starts_with("glasses")
+        && matches!(slot, "lens" | "lens_clear")
+        && let Some((tint, mirrored)) = colours.lens
+    {
+        let [r, g, b, _] = tint.to_srgba().to_u8_array();
+        let light = ocw_core::character::lens_light(ocw_core::Rgb(
+            (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+        ));
+        clear = light;
+        base = if light {
+            tint.with_alpha(LIGHT_LENS_COVER)
+        } else {
+            tint
+        };
+        if mirrored {
+            (metallic, roughness, clearcoat, clearcoat_roughness) = (0.85, 0.08, 1.0, 0.03);
+            reflectance = 0.9;
+        } else {
+            (metallic, roughness, clearcoat, clearcoat_roughness) = (0.0, 0.1, 1.0, 0.04);
+        }
     }
     GearSurface {
         kind,
@@ -851,6 +879,60 @@ mod tests {
 
     fn colours(look: &RiderLook) -> AvatarColours {
         avatar_colours(RiderId(1), true, Some(look))
+    }
+
+    /// The glasses' lens of the dressing room (4C, v7.95): none keeps the
+    /// glasses' own; a light lens is see-through over the eyes, a dark
+    /// one an opaque sunglass lens (round frames too), a mirror lens
+    /// metallic and shiny; the time-trial visor and a bike's lamp keep
+    /// theirs.
+    #[test]
+    fn the_glasses_lens_is_tinted_light_dark_or_mirrored() {
+        use ocw_core::character::LENSES;
+        let with = |lens| {
+            colours(&RiderLook {
+                character: ocw_core::Character {
+                    lens,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let model = [0.006, 0.007, 0.009, 1.0];
+        let own = surface("lens", "glasses_sport", model, &with(None));
+        assert!(!own.clear);
+        let blue = Some(LENSES[5].1);
+        let m = surface("lens", "glasses_sport", model, &with(blue));
+        assert!(!m.clear && m.metallic > 0.5 && m.reflectance > 0.8, "{m:?}");
+        assert_eq!(m.base, Color::srgb_u8(0x2F, 0x6F, 0xD6));
+        assert_ne!(m.key(false), own.key(false));
+        let clear = surface(
+            "lens_clear",
+            "glasses_round",
+            model,
+            &with(Some(LENSES[0].1)),
+        );
+        assert!(clear.clear);
+        assert_eq!(clear.base.alpha(), LIGHT_LENS_COVER);
+        let smoke = surface(
+            "lens_clear",
+            "glasses_round",
+            model,
+            &with(Some(LENSES[1].1)),
+        );
+        assert!(!smoke.clear, "round sunglasses");
+        assert_eq!(smoke.plain_material().alpha_mode, AlphaMode::Opaque);
+        // Not the visor of the time-trial helmet, not a lamp's lens.
+        let visor = surface("lens", "helmet_tt", model, &with(blue));
+        assert_eq!(
+            visor.key(false),
+            surface("lens", "helmet_tt", model, &with(None)).key(false)
+        );
+        let lamp = surface("lens", "bike", model, &with(blue));
+        assert_eq!(
+            lamp.key(false),
+            surface("lens", "bike", model, &with(None)).key(false)
+        );
     }
 
     /// The surfaces carry the look: the jersey's pattern, colours and

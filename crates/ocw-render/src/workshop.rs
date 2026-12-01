@@ -184,6 +184,22 @@ pub struct WorkshopView {
     /// The helmet off (spec §14 Phase 4, 4N Q28): the worn kit's variants
     /// while it hangs on the hook beside the mirror; `None`: worn.
     pub helmet_on_hook: Option<Vec<String>>,
+    /// The dressing room's tabs (4C *Dressing room*, v7.95), while the
+    /// rider stands at the mirror.
+    pub tabs: Option<DressTabsView>,
+}
+
+/// The dressing room's tabs as shown (left of the rider): the tabs (the
+/// character editor, the body's regions, *Try on*), the open tab's slots
+/// under it; a click or a tap on either opens it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DressTabsView {
+    pub sections: Vec<String>,
+    pub section: usize,
+    pub slots: Vec<String>,
+    pub slot: usize,
+    /// The slot's picker is open (the slot is marked as open).
+    pub open: bool,
 }
 
 impl Default for WorkshopView {
@@ -211,6 +227,7 @@ impl Default for WorkshopView {
             mirror: true,
             condition: Vec::new(),
             helmet_on_hook: None,
+            tabs: None,
         }
     }
 }
@@ -225,6 +242,9 @@ pub enum WorkshopPointerEvent {
     SwatchClick(usize),
     Button(usize),
     Back,
+    /// A dressing-room tab / a slot of the open tab clicked or tapped.
+    Section(usize),
+    Tab(usize),
 }
 
 #[derive(Resource, Debug, Default)]
@@ -440,6 +460,8 @@ struct Markers;
 struct Panel;
 #[derive(Component)]
 struct DialogBox;
+#[derive(Component)]
+struct TabsBox;
 #[derive(Component)]
 struct BackButton;
 
@@ -836,6 +858,21 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                 BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.25)),
                 Panel,
             ));
+            // The dressing room's tabs (4C *Dressing room*, v7.95), on
+            // the left below the touch Back button.
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: vh(16.0),
+                    left: vw(1.5),
+                    width: vw(21.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: vh(1.2),
+                    display: Display::None,
+                    ..default()
+                },
+                TabsBox,
+            ));
             // The dialog.
             root.spawn((
                 Node {
@@ -1098,6 +1135,7 @@ fn draw_ui(
         Query<&mut Node, With<RideWindow>>,
         Query<&mut Node, With<BackButton>>,
         Query<&mut Node, With<CaptionText>>,
+        Query<(Entity, &mut Node), With<TabsBox>>,
     )>,
     cards: Query<Entity, With<Cards>>,
     markers: Query<Entity, With<Markers>>,
@@ -1348,6 +1386,19 @@ fn draw_ui(
         .map_or(16.0 / 9.0, |s| s.x / s.y.max(1.0));
     let resized = (aspect - *last_aspect).abs() > 0.01;
     *last_aspect = aspect;
+    let tabs_changed = resized || last.as_ref().is_none_or(|l| l.tabs != view.tabs);
+    if tabs_changed && let Ok((tabs, mut n)) = nodes.p5().single_mut() {
+        n.display = if view.tabs.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        commands.entity(tabs).despawn_children();
+        if let Some(t) = &view.tabs {
+            let t = t.clone();
+            commands.entity(tabs).with_children(|c| spawn_tabs(c, &t));
+        }
+    }
     let changed = resized || last.as_ref().is_none_or(|l| l.picker != view.picker);
     if changed {
         if let Ok((panel, mut n)) = nodes.p0().single_mut() {
@@ -2483,6 +2534,85 @@ fn spawn_swatches(c: &mut ChildSpawnerCommands, s: &SwatchRowView, inner_w: f32)
             );
         }
     });
+}
+
+/// The dressing room's tabs (4C *Dressing room*, v7.95): the tabs as
+/// chips that wrap, then the open tab's slots as smaller chips; the chosen
+/// ones in the focus colour; a chip at least 40 px high for a finger.
+fn spawn_tabs(c: &mut ChildSpawnerCommands, t: &DressTabsView) {
+    fn chip(
+        c: &mut ChildSpawnerCommands,
+        label: String,
+        chosen: bool,
+        small: bool,
+        event: WorkshopPointerEvent,
+    ) {
+        c.spawn((
+            Node {
+                min_height: px(40),
+                padding: UiRect::axes(vh(1.1), vh(0.4)),
+                align_items: AlignItems::Center,
+                border: UiRect::all(vh(if chosen { 0.35 } else { 0.15 })),
+                border_radius: BorderRadius::all(vh(0.9)),
+                ..default()
+            },
+            BackgroundColor(if chosen && !small {
+                Color::srgba(0.35, 0.26, 0.05, 0.94)
+            } else {
+                Color::srgba(0.02, 0.03, 0.05, 0.84)
+            }),
+            BorderColor::all(if chosen {
+                FOCUS
+            } else {
+                Color::srgba(1.0, 1.0, 1.0, 0.2)
+            }),
+            children![(
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Vh(if small { 1.9 } else { 2.2 }),
+                    ..default()
+                },
+                TextColor(if chosen { FOCUS } else { Color::WHITE }),
+            )],
+        ))
+        .observe(
+            move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
+                if click.button == PointerButton::Primary {
+                    ptr.0.push(event);
+                }
+            },
+        );
+    }
+    let row = || Node {
+        flex_direction: FlexDirection::Row,
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: vh(0.5),
+        row_gap: vh(0.5),
+        ..default()
+    };
+    c.spawn(row()).with_children(|r| {
+        for (i, s) in t.sections.iter().enumerate() {
+            chip(
+                r,
+                s.clone(),
+                i == t.section,
+                false,
+                WorkshopPointerEvent::Section(i),
+            );
+        }
+    });
+    if t.slots.len() > 1 {
+        c.spawn(row()).with_children(|r| {
+            for (j, slot) in t.slots.iter().enumerate() {
+                let label = if j == t.slot && t.open {
+                    format!("▸ {slot}")
+                } else {
+                    slot.clone()
+                };
+                chip(r, label, j == t.slot, true, WorkshopPointerEvent::Tab(j));
+            }
+        });
+    }
 }
 
 /// The picker's tiles (spec 4B *Tiles*): the shown rows of the grid, each

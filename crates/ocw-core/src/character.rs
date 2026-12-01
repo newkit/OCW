@@ -625,6 +625,59 @@ pub const GREY: Rgb = Rgb(0xC4C2BE);
 /// Glasses (free, spec 4C): none, the sport wrap, round frames.
 pub const GLASSES: [&str; 3] = ["None", "Sport wrap", "Round"];
 
+/// The lenses of the glasses (free, the dressing room's glasses picker,
+/// 14 Phase 4, 4C *Dressing room*, v7.95): the tint as painted; a lens
+/// of [`MIRROR_LENSES`] is drawn mirrored. `Character::lens` `None` is
+/// the glasses' own lens: the sport wrap's dark smoke, the round frames'
+/// clear glass. Round frames with a dark lens are sunglasses.
+pub const LENSES: [(&str, Rgb); 9] = [
+    ("Clear", Rgb(0xDDE8EE)),
+    ("Smoke", Rgb(0x2A2E33)),
+    ("Brown", Rgb(0x5A3A22)),
+    ("Yellow", Rgb(0xE8C62A)),
+    ("Rose", Rgb(0xD9788A)),
+    ("Mirror blue", Rgb(0x2F6FD6)),
+    ("Mirror red", Rgb(0xD8402A)),
+    ("Mirror gold", Rgb(0xD9A520)),
+    ("Mirror green", Rgb(0x2FA36B)),
+];
+
+/// The lenses drawn mirrored (metallic, shiny): the "Mirror …" ones.
+pub const MIRROR_LENSES: [Rgb; 4] = [LENSES[5].1, LENSES[6].1, LENSES[7].1, LENSES[8].1];
+
+/// The lens' name ("Mirror blue"), or `None` for a custom colour.
+pub fn lens_name(c: Rgb) -> Option<&'static str> {
+    LENSES.iter().find(|(_, l)| *l == c).map(|(n, _)| *n)
+}
+
+/// A lens by name ("mirror-blue", "Smoke") or `#RRGGBB`.
+pub fn lens_parse(s: &str) -> Option<Rgb> {
+    let t = s.trim().replace(' ', "-");
+    Rgb::parse(&t).or_else(|| {
+        LENSES
+            .iter()
+            .find(|(n, _)| n.replace(' ', "-").eq_ignore_ascii_case(&t))
+            .map(|(_, c)| *c)
+    })
+}
+
+/// The lens' id for files and the console ("mirror-blue", or `#RRGGBB`).
+pub fn lens_id(c: Rgb) -> String {
+    lens_name(c).map_or_else(|| c.to_string(), |n| n.to_lowercase().replace(' ', "-"))
+}
+
+/// Whether lens `c` is drawn mirrored.
+pub fn lens_mirrored(c: Rgb) -> bool {
+    MIRROR_LENSES.contains(&c)
+}
+
+/// Whether a lens lets the eyes show (clear, yellow, rose – light and not
+/// mirrored); the others are sunglasses.
+pub fn lens_light(c: Rgb) -> bool {
+    let [r, g, b] = c.channels().map(u32::from);
+    (r * 2126 + g * 7152 + b * 722) / 10_000 > 150 && !lens_mirrored(c)
+}
+
 /// The W4 face `face` as (moustache, beard) (4N N11 migration: 1 beard
 /// → full beard, 2 moustache → classic, 3 stubble → stubble).
 pub fn legacy_face(face: u8) -> (u8, u8) {
@@ -794,6 +847,9 @@ pub struct Character {
     /// The hairline picked by hand (4N Q36; `None`: the one the age
     /// proposes, [`Character::hairline_shown`]).
     pub hairline: Option<Hairline>,
+    /// The glasses' lens tint ([`LENSES`] or any colour; `None`: the
+    /// glasses' own – dark on the sport wrap, clear on round frames).
+    pub lens: Option<Rgb>,
 }
 
 impl Default for Character {
@@ -817,6 +873,7 @@ impl Default for Character {
             glasses: 1,
             eyes: 0,
             hairline: None,
+            lens: None,
         }
     }
 }
@@ -856,6 +913,7 @@ impl Character {
             glasses: pick(self.glasses, GLASSES.len(), d.glasses),
             eyes: pick(self.eyes, EYE_COLOURS.len(), d.eyes),
             hairline: self.hairline,
+            lens: self.lens.map(|c| Rgb::from_wire(c.0)),
         }
     }
 

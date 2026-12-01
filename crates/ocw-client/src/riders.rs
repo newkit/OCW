@@ -130,6 +130,12 @@ pub struct Rider {
     pub hairline: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facial_hair_color: Option<String>,
+    /// The glasses' lens (spec 14 Phase 4, 4C *Dressing room*, v7.95):
+    /// "clear", "smoke", "brown", "yellow", "rose", "mirror-blue",
+    /// "mirror-red", "mirror-gold", "mirror-green" or `#RRGGBB`; absent:
+    /// the glasses' own lens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<String>,
     /// The skin tone in the 16-step palette (spec §14 Phase 4, 4N, v4.51);
     /// `skin` above keeps the 12-step palette's nearest for older apps,
     /// and a file without `skin_tone` is migrated from it.
@@ -194,6 +200,7 @@ impl Default for Rider {
             face_shape: None,
             hairline: None,
             facial_hair_color: None,
+            lens: None,
             skin_tone: None,
             kit_second: None,
             kit_third: None,
@@ -362,6 +369,7 @@ impl Rider {
                 .and_then(|s| ch::list_parse(&ch::EYES, s))
                 .unwrap_or(d.eyes),
             hairline: self.hairline.as_deref().and_then(ch::Hairline::parse),
+            lens: self.lens.as_deref().and_then(ch::lens_parse),
         }
         .with_height(self.height_cm)
     }
@@ -389,6 +397,7 @@ impl Rider {
         self.face_shape = (c.face != 0).then(|| ch::list_id(&ch::FACES, c.face));
         self.hairline = c.hairline.map(|h| h.id().to_string());
         self.facial_hair_color = c.facial_hair_colour.map(|c| c.to_string());
+        self.lens = c.lens.map(ch::lens_id);
         // For older apps (N11).
         self.body_build = Some(c.shape.nearest_build().id().into());
         self.skin = Some(ocw_core::character::skin_to_legacy(c.skin));
@@ -529,6 +538,9 @@ impl Rider {
             });
             check(&mut self.hairline, "hairline", &|v| {
                 ch::Hairline::parse(v).map(|h| h.id().into())
+            });
+            check(&mut self.lens, "lens", &|v| {
+                ch::lens_parse(v).map(ch::lens_id)
             });
         }
         for (field, what) in [

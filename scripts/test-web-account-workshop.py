@@ -258,7 +258,45 @@ def main():
         check("Dressing room: signed in at once (the kept session), the changing corner open", got, deep())
         check("no second trip to the sign-in", href().startswith(page), href())
         collect(3.0)
-        shot("06-mirror", "Dressing room (the changing corner) opened from the account page", settle=4.0)
+        shot("06-mirror", "Dressing room (the changing corner) opened from the account page: the tabs on the left", settle=4.0)
+
+        def dress_state():
+            """The dressing room's tab and slot, as `workshop.dress` says."""
+            mark = len(lines)
+            cdp.eval("window.ocw.console('workshop.dress')")
+            collect(1.0)
+            said = [l for l in lines[mark:] if "dressing room:" in l]
+            return said[-1] if said else ""
+
+        # A click on the rider's torso (spec 14 Phase 4, 4C *Dressing room*,
+        # v7.95): the jerseys with their colour row. The torso stands at
+        # about 46 % of the width, 48 % of the height in the mirror view.
+        def click(x, y):
+            for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+                cdp.call("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": "left",
+                                                      "clickCount": 1})
+                collect(0.15)
+        click(DESKTOP["width"] * 0.46, DESKTOP["height"] * 0.49)
+        collect(2.0)
+        state = dress_state()
+        check("a click on the torso opens the jerseys", "Torso – Jersey & colour (open)" in state, state)
+        shot("06b-mirror-torso", "Dressing room: a click on the torso – the jerseys with their colour row",
+             phone_too=False, settle=3.0)
+        # A tap (touch) on the legs: the shorts with their colour row.
+        cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
+        x, y = DESKTOP["width"] * 0.44, DESKTOP["height"] * 0.80
+        cdp.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        collect(0.12)
+        cdp.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        collect(2.0)
+        cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
+        state = dress_state()
+        check("a tap on the legs opens the shorts", "Legs – Shorts & colour (open)" in state, state)
+        shot("06d-mirror-legs-tap", "Dressing room: a tap on the legs – the shorts with their colour row",
+             phone_too=False, settle=2.0)
+        cdp.eval("window.ocw.console('workshop.dress torso jersey-designs')")
+        collect(3.0)
+        shot("06c-mirror-designs", "Dressing room: the torso's jersey designs with the newk.it kit", phone_too=False)
         cdp.eval(f"window.ocw.console({json.dumps('kit.design --jersey ' + JERSEY)})")
         collect(1.5)
         shot("07-mirror-jersey", f"Dressing room: jersey changed to {JERSEY}", phone_too=False)

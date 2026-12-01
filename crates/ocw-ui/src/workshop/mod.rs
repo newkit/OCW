@@ -374,6 +374,78 @@ fn register_commands(app: &mut App) {
     ))
     .console_command(ConsoleCommand::new(
         Permission::User,
+        Command::new("workshop.dress")
+            .about("The dressing room: open a tab (character, head, face, torso, hands, legs, feet, try-on) and one of its slots (e.g. jersey, jersey-designs, socks, glasses); opens the workshop and goes to the mirror first; no tab: what is open")
+            .arg(Arg::new("tab"))
+            .arg(Arg::new("slot")),
+        |world, m| {
+            locked(world)?;
+            let Some(tab) = m.get_one::<String>("tab").map(String::as_str) else {
+                let s = world.resource::<WorkshopState>();
+                return Ok(match &s.scene {
+                    Some(w) if matches!(w.view(), camera::View::Dress { .. }) => format!(
+                        "dressing room: {} – {}{}",
+                        w.dress.section().name(),
+                        w.dress.slot().name(),
+                        if w.picker.is_some() { " (open)" } else { "" }
+                    ),
+                    _ => "the dressing room is not open".into(),
+                });
+            };
+            let section = picker::Section::parse(tab).ok_or_else(|| {
+                format!(
+                    "no tab {tab:?}: {}",
+                    picker::Section::ALL
+                        .map(|s| picker::slug(s.name()))
+                        .join(", ")
+                )
+            })?;
+            let i = picker::Section::ALL
+                .iter()
+                .position(|s| *s == section)
+                .unwrap_or(0);
+            let slot = match m.get_one::<String>("slot") {
+                Some(name) => {
+                    let s = picker::MirrorSlot::parse(name)
+                        .and_then(|s| section.slots().iter().position(|x| *x == s));
+                    Some(s.ok_or_else(|| {
+                        format!(
+                            "no slot {name:?} in {}: {}",
+                            section.name(),
+                            section
+                                .slots()
+                                .iter()
+                                .map(|s| picker::slug(s.name()))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })?)
+                }
+                None => None,
+            };
+            if world.resource::<WorkshopState>().scene.is_none() {
+                open(world)?;
+            }
+            let mut s = world.resource_mut::<WorkshopState>();
+            let dressing = s.scene.as_ref().is_some_and(|w| {
+                matches!(w.view(), camera::View::Dress { .. })
+            });
+            if !dressing {
+                s.queued.extend([Act::Down, Act::Down, Act::Confirm]);
+            }
+            s.queued.push(Act::Section(i));
+            if let Some(j) = slot {
+                s.queued.push(Act::Tab(j));
+            }
+            Ok(format!(
+                "dressing room: {}{}",
+                section.name(),
+                slot.map_or_else(String::new, |j| format!(" – {}", section.slots()[j].name()))
+            ))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
         Command::new("workshop.ride_window")
             .about("The small live ride window in the workshop")
             .arg(Arg::new("on").value_parser(["on", "off"]).required(true)),
@@ -1827,6 +1899,8 @@ fn workshop_input(
             WorkshopPointerEvent::SwatchClick(i) => Act::SwatchClick(i),
             WorkshopPointerEvent::Button(i) => Act::Button(i),
             WorkshopPointerEvent::Back => Act::BackButton,
+            WorkshopPointerEvent::Section(i) => Act::Section(i),
+            WorkshopPointerEvent::Tab(i) => Act::Tab(i),
         }));
     }
     let name = riders.as_ref().map_or_else(
@@ -1981,7 +2055,7 @@ fn write_view(
         },
         focused: i == scene.dress.hotspot,
     };
-    let hotspots = if dress && scene.picker.is_none() {
+    let hotspots = if dress {
         picker::Region::ALL
             .iter()
             .enumerate()
@@ -2054,6 +2128,8 @@ fn write_view(
     });
     let hint_ctx = if scene.picker.as_ref().is_some_and(|p| p.dialog.is_some()) {
         HintCtx::Dialog
+    } else if scene.picker.is_some() && dress {
+        HintCtx::DressPicker
     } else if scene.picker.is_some() {
         HintCtx::Picker
     } else {
@@ -2079,7 +2155,26 @@ fn write_view(
             .map(|b| repair_card(g, b, balance))
             .unwrap_or_default()
     };
+    // The dressing room's tabs (4C *Dressing room*, v7.95): the character
+    // editor and the body's regions, the open tab's slots under it.
+    let tabs = dress.then(|| ocw_render::workshop::DressTabsView {
+        sections: picker::Section::ALL
+            .iter()
+            .map(|s| s.name().to_string())
+            .collect(),
+        section: scene.dress.section,
+        slots: scene
+            .dress
+            .section()
+            .slots()
+            .iter()
+            .map(|s| s.name().to_string())
+            .collect(),
+        slot: scene.dress.slot,
+        open: scene.picker.is_some(),
+    });
     let new = WorkshopView {
+        tabs,
         condition,
         open: true,
         eye: pose.eye,
@@ -2244,6 +2339,19 @@ fn picker_view(
                 ]
             })
         }
+        _ if p.is_patterns() => {
+            let newkit = p
+                .focused()
+                .is_some_and(|r| r.kind == picker::Kind::Pattern(ocw_core::KitPattern::Newkit));
+            vec![
+                if newkit {
+                    "The newk.it kit: black with white panels, pink lettering and your name on it; white socks with a pink band – free.".into()
+                } else {
+                    "Free – the jersey in its colour (the row above); the jersey designer has the second and third colour and the race number.".into()
+                },
+                "Confirm or a click applies; everyone sees it.".into(),
+            ]
+        }
         _ if p.character.is_some() => {
             let f = p.preview_free();
             let mut d = vec![
@@ -2317,6 +2425,7 @@ fn picker_view(
             p.design.map_or("Jersey designer", |(page, _)| page.name())
         ),
         Some(c) => format!("{} – your rider", c.name()),
+        None if p.is_patterns() => "Jersey designs – your kit".to_string(),
         None if p.slot.is_kit() => format!("{} – your kit", p.slot.name()),
         None => format!("{} – {}", p.slot.name(), bike.map_or("", |b| b.name())),
     };
@@ -2449,9 +2558,25 @@ fn fill_rider_tiles(v: &mut PickerView, p: &picker::Picker, scene: &Workshop, ct
                 );
             }
             picker::Kind::Free(picker::Free::HairColour(c)) => row.swatch = Some(c),
+            picker::Kind::Free(picker::Free::FacialHairColour(c)) => {
+                row.swatch = Some(c.unwrap_or_else(|| ctx.character.hair_shown()));
+            }
+            picker::Kind::Pattern(pattern) => {
+                let (character, kit) = scene.rider_look_with(ctx, None);
+                row.thumb = Some(ThumbKey::Rider(RiderThumb {
+                    look: ocw_core::RiderLook {
+                        character,
+                        ..picker::with_pattern(p.design.map_or(look, |(_, l)| l), pattern)
+                    },
+                    kit,
+                    shot,
+                }));
+            }
             picker::Kind::Design(_) => {}
             _ => {
-                let (character, mut kit) = scene.rider_look_with(ctx, Some(r));
+                let (mut character, mut kit) = scene.rider_look_with(ctx, Some(r));
+                // The glasses' tiles in the lens of the colour row.
+                character.lens = look.character.lens;
                 if scene.helmet_off() {
                     kit.push(ocw_assets::rider::HELMET_OFF.to_string());
                 }

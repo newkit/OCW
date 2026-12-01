@@ -146,12 +146,14 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::Strava if desktop => Walk,
         // Strava's account and API upload need the desktop app (2.8.1).
         P::Strava => Absent("Strava's account needs the desktop app"),
+        // The Workshop page's Character row opens the dressing room's
+        // Character tab instead (4C *Dressing room*, v7.95).
         P::Character
         | P::CharacterBody
         | P::CharacterFace
         | P::CharacterHair
         | P::CharacterFacialHair
-        | P::CharacterPick(_) => Tabs("the Workshop page"),
+        | P::CharacterPick(_) => Absent("the character is edited in the dressing room"),
         P::WorldHome => Walk,
         // The browser's World page has no Change world and no About row.
         P::Worlds | P::WorldInfo | P::WorldSun => {
