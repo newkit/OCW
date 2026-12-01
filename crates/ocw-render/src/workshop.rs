@@ -1250,9 +1250,14 @@ fn draw_ui(
                 ))
                 .with_children(|card| {
                     for (k, l) in lines.iter().enumerate() {
+                        // The bike's name in the headings' font.
                         card.spawn((
                             Text::new(l.clone()),
-                            font(if k == 0 { 2.0 } else { 1.7 }),
+                            if k == 0 {
+                                crate::font::heading(FontSize::VMin(2.2))
+                            } else {
+                                font(1.7)
+                            },
                             TextColor(Color::srgb(0.1, 0.1, 0.12)),
                         ));
                     }
@@ -1374,7 +1379,7 @@ fn draw_ui(
                         BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.85)),
                         children![(
                             Text::new(h.label.clone()),
-                            font(2.6),
+                            crate::font::heading(FontSize::VMin(2.6)),
                             TextColor(Color::WHITE)
                         )],
                     ));
@@ -2170,7 +2175,7 @@ fn spawn_picker(
     commands.entity(panel).with_children(|c| {
         c.spawn((
             Text::new(p.title.clone()),
-            font(4.2),
+            crate::font::heading(FontSize::VMin(4.2)),
             TextColor(Color::WHITE),
         ));
         if let Some(s) = &p.subtitle {
@@ -2792,7 +2797,7 @@ fn spawn_dialog(commands: &mut Commands, root: Entity, d: &DialogView) {
         .with_children(|b| {
             b.spawn((
                 Text::new(d.title.clone()),
-                font(4.4),
+                crate::font::heading(FontSize::VMin(4.4)),
                 TextColor(Color::WHITE),
             ));
             b.spawn((

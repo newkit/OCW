@@ -475,9 +475,44 @@ async fn storage_estimate(ask: bool) -> (Option<u64>, Option<bool>) {
     (quota, persisted)
 }
 
+/// The brand font (spec 3.2.7 *Brand font*): the page fetches it from the
+/// public server's `/fonts/` (`window.ocwBrandFont`, a `Uint8Array`;
+/// `false` when it is not there – the open fallback stays) while the module
+/// starts; the first frame that sees it hands it to the text.
+fn take_brand_font(mut extra: ResMut<ocw_render::font::ExtraFonts>, mut done: Local<bool>) {
+    if *done {
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        *done = true;
+        return;
+    };
+    let window: JsValue = window.into();
+    let Ok(v) = Reflect::get(&window, &"ocwBrandFont".into()) else {
+        *done = true;
+        return;
+    };
+    if v.is_undefined() || v.is_null() {
+        return; // still on its way (or no page support: stays at the fallback)
+    }
+    *done = true;
+    if let Some(bytes) = v.dyn_ref::<Uint8Array>() {
+        let source = Reflect::get(&window, &"ocwBrandFontUrl".into())
+            .ok()
+            .and_then(|u| u.as_string())
+            .unwrap_or_else(|| "the page".into());
+        extra.queue.push(ocw_render::font::FontFile {
+            source,
+            bytes: bytes.to_vec(),
+        });
+        // The page's copy is not needed any more.
+        let _ = Reflect::set(&window, &"ocwBrandFont".into(), &JsValue::FALSE);
+    }
+}
+
 /// Starts the world's driver task (with `?world=`) and the loading screen.
 pub fn start_world(app: &mut App, world: Option<WorldOptions>) {
-    app.add_systems(Update, (loading_screen, mark_the_workshop));
+    app.add_systems(Update, (loading_screen, mark_the_workshop, take_brand_font));
     let Some(opts) = world else { return };
     let Some(shared) = app
         .world()

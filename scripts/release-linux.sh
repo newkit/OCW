@@ -51,6 +51,10 @@ for b in ocw-desktop ocw-server world-builder ocw-studio; do
 done
 scripts/install-materials.sh "$dir/materials"
 install -m 644 LICENSE-MIT LICENSE-APACHE packaging/secrets.example.toml "$dir/"
+# The brand font next to the app (spec 3.2.7 *Brand font*): only with
+# OCW_BUNDLE_BRAND_FONT=1 – off until its author allows it; without it the
+# app draws its headings in the bundled open fallback.
+scripts/brand-font.sh bundle "$dir"
 rm -f "$out/$base-linux-x86_64.tar.xz"
 tar -C "$out" -cf - "$base-linux-x86_64" | xz -T0 -6 >"$out/$base-linux-x86_64.tar.xz"
 

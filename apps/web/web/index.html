@@ -76,6 +76,12 @@
     the layer, xrcopy=fbo tests the copy into a framebuffer of our own.
   -->
   <style>
+    /* Headings (spec 3.2.7 *Brand font*): the brand font Gobold Uplow when
+       the page could fetch it from the public server (config.json's
+       brand_font; added by the script below as a FontFace), else Oswald
+       Bold (SIL OFL 1.1, fonts/ of this site). */
+    @font-face { font-family: "OCW Heading"; font-weight: 700; font-display: swap;
+      src: url(fonts/Oswald-Bold.ttf) format("truetype"); }
     html, body { margin: 0; height: 100%; background: #10141a; color: #d8dee9;
       font: 16px system-ui, sans-serif; overflow: hidden; }
     /* Phones (B7 / B8a): the dynamic viewport height, so the canvas fits
@@ -123,6 +129,10 @@
       white-space: pre-line; line-height: 1.5; }
     #ocw-status.loading { background: rgba(16, 20, 26, 0.92);
       font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    /* The loading screen's first line ("Loading Open Cycling World …", the
+       world's name) as its heading. */
+    #ocw-status.loading::first-line { font: 700 26px "Gobold Uplow", "OCW Heading", system-ui, sans-serif;
+      letter-spacing: 0.02em; }
     #ocw-status.error { color: #ffb4a8; background: rgba(16, 20, 26, 0.92); z-index: 20; }
     #ocw-status[hidden] { display: none; }
     /* No WebAssembly SIMD (Q10 (a)): the browser is too old. */
@@ -228,7 +238,8 @@
     #ocw-start main { max-width: 860px; margin: 0 auto; line-height: 1.5;
       padding: calc(32px + var(--safe-top)) calc(16px + var(--safe-right)) calc(48px + var(--safe-bottom))
         calc(16px + var(--safe-left)); }
-    #ocw-start h1 { font-size: 28px; margin: 0 0 4px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    #ocw-start h1, #ocw-start h2 { font-family: "Gobold Uplow", "OCW Heading", system-ui, sans-serif; }
+    #ocw-start h1 { font-size: 32px; letter-spacing: 0.01em; margin: 0 0 4px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     #ocw-start h1 img { height: 40px; }
     #ocw-start h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 0.06em;
       color: #aab4c3; margin: 28px 0 10px; font-weight: 600; }
@@ -902,6 +913,31 @@
     window.ocwConfig = await loadConfig();
     let config = {};
     try { config = JSON.parse(window.ocwConfig || "{}") || {}; } catch (e) { console.warn("ocw-web: config.json: " + e); }
+    // The brand font (spec 3.2.7 *Brand font*): config.json's brand_font (an
+    // https URL of an .otf / .ttf; the public preview names the public
+    // server's /fonts/gobold-uplow.otf, served there with CORS for this
+    // page – never part of this site). Fetched while the module starts:
+    // the page's headings take it as a FontFace, the app its bytes
+    // (window.ocwBrandFont, taken by browser.rs); without it (no key, not
+    // reachable, refused) both keep the open fallback, Oswald.
+    loadBrandFont(typeof config.brand_font === "string"
+      && /^https:\/\/[^ ]+\.(otf|ttf)$/.test(config.brand_font) ? config.brand_font : "");
+    function loadBrandFont(url) {
+      if (!url || !window.fetch) { window.ocwBrandFont = false; return; }
+      window.ocwBrandFontUrl = url;
+      fetch(url, {mode: "cors", credentials: "omit"})
+        .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
+        .then((buf) => {
+          window.ocwBrandFont = new Uint8Array(buf.slice(0));
+          if (!window.FontFace || !document.fonts) return;
+          const face = new FontFace("Gobold Uplow", buf, {weight: "700"});
+          return face.load().then(() => document.fonts.add(face));
+        })
+        .catch((e) => {
+          console.log(`ocw-web: brand font not loaded (${e.message || e}): the headings use Oswald`);
+          if (!window.ocwBrandFont) window.ocwBrandFont = false;
+        });
+    }
     const preview = config.channel === "preview";
     let query = new URLSearchParams(location.search);
     // The public server's join info (spec 11.5): config.server names it;

@@ -32,7 +32,12 @@ policy is `default-src 'self'` (no inline script or style either).
 `check(OUT)` is the build's own lint (also run by home-sync and the tests):
 every local link and picture resolves, every picture is in media.toml with
 an alt text, no external script, style, font or frame, no inline script or
-style.
+style, no font file in the site (fonts come from the server's /fonts/).
+
+Headings (spec 3.2.7 *Brand font*): the brand font Gobold Uplow from the
+server's own /fonts/ (DATA_ROOT/www/fonts, sent by `deploy-server.sh
+fonts-sync` from deb's private copy – never in git), else the open
+fallback Oswald Bold from the same place, else the system's sans.
 """
 
 from __future__ import annotations
@@ -150,7 +155,19 @@ def release_version(readme: Path = REPO / "README.md") -> str | None:
 # The pages
 # --------------------------------------------------------------------------
 
-CSS = """:root{--bg:#fbfaf7;--fg:#1d1a24;--muted:#5d5670;--card:#fff;--line:#e4e0ea;--accent:#c2185b;
+# The fonts the stylesheet may name (spec 3.2.7 *Brand font*): the server's
+# /fonts/ only (same origin; fonts-sync). A missing brand font file is
+# skipped by the browser: the headings take the next family.
+FONT_URLS = ("/fonts/gobold-uplow.woff2", "/fonts/gobold-uplow-italic.woff2", "/fonts/Oswald-Bold.ttf")
+HEADING_FAMILIES = '"Gobold Uplow","OCW Heading",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif'
+
+CSS = """@font-face{font-family:"Gobold Uplow";src:url(/fonts/gobold-uplow.woff2) format("woff2");
+font-weight:400 900;font-display:swap}
+@font-face{font-family:"Gobold Uplow";font-style:italic;src:url(/fonts/gobold-uplow-italic.woff2) format("woff2");
+font-weight:400 900;font-display:swap}
+@font-face{font-family:"OCW Heading";src:url(/fonts/Oswald-Bold.ttf) format("truetype");
+font-weight:400 900;font-display:swap}
+:root{--bg:#fbfaf7;--fg:#1d1a24;--muted:#5d5670;--card:#fff;--line:#e4e0ea;--accent:#c2185b;
 --accent-fg:#fff;--soft:#f3eff8;--todo:#8a4b00;--todo-bg:#fff3dc}
 @media (prefers-color-scheme:dark){:root{--bg:#15121d;--fg:#ece8f4;--muted:#a99fbd;--card:#1f1a2b;
 --line:#3a3150;--accent:#ff5c9d;--accent-fg:#15121d;--soft:#2a2338;--todo:#ffc46b;--todo-bg:#3a2c12}}
@@ -163,7 +180,8 @@ img{max-width:100%;height:auto;display:block}
 header.top{padding:20px 0 8px}
 .brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--fg)}
 .brand img{width:44px;height:44px}
-.brand b{font-size:20px}
+.brand b{font-size:24px;letter-spacing:.01em}
+h1,h2,h3,.brand b,.now .big{font-family:""" + HEADING_FAMILIES + """;font-weight:700}
 .hero{display:grid;gap:20px;padding:12px 0 28px}
 @media (min-width:860px){.hero{grid-template-columns:5fr 6fr;align-items:center}}
 h1{font-size:clamp(28px,5vw,44px);line-height:1.12;margin:0 0 12px}
@@ -628,8 +646,17 @@ def check(out: Path, media_path: Path | None = None) -> list:
         if not (out / "media" / n).is_file():
             problems.append("media/%s missing" % n)
     for f in out.glob("*.css"):
-        if re.search(r"(?i)@import|@font-face|url\(\s*['\"]?(https?:)?//", f.read_text(encoding="utf-8")):
+        css = f.read_text(encoding="utf-8")
+        if re.search(r"(?i)@import|url\(\s*['\"]?(https?:)?//", css):
             problems.append("%s: external font or import" % f.name)
+        for face in re.findall(r"(?is)@font-face\s*\{(.*?)\}", css):
+            for url in re.findall(r"url\(\s*['\"]?([^'\")]+)", face):
+                if url not in FONT_URLS:
+                    problems.append("%s: font %s is not one of the server's /fonts/" % (f.name, url))
+    for f in out.rglob("*"):
+        if f.is_file() and (f.suffix.lower() in (".otf", ".ttf", ".ttc", ".woff", ".woff2", ".eot")
+                            or "gobold" in f.name.lower()):
+            problems.append("%s: a font file in the site (fonts come from /fonts/, fonts-sync)" % f.relative_to(out))
     return problems
 
 

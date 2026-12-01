@@ -130,7 +130,7 @@ def route(body: str, path: str, headers: dict | None = None) -> str:
             if "reverse_proxy 127.0.0.1:8080" in inner:
                 return "status-page" if "rewrite * /" in inner else "join-endpoint"
             if "file_server" in inner:
-                return "home"
+                return "fonts" if re.search(r"^\t\troot \* \S+/www$", inner, re.M) else "home"
             return inner.strip()
     return "none"
 
@@ -160,6 +160,35 @@ class CaddyTests(unittest.TestCase):
             self.assertEqual(route(body, "/", {"Upgrade": "websocket"}), "join-endpoint")
             self.assertIn("root * /srv/ocw/www/home", body)
             self.assertIn("try_files {path} {path}.html", body)
+
+    def test_the_fonts_are_served_from_their_own_folder(self):
+        # Spec 3.2.7 *Brand font*: /fonts/ is DATA_ROOT/www/fonts (fonts-sync),
+        # with the right types, a week's cache, CORS for the preview only.
+        for d in (self.deploy(), self.deploy(acme_challenge='"dns-netcup"', public_https_port="44433")):
+            body = caddy_site(ds.caddyfile(d), "play.example.test")
+            for path in ("/fonts/gobold-uplow.woff2", "/fonts/Oswald-Bold.ttf", "/fonts/gobold-uplow.otf"):
+                self.assertEqual(route(body, path), "fonts", path)
+            self.assertEqual(route(body, "/fontsx"), "home")
+            block = body[body.index("\thandle /fonts/* {"):]
+            block = block[:block.index("\n\t}\n")]
+            self.assertIn("root * /srv/ocw/www\n", block)
+            for ext, mime in (("woff2", "font/woff2"), ("otf", "font/otf"), ("ttf", "font/ttf")):
+                self.assertIn("@%s path *.%s\n\t\theader @%s Content-Type %s" % (ext, ext, ext, mime), block)
+            self.assertIn('Cache-Control "public, max-age=604800"', block)
+            self.assertIn("@preview header Origin https://newkit.github.io\n"
+                          "\t\theader @preview Access-Control-Allow-Origin https://newkit.github.io", block)
+            self.assertNotIn("Access-Control-Allow-Origin *", block)
+            self.assertIn("respond @hidden 404", block)
+            # Before the accounts' route and the home page's catch-all.
+            self.assertLess(body.index("handle /fonts/*"), body.index("\thandle {"))
+
+    def test_the_csp_allows_fonts_only_from_the_site(self):
+        c = ds.caddyfile(self.deploy())
+        for dom in ("play.example.test",):
+            csp = [l for l in caddy_site(c, dom).splitlines() if "Content-Security-Policy" in l][0]
+            self.assertIn("font-src 'self';", csp)
+        art = [l for l in c.splitlines() if "Content-Security-Policy" in l and "media-src" in l]
+        self.assertTrue(art and all("font-src 'self';" in l for l in art))
 
     def test_templates_and_sums_are_not_served(self):
         body = caddy_site(ds.caddyfile(self.deploy()), "play.example.test")
@@ -265,8 +294,30 @@ class BuildTests(Tmp):
             p.write_text(good.replace("</main>", bad + "</main>"))
             self.assertTrue(any(word in x for x in hb.check(out)), (bad, hb.check(out)))
         p.write_text(good)
+        css = (out / "home.css").read_text()
         (out / "home.css").write_text("@import url(https://fonts.example.test/x.css);")
         self.assertTrue(any("external font" in x for x in hb.check(out)))
+        # Fonts only from the server's /fonts/ (spec 3.2.7 *Brand font*).
+        (out / "home.css").write_text(css + '@font-face{font-family:x;src:url(/media/x.woff2)}')
+        self.assertTrue(any("not one of the server's /fonts/" in x for x in hb.check(out)))
+        (out / "home.css").write_text(css + '@font-face{font-family:x;src:url("https://fonts.example.test/x.woff2")}')
+        self.assertTrue(any("external font" in x for x in hb.check(out)))
+        (out / "home.css").write_text(css)
+        self.assertEqual(hb.check(out), [])
+        for name in ("media/brand.woff2", "Gobold Uplow.otf"):
+            (out / name).write_bytes(b"made-up font bytes")
+            self.assertTrue(any("a font file in the site" in x for x in hb.check(out)), name)
+            (out / name).unlink()
+
+    def test_headings_take_the_brand_font_then_the_open_fallback(self):
+        out, _ = self.build()
+        css = (out / "home.css").read_text()
+        faces = re.findall(r"@font-face\{(.*?)\}", css, re.S)
+        self.assertEqual(sorted(re.findall(r"url\(([^)]+)\)", " ".join(faces))), sorted(hb.FONT_URLS))
+        self.assertIn('font-family:"Gobold Uplow","OCW Heading",system-ui', css)
+        self.assertRegex(css, r'h1,h2,h3,\.brand b[^{]*\{font-family:"Gobold Uplow","OCW Heading"')
+        # The site itself has no font file: the server's /fonts/ has them.
+        self.assertFalse([f for f in out.rglob("*") if f.suffix in (".ttf", ".otf", ".woff2")])
 
     def test_a_picture_that_does_not_match_is_refused(self):
         self.pics["pic-0.jpg"] = b"something else"
@@ -528,6 +579,38 @@ class SyncTests(Tmp):
         for l in self.log.read_text().splitlines():
             self.assertIn("2222", l)
         self.assertIn("home", [p.stem for p in (self.root / "state/syncs").glob("*.json")])
+
+    def test_fonts_sync_sends_the_fallback_and_the_private_brand_font(self):
+        fonts = self.root / "www/fonts"
+        a = argparse.Namespace(dry_run=False)
+        # Without deb's private copy: only the open fallback.
+        self.assertEqual(self.quiet(ds.cmd_fonts_sync, self.d, a), 0, self.out)
+        self.assertEqual(sorted(p.name for p in fonts.iterdir() if not p.name.startswith(".")),
+                         ["Oswald-Bold.ttf", "SHA256SUMS"])
+        self.assertIn("brand font: none here", self.out)
+        # With it (made-up bytes standing in): sent and checked there; the
+        # content is never printed.
+        brand = Path(self.d.config_dir) / "fonts" / "brand"
+        brand.mkdir(parents=True)
+        (brand / "gobold-uplow.woff2").write_bytes(b"made-up brand font bytes")
+        (brand / "gobold-uplow.otf").write_bytes(b"made-up brand font otf")
+        (brand / "notes.txt").write_text("not sent")
+        self.assertEqual(self.quiet(ds.cmd_fonts_sync, self.d, a), 0, self.out)
+        self.assertEqual((fonts / "gobold-uplow.woff2").read_bytes(), b"made-up brand font bytes")
+        self.assertFalse((fonts / "notes.txt").exists())
+        self.assertNotIn("made-up brand font", self.out)
+        self.assertEqual(ocw_site.verify(fonts, ocw_site.parse_sums((fonts / "SHA256SUMS").read_text()),
+                                         use_cache=False)["bad"], [])
+        # Gone from deb: gone from the server at the next sync.
+        (brand / "gobold-uplow.otf").unlink()
+        self.assertEqual(self.quiet(ds.cmd_fonts_sync, self.d, a), 0, self.out)
+        self.assertFalse((fonts / "gobold-uplow.otf").exists())
+        self.assertTrue((fonts / "Oswald-Bold.ttf").is_file())
+
+    def test_home_sync_sends_the_fonts_too(self):
+        a = argparse.Namespace(version="0.2.8", dry_run=False)
+        self.assertEqual(self.quiet(ds.cmd_home_sync, self.d, a), 0, self.out)
+        self.assertTrue((self.root / "www/fonts/Oswald-Bold.ttf").is_file())
 
     def test_sync_links_the_signup_only_with_accounts_on(self):
         home = self.root / "www/home"

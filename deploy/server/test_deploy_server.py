@@ -208,7 +208,9 @@ class RenderTests(Tmp):
         c = (out / "files/etc/caddy/Caddyfile").read_text()
         self.assertIn("auto_https off", c)
         self.assertIn("protocols h1 h2\n", c)
-        self.assertIn("https://play.example.test:443 {\n\timport ocw_tls\n\t@game path /join.json", c)
+        # The fonts' route first (spec 3.2.7), then the game server's paths.
+        fonts = "\n".join(ds.fonts_route(self.deploy()))
+        self.assertIn("https://play.example.test:443 {\n\timport ocw_tls\n" + fonts + "\n\t@game path /join.json", c)
         self.assertIn("https://art.example.test:443 {\n\timport ocw_tls", c)
         self.assertIn("tls /etc/ocw/certs/fullchain.pem /etc/ocw/certs/key.pem", c)
         self.assertEqual(c.count("{"), c.count("}"))
@@ -249,7 +251,8 @@ class RenderTests(Tmp):
 
     def test_caddyfile_sites(self):
         c = ds.caddyfile(self.deploy())
-        self.assertIn("play.example.test {\n\t@game path /join.json", c)
+        fonts = "\n".join(ds.fonts_route(self.deploy()))
+        self.assertIn("play.example.test {\n" + fonts + "\n\t@game path /join.json", c)
         self.assertIn("root * /srv/ocw/www/art/site", c)
         self.assertNotIn("www/art/files", c)  # the art files moved to files_domain /art/ (2026-11-30)
         # The art site loads media only from itself and the files domain (no third parties).
@@ -1851,7 +1854,8 @@ class AccountsTests(Tmp):
         self.assertNotIn("ocw-server", sudo)
         # The Caddyfile is not replaced: only the route goes in (below).
         self.assertNotIn("/etc/caddy/Caddyfile", paths)
-        self.assertEqual((out / "caddy-route.txt").read_text(), NL.join(ds.accounts_route(d)) + NL)
+        self.assertEqual((out / "caddy-route.txt").read_text(), NL.join(ds.caddy_route(d)) + NL)
+        self.assertTrue(ds.caddy_route(d)[0].startswith("\t# Fonts (spec 3.2"))
         self.assertIn('OCW_GAME_DOMAIN="play.example.test"', (out / "accounts.env").read_text())
 
     def test_the_game_server_checks_the_accounts_tokens_with_local_keys(self):
@@ -2021,7 +2025,7 @@ class AccountsTests(Tmp):
     def route_in(self, text: str, d) -> subprocess.CompletedProcess:
         cf, rt = self.tmp / "Caddyfile", self.tmp / "route"
         cf.write_text(text)
-        rt.write_text(NL.join(ds.accounts_route(d)) + NL)
+        rt.write_text(NL.join(ds.caddy_route(d)) + NL)
         return subprocess.run(["sh", str(HERE / "kit/ocw-caddy-route"), str(cf), str(rt), d.game_domain],
                               capture_output=True, text=True)
 
@@ -2038,6 +2042,13 @@ class AccountsTests(Tmp):
             self.assertEqual(r.stdout, ds.caddyfile(on))
             again = self.route_in(r.stdout, on)
             self.assertEqual(again.stdout, r.stdout, "idempotent")
+            # A server's Caddyfile from before the fonts (spec 3.2 *Brand
+            # font*) gets their route too, once.
+            older = off.replace(NL.join(ds.fonts_route(on)) + NL, "", 1)
+            self.assertNotIn("handle /fonts/*", older)
+            r = self.route_in(older, on)
+            self.assertEqual(r.stdout, ds.caddyfile(on))
+            self.assertEqual(r.stdout.count("handle /fonts/*"), 1)
         # Another rendering of the game site (the home page's handle blocks)
         # keeps every line; only the route is added, once, at the top.
         home = off.replace("\treverse_proxy 127.0.0.1:8080\n", "\t@game path /join.json\n\thandle @game {\n"

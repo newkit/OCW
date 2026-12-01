@@ -35,8 +35,13 @@ pub(crate) fn page_in(lang: &str, title: &str, body: &str, wide: bool) -> String
 
 /// The look of every page: the home page's colours (deploy/server/home,
 /// `home.css`: the same tokens, light and dark), inline – the CSP allows
-/// inline styles only.
-const CSS: &str = r#":root{--bg:#fbfaf7;--fg:#1d1a24;--muted:#5d5670;--card:#fff;--line:#e4e0ea;--accent:#c2185b;--accent-fg:#fff;--soft:#f3eff8;--error:#b3261e;color-scheme:light dark}
+/// inline styles only. Headings in the brand font Gobold Uplow from the
+/// site's own `/fonts/` (spec 3.2.7 *Brand font*: served next to the home
+/// page, `deploy-server.sh fonts-sync`; the CSP's `font-src 'self'`), else
+/// its open fallback Oswald Bold from there, else the system's sans.
+const CSS: &str = r#"@font-face{font-family:"Gobold Uplow";src:url(/fonts/gobold-uplow.woff2) format("woff2");font-weight:400 900;font-display:swap}
+@font-face{font-family:"OCW Heading";src:url(/fonts/Oswald-Bold.ttf) format("truetype");font-weight:400 900;font-display:swap}
+:root{--bg:#fbfaf7;--fg:#1d1a24;--muted:#5d5670;--card:#fff;--line:#e4e0ea;--accent:#c2185b;--accent-fg:#fff;--soft:#f3eff8;--error:#b3261e;color-scheme:light dark}
 @media (prefers-color-scheme:dark){:root{--bg:#15121d;--fg:#ece8f4;--muted:#a99fbd;--card:#1f1a2b;--line:#3a3150;--accent:#ff5c9d;--accent-fg:#15121d;--soft:#2a2338;--error:#ff8a80}}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -44,7 +49,8 @@ body{font:17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:
 body.wide{display:block}
 main{max-width:28rem;padding:1.5rem}
 main.wide{max-width:46rem;width:100%;margin:0 auto;padding:0 16px 2.5rem}
-h1{font-size:1.6rem;line-height:1.2;margin:.4rem 0 1rem}
+h1{font-size:1.9rem;line-height:1.15;margin:.4rem 0 1rem;letter-spacing:.01em}
+h1,h2,.brand b{font-family:"Gobold Uplow","OCW Heading",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-weight:700}
 .code{font:700 2rem/1.2 ui-monospace,monospace;letter-spacing:.15em;margin:.5rem 0 1rem}
 button,a.button{display:block;width:100%;margin:.6rem 0;padding:.75rem 1rem;font:inherit;font-weight:600;border-radius:10px;border:2px solid var(--accent);background:transparent;color:var(--accent);text-align:center;text-decoration:none;cursor:pointer}
 button.primary,a.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
@@ -77,7 +83,7 @@ details summary{cursor:pointer;color:var(--accent);margin:.6rem 0}
 header.bar{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;padding:18px 0 6px}
 .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--fg)}
 .brand svg{width:40px;height:40px;flex:none}
-.brand b{font-size:19px}
+.brand b{font-size:22px}
 .who{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:.95rem}
 .who form{margin:0}
 nav.tabs{display:flex;flex-wrap:wrap;gap:2px 4px;margin:6px 0 0;border-bottom:1px solid var(--line)}
@@ -576,6 +582,27 @@ pub fn message(title: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spec 3.2.7 *Brand font*: the headings ask for the brand font, then its
+    /// open fallback – both from the site's own /fonts/, nothing else.
+    #[test]
+    fn headings_take_the_brand_font_then_the_fallback_from_our_fonts() {
+        let urls: Vec<&str> = CSS
+            .split("url(")
+            .skip(1)
+            .map(|r| r.split(')').next().unwrap())
+            .collect();
+        assert_eq!(
+            urls,
+            ["/fonts/gobold-uplow.woff2", "/fonts/Oswald-Bold.ttf"]
+        );
+        assert!(
+            CSS.contains("h1,h2,.brand b{font-family:\"Gobold Uplow\",\"OCW Heading\",system-ui")
+        );
+        assert!(!CSS.contains("@import") && !CSS.contains("//"));
+        let p = page("Log in", "<p>x</p>");
+        assert!(p.contains("@font-face") && p.contains("<h1>Log in</h1>"));
+    }
 
     #[test]
     fn values_are_escaped() {

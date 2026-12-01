@@ -39,3 +39,9 @@ known_hosts
 # Python bytecode (tools/, scripts/)
 __pycache__/
 .lfs-ids
+
+# The brand font Gobold Uplow is licensed, not open (spec 3.2.7 *Brand font*): no
+# Gobold file or file made from it is ever tracked (its private copy is in
+# config/fonts/; the test no_private_font_is_tracked checks git too).
+*[Gg]obold*
+*GOBOLD*

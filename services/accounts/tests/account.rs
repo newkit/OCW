@@ -612,6 +612,8 @@ fn account_forms_refuse_forgeries() {
         csp.contains("img-src 'self'") && !csp.contains("script-src"),
         "{csp}"
     );
+    // Fonts only from our own origin (spec 3.2.7 *Brand font*: /fonts/).
+    assert!(csp.contains("font-src 'self';"), "{csp}");
 }
 
 /// The portrait on the account pages (spec 9.2.1 P2, P4, P5; Q3 (c), Q6

@@ -534,6 +534,11 @@ class PublicServerDefault(unittest.TestCase):
         config = site.page_config(found, server, "abc", rides)
         self.assertEqual(config["server"], "https://ocw.newk.it:44433/join.json")
         self.assertEqual(config["voice"], "wss://ocw.newk.it:44433")
+        # The brand font from the public server (spec 3.2.7 *Brand font*):
+        # a URL there, never a file of the site.
+        self.assertEqual(config["brand_font"], "https://ocw.newk.it:44433/fonts/gobold-uplow.otf")
+        self.assertIn("fonts/Oswald-Bold.ttf", site.BUILD_FILES)
+        self.assertFalse([f for f in site.BUILD_FILES + site.XR_FILES if "gobold" in f.lower()])
         # Sign-in at the accounts service (9.2 H3), with or without the
         # server's world.
         self.assertEqual(site.PUBLIC_SERVER["signin"], "https://ocw.newk.it:44433/id")

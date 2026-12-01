@@ -239,7 +239,9 @@ pub(crate) fn html(status: StatusCode, body: String) -> Response {
         HeaderValue::from_static(
             // `img-src 'self'`: the rider's portrait on the account page,
             // served by this service on the same origin (spec 9.2.1 P4).
-            "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+            // `font-src 'self'`: the headings' fonts from the site's own
+            // /fonts/ (spec 3.2.7 *Brand font*), never from elsewhere.
+            "default-src 'none'; img-src 'self'; font-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
         ),
     );
     r

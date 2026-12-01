@@ -63,6 +63,13 @@ tested on the deploy server – binaries come from a build machine.
                                   and send it to DATA_ROOT/www/home (checked
                                   there by its SHA256SUMS); the legal pages
                                   are filled in there from config/home.toml
+    fonts-sync MACHINE [--dry-run]
+                                  the fonts to DATA_ROOT/www/fonts (game_domain
+                                  /fonts/; spec 3.2.7 *Brand font*): the
+                                  headings' open fallback from the repo and
+                                  the licensed brand font's files from deb's
+                                  git-ignored config/fonts/brand/ (never in
+                                  git); home-sync runs it too
     home-imprint MACHINE [--set KEY=VALUE]... [--from FILE]
                                   the operator's details for the imprint and
                                   privacy pages into the server's
@@ -125,6 +132,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -488,7 +496,8 @@ def caddyfile(d: Deploy) -> str:
                 "\tencode zstd gzip",
                 "\theader {", "\t\tX-Content-Type-Options nosniff", "\t\tReferrer-Policy strict-origin-when-cross-origin",
                 "\t\tContent-Security-Policy \"default-src 'self'; img-src 'self' %s; media-src 'self' %s; "
-                "frame-ancestors 'none'; base-uri 'self'; form-action 'none'\"" % (files_origin, files_origin),
+                "font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'\""
+                % (files_origin, files_origin),
                 "\t}",
                 "\troot * %s/www/art/site" % root,
                 "\t@pages path / *.html */",
@@ -533,7 +542,104 @@ HOME_DIR = "www/home"  # DATA_ROOT/www/home: the home page (home-sync)
 # the home page took the root.
 GAME_PATHS = ("/join.json", "/stats.json", "/_ocw/*", "/rtc", "/rtc/*", "/twirp/*")
 HOME_CSP = ("default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; "
-            "object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'")
+            "font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'")
+
+
+# ---- fonts (spec 3.2.7 *Brand font*): the headings' open fallback and the
+# licensed brand font, at game_domain /fonts/ (DATA_ROOT/www/fonts).
+
+FONTS_DIR = "www/fonts"
+# The open fallback, from the repo (SIL OFL 1.1).
+OPEN_FONTS = {"Oswald-Bold.ttf": REPO / "crates" / "ocw-render" / "assets" / "fonts" / "Oswald-Bold.ttf"}
+# The brand font's files: made from the licensed Gobold Uplow on a build
+# machine (scripts/brand-font.sh build) into deb's git-ignored
+# config/fonts/brand/ – never in git, never on GitHub; only sent here.
+BRAND_FONT_FILES = ("gobold-uplow.woff2", "gobold-uplow-italic.woff2", "gobold-uplow.otf")
+# The browser app's public preview (GitHub Pages) may fetch the fonts: CORS
+# for its origin only (the font is then served by our server, not GitHub).
+PREVIEW_ORIGIN = "https://newkit.github.io"
+FONT_TYPES = (("woff2", "font/woff2"), ("otf", "font/otf"), ("ttf", "font/ttf"))
+
+
+def brand_font_dir(d: Deploy) -> Path:
+    """deb's private copy of the brand font's files (git-ignored config/)."""
+    return Path(d.config_dir) / "fonts" / "brand"
+
+
+def font_set(d: Deploy) -> dict:
+    """name → local path of the fonts to serve: the open fallback always,
+    the brand font's files where deb has them."""
+    files = dict(OPEN_FONTS)
+    for n in BRAND_FONT_FILES:
+        p = brand_font_dir(d) / n
+        if p.is_file():
+            files[n] = p
+    return files
+
+
+def fonts_route(d: Deploy) -> list:
+    """The game site's /fonts/ route (Caddy): DATA_ROOT/www/fonts with their
+    types, a week's cache and CORS for the preview's origin only."""
+    out = ["\t# Fonts (spec 3.2.7 *Brand font*): DATA_ROOT/www/fonts from fonts-sync – the headings'",
+           "\t# open fallback and the licensed brand font (never in git); a week's cache; the",
+           "\t# browser app's preview (GitHub Pages) may load them: CORS for its origin only.",
+           "\thandle /fonts/* {",
+           "\t\troot * %s/www" % d.data_root,
+           "\t\theader {",
+           "\t\t\tCache-Control \"public, max-age=604800\"",
+           "\t\t\tX-Content-Type-Options nosniff",
+           "\t\t\tVary Origin",
+           "\t\t}"]
+    for ext, mime in FONT_TYPES:
+        out += ["\t\t@%s path *.%s" % (ext, ext), "\t\theader @%s Content-Type %s" % (ext, mime)]
+    out += ["\t\t@preview header Origin %s" % PREVIEW_ORIGIN,
+            "\t\theader @preview Access-Control-Allow-Origin %s" % PREVIEW_ORIGIN,
+            "\t\t@hidden path /fonts/SHA256SUMS /fonts/.ocw-verified.json /fonts/.rsync-partial/*",
+            "\t\trespond @hidden 404",
+            "\t\tfile_server",
+            "\t}"]
+    return out
+
+
+def caddy_route(d: Deploy) -> list:
+    """What accounts-setup puts at the top of the server's game site
+    (kit/ocw-caddy-route, replacing older copies): the fonts' route and the
+    accounts' – the same lines and order as game_site renders."""
+    return fonts_route(d) + accounts_route(d)
+
+
+def fonts_sync(d: Deploy, dry: bool = False) -> bool:
+    """The fonts to DATA_ROOT/www/fonts (rsync --delete), checked there by
+    their SHA256SUMS. Prints the names only, never a file's content."""
+    files = font_set(d)
+    brand = [n for n in files if n in BRAND_FONT_FILES]
+    with tempfile.TemporaryDirectory(prefix="ocw-fonts-") as tmp:
+        stage = Path(tmp) / "fonts"
+        stage.mkdir()
+        lines = []
+        for n, src in sorted(files.items()):
+            shutil.copyfile(src, stage / n)
+            lines.append("%s  %s\n" % (hashlib.sha256((stage / n).read_bytes()).hexdigest(), n))
+        (stage / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
+        dest = "%s/%s" % (d.data_root, FONTS_DIR)
+        if not dry:
+            ssh(d, "mkdir -p %s" % shlex.quote(dest))
+        rc = rsync(d, [str(stage) + "/"], FONTS_DIR, ["--delete", "--filter=P /.ocw-verified.json"], dry=dry)
+    if dry:
+        return rc == 0
+    ok = rc == 0 and site(d, "verify", dest, "%s/SHA256SUMS" % dest, "--delete-bad", check=False).returncode == 0
+    print("fonts: %d file(s) %s (brand font: %s)" % (
+        len(files), "synced" if ok else "FAILED (run again)",
+        ", ".join(brand) if brand else "none here – the pages use the open fallback; scripts/brand-font.sh build"))
+    return ok
+
+
+def cmd_fonts_sync(d: Deploy, a) -> int:
+    usable(d)
+    if not d.game_domain:
+        print("%s has no game_domain: no /fonts/" % d.name, file=sys.stderr)
+        return 2
+    return 0 if fonts_sync(d, a.dry_run) else 1
 
 
 def game_site(d: Deploy) -> list:
@@ -542,8 +648,9 @@ def game_site(d: Deploy) -> list:
     status page (the join endpoint's /); everything else → the home page's
     files (DATA_ROOT/www/home; /imprint → imprint.html). /id/* is the
     accounts service's (H2), first, before the catch-all home page
-    (accounts_route; the same place kit/ocw-caddy-route puts it)."""
-    return accounts_route(d) + [
+    (accounts_route; the same place kit/ocw-caddy-route puts it), after
+    the fonts (fonts_route, spec 3.2.7 *Brand font*)."""
+    return fonts_route(d) + accounts_route(d) + [
         "\t@game path %s" % " ".join(GAME_PATHS),
         "\thandle @game {", "\t\treverse_proxy 127.0.0.1:8080", "\t}",
         "\t@upgrade header Upgrade *",
@@ -1828,7 +1935,7 @@ def render_accounts(d: Deploy, out: Path) -> list:
     # The Caddy route goes into the server's Caddyfile as it is (whoever
     # rendered it): ocw-caddy-route puts these lines into the game site.
     shutil.copy(KIT / "ocw-caddy-route", out / "ocw-caddy-route")
-    (out / "caddy-route.txt").write_text("\n".join(accounts_route(d)) + "\n", encoding="utf-8")
+    (out / "caddy-route.txt").write_text("\n".join(caddy_route(d)) + "\n", encoding="utf-8")
     (out / "accounts.env").write_text(accounts_env(d), encoding="utf-8")
     dep = d.user
 
@@ -2760,6 +2867,8 @@ def home_sync(d: Deploy, version: str | None = None, dry: bool = False) -> bool:
         ok &= site(d, "home-legal", d.data_root, check=False).returncode == 0
     print("home: %s" % ("synced" if ok else "FAILED (run again)"))
     site(d, "record-sync", d.data_root, "home", json.dumps({"files": n, "ok": bool(ok)}), check=False)
+    # The headings' fonts at /fonts/ (spec 3.2.7 *Brand font*).
+    ok &= fonts_sync(d)
     return ok
 
 
@@ -3112,12 +3221,14 @@ COMMANDS = {
     "accounts-rollback": cmd_accounts_rollback, "accounts-restore-test": cmd_accounts_restore_test,
 }
 # The home page (spec 9.2 H1).
-COMMANDS.update({"home-sync": cmd_home_sync, "home-imprint": cmd_home_imprint})
+COMMANDS.update({"home-sync": cmd_home_sync, "home-imprint": cmd_home_imprint, "fonts-sync": cmd_fonts_sync})
 
 
 def home_args(name: str, p):
     if name == "home-sync":
         p.add_argument("--version", help="the release the downloads name (default: the README's latest release)")
+        p.add_argument("--dry-run", action="store_true")
+    if name == "fonts-sync":
         p.add_argument("--dry-run", action="store_true")
     if name == "home-imprint":
         p.add_argument("--set", action="append", metavar="KEY=VALUE",

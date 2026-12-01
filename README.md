@@ -5709,6 +5709,10 @@ Third-party assets keep their own licences, listed next to them:
   ("Fuente: DGT"); the recorded excerpt the tests use is
   [`services/server/src/live_road/fixtures/dgt-2026-11-28.xml`](services/server/src/live_road/fixtures/dgt-2026-11-28.xml)
   (its header names the source, the licence and the changes).
-- UI font Fira Mono (© The Mozilla Foundation and Telefonica S.A.), compiled
-  into `ocw-desktop`: SIL Open Font License 1.1, see
+- UI font Fira Mono (© The Mozilla Foundation and Telefonica S.A.) and the
+  headings' font Oswald Bold (© The Oswald Project Authors), compiled into
+  the apps: SIL Open Font License 1.1, see
   [`crates/ocw-render/assets/fonts/`](crates/ocw-render/assets/fonts/README.md).
+  The brand font Gobold Uplow (commercial licence) is not in this repository:
+  the apps and pages use it only where it is installed or served (spec 3.2
+  *Brand font*), otherwise Oswald.

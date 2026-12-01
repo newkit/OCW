@@ -204,6 +204,13 @@ pub struct Args {
     /// Trust the development root keys (always on in debug builds).
     #[arg(long)]
     pub trust_dev_root: bool,
+    /// Font folders (spec 3.2.7 *Brand font*): load the `.otf` / `.ttf`
+    /// files of DIR instead of the default folders – `<config dir>/fonts`
+    /// (~/.config/ocw/fonts) and `fonts/` next to the app. Repeatable;
+    /// `--fonts none` loads none (the headings take their open fallback).
+    /// The brand font Gobold Uplow found there draws the headings.
+    #[arg(long, value_name = "DIR|none")]
+    pub fonts: Vec<PathBuf>,
     /// World package cache (default: $OCW_WORLD_CACHE or
     /// ~/.local/share/ocw/worlds).
     #[arg(long, value_name = "DIR")]
@@ -490,6 +497,39 @@ pub fn build_id() -> &'static str {
     &ID
 }
 
+/// The font folders (spec 3.2.7 *Brand font*): `--fonts DIR …` (`none`:
+/// none), else `<config dir>/fonts` and `fonts/` next to the executable
+/// (where a release may bundle the brand font, behind its flag).
+fn font_dirs(args: &Args) -> Vec<PathBuf> {
+    if !args.fonts.is_empty() {
+        return args
+            .fonts
+            .iter()
+            .filter(|d| d.as_os_str() != "none")
+            .cloned()
+            .collect();
+    }
+    let mut dirs: Vec<PathBuf> = config::config_dir()
+        .map(|d| d.join("fonts"))
+        .into_iter()
+        .collect();
+    if let Some(next_to_app) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.join("fonts")))
+    {
+        dirs.push(next_to_app);
+    }
+    dirs
+}
+
+/// Hands the font folders' files to the text (the headings take the brand
+/// font from there; without it their open fallback).
+fn queue_fonts(args: Res<Args>, mut extra: ResMut<ocw_render::font::ExtraFonts>) {
+    for dir in font_dirs(&args) {
+        extra.queue.extend(ocw_render::font::read_font_dir(&dir));
+    }
+}
+
 fn main() -> AppExit {
     // Windows: a start from Explorer gets no console window (one from a
     // terminal keeps the terminal's).
@@ -657,6 +697,7 @@ fn main() -> AppExit {
         ))
         .add_systems(Startup, || info!("Open Cycling World {}", build_id()))
         .add_plugins(OcwRenderPlugins)
+        .add_systems(Startup, queue_fonts)
         .add_plugins(settings::SettingsPlugin)
         .add_plugins(audio::GameAudioPlugin {
             backend: args.audio_backend(),

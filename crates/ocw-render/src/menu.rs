@@ -1092,7 +1092,12 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 MenuPanel,
             ))
             .with_children(|panel| {
-                panel.spawn((Text::new(""), font(TITLE_VH), TextColor(TEXT), MenuTitle));
+                panel.spawn((
+                    Text::new(""),
+                    crate::font::heading(FontSize::Vh(TITLE_VH)),
+                    TextColor(TEXT),
+                    MenuTitle,
+                ));
                 panel.spawn((
                     Node {
                         display: Display::None,

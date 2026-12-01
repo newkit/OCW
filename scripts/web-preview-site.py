@@ -74,12 +74,18 @@ PUBLIC_SERVER = {
     # two equal), its client ocw-web allowing this page as the redirect.
     "signin": "https://ocw.newk.it:44433/id",
     "world": "europe/spain/tenerife",
+    # The brand font for the headings (spec 3.2.7 *Brand font*): served by
+    # the public server with CORS for the preview's origin, never copied
+    # into the site; the page keeps Oswald when it cannot fetch it.
+    "font": "https://ocw.newk.it:44433/fonts/gobold-uplow.otf",
 }
 
 BUILD_FILES = ("index.html", "ocw_web.js", "ocw_web_bg.wasm", "ocw_web_webgl2.js",
                "ocw_web_webgl2_bg.wasm", "ocw-voice.js", "ocw-gpu.js", "ocw-log.js", "ocw-xr.js", "ocw-net-worker.js", "ocw.svg", "sizes.txt",
                # Add to Home Screen (spec 3.2.3): the manifest and its icons.
                "manifest.webmanifest", "ocw-256.png", "ocw-512.png",
+               # The headings' open font (spec 3.2.7 *Brand font*; never the brand font).
+               "fonts/Oswald-Bold.ttf",
                # Voice (B5) with the public server: LiveKit's JS SDK and its licence.
                "livekit-client.umd.js", "livekit-client.LICENSE.txt")
 
@@ -157,7 +163,8 @@ MODULES = (("ocw_web_bg.wasm", "ocw_web.js"), ("ocw_web_webgl2_bg.wasm", "ocw_we
 # page files it needs beside them.
 XR_MODULES = (("ocw_web_webxr_bg.wasm", "ocw_web_webxr.js"),)
 XR_FILES = ("index.html", "ocw_web_webxr.js", "ocw_web_webxr_bg.wasm", "ocw-voice.js", "ocw-gpu.js", "ocw-log.js",
-            "ocw-xr.js", "ocw-net-worker.js", "ocw.svg", "sizes.txt", "manifest.webmanifest", "ocw-256.png", "ocw-512.png")
+            "ocw-xr.js", "ocw-net-worker.js", "ocw.svg", "sizes.txt", "manifest.webmanifest", "ocw-256.png", "ocw-512.png",
+            "fonts/Oswald-Bold.ttf")
 
 
 def app_bytes(build, modules=MODULES):
@@ -210,7 +217,7 @@ def xr_site(xr_build, found, out, build_id=""):
     config = {
         "channel": "preview",
         "worlds": "../worlds/",
-        "server": "", "voice": "", "signin": PUBLIC_SERVER["signin"],
+        "server": "", "voice": "", "signin": PUBLIC_SERVER["signin"], "brand_font": PUBLIC_SERVER["font"],
         "build": (build_id + " · WebXR").strip(" ·"),
         "start": rides,
     }
@@ -256,6 +263,7 @@ def page_config(found, server, build_id, start, worlds="worlds/"):
         "server": PUBLIC_SERVER["join"] if server else "",
         "voice": PUBLIC_SERVER["voice"] if server else "",
         "signin": PUBLIC_SERVER["signin"],
+        "brand_font": PUBLIC_SERVER["font"],
         "build": build_id,
         "start": start,
     }
@@ -343,6 +351,8 @@ and reads it (<code>world-builder</code>, <code>ocw-world</code>) is in the repo
     os.makedirs(os.path.join(out, "licenses"), exist_ok=True)
     shutil.copyfile(os.path.join(ROOT, "crates/ocw-render/assets/fonts/OFL.txt"),
                     os.path.join(out, "licenses/FiraMono-OFL.txt"))
+    shutil.copyfile(os.path.join(ROOT, "crates/ocw-render/assets/fonts/OFL-Oswald.txt"),
+                    os.path.join(out, "licenses/Oswald-OFL.txt"))
     crate_rows = ""
     if crates:
         crate_rows = (f"<p>{len(crates)} Rust crates are compiled into the module, each under its own licence:</p>"
@@ -391,8 +401,11 @@ images or tile servers are used. Each world names its sources:</p>
 <ul>
 <li><b>Bikes, riders and props:</b> model files made by OCW (<code>artwork/3dmodels/</code>, exported by <code>crates/ocw-assets</code>), own work, licence
 {e(' / '.join(model_licences))}.</li>
-<li><b>Font:</b> Fira Mono (Mozilla, Carrois Apostrophe), SIL Open Font License 1.1 –
-<a href="licenses/FiraMono-OFL.txt">licence text</a>.</li>
+<li><b>Fonts:</b> Fira Mono (Mozilla, Carrois Apostrophe), SIL Open Font License 1.1 –
+<a href="licenses/FiraMono-OFL.txt">licence text</a>; the headings in Oswald Bold (The Oswald Project
+Authors), SIL Open Font License 1.1 – <a href="licenses/Oswald-OFL.txt">licence text</a>. Where the
+brand font Gobold Uplow (Situjuh Nazara, commercial licence) is served by the public server, the headings use it
+instead; it is not part of this site or of the code.</li>
 <li><b>Textures:</b> the browser preview draws the ground and roads in flat colours; the desktop app's
 texture library is CC0 (ambientCG, Poly Haven):
 <details><summary>The textures of the desktop app</summary><table>
