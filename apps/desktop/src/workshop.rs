@@ -62,4 +62,4 @@ pub fn host_of(args: Option<&Args>) -> WorkshopHost {
 
 #[cfg(test)]
 #[path = "workshop_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -108,6 +108,9 @@ pub struct WorkshopState {
     account_gen: u64,
     /// Signed in, the account's workshop not known yet: "connecting".
     pub connecting: bool,
+    /// The page has the way back (the browser's `?open=` from the account
+    /// page): no ‹ Back of the scene's own ([`model::Workshop::page_back`]).
+    pub page_back: bool,
     /// Account actions sent and not answered: id → apply the bike after.
     pending: std::collections::BTreeMap<u64, bool>,
     next_action: u64,
@@ -145,6 +148,7 @@ impl WorkshopState {
             local: None,
             account_gen: 0,
             connecting: false,
+            page_back: false,
             pending: std::collections::BTreeMap::new(),
             next_action: 0,
             damage_report: None,
@@ -272,7 +276,9 @@ impl Plugin for WorkshopPlugin {
                     write_ride,
                     write_view,
                 )
-                    .chain(),
+                    .chain()
+                    // The markers are placed from this frame's view.
+                    .before(ocw_render::workshop::WorkshopDrawSet),
             );
         register_commands(app);
         register_apply(app);
@@ -357,7 +363,7 @@ fn register_commands(app: &mut App) {
                             if s.scene.is_none() {
                                 return Err("the workshop is not open (workshop open)".into());
                             }
-                            s.queued.extend([Act::Down, Act::Down, Act::Confirm]);
+                            s.queued.extend([Act::Station(4), Act::Confirm]);
                             return Ok(String::new());
                         }
                         _ => {
@@ -434,7 +440,7 @@ fn register_commands(app: &mut App) {
                 matches!(w.view(), camera::View::Dress { .. })
             });
             if !dressing {
-                s.queued.extend([Act::Down, Act::Down, Act::Confirm]);
+                s.queued.extend([Act::Station(4), Act::Confirm]);
             }
             s.queued.push(Act::Section(i));
             if let Some(j) = slot {
@@ -1488,6 +1494,9 @@ fn bike_value(g: &Garage, b: &wallet::Bike) -> u32 {
 /// Opens the workshop over the ride.
 fn open(world: &mut World) -> Result<String, String> {
     let (name, bike) = rider(world);
+    // The fly-in through the open side (the user, 2026-12-01), not with
+    // reduced motion and not in a scripted capture (its frames are timed).
+    let fly = !crate::access::reduced_motion(world) && !host(world).capture;
     let layout = {
         let mut s = world.resource_mut::<WorkshopState>();
         if s.scene.is_some() {
@@ -1495,7 +1504,11 @@ fn open(world: &mut World) -> Result<String, String> {
         }
         let g = s.wallet.garage(&name, bike).clone();
         let layout = ocw_assets::workshop::layout(g.bikes.len());
-        s.scene = Some(Workshop::open(&g, &layout));
+        let mut w = Workshop::open(&g, &layout);
+        if fly {
+            w.fly_in(&layout);
+        }
+        s.scene = Some(w);
         layout
     };
     let _ = layout;
@@ -1915,6 +1928,8 @@ fn workshop_input(
             WorkshopPointerEvent::Back => Act::BackButton,
             WorkshopPointerEvent::Section(i) => Act::Section(i),
             WorkshopPointerEvent::Tab(i) => Act::Tab(i),
+            WorkshopPointerEvent::SlotPrev => Act::SlotPrev,
+            WorkshopPointerEvent::SlotNext => Act::SlotNext,
         }));
     }
     let name = riders.as_ref().map_or_else(
@@ -1934,8 +1949,10 @@ fn workshop_input(
         .unwrap_or_default();
     let rider_look = riders.as_ref().map(|r| r.riding.look()).unwrap_or_default();
     let mirror = st.mirror;
+    let page_back = st.page_back;
     let scene = st.scene.as_mut().expect("open");
     scene.front_view = !mirror;
+    scene.page_back = page_back;
     let layout = ocw_assets::workshop::layout(scene.bikes.len());
     let spots = layout.rider_hotspots(character.scale()).to_vec();
     let looks0 = looks(scene, &g, None);
@@ -2113,10 +2130,14 @@ fn write_view(
     } else {
         Vec::new()
     };
-    let picker = scene.picker.as_ref().map(|p| {
+    // A selected item's menu entry shows in the flight's last third (the
+    // user, 2026-12-01: "when selected, have the camera fly there").
+    let picker = scene.picker.as_ref().filter(|_| !scene.landing).map(|p| {
         let server = ride_now.effect.as_ref();
         let mode = ride_now.mode;
         let mut v = picker_view(p, g, balance, scene, server, &character, rider.weight_kg);
+        // The dressing room: ‹ › step the body's items (no tab strip).
+        v.steps = at_the_mirror && p.dialog.is_none();
         if p.tiles() && p.of_the_rider() {
             fill_rider_tiles(&mut v, p, scene, &ctx);
         } else if p.tiles() {
@@ -2192,6 +2213,7 @@ fn write_view(
         slot: scene.dress.slot,
         open: scene.picker.is_some(),
     });
+    let keys_or_pad = state.active != ActiveInput::Touch;
     let new = WorkshopView {
         tabs,
         condition,
@@ -2202,18 +2224,37 @@ fn write_view(
         bikes,
         stand: scene.stand,
         swap: scene.swap.map(|s| (s.from, s.to, s.progress())),
-        focus: (!scene.plus && scene.picker.is_none() && !in_stand).then_some(scene.focus),
-        plus_focused: scene.plus,
+        // The room's focus: shown for the keys, the pad and the mouse,
+        // never for touch (the user, 2026-12-01).
+        focus: match scene.room_sel {
+            Some(model::RoomItem::Bike(i)) if keys_or_pad => Some(i),
+            _ => None,
+        },
+        plus_focused: keys_or_pad && scene.room_sel == Some(model::RoomItem::Plus),
+        station_focus: scene.room_sel.filter(|_| keys_or_pad).and_then(|it| {
+            Workshop::room_item_pos(&ctx, it).map(|p| (p, it.name(scene.stand).to_string()))
+        }),
+        arrival: scene.arrived.and_then(|(name, t)| {
+            // Fades in and out over LABEL_S once the camera stopped.
+            (t >= 0.0).then(|| {
+                let k = t / model::LABEL_S;
+                (
+                    name.to_string(),
+                    (1.0 - (2.0 * k - 1.0).abs()).clamp(0.0, 1.0).sqrt(),
+                )
+            })
+        }),
         hotspots,
         picker,
         // No ride HUD in the workshop (the user, 2026-12-01; v7.96): only
         // the hearts at the top.
         status: String::new(),
         hearts: balance_label(&state, balance),
-        hint: input::hint(state.active, hint_ctx),
+        hint: input::hint(state.active, hint_ctx, !state.page_back),
         caption: scene.caption.clone(),
         ride_window: state.ride_window,
         touch: state.active == ActiveInput::Touch,
+        own_back: !state.page_back,
         frame: rider.look().frame,
         helmet_on_hook: rider_show
             .as_ref()
@@ -2463,6 +2504,7 @@ fn picker_view(
         tiles: None,
         subtitle: None,
         swatches: None,
+        steps: false,
     }
 }
 

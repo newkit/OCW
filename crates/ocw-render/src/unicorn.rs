@@ -1240,10 +1240,15 @@ fn name_tags(
     cameras: Query<(&Camera, &GlobalTransform), With<FollowCamera>>,
     mut tags: Query<(&mut Node, &mut Visibility, &mut Text), With<NameTag>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    safe: Option<Res<crate::safe_area::SafeArea>>,
+    (safe, ui_scale): (
+        Option<Res<crate::safe_area::SafeArea>>,
+        Option<Res<UiScale>>,
+    ),
 ) {
     // The UI's top left on the window (spec §3.2.3 *Safe areas*).
     let off = crate::safe_area::ui_offset(windows.single().ok(), safe.as_deref());
+    // UI px: `UiScale` scales `Val::Px` (0.75 on a phone).
+    let k = ui_scale.map_or(1.0, |s| s.0).max(0.1);
     let others: Vec<&UnicornView> = view.unicorns.iter().filter(|v| !v.is_local).collect();
     for v in &others {
         if u.tags.contains_key(&v.id) {
@@ -1292,8 +1297,8 @@ fn name_tags(
         });
         match shown {
             Some(p) => {
-                node.left = px(p.x - off.x - 30.0);
-                node.top = px(p.y - off.y - 24.0);
+                node.left = px((p.x - off.x) / k - 30.0);
+                node.top = px((p.y - off.y) / k - 24.0);
                 *vis = Visibility::Visible;
             }
             None => *vis = Visibility::Hidden,

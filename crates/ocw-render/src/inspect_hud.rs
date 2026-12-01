@@ -324,10 +324,15 @@ fn pins(
     mut beams: Query<&mut Transform, With<PinBeam>>,
     mut tags: Query<(&mut Node, &mut Visibility), With<PinTag>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    safe: Option<Res<crate::safe_area::SafeArea>>,
+    (safe, ui_scale): (
+        Option<Res<crate::safe_area::SafeArea>>,
+        Option<Res<UiScale>>,
+    ),
 ) {
     // The UI's top left on the window (spec §3.2.3 *Safe areas*).
     let off = crate::safe_area::ui_offset(windows.single().ok(), safe.as_deref());
+    // UI px: `UiScale` scales `Val::Px` (0.75 on a phone).
+    let k = ui_scale.map_or(1.0, |s| s.0).max(0.1);
     let (Some(mut meshes), Some(mut materials)) = (meshes, materials) else {
         return;
     };
@@ -404,8 +409,8 @@ fn pins(
             });
             match shown {
                 Some(s) => {
-                    node.left = px(s.x - off.x - 22.0);
-                    node.top = px(s.y - off.y - 24.0);
+                    node.left = px((s.x - off.x) / k - 22.0);
+                    node.top = px((s.y - off.y) / k - 24.0);
                     *vis = Visibility::Visible;
                 }
                 None => *vis = Visibility::Hidden,

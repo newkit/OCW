@@ -457,17 +457,18 @@ fn rider_summary(v: &AccountView) -> String {
         ));
     }
     match &v.extras.ride_links {
-        Some((workshop, mirror)) => out.push_str(&format!(
-            r#"<p class="ride-links dl"><a class="button primary" href="{}">{}</a><a class="button" href="{}">{}</a></p>
+        // One button for both (the user, 2026-12-01: "combine workshop
+        // and dressing room as one button in the account page"): the room
+        // opens, the mirror is one tap away; `open=mirror` links still work.
+        Some((workshop, _mirror)) => out.push_str(&format!(
+            r#"<p class="ride-links dl"><a class="button primary" href="{}">{}</a></p>
 <p class="note">{}</p>"#,
             escape(workshop),
-            t(l, "Workshop", "Werkstatt"),
-            escape(mirror),
-            t(l, "Dressing room", "Umkleide"),
+            escape(t(l, "Workshop & dressing room", "Werkstatt & Umkleide")),
             t(
                 l,
-                "They open the browser app signed in: your bikes and parts, your rider's look and kit. Changes are saved to your account; Back to my account brings you here again. The desktop app has the same workshop.",
-                "Sie öffnen die Browser-App angemeldet: deine Räder und Teile, Aussehen und Trikot deines Fahrers. Änderungen werden in deinem Konto gespeichert; „Zurück zu meinem Konto“ bringt dich hierher zurück. Die Desktop-App hat dieselbe Werkstatt."
+                "It opens the browser app signed in: your bikes and parts at the stand, your rider's look and kit at the mirror. Changes are saved to your account; Back to my account brings you here again. The desktop app has the same workshop.",
+                "Er öffnet die Browser-App angemeldet: deine Räder und Teile am Montageständer, Aussehen und Trikot deines Fahrers am Spiegel. Änderungen werden in deinem Konto gespeichert; „Zurück zu meinem Konto“ bringt dich hierher zurück. Die Desktop-App hat dieselbe Werkstatt."
             ),
         )),
         None => out.push_str(&format!(
@@ -1443,8 +1444,8 @@ mod tests {
                     "Hearts",
                     "Bikes",
                     "On the stand",
+                    "Workshop &amp; dressing room",
                     "Workshop",
-                    "Dressing room",
                 ],
             ),
             (
@@ -1453,8 +1454,8 @@ mod tests {
                     "Herzen",
                     "Räder",
                     "Auf dem Montageständer",
+                    "Werkstatt &amp; Umkleide",
                     "Werkstatt",
-                    "Umkleide",
                 ],
             ),
         ] {
@@ -1480,7 +1481,9 @@ mod tests {
             assert!(p.contains(
                 r#"href="https://newkit.github.io/OCW/?open=workshop&amp;return=https%3A%2F%2Focw.example.org%3A44433%2Fid%2Faccount""#
             ));
-            assert!(p.contains("?open=mirror&amp;return="));
+            // One button (the user, 2026-12-01): the room, not the mirror.
+            assert!(!p.contains("?open=mirror"), "no second button");
+            assert_eq!(p.matches("open=workshop").count(), 1);
             // Inside the rider's section.
             let rider = p.find(r#"id="h-rider""#).unwrap();
             let next = p[rider..].find("<section").map_or(p.len(), |i| rider + i);

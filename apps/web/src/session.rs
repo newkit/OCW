@@ -220,6 +220,9 @@ pub struct WebSession {
     pub step_s: Option<f64>,
     /// The rejoin after a lost connection (spec 6.2 *Rejoin*).
     pub rejoin: WebRejoin,
+    /// The virtual trainer holds its power (the start cover: the rider
+    /// waits until the frames have settled, `ocw_ui::start_cover`).
+    pub hold_trainer: bool,
 }
 
 impl WebSession {
@@ -297,6 +300,7 @@ impl WebSession {
             ticks: 0,
             step_s: None,
             rejoin: WebRejoin::default(),
+            hold_trainer: false,
         }
     }
 
@@ -331,6 +335,7 @@ impl WebSession {
             ticks: 0,
             step_s: None,
             rejoin: WebRejoin::default(),
+            hold_trainer: false,
         }
     }
 
@@ -357,7 +362,8 @@ impl WebSession {
         }
         // The virtual trainer runs on (its set power is kept) but gives the
         // power only while no trainer or power meter is connected.
-        if let Some(event) = self.trainer.advance(dt_s)
+        if !self.hold_trainer
+            && let Some(event) = self.trainer.advance(dt_s)
             && self.devices.uses_virtual()
         {
             self.client.set_virtual_device(true);

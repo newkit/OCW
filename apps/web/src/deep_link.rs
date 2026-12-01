@@ -402,6 +402,13 @@ fn drive(world: &mut World) {
     let Some(mut d) = world.get_resource::<DeepLink>().cloned() else {
         return;
     };
+    // The page's *Back to my account* is the only Back (the user,
+    // 2026-12-01: "there is a double back button, remove the black one").
+    if let Some(mut w) = world.get_resource_mut::<ocw_ui::workshop::WorkshopState>()
+        && !w.page_back
+    {
+        w.page_back = true;
+    }
     let all = BACK_PRESSES.load(Ordering::SeqCst);
     let base = *d.presses_base.get_or_insert(all);
     let f = facts(world, all.saturating_sub(base));

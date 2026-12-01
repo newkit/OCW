@@ -9,6 +9,12 @@ use ocw_assets::workshop::Layout;
 
 /// Length of a camera move between two states (s).
 pub const MOVE_S: f32 = 0.6;
+/// A station reached by a tap, a number key or the pad flies a little
+/// longer (s; the user, 2026-12-01: "clicking then on something makes the
+/// camera fly there").
+pub const FLY_S: f32 = 0.75;
+/// The fly-in through the room's open side when the workshop opens (s).
+pub const FLY_IN_S: f32 = 1.2;
 /// Vertical field of view (rad); the renderer uses the same.
 pub const FOV_Y: f32 = 0.75;
 /// Orbit distance limits around the stand bike (m).
@@ -172,7 +178,17 @@ pub enum View {
     /// `face`: the head in a close-up (a face, hair, facial-hair, glasses
     /// or helmet picker is open, spec §14 Phase 4, 4N), from between the
     /// rider and the mirror.
-    Dress { front: bool, face: bool },
+    ///
+    /// `part`: a body region's close-up (an index into
+    /// `picker::Region::ALL`: the torso, the hands, the legs, the feet)
+    /// while its picker is open – the selected part framed, the picker
+    /// beside it (the user, 2026-12-01: "and when selected, have the
+    /// camera fly there").
+    Dress {
+        front: bool,
+        face: bool,
+        part: Option<usize>,
+    },
     /// *Try on the bike*: the rider on the stand bike, from the side.
     TryOn,
 }
@@ -182,6 +198,29 @@ pub struct Poses<'a> {
     pub layout: &'a Layout,
     /// The rider's height against the default (the head's height).
     pub scale: f32,
+    /// The window's shape (width / height): a close-up puts what it shows
+    /// beside the picker – left of the panel on a wide window, above it
+    /// on an upright phone (the panel from 52 % of the height down).
+    pub aspect: f32,
+}
+
+/// A close-up: the eye at `eye`, `item` placed beside the picker (left
+/// third on a window of `a` = width / height ≥ 1, the upper quarter on an
+/// upright one).
+pub fn frame_beside_picker(eye: Vec3, item: Vec3, fov: f32, a: f32) -> Pose {
+    let d = eye.distance(item).max(0.05);
+    let half_h = (fov * 0.5).tan() * d;
+    let fwd = (item - eye).normalize_or(Vec3::NEG_Z);
+    let right = fwd.cross(Vec3::Y).normalize_or(Vec3::X);
+    let up = right.cross(fwd).normalize_or(Vec3::Y);
+    let target = if a < 1.0 {
+        // Upright: the item at 26 % from the top (the panel below).
+        item - up * 0.48 * half_h
+    } else {
+        // Wide: the item at the left third (the panel on the right).
+        item + right * 0.35 * half_h * a
+    };
+    Pose { eye, target, fov }
 }
 
 impl Poses<'_> {
@@ -207,17 +246,22 @@ impl Poses<'_> {
             }
             View::Stand => Pose::new(orbit.eye(stand), stand),
             View::Part(anchor) => {
-                // From the orbit's direction, close, the part at the left
-                // third (the picker takes the right 40 %).
+                // From the orbit's direction, close, the part beside the
+                // picker (left third; upright: above the panel).
                 let dir = (orbit.eye(stand) - stand).normalize_or(Vec3::Z);
                 let eye = anchor + dir * PART_DIST;
-                let right = (anchor - eye).cross(Vec3::Y).normalize_or(Vec3::X);
-                let shift = PART_DIST * (FOV_Y * 0.5).tan() * (16.0 / 9.0) * 0.35;
-                Pose::new(eye + right * shift, anchor + right * shift)
+                frame_beside_picker(eye, anchor, FOV_Y, self.aspect)
             }
             View::Bench => from(l.bench_view()),
             View::Mirror => from(l.mirror_view()),
-            View::Dress { front, face: true } => self.face_close_up(front),
+            View::Dress {
+                front, face: true, ..
+            } => self.face_close_up(front),
+            View::Dress {
+                front,
+                part: Some(i),
+                ..
+            } => self.region_close_up(front, i),
             View::Dress { front, .. } => from(l.dress_view(front)),
             View::TryOn => from(l.try_on_view()),
         }
@@ -240,14 +284,31 @@ impl Poses<'_> {
         let head = self.head();
         // The rider faces +X (the mirror); +Z is its right.
         let eye = head + Vec3::new(0.72, 0.04, 0.32);
+        let a = self.aspect;
+        if a < 1.0 {
+            // Upright: the face above the panel.
+            return frame_beside_picker(eye, head, FACE_FOV_Y, a);
+        }
         let d = eye.distance(head);
         let right = (head - eye).cross(Vec3::Y).normalize_or(Vec3::Z);
-        let half_w = (FACE_FOV_Y * 0.5).tan() * (16.0 / 9.0) * d;
+        let half_w = (FACE_FOV_Y * 0.5).tan() * a * d;
         Pose {
             eye,
             target: head - right * FACE_SCREEN_X * half_w,
             fov: FACE_FOV_Y,
         }
+    }
+
+    /// A body region's close-up (the torso, the hands, the legs, the
+    /// feet): from the editor's direction, 1.5 m from the region's
+    /// hotspot (the feet a little closer), beside the picker.
+    fn region_close_up(&self, front: bool, i: usize) -> Pose {
+        let spots = self.layout.rider_hotspots(self.scale);
+        let spot = spots[i.min(spots.len() - 1)];
+        let whole = self.layout.dress_view(front);
+        let dir = (whole.eye - whole.target).normalize_or(Vec3::X);
+        let dist = if i + 1 >= spots.len() { 1.2 } else { 1.5 };
+        frame_beside_picker(spot + dir * dist, spot, FOV_Y, self.aspect)
     }
 }
 
@@ -257,6 +318,10 @@ pub struct CameraMachine {
     pub view: View,
     from: Pose,
     t: f32,
+    /// This move's length (s): [`MOVE_S`], [`FLY_S`] or [`FLY_IN_S`].
+    dur: f32,
+    /// The move is the fly-in (any input ends it).
+    flying_in: bool,
 }
 
 impl CameraMachine {
@@ -266,32 +331,70 @@ impl CameraMachine {
             view,
             from: at,
             t: MOVE_S,
+            dur: MOVE_S,
+            flying_in: false,
         }
     }
 
     /// Moves to `view`, starting from `current` (the pose shown now).
     pub fn go(&mut self, view: View, current: Pose) {
+        self.go_for(view, current, MOVE_S);
+    }
+
+    /// Moves to `view` in `dur` seconds (during the fly-in the rest of it:
+    /// `?open=mirror` turns to the mirror on the way in).
+    pub fn go_for(&mut self, view: View, current: Pose, dur: f32) {
         if view == self.view {
             return;
+        }
+        if self.flying_in && self.moving() {
+            self.dur = (self.dur - self.t).max(dur);
+        } else {
+            self.dur = dur;
+            self.flying_in = false;
         }
         self.view = view;
         self.from = current;
         self.t = 0.0;
     }
 
+    /// The fly-in: from `outside` to the current view in [`FLY_IN_S`].
+    pub fn fly_in(&mut self, outside: Pose) {
+        self.from = outside;
+        self.t = 0.0;
+        self.dur = FLY_IN_S;
+        self.flying_in = true;
+    }
+
+    /// The fly-in under way.
+    pub fn flying_in(&self) -> bool {
+        self.flying_in && self.moving()
+    }
+
+    /// Ends the move at once (the fly-in skipped).
+    pub fn finish(&mut self) {
+        self.t = self.dur;
+        self.flying_in = false;
+    }
+
     pub fn update(&mut self, dt: f32) {
-        self.t = (self.t + dt.max(0.0)).min(MOVE_S);
+        self.t = (self.t + dt.max(0.0)).min(self.dur);
     }
 
     /// Still moving between two states.
     pub fn moving(&self) -> bool {
-        self.t < MOVE_S
+        self.t < self.dur
+    }
+
+    /// How far the move is (0 … 1).
+    pub fn progress(&self) -> f32 {
+        (self.t / self.dur.max(1e-3)).clamp(0.0, 1.0)
     }
 
     /// The pose to show, with `goal` the current view's pose (the stand's
     /// moves with the orbit).
     pub fn pose(&self, goal: Pose) -> Pose {
-        self.from.lerp(goal, ease(self.t / MOVE_S))
+        self.from.lerp(goal, ease(self.t / self.dur.max(1e-3)))
     }
 }
 
@@ -309,6 +412,7 @@ mod tests {
         let p = Poses {
             layout: &l,
             scale: 1.0,
+            aspect: 16.0 / 9.0,
         };
         let o = Orbit::default();
         let mut m = CameraMachine::new(View::Overview, p.pose(View::Overview, &o));
@@ -370,6 +474,7 @@ mod tests {
         let p = Poses {
             layout: &l,
             scale: 1.0,
+            aspect: 16.0 / 9.0,
         };
         let o = Orbit::default();
         let aspect = 16.0 / 9.0;
@@ -407,10 +512,21 @@ mod tests {
         let aspect = 16.0 / 9.0;
         let (glass, _) = l.mirror_glass();
         for scale in [0.85, 1.0, 1.15] {
-            let p = Poses { layout: &l, scale };
+            let p = Poses {
+                layout: &l,
+                scale,
+                aspect,
+            };
             let head = p.head();
             for front in [false, true] {
-                let pose = p.pose(View::Dress { front, face: true }, &o);
+                let pose = p.pose(
+                    View::Dress {
+                        front,
+                        face: true,
+                        part: None,
+                    },
+                    &o,
+                );
                 let seen = head;
                 let c = pose.project(aspect, seen).unwrap();
                 assert!(
@@ -428,7 +544,14 @@ mod tests {
                     "{scale}"
                 );
                 // The close-up differs from the whole-rider view.
-                let whole = p.pose(View::Dress { front, face: false }, &o);
+                let whole = p.pose(
+                    View::Dress {
+                        front,
+                        face: false,
+                        part: None,
+                    },
+                    &o,
+                );
                 assert!(whole.fov > pose.fov);
             }
         }

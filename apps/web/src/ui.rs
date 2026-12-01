@@ -675,10 +675,14 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
             "focused": h.focused,
             "at": h.screen.map(|p| [p.x, p.y]),
         })).collect::<Vec<_>>(),
+        "own_back": v.own_back,
+        "arrival": v.arrival.as_ref().map(|(n, _)| n.clone()),
+        "eye_dist": v.eye.distance(v.target),
         "picker": v.picker.as_ref().map(|p| serde_json::json!({
             "title": p.title,
             "rows": p.rows.iter().map(|r| r.left.clone()).collect::<Vec<_>>(),
             "focus": p.focus,
+            "dialog": p.dialog.is_some(),
         })),
         "rider": v.rider.as_ref().map(|r| serde_json::json!({
             "jersey": r.look.jersey.to_string(),
@@ -695,11 +699,65 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
     .to_string()
 }
 
-fn publish_workshop(view: Option<Res<ocw_render::workshop::WorkshopView>>) {
-    let Some(view) = view else { return };
-    if view.is_changed() || WORKSHOP_JSON.lock().expect("not poisoned").is_empty() {
-        *WORKSHOP_JSON.lock().expect("not poisoned") = workshop_view_json(&view);
+fn publish_workshop(
+    view: Option<Res<ocw_render::workshop::WorkshopView>>,
+    drawn: Option<Res<ocw_render::workshop::WorkshopMarkersDrawn>>,
+    cover: Option<Res<ocw_ui::start_cover::StartCover>>,
+    session: Option<Res<crate::plugin::Session>>,
+) {
+    if let Some(c) = &cover {
+        // While covered and the first seconds after (the frame trace), with
+        // the rider's distance (the test: no metre before the cover goes).
+        if c.covered() || c.trace_ms.len() < ocw_ui::start_cover::TRACE_FRAMES {
+            let mut v: serde_json::Value = serde_json::from_str(&c.json()).unwrap_or_default();
+            v["distance_m"] =
+                serde_json::json!(session.as_ref().map(|s| s.0.client.state().distance));
+            *START_COVER_JSON.lock().expect("not poisoned") = v.to_string();
+        }
     }
+    let Some(view) = view else { return };
+    let drawn_changed = drawn.as_ref().is_some_and(|d| d.is_changed());
+    if view.is_changed() || drawn_changed || WORKSHOP_JSON.lock().expect("not poisoned").is_empty()
+    {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&workshop_view_json(&view)).unwrap_or_default();
+        if let Some(d) = &drawn {
+            // Where the dots were laid out and where their anchors project
+            // (window CSS px): the tests check the dot sits on its part.
+            v["drawn"] = serde_json::json!(
+                d.drawn
+                    .iter()
+                    .map(|(i, p)| serde_json::json!({"i": i, "at": [p.x, p.y]}))
+                    .collect::<Vec<_>>()
+            );
+            v["targets"] = serde_json::json!(
+                d.targets
+                    .iter()
+                    .map(|(n, r)| serde_json::json!({"name": n, "rect": r}))
+                    .collect::<Vec<_>>()
+            );
+            v["focus"] = serde_json::json!(
+                d.focus
+                    .as_ref()
+                    .map(|(n, p)| serde_json::json!({"name": n, "at": [p.x, p.y]}))
+            );
+            v["back_shown"] = serde_json::json!(d.targets.iter().any(|(n, _)| n == "back"));
+            v["projected"] = serde_json::json!(
+                d.projected
+                    .iter()
+                    .map(|p| p.map(|p| [p.x, p.y]))
+                    .collect::<Vec<_>>()
+            );
+        }
+        *WORKSHOP_JSON.lock().expect("not poisoned") = v.to_string();
+    }
+}
+
+/// The start cover as JSON for the page (`window.ocw.startCover()`).
+static START_COVER_JSON: Mutex<String> = Mutex::new(String::new());
+
+pub fn start_cover_json() -> String {
+    START_COVER_JSON.lock().expect("not poisoned").clone()
 }
 
 /// The HUD's navigation map as JSON for the page (`window.ocw.hudMap()`:
