@@ -603,6 +603,7 @@ pub(crate) fn update_far_terrain(
     mut material: Local<Option<Handle<FarMaterial>>>,
     scene: Option<Res<crate::late::SceneGeneration>>,
     hold: Option<Res<crate::late::HoldResults>>,
+    mut budget: Option<ResMut<crate::stream_budget::FrameBudget>>,
 ) {
     let scene = crate::late::current(scene.as_deref());
     let set = world.set.clone();
@@ -661,6 +662,15 @@ pub(crate) fn update_far_terrain(
     let Some((key, task)) = far.task.as_mut() else {
         return;
     };
+    // Taken only when this frame's streaming budget allows it (spec
+    // 11.4.2 S4); the finished task waits otherwise.
+    if task.is_finished()
+        && let Some(b) = budget.as_deref_mut()
+        && !b.allows(crate::stream_budget::StreamKind::FarTerrain, false)
+    {
+        return;
+    }
+    let started = bevy::platform::time::Instant::now();
     let Some(built) = check_ready(task) else {
         return;
     };
@@ -729,6 +739,13 @@ pub(crate) fn update_far_terrain(
         crate::late::despawn_if_stale(&mut commands, scene, "far terrain", parent);
         far.parents.push(parent);
         far.tiles.extend(ids);
+    }
+    if let Some(b) = budget.as_deref_mut() {
+        b.spent(
+            crate::stream_budget::StreamKind::FarTerrain,
+            started.elapsed().as_secs_f32() * 1000.0,
+            false,
+        );
     }
 }
 

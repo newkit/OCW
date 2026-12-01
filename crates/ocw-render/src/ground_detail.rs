@@ -1896,6 +1896,7 @@ pub fn lazy_ground(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     building: Query<(), With<GroundBuild>>,
     hold: Option<Res<crate::late::HoldResults>>,
+    mut budget: Option<ResMut<crate::stream_budget::FrameBudget>>,
     mut last: Local<(u32, Option<BuildKey>)>,
     mut chunks: Query<(
         Entity,
@@ -1947,8 +1948,15 @@ pub fn lazy_ground(
             if d > draw_m + DROP_MARGIN_M || task.1 != want {
                 commands.entity(e).try_remove::<GroundBuild>();
             } else if hold.is_none()
+                // A finished chunk waits while this frame's streaming
+                // budget is used up (spec 11.4.2 S4).
+                && (!task.0.is_finished()
+                    || budget.as_deref_mut().is_none_or(|b| {
+                        b.allows(crate::stream_budget::StreamKind::GroundDetail, false)
+                    }))
                 && let Some((solid, patches, n)) = check_ready(&mut task.0)
             {
+                let started = bevy::platform::time::Instant::now();
                 // The meshes go on the chunk when the commands are applied –
                 // unless a world switch despawned it in between: then the
                 // result is dropped (`late`; it panicked once, 2026-11-27).
@@ -1981,6 +1989,13 @@ pub fn lazy_ground(
                 commands.entity(e).late("ground detail", move |ew| {
                     put_ground(ew, key, n, solid, patches)
                 });
+                if let Some(b) = budget.as_deref_mut() {
+                    b.spent(
+                        crate::stream_budget::StreamKind::GroundDetail,
+                        started.elapsed().as_secs_f32() * 1000.0,
+                        false,
+                    );
+                }
             } else {
                 busy += 1;
             }
