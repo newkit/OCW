@@ -3032,6 +3032,29 @@ at = ["3=workshop open", "4=workshop photos"]
 shot = 14
 
 [[scene]]
+name = "decor-a-budget"
+description = "Workshop 4P W-P9: the decorated room with 15 photos on a computer – `workshop.decor` prints the decoration's triangles, draw calls, atlases and their pixel hashes into the log; `fps on` shows the frame rate"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+photos = "scripts/fixtures/photo-wall"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["3=workshop open", "3=fps on", "8=workshop.decor", "9=workshop.decor"]
+shot = 12
+pick = false
+
+[[scene]]
 name = "decor-c-before-rides"
 description = "Workshop 4P (Q38): a new rider (Mara Quill) with no rides yet – the seeded start set of 3 posters only, the back wall's free ends partly empty, no pennants"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]

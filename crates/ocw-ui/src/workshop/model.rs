@@ -1650,11 +1650,6 @@ impl Workshop {
                 if let Some(i) = nav::hit(&self.hotspot_points(ctx), at, 0.0) {
                     self.hotspot = i;
                     self.open_picker(ctx);
-                } else if nav::hit_rect(&self.bike_rects(ctx), at).is_none()
-                    && self.room_item_at(ctx, at) == Some(RoomItem::PhotoWall)
-                {
-                    // The stand turned round: a tap on the photo wall.
-                    self.go_for(View::PhotoWall, ctx.layout, camera::FLY_S);
                 }
             }
             (View::Stand, Act::Orbit(d, dt)) => self.orbit.turn(d, dt),
