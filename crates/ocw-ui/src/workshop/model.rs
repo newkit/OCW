@@ -281,6 +281,17 @@ pub struct Workshop {
     /// item: it shows in the flight's last third (not while stepping
     /// through an open picker's items).
     pub landing: bool,
+    /// The dressing room's "‹ Workshop" has the focus of the keys and the
+    /// pad (the arrows reach it from the body's markers; Enter / Ⓐ flies
+    /// to the room; spec 4C *Back to the workshop*).
+    pub to_workshop_focus: bool,
+}
+
+/// Where the dressing room's "‹ Workshop" is on the window (logical px):
+/// at the left edge, vertically centred (for the arrows' nearest-item
+/// steps; drawn by `ocw_render::workshop`).
+pub fn to_workshop_point(size: Vec2) -> Vec2 {
+    Vec2::new(60.0_f32.min(size.x * 0.15), size.y * 0.5)
 }
 
 /// A selectable thing of the room's views.
@@ -375,6 +386,7 @@ impl Workshop {
         let at = Poses {
             layout,
             scale: 1.0,
+            yaw: 0.0,
             aspect: 16.0 / 9.0,
         }
         .pose(View::Overview, &orbit);
@@ -403,6 +415,7 @@ impl Workshop {
             aspect: 16.0 / 9.0,
             room_sel: None,
             landing: false,
+            to_workshop_focus: false,
         }
     }
 
@@ -589,6 +602,7 @@ impl Workshop {
         let goal = Poses {
             layout,
             scale: self.rider_scale,
+            yaw: self.dress.yaw,
             aspect: self.aspect,
         }
         .pose(self.cam.view, &self.orbit);
@@ -616,6 +630,7 @@ impl Workshop {
     /// shows on arrival.
     fn go_for(&mut self, view: View, layout: &Layout, dur: f32) {
         let now = self.pose(layout);
+        self.to_workshop_focus = false;
         self.room_zoom = 1.0;
         self.room_turn = Vec2::ZERO;
         self.room_sel = None;
@@ -706,6 +721,14 @@ impl Workshop {
             return Some(RoomItem::PhotoWall);
         }
         None
+    }
+
+    /// In the dressing room: the room's other station under `at` – a
+    /// bike, the "+" hook, the bench seen behind the rider (not the mirror:
+    /// the rider stands at it).
+    fn station_at(&self, ctx: &Ctx, at: Vec2) -> Option<RoomItem> {
+        self.room_item_at(ctx, at)
+            .filter(|it| *it != RoomItem::Mirror)
     }
 
     /// The room's item nearest the window's middle.
@@ -1251,7 +1274,14 @@ impl Workshop {
                     && nav::hit_rect(&self.bike_rects(ctx), at) != Some(self.stand)
             }
             View::Part(_) | View::Bench => true,
-            View::Dress { .. } => self.picker.is_some() && self.rider_hit(ctx, at).is_none(),
+            // The dressing room (spec 4C *Back to the workshop*): beside the
+            // body – and, without a picker, beside the room's other
+            // stations seen behind it (a tap there flies there) – goes
+            // back a step: the picker closes, else the room.
+            View::Dress { .. } => {
+                self.rider_hit(ctx, at).is_none()
+                    && (self.picker.is_some() || self.station_at(ctx, at).is_none())
+            }
             // The room: a tap there picks a bike or a zone; never leaves.
             _ => false,
         }
@@ -1567,8 +1597,9 @@ impl Workshop {
             return None;
         }
         match (self.view(), a) {
-            // The character editor (spec 4C).
-            (View::Dress { .. }, Act::Back | Act::BackButton) => self.go(View::Mirror, l),
+            // The character editor (spec 4C): Back goes to the room (the
+            // general arm below; the user's iPhone, 2026-12-02: "i cannot
+            // switch to the workshop from there, how should that work?").
             (View::TryOn, Act::Back | Act::BackButton) => {
                 let v = self.dress_view();
                 self.go(v, l);
@@ -1582,17 +1613,33 @@ impl Workshop {
                     Act::Up => Dir::Up,
                     _ => Dir::Down,
                 };
-                if let Some(i) =
-                    nav::next_in_direction(&self.rider_points(ctx), self.dress.hotspot, dir)
-                {
-                    self.dress.focus(i);
+                // The body's markers and "‹ Workshop" at the left edge.
+                let mut points = self.rider_points(ctx);
+                points.push(Some(to_workshop_point(ctx.size)));
+                let button = points.len() - 1;
+                let from = if self.to_workshop_focus {
+                    button
+                } else {
+                    self.dress.hotspot
+                };
+                match nav::next_in_direction(&points, from, dir) {
+                    Some(i) if i == button => self.to_workshop_focus = true,
+                    Some(i) => {
+                        self.to_workshop_focus = false;
+                        self.dress.focus(i);
+                    }
+                    None => {}
                 }
             }
             (View::Dress { .. }, Act::SlotPrev) => self.dress.step(-1),
             (View::Dress { .. }, Act::SlotNext) => self.dress.step(1),
+            (View::Dress { .. }, Act::Confirm) if self.to_workshop_focus => {
+                self.go_station(Station::Overview, l);
+            }
             (View::Dress { .. }, Act::Confirm) => self.dress_confirm(ctx),
             (View::Dress { .. }, Act::Point(at)) => {
                 if let Some(i) = self.rider_hit(ctx, at) {
+                    self.to_workshop_focus = false;
                     self.dress.focus(i);
                 }
             }
@@ -1600,9 +1647,17 @@ impl Workshop {
                 if let Some(i) = self.rider_hit(ctx, at) {
                     self.dress.focus(i);
                     self.dress_confirm(ctx);
+                } else if let Some(item) = self.station_at(ctx, at) {
+                    // Another station seen behind the rider: fly there.
+                    self.select_room(item, ctx);
                 }
             }
             (View::Dress { .. }, Act::Orbit(d, _)) => self.dress.yaw += d.x,
+            // Back: the room's overview, every station one tap away (spec
+            // 4C *Back to the workshop*; before v8.08 the mirror's view).
+            (View::Dress { .. }, Act::Back | Act::BackButton) => {
+                self.go_station(Station::Overview, l);
+            }
             (View::Dress { .. }, _) => {}
             (_, Act::BackButton) | (_, Act::Back) => match self.view() {
                 View::Overview => return self.leave(None),
@@ -2050,9 +2105,8 @@ pub(crate) mod tests {
                 part: None,
             }
         );
-        // Back: the corner; Back from a zone: the overview; Back there: leave.
-        world.step(&mut w, &[Act::Back]);
-        assert_eq!(w.view(), View::Mirror);
+        // Back from the dressing room: the room (spec 4C *Back to the
+        // workshop*: the stations one tap away); Back there: leave.
         world.step(&mut w, &[Act::Back]);
         assert_eq!(w.view(), View::Overview);
         let out = world.step(&mut w, &[Act::Back]);
@@ -2362,6 +2416,79 @@ pub(crate) mod tests {
         };
         let behind = pose.eye + (pose.eye - pose.target);
         assert_eq!(view_to_window(&view, size, behind), None);
+    }
+
+    /// The dressing room is a station of the room (the user's iPhone,
+    /// 2026-12-02: "i cannot switch to the workshop from there, how should
+    /// that work?"): with the page's Back (`?open=mirror`) a tap beside the
+    /// rider goes back to the room – the bike wall, the stand and the bench
+    /// one tap away – and never further; a tap on another station seen
+    /// behind the rider flies there; the markers still open their items.
+    #[test]
+    fn the_dressing_room_goes_back_to_the_room() {
+        let world = World::new();
+        let mut w = world.open();
+        w.page_back = true;
+        let to_dress = |w: &mut Workshop| {
+            w.room_sel = Some(RoomItem::Mirror);
+            world.step(w, &[Act::Confirm]);
+            world.settle(w);
+            world.step(w, &[Act::Confirm]);
+            world.settle(w);
+            assert!(matches!(w.view(), View::Dress { .. }));
+        };
+        to_dress(&mut w);
+        // A marker opens its picker; a tap beside closes it, still dressing.
+        let pts = world.with_ctx(&w, |w, ctx| w.rider_points(ctx));
+        world.step(&mut w, &[Act::Activate(pts[2].unwrap())]);
+        world.settle(&mut w);
+        assert!(w.picker.is_some());
+        let beside = world.with_ctx(&w, |w, ctx| {
+            let size = ctx.size;
+            [
+                Vec2::new(8.0, 8.0),
+                Vec2::new(size.x - 8.0, 8.0),
+                Vec2::new(8.0, size.y * 0.45),
+            ]
+            .into_iter()
+            .find(|p| w.beside(ctx, *p))
+        });
+        let beside = beside.expect("a point beside the body");
+        world.step(&mut w, &[Act::Activate(beside)]);
+        world.settle(&mut w);
+        assert!(w.picker.is_none());
+        assert!(matches!(w.view(), View::Dress { .. }));
+        // Beside again (no picker): the room, never out of it.
+        let beside = world.with_ctx(&w, |w, ctx| {
+            (0..40)
+                .flat_map(|i| (0..20).map(move |j| (i, j)))
+                .map(|(i, j)| Vec2::new(ctx.size.x * i as f32 / 40.0, ctx.size.y * j as f32 / 20.0))
+                .find(|p| w.beside(ctx, *p))
+        });
+        world.step(&mut w, &[Act::Activate(beside.expect("beside"))]);
+        world.settle(&mut w);
+        assert_eq!(w.view(), View::Overview);
+        assert!(world.step(&mut w, &[Act::Back]).is_empty());
+        assert_eq!(w.view(), View::Overview);
+        // Esc (Back) from the dressing room: the room as well.
+        to_dress(&mut w);
+        assert!(world.step(&mut w, &[Act::Back]).is_empty());
+        world.settle(&mut w);
+        assert_eq!(w.view(), View::Overview);
+        // Another station seen behind the rider: a tap flies there.
+        to_dress(&mut w);
+        let seen = world.with_ctx(&w, |w, ctx| {
+            w.room_items(ctx)
+                .into_iter()
+                .filter(|(it, _)| *it != RoomItem::Mirror)
+                .filter_map(|(it, at)| at.map(|at| (it, at)))
+                .find(|(_, at)| w.rider_hit(ctx, *at).is_none() && w.station_at(ctx, *at).is_some())
+        });
+        if let Some((_, at)) = seen {
+            world.step(&mut w, &[Act::Activate(at)]);
+            world.settle(&mut w);
+            assert!(!matches!(w.view(), View::Dress { .. }), "{:?}", w.view());
+        }
     }
 
     /// The page has the way back (`?open=`, the user 2026-12-01): Back

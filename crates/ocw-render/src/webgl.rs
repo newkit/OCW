@@ -52,6 +52,22 @@ pub fn is_gl(info: &RenderAdapterInfo) -> bool {
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OnWebGl(pub bool);
 
+/// The format of an offscreen camera's target (the workshop's mirror,
+/// its ride window, the picker's thumbnails): on WebGL 2 RGBA, the
+/// canvas's format – BGRA is no WebGL 2 format (its upload fails with
+/// "INVALID_ENUM: texSubImage2D: invalid format" in WebKit and Chromium)
+/// and a target of another format than the window's needs pipelines of
+/// its own (the ride photo of v6.89 closed the page on an iPhone that
+/// way); else BGRA as the desktop's swap chain.
+pub fn target_format(on_gl: bool) -> bevy::render::render_resource::TextureFormat {
+    use bevy::render::render_resource::TextureFormat;
+    if on_gl {
+        TextureFormat::Rgba8UnormSrgb
+    } else {
+        TextureFormat::Bgra8UnormSrgb
+    }
+}
+
 /// `range` without cross-fading: each margin collapsed to its middle.
 pub fn abrupt(range: &VisibilityRange) -> VisibilityRange {
     // (Written so that an open end, f32::MAX, stays f32::MAX.)

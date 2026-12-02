@@ -372,10 +372,11 @@ test-web-account: web ## Headless Chromium: sign in with the fake Google through
 	$(CARGO) build -p ocw-server
 	scripts/test-web-account.py --out test-output/web
 
-test-web-account-workshop: web ## Headless Chromium: the account page's Workshop / Dressing room into the web app signed in ("Continue as"), a jersey change, Back to my account, the change in GET /account/rider; the portrait drawn, rendered by ocw-portrait (lavapipe) and rendered again after the change; two tabs saving at once (412, the merge, the one-line note) (spec 9.2.1 P1-P6, ocw-server --auth-dev); screenshots into test-output/account-workshop/
+test-web-account-workshop: web ## Headless Chromium: the account page's Workshop / Dressing room into the web app signed in ("Continue as"), a jersey change, Back to my account, the change in GET /account/rider; the portrait drawn, rendered by ocw-portrait (lavapipe) and rendered again after the change; two tabs saving at once (412, the merge, the one-line note) (spec 9.2.1 P1-P6, ocw-server --auth-dev); then the dressing room in WebKit as an iPhone (390 x 844 at 3, WebGL 2; make deps-webkit): every body region tapped (no panic, no WebGL error), the markers on the turned rider's bones, ‹ Workshop / Esc / a tap beside → the room (spec 4C); screenshots into test-output/account-workshop/ and test-output/dressing-webkit/
 	$(CARGO) build -p ocw-server
 	$(CARGO) build --release -p ocw-portrait
 	scripts/test-web-account-workshop.py --out test-output/account-workshop
+	scripts/test-web-dressing-webkit.py --out test-output/dressing-webkit
 
 test-web-xr: web-xr ## Headless Chromium with the Immersive Web Emulation Runtime (iwer, Quest 1 profile): Enter VR, a stereo frame of the test route, head tracking, the copy into a framebuffer, exit (14I W1); eyes and the emulated view into test-output/web-xr/
 	scripts/test-web-xr.py --out test-output/web-xr

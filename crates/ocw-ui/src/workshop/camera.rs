@@ -4,7 +4,7 @@
 //! orbits and zooms within the limits of §3.2.2 (0.8–4 m, pitch −10° …
 //! 70°) with a short inertia after a flick.
 
-use bevy::math::{Mat4, Vec2, Vec3};
+use bevy::math::{Mat4, Quat, Vec2, Vec3};
 use ocw_assets::workshop::Layout;
 
 /// Length of a camera move between two states (s).
@@ -198,11 +198,22 @@ pub enum View {
     Photo(Vec3),
 }
 
+/// The whole rider's view over the shoulder: the eye this much further
+/// from what it looks at than the layout's view (the feet on the window).
+pub const DRESS_UPRIGHT_BACK: f32 = 1.3;
+/// The front view's (no reflection) field of view on an upright window
+/// (rad, vertical).
+pub const DRESS_UPRIGHT_FRONT_FOV: f32 = 1.45;
+
 /// The fixed poses of the room's views.
 pub struct Poses<'a> {
     pub layout: &'a Layout,
     /// The rider's height against the default (the head's height).
     pub scale: f32,
+    /// The rider at the mirror turned about the vertical (rad,
+    /// `Dress::yaw`): a body part's close-up frames the part where it is
+    /// now, not where it was before the turn (spec 4C).
+    pub yaw: f32,
     /// The window's shape (width / height): a close-up puts what it shows
     /// beside the picker – left of the panel on a wide window, above it
     /// on an upright phone (the panel from 52 % of the height down).
@@ -267,7 +278,21 @@ impl Poses<'_> {
                 part: Some(i),
                 ..
             } => self.region_close_up(front, i),
-            View::Dress { front, .. } => from(l.dress_view(front)),
+            View::Dress { front, .. } => {
+                let mut p = from(l.dress_view(front));
+                if self.aspect < 1.0 && front {
+                    // The front view stands between the rider and the
+                    // glass: no room to step back, a wider lens instead.
+                    p.fov = DRESS_UPRIGHT_FRONT_FOV;
+                } else if !front {
+                    // Further back, so the whole rider – the feet's marker
+                    // too – is above the hint bar (the feet were below the
+                    // window at 390 x 844 and at 1280 x 720).
+                    p.eye = p.target + (p.eye - p.target) * DRESS_UPRIGHT_BACK;
+                    p.target.y -= 0.12;
+                }
+                p
+            }
             View::TryOn => from(l.try_on_view()),
             View::PhotoWall => {
                 // The whole board across the window (upright: further back).
@@ -284,7 +309,17 @@ impl Poses<'_> {
 impl Poses<'_> {
     /// The head of the rider standing at the mirror (world).
     pub fn head(&self) -> Vec3 {
-        self.layout.rider_hotspots(self.scale)[0]
+        self.spots()[0]
+    }
+
+    /// The standing rider's body points (`Region` order) turned with the
+    /// rider by [`Self::yaw`] about the vertical through its feet.
+    pub fn spots(&self) -> [Vec3; 6] {
+        let (feet, _) = self.layout.mirror_rider();
+        let q = Quat::from_rotation_y(self.yaw);
+        self.layout
+            .rider_hotspots(self.scale)
+            .map(|p| feet + q * (p - feet))
     }
 
     /// The face close-up (spec §14 Phase 4, 4N): between the rider and the
@@ -316,7 +351,7 @@ impl Poses<'_> {
     /// feet): from the editor's direction, 1.5 m from the region's
     /// hotspot (the feet a little closer), beside the picker.
     fn region_close_up(&self, front: bool, i: usize) -> Pose {
-        let spots = self.layout.rider_hotspots(self.scale);
+        let spots = self.spots();
         let spot = spots[i.min(spots.len() - 1)];
         let whole = self.layout.dress_view(front);
         let dir = (whole.eye - whole.target).normalize_or(Vec3::X);
@@ -419,12 +454,51 @@ mod tests {
         ocw_assets::workshop::layout(6)
     }
 
+    /// Regression (the WebKit run at 390 x 844, 2026-12-02): on an upright
+    /// phone the dressing room shows the whole rider – every body marker,
+    /// the feet's too, on the window above the hint bar – turned or not.
+    #[test]
+    fn the_dressing_room_shows_every_marker_on_a_phone() {
+        let l = layout();
+        for (size, front) in [
+            (Vec2::new(390.0, 844.0), false),
+            (Vec2::new(430.0, 932.0), false),
+            (Vec2::new(390.0, 844.0), true),
+            (Vec2::new(1280.0, 720.0), false),
+        ] {
+            for yaw in [0.0, 1.2, 3.1] {
+                let p = Poses {
+                    layout: &l,
+                    scale: 1.0,
+                    yaw,
+                    aspect: size.x / size.y,
+                };
+                let pose = p.pose(
+                    View::Dress {
+                        front,
+                        face: false,
+                        part: None,
+                    },
+                    &Orbit::default(),
+                );
+                for (i, s) in p.spots().iter().enumerate() {
+                    let at = pose.to_screen(size, *s).expect("in front");
+                    assert!(
+                        at.x > 0.0 && at.x < size.x && at.y > 0.0 && at.y < size.y * 0.92,
+                        "{size} front {front} yaw {yaw}: marker {i} at {at}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn moves_are_eased_and_never_cut() {
         let l = layout();
         let p = Poses {
             layout: &l,
             scale: 1.0,
+            yaw: 0.0,
             aspect: 16.0 / 9.0,
         };
         let o = Orbit::default();
@@ -487,6 +561,7 @@ mod tests {
         let p = Poses {
             layout: &l,
             scale: 1.0,
+            yaw: 0.0,
             aspect: 16.0 / 9.0,
         };
         let o = Orbit::default();
@@ -528,6 +603,7 @@ mod tests {
             let p = Poses {
                 layout: &l,
                 scale,
+                yaw: 0.0,
                 aspect,
             };
             let head = p.head();
