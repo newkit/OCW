@@ -2234,6 +2234,7 @@ fn write_view(
         station_focus: scene.room_sel.filter(|_| keys_or_pad).and_then(|it| {
             Workshop::room_item_pos(&ctx, it).map(|p| (p, it.name(scene.stand).to_string()))
         }),
+        moving: scene.cam.moving(),
         arrival: scene.arrived.and_then(|(name, t)| {
             // Fades in and out over LABEL_S once the camera stopped.
             (t >= 0.0).then(|| {

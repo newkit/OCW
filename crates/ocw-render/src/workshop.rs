@@ -200,6 +200,8 @@ pub struct WorkshopView {
     pub station_focus: Option<(Vec3, String)>,
     /// A station's name as the camera arrives there (its opacity 0 … 1).
     pub arrival: Option<(String, f32)>,
+    /// The camera is flying (between two views; for the tests).
+    pub moving: bool,
     /// The dressing room's tab and item (4C *Dressing room*), while the
     /// rider stands at the mirror – not drawn (the user, 2026-12-01: no
     /// strip of tabs, the body's markers open the items; the keyboard and
@@ -248,6 +250,7 @@ impl Default for WorkshopView {
             tabs: None,
             station_focus: None,
             arrival: None,
+            moving: false,
         }
     }
 }

@@ -680,12 +680,16 @@ def main():
         collect(1.0)
         # A tap beside the panel (above it; no markers in a part's
         # close-up) goes back one step: the picker closes (?open=).
+        wait(lambda: not ws().get("moving"), 10)
+        before_tap = ws()
         tap(40, 330)
         check("a tap beside everything goes back one step (the part's list closes)", not ws().get("picker"),
-              (ws().get("picker") or {}).get("title"))
+              {"title": (ws().get("picker") or {}).get("title"), "moving before": before_tap.get("moving"),
+               "hint": before_tap.get("hint"), "own_back": before_tap.get("own_back"), "touch": before_tap.get("touch")})
         # The bench's catalogue: a list of several rows.
         cdp.eval("window.ocw.console('workshop bench')")
         collect(2.5)
+        wait(lambda: any(n.startswith("row:") for n in targets()), 10)
         f0 = (ws().get("picker") or {}).get("focus")
         # Rows inside the panel (upright: from 52 % of the height down).
         rows = sorted((int(n.split(":")[1]), r) for n, r in targets().items()
@@ -696,7 +700,7 @@ def main():
         p = ws().get("picker") or {}
         check("a real tap on a list row chooses it (focuses it; on the focused row: its dialog)",
               bool(pick) and ((pick[0] != f0 and p.get("focus") == pick[0]) or p.get("dialog")),
-              [f0, p.get("focus"), pick, sorted(targets())])
+              [f0, p.get("focus"), pick, sorted(targets()), (ws().get("picker") or {}).get("title"), ws().get("moving")])
         key("Escape")
         key("Escape")
         collect(1.5)
