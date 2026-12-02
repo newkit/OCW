@@ -1425,7 +1425,8 @@ impl ClientCore {
                         .locked
                         .as_ref()
                         .is_none_or(|(l, _, _)| l.vertex != j.vertex)
-                    && p.next_junction().map(|(n, _)| n.vertex) != Some(j.vertex)
+                    // The path goes on beyond the junction it ended at.
+                    && p.end_m() > at + 1.0
                     && let Some((edge, forward, _)) = p.locate(at + 5.0)
                     && let Some(i) = j
                         .exits
