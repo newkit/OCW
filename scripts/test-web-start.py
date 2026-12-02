@@ -59,7 +59,56 @@ def load(name, file):
     return mod
 
 
-def run(tw, chromium, url, out, label, seconds, stutter=False):
+def pinches(cdp, out):
+    """Real two-finger touch events at 390 × 844, DPR 3 (the user,
+    2026-12-01: "touch gestures: implement pinch and zoom"): a pinch in the
+    middle zooms the chase camera, a pinch over the navigation map steps
+    the map's zoom and leaves the camera."""
+    cdp.call("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 3, "mobile": True})
+    cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
+    cdp.pump(2.0)
+
+    def steer():
+        try:
+            return json.loads(cdp.eval("window.ocw.steer()") or "{}")
+        except ValueError:
+            return {}
+
+    def pinch(cx, cy, spread, steps=10):
+        h0, h1 = (30, 110) if spread else (110, 30)
+        pts = lambda h: [{"x": cx - h, "y": cy, "id": 1}, {"x": cx + h, "y": cy, "id": 2}]
+        cdp.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": pts(h0)})
+        for k in range(1, steps + 1):
+            cdp.call("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": pts(h0 + (h1 - h0) * k / steps)})
+            cdp.pump(0.04)
+        cdp.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        cdp.pump(1.0)
+
+    res = {}
+    s0 = steer()
+    pinch(195, 330, True)
+    s1 = steer()
+    res["camera"] = (s0.get("camera_distance"), s1.get("camera_distance"), s0.get("key_power_w"), s1.get("key_power_w"))
+    try:
+        m = json.loads(cdp.eval("window.ocw.hudMap()") or "{}")
+    except ValueError:
+        m = {}
+    rect = m.get("rect")
+    if rect:
+        l, t, w, h = rect
+        m0 = steer()
+        pinch(l + w / 2, t + h / 2, True)
+        m1 = steer()
+        res["map"] = (m0.get("map_pinches"), m1.get("map_pinches"), m0.get("camera_distance"), m1.get("camera_distance"),
+                      m0.get("map_level"), m1.get("map_level"))
+    shot = cdp.call("Page.captureScreenshot", {"format": "jpeg", "quality": 85})
+    import base64
+    with open(os.path.join(out, "pinch-ride-phone.jpg"), "wb") as f:
+        f.write(base64.b64decode(shot["data"]))
+    return res
+
+
+def run(tw, chromium, url, out, label, seconds, stutter=False, pinch=False):
     profile = tempfile.mkdtemp(prefix="ocw-chromium-")
     log = open(os.path.join(out, f"browser-{label}.log"), "w")
     proc, cdp = tw.start_browser(chromium, tw.chromium_flags(profile, 1280, 720), log)
@@ -92,6 +141,7 @@ def run(tw, chromium, url, out, label, seconds, stutter=False):
         except ValueError:
             pass
         ft = cdp.eval("JSON.stringify(window.__ft || [])") or "[]"
+        pinched = pinches(cdp, out) if pinch else None
         lines = [tw.console_text(e) for e in cdp.events if e["method"] == "Runtime.consoleAPICalled"]
     finally:
         try:
@@ -108,6 +158,7 @@ def run(tw, chromium, url, out, label, seconds, stutter=False):
     opened = next((x for x in samples if x.get("covered") is False), None)
     trace["ride_start_page_s"] = opened["page_s"] if opened else None
     trace["module_started"] = started
+    trace["pinch"] = pinched
     with open(os.path.join(out, f"trace-{label}.json"), "w") as f:
         json.dump(trace, f)
     return trace
@@ -190,8 +241,19 @@ def main():
     httpd = tw.web_serve().server(a.dir, stats={})
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     page = f"http://127.0.0.1:{httpd.server_address[1]}/?route=hills"
-    tr = run(tw, chromium, page, out, a.label or "after", a.seconds)
+    tr = run(tw, chromium, page, out, a.label or "after", a.seconds, pinch=True)
     c = tr["cover"]
+    pz = tr.get("pinch") or {}
+    cam = pz.get("camera") or (None, None, None, None)
+    check("phone (390 × 844 at 3×, real touch points): a pinch spread brings the chase camera closer, the power unchanged",
+          cam[0] is not None and cam[1] is not None and cam[1] < cam[0] - 0.2 and cam[2] == cam[3], cam)
+    mp = pz.get("map")
+    if mp is None:
+        print("note: no navigation map on the test route (no world): the map's pinch is covered by the "
+              "input → effect rows (pinch_on_the_map_zooms_the_map_not_the_camera)", flush=True)
+    else:
+        check("phone: a pinch over the navigation map steps the map's zoom, not the camera",
+              (mp[1] or 0) > (mp[0] or 0) and abs((mp[3] or 0) - (mp[2] or 0)) < 0.05, mp)
     covered = [x for x in tr["samples"] if x.get("covered")]
     moved_covered = [x for x in covered if (x.get("distance_m") or 0) > 0.5]
     after = [x for x in tr["samples"] if x.get("covered") is False]
