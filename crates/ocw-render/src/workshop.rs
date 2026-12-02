@@ -30,7 +30,6 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::picking::events::{PointerClick, PointerOver};
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
 use bevy::text::FontSize;
 use bevy::window::{PrimaryWindow, WindowRef};
 use ocw_assets::model::{Model, Primitive};
@@ -181,6 +180,11 @@ pub struct WorkshopView {
     /// page: its *Back to my account* is the only Back, the user,
     /// 2026-12-01).
     pub own_back: bool,
+    /// The dressing room's "‹ Workshop" at the left edge (spec 4C *Back
+    /// to the workshop*; the user's iPhone, 2026-12-02: "add a clickable
+    /// arrow on the left side that says < workshop"): `Some(focused)`
+    /// while shown.
+    pub to_workshop: Option<bool>,
     /// The rider's look's frame colour (bikes without paint).
     pub frame: Rgb,
     /// The rider in the changing corner (W4).
@@ -242,6 +246,7 @@ impl Default for WorkshopView {
             ride_window: true,
             touch: false,
             own_back: true,
+            to_workshop: None,
             frame: ocw_core::RiderLook::default().frame,
             rider: None,
             mirror: true,
@@ -271,6 +276,8 @@ pub enum WorkshopPointerEvent {
     /// The picker's ‹ / › (the previous / next item).
     SlotPrev,
     SlotNext,
+    /// The dressing room's "‹ Workshop" (the room's overview).
+    ToWorkshop,
 }
 
 #[derive(Resource, Debug, Default)]
@@ -417,6 +424,11 @@ pub struct WorkshopMarkersDrawn {
     pub targets: Vec<(String, [f32; 4])>,
     /// The room's focus mark: its name and where it is (window px).
     pub focus: Option<(String, Vec2)>,
+    /// The body markers' bones as drawn this frame (the standing rider's
+    /// node entities after the transform propagation, each marker's point
+    /// on its bone; window logical px, `Region` order): the tests check
+    /// every body marker sits on its bone, the rider turned and idling.
+    pub bones: Vec<Option<Vec2>>,
 }
 
 /// A point of the workshop's 3D view on the window (logical px, origin
@@ -491,7 +503,9 @@ impl Plugin for WorkshopPlugin {
             .add_systems(PostUpdate, (place_camera, place_mirror, ride_window))
             .add_systems(
                 PostUpdate,
-                measure_markers.after(bevy::ui::UiSystems::Layout),
+                measure_markers
+                    .after(bevy::ui::UiSystems::Layout)
+                    .after(bevy::transform::TransformSystems::Propagate),
             );
     }
 }
@@ -560,6 +574,12 @@ struct Panel;
 struct DialogBox;
 #[derive(Component)]
 struct BackButton;
+/// The dressing room's "‹ Workshop" at the left edge.
+#[derive(Component)]
+struct ToWorkshopButton;
+
+/// The dressing room's way to the room's overview: its label.
+pub const TO_WORKSHOP: &str = "‹ Workshop";
 
 fn mesh_of(p: &Primitive) -> Mesh {
     let mut m = Mesh::new(
@@ -623,7 +643,10 @@ fn open_close(
     roots: RideUiRoots,
     mut world_cams: Query<(Entity, &mut Camera, &mut RenderTarget), With<FollowCamera>>,
     mut hud: Option<ResMut<crate::hud::ShowHud>>,
+    gl: Option<Res<crate::webgl::OnWebGl>>,
 ) {
+    // The offscreen targets in the canvas's format on WebGL 2.
+    let target = crate::webgl::target_format(gl.is_some_and(|g| g.0));
     // A bike bought or sold while open: the room again with its hooks (as
     // if closed and opened at once; spec 4D).
     let rebuild = view.open && scene.open && scene.built_for != view.bikes.len();
@@ -656,7 +679,7 @@ fn open_close(
     let image = images.add(Image::new_target_texture(
         (w / 4).max(64),
         (h / 4).max(36),
-        TextureFormat::Bgra8UnormSrgb,
+        target,
         None,
     ));
     scene.image = Some(image.clone());
@@ -702,12 +725,7 @@ fn open_close(
         let (glass, half) = layout_m.mirror_glass();
         let mh = (h / 2).max(64);
         let mw = ((mh as f32) * half.x / half.y).round().max(32.0) as u32;
-        let mimage = images.add(Image::new_target_texture(
-            mw,
-            mh,
-            TextureFormat::Bgra8UnormSrgb,
-            None,
-        ));
+        let mimage = images.add(Image::new_target_texture(mw, mh, target, None));
         let mcam = commands
             .spawn((
                 Camera3d::default(),
@@ -1016,6 +1034,43 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                     }
                 },
             );
+            // The dressing room: "‹ Workshop" at the left edge, vertically
+            // centred – clear of the page's Back to my account and the
+            // hearts at the top (the user's iPhone, 2026-12-02: "add a
+            // clickable arrow on the left side that says < workshop"). 64
+            // UI px tall: 48 pt with a phone's `UiScale` of 0.75.
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: percent(50),
+                    margin: UiRect::top(px(-32)),
+                    left: px(0),
+                    min_height: px(64),
+                    padding: UiRect::new(px(14), px(20), px(6), px(6)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::new(px(0), px(3), px(3), px(3)),
+                    border_radius: BorderRadius::right(px(16)),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.85)),
+                BorderColor::all(Color::srgba(0.35, 0.85, 1.0, 0.9)),
+                children![(
+                    Text::new(TO_WORKSHOP),
+                    crate::font::heading(FontSize::Px(26.0)),
+                    TextColor(Color::WHITE)
+                )],
+                ToWorkshopButton,
+                TapTarget("workshop".to_string()),
+            ))
+            .observe(
+                |click: On<PointerClick>, mut pointer: ResMut<WorkshopPointer>| {
+                    if click.button == PointerButton::Primary {
+                        pointer.0.push(WorkshopPointerEvent::ToWorkshop);
+                    }
+                },
+            );
         })
         .id()
 }
@@ -1189,6 +1244,7 @@ fn measure_markers(
     windows: Query<&Window, With<PrimaryWindow>>,
     safe: Option<Res<crate::safe_area::SafeArea>>,
     mut drawn: ResMut<WorkshopMarkersDrawn>,
+    (scene, globals): (Res<Scene>, Query<&GlobalTransform>),
 ) {
     if !view.open {
         if !drawn.drawn.is_empty() || !drawn.projected.is_empty() || !drawn.targets.is_empty() {
@@ -1223,6 +1279,23 @@ fn measure_markers(
     targets.sort_by(|a, b| a.0.cmp(&b.0));
     if drawn.targets != targets {
         drawn.targets = targets;
+    }
+    // The bones of the rider standing in the dressing room, as rendered.
+    let size = Vec2::new(w.width(), w.height());
+    let bones: Vec<Option<Vec2>> = match &scene.rider {
+        Some(r) if view.tabs.is_some() && !r.key.on_stand => r
+            .anchors
+            .iter()
+            .map(|a| {
+                let e = r.nodes.get(a.node).copied()?;
+                let g = globals.get(e).ok()?;
+                view_to_window(&view, size, g.transform_point(a.local))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    if drawn.bones != bones {
+        drawn.bones = bones;
     }
 }
 
@@ -1268,6 +1341,7 @@ fn draw_ui(
         Query<&mut Node, With<RideWindow>>,
         Query<&mut Node, With<BackButton>>,
         Query<&mut Node, With<CaptionText>>,
+        Query<(&mut Node, &mut BorderColor), With<ToWorkshopButton>>,
     )>,
     cards: Query<Entity, With<Cards>>,
     markers: Query<Entity, With<Markers>>,
@@ -1328,6 +1402,24 @@ fn draw_ui(
         } else {
             Display::None
         };
+    }
+    if let Ok((mut n, mut b)) = nodes.p5().single_mut() {
+        let display = if view.to_workshop.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if n.display != display {
+            n.display = display;
+        }
+        let colour = BorderColor::all(if view.to_workshop == Some(true) {
+            FOCUS
+        } else {
+            Color::srgba(0.35, 0.85, 1.0, 0.9)
+        });
+        if *b != colour {
+            *b = colour;
+        }
     }
     // Cards and markers follow the camera: rebuilt every frame (a few
     // nodes), placed from this frame's camera (the view the app wrote just
@@ -1772,6 +1864,161 @@ pub struct RiderShow {
 /// Cadence of *Try on the bike* (rpm): slow pedalling.
 pub const TRY_ON_RPM: f64 = 45.0;
 
+/// The rider model's root scale for a character (the body height; as
+/// `ocw_assets::pose::BodyFit` clamps it).
+pub fn body_scale(c: &ocw_core::Character) -> f32 {
+    let s = c.validated().scale();
+    let s = if s.is_finite() {
+        s.clamp(0.7, 1.3)
+    } else {
+        1.0
+    };
+    if (s - 1.0).abs() < 1e-4 { 1.0 } else { s }
+}
+
+/// The standing rider's root at the mirror (spec 4C): the feet on the
+/// floor in front of the glass, turned by `yaw` about the vertical.
+pub fn standing_rider_root(layout: &Layout, scale: f32, yaw: f32) -> Transform {
+    let (feet, rot) = layout.mirror_rider();
+    let rig = ocw_assets::shipped::rider_rig();
+    let sole = rig.leg() - rig.cleat.y;
+    Transform::from_translation(feet + Vec3::Y * sole * scale)
+        .with_rotation(rot * Quat::from_rotation_y(yaw))
+}
+
+/// The idle pose of the standing rider at time `t` (s): as
+/// [`sync_rider`] poses it.
+fn standing_pose(c: &ocw_core::Character, t: f32) -> ocw_assets::pose::Pose {
+    ocw_assets::pose::idle_aged(
+        &ocw_assets::shipped::rider_rig(),
+        t,
+        c.validated().age.idle_hunch(),
+    )
+}
+
+/// Every node of the standing rider in the workshop's world (yaw, idle
+/// pose at `t`): the same transforms [`spawn_rider_model`] and
+/// [`sync_rider`] give the node entities, composed as Bevy's transform
+/// propagation composes them.
+pub fn standing_rider_nodes(
+    layout: &Layout,
+    c: &ocw_core::Character,
+    yaw: f32,
+    t: f32,
+) -> Vec<Mat4> {
+    let model = ocw_assets::shipped::rider_model();
+    let c = c.validated();
+    let scale = body_scale(&c);
+    let pose = standing_pose(&c, t);
+    let posed: HashMap<&str, Quat> = pose.rotations().into_iter().collect();
+    let root = standing_rider_root(layout, scale, yaw).to_matrix();
+    let mut out: Vec<Mat4> = Vec::with_capacity(model.nodes.len());
+    for (i, node) in model.nodes.iter().enumerate() {
+        let mut translation = ocw_assets::rider::node_translation(model, i, &c);
+        let mut rotation = node.rotation;
+        if node.name == ocw_assets::pose::nodes::PELVIS {
+            (translation, rotation) = pose.pelvis;
+        } else if let Some(q) = posed.get(node.name.as_str()) {
+            rotation = *q;
+        }
+        let local = Transform {
+            translation,
+            rotation,
+            scale: if node.parent.is_none() {
+                Vec3::splat(scale)
+            } else {
+                node.scale
+            },
+        }
+        .to_matrix();
+        let parent = node
+            .parent
+            .and_then(|p| out.get(p).copied())
+            .unwrap_or(root);
+        out.push(parent * local);
+    }
+    out
+}
+
+/// A body marker's anchor (spec 4C *Markers on their parts*): a node of
+/// the rider model (its bone) and the point in its frame. The markers
+/// follow the skeleton – the rider turned, the idle animation – instead
+/// of standing where the body was at rest (the user's iPhone,
+/// 2026-12-02: "when the torso is rotated, the blue dots stay in their
+/// place, but they have to rotate with the torso").
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyAnchor {
+    pub node: usize,
+    pub local: Vec3,
+}
+
+/// The bones of the body markers in `Region` order (head, face & eyes,
+/// torso, hands, legs, feet): a list of candidates – the nearest to the
+/// marker at rest is taken (the left or the right hand, shin, foot).
+const ANCHOR_BONES: [&[&str]; 6] = {
+    use ocw_assets::pose::nodes::*;
+    [
+        &[HEAD],
+        &[HEAD],
+        &[TORSO],
+        &[HAND[0], HAND[1], FOREARM[0], FOREARM[1]],
+        &[SHIN[0], SHIN[1], THIGH[0], THIGH[1]],
+        &[FOOT[0], FOOT[1]],
+    ]
+};
+
+/// The body markers' anchors for character `c`: each marker of the
+/// layout's rest positions (`Layout::rider_hotspots`, the rider unturned
+/// at the start of the idle animation) tied to its bone.
+pub fn body_anchors(layout: &Layout, c: &ocw_core::Character) -> [BodyAnchor; 6] {
+    let model = ocw_assets::shipped::rider_model();
+    let rest = standing_rider_nodes(layout, c, 0.0, 0.0);
+    let spots = layout.rider_hotspots(c.validated().scale());
+    std::array::from_fn(|i| {
+        let spot = spots[i];
+        let best = ANCHOR_BONES[i]
+            .iter()
+            .filter_map(|n| model.node(n))
+            .filter(|n| *n < rest.len())
+            .min_by(|a, b| {
+                let da = rest[*a].transform_point3(Vec3::ZERO).distance(spot);
+                let db = rest[*b].transform_point3(Vec3::ZERO).distance(spot);
+                da.total_cmp(&db)
+            });
+        match best {
+            Some(node) => BodyAnchor {
+                node,
+                local: rest[node].inverse().transform_point3(spot),
+            },
+            // (A model without the bone: the marker stays at rest.)
+            None => BodyAnchor {
+                node: usize::MAX,
+                local: spot,
+            },
+        }
+    })
+}
+
+/// An anchor's world point for the nodes' world transforms `nodes`.
+pub fn anchor_point(a: &BodyAnchor, nodes: &[Mat4]) -> Vec3 {
+    nodes
+        .get(a.node)
+        .map_or(a.local, |m| m.transform_point3(a.local))
+}
+
+/// The body markers' world points of the standing rider turned by `yaw`
+/// at time `t` of the idle animation – where its bones are this frame.
+pub fn standing_rider_spots(
+    layout: &Layout,
+    c: &ocw_core::Character,
+    yaw: f32,
+    t: f32,
+) -> [Vec3; 6] {
+    let anchors = body_anchors(layout, c);
+    let nodes = standing_rider_nodes(layout, c, yaw, t);
+    anchors.map(|a| anchor_point(&a, &nodes))
+}
+
 /// The spawned rider of the changing corner.
 struct ShownRider {
     key: RiderShow,
@@ -1779,6 +2026,8 @@ struct ShownRider {
     /// The rider model's node entities (PLACEHOLDER for hidden ones).
     nodes: Vec<Entity>,
     body: ocw_assets::pose::BodyFit,
+    /// The body markers' bones (for [`WorkshopMarkersDrawn::bones`]).
+    anchors: [BodyAnchor; 6],
     crank: f32,
     /// The entity it hangs under (the room, or the stand bike).
     parent: Option<Entity>,
@@ -1971,6 +2220,7 @@ fn sync_rider(
             root,
             nodes,
             body,
+            anchors: body_anchors(&layout, &show.look.character),
             crank: 0.0,
             parent: None,
         });
@@ -1986,25 +2236,19 @@ fn sync_rider(
     };
     r.key.yaw = show.yaw;
     if !show.on_stand {
-        // Standing in front of the mirror, the feet on the floor.
-        let (feet, rot) = layout.mirror_rider();
-        let rig = ocw_assets::shipped::rider_rig();
-        let sole = rig.leg() - rig.cleat.y;
+        // Standing in front of the mirror, the feet on the floor (the
+        // body markers follow the same root and pose:
+        // [`standing_rider_spots`]).
         if r.parent != Some(root_entity) {
             commands.entity(r.root).insert(ChildOf(root_entity));
             r.parent = Some(root_entity);
         }
         if let Ok(mut t) = transforms.get_mut(r.root) {
-            *t = Transform::from_translation(feet + Vec3::Y * sole * r.body.scale)
-                .with_rotation(rot * Quat::from_rotation_y(show.yaw));
+            *t = standing_rider_root(&layout, r.body.scale, show.yaw);
         }
         // Standing at ease (spec 4C): the idle animation, not the rest
         // pose; in the rider's own (unscaled) frame.
-        let p = ocw_assets::pose::idle_aged(
-            &rig,
-            time.elapsed_secs(),
-            r.key.look.character.validated().age.idle_hunch(),
-        );
+        let p = standing_pose(&r.key.look.character, time.elapsed_secs());
         let rider_model = ocw_assets::shipped::rider_model();
         let node = |name: &str| {
             rider_model
@@ -3014,6 +3258,110 @@ fn spawn_dialog(commands: &mut Commands, root: Entity, d: &DialogView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression (the user's iPhone, 2026-12-02: "when the torso is
+    /// rotated, the blue dots stay in their place, but they have to rotate
+    /// with the torso"): the body markers are tied to the rider's bones –
+    /// at rest exactly where the layout puts them, turned with the rider
+    /// about its feet, and on their bones through the idle animation (the
+    /// same root, scale and pose `sync_rider` gives the rendered rider),
+    /// projected with the frame's camera within a pixel of the bone.
+    #[test]
+    fn body_markers_follow_the_riders_bones() {
+        use ocw_core::character::{Age, BaseBody, BodyShape, Character};
+        let layout = ocw_assets::workshop::layout(3);
+        let (feet, _) = layout.mirror_rider();
+        let model = ocw_assets::shipped::rider_model();
+        let bone = |a: &BodyAnchor| model.nodes.get(a.node).map(|n| n.name.clone());
+        for c in [
+            Character::default(),
+            Character {
+                height_cm: 158,
+                base: BaseBody::B,
+                shape: BodyShape::Ample,
+                age: Age::Seventies,
+                ..Character::default()
+            },
+            Character {
+                height_cm: 199,
+                shape: BodyShape::Skinny,
+                ..Character::default()
+            },
+        ] {
+            let c = c.validated();
+            // The root's scale is the body fit's (as `sync_rider` takes it).
+            let rig = ocw_assets::shipped::rider_rig();
+            let fit = ocw_assets::pose::BodyFit::new(
+                &rig.for_body(&c),
+                &ocw_assets::shipped::bike_rig(ProfileId::Road),
+                c.scale(),
+            );
+            assert!((body_scale(&c) - fit.scale).abs() < 1e-6);
+            let anchors = body_anchors(&layout, &c);
+            assert_eq!(bone(&anchors[0]).as_deref(), Some("head"));
+            assert_eq!(bone(&anchors[1]).as_deref(), Some("head"));
+            assert_eq!(bone(&anchors[2]).as_deref(), Some("torso"));
+            assert!(bone(&anchors[3]).unwrap().starts_with("hand"));
+            assert!(bone(&anchors[5]).unwrap().starts_with("foot"));
+            // At rest: the layout's points.
+            let rest = standing_rider_spots(&layout, &c, 0.0, 0.0);
+            for (a, b) in rest.iter().zip(layout.rider_hotspots(c.scale())) {
+                assert!(a.distance(b) < 1e-4, "{a} {b}");
+            }
+            // Turned: every point turned about the vertical through the feet.
+            for yaw in [0.6f32, -1.3, std::f32::consts::PI] {
+                let turned = standing_rider_spots(&layout, &c, yaw, 0.0);
+                let q = Quat::from_rotation_y(yaw);
+                for (i, (t, r)) in turned.iter().zip(rest).enumerate() {
+                    let want = feet + q * (r - feet);
+                    assert!(t.distance(want) < 1e-3, "{i} at {yaw}: {t} {want}");
+                    // (The head's and the torso's markers sit near the
+                    // axis; the others move round it.)
+                    let off_axis = Vec2::new(r.x - feet.x, r.z - feet.z).length() > 0.05;
+                    if yaw.abs() > 1.0 && off_axis {
+                        assert!(t.distance(r) > 0.03, "{i} at {yaw} did not move");
+                    }
+                }
+            }
+            // Idling: the points move with their bones and stay on them.
+            let rest_nodes = standing_rider_nodes(&layout, &c, 0.0, 0.0);
+            let start = standing_rider_spots(&layout, &c, 0.9, 0.0);
+            let mut moved = 0.0f32;
+            for k in 1..40 {
+                let t = k as f32 * 0.37;
+                let nodes = standing_rider_nodes(&layout, &c, 0.9, t);
+                let spots = standing_rider_spots(&layout, &c, 0.9, t);
+                for (i, a) in anchors.iter().enumerate() {
+                    let d = spots[i].distance(nodes[a.node].transform_point3(Vec3::ZERO));
+                    let d0 = rest[i].distance(rest_nodes[a.node].transform_point3(Vec3::ZERO));
+                    assert!((d - d0).abs() < 1e-3, "{i} at {t}: {d} vs {d0}");
+                }
+                moved = moved.max(spots[3].distance(start[3]));
+            }
+            assert!(
+                moved > 0.005,
+                "the hand's marker never moved with the sway: {moved}"
+            );
+        }
+        // Projected with a camera in front of the turned rider: each marker
+        // within a pixel of its bone's point (on a 390 x 844 phone).
+        let c = Character::default();
+        let size = Vec2::new(390.0, 844.0);
+        let spots = standing_rider_spots(&layout, &c, 2.2, 5.0);
+        let nodes = standing_rider_nodes(&layout, &c, 2.2, 5.0);
+        let view = WorkshopView {
+            open: true,
+            eye: feet + Vec3::new(-2.4, 1.2, 0.3),
+            target: feet + Vec3::Y,
+            fov_y: 0.8,
+            ..Default::default()
+        };
+        for (i, a) in body_anchors(&layout, &c).iter().enumerate() {
+            let m = view_to_window(&view, size, spots[i]).expect("on the window");
+            let b = view_to_window(&view, size, anchor_point(a, &nodes)).expect("on the window");
+            assert!(m.distance(b) < 1.0, "{i}: {m} {b}");
+        }
+    }
 
     /// Regression (2026-11-17, the helmet on the hook read faintly, "inside
     /// out"): every helmet hangs upright, its front towards the room, the

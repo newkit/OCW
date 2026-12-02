@@ -680,6 +680,11 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
         "eye_dist": v.eye.distance(v.target),
         "moving": v.moving,
         "last_tap": ocw_ui::workshop::last_tap().map(|(a, s)| [a.x, a.y, s.x, s.y]),
+        "stations": ocw_ui::workshop::room_items().iter().map(|(n, p)| serde_json::json!({
+            "name": n,
+            "at": [p.x, p.y],
+        })).collect::<Vec<_>>(),
+        "rider_yaw": v.rider.as_ref().map(|r| r.yaw),
         "eye": [v.eye.x, v.eye.y, v.eye.z],
         "target": [v.target.x, v.target.y, v.target.z],
         "picker": v.picker.as_ref().map(|p| serde_json::json!({
@@ -752,6 +757,14 @@ fn publish_workshop(
                     .map(|(n, p)| serde_json::json!({"name": n, "at": [p.x, p.y]}))
             );
             v["back_shown"] = serde_json::json!(d.targets.iter().any(|(n, _)| n == "back"));
+            // The body markers' bones as rendered (the skeleton after the
+            // transform propagation): the tests check each dot on its bone.
+            v["bones"] = serde_json::json!(
+                d.bones
+                    .iter()
+                    .map(|p| p.map(|p| [p.x, p.y]))
+                    .collect::<Vec<_>>()
+            );
             v["projected"] = serde_json::json!(
                 d.projected
                     .iter()

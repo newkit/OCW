@@ -1930,6 +1930,8 @@ fn workshop_input(
             WorkshopPointerEvent::Tab(i) => Act::Tab(i),
             WorkshopPointerEvent::SlotPrev => Act::SlotPrev,
             WorkshopPointerEvent::SlotNext => Act::SlotNext,
+            // The dressing room's "‹ Workshop": the room's overview.
+            WorkshopPointerEvent::ToWorkshop => Act::Station(0),
         }));
     }
     let name = riders.as_ref().map_or_else(
@@ -1959,7 +1961,7 @@ fn workshop_input(
     scene.front_view = !mirror;
     scene.page_back = page_back;
     let layout = ocw_assets::workshop::layout(scene.bikes.len());
-    let spots = layout.rider_hotspots(character.scale()).to_vec();
+    let rest = layout.rider_hotspots(character.scale()).to_vec();
     let looks0 = looks(scene, &g, None);
     let (anchors, boxes) = geometry(scene, &g, &models, &layout, &looks0);
     let ctx = Ctx {
@@ -1972,7 +1974,13 @@ fn workshop_input(
         boxes: &boxes,
         character,
         look: rider_look,
+        rider_spots: &rest,
+    };
+    // The body's markers where its bones are (the taps hit them there).
+    let spots = body_spots(scene, &ctx, time.elapsed_secs());
+    let ctx = Ctx {
         rider_spots: &spots,
+        ..ctx
     };
     if let Some(at) = acts.iter().find_map(|a| match a {
         Act::Activate(at) => Some(*at),
@@ -2010,9 +2018,35 @@ pub fn last_tap() -> Option<(Vec2, Vec2)> {
     LAST_TAP.with(|t| t.get())
 }
 
+thread_local! {
+    /// The room's stations seen now and where (window logical px; the
+    /// browser tests tap them, also from the dressing room).
+    static ROOM_ITEMS: std::cell::RefCell<Vec<(String, Vec2)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The room's stations on the window now (name, centre; tests).
+pub fn room_items() -> Vec<(String, Vec2)> {
+    ROOM_ITEMS.with(|r| r.borrow().clone())
+}
+
 /// The scene → [`WorkshopView`].
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
+/// The body markers' world points now (spec 4C *Markers on their
+/// parts*): in the dressing room on the shown rider's bones – turned with
+/// it, moving with its idle animation at time `t` (s) –, else the layout's
+/// rest points (the user's iPhone, 2026-12-02: "when the torso is
+/// rotated, the blue dots stay in their place, but they have to rotate
+/// with the torso").
+pub fn body_spots(scene: &Workshop, ctx: &Ctx, t: f32) -> Vec<Vec3> {
+    if !matches!(scene.view(), camera::View::Dress { .. }) {
+        return ctx.rider_spots.to_vec();
+    }
+    let (c, _) = scene.rider_look(ctx);
+    ocw_render::workshop::standing_rider_spots(ctx.layout, &c, scene.dress.yaw, t).to_vec()
+}
+
 fn write_view(
+    time: Res<Time>,
     state: Res<WorkshopState>,
     models: Res<BikeModels>,
     riders: Option<Res<RiderProfiles>>,
@@ -2040,7 +2074,7 @@ fn write_view(
     });
     let character = rider.character();
     let rider_look = rider.look();
-    let spots = layout.rider_hotspots(character.scale()).to_vec();
+    let rest = layout.rider_hotspots(character.scale()).to_vec();
     // The stand bike's look with the live preview.
     let looks0 = looks(scene, g, None);
     let (anchors, boxes) = geometry(scene, g, &models, &layout, &looks0);
@@ -2054,7 +2088,14 @@ fn write_view(
         boxes: &boxes,
         character,
         look: rider_look,
+        rider_spots: &rest,
+    };
+    // The body markers on the rider's bones this frame (the turn, the idle
+    // animation; the same time and pose `ocw_render`'s rider takes).
+    let spots = body_spots(scene, &ctx, time.elapsed_secs());
+    let ctx = Ctx {
         rider_spots: &spots,
+        ..ctx
     };
     let stand_look = scene.stand_look(&ctx);
     let all = looks(scene, g, Some(stand_look));
@@ -2108,7 +2149,7 @@ fn write_view(
         } else {
             r.name().to_string()
         },
-        focused: i == scene.dress.hotspot,
+        focused: i == scene.dress.hotspot && !scene.to_workshop_focus,
     };
     let hotspots = if dress {
         picker::Region::ALL
@@ -2236,6 +2277,12 @@ fn write_view(
         open: scene.picker.is_some(),
     });
     let keys_or_pad = state.active != ActiveInput::Touch;
+    let items: Vec<(String, Vec2)> = scene
+        .room_items(&ctx)
+        .into_iter()
+        .filter_map(|(it, at)| Some((it.name(scene.stand).to_string(), at?)))
+        .collect();
+    ROOM_ITEMS.with(|r| *r.borrow_mut() = items);
     let new = WorkshopView {
         tabs,
         condition,
@@ -2278,6 +2325,13 @@ fn write_view(
         ride_window: state.ride_window,
         touch: state.active == ActiveInput::Touch,
         own_back: !state.page_back,
+        // "‹ Workshop" at the left edge of the dressing room (the user's
+        // iPhone, 2026-12-02): not during the fly-in, and not over an
+        // upright phone's picker (its own Back first).
+        to_workshop: (at_the_mirror
+            && !scene.cam.flying_in()
+            && !(scene.picker.is_some() && size.y > size.x))
+            .then_some(scene.to_workshop_focus && keys_or_pad),
         frame: rider.look().frame,
         helmet_on_hook: rider_show
             .as_ref()

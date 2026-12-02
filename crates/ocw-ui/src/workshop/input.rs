@@ -534,29 +534,38 @@ pub fn hint(device: ActiveInput, ctx: HintCtx, own_back: bool) -> String {
     } else {
         "Tap beside: back"
     };
+    // The dressing room's way back to the room (spec 4C *Back to the
+    // workshop*; the user's iPhone, 2026-12-02: "i cannot switch to the
+    // workshop from there, how should that work?").
+    let dress_back = if own_back {
+        "‹ Back: workshop"
+    } else {
+        "Tap beside: back to the workshop"
+    };
     let parts: Vec<&str> = match (device, ctx) {
         (Touch, Room | Corner) => vec!["Drag: turn", "Tap: go there"],
         (Touch, Stand) => vec!["Drag: turn", "Tap a marker", touch_back],
-        (Touch, Dress) => vec!["Drag: turn", "Tap a marker on the body"],
+        (Touch, Dress) => vec!["Drag: turn", "Tap a marker", dress_back],
         (Touch, Picker) => vec!["Tap: choose", "Hold: compare", touch_back],
         (Touch, DressPicker) => vec!["Tap: choose", "‹ ›: items", touch_back],
         (Touch, Dialog) => vec!["Tap: choose", touch_back],
         (Touch, TryOn) => vec!["Drag: turn", touch_back],
         (Keyboard, Room | Corner) => vec!["WASD: turn", "Arrows: choose", "Enter: go"],
         (Keyboard, Stand) => vec!["WASD: turn", "Arrows: choose", "Enter: open"],
-        (Keyboard, Dress) => vec!["WASD: turn", "Arrows: choose", "Enter: open"],
+        (Keyboard, Dress) => vec!["WASD: turn", "Arrows, Enter: open", "Esc: workshop"],
         (Keyboard, Picker) => vec!["Arrows: choose", "Enter: select", "Esc: back"],
         (Keyboard, DressPicker) => vec!["Arrows: choose", "Q E / Tab: items", "Esc: back"],
         (Keyboard, Dialog) => vec!["Enter: select", "Esc: back"],
         (Keyboard, TryOn) => vec!["WASD: turn", "Esc: back"],
         (Mouse, Room | Corner) => vec!["Drag: turn", "Click: go there"],
         (Mouse, Stand) => vec!["Drag: turn", "Click a marker"],
-        (Mouse, Dress) => vec!["Drag: turn", "Click a marker on the body"],
+        (Mouse, Dress) => vec!["Click a marker", "Right click: workshop"],
         (Mouse, Picker | DressPicker) => vec!["Click: choose", "Right click: back"],
         (Mouse, Dialog) => vec!["Click: choose"],
         (Mouse, TryOn) => vec!["Drag: turn", "Right click: back"],
         (Gamepad, Room | Corner) => vec!["R-stick: turn", "L-stick: choose", "Ⓐ go"],
-        (Gamepad, Stand | Dress) => vec!["R-stick: turn", "L-stick: choose", "Ⓐ open"],
+        (Gamepad, Stand) => vec!["R-stick: turn", "L-stick: choose", "Ⓐ open"],
+        (Gamepad, Dress) => vec!["R-stick: turn", "L-stick, Ⓐ: open", "Ⓑ workshop"],
         (Gamepad, Picker) => vec!["L-stick: choose", "Ⓐ select", "Ⓑ back"],
         (Gamepad, DressPicker) => vec!["L-stick: choose", "LB RB / LT RT: items", "Ⓑ back"],
         (Gamepad, Dialog) => vec!["Ⓐ select", "Ⓑ back"],
@@ -671,10 +680,10 @@ mod tests {
             vec![Act::SectionPrev]
         );
         for (device, words) in [
-            (ActiveInput::Keyboard, "Arrows: choose"),
-            (ActiveInput::Gamepad, "L-stick: choose"),
-            (ActiveInput::Mouse, "Click a marker on the body"),
-            (ActiveInput::Touch, "Tap a marker on the body"),
+            (ActiveInput::Keyboard, "Esc: workshop"),
+            (ActiveInput::Gamepad, "Ⓑ workshop"),
+            (ActiveInput::Mouse, "Right click: workshop"),
+            (ActiveInput::Touch, "‹ Back: workshop"),
         ] {
             assert!(
                 hint(device, HintCtx::Dress, true).contains(words),
@@ -1033,5 +1042,11 @@ mod tests {
         assert!(hint(ActiveInput::Touch, HintCtx::Stand, true).contains("‹ Back"));
         assert!(hint(ActiveInput::Touch, HintCtx::Stand, false).contains("Tap beside: back"));
         assert!(!hint(ActiveInput::Touch, HintCtx::Room, false).contains("beside"));
+        // The dressing room says how to get back to the workshop (the
+        // user's iPhone, 2026-12-02).
+        assert!(
+            hint(ActiveInput::Touch, HintCtx::Dress, false)
+                .contains("Tap beside: back to the workshop")
+        );
     }
 }
