@@ -86,6 +86,8 @@ pub mod netcheck;
 pub mod netconn;
 pub mod page_config;
 pub mod plugin;
+// Touches and the cursor at a capped pixel ratio (10G *Pixel ratio*).
+pub mod pointer_scale;
 pub mod screen;
 pub mod session;
 pub mod settings;
@@ -710,6 +712,8 @@ pub fn app_with_settings(
     // The quality preset's pixel-ratio cap (B7): fewer pixels on HiDPI
     // phones at Low and Medium.
     .add_systems(PostUpdate, cap_pixel_ratio)
+    // … and the touches and the cursor at their places under that cap.
+    .add_plugins(pointer_scale::PointerScalePlugin)
     // A lost WebGL context stops the app (the iPhone's restarts, 2026-11-22).
     .add_systems(First, stop_when_gpu_lost)
     // Where the heap's start peak comes from (`window.ocw.heap().trace`).
