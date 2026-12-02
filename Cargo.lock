@@ -7266,6 +7266,7 @@ dependencies = [
  "ocw-winres",
  "ocw-world",
  "ocw-worldstore",
+ "prost",
  "quick-xml",
  "quinn",
  "rcgen",

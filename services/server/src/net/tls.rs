@@ -65,9 +65,18 @@ pub fn set_mtu_discovery(on: bool) {
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Keep-alive interval (was 4 s).
 pub const KEEP_ALIVE: Duration = Duration::from_secs(2);
+/// quinn's buffer of datagrams waiting to be sent (bytes; spec 6.2.1 T3):
+/// small – about 6 snapshots –, so on a congested or dead path the oldest
+/// are dropped instead of being sent late (quinn's default is 1 MiB).
+pub const DATAGRAM_SEND_BUFFER: usize = 8 * 1024;
 
 /// QUIC transport settings shared by both sides.
 pub(crate) fn transport(datagrams: bool) -> Arc<quinn::TransportConfig> {
+    Arc::new(transport_config(datagrams))
+}
+
+/// [`transport`] before it is shared (a test changes a setting).
+pub(crate) fn transport_config(datagrams: bool) -> quinn::TransportConfig {
     let mut t = quinn::TransportConfig::default();
     t.enable_segmentation_offload(SEGMENTATION_OFFLOAD.load(Ordering::Relaxed));
     if !MTU_DISCOVERY.load(Ordering::Relaxed) {
@@ -83,11 +92,12 @@ pub(crate) fn transport(datagrams: bool) -> Arc<quinn::TransportConfig> {
         quinn::IdleTimeout::try_from(IDLE_TIMEOUT).expect("valid timeout"),
     ));
     t.keep_alive_interval(Some(KEEP_ALIVE));
+    t.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
     if !datagrams {
         // Tells the peer we accept no datagrams: it falls back to the stream.
         t.datagram_receive_buffer_size(None);
     }
-    Arc::new(t)
+    t
 }
 
 /// SHA-256 of a DER certificate as lowercase hex.

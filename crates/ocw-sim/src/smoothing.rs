@@ -37,6 +37,36 @@ pub const MIN_SNAP_M: f64 = 1.5;
 /// The time the cap may need to remove an error before it is a snap (s).
 pub const SNAP_AFTER_S: f64 = 1.1;
 
+/// The own rider (spec 6.2.1 O4: under the camera, tighter than the
+/// others'): the spring's time constant (s) …
+pub const OWN_TAU_S: f64 = 0.15;
+/// … the correction speed's floor (m/s) and share of the own speed …
+pub const OWN_CAP_MIN_MPS: f64 = 0.3;
+pub const OWN_CAP_SHARE: f64 = 0.10;
+/// … the tolerance band: an offset below this along (m) …
+pub const OWN_BAND_ALONG_M: f64 = 0.03;
+/// … and across (m) decays slowly, over about a second (nobody sees it;
+/// no 10 Hz shimmer) …
+pub const OWN_BAND_LATERAL_M: f64 = 0.02;
+pub const OWN_BAND_TAU_S: f64 = 0.33;
+/// … and an error the cap cannot remove within this time (s) is a snap,
+/// at least [`OWN_MIN_SNAP_M`], at most [`OWN_MAX_BLEND_M`] (the old snap
+/// threshold).
+pub const OWN_SNAP_AFTER_S: f64 = 1.0;
+pub const OWN_MIN_SNAP_M: f64 = 0.5;
+pub const OWN_MAX_BLEND_M: f64 = 5.0;
+
+/// The own rider's correction speed cap at `speed` (m/s).
+pub fn own_cap(speed: f64) -> f64 {
+    (OWN_CAP_SHARE * speed.abs()).max(OWN_CAP_MIN_MPS)
+}
+
+/// An own error along the path above this (m) is drawn at once: ~1.1 m
+/// at 40 km/h, 0.5 m when slow, never more than 5 m.
+pub fn own_snap_threshold_m(speed: f64) -> f64 {
+    (own_cap(speed) * OWN_SNAP_AFTER_S).clamp(OWN_MIN_SNAP_M, OWN_MAX_BLEND_M)
+}
+
 /// The correction speed's cap along the path at `speed` (m/s).
 pub fn along_cap(speed: f64) -> f64 {
     (ALONG_CAP_SHARE * speed.abs()).max(ALONG_CAP_MIN_MPS)
@@ -150,6 +180,38 @@ impl VisualOffset {
             .add_with_rate(t, delta[1], rate[1], LATERAL_TAU_S, LATERAL_CAP_MPS);
         self.heading
             .add_with_rate(t, delta[2], rate[2], LATERAL_TAU_S, f64::INFINITY);
+        Correction::Blended
+    }
+
+    /// The own rider's correction (spec 6.2.1 O4): like [`Self::correct`]
+    /// with the own spring (150 ms), cap (max(0.3 m/s, 10 % of the speed),
+    /// across too) and snap threshold ([`own_snap_threshold_m`]); an
+    /// offset within the tolerance band decays over about a second.
+    pub fn correct_own(
+        &mut self,
+        t: f64,
+        delta: [f64; 3],
+        rate: [f64; 3],
+        speed: f64,
+    ) -> Correction {
+        // The correction itself decides (an offset still decaying – a path
+        // swap's swerve, P3 – is not a reason to snap).
+        if delta[0].abs() > own_snap_threshold_m(speed) {
+            self.clear();
+            return Correction::Snapped;
+        }
+        let along = self.along.offset(t) + delta[0];
+        let lateral = self.lateral.offset(t) + delta[1];
+        let tau = if along.abs() < OWN_BAND_ALONG_M && lateral.abs() < OWN_BAND_LATERAL_M {
+            OWN_BAND_TAU_S
+        } else {
+            OWN_TAU_S
+        };
+        let cap = own_cap(speed);
+        self.along.add_with_rate(t, delta[0], rate[0], tau, cap);
+        self.lateral.add_with_rate(t, delta[1], rate[1], tau, cap);
+        self.heading
+            .add_with_rate(t, delta[2], rate[2], tau, f64::INFINITY);
         Correction::Blended
     }
 
@@ -283,6 +345,31 @@ mod tests {
     }
 
     /// Across: 150 ms and at most 1 m/s.
+    #[test]
+    fn the_own_rider_blends_tighter_and_snaps_beyond_a_second_of_the_cap() {
+        let mut o = VisualOffset::default();
+        // 40 km/h: cap 1.11 m/s; 0.5 m blends, without a step in place.
+        assert_eq!(
+            o.correct_own(0.0, [0.5, 0.1, 0.0], [0.0; 3], 11.1),
+            Correction::Blended
+        );
+        assert!((o.at(0.0).0 - 0.5).abs() < 1e-9);
+        assert!(worst_rate(&o.along, 0.0, 2.0) <= own_cap(11.1) + 1e-6);
+        assert!(o.at(1.5).0.abs() < 0.02, "{:?}", o.at(1.5));
+        // 1.5 m at 40 km/h is beyond a second of the cap: a snap.
+        let mut o = VisualOffset::default();
+        assert_eq!(
+            o.correct_own(0.0, [1.5, 0.0, 0.0], [0.0; 3], 11.1),
+            Correction::Snapped
+        );
+        assert_eq!(o.at(0.0), (0.0, 0.0, 0.0));
+        // The tolerance band: 2 cm decays over about a second, not 0.15 s.
+        let mut o = VisualOffset::default();
+        o.correct_own(0.0, [0.02, 0.0, 0.0], [0.0; 3], 11.1);
+        assert!(o.at(0.3).0 > 0.01, "{:?}", o.at(0.3));
+        assert!(o.at(2.0).0 < 0.002);
+    }
+
     #[test]
     fn the_lateral_offset_blends_at_most_one_metre_a_second() {
         let mut o = VisualOffset::default();

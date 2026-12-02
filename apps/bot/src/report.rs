@@ -59,6 +59,12 @@ pub struct RiderReport {
     pub closed_at_s: f64,
     pub snapshots: u64,
     pub stale_snapshots: u64,
+    /// Snapshots that came in parts (spec 6.2.1 T2), and the further
+    /// parts taken; `RiderInfo` messages (T1).
+    #[serde(default)]
+    pub snapshot_parts: u64,
+    #[serde(default)]
+    pub rider_infos: u64,
     pub malformed: u64,
     pub last_tick: u64,
     pub first_snapshot_s: Option<f64>,

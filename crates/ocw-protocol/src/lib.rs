@@ -398,7 +398,44 @@ pub fn quantize(s: &ocw_sim::RiderSnapshot) -> v1::RiderUpdate {
         off_road: s.off_road.as_ref().map(off_road_to_wire),
         // The server adds the restarts (spec 6.1 *Restart on a server*).
         restarts: 0,
+        // The server adds the input ack (spec 6.2.1 O2).
+        input_client_tick: 0,
     }
+}
+
+/// A rider's [`v1::RiderInfo`] from its full update (spec 6.2.1 T1): what
+/// a compact snapshot leaves out.
+pub fn rider_info(u: &v1::RiderUpdate) -> v1::RiderInfo {
+    v1::RiderInfo {
+        rider_id: u.rider_id,
+        display_name: u.display_name.clone(),
+        bike_profile: u.bike_profile.clone(),
+        look: u.look,
+        build_hash: u.build_hash,
+        account_id: u.account_id.clone(),
+        left: false,
+    }
+}
+
+/// The compact form of a full update (spec 6.2.1 T1): without the name,
+/// bike, look, build hash and account (they come in [`v1::RiderInfo`]).
+pub fn compact_update(mut u: v1::RiderUpdate) -> v1::RiderUpdate {
+    u.display_name.clear();
+    u.bike_profile.clear();
+    u.look = None;
+    u.build_hash = 0;
+    u.account_id.clear();
+    u
+}
+
+/// A compact update filled in from the rider's [`v1::RiderInfo`] again
+/// (the client): the same update a full snapshot carries.
+pub fn hydrate_update(u: &mut v1::RiderUpdate, info: &v1::RiderInfo) {
+    u.display_name.clone_from(&info.display_name);
+    u.bike_profile.clone_from(&info.bike_profile);
+    u.look = info.look;
+    u.build_hash = info.build_hash;
+    u.account_id.clone_from(&info.account_id);
 }
 
 /// A rider's place off the road on the wire (spec §14 Phase 13A).
@@ -887,6 +924,7 @@ pub fn turn_intent(
         junction_id: junction.0,
         exit_edge_id: choice.map(|c| net.edge(c.edge).id.0),
         exit_forward: choice.is_some_and(|c| c.forward),
+        chosen_at_cm: 0,
     }
 }
 
@@ -1665,6 +1703,10 @@ mod tests {
             brake: Some(true),
             virtual_power: None,
             status: None,
+            client_tick: 0,
+            recent: Vec::new(),
+            steer: None,
+            turn: None,
         };
         let bytes = encode(&client_message(Msg::Sample(sample.clone())));
         match decode_client(&bytes).unwrap() {
@@ -1795,6 +1837,8 @@ mod tests {
             weather: None,
             damage: true,
             traffic: None,
+            part: 0,
+            parts: 0,
         };
         let bytes = encode(&server_message(S::Snapshot(snapshot.clone())));
         match decode_server(&bytes).unwrap() {

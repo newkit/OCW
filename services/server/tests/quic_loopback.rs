@@ -48,6 +48,7 @@ impl TestServer {
                 net.pump(&mut game);
                 let out = game.tick();
                 net.broadcast(&game, &out);
+                net.send_directed(game.take_directed(), None);
                 r.store(game.session().rider_count(), Ordering::SeqCst);
                 thread::sleep(Duration::from_secs_f64(SIM_DT));
             }
@@ -103,6 +104,7 @@ fn hello(name: &str) -> Vec<u8> {
         access_token: None,
         bot: None,
         rejoin_token: None,
+        compact_snapshots: false,
     })))
 }
 
@@ -127,6 +129,8 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 struct Seen {
     rider: Option<RiderId>,
     snapshots: Vec<v1::Snapshot>,
+    /// Command answers (reliable).
+    results: usize,
 }
 
 impl Seen {
@@ -136,6 +140,7 @@ impl Seen {
                 S::Welcome(w) => self.rider = Some(RiderId(w.rider_id)),
                 S::Snapshot(s) => self.snapshots.push(s),
                 S::Reject(r) => panic!("rejected: {}", r.reason),
+                S::DevResult(_) => self.results += 1,
                 _ => {}
             }
         }
@@ -216,7 +221,10 @@ fn two_clients_see_each_other() {
 #[test]
 fn snapshots_fall_back_to_the_stream_without_datagrams() {
     let server = TestServer::start(1);
-    let client = server.client(ClientOptions { datagrams: false });
+    let client = server.client(ClientOptions {
+        datagrams: false,
+        ..Default::default()
+    });
     client.send(hello("NoDatagrams"));
     let mut seen = Seen::default();
     wait_until("snapshots on the stream", || {
@@ -363,4 +371,69 @@ fn a_port_in_use_is_reported() {
         .err()
         .expect("in use");
     assert!(e.contains("cannot listen on"), "{e}");
+}
+
+/// Spec 6.2.1 T3 (*latest wins*), through the real network path: while
+/// the client reads nothing from the stream (its window full, the
+/// server's stream writer stuck), the snapshots keep coming as datagrams
+/// – before, the one writer per connection waited on the stream and the
+/// snapshots stopped behind it, to come late in a burst. Afterwards every
+/// reliable reply arrives, in order.
+#[test]
+fn a_stalled_stream_delays_no_snapshot() {
+    let server = TestServer::start(2);
+    let stall = Arc::new(AtomicBool::new(false));
+    let client = server.client(ClientOptions {
+        stall: Some(stall.clone()),
+        stream_window: Some(1500),
+        ..Default::default()
+    });
+    client.send(hello("Ada Rider"));
+    let mut seen = Seen::default();
+    wait_until("snapshots", || {
+        seen.take(&client);
+        seen.rider.is_some() && seen.snapshots.len() >= 3
+    });
+    // Stop reading the stream, then make the server send far more on it
+    // than the window takes (each empty time request is answered).
+    stall.store(true, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(100));
+    for _ in 0..200 {
+        client.send(encode(&client_message(C::Clock(
+            v1::ClockRequest::default(),
+        ))));
+    }
+    // Two seconds of a stalled stream: the snapshots keep coming.
+    let before = seen.snapshots.len();
+    let first_tick = seen.snapshots.last().unwrap().server_tick;
+    let start = Instant::now();
+    let mut gaps = Vec::new();
+    let mut last = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        let n = seen.snapshots.len();
+        seen.take(&client);
+        if seen.snapshots.len() > n {
+            gaps.push(last.elapsed());
+            last = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let during = seen.snapshots.len() - before;
+    let last_tick = seen.snapshots.last().unwrap().server_tick;
+    let worst = gaps.iter().max().copied().unwrap_or_default();
+    eprintln!(
+        "STALL {during} snapshots in 2 s of a stalled stream, ticks {first_tick} -> {last_tick}, largest gap {worst:?}"
+    );
+    assert!(
+        during >= 15,
+        "only {during} snapshots in 2 s of a stalled stream (largest gap {worst:?})"
+    );
+    assert!(last_tick >= first_tick + 80, "{first_tick} -> {last_tick}");
+    assert!(worst < Duration::from_millis(500), "a gap of {worst:?}");
+    // Reading again: every reply comes.
+    stall.store(false, Ordering::SeqCst);
+    wait_until("the 200 replies", || {
+        seen.take(&client);
+        seen.results == 200
+    });
 }

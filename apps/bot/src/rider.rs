@@ -78,6 +78,12 @@ pub struct BotRider {
     ride_restart: bool,
     restart_sent: bool,
     restarts: BTreeMap<RiderId, u32>,
+    /// The others' names from `RiderInfo` (compact snapshots, spec 6.2.1
+    /// T1), the 50 Hz ticks so far (the samples' client tick, O2) and the
+    /// last samples' inputs (repeated in the next ones, O1).
+    names: BTreeMap<RiderId, String>,
+    ticks: u64,
+    recent: std::collections::VecDeque<v1::PastInput>,
 }
 
 impl BotRider {
@@ -97,6 +103,8 @@ impl BotRider {
             // Counted among the bots on the server's status page.
             bot: Some(true),
             rejoin_token: None,
+            // Compact and split snapshots (spec 6.2.1 T1 / T2), as the apps.
+            compact_snapshots: true,
         };
         // Exactly the profile the server will use for this hello.
         let profile = ocw_server::physics_profile(&hello);
@@ -128,6 +136,9 @@ impl BotRider {
             ride_restart: false,
             restart_sent: false,
             restarts: BTreeMap::new(),
+            names: BTreeMap::new(),
+            ticks: 0,
+            recent: Default::default(),
         }
     }
 
@@ -192,6 +203,15 @@ impl BotRider {
                 self.close(&format!("rejected: {}", r.reason), now_s);
             }
             S::Snapshot(s) => self.on_snapshot(&s, now_s),
+            // Names of the riders of compact snapshots (spec 6.2.1 T1).
+            S::RiderInfo(i) => {
+                self.report.rider_infos += 1;
+                if i.left {
+                    self.names.remove(&RiderId(i.rider_id));
+                } else {
+                    self.names.insert(RiderId(i.rider_id), i.display_name);
+                }
+            }
             // Road vehicles (spec 18E T5): counted, not followed.
             S::Traffic(u) => {
                 self.report.traffic_updates += 1;
@@ -243,10 +263,18 @@ impl BotRider {
 
     fn on_snapshot(&mut self, s: &v1::Snapshot, now_s: f64) {
         let r = &mut self.report;
+        // Another part of the tick just taken (spec 6.2.1 T2).
+        let more = s.parts > 1 && r.snapshots > 0 && s.server_tick == r.last_tick;
+        if more {
+            r.snapshot_parts += 1;
+            self.on_riders(s, now_s, true);
+            return;
+        }
         if r.snapshots > 0 && s.server_tick <= r.last_tick {
             r.stale_snapshots += 1;
             return;
         }
+        r.snapshot_parts += u64::from(s.parts > 1);
         if let Some(prev) = r.last_snapshot_s {
             r.max_snapshot_gap_s = r.max_snapshot_gap_s.max(now_s - prev);
         }
@@ -258,10 +286,30 @@ impl BotRider {
         if let Some(weather) = &s.weather {
             self.on_weather(weather);
         }
+        self.on_riders(s, now_s, false);
+    }
+
+    /// The riders of a snapshot (or of another part of it: `more`).
+    fn on_riders(&mut self, s: &v1::Snapshot, now_s: f64, more: bool) {
         let Some(own) = self.rider_id else { return };
-        let mut others = Vec::new();
-        self.leader = None;
+        let mut others = if more {
+            std::mem::take(&mut self.others_now)
+        } else {
+            Vec::new()
+        };
+        if !more {
+            self.leader = None;
+        }
         for u in &s.riders {
+            // A compact snapshot names its riders in RiderInfo.
+            let name = if u.display_name.is_empty() {
+                self.names
+                    .get(&RiderId(u.rider_id))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                u.display_name.clone()
+            };
             let (id, state) = dequantize(u);
             // A restart (spec 6.1): the rider jumped to the start.
             let jumped = self
@@ -277,10 +325,13 @@ impl BotRider {
             }
             others.push((id, state));
             let o = self.others.entry(id).or_insert_with(|| Other {
-                name: u.display_name.clone(),
+                name: name.clone(),
                 first_m: state.distance,
                 last_m: state.distance,
             });
+            if o.name.is_empty() {
+                o.name.clone_from(&name);
+            }
             if jumped {
                 // Keep what it rode before the jump.
                 o.first_m += state.distance - o.last_m;
@@ -289,8 +340,8 @@ impl BotRider {
                 }
             }
             o.last_m = state.distance;
-            if let Some((name, _)) = &self.config.pacing.follow
-                && *name == u.display_name
+            if let Some((leader, _)) = &self.config.pacing.follow
+                && *leader == name
             {
                 self.leader = Some(Leader {
                     distance_m: state.distance,
@@ -414,6 +465,7 @@ impl BotRider {
         };
         self.predictor.set_drag_factor(drag);
         self.predictor.step(&self.route, effort.power_w);
+        self.ticks += 1;
         for (_, o) in &mut self.others_now {
             o.distance += o.speed * SIM_DT;
         }
@@ -428,17 +480,34 @@ impl BotRider {
         self.seq += 1;
         self.report.samples_sent += 1;
         let p = effort.power_w;
+        // Like the virtual trainer: a plausible cadence for the power.
+        let cadence = (p > 0.0).then(|| (70.0 + p / 20.0).min(105.0) as f32);
         out.push(encode(&client_message(C::Sample(v1::SensorSample {
             seq: self.seq,
             client_time_us: (now_s * 1e6) as u64,
             power_w: Some(p as f32),
-            // Like the virtual trainer: a plausible cadence for the power.
-            cadence_rpm: (p > 0.0).then(|| (70.0 + p / 20.0).min(105.0) as f32),
+            cadence_rpm: cadence,
             heart_rate_bpm: None,
             brake: Some(effort.brake),
             virtual_power: None,
             status: None,
+            // The tick and the last inputs again (spec 6.2.1 O1 / O2): a
+            // lost sample costs nothing.
+            client_tick: self.ticks,
+            recent: self.recent.iter().cloned().collect(),
+            steer: None,
+            turn: None,
         }))));
+        self.recent.push_back(v1::PastInput {
+            seq: self.seq,
+            client_tick: self.ticks,
+            power_w: p as f32,
+            cadence_rpm: cadence,
+            brake: effort.brake,
+        });
+        while self.recent.len() > 4 {
+            self.recent.pop_front();
+        }
         out
     }
 
@@ -677,7 +746,12 @@ mod tests {
         join(&mut server, &mut b);
         let mut snaps = Vec::new();
         for _ in 0..10 {
-            snaps.extend(server.tick());
+            snaps.extend(
+                server
+                    .tick()
+                    .into_iter()
+                    .filter(|m| matches!(decode_server(m), Ok(S::Snapshot(_)))),
+            );
         }
         assert_eq!(snaps.len(), 2);
         b.on_message(&snaps[1], 0.2);

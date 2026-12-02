@@ -35,6 +35,21 @@ pub const NO_DATA_S: f64 = GUESS_S + ROLL_OUT_S;
 pub const MAX_ACCEL: f64 = 1.0;
 /// The lateral offset's and heading's rate fade to 0 over this long (s).
 pub const LATERAL_DAMP_S: f64 = 0.3;
+/// Snapshots carry distances in whole centimetres but speeds in mm/s
+/// (6.2): a new snapshot's distance is taken as the last one moved on by
+/// the sent speeds plus this share of the difference to the sent
+/// distance, so the centimetre steps do not show as a speed that changes
+/// at every snapshot (the finding of 11.4.2 S3: the others' drawn speed
+/// 1 m/s² off the physics even on a LAN) …
+pub const DISTANCE_GAIN: f64 = 0.15;
+/// … while the difference is no more than this (m): a larger one (a
+/// bump, a correction, a restart) is taken as it is.
+pub const DISTANCE_NOISE_M: f64 = 0.03;
+/// The lateral offset (also in whole centimetres, without a rate) is
+/// eased the same way: this share of a change of at most
+/// [`LATERAL_NOISE_M`] is taken, a larger one (a lane change) as it is.
+pub const LATERAL_GAIN: f64 = 0.35;
+pub const LATERAL_NOISE_M: f64 = 0.015;
 
 /// How a rider may be guessed when its data stops.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,6 +95,10 @@ pub enum Inserted {
 #[derive(Debug, Clone, Default)]
 pub struct SnapshotBuffer {
     snapshots: BTreeMap<u64, BTreeMap<RiderId, RiderState>>,
+    /// Riders kept although the newest snapshots lack them (spec 6.2.1
+    /// T2: far riders come only every few snapshots of a split one; a
+    /// compact client keeps a rider until it is told it left).
+    keep: std::collections::BTreeSet<RiderId>,
 }
 
 impl SnapshotBuffer {
@@ -98,7 +117,33 @@ impl SnapshotBuffer {
         if newest.is_some_and(|n| tick < n) && (tick as f64) < playback_tick {
             return Inserted::TooLate;
         }
-        self.snapshots.insert(tick, states.into_iter().collect());
+        let mut states: BTreeMap<RiderId, RiderState> = states.into_iter().collect();
+        // The centimetre steps smoothed with the sent speeds (see
+        // [`DISTANCE_GAIN`]); only for the newest, in order.
+        if newest.is_none_or(|n| tick > n) {
+            for (id, s) in states.iter_mut() {
+                let Some((tp, p)) = self
+                    .snapshots
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .find_map(|(t, m)| m.get(id).map(|p| (*t, *p)))
+                else {
+                    continue;
+                };
+                let dt = (tick - tp) as f64 * SIM_DT;
+                let moved = p.distance + (p.speed + s.speed) * 0.5 * dt;
+                let off = s.distance - moved;
+                if off.abs() <= DISTANCE_NOISE_M {
+                    s.distance = moved + DISTANCE_GAIN * off;
+                }
+                let side = s.lateral_offset - p.lateral_offset;
+                if side.abs() <= LATERAL_NOISE_M {
+                    s.lateral_offset = p.lateral_offset + LATERAL_GAIN * side;
+                }
+            }
+        }
+        self.snapshots.insert(tick, states);
         while self.snapshots.len() > MAX_SNAPSHOTS {
             self.snapshots.pop_first();
         }
@@ -111,6 +156,12 @@ impl SnapshotBuffer {
 
     pub fn is_empty(&self) -> bool {
         self.snapshots.is_empty()
+    }
+
+    /// The riders kept although the newest snapshot lacks them (see
+    /// [`Self::sample`]).
+    pub fn set_keep(&mut self, keep: std::collections::BTreeSet<RiderId>) {
+        self.keep = keep;
     }
 
     pub fn newest_tick(&self) -> Option<u64> {
@@ -171,7 +222,7 @@ impl SnapshotBuffer {
             .keys()
             .filter_map(|id| Some((*id, self.sample_one(*id, playback_tick, &guess)?)))
             .collect();
-        for id in newest.keys() {
+        for id in newest.keys().chain(self.keep.iter()) {
             if !out.contains_key(id)
                 && seen(id)
                 && let Some(s) = self.sample_one(*id, playback_tick, &guess)
@@ -206,7 +257,7 @@ impl SnapshotBuffer {
             (Some((ta, sa)), Some((tb, sb))) => {
                 let span = (tb - ta) as f64;
                 let t = ((playback_tick - ta as f64) / span).clamp(0.0, 1.0);
-                lerp(&sa, &sb, t)
+                lerp(&sa, &sb, t, span * SIM_DT)
             }
             (None, Some((_, sb))) => sb,
             (Some((ta, sa)), None) => {
@@ -235,9 +286,17 @@ impl SnapshotBuffer {
     }
 }
 
-fn lerp(a: &RiderState, b: &RiderState, t: f64) -> RiderState {
+/// Between two states `span_s` apart, at the share `t`: the speed
+/// linear, the distance its integral (what was ridden at those speeds)
+/// plus a linear share of what the two places say beyond it – so the drawn
+/// speed follows the sent speeds instead of stepping with the distances'
+/// centimetres.
+fn lerp(a: &RiderState, b: &RiderState, t: f64, span_s: f64) -> RiderState {
+    let tau = t * span_s;
+    let ridden = a.speed * tau + (b.speed - a.speed) * tau * tau / (2.0 * span_s.max(1e-9));
+    let rest = (b.distance - a.distance) - (a.speed + b.speed) * 0.5 * span_s;
     RiderState {
-        distance: a.distance + (b.distance - a.distance) * t,
+        distance: a.distance + ridden + rest * t,
         speed: a.speed + (b.speed - a.speed) * t,
         lateral_offset: a.lateral_offset + (b.lateral_offset - a.lateral_offset) * t,
         heading: a.heading + (b.heading - a.heading) * t,

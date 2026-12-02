@@ -25,6 +25,9 @@ use ocw_world::{Junction, RidePath, RoadNetwork, Route, RoutePlan, RouteState, T
 
 use crate::event::{EventClient, GhostKey, GhostOutcome};
 
+mod sync;
+pub use sync::SyncStats;
+
 /// Minimum time between steering messages while the target changes.
 pub const STEER_SEND_INTERVAL_S: f64 = 0.05;
 /// The junction overlay appears within this distance, or within
@@ -373,6 +376,9 @@ pub struct ClientCore {
     /// looked up 4 times a second, spec §14 Phase 13A).
     landing_world: std::sync::Mutex<ocw_sim::collide::WorldCache>,
     landing_ticks: std::sync::atomic::AtomicU64,
+    /// Spec 6.2.1 N6 – N11 (compact snapshots, redundant samples, the
+    /// input ack and replay, the own visual offset, late junction choices).
+    sync: sync::NetSync,
 }
 
 /// Steering mode before the menu opened (spec §3.2.1), restored on closing.
@@ -491,6 +497,7 @@ impl ClientCore {
             off_now: BTreeMap::new(),
             landing_world: Default::default(),
             landing_ticks: Default::default(),
+            sync: Default::default(),
             route,
         }
     }
@@ -725,6 +732,8 @@ impl ClientCore {
             access_token: self.access_token.clone(),
             bot: None,
             rejoin_token: self.rejoin_token.clone(),
+            // Compact and split snapshots with RiderInfo (spec 6.2.1 T1).
+            compact_snapshots: true,
         })))
     }
 
@@ -828,7 +837,7 @@ impl ClientCore {
     fn sample(&mut self) -> Vec<u8> {
         self.seq += 1;
         self.stats.samples_out += 1;
-        encode(&client_message(C::Sample(v1::SensorSample {
+        let mut sample = v1::SensorSample {
             seq: self.seq,
             client_time_us: self.last_sample_us,
             power_w: Some(self.power_w() as f32),
@@ -838,7 +847,12 @@ impl ClientCore {
             // Paused: flagged virtual too, so nothing earns hearts.
             virtual_power: Some(self.virtual_power() || self.paused),
             status: Some(self.status.clone()),
-        })))
+            ..Default::default()
+        };
+        // The client tick, the earlier inputs and the steering and
+        // junction copies (spec 6.2.1 O1 / O2 / O5 / P1).
+        self.sample_extras(&mut sample);
+        encode(&client_message(C::Sample(sample)))
     }
 
     /// The own status signs (spec §2.6 *Rider status signs*): the menu, the
@@ -1020,6 +1034,8 @@ impl ClientCore {
                 self.rejoin_token = Some(w.rejoin_token.clone()).filter(|t| !t.is_empty());
                 self.resumed = w.resumed;
                 self.stats.last_snapshot_tick = 0;
+                // Compact snapshots and the input ack (spec 6.2.1 T1, O2).
+                self.sync_welcome(&w);
                 // The others' buffer is timed by the server's ticks: a new
                 // session's start again (6.2.1 R1); its snapshot rate sets
                 // the shortest delay (R2; 10 Hz from an older server).
@@ -1099,8 +1115,16 @@ impl ClientCore {
                 format!("error: {}", r.message)
             })),
             S::Snapshot(s) => {
-                self.on_snapshot(&s, now_s, arrived_s);
+                // Merged from its parts and filled in from the riders'
+                // RiderInfo when compact (spec 6.2.1 T1 / T2).
+                for (s, keep) in self.whole_snapshots(s) {
+                    self.on_snapshot(&s, now_s, arrived_s, &keep);
+                }
                 std::mem::take(&mut self.restarted).then_some(Notice::Restarted)
+            }
+            S::RiderInfo(i) => {
+                self.on_rider_info(i);
+                None
             }
             S::Path(p) => {
                 self.on_path(&p);
@@ -1372,6 +1396,15 @@ impl ClientCore {
                 .ok()
                 .map(|p| Arc::new(p.with_plan(plan.clone())))
         };
+        // The own path before (spec 6.2.1 P3: a swap is blended) and the
+        // junction it ended at (the server may lock it first).
+        let own_before = if Some(rider) == own_id && !u.reset {
+            current.clone()
+        } else {
+            None
+        };
+        let pending = own_before.as_ref().and_then(|p| p.next_junction());
+        let mut swapped: Option<(Arc<RidePath>, Arc<RidePath>)> = None;
         let updated = match current {
             Some(mut p) if !u.reset && u.first_index > p.first_index() => {
                 match Arc::make_mut(&mut p).replace_from(u.first_index, &segments) {
@@ -1383,12 +1416,40 @@ impl ClientCore {
         };
         if let Some(p) = updated {
             if Some(rider) == own_id {
+                // The server locked the junction the own path ended at
+                // before the prediction did (its rider ahead of the
+                // prediction on a quick link): shown locked with the exit
+                // the server took, as when the prediction locks it.
+                if let Some((j, at)) = pending
+                    && fr
+                        .locked
+                        .as_ref()
+                        .is_none_or(|(l, _, _)| l.vertex != j.vertex)
+                    // The path goes on beyond the junction it ended at.
+                    && p.end_m() > at + 1.0
+                    && let Some((edge, forward, _)) = p.locate(at + 5.0)
+                    && let Some(i) = j
+                        .exits
+                        .iter()
+                        .position(|e| e.edge == edge && e.forward == forward)
+                {
+                    if fr.choice.is_some_and(|c| c.junction == j.vertex) {
+                        fr.choice = None;
+                        fr.turn_sent = None;
+                    }
+                    fr.locked = Some((j, at, i));
+                }
+                swapped = own_before.map(|old| (old, p.clone()));
                 fr.own = Some(p);
             } else if jump {
                 fr.jumps.insert(rider, p);
             } else {
                 fr.others.insert(rider, p);
             }
+        }
+        if let Some((old, new)) = swapped {
+            let now = self.clock_s;
+            self.own_path_swapped(&old, &new, now);
         }
         // A new path that came after the snapshot of the jump: the places
         // on the old one are not interpolated on the new one.
@@ -1601,7 +1662,16 @@ impl ClientCore {
         }
     }
 
-    fn on_snapshot(&mut self, s: &v1::Snapshot, now_s: f64, arrived_s: Option<(f64, f64)>) {
+    /// `keep`: riders not in this snapshot that are still in the session
+    /// (a compact server tells when a rider leaves; a split snapshot may
+    /// leave far riders out of a tick, spec 6.2.1 T2).
+    fn on_snapshot(
+        &mut self,
+        s: &v1::Snapshot,
+        now_s: f64,
+        arrived_s: Option<(f64, f64)>,
+        keep: &std::collections::BTreeSet<RiderId>,
+    ) {
         // Datagrams may arrive out of order: an older snapshot would move
         // everyone back in time – only the others take it, in its place.
         if self.stats.snapshots > 0 && s.server_tick <= self.stats.last_snapshot_tick {
@@ -1679,7 +1749,7 @@ impl ClientCore {
         let mut off_poses = Vec::new();
         let mut teleported = Vec::new();
         self.restarts
-            .retain(|id, _| s.riders.iter().any(|u| u.rider_id == id.0));
+            .retain(|id, _| s.riders.iter().any(|u| u.rider_id == id.0) || keep.contains(id));
         for u in &s.riders {
             let (id, state) = dequantize(u);
             let god = ocw_protocol::rider_god(u);
@@ -1790,7 +1860,7 @@ impl ClientCore {
                     self.prev_state = state;
                 } else {
                     // After the loop: with the others of this snapshot.
-                    reconcile_with = Some((state, off));
+                    reconcile_with = Some((state, off, u.input_client_tick));
                 }
             } else {
                 if let Some(p) = off {
@@ -1809,8 +1879,8 @@ impl ClientCore {
                     id
                 })
                 .collect();
-            // A restart whose new path has not come yet: not drawn on the
-            // old one meanwhile.
+            // A restart whose new path has not come yet: drawn standing
+            // where it was until it comes (spec 6.2.1 P4).
             for id in &teleported {
                 if !swapped.contains(id) {
                     fr.awaiting.insert(*id);
@@ -1821,10 +1891,11 @@ impl ClientCore {
                     teleported.push(id);
                 }
             }
-            fr.awaiting.retain(|id| others.iter().any(|(o, _)| o == id));
+            fr.awaiting
+                .retain(|id| others.iter().any(|(o, _)| o == id) || keep.contains(id));
             // Forget riders who left; drop what lies far behind the others.
             fr.others
-                .retain(|id, _| others.iter().any(|(o, _)| o == id));
+                .retain(|id, _| others.iter().any(|(o, _)| o == id) || keep.contains(id));
             for (id, st) in &others {
                 if let Some(p) = fr.others.get_mut(id)
                     && p.needs_trim(st.distance - 50.0)
@@ -1834,7 +1905,30 @@ impl ClientCore {
             }
         }
         self.accounts
-            .retain(|id, _| s.riders.iter().any(|u| u.rider_id == id.0));
+            .retain(|id, _| s.riders.iter().any(|u| u.rider_id == id.0) || keep.contains(id));
+        // Restarted riders waiting for their new path stand where they
+        // were drawn (spec 6.2.1 P4).
+        let waiting: Vec<RiderId> = self
+            .free
+            .as_ref()
+            .map(|f| f.awaiting.iter().copied().collect())
+            .unwrap_or_default();
+        self.sync.held.retain(|id, _| waiting.contains(id));
+        if waiting.iter().any(|id| !self.sync.held.contains_key(id)) && self.playback.started() {
+            let drawn = self.others_drawn(read_s);
+            for id in &waiting {
+                if !self.sync.held.contains_key(id)
+                    && let Some(d) = drawn.get(id)
+                {
+                    let mut st = d.state;
+                    if let Some(o) = self.others_offset.get(id) {
+                        st.distance += o.at(read_s).0;
+                    }
+                    st.speed = 0.0;
+                    self.sync.held.insert(*id, st);
+                }
+            }
+        }
         let flying: Vec<RiderId> = gods.iter().map(|(id, _)| *id).collect();
         // The others off the road: their places now (moved on by the
         // snapshot's age along their travel) and for the interpolation.
@@ -1844,7 +1938,7 @@ impl ClientCore {
             s.server_tick as f64 * ocw_core::SIM_DT,
             off_poses.iter().map(|(id, p, _)| (*id, *p)),
         );
-        if let Some((state, off)) = reconcile_with {
+        if let Some((state, off, input_tick)) = reconcile_with {
             // The own rider's contacts with the others are predicted from
             // where this snapshot shows them (spec §14 Phase 12, 6.1).
             let (frame, bodies) = self.other_bodies(&others, &flying);
@@ -1868,12 +1962,11 @@ impl ClientCore {
                     self.prev_state = state;
                 }
                 None => {
-                    let track: &dyn Track = match self.free.as_ref().and_then(|f| f.own.as_deref())
-                    {
-                        Some(p) => p,
-                        None => &self.route,
-                    };
-                    self.predictor.reconcile(track, state, age_s, power);
+                    // Replayed from the acknowledged step (spec 6.2.1
+                    // O3), or by the age (an older server); taken at once
+                    // and drawn with a decaying offset (O4).
+                    let _ = power;
+                    self.reconcile_own(state, input_tick, s.server_tick, age_s, read_s);
                 }
             }
         }
@@ -1913,6 +2006,7 @@ impl ClientCore {
             _ => read_s,
         };
         self.playback.on_snapshot(s.server_tick, arrival_s, read_s);
+        self.others.set_keep(keep.clone());
         self.insert_others(s.server_tick, others, read_s);
         self.update_weights(read_s);
         // Restarted riders are drawn at the start at once (no slide from
@@ -2140,13 +2234,16 @@ impl ClientCore {
         self.steer_seq += 1;
         self.steer_sent = Some((key, now_s));
         let (lean_steering, value, wild) = key;
-        Some(encode(&client_message(C::Steer(v1::SteerIntent {
+        let intent = v1::SteerIntent {
             seq: self.steer_seq,
             lateral_target_cm: if lean_steering { 0 } else { value },
             lean_steering,
             lean_mrad: if lean_steering { value } else { 0 },
             wild,
-        }))))
+        };
+        // Repeated in every sample too (spec 6.2.1 O5).
+        self.note_steer(intent);
+        Some(encode(&client_message(C::Steer(intent))))
     }
 
     /// The junction the own path ends at (the next decision) and its path
@@ -2242,7 +2339,8 @@ impl ClientCore {
     /// The exit choice to send, when it changed (spec §6.5: reliable,
     /// whenever the choice changes).
     pub fn turn_message(&mut self) -> Option<Vec<u8>> {
-        let (j, _) = self.next_junction()?;
+        let (j, at) = self.next_junction()?;
+        let here = self.predictor.state().distance;
         let fr = self.free.as_mut()?;
         let choice = fr.choice.filter(|c| c.junction == j.vertex);
         let key = (j.vertex, choice);
@@ -2261,12 +2359,15 @@ impl ClientCore {
             return None;
         }
         fr.turn_seq += 1;
-        Some(encode(&client_message(C::Turn(ocw_protocol::turn_intent(
-            fr.turn_seq,
-            j.vertex,
-            choice.as_ref(),
-            &fr.net,
-        )))))
+        let intent = v1::TurnIntent {
+            // Where it was chosen: a late one may still re-lock the
+            // junction on the server (spec 6.2.1 P2).
+            chosen_at_cm: (here * 100.0).round().clamp(1.0, f64::from(u32::MAX)) as u32,
+            ..ocw_protocol::turn_intent(fr.turn_seq, j.vertex, choice.as_ref(), &fr.net)
+        };
+        // Repeated in every sample until the junction is passed (P1).
+        self.note_turn(intent, at);
+        Some(encode(&client_message(C::Turn(intent))))
     }
 
     /// Manual U-turn (spec §2.2.2): predicted at once; returns the message
@@ -2441,6 +2542,10 @@ impl ClientCore {
         if self.predictor.off_road().is_some() {
             return None;
         }
+        // The server put the own rider on the other road (spec 6.2.1 P3).
+        if let Some(n) = self.missed_turn_notice(self.clock_s) {
+            return Some(n);
+        }
         let own = self.free.as_ref()?.own.as_ref()?;
         let d = self.predictor.state().distance;
         if own.in_turnaround(d) {
@@ -2491,8 +2596,10 @@ impl ClientCore {
 
     /// One fixed physics tick of the local prediction.
     pub fn predict_step(&mut self) {
-        // Counted always: snapshots are compared with these steps.
+        // Counted always: snapshots are compared with these steps (and the
+        // samples carry the count, spec 6.2.1 O2).
         self.arrival.step();
+        self.sync.steps += 1;
         self.clock_s += ocw_core::SIM_DT;
         if self.rider_id.is_none() {
             return;
@@ -2589,6 +2696,9 @@ impl ClientCore {
         self.predictor.set_collision_mode(self.collisions.mode());
         let (frame, bodies) = self.other_bodies(&self.others_now, &self.flying_others);
         self.predictor.set_others(frame, bodies);
+        // This step's inputs, for the replay from an acknowledged step
+        // (spec 6.2.1 O3).
+        self.record_input((power, self.predictor.controls()));
         let track: &dyn Track = match self.free.as_ref().and_then(|f| f.own.as_deref()) {
             Some(p) => p,
             None => &self.route,
@@ -2775,7 +2885,11 @@ impl ClientCore {
             return Vec::new();
         };
         let tick_now = self.server_tick_now(now_s);
-        let own_state = lerp_state(self.prev_state, self.predictor.state(), alpha);
+        // With the own visual offset (spec 6.2.1 O4).
+        let own_state = self.own_drawn(
+            lerp_state(self.prev_state, self.predictor.state(), alpha),
+            now_s,
+        );
         let own_path = self.free.as_ref().and_then(|f| f.own.as_deref());
         let mut riders = vec![RiderView {
             id: own,
@@ -2821,11 +2935,19 @@ impl ClientCore {
                 state.distance = own_state.distance - gap;
                 state.speed = own_state.speed;
             }
-            // Free ride: only riders whose path is known can be placed.
-            if let Some(fr) = &self.free
-                && (!fr.others.contains_key(&id) || fr.awaiting.contains(&id))
-            {
-                continue;
+            // Free ride: only riders whose path is known can be placed; a
+            // restarted rider whose new path has not come stands where it
+            // was (spec 6.2.1 P4).
+            if let Some(fr) = &self.free {
+                if !fr.others.contains_key(&id) {
+                    continue;
+                }
+                if fr.awaiting.contains(&id) {
+                    match self.sync.held.get(&id) {
+                        Some(h) => state = *h,
+                        None => continue,
+                    }
+                }
             }
             let (name, power_w) = self.names.get(&id).cloned().unwrap_or_default();
             let (bike, look) = self.looks.get(&id).copied().unwrap_or_default();
@@ -4295,6 +4417,7 @@ mod tests {
     mod net_tests;
     mod off_road_tests;
     mod parity_tests;
+    mod protocol_tests;
     mod smooth_tests;
     mod traffic_tests;
     mod whole_rides;
@@ -4472,7 +4595,7 @@ mod tests {
                 for (c, msg) in self.server.take_directed() {
                     let own = matches!(
                         ocw_protocol::decode_server(&msg),
-                        Ok(S::Snapshot(_) | S::Path(_))
+                        Ok(S::Snapshot(_) | S::Path(_) | S::RiderInfo(_))
                     );
                     if c == self.conn && own {
                         self.receive(&msg);
@@ -6796,9 +6919,13 @@ mod tests {
 
     #[test]
     fn snapshot_age_extrapolates_the_reconciled_state() {
-        // Same ride twice; one client believes snapshots are 100 ms old.
+        // Same ride twice; one client believes snapshots are 100 ms old
+        // (the reconcile by age: a server without the input ack, 6.2.1
+        // O2; with it the age is not needed).
         let mut fresh = Harness::new(0, false);
         let mut aged = Harness::new(0, false);
+        fresh.client.sync.input_ack = false;
+        aged.client.sync.input_ack = false;
         aged.client.set_snapshot_age(0.1);
         fresh.ride(300.0, 3.0);
         aged.ride(300.0, 3.0);
@@ -7390,11 +7517,14 @@ mod tests {
         assert_eq!(h.client.collision_mode(), ocw_sim::collide::Mode::Full);
         let stage = ClientCore::stage_message(false);
         h.send(&stage);
-        let mut last = h.client.state();
+        // The drawn rider (spec 6.2.1 O4: the physics takes a correction
+        // at once, the drawn rider blends it).
+        let drawn = |h: &Harness| h.client.view(h.time_s, 1.0)[0].state;
+        let mut last = drawn(&h);
         let (mut lateral_jump, mut along_jump) = (0.0f64, 0.0f64);
         for _ in 0..100 {
             h.ride(250.0, 0.02);
-            let st = h.client.state();
+            let st = drawn(&h);
             lateral_jump = lateral_jump.max((st.lateral_offset - last.lateral_offset).abs());
             along_jump =
                 along_jump.max((st.distance - last.distance - last.speed * ocw_core::SIM_DT).abs());
@@ -7476,7 +7606,8 @@ mod tests {
         h.client.set_snapshot_age(DELAY as f64 * ocw_core::SIM_DT);
         let mut queue: std::collections::VecDeque<(usize, Vec<u8>)> = Default::default();
         let (mut server_d, mut client_d) = (Vec::new(), Vec::new());
-        let mut last = h.client.state();
+        // The drawn rider (6.2.1 O4).
+        let mut last = h.client.view(h.time_s, 1.0)[0].state;
         let (mut step, mut along) = (0.0f64, 0.0f64);
         for tick in 0..150 {
             if tick == 5 {
@@ -7503,8 +7634,9 @@ mod tests {
             h.client.predict_step();
             h.time_s = ((h.time_s + ocw_core::SIM_DT) * 1000.0).round() / 1000.0;
             server_d.push(h.server.session().rider_state(me).unwrap().lateral_offset);
-            let st = h.client.state();
-            client_d.push(st.lateral_offset);
+            client_d.push(h.client.state().lateral_offset);
+            // The drawn rider for the steps (6.2.1 O4).
+            let st = h.client.view(h.time_s, 1.0)[0].state;
             step = step.max((st.lateral_offset - last.lateral_offset).abs());
             along = along.max((st.distance - last.distance - last.speed * ocw_core::SIM_DT).abs());
             last = st;
@@ -8103,7 +8235,9 @@ mod tests {
             })
             .expect("a snapshot");
         let u = snap.riders.iter().find(|u| u.rider_id == oid.0).unwrap();
-        assert_eq!(u.look.as_ref().unwrap().height_cm, None);
+        // (A compact snapshot has no look at all: the colours come in
+        // RiderInfo, spec 6.2.1 T1.)
+        assert!(u.look.as_ref().is_none_or(|l| l.height_cm.is_none()));
         // A new character alone: once more in a RiderBuild.
         let bald = RiderLook {
             character: ocw_core::Character {
