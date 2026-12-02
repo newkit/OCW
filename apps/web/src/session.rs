@@ -362,10 +362,24 @@ impl WebSession {
         }
         // The virtual trainer runs on (its set power is kept) but gives the
         // power only while no trainer or power meter is connected.
-        if !self.hold_trainer
-            && let Some(event) = self.trainer.advance(dt_s)
+        if let Some(event) = self.trainer.advance(dt_s)
             && self.devices.uses_virtual()
         {
+            // The start cover holds the ride: the virtual trainer reports
+            // 0 W (the server runs on – the join, the rider and the others
+            // come in under the cover, their pipelines compile there).
+            let event = match event {
+                ocw_devices::DeviceEvent::Power {
+                    timestamp,
+                    cadence_rpm,
+                    ..
+                } if self.hold_trainer => ocw_devices::DeviceEvent::Power {
+                    watts: 0.0,
+                    cadence_rpm: cadence_rpm.map(|_| 0.0),
+                    timestamp,
+                },
+                e => e,
+            };
             self.client.set_virtual_device(true);
             if let Some(sample) = self.client.on_device_event(event) {
                 self.send(&sample);
@@ -376,12 +390,7 @@ impl WebSession {
             self.trainer.command(cmd);
         }
         match &mut self.server {
-            // The start cover holds the ride: the local server waits too
-            // (its rider has the power of the join already).
-            ServerLink::Local(s) => {
-                let dt = if self.hold_trainer { 0.0 } else { dt_s };
-                self.ticks += u64::from(s.advance(dt));
-            }
+            ServerLink::Local(s) => self.ticks += u64::from(s.advance(dt_s)),
             ServerLink::Remote(r) => r.transport.pump(&r.link, now_s),
         }
         let mut notices = self.receive(now_s);

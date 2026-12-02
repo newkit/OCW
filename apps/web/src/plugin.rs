@@ -162,15 +162,20 @@ fn riding(session: Option<Res<Session>>, place: Option<Res<Place>>) -> bool {
     session.is_some() && place.is_some()
 }
 
-/// The start cover's side of the ride: ready once the session rides (the
-/// world loaded), and the virtual trainer holds while it covers.
+/// The start cover's side of the ride: ready once the rider joined (the
+/// world loaded), and the virtual trainer holds 0 W while it covers.
 fn cover_ride(
     session: Option<ResMut<Session>>,
     place: Option<Res<Place>>,
     cover: Option<Res<ocw_ui::start_cover::StartCover>>,
     mut ready: ResMut<ocw_ui::start_cover::RideReady>,
 ) {
-    let riding = session.is_some() && place.is_some();
+    // Ready once the rider is in (joined): its meshes and the others'
+    // come in under the cover, their pipelines compile there.
+    let riding = place.is_some()
+        && session
+            .as_ref()
+            .is_some_and(|s| s.0.client.rider_id().is_some());
     if ready.0 != riding {
         ready.0 = riding;
     }
