@@ -162,6 +162,8 @@ def run(tw, chromium, url, out, label, seconds, stutter=False, pinch=False):
     # (the build before), the first log line of the server ticking.
     opened = next((x for x in samples if x.get("covered") is False), None)
     trace["ride_start_page_s"] = opened["page_s"] if opened else None
+    moving = next((x for x in samples if (x.get("distance_m") or 0) > 0.5), None)
+    trace["moving_page_s"] = moving["page_s"] if moving else None
     trace["module_started"] = started
     trace["pinch"] = pinched
     with open(os.path.join(out, f"trace-{label}.json"), "w") as f:
@@ -183,15 +185,11 @@ def chart(before, after, path):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True, sharey=True)
-    for ax, tr, name in ((axes[0], before, "before (live page)"), (axes[1], after, "after (start cover)")):
+    for ax, tr, name in ((axes[0], before, "before (no start cover)"), (axes[1], after, "after (start cover)")):
         xs = [t for t, _ in tr["frames"] if t <= 10.0]
         ys = [dt for t, dt in tr["frames"] if t <= 10.0]
         ax.plot(xs, ys, linewidth=0.9, color="#4a6fa5")
-        start = tr.get("ride_start_page_s")
-        if not start and tr["frames"]:
-            # No cover (the build before): the ride runs from the module's
-            # first frames – after its longest frame (the module's start).
-            start = max(tr["frames"], key=lambda f: f[1])[0]
+        start = tr.get("ride_start_page_s") or tr.get("moving_page_s")
         if start:
             ax.axvline(start, color="#c0392b", linewidth=1.2)
             ax.text(start, ax.get_ylim()[1] * 0.85 if ax.get_ylim()[1] > 0 else 100, "  ride starts",
@@ -216,6 +214,8 @@ def main():
     p.add_argument("--seconds", type=float, default=14.0)
     p.add_argument("--chromium", default=None)
     p.add_argument("--chart", nargs=2, metavar=("BEFORE", "AFTER"), help="draw the chart of two traces")
+    p.add_argument("--no-cover", action="store_true",
+                   help="the local build with ?cover=0 (the start as before the cover): only the trace")
     a = p.parse_args()
     if a.chart:
         before, after = (json.load(open(x)) for x in a.chart)
@@ -246,6 +246,12 @@ def main():
     httpd = tw.web_serve().server(a.dir, stats={})
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     page = f"http://127.0.0.1:{httpd.server_address[1]}/?route=hills"
+    if a.no_cover:
+        tr = run(tw, chromium, page + "&cover=0", out, a.label or "before", a.seconds)
+        httpd.shutdown()
+        print(json.dumps(stats(tr["frames"])))
+        print(f"trace: {out}")
+        return
     tr = run(tw, chromium, page, out, a.label or "after", a.seconds, pinch=True)
     c = tr["cover"]
     pz = tr.get("pinch") or {}

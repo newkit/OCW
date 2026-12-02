@@ -719,6 +719,11 @@ fn publish_workshop(
                 serde_json::json!(session.as_ref().map(|s| s.0.client.state().distance));
             *START_COVER_JSON.lock().expect("not poisoned") = v.to_string();
         }
+    } else if let Some(s) = &session {
+        // No cover (`?cover=0`): the distance alone (the measurement of
+        // the start as it was before the cover).
+        *START_COVER_JSON.lock().expect("not poisoned") =
+            serde_json::json!({"distance_m": s.0.client.state().distance}).to_string();
     }
     let Some(view) = view else { return };
     let drawn_changed = drawn.as_ref().is_some_and(|d| d.is_changed());
