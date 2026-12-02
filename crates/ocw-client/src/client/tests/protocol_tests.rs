@@ -123,7 +123,7 @@ impl Rig {
         }
     }
 
-    fn to_server(&mut self, at: f64, m: Vec<u8>) {
+    fn send_up(&mut self, at: f64, m: Vec<u8>) {
         let m = if self.old_server {
             as_old_server_reads(&m)
         } else {
@@ -142,13 +142,13 @@ impl Rig {
             ),
             None => {
                 for r in self.server.handle(self.conn, &m) {
-                    self.to_client(at, r);
+                    self.send_down(at, r);
                 }
             }
         }
     }
 
-    fn to_client(&mut self, at: f64, m: Vec<u8>) {
+    fn send_down(&mut self, at: f64, m: Vec<u8>) {
         let m = if self.old_server {
             as_old_server_sends(&m)
         } else {
@@ -183,7 +183,7 @@ impl Rig {
                 if let Some(up) = &mut self.up {
                     for (_, m) in up.receive(at) {
                         for r in self.server.handle(self.conn, &m) {
-                            self.to_client(at, r);
+                            self.send_down(at, r);
                         }
                     }
                 }
@@ -197,7 +197,7 @@ impl Rig {
                     .map(|(_, m)| m)
                     .collect();
                 for m in out.into_iter().chain(mine) {
-                    self.to_client(at, m);
+                    self.send_down(at, m);
                 }
                 self.server_clock += ocw_core::SIM_DT;
             }
@@ -215,7 +215,7 @@ impl Rig {
                 self.last_sample = t;
                 if let Some(s) = self.client.on_device_event(power(watts(t), t)) {
                     self.samples += 1;
-                    self.to_server(t, s);
+                    self.send_up(t, s);
                 }
             }
             self.acc += dt;
@@ -225,7 +225,7 @@ impl Rig {
             }
             if let Some(s) = self.client.heartbeat() {
                 self.samples += 1;
-                self.to_server(t, s);
+                self.send_up(t, s);
             }
             let view = self.client.view(t, self.acc.max(0.0) / ocw_core::SIM_DT);
             if let Some(own) = view.first().filter(|_| t > warm_s) {
