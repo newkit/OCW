@@ -620,7 +620,12 @@ def main():
         pinch(195, 250, out_=True)
         check("dressing room: a two-finger pinch (real touch points) zooms", ws().get("eye_dist", 0) < (e0 or 0) - 0.05,
               [e0, ws().get("eye_dist")])
-        tap(360, 300)
+        # Beside: the candidate farthest from every drawn marker, above the
+        # panel (the upper 52 % of the window).
+        marks = [m["at"] for m in ws().get("drawn") or []]
+        spots_ = [(x, y) for x in (20, 120, 270, 370) for y in (170, 260, 350, 420)]
+        far = max(spots_, key=lambda c: min([((c[0] - m[0]) ** 2 + (c[1] - m[1]) ** 2) ** 0.5 for m in marks] or [999]))
+        tap(*far)
         check("a tap beside everything goes back one step (the picker closes)", not ws().get("picker"), ws().get("picker"))
         for _ in range(3):
             cdp.eval("window.ocw.console('workshop back')")
@@ -680,6 +685,12 @@ def main():
         check("a real tap on a drawn part marker flies to the part and opens its list", bool(p), p and p.get("title"))
         shot("17-phone-part", "Phone 390×844: the part framed above its list after the flight", phone_too=False, settle=0.5)
         collect(1.0)
+        # A part with more than one choice in view.
+        for _ in range(8):
+            if sum(1 for n in targets() if n.startswith("row:")) >= 2:
+                break
+            cdp.eval("window.ocw.console('workshop slot-next')")
+            collect(1.5)
         f0 = (ws().get("picker") or {}).get("focus")
         rows = sorted((int(n.split(":")[1]), r) for n, r in targets().items() if n.startswith("row:"))
         pick = next(((i, r) for i, r in rows if i != f0), None) or (rows[0] if rows else None)
