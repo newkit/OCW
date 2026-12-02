@@ -289,49 +289,50 @@ impl AuthService {
             Arc<dyn crate::portraits::PortraitStore>,
             Arc<dyn crate::wall::WallStore>,
         );
-        let (store, workshop, riders, email, sessions, portraits, wall): Stores = match cfg.storage.kind {
-            StorageKind::Memory => (
-                Arc::new(MemStore::memory()),
-                Arc::new(MemWorkshop::new()),
-                Arc::new(crate::riders::MemRiders::default()),
-                Arc::new(MemEmail::default()),
-                Arc::new(MemSessions::default()),
-                Arc::new(crate::portraits::MemPortraits::default()),
-                Arc::new(crate::wall::MemWall::default()),
-            ),
-            StorageKind::File => (
-                Arc::new(
-                    MemStore::open(cfg.storage.path.clone().expect("validated"))
-                        .map_err(|e| e.to_string())?,
+        let (store, workshop, riders, email, sessions, portraits, wall): Stores =
+            match cfg.storage.kind {
+                StorageKind::Memory => (
+                    Arc::new(MemStore::memory()),
+                    Arc::new(MemWorkshop::new()),
+                    Arc::new(crate::riders::MemRiders::default()),
+                    Arc::new(MemEmail::default()),
+                    Arc::new(MemSessions::default()),
+                    Arc::new(crate::portraits::MemPortraits::default()),
+                    Arc::new(crate::wall::MemWall::default()),
                 ),
-                Arc::new(MemWorkshop::new()),
-                Arc::new(crate::riders::MemRiders::default()),
-                Arc::new(MemEmail::default()),
-                Arc::new(MemSessions::default()),
-                Arc::new(crate::portraits::MemPortraits::default()),
-                Arc::new(crate::wall::MemWall::default()),
-            ),
-            #[cfg(feature = "postgres")]
-            StorageKind::Postgres => {
-                let pg = Arc::new(crate::pg::PgStore::connect(
-                    &cfg.storage.database_url()?,
-                    cfg.storage.max_connections.unwrap_or(8),
-                )?);
-                (
-                    pg.clone(),
-                    pg.clone(),
-                    pg.clone(),
-                    pg.clone(),
-                    pg.clone(),
-                    pg.clone(),
-                    pg,
-                )
-            }
-            #[cfg(not(feature = "postgres"))]
-            StorageKind::Postgres => {
-                return Err("this build has no PostgreSQL storage (feature `postgres`)".into());
-            }
-        };
+                StorageKind::File => (
+                    Arc::new(
+                        MemStore::open(cfg.storage.path.clone().expect("validated"))
+                            .map_err(|e| e.to_string())?,
+                    ),
+                    Arc::new(MemWorkshop::new()),
+                    Arc::new(crate::riders::MemRiders::default()),
+                    Arc::new(MemEmail::default()),
+                    Arc::new(MemSessions::default()),
+                    Arc::new(crate::portraits::MemPortraits::default()),
+                    Arc::new(crate::wall::MemWall::default()),
+                ),
+                #[cfg(feature = "postgres")]
+                StorageKind::Postgres => {
+                    let pg = Arc::new(crate::pg::PgStore::connect(
+                        &cfg.storage.database_url()?,
+                        cfg.storage.max_connections.unwrap_or(8),
+                    )?);
+                    (
+                        pg.clone(),
+                        pg.clone(),
+                        pg.clone(),
+                        pg.clone(),
+                        pg.clone(),
+                        pg.clone(),
+                        pg,
+                    )
+                }
+                #[cfg(not(feature = "postgres"))]
+                StorageKind::Postgres => {
+                    return Err("this build has no PostgreSQL storage (feature `postgres`)".into());
+                }
+            };
         let hearts_trust = hearts_trust(&cfg.hearts)?;
         let secrets = match &cfg.storage.secrets_key {
             Some(p) => SecretBox::open(p)?,

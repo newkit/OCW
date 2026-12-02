@@ -34,13 +34,13 @@
 
 pub mod bench;
 pub mod camera;
+pub mod decor;
 pub mod designer;
 pub mod host;
 pub mod input;
 pub mod model;
 pub mod nav;
 pub mod picker;
-pub mod decor;
 pub mod wallet;
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};

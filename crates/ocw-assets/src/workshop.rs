@@ -2393,7 +2393,10 @@ mod tests {
             assert!((s.z - FRONT_Z).abs() < 1e-4 && (d.z - FRONT_Z).abs() < 1e-4);
             assert!(d.x - ds.x * 0.5 > lo.x + 0.1);
             assert!(d.x + ds.x * 0.5 + 0.2 < s.x - ss.x * 0.5);
-            assert!(s.y + ss.y * 0.5 + 0.4 < CEILING_Y, "the roll's box under the ceiling");
+            assert!(
+                s.y + ss.y * 0.5 + 0.4 < CEILING_Y,
+                "the roll's box under the ceiling"
+            );
         }
     }
 

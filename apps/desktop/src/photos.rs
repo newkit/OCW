@@ -323,14 +323,15 @@ fn save_photo(world: &mut World, t: &Taken, image: Image) -> Option<String> {
         None => (None, None),
     };
     let (yaw, pitch) = t.pose.yaw_pitch();
-    let (riders_in_frame, sun_deg) = world
-        .get_resource::<ocw_render::RideView>()
-        .map_or((0, None), |v| {
-            (
-                ocw_client::photographer::riders_in_frame_of(v),
-                ocw_client::photographer::sun_deg_of(v),
-            )
-        });
+    let (riders_in_frame, sun_deg) =
+        world
+            .get_resource::<ocw_render::RideView>()
+            .map_or((0, None), |v| {
+                (
+                    ocw_client::photographer::riders_in_frame_of(v),
+                    ocw_client::photographer::sun_deg_of(v),
+                )
+            });
     let sidecar_dir = rides.as_deref().map(|r| photos_dir(r, &ride));
     let beside = sidecar_dir
         .as_deref()

@@ -91,7 +91,9 @@ fn poster_font(font: Option<PathBuf>) -> (Vec<u8>, String) {
     tries.push(root.join("crates/ocw-render/assets/fonts/Oswald-Bold.ttf"));
     for p in tries {
         if let Ok(b) = std::fs::read(&p) {
-            let name = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into());
+            let name = p
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into());
             return (b, name);
         }
     }
@@ -113,7 +115,11 @@ fn posters(out: &std::path::Path, font: Option<PathBuf>, width: u32) -> ExitCode
         for p in 0..PALETTES {
             for v in 0..2u8 {
                 let spec = PosterSpec::new(t, p, v).with_place(
-                    if t == Template::WorkshopSign { "Ada Rider" } else { "Tenerife" },
+                    if t == Template::WorkshopSign {
+                        "Ada Rider"
+                    } else {
+                        "Tenerife"
+                    },
                     2026,
                 );
                 let (w, hh) = if t.aspect() > 1.0 {
@@ -141,7 +147,10 @@ fn posters(out: &std::path::Path, font: Option<PathBuf>, width: u32) -> ExitCode
     let gap = 8;
     let mut sheet = tiny_skia_sheet(cols * (cw + gap) + gap, rows * (ch + gap) + gap);
     for (k, pm) in all.iter().enumerate() {
-        let (x, y) = ((k as u32 % cols) * (cw + gap) + gap, (k as u32 / cols) * (ch + gap) + gap);
+        let (x, y) = (
+            (k as u32 % cols) * (cw + gap) + gap,
+            (k as u32 / cols) * (ch + gap) + gap,
+        );
         let paint = tiny_skia::PixmapPaint {
             quality: tiny_skia::FilterQuality::Bilinear,
             ..tiny_skia::PixmapPaint::default()
@@ -157,7 +166,10 @@ fn posters(out: &std::path::Path, font: Option<PathBuf>, width: u32) -> ExitCode
     }
     let _ = sheet.save_png(out.join("contact-sheet.png"));
     // Three riders' atlases (made-up riders), at the computer's size.
-    for (k, rider) in ["Ada Rider", "Bea Climber", "Cy Sprinter"].iter().enumerate() {
+    for (k, rider) in ["Ada Rider", "Bea Climber", "Cy Sprinter"]
+        .iter()
+        .enumerate()
+    {
         let l = ocw_assets::workshop::layout(3 + k * 4);
         let input = decor::DecorInput {
             seed: decor::seed_of(rider),
@@ -168,7 +180,9 @@ fn posters(out: &std::path::Path, font: Option<PathBuf>, width: u32) -> ExitCode
         let mut atlas = decor::PosterAtlas::new(&plan, &input, decor::CardLook::default(), 2048);
         atlas.step(usize::MAX, &font);
         let slug = rider.to_lowercase().replace(' ', "-");
-        let _ = atlas.pixmap().save_png(out.join(format!("atlas-{slug}.png")));
+        let _ = atlas
+            .pixmap()
+            .save_png(out.join(format!("atlas-{slug}.png")));
     }
     eprintln!("{} files in {}", Template::ALL.len() * 6 + 4, out.display());
     ExitCode::SUCCESS

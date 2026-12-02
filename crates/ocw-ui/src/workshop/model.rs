@@ -2667,7 +2667,9 @@ pub(crate) mod tests {
                 for p in &n.primitives {
                     for k in p.indices.chunks(3) {
                         shell.push(
-                            [0, 1, 2].map(|j| t.transform_point3(Vec3::from(p.positions[k[j] as usize]))),
+                            [0, 1, 2].map(|j| {
+                                t.transform_point3(Vec3::from(p.positions[k[j] as usize]))
+                            }),
                         );
                     }
                 }
@@ -2719,7 +2721,9 @@ pub(crate) mod tests {
     #[test]
     fn no_decoration_stands_in_any_line_of_sight() {
         use crate::workshop::camera::{CameraMachine, MAX_DIST, MAX_PITCH, MIN_DIST, MIN_PITCH};
-        use ocw_assets::workshop::decor::{self, DecorInput, Earned, JerseyLook, WallPhoto, WorldRidden};
+        use ocw_assets::workshop::decor::{
+            self, DecorInput, Earned, JerseyLook, WallPhoto, WorldRidden,
+        };
         let world = World::new();
         let mut w = world.open();
         let input = DecorInput {
@@ -2798,7 +2802,10 @@ pub(crate) mod tests {
                     w.orbit.yaw = k as f32 * std::f32::consts::PI / 12.0;
                     w.orbit.pitch = pitch;
                     w.orbit.dist = dist;
-                    eyes.push((format!("Stand {k} {pitch:.2} {dist}"), w.pose(&world.layout).eye));
+                    eyes.push((
+                        format!("Stand {k} {pitch:.2} {dist}"),
+                        w.pose(&world.layout).eye,
+                    ));
                 }
             }
             pitch += 10f32.to_radians();
@@ -2870,7 +2877,10 @@ pub(crate) mod tests {
         for v in [View::PhotoWall, View::Photo(w.photos[0])] {
             w.cam = crate::workshop::camera::CameraMachine::new(v, w.pose(&world.layout));
             let e = w.pose(&world.layout).eye;
-            assert!(e.cmpge(lo - 1e-3).all() && e.cmple(hi + 1e-3).all(), "{v:?} {e}");
+            assert!(
+                e.cmpge(lo - 1e-3).all() && e.cmple(hi + 1e-3).all(),
+                "{v:?} {e}"
+            );
         }
     }
 

@@ -203,7 +203,13 @@ mod tests {
     fn at_most_three_per_world_and_one_per_ride_and_every_world() {
         let mut v = Vec::new();
         for k in 0..10 {
-            v.push(c(&format!("t{k}"), "tenerife", &format!("r{k}"), 0.9 - k as f64 * 0.01, NOW));
+            v.push(c(
+                &format!("t{k}"),
+                "tenerife",
+                &format!("r{k}"),
+                0.9 - k as f64 * 0.01,
+                NOW,
+            ));
         }
         // Two of the same ride.
         v.push(c("t-same", "tenerife", "r0", 0.95, NOW));
@@ -212,7 +218,10 @@ mod tests {
         let p = pick(&v, 15, NOW);
         let ten = p.iter().filter(|i| v[**i].world == "tenerife").count();
         assert_eq!(ten, 3);
-        assert!(p.iter().any(|i| v[*i].world == "blackforest"), "every world");
+        assert!(
+            p.iter().any(|i| v[*i].world == "blackforest"),
+            "every world"
+        );
         let mut rides: Vec<&str> = p.iter().map(|i| v[*i].ride.as_str()).collect();
         rides.sort();
         rides.dedup();
@@ -255,10 +264,19 @@ mod tests {
         assert!(!after.contains(&weakest) || v[weakest].world != "a");
         // Many new photos: at least a third of the wall is new.
         for k in 0..10 {
-            v.push(c(&format!("n{k}"), worlds[k % 5], &format!("rn{k}"), 0.2, NOW - k as i64 * 3600));
+            v.push(c(
+                &format!("n{k}"),
+                worlds[k % 5],
+                &format!("rn{k}"),
+                0.2,
+                NOW - k as i64 * 3600,
+            ));
         }
         let p = pick(&v, 15, NOW);
-        let new = p.iter().filter(|i| v[**i].taken_unix >= NOW - 30 * 86_400).count();
+        let new = p
+            .iter()
+            .filter(|i| v[**i].taken_unix >= NOW - 30 * 86_400)
+            .count();
         assert!(new >= 5, "{new} new");
         assert_eq!(photo_id("r", 5, "w"), photo_id("r", 5, "w"));
         assert_ne!(photo_id("r", 5, "w"), photo_id("r", 6, "w"));

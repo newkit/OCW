@@ -108,7 +108,13 @@ pub fn forbidden_in(text: &str) -> Option<&'static str> {
     let norm: String = text
         .to_lowercase()
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '\'' || c == '.' { c } else { ' ' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '\'' || c == '.' {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect();
     let words: Vec<&str> = norm.split_whitespace().collect();
     let joined = format!(" {} ", words.join(" "));
@@ -433,7 +439,14 @@ fn words(spec: &PosterSpec) -> Words {
         NewkitUnicorn => ("newk it".into(), "Ride the wild one".into(), String::new()),
         NewkitKit => ("newk it".into(), "Kit for every road".into(), String::new()),
         WorkshopSign => (
-            format!("{}'s workshop", if spec.place.is_empty() { "Ada Rider" } else { &spec.place }),
+            format!(
+                "{}'s workshop",
+                if spec.place.is_empty() {
+                    "Ada Rider"
+                } else {
+                    &spec.place
+                }
+            ),
             String::new(),
             String::new(),
         ),
@@ -669,7 +682,8 @@ impl Canvas {
         let w = self.pm.width() as f32;
         let tf = Transform::from_scale(w, w);
         if let Some(p) = text_line(font, s, x, y, size, max_w) {
-            self.pm.fill_path(&p, &paint(c), FillRule::Winding, tf, None);
+            self.pm
+                .fill_path(&p, &paint(c), FillRule::Winding, tf, None);
         }
     }
 }
@@ -741,9 +755,7 @@ fn plain(c: char) -> char {
 fn glyphs(face: &ttf_parser::Face, s: &str) -> Vec<(ttf_parser::GlyphId, f32)> {
     s.chars()
         .filter_map(|c| {
-            let g = face
-                .glyph_index(c)
-                .or_else(|| face.glyph_index(plain(c)))?;
+            let g = face.glyph_index(c).or_else(|| face.glyph_index(plain(c)))?;
             Some((g, face.glyph_hor_advance(g).unwrap_or(0) as f32))
         })
         .collect()
@@ -790,7 +802,12 @@ pub fn text_line(font: &[u8], s: &str, cx: f32, y: f32, size: f32, max_w: f32) -
 pub fn render(spec: &PosterSpec, w: u32, h: u32, font: &[u8]) -> Pixmap {
     let t = spec.template;
     let pal = palette(t, spec.palette);
-    let mut c = Canvas::new(w, h, w as f32 / h.max(1) as f32, spec.variant == 1 && t.kind() != Kind::Sign);
+    let mut c = Canvas::new(
+        w,
+        h,
+        w as f32 / h.max(1) as f32,
+        spec.variant == 1 && t.kind() != Kind::Sign,
+    );
     let seed = (t as u64) << 8 | spec.palette as u64 | (spec.variant as u64) << 4;
     let mut rng = Rng::new(seed);
     let hh = c.h;
@@ -820,12 +837,18 @@ pub fn render(spec: &PosterSpec, w: u32, h: u32, font: &[u8]) -> Pixmap {
         PeripleBoulevard => {
             c.vertical_gradient(0.0, 0.8, pal[1], pal[0]);
             // The boulevard in perspective, an arch at its end.
-            c.poly(&[(0.05, 1.5), (0.95, 1.5), (0.56, 0.62), (0.44, 0.62)], pal[5]);
+            c.poly(
+                &[(0.05, 1.5), (0.95, 1.5), (0.56, 0.62), (0.44, 0.62)],
+                pal[5],
+            );
             for k in 0..6 {
                 let x = 0.1 + k as f32 * 0.16;
                 c.line(&[(x, 1.5), (0.5 + (x - 0.5) * 0.12, 0.62)], pal[4], 0.004);
             }
-            c.poly(&[(0.38, 0.62), (0.62, 0.62), (0.62, 0.36), (0.38, 0.36)], pal[3]);
+            c.poly(
+                &[(0.38, 0.62), (0.62, 0.62), (0.62, 0.36), (0.38, 0.36)],
+                pal[3],
+            );
             c.circle(0.5, 0.42, 0.05, pal[1]);
             c.rect(0.465, 0.42, 0.07, 0.2, pal[1]);
             peloton(&mut c, &mut rng, 0.5, 1.12, 0.28, 5, pal[3], Some(pal[2]));
@@ -867,14 +890,22 @@ pub fn render(spec: &PosterSpec, w: u32, h: u32, font: &[u8]) -> Pixmap {
             c.poly(&[(-0.1, 0.62), (0.3, 0.75), (-0.1, 0.75)], pal[5]);
             for k in 0..8 {
                 let y = 0.82 + k as f32 * 0.05;
-                c.line(&[(0.05 + (k % 2) as f32 * 0.1, y), (0.4, y + 0.01), (0.8, y)], pal[4], 0.004);
+                c.line(
+                    &[(0.05 + (k % 2) as f32 * 0.1, y), (0.4, y + 0.01), (0.8, y)],
+                    pal[4],
+                    0.004,
+                );
             }
             mimosa(&mut c, &mut rng, 0.8, 0.45, 0.12, pal[2]);
             c.line(&[(0.0, 1.2), (0.35, 1.05), (1.0, 1.02)], pal[3], 0.02);
         }
         CapiMimosa => {
             c.rect(0.0, 0.0, 1.0, hh, pal[1]);
-            c.line(&[(0.1, 1.1), (0.4, 0.8), (0.75, 0.5), (0.95, 0.35)], pal[5], 0.02);
+            c.line(
+                &[(0.1, 1.1), (0.4, 0.8), (0.75, 0.5), (0.95, 0.35)],
+                pal[5],
+                0.02,
+            );
             for k in 0..5 {
                 let x = 0.25 + k as f32 * 0.14;
                 mimosa(&mut c, &mut rng, x, 0.95 - k as f32 * 0.12, 0.08, pal[2]);
@@ -886,8 +917,14 @@ pub fn render(spec: &PosterSpec, w: u32, h: u32, font: &[u8]) -> Pixmap {
             cobbles(&mut c, &mut rng, 0.55, pal[1], pal[3], hh);
             // The cobblestone trophy.
             c.rect(0.4, 0.42, 0.2, 0.06, pal[3]);
-            c.poly(&[(0.42, 0.42), (0.58, 0.42), (0.55, 0.3), (0.45, 0.3)], pal[5]);
-            c.poly(&[(0.43, 0.3), (0.57, 0.3), (0.55, 0.22), (0.45, 0.22)], pal[1]);
+            c.poly(
+                &[(0.42, 0.42), (0.58, 0.42), (0.55, 0.3), (0.45, 0.3)],
+                pal[5],
+            );
+            c.poly(
+                &[(0.43, 0.3), (0.57, 0.3), (0.55, 0.22), (0.45, 0.22)],
+                pal[1],
+            );
             peloton(&mut c, &mut rng, 0.5, 1.2, 0.2, 2, pal[3], None);
         }
         PavesVelodrome => {
@@ -1042,12 +1079,29 @@ fn rider(c: &mut Canvas, x: f32, y: f32, s: f32, col: u32) {
     let shoulder = (x + s * 0.2, y - s * 0.95);
     c.line(&[hip, shoulder], col, s * 0.13);
     c.line(&[shoulder, (bar.0, bar.1 - s * 0.02)], col, s * 0.06);
-    c.line(&[hip, (bb.0 + s * 0.08, bb.1 - s * 0.3), (bb.0 + s * 0.02, bb.1)], col, s * 0.08);
+    c.line(
+        &[
+            hip,
+            (bb.0 + s * 0.08, bb.1 - s * 0.3),
+            (bb.0 + s * 0.02, bb.1),
+        ],
+        col,
+        s * 0.08,
+    );
     c.circle(shoulder.0 + s * 0.13, shoulder.1 - s * 0.12, s * 0.1, col);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn peloton(c: &mut Canvas, rng: &mut Rng, x: f32, y: f32, s: f32, n: usize, col: u32, lead: Option<u32>) {
+fn peloton(
+    c: &mut Canvas,
+    rng: &mut Rng,
+    x: f32,
+    y: f32,
+    s: f32,
+    n: usize,
+    col: u32,
+    lead: Option<u32>,
+) {
     for k in 0..n {
         let dx = (k as f32 - (n as f32 - 1.0) * 0.5) * s * 0.75 + rng.range(-0.01, 0.01);
         let dy = (k % 2) as f32 * s * 0.12;
@@ -1081,7 +1135,12 @@ fn mimosa(c: &mut Canvas, rng: &mut Rng, x: f32, y: f32, r: f32, col: u32) {
     for _ in 0..18 {
         let a = rng.range(0.0, std::f32::consts::TAU);
         let d = rng.range(0.0, r);
-        c.circle(x + a.cos() * d, y + a.sin() * d, rng.range(0.008, 0.016), col);
+        c.circle(
+            x + a.cos() * d,
+            y + a.sin() * d,
+            rng.range(0.008, 0.016),
+            col,
+        );
     }
 }
 
@@ -1110,11 +1169,25 @@ fn cobbles(c: &mut Canvas, rng: &mut Rng, horizon: f32, stone: u32, gap: u32, hh
 
 fn volcano(c: &mut Canvas, x: f32, top: f32, col: u32, snow: u32, hh: f32) {
     c.poly(
-        &[(-0.1, hh), (-0.1, 1.0), (x - 0.12, top), (x + 0.1, top), (1.1, 1.0), (1.1, hh)],
+        &[
+            (-0.1, hh),
+            (-0.1, 1.0),
+            (x - 0.12, top),
+            (x + 0.1, top),
+            (1.1, 1.0),
+            (1.1, hh),
+        ],
         col,
     );
     c.poly(
-        &[(x - 0.12, top), (x + 0.1, top), (x + 0.17, top + 0.07), (x + 0.05, top + 0.05), (x - 0.05, top + 0.08), (x - 0.18, top + 0.06)],
+        &[
+            (x - 0.12, top),
+            (x + 0.1, top),
+            (x + 0.17, top + 0.07),
+            (x + 0.05, top + 0.05),
+            (x - 0.05, top + 0.08),
+            (x - 0.18, top + 0.06),
+        ],
         snow,
     );
 }
@@ -1153,7 +1226,16 @@ fn bike(c: &mut Canvas, x: f32, y: f32, s: f32, tilt: f32, frame: u32, accent: u
     c.line(&[seat, rot((-s * 0.2, -s * 0.62))], frame, s * 0.03);
     c.line(&[saddle_a, saddle_b], accent, s * 0.04);
     let bar = rot((s * 0.32, -s * 0.58));
-    c.line(&[head, bar, rot((s * 0.42, -s * 0.5)), rot((s * 0.38, -s * 0.42))], accent, s * 0.03);
+    c.line(
+        &[
+            head,
+            bar,
+            rot((s * 0.42, -s * 0.5)),
+            rot((s * 0.38, -s * 0.42)),
+        ],
+        accent,
+        s * 0.03,
+    );
     c.ring(bb.0, bb.1, s * 0.09, accent, s * 0.02);
 }
 
@@ -1165,11 +1247,22 @@ fn tyre(c: &mut Canvas, x: f32, y: f32, r: f32, rubber: u32, rim: u32, accent: u
     for k in 0..48 {
         let a = k as f32 / 48.0 * std::f32::consts::TAU;
         let (s, co) = a.sin_cos();
-        c.line(&[(x + co * r * 0.86, y + s * r * 0.86), (x + co * r * 0.98, y + s * r * 0.98)], rim, 0.006);
+        c.line(
+            &[
+                (x + co * r * 0.86, y + s * r * 0.86),
+                (x + co * r * 0.98, y + s * r * 0.98),
+            ],
+            rim,
+            0.006,
+        );
     }
     for k in 0..24 {
         let a = k as f32 / 24.0 * std::f32::consts::TAU;
-        c.line(&[(x, y), (x + a.cos() * r * 0.66, y + a.sin() * r * 0.66)], rim, 0.003);
+        c.line(
+            &[(x, y), (x + a.cos() * r * 0.66, y + a.sin() * r * 0.66)],
+            rim,
+            0.003,
+        );
     }
     c.circle(x, y, r * 0.08, rim);
 }
@@ -1177,12 +1270,42 @@ fn tyre(c: &mut Canvas, x: f32, y: f32, r: f32, rubber: u32, rim: u32, accent: u
 fn saddle(c: &mut Canvas, x: f32, y: f32, s: f32, col: u32, rail: u32) {
     let mut b = PathBuilder::new();
     b.move_to(x - s * 0.6, y - s * 0.08);
-    b.cubic_to(x - s * 0.5, y - s * 0.22, x + s * 0.1, y - s * 0.1, x + s * 0.6, y - s * 0.05);
-    b.cubic_to(x + s * 0.65, y, x + s * 0.55, y + s * 0.05, x + s * 0.4, y + s * 0.04);
-    b.cubic_to(x, y + s * 0.03, x - s * 0.4, y + s * 0.12, x - s * 0.6, y + s * 0.05);
+    b.cubic_to(
+        x - s * 0.5,
+        y - s * 0.22,
+        x + s * 0.1,
+        y - s * 0.1,
+        x + s * 0.6,
+        y - s * 0.05,
+    );
+    b.cubic_to(
+        x + s * 0.65,
+        y,
+        x + s * 0.55,
+        y + s * 0.05,
+        x + s * 0.4,
+        y + s * 0.04,
+    );
+    b.cubic_to(
+        x,
+        y + s * 0.03,
+        x - s * 0.4,
+        y + s * 0.12,
+        x - s * 0.6,
+        y + s * 0.05,
+    );
     b.close();
     c.fill(b.finish(), col);
-    c.line(&[(x - s * 0.4, y + s * 0.08), (x - s * 0.2, y + s * 0.2), (x + s * 0.2, y + s * 0.2), (x + s * 0.35, y + s * 0.05)], rail, s * 0.03);
+    c.line(
+        &[
+            (x - s * 0.4, y + s * 0.08),
+            (x - s * 0.2, y + s * 0.2),
+            (x + s * 0.2, y + s * 0.2),
+            (x + s * 0.35, y + s * 0.05),
+        ],
+        rail,
+        s * 0.03,
+    );
     c.rect(x - s * 0.04, y + s * 0.2, s * 0.08, s * 0.5, rail);
 }
 
@@ -1209,17 +1332,52 @@ fn cog(c: &mut Canvas, x: f32, y: f32, r: f32, teeth: usize, col: u32) {
 
 fn unicorn(c: &mut Canvas, x: f32, y: f32, s: f32, body: u32, mane: u32) {
     c.fill(ellipse(x, y, s * 0.7, s * 0.35), body);
-    c.poly(&[(x + s * 0.4, y - s * 0.1), (x + s * 0.75, y - s * 0.75), (x + s * 0.9, y - s * 0.6), (x + s * 0.6, y + s * 0.05)], body);
+    c.poly(
+        &[
+            (x + s * 0.4, y - s * 0.1),
+            (x + s * 0.75, y - s * 0.75),
+            (x + s * 0.9, y - s * 0.6),
+            (x + s * 0.6, y + s * 0.05),
+        ],
+        body,
+    );
     c.fill(ellipse(x + s * 0.9, y - s * 0.72, s * 0.22, s * 0.13), body);
-    c.poly(&[(x + s * 0.88, y - s * 0.82), (x + s * 1.18, y - s * 1.25), (x + s * 0.98, y - s * 0.8)], mane);
+    c.poly(
+        &[
+            (x + s * 0.88, y - s * 0.82),
+            (x + s * 1.18, y - s * 1.25),
+            (x + s * 0.98, y - s * 0.8),
+        ],
+        mane,
+    );
     for k in 0..4 {
         let lx = x - s * 0.45 + k as f32 * s * 0.3;
-        c.line(&[(lx, y + s * 0.2), (lx + s * 0.05, y + s * 0.75)], body, s * 0.1);
+        c.line(
+            &[(lx, y + s * 0.2), (lx + s * 0.05, y + s * 0.75)],
+            body,
+            s * 0.1,
+        );
     }
-    c.line(&[(x - s * 0.65, y - s * 0.1), (x - s * 0.95, y + s * 0.3)], mane, s * 0.12);
-    c.line(&[(x + s * 0.55, y - s * 0.5), (x + s * 0.68, y - s * 0.85)], mane, s * 0.1);
+    c.line(
+        &[(x - s * 0.65, y - s * 0.1), (x - s * 0.95, y + s * 0.3)],
+        mane,
+        s * 0.12,
+    );
+    c.line(
+        &[(x + s * 0.55, y - s * 0.5), (x + s * 0.68, y - s * 0.85)],
+        mane,
+        s * 0.1,
+    );
     // The wing.
-    c.poly(&[(x - s * 0.1, y - s * 0.2), (x - s * 0.6, y - s * 1.0), (x + s * 0.1, y - s * 0.7), (x + s * 0.25, y - s * 0.25)], mane);
+    c.poly(
+        &[
+            (x - s * 0.1, y - s * 0.2),
+            (x - s * 0.6, y - s * 1.0),
+            (x + s * 0.1, y - s * 0.7),
+            (x + s * 0.25, y - s * 0.25),
+        ],
+        mane,
+    );
 }
 
 fn flake(c: &mut Canvas, x: f32, y: f32, r: f32, col: u32) {
@@ -1230,7 +1388,11 @@ fn flake(c: &mut Canvas, x: f32, y: f32, r: f32, col: u32) {
         let m = (x + co * r * 0.6, y + s * r * 0.6);
         for side in [-0.6f32, 0.6] {
             let b = a + side;
-            c.line(&[m, (m.0 + b.cos() * r * 0.3, m.1 + b.sin() * r * 0.3)], col, r * 0.1);
+            c.line(
+                &[m, (m.0 + b.cos() * r * 0.3, m.1 + b.sin() * r * 0.3)],
+                col,
+                r * 0.1,
+            );
         }
     }
 }
@@ -1268,7 +1430,15 @@ pub fn render_sticker(k: usize, w: u32, h: u32, font: &[u8]) -> Pixmap {
     let k = k % STICKER_BRANDS.len();
     c.rect(0.0, 0.0, 1.0, c.h, 0xF4F1EA);
     c.circle(0.5, c.h * 0.5, 0.46, cols[k]);
-    c.text(font, STICKER_BRANDS[k], 0.5, c.h * 0.5 + 0.07, 0.2, 0.78, ink[k]);
+    c.text(
+        font,
+        STICKER_BRANDS[k],
+        0.5,
+        c.h * 0.5 + 0.07,
+        0.2,
+        0.78,
+        ink[k],
+    );
     c.pm
 }
 
@@ -1276,12 +1446,29 @@ pub fn render_sticker(k: usize, w: u32, h: u32, font: &[u8]) -> Pixmap {
 /// cell's top edge and its bottom middle) and the place's name.
 pub fn render_pennant(place: &str, k: usize, w: u32, h: u32, font: &[u8]) -> Pixmap {
     let mut c = Canvas::new(w, h, w as f32 / h.max(1) as f32, false);
-    let cols = [0xC0392Bu32, 0x2E6DB4, 0xE3B11F, 0x3F7D20, 0x6D597A, 0xE76F51, 0x264653, 0xD6336C];
+    let cols = [
+        0xC0392Bu32,
+        0x2E6DB4,
+        0xE3B11F,
+        0x3F7D20,
+        0x6D597A,
+        0xE76F51,
+        0x264653,
+        0xD6336C,
+    ];
     let col = cols[k % cols.len()];
     c.rect(0.0, 0.0, 1.0, c.h, col);
     c.rect(0.0, 0.0, 1.0, c.h * 0.08, 0xF4F1EA);
     let word = place.split_whitespace().next().unwrap_or(place);
-    c.text(font, &word.to_uppercase(), 0.5, c.h * 0.36, 0.24, 0.8, 0xFFFFFF);
+    c.text(
+        font,
+        &word.to_uppercase(),
+        0.5,
+        c.h * 0.36,
+        0.24,
+        0.8,
+        0xFFFFFF,
+    );
     c.pm
 }
 
@@ -1303,13 +1490,29 @@ pub fn render_stats(
     let ink = 0x1F3B73;
     c.text(font, "THIS WEEK", 0.5, 0.17, 0.11, 0.86, 0xC0392B);
     c.text(font, &format!("{week_km:.0} km"), 0.5, 0.42, 0.2, 0.86, ink);
-    c.text(font, &format!("{week_climb_m:.0} m up"), 0.5, 0.62, 0.13, 0.86, ink);
+    c.text(
+        font,
+        &format!("{week_climb_m:.0} m up"),
+        0.5,
+        0.62,
+        0.13,
+        0.86,
+        ink,
+    );
     c.line(&[(0.1, 0.7), (0.9, 0.72)], 0x8C9196, 0.006);
     c.text(font, "LAST RIDE", 0.5, 0.84, 0.09, 0.86, 0xC0392B);
     let (world, date) = last.unwrap_or(("–", "–"));
     c.text(font, world, 0.5, 0.98, 0.1, 0.86, ink);
     c.text(font, date, 0.5, 1.1, 0.08, 0.86, ink);
-    c.text(font, &format!("{total_km:.0} km in all"), 0.5, 1.32, 0.08, 0.86, 0x2C2E33);
+    c.text(
+        font,
+        &format!("{total_km:.0} km in all"),
+        0.5,
+        1.32,
+        0.08,
+        0.86,
+        0x2C2E33,
+    );
     c.pm
 }
 
@@ -1338,7 +1541,13 @@ pub fn render_map(places: &[(f64, f64, String)], w: u32, h: u32, font: &[u8]) ->
             0.05 + (hh - 0.1) * (1.0 - ((la - la0) / (la1 - la0)) as f32),
         )
     };
-    let step = if la1 - la0 > 20.0 { 10.0 } else if la1 - la0 > 6.0 { 5.0 } else { 1.0 };
+    let step = if la1 - la0 > 20.0 {
+        10.0
+    } else if la1 - la0 > 6.0 {
+        5.0
+    } else {
+        1.0
+    };
     let mut g = (la0 / step).ceil() * step;
     while g <= la1 {
         c.line(&[to(g, lo0), to(g, lo1)], 0xA9C3CF, 0.003);
@@ -1353,17 +1562,41 @@ pub fn render_map(places: &[(f64, f64, String)], w: u32, h: u32, font: &[u8]) ->
         let (x, y) = to(*la, *lo);
         c.line(&[(x, y), (x, y - 0.06)], 0x2C2E33, 0.006);
         c.circle(x, y - 0.06, 0.018, 0xC0392B);
-        c.text(font, label, x.clamp(0.15, 0.85), y + 0.05, 0.045, 0.3, 0x1E2A22);
+        c.text(
+            font,
+            label,
+            x.clamp(0.15, 0.85),
+            y + 0.05,
+            0.045,
+            0.3,
+            0x1E2A22,
+        );
     }
     c.text(font, "PLACES RIDDEN", 0.5, hh - 0.04, 0.05, 0.6, 0x5C4030);
-    c.text(font, "© OpenStreetMap contributors", 0.8, 0.06, 0.022, 0.35, 0x5C4030);
+    c.text(
+        font,
+        "© OpenStreetMap contributors",
+        0.8,
+        0.06,
+        0.022,
+        0.35,
+        0x5C4030,
+    );
     c.pm
 }
 
 /// The rider card on the locker: the rider in their jersey's colours, the
 /// name under it (the flat drawing; the account's portrait where the app
 /// has it is a later step).
-pub fn render_card(name: &str, jersey: u32, trim: u32, skin: u32, w: u32, h: u32, font: &[u8]) -> Pixmap {
+pub fn render_card(
+    name: &str,
+    jersey: u32,
+    trim: u32,
+    skin: u32,
+    w: u32,
+    h: u32,
+    font: &[u8],
+) -> Pixmap {
     let mut c = Canvas::new(w, h, w as f32 / h.max(1) as f32, false);
     let hh = c.h;
     c.rect(0.0, 0.0, 1.0, hh, 0xF4F1EA);
@@ -1451,10 +1684,21 @@ mod tests {
         assert_eq!(texts(&sign), vec!["Bea Climber's workshop".to_owned()]);
         // The check itself finds the names, as whole words.
         assert_eq!(forbidden_in("Arrivée à Roubaix"), Some("roubaix"));
-        assert_eq!(forbidden_in("LE TOUR DE FRANCE 2026"), Some("tour de france"));
-        assert_eq!(forbidden_in("the Giro's pink"), None, "an apostrophe keeps the word");
+        assert_eq!(
+            forbidden_in("LE TOUR DE FRANCE 2026"),
+            Some("tour de france")
+        );
+        assert_eq!(
+            forbidden_in("the Giro's pink"),
+            None,
+            "an apostrophe keeps the word"
+        );
         assert_eq!(forbidden_in("Giro 2026"), Some("giro"));
-        assert_eq!(forbidden_in("Gironde"), None, "parts of other words are fine");
+        assert_eq!(
+            forbidden_in("Gironde"),
+            None,
+            "parts of other words are fine"
+        );
         assert_eq!(forbidden_in("Shimano-equipped"), Some("shimano"));
     }
 
@@ -1486,7 +1730,12 @@ mod tests {
             }
             let all = (w * h) as usize;
             let big = bins.values().filter(|n| **n * 100 >= all * 3).count();
-            assert!(big >= 2, "{:?} {}: {big} large colours", s.template, s.palette);
+            assert!(
+                big >= 2,
+                "{:?} {}: {big} large colours",
+                s.template,
+                s.palette
+            );
             assert!(
                 colour_count(&pm) <= 1500,
                 "{:?} {}: {} colours",

@@ -1326,9 +1326,11 @@ async fn wall_jpeg(
     let r = match r {
         Some(Ok(bytes)) if as_json => {
             use base64::Engine;
-            no_store(api(Some(Ok::<_, crate::workshop::ApiFail>(serde_json::json!({
-                "jpeg_b64": base64::engine::general_purpose::STANDARD.encode(&bytes)
-            })))))
+            no_store(api(Some(Ok::<_, crate::workshop::ApiFail>(
+                serde_json::json!({
+                    "jpeg_b64": base64::engine::general_purpose::STANDARD.encode(&bytes)
+                }),
+            ))))
         }
         Some(Ok(bytes)) => {
             let mut r = no_store((StatusCode::OK, bytes).into_response());
@@ -1354,11 +1356,7 @@ async fn wall_put(
     cors(&svc, &headers, no_store(api(r)))
 }
 
-async fn wall_delete(
-    State(svc): Svc,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
+async fn wall_delete(State(svc): Svc, Path(id): Path<String>, headers: HeaderMap) -> Response {
     let a = owned_auth(&headers);
     let s = svc.clone();
     let r = blocking(move || crate::wall::Wall::new(s).delete(a.as_deref(), &id)).await;

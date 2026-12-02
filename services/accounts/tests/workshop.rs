@@ -1348,12 +1348,24 @@ fn photo_wall_in_the_account(e: &Env) {
     // The desktop puts 12, the phone 6 (another device, the same token's
     // account): the wall keeps the best 15 of both.
     for k in 0..12 {
-        let (s, b) = wall_put(e, &t, &format!("d{k}"), 0.5 + k as f64 * 0.01, &fake_jpeg(512, 288, 100));
+        let (s, b) = wall_put(
+            e,
+            &t,
+            &format!("d{k}"),
+            0.5 + k as f64 * 0.01,
+            &fake_jpeg(512, 288, 100),
+        );
         assert_eq!(s, 200, "{b}");
     }
     let phone = e.sign_in_as(&sub, "Uma Sprocket");
     for k in 0..6 {
-        let (s, _) = wall_put(e, &phone, &format!("p{k}"), 0.9 - k as f64 * 0.1, &fake_jpeg(512, 288, 100));
+        let (s, _) = wall_put(
+            e,
+            &phone,
+            &format!("p{k}"),
+            0.9 - k as f64 * 0.1,
+            &fake_jpeg(512, 288, 100),
+        );
         // p4 (0.5) and p5 (0.4) are weaker than every photo of the full wall.
         assert_eq!(s, if k >= 4 { 409 } else { 200 }, "p{k}");
     }
@@ -1377,7 +1389,10 @@ fn photo_wall_in_the_account(e: &Env) {
     let other = e.sign_in("Vik Derailleur");
     assert_eq!(e.get("/account/wall/p0", Some(&other)).0, 404);
     // 1 MB a rider: a big thumbnail that would pass it is refused.
-    assert_eq!(wall_put(e, &t, "huge", 0.99, &fake_jpeg(512, 288, 1_000_500)).0, 413);
+    assert_eq!(
+        wall_put(e, &t, "huge", 0.99, &fake_jpeg(512, 288, 1_000_500)).0,
+        413
+    );
     // Delete one.
     let r = agent()
         .delete(&e.url("/account/wall/p1"))
@@ -1389,7 +1404,9 @@ fn photo_wall_in_the_account(e: &Env) {
     let (s, b) = e.get("/account/export", Some(&t));
     assert_eq!(s, 200);
     let v: serde_json::Value = serde_json::from_str(&b).unwrap();
-    let ex = v["modules"]["photo_wall"].as_array().expect("the wall in the export");
+    let ex = v["modules"]["photo_wall"]
+        .as_array()
+        .expect("the wall in the export");
     assert_eq!(ex.len(), 14);
     assert!(ex[0]["jpeg_b64"].as_str().unwrap().len() > 100);
     let account = e.account_of(&t);
@@ -1400,7 +1417,10 @@ fn photo_wall_in_the_account(e: &Env) {
         .call()
         .unwrap();
     assert_eq!(r.status().as_u16(), 204);
-    assert!(e.svc.wall_store().wall(&account).unwrap().is_empty(), "deleted with the account");
+    assert!(
+        e.svc.wall_store().wall(&account).unwrap().is_empty(),
+        "deleted with the account"
+    );
 }
 
 macro_rules! both {

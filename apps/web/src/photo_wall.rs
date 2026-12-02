@@ -121,7 +121,11 @@ pub fn keep(meta: &PhotoMeta, rgb: &image::RgbImage) {
         if let Err(e) = crate::browser::call_page(
             "ocwPhotoWall",
             "put",
-            &[JsValue::from_str(&id), JsValue::from_str(&text), bytes.into()],
+            &[
+                JsValue::from_str(&id),
+                JsValue::from_str(&text),
+                bytes.into(),
+            ],
         ) {
             warn!("photo wall: {e}");
         }
@@ -193,7 +197,11 @@ fn take_stored(
             .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         *w = wall(&list, now, ocw_assets::workshop::decor::PHOTOS_DESKTOP);
-        info!(stored = list.len(), wall = w.photos.len(), "photo wall from IndexedDB");
+        info!(
+            stored = list.len(),
+            wall = w.photos.len(),
+            "photo wall from IndexedDB"
+        );
     }
 }
 
@@ -270,7 +278,10 @@ fn sync_wall(world: &mut World) {
         return;
     };
     if let Some(w) = aw.synced.lock().ok().and_then(|mut s| s.take()) {
-        info!(photos = w.photos.len(), "photo wall synced with the account");
+        info!(
+            photos = w.photos.len(),
+            "photo wall synced with the account"
+        );
         if let Some(mut r) = world.get_resource_mut::<WallPhotos>() {
             *r = w;
         }
@@ -290,7 +301,10 @@ fn sync_wall(world: &mut World) {
         .get_resource::<KeptHere>()
         .map(|k| k.0.clone())
         .unwrap_or_default();
-    let local = world.get_resource::<WallPhotos>().cloned().unwrap_or_default();
+    let local = world
+        .get_resource::<WallPhotos>()
+        .cloned()
+        .unwrap_or_default();
     let docs = docs_of(&stored, &local);
     #[cfg(target_arch = "wasm32")]
     {
@@ -315,8 +329,8 @@ async fn sync_async(
     docs: &[ocw_account_api::wall::WallPhotoDoc],
     stored: &[Stored],
 ) -> Option<WallPhotos> {
-    use base64::Engine;
     use crate::account::call_json;
+    use base64::Engine;
     let (s, body) = call_json("GET", &format!("{issuer}/account/wall"), None, token, None)
         .await
         .ok()?;
@@ -337,7 +351,14 @@ async fn sync_async(
             "jpeg_b64": base64::engine::general_purpose::STANDARD.encode(&st.jpeg),
         })
         .to_string();
-        let _ = call_json("PUT", &format!("{issuer}/account/wall/{id}"), Some(&body), token, None).await;
+        let _ = call_json(
+            "PUT",
+            &format!("{issuer}/account/wall/{id}"),
+            Some(&body),
+            token,
+            None,
+        )
+        .await;
     }
     let mut out = WallPhotos::default();
     for d in &plan.wall {

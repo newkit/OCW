@@ -357,7 +357,9 @@ fn index_photos(
     idx.dirty = false;
     // Signed in: the wall syncs with the account's (Q41).
     let account = account.and_then(|a| Some((a.issuer()?.to_owned(), a.access_token()?)));
-    let data = rides.parent().map_or_else(|| rides.clone(), Path::to_path_buf);
+    let data = rides
+        .parent()
+        .map_or_else(|| rides.clone(), Path::to_path_buf);
     let slot = Arc::new(Mutex::new(None));
     idx.pending = Some(slot.clone());
     let spawned = std::thread::Builder::new()
@@ -389,7 +391,14 @@ fn index_photos(
 mod tests {
     use super::*;
 
-    fn write_photo(dir: &Path, ride: &str, n: usize, world: &str, shade: u8, in_activities: Option<&Path>) {
+    fn write_photo(
+        dir: &Path,
+        ride: &str,
+        n: usize,
+        world: &str,
+        shade: u8,
+        in_activities: Option<&Path>,
+    ) {
         let side = dir.join(ride).join("photos");
         std::fs::create_dir_all(&side).unwrap();
         let (photo_dir, path) = match in_activities {
@@ -431,10 +440,38 @@ mod tests {
         let rides = base.join("ocw/rides");
         let acts = base.join("Activities/OCW/2026-11-18");
         let s_folder = base.join("Activities/OCW/2026-11-18 Puerto de la Cruz");
-        write_photo(&rides, "2026-11-18_09-00-00", 1, "tenerife", 140, Some(&acts));
-        write_photo(&rides, "2026-11-18_09-00-00", 2, "tenerife", 120, Some(&s_folder));
-        write_photo(&rides, "2026-11-19_09-00-00", 1, "Black Forest - north", 100, None);
-        write_photo(&rides, "2026-11-20_09-00-00", 1, "Black Forest - north", 10, None);
+        write_photo(
+            &rides,
+            "2026-11-18_09-00-00",
+            1,
+            "tenerife",
+            140,
+            Some(&acts),
+        );
+        write_photo(
+            &rides,
+            "2026-11-18_09-00-00",
+            2,
+            "tenerife",
+            120,
+            Some(&s_folder),
+        );
+        write_photo(
+            &rides,
+            "2026-11-19_09-00-00",
+            1,
+            "Black Forest - north",
+            100,
+            None,
+        );
+        write_photo(
+            &rides,
+            "2026-11-20_09-00-00",
+            1,
+            "Black Forest - north",
+            10,
+            None,
+        );
         // A screenshot in the day's folder: no sidecar, never indexed.
         image::RgbImage::new(64, 36)
             .save(acts.join("OCW-2026-11-18_10-00-00-screenshot.jpg"))
@@ -446,11 +483,24 @@ mod tests {
         assert!(thumbs.join(format!("{}.jpg", index.photos[0].id)).exists());
         let w = wall(&index, &thumbs, 1_795_000_000);
         // The dark one is left out; one per ride.
-        assert_eq!(w.photos.len(), 2, "{:?}", w.photos.iter().map(|p| &p.0.caption).collect::<Vec<_>>());
+        assert_eq!(
+            w.photos.len(),
+            2,
+            "{:?}",
+            w.photos.iter().map(|p| &p.0.caption).collect::<Vec<_>>()
+        );
         let t = w.photos[0].1.as_ref().unwrap();
         assert_eq!((t.w, t.h), (THUMB_W, THUMB_H));
-        assert!(w.photos.iter().any(|p| p.0.caption.starts_with("Black Forest, ")));
-        assert!(w.photos.iter().any(|p| p.0.caption.starts_with("Tenerife, 2026-11-")));
+        assert!(
+            w.photos
+                .iter()
+                .any(|p| p.0.caption.starts_with("Black Forest, "))
+        );
+        assert!(
+            w.photos
+                .iter()
+                .any(|p| p.0.caption.starts_with("Tenerife, 2026-11-"))
+        );
         // Again: from the cache, the same.
         assert_eq!(build_index(&rides, &thumbs), index);
         let _ = std::fs::remove_dir_all(&base);

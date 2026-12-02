@@ -112,7 +112,8 @@ impl Wall {
     pub fn list(&self, authorization: Option<&str>) -> Result<WallList, ApiFail> {
         let c = self.auth.bearer(authorization)?;
         let w = self.store().wall(&c.sub).map_err(storage)?;
-        let photos: Vec<WallPhotoDoc> = wall::merge(&[], &w.iter().map(|e| e.photo.clone()).collect::<Vec<_>>());
+        let photos: Vec<WallPhotoDoc> =
+            wall::merge(&[], &w.iter().map(|e| e.photo.clone()).collect::<Vec<_>>());
         Ok(WallList {
             bytes: w.iter().map(|e| e.jpeg.len()).sum(),
             photos,

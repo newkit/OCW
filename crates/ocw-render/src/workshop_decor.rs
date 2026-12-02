@@ -237,10 +237,17 @@ fn spawn_decor(
         atlas: size,
         poster_hash: None,
         photo_hash: None,
-        font: brand.as_ref().map_or(crate::font::FALLBACK_FAMILY, |b| b.family()),
+        font: brand
+            .as_ref()
+            .map_or(crate::font::FALLBACK_FAMILY, |b| b.family()),
         texture_mib: 2.0 * (size as f32).powi(2) * 4.0 / (1024.0 * 1024.0),
     };
-    let captions: Vec<String> = data.input.photos.iter().map(|p| p.caption.clone()).collect();
+    let captions: Vec<String> = data
+        .input
+        .photos
+        .iter()
+        .map(|p| p.caption.clone())
+        .collect();
     let posters = PosterAtlas::new(&plan, &data.input, data.look, size);
     let photos = PhotoAtlas::new(&plan, size);
     #[cfg(not(target_arch = "wasm32"))]
@@ -296,8 +303,12 @@ fn fill_atlases(
                 a.step(1, font);
                 None
             } else if !p.done() {
-                let captions: Vec<String> =
-                    data.input.photos.iter().map(|p| p.caption.clone()).collect();
+                let captions: Vec<String> = data
+                    .input
+                    .photos
+                    .iter()
+                    .map(|p| p.caption.clone())
+                    .collect();
                 p.step(2, &data.thumbs, &captions, font);
                 None
             } else {
@@ -319,7 +330,8 @@ fn fill_atlases(
         let Some(mat) = mat else { continue };
         let img = images.add(atlas_image(size, rgba));
         if let Some(mut m) = materials.get_mut(&mat) {
-            m.base_color = Color::WHITE;
+            // A little under white: the room's bright lamps wash paper out.
+            m.base_color = Color::srgb(0.84, 0.84, 0.84);
             m.base_color_texture = Some(img);
         }
     }

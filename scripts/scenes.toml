@@ -3048,7 +3048,7 @@ jersey_color = "#EC407A"
 helmet_color = "#212121"
 kit = "chevrons"
 """
-at = ["2=workshop open", "4=workshop zoom -3"]
+at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
 shot = 12
 
 [[scene]]
@@ -3069,7 +3069,7 @@ jersey_color = "#EC407A"
 helmet_color = "#212121"
 kit = "chevrons"
 """
-at = ["2=workshop open", "4=workshop zoom -3"]
+at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
 shot = 12
 
 [[scene]]

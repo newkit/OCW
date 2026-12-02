@@ -163,10 +163,13 @@ pub fn product_of(slot: Slot) -> Option<Product> {
         Slot::Frame => Some(Product::Bike),
         Slot::Tyres => Some(Product::Tyres),
         Slot::Saddle => Some(Product::Saddle),
-        Slot::Groupset | Slot::Crankset | Slot::Cassette | Slot::Chain => {
-            Some(Product::Drivetrain)
-        }
-        Slot::Jersey | Slot::Shorts | Slot::Socks | Slot::Shoes | Slot::Gloves | Slot::Helmet
+        Slot::Groupset | Slot::Crankset | Slot::Cassette | Slot::Chain => Some(Product::Drivetrain),
+        Slot::Jersey
+        | Slot::Shorts
+        | Slot::Socks
+        | Slot::Shoes
+        | Slot::Gloves
+        | Slot::Helmet
         | Slot::Cap => Some(Product::Kit),
         _ => None,
     }
@@ -206,7 +209,11 @@ pub fn jersey_look(part: &str, rider_jersey: u32) -> JerseyLook {
     JerseyLook {
         body,
         trim: BODIES[((k >> 8) % 6) as usize],
-        second: if (k >> 16).is_multiple_of(2) { body } else { 0x2C2E33 },
+        second: if (k >> 16).is_multiple_of(2) {
+            body
+        } else {
+            0x2C2E33
+        },
     }
 }
 
@@ -235,7 +242,9 @@ pub fn decor_data(
     now_unix: i64,
     minutes: u32,
 ) -> DecorData {
-    let mut earned = history.map(|h| earned_from(h, now_unix)).unwrap_or_default();
+    let mut earned = history
+        .map(|h| earned_from(h, now_unix))
+        .unwrap_or_default();
     earned.products = products_of(g, cat);
     let max = if small {
         decor::PHOTOS_PHONE
@@ -289,7 +298,8 @@ mod tests {
     fn earned_from_a_ride_history() {
         let now = 1_796_000_000;
         let mut h = History::new("Ada Rider");
-        h.rides.push(ride("a", "tenerife", now - 20 * 86_400, 60.0, 1500.0));
+        h.rides
+            .push(ride("a", "tenerife", now - 20 * 86_400, 60.0, 1500.0));
         h.rides.push(ride("b", "", now - 3 * 86_400, 39.9, 200.0));
         let e = earned_from(&h, now);
         assert_eq!(e.worlds.len(), 1);
@@ -299,14 +309,21 @@ mod tests {
         assert!((e.week_km - 39.9).abs() < 1e-9);
         assert_eq!(e.places.len(), 1);
         assert_eq!(e.places[0].lat, 28.3);
-        h.rides.push(ride("c", "blackforest-north", now - 86_400, 0.1, 0.0));
+        h.rides
+            .push(ride("c", "blackforest-north", now - 86_400, 0.1, 0.0));
         let e = earned_from(&h, now);
         assert_eq!(
-            e.worlds.iter().map(|w| w.place.as_str()).collect::<Vec<_>>(),
+            e.worlds
+                .iter()
+                .map(|w| w.place.as_str())
+                .collect::<Vec<_>>(),
             ["Tenerife", "Black Forest"]
         );
         assert_eq!(e.medals(), vec![decor::Medal::Km(100)], "100 km: a medal");
-        assert_eq!(e.last_ride, Some(("Black Forest".into(), date(now - 86_400))));
+        assert_eq!(
+            e.last_ride,
+            Some(("Black Forest".into(), date(now - 86_400)))
+        );
         assert_eq!(ymd(0), (1970, 1, 1));
         assert_eq!(ymd(1_764_547_200), (2025, 12, 1));
     }
@@ -326,8 +343,12 @@ mod tests {
             ride: id.into(),
             bytes: 0,
         };
-        let desktop: Vec<_> = (0..10).map(|k| p(&format!("d{k}"), 0.5 + k as f64 * 0.01)).collect();
-        let phone: Vec<_> = (0..8).map(|k| p(&format!("p{k}"), 0.8 - k as f64 * 0.05)).collect();
+        let desktop: Vec<_> = (0..10)
+            .map(|k| p(&format!("d{k}"), 0.5 + k as f64 * 0.01))
+            .collect();
+        let phone: Vec<_> = (0..8)
+            .map(|k| p(&format!("p{k}"), 0.8 - k as f64 * 0.05))
+            .collect();
         // The desktop syncs first (the account is empty).
         let a = plan_wall_sync(&desktop, &[]);
         assert_eq!(a.upload.len(), 10);
@@ -378,7 +399,10 @@ mod tests {
         );
         let posters = decor::posters_for(d.input.seed, &d.input.earned);
         assert_eq!(posters.len(), 4);
-        assert_eq!(posters[3].template, ocw_assets::posters::Template::TarmiraTyre);
+        assert_eq!(
+            posters[3].template,
+            ocw_assets::posters::Template::TarmiraTyre
+        );
         assert_eq!(d.input.jerseys.len(), 1, "the base jersey");
     }
 }

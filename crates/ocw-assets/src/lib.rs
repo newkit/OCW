@@ -58,6 +58,7 @@ pub mod mouth;
 pub mod neck;
 pub mod parts;
 pub mod pose;
+pub mod posters;
 pub mod props;
 pub mod pylon;
 pub mod rider;
@@ -65,7 +66,6 @@ pub mod rider_split;
 pub mod slots;
 pub mod unicorn;
 pub mod vehicles;
-pub mod posters;
 pub mod workshop;
 
 use ocw_core::ProfileId;

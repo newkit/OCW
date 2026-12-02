@@ -86,41 +86,70 @@ impl Wall {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ItemKind {
     /// A poster (straight; its atlas cell).
-    Poster { cell: Cell, spec: PosterSpec },
+    Poster {
+        cell: Cell,
+        spec: PosterSpec,
+    },
     /// A photo of the wall (`index` into the input's photos), its
     /// fastener.
-    Photo { cell: Cell, index: usize, fastener: Fastener },
+    Photo {
+        cell: Cell,
+        index: usize,
+        fastener: Fastener,
+    },
     /// The cork board behind the photos.
     PinBoard,
     /// "NAME's workshop" over the side door.
-    Sign { cell: Cell },
+    Sign {
+        cell: Cell,
+    },
     /// The "newk it" banner over the hooks.
-    Banner { cell: Cell },
+    Banner {
+        cell: Cell,
+    },
     /// A pennant of a world ridden (on a string).
-    Pennant { cell: Cell },
+    Pennant {
+        cell: Cell,
+    },
     /// The pennants' string.
     String,
     /// The wall clock above the pegboard (the hands at `minutes` of the
     /// day).
-    Clock { minutes: u32 },
+    Clock {
+        minutes: u32,
+    },
     /// The stats board (a whiteboard; its cell).
-    StatsBoard { cell: Cell },
+    StatsBoard {
+        cell: Cell,
+    },
     /// The map of places ridden (its cell).
-    Map { cell: Cell },
+    Map {
+        cell: Cell,
+    },
     /// The rider card on the locker's door.
-    RiderCard { cell: Cell },
+    RiderCard {
+        cell: Cell,
+    },
     /// A sticker on the locker (a brand's).
-    Sticker { cell: Cell },
+    Sticker {
+        cell: Cell,
+    },
     /// A jersey of the rider's own on the rail.
-    Jersey { look: JerseyLook },
+    Jersey {
+        look: JerseyLook,
+    },
     /// The jersey rail.
     Rail,
     /// The medal rack and a medal.
     MedalRack,
-    Medal { kind: Medal },
+    Medal {
+        kind: Medal,
+    },
     /// The trophy shelf and a trophy.
     TrophyShelf,
-    Trophy { size: f32 },
+    Trophy {
+        size: f32,
+    },
     /// The framed newk it kit.
     FramedKit,
     /// The picture lights over the photo wall (emissive strips).
@@ -309,10 +338,7 @@ impl Cell {
         let (x, y, w, h) = self.pixels(size);
         let s = size as f32;
         let (u0, v0) = ((x as f32 + 0.5) / s, (y as f32 + 0.5) / s);
-        let (u1, v1) = (
-            ((x + w) as f32 - 0.5) / s,
-            ((y + h) as f32 - 0.5) / s,
-        );
+        let (u1, v1) = (((x + w) as f32 - 0.5) / s, ((y + h) as f32 - 0.5) / s);
         [[u0, v1], [u1, v1], [u1, v0], [u0, v0]]
     }
 }
@@ -337,12 +363,7 @@ pub mod cells {
 
     pub fn poster(i: usize) -> Cell {
         let i = i % POSTERS;
-        c(
-            (i % 6) as f32 / 6.0,
-            (i / 6) as f32 * 0.25,
-            1.0 / 6.0,
-            0.25,
-        )
+        c((i % 6) as f32 / 6.0, (i / 6) as f32 * 0.25, 1.0 / 6.0, 0.25)
     }
     pub fn banner() -> Cell {
         c(0.0, 0.75, 1.0, 1.0 / 16.0)
@@ -381,7 +402,12 @@ pub mod cells {
         let i = i % 28;
         Cell {
             atlas: Atlas::Photos,
-            rect: [(i % 4) as f32 * 0.25, (i / 4) as f32 * 0.140625, 0.25, 0.140625],
+            rect: [
+                (i % 4) as f32 * 0.25,
+                (i / 4) as f32 * 0.140625,
+                0.25,
+                0.140625,
+            ],
         }
     }
 }
@@ -581,9 +607,7 @@ pub fn keep_out(l: &Layout, eyes: &[Vec3]) -> Vec<KeepOut> {
     });
     let (glass, half) = l.mirror_glass();
     let dress = [l.dress_view(false).eye, l.dress_view(true).eye];
-    let lo = dress
-        .iter()
-        .fold(feet.min(glass), |a, b| a.min(*b));
+    let lo = dress.iter().fold(feet.min(glass), |a, b| a.min(*b));
     let hi = dress.iter().fold(feet.max(glass), |a, b| a.max(*b));
     out.push(KeepOut {
         what: "between the rider, the mirror and the dressing room's cameras",
@@ -592,8 +616,16 @@ pub fn keep_out(l: &Layout, eyes: &[Vec3]) -> Vec<KeepOut> {
     });
     out.push(KeepOut {
         what: "the mirror's glass",
-        min: Vec3::new(glass.x - 0.3, glass.y - half.y - 0.15, glass.z - half.x - 0.15),
-        max: Vec3::new(glass.x + 0.1, glass.y + half.y + 0.15, glass.z + half.x + 0.15),
+        min: Vec3::new(
+            glass.x - 0.3,
+            glass.y - half.y - 0.15,
+            glass.z - half.x - 0.15,
+        ),
+        max: Vec3::new(
+            glass.x + 0.1,
+            glass.y + half.y + 0.15,
+            glass.z + half.x + 0.15,
+        ),
     });
     for h in &l.hooks {
         out.push(KeepOut {
@@ -697,8 +729,7 @@ pub fn posters_for(seed: u64, earned: &Earned) -> Vec<PosterSpec> {
     for (i, e) in earned.events.iter().enumerate() {
         let k = seed_of(e) ^ seed;
         out.push(
-            PosterSpec::new(Template::WorldEvent, (k % 3) as u8, (i % 2) as u8)
-                .with_place(e, 2026),
+            PosterSpec::new(Template::WorldEvent, (k % 3) as u8, (i % 2) as u8).with_place(e, 2026),
         );
     }
     let mut seen: Vec<Product> = Vec::new();
@@ -869,7 +900,11 @@ pub fn decor_plan(l: &Layout, input: &DecorInput) -> Plan {
         let n = jerseys.len().min(8);
         let span = rail_z.1 - rail_z.0 - 0.36;
         for (k, j) in jerseys.iter().take(n).enumerate() {
-            let t = if n == 1 { 0.5 } else { k as f32 / (n - 1) as f32 };
+            let t = if n == 1 {
+                0.5
+            } else {
+                k as f32 / (n - 1) as f32
+            };
             let mut it = Item::on_wall(
                 ItemKind::Jersey { look: *j },
                 Wall::Right,
@@ -967,7 +1002,9 @@ pub fn decor_plan(l: &Layout, input: &DecorInput) -> Plan {
     // of places ridden right of it, picture lights over it.
     let (door, dsize) = l.side_door;
     items.push(Item::on_wall(
-        ItemKind::Sign { cell: cells::sign() },
+        ItemKind::Sign {
+            cell: cells::sign(),
+        },
         Wall::Front,
         Vec3::new(door.x, dsize.y + 0.32, hi.z),
         Vec2::new(1.05, 0.15),
@@ -1075,7 +1112,10 @@ pub fn pin_board(seed: u64, photos: &[WallPhoto], centre: Vec3, area: Vec2) -> V
             2..=7 => 1,
             _ => 2,
         }];
-        let size = size * (cell.x * 0.98 / size.x).min(cell.y * 0.98 / size.y).min(1.0);
+        let size = size
+            * (cell.x * 0.98 / size.x)
+                .min(cell.y * 0.98 / size.y)
+                .min(1.0);
         let g = order[k];
         let (gx, gy) = ((g % cols) as f32, (g / cols) as f32);
         let base = centre
@@ -1160,9 +1200,7 @@ pub fn quad_2d(it: &Item) -> [Vec2; 4] {
 pub fn overlap_area(a: &[Vec2; 4], b: &[Vec2; 4]) -> f32 {
     let mut poly: Vec<Vec2> = a.to_vec();
     let orient = |q: &[Vec2; 4]| {
-        let s: f32 = (0..4)
-            .map(|i| q[i].perp_dot(q[(i + 1) % 4]))
-            .sum();
+        let s: f32 = (0..4).map(|i| q[i].perp_dot(q[(i + 1) % 4])).sum();
         s.signum()
     };
     let sb = orient(b);
@@ -1188,7 +1226,11 @@ pub fn overlap_area(a: &[Vec2; 4], b: &[Vec2; 4]) -> f32 {
         }
     }
     let n = poly.len();
-    ((0..n).map(|i| poly[i].perp_dot(poly[(i + 1) % n])).sum::<f32>() * 0.5).abs()
+    ((0..n)
+        .map(|i| poly[i].perp_dot(poly[(i + 1) % n]))
+        .sum::<f32>()
+        * 0.5)
+        .abs()
 }
 
 fn intersect(s: Vec2, e: Vec2, p: Vec2, q: Vec2) -> Vec2 {
@@ -1356,7 +1398,10 @@ pub fn decor_model(plan: &Plan, atlas_size: u32) -> Model {
                 let tip = (q[0] + q[1]) * 0.5;
                 poster.s.positions.extend([q[3], tip, q[2]]);
                 poster.s.normals.extend([n; 3]);
-                poster.s.indices.extend([b as u32, b as u32 + 1, b as u32 + 2]);
+                poster
+                    .s
+                    .indices
+                    .extend([b as u32, b as u32 + 1, b as u32 + 2]);
                 let tip_uv = [(uv[0][0] + uv[1][0]) * 0.5, uv[0][1]];
                 let tri_uv = [uv[3], tip_uv, uv[2]];
                 poster.s.uv_from(b, |k| tri_uv[k]);
@@ -1368,9 +1413,7 @@ pub fn decor_model(plan: &Plan, atlas_size: u32) -> Model {
                 let up = (q[3] - q[0]).normalize_or_zero();
                 let side = (q[2] - q[3]).normalize_or_zero();
                 match fastener {
-                    Fastener::Pin => {
-                        metal.disc(top - up * 0.02 + n * 0.004, n, 0.009, 8, 0xC0392B)
-                    }
+                    Fastener::Pin => metal.disc(top - up * 0.02 + n * 0.004, n, 0.009, 8, 0xC0392B),
                     Fastener::Clip => metal.cuboid(
                         top + n * 0.004,
                         Vec3::new(0.018, 0.03, 0.004),
@@ -1394,12 +1437,7 @@ pub fn decor_model(plan: &Plan, atlas_size: u32) -> Model {
             }
             ItemKind::PinBoard => {
                 let (c, h, _) = it.obb();
-                paint.cuboid(
-                    c,
-                    Vec3::new(h.x, h.y, h.z),
-                    rot_of(it),
-                    0xB88A5A,
-                );
+                paint.cuboid(c, Vec3::new(h.x, h.y, h.z), rot_of(it), 0xB88A5A);
                 // Its frame.
                 for s in [-1.0f32, 1.0] {
                     paint.cuboid(
@@ -1497,7 +1535,12 @@ pub fn decor_model(plan: &Plan, atlas_size: u32) -> Model {
                     Quat::IDENTITY,
                     0x2C2E33,
                 );
-                metal.tube(base + Vec3::Y * 0.03, base + Vec3::Y * size * 0.45, 0.008, 0xD4AF37);
+                metal.tube(
+                    base + Vec3::Y * 0.03,
+                    base + Vec3::Y * size * 0.45,
+                    0.008,
+                    0xD4AF37,
+                );
                 metal.tube(
                     base + Vec3::Y * size * 0.45,
                     base + Vec3::Y * size,
@@ -1552,7 +1595,13 @@ pub fn decor_model(plan: &Plan, atlas_size: u32) -> Model {
                 );
             }
             ItemKind::OilSpot => {
-                paint.disc(it.centre + Vec3::Y * 0.0008, Vec3::Y, it.size.x * 0.5, 12, 0x4A4640);
+                paint.disc(
+                    it.centre + Vec3::Y * 0.0008,
+                    Vec3::Y,
+                    it.size.x * 0.5,
+                    12,
+                    0x4A4640,
+                );
             }
             ItemKind::Bin => {
                 let c = it.centre + Vec3::Y * it.height * 0.5;
@@ -1577,8 +1626,8 @@ pub fn decor_model(plan: &Plan, atlas_size: u32) -> Model {
                 paint.disc(c + Vec3::Y * 0.3, Vec3::Y, 0.16, 10, 0x4A3528);
                 for k in 0..9 {
                     let a = k as f32 / 9.0 * TAU;
-                    let tip = c
-                        + Vec3::new(a.cos() * 0.3, 0.62 + (k % 3) as f32 * 0.11, a.sin() * 0.3);
+                    let tip =
+                        c + Vec3::new(a.cos() * 0.3, 0.62 + (k % 3) as f32 * 0.11, a.sin() * 0.3);
                     let root = c + Vec3::Y * 0.3;
                     let side = Vec3::new(-a.sin(), 0.0, a.cos()) * 0.06;
                     let mid = (root + tip) * 0.5 + Vec3::Y * 0.08;
@@ -1640,13 +1689,25 @@ fn jersey_mesh(m: &mut Mesh, it: &Item, look: &JerseyLook) {
     let p = |x: f32, y: f32| c + a * x * w + Vec3::Y * y * h;
     // The body.
     m.poly(
-        &[p(-0.3, -0.5), p(0.3, -0.5), p(0.3, 0.32), p(0.12, 0.44), p(-0.12, 0.44), p(-0.3, 0.32)],
+        &[
+            p(-0.3, -0.5),
+            p(0.3, -0.5),
+            p(0.3, 0.32),
+            p(0.12, 0.44),
+            p(-0.12, 0.44),
+            p(-0.3, 0.32),
+        ],
         n,
         look.body,
     );
     // The sleeves.
     for s in [-1.0f32, 1.0] {
-        let q = [p(s * 0.3, 0.32), p(s * 0.5, 0.1), p(s * 0.38, 0.0), p(s * 0.3, 0.12)];
+        let q = [
+            p(s * 0.3, 0.32),
+            p(s * 0.5, 0.1),
+            p(s * 0.38, 0.0),
+            p(s * 0.3, 0.12),
+        ];
         let q = if s < 0.0 { [q[0], q[3], q[2], q[1]] } else { q };
         m.poly(&q.map(|v| v + n * 0.001), n, look.second);
     }
@@ -1662,7 +1723,12 @@ fn jersey_mesh(m: &mut Mesh, it: &Item, look: &JerseyLook) {
         look.trim,
     );
     // The hanger's hook.
-    m.tube(p(0.0, 0.44) + n * 0.003, p(0.0, 0.56) + n * 0.003, 0.004, 0xA2A7AC);
+    m.tube(
+        p(0.0, 0.44) + n * 0.003,
+        p(0.0, 0.56) + n * 0.003,
+        0.004,
+        0xA2A7AC,
+    );
 }
 
 /// Triangles of a model (the budget).

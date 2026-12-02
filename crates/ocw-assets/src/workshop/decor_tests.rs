@@ -89,7 +89,11 @@ fn the_plan_is_deterministic_and_differs_between_riders() {
 /// seeded start set of 3), each set three different templates.
 #[test]
 fn three_riders_start_with_different_posters() {
-    let ids = ["account-ada-rider", "account-bea-climber", "local-cy-sprinter"];
+    let ids = [
+        "account-ada-rider",
+        "account-bea-climber",
+        "local-cy-sprinter",
+    ];
     let sets: Vec<Vec<(Template, u8, u8)>> = ids
         .iter()
         .map(|id| {
@@ -183,7 +187,11 @@ fn posters_are_earned_by_rides_and_purchases() {
         year: 2026,
         km: 10.0,
     });
-    assert_eq!(pennants(&decor_plan(&l, &input2)), 2, "a new world adds its pennant");
+    assert_eq!(
+        pennants(&decor_plan(&l, &input2)),
+        2,
+        "a new world adds its pennant"
+    );
 }
 
 /// W-P6: the medal thresholds – 99.9 km no medal, 100 km one.
@@ -200,7 +208,12 @@ fn medal_thresholds() {
     e.total_climb_m = 10_000.0;
     assert_eq!(
         e.medals(),
-        vec![Medal::Km(100), Medal::Km(1000), Medal::Km(5000), Medal::Climb(10_000)]
+        vec![
+            Medal::Km(100),
+            Medal::Km(1000),
+            Medal::Km(5000),
+            Medal::Climb(10_000)
+        ]
     );
     e.total_climb_m = 9_999.0;
     e.every_world = true;
@@ -246,7 +259,11 @@ fn no_item_in_a_keep_out_volume() {
                 // Inside the room.
                 let (lo, hi) = l.bounds;
                 let g = Vec3::splat(0.01);
-                assert!(bb.0.cmpge(lo - g).all() && bb.1.cmple(hi + g).all(), "{:?} {bb:?}", it.kind);
+                assert!(
+                    bb.0.cmpge(lo - g).all() && bb.1.cmple(hi + g).all(),
+                    "{:?} {bb:?}",
+                    it.kind
+                );
             }
         }
     }
@@ -292,18 +309,29 @@ fn decoration_keeps_clear_of_the_furniture() {
                 if size.x > 6.0 || size.z > 6.0 {
                     continue;
                 }
-                boxes.push((n.name.clone(), lo + Vec3::splat(0.01), hi - Vec3::splat(0.01)));
+                boxes.push((
+                    n.name.clone(),
+                    lo + Vec3::splat(0.01),
+                    hi - Vec3::splat(0.01),
+                ));
             }
         }
         let p = decor_plan(&l, &full_input(11));
         for it in &p.items {
-            if matches!(it.kind, ItemKind::Sticker { .. } | ItemKind::RiderCard { .. }) {
+            if matches!(
+                it.kind,
+                ItemKind::Sticker { .. } | ItemKind::RiderCard { .. }
+            ) {
                 continue;
             }
             let (a, b) = it.aabb();
             for (name, lo, hi) in &boxes {
                 let hit = a.cmplt(*hi).all() && b.cmpgt(*lo).all();
-                assert!(!hit, "{bikes}: {:?} at {} in the {name}", it.kind, it.centre);
+                assert!(
+                    !hit,
+                    "{bikes}: {:?} at {} in the {name}",
+                    it.kind, it.centre
+                );
             }
         }
     }
@@ -325,7 +353,11 @@ fn the_decoration_keeps_its_budget() {
             let name = &m.materials[prim.material].name;
             if name == "decor_poster" || name == "decor_photo" {
                 assert_eq!(prim.uvs.len(), prim.positions.len(), "{name}");
-                assert!(prim.uvs.iter().all(|u| (0.0..=1.0).contains(&u[0]) && (0.0..=1.0).contains(&u[1])));
+                assert!(
+                    prim.uvs
+                        .iter()
+                        .all(|u| (0.0..=1.0).contains(&u[0]) && (0.0..=1.0).contains(&u[1]))
+                );
             } else {
                 assert_eq!(prim.colors.len(), prim.positions.len(), "{name}");
             }
@@ -344,7 +376,11 @@ fn the_plan_on_the_smallest_and_the_widest_room() {
         let p = decor_plan(&l, &input);
         let posters = p.posters();
         let all = posters_for(input.seed, &input.earned).len();
-        assert!(posters.len() >= 3 && posters.len() <= all, "{bikes}: {}", posters.len());
+        assert!(
+            posters.len() >= 3 && posters.len() <= all,
+            "{bikes}: {}",
+            posters.len()
+        );
         for it in wall_items(&p) {
             if matches!(it.kind, ItemKind::Poster { .. }) {
                 assert_eq!(it.tilt, 0.0, "posters stay straight");
@@ -365,7 +401,11 @@ fn the_plan_on_the_smallest_and_the_widest_room() {
             v.sort();
             v
         };
-        assert_eq!(ids(&q), (0..9).collect::<Vec<_>>(), "the top of the computer's");
+        assert_eq!(
+            ids(&q),
+            (0..9).collect::<Vec<_>>(),
+            "the top of the computer's"
+        );
     }
 }
 
@@ -418,7 +458,10 @@ fn the_pin_board_keeps_its_limits() {
         assert_eq!(newest.layer as usize, items.len());
         assert!(items.iter().all(|i| i.centre.z >= newest.centre.z - 1e-6));
     }
-    assert!(overlapping_walls >= 30, "some overlap: {overlapping_walls} of 40");
+    assert!(
+        overlapping_walls >= 30,
+        "some overlap: {overlapping_walls} of 40"
+    );
     let a = pin_board(1, &full_input(1).photos, c, area);
     let b = pin_board(2, &full_input(1).photos, c, area);
     assert_ne!(a, b);
@@ -491,7 +534,10 @@ fn the_atlases_fill_their_cells() {
     // Memory on a phone: two 1024² RGBA8 textures with mips.
     let mib = 2.0 * 1024.0 * 1024.0 * 4.0 * 4.0 / 3.0 / (1024.0 * 1024.0);
     assert!(mib <= 11.0, "{mib}");
-    assert!(atlas_size(true) <= 2048 && atlas_size(false) <= 2048, "no texture over 2048");
+    assert!(
+        atlas_size(true) <= 2048 && atlas_size(false) <= 2048,
+        "no texture over 2048"
+    );
 }
 
 /// Q37, the room's text: no real race or brand in any poster, the sign,

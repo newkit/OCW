@@ -137,15 +137,22 @@ mod tests {
     /// 15 of both, nothing that would hang lost.
     #[test]
     fn two_devices_merge_into_one_wall() {
-        let desktop: Vec<_> = (0..12).map(|k| p(&format!("d{k}"), 0.5 + k as f64 * 0.01, k)).collect();
-        let phone: Vec<_> = (0..6).map(|k| p(&format!("p{k}"), 0.9 - k as f64 * 0.1, 100 + k)).collect();
+        let desktop: Vec<_> = (0..12)
+            .map(|k| p(&format!("d{k}"), 0.5 + k as f64 * 0.01, k))
+            .collect();
+        let phone: Vec<_> = (0..6)
+            .map(|k| p(&format!("p{k}"), 0.9 - k as f64 * 0.1, 100 + k))
+            .collect();
         let a = merge(&desktop, &phone);
         let b = merge(&phone, &desktop);
         assert_eq!(a, b);
         assert_eq!(a.len(), MAX_PHOTOS);
         assert_eq!(a[0].id, "p0", "the best first");
         assert!(a.iter().any(|x| x.id == "d11"));
-        assert!(!a.iter().any(|x| x.id == "p5"), "0.4: weaker than every desktop photo");
+        assert!(
+            !a.iter().any(|x| x.id == "p5"),
+            "0.4: weaker than every desktop photo"
+        );
         // The same id twice: one copy.
         let c = merge(&[p("x", 0.5, 1)], &[p("x", 0.6, 1)]);
         assert_eq!(c.len(), 1);
