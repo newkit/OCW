@@ -58,6 +58,18 @@ ANDROID_UA = ("Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTM
 # The body markers in `picker::Region::ALL` order.
 REGIONS = ["Head", "Face & eyes", "Torso", "Hands", "Legs", "Feet"]
 # What each region's picker may be titled (its first slot's items).
+# A touch pointer on the canvas; a move carries itself as its coalesced
+# event (winit reads those).
+DRAG_JS = """([type, x, y]) => {
+  const c = document.getElementById('ocw-canvas');
+  const up = type === 'pointerup';
+  const init = {pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y,
+    screenX: x, screenY: y, bubbles: true, cancelable: true, composed: true,
+    pressure: up ? 0 : 0.5, buttons: up ? 0 : 1, button: up || type === 'pointerdown' ? 0 : -1,
+    width: 20, height: 20};
+  if (type === 'pointermove') init.coalescedEvents = [new PointerEvent(type, init)];
+  c.dispatchEvent(new PointerEvent(type, init));
+}"""
 PANIC = ("panicked at", "RuntimeError: unreachable", "unreachable executed", "Unreachable code")
 
 
@@ -299,22 +311,13 @@ def main():
                 # A drag across the rider turns it (the orbit): touch
                 # pointers on the canvas, each move with itself as its
                 # coalesced event (winit reads those).
-                drag = """([type, x, y]) => {
-                  const c = document.getElementById('ocw-canvas');
-                  const up = type === 'pointerup';
-                  const init = {pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y,
-                    screenX: x, screenY: y, bubbles: true, cancelable: true, composed: true,
-                    pressure: up ? 0 : 0.5, buttons: up ? 0 : 1, button: up || type === 'pointerdown' ? 0 : -1,
-                    width: 20, height: 20};
-                  if (type === 'pointermove') init.coalescedEvents = [new PointerEvent(type, init)];
-                  c.dispatchEvent(new PointerEvent(type, init));
-                }"""
+
                 x0 = x - 60
-                pg.evaluate(drag, ["pointerdown", x0, y])
+                pg.evaluate(DRAG_JS, ["pointerdown", x0, y])
                 for k in range(1, 15):
                     pg.wait_for_timeout(40)
-                    pg.evaluate(drag, ["pointermove", x0 + k * 10, y])
-                pg.evaluate(drag, ["pointerup", x0 + 140, y])
+                    pg.evaluate(DRAG_JS, ["pointermove", x0 + k * 10, y])
+                pg.evaluate(DRAG_JS, ["pointerup", x0 + 140, y])
             pg.wait_for_timeout(2500)
             worst, samples = 0.0, 0
             for _ in range(6):
@@ -338,9 +341,25 @@ def main():
                 return wait(lambda: (lambda w4: w4.get("open") and w4.get("tabs") is None and not w4.get("moving")
                                      and w4)(ws_json()), 10)
 
+            def slow_drag(x0, y0, dx):
+                pg.evaluate(DRAG_JS, ["pointerdown", x0, y0])
+                for k in range(1, 26):
+                    pg.wait_for_timeout(40)
+                    pg.evaluate(DRAG_JS, ["pointermove", x0 + k * dx / 25, y0])
+                pg.evaluate(DRAG_JS, ["pointerup", x0 + dx, y0])
+                pg.wait_for_timeout(600)
+
             def to_mirror(how):
                 w = ws_json()
                 st = next((s for s in (w.get("stations") or []) if (s.get("name") or "") == "Mirror"), None)
+                # Upright, the overview may not show the mirror: the room
+                # turned by a slow drag until it does.
+                for dx in (-150, -150, -150, 300, 300, 300, 300):
+                    if st and st.get("at"):
+                        break
+                    slow_drag(195 - dx / 2, 420, dx)
+                    w = ws_json()
+                    st = next((s for s in (w.get("stations") or []) if (s.get("name") or "") == "Mirror"), None)
                 if not check(f"{label}: {how}: the mirror is a tap target in the room", st and st.get("at"),
                              w.get("stations")):
                     return False
