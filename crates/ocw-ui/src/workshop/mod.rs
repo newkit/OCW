@@ -1937,6 +1937,11 @@ fn workshop_input(
         |r| r.riding.name.clone(),
     );
     let Some(g) = st.wallet.get(&name).cloned() else {
+        // The rider's garage is not there yet (the account's rider still
+        // on its way, the browser's `?open=mirror` after a reload): the
+        // scripted steps wait for it instead of being lost.
+        acts.truncate(64);
+        st.queued = acts;
         return;
     };
     let balance = st.wallet.balance(&name);

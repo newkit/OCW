@@ -508,7 +508,7 @@ def main():
         # (switching the ratio of a running page leaves the app's window at
         # the old one – its size a third of the page's –, which no phone
         # does). The jersey change is saved first.
-        collect(6.0)
+        wait(lambda: JERSEY.lower() in json.dumps(rider_now()).lower(), 30, 1.0)
         cdp.call("Page.reload")
         wait(lambda: deep().get("phase") == "open", a.timeout)
         collect(5.0)
