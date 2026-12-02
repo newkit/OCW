@@ -22,6 +22,8 @@
 #                                            for building, else print why not
 #                                            and exit 3 (no ssh)
 #   scripts/remote.sh MACHINE slots          print its effective build slots
+#   scripts/remote.sh MACHINE priority       print the build priority a run
+#                                            gets there and its prefix
 #
 # Deploy servers (role "deploy" in machines.toml, spec 11.6,
 # deploy/server/README.md) never build or test: `run` and `sync` are
@@ -64,8 +66,8 @@ cd "$(dirname "$0")/.."
 snap_dir=""
 trap 'if [ -n "$snap_dir" ]; then rm -rf "$snap_dir"; fi' EXIT
 
-machine=${1:?usage: remote.sh MACHINE sync|run|ssh|fetch|put|field|enabled|slots ...}; shift
-action=${1:?usage: remote.sh MACHINE sync|run|ssh|fetch|put|field|enabled|slots ...}; shift
+machine=${1:?usage: remote.sh MACHINE sync|run|ssh|fetch|put|field|enabled|slots|priority ...}; shift
+action=${1:?usage: remote.sh MACHINE sync|run|ssh|fetch|put|field|enabled|slots|priority ...}; shift
 
 # config/ is git-ignored, so another worktree uses the main checkout's copy.
 # OCW_REMOTE_CONFIG names another config directory (scripts/test-remote.sh).
@@ -168,12 +170,88 @@ fi
 # where each MSVC link of a Bevy binary takes ~5 GB).
 jobs_env=""
 machine_jobs=$(field jobs)
+# The Mac is the user's own computer (spec 11.2 *Build priority*): without
+# `jobs` its main checkout leaves 2 of its 8 cores free (-j 6).
+main_default_jobs=""
+[ "$os" = macos ] && main_default_jobs=6
 if [ "$branch" != "main" ]; then
   jobs=${OCW_REMOTE_JOBS-${machine_jobs:-4}}
 else
-  jobs=${OCW_REMOTE_JOBS-$machine_jobs}
+  jobs=${OCW_REMOTE_JOBS-${machine_jobs:-$main_default_jobs}}
 fi
 [ -n "$jobs" ] && jobs_env="CARGO_BUILD_JOBS=$jobs "
+
+# Build priority (spec 11.2 *Build priority*; user, 2026-12-02: "reduce the
+# priority of the build jobs on macos … so that the computer stays
+# usable"): everything a `run` starts – cargo, rustc, sccache, the linker,
+# test binaries, browsers – runs with a lower CPU and I/O priority, which
+# every child inherits. `priority` in machines.toml (OCW_REMOTE_PRIORITY
+# per call): normal (unchanged) | low | background; default low on macOS,
+# normal elsewhere. `nice` (0-19) overrides the nice value (low 15,
+# background 19).
+#   macOS    low: taskpolicy -c utility -d throttle nice -n 15 (QoS clamp
+#            utility: yields to interactive apps; disk I/O throttled)
+#            background: -c background (efficiency cores only: much slower)
+#   Linux    nice -n N ionice -c3 (idle I/O class, when ionice exists)
+#   Windows  priority class BelowNormal (low) / Idle (background) of the
+#            run's PowerShell, inherited by the processes it starts
+# Linux/macOS: the run's remote shell re-executes itself under the prefix
+# (`exec`), so its PID – the task marker's PID, the session's process
+# group – stays the same and killing the task still kills the build.
+priority=${OCW_REMOTE_PRIORITY:-$(field priority)}
+if [ -z "$priority" ]; then
+  if [ "$os" = macos ]; then priority=low; else priority=normal; fi
+fi
+prio_nice=$(field nice)
+prio_err=""
+case "$priority" in
+  normal | low | background) ;;
+  *) prio_err="priority '$priority' is not one of normal, low, background" ;;
+esac
+case "$prio_nice" in
+  '') if [ "$priority" = background ]; then prio_nice=19; else prio_nice=15; fi ;;
+  *[!0-9]* | ???*) prio_err="nice '$prio_nice' is not 0-19" ;;
+  *) [ "$prio_nice" -le 19 ] || prio_err="nice '$prio_nice' is not 0-19" ;;
+esac
+# A wrong setting stops `run` (exit 2) before anything is copied; ssh,
+# field, fetch and put do not care.
+prio_check() { [ -z "$prio_err" ] && return 0; echo "remote.sh: $machine: $prio_err (machines.toml / OCW_REMOTE_PRIORITY)" >&2; exit 2; }
+# The POSIX prefix (empty for normal and on Windows).
+prio_prefix() {
+  [ "$priority" = normal ] && return 0
+  case "$os" in
+    macos)
+      local clamp=utility
+      [ "$priority" = background ] && clamp=background
+      printf '/usr/sbin/taskpolicy -c %s -d throttle /usr/bin/nice -n %s' "$clamp" "$prio_nice" ;;
+    windows) ;;
+    *) printf 'nice -n %s $ocw_io' "$prio_nice" ;;
+  esac
+}
+# The PowerShell statement that lowers the run's priority class.
+prio_ps() {
+  [ "$os" = windows ] || return 0
+  case "$priority" in
+    low) printf "try { (Get-Process -Id \$PID).PriorityClass = 'BelowNormal' } catch {}; " ;;
+    background) printf "try { (Get-Process -Id \$PID).PriorityClass = 'Idle' } catch {}; " ;;
+  esac
+}
+# The remote command of a Linux/macOS run: SCRIPT itself for normal, else
+# SCRIPT run by the machine's shell (bash; zsh on the Mac) under the prefix,
+# exec'd in place. Linux takes ionice only where it is installed.
+prio_wrap() {
+  local p sh
+  p=$(prio_prefix)
+  if [ -z "$p" ]; then printf '%s' "$1"; return 0; fi
+  sh=$(field shell)
+  case "$sh" in bash | zsh | sh) ;; *) if [ "$os" = macos ]; then sh=zsh; else sh=bash; fi ;; esac
+  [ "$os" = macos ] && sh=/bin/$sh
+  if [ "$os" = macos ]; then
+    printf 'exec %s %s -c %s' "$p" "$sh" "$(shq "$1")"
+  else
+    printf 'ocw_io=; command -v ionice >/dev/null 2>&1 && ocw_io="ionice -c3"; exec %s %s -c %s' "$p" "$sh" "$(shq "$1")"
+  fi
+}
 
 # Compiler cache (spec §11.2): with sccache in ~/.local/bin on the machine
 # (`make deps-sccache`; Windows: %USERPROFILE%\.local\bin\sccache.exe,
@@ -846,7 +924,7 @@ run_windows() {
   # rustup's cargo: in CARGO_HOME when it was moved off C:
   # (scripts/windows-move-toolchain.ps1), else %USERPROFILE%\.cargo.
   run="Set-Location -LiteralPath $(psq "$repo"); New-Item -ItemType File -Force -Path '.ocw-last-run' | Out-Null; \$ocwCh = if (\$env:CARGO_HOME) { \$env:CARGO_HOME } else { Join-Path \$env:USERPROFILE '.cargo' }; \$env:Path = (Join-Path \$ocwCh 'bin') + ';' + \$env:Path;\$env:OCW_BUILD_ID='${build_id:-}'; ${jobs_ps}${sccache_ps}. ([scriptblock]::Create($(psq "$*") + [char]10 + '\$ocwOk = \$?'))"
-  ps=${marker_ps//$'\n'/ }
+  ps="$(prio_ps)${marker_ps//$'\n'/ }"
   ps=${ps//@CHECKOUT@/"$(psq "$checkout_dir")"}
   ps=${ps//@BRANCH@/"$(psq "$branch")"}
   ps=${ps//@CMD@/"$(psq "$(short_cmd "$@")")"}
@@ -920,8 +998,14 @@ case "$action" in
     fi
     echo "$machine is enabled for building" ;;
   slots) echo "$slots" ;;
+  priority)
+    # The build priority a `run` applies here, and how (see prio_wrap).
+    prio_check
+    how=$(prio_prefix)$(prio_ps)
+    echo "$priority${how:+: $how}" ;;
   run)
     refuse_disabled
+    prio_check
     log_start
     # The tree as it is now (see snapshot_tree); synced once the run has its
     # build slot (with_sync, sync_watch).
@@ -972,7 +1056,9 @@ case "$action" in
     # After the slot: the handshake (@@ocw-sync, see with_sync), then the
     # command; .ocw-last-run tells the janitor when the checkout was used.
     sync_sh="echo \"@@ocw-sync \$\$\"; read -r ocw_go; [ \"\$ocw_go\" = go ] || { echo 'remote.sh: tree sync failed' >&2; exit 1; }; "
-    logged with_sync "${SSH[@]}" "$target" "${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${shim_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && $*" || status=$?
+    # The whole remote script runs under the build priority (prio_wrap).
+    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${shim_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && $*"
+    logged with_sync "${SSH[@]}" "$target" "$(prio_wrap "$remote_sh")" || status=$?
     sync_s=$(cat "$snap_dir/sync_s" 2>/dev/null || true)
     # Builds only happen remotely: bring back a Cargo.lock that cargo
     # updated there (new dependencies), so it can be committed.

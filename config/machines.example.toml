@@ -28,6 +28,24 @@ connect_timeout_s = 10
 # OCW_REMOTE_JOBS overrides it per call. 2 on an 8 GB Windows machine (each
 # MSVC link of a Bevy binary needs ~5 GB).
 # jobs = 2
+# Build priority (spec 11.2 *Build priority*): the CPU and disk priority of
+# everything `scripts/remote.sh run` starts on the machine (cargo, rustc,
+# sccache, the linker, test binaries, browsers – all children inherit it),
+# so a machine someone works on stays usable while agents build there.
+#   "normal"      unchanged
+#   "low"         macOS: QoS clamp utility + disk I/O throttled + nice 15
+#                 (taskpolicy -c utility -d throttle nice -n 15: the build
+#                 yields to interactive apps); Linux: nice 15 + ionice -c3
+#                 (idle I/O); Windows: priority class BelowNormal
+#   "background"  very quiet: macOS QoS clamp background – only the
+#                 efficiency cores, builds much slower – + I/O throttled +
+#                 nice 19; Linux nice 19 + ionice -c3; Windows class Idle
+# Default: "low" on macOS (the Mac is the user's own computer), "normal"
+# elsewhere. OCW_REMOTE_PRIORITY overrides it per call;
+# `scripts/remote.sh MACHINE priority` prints what a run gets.
+# priority = "low"
+# The nice value of "low" / "background" (0-19; default 15 / 19).
+# nice = 15
 # sccache's cache size on the machine (SCCACHE_CACHE_SIZE, default 30G).
 # sccache_size = "30G"
 
@@ -57,7 +75,11 @@ connect_timeout_s = 10
 #                macos: "aqua" (logged-in GUI session via launchctl asuser)
 # slots          build slots (optional, see [defaults]; e.g. 4 on a 32 GB box)
 # jobs           cargo build jobs (optional; default: all cores on the main
-#                checkout, 4 on branch checkouts); e.g. 2 on an 8 GB Windows box
+#                checkout – on macOS 6, leaving 2 of the M1's 8 cores free –,
+#                4 on branch checkouts); e.g. 2 on an 8 GB Windows box
+# priority       build priority: normal | low | background (optional, see
+#                [defaults]; default low on macOS, normal elsewhere)
+# nice           nice value of low / background (optional, 0-19; 15 / 19)
 # sccache_size   size of the shared compiler cache when sccache is installed
 #                there (`make deps-sccache`; optional, default "30G")
 # notes          free text
@@ -121,6 +143,11 @@ vram_gb = 8
 cpu = "Apple M1 (8 cores)"
 ram_gb = 16
 display = "aqua"
+# Someone works on this Mac: builds yield to its apps (the default here;
+# "background" for very quiet, much slower builds; "normal" to turn it off).
+priority = "low"
+# 6 parallel cargo jobs: 2 of the 8 cores stay free (the macOS default).
+# jobs = 6
 notes = "Needs Remote Login enabled, Xcode Command Line Tools and rustup."
 
 # A deploy server (role "deploy", spec 11.6, deploy/server/README.md): a

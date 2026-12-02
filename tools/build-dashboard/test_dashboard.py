@@ -94,6 +94,32 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(d.slots_setting(-1, "macos"), 1)
         self.assertEqual(d.default_slots("freebsd"), 2)
 
+    def test_build_priority_like_remote_sh(self):
+        # Without `priority`: low on the Mac, normal elsewhere (remote.sh's defaults).
+        defaults, machines = d.parse_machines(BROKEN_TOML)
+        ms = {m["name"]: d.Machine(m, defaults, Path("/cfg")) for m in machines}
+        levels = {n: (m.os, m.priority["level"], m.priority["source"]) for n, m in ms.items()}
+        for os_name, level, source in levels.values():
+            self.assertEqual((level, source), ("low" if os_name == "macos" else "normal", "default"))
+        mac = d.priority_setting(None, None, "macos")
+        self.assertEqual((mac["nice"], mac["how"]), (15, "QoS utility, I/O throttled, nice 15"))
+        bg = d.priority_setting("background", None, "macos")
+        self.assertEqual((bg["level"], bg["source"], bg["nice"]), ("background", "machines.toml", 19))
+        self.assertIn("efficiency cores", bg["how"])
+        self.assertEqual(d.priority_setting("low", 10, "linux")["how"], "nice 10, idle I/O")
+        self.assertEqual(d.priority_setting("low", None, "windows")["how"], "priority class BelowNormal")
+        self.assertEqual(d.priority_setting("normal", None, "macos")["how"], "")
+        self.assertEqual(d.priority_setting("lowest", None, "linux")["level"], "invalid")
+        self.assertEqual(d.priority_setting("low", 20, "linux")["level"], "invalid")
+        self.assertEqual(d.priority_setting("low", True, "linux")["level"], "invalid")
+        # A machine's `priority` reaches its card through apply_settings.
+        text = BROKEN_TOML.replace('name = "Win11Builder"', 'name = "Win11Builder"\npriority = "low"')
+        defaults, machines = d.parse_machines(text)
+        ms = [d.Machine(m, defaults, Path("/cfg")) for m in machines]
+        states = d.apply_settings([{"name": m.name} for m in ms], ms, None)
+        win = [s for s in states if s["name"] == "Win11Builder"][0]
+        self.assertEqual(win["priority"]["how"], "priority class BelowNormal")
+
 
 class MaskTest(unittest.TestCase):
     def test_masks_hosts_users_addresses(self):

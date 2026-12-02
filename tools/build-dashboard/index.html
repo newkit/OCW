@@ -261,6 +261,10 @@ function machineControls(m) {
   }
   html += `<span class="src">slots: ${esc(SLOT_SRC[m.slots_source] || m.slots_source || "")}` +
     (m.slots_source === "dashboard" && m.slots_config != null && m.slots_config !== n ? ` (machines.toml: ${esc(m.slots_config)})` : "") + `</span>`;
+  // Build priority of remote.sh runs (spec 11.2 *Build priority*).
+  const pr = m.priority;
+  if (pr && pr.level) html += `<span class="src" title="Build priority of remote.sh runs here (${pr.source === "default" ? "the OS default" : "machines.toml"})">` +
+    `priority: ${esc(pr.level)}${pr.how ? ` (${esc(pr.how)})` : ""}</span>`;
   if (machineMsg[m.name]) html += `<span class="mmsg">${esc(machineMsg[m.name])}</span>`;
   html += `</div>`;
   if (m.note) html += `<div class="mnote"><span class="k">Note</span>${esc(m.note)}</div>`;

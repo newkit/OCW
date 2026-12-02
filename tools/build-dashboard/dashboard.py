@@ -55,7 +55,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -75,6 +75,45 @@ def slots_setting(value, os_name: str) -> int:
     except (TypeError, ValueError):
         return default_slots(os_name)
     return n if n >= 0 else default_slots(os_name)
+
+
+# Build priority, as in scripts/remote.sh (spec 11.2 *Build priority*): the
+# machine's `priority` (or [defaults] priority), else low on macOS (the
+# user's own computer), normal elsewhere; `nice` overrides 15 / 19.
+PRIORITIES = ("normal", "low", "background")
+OS_DEFAULT_PRIORITY = {"macos": "low"}
+# What each level means per OS, for the machine card.
+PRIORITY_HOW = {
+    ("macos", "low"): "QoS utility, I/O throttled, nice {n}",
+    ("macos", "background"): "QoS background (efficiency cores), I/O throttled, nice {n}",
+    ("windows", "low"): "priority class BelowNormal",
+    ("windows", "background"): "priority class Idle",
+    ("linux", "low"): "nice {n}, idle I/O",
+    ("linux", "background"): "nice {n}, idle I/O",
+}
+
+
+def priority_setting(value, nice, os_name: str) -> dict:
+    """{level, source, nice, how} of a machine's build priority; a value
+    remote.sh refuses is reported as level "invalid"."""
+    os_name = str(os_name).lower()
+    if value is None or value == "":
+        level, source = OS_DEFAULT_PRIORITY.get(os_name, "normal"), "default"
+    else:
+        level, source = str(value), "machines.toml"
+    if level not in PRIORITIES:
+        return {"level": "invalid", "source": source, "nice": None, "how": "remote.sh refuses runs: %r" % level}
+    n = 19 if level == "background" else 15
+    if nice not in (None, ""):
+        try:
+            n = -1 if isinstance(nice, bool) else int(nice)
+        except (TypeError, ValueError):
+            n = -1
+        if not 0 <= n <= 19:
+            return {"level": "invalid", "source": "machines.toml", "nice": None, "how": "remote.sh refuses runs: nice %r" % (nice,)}
+    plat = os_name if os_name in ("macos", "windows") else "linux"
+    how = "" if level == "normal" else PRIORITY_HOW.get((plat, level), "")
+    return {"level": level, "source": source, "nice": n, "how": how.format(n=n)}
 
 # --------------------------------------------------------------------------
 # config/machines.toml
@@ -213,6 +252,7 @@ class Machine:
         self.slots = 0 if self.deploy else slots_setting(g("slots"), self.os)
         n = g("slots")
         self.slots_configured = isinstance(n, int) and not isinstance(n, bool) and n >= 0
+        self.priority = None if self.deploy else priority_setting(g("priority"), g("nice"), self.os)
 
     def secrets(self) -> list:
         # A deploy server's domains are machine config too: masked like hosts.
@@ -1537,6 +1577,8 @@ def apply_settings(states: list, machines: list, bm, guard=None) -> list:
                   slots=e["slots"], slots_source=e["slots_source"], slots_config=e["slots_config"],
                   note=e["note"], changed_by=e["changed_by"], changed_at=e["changed_at"],
                   disabled_by=e.get("disabled_by") or "")
+        if getattr(m, "priority", None):
+            st["priority"] = m.priority
         g = battery_guard.card_info(e, guard.pending(m.name) if guard is not None else None)
         if g:
             st["battery_guard"] = g

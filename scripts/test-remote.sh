@@ -449,11 +449,11 @@ done
 # placeholders filled, braces balanced, the sync step chosen.
 (
   eval "$(awk '/^psq\(\) \{/' scripts/remote.sh)"
-  for f in short_cmd run_windows; do
+  for f in short_cmd run_windows prio_ps; do
     eval "$(awk -v f="$f" '$0 ~ "^" f "\\(\\) \\{" { p = 1 } p { print } p && /^}/ { exit }' scripts/remote.sh)"
   done
   eval "$(awk '/^read -r -d .. marker_ps/ { p = 1 } p { print } p && /^EOF/ { exit }' scripts/remote.sh)"
-  SSH=(printf '%s\n') target="" repo='B:\src\OCW-x' checkout_dir=OCW-x branch=b slots=1 jobs_env="" build_id=id
+  SSH=(printf '%s\n') target="" repo='B:\src\OCW-x' checkout_dir=OCW-x branch=b slots=1 jobs_env="" build_id=id os=windows priority=normal
   for mode in default handshake; do
     if [ $mode = handshake ]; then win_sync_ps="[Console]::Out.WriteLine('@@ocw-sync ' + \$PID); \$ocwGo = [Console]::In.ReadLine();"; else win_sync_ps="\$ocwGo = 'go';"; fi
     ps=$(run_windows cargo test)
@@ -649,6 +649,141 @@ if command -v flock >/dev/null; then
     [ "$fail" = 0 ]
   ) || fail=1
 fi
+
+# Build priority (spec 11.2 *Build priority*, v8.08): the setting per
+# machine (machines.toml `priority` / `nice`, OCW_REMOTE_PRIORITY), the
+# exact prefix per OS, `normal` leaves the command untouched, and a run
+# wrapped locally (Linux) really runs niced with idle I/O, keeps its task
+# marker under its own PID, and killing the task's process group kills
+# the niced build.
+(
+  c=$(mktemp -d)
+  trap 'rm -rf "$c"' EXIT
+  cat >"$c/machines.toml" <<'EOF'
+[defaults]
+connect_timeout_s = 2
+
+[[machine]]
+name = "macbox"
+os = "macos"
+host = "macbox.invalid"
+shell = "zsh"
+
+[[machine]]
+name = "quietmac"
+os = "macos"
+host = "quietmac.invalid"
+priority = "background"
+jobs = 4
+
+[[machine]]
+name = "normalmac"
+os = "macos"
+host = "normalmac.invalid"
+priority = "normal"
+
+[[machine]]
+name = "linbox"
+os = "linux"
+host = "linbox.invalid"
+
+[[machine]]
+name = "lowlin"
+os = "linux"
+host = "lowlin.invalid"
+priority = "low"
+nice = 10
+
+[[machine]]
+name = "winbox"
+os = "windows"
+host = "winbox.invalid"
+priority = "low"
+
+[[machine]]
+name = "badbox"
+os = "linux"
+host = "badbox.invalid"
+priority = "lowest"
+EOF
+  R() { OCW_BUILD_LOG=0 OCW_REMOTE_CONFIG=$c scripts/remote.sh "$@"; }
+  check "$(R macbox priority)" "low: /usr/sbin/taskpolicy -c utility -d throttle /usr/bin/nice -n 15" \
+    "priority: macOS default is low – QoS utility, I/O throttled, nice 15"
+  check "$(R quietmac priority)" "background: /usr/sbin/taskpolicy -c background -d throttle /usr/bin/nice -n 19" \
+    "priority: macOS background – efficiency cores, nice 19"
+  check "$(R normalmac priority)" normal "priority: normal on a Mac leaves runs unchanged"
+  check "$(R linbox priority)" normal "priority: Linux default is normal (build machines)"
+  check "$(R lowlin priority)" 'low: nice -n 10 $ocw_io' "priority: Linux low with nice 10 (ionice -c3 where installed)"
+  check "$(R winbox priority)" "low: try { (Get-Process -Id \$PID).PriorityClass = 'BelowNormal' } catch {}; " \
+    "priority: Windows low = priority class BelowNormal"
+  check "$(OCW_REMOTE_PRIORITY=background R winbox priority | grep -c "'Idle'")" 1 "priority: Windows background = Idle"
+  check "$(OCW_REMOTE_PRIORITY=normal R macbox priority)" normal "priority: OCW_REMOTE_PRIORITY wins over the default"
+  out=$(R badbox priority 2>&1) && rc=0 || rc=$?
+  check "$rc/$(printf '%s' "$out" | grep -c "priority 'lowest' is not one of normal, low, background")" 2/1 "priority: a wrong value is refused (exit 2)"
+  out=$(R badbox run 'echo should-not-run' 2>&1) && rc=0 || rc=$?
+  check "$rc/$(printf '%s' "$out" | grep -c should-not-run)" 2/0 "run: a wrong priority stops the run before anything is copied"
+  check "$(R badbox field os)" linux "field: works with a wrong priority"
+  check "$(OCW_REMOTE_PRIORITY=x R macbox priority 2>/dev/null; echo $?)" 2 "priority: a wrong OCW_REMOTE_PRIORITY is refused"
+
+  # prio_wrap / prio_ps as remote.sh uses them (functions taken from it).
+  fns=""
+  for f in field shq prio_prefix prio_ps prio_wrap psq short_cmd run_windows; do
+    fns+=$(awk -v f="$f" '$0 ~ "^" f "\\(\\) \\{" { p = 1; print; if ($0 ~ /\}[ \t]*$/) exit; next } p { print } p && /^}/ { exit }' scripts/remote.sh)$'\n'
+  done
+  eval "$fns"
+  conf=$c/machines.toml
+  script=$(cat <<'EOS'
+ocw_meta='{"a":"it'\''s"}'; echo "$ocw_meta" "a\$b" $((1 + 1))
+EOS
+)
+  machine=normalmac os=macos priority=normal prio_nice=15
+  check "$(prio_wrap "$script")" "$script" "wrap: normal = the command unchanged"
+  machine=macbox os=macos priority=low prio_nice=15
+  check "$(prio_wrap "$script")" "exec /usr/sbin/taskpolicy -c utility -d throttle /usr/bin/nice -n 15 /bin/zsh -c $(shq "$script")" \
+    "wrap: macOS low – exec'd in place (same PID) under zsh"
+  machine=lowlin os=linux priority=low prio_nice=10
+  check "$(prio_wrap "$script")" "ocw_io=; command -v ionice >/dev/null 2>&1 && ocw_io=\"ionice -c3\"; exec nice -n 10 \$ocw_io bash -c $(shq "$script")" \
+    "wrap: Linux low – nice and ionice -c3, exec'd under bash"
+  check "$(bash -c "$(prio_wrap "$script")")" '{"a":"it'"'"'s"} a$b 2' "wrap: quoting survives (the wrapped script prints the same)"
+  machine=winbox os=windows priority=low prio_nice=15
+  eval "$(awk '/^read -r -d .. marker_ps/ { p = 1 } p { print } p && /^EOF/ { exit }' scripts/remote.sh)"
+  SSH=(printf '%s\n') target="" repo='B:\src\OCW-x' checkout_dir=OCW-x branch=b slots=1 jobs_env="" build_id=id win_sync_ps="\$ocwGo = 'go';"
+  ps=$(run_windows cargo test)
+  check "$(printf '%s' "$ps" | grep -c "^try { (Get-Process -Id \$PID).PriorityClass = 'BelowNormal' } catch {}; \$ocwD = ")" 1 \
+    "windows wrapper: BelowNormal set first, so the slot wait and cargo inherit it"
+  opens=$(printf '%s' "$ps" | tr -cd '{' | wc -c); closes=$(printf '%s' "$ps" | tr -cd '}' | wc -c)
+  check "$opens" "$closes" "windows wrapper with priority: braces balanced"
+  priority=normal
+  check "$(run_windows cargo test | grep -c PriorityClass)" 0 "windows wrapper: normal sets no priority class"
+
+  # A run wrapped locally (Linux; the remote shell's prelude with a scratch
+  # marker directory): the build (sleep) runs at nice 10 with idle I/O, the
+  # marker carries the exec'd shell's PID, a kill of the task's process
+  # group ends the niced child and removes the marker.
+  if [ "$(uname)" = Linux ] && command -v setsid >/dev/null; then
+    machine=lowlin os=linux priority=low prio_nice=10
+    d=$c/tasks; mkdir -p "$d"
+    msh=$(awk '/^read -r -d .. marker_sh/ { p = 1; next } p && /^EOF/ { exit } p' scripts/remote.sh | tr '\n' ' ')
+    msh=${msh//\/tmp\/ocw-tasks/$d}
+    run_sh="ocw_meta='\"slots\":1'; $msh ocw_mark running 1; sleep 60 & echo \$! >$c/child; wait \$!"
+    setsid bash -c "$(prio_wrap "$run_sh")" </dev/null >/dev/null 2>&1 &
+    lead=$!
+    for _ in $(seq 50); do [ -s "$c/child" ] && [ -n "$(find "$d" -name '*.json')" ] && break; sleep 0.1; done
+    child=$(cat "$c/child" 2>/dev/null || echo 0)
+    mk=$(find "$d" -name '*.json' | head -1)
+    check "$(basename "${mk:-none}" | cut -d- -f1)" "$lead" "run: the task marker keeps the PID of the shell ssh started (exec in place)"
+    check "$(ps -o ni= -p "$lead" | tr -d ' ')/$(ps -o ni= -p "$child" | tr -d ' ')" 10/10 "run: the shell and its children run at nice 10"
+    if command -v ionice >/dev/null; then
+      check "$(ionice -p "$child" 2>/dev/null)" idle "run: the children's I/O class is idle"
+    fi
+    check "$(ps -o pgid= -p "$child" | tr -d ' ')" "$lead" "run: the niced child is in the task's process group"
+    kill -TERM -- "-$lead" 2>/dev/null || true
+    for _ in $(seq 50); do kill -0 "$lead" 2>/dev/null || break; sleep 0.1; done
+    check "$(kill -0 "$child" 2>/dev/null && echo alive || echo gone)/$(find "$d" -name '*.json' | wc -l | tr -d ' ')" gone/0 \
+      "cancel: killing the task's process group kills the niced build, the marker is removed"
+  fi
+  [ "$fail" = 0 ]
+) || fail=1
 
 python3 scripts/test_build_profile.py >/dev/null 2>&1 && echo "ok   build_profile.py unit tests" ||
   { echo "FAIL build_profile.py unit tests (python3 scripts/test_build_profile.py)"; fail=1; }
