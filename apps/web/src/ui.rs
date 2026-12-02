@@ -679,6 +679,7 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
         "arrival": v.arrival.as_ref().map(|(n, _)| n.clone()),
         "eye_dist": v.eye.distance(v.target),
         "moving": v.moving,
+        "last_tap": ocw_ui::workshop::last_tap().map(|(a, s)| [a.x, a.y, s.x, s.y]),
         "eye": [v.eye.x, v.eye.y, v.eye.z],
         "target": [v.target.x, v.target.y, v.target.z],
         "picker": v.picker.as_ref().map(|p| serde_json::json!({

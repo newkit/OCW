@@ -1969,6 +1969,12 @@ fn workshop_input(
         look: rider_look,
         rider_spots: &spots,
     };
+    if let Some(at) = acts.iter().find_map(|a| match a {
+        Act::Activate(at) => Some(*at),
+        _ => None,
+    }) {
+        LAST_TAP.with(|t| t.set(Some((at, size))));
+    }
     let mut out = scene.update(&acts, &ctx);
     out.extend(scene.tick(dt));
     for o in out {
@@ -1986,6 +1992,17 @@ fn workshop_input(
             }
         }
     }
+}
+
+thread_local! {
+    /// The last click or tap the scene got and the window's size then
+    /// (logical px; the browser tests read it through the view).
+    static LAST_TAP: std::cell::Cell<Option<(Vec2, Vec2)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The last click or tap the scene got, with the window's size (tests).
+pub fn last_tap() -> Option<(Vec2, Vec2)> {
+    LAST_TAP.with(|t| t.get())
 }
 
 /// The scene → [`WorkshopView`].

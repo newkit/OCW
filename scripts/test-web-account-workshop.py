@@ -686,7 +686,7 @@ def main():
         tap(40, 330)
         check("a tap beside everything goes back one step (the part's list closes)", not ws().get("picker"),
               {"title": (ws().get("picker") or {}).get("title"), "moving before": before_tap.get("moving"),
-               "hint": before_tap.get("hint"), "own_back": before_tap.get("own_back"), "touch": before_tap.get("touch"), "element": hit_el,
+               "hint": before_tap.get("hint"), "own_back": before_tap.get("own_back"), "touch": before_tap.get("touch"), "element": hit_el, "last_tap": ws().get("last_tap"),
                "said": [ln for ln in lines[-12:] if "workshop" in ln.lower()]})
         # The bench's catalogue: a list of several rows.
         cdp.eval("window.ocw.console('workshop bench')")
