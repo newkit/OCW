@@ -504,7 +504,16 @@ def main():
 
         metrics(PHONE)
         cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
-        collect(4.0)
+        # A phone starts the page at its pixel ratio: load it again at 3×
+        # (switching the ratio of a running page leaves the app's window at
+        # the old one – its size a third of the page's –, which no phone
+        # does). The jersey change is saved first.
+        collect(6.0)
+        cdp.call("Page.reload")
+        wait(lambda: deep().get("phase") == "open", a.timeout)
+        collect(5.0)
+        size = cdp.eval("[innerWidth, innerHeight, devicePixelRatio]")
+        lines.append(f"phone page: {size}")
         no_hud("dressing room, phone upright")
         torso = wait(lambda: spot("Torso"), 10)
         if torso:
