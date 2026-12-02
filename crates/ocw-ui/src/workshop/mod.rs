@@ -1948,9 +1948,10 @@ fn workshop_input(
     mut touches: MessageReader<TouchInput>,
     pads: Query<&Gamepad>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    (context, feel): (
+    (context, feel, down): (
         Res<InputContext>,
         Option<Res<ocw_render::camera::CameraFeel>>,
+        Option<Res<bevy::input::touch::Touches>>,
     ),
     mut pointer: ResMut<WorkshopPointer>,
     models: Res<BikeModels>,
@@ -2010,6 +2011,11 @@ fn workshop_input(
                 },
             };
             acts.extend(st.gestures.event(e));
+        }
+        // The fingers the window still has down (a lift the scene missed
+        // leaves no phantom finger).
+        if let Some(d) = &down {
+            st.gestures.forget_lifted(|id| d.get_pressed(id).is_some());
         }
         acts.extend(st.gestures.tick(now));
         // The mouse, unless a touch just happened (Windows' emulated mouse).

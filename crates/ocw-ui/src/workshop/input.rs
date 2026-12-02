@@ -414,6 +414,9 @@ impl Gestures {
         let mut out = Vec::new();
         match e {
             Touch::Down { id, at, t } => {
+                // A finger whose lift was never seen (its id comes down
+                // again): it is not still on the glass.
+                self.fingers.retain(|f| f.0 != id);
                 if self.fingers.is_empty() {
                     self.dragging = false;
                     self.long_pressed = false;
@@ -504,6 +507,18 @@ impl Gestures {
             }
         }
         out
+    }
+
+    /// Forgets the fingers the window no longer has down (`down(id)`:
+    /// Bevy's `Touches`): a lift the scene did not see – while another
+    /// input context had the touches, or a dropped event – must not leave
+    /// a phantom finger that turns every later tap into a second finger
+    /// (no tap, no pinch; the browser test at the stand, 2026-12-02).
+    pub fn forget_lifted(&mut self, down: impl Fn(u64) -> bool) {
+        self.fingers.retain(|f| down(f.0));
+        if self.fingers.len() < 2 {
+            self.pinch_dist = None;
+        }
     }
 
     /// Called every frame: a finger held still for [`LONG_PRESS_S`] is a
@@ -894,6 +909,38 @@ mod tests {
             at: Vec2::new(x, 300.0),
             t,
         }
+    }
+
+    /// Regression (the browser test at the stand, 2026-12-02): a finger
+    /// whose lift the scene missed made every later tap a second finger –
+    /// no tap, no pinch. The window's own touches clear it, and the same id
+    /// coming down again replaces it.
+    #[test]
+    fn a_missed_lift_leaves_no_phantom_finger() {
+        let mut g = Gestures::default();
+        g.event(down(0, 100.0, 0.0));
+        // Its lift never arrives; the window has no finger down any more.
+        g.forget_lifted(|_| false);
+        assert_eq!(g.fingers(), 0);
+        g.event(down(0, 200.0, 1.0));
+        assert_eq!(
+            g.event(up(0, 200.0, 1.1)),
+            vec![Act::Activate(Vec2::new(200.0, 300.0))]
+        );
+        // The same id down again without its lift: still one finger, a tap.
+        g.event(down(0, 100.0, 2.0));
+        g.event(down(0, 150.0, 3.0));
+        assert_eq!(g.fingers(), 1);
+        assert_eq!(
+            g.event(up(0, 150.0, 3.1)),
+            vec![Act::Activate(Vec2::new(150.0, 300.0))]
+        );
+        // A real pinch is kept while both fingers are down.
+        g.event(down(1, 100.0, 4.0));
+        g.event(down(2, 200.0, 4.0));
+        g.forget_lifted(|id| id == 1 || id == 2);
+        assert_eq!(g.fingers(), 2);
+        assert!(matches!(g.event(mv(2, 260.0, 4.1)).as_slice(), [Act::Zoom(_)]));
     }
 
     #[test]
