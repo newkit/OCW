@@ -47,6 +47,7 @@ pub mod media;
 pub mod menu;
 pub mod mesh_kind;
 pub mod navi_map;
+pub mod net_overlay;
 pub mod night_sky;
 pub mod obstacles;
 pub mod ortho;

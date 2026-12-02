@@ -412,6 +412,16 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("fps {}"),
     },
+    // A debug aid for multiplayer (spec 6.2.1 N12): no menu row, the
+    // config file and the console (`net.overlay on|off`).
+    SettingDef {
+        key: "display.net_overlay",
+        kind: Kind::Bool,
+        default: "off",
+        description: "Debug: show the network overlay under the FPS counter (top right) - round trip, jitter, snapshot loss and age, the others' playback delay, guessing, jumps and stops, the own rider's corrections and snaps, the inputs the server applied and missed (spec 6.2.1 N12; console net.overlay on|off)",
+        scope: Scope::Live,
+        apply: Apply::Command("net.overlay {}"),
+    },
     SettingDef {
         key: "display.camera",
         kind: Kind::Choice(&["chase", "side", "top"]),

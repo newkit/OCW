@@ -182,6 +182,10 @@ fn every_setting_survives_a_restart_and_reaches_its_consumer() {
         on("display.fps")
     );
     assert_eq!(
+        w.resource::<ocw_render::net_overlay::NetOverlay>().show,
+        on("display.net_overlay")
+    );
+    assert_eq!(
         w.resource::<ocw_render::hud::ShowGps>().0,
         on("display.gps")
     );

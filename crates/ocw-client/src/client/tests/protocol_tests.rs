@@ -50,6 +50,7 @@ fn as_old_server_sends(bytes: &[u8]) -> Vec<u8> {
         S::Snapshot(s) => {
             for u in &mut s.riders {
                 u.input_client_tick = 0;
+                u.inputs_missed = 0;
             }
         }
         _ => {}

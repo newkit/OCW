@@ -108,6 +108,15 @@ async function connect(m) {
   let max = null;
   if (m.datagrams && t.datagrams) {
     const d = t.datagrams;
+    // Spec 6.2.1 T7: the browser drops old incoming datagrams instead of
+    // queueing them (a snapshot half a second old is of no use); a
+    // browser without these properties ignores them.
+    try {
+      if (m.maxAge) d.incomingMaxAge = m.maxAge;
+      if (m.highWater) d.incomingHighWaterMark = m.highWater;
+    } catch (e) {
+      // read-only or missing: the browser's defaults
+    }
     max = d.maxDatagramSize > 0 ? d.maxDatagramSize : null;
     if (max) {
       let w;

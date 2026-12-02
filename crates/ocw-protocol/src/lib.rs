@@ -400,6 +400,8 @@ pub fn quantize(s: &ocw_sim::RiderSnapshot) -> v1::RiderUpdate {
         restarts: 0,
         // The server adds the input ack (spec 6.2.1 O2).
         input_client_tick: 0,
+        // The server adds the inputs it missed (spec 6.2.1 N12).
+        inputs_missed: 0,
     }
 }
 

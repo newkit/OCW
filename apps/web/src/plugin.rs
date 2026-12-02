@@ -125,24 +125,36 @@ impl Plugin for WebSessionPlugin {
             app.add_plugins(ocw_ui::start_cover::StartCoverPlugin);
         }
         app.add_systems(PreUpdate, cover_ride.before(frame));
-        app.add_systems(PreUpdate, (arm_rejoin, frame).chain().run_if(riding))
-            .add_systems(Last, (flush, publish_stats).run_if(riding))
-            .add_systems(FixedUpdate, predict.run_if(resource_exists::<Session>))
-            .add_systems(
-                Update,
-                // Unicorn mode (spec §14 Phase 13B): the riding keys do
-                // nothing in flight, as on the desktop.
-                (
-                    keys.run_if(ride_input).run_if(ocw_ui::god::not_flying),
-                    send_steer,
-                    update_view,
-                )
-                    .chain()
-                    .in_set(ViewUpdated)
-                    .run_if(riding),
+        // The network overlay's numbers and the catch-up after a long
+        // frame (spec 6.2.1 N12; shared with the desktop).
+        if !app.is_plugin_added::<ocw_ui::net::NetPlugin>() {
+            app.add_plugins(ocw_ui::net::NetPlugin);
+        }
+        app.add_systems(PreUpdate, clock_catch_up.before(ocw_ui::net::CatchUpSet));
+        app.add_systems(
+            PreUpdate,
+            (arm_rejoin, frame)
+                .chain()
+                .after(ocw_ui::net::CatchUpSet)
+                .run_if(riding),
+        )
+        .add_systems(Last, (flush, publish_stats).run_if(riding))
+        .add_systems(FixedUpdate, predict.run_if(resource_exists::<Session>))
+        .add_systems(
+            Update,
+            // Unicorn mode (spec §14 Phase 13B): the riding keys do
+            // nothing in flight, as on the desktop.
+            (
+                keys.run_if(ride_input).run_if(ocw_ui::god::not_flying),
+                send_steer,
+                update_view,
             )
-            .add_systems(Update, crate::console_from_page)
-            .add_systems(Update, devices.after(update_view).run_if(riding));
+                .chain()
+                .in_set(ViewUpdated)
+                .run_if(riding),
+        )
+        .add_systems(Update, crate::console_from_page)
+        .add_systems(Update, devices.after(update_view).run_if(riding));
         #[cfg(target_arch = "wasm32")]
         app.add_systems(Startup, crate::browser_devices::start);
         register_commands(app);
@@ -320,6 +332,16 @@ fn publish_stats(time: Res<Time>, session: Res<Session>, mut next: Local<f64>) {
     }
     *next = now + 0.5;
     *NET_STATS.lock().expect("not poisoned") = session.0.stats_json();
+}
+
+/// A long frame's dropped time is caught up by the prediction on a remote
+/// server (its own clock), never on the local one, which the same frames
+/// step (spec 6.2.1 N12: the snap at the page's start).
+fn clock_catch_up(session: Option<Res<Session>>, mut catch_up: ResMut<ocw_ui::net::ClockCatchUp>) {
+    let remote = session.is_some_and(|s| s.0.is_remote());
+    if catch_up.0 != remote {
+        catch_up.0 = remote;
+    }
 }
 
 /// Client-side prediction of the own rider at the server's tick rate.
