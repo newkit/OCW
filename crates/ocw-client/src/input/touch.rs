@@ -379,6 +379,9 @@ pub struct TouchFrame {
     pub camera_drag: (f32, f32),
     /// … and pinch, as wheel steps (positive: spread = closer).
     pub camera_zoom: f64,
+    /// Where the two fingers came down (their midpoint, logical px): a
+    /// pinch over the navigation map zooms the map, not the camera.
+    pub pinch_at: Option<Pos>,
     /// A two-finger double tap: the camera's reset (spec 3.2.6 Q4).
     pub camera_reset: bool,
     /// The junction exit tapped (leftmost = 0).
@@ -533,10 +536,16 @@ impl TouchSteer {
         let pair: Vec<u64> = self
             .fingers
             .iter()
-            .filter(|(_, f)| matches!(f.role, Role::Steer | Role::Camera))
+            // A finger that came down on a HUD box (the profile, the
+            // top panel …) may still pinch: the camera starts only once
+            // the two move together.
+            .filter(|(_, f)| matches!(f.role, Role::Steer | Role::Camera | Role::Target))
             .map(|(id, _)| *id)
             .collect();
-        if let [a, b] = pair[..] {
+        // Three fingers or more are no camera gesture (no pinch, no drag).
+        if let [a, b] = pair[..]
+            && self.fingers.len() == 2
+        {
             let (fa, fb) = (self.fingers[&a], self.fingers[&b]);
             let camera = fa.role == Role::Camera
                 || fb.role == Role::Camera
@@ -548,6 +557,7 @@ impl TouchSteer {
                         f.role = Role::Camera;
                     }
                 }
+                out.pinch_at = Some(fa.start.mid(fb.start));
                 let (now_mid, prev_mid) = (fa.pos.mid(fb.pos), fa.prev.mid(fb.prev));
                 out.camera_drag = (now_mid.x - prev_mid.x, now_mid.y - prev_mid.y);
                 let (d, d_prev) = (fa.pos.distance(fb.pos), fa.prev.distance(fb.prev));
@@ -1194,6 +1204,71 @@ mod tests {
         run.frame(&mut r, dt, &[TouchEvent::Start { id: 9, pos: a }]);
         run.frame(&mut r, dt, &[TouchEvent::End { id: 9, pos: a }]);
         assert!(r.line < before, "a tap on the left steers left");
+    }
+
+    /// Pinch (the user, 2026-12-01: "touch gestures: implement pinch and
+    /// zoom"): the scale ratio as wheel steps, where it began, no jump when
+    /// a finger lifts, and three fingers are no pinch.
+    #[test]
+    fn a_pinch_zooms_by_its_ratio_and_three_fingers_do_nothing() {
+        let dt = 1.0 / 60.0;
+        let mut r = line_rider();
+        let mut run = Run::new();
+        let mv = |id, x: f32| TouchEvent::Move {
+            id,
+            pos: Pos::new(x, 400.0),
+        };
+        run.frame(
+            &mut r,
+            dt,
+            &[
+                TouchEvent::Start {
+                    id: 1,
+                    pos: Pos::new(400.0, 400.0),
+                },
+                TouchEvent::Start {
+                    id: 2,
+                    pos: Pos::new(500.0, 400.0),
+                },
+            ],
+        );
+        // Together 100 → 50 px: farther, ln(0.5) / 0.12 steps, centred.
+        let f = run.frame(&mut r, dt, &[mv(1, 425.0), mv(2, 475.0)]);
+        assert!((f.camera_zoom - 0.5f64.ln() / 0.12).abs() < 1e-4, "{f:?}");
+        assert_eq!(f.pinch_at, Some(Pos::new(450.0, 400.0)));
+        assert_eq!(f.camera_drag, (0.0, 0.0), "a centred pinch does not orbit");
+        // One finger lifts and the other moves on: no zoom, no drag jump.
+        let f = run.frame(
+            &mut r,
+            dt,
+            &[TouchEvent::End {
+                id: 1,
+                pos: Pos::new(425.0, 400.0),
+            }],
+        );
+        assert_eq!((f.camera_zoom, f.camera_drag), (0.0, (0.0, 0.0)));
+        let f = run.frame(&mut r, dt, &[mv(2, 600.0)]);
+        assert_eq!((f.camera_zoom, f.camera_drag), (0.0, (0.0, 0.0)), "{f:?}");
+        assert!(!f.right_held, "the camera finger never steers");
+        run.frame(
+            &mut r,
+            dt,
+            &[TouchEvent::End {
+                id: 2,
+                pos: Pos::new(600.0, 400.0),
+            }],
+        );
+        // Three fingers: no pinch, no orbit.
+        let starts: Vec<_> = (10..13)
+            .map(|id| TouchEvent::Start {
+                id,
+                pos: Pos::new(300.0 + 100.0 * (id - 10) as f32, 400.0),
+            })
+            .collect();
+        run.frame(&mut r, dt, &starts);
+        let f = run.frame(&mut r, dt, &[mv(10, 250.0), mv(12, 550.0)]);
+        assert_eq!(f.camera_zoom, 0.0, "{f:?}");
+        assert_eq!(f.pinch_at, None);
     }
 
     #[test]

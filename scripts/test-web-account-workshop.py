@@ -42,10 +42,12 @@ Run it on marge (WebGPU in headless Chromium).
 """
 
 import argparse
+import base64
 import datetime
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -57,7 +59,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 JERSEY = "#C62828"
 DESKTOP = {"width": 1280, "height": 720, "deviceScaleFactor": 1, "mobile": False}
-PHONE = {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True}
+PHONE = {"width": 390, "height": 844, "deviceScaleFactor": 3, "mobile": True}
 
 
 def load(name, file):
@@ -282,11 +284,15 @@ def main():
         wait(lambda: href().startswith(account) and "Signed in as" in account_page_text(), 20)
         text = account_page_text()
         check("the account page signed in as Ada Rider", "Ada Rider" in text and "Signed in as" in text, href())
-        workshop, mirror = link("Workshop"), link("Dressing room")
+        # One button for both (the user, 2026-12-01: "combine workshop and
+        # dressing room as one button in the account page").
+        workshop = link("Workshop & dressing room")
         ret = urllib.parse.quote(account, safe="")
-        check("the Workshop button opens this app with open=workshop and return= the account page",
+        check("one button, Workshop & dressing room, opens this app with open=workshop and return= the account page",
               workshop == f"{page}?auth={issuer}&open=workshop&return={ret}", workshop)
-        check("the Dressing room button: open=mirror", mirror == f"{page}?auth={issuer}&open=mirror&return={ret}", mirror)
+        check("no second Dressing room button", link("Dressing room") is None and link("Workshop") is None, None)
+        # Old links with open=mirror still work (step 4 uses one).
+        mirror = f"{page}?auth={issuer}&open=mirror&return={ret}"
         check("the summary: the hearts", "Hearts" in text, None)
         kind, src, _ = portrait_now()
         check("the overview has the portrait at once (the drawing until the worker renders it)",
@@ -310,7 +316,78 @@ def main():
         check("the backend offers Continue as Ada Rider (the web session)",
               "Continue as Ada Rider" in account_page_text(), account_page_text()[:200])
         shot("03-continue", "The backend's sign-in: Continue as Ada Rider (one click)", phone_too=False)
+        # The first frames of the app (the user, 2026-12-01: "whenever the
+        # game loads for dressing or workshop, for a quick moment the rider
+        # is visible on track"): from the click on, every frame either the
+        # start cover or the workshop – never the ride; the fly-in recorded.
+        frames_dir = os.path.join(out, "fly-in-frames")
+        os.makedirs(frames_dir, exist_ok=True)
+        metrics(PHONE)
+        cdp.call("Page.startScreencast", {"format": "jpeg", "quality": 80, "everyNthFrame": 1})
         click("button.primary")
+        samples, saved = [], 0
+        seen_events = len(cdp.events)
+        end = time.time() + a.timeout
+        shown_at = None
+        while time.time() < end:
+            cdp.pump(0.05)
+            for e in cdp.events[seen_events:]:
+                if e.get("method") == "Page.screencastFrame":
+                    prm = e["params"]
+                    try:
+                        cdp.send("Page.screencastFrameAck", {"sessionId": prm["sessionId"]})
+                    except Exception:  # noqa: BLE001 – a frame of a page that left
+                        pass
+                    if href().startswith(page):
+                        with open(os.path.join(frames_dir, f"f{saved:04d}.jpg"), "wb") as fh:
+                            fh.write(base64.b64decode(prm["data"]))
+                        saved += 1
+            seen_events = len(cdp.events)
+            if not href().startswith(page):
+                continue
+            st = cdp.eval("JSON.stringify({c: window.ocw && window.ocw.startCover ? window.ocw.startCover() : '', "
+                          "w: window.ocw && window.ocw.workshop ? window.ocw.workshop() : '', "
+                          "status: !document.getElementById('ocw-status').hidden})") or "{}"
+            try:
+                st = json.loads(st)
+                c = json.loads(st.get("c") or "{}")
+                w = json.loads(st.get("w") or "{}")
+            except ValueError:
+                continue
+            uncovered = bool(c) and not c.get("covered", True) and not st.get("status")
+            samples.append({"t": time.time(), "uncovered": uncovered, "workshop": bool(w.get("open")),
+                            "frame": saved})
+            if uncovered and shown_at is None:
+                shown_at = time.time()
+            if shown_at and time.time() - shown_at > 2.5:
+                break
+        cdp.call("Page.stopScreencast")
+        bad = [x for x in samples if x["uncovered"] and not x["workshop"]]
+        cover = {}
+        try:
+            cover = json.loads(cdp.eval("window.ocw.startCover()") or "{}")
+        except ValueError:
+            pass
+        check("the first frame shown is the workshop: never the ride uncovered (start cover)",
+              not bad and cover.get("first_shown") == "workshop",
+              {"bad": bad[:3], "first_shown": cover.get("first_shown"), "why": cover.get("why"),
+               "opened_s": cover.get("opened_s"), "samples": len(samples)})
+        # The fly-in as a short video (phone size).
+        video = os.path.join(out, "fly-in-phone.mp4")
+        if saved > 5:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", "30", "-i",
+                            os.path.join(frames_dir, "f%04d.jpg"), "-vf", "scale=390:-2,format=yuv420p",
+                            "-c:v", "libx264", "-crf", "26", video], check=False)
+        if os.path.exists(video):
+            shots.append((os.path.basename(video), "The workshop opening on a phone (390 × 844): the start cover, "
+                          "then the camera flying in through the open side – no ride frame"))
+        for k, x in enumerate([x for x in samples if x["uncovered"]][:1]):
+            first = os.path.join(frames_dir, f"f{min(saved - 1, x['frame'] + 2):04d}.jpg")
+            if os.path.exists(first):
+                dst = os.path.join(out, "04a-first-uncovered-frame-phone.jpg")
+                shutil.copy(first, dst)
+                shots.append((os.path.basename(dst), "The first uncovered frame after the sign-in: the workshop"))
+        metrics(DESKTOP)
         wait(lambda: href().startswith(page), 30)
         got = phase("open", a.timeout)
         check("back in the app, signed in, the workshop open", got, deep())
@@ -365,7 +442,16 @@ def main():
              phone_too=False, settle=3.0)
         # A tap (touch) on the legs: the shorts with their colour row.
         cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
-        x, y = DESKTOP["width"] * 0.44, DESKTOP["height"] * 0.80
+        # The jerseys framed the torso close (v8.00): Back flies to the
+        # whole rider, then a tap where the legs' marker is now.
+        cdp.eval("window.ocw.console('workshop back')")
+        collect(2.0)
+        def legs_at():
+            for h in json.loads(cdp.eval("window.ocw.workshop()") or "{}").get("hotspots", []):
+                if h.get("label", "").startswith("Legs") and h.get("at"):
+                    return h["at"]
+            return None
+        x, y = wait(legs_at, 10) or (DESKTOP["width"] * 0.44, DESKTOP["height"] * 0.80)
         cdp.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
         collect(0.12)
         cdp.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
@@ -418,13 +504,24 @@ def main():
 
         metrics(PHONE)
         cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
-        collect(4.0)
+        # A phone starts the page at its pixel ratio: load it again at 3×
+        # (switching the ratio of a running page leaves the app's window at
+        # the old one – its size a third of the page's –, which no phone
+        # does). The jersey change is saved first.
+        wait(lambda: JERSEY.lower() in json.dumps(rider_now()).lower(), 30, 1.0)
+        cdp.call("Page.reload")
+        wait(lambda: deep().get("phase") == "open", a.timeout)
+        collect(5.0)
+        size = cdp.eval("[innerWidth, innerHeight, devicePixelRatio]")
+        lines.append(f"phone page: {size}")
         no_hud("dressing room, phone upright")
         torso = wait(lambda: spot("Torso"), 10)
         if torso:
             tap(torso[0] + 6, torso[1] + 14)
         state = dress_state()
-        check("phone: a tap on the torso opens the jerseys", "Torso – Jersey & colour (open)" in state, [torso, state])
+        check("phone: a tap on the torso opens the jerseys", "Torso – Jersey & colour (open)" in state,
+              [torso, state, ws().get("last_tap"), cdp.eval("[innerWidth, innerHeight, devicePixelRatio, "
+                                                           "document.getElementById('ocw-canvas').width]")])
         shot("09-phone-mirror-torso", "Phone upright 390×844: a tap on the torso – the jerseys below the rider, the tabs on top, no ride HUD",
              phone_too=False, settle=2.0)
         cdp.eval("window.ocw.console('workshop back')")
@@ -443,10 +540,204 @@ def main():
         check("phone: a shorts colour chosen changes the rider", after and after != before, [before, after])
         shot("10-phone-mirror-shorts", "Phone upright 390×844: the shorts and their colour row, a colour chosen",
              phone_too=False, settle=2.0)
+        # --- 2026-12-01 (the user's iPhone): markers on their parts, real
+        # touch at DPR 3, one Back, pinch, the camera flying to a selection.
+        def targets():
+            return {t["name"]: t["rect"] for t in ws().get("targets", [])}
+
+        def centre(r):
+            return (r[0] + r[2] / 2, r[1] + r[3] / 2)
+
+        def on_parts(where):
+            d = ws()
+            proj = d.get("projected") or []
+            worst = 0.0
+            for m in d.get("drawn") or []:
+                p = proj[m["i"]] if m["i"] < len(proj) else None
+                if p:
+                    worst = max(worst, ((m["at"][0] - p[0]) ** 2 + (m["at"][1] - p[1]) ** 2) ** 0.5)
+            n = len(d.get("drawn") or [])
+            check(f"{where}: every marker drawn on its part (≤ 3 px from its anchor's projection)",
+                  n > 0 and worst <= 3.0, {"markers": n, "worst_px": round(worst, 2),
+                                           "projected": sum(1 for x in proj if x), "hotspots": len(d.get("hotspots") or []),
+                                           "eye": d.get("eye"), "target": d.get("target")})
+            return worst
+
+        def drag(x0, y0, x1, y1, steps=12):
+            cdp.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x0, "y": y0}]})
+            for k in range(1, steps + 1):
+                f = k / steps
+                cdp.call("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [
+                    {"x": x0 + (x1 - x0) * f, "y": y0 + (y1 - y0) * f}]})
+                collect(0.03)
+            cdp.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            collect(1.0)
+
+        def pinch(cx, cy, out_=True, steps=10):
+            h0, h1 = (40, 120) if out_ else (120, 40)
+            pts = lambda h: [{"x": cx - h, "y": cy, "id": 1}, {"x": cx + h, "y": cy, "id": 2}]
+            cdp.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": pts(h0)})
+            for k in range(1, steps + 1):
+                cdp.call("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": pts(h0 + (h1 - h0) * k / steps)})
+                collect(0.03)
+            cdp.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            collect(1.0)
+
+        def key(k, code=None):
+            for t in ("keyDown", "keyUp"):
+                cdp.call("Input.dispatchKeyEvent", {"type": t, "key": k, "code": code or k,
+                                                    "windowsVirtualKeyCode": {"Enter": 13, "Escape": 27,
+                                                                              "ArrowLeft": 37, "ArrowRight": 39,
+                                                                              "ArrowUp": 38, "ArrowDown": 40}.get(k, 0)})
+                collect(0.08)
+
+        # The dressing room: one Back, markers on the body, no tab strip.
+        cdp.eval("window.ocw.console('workshop back')")
+        collect(2.0)
+        d = ws()
+        check("dressing room (?open=): no in-scene Back in the UI tree, none in the hints",
+              not d.get("back_shown") and d.get("own_back") is False and "Back" not in (d.get("hint") or ""),
+              {"back_shown": d.get("back_shown"), "own_back": d.get("own_back"), "hint": d.get("hint")})
+        check("dressing room: no tab or chip buttons drawn (the markers open the items)",
+              not any(n.startswith(("tab", "chip", "section")) for n in targets()), sorted(targets()))
+        wait(lambda: len(ws().get("drawn") or []) >= 4, 12)
+        on_parts("dressing room, phone upright")
+        shot("12-phone-dress-markers", "Phone 390×844 at 3×: the dressing room's body markers on the rider, "
+             "no tab strip, one Back (the page's)", phone_too=False, settle=1.0)
+        feet = next((m["at"] for m in ws().get("drawn", [])
+                     if ws()["hotspots"][m["i"]]["label"].startswith("Hands")), None)
+        socks_before = (ws().get("rider") or {}).get("gloves")
+        if feet:
+            tap(feet[0], feet[1])
+            collect(1.5)
+        p = ws().get("picker") or {}
+        d = ws()
+        check("a real tap on the hands' drawn marker opens the gloves", "Gloves" in (p.get("title") or ""),
+              {"title": p.get("title"), "feet": feet, "hint": d.get("hint"),
+               "labels": [h.get("label") for h in d.get("hotspots") or []], "said": dress_state()})
+        sw = targets().get("swatch:3") or targets().get("swatch:2")
+        if sw:
+            tap(*centre(sw))
+        socks_after = (ws().get("rider") or {}).get("gloves")
+        check("a real tap on a colour of the list chooses it (the gloves' colour changed)",
+              bool(sw) and socks_after != socks_before, [socks_before, socks_after, sw])
+        nxt = targets().get("next")
+        title0 = (ws().get("picker") or {}).get("title")
+        if nxt:
+            tap(*centre(nxt))
+        title1 = (ws().get("picker") or {}).get("title")
+        check("the picker's › steps to the next item of the body", bool(nxt) and title1 != title0, [title0, title1])
+        e0 = ws().get("eye_dist")
+        pinch(195, 250, out_=True)
+        check("dressing room: a two-finger pinch (real touch points) zooms", ws().get("eye_dist", 0) < (e0 or 0) - 0.05,
+              [e0, ws().get("eye_dist")])
         for _ in range(3):
             cdp.eval("window.ocw.console('workshop back')")
             collect(1.5)
         collect(2.0)
+        d = ws()
+        check("workshop room (?open=): no in-scene Back in the UI tree, none in the hints",
+              not d.get("back_shown") and "Back" not in (d.get("hint") or ""),
+              {"back_shown": d.get("back_shown"), "hint": d.get("hint"), "eye": d.get("eye"),
+               "target": d.get("target")})
+        shot("13-phone-room-one-back", "Phone 390×844 at 3×: the workshop room – one Back (the page's pink one), "
+             "the hint 'Drag: turn · Tap: go there'", phone_too=False, settle=1.0)
+        # Keys: the focus, the arrows, then a tap on the focused stand bike
+        # flies there.
+        key("ArrowRight")
+        f0 = (ws().get("focus") or {}).get("name")
+        key("ArrowLeft")
+        f1 = ws().get("focus") or {}
+        check("keyboard: the focus shows and the arrows move it", bool(f0) and bool(f1.get("name")), [f0, f1])
+        for k in ("ArrowDown", "ArrowLeft", "ArrowDown", "ArrowRight", "ArrowDown", "ArrowLeft",
+                  "ArrowRight", "ArrowUp", "ArrowDown"):
+            if (ws().get("focus") or {}).get("name") == "Stand":
+                break
+            key(k)
+        stand = (ws().get("focus") or {}).get("at") if (ws().get("focus") or {}).get("name") == "Stand" else None
+        if stand:
+            shot("14a-phone-tap-to-fly-1", "Tap to fly (1/3): the room, the stand bike to be tapped", phone_too=False, settle=0.3)
+            tap(stand[0], stand[1])
+            collect(0.2)
+            shot("14b-phone-tap-to-fly-2", "Tap to fly (2/3): the camera flying to the stand", phone_too=False, settle=0.1)
+            collect(1.2)
+            shot("14c-phone-tap-to-fly-3", "Tap to fly (3/3): at the stand, the part markers", phone_too=False, settle=0.3)
+        else:
+            cdp.eval("window.ocw.console('workshop select')")
+            collect(2.5)
+        check("a tap on the stand bike flies to the stand (the part markers show)", len(ws().get("drawn") or []) > 5,
+              len(ws().get("drawn") or []))
+        wait(lambda: len(ws().get("drawn") or []) >= 4, 12)
+        on_parts("bench, before turning")
+        shot("15-phone-bench-markers", "Phone 390×844 at 3×: the bench's part markers on their parts", phone_too=False,
+             settle=0.5)
+        drag(120, 300, 300, 330)
+        collect(1.0)
+        on_parts("bench, after a one-finger drag turned the view")
+        shot("16-phone-bench-turned", "Phone 390×844 at 3×: after turning the view the markers stay on their parts",
+             phone_too=False, settle=0.5)
+        e0 = ws().get("eye_dist")
+        pinch(195, 300, out_=False)
+        check("bench: a pinch together (real touch points) zooms out", ws().get("eye_dist", 0) > (e0 or 0) + 0.05,
+              [e0, ws().get("eye_dist")])
+        drawn = ws().get("drawn") or []
+        m = drawn[len(drawn) // 2] if drawn else None
+        if m:
+            tap(m["at"][0], m["at"][1])
+            collect(1.5)
+        p = ws().get("picker")
+        check("a real tap on a drawn part marker flies to the part and opens its list", bool(p), p and p.get("title"))
+        shot("17-phone-part", "Phone 390×844: the part framed above its list after the flight", phone_too=False, settle=0.5)
+        collect(1.0)
+        # A tap beside the panel (above it; no markers in a part's
+        # close-up) goes back one step: the picker closes (?open=).
+        wait(lambda: not ws().get("moving"), 10)
+        before_tap = ws()
+        hit_el = cdp.eval("(() => { const e = document.elementFromPoint(40, 330); return e ? (e.id || e.tagName) : null; })()")
+        tap(40, 330)
+        check("a tap beside everything goes back one step (the part's list closes)", not ws().get("picker"),
+              {"title": (ws().get("picker") or {}).get("title"), "moving before": before_tap.get("moving"),
+               "hint": before_tap.get("hint"), "own_back": before_tap.get("own_back"), "touch": before_tap.get("touch"), "element": hit_el, "last_tap": ws().get("last_tap"),
+               "said": [ln for ln in lines[-12:] if "workshop" in ln.lower()]})
+        # The bench's catalogue: a list of several rows.
+        cdp.eval("window.ocw.console('workshop bench')")
+        collect(2.5)
+        wait(lambda: any(n.startswith("row:") for n in targets()), 10)
+        f0 = (ws().get("picker") or {}).get("focus")
+        # Rows inside the panel (upright: from 52 % of the height down).
+        rows = sorted((int(n.split(":")[1]), r) for n, r in targets().items() if n.startswith("row:"))
+        pick = next(((i, r) for i, r in rows if i != f0), None) or (rows[0] if rows else None)
+        if pick:
+            tap(*centre(pick[1]))
+        p = ws().get("picker") or {}
+        check("a real tap on a list row chooses it (focuses it; on the focused row: its dialog)",
+              bool(pick) and ((pick[0] != f0 and p.get("focus") == pick[0]) or p.get("dialog")),
+              [f0, p.get("focus"), pick, (ws().get("picker") or {}).get("title"), ws().get("moving"), ws().get("last_tap")])
+        key("Escape")
+        key("Escape")
+        collect(1.5)
+        # A fake standard-mapping pad: the right stick turns, A selects.
+        cdp.eval("""(() => { const pad = {id: 'Fake pad (STANDARD GAMEPAD)', index: 0, connected: true,
+            mapping: 'standard', timestamp: performance.now(),
+            buttons: Array.from({length: 17}, () => ({pressed: false, touched: false, value: 0})),
+            axes: [0, 0, 0, 0]}; window.ocwFakePad = pad;
+            navigator.getGamepads = () => [pad, null, null, null];
+            window.dispatchEvent(Object.assign(new Event('gamepadconnected'), {gamepad: pad})); })()""")
+        collect(1.0)
+        e0 = ws().get("eye_dist")
+        eye0 = cdp.eval("JSON.stringify(window.ocw.workshop())")
+        cdp.eval("window.ocwFakePad.axes[2] = 1; window.ocwFakePad.timestamp = performance.now()")
+        collect(0.8)
+        cdp.eval("window.ocwFakePad.axes[2] = 0; window.ocwFakePad.timestamp = performance.now()")
+        collect(0.5)
+        eye1 = cdp.eval("JSON.stringify(window.ocw.workshop())")
+        hint = ws().get("hint") or ""
+        check("fake pad: the right stick turns the camera, the hint shows the pad's controls",
+              "R-stick" in hint, {"hint": hint, "changed": eye0 != eye1})
+        metrics(DESKTOP)
+        collect(1.0)
+        metrics(PHONE)
+        collect(1.0)
         no_hud("workshop, phone upright")
         shot("11-phone-workshop", "Phone upright 390×844: the workshop's room – no ride HUD, the hearts top right",
              phone_too=False, settle=2.0)

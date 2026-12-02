@@ -137,7 +137,16 @@ pub struct RideTouch {
     pub menu_taps: u32,
     /// The haptic pulses (spec 3.2.3 TS6): the lock seen, the counts.
     pub haptics: Haptics,
+    /// A pinch over the navigation map: its wheel steps not yet a level.
+    pub map_pinch: f64,
+    /// Map zoom steps by pinches so far (the tests).
+    pub map_pinches: u32,
 }
+
+/// A pinch over the navigation map steps its zoom one level per this many
+/// wheel steps (the camera's: e^0.12 each – about a fifth wider or
+/// narrower between the fingers).
+pub const MAP_PINCH_STEP: f64 = 1.6;
 
 /// The faster / slower zones' keys (spec 3.2.3): a tap at the top is ↑
 /// pressed (25 W), held there ↑ held (the ramp); a tap at the bottom
@@ -511,7 +520,36 @@ fn touch_steer(world: &mut World) {
         touch.last_exit = Some(i);
         exit_chosen = true;
     }
-    if frame.camera_drag != (0.0, 0.0) || frame.camera_zoom != 0.0 {
+    // A pinch that began over the navigation map zooms the map (one level
+    // per [`MAP_PINCH_STEP`]; spread = closer), never the camera (the
+    // user, 2026-12-01: "touch gestures: implement pinch and zoom").
+    let map_rect = world
+        .get_resource::<ocw_render::navi_map::NaviMapInfo>()
+        .and_then(|m| m.rect.map(|r| (r, m.level)));
+    let on_map = map_rect.filter(|([l, t, w, h], _)| {
+        frame
+            .pinch_at
+            .is_some_and(|p| p.x >= *l && p.x <= l + w && p.y >= *t && p.y <= t + h)
+    });
+    if let Some((_, level)) = on_map {
+        touch.map_pinch += frame.camera_zoom;
+        if touch.map_pinch.abs() >= MAP_PINCH_STEP {
+            let in_ = touch.map_pinch > 0.0;
+            touch.map_pinch = 0.0;
+            touch.map_pinches += 1;
+            let now_mode = world
+                .get_resource::<ocw_render::navi_map::MapZoom>()
+                .map(|z| z.0)
+                .unwrap_or_default();
+            let next = now_mode.step(in_, level.saturating_sub(1));
+            if let Some(mut c) = world.get_resource_mut::<ocw_render::console::ConsoleState>() {
+                c.queue(format!("set display.map_zoom {}", next.label()));
+            }
+        }
+    } else if frame.pinch_at.is_none() {
+        touch.map_pinch = 0.0;
+    }
+    if on_map.is_none() && (frame.camera_drag != (0.0, 0.0) || frame.camera_zoom != 0.0) {
         world.resource_mut::<CameraOrbit>().apply(
             Vec2::new(frame.camera_drag.0, frame.camera_drag.1),
             frame.camera_zoom as f32,
@@ -817,6 +855,21 @@ pub fn state_json(world: &World) -> String {
                 .map_or("null".into(), |t| format!("\"{t}\"")),
         ),
         ("menu_taps", t.map_or(0, |t| t.menu_taps).to_string()),
+        // Pinch (the user, 2026-12-01): the chase camera's distance (m)
+        // and the map's zoom steps by pinches.
+        (
+            "camera_distance",
+            world
+                .get_resource::<CameraOrbit>()
+                .map_or("null".into(), |o| format!("{:.3}", o.distance)),
+        ),
+        ("map_pinches", t.map_or(0, |t| t.map_pinches).to_string()),
+        (
+            "map_level",
+            world
+                .get_resource::<ocw_render::navi_map::NaviMapInfo>()
+                .map_or("null".into(), |m| m.level.to_string()),
+        ),
         // Haptics (spec 3.2.3 TS6): the setting, the pulses so far and
         // the last one's length (ms), whether the page can vibrate or not.
         ("haptics", haptics.to_string()),

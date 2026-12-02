@@ -689,6 +689,82 @@ camera_rows! {
     camera_zoom_by_touch: Zoom, Touch;
 }
 
+// ------------------------------- pinch per view (the user, 2026-12-01:
+// "touch gestures: implement pinch and zoom")
+
+/// The pinch rows: every view a pinch zooms has one.
+const PINCH_ROWS: &[ie::PinchView] = &[
+    ie::PinchView::RideCamera,
+    ie::PinchView::NaviMap,
+    ie::PinchView::Workshop,
+];
+
+/// The ride: spread = the chase camera closer, together = farther; the
+/// pinch neither steers, nor changes the power, nor opens the menu.
+#[test]
+fn pinch_zooms_the_chase_camera_and_nothing_else() {
+    use ocw_render::camera::CameraOrbit;
+    let mut r = Rig::new(Fixture::Route, "pinch-camera");
+    let lean = r.client().lean();
+    let target = r.client().lateral_target();
+    let power = r.client().key_power_w();
+    let d0 = r.app.world().resource::<CameraOrbit>().distance;
+    // Above the middle (no faster / slower zone at its top or bottom).
+    ie::pinch(&mut r.app, Vec2::new(640.0, 330.0), true, 10);
+    let d1 = r.app.world().resource::<CameraOrbit>().distance;
+    assert!(d1 < d0 - 0.2, "spread: closer, {d0} → {d1}");
+    ie::pinch(&mut r.app, Vec2::new(640.0, 330.0), false, 10);
+    let d2 = r.app.world().resource::<CameraOrbit>().distance;
+    assert!(d2 > d1 + 0.2, "together: farther, {d1} → {d2}");
+    assert_eq!(r.client().lean(), lean, "no steering");
+    assert_eq!(r.client().lateral_target(), target, "no line change");
+    assert_eq!(r.client().key_power_w(), power, "no power change");
+    assert!(
+        !r.app
+            .world()
+            .get_resource::<ocw_render::menu::MenuView>()
+            .is_some_and(|m| m.open),
+        "no menu"
+    );
+}
+
+/// A pinch over the navigation map steps the map's zoom, not the camera.
+#[test]
+fn pinch_on_the_map_zooms_the_map_not_the_camera() {
+    use ocw_render::camera::CameraOrbit;
+    use ocw_render::navi_map::{MapZoom, NaviMapInfo};
+    let mut r = Rig::new(Fixture::Route, "pinch-map");
+    r.app.insert_resource(NaviMapInfo {
+        rect: Some([980.0, 420.0, 280.0, 280.0]),
+        level: 3,
+        ..Default::default()
+    });
+    let d0 = r.app.world().resource::<CameraOrbit>().distance;
+    let z0 = r.app.world().resource::<MapZoom>().0;
+    ie::pinch(&mut r.app, Vec2::new(1120.0, 560.0), true, 12);
+    r.frames(2);
+    let z1 = r.app.world().resource::<MapZoom>().0;
+    assert_ne!(z1, z0, "the map zoomed");
+    let level: usize = z1.label().parse().expect("a fixed level");
+    assert!(level < 3, "spread: closer than the shown 3, {level}");
+    let d1 = r.app.world().resource::<CameraOrbit>().distance;
+    assert!((d1 - d0).abs() < 1e-3, "the camera stays: {d0} → {d1}");
+}
+
+/// The workshop: the stand's orbit and the room zoom by pinch.
+#[test]
+fn pinch_zooms_the_workshop() {
+    // The desktop's workshop app (the ride rig has no workshop).
+    let mut app = crate::workshop::tests::app();
+    ie::workshop_pinch_row(&mut app, Vec2::new(1280.0, 720.0));
+}
+
+/// Every pinch view has its row.
+#[test]
+fn every_pinch_view_has_a_row() {
+    assert_eq!(ie::pinch_missing(PINCH_ROWS), Vec::<String>::new());
+}
+
 /// Every camera move has its rows (spec 3.2.6 C2).
 #[test]
 fn every_camera_move_has_a_row_on_every_device() {

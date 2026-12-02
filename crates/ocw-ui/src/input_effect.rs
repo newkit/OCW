@@ -490,6 +490,112 @@ pub fn press_camera(app: &mut App, m: CameraMove, via: Via, frames: usize) {
     }
 }
 
+// ------------------------------------- pinch per view (the user, 2026-12-01)
+
+/// The views a two-finger pinch zooms (the user, 2026-12-01: "touch
+/// gestures: implement pinch and zoom"); each app's table has a touch row
+/// per view ([`pinch_missing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PinchView {
+    /// The ride: the chase camera's distance (also [`CameraMove::Zoom`]).
+    RideCamera,
+    /// The HUD's navigation map: a pinch over it steps the map's zoom,
+    /// not the camera's.
+    NaviMap,
+    /// The workshop's stand (the orbit's distance), room and dressing
+    /// room (`ocw_ui::workshop`).
+    Workshop,
+}
+
+pub const PINCH_VIEWS: [PinchView; 3] = [
+    PinchView::RideCamera,
+    PinchView::NaviMap,
+    PinchView::Workshop,
+];
+
+/// The pinch views `rows` lacks, as lines.
+pub fn pinch_missing(rows: &[PinchView]) -> Vec<String> {
+    PINCH_VIEWS
+        .into_iter()
+        .filter(|v| !rows.contains(v))
+        .map(|v| format!("no pinch row for {v:?}"))
+        .collect()
+}
+
+/// Two fingers around `mid` (window px), spread apart (`out`) or pinched
+/// together by 8 px each per frame for `frames` frames, then lifted.
+pub fn pinch(app: &mut App, mid: Vec2, out: bool, frames: usize) {
+    let half = if out { 40.0 } else { 120.0 };
+    let (mut a, mut b) = (mid - Vec2::X * half, mid + Vec2::X * half);
+    touch(app, 71, TouchPhase::Started, a);
+    touch(app, 72, TouchPhase::Started, b);
+    app.update();
+    let step = if out { 8.0 } else { -8.0 };
+    for _ in 0..frames.max(2) {
+        a.x -= step;
+        b.x += step;
+        touch(app, 71, TouchPhase::Moved, a);
+        touch(app, 72, TouchPhase::Moved, b);
+        app.update();
+    }
+    touch(app, 71, TouchPhase::Ended, a);
+    touch(app, 72, TouchPhase::Ended, b);
+    app.update();
+}
+
+/// The workshop's pinch row through the app's glue: open the workshop
+/// (unlocked: the browser locks it signed out), go to the stand, spread
+/// two fingers – the orbit comes closer; back in the room a pinch zooms
+/// the room. `window` is the rig's window size (the touches' space).
+pub fn workshop_pinch_row(app: &mut App, window: Vec2) {
+    use crate::workshop::WorkshopState;
+    if let Some(mut h) = app
+        .world_mut()
+        .get_resource_mut::<crate::workshop::WorkshopHost>()
+    {
+        h.requires_account = false;
+    }
+    let run = |app: &mut App, line: &str, frames: usize| {
+        app.world_mut()
+            .resource_mut::<ocw_render::console::ConsoleState>()
+            .queue(line);
+        for _ in 0..frames {
+            app.update();
+        }
+    };
+    let scene = |app: &App| {
+        app.world()
+            .resource::<WorkshopState>()
+            .scene
+            .clone()
+            .expect("the workshop is open")
+    };
+    run(app, "workshop open", 30);
+    // The room: a pinch zooms it.
+    let before = scene(app).room_zoom;
+    pinch(app, window / 2.0, true, 10);
+    let after = scene(app).room_zoom;
+    assert!(
+        after < before - 0.05,
+        "the room zoomed in: {before} → {after}"
+    );
+    // The stand: the orbit's distance.
+    run(app, "workshop select", 150);
+    assert_eq!(
+        scene(app).view(),
+        crate::workshop::camera::View::Stand,
+        "on the stand"
+    );
+    let before = scene(app).orbit.dist;
+    pinch(app, window / 2.0, false, 10);
+    let after = scene(app).orbit.dist;
+    assert!(
+        after > before + 0.05,
+        "pinched together: farther, {before} → {after}"
+    );
+    run(app, "workshop close", 30);
+}
+
 /// Presses `a` once through `via`: a key tap, a pad button (bound first
 /// when it has none), the stick or trigger held, a touch on its control.
 /// `hold` frames for the held inputs (steering).

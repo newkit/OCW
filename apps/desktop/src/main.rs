@@ -614,6 +614,14 @@ fn main() -> AppExit {
     // Ride locally is Training mode (spec 3.2.4 Q4): every bike and all
     // gear, no hearts. Campaign mode is postponed.
     app.insert_resource(workshop::PlayMode::Training);
+    // Started into the workshop (`--cmd "workshop open"`): the start
+    // cover hides the ride until the workshop's scene is there (3.2
+    // *Start*; the user, 2026-12-01).
+    if starts_in_workshop(&args.commands) {
+        app.insert_resource(ocw_ui::start_cover::StartCover::new(
+            ocw_ui::start_cover::CoverFor::Workshop,
+        ));
+    }
     let (route, terrain_base) = (setup.route.clone(), setup.terrain_base.clone());
     ride::insert_setup(app.world_mut(), setup);
     let free_ride = app.world().contains_resource::<connection::FreeRideSetup>();
@@ -732,6 +740,7 @@ fn main() -> AppExit {
             weather::WeatherPlugin,
             workshop::WorkshopPlugin,
         ))
+        .add_plugins(ocw_ui::start_cover::StartCoverPlugin)
         .add_plugins((
             // The camera's shake setting and guided paths (spec §14 Phase 12C,
             // Phase 13 G5) and the rider list (13E).
@@ -838,6 +847,15 @@ fn timed_commands(
 }
 
 /// Enables dev commands (local server) and queues the settings' commands,
+/// Whether the startup commands open the workshop (`workshop open`,
+/// `workshop mirror`, `workshop.dress …`).
+fn starts_in_workshop(commands: &[String]) -> bool {
+    commands.iter().any(|c| {
+        let c = c.trim();
+        c == "workshop open" || c == "workshop mirror" || c.starts_with("workshop.dress")
+    })
+}
+
 /// autoexec / --exec / --cmd (in this order: later ones win).
 fn startup_commands(
     args: Res<Args>,
@@ -888,6 +906,18 @@ fn portrait_line(path: &std::path::Path, helmet: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Started into the workshop: the start cover (3.2 *Start*).
+    #[test]
+    fn workshop_start_commands_are_recognised() {
+        let c =
+            |v: &[&str]| starts_in_workshop(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(c(&["hud on", "workshop open"]));
+        assert!(c(&["workshop mirror"]));
+        assert!(c(&["workshop.dress torso"]));
+        assert!(!c(&["hud on", "teleport 3"]));
+        assert!(!c(&["workshop.ride_window off"]));
+    }
 
     /// `--portrait PATH` (spec 9.2.1 P1): the console line, the helmet
     /// only with --portrait-helmet, not with a screenshot run.

@@ -1745,11 +1745,12 @@ fn the_account_page_shows_the_rider_summary_and_the_workshop_links() {
     let page = e.web_sign_in(&email, PW);
     let ret: String =
         form_urlencoded::byte_serialize(format!("{}/account", e.issuer).as_bytes()).collect();
-    for open in ["workshop", "mirror"] {
-        let want = format!(r#"href="https://ride.example.org/?open={open}&amp;return={ret}""#);
-        assert!(page.body.contains(&want), "{want}: {}", page.body);
-    }
-    assert!(page.body.contains(">Workshop</a>") && page.body.contains(">Dressing room</a>"));
+    // One button for both (the user, 2026-12-01: "combine workshop and
+    // dressing room as one button in the account page"): the room.
+    let want = format!(r#"href="https://ride.example.org/?open=workshop&amp;return={ret}""#);
+    assert!(page.body.contains(&want), "{want}: {}", page.body);
+    assert!(!page.body.contains("open=mirror"), "{}", page.body);
+    assert!(page.body.contains(">Workshop &amp; dressing room</a>"));
     // The workshop never opened: no garage, and reading started none.
     let id = e.id_of(&email);
     assert!(!page.body.contains("On the stand"), "{}", page.body);
@@ -1779,7 +1780,7 @@ fn the_account_page_shows_the_rider_summary_and_the_workshop_links() {
     // The same in German.
     e.browser.set_language("de-DE,de;q=0.9");
     let de = e.browser.open(&e.url("/account")).unwrap();
-    assert!(de.body.contains(">Werkstatt</a>") && de.body.contains(">Umkleide</a>"));
+    assert!(de.body.contains(">Werkstatt &amp; Umkleide</a>"));
     // No ride_app: no buttons, the note says where the workshop is.
     let plain = env();
     let other = addr("Vic.Velo");

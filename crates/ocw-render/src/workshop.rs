@@ -120,6 +120,9 @@ pub struct PickerView {
     /// A row of colour swatches above the tiles (spec §14 Phase 4, 4N
     /// Q30 (a): the kit's own colours of shorts, socks, shoes, gloves).
     pub swatches: Option<SwatchRowView>,
+    /// ‹ › beside the title step to the previous / next item (the
+    /// dressing room: the body's items, 4C *Dressing room*).
+    pub steps: bool,
 }
 
 /// A kit picker's swatch row as shown (4N Q30 (a)): each swatch the
@@ -173,6 +176,11 @@ pub struct WorkshopView {
     pub ride_window: bool,
     /// Touch mode: the ‹ Back button (spec §3.2.2).
     pub touch: bool,
+    /// The scene has its own ‹ Back button in touch mode; off when the
+    /// page has the way back (the browser's `?open=` from the account
+    /// page: its *Back to my account* is the only Back, the user,
+    /// 2026-12-01).
+    pub own_back: bool,
     /// The rider's look's frame colour (bikes without paint).
     pub frame: Rgb,
     /// The rider in the changing corner (W4).
@@ -187,14 +195,22 @@ pub struct WorkshopView {
     /// The helmet off (spec §14 Phase 4, 4N Q28): the worn kit's variants
     /// while it hangs on the hook beside the mirror; `None`: worn.
     pub helmet_on_hook: Option<Vec<String>>,
-    /// The dressing room's tabs (4C *Dressing room*, v7.96), while the
-    /// rider stands at the mirror.
+    /// The room's item with the focus of the keys, the pad or the mouse
+    /// (where it is, its name; none for touch): a gold ring and its name.
+    pub station_focus: Option<(Vec3, String)>,
+    /// A station's name as the camera arrives there (its opacity 0 … 1).
+    pub arrival: Option<(String, f32)>,
+    /// The camera is flying (between two views; for the tests).
+    pub moving: bool,
+    /// The dressing room's tab and item (4C *Dressing room*), while the
+    /// rider stands at the mirror – not drawn (the user, 2026-12-01: no
+    /// strip of tabs, the body's markers open the items; the keyboard and
+    /// the pad step them), for the tests.
     pub tabs: Option<DressTabsView>,
 }
 
-/// The dressing room's tabs as shown (left of the rider): the tabs (the
-/// character editor, the body's regions, *Try on*), the open tab's slots
-/// under it; a click or a tap on either opens it.
+/// The dressing room's tabs (the character editor, the body's regions,
+/// *Try on*) and the open tab's slots – the state, not drawn.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DressTabsView {
     pub sections: Vec<String>,
@@ -225,12 +241,16 @@ impl Default for WorkshopView {
             caption: None,
             ride_window: true,
             touch: false,
+            own_back: true,
             frame: ocw_core::RiderLook::default().frame,
             rider: None,
             mirror: true,
             condition: Vec::new(),
             helmet_on_hook: None,
             tabs: None,
+            station_focus: None,
+            arrival: None,
+            moving: false,
         }
     }
 }
@@ -248,6 +268,9 @@ pub enum WorkshopPointerEvent {
     /// A dressing-room tab / a slot of the open tab clicked or tapped.
     Section(usize),
     Tab(usize),
+    /// The picker's ‹ / › (the previous / next item).
+    SlotPrev,
+    SlotNext,
 }
 
 #[derive(Resource, Debug, Default)]
@@ -370,9 +393,76 @@ impl Plugin for WorkshopCorePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WorkshopView>()
             .init_resource::<WorkshopPointer>()
+            .init_resource::<WorkshopMarkersDrawn>()
             .init_resource::<BikeModels>();
     }
 }
+
+/// The workshop's drawing in `Update` (the app writes [`WorkshopView`]
+/// before it, so the markers are placed from this frame's camera).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WorkshopDrawSet;
+
+/// Where the part / body markers were drawn this frame (window logical
+/// px, the dot's centre; after the UI's layout) and where their anchors
+/// project – for the tests: the dot sits on its part.
+#[derive(Resource, Debug, Default, Clone, PartialEq)]
+pub struct WorkshopMarkersDrawn {
+    /// `(hotspot index, drawn centre)`.
+    pub drawn: Vec<(usize, Vec2)>,
+    /// The anchors' projections (window logical px; `None`: not shown).
+    pub projected: Vec<Option<Vec2>>,
+    /// The tap targets laid out now (name, rectangle: left, top, width,
+    /// height in window logical px; the scene's ‹ Back is "back").
+    pub targets: Vec<(String, [f32; 4])>,
+    /// The room's focus mark: its name and where it is (window px).
+    pub focus: Option<(String, Vec2)>,
+}
+
+/// A point of the workshop's 3D view on the window (logical px, origin
+/// top left) for a window of `size` logical px – the camera of `view`
+/// this frame (its eye, target and field of view, as [`place_camera`]
+/// sets them), not last frame's transform. `None`: behind the camera or
+/// off the window (a marker there is not drawn).
+pub fn view_to_window(view: &WorkshopView, size: Vec2, p: Vec3) -> Option<Vec2> {
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return None;
+    }
+    #[allow(deprecated)] // the same matrices as the model's camera::Pose
+    let m = Mat4::perspective_rh(view.fov_y, size.x / size.y, 0.05, 100.0)
+        * Mat4::look_at_rh(view.eye, view.target, Vec3::Y);
+    let c = m * p.extend(1.0);
+    if c.w <= 1e-4 {
+        return None;
+    }
+    let n = Vec2::new(c.x / c.w, c.y / c.w);
+    let at = Vec2::new((n.x + 1.0) * 0.5 * size.x, (1.0 - n.y) * 0.5 * size.y);
+    (at.x >= 0.0 && at.y >= 0.0 && at.x <= size.x && at.y <= size.y).then_some(at)
+}
+
+/// A window position (logical px) as a UI position (UI px: the UI's area
+/// starts at `offset` – the safe area – and `Val::Px` is scaled by
+/// `UiScale`). On a phone `UiScale` is 0.75 (`crate::hud_fit`): without
+/// the division a marker placed at the anchor's window position was drawn
+/// at three quarters of it – towards the top left, off its part (the
+/// user's iPhone, 2026-12-01).
+pub fn window_to_ui(p: Vec2, offset: Vec2, ui_scale: f32) -> Vec2 {
+    (p - offset) / ui_scale.max(0.1)
+}
+
+/// The inverse of [`window_to_ui`].
+pub fn ui_to_window(p: Vec2, offset: Vec2, ui_scale: f32) -> Vec2 {
+    p * ui_scale.max(0.1) + offset
+}
+
+/// A marker's dot (hotspot index).
+#[derive(Component)]
+struct MarkerDot(usize);
+
+/// Something of the scene's UI a finger can tap ("row:3", "swatch:0",
+/// "button:1", "prev", "next", "back"): measured for the tests.
+#[derive(Component)]
+struct TapTarget(String);
 
 /// Draws the workshop.
 pub struct WorkshopPlugin;
@@ -395,9 +485,14 @@ impl Plugin for WorkshopPlugin {
                     sync_helmet_hook,
                     draw_ui,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(WorkshopDrawSet),
             )
-            .add_systems(PostUpdate, (place_camera, place_mirror, ride_window));
+            .add_systems(PostUpdate, (place_camera, place_mirror, ride_window))
+            .add_systems(
+                PostUpdate,
+                measure_markers.after(bevy::ui::UiSystems::Layout),
+            );
     }
 }
 
@@ -463,8 +558,6 @@ struct Markers;
 struct Panel;
 #[derive(Component)]
 struct DialogBox;
-#[derive(Component)]
-struct TabsBox;
 #[derive(Component)]
 struct BackButton;
 
@@ -861,21 +954,6 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                 BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.25)),
                 Panel,
             ));
-            // The dressing room's tabs (4C *Dressing room*, v7.96), on
-            // the left below the touch Back button.
-            root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: vh(16.0),
-                    left: vw(1.5),
-                    width: vw(21.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: vh(1.2),
-                    display: Display::None,
-                    ..default()
-                },
-                TabsBox,
-            ));
             // The dialog.
             root.spawn((
                 Node {
@@ -929,6 +1007,7 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                 BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.85)),
                 children![(Text::new("‹ Back"), font(3.4), TextColor(Color::WHITE))],
                 BackButton,
+                TapTarget("back".to_string()),
             ))
             .observe(
                 |click: On<PointerClick>, mut pointer: ResMut<WorkshopPointer>| {
@@ -1096,6 +1175,57 @@ fn place_camera(
     }
 }
 
+/// Where the markers' dots were laid out (window logical px) – after the
+/// UI's layout, so a test sees what the rider sees.
+fn measure_markers(
+    view: Res<WorkshopView>,
+    dots: Query<(&MarkerDot, &ComputedNode, &UiGlobalTransform)>,
+    taps: Query<(
+        &TapTarget,
+        &ComputedNode,
+        &UiGlobalTransform,
+        &InheritedVisibility,
+    )>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    safe: Option<Res<crate::safe_area::SafeArea>>,
+    mut drawn: ResMut<WorkshopMarkersDrawn>,
+) {
+    if !view.open {
+        if !drawn.drawn.is_empty() || !drawn.projected.is_empty() || !drawn.targets.is_empty() {
+            *drawn = WorkshopMarkersDrawn::default();
+        }
+        return;
+    }
+    let Ok(w) = windows.single() else { return };
+    let offset = crate::safe_area::ui_offset(Some(w), safe.as_deref());
+    let s = w.scale_factor().max(0.1);
+    let mut out: Vec<(usize, Vec2)> = dots
+        .iter()
+        .filter(|(_, n, _)| n.size().x > 0.0)
+        .map(|(d, _, t)| (d.0, t.translation / s + offset))
+        .collect();
+    out.sort_by_key(|(i, _)| *i);
+    if drawn.drawn != out {
+        drawn.drawn = out;
+    }
+    let mut targets: Vec<(String, [f32; 4])> = taps
+        .iter()
+        .filter(|(_, n, _, v)| n.size().x > 0.0 && n.size().y > 0.0 && v.get())
+        .map(|(t, n, g, _)| {
+            let size = n.size() / s;
+            let c = g.translation / s + offset;
+            (
+                t.0.clone(),
+                [c.x - size.x / 2.0, c.y - size.y / 2.0, size.x, size.y],
+            )
+        })
+        .collect();
+    targets.sort_by(|a, b| a.0.cmp(&b.0));
+    if drawn.targets != targets {
+        drawn.targets = targets;
+    }
+}
+
 /// The ride window at [`RIDE_WINDOW_FPS`]: the world camera renders only
 /// some frames.
 fn ride_window(
@@ -1138,7 +1268,6 @@ fn draw_ui(
         Query<&mut Node, With<RideWindow>>,
         Query<&mut Node, With<BackButton>>,
         Query<&mut Node, With<CaptionText>>,
-        Query<(Entity, &mut Node), With<TabsBox>>,
     )>,
     cards: Query<Entity, With<Cards>>,
     markers: Query<Entity, With<Markers>>,
@@ -1147,6 +1276,12 @@ fn draw_ui(
     mut last_aspect: Local<f32>,
     mut thumbs: ResMut<crate::thumbs::Thumbnails>,
     mut images: ResMut<Assets<Image>>,
+    (windows, safe, ui_scale, mut drawn): (
+        Query<&Window, With<PrimaryWindow>>,
+        Option<Res<crate::safe_area::SafeArea>>,
+        Option<Res<UiScale>>,
+        ResMut<WorkshopMarkersDrawn>,
+    ),
 ) {
     if !view.open || scene.ui.is_none() {
         *last = None;
@@ -1188,22 +1323,34 @@ fn draw_ui(
         };
     }
     if let Ok(mut n) = nodes.p3().single_mut() {
-        n.display = if view.touch {
+        n.display = if view.touch && view.own_back {
             Display::Flex
         } else {
             Display::None
         };
     }
-    // Cards and markers follow the camera: rebuilt every frame (a few nodes).
+    // Cards and markers follow the camera: rebuilt every frame (a few
+    // nodes), placed from this frame's camera (the view the app wrote just
+    // before, [`WorkshopDrawSet`]) and in UI px – the window position less
+    // the safe area's offset, over `UiScale` (a phone's 0.75 put them off
+    // their parts, 2026-12-01).
     let cam = scene.camera.and_then(|c| cams.get(c).ok());
-    let project = |p: Vec3| -> Option<Vec2> {
-        let (c, t) = cam?;
-        c.world_to_viewport(t, p).ok()
-    };
+    let window = windows.single().ok();
+    let size = window.map_or_else(
+        || {
+            cam.and_then(|(c, _)| c.logical_viewport_size())
+                .unwrap_or(Vec2::new(1280.0, 720.0))
+        },
+        |w| Vec2::new(w.width(), w.height()),
+    );
+    let (offset, ui_size) = window.map_or((Vec2::ZERO, size), |w| {
+        crate::safe_area::ui_area(w, safe.as_deref())
+    });
+    let k = ui_scale.map_or(1.0, |s| s.0).max(0.1);
+    let on_window = |p: Vec3| view_to_window(&view, size, p);
+    let project = |p: Vec3| on_window(p).map(|at| window_to_ui(at, offset, k));
     let layout = ocw_assets::workshop::layout(view.bikes.len());
-    let width = cam
-        .and_then(|(c, _)| c.logical_viewport_size())
-        .map_or(1280.0, |s| s.x);
+    let width = ui_size.x / k;
     // Name cards only in the room views (not at the stand or the picker).
     let rooms = view.picker.is_none() && view.hotspots.is_empty() && view.rider.is_none();
     if let Ok(cards) = cards.single() {
@@ -1330,13 +1477,19 @@ fn draw_ui(
             });
         }
     }
+    drawn.projected = view.hotspots.iter().map(|h| on_window(h.pos)).collect();
+    drawn.focus = view
+        .station_focus
+        .as_ref()
+        .and_then(|(p, n)| on_window(*p).map(|a| (n.clone(), a)));
     if let Ok(markers) = markers.single() {
         commands.entity(markers).despawn_children();
-        for h in &view.hotspots {
+        for (i, h) in view.hotspots.iter().enumerate() {
             let Some(at) = project(h.pos) else { continue };
             let r = if h.focused { 13.0 } else { 9.0 };
             commands.entity(markers).with_children(|m| {
                 m.spawn((
+                    MarkerDot(i),
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(at.x - r),
@@ -1387,6 +1540,62 @@ fn draw_ui(
             });
         }
     }
+    // The room's focus (keys, pad, mouse) and the station's name on
+    // arrival.
+    if let Ok(markers) = markers.single() {
+        if let Some((pos, name)) = &view.station_focus
+            && let Some(at) = project(*pos)
+        {
+            let r = 22.0;
+            commands.entity(markers).with_children(|m| {
+                m.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(at.x - r),
+                        top: px(at.y - r),
+                        width: px(2.0 * r),
+                        height: px(2.0 * r),
+                        border: UiRect::all(px(4.0)),
+                        border_radius: BorderRadius::all(px(r)),
+                        ..default()
+                    },
+                    BorderColor::all(FOCUS),
+                    BackgroundColor(Color::srgba(1.0, 0.78, 0.24, 0.15)),
+                ));
+                m.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(at.x + r + 6.0),
+                        top: px(at.y - 14.0),
+                        padding: UiRect::axes(px(8.0), px(3.0)),
+                        border_radius: BorderRadius::all(px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.8)),
+                    children![(Text::new(name.clone()), font(2.4), TextColor(FOCUS))],
+                ));
+            });
+        }
+        if let Some((name, alpha)) = &view.arrival {
+            commands.entity(markers).with_children(|m| {
+                m.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        top: vh(18.0),
+                        width: percent(100),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    children![(
+                        Text::new(name.clone()),
+                        font(5.0),
+                        TextColor(Color::srgba(1.0, 1.0, 1.0, *alpha)),
+                        TextShadow::default(),
+                    )],
+                ));
+            });
+        }
+    }
     // The picker and the dialog: rebuilt when they change (or the window's
     // shape: the card is fitted to the panel).
     let aspect = cam
@@ -1395,7 +1604,7 @@ fn draw_ui(
     let resized = (aspect - *last_aspect).abs() > 0.01;
     *last_aspect = aspect;
     // A phone held upright (4C *Dressing room*, v7.96): the picker below
-    // the rider across the width, the tabs across the top – not a narrow
+    // the rider across the width, no tabs (the markers open the items) – not a narrow
     // column at the side.
     if resized {
         let upright = aspect < 1.0;
@@ -1411,28 +1620,6 @@ fn draw_ui(
             } else {
                 (vh(8.5), vh(8.0), Val::Auto, vw(1.5), vw(40.0))
             };
-        }
-        // Upright the rider stands at the left (the mirror on the right):
-        // the tabs over the mirror.
-        if let Ok((_, mut n)) = nodes.p5().single_mut() {
-            (n.top, n.left, n.right, n.width) = if upright {
-                (vh(14.0), Val::Auto, vw(2.0), vw(56.0))
-            } else {
-                (vh(16.0), vw(1.5), Val::Auto, vw(21.0))
-            };
-        }
-    }
-    let tabs_changed = resized || last.as_ref().is_none_or(|l| l.tabs != view.tabs);
-    if tabs_changed && let Ok((tabs, mut n)) = nodes.p5().single_mut() {
-        n.display = if view.tabs.is_some() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        commands.entity(tabs).despawn_children();
-        if let Some(t) = &view.tabs {
-            let t = t.clone();
-            commands.entity(tabs).with_children(|c| spawn_tabs(c, &t));
         }
     }
     let changed = resized || last.as_ref().is_none_or(|l| l.picker != view.picker);
@@ -2173,11 +2360,74 @@ fn spawn_picker(
         })
         .collect();
     commands.entity(panel).with_children(|c| {
-        c.spawn((
-            Text::new(p.title.clone()),
-            crate::font::heading(FontSize::VMin(4.2)),
-            TextColor(Color::WHITE),
-        ));
+        if p.steps {
+            // The dressing room's picker (4C *Dressing room*): ‹ › step to
+            // the previous / next item of the body (Q / E, LB / RB) – the
+            // menu's own arrows, no strip of tabs (the user, 2026-12-01).
+            c.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: vh(0.8),
+                ..default()
+            })
+            .with_children(|t| {
+                let arrow = |t: &mut ChildSpawnerCommands, label: &str, e: WorkshopPointerEvent| {
+                    let name = if e == WorkshopPointerEvent::SlotPrev {
+                        "prev"
+                    } else {
+                        "next"
+                    };
+                    t.spawn((
+                        TapTarget(name.to_string()),
+                        Node {
+                            width: px(44),
+                            height: px(44),
+                            flex_shrink: 0.0,
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border_radius: BorderRadius::all(vh(0.9)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)),
+                        children![(
+                            Text::new(label.to_string()),
+                            TextFont {
+                                font_size: FontSize::VMin(4.2),
+                                ..default()
+                            },
+                            TextColor(FOCUS),
+                        )],
+                    ))
+                    .observe(
+                        move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
+                            if click.button == PointerButton::Primary {
+                                ptr.0.push(e);
+                            }
+                        },
+                    );
+                };
+                arrow(t, "‹", WorkshopPointerEvent::SlotPrev);
+                t.spawn((
+                    Node {
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                        ..default()
+                    },
+                    children![(
+                        Text::new(p.title.clone()),
+                        crate::font::heading(FontSize::VMin(4.2)),
+                        TextColor(Color::WHITE),
+                    )],
+                ));
+                arrow(t, "›", WorkshopPointerEvent::SlotNext);
+            });
+        } else {
+            c.spawn((
+                Text::new(p.title.clone()),
+                crate::font::heading(FontSize::VMin(4.2)),
+                TextColor(Color::WHITE),
+            ));
+        }
         if let Some(s) = &p.subtitle {
             c.spawn((
                 Text::new(s.clone()),
@@ -2245,6 +2495,7 @@ fn spawn_picker(
                     ptr.0.push(WorkshopPointerEvent::Row(i));
                 },
             )
+            .insert(TapTarget(format!("row:{i}")))
             .observe(
                 move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
                     if click.button == PointerButton::Primary {
@@ -2565,6 +2816,7 @@ fn spawn_swatches(c: &mut ChildSpawnerCommands, s: &SwatchRowView, inner_w: f32)
                     ptr.0.push(WorkshopPointerEvent::Swatch(i));
                 },
             )
+            .insert(TapTarget(format!("swatch:{i}")))
             .observe(
                 move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
                     if click.button == PointerButton::Primary {
@@ -2574,85 +2826,6 @@ fn spawn_swatches(c: &mut ChildSpawnerCommands, s: &SwatchRowView, inner_w: f32)
             );
         }
     });
-}
-
-/// The dressing room's tabs (4C *Dressing room*, v7.96): the tabs as
-/// chips that wrap, then the open tab's slots as smaller chips; the chosen
-/// ones in the focus colour; a chip at least 40 px high for a finger.
-fn spawn_tabs(c: &mut ChildSpawnerCommands, t: &DressTabsView) {
-    fn chip(
-        c: &mut ChildSpawnerCommands,
-        label: String,
-        chosen: bool,
-        small: bool,
-        event: WorkshopPointerEvent,
-    ) {
-        c.spawn((
-            Node {
-                min_height: px(40),
-                padding: UiRect::axes(vh(1.1), vh(0.4)),
-                align_items: AlignItems::Center,
-                border: UiRect::all(vh(if chosen { 0.35 } else { 0.15 })),
-                border_radius: BorderRadius::all(vh(0.9)),
-                ..default()
-            },
-            BackgroundColor(if chosen && !small {
-                Color::srgba(0.35, 0.26, 0.05, 0.94)
-            } else {
-                Color::srgba(0.02, 0.03, 0.05, 0.84)
-            }),
-            BorderColor::all(if chosen {
-                FOCUS
-            } else {
-                Color::srgba(1.0, 1.0, 1.0, 0.2)
-            }),
-            children![(
-                Text::new(label),
-                TextFont {
-                    font_size: FontSize::VMin(if small { 1.9 } else { 2.2 }),
-                    ..default()
-                },
-                TextColor(if chosen { FOCUS } else { Color::WHITE }),
-            )],
-        ))
-        .observe(
-            move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
-                if click.button == PointerButton::Primary {
-                    ptr.0.push(event);
-                }
-            },
-        );
-    }
-    let row = || Node {
-        flex_direction: FlexDirection::Row,
-        flex_wrap: FlexWrap::Wrap,
-        column_gap: vh(0.5),
-        row_gap: vh(0.5),
-        ..default()
-    };
-    c.spawn(row()).with_children(|r| {
-        for (i, s) in t.sections.iter().enumerate() {
-            chip(
-                r,
-                s.clone(),
-                i == t.section,
-                false,
-                WorkshopPointerEvent::Section(i),
-            );
-        }
-    });
-    if t.slots.len() > 1 {
-        c.spawn(row()).with_children(|r| {
-            for (j, slot) in t.slots.iter().enumerate() {
-                let label = if j == t.slot && t.open {
-                    format!("› {slot}")
-                } else {
-                    slot.clone()
-                };
-                chip(r, label, j == t.slot, true, WorkshopPointerEvent::Tab(j));
-            }
-        });
-    }
 }
 
 /// The picker's tiles (spec 4B *Tiles*): the shown rows of the grid, each
@@ -2760,6 +2933,7 @@ fn spawn_tiles(
                     ptr.0.push(WorkshopPointerEvent::Row(i));
                 },
             )
+            .insert(TapTarget(format!("row:{i}")))
             .observe(
                 move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
                     if click.button == PointerButton::Primary {
@@ -2824,6 +2998,7 @@ fn spawn_dialog(commands: &mut Commands, root: Entity, d: &DialogView) {
                     BorderColor::all(if focused { FOCUS } else { Color::NONE }),
                     children![(Text::new(label.clone()), font(3.6), TextColor(Color::WHITE))],
                 ))
+                .insert(TapTarget(format!("button:{i}")))
                 .observe(
                     move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
                         if click.button == PointerButton::Primary {

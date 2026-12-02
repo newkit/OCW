@@ -33,7 +33,7 @@ fn cat() -> &'static Catalogue {
 
 /// The app with a rider saved before 2026-12-01 (no bike key: the road
 /// bike), as most of these tests expect on the stand.
-fn app() -> App {
+pub(crate) fn app() -> App {
     app_with(ocw_client::riders::Rider {
         bike: None,
         ..Default::default()
@@ -185,9 +185,25 @@ fn keyboard_cycles_swaps_and_leaving_applies_the_bike() {
     let mut app = app();
     run(&mut app, "workshop open");
     assert!(view(&app).open);
-    tap(&mut app, KeyCode::ArrowRight);
+    // The arrows move the focus over the room's items (the user,
+    // 2026-12-01): to the first hung bike; Enter flies to it on the wall,
+    // Enter again puts it onto the stand.
+    use KeyCode::{ArrowLeft as L, ArrowRight as R, ArrowUp as U};
+    for k in [R, R, R, R, L, L, L, L, L, L, L, U, R, R, R, R] {
+        if scene(&app).room_sel == Some(ocw_ui::workshop::model::RoomItem::Bike(1)) {
+            break;
+        }
+        tap(&mut app, k);
+    }
     assert_eq!(scene(&app).focus, 1);
     assert_eq!(view(&app).focus, Some(1));
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 50);
+    assert_eq!(
+        scene(&app).view(),
+        camera::View::Wall(1),
+        "flown to the wall"
+    );
     tap(&mut app, KeyCode::Enter);
     assert!(view(&app).swap.is_some(), "the swap plays");
     frames(&mut app, 80);
@@ -224,7 +240,7 @@ fn the_stand_hotspots_and_the_picker_with_the_keyboard() {
     assert_eq!(scene(&app).hotspot, before);
     // Enter opens the picker of the focused slot.
     tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 2);
+    frames(&mut app, 45);
     let p = view(&app).picker.expect("picker");
     // A part slot's picker shows tiles: the fitted part first.
     assert!(p.tiles.is_some());
@@ -296,7 +312,11 @@ fn touch_swipes_through_the_bikes_and_two_fingers_go_back() {
     touch(&mut app, TouchPhase::Ended, 1, Vec2::new(480.0, y));
     assert_eq!(scene(&app).focus, 1);
     assert!(view(&app).touch, "touch hints and the Back button");
-    assert!(view(&app).hint.contains("Swipe"));
+    assert!(
+        view(&app).hint.contains("Tap: go there"),
+        "{}",
+        view(&app).hint
+    );
     // A two-finger tap: back (from the wall to the overview).
     touch(&mut app, TouchPhase::Started, 2, Vec2::new(300.0, y));
     touch(&mut app, TouchPhase::Started, 3, Vec2::new(400.0, y));
@@ -330,17 +350,27 @@ fn the_gamepad_reaches_every_screen() {
         g.digital_mut().clear();
         app.update();
     };
+    use ocw_ui::workshop::model::RoomItem;
+    // The focus starts on the stand bike; the D-pad moves it over the
+    // room's items (the user, 2026-12-01), A flies there, B back.
+    frames(&mut app, 2);
+    assert_eq!(
+        scene(&app).room_sel,
+        Some(RoomItem::Bike(scene(&app).stand))
+    );
     press(&mut app, GamepadButton::DPadRight);
-    assert_eq!(scene(&app).focus, 1);
-    press(&mut app, GamepadButton::DPadLeft);
-    assert_eq!(scene(&app).focus, 0);
+    assert_ne!(
+        scene(&app).room_sel,
+        Some(RoomItem::Bike(scene(&app).stand)),
+        "moved"
+    );
     assert!(view(&app).hint.contains("Ⓐ"), "{}", view(&app).hint);
-    // Down: the bench, the mirror; Up back to the stand.
-    press(&mut app, GamepadButton::DPadDown);
-    press(&mut app, GamepadButton::DPadDown);
+    choose(&mut app, RoomItem::Mirror);
+    press(&mut app, GamepadButton::South);
+    frames(&mut app, 50);
     assert_eq!(scene(&app).view(), camera::View::Mirror);
-    press(&mut app, GamepadButton::DPadUp);
-    press(&mut app, GamepadButton::DPadUp);
+    press(&mut app, GamepadButton::East);
+    frames(&mut app, 50);
     assert_eq!(scene(&app).view(), camera::View::Overview);
     // A: the stand; RB: next slot; A: the picker; Y pins; B, B, B leave.
     press(&mut app, GamepadButton::South);
@@ -359,11 +389,23 @@ fn the_gamepad_reaches_every_screen() {
     assert!(!view(&app).open);
 }
 
-/// Into the character editor: Down, Down (bench, mirror), Confirm.
+/// The room's focus on `item` (as the arrows would put it).
+fn choose(app: &mut App, item: ocw_ui::workshop::model::RoomItem) {
+    app.world_mut()
+        .resource_mut::<WorkshopState>()
+        .scene
+        .as_mut()
+        .expect("open")
+        .room_sel = Some(item);
+}
+
+/// Into the character editor: the mirror chosen, Enter flies there,
+/// Enter again dresses the rider.
 fn to_mirror(app: &mut App) {
     run(app, "workshop open");
-    tap(app, KeyCode::ArrowDown);
-    tap(app, KeyCode::ArrowDown);
+    choose(app, ocw_ui::workshop::model::RoomItem::Mirror);
+    tap(app, KeyCode::Enter);
+    frames(app, 50);
     assert_eq!(scene(app).view(), camera::View::Mirror);
     tap(app, KeyCode::Enter);
     frames(app, 40);
@@ -371,7 +413,8 @@ fn to_mirror(app: &mut App) {
         scene(app).view(),
         camera::View::Dress {
             front: false,
-            face: false
+            face: false,
+            part: None,
         }
     );
 }
@@ -427,6 +470,7 @@ fn the_character_corner_with_the_keyboard() {
         "{:?}",
         view(&app).tabs
     );
+    frames(&mut app, 40);
     let p = view(&app).picker.expect("the helmet picker");
     assert!(p.title.starts_with("Helmet"), "{}", p.title);
     assert!(p.swatches.is_some(), "the helmet's colour row");
@@ -566,6 +610,7 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
     // RT: the next tab (the hands), its gloves open; B closes.
     press(&mut app, GamepadButton::RightTrigger2);
     assert_eq!(scene(&app).dress.section(), picker::Section::Hands);
+    frames(&mut app, 40);
     assert!(view(&app).picker.unwrap().title.starts_with("Gloves"));
     press(&mut app, GamepadButton::East);
     assert!(scene(&app).picker.is_none());
@@ -587,7 +632,8 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
         scene(&app).view(),
         camera::View::Dress {
             front: false,
-            face: false
+            face: false,
+            part: None,
         }
     );
     // The hotspots' screen positions (the 1280 × 720 default window).
@@ -648,7 +694,7 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
         .resource_mut::<WorkshopPointer>()
         .0
         .push(WorkshopPointerEvent::Tab(1));
-    frames(&mut app, 2);
+    frames(&mut app, 45);
     let p = view(&app).picker.expect("the jersey designs");
     let newkit = p
         .rows
@@ -675,7 +721,7 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
         .resource_mut::<WorkshopPointer>()
         .0
         .push(WorkshopPointerEvent::Tab(eyes));
-    frames(&mut app, 2);
+    frames(&mut app, 45);
     assert!(view(&app).picker.unwrap().title.starts_with("Eye colour"));
 }
 
@@ -719,15 +765,17 @@ fn the_character_command_and_the_front_view() {
 
 fn to_mirror_front(app: &mut App) {
     run(app, "workshop open");
-    tap(app, KeyCode::ArrowDown);
-    tap(app, KeyCode::ArrowDown);
+    choose(app, ocw_ui::workshop::model::RoomItem::Mirror);
+    tap(app, KeyCode::Enter);
+    frames(app, 50);
     tap(app, KeyCode::Enter);
     frames(app, 40);
     assert_eq!(
         scene(app).view(),
         camera::View::Dress {
             front: true,
-            face: false
+            face: false,
+            part: None,
         }
     );
 }
@@ -741,6 +789,8 @@ fn bikes_are_bought_onto_the_plus_hook_and_sold() {
     run(&mut app, "hearts.grant 10000");
     run(&mut app, "workshop open");
     run(&mut app, "workshop plus");
+    // The list shows as the camera lands at the hook.
+    frames(&mut app, 30);
     let v = view(&app);
     assert!(v.plus_focused);
     let p = v.picker.expect("the catalogue");
@@ -818,7 +868,7 @@ fn the_bike_stand_tiles_with_every_device() {
     }
     let fitted = stand_variants(&app);
     tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 2);
+    frames(&mut app, 45);
     let p = view(&app).picker.expect("the wheels' picker");
     let t = p.tiles.expect("tiles");
     assert_eq!((t.cols, t.first), (3, 0));
@@ -915,7 +965,7 @@ fn the_bike_stand_tiles_with_every_device() {
         .resource_mut::<WorkshopPointer>()
         .0
         .push(WorkshopPointerEvent::RowClick(1));
-    frames(&mut app, 2);
+    frames(&mut app, 45);
     let p = view(&app).picker.unwrap();
     assert_eq!(p.focus, 1);
     assert!(p.dialog.is_some(), "apply asks first");

@@ -220,6 +220,9 @@ pub struct WebSession {
     pub step_s: Option<f64>,
     /// The rejoin after a lost connection (spec 6.2 *Rejoin*).
     pub rejoin: WebRejoin,
+    /// The virtual trainer holds its power (the start cover: the rider
+    /// waits until the frames have settled, `ocw_ui::start_cover`).
+    pub hold_trainer: bool,
 }
 
 impl WebSession {
@@ -297,6 +300,7 @@ impl WebSession {
             ticks: 0,
             step_s: None,
             rejoin: WebRejoin::default(),
+            hold_trainer: false,
         }
     }
 
@@ -331,6 +335,7 @@ impl WebSession {
             ticks: 0,
             step_s: None,
             rejoin: WebRejoin::default(),
+            hold_trainer: false,
         }
     }
 
@@ -360,6 +365,21 @@ impl WebSession {
         if let Some(event) = self.trainer.advance(dt_s)
             && self.devices.uses_virtual()
         {
+            // The start cover holds the ride: the virtual trainer reports
+            // 0 W (the server runs on – the join, the rider and the others
+            // come in under the cover, their pipelines compile there).
+            let event = match event {
+                ocw_devices::DeviceEvent::Power {
+                    timestamp,
+                    cadence_rpm,
+                    ..
+                } if self.hold_trainer => ocw_devices::DeviceEvent::Power {
+                    watts: 0.0,
+                    cadence_rpm: cadence_rpm.map(|_| 0.0),
+                    timestamp,
+                },
+                e => e,
+            };
             self.client.set_virtual_device(true);
             if let Some(sample) = self.client.on_device_event(event) {
                 self.send(&sample);

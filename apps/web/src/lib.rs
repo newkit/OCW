@@ -86,6 +86,8 @@ pub mod netcheck;
 pub mod netconn;
 pub mod page_config;
 pub mod plugin;
+// Touches and the cursor at a capped pixel ratio (10G *Pixel ratio*).
+pub mod pointer_scale;
 pub mod screen;
 pub mod session;
 pub mod settings;
@@ -710,6 +712,8 @@ pub fn app_with_settings(
     // The quality preset's pixel-ratio cap (B7): fewer pixels on HiDPI
     // phones at Low and Medium.
     .add_systems(PostUpdate, cap_pixel_ratio)
+    // … and the touches and the cursor at their places under that cap.
+    .add_plugins(pointer_scale::PointerScalePlugin)
     // A lost WebGL context stops the app (the iPhone's restarts, 2026-11-22).
     .add_systems(First, stop_when_gpu_lost)
     // Where the heap's start peak comes from (`window.ocw.heap().trace`).
@@ -1176,6 +1180,15 @@ pub fn page_workshop() -> String {
     ui::workshop_json()
 }
 
+/// `window.ocw.startCover()`: the start cover as JSON (what it waits for,
+/// covered, when it went and why, the scene first shown, the frame times;
+/// 3.2 *Start* – the browser tests read it).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = startCover)]
+pub fn page_start_cover() -> String {
+    ui::start_cover_json()
+}
+
 /// `window.ocw.hudLayout()`: the HUD's layout as JSON (compact on a
 /// phone, the scale, the boxes of the top panel, the top-right column and
 /// the profile in CSS px, the top panel's lines; spec 3.2 *Phone layout*).
@@ -1376,6 +1389,17 @@ pub fn start() {
     let mut app = app_with_settings(config, settings, settings_warnings);
     app.insert_resource(account_start)
         .add_plugins(account::WebAccountPlugin);
+    // The start cover (3.2 *Start*; the user, 2026-12-01): `?open=` shows
+    // the workshop first (never the rider on the test route behind it), a
+    // ride starts once the frames have settled.
+    let cover = if deep.is_some() {
+        ocw_ui::start_cover::CoverFor::Workshop
+    } else {
+        ocw_ui::start_cover::CoverFor::Ride
+    };
+    if !query.split(['?', '&']).any(|kv| kv == "cover=0") {
+        app.insert_resource(ocw_ui::start_cover::StartCover::new(cover));
+    }
     if let Some(d) = deep {
         app.insert_resource(d)
             .add_plugins(deep_link::DeepLinkPlugin);

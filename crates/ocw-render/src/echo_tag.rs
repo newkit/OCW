@@ -138,7 +138,10 @@ fn place_tag(
     mut tags: Query<(&mut Node, &mut Visibility), With<EchoTag>>,
     mut texts: Query<&mut Text, With<EchoTagText>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    safe: Option<Res<crate::safe_area::SafeArea>>,
+    (safe, ui_scale): (
+        Option<Res<crate::safe_area::SafeArea>>,
+        Option<Res<UiScale>>,
+    ),
 ) {
     let echo = view
         .as_deref()
@@ -205,6 +208,8 @@ fn place_tag(
         }
     }
     let off = crate::safe_area::ui_offset(windows.single().ok(), safe.as_deref());
+    // UI px: `UiScale` scales `Val::Px` (0.75 on a phone).
+    let k = ui_scale.map_or(1.0, |s| s.0).max(0.1);
     let head = avatars
         .iter()
         .find(|(a, _)| a.id == r.id)
@@ -217,8 +222,8 @@ fn place_tag(
     });
     match shown {
         Some(p) => {
-            node.left = px(p.x - off.x - 70.0);
-            node.top = px(p.y - off.y - 30.0);
+            node.left = px((p.x - off.x) / k - 70.0);
+            node.top = px((p.y - off.y) / k - 30.0);
             if *vis != Visibility::Visible {
                 *vis = Visibility::Visible;
             }

@@ -1,0 +1,431 @@
+//! The start cover (spec 3.2 *Start*; 14 Phase 10, 10B *Start*): the app
+//! shows nothing of a scene before it is ready.
+//!
+//! - **Started into the workshop** (the browser's `?open=workshop|mirror`
+//!   from the account page, 9.2.1 P6; the desktop with `--cmd "workshop
+//!   open"`): an opaque cover lies over the window from the first frame
+//!   until the workshop's scene is open and its frames have settled – the
+//!   first thing seen is the workshop or the dressing room, never the
+//!   rider on the test route behind it (the user, 2026-12-01: "whenever
+//!   the game loads for dressing or workshop, for a quick moment the
+//!   rider is visible on track").
+//! - **A ride in the browser:** the loading screen stays (this cover) and
+//!   the virtual trainer holds its power until the frame time has settled
+//!   – the pipelines compiled, the first tiles uploaded – so the rider
+//!   does not start while the frames stutter (the user, 2026-12-01: "in
+//!   browser i noticed a little stuttering when the app just started, so
+//!   maybe we should first wait for the image to stabilize before
+//!   starting the ride?").
+//!
+//! [`SettleGate`] is the pure rule: [`SETTLE_FRAMES`] frames in a row
+//! none longer than [`SETTLE_RATIO`] × their median plus
+//! [`SETTLE_SLACK_S`] (stable, whatever the device's frame rate), at the
+//! latest [`MAX_WAIT_S`] after the scene was ready.
+
+use bevy::prelude::*;
+
+/// Frames in a row that must be steady.
+pub const SETTLE_FRAMES: usize = 20;
+/// A steady frame is at most this × the median of the window …
+pub const SETTLE_RATIO: f64 = 1.6;
+/// … plus this (s): a few ms of jitter always count as steady.
+pub const SETTLE_SLACK_S: f64 = 0.008;
+/// A frame longer than this is never steady (s): a stall.
+pub const STALL_S: f64 = 0.25;
+/// The cover goes at the latest this long after the scene was ready (s).
+pub const MAX_WAIT_S: f64 = 8.0;
+/// The cover goes at the latest this long after the start, ready or not
+/// (s; a sign-in that never comes back must not leave a dark window).
+pub const MAX_COVER_S: f64 = 45.0;
+
+/// The pure rule: is the frame time steady?
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SettleGate {
+    /// The last frames' times (s), at most [`SETTLE_FRAMES`].
+    window: Vec<f64>,
+    /// Time since the scene was ready (s).
+    pub ready_s: Option<f64>,
+}
+
+/// Why the cover went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opened {
+    /// The frames settled.
+    Settled,
+    /// [`MAX_WAIT_S`] after the scene was ready.
+    MaxWait,
+    /// [`MAX_COVER_S`] after the start.
+    Timeout,
+}
+
+impl Opened {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Settled => "settled",
+            Self::MaxWait => "max wait",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+impl SettleGate {
+    /// Whether the last frames are steady.
+    pub fn steady(&self) -> bool {
+        if self.window.len() < SETTLE_FRAMES {
+            return false;
+        }
+        let mut sorted = self.window.clone();
+        sorted.sort_by(f64::total_cmp);
+        let median = sorted[sorted.len() / 2];
+        let limit = (median * SETTLE_RATIO + SETTLE_SLACK_S).min(STALL_S);
+        self.window.iter().all(|dt| *dt <= limit)
+    }
+
+    /// One frame of `dt_s`; `ready`: the scene is there (the workshop
+    /// open, the ride's world loaded). Returns why the gate opens now, or
+    /// `None` while it holds.
+    pub fn frame(&mut self, dt_s: f64, ready: bool) -> Option<Opened> {
+        if !ready {
+            self.window.clear();
+            self.ready_s = None;
+            return None;
+        }
+        let waited = self.ready_s.map_or(0.0, |w| w + dt_s);
+        self.ready_s = Some(waited);
+        // The frame the scene became ready does not count (it may hold
+        // the scene's whole spawn).
+        if waited > 0.0 {
+            self.window.push(dt_s);
+            if self.window.len() > SETTLE_FRAMES {
+                self.window.remove(0);
+            }
+        }
+        if self.steady() {
+            Some(Opened::Settled)
+        } else if waited >= MAX_WAIT_S {
+            Some(Opened::MaxWait)
+        } else {
+            None
+        }
+    }
+}
+
+/// What the cover waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverFor {
+    /// The workshop's scene (or the dressing room).
+    Workshop,
+    /// A ride: its world, and the trainer holds until the frames settle.
+    Ride,
+}
+
+impl CoverFor {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Workshop => "workshop",
+            Self::Ride => "ride",
+        }
+    }
+}
+
+/// The start cover's state (insert it to cover the start; without it
+/// nothing is covered).
+#[derive(Resource, Debug, Clone)]
+pub struct StartCover {
+    pub cover: CoverFor,
+    pub gate: SettleGate,
+    /// Since the start (s).
+    pub elapsed_s: f64,
+    /// Frames drawn under the cover.
+    pub frames: u32,
+    /// The cover went: when (s since the start) and why.
+    pub opened: Option<(f64, Opened)>,
+    /// The scene the first uncovered frame showed (the browser test: in
+    /// `?open=` mode always the workshop).
+    pub first_shown: Option<&'static str>,
+    /// The frames' times while covered and the first seconds after (ms,
+    /// at most [`TRACE_FRAMES`]; the browser test's chart).
+    pub trace_ms: Vec<f32>,
+}
+
+/// Frame times kept in [`StartCover::trace_ms`].
+pub const TRACE_FRAMES: usize = 1200;
+
+impl StartCover {
+    pub fn new(cover: CoverFor) -> Self {
+        Self {
+            cover,
+            gate: SettleGate::default(),
+            elapsed_s: 0.0,
+            frames: 0,
+            opened: None,
+            first_shown: None,
+            trace_ms: Vec::new(),
+        }
+    }
+
+    /// Covered now.
+    pub fn covered(&self) -> bool {
+        self.opened.is_none()
+    }
+
+    /// One frame: `ready` the scene is there. Returns `true` while it
+    /// stays covered.
+    pub fn frame(&mut self, dt_s: f64, ready: bool) -> bool {
+        self.elapsed_s += dt_s;
+        if self.trace_ms.len() < TRACE_FRAMES {
+            self.trace_ms.push((dt_s * 1000.0) as f32);
+        }
+        if self.opened.is_some() {
+            return false;
+        }
+        self.frames += 1;
+        let why = self
+            .gate
+            .frame(dt_s, ready)
+            .or_else(|| (self.elapsed_s >= MAX_COVER_S).then_some(Opened::Timeout));
+        if let Some(w) = why {
+            self.opened = Some((self.elapsed_s, w));
+            return false;
+        }
+        true
+    }
+
+    /// The state as JSON (`window.ocw.startCover()` in the browser).
+    pub fn json(&self) -> String {
+        serde_json::json!({
+            "for": self.cover.id(),
+            "covered": self.covered(),
+            "frames": self.frames,
+            "elapsed_s": self.elapsed_s,
+            "opened_s": self.opened.map(|(t, _)| t),
+            "why": self.opened.map(|(_, w)| w.id()),
+            "first_shown": self.first_shown,
+            "trace_ms": self.trace_ms,
+        })
+        .to_string()
+    }
+}
+
+/// Whether the trainer holds its power now (a ride's cover is on).
+pub fn holds_ride(world: &World) -> bool {
+    world
+        .get_resource::<StartCover>()
+        .is_some_and(|c| c.cover == CoverFor::Ride && c.covered())
+}
+
+/// What the cover waits for this frame: the app's readiness for a ride
+/// (its world loaded; the app sets it), the workshop's from the scene.
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct RideReady(pub bool);
+
+/// The cover's UI node.
+#[derive(Component)]
+struct CoverNode;
+
+/// The start cover: a full-window opaque node over everything while
+/// [`StartCover`] is covered.
+pub struct StartCoverPlugin;
+
+impl Plugin for StartCoverPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<RideReady>().add_systems(
+            Update,
+            step_cover.after(ocw_render::workshop::WorkshopDrawSet),
+        );
+    }
+}
+
+/// The cover's colour: the page's background (`index.html`: #10141a),
+/// so the browser's loading screen and the cover are one.
+pub const COVER_RGB: [u8; 3] = [0x10, 0x14, 0x1a];
+
+fn step_cover(
+    mut commands: Commands,
+    time: Res<Time>,
+    cover: Option<ResMut<StartCover>>,
+    ride: Res<RideReady>,
+    view: Option<Res<ocw_render::workshop::WorkshopView>>,
+    nodes: Query<Entity, With<CoverNode>>,
+) {
+    let Some(mut cover) = cover else {
+        for e in &nodes {
+            commands.entity(e).despawn();
+        }
+        return;
+    };
+    let workshop_open = view.as_ref().is_some_and(|v| v.open);
+    let ready = match cover.cover {
+        CoverFor::Workshop => workshop_open,
+        CoverFor::Ride => ride.0,
+    };
+    let was = cover.covered();
+    let covered = cover.frame(time.delta_secs_f64(), ready);
+    if was && !covered {
+        cover.first_shown = Some(if workshop_open { "workshop" } else { "ride" });
+        info!(
+            "start cover off after {:.2} s ({}; {} frames)",
+            cover.elapsed_s,
+            cover.opened.map_or("", |(_, w)| w.id()),
+            cover.frames
+        );
+    }
+    match (covered, nodes.iter().next()) {
+        (true, None) => {
+            let [r, g, b] = COVER_RGB;
+            commands
+                .spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        width: Val::Vw(100.0),
+                        height: Val::Vh(100.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb_u8(r, g, b)),
+                    GlobalZIndex(i32::MAX - 8),
+                    CoverNode,
+                ))
+                .with_children(|c| {
+                    c.spawn((
+                        Text::new(match cover.cover {
+                            CoverFor::Workshop => "Opening the workshop …",
+                            CoverFor::Ride => "Getting ready …",
+                        }),
+                        TextFont {
+                            font_size: bevy::text::FontSize::Px(16.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb_u8(0xd8, 0xde, 0xe9)),
+                    ));
+                });
+        }
+        (false, Some(_)) => {
+            for e in &nodes {
+                commands.entity(e).despawn();
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Steady frames open the gate after [`SETTLE_FRAMES`], stutter holds
+    /// it, and [`MAX_WAIT_S`] opens it anyway.
+    #[test]
+    fn the_gate_waits_for_steady_frames_and_never_longer_than_the_max() {
+        let mut g = SettleGate::default();
+        // Not ready: never opens.
+        for _ in 0..500 {
+            assert_eq!(g.frame(1.0 / 60.0, false), None);
+        }
+        // Ready, stuttering (a long frame every 5th: pipelines compiling).
+        let mut opened = None;
+        for i in 0..100 {
+            let dt = if i % 5 == 0 { 0.12 } else { 1.0 / 60.0 };
+            opened = opened.or(g.frame(dt, true).map(|o| (i, o)));
+        }
+        assert_eq!(opened, None, "stutter holds the gate");
+        // Then steady: open after SETTLE_FRAMES steady frames.
+        let mut n = 0;
+        let o = loop {
+            n += 1;
+            if let Some(o) = g.frame(1.0 / 60.0 + 0.001 * (n % 3) as f64, true) {
+                break o;
+            }
+            assert!(n < 100);
+        };
+        assert_eq!(o, Opened::Settled);
+        assert!(
+            n <= SETTLE_FRAMES,
+            "once the window holds only steady frames: {n}"
+        );
+        // A slow but steady device (12 fps) settles too.
+        let mut slow = SettleGate::default();
+        let opened = (0..40).find_map(|_| slow.frame(1.0 / 12.0, true));
+        assert_eq!(opened, Some(Opened::Settled));
+        // Never steady: the max wait opens it.
+        let mut bad = SettleGate::default();
+        let mut t = 0.0;
+        let o = loop {
+            let dt = if (t * 10.0) as i32 % 2 == 0 {
+                0.3
+            } else {
+                0.02
+            };
+            t += dt;
+            if let Some(o) = bad.frame(dt, true) {
+                break o;
+            }
+        };
+        assert_eq!(o, Opened::MaxWait);
+        assert!((MAX_WAIT_S..MAX_WAIT_S + 0.7).contains(&t), "{t}");
+    }
+
+    /// The cover: covered until ready and settled, the trace kept, the
+    /// timeout when the scene never comes.
+    #[test]
+    fn the_cover_holds_until_the_scene_is_ready_and_times_out() {
+        let mut c = StartCover::new(CoverFor::Ride);
+        for _ in 0..100 {
+            assert!(c.frame(1.0 / 60.0, false));
+        }
+        assert!(c.covered());
+        let n = (0..100).take_while(|_| c.frame(1.0 / 60.0, true)).count();
+        assert_eq!(n, SETTLE_FRAMES, "the ready frame and the window");
+        assert!(!c.covered());
+        assert_eq!(c.opened.map(|o| o.1), Some(Opened::Settled));
+        assert!(!c.frame(0.5, true), "stays open");
+        assert!(c.trace_ms.len() > 100);
+        let mut never = StartCover::new(CoverFor::Workshop);
+        let mut t = 0.0;
+        while never.frame(0.1, false) {
+            t += 0.1;
+            assert!(t < MAX_COVER_S + 1.0);
+        }
+        assert_eq!(never.opened.map(|o| o.1), Some(Opened::Timeout));
+    }
+
+    /// In the app: the cover node is there from the first frame, goes
+    /// once the workshop is open and steady, and the first uncovered
+    /// frame is the workshop's.
+    #[test]
+    fn the_cover_node_goes_when_the_workshop_is_open() {
+        use std::time::Duration;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(16),
+            ))
+            .init_resource::<ocw_render::workshop::WorkshopView>()
+            .insert_resource(StartCover::new(CoverFor::Workshop))
+            .add_plugins(StartCoverPlugin);
+        let nodes = |app: &mut App| {
+            app.world_mut()
+                .query_filtered::<(), With<CoverNode>>()
+                .iter(app.world())
+                .count()
+        };
+        for _ in 0..30 {
+            app.update();
+        }
+        assert_eq!(nodes(&mut app), 1, "covered while the workshop is not open");
+        app.world_mut()
+            .resource_mut::<ocw_render::workshop::WorkshopView>()
+            .open = true;
+        for _ in 0..(SETTLE_FRAMES + 3) {
+            app.update();
+        }
+        let c = app.world().resource::<StartCover>().clone();
+        assert!(!c.covered(), "{c:?}");
+        assert_eq!(c.first_shown, Some("workshop"));
+        assert_eq!(nodes(&mut app), 0);
+        assert!(c.json().contains("\"first_shown\":\"workshop\""));
+    }
+}

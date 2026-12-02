@@ -119,6 +119,12 @@ impl Plugin for WebSessionPlugin {
             local: self.config.remote.is_none(),
         })
         .configure_sets(Update, ViewUpdated.in_set(ocw_ui::RideViewSet));
+        // The start cover (3.2 *Start*): the loading screen stays and the
+        // virtual trainer holds until the frames have settled.
+        if !app.is_plugin_added::<ocw_ui::start_cover::StartCoverPlugin>() {
+            app.add_plugins(ocw_ui::start_cover::StartCoverPlugin);
+        }
+        app.add_systems(PreUpdate, cover_ride.before(frame));
         app.add_systems(PreUpdate, (arm_rejoin, frame).chain().run_if(riding))
             .add_systems(Last, (flush, publish_stats).run_if(riding))
             .add_systems(FixedUpdate, predict.run_if(resource_exists::<Session>))
@@ -154,6 +160,32 @@ pub struct ViewUpdated;
 /// A ride is running (with a world package only once it is loaded).
 fn riding(session: Option<Res<Session>>, place: Option<Res<Place>>) -> bool {
     session.is_some() && place.is_some()
+}
+
+/// The start cover's side of the ride: ready once the rider joined (the
+/// world loaded), and the virtual trainer holds 0 W while it covers.
+fn cover_ride(
+    session: Option<ResMut<Session>>,
+    place: Option<Res<Place>>,
+    cover: Option<Res<ocw_ui::start_cover::StartCover>>,
+    mut ready: ResMut<ocw_ui::start_cover::RideReady>,
+) {
+    // Ready once the rider is in (joined): its meshes and the others'
+    // come in under the cover, their pipelines compile there.
+    let riding = place.is_some()
+        && session
+            .as_ref()
+            .is_some_and(|s| s.0.client.rider_id().is_some());
+    if ready.0 != riding {
+        ready.0 = riding;
+    }
+    if let Some(mut s) = session {
+        let hold =
+            cover.is_some_and(|c| c.cover == ocw_ui::start_cover::CoverFor::Ride && c.covered());
+        if s.0.hold_trainer != hold {
+            s.0.hold_trainer = hold;
+        }
+    }
 }
 
 /// The local server allows dev commands (teleport …), as on the desktop.
