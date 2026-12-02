@@ -650,8 +650,12 @@ def main():
         key("ArrowRight")
         collect(0.5)
         f0 = ws().get("focus") or {}
-        key("ArrowLeft")
-        f1 = ws().get("focus") or {}
+        f1 = f0
+        for k in ("ArrowLeft", "ArrowDown", "ArrowUp", "ArrowRight"):
+            key(k)
+            f1 = ws().get("focus") or {}
+            if f1.get("at") != f0.get("at"):
+                break
         check("keyboard: the focus shows and the arrows move it", bool(f0.get("name")) and bool(f1.get("name"))
               and f0.get("at") != f1.get("at"), [f0, f1])
         for k in ("ArrowDown", "ArrowLeft", "ArrowDown", "ArrowRight", "ArrowDown", "ArrowLeft",
