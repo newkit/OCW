@@ -1,6 +1,5 @@
 //! The protocol half of spec 6.2.1 on the client (N6 – N11): compact and
-//! split snapshots with `RiderInfo` (T1 / T2), the old-data limit (T3),
-//! redundant samples at a steady 10 Hz with the steering and junction
+//! split snapshots with `RiderInfo` (T1 / T2), redundant samples at a steady 10 Hz with the steering and junction
 //! copies (O1 / O5 / P1), the input ack and the replay (O2 / O3), the own
 //! rider's visual offset (O4), the late junction choice and the path
 //! mismatch blended in the plane (P2 / P3) and restarted riders kept in
@@ -29,15 +28,10 @@ pub const SAMPLE_EVERY_STEPS: u64 = 5;
 pub const RECENT_INPUTS: usize = 4;
 /// The prediction steps whose inputs are kept for the replay (O3: 2 s).
 pub const INPUT_HISTORY_STEPS: usize = 100;
-/// A snapshot later than this behind the freshest of the last seconds is
-/// old data (T3: s): not used for the own rider (the others' buffer drops
-/// what is behind its playback anyway).
-pub const OLD_SNAPSHOT_S: f64 = 1.0;
 /// A server state at most this many steps ahead of the own steps is
-/// moved back to them by its speed (see `reconcile_own`).
-pub const MAX_AHEAD_STEPS: u64 = 10;
-/// How long the input ack's relations are kept for the largest (s).
-pub const ACK_WINDOW_S: f64 = 10.0;
+/// moved back to them by its speed, one farther is taken as it is (see
+/// `reconcile_own`).
+pub const MAX_AHEAD_STEPS: u64 = 25;
 /// The relation in use changes only by this many steps or more.
 pub const ACK_HYSTERESIS_STEPS: i64 = 2;
 /// A path mismatch farther than this between the two roads at the own
@@ -61,17 +55,11 @@ pub(crate) struct NetSync {
     /// The own rider was reconciled since the Welcome (the first time it
     /// is placed at once: joining is a designed jump, R5).
     pub own_placed: bool,
-    /// The input ack's relation (client step minus server tick) of the
-    /// snapshots of the last [`ACK_WINDOW_S`], by client time: the
-    /// largest is used, so the replay's length does not jump by a step
-    /// whenever the fastest sample leaves the server's own window (each
-    /// step is ~20 cm at 40 km/h).
-    pub ack_offsets: VecDeque<(f64, i64)>,
-    /// The relation in use: it moves only when the largest of the window
-    /// differs from it by two steps or more (a step's jitter of the
-    /// relation does not move the rider by a step, ~20 cm at 40 km/h; a
-    /// constant relation one step off only shifts when a power change
-    /// shows, by millimetres).
+    /// The input ack's relation in use (client step minus server tick):
+    /// it moves only when the server's differs from it by two steps or
+    /// more (a step's jitter of the relation does not move the rider by a
+    /// step, ~20 cm at 40 km/h; a constant relation a step off only shows
+    /// when the power changes, by millimetres).
     pub ack_offset: Option<i64>,
     /// Prediction steps since the start: the samples' client tick.
     pub steps: u64,
@@ -105,14 +93,15 @@ pub struct SyncStats {
     /// Split snapshots merged, and those used with a part missing.
     pub merged: u64,
     pub incomplete: u64,
-    /// Snapshots too old for the own rider (T3).
-    pub old: u64,
     /// Own reconciliations replayed from the input ack (O3), by age.
     pub replayed: u64,
     pub by_age: u64,
     /// Own corrections drawn as an offset, and snaps (O4).
     pub own_blended: u64,
     pub own_snapped: u64,
+    /// Own states taken as they are because they lay far from the own
+    /// steps (the client did not predict for a while).
+    pub retaken: u64,
     /// Own path swaps blended in the plane, and snapped (P3).
     pub swerves: u64,
     pub path_snaps: u64,
@@ -132,7 +121,6 @@ impl ClientCore {
         s.turn_copy = None;
         s.steer_copy = None;
         s.own_placed = false;
-        s.ack_offsets.clear();
         s.ack_offset = None;
     }
 
@@ -308,18 +296,16 @@ impl ClientCore {
         age_s: f64,
         now_s: f64,
     ) {
-        // The relation the server says, held at its largest of the last
-        // seconds (see `ack_offsets`).
+        // The relation the server says (it is already the fastest of its
+        // last 2 s), moved only by two steps or more: its jitter of a step
+        // does not move the rider by a step (~20 cm at 40 km/h), a real
+        // change (a slower path, steps the client did not take while a
+        // world loaded) is taken at once.
         let input_tick = if input_tick > 0 {
-            let w = &mut self.sync.ack_offsets;
-            w.push_back((now_s, input_tick as i64 - server_tick as i64));
-            while w.front().is_some_and(|(t, _)| *t < now_s - ACK_WINDOW_S) && w.len() > 1 {
-                w.pop_front();
-            }
-            let hi = w.iter().map(|(_, o)| *o).max().unwrap_or(0);
+            let said = input_tick as i64 - server_tick as i64;
             let off = match self.sync.ack_offset {
-                Some(used) if (hi - used).abs() < ACK_HYSTERESIS_STEPS => used,
-                _ => hi,
+                Some(used) if (said - used).abs() < ACK_HYSTERESIS_STEPS => used,
+                _ => said,
             };
             self.sync.ack_offset = Some(off);
             (server_tick as i64 + off).max(1) as u64
@@ -334,14 +320,6 @@ impl ClientCore {
             return;
         }
         let acked = self.sync.input_ack && input_tick > 0;
-        // Old data (T3): a state more than a second behind the own steps
-        // (a snapshot that waited somewhere) is not taken.
-        if acked
-            && self.sync.steps.saturating_sub(input_tick) as f64 * ocw_core::SIM_DT > OLD_SNAPSHOT_S
-        {
-            self.sync.stats.old += 1;
-            return;
-        }
         // A state of a step the client has not predicted yet (the frame's
         // steps come after its messages; up to a frame at a low frame
         // rate): moved back to the own step by its speed, then taken as
@@ -349,7 +327,19 @@ impl ClientCore {
         // moved the rider back and forth by a step.
         let mut state = state;
         let ahead = input_tick.saturating_sub(self.sync.steps);
-        let replay = if acked && ahead > 0 && ahead <= MAX_AHEAD_STEPS {
+        let behind = self.sync.steps.saturating_sub(input_tick);
+        if acked && (ahead > MAX_AHEAD_STEPS || behind as usize > INPUT_HISTORY_STEPS) {
+            // Far from the own steps (the client did not predict for a
+            // while, e.g. while its world loaded): taken as it is, a
+            // designed jump – never the age's clock in between, which
+            // differs by the way up and moved the rider back and forth.
+            self.predictor.set_state(state);
+            self.prev_state = state;
+            self.sync.own_offset.clear();
+            self.sync.stats.retaken += 1;
+            return;
+        }
+        let replay = if acked && ahead > 0 {
             state.distance -= state.speed * ocw_core::SIM_DT * ahead as f64;
             Some(Vec::new())
         } else {
@@ -502,11 +492,11 @@ impl ClientCore {
             "rider_infos": s.rider_infos,
             "merged": s.merged,
             "incomplete": s.incomplete,
-            "old": s.old,
             "replayed": s.replayed,
             "by_age": s.by_age,
             "own_blended": s.own_blended,
             "own_snapped": s.own_snapped,
+            "retaken": s.retaken,
             "swerves": s.swerves,
             "path_snaps": s.path_snaps,
         })
@@ -518,7 +508,7 @@ impl ClientCore {
         let f = |k: &str| v[k].as_f64().unwrap_or(0.0);
         let u = |k: &str| v[k].as_u64().unwrap_or(0);
         format!(
-            "others: delay {:.0} ms (target {:.0} ms), data ahead {} ms, guessed {:.2} s; {} reordered, {} stale, {} blended, {} snapped\nown: last correction {:.3} m, offset {:+.3} m along {:+.3} m across, {} replayed from the input ack ({} steps ago), {} by age, {} snaps, {} swerves onto the server's road\nprotocol: compact snapshots {}, input ack {}, {} RiderInfo, {} split snapshots merged ({} incomplete), {} old",
+            "others: delay {:.0} ms (target {:.0} ms), data ahead {} ms, guessed {:.2} s; {} reordered, {} stale, {} blended, {} snapped\nown: last correction {:.3} m, offset {:+.3} m along {:+.3} m across, {} replayed from the input ack ({} steps ago), {} by age, {} snaps, {} swerves onto the server's road\nprotocol: compact snapshots {}, input ack {}, {} RiderInfo, {} split snapshots merged ({} incomplete)",
             f("delay_ms"),
             f("target_ms"),
             v["ahead_ms"]
@@ -552,7 +542,6 @@ impl ClientCore {
             u("rider_infos"),
             u("merged"),
             u("incomplete"),
-            u("old"),
         )
     }
 
