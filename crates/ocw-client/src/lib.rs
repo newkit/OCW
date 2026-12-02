@@ -61,6 +61,7 @@ pub mod live_air;
 pub mod live_road;
 pub mod menu;
 pub mod motion;
+pub mod netmeter;
 /// The bike stand's part tiles (spec §14 Phase 4, 4G *Tiles*).
 pub mod part_tiles;
 pub mod photographer;

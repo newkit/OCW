@@ -26,6 +26,21 @@ use super::ClientCore;
 pub const SAMPLE_EVERY_STEPS: u64 = 5;
 /// The earlier inputs each sample repeats (O1: K = 4).
 pub const RECENT_INPUTS: usize = 4;
+/// … and while the link loses (N12: the server missed an input, or
+/// [`LOSSY_LINK`] of the snapshots were lost in the last 10 s): K = 8, so
+/// a burst of up to 8 lost samples (0.8 s) costs no input.
+pub const RECENT_INPUTS_LOSSY: usize = 8;
+/// The snapshots' loss from which the samples repeat more (0 – 1).
+pub const LOSSY_LINK: f64 = 0.02;
+/// How long the longer repeats stay after the last sign of loss
+/// (prediction steps: 30 s).
+pub const LOSSY_HOLD_STEPS: u64 = 1500;
+/// Time the frame clock dropped (a long frame: Bevy's virtual clock
+/// advances at most 0.25 s a frame) is caught up by at most this many
+/// prediction steps at once (2 s); the rest only moves the step counter
+/// and the next own state is taken as it is (see
+/// [`ClientCore::catch_up`]).
+pub const MAX_CATCH_UP_STEPS: u64 = 100;
 /// The prediction steps whose inputs are kept for the replay (O3: 2 s).
 pub const INPUT_HISTORY_STEPS: usize = 100;
 /// A server state at most this many steps ahead of the own steps is
@@ -83,6 +98,18 @@ pub(crate) struct NetSync {
     pub held: BTreeMap<RiderId, RiderState>,
     /// Counters for `net.stats`.
     pub stats: SyncStats,
+    /// The network as the rider sees it (N12: the overlay, the relay
+    /// runs).
+    pub meter: crate::netmeter::NetMeter,
+    /// Dropped frame time not yet caught up (s, under a step).
+    pub catch_up_s: f64,
+    /// The samples repeat [`RECENT_INPUTS_LOSSY`] inputs until this step.
+    pub lossy_until: u64,
+    /// All frame time dropped and caught up since the start (s).
+    pub dropped_total_s: f64,
+    /// The last own state retaken: how many steps ahead of the own steps
+    /// (negative: behind) and when (for `net_json`).
+    pub last_retake: Option<(i64, f64)>,
 }
 
 /// What [`NetSync`] did (for `net.stats` and the tests).
@@ -105,6 +132,10 @@ pub struct SyncStats {
     /// Own path swaps blended in the plane, and snapped (P3).
     pub swerves: u64,
     pub path_snaps: u64,
+    /// Prediction steps run to catch up time the frame clock dropped (a
+    /// long frame), and steps only counted beyond [`MAX_CATCH_UP_STEPS`].
+    pub caught_up: u64,
+    pub skipped: u64,
 }
 
 impl ClientCore {
@@ -122,6 +153,9 @@ impl ClientCore {
         s.steer_copy = None;
         s.own_placed = false;
         s.ack_offset = None;
+        s.meter.new_session();
+        s.meter
+            .set_rate_hz(f64::from(w.broadcast_rate_hz.max(1)).min(50.0));
     }
 
     /// A rider's name, bike, look and account, or that it left (T1).
@@ -259,10 +293,201 @@ impl ClientCore {
             cadence_rpm: sample.cadence_rpm,
             brake: sample.brake.unwrap_or(false),
         });
-        while s.recent.len() > RECENT_INPUTS {
+        // More repeats while the link loses (N12).
+        let keep = if s.steps < s.lossy_until {
+            RECENT_INPUTS_LOSSY
+        } else {
+            RECENT_INPUTS
+        };
+        while s.recent.len() > keep {
             s.recent.pop_front();
         }
         s.sample_step = s.steps;
+    }
+
+    /// The own rider's update (N12): the newest seq the server applied
+    /// and the inputs it never got; a new miss, or a lossy link, makes the
+    /// samples repeat [`RECENT_INPUTS_LOSSY`] inputs for
+    /// [`LOSSY_HOLD_STEPS`].
+    pub(super) fn note_own_inputs(&mut self, last_seq: u32, missed: u32) {
+        let s = &mut self.sync;
+        let more = missed > s.meter.inputs_missed;
+        s.meter.on_own_update(last_seq, missed);
+        let w = s.meter.window();
+        if more || (w.snapshots >= 20 && w.loss >= LOSSY_LINK) {
+            s.lossy_until = s.steps + LOSSY_HOLD_STEPS;
+        }
+    }
+
+    /// How many earlier inputs the samples repeat now (O1, N12).
+    pub fn repeated_inputs(&self) -> usize {
+        if self.sync.steps < self.sync.lossy_until {
+            RECENT_INPUTS_LOSSY
+        } else {
+            RECENT_INPUTS
+        }
+    }
+
+    /// Catches up `dropped_s` of time the app's frame clock dropped (a
+    /// frame longer than the clock's largest step – Bevy's virtual time
+    /// advances at most 0.25 s a frame – while the server rode on: a
+    /// world or tiles loading, the page in the background). The
+    /// prediction runs the missing steps with the inputs it has (at most
+    /// [`MAX_CATCH_UP_STEPS`]; beyond that the steps are only counted and
+    /// the next own state is taken as it is, a designed jump), so the
+    /// samples' client tick keeps its relation to the server's clock.
+    /// Without it the input ack said a step far ahead of the own steps for
+    /// the 2 s the server keeps the fastest relation, and every own state
+    /// was taken as it is (the browser's start, v8.12: 24 states retaken,
+    /// a snap, up to 41 m/s of drawn speed change in a frame; N12).
+    /// Returns the steps run. Only for a server on its own clock (remote,
+    /// or the desktop's threaded local server), never for one stepped by
+    /// the same frames.
+    pub fn catch_up(&mut self, dropped_s: f64) -> u64 {
+        if dropped_s.is_nan() || dropped_s <= 0.0 {
+            return 0;
+        }
+        // The others' playback and the network measure take the client's
+        // clock as it is: from now on it means a server time `dropped_s`
+        // later (else every long frame grew the others' delay, to 0.8 s
+        // in the browser's start over the relay).
+        self.playback.shift_clock(dropped_s);
+        self.sync.meter.shift_clock(dropped_s);
+        self.sync.dropped_total_s += dropped_s;
+        let s = &mut self.sync;
+        s.catch_up_s += dropped_s;
+        let steps = (s.catch_up_s / ocw_core::SIM_DT + 1e-9).floor();
+        s.catch_up_s = (s.catch_up_s - steps * ocw_core::SIM_DT).max(0.0);
+        let steps = steps as u64;
+        let run = steps.min(MAX_CATCH_UP_STEPS);
+        for _ in 0..run {
+            self.predict_step();
+        }
+        let skip = steps - run;
+        if skip > 0 {
+            for _ in 0..skip {
+                self.arrival.step();
+            }
+            self.sync.steps += skip;
+            self.clock_s += skip as f64 * ocw_core::SIM_DT;
+            // The history has a gap: the next own state is taken as it is
+            // (a designed jump after a stall of seconds).
+            self.sync.inputs.clear();
+            self.sync.own_placed = false;
+        }
+        self.sync.stats.caught_up += run;
+        self.sync.stats.skipped += skip;
+        run
+    }
+
+    /// One drawn frame into the network measure (N12): the others' drawn
+    /// distance and speed, the playback delay, the longest guess. Both
+    /// apps call it with the frame's riders (`RideView.riders`).
+    pub fn net_frame(&mut self, now_s: f64, riders: &[ocw_render::RiderView]) {
+        let own = self.rider_id;
+        let others: Vec<_> = riders
+            .iter()
+            .filter(|r| Some(r.id) != own && !r.is_local)
+            .map(|r| (r.id, r.state.distance, r.state.speed))
+            .collect();
+        let delay = self.playback.delay_s(now_s);
+        let guessed = self.others_guessed_s(now_s);
+        self.sync.meter.frame(now_s, &others, delay, guessed);
+    }
+
+    /// The client's clock (s): the game time of the newest snapshot read,
+    /// moved on by every prediction step since (for numbers asked for
+    /// without a time, e.g. `window.ocw.netStats()`).
+    pub fn clock_s(&self) -> f64 {
+        self.clock_s
+    }
+
+    /// All frame time the app's clock dropped and [`Self::catch_up`] took
+    /// (s): the game time plus this is the wall clock's time since the
+    /// start (the browser's motion measure takes its frames on it).
+    pub fn dropped_total_s(&self) -> f64 {
+        self.sync.dropped_total_s
+    }
+
+    /// The network measure (N12).
+    pub fn net_meter(&self) -> &crate::netmeter::NetMeter {
+        &self.sync.meter
+    }
+
+    /// The network's numbers as JSON (N12: `net.stats json`,
+    /// `window.ocw.netStats().net`, read by the relay runs' verdict).
+    pub fn net_json(&self, now_s: f64) -> serde_json::Value {
+        let m = &self.sync.meter;
+        let w = m.window();
+        let rtt = self.snapshot_age_s * 2.0;
+        serde_json::json!({
+            "rtt_ms": (rtt > 0.0).then_some(rtt * 1000.0),
+            "loss": w.loss,
+            "jitter_ms": w.jitter_ms,
+            "snapshot_age_ms": m.snapshot_age_s(now_s).map(|a| a * 1000.0),
+            "snapshots": m.snapshots,
+            "delay_ms": self.playback.delay_s(now_s) * 1000.0,
+            "delay_max_ms": m.delay_max_ms,
+            "frames": m.frames,
+            "counted_s": m.counted_s(),
+            "max_jump_m": m.max_jump_m,
+            "p99_jump_m": m.p99_jump_m(),
+            "p99_speed_dev_pct": m.p99_speed_dev_pct(),
+            "stop_frames": m.stop_frames,
+            "longest_stop_s": m.longest_stop_s,
+            "guessed_s": self.others_guessed_s(now_s),
+            "guessed_max_s": m.guessed_max_s,
+            "others_snapped": self.stats.snapped,
+            "others_blended": self.stats.blended,
+            "corrections": m.corrections,
+            "large_corrections": m.large_corrections,
+            "max_correction_m": m.max_correction_m,
+            "last_correction_m": m.last_correction_m,
+            "own_snapped": self.sync.stats.own_snapped,
+            "retaken": self.sync.stats.retaken,
+            "last_retake": self.sync.last_retake.map(|(steps, at)| serde_json::json!({"steps_ahead": steps, "at_s": at})),
+            "max_jump_at_s": m.max_jump_at_s,
+            "delay_max_at_s": m.delay_max_at_s,
+            "dropped_s": self.sync.dropped_total_s,
+            "caught_up": self.sync.stats.caught_up,
+            "skipped": self.sync.stats.skipped,
+            "inputs_applied": m.inputs_applied,
+            "inputs_missed": m.inputs_missed,
+            "repeated_inputs": self.repeated_inputs(),
+            "input_ack": self.sync.input_ack,
+        })
+    }
+
+    /// The overlay's four lines (N12, `net.overlay`).
+    pub fn net_overlay_text(&self, now_s: f64) -> String {
+        let m = &self.sync.meter;
+        let w = m.window();
+        let rtt = self.snapshot_age_s * 2.0;
+        let ms = |v: Option<f64>| v.map_or("-".to_owned(), |v| format!("{v:.0}"));
+        format!(
+            "net  rtt {} ms  jitter {:.0} ms  loss {:.1} %  snapshot age {} ms\nothers  delay {:.0} ms (target {:.0})  guessed {:.2} s  jump max {:.2} m  stops {}\nown  correction {:.1} cm (max {:.1}, > 25 cm: {})  snaps {}\ninputs  applied #{}  missed {}  repeated {}{}",
+            ms((rtt > 0.0).then_some(rtt * 1000.0)),
+            w.jitter_ms,
+            w.loss * 100.0,
+            ms(m.snapshot_age_s(now_s).map(|a| a * 1000.0)),
+            self.playback.delay_s(now_s) * 1000.0,
+            self.playback.target_s() * 1000.0,
+            self.others_guessed_s(now_s),
+            m.max_jump_m,
+            m.stop_frames,
+            m.last_correction_m * 100.0,
+            m.max_correction_m * 100.0,
+            m.large_corrections,
+            self.sync.stats.own_snapped,
+            m.inputs_applied,
+            m.inputs_missed,
+            self.repeated_inputs(),
+            if self.sync.input_ack {
+                ""
+            } else {
+                "  (no input ack: an older server)"
+            },
+        )
     }
 
     /// A sample when none went for 100 ms (O1: samples at a steady 10 Hz,
@@ -337,6 +562,7 @@ impl ClientCore {
             self.prev_state = state;
             self.sync.own_offset.clear();
             self.sync.stats.retaken += 1;
+            self.sync.last_retake = Some((ahead as i64 - behind as i64, now_s));
             return;
         }
         let replay = if acked && ahead > 0 {
@@ -369,6 +595,7 @@ impl ClientCore {
     /// difference becomes the own visual offset – or, beyond what the cap
     /// removes in a second, a snap (O4).
     pub(super) fn draw_moved(&mut self, m: Moved, now_s: f64) {
+        self.sync.meter.on_correction(m.along.hypot(m.lateral));
         self.prev_state.distance -= m.along;
         self.prev_state.lateral_offset -= m.lateral;
         self.prev_state.heading -= m.heading;

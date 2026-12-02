@@ -32,6 +32,9 @@ impl Plugin for HudPlugin {
         if !app.is_plugin_added::<crate::photo_preview::PhotoPreviewPlugin>() {
             app.add_plugins(crate::photo_preview::PhotoPreviewPlugin);
         }
+        if !app.is_plugin_added::<crate::net_overlay::NetOverlayPlugin>() {
+            app.add_plugins(crate::net_overlay::NetOverlayPlugin);
+        }
         app.init_resource::<ShowFps>()
             .init_resource::<ShowHud>()
             .init_resource::<Units>()
@@ -1097,6 +1100,8 @@ fn spawn_recording(mut commands: Commands) {
                 StravaNotice,
             ));
             top.spawn(crate::frame_rate::badge_bundle());
+            // The network overlay (spec 6.2.1 N12), under the FPS counter.
+            top.spawn(crate::net_overlay::bundle());
             // The voice status panel (spec 7.1.13): directly under the
             // printed lines.
             crate::voice_panel::spawn(top);

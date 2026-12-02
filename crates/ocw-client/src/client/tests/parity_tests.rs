@@ -221,6 +221,10 @@ const NOT_SEEN: &[(&str, &str)] = &[
         "the own reconciliation's input ack (spec 6.2.1 O2), nothing another rider draws",
     ),
     (
+        "RiderUpdate.inputs_missed",
+        "the own inputs the server never got (spec 6.2.1 N12: the overlay, the longer repeats), nothing another rider draws",
+    ),
+    (
         "RiderUpdate.account_id",
         "the voice blocks' key, never drawn; needs a signing accounts backend – \
          ocw-server `accounts_in_snapshots_and_blocks_by_account`",

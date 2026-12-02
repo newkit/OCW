@@ -1676,6 +1676,8 @@ impl ClientCore {
         // everyone back in time – only the others take it, in its place.
         if self.stats.snapshots > 0 && s.server_tick <= self.stats.last_snapshot_tick {
             self.stats.stale_snapshots += 1;
+            // Late, not lost (6.2.1 N12).
+            self.sync.meter.on_snapshot(s.server_tick, now_s);
             self.on_older_snapshot(s, now_s);
             return;
         }
@@ -1709,6 +1711,8 @@ impl ClientCore {
         self.stats.extrapolated_ticks
             [((age_s.max(0.0) / ocw_core::SIM_DT).round() as usize).min(4)] += 1;
         self.last_snapshot_at = Some((s.server_tick, now_s));
+        // Loss, jitter and age for the overlay (6.2.1 N12).
+        self.sync.meter.on_snapshot(s.server_tick, now_s);
         self.refresh_leaves(now_s);
         self.human_riders = s.human_riders;
         let echo = ocw_protocol::echo_rider(s);
@@ -1789,6 +1793,8 @@ impl ClientCore {
             }
             if Some(id) == self.rider_id {
                 own_seen = true;
+                // The inputs the server applied and missed (6.2.1 N12).
+                self.note_own_inputs(u.last_input_seq, u.inputs_missed);
                 if jumped {
                     // Standing at the start: steer from the new place on
                     // (autodrive's line, as after joining), a ghost to the

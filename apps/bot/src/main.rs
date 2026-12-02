@@ -5,6 +5,8 @@
 //!         [--route loop | --route-file F.route] [--follow NAME] [--label mac]
 //! ocw-bot verdict --server-stats stats.json --processes 3 --riders-per-process 2 \
 //!         [--kiosk NAME] bot-a.log bot-b.log ...
+//! ocw-bot relay --listen 127.0.0.1:47900 --upstream 127.0.0.1:47800 --profile bad
+//! ocw-bot net-verdict --profile bad desktop=desktop-net.json browser=browser-net.json
 //! ```
 //!
 //! The first form connects `--riders` riders (one QUIC connection each),
@@ -43,6 +45,47 @@ enum Cmd {
     /// Check a multiplayer test run: the server's --stats-file and the
     /// output of every bot process.
     Verdict(VerdictArgs),
+    /// A UDP relay between clients and a server with a network profile
+    /// (spec 11.4.2 S8, 6.2.1 N12): latency, jitter, loss, bursts,
+    /// reordering, duplicates, outages.
+    Relay(RelayArgs),
+    /// Check what clients measured over the relay against a profile's
+    /// thresholds (spec 6.2.1 *Pass / fail*): NAME=FILE with each client's
+    /// network numbers (`net.stats json`, `window.ocw.netStats().net`).
+    NetVerdict(NetVerdictArgs),
+}
+
+#[derive(ClapArgs)]
+struct RelayArgs {
+    /// Where the clients send to (UDP).
+    #[arg(long, value_name = "ADDR")]
+    listen: std::net::SocketAddr,
+    /// The server's UDP address (QUIC or WebTransport).
+    #[arg(long, value_name = "ADDR")]
+    upstream: std::net::SocketAddr,
+    /// lan, home-wifi, mobile-4g, transatlantic, bad, reference, reordering.
+    #[arg(long, default_value = "reference")]
+    profile: String,
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Added to the relay's clock for the profile's outages (s; mobile-4g
+    /// has its first at 120 s: 90 puts it 30 s into the run).
+    #[arg(long, default_value_t = 0.0)]
+    clock_offset: f64,
+    /// Stop after this many seconds (0: until killed).
+    #[arg(long, default_value_t = 0.0)]
+    seconds: f64,
+    /// The relay's counts (JSON), rewritten every 2 s and at the end.
+    #[arg(long, value_name = "PATH")]
+    stats_file: Option<PathBuf>,
+}
+
+#[derive(ClapArgs)]
+struct NetVerdictArgs {
+    #[arg(long)]
+    profile: String,
+    /// NAME=FILE: a client's network numbers (JSON).
+    clients: Vec<String>,
 }
 
 #[derive(ClapArgs)]
@@ -148,9 +191,112 @@ fn main() {
     let cli = Cli::parse();
     let code = match cli.cmd {
         Some(Cmd::Verdict(v)) => run_verdict(&v),
+        Some(Cmd::Relay(r)) => run_relay(&r),
+        Some(Cmd::NetVerdict(v)) => run_net_verdict(&v),
         None => ride(&cli.ride),
     };
     std::process::exit(code);
+}
+
+/// The relay's loop: one listening socket for the clients, one socket per
+/// client towards the server, polled every half millisecond.
+fn run_relay(a: &RelayArgs) -> i32 {
+    use ocw_bot::relay::{Delivery, RelayCore};
+    use std::net::UdpSocket;
+    let profile = ocw_server::netsim::Profile::named(&a.profile)
+        .unwrap_or_else(|| fail(format!("unknown profile {}", a.profile)));
+    let listen = UdpSocket::bind(a.listen).unwrap_or_else(|e| fail(format!("listen: {e}")));
+    listen.set_nonblocking(true).unwrap_or_else(|e| fail(e));
+    let mut core = RelayCore::new(profile, a.seed, a.clock_offset);
+    let mut upstream: Vec<UdpSocket> = Vec::new();
+    let any = if a.upstream.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let start = Instant::now();
+    let mut next_stats = 0.0;
+    let mut buf = vec![0u8; 65536];
+    eprintln!(
+        "ocw-bot relay: profile {} on {} (offset {} s)",
+        a.profile,
+        a.listen.port(),
+        a.clock_offset
+    );
+    let write_stats = |core: &RelayCore, at: f64| {
+        if let Some(p) = &a.stats_file {
+            let v = serde_json::json!({
+                "profile": a.profile, "seconds": at, "stats": core.stats(),
+            });
+            let _ = std::fs::write(p, v.to_string());
+        }
+    };
+    loop {
+        let now = start.elapsed().as_secs_f64();
+        if a.seconds > 0.0 && now >= a.seconds {
+            write_stats(&core, now);
+            return 0;
+        }
+        while let Ok((n, from)) = listen.recv_from(&mut buf) {
+            let (flow, new) = core.from_client(now, from, buf[..n].to_vec());
+            if new {
+                let s = UdpSocket::bind(any).unwrap_or_else(|e| fail(format!("upstream: {e}")));
+                s.set_nonblocking(true).unwrap_or_else(|e| fail(e));
+                debug_assert_eq!(flow, upstream.len());
+                upstream.push(s);
+            }
+        }
+        for (flow, s) in upstream.iter().enumerate() {
+            while let Ok((n, _)) = s.recv_from(&mut buf) {
+                core.from_server(now, flow, buf[..n].to_vec());
+            }
+        }
+        for d in core.due(now) {
+            match d {
+                Delivery::ToServer { flow, bytes } => {
+                    let _ = upstream[flow].send_to(&bytes, a.upstream);
+                }
+                Delivery::ToClient { client, bytes } => {
+                    let _ = listen.send_to(&bytes, client);
+                }
+            }
+        }
+        if now >= next_stats {
+            next_stats = now + 2.0;
+            write_stats(&core, now);
+        }
+        thread::sleep(Duration::from_micros(500));
+    }
+}
+
+/// The thresholds of a profile on every client's numbers; exit 0 when all
+/// pass. Prints one line per check and a JSON line `OCW-NET-VERDICT`.
+fn run_net_verdict(a: &NetVerdictArgs) -> i32 {
+    let mut all = Vec::new();
+    for c in &a.clients {
+        let (name, path) = c
+            .split_once('=')
+            .unwrap_or_else(|| fail(format!("{c}: NAME=FILE")));
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+        let v: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+        all.extend(ocw_bot::netcheck::check(&a.profile, name, &v));
+    }
+    for c in &all {
+        println!(
+            "{} {}: {}",
+            if c.pass { "PASS" } else { "FAIL" },
+            c.name,
+            c.value
+        );
+    }
+    let ok = !all.is_empty() && all.iter().all(|c| c.pass);
+    println!(
+        "OCW-NET-VERDICT {}",
+        serde_json::json!({"profile": a.profile, "pass": ok, "checks": all})
+    );
+    println!("RESULT: {}", if ok { "PASS" } else { "FAIL" });
+    i32::from(!ok)
 }
 
 fn fail(msg: impl std::fmt::Display) -> ! {

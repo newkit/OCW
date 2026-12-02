@@ -302,6 +302,16 @@ impl Arrivals {
 /// opened again before the join fails (spec 11.5).
 pub const HANDSHAKE_RETRIES: u32 = 3;
 
+/// Incoming datagrams older than this wait no longer in the page's
+/// readable stream: the browser drops them (ms; spec 6.2.1 T7 – a
+/// snapshot read half a second late is of no use, and a busy page must
+/// not read a burst of old ones).
+pub const DATAGRAM_MAX_AGE_MS: f64 = 500.0;
+/// At most this many incoming datagrams wait in the readable stream (the
+/// browser drops the oldest beyond it; T7: ~0.4 s of snapshots and
+/// their split parts).
+pub const DATAGRAM_HIGH_WATER_MARK: f64 = 8.0;
+
 /// Whether a game connection opens again after `ev`, and in how many
 /// seconds; `failed_before`: its handshakes that already failed (spec
 /// 11.5). Only a handshake that failed (`ready` rejected: nothing came
@@ -679,6 +689,9 @@ mod web {
         }
         set(&msg, "hashes", &hashes);
         set(&msg, "datagrams", &options.datagrams.into());
+        // Old datagrams dropped by the browser, not queued (T7).
+        set(&msg, "maxAge", &DATAGRAM_MAX_AGE_MS.into());
+        set(&msg, "highWater", &DATAGRAM_HIGH_WATER_MARK.into());
         set(&msg, "rtt", &options.rtt.into());
         set(&msg, "refuse", &(mode == ReaderMode::Refuse).into());
         if w.post(&msg, &Array::new()).is_err() {
@@ -957,6 +970,15 @@ mod web {
         let mut dg_reader = None;
         if options.datagrams {
             let dg = transport.datagrams();
+            // Old datagrams dropped by the browser, not queued (spec
+            // 6.2.1 T7); a browser without these properties ignores them.
+            let o: js_sys::Object = JsValue::from(&dg).unchecked_into();
+            set(&o, "incomingMaxAge", &DATAGRAM_MAX_AGE_MS.into());
+            set(
+                &o,
+                "incomingHighWaterMark",
+                &DATAGRAM_HIGH_WATER_MARK.into(),
+            );
             max = dg
                 .max_datagram_size()
                 .as_f64()

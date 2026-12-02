@@ -65,9 +65,12 @@ impl Plugin for ConnectionPlugin {
             // The rejoin after a lost connection (spec 6.2 *Rejoin*).
             .add_systems(
                 PreUpdate,
-                (poll_server, link_status, crate::reconnect::drive).chain(),
+                (poll_server, link_status, crate::reconnect::drive)
+                    .chain()
+                    .after(ocw_ui::net::CatchUpSet),
             )
             .add_systems(Update, dev_from_server)
+            .add_systems(PreUpdate, clock_catch_up.before(ocw_ui::net::CatchUpSet))
             .add_systems(FixedUpdate, (step_server, predict).chain())
             .add_systems(
                 Update,
@@ -88,6 +91,11 @@ impl Plugin for ConnectionPlugin {
                 // `hr.test`: a test heart rate for the HUD's heart.
                 ocw_ui::hr_test::HrTestPlugin,
             ));
+        }
+        // The network overlay's numbers and the catch-up after a long
+        // frame (spec 6.2.1 N12; shared with the browser).
+        if !app.is_plugin_added::<ocw_ui::net::NetPlugin>() {
+            app.add_plugins(ocw_ui::net::NetPlugin);
         }
         crate::reconnect::build(app);
         // `net check [HOST]`: a server check without joining.
@@ -684,6 +692,19 @@ fn link_status(link: Res<Link>, mut client: ResMut<ClientState>, mut notice: Res
     }
 }
 
+/// A long frame's dropped time is caught up by the prediction while the
+/// server runs on its own clock (remote, the local server's thread), never
+/// with the stepped server of frame capture (spec 6.2.1 N12).
+fn clock_catch_up(link: Res<Link>, mut catch_up: ResMut<ocw_ui::net::ClockCatchUp>) {
+    let own_clock = !matches!(
+        &*link.server.lock().expect("not poisoned"),
+        ServerLink::Stepped(_)
+    );
+    if catch_up.0 != own_clock {
+        catch_up.0 = own_clock;
+    }
+}
+
 /// Client-side prediction of the local rider, at the fixed physics rate.
 fn predict(mut client: ResMut<ClientState>) {
     client.0.predict_step();
@@ -846,8 +867,15 @@ fn register_commands(app: &mut App) {
     ))
     .console_command(ConsoleCommand::new(
         Permission::User,
-        Command::new("net.stats").about("Show connection statistics"),
-        |world, _| {
+        Command::new("net.stats")
+            .about("Show connection statistics (json: the network's numbers as one line, spec 6.2.1 N12)")
+            .arg(Arg::new("format").value_parser(["json"])),
+        |world, m| {
+            if m.get_one::<String>("format").is_some() {
+                let now = world.resource::<Time>().elapsed_secs_f64();
+                let c = &world.resource::<ClientState>().0;
+                return Ok(format!("NET-JSON {}", c.net_json(now)));
+            }
             let mode = match &*world.resource::<Link>().server.lock().expect("not poisoned") {
                 ServerLink::Threaded(_) => "local (in-process thread)".to_owned(),
                 ServerLink::Stepped(_) => "local (stepped, frame capture)".to_owned(),
@@ -879,7 +907,7 @@ fn register_commands(app: &mut App) {
                 c.prediction_error(),
                 // Spec 6.2.1: playback, the own offset, the protocol half.
                 c.sync_report()
-            ))
+            ) + "\n" + &c.net_overlay_text(world.resource::<Time>().elapsed_secs_f64()))
         },
     ))
     // `rider.gps` is shared (ocw_render::console, spec 3.40).

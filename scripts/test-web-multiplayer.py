@@ -30,6 +30,16 @@ on the page's thread, `refuse` makes the worker refuse so the page's
 thread takes over (the fallback);
 `--frame-ms 40` paces the page to 25 fps, a busy slow machine.
 
+With `--net-profile NAME` (spec 6.2.1 N12, 11.4.2 S8) every client – the
+bots, the browser and the desktop app (`--desktop`) – reaches the server
+through `ocw-bot relay` with that network profile (lan, home-wifi,
+mobile-4g, transatlantic, bad, reference, reordering; one relay for QUIC,
+one for WebTransport). The browser's and the desktop's network numbers
+(`window.ocw.netStats().net`, `net.stats json`) are checked with `ocw-bot
+net-verdict` against the profile's thresholds and kept as
+OUT/web-mp-<time>-{browser,desktop}-net.json; `--overlay` turns the
+network overlay on in both apps (`net.overlay on`).
+
 Exits 0 when the browser joined over WebTransport (read where asked), saw at least --riders
 other riders, rode, the server applied its inputs (the browser rider's
 power on the server, `last_input_seq`, WebTransport datagrams in the
@@ -76,11 +86,11 @@ def free_udp_port():
 class Proc:
     """A child process whose output is collected line by line."""
 
-    def __init__(self, label, cmd):
+    def __init__(self, label, cmd, env=None):
         self.label, self.cmd = label, cmd
         self.lines = []
         # Plain log lines (no ANSI colours) to parse.
-        env = {**os.environ, "NO_COLOR": "1"}
+        env = {**os.environ, "NO_COLOR": "1", **(env or {})}
         self.p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   text=True, bufsize=1, env=env)
         self.t = threading.Thread(target=self._read, daemon=True)
@@ -198,6 +208,41 @@ def record_video(cdp, base, seconds):
     return mp4 if r.returncode == 0 else None
 
 
+# The network profiles of the relay (ocw_server::netsim, spec 11.4.2 Q5,
+# 6.2.1).
+PROFILES = ("lan", "home-wifi", "mobile-4g", "transatlantic", "bad", "reference", "reordering")
+
+# The desktop rider's profile in these runs (a made-up rider with its own
+# look, not the default one: the pictures vary the riders, CLAUDE.md).
+DESKTOP_RIDERS = """active = "{name}"
+
+[[rider]]
+name = "{name}"
+weight_kg = 61.0
+ftp_w = 240
+bike = "gravel"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#F2F2EE"
+kit = "chevrons"
+"""
+
+
+def desktop_net(log):
+    """The desktop app's `net.stats json` line from its log (None without)."""
+    if not os.path.exists(log):
+        return None
+    found = None
+    for line in open(log, errors="replace"):
+        i = line.find("NET-JSON ")
+        if i >= 0:
+            try:
+                found = json.loads(line[i + len("NET-JSON "):].strip())
+            except ValueError:
+                pass
+    return found
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dir", default="target/web")
@@ -209,6 +254,11 @@ def main():
     p.add_argument("--no-wt-bot", action="store_true",
                    help="no ocw-bot rider over WebTransport (the native comparison)")
     p.add_argument("--name", default="Browser")
+    p.add_argument("--desktop-name", default="Desktop")
+    p.add_argument("--desktop-size", default="1280x720", help="the desktop app's window (drive.sh OCW_SIZE)")
+    p.add_argument("--desktop-mode", default="shot", choices=("shot", "shot-wayland"),
+                   help="drive.sh mode of the desktop app: shot (X11, software Vulkan) or shot-wayland "
+                        "(headless weston, the GPU on marge: the frame rate a rider has)")
     p.add_argument("--desktop", action="store_true",
                    help="also a desktop client (ocw-desktop --server, headless X11 via "
                         ".claude/skills/run-ocw/drive.sh) in the session, with its screenshot")
@@ -230,6 +280,18 @@ def main():
                    help="pace the page's frames to this many ms each (40: a slow machine at 25 fps); "
                         "Chromium then draws without its frame limit")
     p.add_argument("--tag", default="", help="added to the output names")
+    p.add_argument("--net-profile", default="",
+                   help="every client through ocw-bot relay with this network profile (spec 6.2.1 N12)")
+    p.add_argument("--relay-seed", type=int, default=1)
+    p.add_argument("--clock-offset", type=float, default=0.0,
+                   help="the relay's clock offset for the profile's outages (mobile-4g: 100 puts its "
+                        "first 1 s outage 20 s into the run)")
+    p.add_argument("--overlay", action="store_true", help="the network overlay on (net.overlay on)")
+    p.add_argument("--browser-cmd", action="append", default=[],
+                   help="a console command for the browser once it joined (repeatable)")
+    p.add_argument("--desktop-seconds", type=float, default=0.0,
+                   help="how long the desktop app rides before its screenshot (default: --seconds - 5, "
+                        "at least 10; with --net-profile --seconds + 25)")
     p.add_argument("--video", type=float, default=0.0,
                    help="after the measurement, record this many seconds of the ride as OUT/web-mp-<time>.mp4 "
                         "(screenshots in a row, ffmpeg)")
@@ -238,6 +300,8 @@ def main():
     missing = tw.web_serve().missing_build(a.dir, ["ocw_web_bg.wasm"])
     if missing:
         sys.exit(missing)
+    if a.net_profile and a.net_profile not in PROFILES:
+        sys.exit(f"--net-profile: one of {', '.join(PROFILES)}")
     for f in (os.path.join(a.bin, "ocw-server"), os.path.join(a.bin, "ocw-bot")):
         if not os.path.exists(f):
             sys.exit(f"{f} missing: run `make web` and `cargo build --release -p ocw-server -p ocw-bot`")
@@ -268,9 +332,26 @@ def main():
             raise RuntimeError("the server did not start:\n" + server.text())
         info = json.load(open(info_file))
         summary["webtransport"] = {k: info[k] for k in ("url", "cert_hash", "not_after_unix_s")}
+        # The relays (spec 6.2.1 N12): every client goes through one.
+        quic_in, wt_in = quic, wt
+        if a.net_profile:
+            quic_in, wt_in = free_udp_port(), free_udp_port()
+            for label, port_in, port_up, seed in (("relay-quic", quic_in, quic, a.relay_seed),
+                                                  ("relay-wt", wt_in, wt, a.relay_seed + 1000)):
+                relay = Proc(label, [
+                    os.path.join(a.bin, "ocw-bot"), "relay", "--listen", f"127.0.0.1:{port_in}",
+                    "--upstream", f"127.0.0.1:{port_up}", "--profile", a.net_profile,
+                    "--seed", str(seed), "--clock-offset", str(a.clock_offset),
+                    "--stats-file", os.path.join(work, label + ".json")])
+                procs.append(relay)
+                if not relay.wait_for(r"ocw-bot relay: profile", 10):
+                    raise RuntimeError("the relay did not start:\n" + relay.text())
+            info["url"] = info["url"].replace(f":{wt}", f":{wt_in}")
+            info["query"] = info["query"].replace(f":{wt}", f":{wt_in}").replace(f"%3A{wt}", f"%3A{wt_in}")
+            summary["net_profile"] = a.net_profile
         follow = ["--follow", a.name]
         bots = Proc("bots-quic", [
-            os.path.join(a.bin, "ocw-bot"), "--server", f"127.0.0.1:{quic}", "--insecure-dev",
+            os.path.join(a.bin, "ocw-bot"), "--server", f"127.0.0.1:{quic_in}", "--insecure-dev",
             "--riders", str(a.riders), "--seconds", str(bot_seconds), "--route", "hills",
             "--label", "quic", "--name-prefix", "quic", *follow])
         procs.append(bots)
@@ -285,13 +366,28 @@ def main():
         desktop = None
         if a.desktop:
             # Started now, it rides while the browser loads and rides; its
-            # screenshot comes after DELAY s.
-            delay = str(int(max(10, a.seconds - 5)))
+            # screenshot comes after DELAY s, its network numbers 1 s
+            # before (`net.stats json` into its log).
+            delay = a.desktop_seconds or (a.seconds + 90 if a.net_profile else max(10, a.seconds - 5))
+            extra = ["--at", f"{int(delay) - 1}=net.stats json"]
+            if a.overlay:
+                extra += ["--cmd", "net.overlay on"]
+            cfg = os.path.join(work, "desktop-config")
+            os.makedirs(cfg, exist_ok=True)
+            with open(os.path.join(cfg, "riders.toml"), "w") as f:
+                f.write(DESKTOP_RIDERS.format(name=a.desktop_name))
             desktop = Proc("desktop", [
-                os.path.join(HERE, "..", ".claude", "skills", "run-ocw", "drive.sh"), "shot",
-                base + "-desktop.jpg", delay, "--", "--server", f"127.0.0.1:{quic}",
-                "--insecure-dev", "--route", "hills", "--name", "Desktop"])
+                os.path.join(HERE, "..", ".claude", "skills", "run-ocw", "drive.sh"), a.desktop_mode,
+                base + "-desktop.jpg", str(int(delay)), "--", "--server", f"127.0.0.1:{quic_in}",
+                "--insecure-dev", "--virtual", "--route", "hills", "--name", a.desktop_name,
+                *extra], env={"OCW_CONFIG_DIR": cfg, "OCW_SIZE": a.desktop_size,
+                              "OCW_PROFILE": os.environ.get("OCW_PROFILE", "release")})
             procs.append(desktop)
+            if a.net_profile:
+                # The browser starts once the desktop rides, so both ride
+                # (and measure) together.
+                if not server.wait_for(rf"rider joined rider=#\d+ name={re.escape(a.desktop_name)}", 600):
+                    raise RuntimeError("the desktop app did not join:\n" + desktop.text()[-3000:])
         stats = {}
         httpd = tw.web_serve().server(a.dir, stats=stats)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -326,6 +422,10 @@ def main():
                         joined = now
                         if a.time:
                             cdp.eval(f"window.ocw && window.ocw.console('time {a.time}')")
+                        if a.overlay:
+                            cdp.eval("window.ocw && window.ocw.console('net.overlay on')")
+                        for c in a.browser_cmd:
+                            cdp.eval(f"window.ocw && window.ocw.console({json.dumps(c)})")
                     if "remote server running" in text:
                         last = dict(re.findall(r'(\w+)\s*=\s*"?([\w.]+)', text))
                     if e["params"].get("type") == "error":
@@ -380,7 +480,7 @@ def main():
             shutil.rmtree(profile, ignore_errors=True)
         if a.desktop and desktop is not None:
             try:
-                desktop.p.wait(timeout=a.seconds + 240)
+                desktop.p.wait(timeout=a.seconds + 300)
             except subprocess.TimeoutExpired:
                 desktop.stop(signal.SIGKILL)
         # The server (its statistics; it closes every connection), then the
@@ -452,11 +552,39 @@ def main():
         "every bot saw the browser rider": bool(bot_riders) and all(
             a.name in r.get("others_seen", []) for r in bot_riders),
         "screenshot": summary.get("screenshot") is not None,
-        **({"browser saw the desktop rider": "Desktop" in others,
-            "server saw the desktop join": "Desktop" in (srv.get("joined") or []),
+        **({"browser saw the desktop rider": a.desktop_name in others,
+            "server saw the desktop join": a.desktop_name in (srv.get("joined") or []),
             "desktop screenshot": os.path.exists(base + "-desktop.jpg")} if a.desktop else {}),
         "no browser errors": not summary.get("errors") and "error" not in summary,
     }
+    # The network profile's thresholds (spec 6.2.1 N12) on what the
+    # browser and the desktop app measured.
+    if a.net_profile:
+        clients = []
+        if b.get("net"):
+            with open(base + "-browser-net.json", "w") as f:
+                json.dump(b["net"], f, indent=2)
+            clients.append(f"browser={base}-browser-net.json")
+        if a.desktop:
+            dnet = desktop_net(base + "-desktop.log")
+            summary["desktop_net"] = dnet
+            if dnet:
+                with open(base + "-desktop-net.json", "w") as f:
+                    json.dump(dnet, f, indent=2)
+                clients.append(f"desktop={base}-desktop-net.json")
+        r = subprocess.run([os.path.join(a.bin, "ocw-bot"), "net-verdict", "--profile", a.net_profile,
+                            *clients], capture_output=True, text=True)
+        lines.append("\n--- net-verdict ---\n" + r.stdout + r.stderr)
+        verdict = next((json.loads(l.split(" ", 1)[1]) for l in r.stdout.splitlines()
+                        if l.startswith("OCW-NET-VERDICT ")), None)
+        summary["net_verdict"] = verdict
+        summary["relays"] = {k: json.load(open(os.path.join(work, k + ".json")))
+                             for k in ("relay-quic", "relay-wt")
+                             if os.path.exists(os.path.join(work, k + ".json"))}
+        checks[f"the {a.net_profile} profile's thresholds (ocw-bot net-verdict)"] = bool(
+            verdict and verdict.get("pass"))
+        if a.desktop:
+            checks["the desktop measured its network numbers"] = bool(summary.get("desktop_net"))
     summary["checks"] = checks
     summary["ok"] = all(checks.values())
     for pr in procs:

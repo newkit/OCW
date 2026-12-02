@@ -4,7 +4,9 @@
 //! they saw, for the multiplayer test (`make test-multiplayer`, spec
 //! §11.4). Bevy-free; the network is only in the binary's loop.
 
+pub mod netcheck;
 pub mod pacing;
+pub mod relay;
 pub mod report;
 pub mod rider;
 

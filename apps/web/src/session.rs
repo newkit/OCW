@@ -707,7 +707,10 @@ impl WebSession {
             .filter(|v| Some(v.id) != own)
             .map(|v| (v.id, at(v)))
             .collect();
-        r.motion.frame(now_s, own_pos, &others);
+        // On the wall clock: a long frame's dropped time is no surge of
+        // the riders (6.2.1 N12).
+        r.motion
+            .frame(now_s + self.client.dropped_total_s(), own_pos, &others);
     }
 
     /// The remote link's state (`None`: the local server).
@@ -831,7 +834,8 @@ impl WebSession {
             r.others_seen.len(),
             r.others_seen.iter().cloned().collect::<Vec<_>>().join(", "),
             self.client.prediction_error()
-        )
+        ) + "\n"
+            + &self.client.net_overlay_text(self.client.clock_s())
     }
 
     /// The connection's numbers as JSON (`window.ocw.netStats()`, read by
@@ -873,6 +877,9 @@ impl WebSession {
             // Spec 6.2.1: the protocol half's counters and the others'
             // playback.
             v["sync"] = self.client.sync_json();
+            // The network as the rider sees it (6.2.1 N12: the overlay's
+            // numbers, the relay runs' verdict).
+            v["net"] = self.client.net_json(self.client.clock_s());
             v["extrapolated_ticks"] = st.extrapolated_ticks.to_vec().into();
             v["reader"] = r.transport.reader().into();
             #[cfg(target_arch = "wasm32")]
@@ -1299,6 +1306,114 @@ pub(crate) mod tests {
         assert!(line.starts_with("Disconnected: cannot connect"), "{line}");
         assert!(s.client.rider_id().is_none());
         assert_eq!(game.lock().unwrap().session().rider_count(), 0);
+    }
+
+    /// Frames as Bevy runs them on a remote ride: `real` s of wall clock
+    /// each, the virtual clock advancing at most 0.25 s (`max_delta`); the
+    /// catch-up of the dropped time first (`ocw_ui::net`, PreUpdate, when
+    /// `catch_up`), the frame's messages, the fixed prediction steps of
+    /// the virtual time, then the heartbeat and the drawn own rider.
+    /// Returns the largest step of the drawn own rider beyond its speed
+    /// times the frame's wall-clock time, from frame `from` on (m).
+    fn ride_frames(
+        s: &mut WebSession,
+        real: &[f64],
+        catch_up: bool,
+        now: &mut f64,
+        fixed: &mut f64,
+        from: usize,
+    ) -> f64 {
+        let mut worst: f64 = 0.0;
+        let mut prev: Option<f64> = None;
+        // The wall clock (the remote server's) runs ahead of the game
+        // time by what the long frames dropped.
+        let mut wall = *now;
+        for (i, &dt) in real.iter().enumerate() {
+            let virt = dt.min(0.25);
+            if catch_up {
+                s.client
+                    .catch_up(ocw_ui::net::dropped_s(dt, virt, 1.0, false));
+            }
+            // The fake server ticks on the wall clock, as a remote server
+            // rides on – during the long frame, before the frame's own
+            // sample reaches it; the frame runs on the game time.
+            wall += dt;
+            *now += virt;
+            if let ServerLink::Remote(r) = &mut s.server {
+                r.transport.pump(&r.link, wall);
+            }
+            s.frame(virt, *now);
+            *fixed += virt;
+            while *fixed >= ocw_core::SIM_DT {
+                *fixed -= ocw_core::SIM_DT;
+                s.client.predict_step();
+            }
+            if let Some(m) = s.client.heartbeat() {
+                s.send(&m);
+            }
+            let own = s.client.rider_id();
+            let views = s.client.view(*now, *fixed / ocw_core::SIM_DT);
+            if let Some(me) = views.iter().find(|v| Some(v.id) == own) {
+                let d = me.state.distance;
+                if let Some(p) = prev
+                    && i >= from
+                {
+                    worst = worst.max((d - p - me.state.speed * dt).abs());
+                }
+                prev = Some(d);
+            }
+        }
+        worst
+    }
+
+    /// The browser's own-rider snap at the page's start (v8.12, seen in
+    /// `test-web-multiplayer`: up to 41 m/s of drawn speed change in a
+    /// frame, `own_snapped` 1, `retaken` 24 when the prediction started
+    /// after loading; spec 6.2.1 N12). The world's tiles and pipelines
+    /// come in under the start cover in frames of half a second; Bevy's
+    /// virtual clock advances only 0.25 s each, so the prediction's steps
+    /// – the samples' client tick – fell behind the server's clock frame
+    /// by frame, the server's ack (the fastest relation of its last 2 s)
+    /// said a step far ahead of the own steps, and every own state was
+    /// taken as it is, then a snap when the relation settled. With the
+    /// dropped time caught up the ride after the slow frames continues
+    /// without a retaken state, a snap or a step.
+    #[test]
+    fn slow_frames_at_the_start_neither_retake_nor_snap_the_own_rider() {
+        // 2 s of ordinary frames (joined), 3 s of half-second frames, 6 s
+        // of ordinary frames again.
+        let mut real = vec![1.0 / 60.0; 120];
+        real.extend(std::iter::repeat_n(0.5, 6));
+        let after = real.len();
+        real.extend(std::iter::repeat_n(1.0 / 60.0, 360));
+        let run = |catch_up: bool| {
+            let game = remote_game(2);
+            let fake = FakeTransport::new(game, FakeNet::Normal);
+            let mut s = WebSession::new(remote_config(), Some(Box::new(fake)));
+            let (mut now, mut fixed) = (0.0, 0.0);
+            let worst = ride_frames(&mut s, &real, catch_up, &mut now, &mut fixed, after + 1);
+            let sync = s.client.sync_json();
+            let net = s.client.net_json(now);
+            (worst, sync, net, s.client.state().distance)
+        };
+        // Before: the states retaken, and a snap or steps of the drawn rider.
+        let (worst, sync, _, _) = run(false);
+        assert!(sync["retaken"].as_u64().unwrap() > 0, "{sync}");
+        // After: none, and the ride continues smoothly.
+        let (worst_fixed, sync, net, ridden) = run(true);
+        assert_eq!(sync["retaken"], 0, "{sync}");
+        assert_eq!(sync["own_snapped"], 0, "{sync}");
+        // The others' delay near its 300 ms bound (the slow frames' own
+        // lateness raised the target there; the dropped time is the
+        // client's clock, not a faster server – without that it grew by
+        // every long frame).
+        assert!(sync["delay_ms"].as_f64().unwrap() <= 350.0, "{sync}");
+        assert!(net["caught_up"].as_u64().unwrap() >= 6 * 12, "{net}");
+        assert!(
+            worst_fixed < 0.02,
+            "the drawn own rider steps {worst_fixed} m beyond its speed (before: {worst} m)"
+        );
+        assert!(ridden > 20.0, "{ridden}");
     }
 
     /// The configuration picks the server: a remote one needs a transport.

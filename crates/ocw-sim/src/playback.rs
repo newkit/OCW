@@ -190,6 +190,26 @@ impl PlaybackClock {
         self.rate
     }
 
+    /// The client's clock dropped `dropped_s` (a long frame whose time the
+    /// app's clock did not advance, spec 6.2.1 N12): from now on a client
+    /// time means a server time `dropped_s` later. The arrivals kept are
+    /// moved to the new clock and the playback and the present jump on by
+    /// the dropped time with it (the frame was that long), so the delay
+    /// stays what it was instead of growing by every long frame (it grew
+    /// to 0.8 s in the browser's start over the relay, and shrinks at only
+    /// 2 %).
+    pub fn shift_clock(&mut self, dropped_s: f64) {
+        if dropped_s.is_nan() || dropped_s <= 0.0 {
+            return;
+        }
+        for (at, lead) in &mut self.window {
+            *at -= dropped_s;
+            *lead -= dropped_s;
+        }
+        self.p0 += dropped_s;
+        self.n0 += dropped_s;
+    }
+
     /// The buffer ran dry at `now_s` (no data ahead of the playback): no
     /// shrinking for [`SHRINK_AFTER_S`].
     pub fn dry(&mut self, now_s: f64) {
@@ -249,7 +269,14 @@ impl PlaybackClock {
         self.now_rate = steer(self.now_rate, server_now - n_now, MAX_RATE, MAX_RATE);
         // Positive: the playback lags its target (too much delay).
         let off = want - p_now;
-        let faster = if now_s - self.grow_s >= SHRINK_AFTER_S {
+        // Beyond the bound (the present's estimate moved on by more than
+        // the playback may follow, e.g. the browser's first seconds read
+        // every snapshot late, then the fastest arrival came 0.5 s earlier
+        // and the others were drawn 0.8 s in the past; 6.2.1 N12): back
+        // at the full rate at once, not only after 10 quiet seconds.
+        let faster = if n_now - p_now > MAX_DELAY_S + DEADBAND_S {
+            MAX_RATE
+        } else if now_s - self.grow_s >= SHRINK_AFTER_S {
             SHRINK_RATE
         } else {
             0.0
@@ -298,6 +325,72 @@ mod tests {
             out.push((at, clock.delay_s(at), clock.rate()));
         }
         out
+    }
+
+    /// A client clock that drops 0.75 s at every 3rd second (long frames,
+    /// spec 6.2.1 N12): with the drop handed to the clock the delay stays
+    /// at the LAN's 120 ms; without it every drop shows as a faster server
+    /// and the delay grows far beyond its 300 ms bound.
+    #[test]
+    fn a_dropping_client_clock_keeps_the_delay() {
+        for told in [false, true] {
+            let mut c = PlaybackClock::default();
+            let mut dropped = 0.0;
+            let mut worst: f64 = 0.0;
+            for i in 1..=300u64 {
+                let real = i as f64 * 0.1 + 0.03;
+                if i % 30 == 0 {
+                    dropped += 0.75;
+                    if told {
+                        c.shift_clock(0.75);
+                    }
+                }
+                let at = real - dropped;
+                c.on_snapshot(i * 5, at, at);
+                if i > 50 {
+                    worst = worst.max(c.delay_s(at));
+                }
+            }
+            if told {
+                assert!(worst < 0.13, "{worst}");
+            } else {
+                assert!(worst > 0.3, "{worst}");
+            }
+        }
+    }
+
+    /// The browser's start over a jittery link (6.2.1 N12, measured over
+    /// the relay): for 12 s every snapshot is read 0.5 s late (a busy
+    /// page), then on time with ±40 ms. The fastest arrival moves 0.5 s
+    /// earlier, the present with it; the playback, held by the jitter's
+    /// rising p95 from shrinking, stayed 0.8 s behind. Beyond the 300 ms
+    /// bound it now catches up at the full 5 %: back within the bound in
+    /// 15 s, never by a step.
+    #[test]
+    fn a_delay_beyond_its_bound_comes_back_at_the_full_rate() {
+        let mut c = PlaybackClock::default();
+        let mut j = Jitter::new(3, 0.040);
+        let mut last_p = f64::NEG_INFINITY;
+        let mut at_end = 0.0;
+        let mut arrivals: Vec<(f64, u64)> = (1..=400u64)
+            .map(|i| {
+                let t = i as f64 * 0.1;
+                let late = if t < 12.0 { 0.5 } else { 0.0 };
+                (t + 0.05 + late + j.next(), i)
+            })
+            .collect();
+        arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (at, i) in arrivals {
+            let t = i as f64 * 0.1;
+            c.on_snapshot(i * 5, at, at);
+            let p = c.playback_s(at);
+            assert!(p >= last_p - 1e-9, "the playback never runs back");
+            last_p = p;
+            if t > 30.0 {
+                at_end = c.delay_s(at).max(at_end);
+            }
+        }
+        assert!(at_end <= MAX_DELAY_S + 0.02, "{at_end}");
     }
 
     #[test]

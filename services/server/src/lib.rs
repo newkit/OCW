@@ -2867,6 +2867,12 @@ impl GameServer {
                     // The input ack (spec 6.2.1 O2): 0 for riders whose
                     // client sends no client tick.
                     input_client_tick: self.compact.input_client_tick(r.id, tick),
+                    // The inputs it never got (6.2.1 N12: the overlay, and
+                    // the client's longer repeats).
+                    inputs_missed: self
+                        .compact
+                        .input_log(r.id)
+                        .map_or(0, |l| l.missed.min(u64::from(u32::MAX)) as u32),
                     ..ocw_protocol::quantize(r)
                 })
                 .collect(),

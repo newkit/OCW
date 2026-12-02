@@ -135,6 +135,7 @@ impl Plugin for ConsoleCorePlugin {
             .init_resource::<ConsoleValues>()
             .init_resource::<ConsoleState>()
             .init_resource::<ShowFps>()
+            .init_resource::<crate::net_overlay::NetOverlay>()
             .init_resource::<ShowProfile>()
             .init_resource::<ShowGps>()
             .init_resource::<crate::navi_map::ShowMap>()
@@ -747,6 +748,21 @@ fn register_builtin_commands(app: &mut App) {
     ))
     .console_command(ConsoleCommand::new(
         User,
+        Command::new("net.overlay")
+            .about("Show or hide the network overlay (round trip, jitter, loss, playback delay, snapshot age, corrections, guessing, inputs; spec 6.2.1 N12)")
+            .arg(Arg::new("on").value_parser(["on", "off"])),
+        |world, m| {
+            let mut o = world.resource_mut::<crate::net_overlay::NetOverlay>();
+            o.show = match m.get_one::<String>("on").map(String::as_str) {
+                Some("on") => true,
+                Some(_) => false,
+                None => !o.show,
+            };
+            Ok(format!("network overlay {}", if o.show { "on" } else { "off" }))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        User,
         Command::new("hud")
             .about("Show or hide the HUD")
             .arg(Arg::new("on").value_parser(["on", "off"])),
@@ -1343,6 +1359,13 @@ mod tests {
         );
         assert!(run(&mut app, "fps on")[1].contains("on"));
         assert!(app.world().resource::<ShowFps>().0);
+        assert_eq!(run(&mut app, "net.overlay on")[1], "network overlay on");
+        assert!(
+            app.world()
+                .resource::<crate::net_overlay::NetOverlay>()
+                .show
+        );
+        assert_eq!(run(&mut app, "net.overlay")[1], "network overlay off");
         assert_eq!(run(&mut app, "hud off")[1], "HUD off");
         assert!(!app.world().resource::<ShowHud>().0);
         assert_eq!(run(&mut app, "hud")[1], "HUD on");

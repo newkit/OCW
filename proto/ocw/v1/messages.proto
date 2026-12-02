@@ -1775,6 +1775,11 @@ message RiderUpdate {
   // ticks since. Only in the receiver's own rider's update, only for a
   // client whose samples carry client_tick (Welcome.input_ack); 0: none.
   uint64 input_client_tick = 25;
+  // How many of this rider's inputs (sample seqs) the server never got,
+  // not even as a redundant copy (spec 6.2.1 N12: the overlay's "inputs
+  // missed"; the client repeats more inputs while it is not 0). Only for
+  // clients that send client_tick; 0 (and older servers): none missed.
+  uint32 inputs_missed = 26;
 }
 
 // A rider's place off the road (spec §14 Phase 13A): local millimetres
