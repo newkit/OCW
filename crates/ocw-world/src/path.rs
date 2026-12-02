@@ -502,6 +502,38 @@ impl RidePath {
         }
     }
 
+    /// Takes back the exit locked at junction `vertex`, the first one the
+    /// path reaches ahead of `rider_m` (spec 6.2.1 P2, a late junction
+    /// choice): the steps after the one arriving there are dropped, so the
+    /// next extension locks the junction again. Returns the index of the
+    /// first dropped step and the junction's path distance; `None` when
+    /// the path does not lock that junction ahead of the rider.
+    pub fn unlock_junction(&mut self, vertex: VertexId, rider_m: f64) -> Option<(u64, f64)> {
+        let from = self.step_index_at(rider_m);
+        let i = (from..self.steps.len().saturating_sub(1))
+            .find(|&i| self.step_end_vertex(&self.steps[i]) == Some(vertex))?;
+        self.steps.truncate(i + 1);
+        self.steps[i].rebuild(0.0);
+        self.rebuild_route();
+        Some((self.first_index + i as u64 + 1, self.end_m()))
+    }
+
+    /// The vertex a step ends at, if it ends at one.
+    fn step_end_vertex(&self, s: &Step) -> Option<VertexId> {
+        let Segment::Edge { edge, to_m, .. } = s.seg else {
+            return None;
+        };
+        let len = self.net.geometry(edge).length();
+        let e = self.net.edge(edge);
+        if to_m <= 0.0 {
+            Some(e.from)
+        } else if to_m >= len {
+            Some(e.to)
+        } else {
+            None
+        }
+    }
+
     /// The edge (and direction) the path ends on.
     pub fn arrival(&self) -> Option<(usize, bool)> {
         let last = self.steps.last()?;

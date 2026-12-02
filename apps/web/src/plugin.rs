@@ -430,6 +430,10 @@ fn send_steer(time: Res<Time>, mut session: ResMut<Session>) {
     if let Some(msg) = s.client.turn_message() {
         s.send(&msg);
     }
+    // A sample when none went for 100 ms (spec 6.2.1 O1).
+    if let Some(msg) = s.client.heartbeat() {
+        s.send(&msg);
+    }
 }
 
 /// The ride for the renderer: the same view as the desktop's

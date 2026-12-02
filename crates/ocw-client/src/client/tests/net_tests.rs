@@ -222,7 +222,16 @@ pub(super) fn net_run_at(mut profile: Profile, seed: u64, seconds: f64, bunch: B
         h.time_s = t;
         while server_clock <= t {
             server_tick += 1.0;
-            for m in h.server.tick() {
+            let out = h.server.tick();
+            // Compact snapshots go to each client on its own (spec 6.2.1
+            // T1).
+            let mine = h
+                .server
+                .take_directed()
+                .into_iter()
+                .filter(|(c, _)| *c == h.conn)
+                .map(|(_, m)| m);
+            for m in out.into_iter().chain(mine) {
                 if let Some(tick) = truth.record(&m) {
                     server_tick = tick as f64;
                 }
@@ -251,6 +260,12 @@ pub(super) fn net_run_at(mut profile: Profile, seed: u64, seconds: f64, bunch: B
         while acc >= ocw_core::SIM_DT - 1e-9 {
             h.client.predict_step();
             acc -= ocw_core::SIM_DT;
+        }
+        // A sample when none went for 100 ms (spec 6.2.1 O1).
+        if let Some(s) = h.client.heartbeat() {
+            for reply in h.server.handle(h.conn, &s) {
+                send(&mut down, t, reply);
+            }
         }
         let all = h.client.view(t, acc.max(0.0) / ocw_core::SIM_DT);
         let playback = h.client.others_playback_tick(t);

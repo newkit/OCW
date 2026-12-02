@@ -24,11 +24,22 @@ pub struct ClientOptions {
     /// Accept datagrams from the server. Off: the server sends snapshots on
     /// the stream (the fallback for peers without datagram support).
     pub datagrams: bool,
+    /// Tests: while set, the client reads nothing from the stream (a
+    /// stalled stream, spec 6.2.1 T3); the datagrams go on.
+    pub stall: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Tests: how much the server may send on the stream before the client
+    /// read it (bytes; quinn's default otherwise): a small window stalls
+    /// the server's stream soon when the client stops reading.
+    pub stream_window: Option<u32>,
 }
 
 impl Default for ClientOptions {
     fn default() -> Self {
-        Self { datagrams: true }
+        Self {
+            datagrams: true,
+            stall: None,
+            stream_window: None,
+        }
     }
 }
 
@@ -73,7 +84,12 @@ impl NetClient {
         trust: &ServerTrust,
         options: ClientOptions,
     ) -> Result<Self, String> {
-        let config = trust.client_config(addr, options.datagrams)?;
+        let mut config = trust.client_config(addr, options.datagrams)?;
+        if let Some(w) = options.stream_window {
+            let mut t = super::tls::transport_config(options.datagrams);
+            t.stream_receive_window(w.into());
+            config.transport_config(Arc::new(t));
+        }
         let runtime = runtime()?;
         // Quinn spawns its drivers on the current runtime.
         let _rt = runtime.enter();
@@ -92,6 +108,7 @@ impl NetClient {
             endpoint,
             runtime,
             options.datagrams,
+            options.stall,
             async move {
                 connecting
                     .await
@@ -121,6 +138,7 @@ impl NetClient {
             endpoint,
             runtime,
             options.datagrams,
+            options.stall,
             async move {
                 wt.connect(url)
                     .await
@@ -135,6 +153,7 @@ impl NetClient {
         endpoint: Endpoint,
         runtime: tokio::runtime::Runtime,
         datagrams: bool,
+        stall: Option<Arc<std::sync::atomic::AtomicBool>>,
         connected: impl Future<Output = Result<PeerConn, String>> + Send + 'static,
     ) -> Self {
         let (to_server, out_rx) = tmpsc::unbounded_channel();
@@ -146,7 +165,7 @@ impl NetClient {
         let s = shared.clone();
         runtime.spawn(async move {
             let reason = match connected.await {
-                Ok(conn) => run(conn, datagrams, out_rx, in_tx, &s).await,
+                Ok(conn) => run(conn, datagrams, stall, out_rx, in_tx, &s).await,
                 Err(e) => e,
             };
             tracing::warn!(%reason, "game server: disconnected");
@@ -272,6 +291,7 @@ fn lost(conn: &PeerConn, fallback: String) -> String {
 async fn run(
     conn: PeerConn,
     accept_datagrams: bool,
+    stall: Option<Arc<std::sync::atomic::AtomicBool>>,
     out_rx: tmpsc::UnboundedReceiver<Vec<u8>>,
     in_tx: mpsc::Sender<Vec<u8>>,
     shared: &Mutex<Shared>,
@@ -286,11 +306,11 @@ async fn run(
     tracing::info!(remote = %conn.remote_address(), transport = conn.transport().name(), "game server: connected");
     match &conn {
         PeerConn::Quic(c) => match c.open_bi().await {
-            Ok((send, recv)) => pump(&conn, send, recv, out_rx, in_tx).await,
+            Ok((send, recv)) => pump(&conn, send, recv, stall, out_rx, in_tx).await,
             Err(e) => describe(&e, false),
         },
         PeerConn::Web(s) => match s.open_bi().await {
-            Ok((send, recv)) => pump(&conn, send, recv, out_rx, in_tx).await,
+            Ok((send, recv)) => pump(&conn, send, recv, stall, out_rx, in_tx).await,
             Err(e) => lost(&conn, format!("cannot open the stream: {e}")),
         },
     }
@@ -300,6 +320,7 @@ async fn pump<S, R>(
     conn: &PeerConn,
     mut send: S,
     mut recv: R,
+    stall: Option<Arc<std::sync::atomic::AtomicBool>>,
     mut out_rx: tmpsc::UnboundedReceiver<Vec<u8>>,
     in_tx: mpsc::Sender<Vec<u8>>,
 ) -> String
@@ -312,6 +333,12 @@ where
     let answered = std::sync::atomic::AtomicBool::new(false);
     let reader = async {
         loop {
+            while stall
+                .as_ref()
+                .is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             match read_frame(&mut recv).await {
                 Ok(Some(bytes)) => {
                     answered.store(true, std::sync::atomic::Ordering::Relaxed);

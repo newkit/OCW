@@ -278,7 +278,10 @@ fn quic_and_webtransport_riders_share_a_session() {
 #[test]
 fn webtransport_without_datagrams_falls_back_to_the_stream() {
     let server = TestServer::start(0);
-    let c = server.web_client(ClientOptions { datagrams: false });
+    let c = server.web_client(ClientOptions {
+        datagrams: false,
+        ..Default::default()
+    });
     c.send(hello("Stream"));
     let mut seen = Seen::default();
     let mut seq = 0;

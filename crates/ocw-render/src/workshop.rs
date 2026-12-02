@@ -705,7 +705,7 @@ fn open_close(
     let on_gl = gl.is_some_and(|g| g.0);
     let target = crate::webgl::target_format(on_gl);
     // The scene's cameras take the preset's MSAA (a phone's Low: none –
-    // before v8.12 always 4×, colour and depth at four samples each).
+    // before v8.13 always 4×, colour and depth at four samples each).
     let msaa = scene_msaa(quality.as_deref().map(|q| q.0.msaa()), on_gl);
     // A bike bought or sold while open: the room again with its hooks (as
     // if closed and opened at once; spec 4D).

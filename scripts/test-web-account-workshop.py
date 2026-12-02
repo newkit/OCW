@@ -651,7 +651,7 @@ def main():
         key("ArrowRight")
         collect(0.5)
         # "Dressing room ›" at the right edge is the room's rightmost item
-        # (v8.12): its focus counts as the focus too.
+        # (v8.13): its focus counts as the focus too.
         def focus_now():
             d_ = ws()
             return d_.get("focus") or ({"name": "Dressing room", "at": "right edge"} if d_.get("to_dressing") else {})

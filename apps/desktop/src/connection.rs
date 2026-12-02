@@ -689,13 +689,17 @@ fn predict(mut client: ResMut<ClientState>) {
     client.0.predict_step();
 }
 
-/// Sends the steering intent when the target changed, and the exit choice
-/// for the next junction (free ride).
+/// Sends the steering intent when the target changed, the exit choice
+/// for the next junction (free ride), and a sample when none went for
+/// 100 ms (spec 6.2.1 O1: a steady 10 Hz with the last inputs repeated).
 fn send_steer(time: Res<Time>, link: Res<Link>, mut client: ResMut<ClientState>) {
     if let Some(msg) = client.0.steer_message(time.elapsed_secs_f64()) {
         link.send_bytes(msg);
     }
     if let Some(msg) = client.0.turn_message() {
+        link.send_bytes(msg);
+    }
+    if let Some(msg) = client.0.heartbeat() {
         link.send_bytes(msg);
     }
 }
@@ -863,7 +867,7 @@ fn register_commands(app: &mut App) {
             let c = &world.resource::<ClientState>().0;
             let s = c.stats();
             Ok(format!(
-                "server: {}\nrider: {}\nmessages in: {} ({} malformed)\nsnapshots: {} (last server tick {}, {} out of order)\nsamples out: {}\nprediction error at last snapshot: {:.3} m",
+                "server: {}\nrider: {}\nmessages in: {} ({} malformed)\nsnapshots: {} (last server tick {}, {} out of order)\nsamples out: {}\nprediction error at last snapshot: {:.3} m\n{}",
                 mode,
                 c.rider_id().map(|r| r.to_string()).unwrap_or("-".into()),
                 s.messages_in,
@@ -872,7 +876,9 @@ fn register_commands(app: &mut App) {
                 s.last_snapshot_tick,
                 s.stale_snapshots,
                 s.samples_out,
-                c.prediction_error()
+                c.prediction_error(),
+                // Spec 6.2.1: playback, the own offset, the protocol half.
+                c.sync_report()
             ))
         },
     ))

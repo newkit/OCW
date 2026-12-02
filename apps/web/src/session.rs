@@ -158,6 +158,9 @@ pub struct RemoteLink {
     pub timing: SnapshotTiming,
     /// Display names of the other riders seen in snapshots.
     pub others_seen: BTreeSet<String>,
+    /// The riders' names from `RiderInfo` (compact snapshots, spec 6.2.1
+    /// T1).
+    info_names: std::collections::BTreeMap<u32, String>,
     /// Most riders in one snapshot (the own rider included).
     pub max_riders: usize,
     /// The highest sample sequence number the server applied (its own
@@ -325,6 +328,7 @@ impl WebSession {
                 transport,
                 timing: SnapshotTiming::default(),
                 others_seen: BTreeSet::new(),
+                info_names: Default::default(),
                 max_riders: 0,
                 acked_seq: 0,
                 motion: Default::default(),
@@ -866,6 +870,9 @@ impl WebSession {
             v["timing"] = serde_json::to_value(r.timing.summary()).unwrap_or_default();
             v["motion"] = serde_json::to_value(r.motion.summary()).unwrap_or_default();
             v["late_ticks"] = st.late_ticks.to_vec().into();
+            // Spec 6.2.1: the protocol half's counters and the others'
+            // playback.
+            v["sync"] = self.client.sync_json();
             v["extrapolated_ticks"] = st.extrapolated_ticks.to_vec().into();
             v["reader"] = r.transport.reader().into();
             #[cfg(target_arch = "wasm32")]
@@ -885,6 +892,11 @@ impl RemoteLink {
     /// browser, so the age means something there).
     fn observe(&mut self, bytes: &[u8], at_s: f64, own: Option<u32>) {
         if !server_unreliable(bytes) {
+            // A compact server names the riders in RiderInfo (spec 6.2.1
+            // T1), not in every snapshot.
+            if let Ok(S::RiderInfo(i)) = decode_server(bytes) {
+                self.info_names.insert(i.rider_id, i.display_name);
+            }
             return;
         }
         let Ok(S::Snapshot(s)) = decode_server(bytes) else {
@@ -901,6 +913,8 @@ impl RemoteLink {
                 self.acked_seq = self.acked_seq.max(r.last_input_seq);
             } else if !r.display_name.is_empty() {
                 self.others_seen.insert(r.display_name.clone());
+            } else if let Some(n) = self.info_names.get(&r.rider_id).filter(|n| !n.is_empty()) {
+                self.others_seen.insert(n.clone());
             }
         }
     }
