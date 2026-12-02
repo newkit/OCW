@@ -670,19 +670,59 @@ pub struct Thumbnails {
     /// The rider model's meshes (uploaded once).
     rider_meshes: HashMap<usize, crate::workshop::NodeMeshes>,
     light: Option<Entity>,
+    /// The renderer is WebGL 2 ([`crate::webgl::OnWebGl`]): the images in
+    /// the canvas's format, the cameras without MSAA and without lights of
+    /// their own, fewer at a time ([`AT_ONCE_GL`]).
+    pub on_gl: bool,
+}
+
+/// Thumbnail cameras at a time on WebGL 2 (a phone's GPU and memory).
+pub const AT_ONCE_GL: usize = 2;
+
+/// How the thumbnails are drawn on this renderer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThumbSetup {
+    pub format: TextureFormat,
+    pub at_once: usize,
+    /// The key and fill lights (directional; WebGL 2 draws a single
+    /// directional light – the ride's sun – and warned "The amount of
+    /// directional lights of 2 is exceeding the supported limit of 1").
+    pub lights: bool,
+    pub msaa: bevy::render::view::Msaa,
+    /// The cameras' ambient light (lux-like brightness).
+    pub ambient: f32,
+}
+
+/// The thumbnails' setup on WebGL 2 or not (the user's iPhone, 2026-12-02:
+/// selecting a part of the body in the dressing room – which opens its
+/// tiles, each a thumbnail – closed the page).
+pub fn thumb_setup(on_gl: bool) -> ThumbSetup {
+    if on_gl {
+        ThumbSetup {
+            format: crate::webgl::target_format(true),
+            at_once: AT_ONCE_GL,
+            lights: false,
+            msaa: bevy::render::view::Msaa::Off,
+            ambient: 900.0,
+        }
+    } else {
+        ThumbSetup {
+            format: crate::webgl::target_format(false),
+            at_once: AT_ONCE,
+            lights: true,
+            msaa: bevy::render::view::Msaa::default(),
+            ambient: 320.0,
+        }
+    }
 }
 
 impl Thumbnails {
     /// The image of `key` (kept, or new and queued).
     pub fn image(&mut self, key: &ThumbKey, images: &mut Assets<Image>) -> Handle<Image> {
         let size = key.size();
+        let format = thumb_setup(self.on_gl).format;
         self.cache.request(key, || {
-            images.add(Image::new_target_texture(
-                size.x,
-                size.y,
-                TextureFormat::Bgra8UnormSrgb,
-                None,
-            ))
+            images.add(Image::new_target_texture(size.x, size.y, format, None))
         })
     }
 }
@@ -803,12 +843,15 @@ fn render_thumbs(
     models: Option<Res<BikeModels>>,
     meshes: Option<ResMut<Assets<Mesh>>>,
     materials: Option<ResMut<Assets<GearMaterial>>>,
+    gl: Option<Res<crate::webgl::OnWebGl>>,
 ) {
     // Without a renderer (headless tests) nothing is drawn.
     let (Some(mut meshes), Some(mut materials)) = (meshes, materials) else {
         return;
     };
     let thumbs = &mut *thumbs;
+    thumbs.on_gl = gl.is_some_and(|g| g.0);
+    let setup = thumb_setup(thumbs.on_gl);
     for key in thumbs.cache.frame() {
         if let Some((ents, _)) = thumbs.jobs.remove(&key) {
             for e in ents {
@@ -818,11 +861,11 @@ fn render_thumbs(
             }
         }
     }
-    let started = thumbs.cache.start(AT_ONCE);
+    let started = thumbs.cache.start(setup.at_once);
     if started.is_empty() {
         return;
     }
-    if thumbs.light.is_none() {
+    if thumbs.light.is_none() && setup.lights {
         // A neutral key and fill light, on the thumbnails' layer only.
         let key = commands
             .spawn((
@@ -942,9 +985,10 @@ fn render_thumbs(
                 Transform::from_translation(at + eye).looking_at(at + target, Vec3::Y),
                 AmbientLight {
                     color: Color::WHITE,
-                    brightness: 320.0,
+                    brightness: setup.ambient,
                     ..default()
                 },
+                setup.msaa,
                 bevy::camera::Exposure { ev100: 7.5 },
                 layer(),
             ))
@@ -1012,6 +1056,42 @@ fn spawn_bike(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression (the user's iPhone, 2026-12-02: selecting a part of the
+    /// body in the dressing room closed the page): on WebGL 2 the tiles'
+    /// thumbnails render into the canvas's format (RGBA – BGRA failed to
+    /// upload, "INVALID_ENUM: texSubImage2D: invalid format", and needs
+    /// pipelines of its own, as the ride photo that closed the page in
+    /// v6.89), without MSAA, without directional lights of their own (WebGL
+    /// 2 draws one: "The amount of directional lights of 2 is exceeding the
+    /// supported limit of 1") and two at a time; the desktop as before.
+    #[test]
+    fn thumbnails_on_webgl2_use_the_canvas_format_and_no_lights() {
+        let gl = thumb_setup(true);
+        assert_eq!(gl.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(gl.msaa, bevy::render::view::Msaa::Off);
+        assert!(!gl.lights);
+        assert!(gl.at_once <= 2);
+        let desk = thumb_setup(false);
+        assert_eq!(desk.format, TextureFormat::Bgra8UnormSrgb);
+        assert!(desk.lights);
+        assert_eq!(desk.at_once, AT_ONCE);
+        assert_eq!(
+            crate::webgl::target_format(true),
+            TextureFormat::Rgba8UnormSrgb
+        );
+        // The image a tile asks for has that format.
+        let mut t = Thumbnails {
+            on_gl: true,
+            ..Default::default()
+        };
+        let mut images = Assets::<Image>::default();
+        let h = t.image(&key("a", 1), &mut images);
+        assert_eq!(
+            images.get(&h).unwrap().texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+    }
 
     fn key(model: &str, paint: u32) -> ThumbKey {
         ThumbKey::Part(PartThumb {

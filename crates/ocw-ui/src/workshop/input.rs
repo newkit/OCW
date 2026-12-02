@@ -414,6 +414,9 @@ impl Gestures {
         let mut out = Vec::new();
         match e {
             Touch::Down { id, at, t } => {
+                // A finger whose lift was never seen (its id comes down
+                // again): it is not still on the glass.
+                self.fingers.retain(|f| f.0 != id);
                 if self.fingers.is_empty() {
                     self.dragging = false;
                     self.long_pressed = false;
@@ -506,6 +509,18 @@ impl Gestures {
         out
     }
 
+    /// Forgets the fingers the window no longer has down (`down(id)`:
+    /// Bevy's `Touches`): a lift the scene did not see – while another
+    /// input context had the touches, or a dropped event – must not leave
+    /// a phantom finger that turns every later tap into a second finger
+    /// (no tap, no pinch; the browser test at the stand, 2026-12-02).
+    pub fn forget_lifted(&mut self, down: impl Fn(u64) -> bool) {
+        self.fingers.retain(|f| down(f.0));
+        if self.fingers.len() < 2 {
+            self.pinch_dist = None;
+        }
+    }
+
     /// Called every frame: a finger held still for [`LONG_PRESS_S`] is a
     /// long press (compare).
     pub fn tick(&mut self, now: f64) -> Vec<Act> {
@@ -536,29 +551,38 @@ pub fn hint(device: ActiveInput, ctx: HintCtx, own_back: bool) -> String {
     } else {
         "Tap beside: back"
     };
+    // The dressing room's way back to the room (spec 4C *Back to the
+    // workshop*; the user's iPhone, 2026-12-02: "i cannot switch to the
+    // workshop from there, how should that work?").
+    let dress_back = if own_back {
+        "‹ Back: workshop"
+    } else {
+        "Tap beside: back to the workshop"
+    };
     let parts: Vec<&str> = match (device, ctx) {
         (Touch, Room | Corner) => vec!["Drag: turn", "Tap: go there"],
         (Touch, Stand) => vec!["Drag: turn", "Tap a marker", touch_back],
-        (Touch, Dress) => vec!["Drag: turn", "Tap a marker on the body"],
+        (Touch, Dress) => vec!["Drag: turn", "Tap a marker", dress_back],
         (Touch, Picker) => vec!["Tap: choose", "Hold: compare", touch_back],
         (Touch, DressPicker) => vec!["Tap: choose", "‹ ›: items", touch_back],
         (Touch, Dialog) => vec!["Tap: choose", touch_back],
         (Touch, TryOn) => vec!["Drag: turn", touch_back],
         (Keyboard, Room | Corner) => vec!["WASD: turn", "Arrows: choose", "Enter: go"],
         (Keyboard, Stand) => vec!["WASD: turn", "Arrows: choose", "Enter: open"],
-        (Keyboard, Dress) => vec!["WASD: turn", "Arrows: choose", "Enter: open"],
+        (Keyboard, Dress) => vec!["WASD: turn", "Arrows, Enter: open", "Esc: workshop"],
         (Keyboard, Picker) => vec!["Arrows: choose", "Enter: select", "Esc: back"],
         (Keyboard, DressPicker) => vec!["Arrows: choose", "Q E / Tab: items", "Esc: back"],
         (Keyboard, Dialog) => vec!["Enter: select", "Esc: back"],
         (Keyboard, TryOn) => vec!["WASD: turn", "Esc: back"],
         (Mouse, Room | Corner) => vec!["Drag: turn", "Click: go there"],
         (Mouse, Stand) => vec!["Drag: turn", "Click a marker"],
-        (Mouse, Dress) => vec!["Drag: turn", "Click a marker on the body"],
+        (Mouse, Dress) => vec!["Click a marker", "Right click: workshop"],
         (Mouse, Picker | DressPicker) => vec!["Click: choose", "Right click: back"],
         (Mouse, Dialog) => vec!["Click: choose"],
         (Mouse, TryOn) => vec!["Drag: turn", "Right click: back"],
         (Gamepad, Room | Corner) => vec!["R-stick: turn", "L-stick: choose", "Ⓐ go"],
-        (Gamepad, Stand | Dress) => vec!["R-stick: turn", "L-stick: choose", "Ⓐ open"],
+        (Gamepad, Stand) => vec!["R-stick: turn", "L-stick: choose", "Ⓐ open"],
+        (Gamepad, Dress) => vec!["R-stick: turn", "L-stick, Ⓐ: open", "Ⓑ workshop"],
         (Gamepad, Picker) => vec!["L-stick: choose", "Ⓐ select", "Ⓑ back"],
         (Gamepad, DressPicker) => vec!["L-stick: choose", "LB RB / LT RT: items", "Ⓑ back"],
         (Gamepad, Dialog) => vec!["Ⓐ select", "Ⓑ back"],
@@ -673,10 +697,10 @@ mod tests {
             vec![Act::SectionPrev]
         );
         for (device, words) in [
-            (ActiveInput::Keyboard, "Arrows: choose"),
-            (ActiveInput::Gamepad, "L-stick: choose"),
-            (ActiveInput::Mouse, "Click a marker on the body"),
-            (ActiveInput::Touch, "Tap a marker on the body"),
+            (ActiveInput::Keyboard, "Esc: workshop"),
+            (ActiveInput::Gamepad, "Ⓑ workshop"),
+            (ActiveInput::Mouse, "Right click: workshop"),
+            (ActiveInput::Touch, "‹ Back: workshop"),
         ] {
             assert!(
                 hint(device, HintCtx::Dress, true).contains(words),
@@ -887,6 +911,41 @@ mod tests {
         }
     }
 
+    /// Regression (the browser test at the stand, 2026-12-02): a finger
+    /// whose lift the scene missed made every later tap a second finger –
+    /// no tap, no pinch. The window's own touches clear it, and the same id
+    /// coming down again replaces it.
+    #[test]
+    fn a_missed_lift_leaves_no_phantom_finger() {
+        let mut g = Gestures::default();
+        g.event(down(0, 100.0, 0.0));
+        // Its lift never arrives; the window has no finger down any more.
+        g.forget_lifted(|_| false);
+        assert_eq!(g.fingers(), 0);
+        g.event(down(0, 200.0, 1.0));
+        assert_eq!(
+            g.event(up(0, 200.0, 1.1)),
+            vec![Act::Activate(Vec2::new(200.0, 300.0))]
+        );
+        // The same id down again without its lift: still one finger, a tap.
+        g.event(down(0, 100.0, 2.0));
+        g.event(down(0, 150.0, 3.0));
+        assert_eq!(g.fingers(), 1);
+        assert_eq!(
+            g.event(up(0, 150.0, 3.1)),
+            vec![Act::Activate(Vec2::new(150.0, 300.0))]
+        );
+        // A real pinch is kept while both fingers are down.
+        g.event(down(1, 100.0, 4.0));
+        g.event(down(2, 200.0, 4.0));
+        g.forget_lifted(|id| id == 1 || id == 2);
+        assert_eq!(g.fingers(), 2);
+        assert!(matches!(
+            g.event(mv(2, 260.0, 4.1)).as_slice(),
+            [Act::Zoom(_)]
+        ));
+    }
+
     #[test]
     fn touch_tap_double_tap_long_press() {
         let mut g = Gestures::default();
@@ -1035,5 +1094,11 @@ mod tests {
         assert!(hint(ActiveInput::Touch, HintCtx::Stand, true).contains("‹ Back"));
         assert!(hint(ActiveInput::Touch, HintCtx::Stand, false).contains("Tap beside: back"));
         assert!(!hint(ActiveInput::Touch, HintCtx::Room, false).contains("beside"));
+        // The dressing room says how to get back to the workshop (the
+        // user's iPhone, 2026-12-02).
+        assert!(
+            hint(ActiveInput::Touch, HintCtx::Dress, false)
+                .contains("Tap beside: back to the workshop")
+        );
     }
 }

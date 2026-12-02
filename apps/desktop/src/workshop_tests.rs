@@ -419,6 +419,78 @@ fn to_mirror(app: &mut App) {
     );
 }
 
+/// From the dressing room to the workshop (the user's iPhone, 2026-12-02:
+/// "i cannot switch to the workshop from there, how should that work?",
+/// "add a clickable arrow on the left side that says < workshop"): the
+/// "‹ Workshop" at the left edge shows, the arrows reach it and Enter
+/// flies to the room; its tap / click does the same; Esc goes back to the
+/// room too. The body markers sit on the turned rider's bones.
+#[test]
+fn the_dressing_room_goes_back_to_the_workshop() {
+    let mut app = app();
+    to_mirror(&mut app);
+    frames(&mut app, 5);
+    assert_eq!(view(&app).to_workshop, Some(false), "‹ Workshop shown");
+    assert!(
+        view(&app).hint.contains("Esc: workshop"),
+        "{}",
+        view(&app).hint
+    );
+    // The arrows reach it (it is the leftmost item).
+    for _ in 0..8 {
+        if scene(&app).to_workshop_focus {
+            break;
+        }
+        tap(&mut app, KeyCode::ArrowLeft);
+    }
+    assert!(scene(&app).to_workshop_focus, "the arrows reach ‹ Workshop");
+    assert_eq!(view(&app).to_workshop, Some(true));
+    assert!(view(&app).hotspots.iter().all(|h| !h.focused));
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 60);
+    assert_eq!(scene(&app).view(), camera::View::Overview);
+    assert_eq!(view(&app).to_workshop, None);
+    // A tap or a click on it: the room as well.
+    to_mirror(&mut app);
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::ToWorkshop);
+    frames(&mut app, 60);
+    assert_eq!(scene(&app).view(), camera::View::Overview);
+    assert!(view(&app).open, "still in the workshop");
+    // Esc: the room (one step), not out of the workshop.
+    to_mirror(&mut app);
+    tap(&mut app, KeyCode::Escape);
+    frames(&mut app, 60);
+    assert_eq!(scene(&app).view(), camera::View::Overview);
+    assert!(view(&app).open);
+    // The markers follow the turned rider (the user's iPhone, 2026-12-02:
+    // "when the torso is rotated, the blue dots stay in their place").
+    to_mirror(&mut app);
+    let rest = view(&app).hotspots[3].pos;
+    app.world_mut()
+        .resource_mut::<WorkshopState>()
+        .scene
+        .as_mut()
+        .expect("open")
+        .dress
+        .yaw = 2.0;
+    frames(&mut app, 2);
+    let v = view(&app);
+    let t = app.world().resource::<Time>().elapsed_secs();
+    let layout = ocw_assets::workshop::layout(scene(&app).bikes.len());
+    let character = v.rider.as_ref().expect("the rider").look.character;
+    let want = ocw_render::workshop::standing_rider_spots(&layout, &character, 2.0, t);
+    for (h, w) in v.hotspots.iter().zip(want) {
+        assert!(h.pos.distance(w) < 1e-3, "{} {} {}", h.label, h.pos, w);
+    }
+    assert!(
+        v.hotspots[3].pos.distance(rest) > 0.05,
+        "the hands' marker turned with the rider"
+    );
+}
+
 /// The dressing room with the keyboard (spec 4C, W4; the tabs, v7.96):
 /// the rider's six hotspots, the tabs on the left (the Character tab and
 /// the body's regions) with the torso's open first, E / Q through its
