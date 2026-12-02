@@ -940,7 +940,10 @@ mod tests {
         g.event(down(2, 200.0, 4.0));
         g.forget_lifted(|id| id == 1 || id == 2);
         assert_eq!(g.fingers(), 2);
-        assert!(matches!(g.event(mv(2, 260.0, 4.1)).as_slice(), [Act::Zoom(_)]));
+        assert!(matches!(
+            g.event(mv(2, 260.0, 4.1)).as_slice(),
+            [Act::Zoom(_)]
+        ));
     }
 
     #[test]
