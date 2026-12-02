@@ -276,7 +276,7 @@ pub fn split(
         collisions: base.collisions,
         chaotic_bots: base.chaotic_bots,
         damage: base.damage,
-        traffic: base.traffic.clone(),
+        traffic: base.traffic,
         ..Default::default()
     };
     let mut parts: Vec<v1::Snapshot> = Vec::new();

@@ -783,6 +783,11 @@ fn the_others_meet_the_6_2_1_rules_under_impairment() {
 #[test]
 fn the_others_drawn_speed_follows_the_physics_on_a_lan() {
     let r = NetRide::default().ideal(0.0);
+    let w = r.others_worst();
+    eprintln!(
+        "R3 others on a LAN: accel vs physics p99 {:.3} m/s², jerk p99 {:.2} m/s³, lateral accel max {:.3} m/s²",
+        w.accel_vs_truth_p99, w.jerk_p99, w.lateral_accel_max
+    );
     let broken: Vec<_> = r
         .broken(RideLimits::LAN, RideLimits::LAN)
         .into_iter()

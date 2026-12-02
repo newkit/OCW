@@ -1410,20 +1410,23 @@ impl Session {
         let Some((first, at)) = trial.unlock_junction(junction, d) else {
             return false;
         };
+        // Locked at its lock point: the rider is past it (with a margin
+        // for a slower rider now), not yet within 12 m of the junction.
+        let lock = ocw_world::path::lock_distance(v);
         if at - d <= RELOCK_MARGIN_M
-            || chosen_at_m > at - ocw_world::path::lock_distance(v) + RELOCK_TOLERANCE_M
+            || at - d > lock + RELOCK_TOLERANCE_M
+            || chosen_at_m > at - lock + RELOCK_TOLERANCE_M
         {
             return false;
         }
         let mut pending = vec![];
         freeride::set_pending(&mut pending, junction, choice);
         freeride::advance_pending(&mut trial, d, v, &mut pending);
-        let same = trial.segments_from(first) == path.segments_from(first);
-        // Used up here (or the same exit anyway).
-        r.turns.retain(|c| c.junction != junction);
-        if same {
+        if trial.segments_from(first) == path.segments_from(first) {
             return false;
         }
+        // Used up here.
+        r.turns.retain(|c| c.junction != junction);
         *path = trial;
         r.path_changed = Some(r.path_changed.map_or(first, |c| c.min(first)));
         true

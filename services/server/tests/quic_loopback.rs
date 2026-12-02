@@ -421,6 +421,9 @@ fn a_stalled_stream_delays_no_snapshot() {
     let during = seen.snapshots.len() - before;
     let last_tick = seen.snapshots.last().unwrap().server_tick;
     let worst = gaps.iter().max().copied().unwrap_or_default();
+    eprintln!(
+        "STALL {during} snapshots in 2 s of a stalled stream, ticks {first_tick} -> {last_tick}, largest gap {worst:?}"
+    );
     assert!(
         during >= 15,
         "only {during} snapshots in 2 s of a stalled stream (largest gap {worst:?})"
