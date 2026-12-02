@@ -519,7 +519,9 @@ def main():
         if torso:
             tap(torso[0] + 6, torso[1] + 14)
         state = dress_state()
-        check("phone: a tap on the torso opens the jerseys", "Torso – Jersey & colour (open)" in state, [torso, state])
+        check("phone: a tap on the torso opens the jerseys", "Torso – Jersey & colour (open)" in state,
+              [torso, state, ws().get("last_tap"), cdp.eval("[innerWidth, innerHeight, devicePixelRatio, "
+                                                           "document.getElementById('ocw-canvas').width]")])
         shot("09-phone-mirror-torso", "Phone upright 390×844: a tap on the torso – the jerseys below the rider, the tabs on top, no ride HUD",
              phone_too=False, settle=2.0)
         cdp.eval("window.ocw.console('workshop back')")
@@ -710,7 +712,7 @@ def main():
         p = ws().get("picker") or {}
         check("a real tap on a list row chooses it (focuses it; on the focused row: its dialog)",
               bool(pick) and ((pick[0] != f0 and p.get("focus") == pick[0]) or p.get("dialog")),
-              [f0, p.get("focus"), pick, targets(), (ws().get("picker") or {}).get("title"), ws().get("moving")])
+              [f0, p.get("focus"), pick, (ws().get("picker") or {}).get("title"), ws().get("moving"), ws().get("last_tap")])
         key("Escape")
         key("Escape")
         collect(1.5)
