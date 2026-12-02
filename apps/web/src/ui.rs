@@ -692,6 +692,7 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
             "socks": r.look.design.socks.map(|c| c.to_string()),
             "shorts": r.look.design.shorts.map(|c| c.to_string()),
             "kit": r.kit,
+            "gloves": r.look.design.gloves.map(|c| c.to_string()),
         })),
         "status": v.status,
         "hearts": v.hearts,

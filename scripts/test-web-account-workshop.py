@@ -594,18 +594,21 @@ def main():
         shot("12-phone-dress-markers", "Phone 390×844 at 3×: the dressing room's body markers on the rider, "
              "no tab strip, one Back (the page's)", phone_too=False, settle=1.0)
         feet = next((m["at"] for m in ws().get("drawn", [])
-                     if ws()["hotspots"][m["i"]]["label"].startswith("Feet")), None)
-        socks_before = (ws().get("rider") or {}).get("socks")
+                     if ws()["hotspots"][m["i"]]["label"].startswith("Hands")), None)
+        socks_before = (ws().get("rider") or {}).get("gloves")
         if feet:
             tap(feet[0], feet[1])
             collect(1.5)
         p = ws().get("picker") or {}
-        check("a real tap on the feet's drawn marker opens the socks", "Socks" in (p.get("title") or ""), p.get("title"))
+        d = ws()
+        check("a real tap on the hands' drawn marker opens the gloves", "Gloves" in (p.get("title") or ""),
+              {"title": p.get("title"), "feet": feet, "hint": d.get("hint"),
+               "labels": [h.get("label") for h in d.get("hotspots") or []], "said": dress_state()})
         sw = targets().get("swatch:3") or targets().get("swatch:2")
         if sw:
             tap(*centre(sw))
-        socks_after = (ws().get("rider") or {}).get("socks")
-        check("a real tap on a colour of the list chooses it (the socks' colour changed)",
+        socks_after = (ws().get("rider") or {}).get("gloves")
+        check("a real tap on a colour of the list chooses it (the gloves' colour changed)",
               bool(sw) and socks_after != socks_before, [socks_before, socks_after, sw])
         nxt = targets().get("next")
         title0 = (ws().get("picker") or {}).get("title")
@@ -679,11 +682,12 @@ def main():
         collect(1.0)
         f0 = (ws().get("picker") or {}).get("focus")
         rows = sorted((int(n.split(":")[1]), r) for n, r in targets().items() if n.startswith("row:"))
-        pick = next(((i, r) for i, r in rows if i != f0), None)
+        pick = next(((i, r) for i, r in rows if i != f0), None) or (rows[0] if rows else None)
         if pick:
             tap(*centre(pick[1]))
         p = ws().get("picker") or {}
-        check("a real tap on a list row chooses it", bool(pick) and (p.get("focus") == pick[0] or p.get("dialog")),
+        check("a real tap on a list row chooses it (focuses it; on the focused row: its dialog)",
+              bool(pick) and ((pick[0] != f0 and p.get("focus") == pick[0]) or p.get("dialog")),
               [f0, p.get("focus"), pick, sorted(targets())])
         key("Escape")
         key("Escape")

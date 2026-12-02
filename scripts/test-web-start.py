@@ -132,6 +132,10 @@ def chart(before, after, path):
         ys = [dt for t, dt in tr["frames"] if t <= 10.0]
         ax.plot(xs, ys, linewidth=0.9, color="#4a6fa5")
         start = tr.get("ride_start_page_s")
+        if not start and tr["frames"]:
+            # No cover (the build before): the ride runs from the module's
+            # first frames – after its longest frame (the module's start).
+            start = max(tr["frames"], key=lambda f: f[1])[0]
         if start:
             ax.axvline(start, color="#c0392b", linewidth=1.2)
             ax.text(start, ax.get_ylim()[1] * 0.85 if ax.get_ylim()[1] > 0 else 100, "  ride starts",
