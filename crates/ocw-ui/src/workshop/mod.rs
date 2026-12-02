@@ -2169,6 +2169,7 @@ pub fn body_spots(scene: &Workshop, ctx: &Ctx, t: f32) -> Vec<Vec3> {
     ocw_render::workshop::standing_rider_spots(ctx.layout, &c, scene.dress.yaw, t).to_vec()
 }
 
+#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
 fn write_view(
     time: Res<Time>,
     state: Res<WorkshopState>,
