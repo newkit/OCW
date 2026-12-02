@@ -411,6 +411,8 @@ mod tests {
         );
         meta.ride = ride.into();
         meta.world = world.into();
+        // Places kilometres apart (no two of the same place hang).
+        meta.lat = Some(40.0 + f64::from(shade) * 0.05);
         std::fs::write(
             side.join(format!("photo-{n}.toml")),
             toml::to_string_pretty(&meta).unwrap(),

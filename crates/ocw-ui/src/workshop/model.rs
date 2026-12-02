@@ -2839,8 +2839,12 @@ pub(crate) mod tests {
         // The photos on the window, inside it.
         let pts = world.with_ctx(&w, |w, ctx| w.photo_points(ctx));
         assert!(pts.iter().all(|p| p.is_some()));
+        // The first photo is at an end of the row: one way or the other.
         let sel = w.photo_sel;
-        world.step(&mut w, &[Act::Right]);
+        world.step(&mut w, &[Act::Left]);
+        if w.photo_sel == sel {
+            world.step(&mut w, &[Act::Right]);
+        }
         assert_ne!(w.photo_sel, sel, "the focus moved");
         world.step(&mut w, &[Act::Confirm]);
         world.settle(&mut w);

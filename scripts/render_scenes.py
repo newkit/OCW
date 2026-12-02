@@ -51,7 +51,7 @@ WORLDS = {
 DEFAULT_WORLD = "liechtenstein"
 SCENE_KEYS = {
     "name", "description", "world", "args", "cmds", "at", "shot", "video",
-    "warmup", "riders", "history", "max_video_mb", "pick",
+    "warmup", "riders", "history", "photos", "max_video_mb", "pick",
 }
 
 
@@ -180,6 +180,10 @@ def run_scene(scene: dict, world: Path | None, out: Path, mode: str) -> bool:
         os.makedirs(env["OCW_CONFIG_DIR"])
         if scene.get("riders"):
             Path(env["OCW_CONFIG_DIR"], "riders.toml").write_text(scene["riders"])
+        if scene.get("photos"):
+            # The ride photographer's photos with their sidecars (a folder of
+            # <ride>/photos/photo-N.{jpg,toml}; the workshop's photo wall, 4P).
+            shutil.copytree(Path(ROOT, scene["photos"]), Path(env["OCW_DATA_DIR"], "rides"), dirs_exist_ok=True)
         if scene.get("history"):
             # The default rider's training history (spec §14 Phase 7).
             hist = Path(env["OCW_DATA_DIR"], "history")

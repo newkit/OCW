@@ -12,7 +12,9 @@
 //! WorkshopView::decor`] ([`DecorView`]: the seed, the rider's name, what
 //! was earned, the wall's photos with their thumbnails, the jerseys).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -80,6 +82,7 @@ struct Spawned {
 }
 
 /// The two atlases' pixels (posters, photos).
+#[cfg(not(target_arch = "wasm32"))]
 type Atlases = (Vec<u8>, Vec<u8>);
 
 /// The atlases being drawn.

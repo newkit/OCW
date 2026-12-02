@@ -729,8 +729,6 @@ fn main() -> AppExit {
             activities::ActivitiesPlugin,
             // The ride photographer's photos (spec §2.11).
             photos::PhotosPlugin,
-            // The workshop's photo wall (spec 14 Phase 4, 4P W-P4).
-            photo_wall::PhotoWallPlugin,
             restart::RestartPlugin,
             surface::SurfaceGuardPlugin,
             video::VideoPlugin,
@@ -743,6 +741,8 @@ fn main() -> AppExit {
             weather::WeatherPlugin,
             workshop::WorkshopPlugin,
         ))
+        // The workshop's photo wall (spec 14 Phase 4, 4P W-P4).
+        .add_plugins(photo_wall::PhotoWallPlugin)
         .add_plugins(ocw_ui::start_cover::StartCoverPlugin)
         .add_plugins((
             // The camera's shake setting and guided paths (spec §14 Phase 12C,
