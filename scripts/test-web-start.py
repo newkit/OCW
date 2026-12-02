@@ -91,7 +91,8 @@ def pinches(cdp, out):
 
     res = {}
     s0 = steer()
-    s1 = pinch(195, 330, True)
+    # Low on the screen: the first ride's tip lies over the middle.
+    s1 = pinch(195, 600, True)
     res["camera"] = (s0.get("camera_distance"), s1.get("camera_distance"), s0.get("key_power_w"), s1.get("key_power_w"))
     res["steer_during"] = {k: s1.get(k) for k in ("fingers", "active", "zones", "left_held", "right_held", "camera_distance")}
     try:

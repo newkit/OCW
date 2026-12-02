@@ -2372,8 +2372,9 @@ fn spawn_picker(
                     t.spawn((
                         TapTarget(name.to_string()),
                         Node {
-                            min_width: px(44),
-                            min_height: px(44),
+                            width: px(44),
+                            height: px(44),
+                            flex_shrink: 0.0,
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
                             border_radius: BorderRadius::all(vh(0.9)),

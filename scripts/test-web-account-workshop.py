@@ -625,8 +625,11 @@ def main():
         marks = [m["at"] for m in ws().get("drawn") or []]
         spots_ = [(x, y) for x in (20, 120, 270, 370) for y in (170, 260, 350, 420)]
         far = max(spots_, key=lambda c: min([((c[0] - m[0]) ** 2 + (c[1] - m[1]) ** 2) ** 0.5 for m in marks] or [999]))
+        before_tap = ws()
         tap(*far)
-        check("a tap beside everything goes back one step (the picker closes)", not ws().get("picker"), ws().get("picker"))
+        check("a tap beside everything goes back one step (the picker closes)", not ws().get("picker"),
+              {"picker": (ws().get("picker") or {}).get("title"), "at": far, "markers": marks,
+               "hint": before_tap.get("hint"), "eye_dist": before_tap.get("eye_dist")})
         for _ in range(3):
             cdp.eval("window.ocw.console('workshop back')")
             collect(1.5)
