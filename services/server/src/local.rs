@@ -436,6 +436,7 @@ mod tests {
                 access_token: None,
                 bot: None,
                 rejoin_token: None,
+                compact_snapshots: false,
             }))))
             .unwrap();
         let mut welcomed = false;
@@ -473,6 +474,7 @@ mod tests {
             access_token: None,
             bot: None,
             rejoin_token: None,
+            compact_snapshots: false,
         }))));
         let welcome = s.drain();
         // The welcome, then the bot's look (its kit design, spec §14
@@ -515,6 +517,7 @@ mod tests {
             access_token: None,
             bot: None,
             rejoin_token: None,
+            compact_snapshots: false,
         })))
     }
 
@@ -586,6 +589,10 @@ mod tests {
             brake: None,
             virtual_power: None,
             status: None,
+            client_tick: 0,
+            recent: Vec::new(),
+            steer: None,
+            turn: None,
         })));
         f.send(&power);
         s.send(&power);

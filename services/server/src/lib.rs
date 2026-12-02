@@ -8,6 +8,7 @@
 //!   over WebTransport (`--webtransport`, spec §14 Phase 10 B3).
 
 // The headphones per viewer (spec §7.1.7 Q17).
+pub mod compact;
 pub mod headphones;
 // The signed ride credits of a certified server (spec 14 Phase 4, 4O Q19).
 #[cfg(not(target_arch = "wasm32"))]
@@ -468,6 +469,9 @@ pub struct GameServer {
     voice_hearing: BTreeMap<ConnectionId, voice_hearing::Hearing>,
     /// Messages for one connection only ([`GameServer::take_directed`]).
     directed: Vec<(ConnectionId, Vec<u8>)>,
+    /// Compact and split snapshots, `RiderInfo` and the inputs' ack
+    /// (spec 6.2.1 T1, T2, O1, O2).
+    compact: compact::Compact,
 }
 
 /// A world switch the host asked for (spec §3.2.1), checked and waiting
@@ -697,6 +701,7 @@ impl GameServer {
             voice_hearing: BTreeMap::new(),
             not_hearing_you: BTreeMap::new(),
             directed: Vec::new(),
+            compact: compact::Compact::default(),
         }
     }
 
@@ -1307,6 +1312,7 @@ impl GameServer {
         self.credit_ride(conn);
         self.forget_connection(conn);
         if let Some(rider) = self.riders.remove(&conn) {
+            self.compact.forget_rider(rider);
             self.statuses.remove(&rider);
             self.photos.remove(&rider);
             let name = self
@@ -1405,6 +1411,7 @@ impl GameServer {
         self.directed.retain(|(c, _)| *c != conn);
         self.vehicles.disconnect(conn);
         self.rejoin_tokens.remove(&conn);
+        self.compact.forget_connection(conn);
     }
 
     /// Hands a leaving signed-in rider's ride to the credit sink (spec 14
@@ -1456,7 +1463,42 @@ impl GameServer {
                     heart_rate_bpm: sample.heart_rate_bpm.map(f64::from),
                     brake: sample.brake.unwrap_or(false),
                 };
-                self.session.apply_input(rider, sample.seq, input);
+                // The inputs this sample repeats (spec 6.2.1 O1), then its
+                // own: each applied once, in seq order; the newest one's
+                // client tick is the input ack (O2).
+                let mut inputs: Vec<(u32, u64, RiderInput)> = sample
+                    .recent
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.seq,
+                            p.client_tick,
+                            RiderInput {
+                                power_w: f64::from(p.power_w),
+                                cadence_rpm: p.cadence_rpm.map(f64::from),
+                                heart_rate_bpm: input.heart_rate_bpm,
+                                brake: p.brake,
+                            },
+                        )
+                    })
+                    .collect();
+                inputs.push((sample.seq, sample.client_tick, input));
+                let tick = self.session.tick();
+                let session = &mut self.session;
+                self.compact.apply_inputs(rider, tick, inputs, |seq, i| {
+                    session.apply_input(rider, seq, i)
+                });
+                // The copies of the newest steering intent and junction
+                // choice (O5 / P1): taken when newer than what the stream
+                // brought.
+                if let Some(steer) = sample.steer
+                    && self.compact.take_steer(rider, steer.seq)
+                {
+                    self.apply_steer(rider, &steer);
+                }
+                if let Some(turn) = &sample.turn {
+                    self.apply_turn(rider, turn);
+                }
                 // Virtual power earns no hearts (spec §14 Phase 4, 4E).
                 self.session
                     .set_virtual_power(rider, sample.virtual_power.unwrap_or(false));
@@ -1531,11 +1573,7 @@ impl GameServer {
                 None
             }
             (C::Turn(turn), Some(rider)) => {
-                if let Some(net) = self.session.network() {
-                    let choice = ocw_protocol::turn_choice(&turn, net);
-                    let junction = ocw_world::graph::VertexId(turn.junction_id);
-                    self.session.set_turn(rider, turn.seq, junction, choice);
-                }
+                self.apply_turn(rider, &turn);
                 None
             }
             (C::UTurn(u), Some(rider)) => {
@@ -1557,17 +1595,10 @@ impl GameServer {
                 None
             }
             (C::Steer(steer), Some(rider)) => {
-                self.session.set_wild(rider, steer.wild);
-                if steer.lean_steering {
-                    self.session
-                        .set_lean(rider, steer.seq, f64::from(steer.lean_mrad) / 1000.0);
-                } else {
-                    self.session.set_lateral_target(
-                        rider,
-                        steer.seq,
-                        f64::from(steer.lateral_target_cm) / 100.0,
-                    );
-                }
+                // Also noted as taken: a copy of it in a sample is then
+                // not applied again (spec 6.2.1 O5).
+                self.compact.take_steer(rider, steer.seq);
+                self.apply_steer(rider, &steer);
                 None
             }
             (_, None) => Some(S::Reject(v1::Reject {
@@ -1588,6 +1619,16 @@ impl GameServer {
         }
         if joined && self.session.event().is_some() {
             out.push(encode(&server_message(S::Event(self.event_state()))));
+        }
+        // A compact client gets every rider's name, bike and look once
+        // (spec 6.2.1 T1), then only the changes.
+        if joined && self.compact.is_compact(conn) {
+            let updates = self.rider_updates(true);
+            out.extend(
+                compact::Compact::all_infos(&updates)
+                    .into_iter()
+                    .map(|i| encode(&server_message(S::RiderInfo(i)))),
+            );
         }
         if joined {
             let builds: Vec<RiderId> = self
@@ -1836,6 +1877,7 @@ impl GameServer {
         }
         let rejoin_token = self.new_rejoin_token();
         self.rejoin_tokens.insert(conn, rejoin_token.clone());
+        self.compact.set(conn, hello.compact_snapshots);
         let clock = Some(self.clock_message());
         tracing::info!(%rider, name = %hello.display_name, weight_kg = profile.rider_mass_kg, bike = profile.bike.id(), resumed, "rider joined");
         S::Welcome(v1::Welcome {
@@ -1872,6 +1914,8 @@ impl GameServer {
             rejoin_token,
             resumed,
             ride_restart: true,
+            compact_snapshots: hello.compact_snapshots,
+            input_ack: true,
         })
     }
 
@@ -2798,8 +2842,9 @@ impl GameServer {
         // Damage (spec §14 Phase 12E): at 2 Hz and on every change.
         let changed = self.session.take_damage_changes();
         let all = self.session.tick().is_multiple_of(DAMAGE_TICKS);
+        let tick = self.session.tick();
         let snapshot = v1::Snapshot {
-            server_tick: self.session.tick(),
+            server_tick: tick,
             riders: self
                 .session
                 .snapshot()
@@ -2819,6 +2864,9 @@ impl GameServer {
                         .get(&r.id)
                         .map(|a| (*a).to_owned())
                         .unwrap_or_default(),
+                    // The input ack (spec 6.2.1 O2): 0 for riders whose
+                    // client sends no client tick.
+                    input_client_tick: self.compact.input_client_tick(r.id, tick),
                     ..ocw_protocol::quantize(r)
                 })
                 .collect(),
@@ -2829,7 +2877,13 @@ impl GameServer {
             weather: Some(self.weather_message()),
             damage: self.session.damage_on(),
             traffic: Some(self.traffic_message()),
+            part: 0,
+            parts: 0,
         };
+        if self.compact.any() {
+            self.compact_snapshots(&snapshot, &echoes, &mut out);
+            return out;
+        }
         if echoes.is_empty() {
             out.push(encode(&server_message(S::Snapshot(snapshot))));
             return out;
@@ -2862,6 +2916,175 @@ impl GameServer {
         }
         self.directed.extend(directed);
         out
+    }
+
+    /// This tick's snapshots when any client takes compact ones (spec
+    /// 6.2.1 T1 / T2): each connection's own, directed – the full one for
+    /// older clients, the compact one (split when large, nearest first)
+    /// with the `RiderInfo` changes before it for the others; the own
+    /// Echo rider in its owner's only, as always.
+    fn compact_snapshots(
+        &mut self,
+        snapshot: &v1::Snapshot,
+        echoes: &[(RiderId, RiderId)],
+        out: &mut Vec<Vec<u8>>,
+    ) {
+        let tick = snapshot.server_tick;
+        let infos: Vec<Vec<u8>> = self
+            .compact
+            .changed_infos(&self.rider_updates(true))
+            .into_iter()
+            .map(|i| encode(&server_message(S::RiderInfo(i))))
+            .collect();
+        let (clock_due, weather_due) = self.compact.session_state_due(
+            tick,
+            snapshot.clock.as_ref(),
+            snapshot.weather.as_ref(),
+        );
+        let compact_base = v1::Snapshot {
+            riders: Vec::new(),
+            clock: snapshot.clock.filter(|_| clock_due),
+            weather: snapshot.weather.clone().filter(|_| weather_due),
+            ..snapshot.clone()
+        };
+        let compact_riders: Vec<v1::RiderUpdate> = snapshot
+            .riders
+            .iter()
+            .cloned()
+            .map(ocw_protocol::compact_update)
+            .collect();
+        // Only compact clients, no Echo rider and one piece: the same
+        // snapshot for everyone, broadcast (one encoding).
+        if echoes.is_empty() && self.riders.keys().all(|c| self.compact.is_compact(*c)) {
+            let whole = v1::Snapshot {
+                riders: compact_riders.clone(),
+                ..compact_base.clone()
+            };
+            if prost::Message::encoded_len(&whole) + 4 <= compact::MAX_PART_BYTES {
+                out.extend(infos);
+                out.push(encode(&server_message(S::Snapshot(whole))));
+                return;
+            }
+        }
+        let all = self.session.snapshot();
+        let full = echoes
+            .is_empty()
+            .then(|| encode(&server_message(S::Snapshot(snapshot.clone()))));
+        let place = |id: u32| -> Option<[f64; 2]> {
+            let r = all.iter().find(|r| r.id.0 == id)?;
+            let p = self.session.track(r.id).sample(r.state.distance).position;
+            Some([p[0], p[2]])
+        };
+        let mut directed = Vec::new();
+        for (conn, rider) in &self.riders {
+            let mine: Vec<v1::RiderUpdate> = echoes
+                .iter()
+                .filter(|(_, owner)| owner == rider)
+                .filter_map(|(e, _)| all.iter().find(|r| r.id == *e))
+                .map(|r| v1::RiderUpdate {
+                    echo: true,
+                    // Its owner's restarts (spec 6.1).
+                    restarts: self.session.restarts(r.id),
+                    ..ocw_protocol::quantize(r)
+                })
+                .collect();
+            if !self.compact.is_compact(*conn) {
+                match &full {
+                    Some(bytes) if mine.is_empty() => directed.push((*conn, bytes.clone())),
+                    _ => {
+                        let mut own = snapshot.clone();
+                        own.riders.extend(mine);
+                        directed.push((*conn, encode(&server_message(S::Snapshot(own)))));
+                    }
+                }
+                continue;
+            }
+            directed.extend(infos.iter().map(|b| (*conn, b.clone())));
+            // The receiver's own rider and Echo first, then by distance.
+            let me = place(rider.0);
+            let mut riders = compact_riders.clone();
+            riders.extend(mine);
+            let dist = |u: &v1::RiderUpdate| -> f64 {
+                if u.rider_id == rider.0 || u.echo {
+                    return -1.0;
+                }
+                match (me, place(u.rider_id)) {
+                    (Some(a), Some(b)) => (a[0] - b[0]).hypot(a[1] - b[1]),
+                    _ => f64::MAX,
+                }
+            };
+            for part in compact::split(&compact_base, riders, dist) {
+                directed.push((*conn, encode(&server_message(S::Snapshot(part)))));
+            }
+        }
+        self.directed.extend(directed);
+    }
+
+    /// Every rider's full update as a snapshot carries it, without the Echo
+    /// riders; `accounts`: with every signed-in rider's account (a full
+    /// snapshot carries them once a second).
+    fn rider_updates(&self, accounts: bool) -> Vec<v1::RiderUpdate> {
+        let echoes = self.session.echoes();
+        let by_rider: BTreeMap<RiderId, &str> = if accounts {
+            self.riders
+                .iter()
+                .filter_map(|(c, r)| self.accounts.get(c).map(|a| (*r, a.account_id.as_str())))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        self.session
+            .snapshot()
+            .iter()
+            .filter(|r| echoes.iter().all(|(e, _)| *e != r.id))
+            .map(|r| v1::RiderUpdate {
+                account_id: by_rider
+                    .get(&r.id)
+                    .map(|a| (*a).to_owned())
+                    .unwrap_or_default(),
+                ..ocw_protocol::quantize(r)
+            })
+            .collect()
+    }
+
+    /// A rider's samples on the server (spec 6.2.1 O1): the inputs applied
+    /// and those that never came.
+    pub fn input_log(&self, rider: RiderId) -> Option<compact::InputLog> {
+        self.compact.input_log(rider)
+    }
+
+    /// A steering intent (from the stream, or its copy in a sample).
+    fn apply_steer(&mut self, rider: RiderId, steer: &v1::SteerIntent) {
+        self.session.set_wild(rider, steer.wild);
+        if steer.lean_steering {
+            self.session
+                .set_lean(rider, steer.seq, f64::from(steer.lean_mrad) / 1000.0);
+        } else {
+            self.session.set_lateral_target(
+                rider,
+                steer.seq,
+                f64::from(steer.lateral_target_cm) / 100.0,
+            );
+        }
+    }
+
+    /// A junction choice (from the stream, or its copy in a sample, spec
+    /// 6.2.1 P1); one that comes after the server locked its junction may
+    /// still re-lock it (P2's grace, [`Session::relock_turn`]).
+    fn apply_turn(&mut self, rider: RiderId, turn: &v1::TurnIntent) {
+        let Some(net) = self.session.network() else {
+            return;
+        };
+        let choice = ocw_protocol::turn_choice(turn, net);
+        let junction = ocw_world::graph::VertexId(turn.junction_id);
+        if self.session.set_turn(rider, turn.seq, junction, choice) && turn.chosen_at_cm > 0 {
+            self.session.relock_turn(
+                rider,
+                junction,
+                choice,
+                f64::from(turn.chosen_at_cm) / 100.0,
+            );
+        }
     }
 
     pub fn connections(&self) -> impl Iterator<Item = ConnectionId> + '_ {
@@ -3043,6 +3266,7 @@ mod tests {
             access_token: None,
             bot: None,
             rejoin_token: None,
+            compact_snapshots: false,
         })))
     }
 
@@ -3063,6 +3287,7 @@ mod tests {
                 access_token: None,
                 bot: None,
                 rejoin_token: None,
+                compact_snapshots: false,
             }))),
         );
         match decode_server(&reply[0]).unwrap() {
@@ -3523,6 +3748,10 @@ mod tests {
             brake: None,
             virtual_power: None,
             status: None,
+            client_tick: 0,
+            recent: Vec::new(),
+            steer: None,
+            turn: None,
         })))
     }
 
@@ -5409,6 +5638,7 @@ mod tests {
                 access_token: None,
                 bot: None,
                 rejoin_token: None,
+                compact_snapshots: false,
             };
             let conn = server.connect();
             let reply = server.handle(conn, &encode(&client_message(C::Hello(hello))));

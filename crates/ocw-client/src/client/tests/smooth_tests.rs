@@ -204,6 +204,9 @@ pub(super) struct NetRide {
     /// The client's arrival clock off: late-read snapshots taken as fresh
     /// (v5.40's bug, reintroduced for the regression check).
     pub v540_bug: bool,
+    /// The own rider reconciled by the snapshot's age, as on a server
+    /// without the input ack (spec 6.2.1 O2: older servers).
+    pub by_age: bool,
 }
 
 impl Default for NetRide {
@@ -215,6 +218,7 @@ impl Default for NetRide {
             seconds: 60.0,
             watts: 240.0,
             v540_bug: false,
+            by_age: false,
         }
     }
 }
@@ -239,6 +243,9 @@ impl NetRide {
         h.client.v540_bug = self.v540_bug;
         // Join and settle on a perfect link (the welcome, the paths).
         h.ride(self.watts, 2.0);
+        if self.by_age {
+            h.client.sync.input_ack = false;
+        }
         let mut t = h.time_s;
         let mut server_clock = t + 0.007;
         let mut acc = 0.0;
@@ -296,6 +303,11 @@ impl NetRide {
             while acc >= ocw_core::SIM_DT - 1e-9 {
                 h.client.predict_step();
                 acc -= ocw_core::SIM_DT;
+            }
+            // Update: a sample when none went for 100 ms (spec 6.2.1 O1,
+            // as the apps' `send_steer`).
+            if let Some(s) = h.client.heartbeat() {
+                up.send(t, s, false);
             }
             // Update: the frame's view.
             let all = h.client.view(t, acc.max(0.0) / ocw_core::SIM_DT);
@@ -592,17 +604,27 @@ fn the_same_ride_measures_the_same_at_any_frame_rate() {
 /// The regression check of 11.4.2 S3: v5.40's bug (snapshots read late
 /// at 25 fps taken as fresh) reintroduced fails the own-rider rules – 600
 /// corrections a minute, the drawn acceleration 1.6 m/s² off the
-/// physics – while today's client passes them on the same ride.
+/// physics – while today's client passes them on the same ride. The
+/// reconcile by the snapshot's age (an older server; with the input ack
+/// of 6.2.1 O2 the late read no longer matters at all, checked too).
 #[test]
 fn the_v540_bug_fails_the_ride_checks_when_reintroduced() {
-    let ride = |bug| {
+    let ride = |bug, by_age| {
         NetRide {
             clock: Clock::Fixed(25.0),
             v540_bug: bug,
+            by_age,
             ..Default::default()
         }
         .ideal(0.0)
     };
+    let acked = ride(true, false);
+    assert!(
+        acked.own.corrections_per_min <= LAN_CORRECTIONS_PER_MIN,
+        "with the input ack the late read changes nothing: {:?}",
+        acked.own
+    );
+    let ride = |bug| ride(bug, true);
     let fixed = ride(false);
     let own_broken: Vec<_> = fixed
         .broken(RideLimits::LAN, RideLimits::MOBILE)
@@ -752,14 +774,13 @@ fn the_others_meet_the_6_2_1_rules_under_impairment() {
     }
 }
 
-/// The goal for the others' drawn speed on a LAN: within 0.3 m/s² of the
-/// physics at p99, jerk p99 ≤ 5 m/s³, sideways ≤ 0.5 m/s². Today a
-/// snapshot carries the distance and the lateral offset in whole
-/// centimetres and the others are interpolated linearly between them:
-/// their drawn speed changes by up to 0.1 m/s at each snapshot (1 m/s² at
-/// 10 Hz; measured p99 1.0 m/s², jerk 19 m/s³).
+/// The others' drawn speed on a LAN: within 0.3 m/s² of the physics at
+/// p99, jerk p99 ≤ 5 m/s³, sideways ≤ 0.5 m/s². A snapshot carries the
+/// distance and the lateral offset in whole centimetres; interpolated
+/// linearly between them the drawn speed changed by up to 0.1 m/s at each
+/// snapshot (p99 1.0 m/s², jerk 19 m/s³ until v8.12); since 6.2.1 R3's
+/// interpolation with the sent speeds (v8.12) it follows the physics.
 #[test]
-#[ignore = "known failing after 6.2.1 N1 – N5 (v7.85): the others' drawn speed is still 1.0 m/s² off the physics at p99, jerk 19.5 m/s³ (cm-rounded snapshots; needs the sent speed in the interpolation, 6.2.1 R3)"]
 fn the_others_drawn_speed_follows_the_physics_on_a_lan() {
     let r = NetRide::default().ideal(0.0);
     let broken: Vec<_> = r
@@ -770,22 +791,44 @@ fn the_others_drawn_speed_follows_the_physics_on_a_lan() {
     assert!(broken.is_empty(), "{broken:?}");
 }
 
-/// The goal for a stalling frame clock (a 150 ms frame every 10 s) and a
-/// jittery one: neither pulls the own rider nor moves the others. Today
-/// the stall reads up to 7 ticks of snapshots late at once (42
-/// corrections > 25 cm a minute, the others step 1.1 m), and on the
-/// jittery clock the others' arrival times jitter with the frames (drawn
-/// acceleration 17 m/s² at p99).
+/// A stalling frame clock (a 150 ms frame every 10 s) and a jittery one
+/// do not pull the own rider. Until v8.12 the stall read up to 7 ticks of
+/// snapshots late at once (42 corrections > 25 cm a minute); since 6.2.1
+/// N9 / N10 the own rider is replayed from the input ack and drawn with
+/// its visual offset.
 #[test]
-#[ignore = "known failing after 6.2.1 N1 – N5 (v7.85): a 150 ms stall still pulls the own rider (42 corrections > 25 cm a minute) and the others' drawn speed is off as above – needs O4 (N10)"]
-fn stalled_and_jittery_frames_do_not_move_anyone() {
+fn stalled_and_jittery_frames_do_not_pull_the_own_rider() {
     for clock in [Clock::Stalls(60.0), Clock::Jittery(0x0c3a_11e7)] {
         let r = NetRide {
             clock,
             ..Default::default()
         }
         .ideal(0.0);
-        let broken = r.broken(RideLimits::LAN, RideLimits::LAN);
+        let broken: Vec<_> = r
+            .broken(RideLimits::LAN, RideLimits::LAN)
+            .into_iter()
+            .filter(|b| b.starts_with("own"))
+            .collect();
+        assert!(broken.is_empty(), "{}: {broken:?}", clock.name());
+    }
+}
+
+/// The goal for the others on a stalling and a jittery frame clock: not
+/// moved by the frames. The others' rows only (the own rider's run above).
+#[test]
+#[ignore = "known failing after 6.2.1 N1 – N11 (v8.12): around a 150 ms frame stall the others' drawn acceleration peaks at 6.8 m/s² (max; p99 0.36 m/s², jerk p99 7.4 m/s³) – the playback after a stall (6.2.1 R2), not the protocol"]
+fn stalled_and_jittery_frames_do_not_move_the_others() {
+    for clock in [Clock::Stalls(60.0), Clock::Jittery(0x0c3a_11e7)] {
+        let r = NetRide {
+            clock,
+            ..Default::default()
+        }
+        .ideal(0.0);
+        let broken: Vec<_> = r
+            .broken(RideLimits::LAN, RideLimits::LAN)
+            .into_iter()
+            .filter(|b| !b.starts_with("own"))
+            .collect();
         assert!(broken.is_empty(), "{}: {broken:?}", clock.name());
     }
 }

@@ -866,6 +866,9 @@ impl WebSession {
             v["timing"] = serde_json::to_value(r.timing.summary()).unwrap_or_default();
             v["motion"] = serde_json::to_value(r.motion.summary()).unwrap_or_default();
             v["late_ticks"] = st.late_ticks.to_vec().into();
+            // Spec 6.2.1: the protocol half's counters and the others'
+            // playback.
+            v["sync"] = self.client.sync_json();
             v["extrapolated_ticks"] = st.extrapolated_ticks.to_vec().into();
             v["reader"] = r.transport.reader().into();
             #[cfg(target_arch = "wasm32")]
@@ -885,6 +888,15 @@ impl RemoteLink {
     /// browser, so the age means something there).
     fn observe(&mut self, bytes: &[u8], at_s: f64, own: Option<u32>) {
         if !server_unreliable(bytes) {
+            // A compact server names the riders in RiderInfo (spec 6.2.1
+            // T1), not in every snapshot.
+            if let Ok(S::RiderInfo(i)) = decode_server(bytes)
+                && Some(i.rider_id) != own
+                && !i.left
+                && !i.display_name.is_empty()
+            {
+                self.others_seen.insert(i.display_name);
+            }
             return;
         }
         let Ok(S::Snapshot(s)) = decode_server(bytes) else {

@@ -30,9 +30,54 @@ use super::tls::WebIdentity;
 use super::{ServerIdentity, close_code, server_unreliable, webtransport};
 use crate::{ConnectionId, GameServer};
 
-/// Messages waiting for one client. Snapshots beyond this are dropped; a
-/// client this far behind on reliable messages is disconnected.
+/// Reliable messages waiting for one client: a client this far behind is
+/// disconnected. (Snapshots do not wait here: [`SnapshotSlot`].)
 const OUTBOUND_QUEUE: usize = 256;
+
+/// The newest snapshot for one client (spec 6.2.1 T3, *latest wins*): the
+/// parts of one server tick; a newer tick replaces what is still unsent,
+/// so a stalled stream or a dead path never releases a burst of old
+/// snapshots, and snapshots never wait behind reliable messages.
+#[derive(Default)]
+pub(crate) struct SnapshotSlot {
+    parts: std::sync::Mutex<Vec<Vec<u8>>>,
+    ready: tokio::sync::Notify,
+    /// Snapshots replaced before they were sent.
+    replaced: AtomicU64,
+}
+
+impl SnapshotSlot {
+    /// Puts the snapshot (its parts) of a new tick in, replacing an
+    /// unsent older one.
+    pub(crate) fn put(&self, parts: Vec<Vec<u8>>) {
+        if parts.is_empty() {
+            return;
+        }
+        let mut slot = self.parts.lock().unwrap_or_else(|e| e.into_inner());
+        if !slot.is_empty() {
+            self.replaced.fetch_add(1, Ordering::Relaxed);
+        }
+        *slot = parts;
+        drop(slot);
+        self.ready.notify_one();
+    }
+
+    /// Snapshots replaced before they went out (a slow or stalled link).
+    pub(crate) fn replaced(&self) -> u64 {
+        self.replaced.load(Ordering::Relaxed)
+    }
+
+    /// Waits for a snapshot and takes it.
+    async fn take(&self) -> Vec<Vec<u8>> {
+        loop {
+            let parts = std::mem::take(&mut *self.parts.lock().unwrap_or_else(|e| e.into_inner()));
+            if !parts.is_empty() {
+                return parts;
+            }
+            self.ready.notified().await;
+        }
+    }
+}
 /// A client must open its stream (and say Hello) within this time: as
 /// long as the clients wait for the `Welcome` (`ocw_client::join::
 /// CONNECT_TIMEOUT_S`), so a slow cold start over the internet is not
@@ -136,6 +181,7 @@ enum NetEvent {
         token: u64,
         conn: PeerConn,
         outbound: tmpsc::Sender<Vec<u8>>,
+        snapshots: Arc<SnapshotSlot>,
     },
     Message {
         token: u64,
@@ -152,6 +198,7 @@ struct Peer {
     id: ConnectionId,
     conn: PeerConn,
     outbound: tmpsc::Sender<Vec<u8>>,
+    snapshots: Arc<SnapshotSlot>,
 }
 
 /// Traffic of one endpoint since the start.
@@ -309,6 +356,7 @@ impl NetServer {
                 open = self.endpoint.open_connections(),
                 peers = self.peers.len(),
                 checks = self.quic_counters.checks,
+                snapshots_replaced = self.snapshots_replaced(),
                 "net: QUIC endpoint"
             );
             self.health.last_accepted = q.accepted_handshakes;
@@ -497,6 +545,12 @@ impl NetServer {
         &self.fingerprint
     }
 
+    /// Snapshots replaced by a newer one before they went out, over the
+    /// open connections (spec 6.2.1 T3: latest wins on a slow link).
+    pub fn snapshots_replaced(&self) -> u64 {
+        self.peers.values().map(|p| p.snapshots.replaced()).sum()
+    }
+
     /// Number of open connections.
     pub fn peer_count(&self) -> usize {
         self.peers.len()
@@ -543,6 +597,7 @@ impl NetServer {
                     token,
                     conn,
                     outbound,
+                    snapshots,
                 } => {
                     let id = game.connect();
                     // Where the rider reached us: the voice URL in their
@@ -558,7 +613,15 @@ impl NetServer {
                         Transport::Quic => self.quic_counters.connections += 1,
                         Transport::WebTransport => self.web_counters.connections += 1,
                     }
-                    self.peers.insert(token, Peer { id, conn, outbound });
+                    self.peers.insert(
+                        token,
+                        Peer {
+                            id,
+                            conn,
+                            outbound,
+                            snapshots,
+                        },
+                    );
                 }
                 NetEvent::Message {
                     token,
@@ -575,9 +638,7 @@ impl NetServer {
                     c.messages_in += 1;
                     c.datagrams_in += u64::from(datagram);
                     let replies = game.handle(peer.id, &bytes);
-                    for reply in replies {
-                        deliver(peer, reply);
-                    }
+                    deliver_all(peer, replies);
                     // A rejoin took over a lost connection's rider (spec
                     // 6.2 *Rejoin*): that connection goes at once instead
                     // of after its idle timeout.
@@ -619,9 +680,7 @@ impl NetServer {
         }
         let joined: std::collections::BTreeSet<ConnectionId> = game.connections().collect();
         for peer in self.peers.values().filter(|p| joined.contains(&p.id)) {
-            for m in messages {
-                deliver(peer, m.clone());
-            }
+            deliver_all(peer, messages.to_vec());
         }
     }
 
@@ -635,11 +694,22 @@ impl NetServer {
         keep: Option<ConnectionId>,
     ) -> Vec<Vec<u8>> {
         let mut kept = Vec::new();
+        // Each connection's messages together (the parts of a snapshot
+        // are one tick's, spec 6.2.1 T3), in their order.
+        let mut by_conn: Vec<(ConnectionId, Vec<Vec<u8>>)> = Vec::new();
         for (conn, bytes) in messages {
             if Some(conn) == keep {
                 kept.push(bytes);
-            } else if let Some(peer) = self.peers.values().find(|p| p.id == conn) {
-                deliver(peer, bytes);
+            } else {
+                match by_conn.iter_mut().find(|(c, _)| *c == conn) {
+                    Some((_, list)) => list.push(bytes),
+                    None => by_conn.push((conn, vec![bytes])),
+                }
+            }
+        }
+        for (conn, list) in by_conn {
+            if let Some(peer) = self.peers.values().find(|p| p.id == conn) {
+                deliver_all(peer, list);
             }
         }
         kept
@@ -649,7 +719,7 @@ impl NetServer {
     /// the riders of the ended session, a late answer to its asker).
     pub fn send_to(&mut self, conns: &[ConnectionId], bytes: &[u8]) {
         for peer in self.peers.values().filter(|p| conns.contains(&p.id)) {
-            deliver(peer, bytes.to_vec());
+            deliver_all(peer, vec![bytes.to_vec()]);
         }
     }
 
@@ -697,21 +767,30 @@ impl Drop for NetServer {
     }
 }
 
-/// Queues one message for a client. A full queue drops snapshots (the next
-/// one supersedes them); for a reliable message it means the client cannot
-/// keep up, and it is disconnected rather than letting memory grow.
-fn deliver(peer: &Peer, bytes: Vec<u8>) {
-    let unreliable = server_unreliable(&bytes);
-    match peer.outbound.try_send(bytes) {
-        Ok(()) => {}
-        Err(tmpsc::error::TrySendError::Full(_)) if unreliable => {}
-        Err(tmpsc::error::TrySendError::Full(_)) => {
-            tracing::warn!(remote = %peer.conn.remote_address(), "client too slow, disconnecting");
-            peer.conn.close(close_code::TOO_SLOW, b"too slow");
+/// Sends messages to a client: the reliable ones are queued in their
+/// order (a full queue means the client cannot keep up: it is
+/// disconnected rather than letting memory grow); the snapshots among
+/// them (the parts of one tick) go to its [`SnapshotSlot`], replacing an
+/// unsent older one (spec 6.2.1 T3).
+fn deliver_all(peer: &Peer, messages: Vec<Vec<u8>>) {
+    let mut snapshots = Vec::new();
+    for bytes in messages {
+        if server_unreliable(&bytes) {
+            snapshots.push(bytes);
+            continue;
         }
-        // The task ended; its Closed event follows.
-        Err(tmpsc::error::TrySendError::Closed(_)) => {}
+        match peer.outbound.try_send(bytes) {
+            Ok(()) => {}
+            Err(tmpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(remote = %peer.conn.remote_address(), "client too slow, disconnecting");
+                peer.conn.close(close_code::TOO_SLOW, b"too slow");
+                return;
+            }
+            // The task ended; its Closed event follows.
+            Err(tmpsc::error::TrySendError::Closed(_)) => {}
+        }
     }
+    peer.snapshots.put(snapshots);
 }
 
 async fn wait_for_signal() {
@@ -766,7 +845,7 @@ async fn serve(incoming: Incoming, token: u64, events: mpsc::Sender<NetEvent>) {
         }
     };
     let peer = PeerConn::Quic(conn.clone());
-    let Some(out_rx) = announce(&peer, token, &events) else {
+    let Some(out) = announce(&peer, token, &events) else {
         return;
     };
     let reason = match tokio::time::timeout(STREAM_TIMEOUT, conn.accept_bi()).await {
@@ -775,7 +854,7 @@ async fn serve(incoming: Incoming, token: u64, events: mpsc::Sender<NetEvent>) {
             "no stream opened".to_owned()
         }
         Ok(Err(e)) => e.to_string(),
-        Ok(Ok((send, recv))) => run_peer(&peer, send, recv, token, &events, out_rx).await,
+        Ok(Ok((send, recv))) => run_peer(&peer, send, recv, token, &events, out).await,
     };
     // No-op if it is closed already.
     peer.close(close_code::NORMAL, b"");
@@ -831,7 +910,7 @@ async fn serve_web(incoming: Incoming, token: u64, events: mpsc::Sender<NetEvent
         }
     };
     let peer = PeerConn::Web(Box::new(session.clone()));
-    let Some(out_rx) = announce(&peer, token, &events) else {
+    let Some(out) = announce(&peer, token, &events) else {
         return;
     };
     let reason = match tokio::time::timeout(STREAM_TIMEOUT, session.accept_bi()).await {
@@ -840,7 +919,7 @@ async fn serve_web(incoming: Incoming, token: u64, events: mpsc::Sender<NetEvent
             "no stream opened".to_owned()
         }
         Ok(Err(e)) => e.to_string(),
-        Ok(Ok((send, recv))) => run_peer(&peer, send, recv, token, &events, out_rx).await,
+        Ok(Ok((send, recv))) => run_peer(&peer, send, recv, token, &events, out).await,
     };
     peer.close(close_code::NORMAL, b"");
     let _ = events.send(NetEvent::Closed { token, reason });
@@ -850,21 +929,32 @@ fn http_not_found() -> web_transport_quinn::http::StatusCode {
     web_transport_quinn::http::StatusCode::NOT_FOUND
 }
 
-/// Tells the game loop about a new connection; its outbound queue.
-fn announce(
-    peer: &PeerConn,
-    token: u64,
-    events: &mpsc::Sender<NetEvent>,
-) -> Option<tmpsc::Receiver<Vec<u8>>> {
-    let (outbound, out_rx) = tmpsc::channel::<Vec<u8>>(OUTBOUND_QUEUE);
+/// What a connection's task sends: the reliable queue (and a sender into
+/// it, for a snapshot too large for a datagram) and the snapshot slot.
+struct Outbound {
+    queue: tmpsc::Receiver<Vec<u8>>,
+    to_stream: tmpsc::Sender<Vec<u8>>,
+    snapshots: Arc<SnapshotSlot>,
+}
+
+/// Tells the game loop about a new connection; its outbound queue and
+/// snapshot slot.
+fn announce(peer: &PeerConn, token: u64, events: &mpsc::Sender<NetEvent>) -> Option<Outbound> {
+    let (outbound, queue) = tmpsc::channel::<Vec<u8>>(OUTBOUND_QUEUE);
+    let snapshots = Arc::new(SnapshotSlot::default());
     events
         .send(NetEvent::Connected {
             token,
             conn: peer.clone(),
-            outbound,
+            outbound: outbound.clone(),
+            snapshots: snapshots.clone(),
         })
         .ok()?;
-    Some(out_rx)
+    Some(Outbound {
+        queue,
+        to_stream: outbound,
+        snapshots,
+    })
 }
 
 /// The stream's frames and the datagrams in, the outbound queue out, until
@@ -875,7 +965,7 @@ async fn run_peer<S, R>(
     mut recv: R,
     token: u64,
     events: &mpsc::Sender<NetEvent>,
-    mut out_rx: tmpsc::Receiver<Vec<u8>>,
+    out: Outbound,
 ) -> String
 where
     S: AsyncWrite + Unpin,
@@ -923,20 +1013,39 @@ where
             }
         }
     };
+    let Outbound {
+        mut queue,
+        to_stream,
+        snapshots,
+    } = out;
     let writer = async {
-        while let Some(bytes) = out_rx.recv().await {
-            if server_unreliable(&bytes) && conn.try_datagram(&bytes) {
-                continue;
-            }
+        while let Some(bytes) = queue.recv().await {
             if let Err(e) = write_frame(&mut send, &bytes).await {
                 return e.to_string();
             }
         }
         "server stopped".to_owned()
     };
+    // The snapshots as datagrams, never behind the stream (spec 6.2.1 T3);
+    // one too large for a datagram (an older client's full snapshot of a
+    // big field, a peer without datagrams) goes on the stream, unless the
+    // stream is full (then it is dropped: a newer one comes).
+    let snapshot_writer = async {
+        loop {
+            for bytes in snapshots.take().await {
+                if !conn.try_datagram(&bytes) {
+                    let _ = to_stream.try_send(bytes);
+                }
+            }
+            if let Some(reason) = conn.close_reason() {
+                return reason;
+            }
+        }
+    };
     tokio::select! {
         r = reader => r,
         r = datagrams => r,
         r = writer => r,
+        r = snapshot_writer => r,
     }
 }

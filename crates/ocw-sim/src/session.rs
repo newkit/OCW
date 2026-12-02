@@ -18,6 +18,13 @@ use crate::build::{self as bike_build, Build, PhysicsMode};
 use crate::drafting;
 use crate::event::{self, Event, EventChange, EventKind, EventSpec, Progress, Standing};
 use crate::freeride::{self, TurnChoice, UTURN_INTERVAL_S};
+
+/// A late junction choice re-locks the junction only while the rider is
+/// more than this far before it (m; spec 6.2.1 P2).
+pub const RELOCK_MARGIN_M: f64 = 12.0;
+/// How far after its own lock point (as the server reckons it at the
+/// rider's speed) the client's choice may have been made (m).
+pub const RELOCK_TOLERANCE_M: f64 = 2.0;
 use crate::physics::{self, Environment, RiderState, Steering};
 use crate::ride::{self, Controls};
 
@@ -1372,6 +1379,54 @@ impl Session {
             }
             _ => false,
         }
+    }
+
+    /// A junction choice that reached the server after it locked that
+    /// junction (spec 6.2.1 P2): while the rider is still more than
+    /// [`RELOCK_MARGIN_M`] before the junction (the rounded corner starts
+    /// at most 10 m before it) and the client made the choice before its
+    /// own lock point (`chosen_at_m`, with [`RELOCK_TOLERANCE_M`]), the
+    /// junction locks again with it – the path from there is replaced (a
+    /// `PathUpdate` from that step), nothing moves, the rider is still on
+    /// the shared road. Returns whether the path changed.
+    pub fn relock_turn(
+        &mut self,
+        id: RiderId,
+        junction: ocw_world::graph::VertexId,
+        choice: Option<TurnChoice>,
+        chosen_at_m: f64,
+    ) -> bool {
+        let Some(r) = self.riders.get_mut(&id) else {
+            return false;
+        };
+        if r.control != Control::Client {
+            return false;
+        }
+        let (d, v) = (r.state.distance, r.state.speed);
+        let Some(path) = &mut r.path else {
+            return false;
+        };
+        let mut trial = path.clone();
+        let Some((first, at)) = trial.unlock_junction(junction, d) else {
+            return false;
+        };
+        if at - d <= RELOCK_MARGIN_M
+            || chosen_at_m > at - ocw_world::path::lock_distance(v) + RELOCK_TOLERANCE_M
+        {
+            return false;
+        }
+        let mut pending = vec![];
+        freeride::set_pending(&mut pending, junction, choice);
+        freeride::advance_pending(&mut trial, d, v, &mut pending);
+        let same = trial.segments_from(first) == path.segments_from(first);
+        // Used up here (or the same exit anyway).
+        r.turns.retain(|c| c.junction != junction);
+        if same {
+            return false;
+        }
+        *path = trial;
+        r.path_changed = Some(r.path_changed.map_or(first, |c| c.min(first)));
+        true
     }
 
     /// Manual U-turn of a free-ride rider (spec §2.2.2), at most every

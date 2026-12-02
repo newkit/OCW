@@ -523,6 +523,12 @@ message TurnIntent {
   // vertex to its last; absent = no choice (the default exit).
   optional fixed64 exit_edge_id = 3;
   bool exit_forward = 4;
+  // Where the client chose it (its predicted distance, cm; spec 6.2.1
+  // P2): a choice made before the client's own lock point that reaches
+  // the server after the server locked the junction, while the rider is
+  // still more than 12 m before it, re-locks the junction with it. 0 /
+  // absent: an older client (no grace).
+  uint32 chosen_at_cm = 5;
 }
 
 // Manual U-turn in free ride (spec §2.2.2), where the client turned: its
@@ -596,6 +602,12 @@ message Hello {
   // closes the old one (Welcome.resumed); an unknown or expired token is a
   // normal join. Absent: a new join.
   optional string rejoin_token = 12;
+  // The client takes compact and split snapshots and RiderInfo (spec
+  // 6.2.1 T1 / T2): names, bikes, looks and accounts come once per change
+  // in RiderInfo, the clock and the weather once a second and on a change,
+  // and a large snapshot in several parts. Absent: an older client, which
+  // gets the full snapshot with everything in it ten times a second.
+  bool compact_snapshots = 13;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -731,6 +743,30 @@ message SensorSample {
   // signs*): shown on the avatar to everybody; looks only, checked by
   // nothing. Absent: an old client (no signs).
   RiderStatus status = 8;
+  // The client's prediction step this sample was taken at (spec 6.2.1
+  // O2; 50 Hz, counted from the client's start): the server says in
+  // RiderUpdate.input_client_tick which step a state corresponds to.
+  // 0: an older client.
+  uint64 client_tick = 9;
+  // The last inputs before this one (spec 6.2.1 O1, K = 4), oldest first:
+  // a lost sample datagram costs nothing; the server applies those it has
+  // not seen in seq order.
+  repeated PastInput recent = 10;
+  // Copies of the newest steering intent and junction choice (spec 6.2.1
+  // O5 / P1): the server takes whichever of the stream's and these
+  // arrives first (by seq), so a loss on the stream no longer delays
+  // them. Absent: unchanged.
+  SteerIntent steer = 11;
+  TurnIntent turn = 12;
+}
+
+// One earlier input in a SensorSample (spec 6.2.1 O1).
+message PastInput {
+  uint32 seq = 1;
+  uint64 client_tick = 2;
+  float power_w = 3;
+  optional float cadence_rpm = 4;
+  bool brake = 5;
 }
 
 // The rider status signs (spec §2.6, §7.1.7 Q11): sent by each client with
@@ -853,7 +889,27 @@ message ServerMessage {
     // a source (to every rider after its Welcome), and the events in force
     // (to the riders who want them).
     LiveRoadUpdate live_road = 17;
+    // A rider's name, bike, look and account (spec 6.2.1 T1): only to
+    // clients that asked for compact snapshots, once per change, for
+    // every rider to a joining client, and when a rider leaves.
+    RiderInfo rider_info = 18;
   }
+}
+
+// What rarely changes about a rider (spec 6.2.1 T1), out of the 10 Hz
+// compact snapshots: sent reliably when the rider joins or changes it,
+// for everyone to a client that joins, and with `left` when the rider
+// leaves. A compact snapshot's RiderUpdate leaves these fields empty.
+message RiderInfo {
+  uint32 rider_id = 1;
+  string display_name = 2;
+  string bike_profile = 3;
+  RiderLook look = 4;
+  fixed32 build_hash = 5;
+  // The signed-in account (Account.account_id; empty: anonymous).
+  string account_id = 6;
+  // The rider left the session: forget it (its snapshots stop).
+  bool left = 7;
 }
 
 // Live road events of the session's world (spec 14 Phase 18, 18D *The*
@@ -1425,6 +1481,13 @@ message Welcome {
   // Absent / false from older servers (their one Echo rider stood still
   // for everyone): the client then says the server has no echo test.
   bool own_echo = 29;
+  // The server sends this client compact and split snapshots and
+  // RiderInfo (spec 6.2.1 T1 / T2; Hello.compact_snapshots). False from
+  // older servers: full snapshots as before.
+  bool compact_snapshots = 30;
+  // The server sends RiderUpdate.input_client_tick for this client's rider
+  // (spec 6.2.1 O2): the client replays its prediction from there.
+  bool input_ack = 31;
 }
 
 enum ClockMode {
@@ -1496,6 +1559,14 @@ message Snapshot {
   // The session's road traffic now (spec 14 Phase 18, 18A: the host may
   // change it during the ride).
   SessionTraffic traffic = 9;
+  // A large compact snapshot is sent as several datagrams of the same
+  // server_tick (spec 6.2.1 T2), each a valid Snapshot: part 0 .. parts-1,
+  // the riders nearest the receiver first. 0 / absent parts: one piece.
+  // Riders far from the receiver may be left out of a tick (each comes at
+  // least once a second): a compact client keeps a rider until its
+  // RiderInfo says it left.
+  uint32 part = 10;
+  uint32 parts = 11;
 }
 
 // The weather at one moment (spec §14 Phase 9, 9E; ocw_weather::WeatherState).
@@ -1699,6 +1770,11 @@ message RiderUpdate {
   // start – clients draw it there at once (a teleport, no slide between
   // the two places). Older servers leave it 0.
   uint32 restarts = 24;
+  // The client prediction step this state corresponds to (spec 6.2.1 O2):
+  // the client_tick of the newest input the server applied plus the server
+  // ticks since. Only in the receiver's own rider's update, only for a
+  // client whose samples carry client_tick (Welcome.input_ack); 0: none.
+  uint64 input_client_tick = 25;
 }
 
 // A rider's place off the road (spec §14 Phase 13A): local millimetres

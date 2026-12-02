@@ -24,6 +24,23 @@ pub const PREDICTED_PUSH_MAX_M: f64 = 0.025;
 /// are left out of the predicted contacts.
 pub const OTHERS_NEAR_M: f64 = 8.0;
 
+/// What a reconciliation that takes the server's state at once moved the
+/// prediction by (spec 6.2.1 O4): the old state minus the new one, along
+/// the path, across, the heading and the speed. The client draws the
+/// rider with this as a visual offset that decays, so the drawn rider
+/// never jumps while the physics predicts on from the right place.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Moved {
+    pub along: f64,
+    pub lateral: f64,
+    pub heading: f64,
+    pub speed: f64,
+}
+
+/// One prediction step's inputs (spec 6.2.1 O3): the power and the
+/// controls the step rode with, for the replay from an acknowledged tick.
+pub type StepInput = (f64, Controls);
+
 /// Predicts the local rider so the bike reacts to pedaling immediately, and
 /// converges smoothly to the authoritative server state.
 #[derive(Debug, Clone)]
@@ -729,16 +746,25 @@ impl Predictor {
         ride::stop_at_finish(&mut self.state, route);
     }
 
-    /// Reconciles with an authoritative state that is `age_s` seconds old.
-    ///
-    /// The server state is extrapolated to "now" with the same physics and the
-    /// current power, then compared with the prediction.
-    pub fn reconcile(&mut self, route: &dyn Track, server: RiderState, age_s: f64, power_w: f64) {
+    /// The controls the next step rides with (steering, wild, brake): kept
+    /// with each step's power for the replay (spec 6.2.1 O3).
+    pub fn controls(&self) -> Controls {
+        self.controls
+    }
+
+    /// The server's state moved on by `inputs` (each prediction step's
+    /// power and controls since that state) with the same physics as a
+    /// step: the replay of spec 6.2.1 O3 (or, with the current power and
+    /// controls repeated, the extrapolation by an age).
+    fn replay(
+        &mut self,
+        route: &dyn Track,
+        server: RiderState,
+        inputs: &[StepInput],
+    ) -> RiderState {
         let mut extrapolated = server;
-        let steps = (age_s.max(0.0) / SIM_DT).round() as usize;
         let mut scraping = self.scraping;
         let mut skid = self.skid;
-        let (profile, power_w, controls) = self.damaged(power_w);
         // The others as the same snapshot shows them, moved on with the
         // extrapolation (their contacts with the own rider included).
         let mut others = self.others.clone();
@@ -746,7 +772,10 @@ impl Predictor {
         let slick =
             crate::leaves::slick(self.leaves.as_ref(), self.weather.as_ref(), route, &server);
         let mut wobble = crate::leaves::wobble_offset(slick, server.speed, server.distance);
-        for _ in 0..steps {
+        let now = self.controls;
+        for &(power_w, step_controls) in inputs {
+            self.controls = step_controls;
+            let (profile, power_w, controls) = self.damaged(power_w);
             self.leaf_tick(
                 &mut extrapolated,
                 &mut wobble,
@@ -768,6 +797,62 @@ impl Predictor {
             );
             self.world_tick(&mut extrapolated, route, false);
         }
+        self.controls = now;
+        extrapolated
+    }
+
+    /// Reconciles with the server's state at the client step it says it
+    /// corresponds to (spec 6.2.1 O2 / O3): replayed with the inputs of
+    /// every step since (`inputs`) and taken at once (O4) – the caller
+    /// draws [`Moved`] as a decaying visual offset.
+    pub fn reconcile_replay(
+        &mut self,
+        route: &dyn Track,
+        server: RiderState,
+        inputs: &[StepInput],
+    ) -> Moved {
+        let new = self.replay(route, server, inputs);
+        self.take_at_once(new)
+    }
+
+    /// [`Self::reconcile`] for a server without the input ack (spec 6.2.1
+    /// O4): extrapolated by `age_s` with the current power, then taken at
+    /// once; the caller draws [`Moved`] as a decaying visual offset.
+    pub fn reconcile_at_once(
+        &mut self,
+        route: &dyn Track,
+        server: RiderState,
+        age_s: f64,
+        power_w: f64,
+    ) -> Moved {
+        let steps = (age_s.max(0.0) / SIM_DT).round() as usize;
+        let inputs = vec![(power_w, self.controls); steps];
+        let new = self.replay(route, server, &inputs);
+        self.take_at_once(new)
+    }
+
+    fn take_at_once(&mut self, new: RiderState) -> Moved {
+        let old = self.state;
+        self.last_error = new.distance - old.distance;
+        self.state = new;
+        self.pending_correction = 0.0;
+        self.pending_lateral = 0.0;
+        Moved {
+            along: old.distance - new.distance,
+            lateral: old.lateral_offset - new.lateral_offset,
+            heading: old.heading - new.heading,
+            speed: old.speed - new.speed,
+        }
+    }
+
+    /// Reconciles with an authoritative state that is `age_s` seconds old.
+    ///
+    /// The server state is extrapolated to "now" with the same physics and the
+    /// current power, then compared with the prediction.
+    pub fn reconcile(&mut self, route: &dyn Track, server: RiderState, age_s: f64, power_w: f64) {
+        let steps = (age_s.max(0.0) / SIM_DT).round() as usize;
+        let inputs = vec![(power_w, self.controls); steps];
+        let extrapolated = self.replay(route, server, &inputs);
         let error = extrapolated.distance - self.state.distance;
         self.last_error = error;
         if error.abs() > SNAP_THRESHOLD_M {
