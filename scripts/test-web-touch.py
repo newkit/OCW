@@ -530,6 +530,7 @@ def main():
             pg.wait_for_timeout(300)
             check(f"{label}: a drag across the top is no step", watts() == pa, f"{pa} → {watts()} W")
             # Two fingers (a pinch): one at the top, one at the bottom.
+            cam0 = steer().get("camera_distance")
             pointer("pointerdown", top[0], top[1], 41)
             pg.wait_for_timeout(60)
             pointer("pointerdown", bottom[0], bottom[1], 42)
@@ -538,6 +539,11 @@ def main():
                 pointer("pointermove", top[0], top[1] + 6 * k, 41)
                 pointer("pointermove", bottom[0], bottom[1] - 6 * k, 42)
             pg.wait_for_timeout(400)
+            # … zooms the chase camera (the user, 2026-12-01: "touch
+            # gestures: implement pinch and zoom"): together = farther.
+            cam1 = steer().get("camera_distance")
+            check(f"{label}: the pinch zooms the chase camera (fingers together: farther)",
+                  cam0 is not None and cam1 is not None and cam1 > cam0 + 0.1, f"{cam0} → {cam1} m")
             pointer("pointerup", top[0], top[1] + 48, 41)
             pointer("pointerup", bottom[0], bottom[1] - 48, 42)
             pg.wait_for_timeout(300)

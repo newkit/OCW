@@ -536,7 +536,10 @@ impl TouchSteer {
         let pair: Vec<u64> = self
             .fingers
             .iter()
-            .filter(|(_, f)| matches!(f.role, Role::Steer | Role::Camera))
+            // A finger that came down on a HUD box (the profile, the
+            // top panel …) may still pinch: the camera starts only once
+            // the two move together.
+            .filter(|(_, f)| matches!(f.role, Role::Steer | Role::Camera | Role::Target))
             .map(|(id, _)| *id)
             .collect();
         // Three fingers or more are no camera gesture (no pinch, no drag).

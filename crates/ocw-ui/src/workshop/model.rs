@@ -492,7 +492,16 @@ impl Workshop {
             (Some(head), Some(feet)) => head.distance(feet),
             _ => 0.0,
         };
-        nav::hit(&points, at, (tall / 7.0).max(48.0))
+        // At most 110 px around a part: in a close-up the rider is many
+        // times the window's height, and a tap beside the body must stay
+        // beside (it goes back a step with the page's Back).
+        let on_window: Vec<Option<Vec2>> = points
+            .iter()
+            .map(|p| {
+                p.filter(|p| p.x >= 0.0 && p.y >= 0.0 && p.x <= ctx.size.x && p.y <= ctx.size.y)
+            })
+            .collect();
+        nav::hit(&on_window, at, (tall / 7.0).clamp(48.0, 110.0))
     }
 
     /// Opens the picker of the editor's slot (not *Try on the bike*).

@@ -687,12 +687,14 @@ def main():
         collect(1.0)
         # A part with more than one choice in view.
         for _ in range(8):
-            if sum(1 for n in targets() if n.startswith("row:")) >= 2:
+            if sum(1 for n, r in targets().items() if n.startswith("row:") and r[1] >= 0.52 * PHONE["height"] - 2) >= 2:
                 break
             cdp.eval("window.ocw.console('workshop slot-next')")
             collect(1.5)
         f0 = (ws().get("picker") or {}).get("focus")
-        rows = sorted((int(n.split(":")[1]), r) for n, r in targets().items() if n.startswith("row:"))
+        # Rows inside the panel (upright: from 52 % of the height down).
+        rows = sorted((int(n.split(":")[1]), r) for n, r in targets().items()
+                      if n.startswith("row:") and r[1] >= 0.52 * PHONE["height"] - 2)
         pick = next(((i, r) for i, r in rows if i != f0), None) or (rows[0] if rows else None)
         if pick:
             tap(*centre(pick[1]))

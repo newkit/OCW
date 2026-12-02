@@ -81,14 +81,19 @@ def pinches(cdp, out):
         for k in range(1, steps + 1):
             cdp.call("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": pts(h0 + (h1 - h0) * k / steps)})
             cdp.pump(0.04)
+        cdp.pump(0.2)
+        # Read before the fingers lift: the camera springs back 1.5 s after
+        # the last camera input (3.2.6 Q1).
+        during = steer()
         cdp.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
-        cdp.pump(1.0)
+        cdp.pump(0.3)
+        return during
 
     res = {}
     s0 = steer()
-    pinch(195, 330, True)
-    s1 = steer()
+    s1 = pinch(195, 330, True)
     res["camera"] = (s0.get("camera_distance"), s1.get("camera_distance"), s0.get("key_power_w"), s1.get("key_power_w"))
+    res["steer_during"] = {k: s1.get(k) for k in ("fingers", "active", "zones", "left_held", "right_held", "camera_distance")}
     try:
         m = json.loads(cdp.eval("window.ocw.hudMap()") or "{}")
     except ValueError:
@@ -97,8 +102,7 @@ def pinches(cdp, out):
     if rect:
         l, t, w, h = rect
         m0 = steer()
-        pinch(l + w / 2, t + h / 2, True)
-        m1 = steer()
+        m1 = pinch(l + w / 2, t + h / 2, True)
         res["map"] = (m0.get("map_pinches"), m1.get("map_pinches"), m0.get("camera_distance"), m1.get("camera_distance"),
                       m0.get("map_level"), m1.get("map_level"))
     shot = cdp.call("Page.captureScreenshot", {"format": "jpeg", "quality": 85})
@@ -246,7 +250,8 @@ def main():
     pz = tr.get("pinch") or {}
     cam = pz.get("camera") or (None, None, None, None)
     check("phone (390 × 844 at 3×, real touch points): a pinch spread brings the chase camera closer, the power unchanged",
-          cam[0] is not None and cam[1] is not None and cam[1] < cam[0] - 0.2 and cam[2] == cam[3], cam)
+          cam[0] is not None and cam[1] is not None and cam[1] < cam[0] - 0.2 and cam[2] == cam[3],
+          {"camera": cam, "during": pz.get("steer_during")})
     mp = pz.get("map")
     if mp is None:
         print("note: no navigation map on the test route (no world): the map's pinch is covered by the "
