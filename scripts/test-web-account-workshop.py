@@ -644,11 +644,16 @@ def main():
              "the hint 'Drag: turn · Tap: go there'", phone_too=False, settle=1.0)
         # Keys: the focus, the arrows, then a tap on the focused stand bike
         # flies there.
+        # The first key makes the keyboard the device in use (the focus
+        # shows from then on, never for touch).
+        cdp.eval("document.getElementById('ocw-canvas').focus()")
         key("ArrowRight")
-        f0 = (ws().get("focus") or {}).get("name")
+        collect(0.5)
+        f0 = ws().get("focus") or {}
         key("ArrowLeft")
         f1 = ws().get("focus") or {}
-        check("keyboard: the focus shows and the arrows move it", bool(f0) and bool(f1.get("name")), [f0, f1])
+        check("keyboard: the focus shows and the arrows move it", bool(f0.get("name")) and bool(f1.get("name"))
+              and f0.get("at") != f1.get("at"), [f0, f1])
         for k in ("ArrowDown", "ArrowLeft", "ArrowDown", "ArrowRight", "ArrowDown", "ArrowLeft",
                   "ArrowRight", "ArrowUp", "ArrowDown"):
             if (ws().get("focus") or {}).get("name") == "Stand":
