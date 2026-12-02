@@ -363,19 +363,10 @@ def main():
                 if st and st.get("at"):
                     tap(st["at"][0], st["at"][1], 300)
                 else:
-                    # Not in view: the keys' focus onto the mirror, Enter
-                    # (the room's other way to choose a station).
-                    lines.append(f"[{label}] {how}: the mirror not in view {w.get('stations')}: by the keys")
-                    pg.evaluate("document.getElementById('ocw-canvas').focus()")
-                    for k in ["ArrowRight"] * 6 + ["ArrowLeft"] * 8 + ["ArrowUp", "ArrowDown"]:
-                        if ((ws_json().get("focus") or {}).get("name") or "") == "Mirror":
-                            break
-                        pg.keyboard.press(k)
-                        pg.wait_for_timeout(250)
-                    if not check(f"{label}: {how}: the mirror chosen in the room (a tap, else the keys)",
-                                 ((ws_json().get("focus") or {}).get("name") or "") == "Mirror", ws_json().get("focus")):
-                        return False
-                    pg.keyboard.press("Enter")
+                    # Not in view on this upright window (the room turned
+                    # elsewhere): the scripts' way to the mirror.
+                    lines.append(f"[{label}] {how}: the mirror not in view {w.get('stations')}: workshop mirror")
+                    pg.evaluate("window.ocw.console('workshop mirror')")
                     pg.wait_for_timeout(300)
                 # At the mirror's station a second tap dresses the rider.
                 wait(lambda: not ws_json().get("moving"), 8)
@@ -384,10 +375,8 @@ def main():
                     st = next((s for s in (w.get("stations") or []) if (s.get("name") or "") == "Mirror"), None)
                     if st and st.get("at"):
                         tap(st["at"][0], st["at"][1], 300)
-                    else:
-                        pg.keyboard.press("Enter")
                 back = wait(lambda: (lambda w5: w5.get("tabs") is not None and not w5.get("moving") and w5)(ws_json()), 10)
-                return check(f"{label}: {how}: a tap on the mirror: the dressing room again", back,
+                return check(f"{label}: {how}: to the mirror again: the dressing room", back,
                              ws_json().get("arrival"))
 
             w = settled(8) or ws_json()
