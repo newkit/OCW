@@ -15,6 +15,7 @@ import argparse
 import datetime as dt
 import fnmatch
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -183,7 +184,16 @@ def run_scene(scene: dict, world: Path | None, out: Path, mode: str) -> bool:
             # The default rider's training history (spec §14 Phase 7).
             hist = Path(env["OCW_DATA_DIR"], "history")
             hist.mkdir(parents=True, exist_ok=True)
-            (hist / "rider.json").write_text(Path(ROOT, scene["history"]).read_text())
+            text = Path(ROOT, scene["history"]).read_text()
+            (hist / "rider.json").write_text(text)
+            # The active rider of the scene's riders.toml gets it too (its
+            # file name as ocw_client::history::file_name makes it).
+            m = re.search(r'^active\s*=\s*"([^"]+)"', scene.get("riders", ""), re.M)
+            if m:
+                slug = "".join(
+                    c.lower() if c.isalnum() or c in "-_" else "-" for c in m.group(1).strip()
+                )
+                (hist / f"{slug}.json").write_text(text)
         for kind in scene["kinds"]:
             suffix = "" if mode == "x11" else "-wayland"
             if kind == "shot":

@@ -263,7 +263,7 @@ impl WebWorkshop {
 }
 
 /// The signed-in session: (issuer, access token, account id).
-fn session(world: &World) -> Option<(String, String, String)> {
+pub(crate) fn session(world: &World) -> Option<(String, String, String)> {
     let a = world.get_resource::<WebAccount>()?;
     if !matches!(a.state, ocw_client::account::AccountState::SignedIn { .. }) {
         return None;

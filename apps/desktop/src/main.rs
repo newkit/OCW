@@ -31,6 +31,7 @@ mod logfile;
 mod menu;
 mod monitor;
 mod netcheck;
+mod photo_wall;
 mod photos;
 mod reconnect;
 mod recording;
@@ -728,6 +729,8 @@ fn main() -> AppExit {
             activities::ActivitiesPlugin,
             // The ride photographer's photos (spec §2.11).
             photos::PhotosPlugin,
+            // The workshop's photo wall (spec 14 Phase 4, 4P W-P4).
+            photo_wall::PhotoWallPlugin,
             restart::RestartPlugin,
             surface::SurfaceGuardPlugin,
             video::VideoPlugin,

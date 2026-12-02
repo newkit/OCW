@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use ocw_assets::posters::tiny_skia;
 
 #[derive(Parser)]
 #[command(about = "Open Cycling World 3D assets: generator and validator")]
@@ -60,6 +61,123 @@ enum Cmd {
     /// The parts catalogue of the workshop (spec §14 Phase 4, 4H, 4I).
     #[command(subcommand)]
     Parts(PartsCmd),
+    /// The workshop's posters (spec 14 Phase 4, 4P W-P3): every template
+    /// in every palette and composition as PNG, a contact sheet and a
+    /// rider's whole poster atlas, for review and the art project.
+    Posters {
+        #[arg(long)]
+        out: PathBuf,
+        /// The headings' font (default: the brand font in
+        /// config/fonts/brand/ or OCW_BRAND_FONT_DIR when present, else
+        /// Oswald Bold).
+        #[arg(long)]
+        font: Option<PathBuf>,
+        /// Poster size (px wide; 2 : 3).
+        #[arg(long, default_value_t = 512)]
+        width: u32,
+    },
+}
+
+/// The headings' font for `ocw-assets posters`: the given file, the brand
+/// font where present (never in the repository, spec 3.2.7), else the
+/// open fallback.
+fn poster_font(font: Option<PathBuf>) -> (Vec<u8>, String) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut tries: Vec<PathBuf> = font.into_iter().collect();
+    if let Some(d) = std::env::var_os("OCW_BRAND_FONT_DIR") {
+        tries.push(PathBuf::from(d).join("gobold-uplow.otf"));
+    }
+    tries.push(root.join("config/fonts/brand/gobold-uplow.otf"));
+    tries.push(root.join("crates/ocw-render/assets/fonts/Oswald-Bold.ttf"));
+    for p in tries {
+        if let Ok(b) = std::fs::read(&p) {
+            let name = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into());
+            return (b, name);
+        }
+    }
+    (Vec::new(), "none".into())
+}
+
+fn posters(out: &std::path::Path, font: Option<PathBuf>, width: u32) -> ExitCode {
+    use ocw_assets::posters::{PALETTES, PosterSpec, Template, render};
+    use ocw_assets::workshop::decor;
+    let (font, name) = poster_font(font);
+    if let Err(e) = std::fs::create_dir_all(out) {
+        eprintln!("{}: {e}", out.display());
+        return ExitCode::FAILURE;
+    }
+    eprintln!("font: {name}");
+    let h = width * 3 / 2;
+    let mut all = Vec::new();
+    for t in Template::ALL {
+        for p in 0..PALETTES {
+            for v in 0..2u8 {
+                let spec = PosterSpec::new(t, p, v).with_place(
+                    if t == Template::WorkshopSign { "Ada Rider" } else { "Tenerife" },
+                    2026,
+                );
+                let (w, hh) = if t.aspect() > 1.0 {
+                    (width * 2, (width as f32 * 2.0 / t.aspect()) as u32)
+                } else {
+                    (width, h)
+                };
+                let pm = render(&spec, w, hh, &font);
+                let path = out.join(format!("{}-p{p}-v{v}.png", t.slug()));
+                if let Err(e) = pm.save_png(&path) {
+                    eprintln!("{}: {e}", path.display());
+                    return ExitCode::FAILURE;
+                }
+                if t.aspect() < 1.0 && v == 0 {
+                    all.push(pm);
+                }
+            }
+        }
+    }
+    // The contact sheet: every poster template in its first composition,
+    // palettes side by side (one picture for the user).
+    let cols = 9u32;
+    let (cw, ch) = (width / 2, h / 2);
+    let rows = (all.len() as u32).div_ceil(cols);
+    let gap = 8;
+    let mut sheet = tiny_skia_sheet(cols * (cw + gap) + gap, rows * (ch + gap) + gap);
+    for (k, pm) in all.iter().enumerate() {
+        let (x, y) = ((k as u32 % cols) * (cw + gap) + gap, (k as u32 / cols) * (ch + gap) + gap);
+        let paint = tiny_skia::PixmapPaint {
+            quality: tiny_skia::FilterQuality::Bilinear,
+            ..tiny_skia::PixmapPaint::default()
+        };
+        sheet.draw_pixmap(
+            0,
+            0,
+            pm.as_ref(),
+            &paint,
+            tiny_skia::Transform::from_row(0.5, 0.0, 0.0, 0.5, x as f32, y as f32),
+            None,
+        );
+    }
+    let _ = sheet.save_png(out.join("contact-sheet.png"));
+    // Three riders' atlases (made-up riders), at the computer's size.
+    for (k, rider) in ["Ada Rider", "Bea Climber", "Cy Sprinter"].iter().enumerate() {
+        let l = ocw_assets::workshop::layout(3 + k * 4);
+        let input = decor::DecorInput {
+            seed: decor::seed_of(rider),
+            rider: (*rider).into(),
+            ..Default::default()
+        };
+        let plan = decor::decor_plan(&l, &input);
+        let mut atlas = decor::PosterAtlas::new(&plan, &input, decor::CardLook::default(), 2048);
+        atlas.step(usize::MAX, &font);
+        let slug = rider.to_lowercase().replace(' ', "-");
+        let _ = atlas.pixmap().save_png(out.join(format!("atlas-{slug}.png")));
+    }
+    eprintln!("{} files in {}", Template::ALL.len() * 6 + 4, out.display());
+    ExitCode::SUCCESS
+}
+
+fn tiny_skia_sheet(w: u32, h: u32) -> tiny_skia::Pixmap {
+    let mut pm = tiny_skia::Pixmap::new(w, h).expect("a sheet");
+    pm.fill(tiny_skia::Color::from_rgba8(0x2C, 0x2E, 0x33, 255));
+    pm
 }
 
 #[derive(Subcommand)]
@@ -674,6 +792,7 @@ fn main() -> ExitCode {
     match Cli::parse().cmd {
         Cmd::Materials(m) => materials(m),
         Cmd::Parts(p) => parts(p),
+        Cmd::Posters { out, font, width } => posters(&out, font, width),
         Cmd::Generate { out, check } | Cmd::Model(ModelCmd::ExportAll { out, check }) => {
             export_all(&out, check)
         }

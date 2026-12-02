@@ -2813,6 +2813,155 @@ at = ["2=workshop open", "3.5=workshop right", "4.5=workshop right", "5.5=worksh
 warmup = 2
 video = 14
 
+# --- Phase 4 4P: the workshop decorated (made-up riders, a demo history) ----
+
+[[scene]]
+name = "decor-a-front-turned"
+description = "Workshop 4P W-P1: the Stand view turned round (180°) – the closed front wall with the roller-shutter door, the side door and its 'Lina Brook's workshop' sign, the photo wall's cork board, the map (rider Lina Brook)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["2=workshop open", "2.6=workshop station 3", "4=workshop orbit 180"]
+shot = 14
+
+[[scene]]
+name = "decor-a-overview"
+description = "Workshop 4P: the hook wall – the 'newk it' banner and the pennants of the worlds ridden above the hooks, posters on the free ends (rider Lina Brook)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["2=workshop open", "4=workshop zoom -3"]
+shot = 12
+
+[[scene]]
+name = "decor-a-left"
+description = "Workshop 4P: the left wall – the clock over the pegboard, a part advert, the stats board, posters near the front, the mat, bin and oil spot (rider Lina Brook)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
+shot = 12
+
+[[scene]]
+name = "decor-a-right"
+description = "Workshop 4P W-P7: the dressing room's wall – jersey rail, the locker's stickers and rider card, the mirror, the medal rack, the framed newk it kit, the trophy shelf, an event poster, the plant (rider Lina Brook)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["2=workshop open", "2.6=workshop station 5", "4=workshop zoom -4"]
+shot = 12
+
+[[scene]]
+name = "decor-b-front-turned"
+description = "Workshop 4P: another rider's room (Oskar Fell, another seed): the front wall turned round – other posters, the sign with his name"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 290
+bike = "road"
+frame_color = "#B71C1C"
+jersey_color = "#263238"
+helmet_color = "#B71C1C"
+kit = "stripes"
+"""
+at = ["2=workshop open", "2.6=workshop station 3", "4=workshop orbit 180"]
+shot = 14
+
+[[scene]]
+name = "decor-b-overview"
+description = "Workshop 4P: another rider's room (Oskar Fell): the hook wall with his seeded posters"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 290
+bike = "road"
+frame_color = "#B71C1C"
+jersey_color = "#263238"
+helmet_color = "#B71C1C"
+kit = "stripes"
+"""
+at = ["2=workshop open", "4=workshop zoom -3"]
+shot = 12
+
+[[scene]]
+name = "decor-b-mirror"
+description = "Workshop 4P W-P7: the dressing room of Oskar Fell – the rider at the mirror with the medal rack and the framed kit beside it"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 290
+bike = "road"
+frame_color = "#B71C1C"
+jersey_color = "#263238"
+helmet_color = "#B71C1C"
+kit = "stripes"
+"""
+at = ["2=workshop open", "2.6=workshop mirror"]
+shot = 14
+
 # --- Phase 4 W4: the character corner ---------------------------------------
 
 [[scene]]

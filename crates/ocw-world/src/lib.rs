@@ -37,6 +37,7 @@ pub mod package;
 pub mod patch;
 pub mod path;
 pub mod photo;
+pub mod photo_wall;
 pub mod photo_drone;
 pub mod photo_share;
 pub mod places;

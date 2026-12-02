@@ -148,6 +148,11 @@ impl Account {
         })
     }
 
+    /// The accounts backend, if any.
+    pub fn issuer(&self) -> Option<&str> {
+        self.issuer.as_deref()
+    }
+
     /// The access token for a hello, if signed in and still valid.
     pub fn access_token(&self) -> Option<String> {
         let w = self.worker.as_ref()?;

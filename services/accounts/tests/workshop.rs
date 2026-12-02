@@ -1302,6 +1302,107 @@ fn pg_url() -> Option<String> {
     }
 }
 
+/// A small JPEG of `w` × `h` (a valid SOF0 header, filler bytes).
+fn fake_jpeg(w: u16, h: u16, pad: usize) -> Vec<u8> {
+    let mut j = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00];
+    j.extend([0xFF, 0xC0, 0x00, 0x11, 0x08]);
+    j.extend(h.to_be_bytes());
+    j.extend(w.to_be_bytes());
+    j.extend(vec![0u8; 9 + pad]);
+    j.extend([0xFF, 0xD9]);
+    j
+}
+
+fn wall_put(e: &Env, token: &str, id: &str, score: f64, jpeg: &[u8]) -> (u16, String) {
+    use base64::Engine;
+    let body = serde_json::json!({
+        "photo": {"id": id, "caption": format!("Teide, {id}"), "taken_unix": 1_794_822_000,
+                  "score": score, "world": "tenerife", "ride": id},
+        "jpeg_b64": base64::engine::general_purpose::STANDARD.encode(jpeg),
+    });
+    let mut r = agent()
+        .put(&e.url(&format!("/account/wall/{id}")))
+        .header("authorization", &format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .send(body.to_string())
+        .unwrap();
+    (r.status().as_u16(), r.body_mut().read_to_string().unwrap())
+}
+
+/// The photo wall in the account (spec 14 Phase 4, 4P, Q41): the limits
+/// (512 px a side, 15 photos, 1 MB a rider), only with the rider's token
+/// (another account sees nothing, no token: 401), two devices' photos
+/// merged into the best 15, in the export, gone with the account.
+fn photo_wall_in_the_account(e: &Env) {
+    let sub = Env::new_subject();
+    let t = e.sign_in_as(&sub, "Uma Sprocket");
+    let (s, b) = e.get("/account/wall", Some(&t));
+    assert_eq!(s, 200, "{b}");
+    let empty: ocw_account_api::wall::WallList = serde_json::from_str(&b).unwrap();
+    assert!(empty.photos.is_empty());
+    assert_eq!(e.get("/account/wall", None).0, 401, "only with the token");
+    // Too big a thumbnail; not a JPEG; a bad id.
+    assert_eq!(wall_put(e, &t, "big", 0.5, &fake_jpeg(1024, 576, 0)).0, 400);
+    assert_eq!(wall_put(e, &t, "nojpeg", 0.5, b"hello").0, 400);
+    assert_eq!(wall_put(e, &t, "a/b", 0.5, &fake_jpeg(512, 288, 0)).0, 404);
+    // The desktop puts 12, the phone 6 (another device, the same token's
+    // account): the wall keeps the best 15 of both.
+    for k in 0..12 {
+        let (s, b) = wall_put(e, &t, &format!("d{k}"), 0.5 + k as f64 * 0.01, &fake_jpeg(512, 288, 100));
+        assert_eq!(s, 200, "{b}");
+    }
+    let phone = e.sign_in_as(&sub, "Uma Sprocket");
+    for k in 0..6 {
+        let (s, _) = wall_put(e, &phone, &format!("p{k}"), 0.9 - k as f64 * 0.1, &fake_jpeg(512, 288, 100));
+        // p4 (0.5) and p5 (0.4) are weaker than every photo of the full wall.
+        assert_eq!(s, if k >= 4 { 409 } else { 200 }, "p{k}");
+    }
+    let (_, b) = e.get("/account/wall", Some(&t));
+    let w: ocw_account_api::wall::WallList = serde_json::from_str(&b).unwrap();
+    assert_eq!(w.photos.len(), 15);
+    assert_eq!(w.photos[0].id, "p0");
+    assert!(!w.photos.iter().any(|p| p.id == "d0"), "the weakest went");
+    assert!(w.photos.iter().any(|p| p.id == "d1"));
+    let (s, jpeg) = {
+        let mut r = agent()
+            .get(&e.url("/account/wall/p0"))
+            .header("authorization", &format!("Bearer {phone}"))
+            .call()
+            .unwrap();
+        (r.status().as_u16(), r.body_mut().read_to_vec().unwrap())
+    };
+    assert_eq!(s, 200);
+    assert_eq!(jpeg, fake_jpeg(512, 288, 100));
+    // Another rider sees none of it.
+    let other = e.sign_in("Vik Derailleur");
+    assert_eq!(e.get("/account/wall/p0", Some(&other)).0, 404);
+    // 1 MB a rider: a big thumbnail that would pass it is refused.
+    assert_eq!(wall_put(e, &t, "huge", 0.99, &fake_jpeg(512, 288, 1_000_500)).0, 413);
+    // Delete one.
+    let r = agent()
+        .delete(&e.url("/account/wall/p1"))
+        .header("authorization", &format!("Bearer {t}"))
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    // In the export; gone with the account.
+    let (s, b) = e.get("/account/export", Some(&t));
+    assert_eq!(s, 200);
+    let v: serde_json::Value = serde_json::from_str(&b).unwrap();
+    let ex = v["modules"]["photo_wall"].as_array().expect("the wall in the export");
+    assert_eq!(ex.len(), 14);
+    assert!(ex[0]["jpeg_b64"].as_str().unwrap().len() > 100);
+    let account = e.account_of(&t);
+    assert_eq!(e.svc.wall_store().wall(&account).unwrap().len(), 14);
+    let r = agent()
+        .delete(&e.url("/account"))
+        .header("authorization", &format!("Bearer {t}"))
+        .call()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 204);
+    assert!(e.svc.wall_store().wall(&account).unwrap().is_empty(), "deleted with the account");
+}
+
 macro_rules! both {
     ($($name:ident),* $(,)?) => {
         mod memory {
@@ -1331,4 +1432,5 @@ both!(
     a_second_device_sees_the_same_workshop,
     rider_revisions_and_two_devices,
     portraits_over_http,
+    photo_wall_in_the_account,
 );

@@ -261,6 +261,10 @@ pub struct Workshop {
     /// 2026-12-01: "with touch gestures we can swirl around the camera");
     /// back to 0 with another view. The eye stays inside the room.
     pub room_turn: Vec2,
+    /// The photo wall's photos (their centres, best first; 4P W-P5) and
+    /// the one with the focus.
+    pub photos: Vec<Vec3>,
+    pub photo_sel: usize,
     /// The station just reached: its name shows for [`LABEL_S`] once the
     /// camera stops (seconds shown so far).
     pub arrived: Option<(&'static str, f32)>,
@@ -288,6 +292,8 @@ pub enum RoomItem {
     Plus,
     Bench,
     Mirror,
+    /// The front wall's photo wall (4P W-P5).
+    PhotoWall,
 }
 
 impl RoomItem {
@@ -299,6 +305,7 @@ impl RoomItem {
             RoomItem::Plus => "New bike",
             RoomItem::Bench => "Bench",
             RoomItem::Mirror => "Mirror",
+            RoomItem::PhotoWall => "Photo wall",
         }
     }
 }
@@ -350,6 +357,7 @@ impl Station {
             View::Stand | View::Part(_) => Station::Stand,
             View::Bench => Station::Bench,
             View::Mirror | View::Dress { .. } | View::TryOn => Station::Mirror,
+            View::PhotoWall | View::Photo(_) => Station::Overview,
         }
     }
 }
@@ -389,6 +397,8 @@ impl Workshop {
             page_back: false,
             room_zoom: 1.0,
             room_turn: Vec2::ZERO,
+            photos: Vec::new(),
+            photo_sel: 0,
             arrived: None,
             aspect: 16.0 / 9.0,
             room_sel: None,
@@ -639,6 +649,7 @@ impl Workshop {
             RoomItem::Plus,
             RoomItem::Bench,
             RoomItem::Mirror,
+            RoomItem::PhotoWall,
         ]);
         all.filter_map(|it| Self::room_item_pos(ctx, it).map(|p| (it, p)))
             .map(|(it, p)| {
@@ -661,6 +672,7 @@ impl Workshop {
             RoomItem::Plus => l.hooks.last().map(|h| h.bike.0),
             RoomItem::Bench => Some(l.bench + Vec3::Y * 0.3),
             RoomItem::Mirror => Some(l.mirror),
+            RoomItem::PhotoWall => Some(ocw_assets::workshop::decor::photo_wall_area(l).0),
         }
     }
 
@@ -685,6 +697,13 @@ impl Workshop {
             .is_some_and(|r| inside(r, at))
         {
             return Some(RoomItem::Mirror);
+        }
+        let (c, size) = ocw_assets::workshop::decor::photo_wall_area(l);
+        if self
+            .zone_rect(ctx, c, Vec3::new(size.x * 0.5, size.y * 0.5, 0.05))
+            .is_some_and(|r| inside(r, at))
+        {
+            return Some(RoomItem::PhotoWall);
         }
         None
     }
@@ -767,6 +786,72 @@ impl Workshop {
                     self.enter_zone_caption(Zone::Mirror);
                 }
             }
+            RoomItem::PhotoWall => {
+                self.picker = None;
+                self.go_for(View::PhotoWall, l, camera::FLY_S);
+            }
+        }
+    }
+
+    /// The photo wall's photos on the window (4P W-P5).
+    pub fn photo_points(&self, ctx: &Ctx) -> Vec<Option<Vec2>> {
+        let pose = self.pose(ctx.layout);
+        self.photos
+            .iter()
+            .map(|p| pose.to_screen(ctx.size, *p))
+            .collect()
+    }
+
+    /// The photo wall's keys, pad and taps (4P W-P5, Q39: automatic, no
+    /// pinning): the arrows move the focus from photo to photo, Enter / A
+    /// or a tap shows one large, Back returns.
+    fn photo_act(&mut self, a: Act, ctx: &Ctx) -> bool {
+        let l = ctx.layout;
+        let n = self.photos.len();
+        match (self.view(), a) {
+            (View::PhotoWall, Act::Left | Act::Right | Act::Up | Act::Down) if n > 0 => {
+                let dir = match a {
+                    Act::Left => Dir::Left,
+                    Act::Right => Dir::Right,
+                    Act::Up => Dir::Up,
+                    _ => Dir::Down,
+                };
+                let pts = self.photo_points(ctx);
+                if let Some(i) = nav::next_in_direction(&pts, self.photo_sel.min(n - 1), dir) {
+                    self.photo_sel = i;
+                }
+                true
+            }
+            (View::PhotoWall, Act::Confirm) if n > 0 => {
+                let p = self.photos[self.photo_sel.min(n - 1)];
+                self.go(View::Photo(p), l);
+                true
+            }
+            (View::PhotoWall, Act::Activate(at)) => {
+                if let Some(i) = nav::hit(&self.photo_points(ctx), at, 0.0) {
+                    self.photo_sel = i;
+                    self.go(View::Photo(self.photos[i]), l);
+                }
+                true
+            }
+            (View::Photo(_), Act::Left | Act::Right) if n > 0 => {
+                // The next or previous photo, large.
+                let d = if a == Act::Right { 1 } else { n - 1 };
+                self.photo_sel = (self.photo_sel + d) % n;
+                self.go(View::Photo(self.photos[self.photo_sel]), l);
+                true
+            }
+            (View::Photo(_), Act::Back | Act::BackButton) => {
+                self.go(View::PhotoWall, l);
+                true
+            }
+            (View::Photo(_), Act::Activate(_)) => {
+                self.go(View::PhotoWall, l);
+                true
+            }
+            (View::PhotoWall, Act::Back | Act::BackButton) => false,
+            (View::PhotoWall | View::Photo(_), _) => true,
+            _ => false,
         }
     }
 
@@ -1195,7 +1280,15 @@ impl Workshop {
             self.room_zoom = 1.0;
             return None;
         }
+        if self.photo_act(a, ctx) {
+            return None;
+        }
         match a {
+            Act::PhotoWall => {
+                self.picker = None;
+                self.go_for(View::PhotoWall, l, camera::FLY_S);
+                return None;
+            }
             Act::Station(i) if i < Station::ALL.len() => {
                 self.go_station(Station::ALL[i], l);
                 return None;
@@ -1519,7 +1612,9 @@ impl Workshop {
                 | View::Bench
                 | View::Mirror
                 | View::Dress { .. }
-                | View::TryOn => {
+                | View::TryOn
+                | View::PhotoWall
+                | View::Photo(_) => {
                     self.caption = None;
                     self.focus = self.stand;
                     self.zone = Zone::Stand;
@@ -1555,6 +1650,11 @@ impl Workshop {
                 if let Some(i) = nav::hit(&self.hotspot_points(ctx), at, 0.0) {
                     self.hotspot = i;
                     self.open_picker(ctx);
+                } else if nav::hit_rect(&self.bike_rects(ctx), at).is_none()
+                    && self.room_item_at(ctx, at) == Some(RoomItem::PhotoWall)
+                {
+                    // The stand turned round: a tap on the photo wall.
+                    self.go_for(View::PhotoWall, ctx.layout, camera::FLY_S);
                 }
             }
             (View::Stand, Act::Orbit(d, dt)) => self.orbit.turn(d, dt),
@@ -2605,6 +2705,168 @@ pub(crate) mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// 4P W-P2 / W-P7, the line of sight: for every camera view –
+    /// *Overview*, *Wall* of each hook, *Stand* every 15° of yaw and 10° of
+    /// pitch at three distances, *Part* for every hotspot, *Bench*,
+    /// *Mirror*, *Dress* both ways with the face and the body regions'
+    /// close-ups, *Try on* – the lines from the eye to the stand bike's box
+    /// corners, every part hotspot, every body hotspot and the rider's head
+    /// pass no decoration item of a fully decorated room (worlds, medals,
+    /// trophies, 15 photos, 8 jerseys).
+    #[test]
+    fn no_decoration_stands_in_any_line_of_sight() {
+        use crate::workshop::camera::{CameraMachine, MAX_DIST, MAX_PITCH, MIN_DIST, MIN_PITCH};
+        use ocw_assets::workshop::decor::{self, DecorInput, Earned, JerseyLook, WallPhoto, WorldRidden};
+        let world = World::new();
+        let mut w = world.open();
+        let input = DecorInput {
+            seed: decor::seed_of("Ada Rider"),
+            rider: "Ada Rider".into(),
+            earned: Earned {
+                worlds: ["Tenerife", "Black Forest", "Andorra", "Liechtenstein"]
+                    .iter()
+                    .map(|p| WorldRidden {
+                        id: p.to_lowercase(),
+                        place: (*p).into(),
+                        year: 2026,
+                        km: 500.0,
+                    })
+                    .collect(),
+                every_world: true,
+                total_km: 12_000.0,
+                total_climb_m: 60_000.0,
+                ..Earned::default()
+            },
+            photos: (0..15)
+                .map(|k| WallPhoto {
+                    id: format!("p{k}"),
+                    caption: "Teide, 2026-11-18".into(),
+                    taken_unix: k,
+                })
+                .collect(),
+            jerseys: vec![
+                JerseyLook {
+                    body: 0xC0392B,
+                    trim: 0xFFFFFF,
+                    second: 0xC0392B,
+                };
+                8
+            ],
+            ..DecorInput::default()
+        };
+        let plan = decor::decor_plan(&world.layout, &input);
+        assert!(plan.items.len() > 40);
+        let boxes = world.boxes(&w);
+        let mut targets: Vec<Vec3> = boxes[w.stand].to_vec();
+        targets.extend(world.anchors.iter().map(|(_, a)| *a));
+        targets.extend(world.layout.rider_hotspots(w.rider_scale));
+        let mut views = vec![View::Overview, View::Bench, View::Mirror, View::TryOn];
+        views.extend((0..world.layout.hooks.len()).map(View::Wall));
+        views.extend(world.anchors.iter().map(|(_, a)| View::Part(*a)));
+        for front in [false, true] {
+            views.push(View::Dress {
+                front,
+                face: true,
+                part: None,
+            });
+            views.push(View::Dress {
+                front,
+                face: false,
+                part: None,
+            });
+            for i in 0..4 {
+                views.push(View::Dress {
+                    front,
+                    face: false,
+                    part: Some(i),
+                });
+            }
+        }
+        let mut eyes: Vec<(String, Vec3)> = Vec::new();
+        for v in views {
+            w.cam = CameraMachine::new(v, w.pose(&world.layout));
+            eyes.push((format!("{v:?}"), w.pose(&world.layout).eye));
+        }
+        let mut pitch = MIN_PITCH;
+        while pitch <= MAX_PITCH + 1e-4 {
+            for k in 0..24 {
+                for dist in [MIN_DIST, 1.9, MAX_DIST] {
+                    w.cam = CameraMachine::new(View::Stand, w.pose(&world.layout));
+                    w.orbit.yaw = k as f32 * std::f32::consts::PI / 12.0;
+                    w.orbit.pitch = pitch;
+                    w.orbit.dist = dist;
+                    eyes.push((format!("Stand {k} {pitch:.2} {dist}"), w.pose(&world.layout).eye));
+                }
+            }
+            pitch += 10f32.to_radians();
+        }
+        for (name, eye) in &eyes {
+            for t in &targets {
+                for it in &plan.items {
+                    assert!(
+                        !it.hits_segment(*eye, *t),
+                        "{name}: {:?} at {} between the eye {eye} and {t}",
+                        it.kind,
+                        it.centre
+                    );
+                }
+            }
+        }
+    }
+
+    /// 4P W-P5, the photo wall (Q39: automatic, no pinning): `workshop
+    /// photos` (and a tap on the wall) flies there, the arrows move the
+    /// focus from photo to photo, Enter / A or a tap shows one large, ← →
+    /// step through them large, Back returns to the wall, Back again to the
+    /// room.
+    #[test]
+    fn the_photo_wall_by_keys_and_taps() {
+        let world = World::new();
+        let mut w = world.open();
+        world.settle(&mut w);
+        let (c, _) = ocw_assets::workshop::decor::photo_wall_area(&world.layout);
+        w.photos = (0..3)
+            .map(|k| c + Vec3::new(-1.0 + k as f32, 0.0, -0.02))
+            .collect();
+        world.step(&mut w, &[Act::PhotoWall]);
+        world.settle(&mut w);
+        assert_eq!(w.view(), View::PhotoWall);
+        let p = w.pose(&world.layout);
+        assert!(p.eye.z < p.target.z, "facing the front wall");
+        // The photos on the window, inside it.
+        let pts = world.with_ctx(&w, |w, ctx| w.photo_points(ctx));
+        assert!(pts.iter().all(|p| p.is_some()));
+        let sel = w.photo_sel;
+        world.step(&mut w, &[Act::Right]);
+        assert_ne!(w.photo_sel, sel, "the focus moved");
+        world.step(&mut w, &[Act::Confirm]);
+        world.settle(&mut w);
+        assert!(matches!(w.view(), View::Photo(_)));
+        let first = w.photo_sel;
+        world.step(&mut w, &[Act::Right]);
+        assert_eq!(w.photo_sel, (first + 1) % 3, "the next one large");
+        world.step(&mut w, &[Act::Back]);
+        world.settle(&mut w);
+        assert_eq!(w.view(), View::PhotoWall);
+        // A tap on a photo shows it large.
+        let at = pts[2].unwrap();
+        world.step(&mut w, &[Act::Activate(at)]);
+        world.settle(&mut w);
+        assert_eq!(w.view(), View::Photo(w.photos[2]));
+        world.step(&mut w, &[Act::Back]);
+        world.settle(&mut w);
+        world.step(&mut w, &[Act::Back]);
+        world.settle(&mut w);
+        assert_eq!(w.view(), View::Overview);
+        // Every view keeps the eye inside: the wall and a photo large.
+        let (lo, hi) = world.layout.camera_box();
+        for v in [View::PhotoWall, View::Photo(w.photos[0])] {
+            w.cam = crate::workshop::camera::CameraMachine::new(v, w.pose(&world.layout));
+            let e = w.pose(&world.layout).eye;
+            assert!(e.cmpge(lo - 1e-3).all() && e.cmple(hi + 1e-3).all(), "{v:?} {e}");
         }
     }
 

@@ -39,6 +39,10 @@ use glam::{Mat3, Quat, Vec2, Vec3};
 use crate::mesh::Shape;
 use crate::model::{Material, Model, Node, Primitive, srgb};
 
+pub mod decor;
+#[cfg(test)]
+mod decor_tests;
+
 /// Inner face of the back wall (the hook wall).
 pub const BACK_WALL_Z: f32 = -3.2;
 /// The front wall's inner face (4P W-P1: the room closed; the side walls,

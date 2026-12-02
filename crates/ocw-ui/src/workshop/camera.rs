@@ -191,6 +191,11 @@ pub enum View {
     },
     /// *Try on the bike*: the rider on the stand bike, from the side.
     TryOn,
+    /// The photo wall (spec 14 Phase 4, 4P W-P5): square on to the front
+    /// wall's pin board.
+    PhotoWall,
+    /// One photo of the wall large: close in front of its centre.
+    Photo(Vec3),
 }
 
 /// The fixed poses of the room's views.
@@ -264,6 +269,14 @@ impl Poses<'_> {
             } => self.region_close_up(front, i),
             View::Dress { front, .. } => from(l.dress_view(front)),
             View::TryOn => from(l.try_on_view()),
+            View::PhotoWall => {
+                // The whole board across the window (upright: further back).
+                let (c, size) = ocw_assets::workshop::decor::photo_wall_area(l);
+                let half_w = (FOV_Y * 0.5).tan() * self.aspect.max(0.1);
+                let d = (size.x * 0.58 / half_w).clamp(3.0, 7.5);
+                Pose::new(Vec3::new(c.x, 1.7, c.z - d), Vec3::new(c.x, 1.72, c.z))
+            }
+            View::Photo(p) => Pose::new(p - Vec3::Z * 0.75, p),
         }
     }
 }

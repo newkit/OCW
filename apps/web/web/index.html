@@ -375,6 +375,48 @@
     // permission is asked again with the next key press or click. Without
     // the API (Firefox, Safari), or before a folder is chosen, each file is
     // a download named by the file.
+    // The workshop's photo wall (spec 14 Phase 4, 4P W-P4): a 512 px
+    // thumbnail and the sidecar of every photo the ride photographer takes,
+    // in IndexedDB "ocw-photo-wall" (at most 200, the oldest dropped), read
+    // back on start: the browser keeps nothing else it could show later.
+    window.ocwPhotoWall = (() => {
+      const MAX = 200;
+      const db = () => new Promise((resolve, reject) => {
+        if (!window.indexedDB) { reject(new Error("no IndexedDB")); return; }
+        const open = indexedDB.open("ocw-photo-wall", 1);
+        open.onupgradeneeded = () => open.result.createObjectStore("photos");
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => resolve(open.result);
+      });
+      const rows = (d) => new Promise((resolve, reject) => {
+        const out = [];
+        const req = d.transaction("photos", "readonly").objectStore("photos").openCursor();
+        req.onsuccess = () => {
+          const c = req.result;
+          if (c) { out.push([c.key, c.value.meta, c.value.jpeg, c.value.at]); c.continue(); }
+          else resolve(out);
+        };
+        req.onerror = () => reject(req.error);
+      });
+      return {
+        put(id, meta, jpeg) {
+          return db().then((d) => new Promise((resolve, reject) => {
+            const tx = d.transaction("photos", "readwrite");
+            tx.objectStore("photos").put({ meta, jpeg, at: Date.now() }, id);
+            tx.oncomplete = resolve;
+            tx.onerror = () => reject(tx.error);
+          }).then(() => rows(d)).then((all) => {
+            if (all.length <= MAX) return;
+            all.sort((a, b) => a[3] - b[3]);
+            const tx = d.transaction("photos", "readwrite");
+            for (const r of all.slice(0, all.length - MAX)) tx.objectStore("photos").delete(r[0]);
+          })).catch((e) => console.warn("photo wall:", e));
+        },
+        all() {
+          return db().then(rows).then((r) => r.map((x) => [x[0], x[1], x[2]])).catch(() => []);
+        },
+      };
+    })();
     window.ocwActivitiesSaved = [];
     const ocwFolderStore = (key, startIn, saved, what) => {
       let dir = null, granted = false;

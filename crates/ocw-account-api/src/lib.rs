@@ -29,6 +29,7 @@ pub mod portrait;
 pub mod profile;
 pub mod rider;
 pub mod rides;
+pub mod wall;
 pub mod workshop;
 
 /// Hearts every account starts with (4O, Q21 (a): everybody starts fresh,

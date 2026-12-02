@@ -56,6 +56,11 @@ ocw-auth.workspace = true
 # The account's workshop (spec 14 Phase 4, 4O part 3).
 ocw-account-api.workspace = true
 serde.workspace = true
+# The photo wall (spec 14 Phase 4, 4P W-P4): thumbnails (JPEG) and the
+# decoration's types.
+image.workspace = true
+ocw-assets.workspace = true
+base64.workspace = true
 # The live heap for the memory work of B2 (`heap`: a counting wrapper
 # around the system allocator; MIT OR Apache-2.0).
 cap = { version = "0.1.2", features = ["stats"] }

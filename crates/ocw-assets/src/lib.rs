@@ -65,6 +65,7 @@ pub mod rider_split;
 pub mod slots;
 pub mod unicorn;
 pub mod vehicles;
+pub mod posters;
 pub mod workshop;
 
 use ocw_core::ProfileId;
