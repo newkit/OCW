@@ -5154,7 +5154,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
- "png",
+ "png 0.18.1",
  "tiff",
  "zune-core",
  "zune-jpeg",
@@ -6985,7 +6985,9 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "texpresso",
+ "tiny-skia",
  "toml",
+ "ttf-parser",
  "ureq",
  "zip",
 ]
@@ -7095,6 +7097,7 @@ dependencies = [
  "cpal",
  "dirs",
  "getrandom 0.3.4",
+ "image",
  "keyring",
  "ocw-account-api",
  "ocw-accounts",
@@ -7231,7 +7234,7 @@ dependencies = [
  "ocw-world",
  "ocw-xr",
  "ocw-xr-openxr",
- "png",
+ "png 0.18.1",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -7401,11 +7404,14 @@ dependencies = [
 name = "ocw-web"
 version = "0.2.9"
 dependencies = [
+ "base64 0.22.1",
  "bevy",
  "cap",
  "clap",
+ "image",
  "js-sys",
  "ocw-account-api",
+ "ocw-assets",
  "ocw-audio",
  "ocw-auth",
  "ocw-bridge",
@@ -7437,7 +7443,7 @@ dependencies = [
 name = "ocw-winres"
 version = "0.2.9"
 dependencies = [
- "png",
+ "png 0.18.1",
 ]
 
 [[package]]
@@ -8031,6 +8037,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51bae2ac328883f7acdfea3d66a7c35751187f870bc81f94563733a154d7a670"
 dependencies = [
  "plotters-backend",
+]
+
+[[package]]
+name = "png"
+version = "0.17.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526"
+dependencies = [
+ "bitflags 1.3.2",
+ "crc32fast",
+ "fdeflate",
+ "flate2",
+ "miniz_oxide 0.8.9",
 ]
 
 [[package]]
@@ -10187,6 +10206,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
+ "png 0.17.16",
  "tiny-skia-path",
 ]
 

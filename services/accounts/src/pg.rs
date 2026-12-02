@@ -1253,6 +1253,82 @@ impl crate::portraits::PortraitStore for PgStore {
     }
 }
 
+// ---- the photo wall's thumbnails (spec 14 Phase 4, 4P, migration 0012) -----
+
+impl crate::wall::WallStore for PgStore {
+    fn wall(&self, account: &str) -> Result<Vec<crate::wall::WallEntry>, String> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        let rows = self
+            .run(async move {
+                sqlx::query("SELECT photo, jpeg FROM wall_photos WHERE account = $1 ORDER BY id")
+                    .bind(&account)
+                    .fetch_all(&pool)
+                    .await
+            })
+            .map_err(|e| e.to_string())?;
+        rows.iter()
+            .map(|r| {
+                let photo: String = r.try_get("photo").map_err(|e| e.to_string())?;
+                let jpeg: Vec<u8> = r.try_get("jpeg").map_err(|e| e.to_string())?;
+                Ok(crate::wall::WallEntry {
+                    photo: serde_json::from_str(&photo).map_err(|e| e.to_string())?,
+                    jpeg,
+                })
+            })
+            .collect()
+    }
+
+    fn put_photo(&self, account: &str, e: &crate::wall::WallEntry) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        let id = e.photo.id.clone();
+        let photo = serde_json::to_string(&e.photo).map_err(|e| e.to_string())?;
+        let jpeg = e.jpeg.clone();
+        self.run(async move {
+            sqlx::query(
+                "INSERT INTO wall_photos (account, id, photo, jpeg) VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (account, id) DO UPDATE SET photo = $3, jpeg = $4",
+            )
+            .bind(&account)
+            .bind(&id)
+            .bind(&photo)
+            .bind(&jpeg)
+            .execute(&pool)
+            .await
+            .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn delete_photo(&self, account: &str, id: &str) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let (account, id) = (account.to_owned(), id.to_owned());
+        self.run(async move {
+            sqlx::query("DELETE FROM wall_photos WHERE account = $1 AND id = $2")
+                .bind(&account)
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn delete_wall(&self, account: &str) -> Result<(), String> {
+        let pool = self.pool.clone();
+        let account = account.to_owned();
+        self.run(async move {
+            sqlx::query("DELETE FROM wall_photos WHERE account = $1")
+                .bind(&account)
+                .execute(&pool)
+                .await
+                .map(|_| ())
+        })
+        .map_err(|e| e.to_string())
+    }
+}
+
 // ---- e-mail accounts and the mail outbox (spec 9.2 H4 / H5) ---------------
 
 const TOKEN_COLS: &str = "hash, purpose, account, email, email_key, data, created_at, expires_at";

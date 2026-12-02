@@ -34,6 +34,7 @@
 
 pub mod bench;
 pub mod camera;
+pub mod decor;
 pub mod designer;
 pub mod host;
 pub mod input;
@@ -248,6 +249,8 @@ impl Plugin for WorkshopPlugin {
         for w in warnings {
             warn!("workshop: {w}");
         }
+        app.init_resource::<decor::WallPhotos>()
+            .init_resource::<decor::WorkshopDecor>();
         let mut state = WorkshopState::new(wallet);
         let (name, bike) = rider(app.world());
         // The kit's colours live with the garage (spec 4C): also for the
@@ -286,7 +289,9 @@ impl Plugin for WorkshopPlugin {
 }
 
 /// Console lines of the scene's actions (scripts, scenes, tests).
-const ACTIONS: [&str; 18] = [
+const ACTIONS: [&str; 20] = [
+    "photos",
+    "station",
     "bench",
     "plus",
     "open",
@@ -354,9 +359,17 @@ fn register_commands(app: &mut App) {
                         "reset" => Act::ResetView,
                         "bench" => Act::Catalogue { plus: false },
                         "plus" => Act::Catalogue { plus: true },
+                        // The stations by number (1 overview, 2 wall, 3 stand,
+                        // 4 bench, 5 mirror: the keys 1 – 5; scripts).
+                        "station" => Act::Station(
+                            (m.get_one::<f32>("amount").copied().unwrap_or(1.0) as usize)
+                                .clamp(1, 5)
+                                - 1,
+                        ),
                         "zoom" => {
                             Act::Zoom(m.get_one::<f32>("amount").copied().unwrap_or(3.0))
                         }
+                        "photos" => Act::PhotoWall,
                         "mirror" => {
                             // Straight to the character editor (scripts).
                             let mut s = world.resource_mut::<WorkshopState>();
@@ -450,6 +463,34 @@ fn register_commands(app: &mut App) {
                 "dressing room: {}{}",
                 section.name(),
                 slot.map_or_else(String::new, |j| format!(" – {}", section.slots()[j].name()))
+            ))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("workshop.decor")
+            .about("The workshop's decoration (spec 14 Phase 4, 4P): items, posters, photos, triangles, draw calls, the atlases and their pixel hashes, the posters' font"),
+        |world, _| {
+            let s = world
+                .get_resource::<ocw_render::workshop_decor::DecorStats>()
+                .cloned()
+                .unwrap_or_default();
+            if s.items == 0 {
+                return Err("the workshop is not open (workshop open)".into());
+            }
+            let hash = |h: Option<u64>| h.map_or_else(|| "drawing".to_owned(), |h| format!("{h:016x}"));
+            Ok(format!(
+                "decor: {} items, {} posters, {} photos, {} triangles, {} draw calls, atlases {} px ({:.1} MiB), posters {}, photos {}, font {}",
+                s.items,
+                s.posters,
+                s.photos,
+                s.triangles,
+                s.draws,
+                s.atlas,
+                s.texture_mib,
+                hash(s.poster_hash),
+                hash(s.photo_hash),
+                s.font
             ))
         },
     ))
@@ -1512,6 +1553,28 @@ fn open(world: &mut World) -> Result<String, String> {
         layout
     };
     let _ = layout;
+    let d = decor_now(world);
+    // The photo wall's photos where the plan hangs them (4P W-P5).
+    let photos = {
+        let plan = ocw_assets::workshop::decor::decor_plan(&layout_now(world), &d.0.input);
+        let mut p: Vec<(usize, Vec3)> = plan
+            .items
+            .iter()
+            .filter_map(|it| match it.kind {
+                ocw_assets::workshop::decor::ItemKind::Photo { index, .. } => {
+                    Some((index, it.centre))
+                }
+                _ => None,
+            })
+            .collect();
+        p.sort_by_key(|x| x.0);
+        p.into_iter().map(|x| x.1).collect::<Vec<_>>()
+    };
+    if let Some(w) = world.resource_mut::<WorkshopState>().scene.as_mut() {
+        w.photos = photos;
+        w.photo_sel = 0;
+    }
+    world.insert_resource(decor::WorkshopDecor { view: Some(d) });
     if let Some(mut c) = crate::client_mut(world) {
         c.hold_steering();
     }
@@ -1523,6 +1586,67 @@ fn open(world: &mut World) -> Result<String, String> {
     }
     info!("workshop opened");
     Ok(String::new())
+}
+
+/// The open room's layout (its hooks: the garage's bikes).
+fn layout_now(world: &World) -> ocw_assets::workshop::Layout {
+    let n = world
+        .resource::<WorkshopState>()
+        .scene
+        .as_ref()
+        .map_or(0, |w| w.bikes.len());
+    ocw_assets::workshop::layout(n)
+}
+
+/// The room's decoration as the workshop opens (spec 14 Phase 4, 4P):
+/// recomputed every time, so it shows the rides and purchases since.
+fn decor_now(world: &World) -> ocw_render::workshop_decor::DecorView {
+    let (name, bike) = rider(world);
+    let r = crate::profiles::local_rider(world);
+    let look = r.look();
+    let card = ocw_assets::workshop::decor::CardLook {
+        jersey: look.jersey.0 & 0xFF_FFFF,
+        trim: 0xF4F1EA,
+        skin: r.character().skin_colour().0 & 0xFF_FFFF,
+    };
+    let s = world.resource::<WorkshopState>();
+    let fallback;
+    let g = match s.wallet.get(&name) {
+        Some(g) => g,
+        None => {
+            fallback = wallet::Garage::starter(&name, bike);
+            &fallback
+        }
+    };
+    // A phone (a window under 600 px across) or Low graphics: the small
+    // atlases and the best 9 photos (spec 4P, Q39).
+    let small = world
+        .get_resource::<ocw_render::quality::RenderQuality>()
+        .is_some_and(|q| q.0.level == ocw_render::quality::QualityLevel::Low)
+        || world
+            .iter_entities()
+            .find_map(|e| e.get::<Window>().map(|w| w.width().min(w.height()) < 600.0))
+            .unwrap_or(false);
+    let now = s.wallet.clock();
+    // The clock shows the game's time of day.
+    let minutes = world
+        .get_resource::<ocw_render::RideView>()
+        .and_then(|v| v.sky.as_ref())
+        .map_or(10 * 60, |s| s.sky.local.hour * 60 + s.sky.local.minute);
+    let history = world
+        .get_resource::<crate::history::TrainingHistory>()
+        .map(|h| &h.history);
+    decor::decor_view(decor::decor_data(
+        &name,
+        g,
+        cat(),
+        history,
+        world.resource::<decor::WallPhotos>(),
+        card,
+        small,
+        now,
+        minutes,
+    ))
 }
 
 /// Sends the active bike to the server (`BikeChange`) and makes it the
@@ -2019,6 +2143,7 @@ fn write_view(
     ride_now: Res<RideNow>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut view: ResMut<WorkshopView>,
+    decor: Option<Res<decor::WorkshopDecor>>,
 ) {
     let Some(scene) = &state.scene else {
         if view.open {
@@ -2253,9 +2378,18 @@ fn write_view(
             _ => None,
         },
         plus_focused: keys_or_pad && scene.room_sel == Some(model::RoomItem::Plus),
-        station_focus: scene.room_sel.filter(|_| keys_or_pad).and_then(|it| {
-            Workshop::room_item_pos(&ctx, it).map(|p| (p, it.name(scene.stand).to_string()))
-        }),
+        station_focus: if scene.view() == camera::View::PhotoWall {
+            // The photo wall: the photo with the focus (keys, pad, mouse).
+            scene
+                .photos
+                .get(scene.photo_sel)
+                .filter(|_| keys_or_pad)
+                .map(|p| (*p, "Photo".to_string()))
+        } else {
+            scene.room_sel.filter(|_| keys_or_pad).and_then(|it| {
+                Workshop::room_item_pos(&ctx, it).map(|p| (p, it.name(scene.stand).to_string()))
+            })
+        },
         moving: scene.cam.moving(),
         arrival: scene.arrived.and_then(|(name, t)| {
             // Fades in and out over LABEL_S once the camera stopped.
@@ -2285,6 +2419,7 @@ fn write_view(
             .map(|r| r.kit.clone()),
         rider: rider_show,
         mirror: state.mirror,
+        decor: decor.as_ref().and_then(|d| d.view.clone()),
     };
     view.set_if_neq(new);
 }

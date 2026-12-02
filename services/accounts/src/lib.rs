@@ -60,6 +60,7 @@ pub mod secrets;
 pub mod service;
 pub mod store;
 // Web sessions of the website (9.2 H6).
+pub mod wall;
 pub mod web;
 pub mod workshop;
 

@@ -2611,6 +2611,22 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "workshop/door-roller.glb"
+kind = "workshop"
+generator = "ocw_assets::workshop::Piece::DoorRoller.model()"
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "workshop/door-side.glb"
+kind = "workshop"
+generator = "ocw_assets::workshop::Piece::DoorSide.model()"
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "workshop/floor-joint-strip.glb"
 kind = "workshop"
 generator = "ocw_assets::workshop::Piece::FloorJoint.model()"

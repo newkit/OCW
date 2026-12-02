@@ -21,7 +21,10 @@
 #   video        record this many seconds of game time (25 fps frame capture)
 #   warmup       seconds of game time before the video starts (default 3)
 #   riders       content of riders.toml (rider profiles) for this scene
-#   history      a training history file (repo path) for the default rider
+#   history      a training history file (repo path) for the default rider (and
+#                the riders.toml's active rider)
+#   photos       a folder of photographer photos with sidecars
+#                (<ride>/photos/photo-N.jpg + .toml), copied into the rides folder
 #   max_video_mb --pick re-encodes larger videos (default 3)
 #   pick         false: never picked (--pick) for the build history
 #
@@ -2812,6 +2815,309 @@ args = ["--route", "hills", "--bots", "3", "--power", "250"]
 at = ["2=workshop open", "3.5=workshop right", "4.5=workshop right", "5.5=workshop select", "8=workshop right", "9=workshop right", "10=workshop right", "11=workshop select", "13.5=workshop select"]
 warmup = 2
 video = 14
+
+# --- Phase 4 4P: the workshop decorated (made-up riders, a demo history) ----
+
+[[scene]]
+name = "decor-a-front-turned"
+description = "Workshop 4P W-P1: the Stand view turned round (180°) – the closed front wall with the roller-shutter door, the side door and its 'Lina Brook's workshop' sign, the photo wall's cork board, the map (rider Lina Brook)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["2=workshop open", "2.6=workshop station 3", "4=workshop orbit 180"]
+shot = 14
+
+[[scene]]
+name = "decor-a-overview"
+description = "Workshop 4P: the hook wall – the 'newk it' banner and the pennants of the worlds ridden above the hooks, posters on the free ends (rider Lina Brook)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["2=workshop open", "4=workshop zoom -3"]
+shot = 12
+
+[[scene]]
+name = "decor-a-left"
+description = "Workshop 4P: the left wall – the clock over the pegboard, a part advert, the stats board, posters near the front, the mat, bin and oil spot (rider Lina Brook)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
+shot = 12
+
+[[scene]]
+name = "decor-a-right"
+description = "Workshop 4P W-P7: the dressing room's wall – jersey rail, the locker's stickers and rider card, the mirror, the medal rack, the framed newk it kit, the trophy shelf, an event poster, the plant (rider Lina Brook)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["2=workshop open", "2.6=workshop station 5", "4=workshop zoom -4"]
+shot = 12
+
+[[scene]]
+name = "decor-b-front-turned"
+description = "Workshop 4P: another rider's room (Oskar Fell, another seed): the front wall turned round – other posters, the sign with his name"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 290
+bike = "road"
+frame_color = "#B71C1C"
+jersey_color = "#263238"
+helmet_color = "#B71C1C"
+kit = "stripes"
+"""
+at = ["2=workshop open", "2.6=workshop station 3", "4=workshop orbit 180"]
+shot = 14
+
+[[scene]]
+name = "decor-b-overview"
+description = "Workshop 4P: another rider's room (Oskar Fell): the hook wall with his seeded posters"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 290
+bike = "road"
+frame_color = "#B71C1C"
+jersey_color = "#263238"
+helmet_color = "#B71C1C"
+kit = "stripes"
+"""
+at = ["2=workshop open", "4=workshop zoom -3"]
+shot = 12
+
+[[scene]]
+name = "decor-b-mirror"
+description = "Workshop 4P W-P7: the dressing room of Oskar Fell – the rider at the mirror with the medal rack and the framed kit beside it"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 290
+bike = "road"
+frame_color = "#B71C1C"
+jersey_color = "#263238"
+helmet_color = "#B71C1C"
+kit = "stripes"
+"""
+at = ["2=workshop open", "2.6=workshop mirror"]
+shot = 14
+
+[[scene]]
+name = "decor-a-photo-wall"
+description = "Workshop 4P W-P5: the photo wall – ten photographer photos of Tenerife, Black Forest and Liechtenstein rides (made-up rider Lina Brook) picked by the iconic score, pinned, taped and clipped on the cork board, tilted, some overlapping, the newest on top, captions with place and date"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+photos = "scripts/fixtures/photo-wall"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["3=workshop open", "4=workshop photos"]
+shot = 14
+
+[[scene]]
+name = "decor-a-photo-large"
+description = "Workshop 4P W-P5: one photo of the wall large (Enter on the focused photo)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+photos = "scripts/fixtures/photo-wall"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["3=workshop open", "4=workshop photos", "6=workshop select"]
+shot = 14
+
+[[scene]]
+name = "decor-a-photo-wall-phone"
+description = "Workshop 4P W-P5 / W-P9 on a phone-sized window (390 × 844, upright): the best 9 photos on the pin board, the 1024 px atlases"
+args = ["--route", "hills", "--bots", "0", "--power", "200", "--window", "390x844"]
+history = "scripts/fixtures/history-demo.json"
+photos = "scripts/fixtures/photo-wall"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["3=workshop open", "4=workshop photos"]
+shot = 14
+
+[[scene]]
+name = "decor-a-budget"
+description = "Workshop 4P W-P9: the decorated room with 15 photos on a computer – `workshop.decor` prints the decoration's triangles, draw calls, atlases and their pixel hashes into the log; `fps on` shows the frame rate"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+photos = "scripts/fixtures/photo-wall"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["3=workshop open", "3=fps on", "8=workshop.decor", "9=workshop.decor"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "decor-c-before-rides"
+description = "Workshop 4P (Q38): a new rider (Mara Quill) with no rides yet – the seeded start set of 3 posters only, the back wall's free ends partly empty, no pennants"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = """
+active = "Mara Quill"
+
+[[rider]]
+name = "Mara Quill"
+weight_kg = 66.0
+ftp_w = 240
+bike = "road"
+frame_color = "#1565C0"
+jersey_color = "#EC407A"
+helmet_color = "#212121"
+kit = "chevrons"
+"""
+at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
+shot = 12
+
+[[scene]]
+name = "decor-c-after-rides"
+description = "Workshop 4P (Q38, W-P6): the same rider (Mara Quill) after her rides (the demo history: Liechtenstein, Black Forest, Tenerife) – the earned souvenir posters and pennants appear, the start set stays where it was"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Mara Quill"
+
+[[rider]]
+name = "Mara Quill"
+weight_kg = 66.0
+ftp_w = 240
+bike = "road"
+frame_color = "#1565C0"
+jersey_color = "#EC407A"
+helmet_color = "#212121"
+kit = "chevrons"
+"""
+at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
+shot = 12
+
+[[scene]]
+name = "decor-walkthrough-video"
+description = "Video: a walk through the decorated workshop (made-up rider Lina Brook) – the hook wall, the bench side, the stand turned round to the front wall, the photo wall and a photo large, the dressing room"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+photos = "scripts/fixtures/photo-wall"
+riders = """
+active = "Lina Brook"
+
+[[rider]]
+name = "Lina Brook"
+weight_kg = 58.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#F9A825"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["3=workshop open", "6=workshop station 4", "9=workshop station 3", "11=workshop orbit 90", "12.5=workshop orbit 90", "14.5=workshop photos", "17=workshop select", "19.5=workshop right", "22=workshop back", "23.5=workshop back", "25=workshop station 5", "28=workshop select"]
+warmup = 2
+video = 30
+max_video_mb = 30
 
 # --- Phase 4 W4: the character corner ---------------------------------------
 

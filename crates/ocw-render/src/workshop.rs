@@ -207,6 +207,9 @@ pub struct WorkshopView {
     /// strip of tabs, the body's markers open the items; the keyboard and
     /// the pad step them), for the tests.
     pub tabs: Option<DressTabsView>,
+    /// The room's decoration (spec 14 Phase 4, 4P): what it is made of;
+    /// `None`: the bare room.
+    pub decor: Option<crate::workshop_decor::DecorView>,
 }
 
 /// The dressing room's tabs (the character editor, the body's regions,
@@ -251,6 +254,7 @@ impl Default for WorkshopView {
             station_focus: None,
             arrival: None,
             moving: false,
+            decor: None,
         }
     }
 }
@@ -474,6 +478,9 @@ impl Plugin for WorkshopPlugin {
         }
         if !app.is_plugin_added::<crate::thumbs::ThumbnailPlugin>() {
             app.add_plugins(crate::thumbs::ThumbnailPlugin);
+        }
+        if !app.is_plugin_added::<crate::workshop_decor::WorkshopDecorPlugin>() {
+            app.add_plugins(crate::workshop_decor::WorkshopDecorPlugin);
         }
         app.init_resource::<Scene>()
             .add_systems(

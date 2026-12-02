@@ -47,6 +47,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -750,6 +751,23 @@ def main():
         no_hud("workshop, phone upright")
         shot("11-phone-workshop", "Phone upright 390×844: the workshop's room – no ride HUD, the hearts top right",
              phone_too=False, settle=2.0)
+        # 4P W-P9: the decorated room on the phone – the decoration drawn,
+        # within the phone's budget (the part markers and the taps above ran
+        # with it in the room); the photo wall reached by its command.
+        cdp.eval("window.ocw.console('workshop.decor')")
+        decor_line = wait(lambda: next((ln for ln in reversed(lines) if "decor:" in ln and "draw calls" in ln), ""), 20, 0.5)
+        m = re.search(r"(\d+) triangles, (\d+) draw calls, atlases (\d+) px \(([\d.]+) MiB\)", decor_line or "")
+        check("4P: the decoration is drawn within the phone's budget (≤ 15 k triangles, ≤ 10 draw calls, "
+              "1024 px atlases, ≤ 11 MiB)",
+              bool(m) and int(m[1]) <= 15000 and int(m[2]) <= 10 and int(m[3]) <= 1024 and float(m[4]) <= 11.0,
+              decor_line)
+        cdp.eval("window.ocw.console('workshop photos')")
+        collect(2.5)
+        wait(lambda: not ws().get("moving"), 10)
+        shot("14-phone-photo-wall", "Phone upright 390×844: the photo wall on the front wall (4P; this browser's "
+             "photos – none yet on a fresh profile: the cork board)", phone_too=False, settle=1.0)
+        cdp.eval("window.ocw.console('workshop back')")
+        collect(1.5)
         cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
         metrics(DESKTOP)
         collect(2.0)

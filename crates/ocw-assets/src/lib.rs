@@ -58,6 +58,7 @@ pub mod mouth;
 pub mod neck;
 pub mod parts;
 pub mod pose;
+pub mod posters;
 pub mod props;
 pub mod pylon;
 pub mod rider;

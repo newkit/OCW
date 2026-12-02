@@ -8,8 +8,11 @@
 //! right.
 //!
 //! Coordinates are the app's: metres, Y up, the floor at `y = 0`, the back
-//! wall at [`BACK_WALL_Z`], the camera on the +Z side (the room has no
-//! front wall). [`layout`] places everything; the bikes are not part of the
+//! wall at [`BACK_WALL_Z`], the camera's usual side +Z, closed by the
+//! **front wall** at [`FRONT_Z`] with a roller-shutter door and a side
+//! door (spec 14 Phase 4, 4P W-P1: before, the room ended open there and
+//! the *Stand* view turned round showed the camera's clear colour).
+//! [`layout`] places everything; the bikes are not part of the
 //! room (the renderer puts the bike models at [`Layout::stand_bike`] and
 //! [`Hook::bike_pose`]).
 //!
@@ -36,10 +39,18 @@ use glam::{Mat3, Quat, Vec2, Vec3};
 use crate::mesh::Shape;
 use crate::model::{Material, Model, Node, Primitive, srgb};
 
+pub mod decor;
+#[cfg(test)]
+mod decor_tests;
+
 /// Inner face of the back wall (the hook wall).
 pub const BACK_WALL_Z: f32 = -3.2;
-/// Where the side walls and the ceiling end towards the camera.
-pub const FRONT_Z: f32 = 4.5;
+/// The front wall's inner face (4P W-P1: the room closed; the side walls,
+/// the floor and the ceiling end there).
+pub const FRONT_Z: f32 = 5.0;
+/// Every camera's eye keeps this far inside the room's walls, floor and
+/// ceiling (m; 4P W-P1).
+pub const CAMERA_MARGIN: f32 = 0.3;
 /// Ceiling height.
 pub const CEILING_Y: f32 = 3.0;
 /// Height of the hooks (where they hold the front rim's top).
@@ -172,6 +183,11 @@ pub struct Layout {
     pub window: (Vec3, Vec2),
     /// The room's inside: min and max corner.
     pub bounds: (Vec3, Vec3),
+    /// The front wall's roller-shutter door (closed): its centre on the
+    /// wall's inner face and its size (width along x, height).
+    pub shutter: (Vec3, Vec2),
+    /// The front wall's side door: centre on the wall's face and size.
+    pub side_door: (Vec3, Vec2),
 }
 
 /// The rotation of a hung bike ([`Hook::rotation`]).
@@ -227,12 +243,65 @@ pub fn layout(bikes: usize) -> Layout {
             Vec3::new(-half, 0.0, BACK_WALL_Z),
             Vec3::new(half, CEILING_Y, FRONT_Z),
         ),
+        // The doors at the front wall's workshop end (the left, −X, seen
+        // from above); the photo wall gets the middle (4P).
+        side_door: (
+            Vec3::new(-half + 0.75, SIDE_DOOR.y * 0.5, FRONT_Z),
+            SIDE_DOOR,
+        ),
+        shutter: (
+            Vec3::new(-half + 1.45 + SHUTTER.x * 0.5, SHUTTER.y * 0.5, FRONT_Z),
+            SHUTTER,
+        ),
     }
+}
+
+/// The roller shutter's opening (width, height; m).
+pub const SHUTTER: Vec2 = Vec2::new(2.2, 2.4);
+/// The side door's leaf (width, height; m).
+pub const SIDE_DOOR: Vec2 = Vec2::new(0.9, 2.05);
+
+/// Where a ray from `o` along `d` (any length) leaves the box `lo` … `hi`
+/// (the distance in units of `d`), for `o` inside it; `None` outside.
+pub fn exit_distance(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
+    if !(o.cmpge(lo).all() && o.cmple(hi).all()) {
+        return None;
+    }
+    let mut t = f32::INFINITY;
+    for k in 0..3 {
+        if d[k] > 1e-9 {
+            t = t.min((hi[k] - o[k]) / d[k]);
+        } else if d[k] < -1e-9 {
+            t = t.min((lo[k] - o[k]) / d[k]);
+        }
+    }
+    Some(t.max(0.0))
 }
 
 impl Layout {
     fn half_width(&self) -> f32 {
         self.bounds.1.x
+    }
+
+    /// The box every camera eye stays in: the room less [`CAMERA_MARGIN`].
+    pub fn camera_box(&self) -> (Vec3, Vec3) {
+        let m = Vec3::splat(CAMERA_MARGIN);
+        (self.bounds.0 + m, self.bounds.1 - m)
+    }
+
+    /// `eye` looking at `target` kept inside [`Layout::camera_box`]: moved
+    /// towards the target along the line of sight (the distance
+    /// shortened, never a jump sideways), the target itself clamped into
+    /// the box first (4P W-P1).
+    pub fn keep_eye_inside(&self, eye: Vec3, target: Vec3) -> Vec3 {
+        let (lo, hi) = self.camera_box();
+        let t = target.clamp(lo, hi);
+        let d = eye - t;
+        match exit_distance(t, d, lo, hi) {
+            Some(k) if k < 1.0 => t + d * k,
+            Some(_) => eye,
+            None => eye.clamp(lo, hi),
+        }
     }
 
     /// The helmet's hook (spec §14 Phase 4, 4N Q28): on the mirror's wall
@@ -387,7 +456,7 @@ impl Mats {
 }
 
 /// The room's node names: the groups [`room`] puts the pieces in.
-pub const NODES: [&str; 8] = [
+pub const NODES: [&str; 9] = [
     "floor",
     "walls",
     "stand",
@@ -396,6 +465,7 @@ pub const NODES: [&str; 8] = [
     "pegboard",
     "mirror_corner",
     "window",
+    "front",
 ];
 
 /// Wall thickness (the walls and the ceiling are slabs this thick).
@@ -456,10 +526,17 @@ pub enum Piece {
     KitRail,
     /// The window with its frame, sill and a plant pot.
     Window,
+    /// The front wall's roller-shutter door, closed (4P W-P1): slats,
+    /// guide rails, the roll's box, the bottom bar and a handle; origin on
+    /// the floor at the opening's middle on the wall's face, facing −Z.
+    DoorRoller,
+    /// The front wall's side door (4P W-P1): frame, leaf with a small
+    /// window, kick plate and handle; origin as [`Piece::DoorRoller`].
+    DoorSide,
 }
 
 impl Piece {
-    pub const ALL: [Piece; 20] = [
+    pub const ALL: [Piece; 22] = [
         Piece::FloorSegment,
         Piece::FloorJoint,
         Piece::WorkMat,
@@ -480,6 +557,8 @@ impl Piece {
         Piece::Locker,
         Piece::KitRail,
         Piece::Window,
+        Piece::DoorRoller,
+        Piece::DoorSide,
     ];
 
     /// The piece's file (15H: function first, then shape).
@@ -505,6 +584,8 @@ impl Piece {
             Piece::Locker => "workshop/locker-double-steel.glb",
             Piece::KitRail => "workshop/rail-kit-jersey.glb",
             Piece::Window => "workshop/window-sill-plant.glb",
+            Piece::DoorRoller => "workshop/door-roller.glb",
+            Piece::DoorSide => "workshop/door-side.glb",
         }
     }
 
@@ -536,6 +617,8 @@ impl Piece {
             Piece::Locker => "locker",
             Piece::KitRail => "kit_rail",
             Piece::Window => "window",
+            Piece::DoorRoller => "door_roller",
+            Piece::DoorSide => "door_side",
         }
     }
 
@@ -663,6 +746,8 @@ impl Piece {
             Piece::Locker => locker().put(&mut m, root),
             Piece::KitRail => kit_rail().put(&mut m, root),
             Piece::Window => window(l.window.0.y, l.window.1).put(&mut m, root),
+            Piece::DoorRoller => door_roller(SHUTTER).put(&mut m, root),
+            Piece::DoorSide => door_side(SIDE_DOOR).put(&mut m, root),
         }
         m
     }
@@ -844,6 +929,34 @@ pub fn room_from(layout: &Layout, piece: impl FnMut(Piece) -> Model) -> Model {
         Vec3::new(0.0, 0.05, lo.z + 0.008),
         Vec3::new(hi.x, 0.05, 0.008),
     );
+    // The front wall (4P W-P1: the room closed), its skirting, the doors.
+    slab(
+        &mut m,
+        "front",
+        Piece::WallSegment,
+        Vec3::new(0.0, hi.y * 0.5, hi.z + t),
+        Vec3::new(hi.x + t, hi.y * 0.5 + t, t),
+    );
+    slab(
+        &mut m,
+        "front",
+        Piece::Skirting,
+        Vec3::new(0.0, 0.05, hi.z - 0.008),
+        Vec3::new(hi.x, 0.05, 0.008),
+    );
+    for (p, (c, _)) in [
+        (Piece::DoorRoller, layout.shutter),
+        (Piece::DoorSide, layout.side_door),
+    ] {
+        place(
+            &mut m,
+            "front",
+            p,
+            Vec3::new(c.x, 0.0, c.z),
+            Quat::IDENTITY,
+            one,
+        );
+    }
     slab(
         &mut m,
         "walls",
@@ -1698,6 +1811,103 @@ fn window(y: f32, size: Vec2) -> Mats {
     p
 }
 
+/// The roller shutter of an opening `size` (width, height), closed, from
+/// its floor point on the wall's face; it faces −Z (into the room).
+fn door_roller(size: Vec2) -> Mats {
+    let mut p = Mats::default();
+    let (hw, h) = (size.x * 0.5, size.y);
+    p.box_(
+        "bin_grey",
+        Vec3::new(0.0, h * 0.5, -0.015),
+        Vec3::new(hw, h * 0.5, 0.015),
+    );
+    // The slats' joints, every 0.1 m.
+    let mut y = 0.1;
+    while y < h - 0.05 {
+        p.box_(
+            "steel_dark",
+            Vec3::new(0.0, y, -0.031),
+            Vec3::new(hw, 0.004, 0.002),
+        );
+        y += 0.1;
+    }
+    // Guide rails, the roll's box, the bottom bar, the handle.
+    for side in [-1.0f32, 1.0] {
+        p.box_(
+            "steel_dark",
+            Vec3::new(side * (hw + 0.04), h * 0.5 + 0.05, -0.035),
+            Vec3::new(0.04, h * 0.5 + 0.05, 0.035),
+        );
+    }
+    p.box_(
+        "bin_grey",
+        Vec3::new(0.0, h + 0.17, -0.12),
+        Vec3::new(hw + 0.1, 0.17, 0.12),
+    );
+    p.box_(
+        "steel_dark",
+        Vec3::new(0.0, 0.025, -0.035),
+        Vec3::new(hw, 0.025, 0.035),
+    );
+    p.box_(
+        "steel_dark",
+        Vec3::new(0.0, 0.9, -0.045),
+        Vec3::new(0.14, 0.015, 0.015),
+    );
+    p
+}
+
+/// The side door of a leaf `size` (width, height), from its floor point on
+/// the wall's face; it faces −Z.
+fn door_side(size: Vec2) -> Mats {
+    let mut p = Mats::default();
+    let (hw, h) = (size.x * 0.5, size.y);
+    for side in [-1.0f32, 1.0] {
+        p.box_(
+            "window_frame",
+            Vec3::new(side * (hw + 0.04), (h + 0.08) * 0.5, -0.03),
+            Vec3::new(0.04, (h + 0.08) * 0.5, 0.03),
+        );
+    }
+    p.box_(
+        "window_frame",
+        Vec3::new(0.0, h + 0.04, -0.03),
+        Vec3::new(hw + 0.08, 0.04, 0.03),
+    );
+    p.box_(
+        "wall_accent",
+        Vec3::new(0.0, h * 0.5, -0.02),
+        Vec3::new(hw, h * 0.5, 0.02),
+    );
+    // A small window in the leaf (daylight), the kick plate, the handle.
+    p.box_(
+        "window_glass",
+        Vec3::new(0.0, 1.55, -0.041),
+        Vec3::new(0.16, 0.26, 0.002),
+    );
+    p.box_(
+        "window_frame",
+        Vec3::new(0.0, 1.55, -0.04),
+        Vec3::new(0.2, 0.3, 0.0015),
+    );
+    p.box_(
+        "steel_dark",
+        Vec3::new(0.0, 0.14, -0.042),
+        Vec3::new(hw - 0.05, 0.11, 0.002),
+    );
+    p.box_(
+        "steel_dark",
+        Vec3::new(hw - 0.12, 1.05, -0.05),
+        Vec3::new(0.025, 0.045, 0.01),
+    );
+    p.box_(
+        "steel_dark",
+        Vec3::new(hw - 0.17, 1.05, -0.072),
+        Vec3::new(0.07, 0.011, 0.011),
+    );
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1839,6 +2049,13 @@ mod tests {
                 ),
             );
         }
+        // The room's shell changed in v8.07 (4P W-P1: the floor, the side
+        // walls and the ceiling lengthened to the new front wall, the
+        // front wall and its doors added): those groups are checked by
+        // `the_room_is_closed` and the piece files' tests; every other
+        // group is still the old room's.
+        let changed = |g: &str| matches!(g, "floor" | "walls" | "front");
+        want.retain(|k, _| !changed(&k.1));
         let counts: Vec<usize> = want.keys().map(|k| k.0).collect();
         let mut sizes = counts.clone();
         sizes.dedup();
@@ -1846,7 +2063,9 @@ mod tests {
         for bikes in sizes {
             let mut got: BTreeMap<Key, Vec<Vec3>> = BTreeMap::new();
             for (group, mat, pos, _) in world_triangles(&room(&layout(bikes))) {
-                got.entry((bikes, group, mat)).or_default().extend(pos);
+                if !changed(&group) {
+                    got.entry((bikes, group, mat)).or_default().extend(pos);
+                }
             }
             let keys: Vec<&Key> = want.keys().filter(|k| k.0 == bikes).collect();
             assert_eq!(keys.len(), got.len(), "{bikes} bikes: groups and materials");
@@ -2116,5 +2335,93 @@ mod tests {
             assert!((1.3..1.8).contains(&h.y));
             assert!(h.z > l.bounds.0.z && h.z < l.bounds.1.z && h.x < l.bounds.1.x);
         }
+    }
+
+    /// 4P W-P1 (the user's phone screenshot: one wall entirely black): the
+    /// room is closed – rays from the stand bike and from the eyes of the
+    /// views in every direction (every 5° of yaw and pitch) hit a surface
+    /// of the room's shell (floor, walls, ceiling, the front wall and its
+    /// doors) within the room's bounds, for the smallest and the widest
+    /// room.
+    #[test]
+    fn the_room_is_closed() {
+        for bikes in [0, 6, 24] {
+            let l = layout(bikes);
+            let m = room(&l);
+            let shell: Vec<[Vec3; 3]> = world_triangles(&m)
+                .into_iter()
+                .filter(|(g, ..)| matches!(g.as_str(), "floor" | "walls" | "front"))
+                .map(|(_, _, p, _)| p)
+                .collect();
+            let (lo, hi) = l.bounds;
+            let reach = (hi - lo).length() + 1.0;
+            let starts = [
+                l.stand_bike.0 + Vec3::Y * 0.55,
+                l.overview_view().eye,
+                l.mirror_view().eye,
+                l.bench_view().eye,
+                Vec3::new(0.0, CEILING_Y - CAMERA_MARGIN, FRONT_Z - CAMERA_MARGIN),
+            ];
+            for o in starts {
+                for yaw in (0..72).map(|k| k as f32 * 5f32.to_radians()) {
+                    for pitch in (-17..=17).map(|k| k as f32 * 5f32.to_radians()) {
+                        let d = Vec3::new(
+                            yaw.sin() * pitch.cos(),
+                            pitch.sin(),
+                            yaw.cos() * pitch.cos(),
+                        );
+                        let hit = shell
+                            .iter()
+                            .filter_map(|t| crate::mesh::ray_triangle(o, d, t))
+                            .fold(f32::INFINITY, f32::min);
+                        assert!(
+                            hit < reach,
+                            "{bikes} bikes: from {o} towards {d} nothing (yaw {yaw}, pitch {pitch})"
+                        );
+                        let p = o + d * hit;
+                        let g = Vec3::splat(WALL_T + 0.25);
+                        assert!(
+                            p.cmpge(lo - g).all() && p.cmple(hi + g).all(),
+                            "{bikes}: hit outside the room at {p}"
+                        );
+                    }
+                }
+            }
+            // The doors are on the front wall, inside its width, apart.
+            let (s, ss) = l.shutter;
+            let (d, ds) = l.side_door;
+            assert!((s.z - FRONT_Z).abs() < 1e-4 && (d.z - FRONT_Z).abs() < 1e-4);
+            assert!(d.x - ds.x * 0.5 > lo.x + 0.1);
+            assert!(d.x + ds.x * 0.5 + 0.2 < s.x - ss.x * 0.5);
+            assert!(
+                s.y + ss.y * 0.5 + 0.4 < CEILING_Y,
+                "the roll's box under the ceiling"
+            );
+        }
+    }
+
+    /// The eye kept inside: shortened along the line of sight (never a
+    /// jump), at least [`CAMERA_MARGIN`] from every wall, the floor and the
+    /// ceiling; an eye inside stays where it is.
+    #[test]
+    fn the_eye_is_kept_inside_along_its_line_of_sight() {
+        let l = layout(6);
+        let (lo, hi) = l.camera_box();
+        let target = Vec3::new(0.0, 0.8, 0.6);
+        for eye in [
+            Vec3::new(0.0, 4.6, 2.0),
+            Vec3::new(0.0, 1.0, 9.0),
+            Vec3::new(-8.0, 2.0, -6.0),
+            Vec3::new(5.0, -1.0, 0.6),
+        ] {
+            let e = l.keep_eye_inside(eye, target);
+            assert!(e.cmpge(lo - 1e-4).all() && e.cmple(hi + 1e-4).all(), "{e}");
+            let a = (eye - target).normalize();
+            let b = (e - target).normalize();
+            assert!(a.dot(b) > 0.9999, "on the line of sight");
+            assert!(e.distance(target) <= eye.distance(target));
+        }
+        let inside = Vec3::new(0.5, 1.5, 2.0);
+        assert_eq!(l.keep_eye_inside(inside, target), inside);
     }
 }

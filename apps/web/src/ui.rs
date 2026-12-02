@@ -109,6 +109,37 @@ fn save_ride_photo(
             return None;
         }
     };
+    // The photo wall (spec 14 Phase 4, 4P W-P4): its thumbnail and sidecar
+    // kept in IndexedDB, and on this page's wall at once.
+    {
+        let (yaw, pitch) = t.pose.yaw_pitch();
+        let view = world.get_resource::<RideView>();
+        let meta = ocw_client::photographer::PhotoMeta {
+            n: t.n,
+            file: String::new(),
+            path: None,
+            time_unix_s: now.unix_s,
+            time: now.iso_local(),
+            ride_s: t.ride_s,
+            ride: ocw_render::stamp::stamp_of(&now),
+            world: world
+                .get_resource::<crate::world::WorldStream>()
+                .and_then(|s| s.identity.clone())
+                .unwrap_or_default(),
+            route: view.map(|v| v.route.name().to_string()).unwrap_or_default(),
+            lat: gps.map(|g| g.lat),
+            lon: gps.map(|g| g.lon),
+            height_m: t.pose.eye[1],
+            heading_deg: yaw.to_degrees().rem_euclid(360.0),
+            pitch_deg: pitch.to_degrees(),
+            score: t.score.into(),
+            camera: ocw_client::photographer::CameraMeta::of(&t.pose),
+            riders_in_frame: view.map_or(0, ocw_client::photographer::riders_in_frame_of),
+            sun_deg: view.and_then(ocw_client::photographer::sun_deg_of),
+        };
+        crate::photo_wall::keep(&meta, &rgb);
+        crate::photo_wall::add_taken(world, meta, &rgb);
+    }
     let jpg = ocw_render::media::encode_jpeg(
         rgb.as_raw(),
         rgb.width(),
@@ -334,6 +365,7 @@ impl Plugin for WebUiPlugin {
         // photos go to the photos folder or downloads (Q3, v4.73); the
         // other riders' photographers, drones and flashes are drawn and
         // heard (Q2, v4.38).
+        app.add_plugins(crate::photo_wall::WebPhotoWallPlugin);
         app.add_plugins(ocw_ui::photographer::PhotographerPlugin { scale: 1.0 })
             .insert_resource(ocw_ui::photographer::PhotographerHooks {
                 save: save_ride_photo,

@@ -81,6 +81,16 @@ pub fn router(svc: Arc<AuthService>) -> Router {
         // The rider's portrait (spec 9.2.1 P4): its state for the apps, the
         // public files, the worker's loopback hand-over.
         .route("/account/portrait", get(portrait_state).options(preflight))
+        // The photo wall's thumbnails (spec 14 Phase 4, 4P, Q41): the
+        // rider's own, with the token only.
+        .route("/account/wall", get(wall_list).options(preflight))
+        .route(
+            "/account/wall/{id}",
+            get(wall_jpeg)
+                .put(wall_put)
+                .delete(wall_delete)
+                .options(preflight),
+        )
         .route("/p/{public_id}/{file}", get(portrait_file))
         .route("/internal/portrait/next", get(portrait_next))
         .route("/internal/portrait/{job}", put(portrait_upload))
@@ -1292,6 +1302,65 @@ fn api<T: serde::Serialize>(r: Option<Result<T, ApiFail>>) -> Response {
 
 fn owned_auth(headers: &HeaderMap) -> Option<String> {
     auth_header(headers).map(str::to_owned)
+}
+
+async fn wall_list(State(svc): Svc, headers: HeaderMap) -> Response {
+    let a = owned_auth(&headers);
+    let s = svc.clone();
+    let r = blocking(move || crate::wall::Wall::new(s).list(a.as_deref())).await;
+    cors(&svc, &headers, no_store(api(r)))
+}
+
+/// `GET /account/wall/{id}`: the JPEG; `?as=json`: `{"jpeg_b64": …}` (the
+/// browser's JSON fetch).
+async fn wall_jpeg(
+    State(svc): Svc,
+    Path(id): Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let a = owned_auth(&headers);
+    let s = svc.clone();
+    let r = blocking(move || crate::wall::Wall::new(s).jpeg(a.as_deref(), &id)).await;
+    let as_json = q.get("as").is_some_and(|v| v == "json");
+    let r = match r {
+        Some(Ok(bytes)) if as_json => {
+            use base64::Engine;
+            no_store(api(Some(Ok::<_, crate::workshop::ApiFail>(
+                serde_json::json!({
+                    "jpeg_b64": base64::engine::general_purpose::STANDARD.encode(&bytes)
+                }),
+            ))))
+        }
+        Some(Ok(bytes)) => {
+            let mut r = no_store((StatusCode::OK, bytes).into_response());
+            r.headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+            r
+        }
+        Some(Err(e)) => json_error(e.into_oauth()),
+        None => api::<()>(None),
+    };
+    cors(&svc, &headers, r)
+}
+
+async fn wall_put(
+    State(svc): Svc,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let a = owned_auth(&headers);
+    let s = svc.clone();
+    let r = blocking(move || crate::wall::Wall::new(s).put(a.as_deref(), &id, &body)).await;
+    cors(&svc, &headers, no_store(api(r)))
+}
+
+async fn wall_delete(State(svc): Svc, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let a = owned_auth(&headers);
+    let s = svc.clone();
+    let r = blocking(move || crate::wall::Wall::new(s).delete(a.as_deref(), &id)).await;
+    cors(&svc, &headers, no_store(api(r)))
 }
 
 async fn workshop_state(State(svc): Svc, headers: HeaderMap) -> Response {

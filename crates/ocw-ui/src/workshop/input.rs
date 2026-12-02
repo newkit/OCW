@@ -70,6 +70,8 @@ pub enum Act {
     /// bike wall, stand, bench, mirror; scripts – the devices select the
     /// stations in view).
     Station(usize),
+    /// To the photo wall (spec 14 Phase 4, 4P W-P5: `workshop photos`).
+    PhotoWall,
     /// Straight to the bench catalogue (spec 4D; console scripts): from
     /// the bench, or from the "+" hook.
     Catalogue {

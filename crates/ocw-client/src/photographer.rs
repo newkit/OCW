@@ -1052,6 +1052,45 @@ pub struct PhotoMeta {
     pub pitch_deg: f64,
     pub score: ScoreMeta,
     pub camera: CameraMeta,
+    /// Other riders in the frame at the take (spec 14 Phase 4, 4P W-P4: a
+    /// count, never names; older sidecars read as 0).
+    #[serde(default)]
+    pub riders_in_frame: u32,
+    /// The sun's elevation at the take (°; the photo wall's golden hour),
+    /// `None` in older sidecars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_deg: Option<f64>,
+}
+
+/// The other riders in a photo's frame (4P W-P4): those within 40 m of the
+/// photographed rider along the road (the photographer frames the rider;
+/// riders that close are in the picture). `own` the rider's distance,
+/// `others` the other riders' (m).
+pub fn riders_in_frame(own: f64, others: impl IntoIterator<Item = f64>) -> u32 {
+    others
+        .into_iter()
+        .filter(|d| (d - own).abs() <= 40.0)
+        .count() as u32
+}
+
+/// [`riders_in_frame`] from the frame's riders (the local one's distance
+/// against the others').
+pub fn riders_in_frame_of(view: &ocw_render::RideView) -> u32 {
+    let Some(me) = view.riders.iter().find(|r| r.is_local) else {
+        return 0;
+    };
+    riders_in_frame(
+        me.state.distance,
+        view.riders
+            .iter()
+            .filter(|r| !r.is_local)
+            .map(|r| r.state.distance),
+    )
+}
+
+/// The sun's elevation of the frame's sky (°).
+pub fn sun_deg_of(view: &ocw_render::RideView) -> Option<f64> {
+    view.sky.as_ref().map(|s| s.sky.sun.elevation_deg)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1411,6 +1450,8 @@ mod tests {
             pitch_deg: -3.0,
             score: ViewScore::default().into(),
             camera: CameraMeta::of(&pose),
+            riders_in_frame: 0,
+            sun_deg: None,
         };
         let text = toml::to_string_pretty(&m).unwrap();
         assert!(text.contains("person, standing"));

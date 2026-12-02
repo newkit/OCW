@@ -101,6 +101,7 @@ pub mod webgl;
 mod wheel_contact;
 pub mod workout;
 pub mod workshop;
+pub mod workshop_decor;
 pub mod world;
 
 use std::collections::BTreeMap;

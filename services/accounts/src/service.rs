@@ -212,6 +212,8 @@ pub struct AuthService {
     /// The riders' portraits (spec 9.2.1 P4): the store, the render queue,
     /// the worker's token.
     portraits: crate::portraits::Portraits,
+    /// The photo walls' thumbnails (spec 14 Phase 4, 4P, Q41).
+    wall: Arc<dyn crate::wall::WallStore>,
     /// The roots whose servers credit hearts directly (Q19 (a)).
     hearts_trust: TrustStore,
     /// The e-mail accounts' passwords, links and the mail outbox (9.2
@@ -285,47 +287,52 @@ impl AuthService {
             Arc<dyn EmailStore>,
             Arc<dyn SessionStore>,
             Arc<dyn crate::portraits::PortraitStore>,
+            Arc<dyn crate::wall::WallStore>,
         );
-        let (store, workshop, riders, email, sessions, portraits): Stores = match cfg.storage.kind {
-            StorageKind::Memory => (
-                Arc::new(MemStore::memory()),
-                Arc::new(MemWorkshop::new()),
-                Arc::new(crate::riders::MemRiders::default()),
-                Arc::new(MemEmail::default()),
-                Arc::new(MemSessions::default()),
-                Arc::new(crate::portraits::MemPortraits::default()),
-            ),
-            StorageKind::File => (
-                Arc::new(
-                    MemStore::open(cfg.storage.path.clone().expect("validated"))
-                        .map_err(|e| e.to_string())?,
+        let (store, workshop, riders, email, sessions, portraits, wall): Stores =
+            match cfg.storage.kind {
+                StorageKind::Memory => (
+                    Arc::new(MemStore::memory()),
+                    Arc::new(MemWorkshop::new()),
+                    Arc::new(crate::riders::MemRiders::default()),
+                    Arc::new(MemEmail::default()),
+                    Arc::new(MemSessions::default()),
+                    Arc::new(crate::portraits::MemPortraits::default()),
+                    Arc::new(crate::wall::MemWall::default()),
                 ),
-                Arc::new(MemWorkshop::new()),
-                Arc::new(crate::riders::MemRiders::default()),
-                Arc::new(MemEmail::default()),
-                Arc::new(MemSessions::default()),
-                Arc::new(crate::portraits::MemPortraits::default()),
-            ),
-            #[cfg(feature = "postgres")]
-            StorageKind::Postgres => {
-                let pg = Arc::new(crate::pg::PgStore::connect(
-                    &cfg.storage.database_url()?,
-                    cfg.storage.max_connections.unwrap_or(8),
-                )?);
-                (
-                    pg.clone(),
-                    pg.clone(),
-                    pg.clone(),
-                    pg.clone(),
-                    pg.clone(),
-                    pg,
-                )
-            }
-            #[cfg(not(feature = "postgres"))]
-            StorageKind::Postgres => {
-                return Err("this build has no PostgreSQL storage (feature `postgres`)".into());
-            }
-        };
+                StorageKind::File => (
+                    Arc::new(
+                        MemStore::open(cfg.storage.path.clone().expect("validated"))
+                            .map_err(|e| e.to_string())?,
+                    ),
+                    Arc::new(MemWorkshop::new()),
+                    Arc::new(crate::riders::MemRiders::default()),
+                    Arc::new(MemEmail::default()),
+                    Arc::new(MemSessions::default()),
+                    Arc::new(crate::portraits::MemPortraits::default()),
+                    Arc::new(crate::wall::MemWall::default()),
+                ),
+                #[cfg(feature = "postgres")]
+                StorageKind::Postgres => {
+                    let pg = Arc::new(crate::pg::PgStore::connect(
+                        &cfg.storage.database_url()?,
+                        cfg.storage.max_connections.unwrap_or(8),
+                    )?);
+                    (
+                        pg.clone(),
+                        pg.clone(),
+                        pg.clone(),
+                        pg.clone(),
+                        pg.clone(),
+                        pg.clone(),
+                        pg,
+                    )
+                }
+                #[cfg(not(feature = "postgres"))]
+                StorageKind::Postgres => {
+                    return Err("this build has no PostgreSQL storage (feature `postgres`)".into());
+                }
+            };
         let hearts_trust = hearts_trust(&cfg.hearts)?;
         let secrets = match &cfg.storage.secrets_key {
             Some(p) => SecretBox::open(p)?,
@@ -371,8 +378,9 @@ impl AuthService {
             eph: Mutex::new(Ephemeral::default()),
             secrets,
             hooks: RwLock::new(Self::builtin_hooks(
-                &workshop, &riders, &email, &sessions, &portraits,
+                &workshop, &riders, &email, &sessions, &portraits, &wall,
             )),
+            wall,
             portraits: crate::portraits::Portraits::new(portraits, &cfg.portraits),
             clock,
             workshop,
@@ -395,6 +403,7 @@ impl AuthService {
         email: &Arc<dyn EmailStore>,
         sessions: &Arc<dyn SessionStore>,
         portraits: &Arc<dyn crate::portraits::PortraitStore>,
+        wall: &Arc<dyn crate::wall::WallStore>,
     ) -> Vec<Arc<dyn AccountHooks>> {
         vec![
             Arc::new(WorkshopHooks {
@@ -412,6 +421,9 @@ impl AuthService {
             Arc::new(crate::portraits::PortraitHooks {
                 store: portraits.clone(),
             }),
+            Arc::new(crate::wall::WallHooks {
+                store: wall.clone(),
+            }),
         ]
     }
 
@@ -422,7 +434,20 @@ impl AuthService {
             &self.email,
             &self.sessions,
             self.portraits.store(),
+            &self.wall,
         ));
+    }
+
+    /// The photo walls' thumbnails (spec 14 Phase 4, 4P, Q41).
+    pub fn wall_store(&self) -> &Arc<dyn crate::wall::WallStore> {
+        &self.wall
+    }
+
+    /// Uses another photo wall store (tests: PostgreSQL's).
+    pub fn with_wall_store(mut self, wall: Arc<dyn crate::wall::WallStore>) -> Self {
+        self.wall = wall;
+        self.reset_hooks();
+        self
     }
 
     /// Uses another web session store (tests: PostgreSQL's).

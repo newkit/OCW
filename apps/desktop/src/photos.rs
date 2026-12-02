@@ -323,6 +323,15 @@ fn save_photo(world: &mut World, t: &Taken, image: Image) -> Option<String> {
         None => (None, None),
     };
     let (yaw, pitch) = t.pose.yaw_pitch();
+    let (riders_in_frame, sun_deg) =
+        world
+            .get_resource::<ocw_render::RideView>()
+            .map_or((0, None), |v| {
+                (
+                    ocw_client::photographer::riders_in_frame_of(v),
+                    ocw_client::photographer::sun_deg_of(v),
+                )
+            });
     let sidecar_dir = rides.as_deref().map(|r| photos_dir(r, &ride));
     let beside = sidecar_dir
         .as_deref()
@@ -348,6 +357,8 @@ fn save_photo(world: &mut World, t: &Taken, image: Image) -> Option<String> {
         pitch_deg: pitch.to_degrees(),
         score: t.score.into(),
         camera: CameraMeta::of(&t.pose),
+        riders_in_frame,
+        sun_deg,
     };
     let spawned = std::thread::Builder::new()
         .name("ocw-photo".into())
@@ -373,6 +384,10 @@ fn save_photo(world: &mut World, t: &Taken, image: Image) -> Option<String> {
                 Err(e) => error!("ride photo: {e}"),
             }
         });
+    // The photo wall indexes it once it is written (4P W-P4).
+    if let Some(mut i) = world.get_resource_mut::<crate::photo_wall::PhotoIndexer>() {
+        i.later = Some(3.0);
+    }
     match spawned {
         Ok(_) => Some(went),
         Err(e) => {
@@ -462,6 +477,8 @@ pub(crate) mod tests {
             }
             .into(),
             camera: CameraMeta::of(&pose),
+            riders_in_frame: 0,
+            sun_deg: None,
         }
     }
 

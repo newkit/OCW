@@ -46,6 +46,9 @@ wgpu = { version = "=30.0.1", default-features = false }
 clap.workspace = true
 winit.workspace = true
 serde.workspace = true
+# The photo wall's thumbnails (spec 14 Phase 4, 4P W-P4): JPEG decoding and
+# scaling (already in the tree through ocw-render).
+image.workspace = true
 toml.workspace = true
 # ocw.toml keeps its comments and order when the app saves a section (spec
 # 3.2.4; MIT OR Apache-2.0, the version toml uses).

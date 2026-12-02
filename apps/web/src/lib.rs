@@ -85,6 +85,7 @@ mod memory_report;
 pub mod netcheck;
 pub mod netconn;
 pub mod page_config;
+pub mod photo_wall;
 pub mod plugin;
 // Touches and the cursor at a capped pixel ratio (10G *Pixel ratio*).
 pub mod pointer_scale;
