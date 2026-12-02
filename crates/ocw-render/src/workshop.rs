@@ -185,6 +185,12 @@ pub struct WorkshopView {
     /// arrow on the left side that says < workshop"): `Some(focused)`
     /// while shown.
     pub to_workshop: Option<bool>,
+    /// "Dressing room ›" at the right edge of the stand and the room's
+    /// views (spec 4C *To the dressing room*; the user's iPhone,
+    /// 2026-12-02: "similar to the workshop switch arrow, make one for the
+    /// dressing room to go there from the bike stand"): `Some(focused)`
+    /// while shown.
+    pub to_dressing: Option<bool>,
     /// The rider's look's frame colour (bikes without paint).
     pub frame: Rgb,
     /// The rider in the changing corner (W4).
@@ -250,6 +256,7 @@ impl Default for WorkshopView {
             touch: false,
             own_back: true,
             to_workshop: None,
+            to_dressing: None,
             frame: ocw_core::RiderLook::default().frame,
             rider: None,
             mirror: true,
@@ -282,6 +289,8 @@ pub enum WorkshopPointerEvent {
     SlotNext,
     /// The dressing room's "‹ Workshop" (the room's overview).
     ToWorkshop,
+    /// The stand's and the room's "Dressing room ›" (the dressing room).
+    ToDressing,
 }
 
 #[derive(Resource, Debug, Default)]
@@ -575,6 +584,14 @@ struct RideWindow;
 struct Cards;
 #[derive(Component)]
 struct Markers;
+/// The focused marker's label: one node kept for the scene and moved, not
+/// rebuilt every frame (spec 4C *No flicker*: on an iPhone the label
+/// rebuilt with the markers each frame showed as an empty dark box that
+/// came and went, its text not laid out yet).
+#[derive(Component)]
+struct FocusLabel;
+#[derive(Component)]
+struct FocusLabelText;
 #[derive(Component)]
 struct Panel;
 #[derive(Component)]
@@ -585,8 +602,39 @@ struct BackButton;
 #[derive(Component)]
 struct ToWorkshopButton;
 
+/// The stand's and the room's "Dressing room ›" at the right edge.
+#[derive(Component)]
+struct ToDressingButton;
+
+/// The mirror's image at most this tall on WebGL 2 (px; a phone: spec 4C
+/// *The phone's memory budget*) and elsewhere: half the window's height
+/// up to this.
+pub const MIRROR_MAX_GL: u32 = 480;
+pub const MIRROR_MAX: u32 = 1080;
+
+/// The mirror image's height for a window `window_h` px tall.
+pub fn mirror_height(window_h: u32, on_gl: bool) -> u32 {
+    let cap = if on_gl { MIRROR_MAX_GL } else { MIRROR_MAX };
+    (window_h / 2).clamp(64, cap)
+}
+
+/// The MSAA of the scene's camera and of the mirror's: the preset's (a
+/// phone's Low: none), the mirror without on WebGL 2 (a reflection at
+/// half size; its samples cost as much again).
+pub fn scene_msaa(
+    preset: Option<bevy::render::view::Msaa>,
+    on_gl: bool,
+) -> (bevy::render::view::Msaa, bevy::render::view::Msaa) {
+    use bevy::render::view::Msaa;
+    let scene = preset.unwrap_or_default();
+    (scene, if on_gl { Msaa::Off } else { scene })
+}
+
 /// The dressing room's way to the room's overview: its label.
 pub const TO_WORKSHOP: &str = "‹ Workshop";
+/// The stand's and the room's way to the dressing room: its label (the
+/// app has no German texts yet; *Umkleide ›* comes with the translations).
+pub const TO_DRESSING: &str = "Dressing room ›";
 
 fn mesh_of(p: &Primitive) -> Mesh {
     let mut m = Mesh::new(
@@ -651,9 +699,14 @@ fn open_close(
     mut world_cams: Query<(Entity, &mut Camera, &mut RenderTarget), With<FollowCamera>>,
     mut hud: Option<ResMut<crate::hud::ShowHud>>,
     gl: Option<Res<crate::webgl::OnWebGl>>,
+    quality: Option<Res<crate::quality::RenderQuality>>,
 ) {
     // The offscreen targets in the canvas's format on WebGL 2.
-    let target = crate::webgl::target_format(gl.is_some_and(|g| g.0));
+    let on_gl = gl.is_some_and(|g| g.0);
+    let target = crate::webgl::target_format(on_gl);
+    // The scene's cameras take the preset's MSAA (a phone's Low: none –
+    // before v8.12 always 4×, colour and depth at four samples each).
+    let msaa = scene_msaa(quality.as_deref().map(|q| q.0.msaa()), on_gl);
     // A bike bought or sold while open: the room again with its hooks (as
     // if closed and opened at once; spec 4D).
     let rebuild = view.open && scene.open && scene.built_for != view.bikes.len();
@@ -723,6 +776,7 @@ fn open_close(
             bevy::camera::Exposure { ev100: 7.5 },
             bevy::ui::IsDefaultUiCamera,
             RenderLayers::from_layers(&[LAYER, MIRROR_LAYER]),
+            msaa.0,
         ))
         .id();
     scene.camera = Some(camera);
@@ -730,7 +784,7 @@ fn open_close(
     if view.mirror {
         // The mirror (spec 4C): a second camera at half resolution.
         let (glass, half) = layout_m.mirror_glass();
-        let mh = (h / 2).max(64);
+        let mh = mirror_height(h, on_gl);
         let mw = ((mh as f32) * half.x / half.y).round().max(32.0) as u32;
         let mimage = images.add(Image::new_target_texture(mw, mh, target, None));
         let mcam = commands
@@ -751,6 +805,7 @@ fn open_close(
                 },
                 bevy::camera::Exposure { ev100: 7.5 },
                 layer(),
+                msaa.1,
             ))
             .id();
         scene.mirror_cam = Some(mcam);
@@ -889,6 +944,27 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                     ..default()
                 },
                 Markers,
+            ));
+            // The focused marker's label (moved every frame, never rebuilt).
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    padding: UiRect::axes(px(10.0), px(5.0)),
+                    border_radius: BorderRadius::all(px(6.0)),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.85)),
+                FocusLabel,
+                TapTarget("label".to_string()),
+                Pickable::IGNORE,
+                children![(
+                    Text::new(""),
+                    crate::font::heading(FontSize::VMin(2.6)),
+                    TextColor(Color::WHITE),
+                    FocusLabelText,
+                    Pickable::IGNORE,
+                )],
             ));
             // The status strip: the hearts, top right (no ride status line
             // in the workshop, v7.96).
@@ -1075,6 +1151,43 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                 |click: On<PointerClick>, mut pointer: ResMut<WorkshopPointer>| {
                     if click.button == PointerButton::Primary {
                         pointer.0.push(WorkshopPointerEvent::ToWorkshop);
+                    }
+                },
+            );
+            // The stand and the room: "Dressing room ›" at the right edge,
+            // vertically centred – the mirror image of "‹ Workshop" (the
+            // user's iPhone, 2026-12-02: "similar to the workshop switch
+            // arrow, make one for the dressing room to go there from the
+            // bike stand"). 64 UI px tall: 48 pt with a phone's `UiScale`.
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: percent(50),
+                    margin: UiRect::top(px(-32)),
+                    right: px(0),
+                    min_height: px(64),
+                    padding: UiRect::new(px(20), px(14), px(6), px(6)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::new(px(3), px(0), px(3), px(3)),
+                    border_radius: BorderRadius::left(px(16)),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.85)),
+                BorderColor::all(Color::srgba(0.35, 0.85, 1.0, 0.9)),
+                children![(
+                    Text::new(TO_DRESSING),
+                    crate::font::heading(FontSize::Px(26.0)),
+                    TextColor(Color::WHITE)
+                )],
+                ToDressingButton,
+                TapTarget("dressing".to_string()),
+            ))
+            .observe(
+                |click: On<PointerClick>, mut pointer: ResMut<WorkshopPointer>| {
+                    if click.button == PointerButton::Primary {
+                        pointer.0.push(WorkshopPointerEvent::ToDressing);
                     }
                 },
             );
@@ -1341,6 +1454,7 @@ fn draw_ui(
         Query<&mut Text, With<HeartsText>>,
         Query<&mut Text, With<HintText>>,
         Query<&mut Text, With<CaptionSpan>>,
+        Query<&mut Text, With<FocusLabelText>>,
     )>,
     mut nodes: ParamSet<(
         Query<(Entity, &mut Node), With<Panel>>,
@@ -1349,6 +1463,8 @@ fn draw_ui(
         Query<&mut Node, With<BackButton>>,
         Query<&mut Node, With<CaptionText>>,
         Query<(&mut Node, &mut BorderColor), With<ToWorkshopButton>>,
+        Query<(&mut Node, &mut BorderColor), (With<ToDressingButton>, Without<ToWorkshopButton>)>,
+        Query<&mut Node, With<FocusLabel>>,
     )>,
     cards: Query<Entity, With<Cards>>,
     markers: Query<Entity, With<Markers>>,
@@ -1410,22 +1526,31 @@ fn draw_ui(
             Display::None
         };
     }
-    if let Ok((mut n, mut b)) = nodes.p5().single_mut() {
-        let display = if view.to_workshop.is_some() {
-            Display::Flex
-        } else {
-            Display::None
+    for (shown, which) in [(view.to_workshop, 5), (view.to_dressing, 6)] {
+        let set = |(mut n, mut b): (Mut<Node>, Mut<BorderColor>)| {
+            let display = if shown.is_some() {
+                Display::Flex
+            } else {
+                Display::None
+            };
+            if n.display != display {
+                n.display = display;
+            }
+            let colour = BorderColor::all(if shown == Some(true) {
+                FOCUS
+            } else {
+                Color::srgba(0.35, 0.85, 1.0, 0.9)
+            });
+            if *b != colour {
+                *b = colour;
+            }
         };
-        if n.display != display {
-            n.display = display;
-        }
-        let colour = BorderColor::all(if view.to_workshop == Some(true) {
-            FOCUS
-        } else {
-            Color::srgba(0.35, 0.85, 1.0, 0.9)
-        });
-        if *b != colour {
-            *b = colour;
+        if which == 5 {
+            if let Ok(q) = nodes.p5().single_mut() {
+                set(q);
+            }
+        } else if let Ok(q) = nodes.p6().single_mut() {
+            set(q);
         }
     }
     // Cards and markers follow the camera: rebuilt every frame (a few
@@ -1581,6 +1706,8 @@ fn draw_ui(
         .station_focus
         .as_ref()
         .and_then(|(p, n)| on_window(*p).map(|a| (n.clone(), a)));
+    // The focused marker's label: where and what (None: hidden).
+    let mut label: Option<(Val, Val, f32, f32, String)> = None;
     if let Ok(markers) = markers.single() {
         commands.entity(markers).despawn_children();
         for (i, h) in view.hotspots.iter().enumerate() {
@@ -1608,36 +1735,51 @@ fn draw_ui(
                     BorderColor::all(Color::WHITE),
                 ));
                 if h.focused {
-                    m.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            // Left of the marker on the right of the window.
-                            left: if at.x > width * 0.6 {
-                                Val::Auto
-                            } else {
-                                px(at.x + 20.0)
-                            },
-                            right: if at.x > width * 0.6 {
-                                px(width - at.x + 20.0)
-                            } else {
-                                Val::Auto
-                            },
-                            max_width: px(0.45 * width),
-                            top: px(at.y - 16.0),
-                            padding: UiRect::axes(px(10.0), px(5.0)),
-                            border_radius: BorderRadius::all(px(6.0)),
-                            ..default()
+                    // Left of the marker on the right of the window.
+                    let right_side = at.x > width * 0.6;
+                    label = Some((
+                        if right_side {
+                            Val::Auto
+                        } else {
+                            px(at.x + 20.0)
                         },
-                        BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.85)),
-                        children![(
-                            Text::new(h.label.clone()),
-                            crate::font::heading(FontSize::VMin(2.6)),
-                            TextColor(Color::WHITE)
-                        )],
+                        if right_side {
+                            px(width - at.x + 20.0)
+                        } else {
+                            Val::Auto
+                        },
+                        0.45 * width,
+                        at.y - 16.0,
+                        h.label.clone(),
                     ));
                 }
             });
         }
+    }
+    if let Ok(mut n) = nodes.p7().single_mut() {
+        let display = if label.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if n.display != display {
+            n.display = display;
+        }
+        if let Some((left, right, max_w, top, _)) = &label {
+            let (left, right, max_w, top) = (*left, *right, px(*max_w), px(*top));
+            if n.left != left || n.right != right || n.max_width != max_w || n.top != top {
+                n.left = left;
+                n.right = right;
+                n.max_width = max_w;
+                n.top = top;
+            }
+        }
+    }
+    if let Some((_, _, _, _, text)) = &label
+        && let Ok(mut t) = texts.p4().single_mut()
+        && t.0 != *text
+    {
+        t.0 = text.clone();
     }
     // The room's focus (keys, pad, mouse) and the station's name on
     // arrival.
@@ -3265,6 +3407,32 @@ fn spawn_dialog(commands: &mut Commands, root: Entity, d: &DialogView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The phone's memory budget (spec 4C; the user's iPhone, 2026-12-02:
+    /// "the dressing room still crashes on ios"): on WebGL 2 the mirror's
+    /// image at most 480 px tall and without MSAA, the scene's camera with
+    /// the preset's MSAA (Low: none); the desktop as before up to 1080 px.
+    #[test]
+    fn a_phone_draws_the_mirror_small_and_without_msaa() {
+        use bevy::render::view::Msaa;
+        // An iPhone's canvas at 1.5 × (1266 px) and at 3 × (2532 px).
+        assert_eq!(mirror_height(1266, true), 480);
+        assert_eq!(mirror_height(2532, true), 480);
+        assert_eq!(mirror_height(720, false), 360);
+        assert_eq!(mirror_height(2880, false), 1080);
+        assert_eq!(mirror_height(40, true), 64);
+        assert_eq!(
+            scene_msaa(Some(Msaa::Off), true),
+            (Msaa::Off, Msaa::Off),
+            "Low"
+        );
+        assert_eq!(scene_msaa(Some(Msaa::Sample4), true).1, Msaa::Off);
+        assert_eq!(
+            scene_msaa(Some(Msaa::Sample4), false),
+            (Msaa::Sample4, Msaa::Sample4)
+        );
+        assert_eq!(scene_msaa(None, false).0, Msaa::default());
+    }
 
     /// Regression (the user's iPhone, 2026-12-02: "when the torso is
     /// rotated, the blue dots stay in their place, but they have to rotate

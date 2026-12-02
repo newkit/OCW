@@ -736,6 +736,8 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
         "status": v.status,
         "hearts": v.hearts,
         "hint": v.hint,
+        "to_workshop": v.to_workshop,
+        "to_dressing": v.to_dressing,
         "touch": v.touch,
     })
     .to_string()

@@ -650,11 +650,16 @@ def main():
         cdp.eval("document.getElementById('ocw-canvas').focus()")
         key("ArrowRight")
         collect(0.5)
-        f0 = ws().get("focus") or {}
+        # "Dressing room ›" at the right edge is the room's rightmost item
+        # (v8.12): its focus counts as the focus too.
+        def focus_now():
+            d_ = ws()
+            return d_.get("focus") or ({"name": "Dressing room", "at": "right edge"} if d_.get("to_dressing") else {})
+        f0 = focus_now()
         f1 = f0
         for k in ("ArrowLeft", "ArrowDown", "ArrowUp", "ArrowRight"):
             key(k)
-            f1 = ws().get("focus") or {}
+            f1 = focus_now()
             if f1.get("at") != f0.get("at"):
                 break
         check("keyboard: the focus shows and the arrows move it", bool(f0.get("name")) and bool(f1.get("name"))

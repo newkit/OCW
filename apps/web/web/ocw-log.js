@@ -372,6 +372,73 @@
     }
   }
 
+  // The crash panel's breadcrumb (spec 4C *The crash panel*; the user's
+  // iPhone, 2026-12-02: "the dressing room still crashes on ios"): the
+  // app names the step it is in before each risky one ("dressing room:
+  // picker Torso open, thumbnails 2 rendering") through ocwLog.step(text);
+  // the step, the memory (wasm, the renderer's GPU allocations, the
+  // biggest textures) and the last STEP_LINES lines are written at once
+  // (synchronously) to sessionStorage and localStorage, and again every
+  // 2 s while a step lasts. pagehide marks the record closed. When iOS
+  // kills the page ("A problem repeatedly occurred" and a reload), the
+  // next load finds a record that was not closed and shows "The last visit
+  // ended unexpectedly at: …" with Copy details.
+  var KEY_STEP = "ocw.crash.step";
+  var STEP_LINES = 50;
+  // Another tab's record in localStorage is that tab's while it lives: it
+  // writes every 2 s, so a record younger than this is left alone.
+  var OTHER_TAB_MS = 10000;
+  var local = (function () { try { return window.localStorage; } catch (e) { return null; } })();
+  var lget = function (k) { try { return local ? local.getItem(k) : null; } catch (e) { return null; } };
+  var lset = function (k, v) { try { if (local) local.setItem(k, v); } catch (e) { /* full */ } };
+  var ldel = function (k) { try { if (local) local.removeItem(k); } catch (e) { /* none */ } };
+  // closedMark: set by pagehide and kept (a visibilitychange after it must
+  // not reopen the record); cleared when the page comes back from the
+  // back/forward cache.
+  var stepNow = "", stepAt = 0, killTest = false, closedMark = "";
+  function topTextures(n) {
+    try { if (window.ocw && window.ocw.gpuTextures) return JSON.parse(window.ocw.gpuTextures()).slice(0, n); } catch (e) { /* not started */ }
+    return [];
+  }
+  function memoryNow() {
+    return {wasm: wasmBytes(), gpu: gpuBytes(), canvas: canvasBytes(), js: jsHeap(), textures: topTextures(5)};
+  }
+  function writeStep(closed) {
+    // After simulateKill nothing more is written (as when iOS kills it).
+    if (killTest) return;
+    if (closed) closedMark = closed;
+    var rec = JSON.stringify({v: 1, started: started, wall: Date.now(), step: stepNow, t: Math.round(now()),
+      at: Math.round(stepAt), closed: closedMark, hidden: document.visibilityState === "hidden",
+      mem: memoryNow(), frames: window.ocwFrames || 0, page: location.pathname, last: lines.slice(-STEP_LINES)});
+    sset(KEY_STEP, rec);
+    lset(KEY_STEP, rec);
+  }
+  function step(text) {
+    text = text ? scrub(String(text)).replace(/\s+/g, " ").slice(0, 300) : "";
+    if (text === stepNow) return;
+    stepNow = text;
+    stepAt = now();
+    if (text) add("page", "step: " + text);
+    writeStep("");
+  }
+  setInterval(function () { if (stepNow) writeStep(""); }, 2000);
+  addEventListener("pagehide", function () { if (!killTest) writeStep("pagehide at " + stamp(now()).trim() + " s"); });
+  addEventListener("pageshow", function (e) { if (e.persisted) { closedMark = ""; if (stepNow) writeStep(""); } });
+  document.addEventListener("visibilitychange", function () { if (stepNow) writeStep(""); });
+  // The load before, if it died in a step (read once, then removed).
+  var crashedBefore = null;
+  (function () {
+    var raw = sget(KEY_STEP), fromLocal = false;
+    if (!raw) { raw = lget(KEY_STEP); fromLocal = true; }
+    if (!raw) return;
+    var r = null;
+    try { r = JSON.parse(raw); } catch (e) { r = null; }
+    if (fromLocal && r && Date.now() - (r.wall || 0) < OTHER_TAB_MS && !r.closed) return;
+    sdel(KEY_STEP);
+    ldel(KEY_STEP);
+    if (r && r.started !== started && !r.closed && r.step) crashedBefore = r;
+  })();
+
   // The environment header (built when it is shown or copied; the GPU
   // facts are asked once).
   var gpuFacts = null;
@@ -384,9 +451,19 @@
       var r = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
       var v = dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
       var size = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+      // The limits and extensions an iPhone differs in (spec 4C *The crash
+      // panel*): render buffers, MSAA samples, float render targets.
+      var has = function (x) { return gl.getExtension(x) ? "yes" : "no"; };
+      var limits = ", max renderbuffer " + gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)
+        + ", max samples " + gl.getParameter(gl.MAX_SAMPLES)
+        + ", colour attachments " + gl.getParameter(gl.MAX_COLOR_ATTACHMENTS)
+        + ", vertex uniforms " + gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS)
+        + ", EXT_color_buffer_float " + has("EXT_color_buffer_float")
+        + ", EXT_color_buffer_half_float " + has("EXT_color_buffer_half_float")
+        + ", OES_texture_float_linear " + has("OES_texture_float_linear");
       var lose = gl.getExtension("WEBGL_lose_context");
       if (lose) lose.loseContext();
-      return "yes – " + v + " / " + r + ", max texture " + size;
+      return "yes – " + v + " / " + r + ", max texture " + size + limits;
     } catch (e) { return "no (" + e + ")"; }
   }
   function webgpuFacts() {
@@ -700,6 +777,142 @@
     document.body.appendChild(offerBtn);
   }
 
+  // The crash panel (spec 4C *The crash panel*): a short text the rider
+  // can screenshot or copy – where the app was (the breadcrumb's step),
+  // the memory then, the biggest textures – shown at once on a Rust panic,
+  // an uncaught error or rejection, a lost WebGL context, and on the next
+  // load after the page died in a step. No personal data: the scrubbed
+  // lines, no tokens, no names.
+  var crashBox = null, crashNow = null;
+  var CRASH_CSS = "#ocw-crash{position:fixed;z-index:61;left:calc(10px + var(--safe-left,0px));right:calc(10px + var(--safe-right,0px));"
+    + "top:calc(10px + var(--safe-top,0px));max-height:calc(100% - 20px - var(--safe-top,0px) - var(--safe-bottom,0px));overflow:auto;"
+    + "box-sizing:border-box;padding:12px 14px;background:rgba(40,14,14,.95);color:#fbeaea;border:2px solid #ff8a7a;border-radius:10px;"
+    + "font:14px/1.4 system-ui,sans-serif;-webkit-user-select:text;user-select:text;touch-action:auto;max-width:640px;margin:0 auto}"
+    + "#ocw-crash b{display:block;font-size:16px;margin-bottom:6px}"
+    + "#ocw-crash pre{margin:8px 0;white-space:pre-wrap;word-break:break-word;font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;color:#ffe1dc}"
+    + "#ocw-crash .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}"
+    + "#ocw-crash button{font:600 15px system-ui,sans-serif;min-height:44px;padding:0 14px;border-radius:8px;border:0;background:#ff8a7a;color:#2a0d0a;cursor:pointer}"
+    + "#ocw-crash button.plain{background:rgba(255,255,255,.12);color:#fbeaea;border:1px solid rgba(255,255,255,.35)}"
+    + "#ocw-crash .note{min-height:0;color:#c9f0c0;font-size:13px}";
+  function crashMemory(mem) {
+    if (!mem) return "";
+    var parts = [];
+    if (mem.wasm) parts.push("wasm " + mb(mem.wasm));
+    if (mem.gpu) parts.push("GPU " + mb(mem.gpu) + (mem.canvas ? " + canvas " + mb(mem.canvas) : ""));
+    if (mem.js) parts.push("JS heap " + mb(mem.js));
+    return parts.join(", ");
+  }
+  // The short text: what happened, where, the memory, the biggest textures.
+  function crashSummary(c) {
+    var out = [c.title, (c.at ? "At: " + c.at : "At: (no step recorded)")];
+    if (c.when) out.push(c.when);
+    if (c.mem) out.push("Memory then: " + (crashMemory(c.mem) || "-"));
+    if (c.mem && c.mem.textures && c.mem.textures.length) out.push("Biggest textures: " + c.mem.textures.join("; "));
+    if (c.why) out.push("Why: " + c.why);
+    out.push("Page: " + location.pathname + " " + query() + ", started " + started);
+    return out.join("\n");
+  }
+  function crashDetails(c) {
+    return header().then(function (h) {
+      return [crashSummary(c), "", h, "", "--- the last " + (c.last || []).length + " lines before ---",
+        (c.last || []).join("\n"), ""].join("\n");
+    });
+  }
+  function crashShow(c) {
+    if (!document.body) { document.addEventListener("DOMContentLoaded", function () { crashShow(c); }); return; }
+    crashNow = c;
+    var s = document.getElementById("ocw-crash-css");
+    if (!s) {
+      s = el("style");
+      s.id = "ocw-crash-css";
+      s.textContent = CRASH_CSS;
+      (document.head || document.documentElement).appendChild(s);
+    }
+    if (!crashBox) {
+      crashBox = el("section");
+      crashBox.id = "ocw-crash";
+      crashBox.setAttribute("role", "alert");
+      ["pointerdown", "touchstart", "touchmove", "wheel", "keydown"].forEach(function (t) {
+        crashBox.addEventListener(t, function (e) { e.stopPropagation(); }, {passive: true});
+      });
+      document.body.appendChild(crashBox);
+    }
+    crashBox.textContent = "";
+    crashBox.hidden = false;
+    crashBox.appendChild(el("b", "", c.title));
+    var pre = el("pre", "", crashSummary(c).split("\n").slice(1).join("\n"));
+    crashBox.appendChild(pre);
+    var note = el("div", "note");
+    var row = el("div", "row");
+    var mk = function (label, cls, f) {
+      var b = el("button", cls, label);
+      b.type = "button";
+      b.setAttribute("data-crash", label.toLowerCase().replace(/\s+/g, "-"));
+      b.onclick = f;
+      row.appendChild(b);
+    };
+    mk("Copy details", "", function () {
+      crashDetails(c).then(function (text) {
+        var done = function () { note.textContent = "Copied – paste it into a message."; };
+        var fallback = function () {
+          var ta = el("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.cssText = "width:100%;height:9em;margin-top:8px";
+          crashBox.appendChild(ta);
+          ta.focus();
+          ta.select();
+          var ok = false;
+          try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+          note.textContent = ok ? "Copied – paste it into a message." : "The text is selected below: press and hold it, then Copy.";
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+        else fallback();
+      });
+    });
+    mk("Show log", "plain", function () { show(); });
+    mk("Close", "plain", function () { crashBox.hidden = true; });
+    crashBox.appendChild(row);
+    crashBox.appendChild(note);
+  }
+  // A crash in this load: shown at once (the first one; later ones go to
+  // the log only).
+  function crashed(title, why) {
+    if (crashNow && crashNow.live) return;
+    var c = {live: true, title: title, why: String(why || "").slice(0, 600), at: stepNow,
+      when: "+" + (now() / 1000).toFixed(1) + " s after the page started" + (stepNow ? ", " + ((now() - stepAt) / 1000).toFixed(1) + " s into this step" : ""),
+      mem: memoryNow(), last: lines.slice(-STEP_LINES)};
+    add("page", "crash panel: " + title + (stepNow ? " (at: " + stepNow + ")" : ""));
+    writeStep("");
+    crashShow(c);
+  }
+  var PANICKED = /panicked at|RuntimeError: unreachable|unreachable executed/;
+  listeners.push(function (line) {
+    var m = /^\+\s*[\d.]+ (\S) (.*)$/.exec(line);
+    if (!m || m[2].indexOf("crash panel: ") === 0) return;
+    if ((m[1] === "E" || m[1] === "!") && PANICKED.test(m[2])) crashed("The app stopped (a crash in the app)", m[2]);
+    else if (m[1] === "!" && /^uncaught /.test(m[2]) && !/^uncaught Script error\.?/.test(m[2])) crashed("The app stopped (an error in the page)", m[2]);
+    // A rejected promise is often harmless (an aborted download, a sound
+    // the browser did not let play): the panel only for the wasm's own
+    // failures (a RuntimeError, out of memory); the rest stays in the log.
+    else if (m[1] === "!" && /^unhandled promise rejection.*(RuntimeError|out of memory|Out of memory|memory access out of bounds)/.test(m[2])) {
+      crashed("The app stopped (an error in the page)", m[2]);
+    }
+  });
+  addEventListener("webglcontextlost", function (e) {
+    add("uncaught", "WebGL context lost" + (e && e.statusMessage ? ": " + e.statusMessage : "") + " – the browser took the graphics (memory?)");
+    crashed("The graphics were lost (the browser took the WebGL context – often memory)", "webglcontextlost");
+  }, true);
+  addEventListener("webglcontextrestored", function () { add("page", "WebGL context restored"); }, true);
+  if (crashedBefore) {
+    var r = crashedBefore;
+    add("page", "the last visit ended unexpectedly at: " + r.step + " (+" + (r.t / 1000).toFixed(1) + " s, " + crashMemory(r.mem) + ")");
+    crashShow({title: "The last visit ended unexpectedly", at: r.step,
+      when: "+" + (r.t / 1000).toFixed(1) + " s after that page started, " + ((r.t - r.at) / 1000).toFixed(1) + " s into this step, frames " + r.frames
+        + (r.hidden ? " (the page was in the background – iOS may have closed it to free memory)" : ""),
+      mem: r.mem, why: "the page ended without closing (iOS reloads a page it killed, often for memory)", last: r.last || []});
+  }
+
   // Five quick taps on the version stamp (the app draws it 11 px high in
   // the bottom right corner) or on the start page's build line.
   var taps = [];
@@ -759,6 +972,14 @@
     clear: clear,
     scrub: scrub,
     add: function (text) { add("log", text); },
+    // The crash panel (spec 4C): the app's step ("" when nothing risky
+    // runs), the crash shown now (or null), and for the tests a load that
+    // ends without marking its record closed (as iOS kills a page).
+    step: step,
+    stepNow: function () { return stepNow; },
+    crash: function () { return crashNow ? JSON.stringify({title: crashNow.title, at: crashNow.at || "", summary: crashSummary(crashNow), shown: !!(crashBox && !crashBox.hidden)}) : null; },
+    crashDetails: function () { return crashNow ? crashDetails(crashNow) : Promise.resolve(""); },
+    simulateKill: function () { writeStep(""); killTest = true; },
     state: function () {
       return JSON.stringify({lines: lines.length, dropped: dropped, shown: shown, built: !!panel, offered: offered,
         previous: previous ? previous.lines.length : 0, previous_ended: previous ? previous.ended : null,

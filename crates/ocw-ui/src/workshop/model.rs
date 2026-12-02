@@ -285,6 +285,10 @@ pub struct Workshop {
     /// pad (the arrows reach it from the body's markers; Enter / Ⓐ flies
     /// to the room; spec 4C *Back to the workshop*).
     pub to_workshop_focus: bool,
+    /// The stand's and the room's "Dressing room ›" has the focus of the
+    /// keys and the pad (the rightmost item of the arrows' ring; Enter /
+    /// Ⓐ flies to the dressing room; spec 4C *To the dressing room*).
+    pub to_dressing_focus: bool,
 }
 
 /// Where the dressing room's "‹ Workshop" is on the window (logical px):
@@ -292,6 +296,34 @@ pub struct Workshop {
 /// steps; drawn by `ocw_render::workshop`).
 pub fn to_workshop_point(size: Vec2) -> Vec2 {
     Vec2::new(60.0_f32.min(size.x * 0.15), size.y * 0.5)
+}
+
+/// Where the stand's and the room's "Dressing room ›" is on the window
+/// (logical px): at the right edge, vertically centred (the mirror image
+/// of [`to_workshop_point`]).
+pub fn to_dressing_point(size: Vec2) -> Vec2 {
+    Vec2::new(size.x - 60.0_f32.min(size.x * 0.15), size.y * 0.5)
+}
+
+/// Whether `at` (logical px) is on "Dressing room ›": the right edge's
+/// last 150 px, within 32 px of the middle's height (the button is 64 UI
+/// px tall – 48 on a phone – and about 150 – 200 px wide).
+pub fn to_dressing_hit(size: Vec2, at: Vec2) -> bool {
+    at.x >= size.x - 150.0_f32.min(size.x * 0.4) && (at.y - size.y * 0.5).abs() <= 32.0
+}
+
+/// The arrows' next item with a button at the window's `edge`: the
+/// nearest one that way, else – nothing further that way – the button
+/// (the edge's item of the ring, reached from any item).
+fn edge_next(
+    points: &[Option<Vec2>],
+    from: usize,
+    dir: Dir,
+    button: Option<usize>,
+    edge: Dir,
+) -> Option<usize> {
+    nav::next_in_direction(points, from, dir)
+        .or_else(|| button.filter(|b| dir == edge && *b != from))
 }
 
 /// A selectable thing of the room's views.
@@ -416,6 +448,7 @@ impl Workshop {
             room_sel: None,
             landing: false,
             to_workshop_focus: false,
+            to_dressing_focus: false,
         }
     }
 
@@ -631,6 +664,7 @@ impl Workshop {
     fn go_for(&mut self, view: View, layout: &Layout, dur: f32) {
         let now = self.pose(layout);
         self.to_workshop_focus = false;
+        self.to_dressing_focus = false;
         self.room_zoom = 1.0;
         self.room_turn = Vec2::ZERO;
         self.room_sel = None;
@@ -741,19 +775,65 @@ impl Workshop {
             .map(|(it, _)| it)
     }
 
+    /// Whether "Dressing room ›" shows (spec 4C *To the dressing room*):
+    /// at the stand and in the room's views, not during the fly-in, not
+    /// over an open picker or dialog (the stand's list lies at the right).
+    pub fn shows_to_dressing(&self) -> bool {
+        matches!(
+            self.view(),
+            View::Stand | View::Part(_) | View::Overview | View::Wall(_) | View::Bench
+        ) && !self.cam.flying_in()
+            && self.picker.is_none()
+    }
+
+    /// Straight into the dressing room (the stand's and the room's
+    /// "Dressing room ›"; the flight of a station).
+    pub fn to_dressing(&mut self, layout: &Layout) {
+        self.picker = None;
+        self.caption = None;
+        self.plus = false;
+        self.zone = Zone::Mirror;
+        let v = self.dress_view();
+        self.go_for(v, layout, camera::FLY_S);
+    }
+
     /// Moves the room's focus to the nearest item in `dir` (on the window,
-    /// as the camera is turned now).
+    /// as the camera is turned now); "Dressing room ›" at the right edge is
+    /// one of them.
     fn room_step(&mut self, ctx: &Ctx, dir: Dir) {
         let items = self.room_items(ctx);
-        let Some(cur) = self.room_sel.or_else(|| self.nearest_middle(ctx)) else {
+        let mut points: Vec<Option<Vec2>> = items.iter().map(|(_, p)| *p).collect();
+        let button = self.shows_to_dressing().then(|| {
+            points.push(Some(to_dressing_point(ctx.size)));
+            points.len() - 1
+        });
+        let cur = self.room_sel.or_else(|| self.nearest_middle(ctx));
+        let from = match (self.to_dressing_focus, button) {
+            (true, Some(b)) => b,
+            _ => {
+                let Some(cur) = cur else {
+                    return;
+                };
+                let Some(from) = items.iter().position(|(it, _)| *it == cur) else {
+                    self.room_sel = self.nearest_middle(ctx);
+                    return;
+                };
+                from
+            }
+        };
+        let next = edge_next(&points, from, dir, button, Dir::Right);
+        if next.is_some() && next == button {
+            self.to_dressing_focus = true;
+            return;
+        }
+        if self.to_dressing_focus && next.is_none() {
+            return;
+        }
+        self.to_dressing_focus = false;
+        let Some(cur) = cur else {
             return;
         };
-        let Some(from) = items.iter().position(|(it, _)| *it == cur) else {
-            self.room_sel = self.nearest_middle(ctx);
-            return;
-        };
-        let points: Vec<Option<Vec2>> = items.iter().map(|(_, p)| *p).collect();
-        self.room_sel = Some(match nav::next_in_direction(&points, from, dir) {
+        self.room_sel = Some(match next {
             Some(i) => items[i].0,
             None => cur,
         });
@@ -1289,6 +1369,16 @@ impl Workshop {
 
     fn act(&mut self, a: Act, ctx: &Ctx) -> Option<Out> {
         let l = ctx.layout;
+        // A tap or a click on "Dressing room ›" (at the right edge): the
+        // dressing room – also when the button's own click does not come
+        // (on a phone's touch the scene's tap came first and missed it).
+        if let Act::Activate(at) = a
+            && self.shows_to_dressing()
+            && to_dressing_hit(ctx.size, at)
+        {
+            self.to_dressing(l);
+            return None;
+        }
         // The page has the way back: Back never leaves the scene (no ride
         // behind it), a tap beside everything goes back a step.
         if self.page_back {
@@ -1321,6 +1411,12 @@ impl Workshop {
             }
             Act::Station(i) if i < Station::ALL.len() => {
                 self.go_station(Station::ALL[i], l);
+                return None;
+            }
+            Act::ToDressing => {
+                if !self.dressing() {
+                    self.to_dressing(l);
+                }
                 return None;
             }
             // A drag turns the room views freely (the stand orbits, the
@@ -1684,12 +1780,27 @@ impl Workshop {
                     Act::Up => Dir::Up,
                     _ => Dir::Down,
                 };
-                if let Some(i) =
-                    nav::next_in_direction(&self.hotspot_points(ctx), self.hotspot, dir)
-                {
-                    self.hotspot = i;
+                // The parts' markers and "Dressing room ›" at the right
+                // edge (the rightmost item).
+                let mut points = self.hotspot_points(ctx);
+                let button = self.shows_to_dressing().then(|| {
+                    points.push(Some(to_dressing_point(ctx.size)));
+                    points.len() - 1
+                });
+                let from = match button {
+                    Some(b) if self.to_dressing_focus => b,
+                    _ => self.hotspot,
+                };
+                match edge_next(&points, from, dir, button, Dir::Right) {
+                    Some(i) if Some(i) == button => self.to_dressing_focus = true,
+                    Some(i) => {
+                        self.to_dressing_focus = false;
+                        self.hotspot = i;
+                    }
+                    None => {}
                 }
             }
+            (View::Stand, Act::Confirm) if self.to_dressing_focus => self.to_dressing(l),
             (View::Stand, Act::SlotPrev | Act::SlotNext) => {
                 let n = ctx.anchors.len().max(1);
                 let d = if a == Act::SlotNext { 1 } else { n - 1 };
@@ -1698,6 +1809,7 @@ impl Workshop {
             (View::Stand, Act::Confirm) => self.open_picker(ctx),
             (View::Stand, Act::Point(at)) => {
                 if let Some(i) = nav::hit(&self.hotspot_points(ctx), at, 0.0) {
+                    self.to_dressing_focus = false;
                     self.hotspot = i;
                 }
             }
@@ -1720,6 +1832,9 @@ impl Workshop {
                     _ => Dir::Down,
                 };
                 self.room_step(ctx, dir);
+            }
+            (v, Act::Confirm) if turns_freely(v) && self.to_dressing_focus => {
+                self.to_dressing(l);
             }
             (v, Act::Confirm) if turns_freely(v) && self.room_sel.is_some() => {
                 let item = self.room_sel.expect("checked");
@@ -3748,5 +3863,113 @@ pub(crate) mod tests {
             .collect();
         assert!(kits.len() > 1);
         assert!(kits.windows(2).any(|k| k[0] != k[1]), "{kits:?}");
+    }
+
+    /// "Dressing room ›" at the right edge of the stand and the room (the
+    /// user's iPhone, 2026-12-02: "similar to the workshop switch arrow,
+    /// make one for the dressing room to go there from the bike stand"):
+    /// shown at the stand and in the room, not during the fly-in, not over
+    /// a picker, not in the dressing room; the rightmost item of the
+    /// arrows' ring at the stand and in the room; Enter on it, or its tap
+    /// (`Act::ToDressing`), flies into the dressing room.
+    #[test]
+    fn the_dressing_room_arrow_at_the_stand_and_in_the_room() {
+        let world = World::new();
+        let mut w = world.open();
+        w.fly_in(&world.layout);
+        assert!(!w.shows_to_dressing(), "not during the fly-in");
+        world.settle(&mut w);
+        assert_eq!(w.view(), View::Overview);
+        assert!(w.shows_to_dressing(), "in the room's overview");
+        // The stand: shown; the arrows reach it as the rightmost item.
+        world.step(&mut w, &[Act::Station(2)]);
+        world.settle(&mut w);
+        assert_eq!(w.view(), View::Stand);
+        assert!(w.shows_to_dressing(), "at the stand");
+        let reach = |w: &mut Workshop| {
+            for _ in 0..(Slot::ALL.len() + 2) {
+                if w.to_dressing_focus {
+                    break;
+                }
+                world.step(w, &[Act::Right]);
+            }
+        };
+        reach(&mut w);
+        assert!(w.to_dressing_focus, "the arrows reach Dressing room ›");
+        world.step(&mut w, &[Act::Right]);
+        assert!(
+            w.to_dressing_focus,
+            "nothing further right: it keeps the focus"
+        );
+        world.step(&mut w, &[Act::Left]);
+        assert!(!w.to_dressing_focus, "Left: back onto a part's marker");
+        reach(&mut w);
+        // Enter flies into the dressing room.
+        world.step(&mut w, &[Act::Confirm]);
+        assert!(w.dressing(), "Enter on it: the dressing room");
+        assert!(w.cam.moving(), "a flight, as to a station");
+        assert!(!w.shows_to_dressing(), "not in the dressing room");
+        world.settle(&mut w);
+        assert!(matches!(w.view(), View::Dress { .. }));
+        // Back to the stand: a part's picker hides it; its tap (the
+        // pointer event) from the stand flies there.
+        world.step(&mut w, &[Act::Station(2)]);
+        world.settle(&mut w);
+        world.step(&mut w, &[Act::Confirm]);
+        if w.picker.is_some() {
+            assert!(!w.shows_to_dressing(), "not over the stand's picker");
+            world.step(&mut w, &[Act::Back]);
+            world.settle(&mut w);
+        }
+        assert!(w.shows_to_dressing());
+        world.step(&mut w, &[Act::ToDressing]);
+        world.settle(&mut w);
+        assert!(
+            matches!(w.view(), View::Dress { .. }),
+            "the tap: the dressing room"
+        );
+        // From the bench too.
+        world.step(&mut w, &[Act::Station(3)]);
+        world.settle(&mut w);
+        assert!(w.shows_to_dressing(), "at the bench");
+        world.step(&mut w, &[Act::ToDressing]);
+        world.settle(&mut w);
+        assert!(w.dressing());
+        // In the room the arrows reach it too (the rightmost item).
+        world.step(&mut w, &[Act::Station(0)]);
+        world.settle(&mut w);
+        for _ in 0..12 {
+            if w.to_dressing_focus {
+                break;
+            }
+            world.step(&mut w, &[Act::Right]);
+        }
+        assert!(w.to_dressing_focus, "the room's arrows reach it");
+        world.step(&mut w, &[Act::Confirm]);
+        world.settle(&mut w);
+        assert!(w.dressing(), "Enter in the room: the dressing room");
+        // The scene's own tap on it (a phone's touch: the button's click
+        // may not come) flies there too; a tap beside it does not.
+        world.step(&mut w, &[Act::Station(2)]);
+        world.settle(&mut w);
+        world.step(&mut w, &[Act::Activate(Vec2::new(1700.0, 700.0))]);
+        assert!(!w.dressing(), "below the button: not it");
+        world.settle(&mut w);
+        if w.picker.is_some() {
+            world.step(&mut w, &[Act::Back]);
+            world.settle(&mut w);
+        }
+        world.step(&mut w, &[Act::Station(2)]);
+        world.settle(&mut w);
+        world.step(&mut w, &[Act::Activate(Vec2::new(1880.0, 545.0))]);
+        assert!(w.dressing(), "a tap on Dressing room ›: the dressing room");
+        assert!(to_dressing_hit(
+            Vec2::new(390.0, 844.0),
+            Vec2::new(313.0, 422.0)
+        ));
+        assert!(!to_dressing_hit(
+            Vec2::new(390.0, 844.0),
+            Vec2::new(200.0, 422.0)
+        ));
     }
 }

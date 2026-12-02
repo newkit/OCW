@@ -491,6 +491,59 @@ fn the_dressing_room_goes_back_to_the_workshop() {
     );
 }
 
+/// From the bike stand to the dressing room (the user's iPhone,
+/// 2026-12-02: "similar to the workshop switch arrow, make one for the
+/// dressing room to go there from the bike stand"): "Dressing room ›" at
+/// the right edge shows at the stand, the arrows reach it as the
+/// rightmost item and Enter flies into the dressing room; its tap / click
+/// does the same; not shown in the dressing room or over a picker.
+#[test]
+fn the_stand_goes_to_the_dressing_room() {
+    let mut app = app();
+    run(&mut app, "workshop open");
+    frames(&mut app, 5);
+    run(&mut app, "workshop station 3");
+    frames(&mut app, 60);
+    assert_eq!(scene(&app).view(), camera::View::Stand);
+    assert_eq!(view(&app).to_dressing, Some(false), "Dressing room › shown");
+    for _ in 0..16 {
+        if scene(&app).to_dressing_focus {
+            break;
+        }
+        tap(&mut app, KeyCode::ArrowRight);
+    }
+    assert!(scene(&app).to_dressing_focus, "the arrows reach it");
+    assert_eq!(view(&app).to_dressing, Some(true), "its focus frame");
+    assert!(view(&app).hotspots.iter().all(|h| !h.focused));
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 60);
+    assert!(
+        matches!(scene(&app).view(), camera::View::Dress { .. }),
+        "{:?}",
+        scene(&app).view()
+    );
+    assert_eq!(view(&app).to_dressing, None, "not in the dressing room");
+    assert!(view(&app).to_workshop.is_some(), "‹ Workshop there instead");
+    // A tap or a click on it from the stand: the dressing room as well.
+    run(&mut app, "workshop station 3");
+    frames(&mut app, 60);
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::ToDressing);
+    frames(&mut app, 60);
+    assert!(matches!(scene(&app).view(), camera::View::Dress { .. }));
+    assert!(view(&app).open, "still in the workshop");
+    // Over the stand's picker it hides.
+    run(&mut app, "workshop station 3");
+    frames(&mut app, 60);
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 30);
+    if scene(&app).picker.is_some() {
+        assert_eq!(view(&app).to_dressing, None, "not over a picker");
+    }
+}
+
 /// The dressing room with the keyboard (spec 4C, W4; the tabs, v7.96):
 /// the rider's six hotspots, the tabs on the left (the Character tab and
 /// the body's regions) with the torso's open first, E / Q through its

@@ -70,6 +70,36 @@ DRAG_JS = """([type, x, y]) => {
   if (type === 'pointermove') init.coalescedEvents = [new PointerEvent(type, init)];
   c.dispatchEvent(new PointerEvent(type, init));
 }"""
+# The memory as the page sees it (wasm, the renderer's allocations, the
+# canvas, the biggest live textures where the build reports them).
+SAMPLE_JS = """() => {
+  const o = window.ocw || {};
+  const g = o.gpuAllocated ? JSON.parse(o.gpuAllocated()) : {};
+  const c = document.getElementById('ocw-canvas');
+  let top = [];
+  try { top = o.gpuTextures ? JSON.parse(o.gpuTextures()) : []; } catch (e) { top = []; }
+  return JSON.stringify({
+    wasm_mb: o.wasmMemory ? +(o.wasmMemory() / 1e6).toFixed(1) : null,
+    gpu_mb: g.total ? +(g.total / 1048576).toFixed(1) : null,
+    gpu_textures_mb: g.texture_bytes ? +(g.texture_bytes / 1048576).toFixed(1) : null,
+    gpu_buffers_mb: g.buffer_bytes ? +(g.buffer_bytes / 1048576).toFixed(1) : null,
+    textures: g.textures || null,
+    gpu_peak_mb: g.peak ? +(g.peak / 1048576).toFixed(1) : null,
+    canvas: c ? [c.width, c.height] : null,
+    pixel_ratio: window.ocwPixelRatio || null,
+    top: top.slice(0, 8),
+  });
+}"""
+# The workshop's state at each of the next N animation frames (the UI as
+# laid out: the targets, the markers).
+FRAMES_JS = """(n) => new Promise((ok) => {
+  const out = [];
+  const tick = () => {
+    try { out.push(JSON.parse(window.ocw.workshop() || '{}')); } catch (e) { out.push({}); }
+    if (out.length >= n) ok(JSON.stringify(out)); else requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+})"""
 PANIC = ("panicked at", "RuntimeError: unreachable", "unreachable executed", "Unreachable code")
 
 
@@ -96,6 +126,10 @@ def main():
     p.add_argument("--engines", default="webkit")
     p.add_argument("--timeout", type=float, default=150.0)
     p.add_argument("--python", default=None)
+    # The phone's budget (spec 4C *The phone's memory budget*): the
+    # renderer's GPU allocations and the wasm memory at any step.
+    p.add_argument("--budget-gpu-mb", type=float, default=150.0)
+    p.add_argument("--budget-wasm-mb", type=float, default=400.0)
     a = p.parse_args()
     if not in_venv():
         py = a.python or os.path.join(VENV, "bin", "python")
@@ -130,6 +164,7 @@ def main():
     account = issuer + "/account"
     ret = urllib.parse.quote(account, safe="")
     checks, lines, shots = [], [], []
+    samples_all = []
     t0 = time.time()
 
     def check(name, ok, detail=""):
@@ -141,7 +176,7 @@ def main():
     def run(engine, browser):
         label = engine
         ua = IPHONE_UA if engine == "webkit" else ANDROID_UA
-        dpr = 3 if engine == "webkit" else 1
+        dpr = 3
         ctx = browser.new_context(viewport={"width": 390, "height": 844}, screen={"width": 390, "height": 844},
                                   device_scale_factor=dpr, is_mobile=True, has_touch=True, user_agent=ua)
         pg = ctx.new_page()
@@ -235,6 +270,7 @@ def main():
             settled(12)
 
         memory = []
+        samples_all_start = len(samples_all)
 
         def wasm_mb():
             try:
@@ -242,6 +278,25 @@ def main():
                               or 0) / 1e6, 1)
             except Exception:  # noqa: BLE001
                 return None
+
+        def sample(step):
+            """The memory at a step: the wasm memory, the renderer's GPU
+            allocations (textures, buffers, peak), the canvas, the biggest
+            textures (spec 4C *The phone's memory budget*)."""
+            try:
+                raw = pg.evaluate(SAMPLE_JS) or "{}"
+                m = json.loads(raw)
+            except Exception as e:  # noqa: BLE001
+                m = {"error": repr(e)}
+            m["step"] = step
+            m["engine"] = engine
+            m["t"] = round(time.time() - t0, 1)
+            samples_all.append(m)
+            lines.append(f"[{label}] memory {step}: {json.dumps(m)[:900]}")
+            return m
+
+        def crash_panel():
+            crash_panel_checks(pg, label, engine, check, shot, wait)
 
         def no_crash(what):
             return check(f"{label}: {what}: no panic, no page error", not panics and not errors,
@@ -270,6 +325,7 @@ def main():
                     shot(f"{prefix}-{i}-{region.split()[0].lower()}",
                          f"{region} selected on the phone ({engine}): the close-up and its picker, no crash")
                 mem = wasm_mb()
+                sample(f"{prefix} {region}: picker open")
                 memory.append((f"{prefix} {region}", mem))
                 lines.append(f"[{label}] memory after {prefix} {region}: wasm {mem} MB")
                 if not no_crash(f"{prefix} {region} selected"):
@@ -298,7 +354,14 @@ def main():
             check(f"{label}: the renderer (as on the iPhone)", True, gpu)
             check(f"{label}: the touch hint says how to go back to the workshop",
                   "workshop" in (w.get("hint") or "").lower(), w.get("hint"))
+            # A phone opens with the touch hints and no focus (the user's
+            # iPhone, 2026-12-02: the keys' hints and the torso's focus).
+            check(f"{label}: a touch-first phone: the touch hints and no focus ring on arrival",
+                  "Tap" in (w.get("hint") or "")
+                  and not any(h.get("focused") for h in (w.get("hotspots") or []) if isinstance(h, dict)),
+                  {"hint": w.get("hint")})
             shot("01-dressing-room", "?open=mirror on the phone: the dressing room with its body markers")
+            sample("dressing room opened (?open=mirror)")
             no_crash("the dressing room opened")
             # 2. Every body region selected by a tap on its marker.
             select_regions("mirror")
@@ -334,6 +397,7 @@ def main():
             check(f"{label}: the rider turned and idling: every marker within 6 px of its bone",
                   samples >= 12 and worst <= 6.0, {"worst_px": round(worst, 2), "samples": samples})
             shot("02-turned", "The rider turned in the dressing room: the markers on their body parts")
+            sample("rider turned")
             select_regions("turned")
             # 4. From the dressing room to the room (not the account page):
             # the "‹ Workshop" at the left edge, Esc, a tap beside.
@@ -425,17 +489,108 @@ def main():
             check(f"{label}: room → dressing room", got, (ws_json().get("arrival"), st))
             pg.wait_for_timeout(1500)
             shot("04-room-to-mirror", "From the room to the dressing room on the phone")
+            sample("room → dressing room (?open=workshop)")
             select_regions("room")
+            # 6. The stand's "Dressing room ›" (the user's iPhone,
+            # 2026-12-02: "similar to the workshop switch arrow, make one
+            # for the dressing room to go there from the bike stand"): at
+            # the right edge, vertically centred, 48 pt; a tap flies into
+            # the dressing room.
+            pg.evaluate("window.ocw.console('workshop station 3')")
+            pg.wait_for_timeout(300)
+            w = settled(10) or ws_json()
+            arrow = next((t for t in (w.get("targets") or []) if t.get("name") == "dressing"), None)
+            ok_arrow = check(f"{label}: Dressing room › shows at the stand's right edge, vertically centred, 44 pt or taller",
+                             arrow and arrow["rect"][0] + arrow["rect"][2] >= 390 - 12
+                             and 300 < arrow["rect"][1] + arrow["rect"][3] / 2 < 544 and arrow["rect"][3] >= 44
+                             and w.get("tabs") is None, {"arrow": arrow, "to_dressing": w.get("to_dressing")})
+            shot("05-stand-dressing-arrow", "The bike stand on the phone: Dressing room › at the right edge")
+            sample("the stand")
+            # No flicker (the user's iPhone, 2026-12-02: "another bug: see
+            # the flickering at the bottom"): a part focused at the stand,
+            # 30 frames in a row – the UI's targets (the focus label, the
+            # buttons) and the markers never toggle or change size.
+            pg.keyboard.press("ArrowLeft")
+            pg.wait_for_timeout(1200)
+            frames = json.loads(pg.evaluate(FRAMES_JS, 30) or "[]")
+            lab = [next((t["rect"] for t in (f.get("targets") or []) if t.get("name") == "label"), None) for f in frames]
+            dots = [len(f.get("drawn") or []) for f in frames]
+            names = [sorted(t.get("name") for t in (f.get("targets") or [])) for f in frames]
+            steady_label = all(r is not None for r in lab) and all(
+                max(abs(r[i] - lab[0][i]) for i in range(4)) <= 1.0 for r in lab)
+            check(f"{label}: a part focused at the stand: 30 frames, the focus label and the targets never toggle or resize",
+                  len(frames) >= 30 and steady_label and len(set(dots)) == 1
+                  and all(n == names[0] for n in names),
+                  {"frames": len(frames), "label": lab[:3], "label_last": lab[-1:], "dots": sorted(set(dots)),
+                   "names_differ": sum(1 for n in names if n != names[0])})
+            for k in range(3):
+                shot(f"05b-stand-focus-frame{k}", f"The stand with a part focused, consecutive frame {k + 1} (no flicker)")
+                pg.wait_for_timeout(16)
+            w = settled(6) or ws_json()
+            arrow = next((t for t in (w.get("targets") or []) if t.get("name") == "dressing"), arrow)
+            if ok_arrow:
+                r = arrow["rect"]
+                tap(r[0] + r[2] / 2, r[1] + r[3] / 2, 300)
+                got = wait(lambda: (lambda w7: w7.get("tabs") is not None and not w7.get("moving") and w7)(ws_json()), 12)
+                check(f"{label}: a tap on Dressing room ›: the dressing room (the mirror view), the app stays",
+                      got and pg.url.startswith(page_url), {"arrival": (got or {}).get("arrival"), "url": pg.url[:80]})
+                pg.wait_for_timeout(800)
+                shot("06-dressing-from-stand", "After a tap on Dressing room ›: the dressing room with its markers")
+                sample("stand → dressing room (the arrow)")
+                no_crash("Dressing room › tapped")
             no_crash("the whole run")
             check(f"{label}: no WebGL error and no light over the WebGL 2 limit in the dressing room",
                   not gl_errors, {"count": len(gl_errors), "first": gl_errors[:3]})
+            sample("end of the run")
+            mine = samples_all[samples_all_start:]
+            gpu_peak = max([m.get("gpu_peak_mb") or 0 for m in mine] + [0])
+            gpu_now = max([m.get("gpu_mb") or 0 for m in mine] + [0])
+            wasm_top = max([m.get("wasm_mb") or 0 for m in mine] + [0])
+            check(f"{label}: the phone's budget: GPU allocations ≤ {a.budget_gpu_mb:.0f} MB at every step and at the peak",
+                  0 < gpu_now <= a.budget_gpu_mb and gpu_peak <= a.budget_gpu_mb,
+                  {"gpu_max_mb": gpu_now, "gpu_peak_mb": gpu_peak})
+            check(f"{label}: the phone's budget: wasm memory ≤ {a.budget_wasm_mb:.0f} MB",
+                  0 < wasm_top <= a.budget_wasm_mb, {"wasm_max_mb": wasm_top})
             mems = [m for _, m in memory if m]
             check(f"{label}: the wasm memory over the selections stays under 400 MB (an iPhone's page)",
                   mems and max(mems) < 400, memory)
         except Exception as e:  # noqa: BLE001
             check(f"{label}: the run finished", False, repr(e))
             shot("zz-exception", "where the run stopped")
+        try:
+            crash_panel()
+        except Exception as e:  # noqa: BLE001
+            check(f"{label}: the crash panel run finished", False, repr(e))
         ctx.close()
+
+    def crash_panel_checks(pg, label, engine, check, shot, wait):
+        """The crash panel (spec 4C *The crash panel*), simulated: the app's
+        step before a page iOS kills (the record not closed, as without
+        pagehide) → the next load says where; a panic → at once."""
+        crumb = pg.evaluate("window.ocwLog.stepNow()")
+        check(f"{label}: the app hands its step to the page log",
+              (crumb or "").startswith(("dressing room", "workshop room")), crumb)
+        pg.evaluate("window.ocwLog.step('dressing room: picker Torso open, thumbnails 2 rendering, 4 waiting (12 kept)')")
+        pg.evaluate("window.ocwLog.simulateKill()")
+        pg.reload()
+        got = wait(lambda: pg.evaluate("window.ocwLog && window.ocwLog.crash()"), 30)
+        c = json.loads(got) if got else {}
+        check(f"{label}: after a page killed in a step, the next load shows where it ended",
+              c.get("shown") and c.get("title") == "The last visit ended unexpectedly"
+              and "picker Torso open" in (c.get("at") or "") and "Memory then" in (c.get("summary") or ""), c)
+        shot("07-crash-panel-after-kill", "The crash panel after a simulated kill: The last visit ended unexpectedly at: …")
+        details = pg.evaluate("window.ocwLog.crashDetails()") or ""
+        check(f"{label}: Copy details has the step, the memory, the WebGL limits and the last lines, no token",
+              "picker Torso open" in details and "max renderbuffer" in details and "the last" in details
+              and "access_token=" not in details and "Ada Rider" not in details, details[:400])
+        pg.evaluate("document.querySelector('#ocw-crash [data-crash=close]').click()")
+        wait(lambda: pg.evaluate("window.ocw && window.ocw.workshop && window.ocw.workshop()"), 60)
+        pg.evaluate("console.error('panicked at apps/web/src/simulated.rs:1:1: a simulated panic for the crash panel')")
+        got = wait(lambda: pg.evaluate("window.ocwLog.crash()"), 5)
+        c = json.loads(got) if got else {}
+        check(f"{label}: a panic shows the crash panel at once", c.get("shown")
+              and c.get("title", "").startswith("The app stopped"), c)
+        shot("08-crash-panel-panic", "The crash panel at once on a (simulated) panic, with the step it happened in")
 
     engines = [e.strip() for e in a.engines.split(",") if e.strip()]
     try:
@@ -466,6 +621,21 @@ def main():
     ok = bool(checks) and all(c["ok"] for c in checks)
     with open(os.path.join(out, "run.log"), "w") as f:
         f.write("\n".join(lines) + "\n")
+    with open(os.path.join(out, "memory.json"), "w") as f:
+        json.dump(samples_all, f, indent=2)
+    with open(os.path.join(out, "memory.md"), "w") as f:
+        f.write("| engine | step | wasm MB | GPU MB | textures MB (count) | buffers MB | GPU peak MB | canvas |\n")
+        f.write("|---|---|---|---|---|---|---|---|\n")
+        for m in samples_all:
+            f.write(f"| {m.get('engine')} | {m.get('step')} | {m.get('wasm_mb')} | {m.get('gpu_mb')} | "
+                    f"{m.get('gpu_textures_mb')} ({m.get('textures')}) | {m.get('gpu_buffers_mb')} | "
+                    f"{m.get('gpu_peak_mb')} | {m.get('canvas')} |\n")
+        tops = [m for m in samples_all if m.get("top")]
+        if tops:
+            worst = max(tops, key=lambda m: m.get("gpu_mb") or 0)
+            f.write(f"\nThe biggest textures at the step with the most GPU memory ({worst['engine']}, {worst['step']}):\n\n")
+            for t in worst["top"]:
+                f.write(f"- {t}\n")
     with open(os.path.join(out, "checks.json"), "w") as f:
         json.dump(checks, f, indent=2)
     with open(os.path.join(out, "index.md"), "w") as f:

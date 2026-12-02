@@ -1538,6 +1538,21 @@ fn open(world: &mut World) -> Result<String, String> {
     // The fly-in through the open side (the user, 2026-12-01), not with
     // reduced motion and not in a scripted capture (its frames are timed).
     let fly = !crate::access::reduced_motion(world) && !host(world).capture;
+    // A touch-first device (a phone, a tablet) starts with the touch
+    // hints and no focus ring (the user's iPhone, 2026-12-02: the keys'
+    // hints and the torso's focus showed until the first tap).
+    let touch_first = world
+        .get_resource::<crate::quality::QualityContext>()
+        .is_some_and(|q| {
+            // A phone's browser (iOS reports a coarse pointer only on some
+            // versions): mobile with touch points counts too.
+            q.device.touch_facts().touch_first()
+                || q.device.ios
+                || (q.device.mobile && q.device.max_touch_points > 0)
+        });
+    if touch_first {
+        world.resource_mut::<WorkshopState>().active = ActiveInput::Touch;
+    }
     let layout = {
         let mut s = world.resource_mut::<WorkshopState>();
         if s.scene.is_some() {
@@ -2062,6 +2077,8 @@ fn workshop_input(
             WorkshopPointerEvent::SlotNext => Act::SlotNext,
             // The dressing room's "‹ Workshop": the room's overview.
             WorkshopPointerEvent::ToWorkshop => Act::Station(0),
+            // The stand's and the room's "Dressing room ›".
+            WorkshopPointerEvent::ToDressing => Act::ToDressing,
         }));
     }
     let name = riders.as_ref().map_or_else(
@@ -2270,7 +2287,7 @@ fn write_view(
         damage: None,
         screen: rider_screen.get(i).copied().flatten(),
         pos: spots[i],
-        label: if i == scene.dress.hotspot {
+        label: if i == scene.dress.hotspot && state.active != ActiveInput::Touch {
             let slot = scene.dress.slot();
             // *Try on the bike* belongs to no region: its name alone.
             if slot.region() == Some(r) {
@@ -2281,7 +2298,11 @@ fn write_view(
         } else {
             r.name().to_string()
         },
-        focused: i == scene.dress.hotspot && !scene.to_workshop_focus,
+        // The focus ring only for the keys, the pad and the mouse (a touch:
+        // none until a key or the pad is used; the user's iPhone, 2026-12-02).
+        focused: i == scene.dress.hotspot
+            && !scene.to_workshop_focus
+            && state.active != ActiveInput::Touch,
     };
     let hotspots = if dress {
         picker::Region::ALL
@@ -2317,7 +2338,9 @@ fn write_view(
                     screen: None,
                     pos: *pos,
                     label,
-                    focused: i == scene.hotspot,
+                    focused: i == scene.hotspot
+                        && !scene.to_dressing_focus
+                        && state.active != ActiveInput::Touch,
                     damage: damage.map(|(_, c)| ocw_sim::damage::part_status(c)),
                 }
             })
@@ -2409,6 +2432,8 @@ fn write_view(
         open: scene.picker.is_some(),
     });
     let keys_or_pad = state.active != ActiveInput::Touch;
+    // "Dressing room ›" with the focus: no room item has it.
+    let room_sel = scene.room_sel.filter(|_| !scene.to_dressing_focus);
     let items: Vec<(String, Vec2)> = scene
         .room_items(&ctx)
         .into_iter()
@@ -2427,11 +2452,11 @@ fn write_view(
         swap: scene.swap.map(|s| (s.from, s.to, s.progress())),
         // The room's focus: shown for the keys, the pad and the mouse,
         // never for touch (the user, 2026-12-01).
-        focus: match scene.room_sel {
+        focus: match room_sel {
             Some(model::RoomItem::Bike(i)) if keys_or_pad => Some(i),
             _ => None,
         },
-        plus_focused: keys_or_pad && scene.room_sel == Some(model::RoomItem::Plus),
+        plus_focused: keys_or_pad && room_sel == Some(model::RoomItem::Plus),
         station_focus: if scene.view() == camera::View::PhotoWall {
             // The photo wall: the photo with the focus (keys, pad, mouse).
             scene
@@ -2440,7 +2465,7 @@ fn write_view(
                 .filter(|_| keys_or_pad)
                 .map(|p| (*p, "Photo".to_string()))
         } else {
-            scene.room_sel.filter(|_| keys_or_pad).and_then(|it| {
+            room_sel.filter(|_| keys_or_pad).and_then(|it| {
                 Workshop::room_item_pos(&ctx, it).map(|p| (p, it.name(scene.stand).to_string()))
             })
         },
@@ -2463,7 +2488,10 @@ fn write_view(
         hearts: balance_label(&state, balance),
         hint: input::hint(state.active, hint_ctx, !state.page_back),
         caption: scene.caption.clone(),
-        ride_window: state.ride_window,
+        // Opened from the account page there is no ride behind the scene:
+        // no ride window (its camera drew the test route for nothing; a
+        // phone's memory, spec 4C *The phone's memory budget*).
+        ride_window: state.ride_window && !state.page_back,
         touch: state.active == ActiveInput::Touch,
         own_back: !state.page_back,
         // "‹ Workshop" at the left edge of the dressing room (the user's
@@ -2473,6 +2501,12 @@ fn write_view(
             && !scene.cam.flying_in()
             && !(scene.picker.is_some() && size.y > size.x))
             .then_some(scene.to_workshop_focus && keys_or_pad),
+        // "Dressing room ›" at the right edge of the stand and the room
+        // (the user's iPhone, 2026-12-02): not during the fly-in, not over
+        // an open picker or dialog.
+        to_dressing: scene
+            .shows_to_dressing()
+            .then_some(scene.to_dressing_focus && keys_or_pad),
         frame: rider.look().frame,
         helmet_on_hook: rider_show
             .as_ref()

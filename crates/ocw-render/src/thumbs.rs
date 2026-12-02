@@ -40,6 +40,9 @@ pub const FRAMES_PER_THUMB: u32 = 40;
 pub const AT_ONCE: usize = 6;
 /// Thumbnails kept (the least recently used beyond go).
 pub const CACHE_SIZE: usize = 160;
+/// Thumbnails kept on WebGL 2 (a phone; 48 × 192² × 4 B: 7 MB instead of
+/// 160's 24 MB; a picker's tiles and the last one's still fit).
+pub const CACHE_SIZE_GL: usize = 48;
 /// The neutral background.
 pub const BACKGROUND: Color = Color::srgb(0.30, 0.31, 0.33);
 /// The thumbnail camera's vertical field of view (rad).
@@ -197,6 +200,20 @@ impl<H: Clone> ThumbCache<H> {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Keeps at most `cap` (the least recently used beyond go at once).
+    pub fn set_cap(&mut self, cap: usize) {
+        let cap = cap.max(1);
+        if cap != self.cap {
+            self.cap = cap;
+            self.evict();
+        }
+    }
+
+    /// The renders waiting for a camera.
+    pub fn queued(&self) -> usize {
+        self.queue.len()
     }
 
     /// The renders under way.
@@ -851,6 +868,12 @@ fn render_thumbs(
     };
     let thumbs = &mut *thumbs;
     thumbs.on_gl = gl.is_some_and(|g| g.0);
+    // Fewer kept on WebGL 2 (a phone: spec 4C *The phone's memory budget*).
+    thumbs.cache.set_cap(if thumbs.on_gl {
+        CACHE_SIZE_GL
+    } else {
+        CACHE_SIZE
+    });
     let setup = thumb_setup(thumbs.on_gl);
     for key in thumbs.cache.frame() {
         if let Some((ents, _)) = thumbs.jobs.remove(&key) {
@@ -1065,6 +1088,22 @@ mod tests {
     /// v6.89), without MSAA, without directional lights of their own (WebGL
     /// 2 draws one: "The amount of directional lights of 2 is exceeding the
     /// supported limit of 1") and two at a time; the desktop as before.
+    #[test]
+    fn a_phone_keeps_fewer_thumbnails() {
+        // Spec 4C *The phone's memory budget*: 48 kept on WebGL 2.
+        let mut c: ThumbCache<u32> = ThumbCache::new(CACHE_SIZE);
+        let parts: Vec<ThumbKey> = (0..100u32).map(|i| key("stock", i)).collect();
+        for (i, k) in parts.iter().enumerate() {
+            c.request(k, || i as u32);
+        }
+        assert_eq!(c.len(), 100);
+        c.set_cap(CACHE_SIZE_GL);
+        assert_eq!(c.len(), CACHE_SIZE_GL);
+        assert!(c.state(&parts[99]).is_some(), "the newest stay");
+        assert!(c.state(&parts[0]).is_none(), "the oldest go");
+        const { assert!(CACHE_SIZE_GL * 192 * 192 * 4 < 8 << 20, "under 8 MB") };
+    }
+
     #[test]
     fn thumbnails_on_webgl2_use_the_canvas_format_and_no_lights() {
         let gl = thumb_setup(true);

@@ -8,13 +8,30 @@
 //! textures made straight from the `wgpu::Device`.
 
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 static TEXTURE_BYTES: AtomicU64 = AtomicU64::new(0);
 static TEXTURES: AtomicU64 = AtomicU64::new(0);
 static BUFFER_BYTES: AtomicU64 = AtomicU64::new(0);
 static BUFFERS: AtomicU64 = AtomicU64::new(0);
 static PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
+/// The live textures by id: their bytes and what they are ("585×1266
+/// Rgba8UnormSrgb MSAA×4"), for the biggest ones (spec 4C *The phone's
+/// memory budget*: which targets take the memory on a phone).
+static LIVE_TEXTURES: Mutex<BTreeMap<u64, (u64, String)>> = Mutex::new(BTreeMap::new());
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The `n` biggest live textures, biggest first: (bytes, what).
+pub fn largest_textures(n: usize) -> Vec<(u64, String)> {
+    let Ok(live) = LIVE_TEXTURES.lock() else {
+        return Vec::new();
+    };
+    let mut all: Vec<(u64, String)> = live.values().cloned().collect();
+    all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    all.truncate(n);
+    all
+}
 
 /// The live sums.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -80,11 +97,31 @@ pub fn texture_bytes(
         * u64::from(samples.max(1))
 }
 
+/// What a texture is: "585×1266 Rgba8UnormSrgb MSAA×4", with its layers
+/// and mip levels where it has more than one.
+fn describe(t: &wgpu::Texture) -> String {
+    let size = t.size();
+    let mut what = format!("{}×{}", size.width, size.height);
+    if size.depth_or_array_layers > 1 {
+        what += &format!("×{}", size.depth_or_array_layers);
+    }
+    what += &format!(" {:?}", t.format());
+    if t.sample_count() > 1 {
+        what += &format!(" MSAA×{}", t.sample_count());
+    }
+    if t.mip_level_count() > 1 {
+        what += &format!(" {} mips", t.mip_level_count());
+    }
+    what
+}
+
 /// One allocation, counted while any clone of its wrapper lives.
 #[derive(Debug)]
 pub(crate) struct Live {
     bytes: u64,
     texture: bool,
+    /// The texture's id in [`LIVE_TEXTURES`] (0: a buffer).
+    id: u64,
 }
 
 impl Live {
@@ -98,20 +135,28 @@ impl Live {
         count.fetch_add(1, Relaxed);
         let total = TEXTURE_BYTES.load(Relaxed) + BUFFER_BYTES.load(Relaxed);
         PEAK_BYTES.fetch_max(total, Relaxed);
-        Arc::new(Self { bytes, texture })
+        Arc::new(Self {
+            bytes,
+            texture,
+            id: 0,
+        })
     }
 
     pub(crate) fn texture(t: &wgpu::Texture) -> Arc<Self> {
-        Self::new(
-            texture_bytes(
-                t.size(),
-                t.dimension(),
-                t.format(),
-                t.mip_level_count(),
-                t.sample_count(),
-            ),
-            true,
-        )
+        let bytes = texture_bytes(
+            t.size(),
+            t.dimension(),
+            t.format(),
+            t.mip_level_count(),
+            t.sample_count(),
+        );
+        let id = NEXT_ID.fetch_add(1, Relaxed);
+        let mut live = Self::new(bytes, true);
+        Arc::get_mut(&mut live).expect("new").id = id;
+        if let Ok(mut all) = LIVE_TEXTURES.lock() {
+            all.insert(id, (bytes, describe(t)));
+        }
+        live
     }
 
     pub(crate) fn buffer(b: &wgpu::Buffer) -> Arc<Self> {
@@ -121,6 +166,11 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        if self.id != 0 {
+            if let Ok(mut all) = LIVE_TEXTURES.lock() {
+                all.remove(&self.id);
+            }
+        }
         let (sum, count) = if self.texture {
             (&TEXTURE_BYTES, &TEXTURES)
         } else {

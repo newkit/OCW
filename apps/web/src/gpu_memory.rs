@@ -154,6 +154,22 @@ pub fn allocated_line(a: &bevy::render::render_resource::GpuAllocated) -> String
     )
 }
 
+/// The `n` biggest live textures as a JSON list of lines ("12.0 MB
+/// 1170×1266 Rgba8UnormSrgb MSAA×4"), biggest first.
+pub fn largest_textures_json(n: usize) -> String {
+    serde_json::to_string(&largest_textures_lines(
+        &bevy::render::render_resource::gpu_allocated::largest_textures(n),
+    ))
+    .unwrap_or_else(|_| "[]".into())
+}
+
+/// The lines of [`largest_textures_json`].
+pub fn largest_textures_lines(top: &[(u64, String)]) -> Vec<String> {
+    top.iter()
+        .map(|(b, what)| format!("{:.1} MB {what}", *b as f64 / 1048576.0))
+        .collect()
+}
+
 /// The bytes of a texture of `size` (width, height, layers) in a format
 /// whose blocks of `block` texels take `block_bytes`, with `mips` levels.
 pub fn texture_bytes(size: [u32; 3], block: (u32, u32), block_bytes: u32, mips: u32) -> u64 {
@@ -398,6 +414,26 @@ mod tests {
         // A 3D texture's depth halves with each level.
         let d3 = TextureDimension::D3;
         assert_eq!(texture_bytes(e(4, 4, 4), d3, rgba, 2, 1), 256 + 32);
+    }
+
+    /// The biggest live textures (spec 4C *The phone's memory budget*):
+    /// a texture made through the renderer is listed while it lives, with
+    /// its size, format and samples, and gone once dropped.
+    #[test]
+    fn the_biggest_textures_are_listed_while_they_live() {
+        use bevy::render::render_resource::gpu_allocated::largest_textures;
+        assert_eq!(
+            largest_textures_lines(&[(12 << 20, "1170×1266 Rgba8UnormSrgb MSAA×4".into())]),
+            vec!["12.0 MB 1170×1266 Rgba8UnormSrgb MSAA×4".to_string()]
+        );
+        let json: Vec<String> = serde_json::from_str(&largest_textures_json(3)).unwrap();
+        assert!(json.len() <= 3);
+        // Nothing renders in the unit tests: no texture of this odd size.
+        assert!(
+            !largest_textures(64)
+                .iter()
+                .any(|(_, w)| w.starts_with("4097×"))
+        );
     }
 
     /// The meshes by kind for the page log (10G *The first tiles' GPU

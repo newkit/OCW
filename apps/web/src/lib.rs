@@ -71,6 +71,7 @@ mod browser_devices;
 mod browser_echo;
 #[cfg(target_arch = "wasm32")]
 mod browser_voice;
+pub mod crash_step;
 pub mod deep_link;
 pub mod devices;
 pub mod fitstore;
@@ -739,7 +740,8 @@ pub fn app_with_settings(
     // Near the phone's budget the world steps down (`memory::MemoryGuard`).
     .add_systems(Update, memory::guard_memory)
     // The GPU memory for the status line and the browser test (B2).
-    .add_plugins(gpu_memory::GpuMemoryPlugin);
+    .add_plugins(gpu_memory::GpuMemoryPlugin)
+    .add_plugins(crash_step::CrashStepPlugin);
     // The browser's WebTransport for a remote server (B3).
     #[cfg(target_arch = "wasm32")]
     app.insert_resource(plugin::MakeTransport(std::sync::Arc::new(|r| {
@@ -1305,6 +1307,15 @@ pub fn page_memory() -> f64 {
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = gpuAllocated)]
 pub fn page_gpu_allocated() -> String {
     gpu_memory::allocated_json(&bevy::render::render_resource::gpu_allocated())
+}
+
+/// `window.ocw.gpuTextures()`: the biggest live textures (JSON list of
+/// "12.0 MB 1170×1266 Rgba8UnormSrgb MSAA×4", biggest first; spec 4C
+/// *The phone's memory budget*, the crash panel's memory lines).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = gpuTextures)]
+pub fn page_gpu_textures() -> String {
+    gpu_memory::largest_textures_json(12)
 }
 
 /// `window.ocw.heap()`: the live heap and its peak, the GPU memory

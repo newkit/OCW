@@ -72,6 +72,9 @@ pub enum Act {
     Station(usize),
     /// To the photo wall (spec 14 Phase 4, 4P W-P5: `workshop photos`).
     PhotoWall,
+    /// The stand's and the room's "Dressing room ›": straight into the
+    /// dressing room (spec 4C *To the dressing room*).
+    ToDressing,
     /// Straight to the bench catalogue (spec 4D; console scripts): from
     /// the bench, or from the "+" hook.
     Catalogue {
