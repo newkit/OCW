@@ -2478,6 +2478,30 @@ pub(crate) mod tests {
         assert!(w.pose(&world.layout).eye.distance(goal.eye) < 1e-3);
     }
 
+    /// `?open=mirror` in the browser: the fly-in, the mirror and the
+    /// dressing room by script, a picker opened and closed – the camera
+    /// comes to rest every time (the body markers need it at rest).
+    #[test]
+    fn the_dressing_room_comes_to_rest_after_the_fly_in() {
+        let world = World::new();
+        let mut w = world.open();
+        w.page_back = true;
+        w.fly_in(&world.layout);
+        world.step(&mut w, &[]);
+        world.step(&mut w, &[Act::Station(4), Act::Confirm]);
+        world.settle(&mut w);
+        assert!(matches!(w.view(), View::Dress { .. }), "{:?}", w.view());
+        assert!(!w.cam.moving(), "at rest in the dressing room");
+        assert!(w.dress.set(None, MirrorSlot::Kit(Slot::Shorts)));
+        world.step(&mut w, &[Act::Confirm]);
+        world.settle(&mut w);
+        assert!(!w.cam.moving(), "at rest at the legs");
+        world.step(&mut w, &[Act::Back]);
+        world.settle(&mut w);
+        assert!(w.picker.is_none());
+        assert!(!w.cam.moving(), "at rest again: {:?}", w.view());
+    }
+
     /// Selected, the camera flies to the item (the user, 2026-12-01:
     /// "and when selected, have the camera fly there"): a part marker to
     /// the part's close-up, a body marker to its region's close-up – the

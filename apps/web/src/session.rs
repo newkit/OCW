@@ -376,7 +376,12 @@ impl WebSession {
             self.trainer.command(cmd);
         }
         match &mut self.server {
-            ServerLink::Local(s) => self.ticks += u64::from(s.advance(dt_s)),
+            // The start cover holds the ride: the local server waits too
+            // (its rider has the power of the join already).
+            ServerLink::Local(s) => {
+                let dt = if self.hold_trainer { 0.0 } else { dt_s };
+                self.ticks += u64::from(s.advance(dt));
+            }
             ServerLink::Remote(r) => r.transport.pump(&r.link, now_s),
         }
         let mut notices = self.receive(now_s);

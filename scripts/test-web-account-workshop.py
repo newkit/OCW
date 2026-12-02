@@ -382,7 +382,7 @@ def main():
             shots.append((os.path.basename(video), "The workshop opening on a phone (390 × 844): the start cover, "
                           "then the camera flying in through the open side – no ride frame"))
         for k, x in enumerate([x for x in samples if x["uncovered"]][:1]):
-            first = os.path.join(frames_dir, f"f{max(0, x['frame'] - 1):04d}.jpg")
+            first = os.path.join(frames_dir, f"f{min(saved - 1, x['frame'] + 2):04d}.jpg")
             if os.path.exists(first):
                 dst = os.path.join(out, "04a-first-uncovered-frame-phone.jpg")
                 shutil.copy(first, dst)
@@ -442,7 +442,16 @@ def main():
              phone_too=False, settle=3.0)
         # A tap (touch) on the legs: the shorts with their colour row.
         cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
-        x, y = DESKTOP["width"] * 0.44, DESKTOP["height"] * 0.80
+        # The jerseys framed the torso close (v8.00): Back flies to the
+        # whole rider, then a tap where the legs' marker is now.
+        cdp.eval("window.ocw.console('workshop back')")
+        collect(2.0)
+        def legs_at():
+            for h in json.loads(cdp.eval("window.ocw.workshop()") or "{}").get("hotspots", []):
+                if h.get("label", "").startswith("Legs") and h.get("at"):
+                    return h["at"]
+            return None
+        x, y = wait(legs_at, 10) or (DESKTOP["width"] * 0.44, DESKTOP["height"] * 0.80)
         cdp.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
         collect(0.12)
         cdp.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
@@ -538,7 +547,9 @@ def main():
                     worst = max(worst, ((m["at"][0] - p[0]) ** 2 + (m["at"][1] - p[1]) ** 2) ** 0.5)
             n = len(d.get("drawn") or [])
             check(f"{where}: every marker drawn on its part (≤ 3 px from its anchor's projection)",
-                  n > 0 and worst <= 3.0, {"markers": n, "worst_px": round(worst, 2)})
+                  n > 0 and worst <= 3.0, {"markers": n, "worst_px": round(worst, 2),
+                                           "projected": sum(1 for x in proj if x), "hotspots": len(d.get("hotspots") or []),
+                                           "eye": d.get("eye"), "target": d.get("target")})
             return worst
 
         def drag(x0, y0, x1, y1, steps=12):
@@ -578,6 +589,7 @@ def main():
               {"back_shown": d.get("back_shown"), "own_back": d.get("own_back"), "hint": d.get("hint")})
         check("dressing room: no tab or chip buttons drawn (the markers open the items)",
               not any(n.startswith(("tab", "chip", "section")) for n in targets()), sorted(targets()))
+        wait(lambda: len(ws().get("drawn") or []) >= 4, 12)
         on_parts("dressing room, phone upright")
         shot("12-phone-dress-markers", "Phone 390×844 at 3×: the dressing room's body markers on the rider, "
              "no tab strip, one Back (the page's)", phone_too=False, settle=1.0)
@@ -605,7 +617,7 @@ def main():
         pinch(195, 250, out_=True)
         check("dressing room: a two-finger pinch (real touch points) zooms", ws().get("eye_dist", 0) < (e0 or 0) - 0.05,
               [e0, ws().get("eye_dist")])
-        tap(20, 440)
+        tap(360, 300)
         check("a tap beside everything goes back one step (the picker closes)", not ws().get("picker"), ws().get("picker"))
         for _ in range(3):
             cdp.eval("window.ocw.console('workshop back')")
@@ -614,7 +626,8 @@ def main():
         d = ws()
         check("workshop room (?open=): no in-scene Back in the UI tree, none in the hints",
               not d.get("back_shown") and "Back" not in (d.get("hint") or ""),
-              {"back_shown": d.get("back_shown"), "hint": d.get("hint")})
+              {"back_shown": d.get("back_shown"), "hint": d.get("hint"), "eye": d.get("eye"),
+               "target": d.get("target")})
         shot("13-phone-room-one-back", "Phone 390×844 at 3×: the workshop room – one Back (the page's pink one), "
              "the hint 'Drag: turn · Tap: go there'", phone_too=False, settle=1.0)
         # Keys: the focus, the arrows, then a tap on the focused stand bike
@@ -624,7 +637,8 @@ def main():
         key("ArrowLeft")
         f1 = ws().get("focus") or {}
         check("keyboard: the focus shows and the arrows move it", bool(f0) and bool(f1.get("name")), [f0, f1])
-        for k in ("ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight"):
+        for k in ("ArrowDown", "ArrowLeft", "ArrowDown", "ArrowRight", "ArrowDown", "ArrowLeft",
+                  "ArrowRight", "ArrowUp", "ArrowDown"):
             if (ws().get("focus") or {}).get("name") == "Stand":
                 break
             key(k)
@@ -641,6 +655,7 @@ def main():
             collect(2.5)
         check("a tap on the stand bike flies to the stand (the part markers show)", len(ws().get("drawn") or []) > 5,
               len(ws().get("drawn") or []))
+        wait(lambda: len(ws().get("drawn") or []) >= 4, 12)
         on_parts("bench, before turning")
         shot("15-phone-bench-markers", "Phone 390×844 at 3×: the bench's part markers on their parts", phone_too=False,
              settle=0.5)
@@ -661,13 +676,15 @@ def main():
         p = ws().get("picker")
         check("a real tap on a drawn part marker flies to the part and opens its list", bool(p), p and p.get("title"))
         shot("17-phone-part", "Phone 390×844: the part framed above its list after the flight", phone_too=False, settle=0.5)
-        row = targets().get("row:1")
+        collect(1.0)
         f0 = (ws().get("picker") or {}).get("focus")
-        if row:
-            tap(*centre(row))
+        rows = sorted((int(n.split(":")[1]), r) for n, r in targets().items() if n.startswith("row:"))
+        pick = next(((i, r) for i, r in rows if i != f0), None)
+        if pick:
+            tap(*centre(pick[1]))
         p = ws().get("picker") or {}
-        check("a real tap on a list row chooses it", bool(row) and (p.get("focus") == 1 or p.get("dialog")),
-              [f0, p.get("focus"), row])
+        check("a real tap on a list row chooses it", bool(pick) and (p.get("focus") == pick[0] or p.get("dialog")),
+              [f0, p.get("focus"), pick, sorted(targets())])
         key("Escape")
         key("Escape")
         collect(1.5)
