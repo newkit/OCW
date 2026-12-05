@@ -110,10 +110,18 @@ impl FileFetch {
     }
 }
 
-/// Where a package's bytes come from: its file, or a files site.
+/// Where a package's bytes come from: its file, or a files site (with
+/// the folder where its last manifest and version pointer are kept, so a
+/// ride starts offline from what is cached; the manifest's signature is
+/// checked again on every open).
 pub enum PackageFetch {
     File(FileFetch),
-    Http(crate::http::HttpRangeFetch),
+    Http(crate::http::HttpRangeFetch, Option<PathBuf>),
+}
+
+/// The kept copy of a small file of the site (`latest`, a manifest).
+fn meta_path(dir: &Path, url: &str) -> PathBuf {
+    dir.join(format!("{}.meta", ocw_world::manifest::sha256(url.as_bytes())))
 }
 
 impl PackageFetch {
@@ -121,14 +129,14 @@ impl PackageFetch {
     pub fn file(&self) -> Option<&FileFetch> {
         match self {
             Self::File(f) => Some(f),
-            Self::Http(_) => None,
+            Self::Http(..) => None,
         }
     }
 
     /// The HTTP source (its counters, *Try again*).
     pub fn http(&self) -> Option<&crate::http::HttpRangeFetch> {
         match self {
-            Self::Http(h) => Some(h),
+            Self::Http(h, _) => Some(h),
             Self::File(_) => None,
         }
     }
@@ -138,19 +146,46 @@ impl RangeFetch for PackageFetch {
     async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
         match self {
             Self::File(f) => f.get(url, range).await,
-            Self::Http(h) => h.get(url, range).await,
+            Self::Http(h, meta) => {
+                let small =
+                    range.is_none() && (url.ends_with("/latest") || url.ends_with(".json"));
+                let r = h.get(url, range).await;
+                let (true, Some(dir)) = (small, meta) else {
+                    return r;
+                };
+                let path = meta_path(dir, url);
+                match &r {
+                    Ok(a) if a.status == 200 => {
+                        let tmp = path.with_extension("tmp");
+                        if std::fs::create_dir_all(dir).is_ok()
+                            && std::fs::write(&tmp, &a.body).is_ok()
+                        {
+                            let _ = std::fs::rename(&tmp, &path);
+                        }
+                    }
+                    // Not reachable (no answer, a 5xx, the back-off): the
+                    // kept copy, checked like a fetched one.
+                    Err(_) if !h.online() || h.last_error().is_some() => {
+                        if let Ok(body) = std::fs::read(&path) {
+                            return Ok(HttpResponse { status: 200, body });
+                        }
+                    }
+                    _ => {}
+                }
+                r
+            }
         }
     }
     fn online(&self) -> bool {
         match self {
             Self::File(_) => true,
-            Self::Http(h) => h.online(),
+            Self::Http(h, _) => h.online(),
         }
     }
     fn damaged(&self, url: &str) -> bool {
         match self {
             Self::File(_) => false,
-            Self::Http(h) => h.damaged(url),
+            Self::Http(h, _) => h.damaged(url),
         }
     }
 }
@@ -740,7 +775,10 @@ pub fn open_http(
     params: OpenParams,
 ) -> Result<OpenedPackage, String> {
     let source = WorldRef::parse(world, base_url)?;
-    let fetch = Arc::new(PackageFetch::Http(opts.http));
+    let fetch = Arc::new(PackageFetch::Http(
+        opts.http,
+        Some(opts.cache_dir.join("meta")),
+    ));
     let started = std::time::Instant::now();
     let config = StreamConfig {
         world: world.into(),
@@ -1407,6 +1445,13 @@ pub(crate) mod tests {
         let mut o = site
             .open(tmp.path(), site.trust(), Some(regions.clone()))
             .unwrap();
+        // With the site down from the start, the kept manifest opens it.
+        site.server.set_down(true);
+        let offline = site
+            .open(tmp.path(), site.trust(), Some(regions.clone()))
+            .unwrap();
+        assert_eq!(offline.world.identity, o.world.identity);
+        site.server.set_down(false);
         // The far level has every tile, nothing of the package fetched.
         let full = WorldPackage::from_bytes(&site.bytes).unwrap();
         assert_eq!(o.far.as_ref().unwrap().tiles.len(), full.tiles.len());

@@ -11,6 +11,7 @@ pub mod area_index;
 pub mod bike_signs;
 pub mod border;
 pub mod bridges;
+pub mod cached_area;
 pub mod buildings;
 pub mod closure_gates;
 pub mod flora;

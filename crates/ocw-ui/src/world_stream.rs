@@ -101,3 +101,59 @@ pub fn publish(
     world.insert_resource(ground);
     world.insert_resource(pavement);
 }
+
+/// The tiles of the road ahead of the own rider (home metres; spec 4.7.4
+/// *Prefetch*, shared by both apps): while flying, around the point ahead;
+/// on a route (`routed`) its corridor for the reach at this speed
+/// ([`ocw_worldstore::stream::schedule::ahead_m`]: 10 minutes, at least
+/// 5 km); in free ride every exit of the junctions ahead for that reach.
+pub fn road_ahead(
+    view: &ocw_render::RideView,
+    net: Option<&ocw_world::RoadNetwork>,
+    routed: bool,
+    centre: [f64; 2],
+    tile_size_m: f64,
+) -> Vec<TileKey> {
+    use ocw_worldstore::stream::schedule::{
+        CORRIDOR_M, STEP_M, ahead_m, corridor_tiles, junction_fan, track_ahead,
+    };
+    let focus = ocw_render::flight_world::stream_focus(view);
+    if let Some(a) = focus.as_ref().and_then(|f| f.ahead) {
+        return corridor_tiles(&[a], tile_size_m, tile_size_m);
+    }
+    let Some(local) = view.local() else {
+        return Vec::new();
+    };
+    let track = view.track(local.id);
+    let d = local.state.distance;
+    let reach = ahead_m(local.state.speed);
+    let points = if routed || !view.free_ride {
+        track_ahead(
+            |s| {
+                let p = track.sample(s).position;
+                [p[0], p[2]]
+            },
+            d,
+            reach,
+            None,
+            STEP_M,
+        )
+    } else {
+        let Some(net) = net else {
+            return Vec::new();
+        };
+        let Some((edge, offset)) = net.nearest(centre) else {
+            return Vec::new();
+        };
+        let dir = track.sample(d).direction;
+        let g = net.geometry(edge);
+        let (a, b) = (
+            g.point_at(offset),
+            g.point_at((offset + 5.0).min(g.length())),
+        );
+        let along = [b[0] - a[0], b[2] - a[2]];
+        let forward = along[0] * dir[0] + along[1] * dir[1] >= 0.0;
+        junction_fan(net, edge, offset, forward, reach, STEP_M)
+    };
+    corridor_tiles(&points, CORRIDOR_M, tile_size_m)
+}

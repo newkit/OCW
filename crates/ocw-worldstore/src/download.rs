@@ -80,6 +80,34 @@ impl Control {
     }
 }
 
+impl DownloadRequest {
+    /// The download of a catalogue's world (`catalogue_url`: where the
+    /// catalogue was read; its paths are relative to it), with its
+    /// mirrors and its size.
+    pub fn of_catalogue(catalogue_url: &str, w: &crate::catalogue::CatalogueWorld) -> Self {
+        use crate::catalogue::{file_name, resolve};
+        let mut mirrors = Vec::new();
+        for (f, manifest) in [(&w.manifest, true), (&w.package, false)] {
+            let name = file_name(&f.path);
+            for url in w.mirror_urls(name) {
+                let as_named = if manifest {
+                    MANIFEST_FILE.to_string()
+                } else {
+                    name.to_string()
+                };
+                mirrors.push((as_named, url));
+            }
+        }
+        Self {
+            manifest_url: resolve(catalogue_url, &w.manifest.path),
+            expect_sha256: None,
+            mirrors,
+            catalogue_size: Some(w.package.size),
+            ask_above: None,
+        }
+    }
+}
+
 /// What a download wants.
 #[derive(Debug, Clone, Default)]
 pub struct DownloadRequest {
@@ -93,6 +121,11 @@ pub struct DownloadRequest {
     /// The catalogue's size of the package, if known: a larger one in the
     /// manifest is refused.
     pub catalogue_size: Option<u64>,
+    /// Download on join (spec 4.7.1, `worlds.ask_above_mb`): a package
+    /// larger than this (bytes still to fetch) is not downloaded without
+    /// asking – [`DownloadError::Ask`] after the manifest, before any
+    /// package byte. `None`: the rider asked already.
+    pub ask_above: Option<u64>,
 }
 
 /// Where a download is.
@@ -182,6 +215,8 @@ pub enum DownloadError {
         from: String,
         why: String,
     },
+    #[error("{world} is {mb} MB: download it?")]
+    Ask { world: String, mb: u64 },
     #[error("paused (the downloaded part is kept)")]
     Paused,
     #[error("cancelled (the downloaded part was deleted)")]
@@ -275,6 +310,23 @@ impl Engine {
             .into())
     }
 
+    /// The signed world catalogue at `url` (spec 4.7.1 *Catalogue*),
+    /// verified against the trust store (an unsigned one is refused).
+    pub fn catalogue(&self, url: &str) -> Result<crate::catalogue::Catalogue, DownloadError> {
+        let a = request(&self.agent, &self.http, url, None, false, None)?;
+        if a.status != 200 {
+            return Err(NetError::Status(url.into(), a.status).into());
+        }
+        let mut bytes = Vec::new();
+        a.body
+            .take(crate::catalogue::MAX_CATALOGUE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| NetError::Down(format!("{url}: {e}")))?;
+        let loaded = crate::catalogue::read(&bytes).map_err(VerifyError::Malformed)?;
+        loaded.verify(&self.trust, self.now_unix_s)?;
+        Ok(loaded.catalogue)
+    }
+
     /// Downloads the world of `req` into the cache (see the module docs);
     /// `progress` is called as bytes come.
     pub fn download(
@@ -319,6 +371,15 @@ impl Engine {
         }
         p.world = format!("{} ({}@{})", m.name, m.id, m.version);
         p.total = total;
+        if let Some(limit) = req.ask_above
+            && total > limit
+            && self.installed(m, &text).is_none()
+        {
+            return Err(DownloadError::Ask {
+                world: m.name.clone(),
+                mb: total.div_ceil(1_000_000),
+            });
+        }
         // Already installed.
         if let Some(entry) = self.installed(m, &text) {
             p.done = total;
@@ -729,6 +790,54 @@ mod tests {
         let _ = fx.cache_dir;
     }
 
+    /// Spec 4.7.1: the signed catalogue is read and verified, its world
+    /// found by the server's SHA-256 and downloaded with its mirror; an
+    /// unsigned or untrusted catalogue is refused.
+    #[test]
+    fn the_catalogue_names_the_world_of_a_join() {
+        use crate::catalogue::{Catalogue, CatalogueWorld};
+        let fx = fixture();
+        let (_, key) = keys();
+        let sha = ocw_world::manifest::sha256(&fx.pkg).to_string();
+        let world: CatalogueWorld = serde_json::from_value(serde_json::json!({
+            "id": "test/mini", "name": "Fictional Valley", "version": 3,
+            "package": {"path": "w/test/mini/3/mini.ocwpkg", "size": fx.pkg.len(), "sha256": sha},
+            "manifest": {"path": "w/test/mini/3/manifest.json", "size": 1, "sha256": "00"},
+            "mirrors": [{"kind": "url", "base": format!("{}/w/test/mini/3/", fx.mirror.url())}],
+        }))
+        .unwrap();
+        let cat = Catalogue::new(NOW - 5, vec![world]);
+        fx.site
+            .put("catalogue.json", cat.to_signed_json(&key).into_bytes());
+        let url = format!("{}/catalogue.json", fx.site.url());
+        let got = fx.engine.catalogue(&url).unwrap();
+        let (w, prev) = got.by_sha256(&sha).unwrap();
+        assert!(prev.is_none());
+        let mut req = DownloadRequest::of_catalogue(&url, w);
+        assert_eq!(req.manifest_url, fx.request().manifest_url);
+        assert_eq!(req.mirrors.len(), 2, "{:?}", req.mirrors);
+        req.expect_sha256 = Some(sha.clone());
+        fx.engine
+            .download(&req, &Control::default(), &mut |_| {})
+            .unwrap();
+        // Unsigned, or signed under a root nobody here trusts: refused.
+        fx.site
+            .put("catalogue.json", cat.to_unsigned_json().into_bytes());
+        assert!(fx.engine.catalogue(&url).is_err());
+        let stranger = ocw_world::manifest::RootKeyPair::from_seed("Stranger root", [9; 32]);
+        let cert = stranger.certify(
+            "s",
+            ocw_world::manifest::SigningKeyPair::public_key_of([8; 32]),
+            NOW - 10,
+            NOW + 1000,
+        );
+        let other = ocw_world::manifest::SigningKeyPair::new([8; 32], cert).unwrap();
+        fx.site
+            .put("catalogue.json", cat.to_signed_json(&other).into_bytes());
+        let e = fx.engine.catalogue(&url).unwrap_err().to_string();
+        assert!(e.contains("root") || e.contains("trust") || e.contains("key"), "{e}");
+    }
+
     #[test]
     fn a_join_checks_the_servers_hash_before_any_package_byte() {
         let fx = fixture();
@@ -886,6 +995,21 @@ mod tests {
                 .download(&req, &Control::default(), &mut |_| {})
                 .is_err()
         );
+        // Download on join above `worlds.ask_above_mb`: asked first, no
+        // package byte fetched (spec 4.7.1).
+        let fx = fixture();
+        let mut req = fx.request();
+        req.ask_above = Some(100_000);
+        let e = fx
+            .engine
+            .download(&req, &Control::default(), &mut |_| {})
+            .unwrap_err();
+        assert!(matches!(&e, DownloadError::Ask { mb: 1, .. }), "{e}");
+        assert_eq!(fx.package_requests(&fx.site), 0);
+        req.ask_above = Some(10_000_000);
+        fx.engine
+            .download(&req, &Control::default(), &mut |_| {})
+            .unwrap();
         // A server sending more bytes than the manifest says is cut off.
         let fx = fixture();
         fx.site.set_extra_bytes(".ocwpkg", 1000);

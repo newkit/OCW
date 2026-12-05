@@ -48,6 +48,8 @@ pub mod load;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod neighbours;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod region_http;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod serve;
 pub mod stream;
 pub mod trust;

@@ -763,6 +763,15 @@ pub struct PackageHead {
     pub tile_count: u32,
 }
 
+/// The head of a package from its `header` chunk alone (a region
+/// download needs the tile size before any other chunk).
+pub fn read_package_head(header: &[u8]) -> Result<PackageHead, String> {
+    let mut r = Bytes::new(header);
+    let head = read_head(&mut r)?;
+    r.finish("package header")?;
+    Ok(head)
+}
+
 fn read_head(r: &mut Bytes) -> Result<PackageHead, String> {
     let version = match r.take(8)? {
         m if m == MAGIC => 1,

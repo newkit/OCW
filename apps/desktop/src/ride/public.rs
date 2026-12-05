@@ -12,6 +12,15 @@
 //! and join* (`join.public --download`), else it says what to install.
 //! `net.public_server` (default / off / another join info URL) changes or
 //! clears the server without a rebuild; off removes the rows.
+//!
+//! **Download on join** (spec 4.7.1, W1): with `worlds.download_on_join`
+//! auto (the default) a missing world downloads by itself – from the join
+//! info's `world_manifest`, else from the signed world catalogue's world
+//! with the server's SHA-256 – through `ocw_worldstore::download` (pinned
+//! hosts, resume, the mirror, the disk check), its progress on the page;
+//! above `worlds.ask_above_mb` (250 MB) or from a site that is not pinned
+//! it asks first (*Download the world and join*); `off` only says what is
+//! missing.
 
 use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
@@ -69,6 +78,8 @@ fn fetch_https(url: &str) -> Result<String, String> {
 
 /// What the background step found.
 enum Outcome {
+    /// A download is going on: the world and its progress line.
+    Progress(String, String),
     /// Join its link (the world is here, or none is needed).
     Join(JoinInfo),
     Missing {
@@ -148,6 +159,137 @@ fn sha256_file(path: &Path) -> Option<String> {
     Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// How a join gets a missing world (the settings, spec 4.7.1).
+#[derive(Clone)]
+pub struct JoinWorld {
+    pub mode: String,
+    pub ask_above_mb: u64,
+    pub extra_hosts: String,
+    /// The signed world catalogue (`OCW_WORLD_CATALOGUE` for a test
+    /// site).
+    pub catalogue_url: String,
+}
+
+impl JoinWorld {
+    pub fn of(world: &World) -> Self {
+        let get = |k: &str, d: &str| {
+            world
+                .get_resource::<ocw_ui::settings::UserSettings>()
+                .map_or_else(|| d.to_owned(), |s| s.value(k).to_string())
+        };
+        Self {
+            mode: get(public::DOWNLOAD_ON_JOIN, "auto"),
+            ask_above_mb: get(public::ASK_ABOVE_MB, "250").parse().unwrap_or(250),
+            extra_hosts: get("worlds.extra_hosts", "none").replace("none", ""),
+            catalogue_url: std::env::var("OCW_WORLD_CATALOGUE")
+                .unwrap_or_else(|_| ocw_worldstore::http::DEFAULT_CATALOGUE_URL.into()),
+        }
+    }
+
+    fn hosts(&self) -> ocw_worldstore::http::HostList {
+        ocw_worldstore::http::HostList::builtin().with_extra(&self.extra_hosts)
+    }
+}
+
+/// Downloads the server's missing world (`explicit`: the rider asked;
+/// else as the settings say) and joins, or says what is missing.
+fn download_world(
+    info: JoinInfo,
+    why: String,
+    manifest: Option<String>,
+    explicit: bool,
+    plan: &JoinWorld,
+    opts: &ocw_worldstore::LoadOptions,
+    progress: &dyn Fn(String, String),
+) -> Outcome {
+    use ocw_worldstore::download::{Control, DownloadError, DownloadRequest, Engine};
+    let hint = public::install_hint(&info.world_spec().unwrap_or_default());
+    let missing = |why: String, download: Option<String>| Outcome::Missing {
+        why,
+        download,
+        hint: hint.clone(),
+    };
+    let mode = public::join_download(&plan.mode, plan.ask_above_mb, true);
+    if !explicit && mode == public::JoinDownload::Off {
+        return missing(why, manifest);
+    }
+    let hosts = plan.hosts();
+    let engine = Engine::new(
+        ocw_worldstore::http::HttpConfig {
+            hosts: hosts.clone(),
+            ..Default::default()
+        },
+        opts.cache.clone(),
+        opts.trust.clone(),
+        opts.now_unix_s,
+    );
+    // The join info's manifest, else the catalogue's world of the
+    // server's package.
+    let mut req = match &manifest {
+        Some(m) => DownloadRequest {
+            manifest_url: m.clone(),
+            ..DownloadRequest::default()
+        },
+        None => {
+            let Some(sha) = &info.world_sha256 else {
+                return missing(why, None);
+            };
+            let found = engine.catalogue(&plan.catalogue_url).map(|c| {
+                c.by_sha256(sha)
+                    .filter(|(_, prev)| prev.is_none())
+                    .map(|(w, _)| DownloadRequest::of_catalogue(&plan.catalogue_url, w))
+            });
+            match found {
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    return missing(
+                        format!("{why} (the world catalogue does not offer this build)"),
+                        None,
+                    );
+                }
+                Err(e) => {
+                    warn!("world catalogue {}: {e}", plan.catalogue_url);
+                    return missing(why, None);
+                }
+            }
+        }
+    };
+    req.expect_sha256 = info.world_sha256.clone();
+    let offer = Some(req.manifest_url.clone());
+    if !explicit {
+        let pinned = hosts.check(&req.manifest_url).is_ok();
+        match public::join_download(&plan.mode, plan.ask_above_mb, pinned) {
+            public::JoinDownload::Off => return missing(why, offer),
+            public::JoinDownload::Auto { ask_above } => req.ask_above = Some(ask_above),
+        }
+    }
+    let world = info.world_spec().unwrap_or_default();
+    progress(world.clone(), String::new());
+    let mut last = std::time::Instant::now();
+    match engine.download(&req, &Control::default(), &mut |p| {
+        if last.elapsed().as_millis() >= 250 {
+            last = std::time::Instant::now();
+            progress(world.clone(), p.line());
+        }
+    }) {
+        Ok(f) => {
+            info!(
+                "downloaded {}@{} for the join ({} bytes)",
+                f.entry.id, f.entry.version, f.downloaded
+            );
+            Outcome::Join(info)
+        }
+        Err(DownloadError::Ask { world, mb }) => missing(
+            format!("{why}; {world} is {mb} MB – download it to join?"),
+            offer,
+        ),
+        Err(e) => Outcome::Failed(format!(
+            "the world was not downloaded: {}: {e}",
+            req.manifest_url
+        )),
+    }
+}
+
 /// The join info → what to do (the background step's core, without the
 /// network: `fetch` gets the text).
 fn resolve(
@@ -185,29 +327,25 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
     if world.resource::<JoinUi>().info.flow.busy() {
         return Err(world.resource::<JoinUi>().info.flow.busy_message());
     }
-    let manifest = match world
-        .resource::<JoinUi>()
-        .info
-        .public
-        .as_ref()
-        .map(|p| &p.state)
-    {
+    let offered = matches!(
+        world
+            .resource::<JoinUi>()
+            .info
+            .public
+            .as_ref()
+            .map(|p| &p.state),
         Some(PublicState::Missing {
-            download: Some(m), ..
-        }) => Some(m.clone()),
-        _ => None,
-    };
-    if download && manifest.is_none() {
+            download: Some(_),
+            ..
+        })
+    );
+    if download && !offered {
         return Err("the public server names no download for its world".into());
     }
     let installed = installed(world);
     let fetch = world.resource::<PublicFetcher>().0.clone();
-    let opts = if download {
-        Some(crate::worlds::load_options(world.resource::<Args>())?)
-    } else {
-        None
-    };
-    let allow_unsigned = world.resource::<Args>().allow_unsigned;
+    let opts = crate::worlds::load_options(world.resource::<Args>())?;
+    let plan = JoinWorld::of(world);
     let now = world
         .get_resource::<Time>()
         .map_or(0, |t| t.elapsed_secs_f64() as u64);
@@ -216,36 +354,21 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
     std::thread::Builder::new()
         .name("ocw-public-join".into())
         .spawn(move || {
-            if let (Some(m), Some(opts)) = (&manifest, &opts) {
-                let policy = if allow_unsigned {
-                    ocw_world::manifest::UnsignedPolicy::Warn
-                } else {
-                    ocw_world::manifest::UnsignedPolicy::Refuse
-                };
-                let transport = ocw_worldstore::fetch::transport_for(m);
-                if let Err(e) = ocw_worldstore::fetch(
-                    m,
-                    &opts.cache,
-                    &opts.trust,
-                    policy,
-                    opts.now_unix_s,
-                    &*transport,
-                    &mut |_, _, _| {},
-                ) {
-                    let _ = tx.send(Outcome::Failed(format!(
-                        "the world was not downloaded: {m}: {e}"
-                    )));
-                    return;
+            let outcome = match resolve(&task_url, &*fetch, &installed) {
+                Outcome::Missing { why, download: m, .. } => {
+                    match fetch(&task_url).and_then(|t| JoinInfo::parse(&t)) {
+                        Ok(info) => {
+                            let tx2 = tx.clone();
+                            download_world(info, why, m, download, &plan, &opts, &move |w, l| {
+                                let _ = tx2.send(Outcome::Progress(w, l));
+                            })
+                        }
+                        Err(e) => Outcome::Failed(format!("join info {task_url}: {e}")),
+                    }
                 }
-                // The package the server named is in the cache now (the
-                // join checks its road graph against the server's).
-                let _ = tx.send(match fetch(&task_url).and_then(|t| JoinInfo::parse(&t)) {
-                    Ok(i) => Outcome::Join(i),
-                    Err(e) => Outcome::Failed(format!("join info {task_url}: {e}")),
-                });
-                return;
-            }
-            let _ = tx.send(resolve(&task_url, &*fetch, &installed));
+                other => other,
+            };
+            let _ = tx.send(outcome);
         })
         .map_err(|e| format!("cannot start: {e}"))?;
     world.insert_resource(Task(Mutex::new(rx)));
@@ -255,6 +378,7 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
             PublicState::Downloading {
                 world: "the server's world".into(),
                 since_s: now,
+                progress: String::new(),
             }
         } else {
             PublicState::Fetching { since_s: now }
@@ -271,6 +395,21 @@ fn pump(world: &mut World) {
     };
     let got = task.0.lock().expect("not poisoned").try_recv();
     let outcome = match got {
+        Ok(Outcome::Progress(w, line)) => {
+            if let Some(p) = world.resource_mut::<JoinUi>().info.public.as_mut() {
+                let since_s = match &p.state {
+                    PublicState::Downloading { since_s, .. }
+                    | PublicState::Fetching { since_s } => *since_s,
+                    _ => 0,
+                };
+                p.state = PublicState::Downloading {
+                    world: w,
+                    since_s,
+                    progress: line,
+                };
+            }
+            return;
+        }
         Ok(o) => o,
         Err(std::sync::mpsc::TryRecvError::Empty) => return,
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -314,6 +453,7 @@ fn pump(world: &mut World) {
             warn!("public server: {e}");
             PublicState::Failed(e)
         }
+        Outcome::Progress(..) => unreachable!("handled above"),
     };
     let line = PublicJoin {
         url: String::new(),
@@ -369,6 +509,84 @@ mod tests {
             resolve(public::PUBLIC_JOIN_INFO, &down, &here),
             Outcome::Failed(e) if e.contains("timed out")
         ));
+    }
+
+    /// Spec 4.7.1 *Download on join*, at the join's layer: the missing
+    /// world of the server is found in the signed catalogue by its
+    /// SHA-256 and downloaded by itself (auto) when small; above
+    /// `worlds.ask_above_mb` the page asks and nothing of the package is
+    /// fetched; off says what is missing.
+    #[test]
+    fn a_missing_world_downloads_on_join_or_asks() {
+        use ocw_world::manifest::{Manifest, RootKeyPair, SignedManifest, SigningKeyPair};
+        use ocw_worldstore::catalogue::{Catalogue, CatalogueWorld};
+        use ocw_worldstore::serve::RangeServer;
+        let now = 1_800_000_000;
+        let root = RootKeyPair::from_seed("Test root", [5; 32]);
+        let cert = root.certify("s", SigningKeyPair::public_key_of([6; 32]), now - 10, now + 1000);
+        let key = SigningKeyPair::new([6; 32], cert).unwrap();
+        let pkg: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+        let sha = ocw_world::manifest::sha256(&pkg).to_string();
+        let mut m = Manifest::new("test/valley", "Fictional Valley", 4, now - 5, "test", vec![]).unwrap();
+        m.add_file("valley.ocwpkg", &pkg).unwrap();
+        let world: CatalogueWorld = serde_json::from_value(serde_json::json!({
+            "id": "test/valley", "name": "Fictional Valley", "version": 4,
+            "package": {"path": "test/valley/4/valley.ocwpkg", "size": pkg.len(), "sha256": sha},
+            "manifest": {"path": "test/valley/4/manifest.json", "size": 1, "sha256": "00"},
+        }))
+        .unwrap();
+        let site = RangeServer::memory([
+            (
+                "w/catalogue.json".to_string(),
+                Catalogue::new(now - 5, vec![world]).to_signed_json(&key).into_bytes(),
+            ),
+            (
+                "w/test/valley/4/manifest.json".to_string(),
+                SignedManifest::signed(&m, &key).to_json().into_bytes(),
+            ),
+            ("w/test/valley/4/valley.ocwpkg".to_string(), pkg.clone()),
+        ]);
+        let info = JoinInfo::parse(&format!(
+            r#"{{"join": "ocw://203.0.113.7?cert={FP}&world=valley@4", "world": "valley",
+                "world_version": 4, "world_sha256": "{sha}"}}"#
+        ))
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("ocw-join-download-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let opts = ocw_worldstore::LoadOptions {
+            now_unix_s: now,
+            ..ocw_worldstore::LoadOptions::new(
+                ocw_world::manifest::TrustStore::new([root.public()]),
+                ocw_worldstore::WorldCache::new(dir.clone()),
+            )
+        };
+        let plan = |mode: &str, mb: u64| JoinWorld {
+            mode: mode.into(),
+            ask_above_mb: mb,
+            extra_hosts: String::new(),
+            catalogue_url: format!("{}/w/catalogue.json", site.url()),
+        };
+        let pkg_requests = || site.log().iter().filter(|l| l.path.ends_with(".ocwpkg")).count();
+        // off: only what is missing.
+        let o = download_world(info.clone(), "missing".into(), None, false, &plan("off", 250), &opts, &|_, _| {});
+        assert!(matches!(o, Outcome::Missing { .. }));
+        assert_eq!(site.log().len(), 0);
+        // auto, but over the limit (0 MB): asks, no package byte.
+        let o = download_world(info.clone(), "missing".into(), None, false, &plan("auto", 0), &opts, &|_, _| {});
+        match o {
+            Outcome::Missing { why, download, .. } => {
+                assert!(why.contains("Fictional Valley is 1 MB – download it to join?"), "{why}");
+                assert!(download.unwrap().ends_with("/w/test/valley/4/manifest.json"));
+            }
+            _ => panic!("expected the question"),
+        }
+        assert_eq!(pkg_requests(), 0);
+        // auto under the limit: downloaded, then the join.
+        let o = download_world(info.clone(), "missing".into(), None, false, &plan("auto", 250), &opts, &|_, _| {});
+        assert!(matches!(o, Outcome::Join(_)));
+        assert_eq!(pkg_requests(), 1);
+        assert!(opts.cache.resolve("test/valley@4").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

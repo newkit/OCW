@@ -23,6 +23,19 @@
 //!   or drawn is waited for": it must stay 0).
 //!
 //! `--whole-world` decodes the whole package as before (comparisons).
+//!
+//! **From a files site (spec 4.7.4 S-2):** `--world https://…/manifest.json`
+//! (or a local test server's `http://127.0.0.1:…`) streams the package by
+//! range requests ([`open_url`]): the signed manifest checked first, the
+//! chunks into the cache on disk (`<world cache>/stream`, at most
+//! `world.cache_gb`, the oldest first; the downloaded regions pinned and
+//! read first). The whole route's corridor is prefetched into that cache
+//! behind the near tiles ([`ocw_worldstore::stream::schedule::prefetch_chunks`]).
+//! When the site cannot be reached the ride goes on in what is cached:
+//! the HUD says "Offline – the world is cached for 8.4 km ahead", the road
+//! network offers no exit beyond the cached tiles and a route turns at
+//! their edge ([`ocw_world::cached_area`]); back online, all of it is
+//! lifted.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -34,8 +47,9 @@ use ocw_world::package::TileKey;
 use ocw_world::{RoadNetwork, WorldPackage};
 use ocw_worldstore::stream::file::{OpenParams, OpenedPackage, TileService};
 use ocw_worldstore::stream::resident::{Residency, ResidentTiles};
+use ocw_worldstore::stream::driver::is_offline_error;
 use ocw_worldstore::stream::schedule::{
-    CORRIDOR_M, STEP_M, ahead_m, corridor_tiles, junction_fan, track_ahead,
+    CORRIDOR_M, STEP_M, corridor_tiles, junction_fan,
 };
 
 /// Seconds between residency plans while riding.
@@ -53,7 +67,7 @@ pub const LOG_INTERVAL_S: f64 = 10.0;
 pub const TILE_BUDGET_BYTES: u64 = 256 << 20;
 /// The ride starts when the corridor of this much road ahead is resident
 /// (spec 4.7.4 Q6: the first 5 km; m).
-pub const START_AHEAD_M: f64 = 5000.0;
+pub const START_AHEAD_M: f64 = ocw_worldstore::stream::schedule::START_AHEAD_M;
 /// The start waits at most this long for its tiles (s).
 pub const START_TIMEOUT_S: f64 = 120.0;
 
@@ -106,6 +120,25 @@ pub struct DesktopStream {
     neighbours: Vec<Neighbour>,
     neighbour_specs: Option<Arc<NeighbourSpecs>>,
     last_nb_publish_s: f64,
+    /// Chunk index → tile (the offline area from the cached chunks).
+    chunk_tiles: std::collections::BTreeMap<usize, TileKey>,
+    /// Streamed from a files site (spec 4.7.4 S-2): what is prefetched
+    /// into the disk cache, and the offline state.
+    pub remote: Option<RemoteState>,
+}
+
+/// A world streamed from a files site (spec 4.7.4 S-2).
+#[derive(Debug, Clone, Default)]
+pub struct RemoteState {
+    /// Chunks of the route's corridor queued for the disk cache.
+    pub prefetch_chunks: usize,
+    /// The HUD's note while offline ("Offline – the world is cached for
+    /// 8.4 km ahead").
+    pub note: Option<String>,
+    /// Since when (app s) the site cannot be reached.
+    pub offline_since: Option<f64>,
+    /// Tiles on the device when it went offline (cache and memory).
+    pub cached_tiles: usize,
 }
 
 /// A neighbouring package (spec 2.2.2) streamed from its file.
@@ -132,6 +165,8 @@ pub struct NeighbourSpecs {
 
 /// The ride's parts that follow the streamed tiles.
 pub struct RideParts {
+    /// The whole route (home metres), prefetched from a files site.
+    pub route_points: Vec<[f64; 2]>,
     pub net: Option<Arc<RoadNetwork>>,
     pub road_feel: Option<Arc<ocw_world::road_feel::RoadFeelMap>>,
     pub ground: Option<Arc<ocw_world::ground::GroundMap>>,
@@ -139,8 +174,49 @@ pub struct RideParts {
     pub woods: Option<Arc<ocw_world::woods::Woods>>,
 }
 
+/// Whether `--world` names a package on a files site.
+pub fn is_url(spec: &str) -> bool {
+    spec.starts_with("https://") || spec.starts_with("http://")
+}
+
+/// Opens the package at `url` on a files site (spec 4.7.4 S-2).
+pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> {
+    use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
+    use ocw_worldstore::stream::disk::{RegionChunks, STREAM_DIR, budget_of_gb};
+    let opts = crate::worlds::load_options(args)?;
+    let hosts = HostList::builtin().with_extra(&args.world_extra_hosts);
+    hosts.check(url)?;
+    let root = opts.cache.root().to_path_buf();
+    let o = ocw_worldstore::stream::file::open_http(
+        url,
+        "",
+        ocw_worldstore::stream::file::HttpOpen {
+            trust: opts.trust.clone(),
+            now_unix_s: opts.now_unix_s,
+            cache_dir: root.join(STREAM_DIR),
+            cache_budget: budget_of_gb(args.world_cache_gb as i64),
+            pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
+            http: HttpRangeFetch::new(HttpConfig {
+                hosts,
+                ..HttpConfig::default()
+            }),
+        },
+        OpenParams {
+            far_spacing_m: Some(ocw_render::far_terrain::FAR_SPACING_M),
+            ..OpenParams::default()
+        },
+    )?;
+    let line = ocw_worldstore::stream::file::describe(&o);
+    info!("world package {line}");
+    println!("world package {line}");
+    Ok(o)
+}
+
 /// Opens `spec` for streaming, verified like `--world` always was.
 pub fn open(args: &crate::Args, spec: &str) -> Result<OpenedPackage, String> {
+    if is_url(spec) {
+        return open_url(args, spec);
+    }
     let opts = crate::worlds::load_options(args)?;
     let o = ocw_worldstore::stream::file::open_package(
         spec,
@@ -197,6 +273,31 @@ pub fn start_ahead(free: Option<&crate::connection::FreeRideSetup>) -> Vec<[f64;
     }
 }
 
+/// The whole route of a ride (home metres; empty in a free ride without
+/// a route): its corridor is prefetched from a files site.
+pub fn route_points(
+    free: Option<&crate::connection::FreeRideSetup>,
+    route: &ocw_world::Route,
+) -> Vec<[f64; 2]> {
+    match free {
+        Some(f) => f
+            .plan
+            .as_ref()
+            .map(|plan| plan.points(&f.net, STEP_M))
+            .unwrap_or_default(),
+        None => {
+            let len = route.length();
+            let n = (len / STEP_M).ceil().max(1.0) as usize;
+            (0..=n)
+                .map(|i| {
+                    let p = route.sample(len * i as f64 / n as f64).position;
+                    [p[0], p[2]]
+                })
+                .collect()
+        }
+    }
+}
+
 /// Loads the tiles the ride needs first – the fetch ring around `start`
 /// and the corridor of `ahead` – waiting for them (the ride is being
 /// prepared; no frame waits), and returns the stream with the first
@@ -216,6 +317,21 @@ pub fn start(
     resident.set_ortho_head(opened.ortho.as_ref().map(|o| o.head.clone()));
     let size = f64::from(opened.base.package.head.tile_size_m);
     let ahead_tiles = corridor_tiles(ahead, CORRIDOR_M, size);
+    let chunks = ocw_worldstore::stream::plan::tile_chunks(&opened.base.file);
+    // From a files site: the whole route's corridor into the disk cache,
+    // behind the tiles the ride asks for (spec 4.7.4 *Prefetch* 3).
+    let remote = opened.url.as_ref().map(|_| {
+        let wanted = ocw_worldstore::stream::schedule::prefetch_chunks(
+            &corridor_tiles(&parts.route_points, CORRIDOR_M, size),
+            &chunks,
+        );
+        let n = wanted.len();
+        service.prefetch(wanted);
+        RemoteState {
+            prefetch_chunks: n,
+            ..RemoteState::default()
+        }
+    });
     let first = resident.update_ahead(start, &ahead_tiles);
     let wanted = first.len();
     service.request(&first);
@@ -276,6 +392,8 @@ pub fn start(
             neighbours: Vec::new(),
             neighbour_specs: None,
             last_nb_publish_s: f64::NEG_INFINITY,
+            chunk_tiles: chunks.iter().map(|(k, i)| (*i, *k)).collect(),
+            remote,
         },
         pkg,
     ))
@@ -303,7 +421,9 @@ fn wait_first(
             if let Err(e) = r.and_then(|b| resident.arrive(k, &b)) {
                 warn!("world tile {},{}: {e}", k.x, k.z);
                 resident.failed(k);
-                failed.insert(k);
+                if !is_offline_error(&e) {
+                    failed.insert(k);
+                }
             }
         }
         for (k, r) in orthos {
@@ -545,6 +665,81 @@ impl DesktopStream {
         world.insert_resource(pavement);
     }
 
+    /// The site's state each plan (spec 4.7.4 *When the network drops
+    /// mid-ride*): offline, the road network keeps the riders in the tiles
+    /// on the device and the HUD says how far that reaches; back online
+    /// both are lifted.
+    fn offline_step(&mut self, world: &World, now: f64) {
+        let offline = self.service.offline();
+        let size = f64::from(self.resident.streamed().head.tile_size_m);
+        let Some(remote) = self.remote.as_mut() else {
+            return;
+        };
+        let Some(cached) = offline else {
+            if remote.offline_since.take().is_some() {
+                info!("world streaming: the files site is back; streaming on");
+                if let Some(net) = &self.net {
+                    net.set_cached_area(None);
+                }
+            }
+            remote.note = None;
+            return;
+        };
+        // What is on the device: the cached chunks and the tiles in memory.
+        let mut tiles: BTreeSet<(i32, i32)> = cached
+            .iter()
+            .filter_map(|i| self.chunk_tiles.get(i))
+            .map(|k| (k.x, k.z))
+            .collect();
+        tiles.extend(self.resident.keys().map(|k| (k.x, k.z)));
+        if remote.offline_since.is_none() {
+            remote.offline_since = Some(now);
+            warn!(
+                "world streaming: the files site cannot be reached; riding on in the {} tiles on this device",
+                tiles.len()
+            );
+        }
+        remote.cached_tiles = tiles.len();
+        let has = |k: TileKey| tiles.contains(&(k.x, k.z));
+        // How far that reaches: along the track, or around the rider in
+        // free ride.
+        let note = world.get_resource::<RideView>().and_then(|view| {
+            let local = view.local()?;
+            let track = view.track(local.id);
+            let d = local.state.distance;
+            let sample = |s: f64| {
+                let p = track.sample(s).position;
+                [p[0], p[2]]
+            };
+            let routed = !view.free_ride
+                || world
+                    .get_resource::<crate::connection::FreeRideSetup>()
+                    .is_some_and(|f| f.plan.is_some());
+            Some(if routed {
+                ocw_worldstore::stream::schedule::offline_note(
+                    Some(ocw_worldstore::stream::schedule::cached_ahead_m(
+                        sample, d, 100_000.0, None, size, has,
+                    )),
+                    None,
+                )
+            } else {
+                ocw_worldstore::stream::schedule::offline_note(
+                    None,
+                    Some(ocw_worldstore::stream::schedule::cached_radius_m(
+                        sample(d),
+                        size,
+                        50,
+                        has,
+                    )),
+                )
+            })
+        });
+        remote.note = note;
+        if let Some(net) = &self.net {
+            net.set_cached_area(Some(ocw_world::cached_area::CachedArea::new(size, tiles)));
+        }
+    }
+
     /// One line on the streaming state.
     pub fn status_line(&self) -> String {
         let r = &self.resident;
@@ -561,57 +756,37 @@ impl DesktopStream {
             self.stats.frames,
             self.stats.frames_missing,
             memory_line()
-        )
+        ) + &self.remote_line()
     }
 
-    /// The tiles of the road ahead of the rider (home metres).
+    /// The files site's part of the status line (spec 4.7.4 S-2).
+    fn remote_line(&self) -> String {
+        let Some(r) = &self.remote else {
+            return String::new();
+        };
+        let (tiles, prefetch, pinned) = self.service.transfer();
+        let mut out = format!(
+            "; files site: {:.1} MB for tiles, {:.1} MB prefetched ({} chunks of the route queued), {} chunks from the cache, regions {:.1} MB",
+            tiles.network_bytes as f64 / 1e6,
+            prefetch.network_bytes as f64 / 1e6,
+            r.prefetch_chunks,
+            tiles.cache_chunks + prefetch.cache_chunks,
+            pinned as f64 / 1e6
+        );
+        if let Some(n) = &r.note {
+            out += &format!("; {n} ({} tiles on this device)", r.cached_tiles);
+        }
+        out
+    }
+
+    /// The tiles of the road ahead of the rider (home metres; the shared
+    /// rules, [`ocw_ui::world_stream::road_ahead`]).
     fn road_ahead(&self, world: &World, view: &RideView, centre: [f64; 2]) -> Vec<TileKey> {
         let size = f64::from(self.resident.streamed().head.tile_size_m);
-        let focus = ocw_render::flight_world::stream_focus(view);
-        // Flying: around the point ahead.
-        if let Some(a) = focus.as_ref().and_then(|f| f.ahead) {
-            return corridor_tiles(&[a], size, size);
-        }
-        let Some(local) = view.local() else {
-            return Vec::new();
-        };
-        let track = view.track(local.id);
-        let d = local.state.distance;
-        let reach = ahead_m(local.state.speed);
         let plan = world
             .get_resource::<crate::connection::FreeRideSetup>()
             .is_some_and(|f| f.plan.is_some());
-        let points = if plan || !view.free_ride {
-            // A route: its corridor.
-            track_ahead(
-                |s| {
-                    let p = track.sample(s).position;
-                    [p[0], p[2]]
-                },
-                d,
-                reach,
-                None,
-                STEP_M,
-            )
-        } else {
-            // Free ride: every exit of the junctions ahead.
-            let Some(net) = &self.net else {
-                return Vec::new();
-            };
-            let Some((edge, offset)) = net.nearest(centre) else {
-                return Vec::new();
-            };
-            let dir = track.sample(d).direction;
-            let g = net.geometry(edge);
-            let (a, b) = (
-                g.point_at(offset),
-                g.point_at((offset + 5.0).min(g.length())),
-            );
-            let along = [b[0] - a[0], b[2] - a[2]];
-            let forward = along[0] * dir[0] + along[1] * dir[1] >= 0.0;
-            junction_fan(net, edge, offset, forward, reach, STEP_M)
-        };
-        corridor_tiles(&points, CORRIDOR_M, size)
+        ocw_ui::world_stream::road_ahead(view, self.net.as_deref(), plan, centre, size)
     }
 }
 
@@ -643,13 +818,18 @@ pub fn stream_world(world: &mut World) {
     let Some(mut s) = world.remove_resource::<DesktopStream>() else {
         return;
     };
-    // 1. What came.
+    // 1. What came. A tile the files site could not send (offline) is
+    // asked for again later; only a broken one is given up.
     let (tiles, orthos) = s.service.take();
     for (key, r) in tiles {
         if let Err(e) = r.and_then(|b| s.resident.arrive(key, &b)) {
             s.resident.failed(key);
-            s.failed.insert(key);
-            warn!("world tile {},{}: {e}", key.x, key.z);
+            if is_offline_error(&e) {
+                debug!("world tile {},{}: {e}", key.x, key.z);
+            } else {
+                s.failed.insert(key);
+                warn!("world tile {},{}: {e}", key.x, key.z);
+            }
         }
     }
     for (key, r) in orthos {
@@ -751,6 +931,10 @@ pub fn stream_world(world: &mut World) {
         }
         _ => ocw_ui::world_stream::drop_lamp_tiles(s.obstacles.as_deref()),
     }
+    // Offline (a files site): ride on in the cached tiles only.
+    if plan_due && s.remote.is_some() {
+        s.offline_step(world, now);
+    }
     // 4. The check: the drawn world has the tile under the rider.
     if let Some(local) = rider {
         s.stats.frames += 1;
@@ -786,12 +970,26 @@ fn status(world: &mut World) -> Result<String, String> {
         .ok_or_else(|| "the world is not streamed (no world, or --whole-world)".into())
 }
 
+/// The offline note on the HUD (spec 4.7.4), unless a nearer message
+/// (a U-turn, a junction) is shown.
+fn offline_note(stream: Option<Res<DesktopStream>>, view: Option<ResMut<RideView>>) {
+    let (Some(s), Some(mut view)) = (stream, view) else {
+        return;
+    };
+    if let Some(note) = s.remote.as_ref().and_then(|r| r.note.clone())
+        && view.notice.is_none()
+    {
+        view.notice = Some(note);
+    }
+}
+
 pub struct WorldStreamPlugin;
 
 impl Plugin for WorldStreamPlugin {
     fn build(&self, app: &mut App) {
         use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
         app.add_systems(Update, stream_world)
+            .add_systems(Update, offline_note.after(ocw_ui::ViewExtrasSet))
             .console_command(ConsoleCommand::new(
                 Permission::User,
                 clap::Command::new("world.stream").about(
@@ -895,6 +1093,7 @@ mod tests {
         )
         .unwrap();
         let parts = RideParts {
+            route_points: Vec::new(),
             net: None,
             road_feel: None,
             ground: None,
@@ -943,6 +1142,7 @@ mod tests {
         );
         let net = Arc::new(RoadNetwork::new(full.graph.clone().unwrap()));
         let parts = RideParts {
+            route_points: Vec::new(),
             net: Some(net.clone()),
             road_feel: None,
             ground: None,
@@ -961,6 +1161,8 @@ mod tests {
         stream
             .service
             .fetch
+            .file()
+            .expect("a package file")
             .delay_us
             .store(3000, std::sync::atomic::Ordering::Relaxed);
         stream.intervals_s = [0.0, 0.0, 0.0];

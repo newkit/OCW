@@ -697,8 +697,16 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
         )
         .await;
         let mut s = shared.lock().expect("not poisoned");
-        if let Ok((_, stats)) = r {
-            s.prefetch_stats.add(&stats);
+        match r {
+            Ok((_, stats)) => s.prefetch_stats.add(&stats),
+            // Not fetched because the network went: the batch waits at
+            // the front (a damaged chunk is not asked for again).
+            Err(_) if !self.fetch.online() => {
+                for i in batch.into_iter().rev() {
+                    s.prefetch.insert(0, i);
+                }
+            }
+            Err(_) => {}
         }
         true
     }

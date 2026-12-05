@@ -320,6 +320,94 @@ impl Catalogue {
     }
 }
 
+/// The catalogue entry of a published world (`world-builder catalogue`):
+/// its manifest's text at `manifest_path` (relative to the catalogue),
+/// the package beside it; `root`: which root signed it (`preview`,
+/// `production`).
+pub fn world_of_manifest(
+    manifest_path: &str,
+    manifest_text: &str,
+    root: &str,
+) -> Result<CatalogueWorld, String> {
+    check_path(manifest_path)?;
+    let signed = ocw_world::manifest::SignedManifest::parse(manifest_text).map_err(|e| e.to_string())?;
+    let m = &signed.manifest;
+    let pkg = m
+        .package_file()
+        .ok_or_else(|| format!("{manifest_path}: the manifest names no world package"))?;
+    let dir = manifest_path.rsplit_once('/').map_or("", |(d, _)| d);
+    let beside = |name: &str| {
+        if dir.is_empty() {
+            name.to_string()
+        } else {
+            format!("{dir}/{name}")
+        }
+    };
+    let file_ref = |f: &ocw_world::manifest::FileEntry| FileRef {
+        path: beside(&f.path),
+        size: f.size,
+        sha256: f.sha256.to_string(),
+    };
+    Ok(CatalogueWorld {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        region: RegionInfo {
+            bounds: m.bounds.map(|b| [b.south, b.west, b.north, b.east]),
+            ..RegionInfo::default()
+        },
+        version: m.version,
+        created_unix_s: m.created_unix_s,
+        package_format: m.package_format.clone(),
+        min_app: String::new(),
+        package: file_ref(pkg),
+        manifest: FileRef {
+            path: manifest_path.to_string(),
+            size: manifest_text.len() as u64,
+            sha256: ocw_world::manifest::sha256(manifest_text.as_bytes()).to_string(),
+        },
+        signer: SignerInfo {
+            key_id: signed
+                .signing_key()
+                .map(|k| k.key_id.to_string())
+                .unwrap_or_default(),
+            root: if signed.is_signed() {
+                root.to_string()
+            } else {
+                String::new()
+            },
+        },
+        routes: Vec::new(),
+        neighbours: Vec::new(),
+        group: String::new(),
+        previous: Vec::new(),
+        mirrors: Vec::new(),
+        attribution: m
+            .attribution
+            .iter()
+            .map(|a| a.notice.clone())
+            .collect::<Vec<_>>()
+            .join("; "),
+    })
+}
+
+/// The catalogue of a set of published worlds (newest version per id;
+/// the older ones as [`Previous`]), sorted by id.
+pub fn catalogue_of(generated_unix_s: i64, mut worlds: Vec<CatalogueWorld>) -> Catalogue {
+    worlds.sort_by(|a, b| a.id.cmp(&b.id).then(b.version.cmp(&a.version)));
+    let mut out: Vec<CatalogueWorld> = Vec::new();
+    for w in worlds {
+        match out.last_mut() {
+            Some(newest) if newest.id == w.id => newest.previous.push(Previous {
+                version: w.version,
+                sha256: w.package.sha256.clone(),
+                path: w.manifest.path.clone(),
+            }),
+            _ => out.push(w),
+        }
+    }
+    Catalogue::new(generated_unix_s, out)
+}
+
 /// A read catalogue: its content and, if signed, the signature.
 #[derive(Debug, Clone)]
 pub struct LoadedCatalogue {
@@ -382,6 +470,38 @@ pub fn read(bytes: &[u8]) -> Result<LoadedCatalogue, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_published_tree_becomes_a_catalogue_with_the_older_versions() {
+        let (_, key) = crate::load::tests::keys();
+        let mut entries = Vec::new();
+        for v in [3u64, 4] {
+            let mut m = ocw_world::manifest::Manifest::new(
+                "test/valley",
+                "Fictional Valley",
+                v,
+                100,
+                "test",
+                vec![],
+            )
+            .unwrap();
+            m.add_file("valley.ocwpkg", format!("bytes {v}").as_bytes()).unwrap();
+            let text = ocw_world::manifest::SignedManifest::signed(&m, &key).to_json();
+            let path = format!("pkg/test/valley/{v}/manifest.json");
+            entries.push(world_of_manifest(&path, &text, "preview").unwrap());
+        }
+        let c = catalogue_of(200, entries);
+        c.check().unwrap();
+        assert_eq!(c.worlds.len(), 1);
+        let w = &c.worlds[0];
+        assert_eq!(w.version, 4);
+        assert_eq!(w.package.path, "pkg/test/valley/4/valley.ocwpkg");
+        assert_eq!(w.signer.root, "preview");
+        assert_eq!(w.previous.len(), 1);
+        assert_eq!(w.previous[0].version, 3);
+        assert!(c.by_sha256(&w.previous[0].sha256).unwrap().1.is_some());
+        assert!(world_of_manifest("../x/manifest.json", "{}", "preview").is_err());
+    }
+
     use super::*;
     use ocw_world::manifest::RootKeyPair;
 

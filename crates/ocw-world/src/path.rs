@@ -112,6 +112,9 @@ pub enum TurnReason {
     Boundary,
     /// The rider asked for it.
     Manual,
+    /// The world is offline and the road leaves the tiles on the device
+    /// (spec 4.7.4, [`crate::cached_area`]).
+    Uncached,
 }
 
 /// One piece of a path.
@@ -781,7 +784,16 @@ impl RidePath {
             // Plain continuations and road ends.
             while self.end_m() - rider_m < HORIZON_M {
                 // On a route: its next step, unless that is a junction
-                // decision (taken at the lock point below).
+                // decision (taken at the lock point below) – or it leaves
+                // the tiles on the device while the world is offline.
+                if let Some(Segment::Edge { edge, .. }) = self.planned()
+                    && !self.net.edge_cached(edge)
+                    && self.end_vertex().is_some()
+                {
+                    let first = self.turn_at_end(rider_m, TurnReason::Uncached);
+                    mark(first, &mut changed);
+                    continue;
+                }
                 if let Some(seg) = self.planned() {
                     match self.planned_action(seg) {
                         Planned::Push => {
@@ -808,7 +820,10 @@ impl RidePath {
                 let exits = self.net.exits(v, Some((edge, forward)), heading);
                 match exits.len() {
                     0 => {
-                        let reason = if self.net.graph().boundary_vertices.contains(&v) {
+                        let reason = if self.net.exits_beyond_cache(v, Some((edge, forward)), heading)
+                        {
+                            TurnReason::Uncached
+                        } else if self.net.graph().boundary_vertices.contains(&v) {
                             TurnReason::Boundary
                         } else {
                             TurnReason::DeadEnd
@@ -1316,7 +1331,9 @@ impl RidePath {
     /// Distance to the end of the dead end the rider is riding into
     /// (spec §2.2.2: "Dead end in 800 m"), from the graph's dead-end flags.
     pub fn dead_end_ahead(&self, d: f64) -> Option<f64> {
-        if let Some((at, TurnReason::DeadEnd | TurnReason::Boundary)) = self.turnaround_ahead(d) {
+        if let Some((at, TurnReason::DeadEnd | TurnReason::Boundary | TurnReason::Uncached)) =
+            self.turnaround_ahead(d)
+        {
             return Some(at - d);
         }
         let (edge, forward, offset) = self.locate(d)?;
@@ -2220,6 +2237,57 @@ mod tests {
             p.extend(d, choose);
             d += 5.0;
         }
+    }
+
+    /// Spec 4.7.4: offline, a free ride never leaves the tiles on the
+    /// device – the exits beyond them are gone, the road ends in a U-turn
+    /// "Uncached"; back online the exits come back.
+    #[test]
+    fn offline_a_free_ride_turns_at_the_edge_of_the_cached_area() {
+        let n = net(grid());
+        // Only row 0 of 100 m tiles from x 0 to 299: edge 0 – 1.
+        n.set_cached_area(Some(crate::cached_area::CachedArea::new(
+            100.0,
+            [(0, 0), (1, 0), (2, 0)],
+        )));
+        let (e01, f01) = grid_edge(&n, 0, 1);
+        let mut p = RidePath::start(n.clone(), e01, 50.0, f01, 0.0, 0);
+        ride(&mut p, 0.0, 3000.0, &mut |j| j.default);
+        for s in p.segments_from(0) {
+            if let Segment::Edge { edge, .. } = s {
+                assert_eq!(edge, e01, "never off the cached edge");
+            }
+        }
+        let (at, why) = p.turnaround_ahead(0.0).unwrap();
+        assert_eq!(why, TurnReason::Uncached);
+        assert!(at < 200.0, "{at}");
+        assert_eq!(p.dead_end_ahead(0.0), Some(at));
+        // Online again: vertex 1 has its exits.
+        n.set_cached_area(None);
+        let heading = n.arriving_direction(e01, f01, 5.0);
+        assert_eq!(n.exits(VertexId(1), Some((e01, f01)), heading).len(), 2);
+        assert!(!n.exits_beyond_cache(VertexId(1), Some((e01, f01)), heading));
+    }
+
+    /// A route whose next step leaves the cached area turns there
+    /// ("Uncached") and rides on only in it.
+    #[test]
+    fn offline_a_route_turns_where_its_next_step_leaves_the_cached_area() {
+        let n = net(grid());
+        let plan = zigzag(&n);
+        n.set_cached_area(Some(crate::cached_area::CachedArea::new(
+            100.0,
+            [(0, 0), (1, 0), (2, 0)],
+        )));
+        let mut p = RidePath::on_route(n.clone(), plan, 0.0, 0);
+        ride(&mut p, 0.0, 3000.0, &mut |j| j.default);
+        let (e01, _) = grid_edge(&n, 0, 1);
+        for s in p.segments_from(0) {
+            if let Segment::Edge { edge, .. } = s {
+                assert_eq!(edge, e01, "never off the cached edge");
+            }
+        }
+        assert_eq!(p.turnaround_ahead(0.0).unwrap().1, TurnReason::Uncached);
     }
 
     #[test]

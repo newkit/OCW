@@ -176,6 +176,18 @@ pub fn track_ahead(
     out
 }
 
+/// The chunks of `corridor` (tiles in riding order, [`corridor_tiles`] of
+/// a whole route) for the disk cache, nearest first (spec 4.7.4
+/// *Prefetch* 3: a route's whole corridor streams into the cache behind
+/// the tiles the ride asks for, so a ride whose network drops later rides
+/// on in it). Shared by both apps.
+pub fn prefetch_chunks(
+    corridor: &[TileKey],
+    chunks: &std::collections::BTreeMap<TileKey, usize>,
+) -> Vec<usize> {
+    corridor.iter().filter_map(|k| chunks.get(k).copied()).collect()
+}
+
 /// A ride starts when the corridor of this much road ahead is on the
 /// device (spec 4.7.4 Q6 (b): the first 5 km, then stream; m).
 pub const START_AHEAD_M: f64 = 5000.0;
@@ -328,6 +340,24 @@ pub(crate) mod tests {
             ..RoadGraph::default()
         };
         RoadNetwork::new(g)
+    }
+
+    #[test]
+    fn the_route_corridor_is_prefetched_in_riding_order() {
+        let pts: Vec<[f64; 2]> = (0..=10).map(|i| [i as f64 * 500.0, 500.0]).collect();
+        let tiles = corridor_tiles(&pts, CORRIDOR_M, 1000.0);
+        // A package with every second column.
+        let chunks: std::collections::BTreeMap<TileKey, usize> = tiles
+            .iter()
+            .filter(|k| k.x % 2 == 0)
+            .enumerate()
+            .map(|(i, k)| (*k, 100 + i))
+            .collect();
+        let want = prefetch_chunks(&tiles, &chunks);
+        assert_eq!(want.len(), chunks.len());
+        // Nearest the start first: the first chunk is of column -2 or 0.
+        let first = chunks.iter().find(|(_, i)| **i == want[0]).unwrap().0;
+        assert!(first.x <= 0, "{first:?}");
     }
 
     #[test]
