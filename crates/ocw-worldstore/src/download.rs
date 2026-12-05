@@ -225,6 +225,9 @@ pub enum DownloadError {
     Io(String),
 }
 
+/// Free bytes where a path lies (tests: a fake disk).
+pub type FreeSpace = Box<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+
 /// The engine: the HTTP settings, the cache, the trust.
 pub struct Engine {
     pub http: HttpConfig,
@@ -233,7 +236,7 @@ pub struct Engine {
     pub trust: TrustStore,
     pub now_unix_s: i64,
     /// Free bytes where the cache lies (tests: a fake disk).
-    pub free: Box<dyn Fn(&Path) -> Option<u64> + Send + Sync>,
+    pub free: FreeSpace,
     pub tries_per_file: u32,
     /// Bytes per read (pause and cancel are checked between reads).
     pub read_buf: usize,
@@ -343,9 +346,9 @@ impl Engine {
         let (signed, status) =
             accept_manifest(&text, &self.trust, UnsignedPolicy::Refuse, self.now_unix_s)?;
         let m = &signed.manifest;
-        let pkg = m.package_file().ok_or_else(|| {
-            VerifyError::Malformed("the manifest names no world package".into())
-        })?;
+        let pkg = m
+            .package_file()
+            .ok_or_else(|| VerifyError::Malformed("the manifest names no world package".into()))?;
         // A join: the server's package, before any package byte.
         if let Some(want) = &req.expect_sha256 {
             let got = pkg.sha256.to_string();
@@ -366,7 +369,9 @@ impl Engine {
         }
         for f in &m.files {
             if f.path.contains(['/', '\\']) || f.path == ".." || f.path.contains(':') {
-                return Err(VerifyError::Malformed(format!("{:?}: not a file name", f.path)).into());
+                return Err(
+                    VerifyError::Malformed(format!("{:?}: not a file name", f.path)).into(),
+                );
             }
         }
         p.world = format!("{} ({}@{})", m.name, m.id, m.version);
@@ -607,7 +612,9 @@ impl Engine {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => {
                     let _ = file.sync_all();
-                    return Err(NetError::Down(format!("{url}: {e} (after {at} of {size} bytes)")).into());
+                    return Err(
+                        NetError::Down(format!("{url}: {e} (after {at} of {size} bytes)")).into(),
+                    );
                 }
             };
             // Never more bytes than the manifest says: cut off there.
@@ -763,7 +770,10 @@ mod tests {
             }
         }
         fn package_requests(&self, s: &RangeServer) -> usize {
-            s.log().iter().filter(|l| l.path.ends_with(".ocwpkg")).count()
+            s.log()
+                .iter()
+                .filter(|l| l.path.ends_with(".ocwpkg"))
+                .count()
         }
     }
 
@@ -773,7 +783,9 @@ mod tests {
         let mut seen = Vec::new();
         let got = fx
             .engine
-            .download(&fx.request(), &Control::default(), &mut |p| seen.push(p.clone()))
+            .download(&fx.request(), &Control::default(), &mut |p| {
+                seen.push(p.clone())
+            })
             .unwrap();
         assert_eq!(got.downloaded, fx.pkg.len() as u64);
         assert!(got.trust.is_trusted());
@@ -835,7 +847,10 @@ mod tests {
         fx.site
             .put("catalogue.json", cat.to_signed_json(&other).into_bytes());
         let e = fx.engine.catalogue(&url).unwrap_err().to_string();
-        assert!(e.contains("root") || e.contains("trust") || e.contains("key"), "{e}");
+        assert!(
+            e.contains("root") || e.contains("trust") || e.contains("key"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -878,14 +893,16 @@ mod tests {
             .engine
             .download(&fx.request(), &control, &mut |_| {})
             .unwrap();
-        assert!(got.downloaded < fx.pkg.len() as u64, "resumed, not restarted");
+        assert!(
+            got.downloaded < fx.pkg.len() as u64,
+            "resumed, not restarted"
+        );
         // The resume was a range from the bytes there, with the ETag.
         let last = fx
             .site
             .log()
             .into_iter()
-            .filter(|l| l.path.ends_with(".ocwpkg"))
-            .last()
+            .rfind(|l| l.path.ends_with(".ocwpkg"))
             .unwrap();
         assert!(last.range.as_deref().unwrap().starts_with("bytes="));
         assert!(last.if_range.is_some());
@@ -959,7 +976,10 @@ mod tests {
         let fx = fixture();
         // The manifest comes (a fresh site), then the site goes down.
         fx.site.fail_next(0, 503);
-        let (text, _) = fx.engine.manifest(&fx.request(), &Control::default()).unwrap();
+        let (text, _) = fx
+            .engine
+            .manifest(&fx.request(), &Control::default())
+            .unwrap();
         assert!(text.contains("test/mini"));
         fx.site.set_down(true);
         let mut req = fx.request();
@@ -984,7 +1004,10 @@ mod tests {
             .download(&fx.request(), &Control::default(), &mut |_| {})
             .unwrap_err()
             .to_string();
-        assert!(e.starts_with("not enough space: Fictional Valley needs"), "{e}");
+        assert!(
+            e.starts_with("not enough space: Fictional Valley needs"),
+            "{e}"
+        );
         assert_eq!(fx.package_requests(&fx.site), 0);
         // The catalogue said less than the manifest: refused.
         let fx = fixture();

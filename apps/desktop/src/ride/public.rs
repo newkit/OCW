@@ -355,17 +355,17 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
         .name("ocw-public-join".into())
         .spawn(move || {
             let outcome = match resolve(&task_url, &*fetch, &installed) {
-                Outcome::Missing { why, download: m, .. } => {
-                    match fetch(&task_url).and_then(|t| JoinInfo::parse(&t)) {
-                        Ok(info) => {
-                            let tx2 = tx.clone();
-                            download_world(info, why, m, download, &plan, &opts, &move |w, l| {
-                                let _ = tx2.send(Outcome::Progress(w, l));
-                            })
-                        }
-                        Err(e) => Outcome::Failed(format!("join info {task_url}: {e}")),
+                Outcome::Missing {
+                    why, download: m, ..
+                } => match fetch(&task_url).and_then(|t| JoinInfo::parse(&t)) {
+                    Ok(info) => {
+                        let tx2 = tx.clone();
+                        download_world(info, why, m, download, &plan, &opts, &move |w, l| {
+                            let _ = tx2.send(Outcome::Progress(w, l));
+                        })
                     }
-                }
+                    Err(e) => Outcome::Failed(format!("join info {task_url}: {e}")),
+                },
                 other => other,
             };
             let _ = tx.send(outcome);
@@ -523,11 +523,24 @@ mod tests {
         use ocw_worldstore::serve::RangeServer;
         let now = 1_800_000_000;
         let root = RootKeyPair::from_seed("Test root", [5; 32]);
-        let cert = root.certify("s", SigningKeyPair::public_key_of([6; 32]), now - 10, now + 1000);
+        let cert = root.certify(
+            "s",
+            SigningKeyPair::public_key_of([6; 32]),
+            now - 10,
+            now + 1000,
+        );
         let key = SigningKeyPair::new([6; 32], cert).unwrap();
         let pkg: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
         let sha = ocw_world::manifest::sha256(&pkg).to_string();
-        let mut m = Manifest::new("test/valley", "Fictional Valley", 4, now - 5, "test", vec![]).unwrap();
+        let mut m = Manifest::new(
+            "test/valley",
+            "Fictional Valley",
+            4,
+            now - 5,
+            "test",
+            vec![],
+        )
+        .unwrap();
         m.add_file("valley.ocwpkg", &pkg).unwrap();
         let world: CatalogueWorld = serde_json::from_value(serde_json::json!({
             "id": "test/valley", "name": "Fictional Valley", "version": 4,
@@ -538,7 +551,9 @@ mod tests {
         let site = RangeServer::memory([
             (
                 "w/catalogue.json".to_string(),
-                Catalogue::new(now - 5, vec![world]).to_signed_json(&key).into_bytes(),
+                Catalogue::new(now - 5, vec![world])
+                    .to_signed_json(&key)
+                    .into_bytes(),
             ),
             (
                 "w/test/valley/4/manifest.json".to_string(),
@@ -566,23 +581,59 @@ mod tests {
             extra_hosts: String::new(),
             catalogue_url: format!("{}/w/catalogue.json", site.url()),
         };
-        let pkg_requests = || site.log().iter().filter(|l| l.path.ends_with(".ocwpkg")).count();
+        let pkg_requests = || {
+            site.log()
+                .iter()
+                .filter(|l| l.path.ends_with(".ocwpkg"))
+                .count()
+        };
         // off: only what is missing.
-        let o = download_world(info.clone(), "missing".into(), None, false, &plan("off", 250), &opts, &|_, _| {});
+        let o = download_world(
+            info.clone(),
+            "missing".into(),
+            None,
+            false,
+            &plan("off", 250),
+            &opts,
+            &|_, _| {},
+        );
         assert!(matches!(o, Outcome::Missing { .. }));
         assert_eq!(site.log().len(), 0);
         // auto, but over the limit (0 MB): asks, no package byte.
-        let o = download_world(info.clone(), "missing".into(), None, false, &plan("auto", 0), &opts, &|_, _| {});
+        let o = download_world(
+            info.clone(),
+            "missing".into(),
+            None,
+            false,
+            &plan("auto", 0),
+            &opts,
+            &|_, _| {},
+        );
         match o {
             Outcome::Missing { why, download, .. } => {
-                assert!(why.contains("Fictional Valley is 1 MB – download it to join?"), "{why}");
-                assert!(download.unwrap().ends_with("/w/test/valley/4/manifest.json"));
+                assert!(
+                    why.contains("Fictional Valley is 1 MB – download it to join?"),
+                    "{why}"
+                );
+                assert!(
+                    download
+                        .unwrap()
+                        .ends_with("/w/test/valley/4/manifest.json")
+                );
             }
             _ => panic!("expected the question"),
         }
         assert_eq!(pkg_requests(), 0);
         // auto under the limit: downloaded, then the join.
-        let o = download_world(info.clone(), "missing".into(), None, false, &plan("auto", 250), &opts, &|_, _| {});
+        let o = download_world(
+            info.clone(),
+            "missing".into(),
+            None,
+            false,
+            &plan("auto", 250),
+            &opts,
+            &|_, _| {},
+        );
         assert!(matches!(o, Outcome::Join(_)));
         assert_eq!(pkg_requests(), 1);
         assert!(opts.cache.resolve("test/valley@4").is_some());

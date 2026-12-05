@@ -133,7 +133,11 @@ impl HostList {
     /// Adds the hosts of `worlds.extra_hosts` (comma separated `host` or
     /// `host:port`; empty items ignored).
     pub fn with_extra(mut self, csv: &str) -> Self {
-        for h in csv.split([',', ' ']).map(str::trim).filter(|h| !h.is_empty()) {
+        for h in csv
+            .split([',', ' '])
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        {
             let h = h.to_ascii_lowercase();
             if !self.entries.contains(&h) {
                 self.entries.push(h);
@@ -300,8 +304,7 @@ pub fn request(
                 .map(str::to_string)
         };
         if (300..400).contains(&status) {
-            let to = header("location")
-                .ok_or_else(|| NetError::Status(url.clone(), status))?;
+            let to = header("location").ok_or_else(|| NetError::Status(url.clone(), status))?;
             url = absolute(&url, &to);
             continue;
         }
@@ -405,7 +408,10 @@ impl HttpRangeFetch {
             .lock()
             .expect("not poisoned")
             .iter()
-            .find_map(|(p, alt)| url.strip_prefix(p.as_str()).map(|rest| format!("{alt}{rest}")))
+            .find_map(|(p, alt)| {
+                url.strip_prefix(p.as_str())
+                    .map(|rest| format!("{alt}{rest}"))
+            })
     }
 
     /// The last failure, while offline.
@@ -453,11 +459,7 @@ impl HttpRangeFetch {
         }
     }
 
-    fn fetch_one(
-        &self,
-        url: &str,
-        range: Option<Range<u64>>,
-    ) -> Result<HttpResponse, NetError> {
+    fn fetch_one(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, NetError> {
         self.requests.fetch_add(1, Ordering::Relaxed);
         let tag = range
             .as_ref()
@@ -560,6 +562,10 @@ impl RangeFetch for HttpRangeFetch {
         self.waiting().is_none()
     }
 
+    fn reachable(&self) -> bool {
+        self.health.lock().expect("not poisoned").failures == 0
+    }
+
     fn damaged(&self, url: &str) -> bool {
         if self.mirror_of(url).is_none() {
             return false;
@@ -590,7 +596,10 @@ mod tests {
             h.check("https://github.com/newkit/OCW/releases/download/v1/a")
                 .is_ok()
         );
-        assert!(h.check("https://worlds.example.org/w/manifest.json").is_err());
+        assert!(
+            h.check("https://worlds.example.org/w/manifest.json")
+                .is_err()
+        );
         assert!(h.check("https://user@github.com/x").is_err());
         assert!(h.check("ftp://github.com/x").is_err());
         // This computer, any port, http or https.
@@ -606,7 +615,10 @@ mod tests {
         assert!(extra.check("https://files.example.net:8443/w").is_ok());
         assert!(extra.check("https://files.example.net/w").is_err());
         let u = UrlParts::parse("https://ocw-files.newk.it:44433/worlds/").unwrap();
-        assert_eq!((u.host.as_str(), u.port), ("ocw-files.newk.it", Some(44433)));
+        assert_eq!(
+            (u.host.as_str(), u.port),
+            ("ocw-files.newk.it", Some(44433))
+        );
     }
 
     fn files() -> Vec<(String, Vec<u8>)> {
@@ -661,9 +673,12 @@ mod tests {
         f.retry_now();
         assert!(f.get_blocking(&url, None).is_err());
         assert!(!f.online());
+        // Its back-off over, it may try again, but it is not reachable
+        // until an answer comes (the ride stays in the cached area).
         f.retry_now();
+        assert!(f.online() && !f.reachable());
         assert_eq!(f.get_blocking(&url, None).unwrap().body, b"hello");
-        assert!(f.online());
+        assert!(f.online() && f.reachable());
     }
 
     #[test]
@@ -671,7 +686,10 @@ mod tests {
         let site = RangeServer::memory(files());
         let mirror = RangeServer::memory(files());
         let f = HttpRangeFetch::new(HttpConfig::fast(HostList::local_only()));
-        f.add_mirror(&format!("{}/w/", site.url()), &format!("{}/w/", mirror.url()));
+        f.add_mirror(
+            &format!("{}/w/", site.url()),
+            &format!("{}/w/", mirror.url()),
+        );
         let url = format!("{}/w/a.bin", site.url());
         site.set_down(true);
         let r = f.get_blocking(&url, Some(0..10)).unwrap();

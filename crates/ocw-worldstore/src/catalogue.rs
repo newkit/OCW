@@ -294,7 +294,11 @@ impl Catalogue {
             if w.package.sha256.eq_ignore_ascii_case(&sha) {
                 return Some((w, None));
             }
-            if let Some(p) = w.previous.iter().find(|p| p.sha256.eq_ignore_ascii_case(&sha)) {
+            if let Some(p) = w
+                .previous
+                .iter()
+                .find(|p| p.sha256.eq_ignore_ascii_case(&sha))
+            {
                 return Some((w, Some(p)));
             }
         }
@@ -330,7 +334,8 @@ pub fn world_of_manifest(
     root: &str,
 ) -> Result<CatalogueWorld, String> {
     check_path(manifest_path)?;
-    let signed = ocw_world::manifest::SignedManifest::parse(manifest_text).map_err(|e| e.to_string())?;
+    let signed =
+        ocw_world::manifest::SignedManifest::parse(manifest_text).map_err(|e| e.to_string())?;
     let m = &signed.manifest;
     let pkg = m
         .package_file()
@@ -484,7 +489,8 @@ mod tests {
                 vec![],
             )
             .unwrap();
-            m.add_file("valley.ocwpkg", format!("bytes {v}").as_bytes()).unwrap();
+            m.add_file("valley.ocwpkg", format!("bytes {v}").as_bytes())
+                .unwrap();
             let text = ocw_world::manifest::SignedManifest::signed(&m, &key).to_json();
             let path = format!("pkg/test/valley/{v}/manifest.json");
             entries.push(world_of_manifest(&path, &text, "preview").unwrap());
@@ -557,8 +563,7 @@ mod tests {
                 repo: "newkit/OCW".into(),
                 tag: "web-preview-worlds".into(),
                 base: String::new(),
-                assets: [(format!("{file}.ocwpkg"), format!("{file}-{version}.ocwpkg"))]
-                    .into(),
+                assets: [(format!("{file}.ocwpkg"), format!("{file}-{version}.ocwpkg"))].into(),
             }],
             attribution: "© OpenStreetMap contributors".into(),
         }
@@ -589,7 +594,12 @@ mod tests {
         assert!(loaded.verify(&other, 6_000).is_err());
         // A changed byte in the signed part: refused.
         let tampered = text.replace("Fictional Valley", "Fictional Va1ley");
-        assert!(read(tampered.as_bytes()).unwrap().verify(&trust, 6_000).is_err());
+        assert!(
+            read(tampered.as_bytes())
+                .unwrap()
+                .verify(&trust, 6_000)
+                .is_err()
+        );
         // Unsigned: read, but never trusted.
         let unsigned = read(cat.to_unsigned_json().as_bytes()).unwrap();
         assert!(matches!(
@@ -641,7 +651,11 @@ mod tests {
         // A newer reader needed.
         let mut c = Catalogue::new(1, vec![]);
         c.min_reader = READER_VERSION + 1;
-        assert!(read(c.to_unsigned_json().as_bytes()).unwrap_err().contains("newer app"));
+        assert!(
+            read(c.to_unsigned_json().as_bytes())
+                .unwrap_err()
+                .contains("newer app")
+        );
     }
 
     #[test]
@@ -654,7 +668,9 @@ mod tests {
         let w = world("europe/andorra", 27);
         assert_eq!(
             w.mirror_urls("andorra.ocwpkg"),
-            vec!["https://github.com/newkit/OCW/releases/download/web-preview-worlds/andorra-27.ocwpkg"]
+            vec![
+                "https://github.com/newkit/OCW/releases/download/web-preview-worlds/andorra-27.ocwpkg"
+            ]
         );
         assert!(w.mirror_urls("manifest.json").is_empty());
         let m = Mirror {
@@ -664,7 +680,10 @@ mod tests {
             base: "http://127.0.0.1:9/m/".into(),
             assets: BTreeMap::new(),
         };
-        assert_eq!(m.url_of("a.ocwpkg").unwrap(), "http://127.0.0.1:9/m/a.ocwpkg");
+        assert_eq!(
+            m.url_of("a.ocwpkg").unwrap(),
+            "http://127.0.0.1:9/m/a.ocwpkg"
+        );
         assert_eq!(file_name("pkg/a/1/a.ocwpkg"), "a.ocwpkg");
     }
 

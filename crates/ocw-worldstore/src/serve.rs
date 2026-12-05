@@ -113,7 +113,9 @@ impl RangeServer {
     pub fn put(&self, path: &str, bytes: Vec<u8>) {
         if let Files::Memory(m) = &*self.files {
             let g = self.ctl.generation.fetch_add(1, Ordering::Relaxed) + 1;
-            m.lock().expect("not poisoned").insert(path.into(), (bytes, g));
+            m.lock()
+                .expect("not poisoned")
+                .insert(path.into(), (bytes, g));
         }
     }
 
@@ -376,7 +378,11 @@ fn handle(stream: TcpStream, files: &Files, ctl: &Control) {
             span.end - 1
         );
     }
-    let reason = if status == 206 { "Partial Content" } else { "OK" };
+    let reason = if status == 206 {
+        "Partial Content"
+    } else {
+        "OK"
+    };
     let mut out = head(status, reason, &extra, body.len() as u64).into_bytes();
     out.extend_from_slice(&body);
     log(status, body.len() as u64);

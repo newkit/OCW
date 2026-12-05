@@ -209,7 +209,9 @@ fn keep_region(args: &Args, url: &str) {
             let o = crate::world_stream::open_url(args, url).unwrap_or_else(|e| fail(e));
             let pkg = o.base.package.base();
             let c = first_route_start(pkg).unwrap_or_else(|| {
-                fail(format!("{url}: no route to keep a region around; give --keep-at X,Z"))
+                fail(format!(
+                    "{url}: no route to keep a region around; give --keep-at X,Z"
+                ))
             });
             (c, Some(f64::from(pkg.tile_size_m)))
         }

@@ -244,7 +244,13 @@ mod tests {
         let mut s = source(site.trust());
         let p = s.package("test/mini").unwrap();
         assert_eq!((p.id.as_str(), p.version), ("test/mini", 3));
-        let c = p.file.chunks.iter().find(|c| c.name == "tile 0,0").unwrap().clone();
+        let c = p
+            .file
+            .chunks
+            .iter()
+            .find(|c| c.name == "tile 0,0")
+            .unwrap()
+            .clone();
         site.server
             .corrupt("w/test/mini/3/mini.ocwpkg", c.offset + 1, 1);
         let b = s.chunk("test/mini", 3, &c).unwrap();
@@ -260,9 +266,28 @@ mod tests {
         // fetched.
         let dir = tempfile::tempdir().unwrap();
         let regions = crate::stream::disk::RegionChunks::in_cache(dir.path());
-        let first = keep_area(&mut s, "test/mini", [100.0, 100.0], 1, &regions, &mut |_| {}).unwrap();
-        assert!(first.tiles >= 1 && first.fetched == first.chunks, "{first:?}");
-        let again = keep_area(&mut s, "test/mini", [100.0, 100.0], 1, &regions, &mut |_| {}).unwrap();
+        let first = keep_area(
+            &mut s,
+            "test/mini",
+            [100.0, 100.0],
+            1,
+            &regions,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(
+            first.tiles >= 1 && first.fetched == first.chunks,
+            "{first:?}"
+        );
+        let again = keep_area(
+            &mut s,
+            "test/mini",
+            [100.0, 100.0],
+            1,
+            &regions,
+            &mut |_| {},
+        )
+        .unwrap();
         assert_eq!(again.fetched, 0);
         let mut stranger = source(TrustStore::default());
         let before = site.server.log().len();

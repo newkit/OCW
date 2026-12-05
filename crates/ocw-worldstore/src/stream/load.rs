@@ -39,6 +39,13 @@ pub trait RangeFetch {
         true
     }
 
+    /// Whether the last request reached the source: `false` from a failure
+    /// until the next answer, also between the back-off's tries (the ride
+    /// stays in the cached area until the network is really back).
+    fn reachable(&self) -> bool {
+        self.online()
+    }
+
     /// A chunk of `url` failed its SHA-256 twice (spec 4.7.1 *Mirrors*,
     /// Q4: "a file fails its hash twice"): `true` if the source now serves
     /// `url` from a mirror, so a third fetch is worth it.
@@ -54,6 +61,9 @@ impl<F: RangeFetch> RangeFetch for &F {
     fn online(&self) -> bool {
         (**self).online()
     }
+    fn reachable(&self) -> bool {
+        (**self).reachable()
+    }
     fn damaged(&self, url: &str) -> bool {
         (**self).damaged(url)
     }
@@ -65,6 +75,9 @@ impl<F: RangeFetch> RangeFetch for std::sync::Arc<F> {
     }
     fn online(&self) -> bool {
         (**self).online()
+    }
+    fn reachable(&self) -> bool {
+        (**self).reachable()
     }
     fn damaged(&self, url: &str) -> bool {
         (**self).damaged(url)

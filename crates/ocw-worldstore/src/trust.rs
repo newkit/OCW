@@ -304,9 +304,15 @@ mod tests {
         // secret never leaves its build machine): the beta's store with
         // that root trusts it, the release's store refuses it as revoked.
         let preview = RootKeyPair::from_seed("OCW web preview root (test)", [11; 32]);
-        let cert = preview.certify("preview signer", SigningKeyPair::public_key_of([12; 32]), 0, i64::MAX / 2);
+        let cert = preview.certify(
+            "preview signer",
+            SigningKeyPair::public_key_of([12; 32]),
+            0,
+            i64::MAX / 2,
+        );
         let key = SigningKeyPair::new([12; 32], cert).unwrap();
-        let mut m = Manifest::new("test/valley", "Fictional Valley", 1, 1000, "test", vec![]).unwrap();
+        let mut m =
+            Manifest::new("test/valley", "Fictional Valley", 1, 1000, "test", vec![]).unwrap();
         m.add_file("valley.ocwpkg", b"bytes").unwrap();
         let signed = SignedManifest::signed(&m, &key);
         let beta = TrustConfig {
@@ -315,7 +321,11 @@ mod tests {
         }
         .builtin_store()
         .unwrap();
-        assert!(beta.roots.iter().any(|r| preview_roots().iter().any(|p| p.key_id == r.key_id)));
+        assert!(
+            beta.roots
+                .iter()
+                .any(|r| preview_roots().iter().any(|p| p.key_id == r.key_id))
+        );
         let mut beta_test = beta.clone();
         beta_test.roots.push(preview.public());
         assert!(signed.verify_signature(&beta_test, 2000).is_ok());

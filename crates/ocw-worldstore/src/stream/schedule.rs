@@ -185,7 +185,10 @@ pub fn prefetch_chunks(
     corridor: &[TileKey],
     chunks: &std::collections::BTreeMap<TileKey, usize>,
 ) -> Vec<usize> {
-    corridor.iter().filter_map(|k| chunks.get(k).copied()).collect()
+    corridor
+        .iter()
+        .filter_map(|k| chunks.get(k).copied())
+        .collect()
 }
 
 /// A ride starts when the corridor of this much road ahead is on the

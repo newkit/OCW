@@ -820,14 +820,17 @@ impl RidePath {
                 let exits = self.net.exits(v, Some((edge, forward)), heading);
                 match exits.len() {
                     0 => {
-                        let reason = if self.net.exits_beyond_cache(v, Some((edge, forward)), heading)
-                        {
-                            TurnReason::Uncached
-                        } else if self.net.graph().boundary_vertices.contains(&v) {
-                            TurnReason::Boundary
-                        } else {
-                            TurnReason::DeadEnd
-                        };
+                        let reason =
+                            if self
+                                .net
+                                .exits_beyond_cache(v, Some((edge, forward)), heading)
+                            {
+                                TurnReason::Uncached
+                            } else if self.net.graph().boundary_vertices.contains(&v) {
+                                TurnReason::Boundary
+                            } else {
+                                TurnReason::DeadEnd
+                            };
                         let first = self.turn_at_end(rider_m, reason);
                         mark(first, &mut changed);
                     }
@@ -2275,6 +2278,16 @@ mod tests {
     fn offline_a_route_turns_where_its_next_step_leaves_the_cached_area() {
         let n = net(grid());
         let plan = zigzag(&n);
+        n.set_cached_area(Some(crate::cached_area::CachedArea::new(
+            100.0,
+            [(0, 0), (1, 0), (2, 0)],
+        )));
+        // The HUD's "cached for … ahead": to where the route leaves the
+        // cached tiles (the step 1 – 4 starts at 180 m), as the path turns.
+        assert!((plan.cached_ahead_m(&n, 30.0, 100_000.0) - 150.0).abs() < 1e-6);
+        assert_eq!(plan.cached_ahead_m(&n, 30.0, 100.0), 100.0);
+        n.set_cached_area(None);
+        assert!((plan.cached_ahead_m(&n, 30.0, 100_000.0) - (plan.length_m() - 30.0)).abs() < 1e-6);
         n.set_cached_area(Some(crate::cached_area::CachedArea::new(
             100.0,
             [(0, 0), (1, 0), (2, 0)],

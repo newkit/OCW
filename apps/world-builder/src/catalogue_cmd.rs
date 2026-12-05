@@ -145,7 +145,11 @@ pub fn run(a: Args) {
 /// Serves `dir` on `bind` until killed (a local test files site).
 pub fn serve(dir: &Path, bind: &str) {
     let server = ocw_worldstore::serve::RangeServer::dir(dir, bind).unwrap_or_else(|e| fail(e));
-    println!("serving {} at {}/ (Ctrl+C stops)", dir.display(), server.url());
+    println!(
+        "serving {} at {}/ (Ctrl+C stops)",
+        dir.display(),
+        server.url()
+    );
     loop {
         std::thread::park();
     }

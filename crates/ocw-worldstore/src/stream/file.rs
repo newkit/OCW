@@ -116,12 +116,15 @@ impl FileFetch {
 /// checked again on every open).
 pub enum PackageFetch {
     File(FileFetch),
-    Http(crate::http::HttpRangeFetch, Option<PathBuf>),
+    Http(Box<crate::http::HttpRangeFetch>, Option<PathBuf>),
 }
 
 /// The kept copy of a small file of the site (`latest`, a manifest).
 fn meta_path(dir: &Path, url: &str) -> PathBuf {
-    dir.join(format!("{}.meta", ocw_world::manifest::sha256(url.as_bytes())))
+    dir.join(format!(
+        "{}.meta",
+        ocw_world::manifest::sha256(url.as_bytes())
+    ))
 }
 
 impl PackageFetch {
@@ -136,7 +139,7 @@ impl PackageFetch {
     /// The HTTP source (its counters, *Try again*).
     pub fn http(&self) -> Option<&crate::http::HttpRangeFetch> {
         match self {
-            Self::Http(h, _) => Some(h),
+            Self::Http(h, _) => Some(h.as_ref()),
             Self::File(_) => None,
         }
     }
@@ -147,8 +150,7 @@ impl RangeFetch for PackageFetch {
         match self {
             Self::File(f) => f.get(url, range).await,
             Self::Http(h, meta) => {
-                let small =
-                    range.is_none() && (url.ends_with("/latest") || url.ends_with(".json"));
+                let small = range.is_none() && (url.ends_with("/latest") || url.ends_with(".json"));
                 let r = h.get(url, range).await;
                 let (true, Some(dir)) = (small, meta) else {
                     return r;
@@ -180,6 +182,12 @@ impl RangeFetch for PackageFetch {
         match self {
             Self::File(_) => true,
             Self::Http(h, _) => h.online(),
+        }
+    }
+    fn reachable(&self) -> bool {
+        match self {
+            Self::File(_) => true,
+            Self::Http(h, _) => h.reachable(),
         }
     }
     fn damaged(&self, url: &str) -> bool {
@@ -776,7 +784,7 @@ pub fn open_http(
 ) -> Result<OpenedPackage, String> {
     let source = WorldRef::parse(world, base_url)?;
     let fetch = Arc::new(PackageFetch::Http(
-        opts.http,
+        Box::new(opts.http),
         Some(opts.cache_dir.join("meta")),
     ));
     let started = std::time::Instant::now();
@@ -1300,7 +1308,11 @@ pub(crate) mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let mut out = Vec::new();
         while out.len() < n {
-            assert!(std::time::Instant::now() < deadline, "{} of {n} tiles came", out.len());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} of {n} tiles came",
+                out.len()
+            );
             out.extend(svc.take().0);
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -1319,7 +1331,10 @@ pub(crate) mod tests {
         let mut o = site.open(tmp.path(), site.trust(), None).unwrap();
         assert!(o.world.trust.is_trusted());
         assert_eq!(o.world.package.graph, full.graph);
-        assert_eq!(o.world.identity.content_hash, ocw_world::manifest::sha256(&site.bytes));
+        assert_eq!(
+            o.world.identity.content_hash,
+            ocw_world::manifest::sha256(&site.bytes)
+        );
         // Nothing cached yet: the far level has no tiles (none downloaded
         // for it).
         assert_eq!(o.far.as_ref().unwrap().tiles.len(), 0);
@@ -1342,15 +1357,37 @@ pub(crate) mod tests {
             assert_eq!(r.take_package().unwrap().tiles[&k], t);
         }
         // A corrupt chunk on the server is fetched again and verified.
-        let tile = o.base.file.chunks.iter().find(|c| c.name == "tile 1,0").unwrap().clone();
-        site.server.corrupt("w/test/mini/3/mini.ocwpkg", tile.offset + 3, 1);
-        svc.request(&[(TileKey { x: 1, z: 0 }, o.base.file.chunks.iter().position(|c| c.name == "tile 1,0").unwrap())]);
+        let tile = o
+            .base
+            .file
+            .chunks
+            .iter()
+            .find(|c| c.name == "tile 1,0")
+            .unwrap()
+            .clone();
+        site.server
+            .corrupt("w/test/mini/3/mini.ocwpkg", tile.offset + 3, 1);
+        svc.request(&[(
+            TileKey { x: 1, z: 0 },
+            o.base
+                .file
+                .chunks
+                .iter()
+                .position(|c| c.name == "tile 1,0")
+                .unwrap(),
+        )]);
         let got = take_n(&svc, 1);
         assert!(got[0].1.is_ok(), "{:?}", got[0].1);
         // The network is cut: the cached tiles still come, the others are
         // "offline" (asked for again later), and the cached area is known.
         site.server.set_down(true);
-        let i20 = o.base.file.chunks.iter().position(|c| c.name == "tile 2,0").unwrap();
+        let i20 = o
+            .base
+            .file
+            .chunks
+            .iter()
+            .position(|c| c.name == "tile 2,0")
+            .unwrap();
         svc.request(&[(TileKey { x: 2, z: 0 }, i20)]);
         let got = take_n(&svc, 1);
         let e = got[0].1.clone().unwrap_err();
@@ -1365,10 +1402,22 @@ pub(crate) mod tests {
             svc.request(&[(TileKey { x: 2, z: 0 }, i20)]);
             let _ = take_n(&svc, 1);
         };
-        let i00 = o.base.file.chunks.iter().position(|c| c.name == "tile 0,0").unwrap();
-        assert!(cached.contains(&i00) && !cached.contains(&i20), "{cached:?}");
+        let i00 = o
+            .base
+            .file
+            .chunks
+            .iter()
+            .position(|c| c.name == "tile 0,0")
+            .unwrap();
+        assert!(
+            cached.contains(&i00) && !cached.contains(&i20),
+            "{cached:?}"
+        );
         svc.request(&[(TileKey { x: 0, z: 0 }, i00)]);
-        assert!(take_n(&svc, 1)[0].1.is_ok(), "a cached tile rides on offline");
+        assert!(
+            take_n(&svc, 1)[0].1.is_ok(),
+            "a cached tile rides on offline"
+        );
         // The network comes back: the tile comes.
         site.server.set_down(false);
         o.fetch.http().unwrap().retry_now();
@@ -1419,11 +1468,18 @@ pub(crate) mod tests {
             .unwrap();
         assert!(e.contains("root") || e.contains("trust"), "{e}");
         // Nothing of the package was fetched.
-        assert!(site.server.log().iter().all(|l| !l.path.ends_with(".ocwpkg")));
+        assert!(
+            site.server
+                .log()
+                .iter()
+                .all(|l| !l.path.ends_with(".ocwpkg"))
+        );
         // An unsigned manifest is refused too (never from the network).
         site.server.put(
             "w/test/mini/3/manifest.json",
-            SignedManifest::unsigned(&site.manifest).to_json().into_bytes(),
+            SignedManifest::unsigned(&site.manifest)
+                .to_json()
+                .into_bytes(),
         );
         assert!(site.open(tmp.path(), site.trust(), None).is_err());
     }
@@ -1455,7 +1511,12 @@ pub(crate) mod tests {
         // The far level has every tile, nothing of the package fetched.
         let full = WorldPackage::from_bytes(&site.bytes).unwrap();
         assert_eq!(o.far.as_ref().unwrap().tiles.len(), full.tiles.len());
-        assert!(site.server.log().iter().all(|l| !l.path.ends_with(".ocwpkg")));
+        assert!(
+            site.server
+                .log()
+                .iter()
+                .all(|l| !l.path.ends_with(".ocwpkg"))
+        );
         site.server.set_down(true);
         let svc = o.serve();
         let all: Vec<(TileKey, usize)> = tile_chunks(&o.base.file).into_iter().collect();

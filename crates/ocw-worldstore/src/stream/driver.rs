@@ -631,7 +631,7 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
     /// Notes the source going offline or coming back (spec 4.7.4): while
     /// offline, [`StreamShared::cached`] lists the tile chunks here.
     fn watch_online(&mut self, shared: &Mutex<StreamShared>) {
-        let online = self.fetch.online();
+        let online = self.fetch.reachable();
         let pinned = self.cache.as_ref().map_or(0, ChunkCache::pinned_bytes);
         if online == self.was_online {
             let mut s = shared.lock().expect("not poisoned");

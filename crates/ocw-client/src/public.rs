@@ -712,7 +712,12 @@ mod tests {
     fn download_on_join_follows_the_setting_and_the_size() {
         let mb = 1_000_000;
         let auto = join_download("auto", 250, true);
-        assert_eq!(auto, JoinDownload::Auto { ask_above: 250 * mb });
+        assert_eq!(
+            auto,
+            JoinDownload::Auto {
+                ask_above: 250 * mb
+            }
+        );
         let JoinDownload::Auto { ask_above } = auto else {
             unreachable!()
         };

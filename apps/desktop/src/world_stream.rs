@@ -45,12 +45,10 @@ use ocw_render::RideView;
 use ocw_render::package::PackageWorld;
 use ocw_world::package::TileKey;
 use ocw_world::{RoadNetwork, WorldPackage};
+use ocw_worldstore::stream::driver::is_offline_error;
 use ocw_worldstore::stream::file::{OpenParams, OpenedPackage, TileService};
 use ocw_worldstore::stream::resident::{Residency, ResidentTiles};
-use ocw_worldstore::stream::driver::is_offline_error;
-use ocw_worldstore::stream::schedule::{
-    CORRIDOR_M, STEP_M, corridor_tiles, junction_fan,
-};
+use ocw_worldstore::stream::schedule::{CORRIDOR_M, STEP_M, corridor_tiles, junction_fan};
 
 /// Seconds between residency plans while riding.
 pub const PLAN_INTERVAL_S: f64 = 0.25;
@@ -139,6 +137,8 @@ pub struct RemoteState {
     pub offline_since: Option<f64>,
     /// Tiles on the device when it went offline (cache and memory).
     pub cached_tiles: usize,
+    /// When (app s) the note was last written to the log.
+    pub note_logged_s: Option<f64>,
 }
 
 /// A neighbouring package (spec 2.2.2) streamed from its file.
@@ -683,6 +683,7 @@ impl DesktopStream {
                 }
             }
             remote.note = None;
+            remote.note_logged_s = None;
             return;
         };
         // What is on the device: the cached chunks and the tiles in memory.
@@ -700,9 +701,19 @@ impl DesktopStream {
             );
         }
         remote.cached_tiles = tiles.len();
+        // The riders' paths keep to it from now on.
+        if let Some(net) = &self.net {
+            net.set_cached_area(Some(ocw_world::cached_area::CachedArea::new(
+                size,
+                tiles.iter().copied(),
+            )));
+        }
         let has = |k: TileKey| tiles.contains(&(k.x, k.z));
-        // How far that reaches: along the track, or around the rider in
-        // free ride.
+        let plan = world
+            .get_resource::<crate::connection::FreeRideSetup>()
+            .and_then(|f| f.plan.clone());
+        // How far that reaches: along the route (where the path turns),
+        // along a fixed route's track, or around the rider in free ride.
         let note = world.get_resource::<RideView>().and_then(|view| {
             let local = view.local()?;
             let track = view.track(local.id);
@@ -711,33 +722,36 @@ impl DesktopStream {
                 let p = track.sample(s).position;
                 [p[0], p[2]]
             };
-            let routed = !view.free_ride
-                || world
-                    .get_resource::<crate::connection::FreeRideSetup>()
-                    .is_some_and(|f| f.plan.is_some());
-            Some(if routed {
-                ocw_worldstore::stream::schedule::offline_note(
-                    Some(ocw_worldstore::stream::schedule::cached_ahead_m(
-                        sample, d, 100_000.0, None, size, has,
-                    )),
-                    None,
-                )
-            } else {
-                ocw_worldstore::stream::schedule::offline_note(
-                    None,
-                    Some(ocw_worldstore::stream::schedule::cached_radius_m(
-                        sample(d),
-                        size,
-                        50,
-                        has,
-                    )),
-                )
+            use ocw_worldstore::stream::schedule::{cached_ahead_m, cached_radius_m, offline_note};
+            const MAX_M: f64 = 100_000.0;
+            let on_plan = view
+                .paths
+                .get(&local.id)
+                .and_then(|p| p.route_progress(d))
+                .filter(|p| p.on_route && !p.finished);
+            Some(match (&plan, on_plan, &self.net) {
+                (Some(plan), Some(progress), Some(net)) => {
+                    offline_note(Some(plan.cached_ahead_m(net, progress.done_m, MAX_M)), None)
+                }
+                _ if !view.free_ride => {
+                    let length = (!view.route.is_loop()).then(|| view.route.length());
+                    offline_note(
+                        Some(cached_ahead_m(sample, d, MAX_M, length, size, has)),
+                        None,
+                    )
+                }
+                _ => offline_note(None, Some(cached_radius_m(sample(d), size, 50, has))),
             })
         });
-        remote.note = note;
-        if let Some(net) = &self.net {
-            net.set_cached_area(Some(ocw_world::cached_area::CachedArea::new(size, tiles)));
+        // Into the log when it changes, at most every 5 s.
+        if note.is_some()
+            && note != remote.note
+            && remote.note_logged_s.is_none_or(|t| now - t >= 5.0)
+        {
+            remote.note_logged_s = Some(now);
+            info!("world streaming: {}", note.as_deref().unwrap_or_default());
         }
+        remote.note = note;
     }
 
     /// One line on the streaming state.
@@ -1243,6 +1257,182 @@ mod tests {
         // The frames never waited for the disk (a read takes 3 ms; a
         // frame that waited for a batch of tiles would take far longer).
         assert!(slowest < 0.25, "slowest frame {slowest:.3} s");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Spec 4.7.4 S-2, at the app layer: the desktop streams Streamtown
+    /// from a files site (a local HTTP server), the network goes mid-ride –
+    /// the ride goes on in what is on the device (no tile is a failure, the
+    /// drawn world always has the tile under the rider), the road network
+    /// gets the cached area (the long road leaves it, so no path plans onto
+    /// it) and the HUD says how far the cache reaches; back online all of
+    /// it is lifted.
+    #[test]
+    fn the_network_goes_mid_ride_and_the_ride_stays_in_the_cached_area() {
+        use ocw_world::manifest::{
+            Manifest, RootKeyPair, SignedManifest, SigningKeyPair, TrustStore,
+        };
+        use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
+        let dir = std::env::temp_dir().join(format!(
+            "ocw-stream-http-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let root = RootKeyPair::from_seed("Fictional root", [7; 32]);
+        let cert = root.certify(
+            "s",
+            SigningKeyPair::public_key_of([8; 32]),
+            now - 10,
+            now + 3600,
+        );
+        let key = SigningKeyPair::new([8; 32], cert).unwrap();
+        let full = package();
+        let bytes = full.to_bytes();
+        let mut m =
+            Manifest::new("test/streamtown", "Streamtown", 1, now - 5, "test", vec![]).unwrap();
+        m.add_file("streamtown.ocwpkg", &bytes).unwrap();
+        let site = ocw_worldstore::serve::RangeServer::memory([
+            ("w/test/streamtown/latest".to_string(), b"1\n".to_vec()),
+            (
+                "w/test/streamtown/1/manifest.json".to_string(),
+                SignedManifest::signed(&m, &key).to_json().into_bytes(),
+            ),
+            ("w/test/streamtown/1/streamtown.ocwpkg".to_string(), bytes),
+        ]);
+        let mut opened = ocw_worldstore::stream::file::open_http(
+            "test/streamtown",
+            &format!("{}/w/", site.url()),
+            ocw_worldstore::stream::file::HttpOpen {
+                trust: TrustStore::new([root.public()]),
+                now_unix_s: now,
+                cache_dir: dir.join(ocw_worldstore::stream::disk::STREAM_DIR),
+                cache_budget: 1 << 30,
+                pinned: None,
+                http: HttpRangeFetch::new(HttpConfig::fast(HostList::local_only())),
+            },
+            OpenParams::default(),
+        )
+        .unwrap();
+        assert!(opened.url.is_some(), "streamed from the site");
+        let net = Arc::new(RoadNetwork::new(full.graph.clone().unwrap()));
+        let parts = RideParts {
+            route_points: Vec::new(),
+            net: Some(net.clone()),
+            road_feel: None,
+            ground: None,
+            obstacles: None,
+            woods: None,
+        };
+        let ahead = junction_fan(&net, 0, 0.0, true, START_AHEAD_M, STEP_M);
+        let (mut stream, first) = start(&mut opened, [100.0, 500.0], &ahead, parts).unwrap();
+        // The ride starts with its first 5 km on the device.
+        for x in 0..=5 {
+            assert!(stream.resident.is_resident(TileKey { x, z: 0 }), "{x}");
+        }
+        stream.intervals_s = [0.0, 0.0, 0.0];
+        let mut set = ocw_world::WorldSet::new("test/streamtown", first);
+        set.set_tile_keys(0, stream.resident.all_keys().collect::<Vec<_>>());
+        let route = ocw_world::Route::from_points(
+            "long-road",
+            "Long Road",
+            vec![[100.0, 300.0, 500.0], [15_900.0, 300.0, 500.0]],
+            false,
+            6.0,
+        )
+        .unwrap();
+        let mut view = RideView::new(route);
+        view.riders.push(ocw_render::RiderView {
+            id: ocw_core::RiderId(1),
+            name: "Bea Climber".into(),
+            state: ocw_sim::RiderState {
+                speed: 12.0,
+                ..Default::default()
+            },
+            power_w: 220.0,
+            cadence_rpm: None,
+            heart_rate_bpm: None,
+            is_local: true,
+            bike: Default::default(),
+            look: None,
+            parts: Vec::new(),
+            crash: None,
+            wobble: 0.0,
+            damage: None,
+            cue: Default::default(),
+            signs: Default::default(),
+        });
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(view)
+            .insert_resource(PackageWorld {
+                set: Arc::new(set),
+                loader: None,
+            })
+            .insert_resource(stream)
+            .add_systems(Update, stream_world);
+        let ride = |app: &mut App, from: f64, to: f64| {
+            let mut d = from;
+            let mut notes = Vec::new();
+            let mut area = false;
+            while d < to {
+                d += 10.0;
+                app.world_mut().resource_mut::<RideView>().riders[0]
+                    .state
+                    .distance = d;
+                app.update();
+                let s = app.world().resource::<DesktopStream>();
+                if let Some(n) = s.remote.as_ref().and_then(|r| r.note.clone()) {
+                    notes.push(n);
+                }
+                area |= net.cached_area().is_some();
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+            (notes, area)
+        };
+        // Online: 2 km.
+        let (notes, area) = ride(&mut app, 0.0, 2000.0);
+        assert!(notes.is_empty() && !area, "online: {notes:?}");
+        // The network goes: 1.5 km more, inside what came before.
+        site.set_down(true);
+        let (notes, area) = ride(&mut app, 2000.0, 3500.0);
+        let s = app.world().resource::<DesktopStream>();
+        assert!(area, "the cached area is on the network");
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.starts_with("Offline – the world is cached for")),
+            "{notes:?}"
+        );
+        assert_eq!(s.stats.frames_missing, 0, "{}", s.status_line());
+        assert!(s.failed.is_empty(), "offline is no failure: {:?}", s.failed);
+        if let Some(a) = net.cached_area() {
+            // The long road runs through tiles that never came: no path
+            // plans onto it.
+            assert!(!a.has_polyline(&[[100.0, 500.0], [15_900.0, 500.0]]));
+            assert!(a.has_point([2500.0, 500.0]));
+        }
+        // Back online: lifted, and the ride streams on to the end.
+        site.set_down(false);
+        app.world()
+            .resource::<DesktopStream>()
+            .service
+            .fetch
+            .http()
+            .expect("over HTTP")
+            .retry_now();
+        let _ = ride(&mut app, 3500.0, 15_000.0);
+        let s = app.world().resource::<DesktopStream>();
+        assert!(net.cached_area().is_none(), "lifted back online");
+        assert!(s.remote.as_ref().unwrap().note.is_none());
+        assert_eq!(s.stats.frames_missing, 0, "{}", s.status_line());
+        assert!(s.resident.is_resident(TileKey { x: 14, z: 0 }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
