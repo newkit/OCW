@@ -1,0 +1,68 @@
+# The fixed scenes of the frame-rate tests (spec 11.4.2 S6, `make test-perf`;
+# the soak of S9, `make test-soak`). Each scene is ridden by
+# scripts/test-perf.py with the app's frame-time recorder on (--perf-log):
+# the same start, time of day, weather, seed, preset and window every run,
+# so a run can be repeated and compared with its baseline
+# (tests/perf-baselines/).
+#
+# Keys:
+#   name         the scene's name (baseline files, --only)
+#   description  what it rides
+#   package      the world package under OCW_WORLD_DATA (default
+#                ~/src/OCW/data); none: the built-in test route
+#   args         ocw-desktop arguments
+#   cmds         console commands at the start (--cmd), again 2 s later
+#                (after the settings' start values)
+#   soak         the soak's timed events: "MINUTE=COMMAND" (S9)
+
+[defaults]
+# Every scene: the virtual trainer, no other riders unless the scene says,
+# fixed time and weather, the dynamic render distance off.
+args = ["--virtual", "--no-args-file", "--power", "250", "--name", "Ada Rider",
+        "--real-weather", "false", "--random-start", "false"]
+cmds = ["view auto off", "time 2026-06-20 11:00", "weather clear"]
+
+[[scene]]
+name = "valley"
+description = "A valley road: Tenerife, Buenavista – Masca – Santiago del Teide from km 9 (the gorge's hairpins)"
+package = "tenerife/tenerife.ocwpkg"
+args = ["--route", "Buenavista - Masca - Santiago del Teide", "--bots", "0"]
+cmds = ["teleport 9"]
+
+[[scene]]
+name = "town"
+description = "A town with traffic: Liechtenstein, a free ride through Vaduz with cars and other riders"
+package = "pilot/liechtenstein.ocwpkg"
+args = ["--free-ride", "--start", "-2430,2220", "--bots", "6"]
+cmds = ["traffic road normal"]
+
+[[scene]]
+name = "forest"
+description = "A forest: the Black Forest, Baden-Baden – Mummelsee from km 7 (dense woods along the road)"
+package = "blackforest/blackforest-north.ocwpkg"
+args = ["--route", "Baden-Baden - Mummelsee", "--bots", "0"]
+cmds = ["teleport 7"]
+
+[[scene]]
+name = "pass-fog"
+description = "A mountain pass in fog: Tenerife, Puerto de la Cruz – Teide from km 24 above the clouds' base"
+package = "tenerife/tenerife.ocwpkg"
+args = ["--route-file", "{data}/tenerife/puerto-teide.route", "--bots", "0"]
+cmds = ["teleport 24", "weather fog"]
+
+[[scene]]
+name = "hills"
+description = "The built-in Hills test route with four bots (no world package: every machine, lavapipe's relative rules)"
+args = ["--route", "hills", "--bots", "4"]
+
+# The soak (S9, `make test-soak`): many km of streaming through Tenerife's
+# long climb, the day running fast through dusk and night, rain, fog and
+# snow, and a world switch to the Black Forest and back.
+[[scene]]
+name = "soak"
+description = "Soak: Tenerife, Puerto de la Cruz – Teide from the coast, day to night (time x60), clear – rain – fog – snow, a world switch and back"
+package = "tenerife/tenerife.ocwpkg"
+args = ["--route-file", "{data}/tenerife/puerto-teide.route", "--bots", "2", "--power", "320"]
+cmds = ["time 2026-06-20 17:00", "time speed 60"]
+soak = ["4=weather rain", "8=weather fog", "12=weather snow", "16=weather clear",
+        "18=world switch {data}/blackforest/blackforest-north.ocwpkg", "22=world switch {data}/tenerife/tenerife.ocwpkg", "24=teleport 0"]

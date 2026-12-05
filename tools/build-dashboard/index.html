@@ -180,6 +180,7 @@ footer { padding: 0 16px 24px; font-size: 12px; color: var(--muted); }
 <section class="panel" id="janitor"></section>
 <section class="panel" id="art"></section>
 <section class="panel" id="fixtests" style="display:none"></section>
+<section class="panel" id="smoothness" style="display:none"></section>
 <footer>View of the machines in config/machines.toml (deploy servers apart: health only, never builds, tests or cleanups), polled over SSH every 5 s (also machines disabled for building: read-only probes); on the machines it only changes the janitor's cleanup (stale checkouts' target/, checkouts idle for 30 days, leftovers and temp folders: once a day and when a disk fills up). Enabled/Disabled, the build slots and the agents allowed on the coordinator (with the token) go to config/build-machines.toml, which scripts/remote.sh and scripts/agent-slots.sh read. Open questions: from SPECIFICATION.md of the main checkout. The coordinator card reads this machine's /proc (process names and RSS, never command lines); its samples go to test-output/build-log/DAY/deb.jsonl. Batteries (laptops, a Meta Quest on Link): read-only probes every 2 min, the headset's level from the Meta runtime's device cache and service log. Claude tasks: agents.jsonl, the task files' mtime and size (never their content) and git. JSON: <a href="api/status">/api/status</a></footer>
 <script>
 "use strict";
@@ -623,6 +624,51 @@ function renderFixTests(f, now) {
   el.innerHTML = html;
 }
 
+// The frame-rate runs (spec 11.4.2 S10): per machine, app and scene the
+// last result against its baseline, the p50 trend, the hitch causes; the
+// ride tests block (cargo test), the frame-rate tests warn (Q3 (b)); bad
+// twice in a row is a task.
+function spark(vals) {
+  const v = (vals || []).filter((x) => x != null);
+  if (v.length < 2) return "";
+  const lo = Math.min(...v), hi = Math.max(...v), w = 64, h = 16;
+  const pts = v.map((x, i) => `${(i * w / (v.length - 1)).toFixed(1)},${(h - (hi > lo ? (x - lo) / (hi - lo) : 0.5) * h).toFixed(1)}`);
+  return `<svg width="${w}" height="${h}" style="vertical-align:middle"><polyline fill="none" stroke="currentColor" stroke-width="1.2" points="${pts.join(" ")}"/></svg>`;
+}
+
+function renderSmoothness(s) {
+  const el = $("smoothness");
+  if (!s) { el.style.display = "none"; return; }
+  el.style.display = "";
+  if (!s.rows) {
+    el.innerHTML = `<h2>Smoothness</h2><div class="empty">${esc(s.error || "not read yet")}</div>`;
+    return;
+  }
+  const bad = s.warnings || 0, tasks = s.tasks || 0;
+  let html = `<h2>Smoothness <span class="badge ${tasks ? "bad" : bad ? "warn" : "ok"}">${esc(bad)} warning${bad === 1 ? "" : "s"}` +
+    `${tasks ? `, ${esc(tasks)} task${tasks === 1 ? "" : "s"}` : ""}</span>` +
+    `<span class="muted" style="font-size:12px;font-weight:400">${esc(s.gate)} (spec 11.4.2 Q3)</span></h2>`;
+  if (!s.rows.length) {
+    el.innerHTML = html + `<div class="empty">No frame-rate run yet (make test-perf, test-web-perf, test-soak).</div>`;
+    return;
+  }
+  const f = (v, d = 1) => v == null ? "–" : Number(v).toFixed(d);
+  html += `<table><thead><tr><th>Machine</th><th>App</th><th>Scene</th><th>Result</th><th>p50 ms</th><th>p99 ms</th>` +
+    `<th>1 % low</th><th>Hitches/min</th><th>p50 trend</th><th>Hitch causes (worst run)</th></tr></thead><tbody>` +
+    s.rows.map((r) => {
+      const cls = r.status === "PASS" ? "ok" : r.status === "NOT MEASURED" ? "" : r.task ? "bad" : "warn";
+      const causes = Object.entries(r.causes || {}).map(([k, v]) => `${k} ${v}`).join(", ") || "–";
+      const why = [...(r.regressions || []).map((x) => "regression " + x), ...(r.failed || [])].join("; ");
+      return `<tr><td>${esc(r.machine)}</td><td>${esc(r.app)}</td><td>${esc(r.scene)}</td>` +
+        `<td><span class="badge ${cls}" title="${esc(why)}">${esc(r.status)}${r.task ? " · task" : ""}</span>` +
+        `${r.baseline ? "" : ' <span class="muted">no baseline</span>'}</td>` +
+        `<td class="n">${f(r.p50_ms)}</td><td class="n">${f(r.p99_ms)}</td><td class="n">${f(r.low1_fps, 0)}</td>` +
+        `<td class="n">${f(r.hitches_per_min)}</td><td>${spark(r.trend)}</td><td>${esc(causes)}</td></tr>`;
+    }).join("") + `</tbody></table>`;
+  if (s.error) html += `<div class="cmd">${esc(s.error)}</div>`;
+  el.innerHTML = html;
+}
+
 function renderArt(a) {
   const el = $("art");
   if (a === undefined) { el.style.display = "none"; return; }
@@ -869,6 +915,7 @@ function render(st) {
   renderJanitor(janitorState, now);
   renderArt(st.art);
   renderFixTests(st.fix_tests, now);
+  renderSmoothness(st.smoothness);
   renderDeploy(st.deploy_servers, now);
   if (restarting && st.started_at && st.started_at !== restarting) restarting = 0;
   $("updated").textContent = restarting ? "restarting…" : "updated " + new Date(now * 1000).toLocaleTimeString();

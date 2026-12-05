@@ -136,6 +136,7 @@ impl Plugin for ConsoleCorePlugin {
             .init_resource::<ConsoleState>()
             .init_resource::<ShowFps>()
             .init_resource::<crate::net_overlay::NetOverlay>()
+            .init_resource::<crate::perf_graph::PerfGraph>()
             .init_resource::<ShowProfile>()
             .init_resource::<ShowGps>()
             .init_resource::<crate::navi_map::ShowMap>()

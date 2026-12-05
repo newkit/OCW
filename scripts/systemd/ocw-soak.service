@@ -1,0 +1,10 @@
+[Unit]
+Description=OCW nightly soak (spec 11.4.2 S9): 30 min of riding on marge's GPU headless, the drift and memory rules, fetched into test-output/perf/
+
+[Service]
+Type=oneshot
+Environment=TMPDIR=%h/tmp
+# Long: the build, a wait for a quiet machine (up to 30 min) and the ride.
+TimeoutStartSec=3h
+Nice=10
+ExecStart=@REPO@/scripts/soak-nightly.sh 30 marge

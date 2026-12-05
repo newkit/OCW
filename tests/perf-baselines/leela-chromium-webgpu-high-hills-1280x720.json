@@ -1,0 +1,37 @@
+{
+ "date": "2026-12-05",
+ "meta": {
+  "adapter": "",
+  "app": "webgpu",
+  "build": "webgpu",
+  "busy": false,
+  "engine": "chromium",
+  "gpu": "real",
+  "machine": "leela",
+  "preset": "high",
+  "scene": "hills",
+  "target_fps": 60.0,
+  "window": "1280x577"
+ },
+ "reason": "browser baselines on leela (11.4.2 S7): pinned Chromium on its RX 7700S, a quiet machine; marge was under build load",
+ "runs": 3,
+ "schema": 1,
+ "summary": {
+  "big_hitches": 0,
+  "compiles_after_warmup": 0,
+  "counted_s": 45.38177503299713,
+  "hitches": 0,
+  "hitches_per_min": 0.0,
+  "jitter_ms": 1.791167272824804,
+  "low1_fps": 44.26882642081422,
+  "max_ms": 30.9950008392334,
+  "mean_fps": 59.98002497744593,
+  "p50_ms": 16.610000610351562,
+  "p95_ms": 18.020000457763672,
+  "p99_ms": 19.56999969482422,
+  "p99_over_p50": 1.1782058383928022,
+  "stream_max_ms": 0.0,
+  "stream_over_budget": 0,
+  "unexplained": 0
+ }
+}

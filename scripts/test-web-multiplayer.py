@@ -228,6 +228,22 @@ kit = "chevrons"
 """
 
 
+def frame_record(perf):
+    """The frame-time record's numbers for the run's summary (spec 11.4.2
+    S8): p50 / p99 frame time, 1 % low, hitches a minute and their causes,
+    the verdict of the frame-rate rules (a warning only)."""
+    s = (perf or {}).get("summary") or {}
+    if not s:
+        return None
+    return {
+        "app": (perf.get("meta") or {}).get("app"), "gpu": (perf.get("meta") or {}).get("gpu"),
+        "p50_ms": s.get("p50_ms"), "p99_ms": s.get("p99_ms"), "low1_fps": s.get("low1_fps"),
+        "hitches_per_min": s.get("hitches_per_min"), "big_hitches": s.get("big_hitches"),
+        "causes": s.get("causes"), "verdict": perf.get("verdict"),
+        "failed": [c["name"] for c in perf.get("checks", []) if not c.get("pass")],
+    }
+
+
 def desktop_net(log):
     """The desktop app's `net.stats json` line from its log (None without)."""
     if not os.path.exists(log):
@@ -369,7 +385,9 @@ def main():
             # screenshot comes after DELAY s, its network numbers 1 s
             # before (`net.stats json` into its log).
             delay = a.desktop_seconds or (a.seconds + 90 if a.net_profile else max(10, a.seconds - 5))
-            extra = ["--at", f"{int(delay) - 1}=net.stats json"]
+            extra = ["--at", f"{int(delay) - 1}=net.stats json",
+                     # Its frame-time record (spec 11.4.2 S8).
+                     "--perf-log", base + "-desktop-perf"]
             if a.overlay:
                 extra += ["--cmd", "net.overlay on"]
             cfg = os.path.join(work, "desktop-config")
@@ -450,6 +468,14 @@ def main():
                     " setTimeout(() => r((window.ocwFrames - f) * 1000 / (performance.now() - t)), 2000); })",
                     await_promise=True)
                 net = cdp.eval("window.ocw && window.ocw.netStats ? window.ocw.netStats() : ''")
+                # The page's frame-time record (spec 11.4.2 S5 / S8): asked
+                # once, renewed a second later.
+                frames = ""
+                if cdp.eval("!!(window.ocw && window.ocw.frames)"):
+                    cdp.eval("window.ocw.frames()")
+                    cdp.pump(1.6)
+                    frames = cdp.eval("window.ocw.frames()") or ""
+                summary["browser_frames"] = frame_record(json.loads(frames)) if frames.startswith("{") else None
                 summary["screenshot"] = cdp.screenshot(base + ".jpg")
                 shot_at = now
                 if a.video:
@@ -585,6 +611,11 @@ def main():
             verdict and verdict.get("pass"))
         if a.desktop:
             checks["the desktop measured its network numbers"] = bool(summary.get("desktop_net"))
+    # The camera clients' frame-time records (spec 11.4.2 S8): reported,
+    # never a failed check (frame-rate numbers warn only, 11.4.2 Q3).
+    if a.desktop:
+        perf = os.path.join(base + "-desktop-perf", "perf.json")
+        summary["desktop_frames"] = frame_record(json.load(open(perf))) if os.path.exists(perf) else None
     summary["checks"] = checks
     summary["ok"] = all(checks.values())
     for pr in procs:

@@ -56,6 +56,71 @@ pub fn net_stats_json() -> String {
     NET_STATS.lock().expect("not poisoned").clone()
 }
 
+/// `window.ocw.frames()` (spec 11.4.2 S5): the frame-time recorder's
+/// summary and last frames, renewed once a second while the page asks
+/// (the summary sorts the frames: not every frame, not unasked).
+static FRAMES: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// When the page last asked (ms since the page's start; 0: never).
+static FRAMES_ASKED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Frames given to the page.
+pub const PAGE_FRAMES: usize = 600;
+
+/// The last published frame record (JSON; `{}` before the first) – and
+/// the request for a fresh one within a second.
+pub fn frames_json() -> String {
+    let now = web_time::Instant::now();
+    FRAMES_ASKED_MS.store(page_ms(now).max(1), std::sync::atomic::Ordering::Relaxed);
+    let f = FRAMES.lock().expect("not poisoned");
+    if f.is_empty() { "{}".into() } else { f.clone() }
+}
+
+fn page_ms(now: web_time::Instant) -> u64 {
+    static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
+    now.duration_since(*START.get_or_init(|| now)).as_millis() as u64
+}
+
+/// Renews `window.ocw.frames()`'s record once a second for 10 s after the
+/// page asked (and once before it ever asks: the first answer is not
+/// empty after a few seconds).
+fn publish_frames(world: &mut World, mut next: Local<f64>) {
+    let now = world.resource::<Time<Real>>().elapsed_secs_f64();
+    if now < *next {
+        return;
+    }
+    *next = now + 1.0;
+    let asked = FRAMES_ASKED_MS.load(std::sync::atomic::Ordering::Relaxed);
+    let recent = asked > 0 && page_ms(web_time::Instant::now()).saturating_sub(asked) < 10_000;
+    let never = FRAMES.lock().expect("not poisoned").is_empty() && now > 3.0;
+    if !(recent || never) {
+        return;
+    }
+    let json = ocw_ui::perf::frames_page_json(world, PAGE_FRAMES).to_string();
+    *FRAMES.lock().expect("not poisoned") = json;
+}
+
+/// The page's memory for the recorder: the wasm module's (MB); VRAM is
+/// not known in a browser.
+fn page_memory() -> (Option<f64>, Option<f64>) {
+    (
+        crate::wasm_memory_bytes().map(|b| b as f64 / (1024.0 * 1024.0)),
+        None,
+    )
+}
+
+/// *Save performance report* in the browser: a download.
+fn page_save(name: &str, bytes: &[u8]) -> Result<String, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::browser::download(name, "application/json", bytes);
+        Ok(format!("{name} (downloaded)"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = bytes;
+        Err(format!("{name}: no downloads natively"))
+    }
+}
+
 /// Seconds between the server's progress lines in the log (the headless
 /// browser test reads them from the console).
 pub const TICK_LOG_INTERVAL_S: f64 = 2.0;
@@ -130,6 +195,21 @@ impl Plugin for WebSessionPlugin {
         if !app.is_plugin_added::<ocw_ui::net::NetPlugin>() {
             app.add_plugins(ocw_ui::net::NetPlugin);
         }
+        // The frame-time recorder, `perf`, the performance graph (spec
+        // 11.4.2 S5; shared with the desktop): the page's memory, a report
+        // as a download, `window.ocw.frames()`.
+        if !app.is_plugin_added::<ocw_ui::perf::PerfPlugin>() {
+            app.add_plugins(ocw_ui::perf::PerfPlugin);
+        }
+        app.insert_resource(ocw_ui::perf::PerfHost {
+            memory: page_memory,
+            save: page_save,
+        })
+        .insert_resource(ocw_ui::perf::PerfContext {
+            app: None,
+            build: crate::build_id(),
+        })
+        .add_systems(Last, publish_frames.after(ocw_ui::perf::PerfSet));
         app.add_systems(PreUpdate, clock_catch_up.before(ocw_ui::net::CatchUpSet));
         app.add_systems(
             PreUpdate,

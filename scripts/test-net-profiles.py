@@ -11,7 +11,9 @@ over WebTransport), headless Chromium over WebTransport and the desktop
 app (`--virtual`, headless X11), every client through `ocw-bot relay`
 with the profile. The browser's and the desktop's network numbers are
 checked by `ocw-bot net-verdict` with the profile's thresholds (spec 6.2.1
-*Pass / fail*). The network overlay is on in both apps (`net.overlay on`);
+*Pass / fail*); both apps' frame-time records (`window.ocw.frames()`,
+`--perf-log`; 11.4.2 S8) go into a second table – a warning only (11.4.2
+Q3). The network overlay is on in both apps (`net.overlay on`);
 the run of `--video-profile` also records a short video of the browser.
 
 Writes OUT/net-profiles-<time>.md (the measured table, as written into
@@ -103,6 +105,20 @@ def main():
             lines.append(row(profile, "desktop", d, v))
         if not b and not d:
             lines.append(f"| {profile} | – | " + " | ".join(["–"] * 12) + f" | FAIL: {s.get('error', 'no numbers')} |")
+    # The camera clients' frame-time records (spec 11.4.2 S8; warn only,
+    # 11.4.2 Q3).
+    lines += ["", "| Profile | Client | GPU | Frame p50 ms | p99 ms | 1 % low fps | Hitches / min | Causes | Frame-rate rules |",
+              "|" + "---|" * 9]
+    for profile, s in runs.items():
+        for who in ("browser", "desktop"):
+            fr = s.get(f"{who}_frames")
+            if not fr:
+                continue
+            causes = ", ".join(f"{k} {v}" for k, v in (fr.get("causes") or {}).items()) or "–"
+            failed = " (" + "; ".join(fr["failed"]) + ")" if fr.get("failed") else ""
+            lines.append(f"| {profile} | {who} | {fr.get('gpu')} | {fmt(fr.get('p50_ms'), 1)} | {fmt(fr.get('p99_ms'), 1)} | "
+                         f"{fmt(fr.get('low1_fps'), 0)} | {fmt(fr.get('hitches_per_min'), 1)} | {causes} | "
+                         f"{fr.get('verdict')}{failed} |")
     ok = all(s.get("ok") for s in runs.values())
     base = os.path.join(a.out, f"net-profiles-{stamp}")
     with open(base + ".md", "w") as f:

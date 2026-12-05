@@ -95,6 +95,7 @@ VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
 	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado \
+	test-perf test-perf-scripts perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
 
 help: ## Show this help
@@ -577,6 +578,47 @@ test-scenes: ## Render scripts/scenes.toml headlessly (Wayland) into test-output
 
 test-scenes-list: ## List the scenes of scripts/scenes.toml
 	scripts/render-scenes.sh --list
+# Frame-rate tests (spec 11.4.2 S6 / S7 / S9): the fixed scenes of
+# scripts/perf-scenes.toml with the app's frame-time recorder, three runs
+# and their median against tests/perf-baselines/ (warn only, 11.4.2 Q3).
+# On a real GPU (marge, the Mac, Win11Builder) the absolute rules, on
+# lavapipe the relative ones. PERF_ARGS passes more (--only valley, --runs 5).
+PERF_MACHINE ?= $(or $(MACHINE),$(shell hostname -s))
+test-perf: ## Frame-rate tests on the fixed scenes (spec 11.4.2 S6): 3 runs each with the frame-time recorder, the rules and the baselines (tests/perf-baselines/); into test-output/perf/DATE/; MACHINE=name, PERF_ARGS=...
+	$(CARGO) build --release -p ocw-desktop
+	scripts/test-perf.py --machine $(PERF_MACHINE) $(PERF_ARGS)
+
+test-perf-scripts: ## Unit tests of the frame-rate scripts (perf_baseline.py: medians, majority, bands, baselines)
+	python3 scripts/test_perf_scripts.py
+
+perf-baseline: ## Write new baselines (spec 11.4.2 Q7: only when asked, commit them with the reason): MACHINE=name REASON="why" [PERF_ARGS="--only valley"]; 5 runs each
+	@[ -n "$(REASON)" ] || { echo "REASON=\"why the baseline changes\" is needed" >&2; exit 2; }
+	$(CARGO) build --release -p ocw-desktop
+	scripts/test-perf.py --machine $(PERF_MACHINE) --runs 5 --write-baseline "$(REASON)" $(PERF_ARGS)
+
+test-web-perf: web ## The browser's frame rate (spec 11.4.2 S7): Chromium on WebGPU and WebGL 2 rides the Hills, window.ocw.frames() and the page's rAF times, 3 runs, the baselines; the graph and a saved report; into test-output/perf/DATE/
+	scripts/test-web-perf.py --machine $(PERF_MACHINE) $(PERF_ARGS)
+
+test-web-perf-webkit: web ## The same in WebKit (Playwright, make deps-webkit; the Mac)
+	scripts/test-web-perf.py --engine webkit --machine $(PERF_MACHINE) $(PERF_ARGS)
+
+SOAK_MINUTES ?= 30
+test-soak: ## The soak (spec 11.4.2 S9): SOAK_MINUTES (30 nightly, 60 before a release) through Tenerife with day / night, weather and a world switch; drift and memory rules, screenshots and a video; headless only (never a kiosk screen, Q8)
+	$(CARGO) build --release -p ocw-desktop
+	scripts/test-perf.py --soak --only soak --runs 1 --seconds $$(( $(SOAK_MINUTES) * 60 )) --machine $(PERF_MACHINE) $(PERF_ARGS)
+
+soak-timer-install: ## Install and enable the nightly soak (03:00 on marge, from this coordinator; spec 11.4.2 Q4) as a systemd user timer – only when the user wants it
+	mkdir -p $(HOME)/.config/systemd/user
+	sed 's|@REPO@|$(CURDIR)|g' scripts/systemd/ocw-soak.service > $(HOME)/.config/systemd/user/ocw-soak.service
+	cp scripts/systemd/ocw-soak.timer $(HOME)/.config/systemd/user/ocw-soak.timer
+	systemctl --user daemon-reload
+	systemctl --user enable --now ocw-soak.timer
+
+soak-timer-uninstall: ## Remove the nightly soak's timer
+	-systemctl --user disable --now ocw-soak.timer
+	rm -f $(HOME)/.config/systemd/user/ocw-soak.service $(HOME)/.config/systemd/user/ocw-soak.timer
+	systemctl --user daemon-reload
+
 test-multiplayer: ## Server + kiosk on marge, ocw-bot riders on the other build machines over QUIC (spec §11.4.1)
 	scripts/test-multiplayer.sh
 

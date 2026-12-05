@@ -13,6 +13,9 @@
 //! (`vendor/bevy_render`, a small patch): at most N pipelines start
 //! compiling per frame (WebGL 2 compiles them on the page's thread, all of
 //! a frame's at once before), and each compile is logged with its time.
+//! Every compile also goes to the frame-time recorder (spec 11.4.2 S5:
+//! [`take_compiles`], a *compile* marker with its name and time), whether
+//! the log is on or not.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -319,24 +322,23 @@ impl Plugin for SwitchesPlugin {
         if s.no_sky {
             app.add_systems(Update, no_clouds);
         }
-        if s.compile_budget.is_some() || s.log_pipelines {
-            let (budget, log) = (s.compile_budget, s.log_pipelines);
-            if let Some(render) = app.get_sub_app_mut(RenderApp) {
-                render.add_systems(
-                    Render,
-                    (move |cache: Option<ResMut<PipelineCache>>| {
-                        if let Some(mut cache) = cache
-                            && (cache.compile_budget != budget
-                                || cache.compile_log.is_some() != log)
-                        {
-                            cache.compile_budget = budget;
-                            cache.compile_log =
-                                log.then_some(log_compile as fn(&PipelineCompileReport));
-                        }
-                    })
-                    .in_set(RenderSystems::PrepareAssets),
-                );
-            }
+        // The compile log always runs: the recorder's markers (11.4.2 S5);
+        // the log lines only with `log_pipelines`.
+        LOG_PIPELINES.store(s.log_pipelines, Ordering::Relaxed);
+        let budget = s.compile_budget;
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(
+                Render,
+                (move |cache: Option<ResMut<PipelineCache>>| {
+                    if let Some(mut cache) = cache
+                        && (cache.compile_budget != budget || cache.compile_log.is_none())
+                    {
+                        cache.compile_budget = budget;
+                        cache.compile_log = Some(on_compile as fn(&PipelineCompileReport));
+                    }
+                })
+                .in_set(RenderSystems::PrepareAssets),
+            );
         }
         if !s.names().is_empty() {
             let names = s.names().join(", ");
@@ -443,6 +445,61 @@ pub const LOG_ALL_S: f32 = 30.0;
 
 /// The pipelines already reported as waiting for a shader (once each).
 static WAITING: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
+/// Log the compiles ([`RenderSwitches::log_pipelines`]).
+static LOG_PIPELINES: AtomicBool = AtomicBool::new(false);
+
+/// One compile for the frame-time recorder: the pipeline's label (or
+/// shader), its time (ms) and whether it failed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompileMarker {
+    pub name: String,
+    pub ms: f32,
+    pub error: bool,
+}
+
+/// Compiles not taken by the recorder yet (bounded: nobody may read them,
+/// e.g. a test app without the recorder).
+static COMPILES: Mutex<Vec<CompileMarker>> = Mutex::new(Vec::new());
+/// At most this many compiles wait.
+pub const COMPILES_KEPT: usize = 256;
+
+/// Takes the compiles since the last call (the recorder, once a frame).
+pub fn take_compiles(out: &mut Vec<CompileMarker>) {
+    let mut q = COMPILES.lock().unwrap_or_else(|e| e.into_inner());
+    if !q.is_empty() {
+        out.append(&mut q);
+    }
+}
+
+/// Queues a compile for [`take_compiles`] (also the tests').
+pub fn push_compile(m: CompileMarker) {
+    let mut q = COMPILES.lock().unwrap_or_else(|e| e.into_inner());
+    if q.len() >= COMPILES_KEPT {
+        q.remove(0);
+    }
+    q.push(m);
+}
+
+/// The pipeline cache's compile log: every compile to the recorder, and
+/// to the log with [`RenderSwitches::log_pipelines`].
+fn on_compile(r: &PipelineCompileReport) {
+    if r.outcome != "waiting" {
+        let name = if r.label.is_empty() {
+            r.shader
+        } else {
+            r.label
+        };
+        push_compile(CompileMarker {
+            name: name.to_string(),
+            ms: r.ms as f32,
+            error: r.outcome == "error",
+        });
+    }
+    if LOG_PIPELINES.load(Ordering::Relaxed) {
+        log_compile(r);
+    }
+}
 
 /// The pipeline cache's compile log ([`RenderSwitches::log_pipelines`]).
 fn log_compile(r: &PipelineCompileReport) {

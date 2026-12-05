@@ -1,0 +1,37 @@
+{
+ "date": "2026-12-05",
+ "meta": {
+  "adapter": "ANGLE (AMD, Vulkan 1.4.354 (AMD Radeon RX 7700S (RADV NAVI33) (0x00007480)), radv)",
+  "app": "webgl2",
+  "build": "webgl2",
+  "busy": false,
+  "engine": "chromium",
+  "gpu": "real",
+  "machine": "leela",
+  "preset": "low",
+  "scene": "hills",
+  "target_fps": 30.0,
+  "window": "1280x577"
+ },
+ "reason": "browser baselines on leela (11.4.2 S7): pinned Chromium on its RX 7700S, a quiet machine; marge was under build load",
+ "runs": 3,
+ "schema": 1,
+ "summary": {
+  "big_hitches": 0,
+  "compiles_after_warmup": 0,
+  "counted_s": 45.33103003787994,
+  "hitches": 0,
+  "hitches_per_min": 0.0,
+  "jitter_ms": 1.4523132979024425,
+  "low1_fps": 49.06370152146846,
+  "max_ms": 31.614999771118164,
+  "mean_fps": 60.00176468331187,
+  "p50_ms": 16.65999984741211,
+  "p95_ms": 17.954999923706055,
+  "p99_ms": 18.885000228881836,
+  "p99_over_p50": 1.1335534454890976,
+  "stream_max_ms": 0.0,
+  "stream_over_budget": 0,
+  "unexplained": 0
+ }
+}
