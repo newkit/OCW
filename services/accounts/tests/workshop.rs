@@ -334,9 +334,18 @@ fn start_balance_and_base_parts(e: &Env) {
     assert_eq!(st.ledger.len(), 1);
     assert_eq!(st.ledger[0].reason, Reason::Start);
     assert_eq!(st.ledger[0].delta, START_HEARTS);
-    // Nothing owned: the starter bike with base parts, the base kit.
-    assert_eq!(st.garage.bikes.len(), 1);
-    assert!(st.garage.bikes[0].starter && st.garage.bikes[0].parts.is_empty());
+    // Nothing owned: the starter bikes with base parts – the folding one
+    // on the stand, every other profile's on the wall (the user,
+    // 2026-12-05: "show all the other bikes from the beginning") – the
+    // base kit.
+    assert_eq!(st.garage.bikes.len(), ocw_core::ProfileId::ALL.len());
+    assert!(
+        st.garage
+            .bikes
+            .iter()
+            .all(|b| b.starter && b.parts.is_empty())
+    );
+    assert_eq!(st.garage.active, STARTER_BIKE);
     assert!(st.garage.items.is_empty() && st.garage.kit.is_empty());
     assert_eq!(st.garage.rider, "Ada Rider");
     // The start is booked once.
@@ -389,7 +398,7 @@ fn buying_selling_and_idempotency(e: &Env) {
     assert_eq!(again.bike, a.bike);
     let st = e.state(&t);
     assert_eq!(st.hearts, FUNDS - 1689);
-    assert_eq!(st.garage.bikes.len(), 2);
+    assert_eq!(st.garage.bikes.len(), ocw_core::ProfileId::ALL.len() + 1);
     let purchases = st
         .ledger
         .iter()
