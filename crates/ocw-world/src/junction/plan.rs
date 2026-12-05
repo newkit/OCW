@@ -216,9 +216,9 @@ impl EdgeGrid {
 
 /// Whether patch `p` at vertex `v` lies over another road: a centre line
 /// of an edge that is neither its arm nor at `v` (nor a path drawn as a
-/// band of a road's side, `side`) passing under the surface within 3 m of
-/// its height – the renderer would hide that road's strip under it, or
-/// draw the two through each other.
+/// band of a road's side, `side`, nor a bridge or a tunnel) passing under
+/// the surface at any height – the renderer would hide that road's strip
+/// under it, or draw the two through each other.
 pub fn covers_another(g: &RoadGraph, grid: &EdgeGrid, side: &[bool], p: &Patch, v: usize) -> bool {
     let pts: Vec<P2> = p.outline.iter().map(|o| xz(o.p)).collect();
     if pts.is_empty() {
@@ -236,6 +236,8 @@ pub fn covers_another(g: &RoadGraph, grid: &EdgeGrid, side: &[bool], p: &Patch, 
             || e.from.0 as usize == v
             || e.to.0 as usize == v
             || side.get(ei).copied().unwrap_or(false)
+            || e.bridge
+            || e.tunnel
         {
             return false;
         }
@@ -248,8 +250,7 @@ pub fn covers_another(g: &RoadGraph, grid: &EdgeGrid, side: &[bool], p: &Patch, 
             if q[0] < min[0] || q[1] < min[1] || q[0] > max[0] || q[1] > max[1] {
                 return false;
             }
-            p.height_at(q)
-                .is_some_and(|h| (h - super::height(e, s)).abs() < 3.0)
+            p.height_at(q).is_some()
         })
     })
 }

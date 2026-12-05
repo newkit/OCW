@@ -254,8 +254,8 @@ fn a_surface_never_covers_another_road() {
         without(&g),
         vec![(0, "the surface would cover another road")]
     );
-    // The same road 6 m below (a road under a bridge it does not meet):
-    // the surface stays.
+    // The same road 6 m below as a tunnel (it does not meet the
+    // junction): the surface stays.
     let mut v2 = v.clone();
     v2.truncate(11);
     v2.push([-60.0, 5.0]);
@@ -271,7 +271,8 @@ fn a_surface_never_covers_another_road() {
         4.0,
         |_| -6.0,
     ));
-    let g = graph(&v2, roads);
+    let mut g = graph(&v2, roads);
+    g.edges[10].tunnel = true;
     assert!(without(&g).is_empty(), "{:?}", without(&g));
 }
 
