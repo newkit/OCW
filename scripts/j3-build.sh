@@ -29,7 +29,7 @@ for p in "${pkgs[@]}"; do
   # none), then the junctions, whose step renews the manifest.
   "$WB" condition --world "$D/$p.ocwpkg" --out "$OUT/$p.ocwpkg" "${pbf[@]}" > "$OUT/$p.condition.log" 2>&1
   grep -E "^road condition|^  smoothness" "$OUT/$p.condition.log" || tail -5 "$OUT/$p.condition.log"
-  "$WB" junctions --world "$OUT/$p.ocwpkg" --out "$OUT/$p.ocwpkg" "${pbf[@]}" > "$OUT/$p.junctions.log" 2>&1
+  "$WB" junctions --legacy --world "$OUT/$p.ocwpkg" --out "$OUT/$p.ocwpkg" "${pbf[@]}" > "$OUT/$p.junctions.log" 2>&1
   end=$(date +%s.%N)
   echo "build $(echo "$end - $start" | bc) s, peak $(grep -E '^total ' "$OUT/$p.junctions.log" | awk '{print $NF}') GB"
   grep -E "^junctions|^total" "$OUT/$p.junctions.log" || true
