@@ -227,6 +227,55 @@ fn many_arms_and_close_arms_get_a_surface() {
 }
 
 #[test]
+fn a_surface_never_covers_another_road() {
+    // The ten-arm star with a road not joined to it passing 5 m from its
+    // vertex at the same height: a surface there would hide that road's
+    // strip (or be drawn through it) – none, reported.
+    let mut v = vec![[0.0, 0.0]];
+    for k in 0..10 {
+        let a = (k as f64 * 36.0).to_radians();
+        v.push([80.0 * a.cos(), 80.0 * a.sin()]);
+    }
+    v.push([-60.0, 5.0]);
+    v.push([60.0, 5.0]);
+    let mut roads: Vec<Road> = (0..10)
+        .map(|k| Road::straight(&v, 0, k + 1, RoadClass::Residential, 4.0, |_| 0.0))
+        .collect();
+    roads.push(Road::straight(
+        &v,
+        11,
+        12,
+        RoadClass::Residential,
+        4.0,
+        |_| 0.0,
+    ));
+    let g = graph(&v, roads);
+    assert_eq!(
+        without(&g),
+        vec![(0, "the surface would cover another road")]
+    );
+    // The same road 6 m below (a road under a bridge it does not meet):
+    // the surface stays.
+    let mut v2 = v.clone();
+    v2.truncate(11);
+    v2.push([-60.0, 5.0]);
+    v2.push([60.0, 5.0]);
+    let mut roads: Vec<Road> = (0..10)
+        .map(|k| Road::straight(&v2, 0, k + 1, RoadClass::Residential, 4.0, |_| 0.0))
+        .collect();
+    roads.push(Road::straight(
+        &v2,
+        11,
+        12,
+        RoadClass::Residential,
+        4.0,
+        |_| -6.0,
+    ));
+    let g = graph(&v2, roads);
+    assert!(without(&g).is_empty(), "{:?}", without(&g));
+}
+
+#[test]
 fn a_straight_way_split_needs_no_surface() {
     let g = split(10.0, 6.0, 6.0, 0.0);
     let adj = g.adjacency();

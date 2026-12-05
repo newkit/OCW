@@ -62,6 +62,11 @@ use crate::graph::{RoadGraph, VertexId};
 /// The most arms a plan surface takes (J1 – J9 stop at
 /// [`super::MAX_ARMS`]).
 pub const PLAN_MAX_ARMS: usize = 16;
+/// A plan surface stays within this height of each arm's profile along
+/// its centre line (m): where the arms disagree more (a vertex height
+/// mismatch, I5) one surface cannot hold them – the joint height solve
+/// (W3) does; until then the junction keeps no surface and is reported.
+pub const MAX_DEVIATION_M: f64 = 1.0;
 /// The union outline samples the arms' edge lines this far apart (m).
 const EDGE_STEP_M: f64 = 0.5;
 /// A point of one arm's edge counts as inside another arm's carriageway
@@ -109,7 +114,13 @@ pub fn needs_surface(g: &RoadGraph, adj: &[usize], v: usize) -> bool {
 /// the outline of the arms' carriageways (module docs). The patch is the
 /// same kind as theirs: stored in `JNCT` by its arms and outline and made
 /// again from them on load ([`super::stored_patch`]).
-pub fn plan_patch(g: &RoadGraph, adj: &[usize], v: usize) -> Result<Patch, &'static str> {
+pub fn plan_patch(
+    g: &RoadGraph,
+    adj: &[usize],
+    v: usize,
+    grid: &EdgeGrid,
+    side: &[bool],
+) -> Result<Patch, &'static str> {
     if adj.len() < 2 {
         return Err("a dead end");
     }
@@ -138,23 +149,117 @@ pub fn plan_patch(g: &RoadGraph, adj: &[usize], v: usize) -> Result<Patch, &'sta
             if let Ok((patch, outline)) = outline_at(g, &site, raws.clone(), false, false)
                 && let Ok(p) = finish(patch, outline)
                 && covers(g, &p)
+                && !covers_another(g, grid, side, &p, v)
             {
                 return Ok(p);
             }
         }
     }
     let p = union_patch(g, &site, raws)?;
-    if covers(g, &p) {
-        Ok(p)
+    if !covers(g, &p) {
+        Err("the surface leaves part of an arm uncovered or more than 1 m off its profile")
+    } else if covers_another(g, grid, side, &p, v) {
+        Err("the surface would cover another road")
     } else {
-        Err("the surface leaves part of an arm uncovered")
+        Ok(p)
     }
+}
+
+/// The cell of [`EdgeGrid`] (m).
+const GRID_CELL_M: f64 = 25.0;
+
+/// The edges of a graph by place: per 25 m cell the edges with a segment
+/// reaching into it.
+#[derive(Debug, Default)]
+pub struct EdgeGrid {
+    cells: std::collections::HashMap<(i32, i32), Vec<u32>>,
+}
+
+impl EdgeGrid {
+    pub fn new(g: &RoadGraph) -> Self {
+        let mut cells: std::collections::HashMap<(i32, i32), Vec<u32>> = Default::default();
+        let cell = |x: f64| (x / GRID_CELL_M).floor() as i32;
+        for (ei, e) in g.edges.iter().enumerate() {
+            for w in e.points.windows(2) {
+                let (x0, x1) = (cell(w[0][0].min(w[1][0])), cell(w[0][0].max(w[1][0])));
+                let (z0, z1) = (cell(w[0][1].min(w[1][1])), cell(w[0][1].max(w[1][1])));
+                for x in x0..=x1 {
+                    for z in z0..=z1 {
+                        let list = cells.entry((x, z)).or_default();
+                        if list.last() != Some(&(ei as u32)) {
+                            list.push(ei as u32);
+                        }
+                    }
+                }
+            }
+        }
+        Self { cells }
+    }
+
+    /// The edges with a segment reaching into the box `min` – `max`
+    /// (sorted, each once).
+    pub fn near(&self, min: P2, max: P2) -> Vec<usize> {
+        let cell = |x: f64| (x / GRID_CELL_M).floor() as i32;
+        let mut out: Vec<usize> = Vec::new();
+        for x in cell(min[0])..=cell(max[0]) {
+            for z in cell(min[1])..=cell(max[1]) {
+                if let Some(l) = self.cells.get(&(x, z)) {
+                    out.extend(l.iter().map(|&e| e as usize));
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// Whether patch `p` at vertex `v` lies over another road: a centre line
+/// of an edge that is neither its arm nor at `v` (nor a path drawn as a
+/// band of a road's side, `side`) passing under the surface within 3 m of
+/// its height – the renderer would hide that road's strip under it, or
+/// draw the two through each other.
+pub fn covers_another(g: &RoadGraph, grid: &EdgeGrid, side: &[bool], p: &Patch, v: usize) -> bool {
+    let pts: Vec<P2> = p.outline.iter().map(|o| xz(o.p)).collect();
+    if pts.is_empty() {
+        return false;
+    }
+    let (mut min, mut max) = (pts[0], pts[0]);
+    for q in &pts {
+        min = [min[0].min(q[0]), min[1].min(q[1])];
+        max = [max[0].max(q[0]), max[1].max(q[1])];
+    }
+    let arms: Vec<usize> = p.arms.iter().map(|a| a.edge).collect();
+    grid.near(min, max).into_iter().any(|ei| {
+        let e = &g.edges[ei];
+        if arms.contains(&ei)
+            || e.from.0 as usize == v
+            || e.to.0 as usize == v
+            || side.get(ei).copied().unwrap_or(false)
+        {
+            return false;
+        }
+        let cum = super::cumulative(&e.points);
+        let len = cum.last().copied().unwrap_or(0.0);
+        let steps = (len / 1.0).ceil().max(1.0) as usize;
+        (0..=steps).any(|k| {
+            let s = len * k as f64 / steps as f64;
+            let (q, _) = super::frame_at(&e.points, &cum, s);
+            if q[0] < min[0] || q[1] < min[1] || q[0] > max[0] || q[1] > max[1] {
+                return false;
+            }
+            p.height_at(q)
+                .is_some_and(|h| (h - super::height(e, s)).abs() < 3.0)
+        })
+    })
 }
 
 /// Whether patch `p` covers its arms' carriageways from the vertex to
 /// their mouths (along their real centre lines, sampled every metre on
 /// the centre and 0.15 m inside both edges): the strips stop at the
-/// mouths, so a part left out would be a hole in the road (I14).
+/// mouths, so a part left out would be a hole in the road (I14); and
+/// whether its surface stays within [`MAX_DEVIATION_M`] of each arm's own
+/// profile along the centre line.
 pub fn covers(g: &RoadGraph, p: &Patch) -> bool {
     p.arms.iter().all(|a| {
         let e = &g.edges[a.edge];
@@ -165,9 +270,10 @@ pub fn covers(g: &RoadGraph, p: &Patch) -> bool {
             let m = (k as f64).min(a.mouth_m - 0.3);
             let (c, fwd) = super::frame_at(&e.points, &cum, if a.at_from { m } else { len - m });
             let across = (a.half - 0.15).max(0.0);
+            let own = super::height(e, if a.at_from { m } else { len - m });
             [-1.0, 0.0, 1.0].iter().all(|k| {
                 p.height_at(add(c, mul(side_pos(fwd), k * across)))
-                    .is_some()
+                    .is_some_and(|h| *k != 0.0 || (h - own).abs() <= MAX_DEVIATION_M)
             })
         })
     })

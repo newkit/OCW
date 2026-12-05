@@ -2918,6 +2918,9 @@ pub struct JunctionSet {
     /// knows them (J9): its clusters and longer mouths never swallow one
     /// that the junctions' own patches leave on the strip.
     crossings: Option<Arc<Crossings>>,
+    /// The edges by place, for the road surface plan's check that a
+    /// surface covers no other road (W2); made at its first use.
+    edge_grid: OnceLock<Arc<plan::EdgeGrid>>,
 }
 
 impl Clone for JunctionSet {
@@ -2930,6 +2933,7 @@ impl Clone for JunctionSet {
             alone: self.alone.clone(),
             stored: self.stored.clone(),
             crossings: self.crossings.clone(),
+            edge_grid: self.edge_grid.clone(),
         }
     }
 }
@@ -2951,6 +2955,7 @@ impl JunctionSet {
             alone: (0..g.vertices.len()).map(|_| OnceLock::new()).collect(),
             stored: None,
             crossings: None,
+            edge_grid: OnceLock::new(),
         }
     }
 
@@ -3029,7 +3034,7 @@ impl JunctionSet {
                 // More arms than J1 – J9 take: the plan's surface (W2).
                 let adj = &self.adjacency[v];
                 return (adj.len() > MAX_ARMS && plan::needs_surface(g, adj, v))
-                    .then(|| plan::plan_patch(g, adj, v).ok())
+                    .then(|| self.plan_patch(g, v).ok())
                     .flatten()
                     .map(|p| Arc::new(VertexRule::Patch(p)));
             }
@@ -3071,7 +3076,7 @@ impl JunctionSet {
             // needs a surface gets one, where J1 – J9 give none.
             let rule = rule.or_else(|| {
                 plan::needs_surface(g, adj, v)
-                    .then(|| plan::plan_patch(g, adj, v).ok())
+                    .then(|| self.plan_patch(g, v).ok())
                     .flatten()
                     .map(VertexRule::Patch)
             });
@@ -3452,6 +3457,14 @@ impl JunctionSet {
         self.patch(g, v).filter(|p| p.is_at(v))
     }
 
+    /// The road surface plan's surface at vertex `v` ([`plan::plan_patch`]).
+    fn plan_patch(&self, g: &RoadGraph, v: usize) -> Result<Patch, &'static str> {
+        let grid = self
+            .edge_grid
+            .get_or_init(|| Arc::new(plan::EdgeGrid::new(g)));
+        plan::plan_patch(g, &self.adjacency[v], v, grid, &self.side)
+    }
+
     /// Why vertex `v` has no junction surface (`None`: it has one, or a
     /// mitre): diagnostics for the analysis test.
     pub fn fallback_reason(&self, g: &RoadGraph, v: usize) -> Option<&'static str> {
@@ -3480,7 +3493,7 @@ impl JunctionSet {
         if adj.len() == 2 && !plan::needs_surface(g, adj, v) {
             return Some("a straight way split");
         }
-        match plan::plan_patch(g, adj, v) {
+        match self.plan_patch(g, v) {
             Err(e) => Some(e),
             // A package's junctions stored before the plan (W2).
             Ok(_) => Some("stored without a surface"),
