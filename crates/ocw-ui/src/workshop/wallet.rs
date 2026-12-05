@@ -664,6 +664,12 @@ pub fn garage_of(g: &ocw_account_api::workshop::Garage, rider: &str) -> Garage {
     if out.bikes.is_empty() {
         out = Garage::starter(rider, ocw_core::NEW_RIDER_BIKE);
     }
+    // Every profile's starter bike on the wall (the user, 2026-12-05:
+    // "show all the other bikes from the beginning"), as the backend
+    // hangs them (`ocw_account_api::workshop::Garage::add_missing_starters`)
+    // – also for a cached garage or a backend that has not yet: the wall
+    // the workshop opens with is the wall after the backend's answer.
+    out.add_missing_starters();
     out
 }
 

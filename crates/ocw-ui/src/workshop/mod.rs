@@ -289,7 +289,7 @@ impl Plugin for WorkshopPlugin {
 }
 
 /// Console lines of the scene's actions (scripts, scenes, tests).
-const ACTIONS: [&str; 20] = [
+const ACTIONS: [&str; 22] = [
     "photos",
     "station",
     "bench",
@@ -310,6 +310,8 @@ const ACTIONS: [&str; 20] = [
     "orbit",
     "zoom",
     "mirror",
+    "dressing",
+    "ride",
 ];
 
 fn register_commands(app: &mut App) {
@@ -370,6 +372,10 @@ fn register_commands(app: &mut App) {
                             Act::Zoom(m.get_one::<f32>("amount").copied().unwrap_or(3.0))
                         }
                         "photos" => Act::PhotoWall,
+                        // The stand's and the room's "Dressing room ›".
+                        "dressing" => Act::ToDressing,
+                        // The garage door's "Go Ride! 🚴🏻".
+                        "ride" => Act::GoRide,
                         "mirror" => {
                             // Straight to the character editor (scripts).
                             let mut s = world.resource_mut::<WorkshopState>();
@@ -2079,6 +2085,8 @@ fn workshop_input(
             WorkshopPointerEvent::ToWorkshop => Act::Station(0),
             // The stand's and the room's "Dressing room ›".
             WorkshopPointerEvent::ToDressing => Act::ToDressing,
+            // The garage door's "Go Ride! 🚴🏻".
+            WorkshopPointerEvent::GoRide => Act::GoRide,
         }));
     }
     let name = riders.as_ref().map_or_else(
@@ -2340,6 +2348,7 @@ fn write_view(
                     label,
                     focused: i == scene.hotspot
                         && !scene.to_dressing_focus
+                        && !scene.go_ride_focus
                         && state.active != ActiveInput::Touch,
                     damage: damage.map(|(_, c)| ocw_sim::damage::part_status(c)),
                 }
@@ -2433,7 +2442,9 @@ fn write_view(
     });
     let keys_or_pad = state.active != ActiveInput::Touch;
     // "Dressing room ›" with the focus: no room item has it.
-    let room_sel = scene.room_sel.filter(|_| !scene.to_dressing_focus);
+    let room_sel = scene
+        .room_sel
+        .filter(|_| !scene.to_dressing_focus && !scene.go_ride_focus);
     let items: Vec<(String, Vec2)> = scene
         .room_items(&ctx)
         .into_iter()
@@ -2507,6 +2518,11 @@ fn write_view(
         to_dressing: scene
             .shows_to_dressing()
             .then_some(scene.to_dressing_focus && keys_or_pad),
+        // The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05): where
+        // "Dressing room ›" shows, with a ride behind the scene.
+        go_ride: scene
+            .shows_go_ride()
+            .then_some(scene.go_ride_focus && keys_or_pad),
         frame: rider.look().frame,
         helmet_on_hook: rider_show
             .as_ref()

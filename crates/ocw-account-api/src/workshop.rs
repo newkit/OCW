@@ -120,10 +120,38 @@ pub const STARTER_BIKE: &str = "starter";
 /// accounts made then keep theirs.
 pub const STARTER_PROFILE: &str = "folding";
 
+impl Bike {
+    /// The free starter bike of profile `p` on the wall: the profile's id
+    /// as its id, base parts, the profile's own paint (the folding bike's
+    /// sky blue) – the same bike as the local wall's starter.
+    pub fn starter_of(p: ocw_core::ProfileId) -> Self {
+        Self {
+            id: p.id().into(),
+            profile: p.id().into(),
+            paint: p.default_paint().map(|c| c.to_string()),
+            parts: BTreeMap::new(),
+            starter: true,
+            condition: BTreeMap::new(),
+        }
+    }
+}
+
 impl Garage {
     /// A new account's garage (Q16–Q18, Q21 (a)): nothing bought – the free
-    /// starter bike with its base parts on the stand, the base kit worn.
+    /// starter bike ([`STARTER_BIKE`], the folding bike) with its base
+    /// parts on the stand, the base kit worn, and every other profile's
+    /// free starter bike on the wall ([`Garage::add_missing_starters`]; the
+    /// user, 2026-12-05: "show all the other bikes from the beginning").
     pub fn starter(rider: &str) -> Self {
+        let mut g = Self::stand_only(rider);
+        g.add_missing_starters();
+        g
+    }
+
+    /// A new account's garage as stored before 2026-12-05: only the free
+    /// starter bike ([`STARTER_BIKE`]); [`Garage::add_missing_starters`]
+    /// hangs the others when the backend reads it.
+    pub fn stand_only(rider: &str) -> Self {
         Self {
             rider: rider.into(),
             active: STARTER_BIKE.into(),
@@ -143,6 +171,30 @@ impl Garage {
             kit: BTreeMap::new(),
             injury: None,
         }
+    }
+
+    /// Hangs a free starter bike of every physics profile the wall has
+    /// none of (the user, 2026-12-05: "show all the other bikes from the
+    /// beginning"; spec 14 Phase 4, 4E / 4O): an account rides any
+    /// profile's base bike, as the local wall does, and the workshop shows
+    /// the same bikes before and after the backend answers. A profile
+    /// counts as there when a starter bike of it hangs on the wall (an
+    /// account made before 2026-12-01 keeps its road starter under the id
+    /// [`STARTER_BIKE`]); the new ones get the profile's id and are
+    /// appended in [`ocw_core::ProfileId::ALL`]'s order while the wall has
+    /// a free hook. Returns whether a bike was added.
+    pub fn add_missing_starters(&mut self) -> bool {
+        let before = self.bikes.len();
+        for p in ocw_core::ProfileId::ALL {
+            let has = self
+                .bikes
+                .iter()
+                .any(|b| b.starter && ocw_core::ProfileId::from_wire(Some(&b.profile)) == p);
+            if !has && self.bikes.len() < MAX_BIKES && self.bike(p.id()).is_none() {
+                self.bikes.push(Bike::starter_of(p));
+            }
+        }
+        self.bikes.len() != before
     }
 
     pub fn bike(&self, id: &str) -> Option<&Bike> {
@@ -396,10 +448,65 @@ mod tests {
     #[test]
     fn starter_garage_owns_nothing() {
         let g = Garage::starter("Ada Rider");
-        assert_eq!(g.bikes.len(), 1);
-        assert!(g.bikes[0].starter && g.bikes[0].parts.is_empty());
+        // One free starter bike per physics profile (the user,
+        // 2026-12-05: "show all the other bikes from the beginning").
+        assert_eq!(g.bikes.len(), ocw_core::ProfileId::ALL.len());
+        assert!(g.bikes.iter().all(|b| b.starter && b.parts.is_empty()));
         assert!(g.items.is_empty() && g.kit.is_empty());
         assert_eq!(g.active, STARTER_BIKE);
+    }
+
+    /// Every account's wall has every profile's starter bike (the user,
+    /// 2026-12-05): a garage stored with only its starter – a new one of
+    /// 2026-12-01, or one of before on the road starter – gets the others
+    /// appended once, in the order the local wall adds them; bought bikes
+    /// and their ids stay.
+    #[test]
+    fn every_account_gets_every_starter_bike_once() {
+        let mut g = Garage::stand_only("Ada Rider");
+        assert_eq!(g.bikes.len(), 1);
+        assert!(g.add_missing_starters());
+        let ids: Vec<&str> = g.bikes.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                STARTER_BIKE,
+                "road",
+                "road-aero",
+                "road-climbing",
+                "tt",
+                "gravel",
+                "mtb"
+            ]
+        );
+        assert_eq!(g, Garage::starter("Ada Rider"));
+        assert!(!g.add_missing_starters(), "nothing twice");
+        // An account of before 2026-12-01: the road starter keeps its id,
+        // the folding bike is added.
+        let mut old = Garage::stand_only("Bea Climber");
+        old.bikes[0].profile = "road".into();
+        old.bikes[0].paint = None;
+        old.bikes.push(Bike {
+            id: "gravel-1".into(),
+            profile: "gravel".into(),
+            paint: None,
+            parts: BTreeMap::new(),
+            starter: false,
+            condition: BTreeMap::new(),
+        });
+        old.add_missing_starters();
+        assert_eq!(old.bikes.len(), 1 + 1 + 6, "bought bikes stay");
+        assert_eq!(old.bikes.iter().filter(|b| b.profile == "road").count(), 1);
+        let folding = old.bike("folding").expect("the folding starter");
+        assert!(folding.starter);
+        assert_eq!(
+            folding.paint.as_deref(),
+            Some(ocw_core::bike::FOLDING_SKY_BLUE.to_string().as_str())
+        );
+        assert!(
+            old.bike("gravel").is_some_and(|b| b.starter),
+            "a bought gravel bike is no starter: the free one hangs too"
+        );
     }
 
     /// A new account starts on the folding bike in its sky blue (the user,

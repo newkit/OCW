@@ -75,6 +75,9 @@ pub enum Act {
     /// The stand's and the room's "Dressing room ›": straight into the
     /// dressing room (spec 4C *To the dressing room*).
     ToDressing,
+    /// The garage door's "Go Ride! 🚴🏻": out of the workshop, riding
+    /// (spec 4C *Go Ride*).
+    GoRide,
     /// Straight to the bench catalogue (spec 4D; console scripts): from
     /// the bench, or from the "+" hook.
     Catalogue {

@@ -694,9 +694,11 @@ mod tests {
     const START_HEARTS: i64 = 5_000;
 
     /// An account's garage of before 2026-12-01: the road starter (a new
-    /// account's is the folding bike, whose parts these tests do not buy).
+    /// account's is the folding bike, whose parts these tests do not buy),
+    /// as stored: the rules act on the stored garage (the other starter
+    /// bikes are hung when it is read, `begin`).
     fn road_starter(rider: &str) -> Garage {
-        let mut g = Garage::starter(rider);
+        let mut g = Garage::stand_only(rider);
         g.bikes[0].profile = "road".into();
         g.bikes[0].paint = None;
         g
