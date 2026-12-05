@@ -143,13 +143,7 @@ pub fn classify(key: &str) -> Option<Class> {
         _ if k.starts_with("junction.no_surface.")
             && k != "junction.no_surface.a_straight_way_split" =>
         {
-            safety(
-                "I4",
-                "junction_without_surface",
-                "",
-                OUTLINES,
-                Fail,
-            )
+            safety("I4", "junction_without_surface", "", OUTLINES, Fail)
         }
         "junction.height_mismatch" => {
             safety("I5", "vertex_height_mismatch", "m", HEIGHTS, Pending("W3"))

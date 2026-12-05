@@ -561,7 +561,15 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
         };
         let (li, lj) = (&looks[c.from_arm], &looks[c.to_arm]);
         let (si, sj) = (side_of(ai, li, true), side_of(aj, lj, false));
-        let (wi, wj) = (li.dress.sidewalk_m[si], lj.dress.sidewalk_m[sj]);
+        // A surface of the road surface plan (spec 4.8.10 W2) runs its
+        // outline along the arms' carriageways far out, with sharp notches
+        // where they part: the sidewalks end at its mouths, no kerb runs
+        // round it (a kerb band drawn along a notch crosses the road).
+        let (wi, wj) = if p.by_plan {
+            (0.0, 0.0)
+        } else {
+            (li.dress.sidewalk_m[si], lj.dress.sidewalk_m[sj])
+        };
         let kerbs: Vec<(f32, f32)> = along
             .iter()
             .map(|a| {

@@ -126,6 +126,14 @@ fn junction_surfaces_meet_the_strips_without_steps_or_overlaps() {
         ("crossing", crossing([0.06, -0.04, 0.10, 0.0])),
         ("hairpin", split(150.0, 5.0, 5.0, 0.1)),
         ("width change", split(4.0, 12.0, 5.0, 0.03)),
+        // The road surface plan's surfaces (spec 4.8.10 W2): no hole, no
+        // step, no kerb or sidewalk on the road where J1 – J9 left the
+        // junction without a surface.
+        ("plan: T at 10°", fixtures::t_junction_at(0.04, 0.06, 10.0)),
+        (
+            "plan: T at 170°",
+            fixtures::t_junction_at(-0.05, 0.05, 170.0),
+        ),
     ] {
         let p = parts(&g);
         assert!(

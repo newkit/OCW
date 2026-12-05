@@ -2038,11 +2038,7 @@ fn project(points: &[[f64; 2]], cum: &[f64], p: [f64; 2]) -> f64 {
 pub fn junction_data(pkg: &WorldPackage, settled: bool) -> Option<JunctionData> {
     let g = pkg.graph.as_ref()?;
     let js = junction_set(g);
-    let index = JunctionIndex::of_set(
-        g,
-        &js,
-        FLAG_PLAN | if settled { FLAG_SETTLED } else { 0 },
-    );
+    let index = JunctionIndex::of_set(g, &js, FLAG_PLAN | if settled { FLAG_SETTLED } else { 0 });
     Some(JunctionData {
         index: Some(Arc::new(index)),
         strip_edges: Some(strip_edges_of(pkg, g)),

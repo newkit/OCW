@@ -10317,7 +10317,7 @@ name = "w2-adlerkreisel-rider"
 description = "W2 road surface plan (rider height): Vaduz, Adlerkreisel – the ring's junctions with a surface each (10 had none before)"
 world = true
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2484.2,2061.0", "--bots", "0", "--power", "0"]
-at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair long --hair-colour #C08A3E --skin 2", "0.7=kit.design --pattern sash --jersey #2E7D32 --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE --helmet #2E7D32", "1=camera.orbit 160 6 9"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair long --hair-colour #C08A3E --skin 2", "0.7=kit.design --pattern sash --jersey #2E7D32 --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE --helmet #2E7D32", "1=camera.orbit 330 5 11"]
 shot = 9
 
 [[scene]]

@@ -808,7 +808,9 @@ fn lint_plan(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut LintRe
             .or_default()
             .count = n[k];
     }
-    r.tallies.entry("crossing.untagged".to_string()).or_default();
+    r.tallies
+        .entry("crossing.untagged".to_string())
+        .or_default();
     for c in cs.iter().filter(|c| c.separation == Separation::Untagged) {
         let [(a, sa), (b, _)] = c.edges;
         let (ea, eb) = (&g.edges[a], &g.edges[b]);
@@ -819,7 +821,10 @@ fn lint_plan(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut LintRe
                 c.at,
                 1.0,
                 ea.osm_way,
-                format!("w{} through w{} without a shared node, bridge, tunnel or layer", ea.osm_way, eb.osm_way),
+                format!(
+                    "w{} through w{} without a shared node, bridge, tunnel or layer",
+                    ea.osm_way, eb.osm_way
+                ),
             ),
             Place::Edge {
                 edge: a as u32,

@@ -470,7 +470,10 @@ impl RoadNetwork {
 
     /// [`Self::with_junction_index`] from a package's junction sections.
     pub fn with_package_junctions(self, pkg: &crate::package::WorldPackage) -> Self {
-        let index = pkg.junctions.as_ref().and_then(|j| j.index_for(&self.graph));
+        let index = pkg
+            .junctions
+            .as_ref()
+            .and_then(|j| j.index_for(&self.graph));
         self.with_junction_index(index)
     }
 

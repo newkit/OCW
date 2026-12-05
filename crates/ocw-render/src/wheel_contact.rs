@@ -579,7 +579,10 @@ fn tyres_touch_the_road_on_the_fitted_route_file() {
 /// T (its side road as the world builder shapes it, J3: the crease at the
 /// main road's edge) and the crossing; at
 /// the hairpin (a corner of ~3 m radius) and at a T whose side road climbs
-/// from the vertex printed only.
+/// from the vertex printed only. The road surface plan's surfaces (spec
+/// 4.8.10 W2: a T junction at 10°) are held to the same bounds; a fork of
+/// 3° (no surface: its arms lie on each other, their heights W3's) and the
+/// turn back at a T of 170° (the U-turn loop) are printed only.
 #[test]
 fn tyres_touch_the_junction_surfaces() {
     use ocw_world::junction::fixtures;
@@ -604,9 +607,19 @@ fn tyres_touch_the_junction_surfaces() {
         ("hairpin", fixtures::split(150.0, 5.0, 5.0, 0.1)),
         // The road surface plan's surfaces (spec 4.8.10 W2): junctions
         // J1 – J9 left without one.
-        ("plan: fork 3°", fixtures::fork(3.0)),
         ("plan: T at 10°", fixtures::t_junction_at(0.04, 0.06, 10.0)),
-        ("plan: T at 170°", fixtures::t_junction_at(-0.05, 0.08, 170.0)),
+        // Printed only: a fork of 3° whose arms lie on each other at
+        // different grades (3 % and 5 %: 0.25 m apart in height where the
+        // carriageways cover each other) – no surface, their heights the
+        // joint solve's (W3, I5 / I6); and
+        // the turn back into a side road at 170°, which rides the path's
+        // U-turn loop over the plan's surface (17 mm on the centre line,
+        // like the hairpin's corner beside it).
+        ("no surface: fork 3°", fixtures::fork(3.0)),
+        (
+            "plan, turn back: T at 170°",
+            fixtures::t_junction_at(-0.05, 0.05, 170.0),
+        ),
     ];
     let (mut centre, mut beside) = (0.0f32, 0.0f32);
     for (label, g) in junctions {
@@ -660,11 +673,14 @@ fn tyres_touch_the_junction_surfaces() {
                 worst[0] * 1000.0,
                 worst[1] * 1000.0
             );
+            if label.starts_with("plan, ") || label.starts_with("no surface") {
+                continue;
+            }
             centre = centre.max(worst[0]);
             // Printed only: the hairpin, and a side road the world builder
             // has not shaped (it climbs from the vertex, 0.75 m above the
             // main road at its edge: the corner takes that up, J3).
-            if label != "hairpin" && !label.ends_with("not built") && !label.starts_with("plan") {
+            if label != "hairpin" && !label.ends_with("not built") {
                 beside = beside.max(worst[1]);
             }
         }

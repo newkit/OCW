@@ -222,8 +222,9 @@ fn forks_get_a_patch_unless_too_narrow() {
     check_outline(&p);
     check_mouths(&fork(40.0), &p);
     // J3: a 10° fork – its arms separate 29 m out – gets a patch too, its
-    // mouths beyond 25 m (at most 40 m); a 3° fork gets the road surface
-    // plan's (spec 4.8.10 W2) where J1 – J9 give it none.
+    // mouths beyond 25 m (at most 40 m); a 3° fork, whose arms still lie
+    // on each other there, gets none (the road surface plan, spec 4.8.10
+    // W2, reports it rather than leave an arm's strip through a surface).
     let g = fork(10.0);
     let p = patch_at(&g, 0);
     check_outline(&p);
@@ -236,7 +237,7 @@ fn forks_get_a_patch_unless_too_narrow() {
     assert!(p.arms.iter().all(|a| a.mouth_m <= FORK_MAX_MOUTH_M));
     let narrow = fork(3.0);
     let set = JunctionSet::new(&narrow);
-    assert!(set.patch(&narrow, 0).is_some_and(|p| p.by_plan));
+    assert!(set.patch(&narrow, 0).is_none());
 }
 
 #[test]

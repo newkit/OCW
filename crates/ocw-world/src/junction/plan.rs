@@ -23,7 +23,16 @@
 //! 2. else **the outline of the arms' carriageways** ([`union_outline`]):
 //!    each arm's carriageway from the vertex to its mouth, the mouth out to
 //!    where its strip clears the other arms; the boundary of their union,
-//!    ordered round the vertex.
+//!    ordered round the vertex – along the arms' real centre lines, so a
+//!    road that curves within the junction is covered as drawn.
+//!
+//! A surface is kept only if it covers its arms' carriageways from the
+//! vertex to the mouths ([`covers`]: the strips stop there, a part left
+//! out would be a hole, I14). Where an arm still lies on another at its
+//! cap (a fork of a few degrees, two ways drawn on each other) or the
+//! arms' mouths interleave round the vertex, the junction keeps no
+//! surface and is reported (I4) – never a surface with an arm's strip
+//! drawn through it.
 //!
 //! Either is meshed by the constrained Delaunay triangulation of
 //! [`super::plane_mesh`] (interior points about [`super::RING_M`] apart),
@@ -108,8 +117,7 @@ pub fn plan_patch(g: &RoadGraph, adj: &[usize], v: usize) -> Result<Patch, &'sta
         return Err("more than 16 arms");
     }
     let c = g.vertices[v];
-    let all: Vec<Result<Raw, &'static str>> =
-        adj.iter().map(|&ei| raw_arm(g, c, v, ei)).collect();
+    let all: Vec<Result<Raw, &'static str>> = adj.iter().map(|&ei| raw_arm(g, c, v, ei)).collect();
     let short = all.iter().any(Result::is_err);
     // An edge shorter than a metre (or without a profile) takes no part:
     // its strip stays as drawn.
@@ -129,12 +137,40 @@ pub fn plan_patch(g: &RoadGraph, adj: &[usize], v: usize) -> Result<Patch, &'sta
             };
             if let Ok((patch, outline)) = outline_at(g, &site, raws.clone(), false, false)
                 && let Ok(p) = finish(patch, outline)
+                && covers(g, &p)
             {
                 return Ok(p);
             }
         }
     }
-    union_patch(g, &site, raws)
+    let p = union_patch(g, &site, raws)?;
+    if covers(g, &p) {
+        Ok(p)
+    } else {
+        Err("the surface leaves part of an arm uncovered")
+    }
+}
+
+/// Whether patch `p` covers its arms' carriageways from the vertex to
+/// their mouths (along their real centre lines, sampled every metre on
+/// the centre and 0.15 m inside both edges): the strips stop at the
+/// mouths, so a part left out would be a hole in the road (I14).
+pub fn covers(g: &RoadGraph, p: &Patch) -> bool {
+    p.arms.iter().all(|a| {
+        let e = &g.edges[a.edge];
+        let cum = super::cumulative(&e.points);
+        let len = cum.last().copied().unwrap_or(0.0);
+        let steps = ((a.mouth_m - 0.3) / 1.0).floor().max(0.0) as usize;
+        (1..=steps).all(|k| {
+            let m = (k as f64).min(a.mouth_m - 0.3);
+            let (c, fwd) = super::frame_at(&e.points, &cum, if a.at_from { m } else { len - m });
+            let across = (a.half - 0.15).max(0.0);
+            [-1.0, 0.0, 1.0].iter().all(|k| {
+                p.height_at(add(c, mul(side_pos(fwd), k * across)))
+                    .is_some()
+            })
+        })
+    })
 }
 
 impl Site {
@@ -158,65 +194,18 @@ fn union_patch(g: &RoadGraph, site: &Site, mut raws: Vec<Raw>) -> Result<Patch, 
         let (pa, pb) = (a.dir[1].atan2(a.dir[0]), b.dir[1].atan2(b.dir[0]));
         pa.total_cmp(&pb).then(a.edge.cmp(&b.edge))
     });
-    // Arms that lie on another all the way out to their cap (a fork of a
-    // few degrees, two ways drawn on each other) cannot both bound the
-    // surface: the one of the higher class (then the wider, then the
-    // lower edge) is the surface's arm, the other keeps its strip as it
-    // is drawn, along the first.
-    let first = clear_mouths(&raws);
-    if first.iter().any(|m| !m.1) {
-        let mut order: Vec<usize> = (0..raws.len()).collect();
-        order.sort_by(|&a, &b| {
-            let (ra, rb) = (&raws[a], &raws[b]);
-            ra.class
-                .cmp(&rb.class)
-                .then(rb.half.total_cmp(&ra.half))
-                .then(ra.edge.cmp(&rb.edge))
-        });
-        let mut kept: Vec<usize> = Vec::new();
-        for i in order {
-            if first[i].1 || !kept.iter().any(|&k| on_arm(&raws[i], first[i].0, &raws[k])) {
-                kept.push(i);
-            }
-        }
-        if kept.len() < 2 {
-            return Err("its arms lie on each other");
-        }
-        kept.sort_unstable();
-        raws = kept.into_iter().map(|i| raws[i].clone()).collect();
+    // An arm that still lies on another at its cap (a fork of a few
+    // degrees, two ways drawn on each other) cannot bound the surface, and
+    // leaving it out would leave its strip drawn through the surface: the
+    // junction keeps no surface (reported, I4). So does one whose mouth
+    // splits another's round the vertex.
+    if clear_mouths(g, &raws).iter().any(|m| !m.1) {
+        return Err("its arms lie on each other");
     }
-    // Where an arm's mouth still splits another's round the vertex (two
-    // arms that part only partly within their caps), or the outline
-    // cannot be meshed, the least of the arms in the way keeps its strip
-    // as drawn and the others make the surface.
-    let prio = |r: &Raw| (r.class, std::cmp::Reverse(OrdF(r.half)), r.edge);
-    loop {
-        let blocking: Vec<usize> = match union_try(g, site, &raws) {
-            Ok(p) => return Ok(p),
-            Err(None) => (0..raws.len()).collect(),
-            Err(Some(arms)) => (0..raws.len())
-                .filter(|&i| arms.contains(&(raws[i].edge, raws[i].at_from)))
-                .collect(),
-        };
-        if raws.len() <= 2 || blocking.is_empty() {
-            return Err("the arms' mouths interleave round the vertex");
-        }
-        let worst = *blocking
-            .iter()
-            .max_by_key(|&&i| prio(&raws[i]))
-            .expect("not empty");
-        raws.remove(worst);
-    }
-}
-
-/// A float ordered for sorting keys (no NaN in the half widths).
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-struct OrdF(f64);
-impl Eq for OrdF {}
-impl Ord for OrdF {
-    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&o.0)
-    }
+    union_try(g, site, &raws).map_err(|e| match e {
+        Some(_) => "the arms' mouths interleave round the vertex",
+        None => "the outline could not be meshed",
+    })
 }
 
 /// The union patch of `raws`; `Err(Some(arms))`: the arms (edge, end)
@@ -226,7 +215,7 @@ type Split = Option<Vec<(usize, bool)>>;
 
 fn union_try(g: &RoadGraph, site: &Site, raws: &[Raw]) -> Result<Patch, Split> {
     let c = site.centre;
-    let mouths: Vec<f64> = clear_mouths(raws).into_iter().map(|m| m.0).collect();
+    let mouths: Vec<f64> = clear_mouths(g, raws).into_iter().map(|m| m.0).collect();
     let arms: Vec<_> = raws
         .iter()
         .zip(&mouths)
@@ -242,7 +231,7 @@ fn union_try(g: &RoadGraph, site: &Site, raws: &[Raw]) -> Result<Patch, Split> {
     });
     let arms: Vec<_> = order.iter().map(|&i| arms[i].clone()).collect();
     let patch = assemble(g, site, arms).map_err(|_| None)?;
-    let outline = match outline_runs(&patch) {
+    let outline = match outline_runs(g, &patch) {
         Ok(o) => o,
         Err(split) => {
             return Err(Some(
@@ -260,23 +249,56 @@ fn union_try(g: &RoadGraph, site: &Site, raws: &[Raw]) -> Result<Patch, Split> {
     finish(patch, outline).map_err(|_| None)
 }
 
-/// Whether a corner of arm `r`'s row `m` metres out lies on arm `o`'s
-/// carriageway (straight from its vertex along its direction).
-fn on_arm(r: &Raw, m: f64, o: &Raw) -> bool {
-    let p = add(r.origin, mul(r.dir, m));
-    let side = mul(side_pos(r.dir), r.half);
-    let end = add(o.origin, mul(o.dir, FORK_MAX_MOUTH_M.min(o.len)));
+/// An arm's centre line from its vertex out to `upto` metres along its
+/// edge: points [`EDGE_STEP_M`] apart with the outward direction there.
+fn centre_line(g: &RoadGraph, edge: usize, at_from: bool, upto: f64) -> Vec<(P2, P2)> {
+    let e = &g.edges[edge];
+    let cum = super::cumulative(&e.points);
+    let len = cum.last().copied().unwrap_or(0.0);
+    let upto = upto.clamp(0.0, len);
+    let steps = (upto / EDGE_STEP_M).ceil().max(1.0) as usize;
+    (0..=steps)
+        .map(|k| {
+            let m = upto * k as f64 / steps as f64;
+            let (p, fwd) = super::frame_at(&e.points, &cum, if at_from { m } else { len - m });
+            (p, if at_from { fwd } else { mul(fwd, -1.0) })
+        })
+        .collect()
+}
+
+/// The distance from `p` to a centre line.
+fn line_dist(p: P2, line: &[(P2, P2)]) -> f64 {
+    match line {
+        [] => f64::INFINITY,
+        [(a, _)] => norm(sub(p, *a)),
+        _ => line
+            .windows(2)
+            .map(|w| seg_dist(p, w[0].0, w[1].0))
+            .fold(f64::INFINITY, f64::min),
+    }
+}
+
+/// Whether a corner of arm `r`'s row `m` metres out lies within `half`
+/// (less [`INSIDE_M`]) of `line`.
+fn row_on(g: &RoadGraph, r: &Raw, m: f64, line: &[(P2, P2)], half: f64) -> bool {
+    let e = &g.edges[r.edge];
+    let (p, fwd) = super::frame_at(&e.points, &r.cum, if r.at_from { m } else { r.len - m });
+    let side = mul(side_pos(fwd), r.half);
     [add(p, side), sub(p, side)]
         .iter()
-        .any(|&q| seg_dist(q, o.origin, end) < o.half - INSIDE_M)
+        .any(|&q| line_dist(q, line) < half - INSIDE_M)
 }
 
 /// Per arm the mouth distance (m) where its strip has cleared every other
-/// arm's carriageway (straight from the vertex along its direction), at
-/// least the widest other half width, at most [`FORK_MAX_MOUTH_M`] and
-/// [`MOUTH_SHARE`] of its edge – and whether it cleared them there.
-fn clear_mouths(raws: &[Raw]) -> Vec<(f64, bool)> {
+/// arm's carriageway (along their real centre lines), at least the widest
+/// other half width, at most [`FORK_MAX_MOUTH_M`] and [`MOUTH_SHARE`] of
+/// its edge – and whether it cleared them there.
+fn clear_mouths(g: &RoadGraph, raws: &[Raw]) -> Vec<(f64, bool)> {
     let n = raws.len();
+    let lines: Vec<Vec<(P2, P2)>> = raws
+        .iter()
+        .map(|o| centre_line(g, o.edge, o.at_from, FORK_MAX_MOUTH_M.min(o.len)))
+        .collect();
     (0..n)
         .map(|i| {
             let r = &raws[i];
@@ -287,13 +309,29 @@ fn clear_mouths(raws: &[Raw]) -> Vec<(f64, bool)> {
                 .fold(1.0f64, f64::max);
             let mut m = widest.min(cap);
             // Step out while a corner of the row lies on another arm.
-            let on_other = |m: f64| (0..n).filter(|&k| k != i).any(|k| on_arm(r, m, &raws[k]));
+            let on_other = |m: f64| {
+                (0..n)
+                    .filter(|&k| k != i)
+                    .any(|k| row_on(g, r, m, &lines[k], raws[k].half))
+            };
             while m < cap && on_other(m) {
                 m = (m + EDGE_STEP_M).min(cap);
             }
             (m, !on_other(m))
         })
         .collect()
+}
+
+/// Where segments `a0`–`a1` and `b0`–`b1` cross (inside both).
+fn seg_cross(a0: P2, a1: P2, b0: P2, b1: P2) -> Option<P2> {
+    let (da, db) = (sub(a1, a0), sub(b1, b0));
+    let den = super::cross(da, db);
+    if den.abs() < 1e-12 {
+        return None;
+    }
+    let w = sub(b0, a0);
+    let (t, u) = (super::cross(w, db) / den, super::cross(w, da) / den);
+    ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then(|| add(a0, mul(da, t)))
 }
 
 /// The outline of the union of the arms' carriageways from the vertex to
@@ -303,24 +341,49 @@ fn clear_mouths(raws: &[Raw]) -> Vec<(f64, bool)> {
 /// angle round the vertex – a star-shaped polygon, because every
 /// carriageway reaches the vertex. The mouth rows stay whole, from
 /// [`super::Arm::p`] to [`super::Arm::q`].
-pub fn union_outline(patch: &Patch) -> Result<Vec<(P2, Option<usize>)>, &'static str> {
-    outline_runs(patch).map_err(|_| "the arms' mouths interleave round the vertex")
+pub fn union_outline(
+    g: &RoadGraph,
+    patch: &Patch,
+) -> Result<Vec<(P2, Option<usize>)>, &'static str> {
+    outline_runs(g, patch).map_err(|_| "the arms' mouths interleave round the vertex")
 }
 
 /// [`union_outline`]; `Err`: the arms whose mouths are split round the
 /// vertex (and those that split them).
-fn outline_runs(patch: &Patch) -> Result<Vec<(P2, Option<usize>)>, Vec<usize>> {
+fn outline_runs(g: &RoadGraph, patch: &Patch) -> Result<Vec<(P2, Option<usize>)>, Vec<usize>> {
     let c = xz(patch.centre);
     let arms = &patch.arms;
     let n = arms.len();
-    // An arm's carriageway: from the vertex straight out to its mouth's
-    // centre.
-    let inside_other = |q: P2, i: usize| {
-        (0..n).filter(|&k| k != i).any(|k| {
-            let o = &arms[k];
-            seg_dist(q, o.origin, o.centre) < o.half - INSIDE_M
+    // An arm's carriageway: along its centre line from the vertex out to
+    // its mouth (a road that curves within the junction is covered as
+    // drawn, not by the chord).
+    let lines: Vec<Vec<(P2, P2)>> = arms
+        .iter()
+        .map(|a| centre_line(g, a.edge, a.at_from, a.mouth_m))
+        .collect();
+    let inside = |q: P2, k: usize| line_dist(q, &lines[k]) < arms[k].half - INSIDE_M;
+    let inside_other = |q: P2, i: usize| (0..n).filter(|&k| k != i).any(|k| inside(q, k));
+    // Its two edge lines: (the side whose end is nearer the mouth's P,
+    // the points from the vertex out, the mouth's last excluded).
+    let sides: Vec<[(usize, Vec<P2>); 2]> = arms
+        .iter()
+        .zip(&lines)
+        .map(|(a, line)| {
+            let off = |k: f64| -> Vec<P2> {
+                line.iter()
+                    .map(|&(p, t)| add(p, mul(side_pos(t), k * a.half)))
+                    .collect()
+            };
+            let (l, r) = (off(1.0), off(-1.0));
+            let p = xz(a.p());
+            let l_is_p = norm(sub(*l.last().unwrap(), p)) <= norm(sub(*r.last().unwrap(), p));
+            if l_is_p {
+                [(0, l), (1, r)]
+            } else {
+                [(0, r), (1, l)]
+            }
         })
-    };
+        .collect();
     let mut pts: Vec<(f64, P2, Option<usize>, usize)> = Vec::new();
     for (i, a) in arms.iter().enumerate() {
         // The mouth row, P to Q.
@@ -331,39 +394,30 @@ fn outline_runs(patch: &Patch) -> Result<Vec<(P2, Option<usize>)>, Vec<usize>> {
             pts.push((0.0, x, Some(i), k));
         }
         // The two edge lines, from the vertex out to the mouth corners.
-        for (corner, k0) in [(p, 0usize), (q, pieces)] {
-            let start = add(a.origin, sub(corner, a.centre));
-            let len = norm(sub(corner, start));
-            let steps = (len / EDGE_STEP_M).ceil().max(1.0) as usize;
-            for s in 0..steps {
-                let x = add(start, mul(sub(corner, start), s as f64 / steps as f64));
+        for (side, pts_side) in &sides[i] {
+            let k0 = if *side == 0 { 0 } else { pieces };
+            for &x in &pts_side[..pts_side.len() - 1] {
                 if !inside_other(x, i) && norm(sub(x, c)) > 0.3 {
                     pts.push((0.0, x, None, k0));
                 }
             }
         }
     }
-    // Where neighbouring arms' edge lines cross, outside every arm.
+    // Where two arms' edge lines cross, outside every other arm.
     for i in 0..n {
-        for j in 0..n {
-            if i == j {
-                continue;
-            }
-            let (a, b) = (&arms[i], &arms[j]);
-            for (pa, pb) in [(xz(a.q()), xz(b.p())), (xz(a.p()), xz(b.q()))] {
-                let la = add(a.origin, sub(pa, a.centre));
-                let lb = add(b.origin, sub(pb, b.centre));
-                if let Some((x, sa, sb)) = super::intersect(la, a.dir, lb, b.dir)
-                    && sa > 0.0
-                    && sb > 0.0
-                    && sa < a.mouth_m
-                    && sb < b.mouth_m
-                    && !(0..n)
-                        .filter(|&k| k != i && k != j)
-                        .any(|k| seg_dist(x, arms[k].origin, arms[k].centre) < arms[k].half - INSIDE_M)
-                    && norm(sub(x, c)) > 0.3
-                {
-                    pts.push((0.0, x, None, 0));
+        for j in i + 1..n {
+            for (_, li) in &sides[i] {
+                for (_, lj) in &sides[j] {
+                    for a in li.windows(2) {
+                        for b in lj.windows(2) {
+                            if let Some(x) = seg_cross(a[0], a[1], b[0], b[1])
+                                && norm(sub(x, c)) > 0.3
+                                && !(0..n).filter(|&k| k != i && k != j).any(|k| inside(x, k))
+                            {
+                                pts.push((0.0, x, None, 0));
+                            }
+                        }
+                    }
                 }
             }
         }

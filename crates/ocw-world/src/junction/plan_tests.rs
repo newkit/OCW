@@ -40,6 +40,9 @@ fn check_surfaces(g: &RoadGraph, what: &str) -> usize {
                 "{what}: vertex {v} not on its own surface"
             );
         }
+        if p.by_plan {
+            covers_its_arms(g, p, &format!("{what}: vertex {v}"));
+        }
         for a in &p.arms {
             if a.blend_m > 0.0 || a.cross != 0.0 || a.has_corner() {
                 continue;
@@ -58,18 +61,110 @@ fn check_surfaces(g: &RoadGraph, what: &str) -> usize {
     n
 }
 
+/// A plan surface covers its arms' carriageways from the vertex to their
+/// mouths, along their real centre lines (the strips stop at the mouths:
+/// a part left out is a hole in the road, I14).
+fn covers_its_arms(g: &RoadGraph, p: &Patch, what: &str) {
+    for a in &p.arms {
+        let e = &g.edges[a.edge];
+        let cum = super::super::cumulative(&e.points);
+        let len = *cum.last().unwrap();
+        let mut m = 0.5;
+        while m < a.mouth_m - 0.3 {
+            let (c, fwd) =
+                super::super::frame_at(&e.points, &cum, if a.at_from { m } else { len - m });
+            for k in [-1.0, 0.0, 1.0] {
+                let q = add(c, mul(side_pos(fwd), k * (a.half - 0.15)));
+                assert!(
+                    p.height_at(q).is_some(),
+                    "{what}: edge {} not covered {m:.1} m out, {:+.2} m across",
+                    a.edge,
+                    k * (a.half - 0.15)
+                );
+            }
+            m += 0.5;
+        }
+    }
+}
+
+/// A road from −x to (0, 0) where two arms leave, `a` straight along +x
+/// and `b` leaving `start_deg` off it and curving away (radius `r` m;
+/// negative: curving back towards `a` first, then away).
+fn curved_fork(start_deg: f64, r: f64) -> RoadGraph {
+    let mut b = vec![[0.0, 0.0]];
+    let (mut x, mut z, mut th) = (0.0f64, 0.0f64, start_deg.to_radians());
+    for _ in 0..60 {
+        x += 2.0 * th.cos();
+        z += 2.0 * th.sin();
+        th += 2.0 / r;
+        b.push([x, z]);
+    }
+    let end = *b.last().unwrap();
+    let v = [[0.0, 0.0], [-100.0, 0.0], [120.0, 0.0], end];
+    let mut roads = vec![
+        Road::straight(&v, 1, 0, RoadClass::Secondary, 7.0, |s| (s - 100.0) * 0.03),
+        Road::straight(&v, 0, 2, RoadClass::Secondary, 7.0, |s| s * 0.03),
+    ];
+    roads.push(Road {
+        from: 0,
+        to: 3,
+        points: b,
+        class: RoadClass::Residential,
+        width_m: 5.0,
+        height: Box::new(|s| s * 0.03),
+    });
+    graph(&v, roads)
+}
+
 #[test]
-fn every_fork_gets_a_surface_even_below_4_degrees() {
-    for spread in [1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 40.0] {
+fn curved_arms_are_covered_along_their_real_centre_lines() {
+    // A side road leaving a few degrees off the main road and curving
+    // away: its mouth lies far out, where its strip has cleared the main
+    // road, and the surface follows its curve there (not its chord).
+    for (start, r) in [(2.0, 60.0), (5.0, 40.0), (8.0, 25.0)] {
+        let g = curved_fork(start, r);
+        let what = format!("curved fork {start}°, radius {r} m");
+        assert!(without(&g).is_empty(), "{what}: {:?}", without(&g));
+        assert_eq!(check_surfaces(&g, &what), 1, "{what}");
+    }
+    // 1° and a wide curve: the side road leaves the main road's
+    // carriageway only partly within the cap – no surface rather than one
+    // that leaves part of it uncovered, reported.
+    let g = curved_fork(1.0, 120.0);
+    assert_eq!(without(&g).len(), 1);
+    assert!(JunctionSet::new(&g).own_patch(&g, 0).is_none());
+}
+
+#[test]
+fn forks_get_a_surface_where_their_arms_part_and_are_reported_where_not() {
+    // 5 m roads: from 8° the arms part within the 40 m cap.
+    for spread in [8.0, 12.0, 20.0, 40.0] {
         let g = fork(spread);
         assert!(without(&g).is_empty(), "fork {spread}°: {:?}", without(&g));
         assert_eq!(check_surfaces(&g, &format!("fork {spread}°")), 1);
     }
+    // Narrower, the arms still lie on each other at the cap: no partial
+    // surface (an arm left out would be drawn through it), reported.
+    for spread in [1.0, 2.0, 3.0, 5.0] {
+        let g = fork(spread);
+        assert_eq!(
+            without(&g),
+            vec![(0, "its arms lie on each other")],
+            "fork {spread}°"
+        );
+        assert!(JunctionSet::new(&g).own_patch(&g, 0).is_none());
+    }
 }
 
 #[test]
-fn every_t_junction_gets_a_surface_at_any_angle() {
-    for angle in (5..=175).step_by(10) {
+fn t_junctions_get_a_surface_from_15_degrees() {
+    // Closer (a 5 m side road 5° off either arm of a 7.5 m main road) it
+    // still lies on the main road at the cap: reported, no surface.
+    for (mg, sg, angle) in [(0.0, 0.0, 5.0), (0.08, -0.05, 5.0), (0.0, 0.0, 175.0)] {
+        let g = t_junction_at(mg, sg, angle);
+        assert_eq!(without(&g), vec![(0, "its arms lie on each other")]);
+    }
+    for angle in (15..=165).step_by(10) {
         for (mg, sg) in [(0.0, 0.0), (0.08, -0.05), (-0.12, 0.15)] {
             let g = t_junction_at(mg, sg, f64::from(angle));
             let what = format!("T at {angle}°, grades {mg} / {sg}");
@@ -107,14 +202,21 @@ fn star(n: usize, spread: f64) -> RoadGraph {
     }
     for k in 0..n {
         let g = 0.01 * k as f64;
-        roads.push(Road::straight(&v, 0, k as u32 + 1, RoadClass::Residential, 4.0, move |s| s * g));
+        roads.push(Road::straight(
+            &v,
+            0,
+            k as u32 + 1,
+            RoadClass::Residential,
+            4.0,
+            move |s| s * g,
+        ));
     }
     graph(&v, roads)
 }
 
 #[test]
 fn many_arms_and_close_arms_get_a_surface() {
-    for (n, spread) in [(10, 36.0), (12, 30.0), (4, 3.0), (5, 2.5)] {
+    for (n, spread) in [(10, 36.0), (12, 30.0), (16, 22.5)] {
         let g = star(n, spread);
         let what = format!("{n} arms {spread}° apart");
         assert!(without(&g).is_empty(), "{what}: {:?}", without(&g));
@@ -138,7 +240,7 @@ fn a_straight_way_split_needs_no_surface() {
 fn the_carriageways_outline_holds_where_the_rules_cannot() {
     // The union outline alone (the plan's last resort) on a T and a fork:
     // simple, every mouth one run, the vertex inside.
-    for g in [t_junction_at(0.03, 0.05, 30.0), fork(2.0), star(10, 36.0)] {
+    for g in [t_junction_at(0.03, 0.05, 30.0), fork(10.0), star(10, 36.0)] {
         let adj = g.adjacency();
         let c = g.vertices[0];
         let raws: Vec<_> = adj[0]
@@ -159,7 +261,7 @@ fn the_carriageways_outline_holds_where_the_rules_cannot() {
 
 #[test]
 fn plan_surfaces_are_stored_and_made_again_the_same() {
-    let g = fork(2.0);
+    let g = star(10, 36.0);
     let js = JunctionSet::new(&g);
     let made = js.own_patch(&g, 0).expect("a surface").clone();
     assert!(made.by_plan);
@@ -195,7 +297,11 @@ fn a_record_without_the_plan_byte_still_reads() {
         let len = u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize;
         let rec = &bytes[at + 2..at + 2 + len];
         let kind = rec[4];
-        let rec = if kind == 0 || kind == 2 { &rec[..len - 1] } else { rec };
+        let rec = if kind == 0 || kind == 2 {
+            &rec[..len - 1]
+        } else {
+            rec
+        };
         old.extend((rec.len() as u16).to_le_bytes());
         old.extend(rec);
         at += 2 + len;
@@ -244,16 +350,14 @@ fn crossings_are_grade_separated_by_bridge_tunnel_or_layer() {
 
 #[test]
 fn the_plan_lists_every_surface_with_its_arms_and_model() {
-    let g = fork(2.0);
+    let g = star(10, 36.0);
     let js = JunctionSet::new(&g);
     let plan = SurfacePlan::of(&g, &js);
     assert!(plan.without.is_empty());
     assert_eq!(plan.surfaces.len(), 1);
     let s = &plan.surfaces[0];
     assert!(s.by_plan);
-    // (Two of its arms lie on each other out to their cap: one of them
-    // keeps its strip along the other.)
-    assert!(s.arms.len() >= 2);
+    assert_eq!(s.arms.len(), 10);
     for a in &s.arms {
         let e = &g.edges[a.edge];
         let at = if a.at_from { e.from } else { e.to };
@@ -268,27 +372,27 @@ fn the_plan_lists_every_surface_with_its_arms_and_model() {
 #[test]
 fn the_ride_takes_the_stored_surfaces_not_the_graphs() {
     // The server and the prediction ride what the package stores (4.8.10
-    // W2): a stored index without a surface at the fork keeps none there,
+    // W2): a stored index without a surface at the star keeps none there,
     // although the graph would give it one.
-    let g = fork(2.0);
+    let g = star(10, 36.0);
     let js = JunctionSet::new(&g);
     let mut index = JunctionIndex::of_set(&g, &js, super::super::section::FLAG_PLAN);
     let computed = crate::RoadNetwork::new(g.clone());
     assert!(!computed.junctions_stored());
     assert!(computed.junctions().rule(&g, 0).is_some());
-    let stored = crate::RoadNetwork::new(g.clone()).with_junction_index(Some(Arc::new(index.clone())));
+    let stored =
+        crate::RoadNetwork::new(g.clone()).with_junction_index(Some(Arc::new(index.clone())));
     assert!(stored.junctions_stored());
     assert_eq!(
         stored.junctions().own_patch(&g, 0),
         computed.junctions().own_patch(&g, 0)
     );
     index.rules.clear();
-    let bare = crate::RoadNetwork::new(g.clone()).with_junction_index(Some(Arc::new(index.clone())));
+    let bare =
+        crate::RoadNetwork::new(g.clone()).with_junction_index(Some(Arc::new(index.clone())));
     assert!(bare.junctions().rule(&g, 0).is_none());
     // An index made for another graph is not taken.
     index.fingerprint ^= 1;
     let other = crate::RoadNetwork::new(g.clone()).with_junction_index(Some(Arc::new(index)));
     assert!(!other.junctions_stored());
 }
-
-
