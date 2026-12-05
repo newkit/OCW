@@ -1042,9 +1042,14 @@ pub fn world_home_rows(
     // `traffic.enabled`.
     out.push(open_row("Traffic", home.traffic.clone(), Page::Traffic));
     if !home.switch {
-        // World → Regions (spec 4.7.4 R-2): here where the page has room
-        // (the desktop's is under Change world, the ten-foot rule).
-        out.push(open_row("Regions", None, Page::Regions));
+        // World → Download worlds: the Regions page with the globe (spec
+        // 4.7.4 R-2): here where the page has room (the desktop's is under
+        // Change world, the ten-foot rule).
+        out.push(open_row(
+            DOWNLOAD_WORLDS,
+            Some("Regions".into()),
+            Page::Regions,
+        ));
     }
     if let Some(label) = home.god {
         // God mode (spec §14 Phase 13A; the Ride page is full, the
@@ -1059,6 +1064,10 @@ pub fn world_home_rows(
     }
     out
 }
+
+/// The World menu's entry to the region downloads (the Regions page
+/// with the globe, spec 4.7.4 R-2) in both apps.
+pub const DOWNLOAD_WORLDS: &str = "Download worlds";
 
 /// What Confirm does on a row.
 #[derive(Debug, Clone, PartialEq, Eq)]

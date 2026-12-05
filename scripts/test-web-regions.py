@@ -5,7 +5,7 @@
                                 [--chromium chromium] [--size 1280x720]
 
 One headless Chromium (WebGPU) rides the Hills test route with a varied
-rider (`character …`), opens World → Regions by keys (Esc menu → World →
+rider (`character …`), opens World → Download worlds (the Regions page) by keys (Esc menu → World →
 Regions), chooses Germany › Regierungsbezirk Freiburg by the dropdown rows'
 arrows (`menu right` on the Country and Regierungsbezirk rows), opens the
 district dropdown as a list, picks Landkreis Lörrach there and shows the
@@ -14,7 +14,7 @@ page with the district selected; then a click on the globe as the globe
 browser keeps no regions yet (R-4): Download is dimmed and the page says
 why; `region download` is refused.
 
-  OUT/web-regions-<time>-world.jpg      World (with the Regions row)
+  OUT/web-regions-<time>-world.jpg      World (with the Download worlds row)
   OUT/web-regions-<time>-regions.jpg    Regions, nothing chosen
   OUT/web-regions-<time>-dropdown.jpg   the district dropdown open
   OUT/web-regions-<time>-district.jpg   Landkreis Lörrach selected
@@ -124,7 +124,7 @@ def main():
         go("World")
         world_page = ui.wait_menu(lambda m: m.get("open") and m.get("title") == "World", timeout=5.0)
         ui.shot("world")
-        go("Regions")
+        go("Download worlds")
         first = ui.wait_menu(lambda m: m.get("open") and m.get("title") == "Regions", timeout=5.0)
         ui.shot("regions")
         # Country → Germany by its arrows (All, Andorra, Germany, …).
@@ -173,8 +173,8 @@ def main():
         ui.close_menu()
         items = district.get("items", [])
         text = district.get("text", [])
-        ui.check("World has the Regions row (spec 4.7.4 R-2)",
-                 any(i.startswith("Regions") for i in world_page.get("items", [])),
+        ui.check("World has the Download worlds row to Regions (spec 4.7.4 R-2)",
+                 any(i.startswith("Download worlds") for i in world_page.get("items", [])),
                  world_page.get("items", []))
         ui.check("Regions starts with Ready-made and the Country dropdown at All",
                  [i.split(":")[0] for i in first.get("items", [])[:2]] == ["Ready-made", "Country"]

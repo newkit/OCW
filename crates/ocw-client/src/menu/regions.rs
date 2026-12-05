@@ -27,7 +27,8 @@ use ocw_world::area_index::{Area, AreaIndex, DownloadSet, format_size, share_per
 use ocw_worldstore::regions::{RegionRequest, RegionStatus, State, Status, disk_needed};
 
 use super::pages::{Activate, Page, Row, info_row, open_row, short_label};
-use crate::region_select::Selection;
+pub mod select;
+pub use select::{Selection, pick_at};
 
 /// How a partly built district is listed (spec 4.7.4 Q9). One rule,
 /// [`listed`]; the picker uses [`PARTLY_BUILT`].
@@ -297,7 +298,7 @@ pub enum Downloader {
 }
 
 /// The browser's reason (spec 4.7.4 R-4, 4.7.1 Q8).
-pub const BROWSER_LATER: &str = "The browser streams the world; Keep for offline comes later.";
+pub const BROWSER_LATER: &str = "Keep for offline comes later in the browser.";
 
 /// What the Regions pages show.
 #[derive(Debug, Clone, Copy)]
@@ -309,8 +310,6 @@ pub struct RegionsInfo<'a> {
     pub downloader: Downloader,
     /// `world.cache_gb` (4.7.4 Q5): the streamed tiles' limit.
     pub cache_gb: i64,
-    /// The last globe pick's or command's note ("Not built yet").
-    pub note: Option<&'a str>,
 }
 
 impl RegionsInfo<'_> {
@@ -691,14 +690,21 @@ pub fn duration(secs: f64) -> String {
     }
 }
 
+/// The boundaries' attribution (ODbL), on the globe's bar or, without
+/// the globe, in the page's status line.
+pub const ATTRIBUTION: &str = "Boundaries © OpenStreetMap contributors";
+
 /// The lines over the rows of a Regions page.
 pub fn text(page: Page, info: &RegionsInfo) -> Vec<String> {
     let Some(index) = info.index else {
         return Vec::new();
     };
     match page {
-        // Four lines at most (the page-fit test): the path, the size, the
-        // disk, the note with the boundaries' source.
+        // Three paragraphs in the menu's normal width beside the globe
+        // (the page-fit test): the path, the disk, the size. The globe's
+        // bar under it says the pick's notice ("Not built yet") and
+        // "Boundaries © OpenStreetMap contributors · Made with Natural
+        // Earth".
         Page::Regions => {
             let mut out = Vec::new();
             let c = cascade(index, info.selection, PARTLY_BUILT);
@@ -712,6 +718,7 @@ pub fn text(page: Page, info: &RegionsInfo) -> Vec<String> {
                 }
                 Selection::Area(_) => c.path_line(index),
             });
+            out.push(disk_line(info, index));
             if let Some(set) = download_set(index, info.selection) {
                 let kept = info.ids(true);
                 let new = new_bytes(index, info.selection, &kept);
@@ -723,25 +730,16 @@ pub fn text(page: Page, info: &RegionsInfo) -> Vec<String> {
                     parts.push(format!("{} % built", share_percent(a.built_share())));
                 }
                 if held > 0 && new > 0 {
-                    // (One line of the wide page: the rest is here.)
-                    parts.push(format!("{} of it new", format_size(new)));
+                    // (The rest is here already.)
+                    parts.push(format!("{} new", format_size(new)));
                 }
                 if let Some(v) = info.downloads.speed.filter(|v| *v > 0.0)
                     && new > 0
                 {
-                    parts.push(format!(
-                        "about {} at {:.1} MB/s",
-                        duration(new as f64 / v),
-                        v / 1e6
-                    ));
+                    parts.push(format!("about {}", duration(new as f64 / v)));
                 }
                 out.push(parts.join(", "));
             }
-            out.push(disk_line(info, index));
-            out.push(match info.note {
-                Some(note) => format!("{note}. Boundaries © OpenStreetMap contributors"),
-                None => "Boundaries © OpenStreetMap contributors".into(),
-            });
             out
         }
         Page::RegionDownloads => {
@@ -770,7 +768,7 @@ fn disk_line(info: &RegionsInfo, index: &AreaIndex) -> String {
     }
     let new = new_bytes(index, info.selection, &info.ids(true));
     let kept = format!(
-        "regions {}; tile cache {} GB (world.cache_gb)",
+        "regions {}; tile cache {} GB",
         // (Nothing kept: "none", not the sizes' smallest "0.1 MB".)
         match info.downloads.stored {
             0 => "none".to_owned(),
@@ -780,7 +778,8 @@ fn disk_line(info: &RegionsInfo, index: &AreaIndex) -> String {
     );
     match info.downloads.free {
         Some(free) if new > 0 && free < disk_needed(new) => format!(
-            "Not enough space: needs {} (size + 10 % + 200 MB), {} free.",
+            // (Size + 10 % + 200 MB, 4.7.1.)
+            "Not enough space: needs {}, {} free.",
             format_size(disk_needed(new)),
             format_size(free)
         ),

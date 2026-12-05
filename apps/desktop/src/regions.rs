@@ -8,8 +8,12 @@
 
 use std::path::{Path, PathBuf};
 
+use bevy::prelude::World;
+use ocw_client::menu::pages::{Activate, Page, Row};
+use ocw_client::menu::regions::{self, Selection};
 use ocw_ui::regions::RegionDownloads;
-use ocw_worldstore::discover::SummaryMemo;
+use ocw_world::area_index::format_size;
+use ocw_worldstore::discover::{SummaryMemo, WorldEntry};
 use ocw_worldstore::regions::files::{DirStore, PackageFiles, Worker, default_dir};
 
 use crate::Args;
@@ -25,6 +29,52 @@ fn matches(world: &str, id: &str, path: Option<&Path>) -> bool {
     path.and_then(|p| p.file_stem())
         .and_then(|s| s.to_str())
         .is_some_and(|stem| stem == last || stem == world.replace('/', "-"))
+}
+
+/// The ready-made region (4.7.4 Q10 (a)) a listed world belongs to: the
+/// one whose worlds hold its package (`None`: a world the area index does
+/// not have, e.g. a test build).
+pub fn ready_region_of(index: &ocw_world::area_index::AreaIndex, w: &WorldEntry) -> Option<String> {
+    index
+        .ready_made
+        .iter()
+        .find(|r| {
+            r.tiles.iter().any(|t| {
+                std::iter::once(w)
+                    .chain(w.parts.iter())
+                    .any(|e| matches(&t.world, &e.id, e.path.as_deref()))
+            })
+        })
+        .map(|r| r.id.clone())
+}
+
+/// The World menu's direct link for a listed world (World → Change world
+/// → the world): *Download* (keep it for offline rides: its ready-made
+/// region from the region downloads, spec 4.7.4 R-2) while it is not
+/// kept, else its state, opening its page in the download list.
+pub fn world_download_row(world: &World, w: &WorldEntry) -> Option<Row> {
+    let index = ocw_client::region_selection::bundled_index().ok()?;
+    let id = ready_region_of(&index, w)?;
+    let sel = Selection::Ready(id);
+    let rid = sel.region_id();
+    let dl = world.get_resource::<RegionDownloads>()?;
+    let listed = dl.status.regions.iter().position(|r| r.id == rid);
+    Some(match listed {
+        Some(i) => Row {
+            label: "Offline copy".into(),
+            value: Some(regions::progress(&dl.status.regions[i])),
+            left: None,
+            right: None,
+            confirm: Some(Activate::Open(Page::RegionDownload(i))),
+        },
+        None => {
+            let size = regions::download_set(&index, &sel).map_or(0, |s| s.bytes);
+            Row {
+                value: Some(format!("{} for offline rides", format_size(size))),
+                ..Row::action("Download", format!("region download {rid}"))
+            }
+        }
+    })
 }
 
 /// The downloader the menu talks to.
@@ -48,6 +98,68 @@ pub fn downloads(args: &Args) -> RegionDownloads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(id: &str, file: &str) -> WorldEntry {
+        WorldEntry {
+            spec: format!("/data/{file}"),
+            id: id.into(),
+            version: 1,
+            name: file.into(),
+            path: Some(PathBuf::from(format!("/data/{file}"))),
+            source: ocw_worldstore::discover::Source::Folder,
+            size_bytes: 1,
+            created_unix_s: None,
+            status: ocw_worldstore::discover::Status::Unsigned,
+            blocked: None,
+            summary: None,
+            attributions: Vec::new(),
+            parts: Vec::new(),
+            also: Vec::new(),
+        }
+    }
+
+    /// A listed world not kept offers *Download* (its ready-made region);
+    /// once in the list, its state opening its download page; a world the
+    /// index lacks, nothing (spec 4.7.4 R-2, the World menu's link).
+    #[test]
+    fn a_listed_world_links_its_download() {
+        use ocw_worldstore::regions::{Command, RegionDownloader, RegionStatus, State, Status};
+        struct Fixed(Status);
+        impl RegionDownloader for Fixed {
+            fn send(&self, _: Command) {}
+            fn status(&self) -> Status {
+                self.0.clone()
+            }
+        }
+        let mut world = World::new();
+        world.insert_resource(RegionDownloads::with(Box::new(Fixed(Status::default()))));
+        let tf = entry("local/x", "tenerife.ocwpkg");
+        let row = world_download_row(&world, &tf).unwrap();
+        assert_eq!(row.label, "Download");
+        assert_eq!(
+            row.confirm,
+            Some(Activate::Command("region download ready:tenerife".into()))
+        );
+        assert!(row.value.unwrap().ends_with("for offline rides"));
+        assert!(world_download_row(&world, &entry("local/x", "test-hills.ocwpkg")).is_none());
+        // In the list: its state, opening its page there.
+        let s = Status {
+            regions: vec![RegionStatus {
+                id: "ready:tenerife".into(),
+                name: "Tenerife".into(),
+                state: Some(State::Downloading),
+                done: 50,
+                total: 100,
+                update: None,
+                worlds: Vec::new(),
+            }],
+            ..Status::default()
+        };
+        world.insert_resource(RegionDownloads::with(Box::new(Fixed(s))));
+        let row = world_download_row(&world, &tf).unwrap();
+        assert_eq!(row.confirm, Some(Activate::Open(Page::RegionDownload(0))));
+        assert!(row.value.unwrap().starts_with("50 %"));
+    }
 
     #[test]
     fn index_worlds_find_their_files() {

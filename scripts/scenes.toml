@@ -1421,6 +1421,24 @@ shot = 12
 # Black Forest packages beside {world} into the scene's fresh world cache.
 
 [[scene]]
+name = "regions-world-entry"
+description = "World -> Change world (spec 4.7.4 R-2): the Download worlds row (focused) that opens the region picker with the globe, above the packages found"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Ida Tempo\"\n[[rider]]\nname = \"Ida Tempo\"\nweight_kg = 81.0\nheight_cm = 188.0\n"
+at = ["0.5=time pause", "0.5=time 2026-05-14 11:00", "1=character --hair-colour #C62828 --age 60s", "1.4=menu open", "1.8=menu down", "2.2=menu down", "2.6=menu select", "3=menu select", "3.4=menu down"]
+shot = 14
+
+[[scene]]
+name = "regions-world-download"
+description = "World -> Change world -> a listed world (spec 4.7.4 R-2): its Download link (focused) for offline rides (the ready-made region it belongs to, with its size), or its Offline copy's progress once it is kept"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Jo Grimpeur\"\n[[rider]]\nname = \"Jo Grimpeur\"\nweight_kg = 61.0\nheight_cm = 169.0\n"
+at = ["0.5=time pause", "0.5=time 2026-07-21 19:30", "1=character --hair-colour #FFF59D --age 30s", "1.4=menu open", "1.8=menu down", "2.2=menu down", "2.6=menu select", "3=menu select", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu down", "4.9=menu down", "5.2=menu down", "5.5=menu down", "5.8=menu down"]
+shot = 14
+
+[[scene]]
 name = "regions-dropdown"
 description = "World -> Regions (spec 4.7.4 R-2): Germany > Regierungsbezirk Freiburg chosen, the district dropdown open as a list - All first, then the districts with their sizes and built shares"
 world = "blackforest"

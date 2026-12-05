@@ -77,7 +77,22 @@ fn desktop_rows(world: &World, page: settings_pages::Page) -> Option<Vec<setting
             .get_resource::<crate::weather::WeatherMenu>()
             .map(|w| w.0.clone())
             .unwrap_or_default();
-        return Some(crate::ride::world::rows(page, catalog, &tm, &weather));
+        let mut rows = crate::ride::world::rows(page, catalog, &tm, &weather);
+        // A listed world's direct download link (spec 4.7.4 R-2): in the
+        // place of the package line (the World pages' ten-foot rule),
+        // never instead of who signed it.
+        if let settings_pages::Page::World(i) = page
+            && let Some(w) = catalog.worlds.get(i)
+            && w.blocked.is_none()
+            && let Some(row) = crate::regions::world_download_row(world, w)
+        {
+            match rows.iter().position(|r| r.label == "Package") {
+                Some(at) => rows[at] = row,
+                None if rows.len() < ocw_client::menu::model::MAX_ITEMS - 1 => rows.push(row),
+                None => {}
+            }
+        }
+        return Some(rows);
     }
     if page.is_ride_page() {
         return Some(crate::ride::pages::rows(page, catalog));
@@ -461,12 +476,13 @@ mod tests {
                 chart,
                 emphasis: Vec::new(),
                 // The echo test page: wide, with its meters (spec 7.1.14).
-                // … and World → Regions (spec 4.7.4 R-2).
-                wide: page == Page::Sub(settings_pages::Page::EchoTest)
-                    || page == Page::Sub(settings_pages::Page::Regions),
+                wide: page == Page::Sub(settings_pages::Page::EchoTest),
                 calendar: calendar.map(|c| c.0),
                 side: matches!(page, Page::Sub(p) if ocw_client::menu::character::is_editor_page(p)),
                 scope: page == Page::Sub(settings_pages::Page::EchoTest),
+                // World → Regions beside the globe (spec 4.7.4): the
+                // normal width, docked right.
+                dock_right: matches!(page, Page::Sub(p) if ocw_ui::regions::with_globe(p)),
             });
         }
         assert!(
@@ -477,12 +493,12 @@ mod tests {
 
     /// The longest text of a Regions page (or of its question for `line`):
     /// a partly built district with a kept neighbour, a measured speed,
-    /// the package note, the disk line, a globe note.
+    /// the disk line (the globe's bar says its note).
     fn regions_text(page: Option<settings_pages::Page>, line: &str) -> Vec<String> {
         use ocw_client::menu::regions as r;
-        use ocw_client::region_select::Selection;
+        use ocw_client::menu::regions::Selection;
         use ocw_worldstore::regions::{RegionStatus, State, Status};
-        let index = ocw_ui::region_select::shipped_index().expect("the shipped index");
+        let index = ocw_client::region_selection::bundled_index().expect("the shipped index");
         let sel = Selection::Area("osm-r62783".into());
         let status = |id: &str, state| RegionStatus {
             id: id.into(),
@@ -509,7 +525,6 @@ mod tests {
             downloads: &downloads,
             downloader: r::Downloader::Available,
             cache_gb: 500,
-            note: Some("Not built yet"),
         };
         match page {
             Some(p) => r::text(p, &info),

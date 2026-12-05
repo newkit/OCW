@@ -204,11 +204,12 @@ pub fn rows(page: Page, c: &Catalog, tm: &TimeMachineInfo, weather: &WeatherStat
                     Some(short(&current_name(c), 22)),
                     Page::WorldInfo,
                 ),
-                // World → Regions (spec 4.7.4 R-2): here, the World page is
-                // full (the ten-foot rule).
+                // World → Download worlds: the Regions page with the globe
+                // (spec 4.7.4 R-2): here, the World page is full (the
+                // ten-foot rule).
                 open(
-                    "Regions",
-                    Some("keep for offline rides".into()),
+                    ocw_client::menu::pages::DOWNLOAD_WORLDS,
+                    Some("Regions, offline".into()),
                     Page::Regions,
                 ),
             ];
@@ -1012,7 +1013,7 @@ pub(crate) mod tests {
             l,
             [
                 "About this world:  Liechtenstein",
-                "Regions:  keep for offline rides",
+                "Download worlds:  Regions, offline",
                 "liechtenstein:  30 MB, +1 part - riding",
                 "Black Forest:  30 MB",
                 "Next (1/2)",

@@ -606,6 +606,12 @@ fn menu_input(world: &mut World) {
         world.resource_mut::<MenuPointer>().0.clear();
         return;
     }
+    // World → Regions: the globe beside the page has the keys and the pad
+    // (Tab / Y), spec 4.7.4 R-3.
+    if crate::regions::capture(world) {
+        world.resource_mut::<MenuState>().repeat.reset();
+        return;
+    }
     let swap = settings(world)
         .get("controls.pad_confirm")
         .is_ok_and(|v| v.to_string() == "east");
@@ -756,10 +762,7 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
     let mut view = MenuView {
         open: true,
         // The trust dialog's warning, world and data sources all fit.
-        wide: matches!(
-            page,
-            Page::ConfirmTrust | Page::ConfirmPatch | Page::Sub(sub::Page::Regions)
-        ),
+        wide: matches!(page, Page::ConfirmTrust | Page::ConfirmPatch),
         title: def.title.into(),
         emphasis,
         // The top page has no status line (user, 2026-11-29): the HUD
@@ -775,12 +778,18 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             }
             // World → Regions: what downloads (spec 4.7.4 R-2).
             // (The Regions page itself has none: its action and Downloads
-            // rows say it, the page is full.)
+            // rows say it, the page is full.) Without the globe (a phone
+            // in portrait) its bar's attribution moves here.
             (Page::Sub(p), _, _) if ocw_client::menu::regions::is_regions_page(p) => {
-                if p == sub::Page::Regions {
+                let s = if p == sub::Page::Regions {
                     String::new()
                 } else {
                     crate::regions::status(world)
+                };
+                if crate::regions::with_globe(p) && !crate::regions::globe_shown(world) {
+                    crate::regions::with_attribution(s)
+                } else {
+                    s
                 }
             }
             (Page::Sub(sub::Page::Account), _, _) => world
@@ -852,7 +861,9 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             .collect(),
         items: menu.labels(),
         focused: menu.focus(),
-        hint: ocw_client::menu::hint(page, menu.list_pages(), menu.depth()),
+        hint: crate::regions::globe_hint(world)
+            .filter(|_| matches!(page, Page::Sub(p) if crate::regions::with_globe(p)))
+            .unwrap_or_else(|| ocw_client::menu::hint(page, menu.list_pages(), menu.depth())),
         dimmed: menu.dimmed(),
         grid: match page {
             Page::Sub(p @ sub::Page::WeatherPresets) if p.grid_columns().is_some() => {
@@ -929,6 +940,8 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             _ => None,
         },
         scope: false,
+        // World → Regions: docked right, the globe beside it (spec 4.7.4).
+        dock_right: matches!(page, Page::Sub(p) if crate::regions::with_globe(p)),
     };
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {
@@ -1210,6 +1223,29 @@ mod tests {
             );
             assert!(rows.len() <= 6, "{labels:?}");
         }
+    }
+
+    /// World → Download worlds: the boundaries' attribution is on the
+    /// globe's bar beside the page; without the globe (a phone in
+    /// portrait) the page's status line says it (spec 4.7.4 R-2).
+    #[test]
+    fn the_regions_page_keeps_its_attribution_without_the_globe() {
+        use crate::globe::GlobeView;
+        let mut app = app(Platform::Browser);
+        let mut m = Menu::for_platform(Platform::Browser);
+        m.apply(Action::Open);
+        m.apply(Action::OpenSub(sub::Page::Regions));
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Regions)));
+        let attribution = ocw_client::menu::regions::ATTRIBUTION;
+        app.world_mut().insert_resource(GlobeView {
+            shown: true,
+            ..Default::default()
+        });
+        let v = view_of(app.world(), &m);
+        assert!(!v.status.contains(attribution), "{:?}", v.status);
+        app.world_mut().resource_mut::<GlobeView>().shown = false;
+        let v = view_of(app.world(), &m);
+        assert!(v.status.contains(attribution), "{:?}", v.status);
     }
 
     /// The browser's own pages fit a 16:9 window with their text, like

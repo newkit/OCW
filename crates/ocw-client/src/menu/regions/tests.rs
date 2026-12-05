@@ -11,7 +11,7 @@ use ocw_worldstore::regions::{RegionStatus, State, Status};
 
 use super::*;
 use crate::menu::model::{Action, Menu, Page as MenuPage};
-use crate::region_select::{Pick, RegionSelection, Selection};
+use crate::region_selection::{RegionSelection, Source};
 
 /// The index shipped with the apps (`assets/areas/`).
 fn index() -> &'static AreaIndex {
@@ -41,7 +41,6 @@ fn info<'a>(sel: &'a Selection, downloads: &'a Status) -> RegionsInfo<'a> {
         downloads,
         downloader: Downloader::Available,
         cache_gb: 5,
-        note: None,
     }
 }
 
@@ -209,53 +208,53 @@ fn only_built_areas_are_listed_and_q9_is_one_rule() {
 
 #[test]
 fn the_globe_and_the_dropdowns_stay_in_sync() {
+    // Through the one seam with the globe (R-3): `RegionSelection`.
     let idx = index();
     let mut s = RegionSelection::default();
-    assert_eq!(s.generation(), 0);
+    assert_eq!(Selection::current(idx, &s), Selection::All);
     // Todtnau (Landkreis Lörrach's built north-east): zoomed out Germany,
     // closer the Regierungsbezirk, close in the district.
     let (lat, lon) = (47.829, 7.944);
-    assert_eq!(s.pick_at(idx, lat, lon, 0), Pick::Selected("DE".into()));
-    assert_eq!(s.generation(), 1);
-    assert_eq!(
-        s.pick_at(idx, lat, lon, 2),
-        Pick::Selected(FREIBURG_RB.into())
-    );
-    assert_eq!(s.pick_at(idx, lat, lon, 3), Pick::Selected(LOERRACH.into()));
+    assert_eq!(pick_at(idx, lat, lon, 0).as_deref(), Some("DE"));
+    assert_eq!(pick_at(idx, lat, lon, 2).as_deref(), Some(FREIBURG_RB));
+    let id = pick_at(idx, lat, lon, 3);
+    assert_eq!(id.as_deref(), Some(LOERRACH));
+    s.pick(id.as_deref());
+    assert_eq!(s.source(), Source::Globe);
     // The dropdowns follow with their parents set.
-    let c = cascade(idx, s.get(), PARTLY_BUILT);
+    let sel = Selection::current(idx, &s);
+    assert_eq!(sel, area(LOERRACH));
+    let c = cascade(idx, &sel, PARTLY_BUILT);
     let chosen: Vec<String> = c
         .levels
         .iter()
         .map(|l| l.chosen.map_or("All".into(), |a| a.id.clone()))
         .collect();
     assert_eq!(chosen, ["DE", FREIBURG_RB, LOERRACH]);
+    // A pick does not move the globe's camera.
+    assert_eq!(s.take_frame_request(), None);
     // Outside the built areas: nothing changes, "Not built yet".
-    let g = s.generation();
-    assert_eq!(s.pick_at(idx, 40.0, -30.0, 3), Pick::NotBuilt);
-    assert_eq!(Pick::NotBuilt.message(idx), "Not built yet");
-    assert_eq!(s.generation(), g);
-    assert_eq!(s.get(), &area(LOERRACH));
+    let r = s.revision();
+    let miss = pick_at(idx, 40.0, -30.0, 3);
+    assert_eq!(miss, None);
+    s.pick(miss.as_deref());
+    assert_eq!(s.notice(), Some("Not built yet"));
+    assert_eq!(s.revision(), r);
+    assert_eq!(Selection::current(idx, &s), area(LOERRACH));
     // A dropdown choice selects and frames the area (the globe flies
-    // there when the generation changes).
-    assert!(s.choose(area(ORTENAU)));
-    assert!(!s.choose(area(ORTENAU)));
-    assert_eq!(s.generation(), g + 1);
-    let f = s.frame(idx).unwrap();
-    assert!(
-        f[0] > 48.0 && f[2] < 48.9 && f[1] > 7.6 && f[3] < 8.5,
-        "{f:?}"
-    );
-    // "All" frames every country; a ready-made region its worlds.
-    s.choose(Selection::All);
-    let all = s.frame(idx).unwrap();
-    assert!(all[0] < 28.5 && all[2] > 54.0, "{all:?}");
-    s.choose(Selection::Ready("tenerife".into()));
-    let t = s.frame(idx).unwrap();
-    assert!(
-        t[0] > 27.5 && t[2] < 29.0 && t[1] > -17.5 && t[3] < -16.0,
-        "{t:?}"
-    );
+    // there); "All" and a ready-made region read back the same.
+    s.choose(area(ORTENAU).id());
+    assert_eq!(s.source(), Source::Dropdowns);
+    assert_eq!(s.take_frame_request().as_deref(), Some(ORTENAU));
+    for sel in [
+        Selection::All,
+        Selection::Ready("tenerife".into()),
+        area("DE-BW"),
+    ] {
+        s.choose(sel.id());
+        assert_eq!(Selection::current(idx, &s), sel);
+        assert_eq!(Selection::from_region_id(&sel.region_id()), sel);
+    }
 }
 
 #[test]
@@ -293,7 +292,7 @@ fn sizes_count_shared_tiles_once() {
     let t = super::text(Page::Regions, &info(&sel, &s));
     let new = both - a;
     assert!(
-        b > new && t[1].contains(&format!("{} of it new", format_size(new))),
+        b > new && t[2].contains(&format!("{} new", format_size(new))),
         "{t:?}"
     );
 }
@@ -412,7 +411,7 @@ fn the_disk_and_quota_lines() {
     };
     let t = super::text(Page::Regions, &info(&sel, &s));
     assert!(
-        t.contains(&"412.0 GB free; regions 1.2 GB; tile cache 5 GB (world.cache_gb).".to_string()),
+        t.contains(&"412.0 GB free; regions 1.2 GB; tile cache 5 GB.".to_string()),
         "{t:?}"
     );
     // A package-based download says what it takes on top (S-2, until S-3).
@@ -425,7 +424,11 @@ fn the_disk_and_quota_lines() {
         "{d:?}"
     );
     // At most four lines: the page-fit test's budget.
-    assert!(t.len() <= 4, "{t:?}");
+    // Three paragraphs, each one line in the menu's width (52
+    // characters) but the path: the page-fit test's budget beside the
+    // globe.
+    assert!(t.len() <= 3, "{t:?}");
+    assert!(t[1..].iter().all(|l| l.chars().count() <= 52), "{t:?}");
     // Nothing kept yet: "none".
     let none = Status {
         free: Some(412_000_000_000),
@@ -433,7 +436,7 @@ fn the_disk_and_quota_lines() {
     };
     let t0 = super::text(Page::Regions, &info(&sel, &none));
     assert!(
-        t0.contains(&"412.0 GB free; regions none; tile cache 5 GB (world.cache_gb).".to_string()),
+        t0.contains(&"412.0 GB free; regions none; tile cache 5 GB.".to_string()),
         "{t0:?}"
     );
     // Not enough: the line says it and Download is dimmed.
@@ -445,7 +448,7 @@ fn the_disk_and_quota_lines() {
     let t = super::text(Page::Regions, &i);
     assert!(
         t.iter()
-            .any(|l| l == "Not enough space: needs 860 MB (size + 10 % + 200 MB), 300 MB free."),
+            .any(|l| l == "Not enough space: needs 860 MB, 300 MB free."),
         "{t:?}"
     );
     let d = rows(Page::Regions, &i);
@@ -464,8 +467,9 @@ fn the_disk_and_quota_lines() {
         d.iter().find(|r| r.label == "Download").unwrap().confirm,
         Some(Activate::Disabled)
     );
-    // The attribution is always there.
-    assert_eq!(t.last().unwrap(), "Boundaries © OpenStreetMap contributors");
+    // The attribution is on the globe's bar (or, without the globe, in
+    // the status line: ocw-ui), not in the page's text.
+    assert!(!t.iter().any(|l| l.contains(super::ATTRIBUTION)));
 }
 
 #[test]
