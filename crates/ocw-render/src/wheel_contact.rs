@@ -602,6 +602,11 @@ fn tyres_touch_the_junction_surfaces() {
         ),
         ("crossing", fixtures::crossing([0.06, -0.04, 0.10, 0.0])),
         ("hairpin", fixtures::split(150.0, 5.0, 5.0, 0.1)),
+        // The road surface plan's surfaces (spec 4.8.10 W2): junctions
+        // J1 – J9 left without one.
+        ("plan: fork 3°", fixtures::fork(3.0)),
+        ("plan: T at 10°", fixtures::t_junction_at(0.04, 0.06, 10.0)),
+        ("plan: T at 170°", fixtures::t_junction_at(-0.05, 0.08, 170.0)),
     ];
     let (mut centre, mut beside) = (0.0f32, 0.0f32);
     for (label, g) in junctions {
@@ -659,7 +664,7 @@ fn tyres_touch_the_junction_surfaces() {
             // Printed only: the hairpin, and a side road the world builder
             // has not shaped (it climbs from the vertex, 0.75 m above the
             // main road at its edge: the corner takes that up, J3).
-            if label != "hairpin" && !label.ends_with("not built") {
+            if label != "hairpin" && !label.ends_with("not built") && !label.starts_with("plan") {
                 beside = beside.max(worst[1]);
             }
         }

@@ -474,6 +474,9 @@ enum Cmd {
         /// build, never published).
         #[arg(long)]
         plan_only: bool,
+        /// With --plan-only: count the plan's surfaces, write nothing.
+        #[arg(long)]
+        report_only: bool,
     },
     /// Tunnels in the terrain (spec 4.3 *Tunnels and bridges in the
     /// terrain*, 4.8.1 `tunnel.*`): measures every tunnel of the package
@@ -3202,6 +3205,7 @@ fn junction_plan(
     world: &std::path::Path,
     out: Option<PathBuf>,
     key: Option<&ocw_world::manifest::SigningKeyPair>,
+    report_only: bool,
 ) {
     use ocw_worldgen::junctions as j;
     let mut pkg = stage("read package", || read_package(world));
@@ -3241,11 +3245,42 @@ fn junction_plan(
     for (w, n) in &why {
         println!("plan:   {n} {w}");
     }
-    for (v, w) in plan.without.iter().take(10) {
+    for (v, w) in plan.without.iter().take(40) {
         let q = g.vertices[*v as usize];
-        println!("plan:   vertex {v} at {:.1},{:.1}: {w}", q[0], q[1]);
+        // Its roads: class, width, length and direction (degrees).
+        let roads: Vec<String> = js
+            .edges_at(*v as usize)
+            .iter()
+            .map(|&ei| {
+                let e = &g.edges[ei];
+                let p = &e.points;
+                let d = if e.from.0 == *v {
+                    [p[1][0] - p[0][0], p[1][1] - p[0][1]]
+                } else {
+                    let n = p.len();
+                    [p[n - 2][0] - p[n - 1][0], p[n - 2][1] - p[n - 1][1]]
+                };
+                format!(
+                    "w{} {:?} {:.1} m wide {:.1} m long at {:.0}°",
+                    e.osm_way,
+                    e.class,
+                    e.width_m,
+                    e.length_m(),
+                    d[1].atan2(d[0]).to_degrees()
+                )
+            })
+            .collect();
+        println!(
+            "plan:   vertex {v} at {:.1},{:.1}: {w} – {}",
+            q[0],
+            q[1],
+            roads.join("; ")
+        );
     }
     println!("{}", junction_summary(&data));
+    if report_only {
+        return;
+    }
     pkg.junctions = Some(std::sync::Arc::new(data));
     let path = out.unwrap_or_else(|| world.to_path_buf());
     let bytes = stage("serialise", || pkg.to_bytes());
@@ -4639,6 +4674,7 @@ fn main() {
             pbf,
             sign_key,
             plan_only,
+            report_only,
         } => {
             let key = sign_key.map(|k| {
                 ocw_worldstore::keys::read_signing_key(&k).unwrap_or_else(|e| {
@@ -4647,7 +4683,7 @@ fn main() {
                 })
             });
             if plan_only {
-                junction_plan(&world, out, key.as_ref());
+                junction_plan(&world, out, key.as_ref(), report_only);
             } else {
                 junctions(&world, out, &pbf, key.as_ref());
             }

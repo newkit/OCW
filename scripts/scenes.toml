@@ -10309,3 +10309,37 @@ kit = "band"
 at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-11-22 13:30", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.5=hud.map off", "0.6=character --body a --hair short --hair-colour #3B2A20 --skin 4", "0.7=kit.design --pattern band --jersey #141416 --second #F4F4F4 --shorts #141416 --socks #141416 --shoes #141416 --gloves #141416 --helmet #F2F2F2", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=camera.tilt off", "2=camera.fov 67", "2=camera.orbit -7.1 14.8 5.47", "2=camera.aim -9.7 0.65"]
 shot = 14
 pick = false
+
+# 4.8.10 W2: the road surface plan's junctions – before (published package)
+# and after (the plan's test build), the same look in both; scripts/w2-scenes.sh.
+[[scene]]
+name = "w2-adlerkreisel-rider"
+description = "W2 road surface plan (rider height): Vaduz, Adlerkreisel – the ring's junctions with a surface each (10 had none before)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2484.2,2061.0", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair long --hair-colour #C08A3E --skin 2", "0.7=kit.design --pattern sash --jersey #2E7D32 --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE --helmet #2E7D32", "1=camera.orbit 160 6 9"]
+shot = 9
+
+[[scene]]
+name = "w2-adlerkreisel-top"
+description = "W2 road surface plan (from above): Vaduz, Adlerkreisel – the ring's junctions with a surface each (10 had none before)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2484.2,2061.0", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #222222 --skin 5", "0.7=kit.design --pattern stripes --jersey #E53935 --second #F2F2EE --shorts #1E1E22 --helmet #F2F2EE", "1=camera.orbit 200 75 45"]
+shot = 9
+
+[[scene]]
+name = "w2-landstrasse-split-rider"
+description = "W2 road surface plan (rider height): Balzers, Landstrasse / Gagoz – the way split in a bend now has one surface (steps up to 0.46 m before)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3348.6,9616.2", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair short --hair-colour #6B4423 --skin 3", "0.7=kit.design --pattern chevrons --jersey #1E88E5 --second #FDD835 --shorts #1E1E22 --socks #FDD835 --helmet #1E88E5", "1=camera.orbit 160 6 9"]
+shot = 9
+
+[[scene]]
+name = "w2-landstrasse-split-top"
+description = "W2 road surface plan (from above): Balzers, Landstrasse / Gagoz – the way split in a bend now has one surface (steps up to 0.46 m before)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3348.6,9616.2", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair long --hair-colour #111111 --skin 1", "0.7=kit.design --pattern band --jersey #8E24AA --second #F2F2EE --shorts #8E24AA --helmet #1E1E22", "1=camera.orbit 200 75 40"]
+shot = 9

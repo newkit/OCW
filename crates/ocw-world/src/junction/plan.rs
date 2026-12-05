@@ -108,15 +108,20 @@ pub fn plan_patch(g: &RoadGraph, adj: &[usize], v: usize) -> Result<Patch, &'sta
         return Err("more than 16 arms");
     }
     let c = g.vertices[v];
-    let raws: Vec<Raw> = adj
-        .iter()
-        .map(|&ei| raw_arm(g, c, v, ei))
-        .collect::<Result<_, _>>()?;
+    let all: Vec<Result<Raw, &'static str>> =
+        adj.iter().map(|&ei| raw_arm(g, c, v, ei)).collect();
+    let short = all.iter().any(Result::is_err);
+    // An edge shorter than a metre (or without a profile) takes no part:
+    // its strip stays as drawn.
+    let raws: Vec<Raw> = all.into_iter().filter_map(Result::ok).collect();
+    if raws.len() < 2 {
+        return Err("a short edge or no profile");
+    }
     let site = Site {
         plan: true,
         ..Site::single(g, v)
     };
-    if adj.len() <= MAX_ARMS {
+    if !short && adj.len() <= MAX_ARMS {
         for grow in [true, false] {
             let site = Site {
                 grow,
@@ -149,7 +154,6 @@ impl Site {
 /// The patch whose outline is the boundary of the arms' carriageways
 /// ([`union_outline`]).
 fn union_patch(g: &RoadGraph, site: &Site, mut raws: Vec<Raw>) -> Result<Patch, &'static str> {
-    let c = site.centre;
     raws.sort_by(|a, b| {
         let (pa, pb) = (a.dir[1].atan2(a.dir[0]), b.dir[1].atan2(b.dir[0]));
         pa.total_cmp(&pb).then(a.edge.cmp(&b.edge))
@@ -181,7 +185,48 @@ fn union_patch(g: &RoadGraph, site: &Site, mut raws: Vec<Raw>) -> Result<Patch, 
         kept.sort_unstable();
         raws = kept.into_iter().map(|i| raws[i].clone()).collect();
     }
-    let mouths: Vec<f64> = clear_mouths(&raws).into_iter().map(|m| m.0).collect();
+    // Where an arm's mouth still splits another's round the vertex (two
+    // arms that part only partly within their caps), or the outline
+    // cannot be meshed, the least of the arms in the way keeps its strip
+    // as drawn and the others make the surface.
+    let prio = |r: &Raw| (r.class, std::cmp::Reverse(OrdF(r.half)), r.edge);
+    loop {
+        let blocking: Vec<usize> = match union_try(g, site, &raws) {
+            Ok(p) => return Ok(p),
+            Err(None) => (0..raws.len()).collect(),
+            Err(Some(arms)) => (0..raws.len())
+                .filter(|&i| arms.contains(&(raws[i].edge, raws[i].at_from)))
+                .collect(),
+        };
+        if raws.len() <= 2 || blocking.is_empty() {
+            return Err("the arms' mouths interleave round the vertex");
+        }
+        let worst = *blocking
+            .iter()
+            .max_by_key(|&&i| prio(&raws[i]))
+            .expect("not empty");
+        raws.remove(worst);
+    }
+}
+
+/// A float ordered for sorting keys (no NaN in the half widths).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+struct OrdF(f64);
+impl Eq for OrdF {}
+impl Ord for OrdF {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
+/// The union patch of `raws`; `Err(Some(arms))`: the arms (edge, end)
+/// whose mouths are split round the vertex, `Err(None)`: the outline
+/// could not be meshed.
+type Split = Option<Vec<(usize, bool)>>;
+
+fn union_try(g: &RoadGraph, site: &Site, raws: &[Raw]) -> Result<Patch, Split> {
+    let c = site.centre;
+    let mouths: Vec<f64> = clear_mouths(raws).into_iter().map(|m| m.0).collect();
     let arms: Vec<_> = raws
         .iter()
         .zip(&mouths)
@@ -196,13 +241,23 @@ fn union_patch(g: &RoadGraph, site: &Site, mut raws: Vec<Raw>) -> Result<Patch, 
             .then(arms[a].edge.cmp(&arms[b].edge))
     });
     let arms: Vec<_> = order.iter().map(|&i| arms[i].clone()).collect();
-    let patch = assemble(g, site, arms)?;
-    let outline = union_outline(&patch)?;
+    let patch = assemble(g, site, arms).map_err(|_| None)?;
+    let outline = match outline_runs(&patch) {
+        Ok(o) => o,
+        Err(split) => {
+            return Err(Some(
+                split
+                    .into_iter()
+                    .map(|i| (patch.arms[i].edge, patch.arms[i].at_from))
+                    .collect(),
+            ));
+        }
+    };
     let outline = outline
         .into_iter()
         .map(|(p, m)| (quantised(c, p), m))
         .collect();
-    finish(patch, outline)
+    finish(patch, outline).map_err(|_| None)
 }
 
 /// Whether a corner of arm `r`'s row `m` metres out lies on arm `o`'s
@@ -249,6 +304,12 @@ fn clear_mouths(raws: &[Raw]) -> Vec<(f64, bool)> {
 /// carriageway reaches the vertex. The mouth rows stay whole, from
 /// [`super::Arm::p`] to [`super::Arm::q`].
 pub fn union_outline(patch: &Patch) -> Result<Vec<(P2, Option<usize>)>, &'static str> {
+    outline_runs(patch).map_err(|_| "the arms' mouths interleave round the vertex")
+}
+
+/// [`union_outline`]; `Err`: the arms whose mouths are split round the
+/// vertex (and those that split them).
+fn outline_runs(patch: &Patch) -> Result<Vec<(P2, Option<usize>)>, Vec<usize>> {
     let c = xz(patch.centre);
     let arms = &patch.arms;
     let n = arms.len();
@@ -340,11 +401,13 @@ pub fn union_outline(patch: &Patch) -> Result<Vec<(P2, Option<usize>)>, &'static
         out.pop();
     }
     // Every arm's mouth one run, in the arms' order.
-    let runs: Vec<Option<usize>> = {
-        let mut r: Vec<Option<usize>> = Vec::new();
+    let runs: Vec<usize> = {
+        let mut r: Vec<usize> = Vec::new();
         for o in &out {
-            if o.1.is_some() && r.last() != Some(&o.1) {
-                r.push(o.1);
+            if let Some(m) = o.1
+                && r.last() != Some(&m)
+            {
+                r.push(m);
             }
         }
         if r.len() > 1 && r.first() == r.last() {
@@ -353,7 +416,21 @@ pub fn union_outline(patch: &Patch) -> Result<Vec<(P2, Option<usize>)>, &'static
         r
     };
     if runs.len() != n {
-        return Err("the arms' mouths interleave round the vertex");
+        // The arms seen more than once, and those between their runs.
+        let mut count = vec![0usize; n];
+        for &a in &runs {
+            count[a] += 1;
+        }
+        let mut split: Vec<usize> = (0..n).filter(|&a| count[a] != 1).collect();
+        for (k, &a) in runs.iter().enumerate() {
+            if count[a] > 1 {
+                let next = runs[(k + 1) % runs.len()];
+                if !split.contains(&next) {
+                    split.push(next);
+                }
+            }
+        }
+        return Err(split);
     }
     Ok(out)
 }
