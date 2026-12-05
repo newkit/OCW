@@ -21,6 +21,9 @@
 //! - [`stream`]: a package streamed by chunk over HTTP range requests,
 //!   verified chunk by chunk, cached behind a [`stream::ChunkStore`]
 //!   (the browser's OPFS), with the tiles kept resident around the rider
+//! - [`regions`]: region downloads for offline rides (spec 4.7.4 R-2):
+//!   an area's chunks of its packages, content-addressed, pause, resume,
+//!   cancel, update, delete
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cache;
@@ -36,6 +39,8 @@ pub mod keys;
 pub mod load;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod neighbours;
+// Region downloads for offline rides (spec 4.7.4, R-2).
+pub mod regions;
 pub mod stream;
 pub mod trust;
 pub mod userkeys;

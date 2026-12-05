@@ -218,6 +218,11 @@ mod tests {
             HeartRate,
             HeartRateScan,
             HeartRateSensor(0),
+            Regions,
+            RegionLevel(0),
+            RegionReady,
+            RegionDownloads,
+            RegionDownload(0),
         ]
         .into_iter()
         .chain(ocw_client::menu::character::Attr::ALL.map(CharacterPick))
@@ -240,7 +245,8 @@ mod tests {
                 | Start | Devices | Device(_) | Bridge | Ant | AntDriver | AntAccess
                 | Calendar(_) | CalendarDates(_) | Season | Character | CharacterBody
                 | CharacterFace | CharacterHair | CharacterFacialHair | CharacterPick(_)
-                | Traffic | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) => {}
+                | Traffic | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_)
+                | Regions | RegionLevel(_) | RegionReady | RegionDownloads | RegionDownload(_) => {}
             }
         }
         all
@@ -275,6 +281,8 @@ mod tests {
             Page::ConfirmSwitch,
             Page::ConfirmEvent,
             Page::ConfirmDelete,
+            Page::ConfirmRegionDelete,
+            Page::ConfirmRegionCancel,
         ];
         let sub = all_sub_pages().into_iter().map(Page::Sub);
         for page in pages.into_iter().chain(sub) {
@@ -375,6 +383,13 @@ mod tests {
                     "The ride (142.3 km in Black Forest - north - Route t...) leaves the training history and its FIT file is deleted. This cannot be undone.".to_string(),
                     "Kept: its 12 Strava recordings and its 48 photos in your activities folder. Not on Strava yet: they still wait there and are uploaded once Strava is set up.".to_string(),
                 ],
+                // World → Regions (spec 4.7.4 R-2): its longest lines, and
+                // the questions with the longest name.
+                Page::Sub(p) if ocw_client::menu::regions::is_regions_page(p) => {
+                    regions_text(Some(p), "")
+                }
+                Page::ConfirmRegionDelete => regions_text(None, "region delete osm-r62783"),
+                Page::ConfirmRegionCancel => regions_text(None, "region cancel osm-r62783"),
                 _ => Vec::new(),
             };
             let chart = match page {
@@ -446,7 +461,9 @@ mod tests {
                 chart,
                 emphasis: Vec::new(),
                 // The echo test page: wide, with its meters (spec 7.1.14).
-                wide: page == Page::Sub(settings_pages::Page::EchoTest),
+                // … and World → Regions (spec 4.7.4 R-2).
+                wide: page == Page::Sub(settings_pages::Page::EchoTest)
+                    || page == Page::Sub(settings_pages::Page::Regions),
                 calendar: calendar.map(|c| c.0),
                 side: matches!(page, Page::Sub(p) if ocw_client::menu::character::is_editor_page(p)),
                 scope: page == Page::Sub(settings_pages::Page::EchoTest),
@@ -456,6 +473,48 @@ mod tests {
             too_tall.is_empty(),
             "pages taller than {PANEL_MAX_VH} vh: {too_tall:?}"
         );
+    }
+
+    /// The longest text of a Regions page (or of its question for `line`):
+    /// a partly built district with a kept neighbour, a measured speed,
+    /// the package note, the disk line, a globe note.
+    fn regions_text(page: Option<settings_pages::Page>, line: &str) -> Vec<String> {
+        use ocw_client::menu::regions as r;
+        use ocw_client::region_select::Selection;
+        use ocw_worldstore::regions::{RegionStatus, State, Status};
+        let index = ocw_ui::region_select::shipped_index().expect("the shipped index");
+        let sel = Selection::Area("osm-r62783".into());
+        let status = |id: &str, state| RegionStatus {
+            id: id.into(),
+            name: r::name(&index, &Selection::Area(id.into())),
+            state: Some(state),
+            done: 450_000_000,
+            total: 451_000_000,
+            update: None,
+            worlds: vec!["black-forest--middle".into()],
+        };
+        let downloads = Status {
+            regions: vec![
+                status("osm-r62587", State::Done),
+                status("osm-r62783", State::Downloading),
+            ],
+            free: Some(412_000_000_000),
+            stored: 1_234_000_000,
+            speed: Some(6_250_000.0),
+            message: None,
+        };
+        let info = r::RegionsInfo {
+            index: Some(&index),
+            selection: &sel,
+            downloads: &downloads,
+            downloader: r::Downloader::Available,
+            cache_gb: 500,
+            note: Some("Not built yet"),
+        };
+        match page {
+            Some(p) => r::text(p, &info),
+            None => r::confirm_text(line, &info),
+        }
     }
 
     /// The desktop's ride, input and menu plugins without a window: a

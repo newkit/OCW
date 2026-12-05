@@ -282,6 +282,20 @@ pub enum Page {
     /// Traffic → Sound and live data: the sounds, *Aircraft: live* and
     /// *Live traffic data* (dimmed until their sources are built).
     TrafficMore,
+    /// World → Regions (spec 4.7.4 R-2; rows from `menu::regions`): the
+    /// ready-made regions, the dropdowns, the selection's download, the
+    /// download list.
+    Regions,
+    /// A dropdown of Regions opened as a list (index into the cascade's
+    /// dropdowns): "All", then the listed areas.
+    RegionLevel(usize),
+    /// Regions → Ready-made regions.
+    RegionReady,
+    /// Regions → Downloads: the regions kept and downloading.
+    RegionDownloads,
+    /// One of them (index into the download list): pause, resume, update,
+    /// cancel, delete.
+    RegionDownload(usize),
 }
 
 impl Page {
@@ -397,6 +411,11 @@ impl Page {
             Self::Start => "Open Cycling World",
             Self::Traffic => "Traffic",
             Self::TrafficMore => "Traffic: sound, live data",
+            Self::Regions => "Regions",
+            Self::RegionLevel(_) => "Choose an area",
+            Self::RegionReady => "Ready-made regions",
+            Self::RegionDownloads => "Downloads",
+            Self::RegionDownload(_) => "Downloaded region",
         }
     }
 
@@ -576,6 +595,10 @@ impl Page {
             Self::HostOptions => Some(Self::HostWeather),
             Self::HostSummary => Some(Self::HostOptions),
             Self::TrafficMore => Some(Self::Traffic),
+            // World → Regions (spec 4.7.4 R-2).
+            Self::Regions => Some(Self::WorldHome),
+            Self::RegionLevel(_) | Self::RegionReady | Self::RegionDownloads => Some(Self::Regions),
+            Self::RegionDownload(_) => Some(Self::RegionDownloads),
             // World → Traffic (spec 3.4.2 Q1: a condition of the ride, next
             // to Time and Weather).
             Self::Traffic => Some(Self::WorldHome),
@@ -789,6 +812,10 @@ impl Page {
             Self::Start => &[super::start::NOTE],
             Self::Traffic => &[super::traffic::NOTE],
             Self::TrafficMore => &[super::traffic::MORE_NOTE],
+            // The selection's lines come from `menu::regions::text`.
+            Self::Regions | Self::RegionDownloads | Self::RegionDownload(_) => &[],
+            Self::RegionLevel(_) => &["All: everything in the dropdown above."],
+            Self::RegionReady => &["Today's worlds by name, each kept as a whole."],
         }
     }
 }
@@ -1014,6 +1041,11 @@ pub fn world_home_rows(
     // next to Time and Weather). The value is the master switch,
     // `traffic.enabled`.
     out.push(open_row("Traffic", home.traffic.clone(), Page::Traffic));
+    if !home.switch {
+        // World → Regions (spec 4.7.4 R-2): here where the page has room
+        // (the desktop's is under Change world, the ten-foot rule).
+        out.push(open_row("Regions", None, Page::Regions));
+    }
     if let Some(label) = home.god {
         // God mode (spec §14 Phase 13A; the Ride page is full, the
         // ten-foot rule): fly over this world as a unicorn.
@@ -1056,6 +1088,12 @@ pub enum Activate {
     /// Run a console command line, then open a page (the host wizard's
     /// steps).
     RunOpen(String, Page),
+    /// Ask "Delete this region?" first (Cancel focused), then run the
+    /// line and go back (World → Regions, spec 4.7.4 R-2).
+    AskRegionDelete(String),
+    /// Ask "Stop this download?" first (Cancel focused), then run the line
+    /// and go back.
+    AskRegionCancel(String),
 }
 
 /// The line of the Workshop page's *Character* row (4C *Dressing room*,
@@ -1645,6 +1683,13 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         // The start choice (`menu::start`).
         | Page::Start => Vec::new(),
         // World → Traffic (`menu::traffic`; the app passes the session).
+        // World → Regions (`menu::regions`; the app passes the index and
+        // its downloads).
+        Page::Regions
+        | Page::RegionLevel(_)
+        | Page::RegionReady
+        | Page::RegionDownloads
+        | Page::RegionDownload(_) => Vec::new(),
         Page::Traffic | Page::TrafficMore => super::traffic::rows(
             page,
             settings,

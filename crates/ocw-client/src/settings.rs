@@ -1147,6 +1147,20 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::App,
     },
+    // The world cache's size (spec 4.7.4 Q5): read by World → Regions
+    // (`ocw_ui::regions`) and, with S-2, by the stream's eviction.
+    SettingDef {
+        key: "world.cache_gb",
+        kind: Kind::Int {
+            min: 1,
+            max: 500,
+            step: 1,
+        },
+        default: "5",
+        description: "Largest size of the streamed world tiles (and whole packages) kept on this device, in GB (1 - 500); the oldest go first. Downloaded regions are not counted and never removed by it (spec 4.7.4 Q5)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     // Key and button bindings (spec §3.2.1 M9, `bindings`): one key and
     // one gamepad button per ride action; read by the apps' input.
     keys_binding!("keys.faster", "Up", "Key: Faster (power +)"),

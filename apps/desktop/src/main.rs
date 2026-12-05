@@ -35,6 +35,8 @@ mod photo_wall;
 mod photos;
 mod reconnect;
 mod recording;
+// World → Regions' downloader (spec 4.7.4 R-2).
+mod regions;
 mod restart;
 mod ride;
 mod riders_page;
@@ -707,6 +709,9 @@ fn main() -> AppExit {
         .insert_resource(ocw_render::frame_rate::LogRenderRate(
             args.log_fps.filter(|s| *s > 0.0),
         ))
+        // World → Regions downloads from this computer's world files
+        // (spec 4.7.4 R-2).
+        .insert_resource(regions::downloads(&args))
         // The frame-time recorder (spec 11.4.2 S5): what it is for and
         // `--perf-log`.
         .insert_resource(ocw_ui::perf::PerfContext {

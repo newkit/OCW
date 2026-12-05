@@ -132,6 +132,10 @@ impl Plugin for MenuPlugin {
         if !app.is_plugin_added::<crate::character::CharacterEditorPlugin>() {
             app.add_plugins(crate::character::CharacterEditorPlugin);
         }
+        // World → Regions (spec 4.7.4 R-2).
+        if !app.is_plugin_added::<crate::regions::RegionsPlugin>() {
+            app.add_plugins(crate::regions::RegionsPlugin);
+        }
         app.init_resource::<MenuState>()
             .init_resource::<VoiceMenu>()
             .init_resource::<AccountMenu>()
@@ -174,6 +178,8 @@ impl Plugin for MenuPlugin {
                                 "devices",
                                 "device",
                                 "traffic",
+                                "regions",
+                                "region-downloads",
                                 "hr",
                                 "hr-scan",
                                 "hr-sensor",
@@ -237,6 +243,10 @@ impl Plugin for MenuPlugin {
                         )),
                         // World → Traffic (spec 14 Phase 18, 3.4.2 Q1; scenes).
                         Some("traffic") => Action::OpenSub(sub::Page::Traffic),
+                        // World → Regions and its download list (spec 4.7.4
+                        // R-2; scenes).
+                        Some("regions") => Action::OpenSub(sub::Page::Regions),
+                        Some("region-downloads") => Action::OpenSub(sub::Page::RegionDownloads),
                         // Settings → Display → Camera (spec 3.2.6 C4; scenes).
                         Some("camera") => Action::OpenSub(sub::Page::Camera),
                         // Settings → Trainer → Heart-rate sensor, its Discover list
@@ -374,6 +384,10 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
             .map(|w| w.0.clone())
             .unwrap_or_default();
         ocw_client::menu::weather::rows(page, &w)
+    } else if ocw_client::menu::regions::is_regions_page(page) {
+        // World → Regions (spec 4.7.4 R-2): the index, the selection and
+        // the app's downloads.
+        crate::regions::rows(world, page)
     } else if ocw_client::menu::traffic::is_traffic_page(page) {
         // World → Traffic (spec 14 Phase 18): the session's road
         // traffic and who decides it.
@@ -742,7 +756,10 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
     let mut view = MenuView {
         open: true,
         // The trust dialog's warning, world and data sources all fit.
-        wide: matches!(page, Page::ConfirmTrust | Page::ConfirmPatch),
+        wide: matches!(
+            page,
+            Page::ConfirmTrust | Page::ConfirmPatch | Page::Sub(sub::Page::Regions)
+        ),
         title: def.title.into(),
         emphasis,
         // The top page has no status line (user, 2026-11-29): the HUD
@@ -755,6 +772,16 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             }
             (Page::Sub(sub::Page::RiderList), _, _) => {
                 rider_list.map(|l| l.summary()).unwrap_or_default()
+            }
+            // World → Regions: what downloads (spec 4.7.4 R-2).
+            // (The Regions page itself has none: its action and Downloads
+            // rows say it, the page is full.)
+            (Page::Sub(p), _, _) if ocw_client::menu::regions::is_regions_page(p) => {
+                if p == sub::Page::Regions {
+                    String::new()
+                } else {
+                    crate::regions::status(world)
+                }
             }
             (Page::Sub(sub::Page::Account), _, _) => world
                 .get_resource::<AccountMenu>()
@@ -804,6 +831,15 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             // The generic note, the device flow's code and URL, the last
             // sign-in message.
             .chain(match page {
+                // World → Regions: the selection, sizes, disk (4.7.4 R-2).
+                Page::Sub(p) if ocw_client::menu::regions::is_regions_page(p) => {
+                    crate::regions::text(world, p)
+                }
+                // The region's delete / cancel question.
+                Page::ConfirmRegionDelete | Page::ConfirmRegionCancel => menu
+                    .pending()
+                    .map(|l| crate::regions::confirm_text(world, l))
+                    .unwrap_or_default(),
                 Page::Sub(sub::Page::Account) => {
                     let empty = AccountMenu::default();
                     let a = world.get_resource::<AccountMenu>().unwrap_or(&empty);
@@ -1398,8 +1434,11 @@ mod tests {
                 let what = format!("{platform:?} by {by:?}");
                 let v = walk(&mut fresh(), by, &["World"]);
                 assert_eq!(v.title, "World", "{what}");
+                // (In the phone's room the browser's World page – with
+                // Regions, spec 4.7.4 R-2 – is paged: Traffic on its
+                // second page, reached below.)
                 assert!(
-                    v.items.iter().any(|i| i.starts_with("Traffic:  ")),
+                    by == By::Touch || v.items.iter().any(|i| i.starts_with("Traffic:  ")),
                     "{what}: the World page's Traffic row shows the master switch: {:?}",
                     v.items
                 );
