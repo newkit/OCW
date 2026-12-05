@@ -30,6 +30,16 @@ pub const UI_FONT: &[u8] = include_bytes!("../assets/fonts/FiraMono-Regular.ttf"
 /// `assets/fonts/README.md`; about 31 KB).
 pub const HEADING_FALLBACK: &[u8] = include_bytes!("../assets/fonts/Oswald-Bold.ttf");
 
+/// The emoji the UI draws in colour (the workshop's "Go Ride! 🚴🏻", spec
+/// 4C *Go Ride*): Noto Color Emoji, subset to the bicyclist and the light
+/// skin tone (SIL OFL 1.1, see `assets/fonts/README.md`; about 11 KB).
+/// Neither Fira Mono nor Oswald has emoji: without it the bicyclist was
+/// a box.
+pub const EMOJI_FONT: &[u8] = include_bytes!("../assets/fonts/NotoColorEmoji-Ride.ttf");
+
+/// The family of [`EMOJI_FONT`].
+pub const EMOJI_FAMILY: &str = "Noto Color Emoji";
+
 /// The brand font's family: Gobold Uplow (the newk it typeface).
 pub const BRAND_FAMILY: &str = "Gobold Uplow";
 /// The family of [`HEADING_FALLBACK`].
@@ -38,11 +48,13 @@ pub const FALLBACK_FAMILY: &str = "Oswald";
 /// fallback, the UI font (for characters neither has).
 pub const HEADING_FAMILIES: [&str; 3] = [BRAND_FAMILY, FALLBACK_FAMILY, "Fira Mono"];
 
-/// The headings' font list as a CSS family list ([`HEADING_FAMILIES`]).
+/// The headings' font list as a CSS family list ([`HEADING_FAMILIES`],
+/// then [`EMOJI_FAMILY`] for the emoji none of them has).
 pub fn heading_source() -> FontSource {
     FontSource::families(
         HEADING_FAMILIES
             .iter()
+            .chain(std::iter::once(&EMOJI_FAMILY))
             .map(|f| format!("\"{f}\""))
             .collect::<Vec<_>>()
             .join(", "),
@@ -192,7 +204,7 @@ pub fn read_font_dir(dir: &std::path::Path) -> Vec<FontFile> {
 
 /// The handle that keeps the headings' fallback font loaded.
 #[derive(Resource)]
-struct HeadingFallback(#[allow(dead_code)] Handle<Font>);
+struct HeadingFallback(#[allow(dead_code)] Vec<Handle<Font>>);
 
 /// Puts [`UI_FONT`] under the default font handle, adds the headings'
 /// fallback ([`HEADING_FALLBACK`]) and loads the fonts queued in
@@ -218,7 +230,10 @@ impl Plugin for UiFontPlugin {
                 fonts
                     .insert(AssetId::default(), Font::from_bytes(UI_FONT.to_vec()))
                     .expect("the default font handle is a valid asset id");
-                fonts.add(Font::from_bytes(HEADING_FALLBACK.to_vec()))
+                vec![
+                    fonts.add(Font::from_bytes(HEADING_FALLBACK.to_vec())),
+                    fonts.add(Font::from_bytes(EMOJI_FONT.to_vec())),
+                ]
             });
         if let Some(h) = fallback {
             app.insert_resource(HeadingFallback(h));
@@ -331,7 +346,40 @@ mod tests {
         let FontSource::Families(list) = heading_source() else {
             panic!("a family list")
         };
-        assert_eq!(list.as_str(), "\"Gobold Uplow\", \"Oswald\", \"Fira Mono\"");
+        assert_eq!(
+            list.as_str(),
+            "\"Gobold Uplow\", \"Oswald\", \"Fira Mono\", \"Noto Color Emoji\""
+        );
+    }
+
+    /// The workshop's "Go Ride! 🚴🏻" (spec 4C *Go Ride*): every character
+    /// of the label has a glyph in the headings' list – the bicyclist and
+    /// its skin tone in the bundled emoji font, whose ligature draws them
+    /// as one picture – and the emoji font is in the app's collection
+    /// under its family, so no box is drawn.
+    #[test]
+    fn the_go_ride_label_has_every_glyph() {
+        assert_eq!(font_family(EMOJI_FONT).as_deref(), Some(EMOJI_FAMILY));
+        let faces = [HEADING_FALLBACK, UI_FONT, EMOJI_FONT]
+            .map(|f| ttf_parser::Face::parse(f, 0).expect("a font"));
+        let label = crate::workshop::GO_RIDE;
+        assert_eq!(label, "Go Ride! 🚴🏻");
+        for c in label.chars() {
+            assert!(
+                faces.iter().any(|f| f.glyph_index(c).is_some()),
+                "{c:?} has no glyph"
+            );
+        }
+        let emoji = &faces[2];
+        assert!(emoji.glyph_index('🚴').is_some() && emoji.glyph_index('🏻').is_some());
+        // The colour pictures are there (CBDT, not outlines).
+        assert!(emoji.tables().cbdt.is_some(), "the colour bitmaps");
+        // Neither Oswald nor Fira Mono has the bicyclist.
+        assert!(faces[..2].iter().all(|f| f.glyph_index('🚴').is_none()));
+        let mut app = font_app();
+        app.update();
+        let mut cx = app.world_mut().resource_mut::<bevy::text::FontCx>();
+        assert!(cx.collection.family_id(EMOJI_FAMILY).is_some());
     }
 
     #[test]

@@ -289,6 +289,33 @@ pub struct Workshop {
     /// keys and the pad (the rightmost item of the arrows' ring; Enter /
     /// Ⓐ flies to the dressing room; spec 4C *To the dressing room*).
     pub to_dressing_focus: bool,
+    /// The garage door's "Go Ride! 🚴🏻" has the focus of the keys and the
+    /// pad (the topmost item of the arrows' ring; Enter / Ⓐ leaves the
+    /// workshop and rides; spec 4C *Go Ride*).
+    pub go_ride_focus: bool,
+}
+
+/// The garage door's button (the user, 2026-12-05: 'Add a new button on
+/// the garage door "Go Ride! 🚴🏻"'; spec 4C *Go Ride*).
+pub const GO_RIDE: &str = ocw_render::workshop::GO_RIDE;
+
+/// The console line run after "Go Ride!" left the workshop: the menu stays
+/// closed – the ride, not the menu the workshop was opened from.
+pub const GO_RIDE_THEN: &str = "menu close";
+
+/// Where the garage door's "Go Ride! 🚴🏻" is on the window (logical px,
+/// its middle): the top left corner, in the hearts' row (drawn by
+/// `ocw_render::workshop`: 2 vw from the left, 1.5 vh from the top, about
+/// 220 × 56 px).
+pub fn go_ride_point(size: Vec2) -> Vec2 {
+    Vec2::new(size.x * 0.02 + 110.0, size.y * 0.015 + 28.0)
+}
+
+/// Whether `at` (logical px) is on "Go Ride! 🚴🏻": the top left corner's
+/// button (a tap the button's own click missed, as for "Dressing room ›").
+pub fn go_ride_hit(size: Vec2, at: Vec2) -> bool {
+    let p = go_ride_point(size);
+    (at.x - p.x).abs() <= 110.0 && (at.y - p.y).abs() <= 28.0
 }
 
 /// Where the dressing room's "‹ Workshop" is on the window (logical px):
@@ -324,6 +351,20 @@ fn edge_next(
 ) -> Option<usize> {
     nav::next_in_direction(points, from, dir)
         .or_else(|| button.filter(|b| dir == edge && *b != from))
+}
+
+/// [`edge_next`] with the two buttons of the stand and the room:
+/// "Dressing room ›" at the right edge and the garage door's "Go Ride!" at
+/// the top.
+fn edges_next(
+    points: &[Option<Vec2>],
+    from: usize,
+    dir: Dir,
+    dressing: Option<usize>,
+    ride: Option<usize>,
+) -> Option<usize> {
+    edge_next(points, from, dir, dressing, Dir::Right)
+        .or_else(|| ride.filter(|b| dir == Dir::Up && *b != from))
 }
 
 /// A selectable thing of the room's views.
@@ -449,6 +490,7 @@ impl Workshop {
             landing: false,
             to_workshop_focus: false,
             to_dressing_focus: false,
+            go_ride_focus: false,
         }
     }
 
@@ -665,6 +707,7 @@ impl Workshop {
         let now = self.pose(layout);
         self.to_workshop_focus = false;
         self.to_dressing_focus = false;
+        self.go_ride_focus = false;
         self.room_zoom = 1.0;
         self.room_turn = Vec2::ZERO;
         self.room_sel = None;
@@ -797,19 +840,60 @@ impl Workshop {
         self.go_for(v, layout, camera::FLY_S);
     }
 
-    /// Moves the room's focus to the nearest item in `dir` (on the window,
-    /// as the camera is turned now); "Dressing room ›" at the right edge is
-    /// one of them.
-    fn room_step(&mut self, ctx: &Ctx, dir: Dir) {
-        let items = self.room_items(ctx);
-        let mut points: Vec<Option<Vec2>> = items.iter().map(|(_, p)| *p).collect();
-        let button = self.shows_to_dressing().then(|| {
+    /// Whether the garage door's "Go Ride! 🚴🏻" shows (spec 4C *Go
+    /// Ride*): where "Dressing room ›" shows – the stand and the room's
+    /// views, not during the fly-in, not over an open picker – and only
+    /// with a ride behind the scene (not opened from the account page).
+    pub fn shows_go_ride(&self) -> bool {
+        self.shows_to_dressing() && !self.page_back
+    }
+
+    /// The edge buttons' points appended to `points` (their indices):
+    /// "Dressing room ›" and "Go Ride! 🚴🏻", where they show.
+    fn edge_buttons(
+        &self,
+        ctx: &Ctx,
+        points: &mut Vec<Option<Vec2>>,
+    ) -> (Option<usize>, Option<usize>) {
+        let dressing = self.shows_to_dressing().then(|| {
             points.push(Some(to_dressing_point(ctx.size)));
             points.len() - 1
         });
+        let ride = self.shows_go_ride().then(|| {
+            points.push(Some(go_ride_point(ctx.size)));
+            points.len() - 1
+        });
+        (dressing, ride)
+    }
+
+    /// The focus moved to `next` of a ring with the edge buttons: whether
+    /// it is on one of them now (their focus flags set).
+    fn focus_edge(
+        &mut self,
+        next: Option<usize>,
+        dressing: Option<usize>,
+        ride: Option<usize>,
+    ) -> bool {
+        let (d, r) = (
+            next.is_some() && next == dressing,
+            next.is_some() && next == ride,
+        );
+        self.to_dressing_focus = d;
+        self.go_ride_focus = r;
+        d || r
+    }
+
+    /// Moves the room's focus to the nearest item in `dir` (on the window,
+    /// as the camera is turned now); "Dressing room ›" at the right edge
+    /// and "Go Ride! 🚴🏻" at the top are among them.
+    fn room_step(&mut self, ctx: &Ctx, dir: Dir) {
+        let items = self.room_items(ctx);
+        let mut points: Vec<Option<Vec2>> = items.iter().map(|(_, p)| *p).collect();
+        let (button, ride) = self.edge_buttons(ctx, &mut points);
         let cur = self.room_sel.or_else(|| self.nearest_middle(ctx));
-        let from = match (self.to_dressing_focus, button) {
-            (true, Some(b)) => b,
+        let from = match (self.to_dressing_focus, button, self.go_ride_focus, ride) {
+            (true, Some(b), ..) => b,
+            (_, _, true, Some(r)) => r,
             _ => {
                 let Some(cur) = cur else {
                     return;
@@ -821,15 +905,13 @@ impl Workshop {
                 from
             }
         };
-        let next = edge_next(&points, from, dir, button, Dir::Right);
-        if next.is_some() && next == button {
-            self.to_dressing_focus = true;
+        let next = edges_next(&points, from, dir, button, ride);
+        if (self.to_dressing_focus || self.go_ride_focus) && next.is_none() {
             return;
         }
-        if self.to_dressing_focus && next.is_none() {
+        if self.focus_edge(next, button, ride) {
             return;
         }
-        self.to_dressing_focus = false;
         let Some(cur) = cur else {
             return;
         };
@@ -1325,6 +1407,15 @@ impl Workshop {
         Some(Out::Line(line))
     }
 
+    /// The garage door's "Go Ride! 🚴🏻" (spec 4C *Go Ride*): leaves the
+    /// workshop as Back from the overview does – the changes applied – but
+    /// into the ride, not the menu.
+    pub fn go_ride(&mut self) -> Option<Out> {
+        self.picker = None;
+        self.go_ride_focus = false;
+        self.leave(Some(GO_RIDE_THEN.into()))
+    }
+
     fn leave(&mut self, then: Option<String>) -> Option<Out> {
         Some(Out::Leave {
             apply: self.changed,
@@ -1378,6 +1469,17 @@ impl Workshop {
         {
             self.to_dressing(l);
             return None;
+        }
+        // The garage door's "Go Ride! 🚴🏻" (top left), its click or a tap
+        // there: out of the workshop and riding.
+        if let Act::Activate(at) = a
+            && self.shows_go_ride()
+            && go_ride_hit(ctx.size, at)
+        {
+            return self.go_ride();
+        }
+        if a == Act::GoRide {
+            return if self.page_back { None } else { self.go_ride() };
         }
         // The page has the way back: Back never leaves the scene (no ride
         // behind it), a tap beside everything goes back a step.
@@ -1780,27 +1882,25 @@ impl Workshop {
                     Act::Up => Dir::Up,
                     _ => Dir::Down,
                 };
-                // The parts' markers and "Dressing room ›" at the right
-                // edge (the rightmost item).
+                // The parts' markers, "Dressing room ›" at the right edge
+                // (the rightmost item) and the garage door's "Go Ride!"
+                // at the top (the topmost).
                 let mut points = self.hotspot_points(ctx);
-                let button = self.shows_to_dressing().then(|| {
-                    points.push(Some(to_dressing_point(ctx.size)));
-                    points.len() - 1
-                });
-                let from = match button {
-                    Some(b) if self.to_dressing_focus => b,
+                let (button, ride) = self.edge_buttons(ctx, &mut points);
+                let from = match (button, ride) {
+                    (Some(b), _) if self.to_dressing_focus => b,
+                    (_, Some(r)) if self.go_ride_focus => r,
                     _ => self.hotspot,
                 };
-                match edge_next(&points, from, dir, button, Dir::Right) {
-                    Some(i) if Some(i) == button => self.to_dressing_focus = true,
-                    Some(i) => {
-                        self.to_dressing_focus = false;
-                        self.hotspot = i;
-                    }
-                    None => {}
+                let next = edges_next(&points, from, dir, button, ride);
+                if let Some(i) = next
+                    && !self.focus_edge(next, button, ride)
+                {
+                    self.hotspot = i;
                 }
             }
             (View::Stand, Act::Confirm) if self.to_dressing_focus => self.to_dressing(l),
+            (View::Stand, Act::Confirm) if self.go_ride_focus => return self.go_ride(),
             (View::Stand, Act::SlotPrev | Act::SlotNext) => {
                 let n = ctx.anchors.len().max(1);
                 let d = if a == Act::SlotNext { 1 } else { n - 1 };
@@ -1810,6 +1910,7 @@ impl Workshop {
             (View::Stand, Act::Point(at)) => {
                 if let Some(i) = nav::hit(&self.hotspot_points(ctx), at, 0.0) {
                     self.to_dressing_focus = false;
+                    self.go_ride_focus = false;
                     self.hotspot = i;
                 }
             }
@@ -1836,6 +1937,7 @@ impl Workshop {
             (v, Act::Confirm) if turns_freely(v) && self.to_dressing_focus => {
                 self.to_dressing(l);
             }
+            (v, Act::Confirm) if turns_freely(v) && self.go_ride_focus => return self.go_ride(),
             (v, Act::Confirm) if turns_freely(v) && self.room_sel.is_some() => {
                 let item = self.room_sel.expect("checked");
                 self.select_room(item, ctx);
@@ -1878,6 +1980,7 @@ impl Workshop {
             (View::Overview | View::Wall(_) | View::Bench | View::Mirror, Act::Point(at)) => {
                 if let Some(it) = self.room_item_at(ctx, at) {
                     self.room_sel = Some(it);
+                    self.go_ride_focus = false;
                     match it {
                         RoomItem::Bike(i) => {
                             self.focus = i;
@@ -3971,5 +4074,87 @@ pub(crate) mod tests {
             Vec2::new(390.0, 844.0),
             Vec2::new(200.0, 422.0)
         ));
+    }
+
+    /// The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05: 'Add a new
+    /// button on the garage door "Go Ride! 🚴🏻"'; spec 4C *Go Ride*):
+    /// shown where "Dressing room ›" shows, not from the account page; the
+    /// topmost item of the arrows' ring; Enter on it, its click and a tap
+    /// on it leave the workshop into the ride (the menu closed).
+    #[test]
+    fn go_ride_at_the_garage_door() {
+        let ride = vec![Out::Leave {
+            apply: false,
+            then: Some(GO_RIDE_THEN.into()),
+        }];
+        let world = World::new();
+        let mut w = world.open();
+        w.fly_in(&world.layout);
+        assert!(!w.shows_go_ride(), "not during the fly-in");
+        world.settle(&mut w);
+        assert!(w.shows_go_ride(), "in the room's overview");
+        // The room: Up reaches it as the topmost item, Enter rides.
+        for _ in 0..12 {
+            if w.go_ride_focus {
+                break;
+            }
+            world.step(&mut w, &[Act::Up]);
+        }
+        assert!(w.go_ride_focus, "the room's arrows reach Go Ride");
+        assert!(!w.to_dressing_focus);
+        world.step(&mut w, &[Act::Up]);
+        assert!(w.go_ride_focus, "nothing further up: it keeps the focus");
+        assert_eq!(world.step(&mut w, &[Act::Confirm]), ride, "Enter rides");
+        // The stand: shown, Up reaches it from the markers.
+        let mut w = world.open();
+        world.settle(&mut w);
+        world.step(&mut w, &[Act::Station(2)]);
+        world.settle(&mut w);
+        assert!(w.shows_go_ride(), "at the stand");
+        for _ in 0..(Slot::ALL.len() + 2) {
+            if w.go_ride_focus {
+                break;
+            }
+            world.step(&mut w, &[Act::Up]);
+        }
+        assert!(w.go_ride_focus, "the stand's arrows reach Go Ride");
+        world.step(&mut w, &[Act::Down]);
+        assert!(!w.go_ride_focus, "Down: back onto a part's marker");
+        // Its click (the pointer event).
+        assert_eq!(world.step(&mut w, &[Act::GoRide]), ride, "its click rides");
+        // A tap on it (the scene's own tap).
+        let mut w = world.open();
+        world.settle(&mut w);
+        let size = Vec2::new(1920.0, 1080.0);
+        let at = go_ride_point(size);
+        assert!(go_ride_hit(size, at));
+        assert!(!go_ride_hit(size, size / 2.0));
+        assert_eq!(
+            world.step(&mut w, &[Act::Activate(at)]),
+            ride,
+            "a tap on it rides"
+        );
+        // Not in the dressing room, not over a picker, not from the
+        // account page.
+        let mut w = world.open();
+        world.settle(&mut w);
+        world.step(&mut w, &[Act::ToDressing]);
+        world.settle(&mut w);
+        assert!(
+            w.dressing() && !w.shows_go_ride(),
+            "not in the dressing room"
+        );
+        world.step(&mut w, &[Act::Station(2)]);
+        world.settle(&mut w);
+        world.step(&mut w, &[Act::Confirm]);
+        if w.picker.is_some() {
+            assert!(!w.shows_go_ride(), "not over the stand's picker");
+        }
+        let mut w = world.open();
+        world.settle(&mut w);
+        w.page_back = true;
+        assert!(!w.shows_go_ride(), "not from the account page");
+        assert!(world.step(&mut w, &[Act::GoRide]).is_empty());
+        assert_eq!(GO_RIDE, "Go Ride! 🚴🏻");
     }
 }
