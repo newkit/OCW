@@ -6,11 +6,13 @@
 //!   I2, I4, I5, I9 buried, I10 – I12, I14, I16, I17) fails the build at
 //!   its first finding, a **quality** class (I3, I6 – I9 floating, I13,
 //!   I15) is documented and counted against the world's quality level.
-//!   Until the stage that owns a safety class is built (W2, W4, W5) the
-//!   class is *pending* ([`Gate::Pending`]): measured and reported as a
-//!   safety finding, failing only with `--strict` – today's pipeline cannot
-//!   hold it, and no world is built with it (Q1 (a)). I5 fails since W3
-//!   (the joint height solve: one height per vertex by construction).
+//!   Until the stage that owns a safety class is built (W4, W5) the class
+//!   is *pending* ([`Gate::Pending`]): measured and reported as a safety
+//!   finding, failing only with `--strict` – today's pipeline cannot hold
+//!   it, and no world is built with it (Q1 (a)). I4 and I14 fail since W2
+//!   (the road surface plan: every junction a surface, or reported), I5
+//!   since W3 (the joint height solve: one height per vertex by
+//!   construction).
 //! - **Findings.** [`records`] turns a lint with every finding kept
 //!   ([`crate::lint::lint_all`]) into one [`Record`] per finding: class,
 //!   invariant, place (lat / lon, tile), size and unit, the road or

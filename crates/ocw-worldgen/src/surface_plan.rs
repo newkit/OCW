@@ -8,9 +8,15 @@
 //! arms where there is a clear through road (4.8.8 Q1). Its height – a
 //! plane through the vertex – is an unknown of the solve.
 //!
-//! Until W2's stored surfaces land, [`from_junction_set`] reads today's
-//! junction surfaces (`ocw_world::junction`, section `JNCT`); W2 fills the
-//! same [`SurfacePlan`] from its own outlines.
+//! [`from_junction_set`] reads the junction surfaces of a
+//! [`JunctionSet`] (`ocw_world::junction`, section `JNCT`): since W2 these
+//! are J1 – J9's and the road surface plan's
+//! (`ocw_world::junction::plan`: every junction that needs a surface gets
+//! one where J1 – J9 give none, `Patch::by_plan`), so the solve takes
+//! every planned surface. The plan's own listing
+//! (`ocw_world::junction::plan::SurfacePlan`) also gives each surface's
+//! height model; a quadratic one (clusters, forks with mouths beyond
+//! 25 m) is solved as a plane here until the solve takes its six unknowns.
 
 use ocw_world::graph::RoadGraph;
 use ocw_world::junction::JunctionSet;
@@ -108,4 +114,32 @@ pub fn from_junction_set(g: &RoadGraph, js: &JunctionSet) -> SurfacePlan {
 /// ([`crate::junctions::junction_set`]).
 pub fn of_graph(g: &RoadGraph) -> SurfacePlan {
     from_junction_set(g, &crate::junctions::junction_set(g))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ocw_world::graph::RoadClass;
+    use ocw_world::junction::fixtures::{Road, graph};
+
+    /// The road surface plan's surfaces (W2) reach the solve: a junction
+    /// of ten roads (more arms than J1 – J9 take) is in the plan.
+    #[test]
+    fn the_plan_s_surfaces_feed_the_solve() {
+        let mut v = vec![[0.0, 0.0]];
+        for k in 0..10 {
+            let a = (k as f64 * 36.0).to_radians();
+            v.push([80.0 * a.cos(), 80.0 * a.sin()]);
+        }
+        let roads: Vec<Road> = (0..10)
+            .map(|k| Road::straight(&v, 0, k + 1, RoadClass::Residential, 4.0, |s| s * 0.02))
+            .collect();
+        let g = graph(&v, roads);
+        let js = JunctionSet::new(&g);
+        assert!(js.is_plan(&g, 0));
+        let plan = from_junction_set(&g, &js);
+        assert_eq!(plan.junctions.len(), 1);
+        assert_eq!(plan.junctions[0].arms.len(), 10);
+        assert_eq!(plan.by_vertex(g.vertices.len())[0], Some(0));
+    }
 }
