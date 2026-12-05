@@ -92,10 +92,9 @@ fn save_ride_photo(
             .map_or("", |l| l.0.as_str()),
     );
     let gps = ocw_ui::client(world)
-        .and_then(|c| c.geo_origin())
-        .map(|(lat0, lon0)| {
-            let (lat, lon) = ocw_world::geo::LocalProjection::new(lat0, lon0)
-                .unproject([t.pose.eye[0], t.pose.eye[2]]);
+        .and_then(|c| c.geo_projection())
+        .map(|proj| {
+            let (lat, lon) = proj.unproject([t.pose.eye[0], t.pose.eye[2]]);
             ocw_render::media::GpsPosition {
                 lat,
                 lon,

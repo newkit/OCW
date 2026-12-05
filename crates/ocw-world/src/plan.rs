@@ -20,7 +20,7 @@ pub mod brouter;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use crate::geo::LocalProjection;
+use crate::geo::Projection;
 use crate::gpx::GpxPoint;
 use crate::graph::RoadClass;
 use crate::graph_route::{RouteBreak, RoutePlan};
@@ -592,10 +592,10 @@ pub trait RoutePlanner {
 }
 
 /// The built-in planner as a [`RoutePlanner`] (on the package graph,
-/// projected around `origin`).
+/// placed on the globe by the package's `projection`).
 pub struct BuiltinPlanner<'a> {
     pub net: &'a RoadNetwork,
-    pub origin: (f64, f64),
+    pub projection: Projection,
     /// The package's surface of an edge, if known.
     pub surface: Option<&'a dyn Fn(usize) -> RoadSurface>,
 }
@@ -613,7 +613,7 @@ impl RoutePlanner for BuiltinPlanner<'_> {
     fn plan(&self, via: &[(f64, f64)], profile: &str) -> Result<PlannedTrack, PlanError> {
         let profile = Profile::parse(profile).unwrap_or_default();
         let costs = EdgeCosts::new(self.net, profile, self.surface);
-        let proj = LocalProjection::new(self.origin.0, self.origin.1);
+        let proj = self.projection;
         let pts: Vec<[f64; 2]> = via.iter().map(|&(a, o)| proj.project(a, o)).collect();
         let plan = plan_route(self.net, &costs, &pts, "planned")?;
         let points: Vec<GpxPoint> = steps_points(self.net, &plan.steps, 10.0)
@@ -933,10 +933,10 @@ mod tests {
         let net = grid();
         let p = BuiltinPlanner {
             net: &net,
-            origin: (47.0, 9.5),
+            projection: Projection::local(47.0, 9.5),
             surface: None,
         };
-        let proj = LocalProjection::new(47.0, 9.5);
+        let proj = Projection::local(47.0, 9.5);
         let a = proj.unproject([0.0, 0.0]);
         let b = proj.unproject([400.0, 200.0]);
         let t = p.plan(&[a, b], "road").unwrap();

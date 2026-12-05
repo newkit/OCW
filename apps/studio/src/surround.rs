@@ -19,7 +19,7 @@
 
 use ocw_map::data::{MapRoad, bbox};
 use ocw_world::WorldSet;
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::package::WorldPackage;
 use ocw_world::region::PackageRegion;
 use ocw_worldstore::neighbours::UnknownKeyNeighbour;
@@ -170,7 +170,7 @@ pub fn clip_to_box(ring: &[(f64, f64)], r: &PackageRegion) -> Vec<(f64, f64)> {
 /// The rings of `region` in the metres of `proj`: its polygon's outer
 /// rings and holes cut to its box, else the latitude / longitude box
 /// (straight in the local projection, 4.5).
-pub fn region_rings(region: &PackageRegion, proj: &LocalProjection) -> Vec<Ring> {
+pub fn region_rings(region: &PackageRegion, proj: &Projection) -> Vec<Ring> {
     let ring = |r: &Vec<(f64, f64)>| -> Ring {
         clip_to_box(r, region)
             .into_iter()
@@ -199,7 +199,7 @@ pub fn region_rings(region: &PackageRegion, proj: &LocalProjection) -> Vec<Ring>
 /// else the tiles' extent `min`…`max` (a package without a region).
 pub fn border(pkg: &WorldPackage, min: [f64; 2], max: [f64; 2]) -> Vec<Ring> {
     match &pkg.region {
-        Some(r) => region_rings(r, &LocalProjection::new(pkg.origin.0, pkg.origin.1)),
+        Some(r) => region_rings(r, &pkg.projection()),
         None if max[0] > min[0] && max[1] > min[1] => vec![vec![
             [min[0], min[1]],
             [max[0], min[1]],
@@ -233,7 +233,7 @@ pub fn surround(
     regions: &[Option<PackageRegion>],
     unknown: &[UnknownKeyNeighbour],
 ) -> Surround {
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let members = set.members();
     let mut neighbours: Vec<NeighbourMap> = members
         .iter()
@@ -367,7 +367,7 @@ mod tests {
     /// the Black Forest's): lat 47.98 + 0.02·k … + 0.02, lon 8.08 … 8.12,
     /// a road along x = 0 from its south to its north border (made up).
     fn part(k: u32) -> WorldPackage {
-        let proj = LocalProjection::new(ORIGIN.0, ORIGIN.1);
+        let proj = Projection::local(ORIGIN.0, ORIGIN.1);
         let (s, n) = (47.98 + 0.02 * f64::from(k), 48.0 + 0.02 * f64::from(k));
         let (a, b) = (proj.project(s, 8.1), proj.project(n, 8.1));
         let id = 100 + u64::from(k);
@@ -409,6 +409,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 
@@ -473,7 +474,7 @@ mod tests {
         let b = border(&middle, [0.0; 2], [0.0; 2]);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].len(), 4);
-        let proj = LocalProjection::new(ORIGIN.0, ORIGIN.1);
+        let proj = Projection::local(ORIGIN.0, ORIGIN.1);
         let nw = proj.project(48.02, 8.08);
         let se = proj.project(48.0, 8.12);
         assert!((b[0][0][0] - nw[0]).abs() < 1e-6 && (b[0][0][1] - nw[1]).abs() < 1e-6);

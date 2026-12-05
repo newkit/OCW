@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ocw_world::TileKey;
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::ortho::{
     self, CHUNKS, OrthoCorridor, OrthoEncoding, OrthoTile, WEIGHT_CELL_M, encode_weights,
     quantise_weights,
@@ -108,7 +108,7 @@ pub fn tone(rgb: [f32; 3], mean: [f32; 3]) -> [f32; 3] {
 /// a small cache of decoded cells.
 struct Sampler<'a> {
     sources: &'a [OrthoSource],
-    proj: LocalProjection,
+    proj: Projection,
     tile_size: f64,
     affine: Option<(TileKey, Vec<TileAffine>)>,
     cache: HashMap<CellKey, Option<Arc<Vec<u8>>>>,
@@ -122,7 +122,7 @@ const CACHE_CELLS: usize = 10;
 type CellKey = (usize, (i64, i64));
 
 impl<'a> Sampler<'a> {
-    fn new(sources: &'a [OrthoSource], proj: LocalProjection, tile_size: f64) -> Self {
+    fn new(sources: &'a [OrthoSource], proj: Projection, tile_size: f64) -> Self {
         Self {
             sources,
             proj,
@@ -517,7 +517,7 @@ pub fn cut_corridor(
     let chunk_m = pkg.tile_size_m / f32::from(CHUNKS);
     let pixel_m = chunk_m / (chunk_m / opts.pixel_m.max(finest)).floor().max(1.0);
     stats.pixel_m = pixel_m;
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let size = f64::from(pkg.tile_size_m);
     let keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
     let threads = if opts.threads == 0 {
@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn the_corridor_is_cut_along_the_road_from_the_orthophoto() {
         let dir = tempfile::tempdir().unwrap();
-        let proj = LocalProjection::new(47.14, 9.52);
+        let proj = Projection::local(47.14, 9.52);
         let tile = 1000.0;
         // The tile's cells (1 km in LV95) and an image: red north of the
         // local z = 500 line, green south of it... in CRS terms: by the
@@ -729,6 +729,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         // Without a palette: nothing, with a reason.
         let s = cut_corridor(&mut pkg, &imagery, CorridorOptions::default());

@@ -16,7 +16,7 @@ use ocw_world::package::{TileKey, WorldPackage};
 
 use crate::areas::{AreaData, OsmArea};
 use crate::osm::Tags;
-use crate::projection::LocalProjection;
+use crate::projection::Projection;
 
 /// Default land-use cells per 1 km tile side (5 m cells).
 pub const CELLS: u32 = 200;
@@ -102,7 +102,7 @@ pub struct Sea {
 /// sea. Coastline pieces that do not close (a mainland coast cut by the
 /// extract) would need closing along the frame: until that is done, such
 /// a frame gets no sea at all rather than a wrong one.
-pub fn sea(data: &AreaData, proj: &LocalProjection, frame: [f64; 4]) -> Sea {
+pub fn sea(data: &AreaData, proj: &Projection, frame: [f64; 4]) -> Sea {
     let (rings, open) = data.coastlines();
     let project = |ring: &Vec<(f64, f64)>| -> Vec<[f64; 2]> {
         ring.iter()
@@ -344,7 +344,7 @@ pub fn uncovered_lines(areas: &[Area], sea: Option<&Area>, lines: &[WaterLine]) 
 }
 
 /// The classified areas and water lines of an extract, in local metres.
-pub fn extract(data: &AreaData, proj: &LocalProjection) -> (Vec<Area>, Vec<WaterLine>) {
+pub fn extract(data: &AreaData, proj: &Projection) -> (Vec<Area>, Vec<WaterLine>) {
     let project = |ring: &Vec<(f64, f64)>| -> Vec<[f64; 2]> {
         ring.iter()
             .map(|&(lat, lon)| proj.project(lat, lon))
@@ -1117,6 +1117,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 
@@ -1193,7 +1194,7 @@ mod tests {
 
     /// An island whose coast is two `natural=coastline` ways (land on
     /// their left), plus a coastline piece far away that does not close.
-    fn island_data(proj: &LocalProjection, open_piece_at: [f64; 2]) -> AreaData {
+    fn island_data(proj: &Projection, open_piece_at: [f64; 2]) -> AreaData {
         use crate::osm::Way;
         let mut d = AreaData::default();
         let pts = [[60.0, -40.0], [230.0, -40.0], [230.0, 140.0], [60.0, 140.0]];
@@ -1223,7 +1224,7 @@ mod tests {
 
     #[test]
     fn closed_coastlines_make_the_sea_open_ones_none() {
-        let proj = LocalProjection::new(28.27, -16.55);
+        let proj = Projection::local(28.27, -16.55);
         let frame = [-50.0, -50.0, 250.0, 150.0];
         // The open piece lies 10 km away: the island alone counts.
         let s = sea(&island_data(&proj, [10_000.0, 0.0]), &proj, frame);
@@ -1309,6 +1310,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         let island = square(60.0, -40.0, 230.0, 140.0);
         let sea = Area::sea(vec![square(-50.0, -50.0, 250.0, 150.0), island]);

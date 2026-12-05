@@ -359,7 +359,7 @@ pub fn world_ride(
         );
         let client = ClientCore::free_ride(net.clone(), name, profile)
             .with_look(RiderLook::anonymous())
-            .with_geo_origin(pkg.origin)
+            .with_projection(pkg.projection())
             .with_route_plan(plan.clone());
         return Ok(WorldRide {
             course: Course::RouteRide { net, plan },
@@ -372,7 +372,7 @@ pub fn world_ride(
     let p = net.geometry(edge).point_at(offset_m);
     let client = ClientCore::free_ride(net.clone(), name, profile)
         .with_look(RiderLook::anonymous())
-        .with_geo_origin(pkg.origin);
+        .with_projection(pkg.projection());
     Ok(WorldRide {
         course: Course::FreeRide {
             net,
@@ -1061,6 +1061,7 @@ pub(crate) mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 

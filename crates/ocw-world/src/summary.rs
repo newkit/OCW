@@ -4,7 +4,8 @@
 //! [`summarize`] walks the package layout (see [`crate::package`]) and
 //! *skips* the bulky parts – the terrain heights, the road strips' points,
 //! the road graph, land use and buildings – with seeks, reading only the
-//! header, the counts and the small sections `ROUT`, `REGN` and `TZID`.
+//! header, the counts and the small sections `ROUT`, `REGN`, `TZID` and
+//! `PROJ`.
 //! A 260 MB package is summarised in milliseconds, so the world list can
 //! show every installed package without loading (or verifying) each one;
 //! the full check (hashes, signature, every section) happens when a package
@@ -12,6 +13,7 @@
 
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
+use crate::geo::{PROJECTION_TAG, Projection, read_projection};
 use crate::graph_route::GraphRoute;
 use crate::package::{GRAPH_TAG, MAGIC, MAGIC_V2, ROUTES_TAG, TIME_ZONE_TAG, read_routes};
 use crate::region::{PackageRegion, REGION_TAG, read_region};
@@ -35,11 +37,21 @@ pub struct PackageSummary {
     pub routes: Vec<GraphRoute>,
     pub region: Option<PackageRegion>,
     pub time_zone: Option<String>,
+    /// The map projection (section `PROJ`, spec 4.7.3 KP); `None` = the
+    /// local rule around `origin`.
+    pub projection: Option<Projection>,
     /// The file's size in bytes.
     pub size_bytes: u64,
 }
 
 impl PackageSummary {
+    /// The projection of the package's metres (see
+    /// [`crate::package::WorldPackage::projection`]).
+    pub fn projection(&self) -> Projection {
+        self.projection
+            .unwrap_or_else(|| Projection::local(self.origin.0, self.origin.1))
+    }
+
     /// The area of terrain the tiles cover, km².
     pub fn terrain_km2(&self) -> f64 {
         self.tiles as f64 * f64::from(self.tile_size_m).powi(2) / 1e6
@@ -162,7 +174,7 @@ pub fn summarize<R: Read + Seek>(mut source: R) -> Result<PackageSummary, String
         for _ in 0..sections {
             let tag: [u8; 4] = r.take()?;
             let n = r.u64()?;
-            let small = [ROUTES_TAG, REGION_TAG, TIME_ZONE_TAG].contains(&&tag);
+            let small = [ROUTES_TAG, REGION_TAG, TIME_ZONE_TAG, PROJECTION_TAG].contains(&&tag);
             if !small || n > MAX_SMALL_SECTION {
                 if &tag == GRAPH_TAG {
                     s.has_graph = true;
@@ -175,6 +187,8 @@ pub fn summarize<R: Read + Seek>(mut source: R) -> Result<PackageSummary, String
                 s.routes = read_routes(&payload)?;
             } else if &tag == REGION_TAG {
                 s.region = Some(read_region(&payload)?);
+            } else if &tag == PROJECTION_TAG {
+                s.projection = Some(read_projection(&payload)?);
             } else {
                 s.time_zone =
                     Some(String::from_utf8(payload).map_err(|_| "time zone id is not UTF-8")?);
@@ -275,6 +289,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 

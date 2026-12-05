@@ -218,6 +218,7 @@ pub fn world() -> WorldPackage {
         })),
         traffic: None,
         aero: None,
+        projection: None,
     };
     pkg.look.vegetation = Some(crate::vegetation::Vegetation {
         cells: 100,

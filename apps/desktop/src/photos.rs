@@ -290,7 +290,7 @@ fn save_photo(world: &mut World, t: &Taken, image: Image) -> Option<String> {
         went.push_str(", added to your ride");
     }
     let client = world.get_resource::<ClientState>().map(|c| &c.0);
-    let geo = client.and_then(|c| c.geo_origin());
+    let geo = client.and_then(|c| c.geo_projection());
     let route = client
         .map(|c| c.course_name().to_string())
         .unwrap_or_default();
@@ -315,9 +315,8 @@ fn save_photo(world: &mut World, t: &Taken, image: Image) -> Option<String> {
             .map_or("", |l| l.0.as_str()),
     );
     let (lat, lon) = match geo {
-        Some((lat0, lon0)) => {
-            let (a, b) = ocw_world::geo::LocalProjection::new(lat0, lon0)
-                .unproject([t.pose.eye[0], t.pose.eye[2]]);
+        Some(proj) => {
+            let (a, b) = proj.unproject([t.pose.eye[0], t.pose.eye[2]]);
             (Some(a), Some(b))
         }
         None => (None, None),

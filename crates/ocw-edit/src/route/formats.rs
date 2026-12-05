@@ -177,6 +177,7 @@ mod tests {
                 name: "Grid".into(),
                 fingerprint: net.fingerprint(),
                 origin: (47.14, 9.52),
+                utm: None,
             },
             "Ada's export",
         );

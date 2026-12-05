@@ -1,7 +1,7 @@
 //! Tests of the live road events in the simulated traffic (spec 18E T13).
 
 use ocw_world::RoadNetwork;
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::{Oneway, RoadClass};
 
 use super::demand::{DemandTime, TrafficLevel};
@@ -222,7 +222,7 @@ fn records_map_onto_the_roads_between_their_points() {
         .map(|e| ClassRules.edge_rule(&net, e))
         .collect();
     let origin = (28.30, -16.50);
-    let p = LocalProjection::new(origin.0, origin.1);
+    let p = Projection::local(origin.0, origin.1);
     let at = |x: f64, z: f64| p.unproject([x, z]);
     let find = |a: u32, b: u32| {
         net.graph()
@@ -243,7 +243,7 @@ fn records_map_onto_the_roads_between_their_points() {
         one_direction: true,
         bearing_deg: None,
     };
-    let edges = live::map_events(&net, &r, origin, std::slice::from_ref(&g))[0]
+    let edges = live::map_events(&net, &r, p, std::slice::from_ref(&g))[0]
         .clone()
         .expect("mapped");
     let want: Vec<u32> = (3..6).map(|i| find(36 + i, 37 + i)).collect();
@@ -255,7 +255,7 @@ fn records_map_onto_the_roads_between_their_points() {
         to: Some(g.from),
         ..g.clone()
     };
-    let w = live::map_events(&net, &r, origin, &[west])[0]
+    let w = live::map_events(&net, &r, p, &[west])[0]
         .clone()
         .expect("west");
     assert!(w.iter().all(|e| e.dir == Dir::Backward) && w.len() == 3);
@@ -266,7 +266,7 @@ fn records_map_onto_the_roads_between_their_points() {
         bearing_deg: Some(270.0),
         ..g.clone()
     };
-    let one = live::map_events(&net, &r, origin, &[pt])[0]
+    let one = live::map_events(&net, &r, p, &[pt])[0]
         .clone()
         .expect("point");
     assert_eq!((one.len(), one[0].dir), (1, Dir::Backward));
@@ -276,7 +276,7 @@ fn records_map_onto_the_roads_between_their_points() {
         ..g.clone()
     };
     assert_eq!(
-        live::map_events(&net, &r, origin, &[far])[0],
+        live::map_events(&net, &r, p, &[far])[0],
         Err(live::Unmapped::NoRoad)
     );
     // A speed limit below 10 km/h is not believed (nothing to do).
@@ -285,10 +285,7 @@ fn records_map_onto_the_roads_between_their_points() {
         speed_kmh: Some(2.0),
         ..g
     };
-    assert_eq!(
-        live::map_events(&net, &r, origin, &[slow])[0],
-        Ok(Vec::new())
-    );
+    assert_eq!(live::map_events(&net, &r, p, &[slow])[0], Ok(Vec::new()));
 }
 
 /// A straight road west → east: vertices 0 (x 0) – 1 (x 100) – 2 (x 200)

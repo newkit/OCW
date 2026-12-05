@@ -200,6 +200,7 @@ impl GameServer {
     /// Maps the feed's records in force onto the running traffic's graph
     /// and sets them on it; whether the events changed.
     pub(crate) fn apply_live_road(&mut self, now_ms: i64) -> bool {
+        let geo = self.geo_projection();
         let Some(run) = self.vehicles.run.as_mut() else {
             // No traffic runs: nothing to lay them on (and no barriers on
             // the riders' roads).
@@ -221,11 +222,11 @@ impl GameServer {
         if self.road_events.made_of.as_ref() != Some(&made_of) {
             let mut events = Vec::new();
             let mut unmapped = 0;
-            if let Some(origin) = self.geo_origin
+            if let Some(proj) = geo
                 && !records.is_empty()
             {
                 let geo: Vec<_> = records.iter().map(|r| r.event.clone()).collect();
-                let mapped = map_events(&run.net, run.sim.base_rules(), origin, &geo);
+                let mapped = map_events(&run.net, run.sim.base_rules(), proj, &geo);
                 for (r, m) in records.iter().zip(mapped) {
                     match m {
                         Ok(list) => {

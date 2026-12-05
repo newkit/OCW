@@ -48,7 +48,7 @@ pub fn broadleaf_around(world: &World, lat: f64, lon: f64) -> Option<f64> {
         .home()
         .clone();
     let forest = pkg.look.forest.as_ref()?;
-    let [x, z] = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1).project(lat, lon);
+    let [x, z] = pkg.projection().project(lat, lon);
     let r = FOREST_AROUND_M;
     let (_, b) = forest.mean_in(f64::from(pkg.tile_size_m), [x - r, z - r], [x + r, z + r])?;
     b.map(f64::from)

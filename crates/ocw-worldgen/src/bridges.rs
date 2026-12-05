@@ -187,7 +187,7 @@ impl<'a> WaterTest<'a> {
 /// The `man_made=bridge` outlines of an extract (rings in local metres).
 pub fn bridge_outlines(
     data: &crate::areas::AreaData,
-    proj: &crate::projection::LocalProjection,
+    proj: &crate::projection::Projection,
 ) -> Vec<Vec<Vec<[f64; 2]>>> {
     data.areas()
         .into_iter()
@@ -828,6 +828,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         let stats = make_bridges(&mut pkg, &all_spans(&g, &[]), &|_| None);
         assert_eq!(stats.by_source[0], 1);

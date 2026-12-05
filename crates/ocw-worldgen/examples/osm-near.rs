@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use ocw_worldgen::osm::par_elements;
-use ocw_worldgen::projection::LocalProjection;
+use ocw_worldgen::projection::Projection;
 
 type Found = (i64, [f64; 2], f64, Vec<String>);
 
@@ -40,7 +40,7 @@ fn main() {
         tags.iter()
             .any(|t| keys.iter().any(|k| t.starts_with(&format!("{k}="))))
     };
-    let proj = LocalProjection::new(o[0], o[1]);
+    let proj = Projection::local(o[0], o[1]);
     let near = |lat: f64, lon: f64| {
         let q = proj.project(lat, lon);
         let d = (q[0] - p[0]).hypot(q[1] - p[1]);

@@ -46,6 +46,7 @@ fn package(at: (f64, f64), class: LandClass, height: impl Fn(u32, u32) -> f32) -
         junctions: None,
         traffic: None,
         aero: None,
+        projection: None,
     };
     let cells = 200usize;
     pkg.landuse = Some(LandUse {

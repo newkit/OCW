@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 
 use ocw_world::buildings::Building;
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::{RoadClass, RoadGraph};
 use ocw_world::landuse::{LandClass, LandUse};
 use ocw_world::look::{
@@ -542,7 +542,7 @@ pub fn calibrate(
     osm_roof: &(dyn Fn([f64; 2]) -> Option<[u8; 3]> + Sync),
     opts: CalibrateOptions,
 ) -> CalibrationStats {
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let size = f64::from(pkg.tile_size_m);
     let mut sources: Vec<ImagerySource> = imagery.ortho.iter().map(|o| o.meta.clone()).collect();
     let s2_src = imagery.seasonal.as_ref().map(|s| {
@@ -682,7 +682,7 @@ fn tile_pass(
     pkg: &WorldPackage,
     keys: &[TileKey],
     imagery: &Imagery,
-    proj: &LocalProjection,
+    proj: &Projection,
     size: f64,
     osm_roof: &(dyn Fn([f64; 2]) -> Option<[u8; 3]> + Sync),
     opts: CalibrateOptions,
@@ -760,7 +760,7 @@ pub type RawTints = Vec<Vec<Option<[u8; 3]>>>;
 /// data on the tile.
 pub fn tile_tints(
     s: &SeasonalSource,
-    proj: &LocalProjection,
+    proj: &Projection,
     key: TileKey,
     size: f64,
     cells: u32,
@@ -1085,6 +1085,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 
@@ -1183,7 +1184,7 @@ mod tests {
         use crate::crs::Crs;
         let dir = tempfile::tempdir().unwrap();
         let mut pkg = test_pkg();
-        let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+        let proj = pkg.projection();
         // Orthophoto fixture in LV95 around the tile, coloured like
         // colour_at at the local point of each pixel.
         let crs_cells = crate::imagery::package_cells(

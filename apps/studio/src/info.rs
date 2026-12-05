@@ -28,6 +28,7 @@ pub fn package_rows(
         "Origin",
         format!("{:.5} N, {:.5} E", pkg.origin.0, pkg.origin.1),
     );
+    row("Projection", pkg.projection().describe());
     if let Some(r) = &pkg.region {
         row(
             "Bounds",
@@ -37,7 +38,7 @@ pub fn package_rows(
             ),
         );
     } else if let Some((lo, hi)) = tile_extent(pkg) {
-        let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+        let proj = pkg.projection();
         // z grows southwards: the north edge is the smallest z.
         let (n, w) = proj.unproject([lo[0], lo[1]]);
         let (s, e) = proj.unproject([hi[0], hi[1]]);

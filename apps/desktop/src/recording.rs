@@ -172,7 +172,7 @@ fn record(
     {
         let t = time.elapsed_secs_f64();
         let c = &client.0;
-        s.0.observe(c.track(), c.geo_origin(), sample(c, t), unix_now());
+        s.0.observe(c.track(), c.geo_projection(), sample(c, t), unix_now());
         if let Some(crash) = c.own_crash(t) {
             s.0.mark_crash(t - crash.elapsed_s);
         }
@@ -877,7 +877,7 @@ mod tests {
         for i in 0..3 {
             r.observe(
                 &route,
-                route.geo_origin(),
+                route.geo_projection(),
                 sample(f64::from(i), f64::from(i) * 8.0),
                 0,
             );
@@ -909,7 +909,7 @@ mod tests {
         for i in 0..3 {
             r.observe(
                 &route,
-                route.geo_origin(),
+                route.geo_projection(),
                 sample(f64::from(i), f64::from(i) * 8.0),
                 0,
             );
@@ -989,7 +989,7 @@ mod tests {
         for i in 0..5 {
             rec.observe(
                 &route,
-                route.geo_origin(),
+                route.geo_projection(),
                 sample(f64::from(i), f64::from(i) * 8.0),
                 0,
             );
@@ -1044,7 +1044,7 @@ mod tests {
         for i in 0..10 {
             rec.recorder.observe(
                 &route,
-                route.geo_origin(),
+                route.geo_projection(),
                 sample(f64::from(i), f64::from(i) * 8.0),
                 0,
             );

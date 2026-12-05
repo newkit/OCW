@@ -398,6 +398,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 
@@ -473,7 +474,7 @@ mod tests {
     /// Package `k` of a row along lat 47: lon 9.48 + 0.02·k … + 0.02, with
     /// the road along z = 0 from border to border (cut at both).
     fn strip(k: u32) -> WorldPackage {
-        let proj = ocw_world::geo::LocalProjection::new(ORIGIN.0, ORIGIN.1);
+        let proj = ocw_world::geo::Projection::local(ORIGIN.0, ORIGIN.1);
         let (w, e) = (9.48 + 0.02 * f64::from(k), 9.50 + 0.02 * f64::from(k));
         let (a, b) = (proj.project(47.0, w), proj.project(47.0, e));
         let mut g = RoadGraph {
@@ -513,6 +514,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 

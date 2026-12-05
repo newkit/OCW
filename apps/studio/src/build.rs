@@ -132,6 +132,9 @@ pub struct PackageFacts {
     pub id: String,
     /// The projection origin (lat, lon): the same metres and tiles.
     pub origin: (f64, f64),
+    /// The package's UTM zone ("32N", spec 4.7.3 KP); `None`: the local
+    /// rule. A rebuild keeps it (`--projection utm:32N`).
+    pub utm_zone: Option<String>,
     pub time_zone: Option<String>,
 }
 
@@ -156,6 +159,9 @@ pub fn build_args(src: &Sources, facts: &PackageFacts, patch: &Path, out: &Path)
         "--origin".into(),
         format!("{},{}", facts.origin.0, facts.origin.1),
     ]);
+    if let Some(z) = &facts.utm_zone {
+        a.extend(["--projection".into(), format!("utm:{z}")]);
+    }
     if let Some(tz) = &facts.time_zone {
         a.extend(["--time-zone".into(), tz.clone()]);
     }
@@ -762,6 +768,7 @@ mod tests {
             name: "Testland".into(),
             id: "europe/testland".into(),
             origin: (47.1, 9.5),
+            utm_zone: None,
             time_zone: Some("Europe/Vaduz".into()),
         };
         let a = build_args(
@@ -958,6 +965,7 @@ mod tests {
             name: "Liechtenstein".into(),
             id: "europe/liechtenstein".into(),
             origin: (47.1, 9.5),
+            utm_zone: None,
             time_zone: None,
         };
         (pkg, mp, facts)

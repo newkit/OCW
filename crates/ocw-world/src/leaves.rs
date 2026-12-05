@@ -425,6 +425,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         pkg.look.forest = Some(forest);
         pkg

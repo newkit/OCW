@@ -379,7 +379,9 @@ impl RouteTools {
             name: package.pkg.name.clone(),
             fingerprint: self.net.as_ref().map_or(0, |n| n.fingerprint()),
             origin: package.pkg.origin,
-        };
+            utm: None,
+        }
+        .placed(package.pkg.projection());
         self.costs = None;
         self.view = RouteView::default();
         self.dragging = None;
@@ -1813,6 +1815,7 @@ mod tests {
             name: "Grid".into(),
             fingerprint: net.fingerprint(),
             origin: (47.14, 9.52),
+            utm: None,
         };
         s.routes.net = Some(net);
         s
@@ -2335,7 +2338,7 @@ mod tests {
     /// A GPX file of two segments on the grid: row 1 east (600 m), then
     /// 200 m down column 0 from z = 400.
     fn two_segments() -> String {
-        let proj = ocw_world::geo::LocalProjection::new(47.14, 9.52);
+        let proj = ocw_world::geo::Projection::local(47.14, 9.52);
         let seg = |pts: Vec<[f64; 2]>| -> String {
             let mut s = String::from("<trkseg>");
             for p in pts {

@@ -720,6 +720,7 @@ fn light_package(s: &StreamedPackage, far: Option<&WorldPackage>) -> WorldPackag
         junctions: None,
         traffic: None,
         aero: b.aero.clone(),
+        projection: b.projection,
     }
 }
 

@@ -186,11 +186,12 @@ impl RideRecorder {
     /// Records `s` if a record is due; `wall_unix_s` is the wall clock (only
     /// the first record's is used: the start time). Returns whether it did.
     /// `track` is what the rider rides along (route or free-ride path),
-    /// `geo_origin` the (lat, lon) of its local metres, for the GPS track.
+    /// `geo` the projection of its local metres (the package's, spec
+    /// 4.7.3 KP), for the GPS track.
     pub fn observe(
         &mut self,
         track: &dyn ocw_world::Track,
-        geo_origin: Option<(f64, f64)>,
+        geo: Option<ocw_world::geo::Projection>,
         s: Sample,
         wall_unix_s: i64,
     ) -> bool {
@@ -235,9 +236,7 @@ impl RideRecorder {
             cadence_rpm: s.cadence_rpm,
             heart_rate_bpm: s.heart_rate_bpm,
             altitude_m: Some(p[1]),
-            position: geo_origin.map(|(lat, lon)| {
-                ocw_world::geo::LocalProjection::new(lat, lon).unproject([p[0], p[2]])
-            }),
+            position: geo.map(|g| g.unproject([p[0], p[2]])),
         });
         true
     }
@@ -371,7 +370,7 @@ pub fn observe_client(rec: &mut RideRecorder, client: &ClientCore, game_s: f64, 
     }
     rec.observe(
         client.track(),
-        client.geo_origin(),
+        client.geo_projection(),
         sample(client, game_s),
         wall_unix_s,
     );
@@ -481,7 +480,7 @@ mod tests {
         while t < 20.0 {
             n += usize::from(r.observe(
                 &route,
-                route.geo_origin(),
+                route.geo_projection(),
                 sample(t, (t - 10.0) * 8.0),
                 1000,
             ));
@@ -540,11 +539,11 @@ mod tests {
     fn teleports_do_not_count_as_distance() {
         let route = Route::test_loop();
         let mut r = RideRecorder::new("Loop");
-        r.observe(&route, route.geo_origin(), sample(0.0, 0.0), 0);
-        r.observe(&route, route.geo_origin(), sample(1.0, 8.0), 0);
-        r.observe(&route, route.geo_origin(), sample(2.0, 1508.0), 0); // teleport 1.5 km
-        r.observe(&route, route.geo_origin(), sample(3.0, 1516.0), 0);
-        r.observe(&route, route.geo_origin(), sample(4.0, 200.0), 0); // teleport back
+        r.observe(&route, route.geo_projection(), sample(0.0, 0.0), 0);
+        r.observe(&route, route.geo_projection(), sample(1.0, 8.0), 0);
+        r.observe(&route, route.geo_projection(), sample(2.0, 1508.0), 0); // teleport 1.5 km
+        r.observe(&route, route.geo_projection(), sample(3.0, 1516.0), 0);
+        r.observe(&route, route.geo_projection(), sample(4.0, 200.0), 0); // teleport back
         assert_eq!(r.distance_m(), 16.0);
     }
 
@@ -559,22 +558,22 @@ mod tests {
             paused: true,
             ..sample(t, d)
         };
-        r.observe(&route, route.geo_origin(), sample(0.0, 0.0), 0);
-        r.observe(&route, route.geo_origin(), sample(1.0, 8.0), 0);
+        r.observe(&route, route.geo_projection(), sample(0.0, 0.0), 0);
+        r.observe(&route, route.geo_projection(), sample(1.0, 8.0), 0);
         for t in 2..60 {
-            assert!(!r.observe(&route, route.geo_origin(), paused(t as f64, 20.0), 0));
+            assert!(!r.observe(&route, route.geo_projection(), paused(t as f64, 20.0), 0));
         }
         assert_eq!(r.records().len(), 2, "no records while paused");
         assert_eq!(r.distance_m(), 8.0);
         // Resumed where the rider stopped (12 m on): that roll is not
         // credited, the riding after it is.
-        assert!(r.observe(&route, route.geo_origin(), sample(60.0, 20.0), 0));
+        assert!(r.observe(&route, route.geo_projection(), sample(60.0, 20.0), 0));
         assert_eq!(r.distance_m(), 8.0);
-        r.observe(&route, route.geo_origin(), sample(61.0, 28.0), 0);
+        r.observe(&route, route.geo_projection(), sample(61.0, 28.0), 0);
         assert_eq!(r.distance_m(), 16.0);
         // A pause before the first record records nothing either.
         let mut fresh = RideRecorder::new("Loop");
-        assert!(!fresh.observe(&route, route.geo_origin(), paused(0.0, 0.0), 0));
+        assert!(!fresh.observe(&route, route.geo_projection(), paused(0.0, 0.0), 0));
         assert!(fresh.records().is_empty() && fresh.start_unix_s().is_none());
     }
 
@@ -589,13 +588,13 @@ mod tests {
             speed: 0.0,
             ..sample(t, d)
         };
-        r.observe(&route, route.geo_origin(), sample(0.0, 0.0), 0);
-        r.observe(&route, route.geo_origin(), sample(1.0, 8.0), 0);
-        r.observe(&route, route.geo_origin(), flying(2.0, 8.0), 0);
-        r.observe(&route, route.geo_origin(), flying(3.0, 8.0), 0);
+        r.observe(&route, route.geo_projection(), sample(0.0, 0.0), 0);
+        r.observe(&route, route.geo_projection(), sample(1.0, 8.0), 0);
+        r.observe(&route, route.geo_projection(), flying(2.0, 8.0), 0);
+        r.observe(&route, route.geo_projection(), flying(3.0, 8.0), 0);
         // Landed 40 m further along the route.
-        r.observe(&route, route.geo_origin(), sample(4.0, 48.0), 0);
-        r.observe(&route, route.geo_origin(), sample(5.0, 56.0), 0);
+        r.observe(&route, route.geo_projection(), sample(4.0, 48.0), 0);
+        r.observe(&route, route.geo_projection(), sample(5.0, 56.0), 0);
         assert_eq!(r.distance_m(), 16.0);
         assert_eq!(r.records().len(), 6, "the ride time goes on");
         // A FIT marker at both ends of the flight.
@@ -626,7 +625,7 @@ mod tests {
     fn routes_on_real_roads_get_a_gps_track() {
         let route = Route::test_loop().with_geo_origin((47.15, 9.55));
         let mut r = RideRecorder::new("Loop");
-        r.observe(&route, route.geo_origin(), sample(0.0, 0.0), 0);
+        r.observe(&route, route.geo_projection(), sample(0.0, 0.0), 0);
         let p = route.sample(0.0).position;
         let (lat, lon) = r.records()[0].position.unwrap();
         assert_eq!(Some((lat, lon)), route.lat_lon(p[0], p[2]));
@@ -638,12 +637,17 @@ mod tests {
         let route = Route::test_loop();
         let mut r = RideRecorder::new("Loop");
         assert_eq!(r.finish(), None);
-        r.observe(&route, route.geo_origin(), sample(0.0, 0.0), 1_762_862_400);
+        r.observe(
+            &route,
+            route.geo_projection(),
+            sample(0.0, 0.0),
+            1_762_862_400,
+        );
         assert_eq!(r.finish(), None, "one record is not a ride");
         for i in 0..5 {
             r.observe(
                 &route,
-                route.geo_origin(),
+                route.geo_projection(),
                 sample(f64::from(i), f64::from(i) * 8.0),
                 1_762_862_400 + 99,
             );

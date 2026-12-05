@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use ocw_weather::state::WeatherState;
 use ocw_world::aero::{Aero, AerodromeKind};
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::package::WorldPackage;
 
 use path::{FlightPath, PathBuilder, PathState, Waypoint};
@@ -371,6 +371,8 @@ struct Gen {
 pub struct AirSpace {
     /// The package's origin (lat, lon): the sun of the slots.
     pub origin: (f64, f64),
+    /// The projection of the world's metres (spec 4.7.3 KP).
+    projection: Projection,
     relief: Relief,
     fields: Vec<Field>,
     pads: Vec<Pad>,
@@ -488,9 +490,14 @@ impl AirSpace {
     /// `NEARBY` around its origin), the relief of its tiles.
     pub fn from_package(pkg: &WorldPackage) -> Self {
         let relief = Relief::of_package(pkg);
-        Self::new(pkg.origin, pkg.aero.as_ref(), relief, |x, z| {
+        Self::new_in(pkg.projection(), pkg.aero.as_ref(), relief, |x, z| {
             pkg.height(x, z)
         })
+    }
+
+    /// The projection of the world's metres.
+    pub fn projection(&self) -> Projection {
+        self.projection
     }
 
     /// The airspace around `origin` (lat, lon) with `aero` (`None`: the
@@ -502,7 +509,18 @@ impl AirSpace {
         relief: Relief,
         height: impl Fn(f64, f64) -> Option<f64>,
     ) -> Self {
-        let proj = LocalProjection::new(origin.0, origin.1);
+        Self::new_in(Projection::local(origin.0, origin.1), aero, relief, height)
+    }
+
+    /// [`AirSpace::new`] in the world's projection `proj` (a package's,
+    /// UTM or the local rule).
+    pub fn new_in(
+        proj: Projection,
+        aero: Option<&Aero>,
+        relief: Relief,
+        height: impl Fn(f64, f64) -> Option<f64>,
+    ) -> Self {
+        let origin = proj.origin();
         let mut built;
         let aero = match aero {
             Some(a) if !a.is_empty() => a,
@@ -628,6 +646,7 @@ impl AirSpace {
         }
         let mut s = Self {
             origin,
+            projection: proj,
             relief,
             fields,
             pads,

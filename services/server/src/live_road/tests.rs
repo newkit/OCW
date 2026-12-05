@@ -211,7 +211,12 @@ fn the_records_map_onto_the_tf5_and_the_tf82_edges() {
     let rules = class_rules(&net);
     let records = parse(&tenerife());
     let geo: Vec<_> = records.iter().map(|r| r.event.clone()).collect();
-    let mapped = map_events(&net, &rules, origin, &geo);
+    let mapped = map_events(
+        &net,
+        &rules,
+        ocw_world::geo::Projection::local(origin.0, origin.1),
+        &geo,
+    );
     let len = |e: u32| {
         let p = &net.edge(e as usize).points;
         p.windows(2)

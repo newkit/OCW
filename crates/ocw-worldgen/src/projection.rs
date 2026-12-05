@@ -2,7 +2,7 @@
 //! lives in `ocw_world::geo` (the client unprojects ride positions with it,
 //! spec §2.8); re-exported here.
 
-pub use ocw_world::geo::{EARTH_RADIUS_M, LocalProjection};
+pub use ocw_world::geo::{EARTH_RADIUS_M, Projection};
 
 /// Great-circle distance in metres (haversine), for checking the projection.
 pub fn haversine_m(a: (f64, f64), b: (f64, f64)) -> f64 {
@@ -23,7 +23,7 @@ mod tests {
 
     #[test]
     fn axes_and_round_trip() {
-        let p = LocalProjection::new(47.15, 9.55);
+        let p = Projection::local(47.15, 9.55);
         assert_eq!(p.project(47.15, 9.55), [0.0, 0.0]);
         let east = p.project(47.15, 9.56);
         let north = p.project(47.16, 9.55);
@@ -36,7 +36,7 @@ mod tests {
 
     #[test]
     fn distances_match_great_circle_within_a_pilot_region() {
-        let p = LocalProjection::new(47.15, 9.55);
+        let p = Projection::local(47.15, 9.55);
         // Corners of a ~25 × 30 km box around Liechtenstein.
         for (a, b) in [
             ((47.05, 9.47), (47.27, 9.64)),

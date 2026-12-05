@@ -1432,11 +1432,32 @@ pub fn water_on_land(
     tally
 }
 
+/// The projections of a set of packages that join (spec 4.7.3 KP, 2.2.2):
+/// every member must map into the first one's metres – the local rule
+/// around any origins, or UTM frames of one zone. A set mixing the local
+/// rule and UTM, or two UTM zones, is refused with the first misfit (the
+/// rider's world set would refuse to join it as well). `members` are
+/// (name, projection), the home package first.
+pub fn set_projections(members: &[(String, ocw_world::geo::Projection)]) -> Result<String, String> {
+    let Some((home_name, home)) = members.first() else {
+        return Ok("projection: no packages".into());
+    };
+    for (name, p) in &members[1..] {
+        ocw_world::world_set::Frame::between_projections(p, home)
+            .map_err(|e| format!("projection: {name} does not join {home_name}: {e}"))?;
+    }
+    Ok(format!(
+        "projection: {} package(s) in {} ({})",
+        members.len(),
+        home.kind().label(),
+        home.describe()
+    ))
+}
+
 /// The report as text: one line per check with count, amount and the worst
 /// cases with latitude / longitude.
-pub fn format_report(r: &LintReport, origin: (f64, f64)) -> String {
+pub fn format_report(r: &LintReport, proj: ocw_world::geo::Projection) -> String {
     use std::fmt::Write;
-    let proj = ocw_world::geo::LocalProjection::new(origin.0, origin.1);
     let mut s = String::new();
     let _ = writeln!(
         s,
@@ -1499,6 +1520,41 @@ pub fn format_report(r: &LintReport, origin: (f64, f64)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_set_of_joining_packages_shares_one_kind_of_projection() {
+        use ocw_world::geo::{Projection, UtmFrame, UtmZone};
+        let utm = Projection::utm_around(48.6, 8.2);
+        let Projection::Utm(u) = utm else {
+            unreachable!()
+        };
+        let north = Projection::Utm(UtmFrame {
+            northing0: u.northing0 + 40_000.0,
+            ..u
+        });
+        let ok = set_projections(&[("south".into(), utm), ("north".into(), north)]).unwrap();
+        assert!(ok.contains("utm") && ok.contains("32N"), "{ok}");
+        // Today's local sets: different origins still join (the frame).
+        assert!(
+            set_projections(&[
+                ("a".into(), Projection::local(47.92, 7.96)),
+                ("b".into(), Projection::local(48.3, 8.1)),
+            ])
+            .is_ok()
+        );
+        // Mixed kinds and two zones are refused, naming the misfit.
+        let e = set_projections(&[
+            ("south".into(), utm),
+            ("old".into(), Projection::local(47.92, 7.96)),
+        ])
+        .unwrap_err();
+        assert!(e.contains("old does not join south"), "{e}");
+        let other_zone = Projection::Utm(UtmFrame {
+            zone: UtmZone::new(31, false).unwrap(),
+            ..u
+        });
+        assert!(set_projections(&[("a".into(), utm), ("b".into(), other_zone)]).is_err());
+    }
     use ocw_world::buildings::{Building, BuildingKind, Roof};
     use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, VertexId};
     use ocw_world::landuse::{LandUse, LandUseTile};
@@ -1657,6 +1713,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 
@@ -1693,7 +1750,7 @@ mod tests {
         // The house floats 1 m over the ground; the meadow cell is a sliver.
         assert_eq!(r.count("building.floating"), 1);
         assert_eq!(r.count("landuse.sliver"), 1);
-        let text = format_report(&r, (47.0, 9.0));
+        let text = format_report(&r, ocw_world::geo::Projection::local(47.0, 9.0));
         assert!(text.contains("road.near_miss_end: 1"), "{text}");
     }
 
@@ -1738,7 +1795,7 @@ mod tests {
             r.count("lamp.placed") + r.count("lamp.left_out"),
             r.count("lamp.nominal")
         );
-        let text = format_report(&r, (47.0, 9.0));
+        let text = format_report(&r, ocw_world::geo::Projection::local(47.0, 9.0));
         assert!(
             text.contains("lamp.foot") || text.contains("lamp.placed"),
             "{text}"

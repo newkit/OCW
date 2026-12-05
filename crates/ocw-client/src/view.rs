@@ -60,7 +60,7 @@ pub fn fill(
     view.off_road = client.off_road_tracks(now);
     view.position = view
         .local()
-        .and_then(|l| crate::gps::position(client.track(), client.geo_origin(), &l.state));
+        .and_then(|l| crate::gps::position(client.track(), client.geo_projection(), &l.state));
     view.event = client.event_view(now);
     view.ghost = client.ghost_state(now);
     if client.is_free_ride() {

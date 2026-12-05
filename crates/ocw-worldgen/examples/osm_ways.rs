@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_worldgen::osm::OsmData;
 
 /// The projection centre from a package's header.
@@ -31,7 +31,7 @@ fn main() {
     };
     let osm = OsmData::read_pbf(std::path::Path::new(pbf)).expect("PBF");
     let (lat0, lon0) = origin(pkg);
-    let proj = LocalProjection::new(lat0, lon0);
+    let proj = Projection::local(lat0, lon0);
     if what == "--stats" {
         let mut stats: BTreeMap<String, usize> = BTreeMap::new();
         let mut roads = 0;

@@ -1929,7 +1929,7 @@ pub fn house_specs(
     look: &crate::house_style::HouseLook,
 ) -> TileSpecs {
     let styles = &*crate::house_style::STYLES;
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let tz = pkg.time_zone.as_deref();
     let mut out = TileSpecs::default();
     for (i, b) in buildings.iter().enumerate() {

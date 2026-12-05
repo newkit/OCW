@@ -705,6 +705,7 @@ pub fn build_package_on<F: Fn(f64, f64) -> f64 + Sync>(
         junctions: None,
         traffic: None,
         aero: None,
+        projection: None,
     }
 }
 

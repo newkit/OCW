@@ -19,7 +19,7 @@
 //!   statistics' rules are kept; no events = the statistics again).
 
 use ocw_world::RoadNetwork;
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::Oneway;
 
 use super::rules::{Access, EdgeRule};
@@ -368,16 +368,15 @@ fn bearing_at(net: &RoadNetwork, e: usize, s: f64, forward: bool) -> f64 {
     east.atan2(north).to_degrees().rem_euclid(360.0)
 }
 
-/// Maps `events` onto `net` (local metres of the package's origin
-/// `origin`, lat / lon): for each record its edge events, or why none.
+/// Maps `events` (lat / lon) onto `net` (local metres of the package's
+/// projection `proj`): for each record its edge events, or why none.
 /// `rules` are the statistics' rules (only motor roads are matched).
 pub fn map_events(
     net: &RoadNetwork,
     rules: &[EdgeRule],
-    origin: (f64, f64),
+    proj: Projection,
     events: &[GeoEvent],
 ) -> Vec<Result<Vec<EdgeEvent>, Unmapped>> {
-    let proj = LocalProjection::new(origin.0, origin.1);
     events
         .iter()
         .map(|g| {

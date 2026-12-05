@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::obstacles::{
     CORRIDOR_MARGIN_M, LineObstacle, ON_ROAD, ObstacleKind, Obstacles, PointObstacle, ROAD_BARRIER,
     WILD_REACH_M,
@@ -124,7 +124,7 @@ pub const ALONGSIDE_M: f64 = 150.0;
 ///   same dismantled corridor mapped twice.
 ///
 /// Towers on no line stay (a lone mapped tower is drawn as before).
-pub fn dismantled_towers(data: &BarrierData, proj: &LocalProjection) -> HashSet<i64> {
+pub fn dismantled_towers(data: &BarrierData, proj: &Projection) -> HashSet<i64> {
     let towers: HashSet<i64> = data
         .points
         .iter()
@@ -471,7 +471,7 @@ pub fn cut_line(points: &[[f64; 2]], outside: impl Fn([f64; 2]) -> bool) -> Vec<
 fn add_points(
     pkg: &WorldPackage,
     data: &BarrierData,
-    proj: &LocalProjection,
+    proj: &Projection,
     roads: &StripIndex,
     o: &mut Obstacles,
     st: &mut ObstacleStats,
@@ -544,7 +544,7 @@ fn add_points(
 pub fn set_street_lamps(
     pkg: &mut WorldPackage,
     data: &BarrierData,
-    proj: &LocalProjection,
+    proj: &Projection,
 ) -> ObstacleStats {
     let roads = StripIndex::new(pkg);
     let mut o = pkg
@@ -568,7 +568,7 @@ pub fn set_street_lamps(
 pub fn build_obstacles(
     pkg: &WorldPackage,
     data: &BarrierData,
-    proj: &LocalProjection,
+    proj: &Projection,
 ) -> (Obstacles, ObstacleStats) {
     let roads = StripIndex::new(pkg);
     let size = f64::from(pkg.tile_size_m);
@@ -690,7 +690,7 @@ pub fn refresh_trees(pkg: &mut WorldPackage) -> Option<ObstacleStats> {
 pub fn remove_dismantled_towers(
     pkg: &mut WorldPackage,
     data: &BarrierData,
-    proj: &LocalProjection,
+    proj: &Projection,
 ) -> usize {
     let gone: Vec<[f64; 2]> = dismantled_towers(data, proj)
         .into_iter()
@@ -719,7 +719,7 @@ pub fn remove_dismantled_towers(
 pub fn add_obstacles(
     pkg: &mut WorldPackage,
     data: &BarrierData,
-    proj: &LocalProjection,
+    proj: &Projection,
 ) -> ObstacleStats {
     let signs = pkg
         .obstacles
@@ -823,6 +823,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 
@@ -838,7 +839,7 @@ mod tests {
     type Ways<'a> = [(i64, &'a [i64], &'a [(&'a str, &'a str)])];
 
     /// Barrier nodes and ways at package metres (x, z).
-    fn data(proj: &LocalProjection, nodes: &Nodes<'_>, ways: &Ways<'_>) -> BarrierData {
+    fn data(proj: &Projection, nodes: &Nodes<'_>, ways: &Ways<'_>) -> BarrierData {
         let mut d = BarrierData::default();
         for (id, p, t) in nodes {
             d.nodes.insert(*id, proj.unproject(*p));
@@ -862,7 +863,7 @@ mod tests {
     #[test]
     fn towers_of_dismantled_power_lines_are_left_out() {
         let pkg = package();
-        let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+        let proj = pkg.projection();
         let tower: &[(&str, &str)] = &[("power", "tower")];
         let mut nodes: Vec<(i64, [f64; 2], Tagged<'_>)> = Vec::new();
         for i in 0..5 {
@@ -947,7 +948,7 @@ mod tests {
     #[test]
     fn obstacles_by_barrier_type_with_the_corridor_rule() {
         let pkg = package();
-        let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+        let proj = pkg.projection();
         let d = data(
             &proj,
             &[
