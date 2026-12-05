@@ -308,6 +308,36 @@ impl RoutePlan {
         gain
     }
 
+    /// Offline (spec 4.7.4 S-2): how far the route reaches from route
+    /// distance `done_m` (in this lap) before a step leaves the tiles on
+    /// the device ([`RoadNetwork::edge_cached`]) – where a rider following
+    /// it turns – at most `max_m`; laps of a loop go on.
+    pub fn cached_ahead_m(&self, net: &RoadNetwork, done_m: f64, max_m: f64) -> f64 {
+        let mut base = 0.0;
+        for lap in 0..1000u32 {
+            for (i, s) in self.steps.iter().enumerate() {
+                let end = base + self.start_of(i + 1);
+                if end <= done_m && lap == 0 {
+                    continue;
+                }
+                let start = base + self.start_of(i);
+                if start - done_m >= max_m {
+                    return max_m;
+                }
+                if let Segment::Edge { edge, .. } = *s
+                    && !net.edge_cached(edge)
+                {
+                    return (start - done_m).max(0.0);
+                }
+            }
+            if !self.is_loop || self.length_m <= 0.0 {
+                return (base + self.length_m - done_m).clamp(0.0, max_m);
+            }
+            base += self.length_m;
+        }
+        max_m
+    }
+
     /// Route distance where step `i` starts.
     pub fn start_of(&self, i: usize) -> f64 {
         self.starts_m.get(i).copied().unwrap_or(self.length_m)

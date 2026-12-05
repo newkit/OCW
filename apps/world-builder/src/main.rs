@@ -22,6 +22,7 @@
 //! ```
 
 mod areas_index_cmd;
+mod catalogue_cmd;
 mod dist;
 mod patch_cmd;
 mod plants_cmd;
@@ -218,6 +219,33 @@ enum Cmd {
         package: PathBuf,
         #[arg(long)]
         out: PathBuf,
+    },
+    /// Write the signed world catalogue (`catalogue.json`) of a publish
+    /// tree DIR: every `…/<id>/<version>/manifest.json` under it (spec
+    /// 4.7.1 W1; the beta signs with the preview key, Q5 (c)).
+    Catalogue {
+        dir: PathBuf,
+        /// Signing key file (from `keys new-signing`); unsigned without.
+        #[arg(long, value_name = "KEY")]
+        key: Option<PathBuf>,
+        /// The root the key belongs to, as the catalogue names it.
+        #[arg(long, default_value = "preview")]
+        root: String,
+        /// A mirror with the same file names under BASE/<the world's
+        /// folder> (repeatable).
+        #[arg(long, value_name = "BASE")]
+        mirror_url: Vec<String>,
+        /// A mirror of GitHub release assets: REPO@TAG (repeatable).
+        #[arg(long, value_name = "REPO@TAG")]
+        mirror_github: Vec<String>,
+    },
+    /// Serve DIR over HTTP with range requests (a local files site for
+    /// tests of streaming and downloads, spec 4.7.4 S-2; not for the
+    /// public).
+    Serve {
+        dir: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:47880")]
+        bind: String,
     },
     /// Compare the road graphs of two builds by stable edge ID (which
     /// roads and routes re-match after a rebuild, spec §4.4).
@@ -5067,6 +5095,20 @@ fn main() {
             dist::verify(&package, trust_root, !no_dev_root, allow_unsigned);
             plants_cmd::enforce(&package);
         }
+        Cmd::Catalogue {
+            dir,
+            key,
+            root,
+            mirror_url,
+            mirror_github,
+        } => catalogue_cmd::run(catalogue_cmd::Args {
+            dir,
+            key,
+            root,
+            mirror_url,
+            mirror_github,
+        }),
+        Cmd::Serve { dir, bind } => catalogue_cmd::serve(&dir, &bind),
         Cmd::Publish { package, out } => {
             plants_cmd::enforce(&package);
             dist::publish(&package, &out)

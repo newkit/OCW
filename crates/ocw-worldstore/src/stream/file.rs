@@ -21,7 +21,18 @@
 //! 4. then a background thread serves the tiles the app asks for
 //!    ([`TileService`]): the driver's tile batches and their orthophotos.
 //!
-//! No disk cache (that is S-2), no HTTP.
+//! **Over HTTP (spec 4.7.4 S-2):** [`open_http`] opens a package on a
+//! files site the same way – the manifest fetched and its signature
+//! checked against the trusted roots (never an unsigned package from the
+//! network), the base and the tiles fetched by range requests through
+//! [`crate::http::HttpRangeFetch`] (pinned hosts, `If-Range`, back-off,
+//! mirrors) into the chunk cache on disk ([`super::disk::DiskStore`],
+//! `world.cache_gb`, the downloaded regions pinned). Its far level is
+//! built from the tiles already on the device (a kept region: all of
+//! them), its orthophotos are left out (as in the browser: the corridor's
+//! hash covers the whole section, so it cannot be checked per tile before
+//! S-3). While the source is offline the tiles come from the cache only
+//! ([`super::driver::OFFLINE`]).
 
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Seek, SeekFrom};
@@ -40,7 +51,8 @@ use ocw_world::ortho::{OrthoCorridor, OrthoTile};
 use ocw_world::package::{StreamedPackage, Tile, TileKey};
 use sha2::{Digest, Sha256};
 
-use super::cache::MemoryStore;
+use super::cache::{MemoryStore, PinnedChunks};
+use super::disk::DiskStore;
 use super::driver::{StreamBase, StreamConfig, StreamDriver, StreamShared};
 use super::load::{HttpResponse, RangeFetch, load_chunks};
 use super::plan::{RangeParams, tile_chunks};
@@ -98,6 +110,94 @@ impl FileFetch {
     }
 }
 
+/// Where a package's bytes come from: its file, or a files site (with
+/// the folder where its last manifest and version pointer are kept, so a
+/// ride starts offline from what is cached; the manifest's signature is
+/// checked again on every open).
+pub enum PackageFetch {
+    File(FileFetch),
+    Http(Box<crate::http::HttpRangeFetch>, Option<PathBuf>),
+}
+
+/// The kept copy of a small file of the site (`latest`, a manifest).
+fn meta_path(dir: &Path, url: &str) -> PathBuf {
+    dir.join(format!(
+        "{}.meta",
+        ocw_world::manifest::sha256(url.as_bytes())
+    ))
+}
+
+impl PackageFetch {
+    /// The file source (tests slow it down).
+    pub fn file(&self) -> Option<&FileFetch> {
+        match self {
+            Self::File(f) => Some(f),
+            Self::Http(..) => None,
+        }
+    }
+
+    /// The HTTP source (its counters, *Try again*).
+    pub fn http(&self) -> Option<&crate::http::HttpRangeFetch> {
+        match self {
+            Self::Http(h, _) => Some(h.as_ref()),
+            Self::File(_) => None,
+        }
+    }
+}
+
+impl RangeFetch for PackageFetch {
+    async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
+        match self {
+            Self::File(f) => f.get(url, range).await,
+            Self::Http(h, meta) => {
+                let small = range.is_none() && (url.ends_with("/latest") || url.ends_with(".json"));
+                let r = h.get(url, range).await;
+                let (true, Some(dir)) = (small, meta) else {
+                    return r;
+                };
+                let path = meta_path(dir, url);
+                match &r {
+                    Ok(a) if a.status == 200 => {
+                        let tmp = path.with_extension("tmp");
+                        if std::fs::create_dir_all(dir).is_ok()
+                            && std::fs::write(&tmp, &a.body).is_ok()
+                        {
+                            let _ = std::fs::rename(&tmp, &path);
+                        }
+                    }
+                    // Not reachable (no answer, a 5xx, the back-off): the
+                    // kept copy, checked like a fetched one.
+                    Err(_) if !h.online() || h.last_error().is_some() => {
+                        if let Ok(body) = std::fs::read(&path) {
+                            return Ok(HttpResponse { status: 200, body });
+                        }
+                    }
+                    _ => {}
+                }
+                r
+            }
+        }
+    }
+    fn online(&self) -> bool {
+        match self {
+            Self::File(_) => true,
+            Self::Http(h, _) => h.online(),
+        }
+    }
+    fn reachable(&self) -> bool {
+        match self {
+            Self::File(_) => true,
+            Self::Http(h, _) => h.reachable(),
+        }
+    }
+    fn damaged(&self, url: &str) -> bool {
+        match self {
+            Self::File(_) => false,
+            Self::Http(h, _) => h.damaged(url),
+        }
+    }
+}
+
 impl RangeFetch for FileFetch {
     async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
         if url == self.manifest_url {
@@ -117,12 +217,6 @@ impl RangeFetch for FileFetch {
                 body: Vec::new(),
             }),
         }
-    }
-}
-
-impl<F: RangeFetch> RangeFetch for Arc<F> {
-    async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
-        (**self).get(url, range).await
     }
 }
 
@@ -383,8 +477,10 @@ pub struct OpenedPackage {
     pub far: Option<WorldPackage>,
     pub ortho: Option<Arc<OrthoFile>>,
     /// What served the base; serves the tiles ([`OpenedPackage::serve`]).
-    driver: StreamDriver<Arc<FileFetch>, MemoryStore>,
-    pub fetch: Arc<FileFetch>,
+    driver: StreamDriver<Arc<PackageFetch>, DiskStore>,
+    pub fetch: Arc<PackageFetch>,
+    /// Streamed over HTTP (spec 4.7.4 S-2): the manifest's URL.
+    pub url: Option<String>,
     /// The time the base and the far level took (ms).
     pub open_ms: f64,
 }
@@ -581,11 +677,11 @@ pub fn open_package(
     } = verified(spec, opts)?;
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let manifest_url = format!("{}/{MANIFEST_FILE}", dir.to_string_lossy());
-    let fetch = Arc::new(FileFetch::new(
+    let fetch = Arc::new(PackageFetch::File(FileFetch::new(
         &path,
         &manifest_url,
         SignedManifest::unsigned(&copy).to_json().into_bytes(),
-    ));
+    )));
     let started = std::time::Instant::now();
     let clock_start = started;
     let config = StreamConfig {
@@ -603,7 +699,7 @@ pub fn open_package(
         slice_bytes: None,
     };
     let shared = Mutex::new(StreamShared::default());
-    let mut driver: StreamDriver<Arc<FileFetch>, MemoryStore> = StreamDriver::new(
+    let mut driver: StreamDriver<Arc<PackageFetch>, DiskStore> = StreamDriver::new(
         fetch.clone(),
         None,
         config,
@@ -630,7 +726,7 @@ pub fn open_package(
         .map(Arc::new);
     let far = match params.far_spacing_m {
         Some(sp) => Some(
-            far_level(&fetch, &base, sp, params.far_batch.max(1))
+            far_level(&fetch, None, &base, sp, params.far_batch.max(1))
                 .map_err(|e| LoadError::Package(path.clone(), e))?,
         ),
         None => None,
@@ -658,14 +754,126 @@ pub fn open_package(
         ortho,
         driver,
         fetch,
+        url: None,
+        open_ms: started.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+/// How to open a package on a files site (spec 4.7.4 S-2).
+pub struct HttpOpen {
+    pub trust: TrustStore,
+    pub now_unix_s: i64,
+    /// The chunk cache's folder (`<world cache>/stream`) and its limit
+    /// (`world.cache_gb`).
+    pub cache_dir: PathBuf,
+    pub cache_budget: u64,
+    /// The downloaded regions, pinned (never evicted, read first).
+    pub pinned: Option<Arc<dyn PinnedChunks>>,
+    pub http: crate::http::HttpRangeFetch,
+}
+
+/// Opens the package whose manifest is at `manifest_url` (or `ID` /
+/// `ID@VERSION` under a `world-builder publish` base: [`WorldRef`]) on
+/// a files site, verified and cached (spec 4.7.4 S-2): the base now, the
+/// far level from the tiles already on the device, the tiles as asked.
+pub fn open_http(
+    world: &str,
+    base_url: &str,
+    opts: HttpOpen,
+    params: OpenParams,
+) -> Result<OpenedPackage, String> {
+    let source = WorldRef::parse(world, base_url)?;
+    let fetch = Arc::new(PackageFetch::Http(
+        Box::new(opts.http),
+        Some(opts.cache_dir.join("meta")),
+    ));
+    let started = std::time::Instant::now();
+    let config = StreamConfig {
+        world: world.into(),
+        source,
+        trust: opts.trust,
+        // Never an unsigned package from the network (4.7.1).
+        policy: UnsignedPolicy::Refuse,
+        now_unix_s: opts.now_unix_s,
+        ranges: RangeParams::default(),
+        cache_budget: opts.cache_budget,
+        batch_tiles: 16,
+        keep: None,
+        // The orthophotos: not over HTTP (see the module docs).
+        skip_sections: vec![*b"ORTC"],
+        log: None,
+        slice_bytes: None,
+    };
+    let shared = Mutex::new(StreamShared::default());
+    let mut driver: StreamDriver<Arc<PackageFetch>, DiskStore> = StreamDriver::new(
+        fetch.clone(),
+        Some(DiskStore::new(&opts.cache_dir)),
+        config,
+        Box::new(move || started.elapsed().as_secs_f64() * 1000.0),
+    )
+    .with_pinned(opts.pinned);
+    let base = loop {
+        let worked = now(driver.step(&shared));
+        if let Some(b) = shared.lock().expect("not poisoned").base.take() {
+            break b;
+        }
+        let s = shared.lock().expect("not poisoned");
+        if matches!(s.consent, super::driver::Consent::Asking(_)) {
+            return Err(format!(
+                "{world}: signed by a key you have not trusted (an unofficial world); trust its key in World → Trusted keys first"
+            ));
+        }
+        if driver.failed() || !worked {
+            return Err(s
+                .progress
+                .error
+                .clone()
+                .unwrap_or_else(|| format!("{world}: the package's base did not load")));
+        }
+    };
+    let far = match params.far_spacing_m {
+        Some(sp) => Some(far_level(
+            &fetch,
+            driver.cache(),
+            &base,
+            sp,
+            params.far_batch.max(1),
+        )?),
+        None => None,
+    };
+    let m = &base.manifest;
+    let identity = PackageIdentity {
+        id: m.id.clone(),
+        version: m.version,
+        content_hash: base.file.sha256,
+    };
+    let light = light_package(&base.package, far.as_ref());
+    let url = base.file_url.clone();
+    Ok(OpenedPackage {
+        world: LoadedWorld {
+            package: light,
+            identity,
+            manifest: Some(base.manifest.clone()),
+            trust: base.trust.clone(),
+            path: PathBuf::from(&url),
+            manifest_path: None,
+        },
+        base,
+        far,
+        ortho: None,
+        driver,
+        fetch,
+        url: Some(url),
         open_ms: started.elapsed().as_secs_f64() * 1000.0,
     })
 }
 
 /// The coarse far level: every tile read and verified once, its heights
-/// kept at the far grid.
+/// kept at the far grid. With a `cache` (a package over HTTP) only the
+/// tiles already on the device are read – nothing is downloaded for it.
 fn far_level(
-    fetch: &Arc<FileFetch>,
+    fetch: &Arc<PackageFetch>,
+    cache: Option<&super::ChunkCache<DiskStore>>,
     base: &StreamBase,
     spacing_m: f64,
     batch: usize,
@@ -674,8 +882,22 @@ fn far_level(
     let spacing = f64::from(head.tile_size_m) / f64::from(head.samples.max(2) - 1);
     let (stride, samples) = ocw_world::package::coarse_stride(head.samples, spacing, spacing_m);
     let chunks = tile_chunks(&base.file);
-    let indices: Vec<usize> = chunks.values().copied().collect();
+    let m = &base.manifest;
+    let indices: Vec<usize> = chunks
+        .values()
+        .copied()
+        .filter(|&i| cache.is_none_or(|c| c.contains(&m.id, m.version, &base.file.chunks[i])))
+        .collect();
     let mut tiles: BTreeMap<TileKey, Tile> = BTreeMap::new();
+    if let Some(cache) = cache {
+        for &i in &indices {
+            if let Some(b) = now(cache.get(&m.id, m.version, &base.file.chunks[i])) {
+                let t = base.package.read_coarse_tile(&b, stride)?;
+                tiles.insert(t.key, t);
+            }
+        }
+        return Ok(base.package.far_package(tiles, samples));
+    }
     for part in indices.chunks(batch) {
         let (loaded, _) = now(load_chunks(
             fetch,
@@ -741,7 +963,7 @@ pub struct OrthoQueue {
 pub struct TileService {
     pub shared: Arc<Mutex<StreamShared>>,
     pub ortho: Arc<Mutex<OrthoQueue>>,
-    pub fetch: Arc<FileFetch>,
+    pub fetch: Arc<PackageFetch>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -780,7 +1002,7 @@ impl OpenedPackage {
                         worked = true;
                         let got: Vec<(TileKey, Result<OrthoTile, String>)> = keys
                             .into_iter()
-                            .filter_map(|k| Some((k, o.as_ref()?.read(&f, k)?)))
+                            .filter_map(|k| Some((k, o.as_ref()?.read(f.file()?, k)?)))
                             .collect();
                         q.lock().expect("not poisoned").arrived.extend(got);
                     }
@@ -868,6 +1090,29 @@ impl TileService {
     /// Requests not served yet.
     pub fn queued(&self) -> usize {
         self.shared.lock().expect("not poisoned").requests.len()
+    }
+
+    /// Replaces the prefetch list (chunk indices into the cache only,
+    /// nearest first; spec 4.7.4 *Prefetch*).
+    pub fn prefetch(&self, chunks: Vec<usize>) {
+        self.shared.lock().expect("not poisoned").prefetch = chunks;
+    }
+
+    /// Whether the source is offline now, and the tile chunks on the
+    /// device while it is (spec 4.7.4).
+    pub fn offline(&self) -> Option<Arc<std::collections::BTreeSet<usize>>> {
+        let s = self.shared.lock().expect("not poisoned");
+        if s.offline {
+            Some(s.cached.clone().unwrap_or_default())
+        } else {
+            None
+        }
+    }
+
+    /// What the tiles and the prefetch transferred, and the regions' bytes.
+    pub fn transfer(&self) -> (super::load::LoadStats, super::load::LoadStats, u64) {
+        let s = self.shared.lock().expect("not poisoned");
+        (s.tile_stats, s.prefetch_stats, s.pinned_bytes)
     }
 }
 
@@ -995,6 +1240,289 @@ pub(crate) mod tests {
             for (k, t) in &pkg.tiles {
                 assert_eq!(*t, full.tiles[k]);
             }
+        }
+    }
+
+    /// The test package signed and published on a local range server
+    /// (`w/test/mini/3/`), and how to open it over HTTP into `cache`.
+    pub(crate) struct Site {
+        pub server: crate::serve::RangeServer,
+        pub bytes: Vec<u8>,
+        pub manifest: Manifest,
+        pub root: ocw_world::manifest::RootKeyPair,
+    }
+
+    pub(crate) fn site() -> Site {
+        use crate::load::tests::{NOW, keys};
+        let (root, key) = keys();
+        let (bytes, _) = published();
+        let mut m = Manifest::new("test/mini", "Mini", 3, NOW - 5, "test", vec![]).unwrap();
+        m.add_file("mini.ocwpkg", &bytes).unwrap();
+        let server = crate::serve::RangeServer::memory([
+            ("w/test/mini/latest".to_string(), b"3\n".to_vec()),
+            (
+                "w/test/mini/3/manifest.json".to_string(),
+                SignedManifest::signed(&m, &key).to_json().into_bytes(),
+            ),
+            ("w/test/mini/3/mini.ocwpkg".to_string(), bytes.clone()),
+        ]);
+        Site {
+            server,
+            bytes,
+            manifest: m,
+            root,
+        }
+    }
+
+    impl Site {
+        pub(crate) fn open(
+            &self,
+            cache: &Path,
+            trust: TrustStore,
+            pinned: Option<Arc<dyn PinnedChunks>>,
+        ) -> Result<OpenedPackage, String> {
+            open_http(
+                "test/mini",
+                &format!("{}/w/", self.server.url()),
+                HttpOpen {
+                    trust,
+                    now_unix_s: crate::load::tests::NOW,
+                    cache_dir: cache.join(super::super::disk::STREAM_DIR),
+                    cache_budget: 1 << 30,
+                    pinned,
+                    http: crate::http::HttpRangeFetch::new(crate::http::HttpConfig::fast(
+                        crate::http::HostList::local_only(),
+                    )),
+                },
+                OpenParams::default(),
+            )
+        }
+
+        pub(crate) fn trust(&self) -> TrustStore {
+            TrustStore::new([self.root.public()])
+        }
+    }
+
+    /// Takes tiles from `svc` until `n` arrived (10 s at most).
+    pub(crate) fn take_n(svc: &TileService, n: usize) -> Vec<(TileKey, Result<Vec<u8>, String>)> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut out = Vec::new();
+        while out.len() < n {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} of {n} tiles came",
+                out.len()
+            );
+            out.extend(svc.take().0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        out
+    }
+
+    /// Spec 4.7.4 S-2: the same stream over HTTP – the manifest's
+    /// signature checked, the base and the tiles by range requests into
+    /// the disk cache; offline the cached tiles still come and the others
+    /// say "offline"; a second open reads the cache, not the network.
+    #[test]
+    fn a_package_streams_over_http_into_the_disk_cache() {
+        let site = site();
+        let tmp = tempfile::tempdir().unwrap();
+        let full = WorldPackage::from_bytes(&site.bytes).unwrap();
+        let mut o = site.open(tmp.path(), site.trust(), None).unwrap();
+        assert!(o.world.trust.is_trusted());
+        assert_eq!(o.world.package.graph, full.graph);
+        assert_eq!(
+            o.world.identity.content_hash,
+            ocw_world::manifest::sha256(&site.bytes)
+        );
+        // Nothing cached yet: the far level has no tiles (none downloaded
+        // for it).
+        assert_eq!(o.far.as_ref().unwrap().tiles.len(), 0);
+        let svc = o.serve();
+        let mut r = ResidentTiles::new(
+            o.base.package.clone(),
+            &o.base.file,
+            Residency {
+                fetch_radius: 0,
+                keep_radius: 1,
+                budget_bytes: u64::MAX,
+            },
+        );
+        let want = r.update_ahead([100.0, 100.0], &[]);
+        assert_eq!(want.len(), 1);
+        svc.request(&want);
+        for (k, b) in take_n(&svc, 1) {
+            let t = WorldPackage::from_bytes(&site.bytes).unwrap().tiles[&k].clone();
+            r.arrive(k, &b.unwrap()).unwrap();
+            assert_eq!(r.take_package().unwrap().tiles[&k], t);
+        }
+        // A corrupt chunk on the server is fetched again and verified.
+        let tile = o
+            .base
+            .file
+            .chunks
+            .iter()
+            .find(|c| c.name == "tile 1,0")
+            .unwrap()
+            .clone();
+        site.server
+            .corrupt("w/test/mini/3/mini.ocwpkg", tile.offset + 3, 1);
+        svc.request(&[(
+            TileKey { x: 1, z: 0 },
+            o.base
+                .file
+                .chunks
+                .iter()
+                .position(|c| c.name == "tile 1,0")
+                .unwrap(),
+        )]);
+        let got = take_n(&svc, 1);
+        assert!(got[0].1.is_ok(), "{:?}", got[0].1);
+        // The network is cut: the cached tiles still come, the others are
+        // "offline" (asked for again later), and the cached area is known.
+        site.server.set_down(true);
+        let i20 = o
+            .base
+            .file
+            .chunks
+            .iter()
+            .position(|c| c.name == "tile 2,0")
+            .unwrap();
+        svc.request(&[(TileKey { x: 2, z: 0 }, i20)]);
+        let got = take_n(&svc, 1);
+        let e = got[0].1.clone().unwrap_err();
+        assert!(super::super::driver::is_offline_error(&e), "{e}");
+        // Within the back-off the driver notices it is offline.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let cached = loop {
+            if let Some(c) = svc.offline() {
+                break c;
+            }
+            assert!(std::time::Instant::now() < deadline, "offline noticed");
+            svc.request(&[(TileKey { x: 2, z: 0 }, i20)]);
+            let _ = take_n(&svc, 1);
+        };
+        let i00 = o
+            .base
+            .file
+            .chunks
+            .iter()
+            .position(|c| c.name == "tile 0,0")
+            .unwrap();
+        assert!(
+            cached.contains(&i00) && !cached.contains(&i20),
+            "{cached:?}"
+        );
+        svc.request(&[(TileKey { x: 0, z: 0 }, i00)]);
+        assert!(
+            take_n(&svc, 1)[0].1.is_ok(),
+            "a cached tile rides on offline"
+        );
+        // The network comes back: the tile comes.
+        site.server.set_down(false);
+        o.fetch.http().unwrap().retry_now();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            svc.request(&[(TileKey { x: 2, z: 0 }, i20)]);
+            if take_n(&svc, 1)[0].1.is_ok() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "back online");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(svc.offline().is_none());
+        drop(svc);
+        // A second open: base and the three tiles from the disk cache, and
+        // the far level has the cached tiles.
+        let before = site.server.served_bytes();
+        let log_before = site.server.log().len();
+        let o2 = site.open(tmp.path(), site.trust(), None).unwrap();
+        assert_eq!(o2.far.as_ref().unwrap().tiles.len(), 3);
+        let package_bytes: u64 = site
+            .server
+            .log()
+            .iter()
+            .filter(|l| l.path.ends_with(".ocwpkg"))
+            .map(|l| l.bytes)
+            .sum();
+        assert!(package_bytes > 0);
+        // Only the version pointer and the manifest again (its signature is
+        // checked on every open); nothing of the package.
+        assert!(
+            site.server.log()[log_before..]
+                .iter()
+                .all(|l| !l.path.ends_with(".ocwpkg")),
+            "the second open came from the cache: {:?}",
+            &site.server.log()[log_before..]
+        );
+        assert!(site.server.served_bytes() - before < 8000);
+    }
+
+    #[test]
+    fn an_untrusted_or_unsigned_package_is_refused_over_http() {
+        let site = site();
+        let tmp = tempfile::tempdir().unwrap();
+        let e = site
+            .open(tmp.path(), TrustStore::default(), None)
+            .err()
+            .unwrap();
+        assert!(e.contains("root") || e.contains("trust"), "{e}");
+        // Nothing of the package was fetched.
+        assert!(
+            site.server
+                .log()
+                .iter()
+                .all(|l| !l.path.ends_with(".ocwpkg"))
+        );
+        // An unsigned manifest is refused too (never from the network).
+        site.server.put(
+            "w/test/mini/3/manifest.json",
+            SignedManifest::unsigned(&site.manifest)
+                .to_json()
+                .into_bytes(),
+        );
+        assert!(site.open(tmp.path(), site.trust(), None).is_err());
+    }
+
+    /// A downloaded region's chunks are read first and never fetched
+    /// (spec 4.7.4: pinned), also with the network cut from the start.
+    #[test]
+    fn a_kept_region_rides_offline_from_the_start() {
+        let site = site();
+        let tmp = tempfile::tempdir().unwrap();
+        let regions = Arc::new(super::super::disk::RegionChunks::in_cache(tmp.path()));
+        // Every chunk of the package kept (Keep for offline).
+        let file = site.manifest.package_file().unwrap().clone();
+        for c in &file.chunks {
+            let b = &site.bytes[c.offset as usize..(c.offset + c.size) as usize];
+            regions.put(c, b).unwrap();
+        }
+        // The manifest still comes from the site (kept beside it later).
+        let mut o = site
+            .open(tmp.path(), site.trust(), Some(regions.clone()))
+            .unwrap();
+        // With the site down from the start, the kept manifest opens it.
+        site.server.set_down(true);
+        let offline = site
+            .open(tmp.path(), site.trust(), Some(regions.clone()))
+            .unwrap();
+        assert_eq!(offline.world.identity, o.world.identity);
+        site.server.set_down(false);
+        // The far level has every tile, nothing of the package fetched.
+        let full = WorldPackage::from_bytes(&site.bytes).unwrap();
+        assert_eq!(o.far.as_ref().unwrap().tiles.len(), full.tiles.len());
+        assert!(
+            site.server
+                .log()
+                .iter()
+                .all(|l| !l.path.ends_with(".ocwpkg"))
+        );
+        site.server.set_down(true);
+        let svc = o.serve();
+        let all: Vec<(TileKey, usize)> = tile_chunks(&o.base.file).into_iter().collect();
+        svc.request(&all);
+        for (_, r) in take_n(&svc, all.len()) {
+            r.unwrap();
         }
     }
 

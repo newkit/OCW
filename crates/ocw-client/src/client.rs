@@ -2583,6 +2583,11 @@ impl ClientCore {
                 round(at - d)
             )),
             Some((at, TurnReason::Manual)) => Some(format!("U-turn in {:.0} m", round(at - d))),
+            // Offline, at the edge of the tiles on the device (spec 4.7.4).
+            Some((at, TurnReason::Uncached)) if at - d < DEAD_END_WARNING_M => Some(format!(
+                "End of the cached area in {:.0} m – you are offline",
+                round(at - d)
+            )),
             _ => own
                 .dead_end_ahead(d)
                 .filter(|m| *m < DEAD_END_WARNING_M)
