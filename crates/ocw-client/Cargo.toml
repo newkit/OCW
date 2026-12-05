@@ -46,6 +46,11 @@ ocw-map.workspace = true
 ocw-auth.workspace = true
 # The account's wire types (spec 14 Phase 4, 4O): the ride summary.
 ocw-account-api.workspace = true
+# The globe's shipped Natural Earth data is zlib-deflated (spec 4.7.4 R-3).
+miniz_oxide = "0.8"
+# The globe's filled areas: a constrained Delaunay triangulation (as
+# ocw-world's junction planes).
+spade = "2.15"
 
 [dev-dependencies]
 # The schema's field lists and random looks for the remote-parity table

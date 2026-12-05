@@ -1,0 +1,11 @@
+# The globe of the region picker (spec 4.7.4 R-3, Q2 (a)): third-party
+# data compiled into both apps (crates/ocw-client/src/globe/natural_earth.rs).
+# Every file here needs an entry (spec 13; a test checks it).
+
+[[file]]
+path = "natural-earth-50m.bin"
+source = "Natural Earth 5.1 (vector, 1:50m): ne_50m_land 4.1.0 – its own VERSION.txt; unchanged in the 5.1 release – (https://naciscdn.org/naturalearth/50m/physical/ne_50m_land.zip) and ne_50m_admin_0_boundary_lines_land 5.1.0 (https://naciscdn.org/naturalearth/50m/cultural/ne_50m_admin_0_boundary_lines_land.zip), fetched 2026-12-05"
+licence = "public domain"
+licence_text = "https://www.naturalearthdata.com/about/terms-of-use/ – \"All versions of Natural Earth raster + vector map data found on this website are in the public domain. [...] No permission is needed to use Natural Earth. Crediting the authors is unnecessary.\""
+attribution = "Made with Natural Earth (credited on the globe though not required)"
+changes = "packed by tools/globe-data/pack_natural_earth.py: the land polygons' rings and the land borders, points quantized to 1/1000 degree, zlib-deflated (206 kB); no other change"

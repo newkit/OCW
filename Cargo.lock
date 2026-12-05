@@ -7055,6 +7055,7 @@ dependencies = [
 name = "ocw-client"
 version = "0.2.9"
 dependencies = [
+ "miniz_oxide 0.8.9",
  "ocw-account-api",
  "ocw-audio",
  "ocw-auth",
@@ -7073,6 +7074,7 @@ dependencies = [
  "ocw-worldstore",
  "serde",
  "serde_json",
+ "spade",
  "toml",
  "web-time",
 ]
