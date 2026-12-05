@@ -2072,7 +2072,18 @@ pub struct Seam {
     /// road's side arm without one: its strip climbs or falls from the
     /// main road's surface at once).
     pub short_side: bool,
+    /// Area where a shoulder or kerb of one road lies more than 1 cm above
+    /// another road's carriageway (m²; measured at the junctions without a
+    /// surface, spec 4.8.10 W1), and the most it stands above it (m).
+    pub verge_m2: f64,
+    pub verge_dh: f64,
 }
+
+/// Verges above this area (m²) are findings (`junction_seams`' 0.1 m²).
+pub const VERGE_M2: f64 = 0.1;
+/// The band beside a strip's edge measured as its verge (m): the shoulder
+/// or kerb top at the edge's height.
+pub const VERGE_BAND_M: f64 = 0.5;
 
 /// Seams above this (m) are findings (spec §4.8.8: no step above 2 cm).
 pub const SEAM_M: f64 = 0.02;
@@ -2088,6 +2099,21 @@ const PATCH_OWNER: usize = usize::MAX;
 /// of the widest half width + 2.5 m. Also the vertices where two or more
 /// roads meet on the ground without one, with the reason (J3's work).
 pub fn seams(pkg: &WorldPackage, g: &RoadGraph) -> (Vec<Seam>, Vec<(usize, &'static str)>) {
+    let (found, without) = seams_all(pkg, g);
+    (
+        found,
+        without
+            .into_iter()
+            .map(|(s, why)| (s.vertex, why))
+            .collect(),
+    )
+}
+
+/// [`seams`], and the junctions without a surface measured the same way
+/// (spec 4.8.10 W1): their strips as drawn (square ends, no patch), the
+/// step, the overlap and the verge of one road on another's carriageway
+/// ([`Seam::verge_m2`]).
+pub fn seams_all(pkg: &WorldPackage, g: &RoadGraph) -> (Vec<Seam>, Vec<(Seam, &'static str)>) {
     let js = match pkg.junctions.as_ref() {
         Some(j) => JunctionSet::with_index(g, j.index_for(g)),
         None => JunctionSet::new(g),
@@ -2133,7 +2159,9 @@ pub fn seams(pkg: &WorldPackage, g: &RoadGraph) -> (Vec<Seam>, Vec<(usize, &'sta
         .collect();
     let per = crate::par::map(&verts, crate::par::threads(), |&v| {
         let Some(rule) = js.rule(g, v) else {
-            return Some(Err((v, js.fallback_reason(g, v).unwrap_or("no surface"))));
+            let why = js.fallback_reason(g, v).unwrap_or("no surface");
+            let m = measure_without(pkg, g, &js, &by_edge, &adj[v], v);
+            return Some(Err((m, why)));
         };
         // A cluster (J3) is measured once, round its centroid, with the
         // edges of all its vertices.
@@ -2761,6 +2789,161 @@ fn bary(t: &[[f64; 3]; 3], p: [f64; 2]) -> Option<[f64; 3]> {
     let w0 = 1.0 - w1 - w2;
     let e = -1e-4;
     (w0 >= e && w1 >= e && w2 >= e).then_some([w0, w1, w2])
+}
+
+/// A junction without a surface (two or more roads on the ground meeting
+/// with square-ended strips): the strips of `edges` as the renderer draws
+/// them there, measured over the disc of the widest half width + 2.5 m –
+/// the step and overlap of [`measure`], and the verge: the band of
+/// [`VERGE_BAND_M`] beside each strip's edge (at the edge's height) above
+/// another road's top carriageway by more than 1 cm, where the band's own
+/// road has no carriageway.
+fn measure_without(
+    pkg: &WorldPackage,
+    g: &RoadGraph,
+    js: &JunctionSet,
+    by_edge: &HashMap<u32, Vec<(ocw_world::TileKey, usize)>>,
+    edges: &[usize],
+    v: usize,
+) -> Seam {
+    let c = g.vertices[v];
+    let r = edges
+        .iter()
+        .map(|&e| g.edges[e].width_m / 2.0)
+        .fold(0.0, f64::max)
+        + MARGIN_M;
+    let mut tris: Vec<([[f64; 3]; 3], usize)> = Vec::new();
+    let mut bands: Vec<([[f64; 3]; 3], usize)> = Vec::new();
+    for &ei in edges {
+        for &(key, si) in by_edge.get(&(ei as u32)).into_iter().flatten() {
+            let s = &pkg.tiles[&key].roads[si];
+            if !s
+                .points
+                .iter()
+                .any(|q| (f64::from(q[0]) - c[0]).hypot(f64::from(q[2]) - c[1]) < r + 8.0)
+            {
+                continue;
+            }
+            let half = s.width_m / 2.0;
+            let rows: Vec<[[f32; 3]; 2]> = match js.shape_strip(g, ei, &s.points, half) {
+                Some(sh) => sh.rows,
+                None => (0..s.points.len())
+                    .map(|i| plain_row(&s.points, i, half))
+                    .collect(),
+            };
+            // `b` pushed VERGE_BAND_M further out from `a`, level.
+            let out = |a: [f64; 3], b: [f64; 3]| {
+                let d = [b[0] - a[0], b[2] - a[2]];
+                let l = d[0].hypot(d[1]).max(1e-9);
+                [
+                    b[0] + d[0] / l * VERGE_BAND_M,
+                    b[1],
+                    b[2] + d[1] / l * VERGE_BAND_M,
+                ]
+            };
+            for w in rows.windows(2) {
+                let [l0, r0] = w[0].map(|q| q.map(f64::from));
+                let [l1, r1] = w[1].map(|q| q.map(f64::from));
+                tris.push(([l0, r0, l1], ei));
+                tris.push(([r0, r1, l1], ei));
+                for (a0, e0, a1, e1) in [(r0, l0, r1, l1), (l0, r0, l1, r1)] {
+                    let (o0, o1) = (out(a0, e0), out(a1, e1));
+                    bands.push(([e0, o0, e1], ei));
+                    bands.push(([o0, o1, e1], ei));
+                }
+            }
+        }
+    }
+    let mut m = measure(c, r, &tris, v);
+    m.degree = edges.len();
+    let (area, dh) = verge(c, r, &tris, &bands);
+    m.verge_m2 = area;
+    m.verge_dh = dh;
+    m
+}
+
+/// Triangles by 1 m cell, those within the disc of radius `r` round `c`.
+fn cell_grid(
+    c: [f64; 2],
+    r: f64,
+    list: &[([[f64; 3]; 3], usize)],
+) -> HashMap<(i64, i64), Vec<u32>> {
+    let ck = |x: f64| x.floor() as i64;
+    let mut cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+    for (i, (t, _)) in list.iter().enumerate() {
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for q in t {
+            lo = [lo[0].min(q[0]), lo[1].min(q[2])];
+            hi = [hi[0].max(q[0]), hi[1].max(q[2])];
+        }
+        if hi[0] < c[0] - r || lo[0] > c[0] + r || hi[1] < c[1] - r || lo[1] > c[1] + r {
+            continue;
+        }
+        for x in ck(lo[0])..=ck(hi[0]) {
+            for z in ck(lo[1])..=ck(hi[1]) {
+                cells.entry((x, z)).or_default().push(i as u32);
+            }
+        }
+    }
+    cells
+}
+
+/// The verge area (m²) and its worst height (m) over the disc: samples
+/// where a band of road A lies more than 1 cm above the top carriageway of
+/// another road B, and A has no carriageway there.
+fn verge(
+    c: [f64; 2],
+    r: f64,
+    tris: &[([[f64; 3]; 3], usize)],
+    bands: &[([[f64; 3]; 3], usize)],
+) -> (f64, f64) {
+    let ck = |x: f64| x.floor() as i64;
+    let (tc, bc) = (cell_grid(c, r, tris), cell_grid(c, r, bands));
+    let steps = (2.0 * r / SAMPLE_M).ceil() as usize;
+    let (mut area, mut worst) = (0.0, 0.0f64);
+    for iz in 0..=steps {
+        for ix in 0..=steps {
+            let p = [
+                c[0] - r + ix as f64 * SAMPLE_M,
+                c[1] - r + iz as f64 * SAMPLE_M,
+            ];
+            if (p[0] - c[0]).hypot(p[1] - c[1]) > r {
+                continue;
+            }
+            let key = (ck(p[0]), ck(p[1]));
+            let mut surf: Vec<(usize, f64)> = Vec::new();
+            for &ti in tc.get(&key).into_iter().flatten() {
+                let (t, o) = &tris[ti as usize];
+                if let Some(h) = tri_h(t, p) {
+                    match surf.iter_mut().find(|s| s.0 == *o) {
+                        Some(s) => s.1 = s.1.max(h),
+                        None => surf.push((*o, h)),
+                    }
+                }
+            }
+            let Some(&(_, top)) = surf.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
+                continue;
+            };
+            let mut above = 0.0f64;
+            for &bi in bc.get(&key).into_iter().flatten() {
+                let (t, o) = &bands[bi as usize];
+                // Only a band over another road's carriageway.
+                if surf.iter().any(|s| s.0 == *o) {
+                    continue;
+                }
+                if let Some(h) = tri_h(t, p)
+                    && h - top > 0.01
+                {
+                    above = above.max(h - top);
+                }
+            }
+            if above > 0.0 {
+                area += SAMPLE_M * SAMPLE_M;
+                worst = worst.max(above);
+            }
+        }
+    }
+    (area, worst)
 }
 
 fn tri_h(t: &[[f64; 3]; 3], p: [f64; 2]) -> Option<f64> {

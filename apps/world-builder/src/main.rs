@@ -23,6 +23,7 @@
 mod dist;
 mod patch_cmd;
 mod plants_cmd;
+mod quality_cmd;
 mod recipe_cmd;
 mod traffic_counts_cmd;
 
@@ -43,6 +44,12 @@ use ocw_worldgen::svg::{Colouring, graph_svg_with};
 struct Cli {
     #[command(subcommand)]
     command: Cmd,
+    /// The invariants after every build stage and post-step (spec 4.8.10
+    /// W1, Q4 (a)): `fail` – a safety class whose stage is built fails at
+    /// its first finding, the pending ones are reported; `strict` – every
+    /// safety class fails; `report` – measure only.
+    #[arg(long, global = true, default_value = "fail")]
+    invariants: ocw_worldgen::findings::Mode,
 }
 
 #[derive(Subcommand)]
@@ -632,6 +639,45 @@ enum Cmd {
         /// and lake checks.
         #[arg(long)]
         pbf: Vec<PathBuf>,
+    },
+    /// The findings and the quality level of a package (spec 4.8.10 W1,
+    /// Q4 (a)): writes `findings.jsonl` (every finding: class, place, size,
+    /// road / junction with its OSM ways, the causing stage) and
+    /// `quality.json` (the share of the road length free of quality
+    /// findings per world and class, the safety counts, the acceptance at
+    /// the world's `quality_min`, the golden set) into `--out`. Read-only.
+    /// Exits 1 on a failing safety class or golden case (not with
+    /// `--invariants report`).
+    Quality {
+        #[arg(long)]
+        world: PathBuf,
+        /// The folder for findings.jsonl and quality.json.
+        #[arg(long)]
+        out: PathBuf,
+        /// The OSM extract(s): adds the river and lake checks.
+        #[arg(long)]
+        pbf: Vec<PathBuf>,
+        /// The world's quality minimum (%; at least 80; default: the
+        /// recipe's `quality_min`, else 80).
+        #[arg(long)]
+        quality_min: Option<f64>,
+        /// The last published version's quality.json (the ratchet: no class
+        /// below it).
+        #[arg(long)]
+        published: Option<PathBuf>,
+        /// The golden set (worlds/golden.toml): its cases of this world.
+        #[arg(long)]
+        golden: Option<PathBuf>,
+        /// The world's name in the golden set (default: the file stem).
+        #[arg(long)]
+        name: Option<String>,
+        /// Also check every plant against the roads (I1; as plants-check).
+        #[arg(long)]
+        plants: bool,
+        /// Also measure what storing every placed object in its tile
+        /// would add (4.8.10 Q6 (b)).
+        #[arg(long)]
+        objects: bool,
     },
     /// Build a route along the road graph (preferring main roads) and write
     /// it with its elevation and the surrounding terrain (ocw-route file).
@@ -1385,6 +1431,14 @@ fn prepared_graph(
         }
     }
     stage("profiles", || add_profiles(&mut graph, dem, proj));
+    // The invariants after each road-height stage (spec 4.8.10 W1): I5
+    // with the stage that wrote a profile last; the build's own graph only.
+    let check = |stage: &'static str, g: &ocw_world::graph::RoadGraph| {
+        if log {
+            quality_cmd::graph_stage(stage, g);
+        }
+    };
+    check("profiles", &graph);
     let mut spans = Vec::new();
     if let Some(water) = clean {
         let (tied, mouths, curves) = stage("tie ends, junction mouths, vertical curves", || {
@@ -1398,6 +1452,7 @@ fn prepared_graph(
                 clean::limit_vertical_curvature(&mut graph),
             )
         });
+        check("tie ends, junction mouths, vertical curves", &graph);
         let ground = |p: [f64; 2]| {
             let (lat, lon) = proj.unproject(p);
             dem.elevation(lat, lon)
@@ -1408,6 +1463,7 @@ fn prepared_graph(
         let planned = stage("bridge decks", || {
             ocw_worldgen::bridges::plan_span_profiles(&mut graph, &spans)
         });
+        check("bridge decks", &graph);
         if log {
             use ocw_world::bridges::BridgeSource;
             let count = |src| spans.iter().filter(|s| s.source == src).count();
@@ -1433,6 +1489,7 @@ fn prepared_graph(
                 ocw_worldgen::junctions::reconcile_profiles(&mut graph, &keep),
             )
         });
+        check("junction surfaces", &graph);
         if log {
             print_reconcile(kinks, &rs);
         }
@@ -1441,6 +1498,7 @@ fn prepared_graph(
     // and the terrain is conformed to them afterwards (spec §4.3).
     if let Some(p) = patching {
         stage("patch: road heights", || p.on_profiles(&mut graph, proj));
+        check("patch: road heights", &graph);
     }
     (graph, stats, spans)
 }
@@ -1503,6 +1561,7 @@ fn profiled_graph(
         let taken = stage("transfer profiles", || {
             ocw_worldgen::profile::transfer_profiles(&mut graph, &g, 0.5)
         });
+        quality_cmd::graph_stage("transfer profiles", &graph);
         println!(
             "context: {} road edges up to {CONTEXT_DEG}° around the box; {taken} of {} profiles taken from them",
             g.edges.len(),
@@ -1793,6 +1852,7 @@ fn package(args: PackageArgs) {
         strict_patch,
     } = args;
     let t = Instant::now();
+    quality_cmd::begin_build();
     let (region, context) = cut_region(&src.poly, bbox, origin);
     let proj = region.projection();
     let near = context.clone().unwrap_or_else(|| region.clone());
@@ -2045,6 +2105,14 @@ fn package(args: PackageArgs) {
         let ts = Instant::now();
         // Under the strips and the junction surfaces (spec §4.8.8 J2).
         let ss = stage("settle terrain under roads", || settle_junctions(&mut pkg));
+        quality_cmd::package_stage(
+            "settle terrain under roads",
+            &pkg,
+            ocw_worldgen::lint::Parts {
+                borders: true,
+                ..ocw_worldgen::lint::Parts::NONE
+            },
+        );
         area_report.push(format!(
             "clean: terrain settled under roads: {} samples poked through, {} vertices lowered (up to {:.2} m); {:.1} s",
             ss.violations,
@@ -2168,17 +2236,23 @@ fn package(args: PackageArgs) {
         std::process::exit(1);
     }
     // Water drawn where OSM has land fails the build (spec 4.8.1
-    // `water.on_land`); the package is still written, for the inspection.
+    // `water.on_land`, 4.8.10 I10); the package is still written, for the
+    // inspection.
     let water_on_land = match inputs.as_ref() {
         Some(i) if !no_areas && clean => {
             water_on_land_failed(&pkg, &i.areas, i.sea.area.as_ref(), &i.lines)
         }
         _ => false,
     };
-    let bytes = stage("serialise", || pkg.to_bytes());
     if let Some(dir) = out.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    // Every invariant on the finished package, the findings and the
+    // quality level beside it (spec 4.8.10 W1).
+    stage("invariants, findings", || {
+        quality_cmd::finish_build(&pkg, &out)
+    });
+    let bytes = stage("serialise", || pkg.to_bytes());
     stage("write", || {
         std::fs::write(&out, &bytes).expect("write package")
     });
@@ -2746,6 +2820,8 @@ fn vegetation(
         );
     }
     let path = out.unwrap_or_else(|| world.to_path_buf());
+    // The post-step's invariants (spec 4.8.10 W1).
+    quality_cmd::after_post_step("vegetation", &pkg);
     let bytes = stage("serialise", || pkg.to_bytes());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -3180,6 +3256,8 @@ fn junctions(
         pkg.junctions = Some(std::sync::Arc::new(data));
     }
     let path = out.unwrap_or_else(|| world.to_path_buf());
+    // The post-step's invariants (spec 4.8.10 W1).
+    quality_cmd::after_post_step("junctions", &pkg);
     let bytes = stage("serialise", || pkg.to_bytes());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -3253,6 +3331,8 @@ fn smooth_terrain(
     });
     println!("{}", smooth_report(&st, &ss));
     let path = out.unwrap_or_else(|| world.to_path_buf());
+    // The post-step's invariants (spec 4.8.10 W1).
+    quality_cmd::after_post_step("smooth-terrain", &pkg);
     let bytes = stage("serialise", || pkg.to_bytes());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -3330,6 +3410,8 @@ fn tunnels(
         let after = tn::measure(&pkg, &tags);
         let report = tn::format_report(&pkg, &after, &[]);
         println!("after shaping: {}", report.lines().next().unwrap_or(""));
+        // The post-step's invariants (spec 4.8.10 W1).
+        quality_cmd::after_post_step("tunnels", &pkg);
         let bytes = stage("serialise", || pkg.to_bytes());
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -3583,6 +3665,8 @@ fn shores(
         );
     }
     let path = out.unwrap_or_else(|| world.to_path_buf());
+    // The post-step's invariants (spec 4.8.10 W1).
+    quality_cmd::after_post_step("shores", &pkg);
     let bytes = stage("serialise", || pkg.to_bytes());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -3780,6 +3864,8 @@ fn obstacles(
     }
     print_obstacle_examples(&pkg);
     let path = out.unwrap_or_else(|| world.to_path_buf());
+    // The post-step's invariants (spec 4.8.10 W1).
+    quality_cmd::after_post_step("obstacles", &pkg);
     let bytes = stage("serialise", || pkg.to_bytes());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -4075,10 +4161,14 @@ fn dem_diff(src: &SourceArgs, bbox: &Region, step: f64) {
 }
 
 /// `world-builder lint`: the world lint report of a package (spec §4.8.1).
-fn lint(world: &std::path::Path, pbf: &[PathBuf]) {
-    let t = Instant::now();
-    let pkg = read_package(world);
-    let water = (!pbf.is_empty()).then(|| {
+/// The water bodies of the extracts a package was built from (the lint's
+/// river and lake checks) and the water drawn where they have land
+/// (`water.on_land`, I10); `None` without extracts.
+fn read_water(
+    pkg: &ocw_world::WorldPackage,
+    pbf: &[PathBuf],
+) -> Option<(ocw_worldgen::water::WaterBodies, ocw_worldgen::lint::Tally)> {
+    (!pbf.is_empty()).then(|| {
         let mut data = ocw_worldgen::areas::AreaData::read_pbfs(pbf).unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1);
@@ -4091,10 +4181,16 @@ fn lint(world: &std::path::Path, pbf: &[PathBuf]) {
         let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
         // Water drawn where OSM has land (spec 4.8.1 `water.on_land`).
         let (areas, lines) = ocw_worldgen::landuse::extract(&data, &proj);
-        let sea = ocw_worldgen::landuse::sea(&data, &proj, sea_frame(&pkg));
-        let on_land = ocw_worldgen::lint::water_on_land(&pkg, &areas, sea.area.as_ref(), &lines);
+        let sea = ocw_worldgen::landuse::sea(&data, &proj, sea_frame(pkg));
+        let on_land = ocw_worldgen::lint::water_on_land(pkg, &areas, sea.area.as_ref(), &lines);
         (ocw_worldgen::water::extract_water(&data, &proj), on_land)
-    });
+    })
+}
+
+fn lint(world: &std::path::Path, pbf: &[PathBuf]) {
+    let t = Instant::now();
+    let pkg = read_package(world);
+    let water = read_water(&pkg, pbf);
     let mut report = ocw_worldgen::lint::lint(&pkg, water.as_ref().map(|w| &w.0));
     if let Some((_, t)) = water
         && t.count > 0
@@ -4115,9 +4211,32 @@ fn lint(world: &std::path::Path, pbf: &[PathBuf]) {
 fn main() {
     // The build scripts' log of command lines (the build recipe, 16H Q17).
     recipe_cmd::log_invocation();
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    quality_cmd::set_mode(cli.invariants);
+    match cli.command {
         Cmd::Areas { pbf, at, radius } => areas_at(&pbf, at, radius),
         Cmd::Lint { world, pbf } => lint(&world, &pbf),
+        Cmd::Quality {
+            world,
+            out,
+            pbf,
+            quality_min,
+            published,
+            golden,
+            name,
+            plants,
+            objects,
+        } => quality_cmd::run(quality_cmd::QualityArgs {
+            world,
+            out,
+            pbf,
+            quality_min,
+            published,
+            golden,
+            name,
+            plants,
+            objects,
+        }),
         Cmd::DemImport {
             crs,
             cell,

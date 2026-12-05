@@ -47,6 +47,7 @@ import coordinator
 import deploy_servers
 import fix_tests
 import smoothness
+import world_quality
 import janitor
 import spec_questions
 
@@ -56,7 +57,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -1490,6 +1491,10 @@ class Dashboard:
         # The frame-rate results and the gate of 11.4.2 Q3 (S10).
         if getattr(self, "smoothness", None) is not None:
             status["smoothness"] = self.smoothness.status()
+        # The worlds' findings and quality levels (spec 4.8.10 W1).
+        wqs = world_quality_status(self)
+        if wqs is not None:
+            status["world_quality"] = wqs
         add_coordinator(status, getattr(self, "coordinator", None), getattr(self, "prompt_mask", None))
         add_agents(status, bm)
         # The page shows the enable/disable and slot controls only then.
@@ -1797,6 +1802,7 @@ def format_text(status: dict) -> str:
     lines += deploy_servers.text_lines(status.get("deploy_servers") or [])
     lines += fix_tests.text(status.get("fix_tests"))
     lines += smoothness.text(status.get("smoothness"))
+    lines += world_quality.text(status.get("world_quality"))
     lines += janitor_text(status.get("janitor") or {})
     if "art" in status:
         lines += art_text(status["art"])
@@ -1855,6 +1861,13 @@ def janitor_text(j: dict) -> list:
 
 ART_LATE_S = 2.5 * 3600  # the timer runs hourly: no run for 2.5 h is late
 ART_STALE_S = 2 * 3600  # "running" longer than the unit's timeout: it died
+
+
+def world_quality_status(dash) -> dict | None:
+    """The worlds' quality levels (world_quality.py), None without
+    measurements."""
+    wq = getattr(dash, "world_quality", None)
+    return wq.status() if wq is not None else None
 
 
 def art_status(build_log: Path | None, now: float | None = None) -> dict | None:
@@ -2064,6 +2077,18 @@ def make_handler(dash: Dashboard):
                 except ValueError:
                     return self._json(400, {"error": "since: a Unix time in seconds"})
                 self._json(200, {"answers": store.since(since), "now": time.time()})
+            elif path == "/api/world-quality":
+                # A world's findings (spec 4.8.10 W1): ?world=NAME[&class=C][&limit=N].
+                wq = getattr(dash, "world_quality", None)
+                q = parse_qs(urlsplit(self.path).query)
+                try:
+                    limit = max(1, min(5000, int((q.get("limit") or [world_quality.DEFAULT_LIMIT])[0])))
+                except ValueError:
+                    return self._json(400, {"error": "limit: a number"})
+                got = wq.findings((q.get("world") or [""])[0], (q.get("class") or [None])[0], limit) if wq else None
+                if got is None:
+                    return self._json(404, {"error": "no findings of that world"})
+                self._json(200, got)
             else:
                 self._send(404, b"not found\n", "text/plain")
 
@@ -3285,6 +3310,8 @@ def main(argv=None) -> int:
     dash.fix_tests = fix_tests.FixTests(main_repo)
     # The frame-rate runs in the main checkout's test-output/perf (11.4.2 S10).
     dash.smoothness = smoothness.Smoothness(main_repo)
+    # The worlds' findings and quality levels (spec 4.8.10 W1).
+    dash.world_quality = world_quality.WorldQuality(main_repo)
     if a.janitor_plan:
         print(janitor_plan_text(dash.janitor, builders))
         return 0
@@ -3307,6 +3334,7 @@ def main(argv=None) -> int:
         status["fix_tests"] = dash.fix_tests.status()
         dash.smoothness.refresh()
         status["smoothness"] = dash.smoothness.status()
+        status["world_quality"] = world_quality_status(dash)
         if dash.coordinator is not None:
             dash.coordinator.tick(block=True)
             dash.coordinator.tasks.refresh()

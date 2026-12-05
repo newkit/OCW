@@ -63,16 +63,56 @@ impl Tally {
     }
 }
 
+/// Where a finding lies in the road graph (spec 4.8.10 W1: the quality
+/// level counts the road length a finding touches).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Place {
+    /// Somewhere off the graph (a building, a water cell, a tile).
+    #[default]
+    Point,
+    /// A stretch of edge `edge` from `from_m` to `to_m` along it.
+    Edge { edge: u32, from_m: f64, to_m: f64 },
+    /// A junction: its arms count.
+    Vertex(u32),
+}
+
+/// One finding with its place ([`LintReport::found`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub key: String,
+    pub amount: f64,
+    pub case: Case,
+    pub place: Place,
+}
+
 /// The lint report: tallies by check name (`road.float.untagged.1-2m`, …).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LintReport {
     pub road_m: f64,
     pub bridge_m: f64,
     pub tallies: BTreeMap<String, Tally>,
+    /// Keep every finding in [`Self::found`] (not only the worst of each
+    /// check): [`lint_all`].
+    pub keep_all: bool,
+    pub found: Vec<Found>,
 }
 
 impl LintReport {
     fn add(&mut self, key: &str, amount: f64, case: Case) {
+        self.add_at(key, amount, case, Place::Point);
+    }
+
+    /// Adds a finding at its place (each one kept in `found` with
+    /// `keep_all`).
+    pub fn add_at(&mut self, key: &str, amount: f64, case: Case, place: Place) {
+        if self.keep_all {
+            self.found.push(Found {
+                key: key.to_string(),
+                amount,
+                case: case.clone(),
+                place,
+            });
+        }
         self.tallies
             .entry(key.to_string())
             .or_default()
@@ -291,20 +331,123 @@ impl<'a> Decks<'a> {
 
 /// Runs every check on `pkg`; `water` adds the river and lake checks.
 pub fn lint(pkg: &WorldPackage, water: Option<&WaterBodies>) -> LintReport {
-    let mut r = LintReport::default();
+    run(pkg, water, LintReport::default())
+}
+
+/// [`lint`], keeping every finding with its place ([`LintReport::found`]):
+/// the input of the findings report and the quality level (spec 4.8.10
+/// W1, `crate::findings`).
+pub fn lint_all(pkg: &WorldPackage, water: Option<&WaterBodies>) -> LintReport {
+    run(
+        pkg,
+        water,
+        LintReport {
+            keep_all: true,
+            ..Default::default()
+        },
+    )
+}
+
+fn run(pkg: &WorldPackage, water: Option<&WaterBodies>, r: LintReport) -> LintReport {
+    run_parts(pkg, water, r, Parts::ALL)
+}
+
+/// Which checks a lint runs ([`lint_parts`]): the checks after a build
+/// stage run the parts that stage guarantees (spec 4.8.10 W1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parts {
+    /// Grades, kinks, steps, floating and buried roads, crossings, vertex
+    /// heights (I5, I7 – I9).
+    pub roads: bool,
+    /// Junction surfaces, seams, sides, the junctions without a surface
+    /// (I4, I6, I13).
+    pub junctions: bool,
+    /// Water levels (I10, I11).
+    pub water: bool,
+    pub buildings: bool,
+    pub landuse: bool,
+    /// Barriers, lamps and the occupancy map's objects on roads (I2, I3).
+    pub objects: bool,
+    /// Tunnels (I12).
+    pub tunnels: bool,
+    /// Tile borders (I16).
+    pub borders: bool,
+}
+
+impl Parts {
+    pub const ALL: Self = Self {
+        roads: true,
+        junctions: true,
+        water: true,
+        buildings: true,
+        landuse: true,
+        objects: true,
+        tunnels: true,
+        borders: true,
+    };
+    pub const NONE: Self = Self {
+        roads: false,
+        junctions: false,
+        water: false,
+        buildings: false,
+        landuse: false,
+        objects: false,
+        tunnels: false,
+        borders: false,
+    };
+}
+
+/// The checks of `parts`, every finding kept (the build's checks after a
+/// stage).
+pub fn lint_parts(pkg: &WorldPackage, water: Option<&WaterBodies>, parts: Parts) -> LintReport {
+    run_parts(
+        pkg,
+        water,
+        LintReport {
+            keep_all: true,
+            ..Default::default()
+        },
+        parts,
+    )
+}
+
+fn run_parts(
+    pkg: &WorldPackage,
+    water: Option<&WaterBodies>,
+    mut r: LintReport,
+    parts: Parts,
+) -> LintReport {
     if let Some(g) = &pkg.graph {
-        lint_roads(pkg, g, &mut r);
-        lint_junctions(pkg, g, &mut r);
+        if parts.roads {
+            lint_roads(pkg, g, &mut r);
+        }
+        if parts.junctions {
+            lint_junctions(pkg, g, &mut r);
+        }
     }
-    lint_water_grid(pkg, &mut r);
-    if let Some(w) = water {
-        lint_rivers_and_lakes(pkg, w, &mut r);
+    if parts.water {
+        lint_water_grid(pkg, &mut r);
+        if let Some(w) = water {
+            lint_rivers_and_lakes(pkg, w, &mut r);
+        }
     }
-    lint_buildings(pkg, &mut r);
-    lint_landuse(pkg, &mut r);
-    lint_obstacles(pkg, &mut r);
-    lint_lamps(pkg, &mut r);
-    lint_tunnels(pkg, &mut r);
+    if parts.buildings {
+        lint_buildings(pkg, &mut r);
+    }
+    if parts.landuse {
+        lint_landuse(pkg, &mut r);
+    }
+    if parts.objects {
+        lint_obstacles(pkg, &mut r);
+        lint_lamps(pkg, &mut r);
+        lint_occupancy(pkg, &mut r);
+    }
+    if parts.tunnels {
+        lint_tunnels(pkg, &mut r);
+    }
+    if parts.borders {
+        lint_tile_borders(pkg, &mut r);
+    }
     r
 }
 
@@ -459,8 +602,8 @@ fn lint_lamps(pkg: &WorldPackage, r: &mut LintReport) {
 /// `junction.no_surface.REASON` – where two or more roads meet on the
 /// ground without one (the overlapping strips of before: J3's work).
 fn lint_junctions(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut LintReport) {
-    use crate::junctions::{SEAM_M, ZFIGHT_M2, seams};
-    let (found, without) = seams(pkg, g);
+    use crate::junctions::{SEAM_M, VERGE_M2, ZFIGHT_M2, seams_all};
+    let (found, without) = seams_all(pkg, g);
     let note = |s: &crate::junctions::Seam| {
         let owners: Vec<String> = s
             .seam_owners
@@ -482,8 +625,9 @@ fn lint_junctions(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut L
     };
     for s in &found {
         let at = g.vertices[s.vertex];
+        let here = Place::Vertex(s.vertex as u32);
         if s.seam_m > SEAM_M {
-            r.add("junction.seam", 1.0, case(at, s.seam_m, 0, note(s)));
+            r.add_at("junction.seam", 1.0, case(at, s.seam_m, 0, note(s)), here);
             // By cause: a side road too short for its blend, a mitre, the
             // rest.
             let cause = if s.short_side {
@@ -500,10 +644,11 @@ fn lint_junctions(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut L
             );
         }
         if s.zfight_m2 > ZFIGHT_M2 {
-            r.add(
+            r.add_at(
                 "junction.overlap",
                 s.zfight_m2,
                 case(at, s.zfight_m2, 0, note(s)),
+                here,
             );
         }
     }
@@ -522,7 +667,7 @@ fn lint_junctions(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut L
             "corner" => "degrees",
             _ => "m",
         };
-        r.add(
+        r.add_at(
             &format!("side.{}", f.kind),
             1.0,
             case(
@@ -531,6 +676,7 @@ fn lint_junctions(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut L
                 0,
                 format!("vertex {}, {:.2} {unit}", f.vertex, f.value),
             ),
+            Place::Vertex(f.vertex as u32),
         );
     }
     // A side road's surface above the main road's at the mouth (Q7),
@@ -548,10 +694,11 @@ fn lint_junctions(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut L
             },
             m.above_m
         );
-        r.add(
+        r.add_at(
             "junction.mouth.above_main",
             1.0,
             case(m.at, m.above_m, 0, note.clone()),
+            Place::Vertex(m.vertex as u32),
         );
         r.add(
             &format!("junction.mouth.above_main.{}", m.cause),
@@ -559,7 +706,50 @@ fn lint_junctions(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut L
             case(m.at, m.above_m, 0, note),
         );
     }
-    for (v, why) in without {
+    // The junctions without a surface (spec 4.8.10 W1): measured as drawn –
+    // their square-ended strips' step, overlap and verge – so the lint is
+    // no longer blind to them; also listed by reason (I4).
+    for k in ["step", "overlap", "verge"] {
+        r.tallies
+            .entry(format!("junction.unsurfaced.{k}"))
+            .or_default();
+    }
+    for (s, why) in &without {
+        let v = s.vertex;
+        let at = g.vertices[v];
+        let here = Place::Vertex(v as u32);
+        let n = format!("vertex {v}, {} roads, {why}", s.degree);
+        if s.seam_m > SEAM_M {
+            let worst = format!(
+                "{n}; worst at {:.1},{:.1} between edges {} and {}",
+                s.seam_at[0], s.seam_at[1], s.seam_owners[0], s.seam_owners[1]
+            );
+            r.add_at(
+                "junction.unsurfaced.step",
+                1.0,
+                case(at, s.seam_m, 0, worst),
+                here,
+            );
+        }
+        if s.zfight_m2 > ZFIGHT_M2 {
+            r.add_at(
+                "junction.unsurfaced.overlap",
+                s.zfight_m2,
+                case(at, s.zfight_m2, 0, n.clone()),
+                here,
+            );
+        }
+        if s.verge_m2 > VERGE_M2 {
+            r.add_at(
+                "junction.unsurfaced.verge",
+                s.verge_m2,
+                case(at, s.verge_dh, 0, format!("{n}, {:.1} m²", s.verge_m2)),
+                here,
+            );
+        }
+    }
+    for (s, why) in without {
+        let v = s.vertex;
         let key: String = why
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
@@ -568,10 +758,11 @@ fn lint_junctions(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut L
             .filter(|w| !w.is_empty())
             .collect::<Vec<_>>()
             .join("_");
-        r.add(
+        r.add_at(
             &format!("junction.no_surface.{key}"),
             1.0,
             case(g.vertices[v], 0.0, 0, format!("vertex {v}")),
+            Place::Vertex(v as u32),
         );
     }
 }
@@ -625,6 +816,226 @@ fn lint_obstacles(pkg: &WorldPackage, r: &mut LintReport) {
     }
 }
 
+/// The kinds of stored point objects that must stand off the road surfaces
+/// (I2): posts, pylons and signs. The barriers that stand on a way by
+/// design (bollards, gates, lift gates, blocks, cycle barriers) are
+/// excepted (I2's rule), mapped trees are plants (I1) and mapped street
+/// lamps are checked where the lamp rule places them.
+fn off_road_kind(k: ocw_world::obstacles::ObstacleKind) -> Option<&'static str> {
+    use ocw_world::obstacles::ObstacleKind::*;
+    match k {
+        Post => Some("post"),
+        Pylon => Some("pylon"),
+        NoBikeSign => Some("sign"),
+        _ => None,
+    }
+}
+
+/// A finding of the occupancy map: what (`occupancy.on_road.KIND`,
+/// `occupancy.building_on_road`), where, on what and how far in (m).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnRoad {
+    pub key: String,
+    pub at: [f64; 2],
+    pub on: String,
+    pub depth_m: f64,
+}
+
+/// Objects and buildings on the road surfaces, asked of the occupancy map
+/// ([`ocw_world::occupancy`], spec 4.8.10 W1; I2 and I3): the street lamps
+/// as both apps place them, the stored posts, pylons and signs, and the
+/// buildings (outline corners and edge middles 1 m inside the walls, at
+/// least 1 m on the surface). `plants-check --others` prints the same.
+/// Also the totals tested: (lamps, points, buildings).
+pub fn objects_on_roads(pkg: &WorldPackage) -> (Vec<OnRoad>, [usize; 3]) {
+    use ocw_world::occupancy::OccupancyMap;
+    let mut out = Vec::new();
+    let mut totals = [0usize; 3];
+    let map = OccupancyMap::new(pkg);
+    let mut keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
+    if let Some(b) = &pkg.buildings {
+        keys.extend(b.keys().copied());
+    }
+    if let Some(o) = &pkg.obstacles {
+        keys.extend(o.tiles.keys().copied());
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    let lamps = ocw_world::lamps::package_lamps(pkg);
+    for key in keys {
+        let occ = map.tile(key);
+        for l in lamps.get(&key).into_iter().flatten() {
+            totals[0] += 1;
+            let f = l.foot.map(f64::from);
+            if let Some(h) = occ.on_road(f, 0.0) {
+                out.push(OnRoad {
+                    key: "occupancy.on_road.lamp".into(),
+                    at: [f[0], f[2]],
+                    on: h.kind.label(),
+                    depth_m: h.depth_m,
+                });
+            }
+        }
+        if let Some(t) = pkg.obstacles.as_ref().and_then(|o| o.tiles.get(&key)) {
+            for p in &t.points {
+                let Some(what) = off_road_kind(p.kind) else {
+                    continue;
+                };
+                totals[1] += 1;
+                let at = [f64::from(p.pos[0]), f64::from(p.pos[1])];
+                let Some(y) = pkg.height(at[0], at[1]) else {
+                    continue;
+                };
+                if let Some(h) = occ.on_road([at[0], y, at[1]], 0.0) {
+                    out.push(OnRoad {
+                        key: format!("occupancy.on_road.{what}"),
+                        at,
+                        on: h.kind.label(),
+                        depth_m: h.depth_m,
+                    });
+                }
+            }
+        }
+        for b in pkg
+            .buildings
+            .as_ref()
+            .and_then(|b| b.get(&key))
+            .into_iter()
+            .flatten()
+        {
+            totals[2] += 1;
+            if let Some(f) = building_on_road(pkg, &occ, b) {
+                out.push(f);
+            }
+        }
+    }
+    (out, totals)
+}
+
+/// A building standing on a road surface: an outline corner or edge middle,
+/// 1 m inside the walls, at least 1 m on it.
+fn building_on_road(
+    pkg: &WorldPackage,
+    occ: &ocw_world::occupancy::Occupancy,
+    b: &ocw_world::buildings::Building,
+) -> Option<OnRoad> {
+    let n = b.outline.len();
+    if n < 3 {
+        return None;
+    }
+    let c = b
+        .outline
+        .iter()
+        .fold([0.0, 0.0], |s, p| {
+            [s[0] + f64::from(p[0]), s[1] + f64::from(p[1])]
+        })
+        .map(|v| v / n as f64);
+    for i in 0..n {
+        let a = b.outline[i].map(f64::from);
+        let e = b.outline[(i + 1) % n].map(f64::from);
+        for q in [a, [(a[0] + e[0]) / 2.0, (a[1] + e[1]) / 2.0]] {
+            let d = (c[0] - q[0]).hypot(c[1] - q[1]);
+            let t = if d > 1.0 { 1.0 / d } else { 0.0 };
+            let p = [q[0] + (c[0] - q[0]) * t, q[1] + (c[1] - q[1]) * t];
+            let Some(y) = pkg.height(p[0], p[1]) else {
+                continue;
+            };
+            if let Some(h) = occ
+                .on_road([p[0], y, p[1]], 0.0)
+                .filter(|h| h.depth_m > 1.0)
+            {
+                return Some(OnRoad {
+                    key: "occupancy.building_on_road".into(),
+                    at: p,
+                    on: h.kind.label(),
+                    depth_m: h.depth_m,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn lint_occupancy(pkg: &WorldPackage, r: &mut LintReport) {
+    r.tallies
+        .entry("occupancy.on_road.lamp".to_string())
+        .or_default();
+    let (found, _) = objects_on_roads(pkg);
+    for f in found {
+        r.add(
+            &f.key,
+            1.0,
+            case(
+                f.at,
+                f.depth_m,
+                0,
+                format!("on a {}, {:.2} m in", f.on, f.depth_m),
+            ),
+        );
+    }
+}
+
+/// Tile borders (I16): the terrain vertices two tiles share (each tile
+/// holds both its borders) must have one height – `seam.terrain` where they
+/// differ by more than 1 mm.
+fn lint_tile_borders(pkg: &WorldPackage, r: &mut LintReport) {
+    r.tallies.entry("seam.terrain".to_string()).or_default();
+    let n = pkg.samples as usize;
+    if n < 2 {
+        return;
+    }
+    let size = f64::from(pkg.tile_size_m);
+    let sp = pkg.spacing_m();
+    for (key, t) in &pkg.tiles {
+        let o = key.origin(size);
+        // East and south neighbours: this tile's last column / row is
+        // their first.
+        for (dx, dz) in [(1, 0), (0, 1)] {
+            let nb = TileKey {
+                x: key.x + dx,
+                z: key.z + dz,
+            };
+            let Some(u) = pkg.tiles.get(&nb) else {
+                continue;
+            };
+            let (mut worst, mut at) = (0.0f64, o);
+            let mut count = 0usize;
+            for j in 0..n {
+                let (mine, theirs, p) = if dx == 1 {
+                    (j * n + n - 1, j * n, [o[0] + size, o[1] + j as f64 * sp])
+                } else {
+                    ((n - 1) * n + j, j, [o[0] + j as f64 * sp, o[1] + size])
+                };
+                let (Some(&a), Some(&b)) = (t.heights.get(mine), u.heights.get(theirs)) else {
+                    continue;
+                };
+                let d = f64::from((a - b).abs());
+                if d > 1e-3 {
+                    count += 1;
+                    if d > worst {
+                        (worst, at) = (d, p);
+                    }
+                }
+            }
+            if count > 0 {
+                r.add(
+                    "seam.terrain",
+                    count as f64,
+                    case(
+                        at,
+                        worst,
+                        0,
+                        format!(
+                            "{count} border vertices differ between tiles {},{} and {},{}",
+                            key.x, key.z, nb.x, nb.z
+                        ),
+                    ),
+                );
+            }
+        }
+    }
+}
+
 fn case(at: [f64; 2], value: f64, osm: i64, note: String) -> Case {
     Case {
         value,
@@ -663,7 +1074,10 @@ fn steep_causes(
 /// mitre's corner; `None`: no surface there) and the points where a side
 /// road leaves a main road's edge at its own grade (Q6 (d): a crease),
 /// metres from the edge's `from` vertex – for the kinks by cause.
-fn junction_reaches(pkg: &WorldPackage, g: &RoadGraph) -> Vec<([Option<f64>; 2], Vec<f64>)> {
+pub(crate) fn junction_reaches(
+    pkg: &WorldPackage,
+    g: &RoadGraph,
+) -> Vec<([Option<f64>; 2], Vec<f64>)> {
     use ocw_world::junction::{EndRule, JunctionSet};
     let js = match pkg.junctions.as_ref() {
         Some(j) => JunctionSet::with_index(g, j.index_for(g)),
@@ -776,6 +1190,11 @@ fn lint_roads(pkg: &WorldPackage, g: &RoadGraph, r: &mut LintReport) {
         }
         // Vertical: grade, steps and kinks of the profile.
         let p = &e.profile;
+        let stretch = |a: f64, b: f64| Place::Edge {
+            edge: ei as u32,
+            from_m: a.max(0.0),
+            to_m: b.min(len),
+        };
         if p.len() >= 2 {
             let (max_grade, _) = limits(e.class);
             let d: Vec<f64> = (0..p.len())
@@ -803,10 +1222,15 @@ fn lint_roads(pkg: &WorldPackage, g: &RoadGraph, r: &mut LintReport) {
                     // than the limit between fixed heights, near a junction
                     // surface, elsewhere.
                     let cause = steep_cause.get(&(ei, i)).map_or("other", |c| c.key());
-                    r.add(&format!("road.vertical.grade_over_limit.{cause}"), ds, c());
+                    r.add_at(
+                        &format!("road.vertical.grade_over_limit.{cause}"),
+                        ds,
+                        c(),
+                        stretch(d[i], d[i + 1]),
+                    );
                 }
                 if (p[i + 1] - p[i]).abs() > 1.0 && grade.abs() > max_grade + 0.05 {
-                    r.add(
+                    r.add_at(
                         "road.vertical.step",
                         ds,
                         case(
@@ -815,6 +1239,7 @@ fn lint_roads(pkg: &WorldPackage, g: &RoadGraph, r: &mut LintReport) {
                             e.osm_way,
                             format!("{:?}", e.class),
                         ),
+                        stretch(d[i], d[i + 1]),
                     );
                 }
                 if let Some(pg) = prev_g
@@ -830,7 +1255,12 @@ fn lint_roads(pkg: &WorldPackage, g: &RoadGraph, r: &mut LintReport) {
                     };
                     r.add("road.vertical.kink", ds, c());
                     let cause = kink_cause(&reaches[ei], d[i], len);
-                    r.add(&format!("road.vertical.kink.{cause}"), ds, c());
+                    r.add_at(
+                        &format!("road.vertical.kink.{cause}"),
+                        ds,
+                        c(),
+                        stretch(d[i] - ds, d[i + 1]),
+                    );
                 }
                 prev_g = Some(grade);
             }
@@ -858,15 +1288,17 @@ fn lint_roads(pkg: &WorldPackage, g: &RoadGraph, r: &mut LintReport) {
                 }
             }
             if max_gap.is_finite() {
+                let here = stretch(s - ROAD_STEP_M / 2.0, s + ROAD_STEP_M / 2.0);
                 if min_gap < -0.05 {
-                    r.add(
+                    r.add_at(
                         &format!("road.buried.{kind}"),
                         ROAD_STEP_M,
                         case(c, -min_gap, e.osm_way, format!("{:?}", e.class)),
+                        here,
                     );
                 }
                 if max_gap > FLOAT_M {
-                    r.add(
+                    r.add_at(
                         &format!("road.float.{kind}.{}", float_band(max_gap)),
                         ROAD_STEP_M,
                         case(
@@ -875,6 +1307,7 @@ fn lint_roads(pkg: &WorldPackage, g: &RoadGraph, r: &mut LintReport) {
                             e.osm_way,
                             format!("{:?} {}", e.class, e.name.as_deref().unwrap_or("")),
                         ),
+                        here,
                     );
                     if !on_bridge {
                         let cause = if water.near_water(c) {
@@ -929,16 +1362,22 @@ fn lint_roads(pkg: &WorldPackage, g: &RoadGraph, r: &mut LintReport) {
                 // is measured by `junction.seam` (`lint_junctions`, spec
                 // §4.8.8 J2; it replaced `junction.surface_step`).
                 if !shares && !(e.bridge || o.bridge) {
-                    r.add(
+                    r.add_at(
                         "road.crossing_step_untagged",
                         ROAD_STEP_M,
                         case(c, dh, e.osm_way, format!("over/under way {}", o.osm_way)),
+                        stretch(s - ROAD_STEP_M / 2.0, s + ROAD_STEP_M / 2.0),
                     );
                 }
             }
         }
     }
     // Junctions: the profile ends of all roads meeting there.
+    let mm_js = match pkg.junctions.as_ref() {
+        Some(j) => ocw_world::junction::JunctionSet::with_index(g, j.index_for(g)),
+        None => ocw_world::junction::JunctionSet::new(g),
+    };
+    let mm_spans = crate::junctions::bridge_spans(pkg, g);
     for (v, edges) in adj.iter().enumerate() {
         let ends: Vec<f64> = edges
             .iter()
@@ -959,10 +1398,23 @@ fn lint_roads(pkg: &WorldPackage, g: &RoadGraph, r: &mut LintReport) {
             let lo = ends.iter().copied().fold(f64::INFINITY, f64::min);
             let hi = ends.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             if hi - lo > 0.05 {
-                r.add(
+                let (cause, odd) = mismatch_cause(g, &mm_js, &mm_spans, v, edges);
+                let way = odd.map_or(0, |e| g.edges[e].osm_way);
+                r.add_at(
                     "junction.height_mismatch",
                     0.0,
-                    case(g.vertices[v], hi - lo, 0, String::new()),
+                    case(
+                        g.vertices[v],
+                        hi - lo,
+                        way,
+                        format!("vertex {v}, {} roads, cause: {cause}", edges.len()),
+                    ),
+                    Place::Vertex(v as u32),
+                );
+                r.add(
+                    &format!("junction.height_mismatch.{cause}"),
+                    0.0,
+                    case(g.vertices[v], hi - lo, way, format!("vertex {v}")),
                 );
             }
         }
@@ -1008,6 +1460,77 @@ fn lint_roads(pkg: &WorldPackage, g: &RoadGraph, r: &mut LintReport) {
                 );
             }
         }
+    }
+}
+
+/// The cause of a vertex whose roads end at different heights (spec 4.8.10
+/// W1, `junction.height_mismatch.CAUSE`) and the edge farthest from the
+/// others' median. On a built package the stage that wrote the profile
+/// last is no longer known (the build's own check records it:
+/// [`crate::findings::ProfileLedger`]); it is read from what that edge is:
+/// `bridge_deck` (a bridge or a detected bridge span: `plan_span_profiles`),
+/// `tunnel`, `region_border` (a profile taken from the context graph at the
+/// border: `transfer_profiles`), `side_path` (a path drawn along a road,
+/// J7), `no_surface` (three or more roads without a junction surface:
+/// nothing reconciles them), `junction_surface` (a patch or mitre whose
+/// arm was written after `reconcile_profiles`: the world patch or the
+/// post-step `junctions`), else `other`.
+fn mismatch_cause(
+    g: &RoadGraph,
+    js: &ocw_world::junction::JunctionSet,
+    spans: &[(usize, f64, f64)],
+    v: usize,
+    edges: &[usize],
+) -> (&'static str, Option<usize>) {
+    let end = |ei: usize| {
+        let e = &g.edges[ei];
+        if e.from.0 as usize == v {
+            e.profile.first().copied()
+        } else {
+            e.profile.last().copied()
+        }
+    };
+    let mut hs: Vec<f64> = edges.iter().filter_map(|&e| end(e)).collect();
+    hs.sort_by(f64::total_cmp);
+    let median = hs.get(hs.len() / 2).copied().unwrap_or(0.0);
+    let odd = edges
+        .iter()
+        .copied()
+        .filter(|&e| end(e).is_some())
+        .max_by(|&a, &b| {
+            let da = (end(a).unwrap_or(median) - median).abs();
+            let db = (end(b).unwrap_or(median) - median).abs();
+            da.total_cmp(&db)
+        });
+    let Some(o) = odd else {
+        return ("other", None);
+    };
+    let e = &g.edges[o];
+    if e.bridge {
+        return ("bridge_deck", odd);
+    }
+    if e.tunnel {
+        return ("tunnel", odd);
+    }
+    if g.boundary_vertices
+        .contains(&ocw_world::graph::VertexId(v as u32))
+    {
+        return ("region_border", odd);
+    }
+    let near_end = |s: f64| s <= 1.0 || s >= e.length_m() - 1.0;
+    if spans
+        .iter()
+        .any(|&(se, a, b)| se == o && (near_end(a) || near_end(b)))
+    {
+        return ("bridge_deck", odd);
+    }
+    if js.side_paths().get(o).copied().unwrap_or(false) {
+        return ("side_path", odd);
+    }
+    match js.rule(g, v) {
+        Some(_) => ("junction_surface", odd),
+        None if edges.len() >= 3 => ("no_surface", odd),
+        None => ("other", odd),
     }
 }
 

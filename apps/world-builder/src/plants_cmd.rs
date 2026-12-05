@@ -112,98 +112,33 @@ pub fn enforce(world: &Path) {
 }
 
 /// The other objects on the drawn road surfaces (report only, `--others`):
-/// street-lamp feet (`ocw_world::lamps::package_lamps`) and buildings
-/// (outline corners and edge middles, 1 m inside the walls, at least 1 m
-/// on the surface).
+/// the occupancy map's answer (spec 4.8.10 W1, I2 / I3; the lint's
+/// `occupancy.*` checks give the same) – street-lamp feet as the apps
+/// place them, stored posts, pylons and signs, and buildings (outline
+/// corners and edge middles, 1 m inside the walls, at least 1 m on the
+/// surface).
 pub fn others(world: &Path) {
-    use ocw_world::road_clear::{PlantShape, RoadSpace};
     let pkg = crate::read_package(world);
-    let point = PlantShape::hedge(1.0, 0.0);
     let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
-    let mut lamps = (0usize, 0usize, Vec::new());
-    for (key, list) in ocw_world::lamps::package_lamps(&pkg) {
-        let space = RoadSpace::for_tile(&pkg, key);
-        for l in list {
-            lamps.0 += 1;
-            let f = l.foot.map(f64::from);
-            if let Some(c) = space.conflict(f, &point) {
-                lamps.1 += 1;
-                if lamps.2.len() < 5 {
-                    lamps.2.push((f, c));
-                }
-            }
-        }
-    }
-    println!("street lamps on a road surface: {} of {}", lamps.1, lamps.0);
-    for (f, c) in &lamps.2 {
-        let (lat, lon) = proj.unproject([f[0], f[2]]);
-        println!(
-            "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) on {}, {:.2} m in",
-            f[0],
-            f[2],
-            c.surface.label(),
-            -c.edge_m
-        );
-    }
-    let mut houses = (0usize, 0usize, Vec::new());
-    if let Some(all) = &pkg.buildings {
-        for (key, list) in all {
-            let space = RoadSpace::for_tile(&pkg, *key);
-            for b in list {
-                houses.0 += 1;
-                let n = b.outline.len();
-                if n < 3 {
-                    continue;
-                }
-                let c = b
-                    .outline
-                    .iter()
-                    .fold([0.0, 0.0], |s, p| {
-                        [s[0] + f64::from(p[0]), s[1] + f64::from(p[1])]
-                    })
-                    .map(|v| v / n as f64);
-                let mut hit = None;
-                'edges: for i in 0..n {
-                    let a = b.outline[i].map(f64::from);
-                    let e = b.outline[(i + 1) % n].map(f64::from);
-                    for q in [a, [(a[0] + e[0]) / 2.0, (a[1] + e[1]) / 2.0]] {
-                        // 1 m inside the walls.
-                        let d = ((c[0] - q[0]).powi(2) + (c[1] - q[1]).powi(2)).sqrt();
-                        let t = if d > 1.0 { 1.0 / d } else { 0.0 };
-                        let p = [q[0] + (c[0] - q[0]) * t, q[1] + (c[1] - q[1]) * t];
-                        let Some(y) = pkg.height(p[0], p[1]) else {
-                            continue;
-                        };
-                        if let Some(cf) = space
-                            .conflict([p[0], y, p[1]], &point)
-                            .filter(|cf| cf.edge_m < -1.0)
-                        {
-                            hit = Some((p, cf));
-                            break 'edges;
-                        }
-                    }
-                }
-                if let Some(h) = hit {
-                    houses.1 += 1;
-                    if houses.2.len() < 5 {
-                        houses.2.push(h);
-                    }
-                }
-            }
-        }
-    }
+    let (found, [lamps, points, houses]) = ocw_worldgen::lint::objects_on_roads(&pkg);
+    let count = |k: &str| found.iter().filter(|f| f.key.starts_with(k)).count();
     println!(
-        "buildings standing on a road surface: {} of {}",
-        houses.1, houses.0
+        "street lamps on a road surface: {} of {lamps}",
+        count("occupancy.on_road.lamp")
     );
-    for (p, c) in &houses.2 {
-        let (lat, lon) = proj.unproject(*p);
+    println!(
+        "posts, pylons and signs on a road surface: {} of {points}",
+        count("occupancy.on_road.") - count("occupancy.on_road.lamp")
+    );
+    println!(
+        "buildings standing on a road surface: {} of {houses}",
+        count("occupancy.building_on_road")
+    );
+    for f in found.iter().take(15) {
+        let (lat, lon) = proj.unproject(f.at);
         println!(
-            "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) on {}, {:.2} m in",
-            p[0],
-            p[1],
-            c.surface.label(),
-            -c.edge_m
+            "  {} x {:.1} z {:.1} ({lat:.6},{lon:.6}) on {}, {:.2} m in",
+            f.key, f.at[0], f.at[1], f.on, f.depth_m
         );
     }
 }

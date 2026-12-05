@@ -26,8 +26,6 @@ use ocw_world::tunnels::{
     self as tn, AxisSample, COVER_M, CROWN_M, LINING_M, Section, SectionKind,
 };
 
-use crate::spatial::SegmentIndex;
-
 /// OSM `tunnel=*` value of each tunnel way (from the extract; `yes` when
 /// unknown).
 pub type TunnelTags = HashMap<i64, String>;
@@ -336,8 +334,7 @@ fn band_of(kind: SectionKind, x: &AxisSample, width: f64, sp: f64) -> f64 {
 /// border vertices get the same value.
 fn apply(
     pkg: &mut WorldPackage,
-    g: &RoadGraph,
-    roads: &SegmentIndex,
+    roads: &ocw_world::occupancy::GroundRoads,
     raise: &Targets,
     lay: &Targets,
     st: &mut ShapeStats,
@@ -369,10 +366,7 @@ fn apply(
                     let q = [v.0 as f64 * sp, v.1 as f64 * sp];
                     // Never under another road (it stays on its own
                     // terrain; a road over the tunnel is conformed).
-                    let busy = roads
-                        .near(g, q, 12.0)
-                        .iter()
-                        .any(|hit| hit.dist <= g.edges[hit.edge].width_m / 2.0 + 3.0);
+                    let busy = roads.covers(q, 3.0);
                     if busy || t - h > MOUND_RAISE_MAX_M {
                         kept.insert(v);
                     } else {
@@ -469,7 +463,8 @@ pub fn shape(pkg: &mut WorldPackage, tags: &TunnelTags) -> ShapeStats {
     };
     let g: &RoadGraph = &g;
     let sp = pkg.spacing_m();
-    let roads = SegmentIndex::new(g, 20.0, |e| !g.edges[e].tunnel);
+    // The occupancy map's roads (spec 4.8.10 W1): bridges too.
+    let roads = ocw_world::occupancy::GroundRoads::but_tunnels(g);
     // Global vertex (gx, gz) → raise target (max) / lay target (min).
     let mut raise = Targets::new();
     let mut lay = Targets::new();
@@ -510,7 +505,7 @@ pub fn shape(pkg: &mut WorldPackage, tags: &TunnelTags) -> ShapeStats {
         }
         stored.edges.insert(e.id.0, secs);
     }
-    apply(pkg, g, &roads, &raise, &lay, &mut st);
+    apply(pkg, &roads, &raise, &lay, &mut st);
     // What the mounds could not cover (another road over the tunnel, a
     // shell far out of a steep slope) becomes open road in a cutting –
     // under another road an underpass, that road its roof.
@@ -563,7 +558,7 @@ pub fn shape(pkg: &mut WorldPackage, tags: &TunnelTags) -> ShapeStats {
         if lay2.is_empty() {
             break;
         }
-        apply(pkg, g, &roads, &Targets::new(), &lay2, &mut st);
+        apply(pkg, &roads, &Targets::new(), &lay2, &mut st);
     }
     pkg.look.tunnels = Some(stored);
     st

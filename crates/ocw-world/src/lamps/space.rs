@@ -447,6 +447,14 @@ impl<'a> LampSpace<'a> {
         if let Some((b, _)) = self.road_at(p, foot[1], FOOT_CLEAR_M) {
             return Some(b);
         }
+        self.structure_at(foot)
+    }
+
+    /// The building, wall or bridge deck a pole's foot at `foot` (x, y, z)
+    /// stands in or hangs beside ([`Self::blocked`] without the roads; the
+    /// occupancy map's structures, [`crate::occupancy`]).
+    pub fn structure_at(&self, foot: [f64; 3]) -> Option<Blocked> {
+        let p = [foot[0], foot[2]];
         for item in self.items(p) {
             match *item {
                 Item::Building(i) => {

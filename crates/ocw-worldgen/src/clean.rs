@@ -577,49 +577,11 @@ pub fn settle_terrain_under_surfaces(
 }
 
 /// Where the terrain belongs to a road: within its half width plus a margin
-/// of a road on the ground (no tunnels, no bridges, no bridge spans).
-pub struct RoadZone<'a> {
-    graph: &'a RoadGraph,
-    index: SegmentIndex,
-    spans: HashMap<usize, Vec<(f64, f64)>>,
-    max_half: f64,
-}
-
-impl<'a> RoadZone<'a> {
-    /// `spans`: bridge stretches of untagged edges (edge, from, to m).
-    pub fn new(graph: &'a RoadGraph, spans: &[(usize, f64, f64)]) -> Self {
-        let mut by_edge: HashMap<usize, Vec<(f64, f64)>> = HashMap::new();
-        for &(e, a, b) in spans {
-            by_edge.entry(e).or_default().push((a, b));
-        }
-        Self {
-            index: SegmentIndex::new(graph, 20.0, |e| {
-                !graph.edges[e].tunnel && !graph.edges[e].bridge
-            }),
-            max_half: graph
-                .edges
-                .iter()
-                .map(|e| e.width_m / 2.0)
-                .fold(0.0, f64::max),
-            graph,
-            spans: by_edge,
-        }
-    }
-
-    /// Whether `p` lies within a ground road's half width plus `margin`.
-    pub fn covers(&self, p: [f64; 2], margin: f64) -> bool {
-        self.index
-            .near(self.graph, p, self.max_half + margin)
-            .iter()
-            .any(|h| {
-                h.dist <= self.graph.edges[h.edge].width_m / 2.0 + margin
-                    && !self
-                        .spans
-                        .get(&h.edge)
-                        .is_some_and(|v| v.iter().any(|&(a, b)| h.along >= a && h.along <= b))
-            })
-    }
-}
+/// of a road on the ground (no tunnels, no bridges, no bridge spans) – the
+/// occupancy map's graph-wide question (spec 4.8.10 W1,
+/// [`ocw_world::occupancy::GroundRoads`]); `new(graph, spans)` takes the
+/// bridge stretches of untagged edges (edge, from, to m).
+pub type RoadZone<'a> = ocw_world::occupancy::GroundRoads<'a>;
 
 /// What [`level_building_sites`] changed.
 #[derive(Debug, Clone, Default, PartialEq)]

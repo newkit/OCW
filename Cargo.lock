@@ -7467,6 +7467,7 @@ name = "ocw-worldgen"
 version = "0.2.9"
 dependencies = [
  "image",
+ "miniz_oxide 0.8.9",
  "ocw-core",
  "ocw-server",
  "ocw-sim",
@@ -7478,6 +7479,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tiff",
+ "toml",
  "weezl",
  "zune-jpeg",
 ]
@@ -12108,6 +12110,7 @@ dependencies = [
  "ocw-world",
  "ocw-worldgen",
  "ocw-worldstore",
+ "serde_json",
  "tempfile",
 ]
 
