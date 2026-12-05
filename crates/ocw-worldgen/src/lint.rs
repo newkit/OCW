@@ -1311,6 +1311,127 @@ fn lint_landuse(pkg: &WorldPackage, r: &mut LintReport) {
     }
 }
 
+/// Water drawn on land (`water.on_land`, spec 4.8.1): a grid vertex with a
+/// water level above its terrain (the surface shows there) farther than
+/// this many grid steps from every OSM water area (and the sea) and from
+/// the mapped width of every river line outside them. The shore fit and
+/// the level ring around the water reach 1.5 steps beyond an outline.
+pub const ON_LAND_CELLS: f64 = 2.5;
+/// Water shows where its level is this far above the terrain (m).
+pub const ON_LAND_VISIBLE_M: f64 = 0.05;
+
+/// Water drawn where OSM has land (the Rhine dike at Wörth, 2026-12-05:
+/// the band of the river line's `width=200` flooded the meadow and a
+/// factory beside the riverbank area). Every grid vertex of `pkg` whose
+/// water level lies at least [`ON_LAND_VISIBLE_M`] above its terrain is
+/// tested against the water areas of `areas` and `sea` (inside, or within
+/// [`ON_LAND_CELLS`] grid steps of an outline) and the parts of the water
+/// lines outside them ([`crate::landuse::uncovered_lines`], within half
+/// their width plus the same margin). The rest is a case: its value the
+/// distance (m) to the nearest water it may belong to (capped at 1 km),
+/// its amount the cell area (m²). `world-builder package` refuses a
+/// package with any case, `world-builder lint` lists them.
+pub fn water_on_land(
+    pkg: &WorldPackage,
+    areas: &[crate::landuse::Area],
+    sea: Option<&crate::landuse::Area>,
+    lines: &[crate::landuse::WaterLine],
+) -> Tally {
+    let mut tally = Tally::default();
+    let Some(lu) = &pkg.landuse else {
+        return tally;
+    };
+    let n = pkg.samples as usize;
+    let sp = pkg.spacing_m();
+    let size = f64::from(pkg.tile_size_m);
+    let tol = ON_LAND_CELLS * sp;
+    let water: Vec<&crate::landuse::Area> = areas
+        .iter()
+        .chain(sea)
+        .filter(|a| a.class == LandClass::Water)
+        .collect();
+    let pieces = crate::landuse::uncovered_lines(areas, sea, lines);
+    let piece_box: Vec<[f64; 4]> = pieces
+        .iter()
+        .map(|piece| {
+            let l = &piece.line;
+            let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for p in &l.points {
+                lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+                hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+            }
+            let h = l.width_m / 2.0;
+            [lo[0] - h, lo[1] - h, hi[0] + h, hi[1] + h]
+        })
+        .collect();
+    let within = |b: [f64; 4], p: [f64; 2], m: f64| {
+        p[0] >= b[0] - m && p[0] <= b[2] + m && p[1] >= b[1] - m && p[1] <= b[3] + m
+    };
+    const FAR_M: f64 = 1000.0;
+    // Distance (m) from `p` to the water it may belong to, 0 inside.
+    let distance = |p: [f64; 2]| -> f64 {
+        let mut best = FAR_M;
+        for a in water.iter().filter(|a| within(a.bbox, p, FAR_M)) {
+            if within(a.bbox, p, 0.0) && crate::areas::inside_rings(p, &a.rings) {
+                return 0.0;
+            }
+            for ring in &a.rings {
+                for j in 0..ring.len() {
+                    let (s, e) = (ring[j], ring[(j + 1) % ring.len()]);
+                    best = best.min(crate::spatial::foot_on_segment(p, s, e).0);
+                }
+            }
+            if best <= tol {
+                return best;
+            }
+        }
+        for (l, b) in pieces.iter().zip(&piece_box) {
+            if !within(*b, p, best) {
+                continue;
+            }
+            if let Some(d) = l.distance(p) {
+                best = best.min((d - l.line.width_m / 2.0).max(0.0));
+            }
+        }
+        best
+    };
+    for (key, t) in &lu.tiles {
+        let Some(tile) = pkg.tiles.get(key) else {
+            continue;
+        };
+        let o = key.origin(size);
+        for &(idx, level) in &t.water {
+            let Some(&h) = tile.heights.get(idx as usize) else {
+                continue;
+            };
+            // The sea's surface is the coastline's (its level fixed).
+            if f64::from(level) - f64::from(h) < ON_LAND_VISIBLE_M
+                || (sea.is_some() && f64::from(level) == crate::landuse::SEA_LEVEL_M)
+            {
+                continue;
+            }
+            let (i, k) = (idx as usize % n, idx as usize / n);
+            let p = [o[0] + i as f64 * sp, o[1] + k as f64 * sp];
+            let d = distance(p);
+            if d > tol {
+                tally.add(
+                    sp * sp,
+                    case(
+                        p,
+                        d,
+                        0,
+                        format!(
+                            "water {:.1} m over the ground, {d:.0} m from the OSM water",
+                            level - h
+                        ),
+                    ),
+                );
+            }
+        }
+    }
+    tally
+}
+
 /// The report as text: one line per check with count, amount and the worst
 /// cases with latitude / longitude.
 pub fn format_report(r: &LintReport, origin: (f64, f64)) -> String {
@@ -1329,7 +1450,7 @@ pub fn format_report(r: &LintReport, origin: (f64, f64)) -> String {
             || k.starts_with("water.river")
         {
             format!(", {:.0} m", t.amount)
-        } else if k.starts_with("landuse") {
+        } else if k.starts_with("landuse") || k == "water.on_land" {
             format!(", {:.0} m²", t.amount)
         } else {
             String::new()

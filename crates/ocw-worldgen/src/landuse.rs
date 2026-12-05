@@ -221,6 +221,128 @@ pub fn waterway_width(tags: &Tags) -> Option<f64> {
 /// out of the land use.
 pub const MIN_DRAIN_WIDTH_M: f64 = 2.0;
 
+/// Spacing of the points at which [`uncovered_lines`] tests a wide water
+/// line against the water areas (m).
+pub const COVER_STEP_M: f64 = 5.0;
+
+/// A water line or a part of one ([`uncovered_lines`]); a `cut` end
+/// (start, end) lies in a water area and the band ends square there
+/// instead of round, so it does not spill beside the area.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinePiece {
+    pub line: WaterLine,
+    pub cut: [bool; 2],
+}
+
+impl LinePiece {
+    /// A whole line (round ends).
+    pub fn whole(line: WaterLine) -> Self {
+        Self {
+            line,
+            cut: [false, false],
+        }
+    }
+
+    /// Whether `p` lies behind a cut end: beyond the line square to the
+    /// piece's first (last) segment through its first (last) point.
+    pub fn beyond_cut(&self, p: [f64; 2]) -> bool {
+        let pts = &self.line.points;
+        if pts.len() < 2 {
+            return false;
+        }
+        let behind = |e: [f64; 2], inner: [f64; 2]| {
+            (p[0] - e[0]) * (e[0] - inner[0]) + (p[1] - e[1]) * (e[1] - inner[1]) > 0.0
+        };
+        let n = pts.len();
+        (self.cut[0] && behind(pts[0], pts[1])) || (self.cut[1] && behind(pts[n - 1], pts[n - 2]))
+    }
+
+    /// Distance from `p` to the centre line, `None` behind a cut end.
+    pub fn distance(&self, p: [f64; 2]) -> Option<f64> {
+        if self.beyond_cut(p) {
+            return None;
+        }
+        self.line
+            .points
+            .windows(2)
+            .map(|w| crate::spatial::foot_on_segment(p, w[0], w[1]).0)
+            .min_by(f64::total_cmp)
+    }
+}
+
+/// The wide water lines (at least [`SURFACE_MIN_WIDTH_M`]) cut to the
+/// parts that run outside every water area of `areas` (and the sea):
+/// where a river is drawn as an area, the area is its surface, not the
+/// band of the line's `width` around its centre line. (The Rhine at Wörth,
+/// 2026-12-05: its line, tagged `width=200`, runs 90 m from the west
+/// bank, so the band covered the dike, the meadow and a factory beside
+/// the river – water on land; the riverbank area is narrower there.)
+/// Each part reaches one test point into the water it meets and ends
+/// square there ([`LinePiece::cut`]), so the surface stays joined to the
+/// area's without spilling beside it; a gap in the water areas shorter
+/// than the line's width with water on both sides (an island, a weir, a
+/// mapping gap) is no part. Narrower lines are returned whole (their band
+/// lies within a grid cell or two).
+pub fn uncovered_lines(areas: &[Area], sea: Option<&Area>, lines: &[WaterLine]) -> Vec<LinePiece> {
+    let water: Vec<&Area> = areas
+        .iter()
+        .chain(sea)
+        .filter(|a| a.class == LandClass::Water)
+        .collect();
+    let mut out = Vec::with_capacity(lines.len());
+    for l in lines {
+        if l.width_m < SURFACE_MIN_WIDTH_M || l.points.len() < 2 {
+            out.push(LinePiece::whole(l.clone()));
+            continue;
+        }
+        let lb = Area::new(LandClass::Water, vec![l.points.clone()]).bbox;
+        let near: Vec<&&Area> = water.iter().filter(|a| overlaps(a.bbox, lb, 0.0)).collect();
+        if near.is_empty() {
+            out.push(LinePiece::whole(l.clone()));
+            continue;
+        }
+        let pts = crate::profile::resample(&l.points, COVER_STEP_M);
+        let inside: Vec<bool> = pts
+            .iter()
+            .map(|&p| {
+                near.iter().any(|a| {
+                    overlaps(a.bbox, [p[0], p[1], p[0], p[1]], 0.0)
+                        && crate::areas::inside_rings(p, &a.rings)
+                })
+            })
+            .collect();
+        let mut j = 0;
+        while j < pts.len() {
+            if inside[j] {
+                j += 1;
+                continue;
+            }
+            let first = j;
+            while j < pts.len() && !inside[j] {
+                j += 1;
+            }
+            // Points first..j are outside; water before and after?
+            let cut = [first > 0, j < pts.len()];
+            let (a, b) = (first.saturating_sub(1), j.min(pts.len() - 1));
+            let len: f64 = pts[a..=b]
+                .windows(2)
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .sum();
+            if (cut[0] && cut[1] && len < l.width_m) || b <= a {
+                continue;
+            }
+            out.push(LinePiece {
+                line: WaterLine {
+                    points: pts[a..=b].to_vec(),
+                    width_m: l.width_m,
+                },
+                cut,
+            });
+        }
+    }
+    out
+}
+
 /// The classified areas and water lines of an extract, in local metres.
 pub fn extract(data: &AreaData, proj: &LocalProjection) -> (Vec<Area>, Vec<WaterLine>) {
     let project = |ring: &Vec<(f64, f64)>| -> Vec<[f64; 2]> {
@@ -323,7 +445,8 @@ fn fill_area(out: &mut [LandClass], g: &Grid, area: &Area) {
 
 /// Marks the samples within half the width of a water line (at least
 /// `min_half` m) as water.
-fn fill_line(out: &mut [LandClass], g: &Grid, line: &WaterLine, min_half: f64) {
+fn fill_line(out: &mut [LandClass], g: &Grid, piece: &LinePiece, min_half: f64) {
+    let line = &piece.line;
     let half = (line.width_m / 2.0).max(min_half);
     for w in line.points.windows(2) {
         let (a, b) = (w[0], w[1]);
@@ -340,6 +463,9 @@ fn fill_line(out: &mut [LandClass], g: &Grid, line: &WaterLine, min_half: f64) {
                     g.origin[0] + i as f64 * g.spacing,
                     g.origin[1] + k as f64 * g.spacing,
                 ];
+                if piece.beyond_cut(p) {
+                    continue;
+                }
                 let t = if len2 > 0.0 {
                     (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0)
                 } else {
@@ -357,6 +483,15 @@ fn fill_line(out: &mut [LandClass], g: &Grid, line: &WaterLine, min_half: f64) {
 /// Classes at the grid samples: every area and water line, the highest
 /// priority wins.
 pub fn rasterise(g: &Grid, areas: &[&Area], lines: &[&WaterLine]) -> Vec<LandClass> {
+    let pieces: Vec<LinePiece> = lines
+        .iter()
+        .map(|l| LinePiece::whole((*l).clone()))
+        .collect();
+    rasterise_pieces(g, areas, &pieces.iter().collect::<Vec<_>>())
+}
+
+/// [`rasterise`] with water line pieces ([`uncovered_lines`]).
+pub fn rasterise_pieces(g: &Grid, areas: &[&Area], lines: &[&LinePiece]) -> Vec<LandClass> {
     let mut out = vec![LandClass::Default; g.nx * g.nz];
     let bbox = g.bbox();
     for a in areas.iter().filter(|a| overlaps(a.bbox, bbox, 0.0)) {
@@ -423,9 +558,12 @@ pub fn add_landuse_with_sea(
     let margin = (LEVEL_RADIUS + 1) as usize;
     let ext = n + 2 * margin;
     let cell = size / f64::from(cells);
+    let line_count = lines.len();
+    // Where a river is drawn as an area, the area is its surface.
+    let lines = &uncovered_lines(areas, sea, lines)[..];
     let line_bbox: Vec<[f64; 4]> = lines
         .iter()
-        .map(|l| {
+        .map(|LinePiece { line: l, .. }| {
             let a = Area::new(LandClass::Water, vec![l.points.clone()]);
             let h = l.width_m / 2.0 + sp;
             [a.bbox[0] - h, a.bbox[1] - h, a.bbox[2] + h, a.bbox[3] + h]
@@ -473,13 +611,13 @@ pub fn add_landuse_with_sea(
             .chain(sea)
             .filter(|a| overlaps(a.bbox, tb, m))
             .collect();
-        let lines_here: Vec<&WaterLine> = lines
+        let lines_here: Vec<&LinePiece> = lines
             .iter()
             .zip(&line_bbox)
             .filter(|(_, b)| overlaps(**b, tb, m))
             .map(|(l, _)| l)
             .collect();
-        let classes = rasterise(
+        let classes = rasterise_pieces(
             &Grid {
                 origin: [o[0] + cell / 2.0, o[1] + cell / 2.0],
                 spacing: cell,
@@ -502,9 +640,9 @@ pub fn add_landuse_with_sea(
             .filter(|a| a.class == LandClass::Water && a.level.is_some())
             .copied()
             .collect();
-        let wide: Vec<&WaterLine> = lines_here
+        let wide: Vec<&LinePiece> = lines_here
             .iter()
-            .filter(|l| l.width_m >= SURFACE_MIN_WIDTH_M)
+            .filter(|l| l.line.width_m >= SURFACE_MIN_WIDTH_M)
             .copied()
             .collect();
         let mut water = Vec::new();
@@ -632,7 +770,7 @@ pub fn add_landuse_with_sea(
     });
     let mut stats = LandUseStats {
         areas: areas.len(),
-        water_lines: lines.len(),
+        water_lines: line_count,
         cells: vec![0; LandClass::ALL.len()],
         ..Default::default()
     };
@@ -723,6 +861,79 @@ mod tests {
             None
         );
         assert_eq!(waterway_width(&tags(&[("waterway", "dam")])), None);
+    }
+
+    /// Regression (the Rhine at Wörth, 2026-12-05): a wide river line keeps
+    /// its band only where no water area covers it – a river drawn as an
+    /// area is the area; the parts outside (beyond the area's end, a river
+    /// mapped only as a line) keep the band and reach one test point into
+    /// the area; a short gap in the area (an island) is no part; narrow
+    /// lines stay as they are.
+    #[test]
+    fn wide_river_lines_keep_their_band_only_outside_the_water_areas() {
+        // The river area ends at x 300; an island 20 m long at x 100.
+        let river = Area::new(
+            LandClass::Water,
+            vec![
+                square(-10.0, -60.0, 300.0, 60.0),
+                square(100.0, -5.0, 120.0, 5.0),
+            ],
+        );
+        let forest = Area::new(
+            LandClass::Forest,
+            vec![square(-500.0, -500.0, 500.0, 500.0)],
+        );
+        let line = |w: f64| WaterLine {
+            points: vec![[0.0, 0.0], [500.0, 0.0]],
+            width_m: w,
+        };
+        let out = uncovered_lines(&[forest.clone(), river.clone()], None, &[line(200.0)]);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let first = out[0].line.points[0];
+        assert!(
+            (290.0..=300.0).contains(&first[0]) && first[1] == 0.0,
+            "{first:?}"
+        );
+        assert_eq!(*out[0].line.points.last().unwrap(), [500.0, 0.0]);
+        assert_eq!((out[0].line.width_m, out[0].cut), (200.0, [true, false]));
+        // Square at the cut end: nothing behind it, round at the free end.
+        assert_eq!(out[0].distance([250.0, 0.0]), None);
+        assert_eq!(out[0].distance([320.0, 70.0]), Some(70.0));
+        assert!((out[0].distance([530.0, 40.0]).unwrap() - 50.0).abs() < 1e-9);
+        // No area: the whole line; a narrow line: as it is.
+        assert_eq!(
+            uncovered_lines(std::slice::from_ref(&forest), None, &[line(200.0)]),
+            vec![LinePiece::whole(line(200.0))]
+        );
+        assert_eq!(
+            uncovered_lines(std::slice::from_ref(&river), None, &[line(3.0)]),
+            vec![LinePiece::whole(line(3.0))]
+        );
+        // The sea counts as a water area.
+        let sea = Area::sea(vec![square(-1000.0, -1000.0, 1000.0, 1000.0)]);
+        assert!(uncovered_lines(&[], Some(&sea), &[line(200.0)]).is_empty());
+        // In the land use: the band's cells beside the area are no water,
+        // beyond its end they are.
+        let g = Grid {
+            origin: [200.0, 65.0],
+            spacing: 10.0,
+            nx: 15,
+            nz: 3,
+        };
+        let pieces = uncovered_lines(std::slice::from_ref(&river), None, &[line(200.0)]);
+        let c = rasterise_pieces(&g, &[&forest, &river], &pieces.iter().collect::<Vec<_>>());
+        for (j, c) in c.iter().enumerate() {
+            let x = 200.0 + (j % 15) as f64 * 10.0;
+            let want = if x < 295.0 {
+                LandClass::Forest
+            } else {
+                LandClass::Water
+            };
+            assert_eq!(*c, want, "x {x}");
+        }
+        // The old way (the whole line's band) covered them.
+        let c = rasterise(&g, &[&forest, &river], &[&line(200.0)]);
+        assert!(c.iter().all(|&c| c == LandClass::Water));
     }
 
     /// Regression (Black Forest, Freiburg): the Bächle, drains 0.15-0.3 m
