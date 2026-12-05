@@ -8,6 +8,7 @@
 //! world-builder route --world PKG --from LAT,LON --to LAT,LON --name NAME
 //! world-builder route [--pbf ... --poly ... --bbox S,W,N,E --origin LAT,LON] --from ... --to ... --out FILE.route
 //! world-builder areas --pbf FILE --at LAT,LON        # land-use diagnostics
+//! world-builder areas-index --world PKG… --osm FILE… --out DIR   # the region picker's area index (spec 4.7.4 R-1)
 //! world-builder package [--id europe/liechtenstein] [--sign-key KEY] [--bbox S,W,N,E] [--origin LAT,LON]
 //! world-builder keys init-root --name "OCW root"     (once, then keep root.key offline)
 //! world-builder keys new-signing --name "builds 2026" [--days 365]
@@ -20,6 +21,7 @@
 //! world-builder condition --world PKG [--pbf PBF…]   (road condition RCND, smoothness report)
 //! ```
 
+mod areas_index_cmd;
 mod dist;
 mod patch_cmd;
 mod plants_cmd;
@@ -599,6 +601,43 @@ enum Cmd {
         /// Waterways within this many metres are listed.
         #[arg(long, default_value_t = 30.0)]
         radius: f64,
+    },
+    /// The area index of the region picker (spec 4.7.4, R-1): the
+    /// countries, states and districts the built worlds hold, from OSM's
+    /// administrative boundaries, with outlines, tiles, built shares and
+    /// sizes, and the ready-made regions → DIR/areas.json(.deflate).
+    AreasIndex {
+        /// A built world (package; its manifest beside it gives the id,
+        /// version and tile sizes). Repeatable.
+        #[arg(long = "world", required = true)]
+        worlds: Vec<PathBuf>,
+        /// Boundary sources: `.osm.pbf` extracts and `.osm` XML files
+        /// (e.g. the OSM API's `relation/ID/full`). Repeatable.
+        #[arg(long = "osm", required = true)]
+        osm: Vec<PathBuf>,
+        /// The level table.
+        #[arg(long, default_value = "assets/area-levels.toml")]
+        levels: PathBuf,
+        /// The world version the index describes (default: today,
+        /// YYYY.MM.DD).
+        #[arg(long)]
+        version: Option<String>,
+        /// The full-detail margin around an area, km.
+        #[arg(long, default_value_t = 2.0)]
+        margin_km: f64,
+        /// Areas built less than this (km²) are not listed (a package's
+        /// border buffer reaching into a neighbour).
+        #[arg(long, default_value_t = 10.0)]
+        min_built_km2: f64,
+        /// Signing key file (from `keys new-signing`); unsigned without.
+        #[arg(long, value_name = "KEY")]
+        key: Option<PathBuf>,
+        #[arg(long, default_value = "test-output/areas")]
+        out: PathBuf,
+        /// Only print the ids of incomplete boundary relations worth
+        /// fetching whole (a country's border cut by its extract).
+        #[arg(long)]
+        list_incomplete: bool,
     },
     /// Validate a world package: where does the terrain show through roads?
     Check {
@@ -4168,6 +4207,27 @@ fn main() {
     recipe_cmd::log_invocation();
     match Cli::parse().command {
         Cmd::Areas { pbf, at, radius } => areas_at(&pbf, at, radius),
+        Cmd::AreasIndex {
+            worlds,
+            osm,
+            levels,
+            version,
+            margin_km,
+            min_built_km2,
+            key,
+            out,
+            list_incomplete,
+        } => areas_index_cmd::run(areas_index_cmd::Args {
+            worlds,
+            osm,
+            levels,
+            version,
+            margin_km,
+            min_built_km2,
+            key,
+            out,
+            list_incomplete,
+        }),
         Cmd::Lint { world, pbf, set } => lint(&world, &pbf, &set),
         Cmd::DemImport {
             crs,

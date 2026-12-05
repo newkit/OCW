@@ -2531,6 +2531,12 @@ climb at 1.5–2.1 km) and grass beside the road roll increasingly harder
   the same part of an extract as `package --bbox`, in its metres;
   `world-builder areas --pbf FILE --at LAT,LON` lists the OSM areas and
   waterways at a point (land-use diagnostics).
+  `world-builder areas-index --world PKG… --osm FILE… --out DIR` writes the
+  region picker's area index (spec 4.7.4 R-1: countries, states and
+  districts from OSM's administrative boundaries with outlines, tiles,
+  built shares and sizes, the ready-made regions; `assets/area-levels.toml`
+  says which levels per country); `scripts/build-area-index.sh` runs it on
+  today's worlds on marge.
 - Packages from `world-builder package` also carry the OSM land use and the
   buildings: the ground is coloured by land use (forest floor, meadows,
   fields, settlements, rock, scree, glaciers), lakes and rivers are flat water
