@@ -41,6 +41,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from web_browser import mute_browser  # noqa: E402  (no sound: spec 11.4)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
@@ -322,11 +323,11 @@ def main():
     try:
         with sync_playwright() as pw:
             web_browser = load("web_browser", "web_browser.py")
-            browser = pw.chromium.launch(
+            browser = mute_browser(pw.chromium.launch(
                 executable_path=web_browser.find(),
                 args=["--ignore-gpu-blocklist", "--enable-features=Vulkan", "--use-angle=vulkan",
                       "--disable-features=WebGPU,WebGPUService", "--no-proxy-server",
-                      "--mute-audio"])
+                      "--mute-audio"]))
             lines.append(f"chromium: {browser.version}")
             run(browser)
             browser.close()

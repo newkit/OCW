@@ -7,6 +7,8 @@ www=""
 trap 'kill $kiosk 2>/dev/null || true; [ -z "$www" ] || kill $www 2>/dev/null || true; pkill -f "sleep 60[01]" 2>/dev/null || true; rm -rf "$t"' EXIT
 export OCW_KIOSK_DIR=$t/deploy HOME=$t/home XDG_STATE_HOME=$t/state XDG_CONFIG_HOME=$t/config
 export OCW_KIOSK_POLL_S=0.2 OCW_KIOSK_SETTLE_S=0.2 OCW_KIOSK_QUICK_S=1
+# A test run: never sound on a real speaker (spec 11.4; the app here is fake).
+export OCW_AUDIO=off
 mkdir -p "$OCW_KIOSK_DIR" "$HOME"
 fake() { # fake app $1: records its version, arguments and arguments file, then runs
   printf '#!/bin/sh\necho "%s $*${OCW_ARGS_FILE:+ argsfile=$OCW_ARGS_FILE}" >> %s\nexec sleep 600\n' "$1" "$t/runs" > "$OCW_KIOSK_DIR/.new"

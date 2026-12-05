@@ -460,7 +460,8 @@ pub struct Args {
     #[arg(long, value_name = "APP", value_parser = ["desktop", "kiosk"])]
     pub perf_app: Option<String>,
     /// No sound: do not open an audio output (also off during --capture,
-    /// whose game time does not run in real time).
+    /// whose game time does not run in real time, and with the environment
+    /// variable `OCW_AUDIO=off`, which every test script sets: spec 11.4).
     #[arg(long)]
     pub no_audio: bool,
     /// The voice echo test (spec §7 *Echo bot*): an Echo rider stands on
@@ -493,9 +494,15 @@ pub struct Args {
 }
 
 impl Args {
-    /// The audio output for this run (spec §3.3).
+    /// The audio output for this run (spec §3.3; `OCW_AUDIO=off` from the
+    /// test scripts, spec 11.4).
     pub fn audio_backend(&self) -> audio::Backend {
-        if self.no_audio || self.capture.is_some() {
+        self.audio_backend_with(ocw_core::audio_env::devices_off())
+    }
+
+    /// [`Self::audio_backend`] with the environment's verdict given.
+    fn audio_backend_with(&self, env_off: bool) -> audio::Backend {
+        if env_off || self.no_audio || self.capture.is_some() {
             audio::Backend::Null
         } else {
             audio::Backend::Device
@@ -806,6 +813,9 @@ fn main() -> AppExit {
         // The workshop's photo wall (spec 14 Phase 4, 4P W-P4).
         .add_plugins(photo_wall::PhotoWallPlugin)
         .add_plugins(ocw_ui::start_cover::StartCoverPlugin)
+        // The region picker's globe (spec 4.7.4 R-3), shared with the
+        // browser app.
+        .add_plugins(ocw_ui::globe::GlobePlugin)
         .add_plugins((
             // The camera's shake setting and guided paths (spec §14 Phase 12C,
             // Phase 13 G5) and the rider list (13E).
@@ -1055,13 +1065,30 @@ mod tests {
 
     #[test]
     fn audio_is_off_for_capture_and_no_audio() {
-        let a = |v: &[&str]| Args::parse_from(v).audio_backend();
+        let a = |v: &[&str]| Args::parse_from(v).audio_backend_with(false);
         assert_eq!(a(&["ocw-desktop"]), audio::Backend::Device);
         assert_eq!(a(&["ocw-desktop", "--no-audio"]), audio::Backend::Null);
         assert_eq!(
             a(&["ocw-desktop", "--capture", "frames"]),
             audio::Backend::Null
         );
+    }
+
+    /// `OCW_AUDIO=off` (every test script, spec 11.4) is the same as
+    /// `--no-audio`: test runs never reach a real speaker.
+    #[test]
+    fn ocw_audio_off_is_no_audio() {
+        let a = |v: &[&str], env: Option<&str>| {
+            Args::parse_from(v).audio_backend_with(ocw_core::audio_env::off_value(env))
+        };
+        assert_eq!(a(&["ocw-desktop"], Some("off")), audio::Backend::Null);
+        assert_eq!(a(&["ocw-desktop"], Some("0")), audio::Backend::Null);
+        assert_eq!(
+            a(&["ocw-desktop", "--no-audio"], Some("on")),
+            audio::Backend::Null
+        );
+        assert_eq!(a(&["ocw-desktop"], Some("on")), audio::Backend::Device);
+        assert_eq!(a(&["ocw-desktop"], None), audio::Backend::Device);
     }
 
     #[test]

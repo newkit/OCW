@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
 
 VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
 
@@ -74,7 +75,7 @@ def main():
     mail = webmail(a.link)
     origins = []
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=exe, args=["--no-sandbox"])
+        browser = mute_browser(pw.chromium.launch(executable_path=exe, args=["--no-sandbox", *MUTE_FLAGS]))
         page = browser.new_page(viewport={"width": 1280, "height": 860})
         page.on("request", lambda r: r.method == "POST" and origins.append(r.headers.get("origin")))
         page.goto(mail)

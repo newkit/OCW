@@ -35,6 +35,11 @@ impl CpalBackend {
     }
 
     fn start(&mut self, device: &cpal::Device, mixer: &SharedMixer) -> Result<(), String> {
+        // Test runs never play on a real speaker (spec 11.4): a second
+        // guard behind `Args::audio_backend`.
+        if ocw_core::audio_env::devices_off() {
+            return Err("audio devices off (OCW_AUDIO=off)".into());
+        }
         let config = device.default_output_config().map_err(|e| e.to_string())?;
         let channels = usize::from(config.channels());
         if let Ok(mut m) = mixer.lock() {

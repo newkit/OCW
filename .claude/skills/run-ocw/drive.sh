@@ -59,6 +59,13 @@ x11_adapter=${WGPU_ADAPTER_NAME:-${OCW_X11_ADAPTER-llvmpipe}}
 # The app: ocw-desktop, or OCW_PACKAGE=ocw-studio for OCW Studio (shot
 # and shot-wayland; spec §14 Phase 16, 16G).
 PKG=${OCW_PACKAGE:-ocw-desktop}
+# Test runs never play on a real speaker or open a real microphone (spec
+# 11.4): the app's null audio backend (OCW_AUDIO=off, as --no-audio) and no
+# sound server for its PulseAudio / PipeWire clients. OCW_AUDIO=on only for
+# a deliberate audio hardware test.
+if [ "${OCW_AUDIO:-off}" != on ]; then
+  export OCW_AUDIO=off PULSE_SERVER=unix:/nonexistent/ocw-no-audio PIPEWIRE_REMOTE=ocw-no-audio
+fi
 # Debug (default) or release build of the app.
 case "${OCW_PROFILE:-debug}" in
   release) BUILD_FLAGS=(--release); APP=./target/release/$PKG ;;

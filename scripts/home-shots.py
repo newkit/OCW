@@ -43,7 +43,7 @@ def get(url):
 
 def shot(exe, url, out, size, phone=False):
     with tempfile.TemporaryDirectory(prefix="home-shot-") as prof:
-        cmd = [exe, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+        cmd = [exe, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--mute-audio",
                "--user-data-dir=" + prof, "--window-size=%d,%d" % size, "--virtual-time-budget=8000",
                "--screenshot=" + out]
         if phone:

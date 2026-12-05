@@ -23,6 +23,8 @@
 //!   *User keys*), `world trust …`,
 //! - [`touch`]: touch steering in a ride (spec §3.2.3: the screen's
 //!   halves, the junction fan's arrows, two fingers for the camera),
+//! - [`globe`]: the region picker's globe (spec 4.7.4 R-3) and
+//!   [`region_select`]: the selection it shares with the region page,
 //! - [`join`]: Ride → Join – the link field, the recent servers, `join`,
 //!   `leave` (spec §3.2.1, §6.2 *Join links*).
 //!
@@ -42,6 +44,7 @@ pub mod collisions;
 pub mod controls;
 pub mod echo_test;
 pub mod events;
+pub mod globe;
 pub mod god;
 pub mod history;
 pub mod hr_test;
@@ -60,6 +63,8 @@ pub mod photographer;
 pub mod portrait;
 pub mod profiles;
 pub mod quality;
+// What the region page's dropdowns (R-2) and the globe (R-3) share.
+pub mod region_select;
 pub mod riders_page;
 pub mod settings;
 // The start cover: nothing of a scene before it is ready (3.2 *Start*).

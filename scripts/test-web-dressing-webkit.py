@@ -48,6 +48,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
@@ -598,13 +599,13 @@ def main():
             for engine in engines:
                 try:
                     if engine == "webkit":
-                        browser = pw.webkit.launch()
+                        browser = mute_browser(pw.webkit.launch())
                     else:
                         web_browser = load("web_browser", "web_browser.py")
-                        browser = pw.chromium.launch(
+                        browser = mute_browser(pw.chromium.launch(
                             executable_path=web_browser.find(),
                             args=["--ignore-gpu-blocklist", "--enable-features=Vulkan", "--use-angle=vulkan",
-                                  "--disable-features=WebGPU,WebGPUService", "--no-proxy-server"])
+                                  "--disable-features=WebGPU,WebGPUService", "--no-proxy-server", *MUTE_FLAGS]))
                     lines.append(f"{engine}: {browser.version}")
                 except Exception as e:  # noqa: BLE001
                     check(f"{engine}: the browser starts", False, repr(e))

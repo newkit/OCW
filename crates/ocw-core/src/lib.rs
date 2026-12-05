@@ -3,6 +3,7 @@
 //! This crate must stay free of engine, OS and network dependencies and must
 //! build for `wasm32-unknown-unknown` (spec §3.5).
 
+pub mod audio_env;
 pub mod bike;
 pub mod character;
 pub mod hearts;
