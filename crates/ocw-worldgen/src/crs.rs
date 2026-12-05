@@ -6,7 +6,8 @@
 //! - **UTM** (ETRS89 / UTM zone 32N = EPSG:25832: LGL DGM1 Baden-Württemberg
 //!   and most German state DTMs): transverse Mercator with Krüger's series
 //!   to the fourth order in n (Karney 2011), millimetre accuracy within a
-//!   zone.
+//!   zone – `ocw_world::geo::UtmZone`, the projection of the UTM world
+//!   packages (spec 4.7.3 KP).
 //! - The same projection on other datums that agree with ETRS89 / WGS 84
 //!   within a metre: **REGCAN95** / UTM zone 28N (EPSG:4083, the Canary
 //!   Islands: IGN MDT05 / MDT02).
@@ -31,83 +32,25 @@ pub enum Crs {
     Laea,
 }
 
-// GRS 80 (ETRS89); WGS 84 differs in the inverse flattening by 1e-7.
+// GRS 80 (ETRS89) for LAEA; WGS 84 differs in the inverse flattening by
+// 1e-7.
 const A: f64 = 6_378_137.0;
 const F: f64 = 1.0 / 298.257_222_101;
-const K0: f64 = 0.9996;
-const FALSE_EASTING: f64 = 500_000.0;
 
-/// Krüger series coefficients (n = third flattening).
-struct Kruger {
-    a_rect: f64,
-    alpha: [f64; 4],
-    beta: [f64; 4],
-    delta: [f64; 4],
-    e: f64,
-}
-
-fn kruger() -> Kruger {
-    let n = F / (2.0 - F);
-    let (n2, n3, n4) = (n * n, n * n * n, n * n * n * n);
-    Kruger {
-        a_rect: A / (1.0 + n) * (1.0 + n2 / 4.0 + n4 / 64.0),
-        alpha: [
-            n / 2.0 - 2.0 * n2 / 3.0 + 5.0 * n3 / 16.0 + 41.0 * n4 / 180.0,
-            13.0 * n2 / 48.0 - 3.0 * n3 / 5.0 + 557.0 * n4 / 1440.0,
-            61.0 * n3 / 240.0 - 103.0 * n4 / 140.0,
-            49561.0 * n4 / 161_280.0,
-        ],
-        beta: [
-            n / 2.0 - 2.0 * n2 / 3.0 + 37.0 * n3 / 96.0 - n4 / 360.0,
-            n2 / 48.0 + n3 / 15.0 - 437.0 * n4 / 1440.0,
-            17.0 * n3 / 480.0 - 37.0 * n4 / 840.0,
-            4397.0 * n4 / 161_280.0,
-        ],
-        delta: [
-            2.0 * n - 2.0 * n2 / 3.0 - 2.0 * n3 + 116.0 * n4 / 45.0,
-            7.0 * n2 / 3.0 - 8.0 * n3 / 5.0 - 227.0 * n4 / 45.0,
-            56.0 * n3 / 15.0 - 136.0 * n4 / 35.0,
-            4279.0 * n4 / 630.0,
-        ],
-        e: (F * (2.0 - F)).sqrt(),
-    }
-}
-
+/// UTM through `ocw_world::geo` – the very formulas the world packages
+/// in UTM are projected with (spec 4.7.3 KP), so a DEM grid in the
+/// package's zone maps onto its metres by a pure shift.
 fn utm_forward(zone: u8, lat: f64, lon: f64) -> [f64; 2] {
-    let k = kruger();
-    let lon0 = (f64::from(zone) * 6.0 - 183.0).to_radians();
-    let (phi, dl) = (lat.to_radians(), lon.to_radians() - lon0);
-    let s = phi.sin();
-    let t = (s.atanh() - k.e * (k.e * s).atanh()).sinh();
-    let xi_p = t.atan2(dl.cos());
-    let eta_p = (dl.sin() / (1.0 + t * t).sqrt()).atanh();
-    let (mut xi, mut eta) = (xi_p, eta_p);
-    for (j, a) in k.alpha.iter().enumerate() {
-        let m = 2.0 * (j as f64 + 1.0);
-        xi += a * (m * xi_p).sin() * (m * eta_p).cosh();
-        eta += a * (m * xi_p).cos() * (m * eta_p).sinh();
-    }
-    [FALSE_EASTING + K0 * k.a_rect * eta, K0 * k.a_rect * xi]
+    let (e, n) = utm_zone(zone).forward(lat, lon);
+    [e, n]
 }
 
 fn utm_inverse(zone: u8, x: f64, y: f64) -> (f64, f64) {
-    let k = kruger();
-    let lon0 = (f64::from(zone) * 6.0 - 183.0).to_radians();
-    let xi = y / (K0 * k.a_rect);
-    let eta = (x - FALSE_EASTING) / (K0 * k.a_rect);
-    let (mut xi_p, mut eta_p) = (xi, eta);
-    for (j, b) in k.beta.iter().enumerate() {
-        let m = 2.0 * (j as f64 + 1.0);
-        xi_p -= b * (m * xi).sin() * (m * eta).cosh();
-        eta_p -= b * (m * xi).cos() * (m * eta).sinh();
-    }
-    let chi = (xi_p.sin() / eta_p.cosh()).asin();
-    let mut phi = chi;
-    for (j, d) in k.delta.iter().enumerate() {
-        phi += d * (2.0 * (j as f64 + 1.0) * chi).sin();
-    }
-    let lon = lon0 + eta_p.sinh().atan2(xi_p.cos());
-    (phi.to_degrees(), lon.to_degrees())
+    utm_zone(zone).inverse(x, y)
+}
+
+fn utm_zone(zone: u8) -> ocw_world::geo::UtmZone {
+    ocw_world::geo::UtmZone::new(zone, false).expect("UTM zone 1 – 60 (checked by the parser)")
 }
 
 // EPSG:3035: centre 52° N 10° E, false easting 4,321,000 m, false
@@ -319,6 +262,24 @@ mod tests {
             assert!(
                 (p[0] - xy[0]).abs() < 0.01 && (p[1] - xy[1]).abs() < 0.01,
                 "{p:?}"
+            );
+        }
+    }
+
+    /// Spec 4.7.3 KP: a UTM package's metres and a DEM grid of its zone
+    /// (`dem-import --crs utm32`, LGL DGM1) are the same metres shifted by
+    /// the package's false origin – one formula, no resampling error.
+    #[test]
+    fn a_utm_package_and_a_dem_grid_of_its_zone_share_their_metres() {
+        use ocw_world::geo::{Projection, UtmFrame};
+        let f = UtmFrame::around(48.6, 8.2);
+        let p = Projection::Utm(f);
+        for [x, z] in [[0.0, 0.0], [12_345.6, -7_890.1], [-30_000.0, 25_000.0]] {
+            let (lat, lon) = p.unproject([x, z]);
+            let g = Crs::UtmNorth(32).forward(lat, lon);
+            assert!(
+                (g[0] - (f.easting0 + x)).abs() < 1e-6 && (g[1] - (f.northing0 - z)).abs() < 1e-6,
+                "{g:?}"
             );
         }
     }

@@ -1,0 +1,77 @@
+# The region picker's levels per country (spec 4.7.4, R-1).
+#
+# `world-builder areas-index` reads it to build the area index of a world
+# version from OSM's `boundary=administrative` relations: every country
+# listed here whose built worlds hold at least a little of it gets an
+# entry, broken down into the levels below (top first) – down to the
+# districts for now (decision 4.7.4 Q3 (c)). A level a parent does not have
+# is skipped there (the Regierungsbezirke exist in four Länder only). A
+# level with `place` falls back to areas tagged `place=<value>` where the
+# parent has no boundary of that admin level. Countries not listed here are
+# left out of the index even where a world touches them. Review the table
+# when a country is added.
+#
+# country.iso       ISO 3166-1 alpha-2 (OSM `ISO3166-1` of the admin_level 2
+#                   boundary)
+# country.name_en   the English name the picker shows
+# levels            admin_level (OSM), name (local), name_en; optional:
+#                   place (the fallback above) and only_in (area ids the
+#                   level applies in: Spain's admin_level 7 is an island in
+#                   the Canaries, a comarca elsewhere)
+#
+# ready             the "Ready-made regions" above the dropdowns (decision
+#                   4.7.4 Q10 (a)): today's worlds by name, each the set of
+#                   tiles of the world (package) ids listed.
+
+[[country]]
+iso = "DE"
+name_en = "Germany"
+levels = [
+  { admin_level = 4, name = "Land", name_en = "State" },
+  { admin_level = 5, name = "Regierungsbezirk", name_en = "Government region" },
+  { admin_level = 6, name = "Landkreis / Stadtkreis", name_en = "District" },
+]
+
+[[country]]
+iso = "ES"
+name_en = "Spain"
+levels = [
+  { admin_level = 4, name = "Comunidad autónoma", name_en = "Autonomous community" },
+  { admin_level = 6, name = "Provincia", name_en = "Province" },
+  { admin_level = 7, name = "Isla", name_en = "Island", place = "island", only_in = ["ES-CN"] },
+]
+
+# Small countries: no level below the country (Liechtenstein 160 km²,
+# Andorra 468 km²).
+[[country]]
+iso = "LI"
+name_en = "Liechtenstein"
+
+[[country]]
+iso = "AD"
+name_en = "Andorra"
+
+[[ready]]
+id = "black-forest"
+name = "Schwarzwald"
+name_en = "Black Forest"
+worlds = [
+  "europe/germany/black-forest",
+  "black-forest--middle",
+  "europe/germany/black-forest-north",
+]
+
+[[ready]]
+id = "tenerife"
+name = "Tenerife"
+worlds = ["europe/spain/tenerife"]
+
+[[ready]]
+id = "liechtenstein"
+name = "Liechtenstein"
+worlds = ["liechtenstein"]
+
+[[ready]]
+id = "andorra"
+name = "Andorra"
+worlds = ["europe/andorra"]

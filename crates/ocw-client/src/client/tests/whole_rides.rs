@@ -405,3 +405,130 @@ fn a_race_of_two_clients_from_the_countdown_to_the_same_results() {
         assert!(v.lines[0].starts_with("Finished P"), "{i}: {:?}", v.lines);
     }
 }
+
+/// A straight road through `lls` (lat, lon), built into the metres of
+/// `proj` as `world-builder` builds a package's roads (spec 4.7.3 KP), at
+/// 115 m.
+fn road_on_the_globe(proj: &ocw_world::geo::Projection, lls: &[(f64, f64)]) -> Arc<RoadNetwork> {
+    let vertices: Vec<[f64; 2]> = lls
+        .iter()
+        .map(|&(lat, lon)| proj.project(lat, lon))
+        .collect();
+    let edges = (0..lls.len() - 1)
+        .map(|i| {
+            let (a, b) = (vertices[i], vertices[i + 1]);
+            let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / ocw_world::graph::PROFILE_STEP_M).ceil()
+                as usize;
+            Edge {
+                id: EdgeId(900 + i as u64),
+                from: VertexId(i as u32),
+                to: VertexId(i as u32 + 1),
+                points: vec![a, b],
+                class: RoadClass::Tertiary,
+                name: Some("Ada-Allee".into()),
+                width_m: 6.0,
+                bridge: false,
+                tunnel: false,
+                dead_end_m: None,
+                boundary: false,
+                oneway: Oneway::No,
+                osm_way: 1,
+                profile: vec![115.0; n + 1],
+            }
+        })
+        .collect();
+    Arc::new(
+        RoadNetwork::new(RoadGraph {
+            vertices,
+            edges,
+            boundary_vertices: Default::default(),
+        })
+        .with_package_name("UTM test"),
+    )
+}
+
+/// Spec 4.7.3 KP (UTM, 4.7.4 Q1 (a)): a ride in a world built in UTM, in
+/// memory – a 2.2 km east–west road in Karlsruhe, where the Black Forest
+/// set's local rule made such roads 1.9 % long. The route's length in the
+/// world is its length on the map (the WGS84 ellipsoid) within 0.1 %, and
+/// so is the FIT file's distance against its own GPS track.
+#[test]
+fn a_ride_in_a_utm_world_records_the_distance_of_the_map() {
+    use ocw_world::geo::{Projection, ellipsoid_distance_m};
+    let proj = Projection::utm_around(49.01, 8.42);
+    let lls: Vec<(f64, f64)> = (0..=3)
+        .map(|i| (49.0094, 8.40 + 0.0103 * f64::from(i)))
+        .collect();
+    let net = road_on_the_globe(&proj, &lls);
+    let steps = (0..3)
+        .map(|e| ocw_world::Segment::whole(&net, e, true))
+        .collect();
+    let plan = Arc::new(RoutePlan::new(&net, "Ada-Allee", steps, false).unwrap());
+    // The route against the map: < 0.1 % (UTM 32N's scale is 0.9996 here).
+    let route_map: f64 = lls
+        .windows(2)
+        .map(|w| ellipsoid_distance_m(w[0], w[1]))
+        .sum();
+    let err = (plan.length_m() - route_map) / route_map;
+    assert!(
+        err.abs() < 1e-3,
+        "route {} m vs map {route_map} m",
+        plan.length_m()
+    );
+    let server = GameServer::new(
+        ocw_server::Course::RouteRide {
+            net: net.clone(),
+            plan: plan.clone(),
+        },
+        ServerConfig {
+            bots: 0,
+            start_m: 0.0,
+            voice: None,
+            ..Default::default()
+        },
+    );
+    let mut h = Harness::with(
+        server,
+        ClientCore::free_ride(net, "Ada Rider", RiderProfile::default())
+            .with_projection(proj)
+            .with_route_plan(plan),
+    );
+    assert_eq!(h.client.geo_projection(), Some(proj));
+    let mut rec = RideRecorder::new(h.client.course_name());
+    for _ in 0..900 {
+        h.ride_recorded(&mut rec, 300.0, 1.0);
+        if h.client
+            .route_status()
+            .is_some_and(|s| s.contains("(finished)"))
+        {
+            break;
+        }
+    }
+    let ride = rec.finish().expect("a ride");
+    let back = ocw_fit::decode(&ocw_fit::encode(&ride.activity)).expect("a valid FIT file");
+    let (first, last) = (back.records.first().unwrap(), back.records.last().unwrap());
+    let fit_m = last.distance_m - first.distance_m;
+    assert!(fit_m > 2000.0, "ridden {fit_m} m");
+    let track: Vec<(f64, f64)> = back.records.iter().filter_map(|r| r.position).collect();
+    assert_eq!(
+        track.len(),
+        back.records.len(),
+        "every record has a position"
+    );
+    let map_m: f64 = track
+        .windows(2)
+        .map(|w| ellipsoid_distance_m(w[0], w[1]))
+        .sum();
+    let err = (fit_m - map_m) / map_m;
+    assert!(
+        err.abs() < 1e-3,
+        "FIT {fit_m:.1} m vs map {map_m:.1} m ({err:+.5})"
+    );
+    // The GPS track lies on the road on the globe: every position within
+    // a few metres (the lane) of the road's parallel at 49.0094 N.
+    for &(lat, lon) in &track {
+        let off = (lat - 49.0094).to_radians() * 6_371_000.0;
+        assert!(off.abs() < 6.0, "{lat} {lon}: {off} m");
+        assert!((8.39..=8.44).contains(&lon), "{lon}");
+    }
+}

@@ -594,6 +594,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 

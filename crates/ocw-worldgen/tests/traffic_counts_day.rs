@@ -13,7 +13,7 @@ use ocw_sim::traffic::demand::{self, DemandTime, Region, annual_day_factor};
 use ocw_sim::traffic::world::{WorldRules, unit_aadt};
 use ocw_sim::traffic::{Bubble, TrafficConfig, TrafficLevel, TrafficSim};
 use ocw_world::RoadNetwork;
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
 use ocw_world::traffic::{Country, EdgeRules, RoadRules, TrafficData};
 use ocw_worldgen::traffic_counts::{self as tc, Params, WayNames};
@@ -68,7 +68,7 @@ fn factors_reproduce_the_counted_day_within_ten_per_cent() {
     let cruz: Vec<_> = stations.into_iter().filter(|s| s.id == "511").collect();
     let counted = cruz[0].aadt;
     let (graph, mut data, names) = fixture_road();
-    let proj = LocalProjection::new(cruz[0].lat, cruz[0].lon + 0.00002);
+    let proj = Projection::local(cruz[0].lat, cruz[0].lon + 0.00002);
     let m = tc::match_stations(
         &graph,
         &data,

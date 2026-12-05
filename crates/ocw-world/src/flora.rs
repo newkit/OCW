@@ -1168,7 +1168,7 @@ impl GridTrees {
     pub fn of_tile(pkg: &crate::WorldPackage, key: crate::TileKey) -> Self {
         let size = f64::from(pkg.tile_size_m);
         let o = key.origin(size);
-        let proj = crate::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+        let proj = pkg.projection();
         let (lat, lon) = proj.unproject([o[0] + size / 2.0, o[1] + size / 2.0]);
         Self {
             region: FloraRegion::at(pkg.origin.0, pkg.origin.1),

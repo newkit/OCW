@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ocw_world::flora::{FloraRegion, OsmLeaf, Species};
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::trees::hash;
 use ocw_world::vegetation::{
     DEFAULT_CELLS, FieldCrop, NO_ROWS, PlantedTree, TreeSource, Vegetation, VegetationTile,
@@ -388,7 +388,7 @@ impl CropRaster {
     }
 
     /// The crop at local metres `p` of a package projected by `proj`.
-    pub fn at(&self, proj: &LocalProjection, p: [f64; 2]) -> Option<FieldCrop> {
+    pub fn at(&self, proj: &Projection, p: [f64; 2]) -> Option<FieldCrop> {
         let (lat, lon) = proj.unproject(p);
         let [e, n] = self.crs.forward(lat, lon);
         self.crop(e, n)
@@ -415,7 +415,7 @@ fn fill_measured(
     pkg: &WorldPackage,
     tiles: &mut BTreeMap<TileKey, VegetationTile>,
     raster: &CropRaster,
-    proj: &LocalProjection,
+    proj: &Projection,
 ) -> usize {
     let size = f64::from(pkg.tile_size_m);
     let n = DEFAULT_CELLS as usize;
@@ -541,7 +541,7 @@ pub fn build_vegetation(
     pkg: &WorldPackage,
     areas: &AreaData,
     trees: &TreeData,
-    proj: &LocalProjection,
+    proj: &Projection,
     crops: Option<&CropRaster>,
 ) -> (Vegetation, VegetationStats) {
     let region = FloraRegion::at(pkg.origin.0, pkg.origin.1);
@@ -771,7 +771,7 @@ pub fn add_vegetation(
     pkg: &mut WorldPackage,
     areas: &AreaData,
     trees: &TreeData,
-    proj: &LocalProjection,
+    proj: &Projection,
     crops: Option<&CropRaster>,
 ) -> VegetationStats {
     let (v, st) = build_vegetation(pkg, areas, trees, proj, crops);
@@ -1001,6 +1001,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 
@@ -1014,7 +1015,7 @@ mod tests {
     /// Areas: a big untagged field (x 0 … 600, z 100 … 400), a vineyard on
     /// the slope (x 1 300 … 1 400, z 100 … 700, long along z), an orchard
     /// tagged with apples (x 700 … 900, z 600 … 700), a banana field.
-    fn areas(proj: &LocalProjection) -> AreaData {
+    fn areas(proj: &Projection) -> AreaData {
         let mut d = AreaData::default();
         let mut nid = 1i64;
         let mut ring = |d: &mut AreaData, id: i64, pts: &[[f64; 2]], t: Tags| {
@@ -1069,7 +1070,7 @@ mod tests {
         d
     }
 
-    fn trees(proj: &LocalProjection) -> TreeData {
+    fn trees(proj: &Projection) -> TreeData {
         let mut t = TreeData::default();
         let at = |p: [f64; 2]| proj.unproject(p);
         t.trees.push((
@@ -1102,7 +1103,7 @@ mod tests {
     #[test]
     fn fields_get_crops_rows_and_trees() {
         let pkg = package((47.14, 9.52));
-        let proj = LocalProjection::new(47.14, 9.52);
+        let proj = Projection::local(47.14, 9.52);
         let (v, st) = build_vegetation(&pkg, &areas(&proj), &trees(&proj), &proj, None);
         assert_eq!(st.fields, 4);
         assert_eq!(st.tagged, 2);
@@ -1149,7 +1150,7 @@ mod tests {
     /// A crop raster in LAEA around `proj`'s origin: sunflowers west of
     /// local x 300, bananas in the box x 1 500 … 1 600, z 800 … 900 (no OSM
     /// field there), no data elsewhere.
-    fn raster(proj: &LocalProjection) -> CropRaster {
+    fn raster(proj: &Projection) -> CropRaster {
         let crs = crate::crs::Crs::Laea;
         let corners = [
             [-500.0, -500.0],
@@ -1198,7 +1199,7 @@ mod tests {
     #[test]
     fn a_crop_map_overrides_the_mix_but_not_the_tags() {
         let pkg = package((47.99, 7.85));
-        let proj = LocalProjection::new(47.99, 7.85);
+        let proj = Projection::local(47.99, 7.85);
         let r = raster(&proj);
         let (v, st) = build_vegetation(&pkg, &areas(&proj), &TreeData::default(), &proj, Some(&r));
         assert_eq!(v.at(1000.0, 105.0, 205.0).0, FieldCrop::Sunflower);

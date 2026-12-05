@@ -32,7 +32,7 @@ use std::path::Path;
 use ocw_world::TileKey;
 use ocw_world::WorldPackage;
 use ocw_world::forest::{ForestCover, ForestTile, NO_DATA};
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::look::ImagerySource;
 use serde::Deserialize;
 
@@ -185,7 +185,7 @@ pub fn aggregate(samples: impl IntoIterator<Item = (u8, u8)>) -> (u8, u8) {
 /// there).
 pub fn tile_forest(
     r: &ForestRaster,
-    proj: &LocalProjection,
+    proj: &Projection,
     key: TileKey,
     size: f64,
     cells: u32,
@@ -234,7 +234,7 @@ pub struct ForestStats {
 /// raster covers no tile).
 pub fn add_forest(pkg: &mut WorldPackage, r: &ForestRaster, cells: u32) -> ForestStats {
     let size = f64::from(pkg.tile_size_m);
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
     let tiles = crate::par::map(&keys, crate::par::threads(), |key| {
         tile_forest(r, &proj, *key, size, cells)
@@ -321,7 +321,7 @@ mod tests {
         // its west neighbour cover parts of it, a far tile nothing.
         let (cx, cy) = (r.west + 300.0, r.north - 200.0);
         let (lat, lon) = Crs::Laea.inverse(cx, cy);
-        let proj = LocalProjection::new(lat, lon);
+        let proj = Projection::local(lat, lon);
         let t = tile_forest(&r, &proj, TileKey { x: 0, z: 0 }, 1000.0, 50).unwrap();
         // Local +z is north: the fixture reaches 200 m north and 300 m east
         // of the origin, so 10 × 15 cells of 20 m have data.

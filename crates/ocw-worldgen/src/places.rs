@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::landmarks::{Landmark, LandmarkKind, parse_direction, parse_ele};
 use ocw_world::places::{
     NAME_LANGUAGES, OsmElement, Place, PlaceKind, Places, capital_level, parse_population,
@@ -446,7 +446,7 @@ type AreaPlace<'a> = (&'a Tags, Vec<Vec<[f64; 2]>>, OsmElement, i64);
 pub fn build_places(
     data: &PlaceData,
     pkg: &WorldPackage,
-    proj: &LocalProjection,
+    proj: &Projection,
 ) -> (Places, PlaceStats) {
     let size = f64::from(pkg.tile_size_m);
     let on_tiles = |p: [f64; 2]| pkg.tiles.contains_key(&TileKey::containing(p, size));
@@ -575,7 +575,7 @@ fn make_landmark(
 pub fn build_landmarks(
     data: &PlaceData,
     pkg: &WorldPackage,
-    proj: &LocalProjection,
+    proj: &Projection,
 ) -> (Vec<Landmark>, usize, usize) {
     let size = f64::from(pkg.tile_size_m);
     let on_tiles = |p: [f64; 2]| pkg.tiles.contains_key(&TileKey::containing(p, size));
@@ -620,7 +620,7 @@ pub fn build_landmarks(
 }
 
 /// Writes the places into the package (sections `PLCE` and `LMRK`).
-pub fn add_places(pkg: &mut WorldPackage, data: &PlaceData, proj: &LocalProjection) -> PlaceStats {
+pub fn add_places(pkg: &mut WorldPackage, data: &PlaceData, proj: &Projection) -> PlaceStats {
     let (places, mut st) = build_places(data, pkg, proj);
     let (landmarks, n, outside) = build_landmarks(data, pkg, proj);
     st.landmarks = n;
@@ -751,6 +751,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 
@@ -759,7 +760,7 @@ mod tests {
         let mut data = PlaceData::from_raw(&raw);
         data.retain_near((47.0, 9.4, 47.2, 9.6));
         let mut pkg = package((47.10, 9.50));
-        let proj = LocalProjection::new(47.10, 9.50);
+        let proj = Projection::local(47.10, 9.50);
         let st = add_places(&mut pkg, &data, &proj);
         (pkg, st)
     }
@@ -801,7 +802,7 @@ mod tests {
         // Gitahof only as a multipolygon of two ways: at its centre.
         let gita = places.iter().find(|p| p.name == "Gitahof").unwrap();
         assert!(gita.area && gita.element == OsmElement::Relation);
-        let c = LocalProjection::new(47.10, 9.50).project(47.115, 9.485);
+        let c = Projection::local(47.10, 9.50).project(47.115, 9.485);
         assert!(
             (f64::from(gita.pos[0]) - c[0]).abs() < 1.0
                 && (f64::from(gita.pos[1]) - c[1]).abs() < 1.0,
@@ -821,7 +822,7 @@ mod tests {
     fn places_off_the_tiles_are_left_out_and_the_build_is_deterministic() {
         let raw = parse_osm_xml_raw(FIXTURE).unwrap();
         let data = PlaceData::from_raw(&raw);
-        let proj = LocalProjection::new(47.10, 9.50);
+        let proj = Projection::local(47.10, 9.50);
         let mut pkg = package((47.10, 9.50));
         // Only the tile with the origin.
         pkg.tiles

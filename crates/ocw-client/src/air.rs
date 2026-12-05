@@ -28,7 +28,6 @@ use ocw_sim::air::mixed::{self, Counts, Ledger, QUIET_KINDS, Separation};
 use ocw_sim::air::upper::UpperAir;
 use ocw_sim::air::{AirInputs, AirKind, AirSky, AirSpace, Flight};
 use ocw_weather::state::WeatherState;
-use ocw_world::geo::LocalProjection;
 
 use crate::live_air::{LiveAirClient, LiveState};
 
@@ -150,7 +149,7 @@ impl AirClient {
     }
 
     fn flights_in(&mut self, space: &AirSpace, inp: &AirInputs, f: &AirFrame) -> Vec<Arc<Flight>> {
-        let proj = LocalProjection::new(space.origin.0, space.origin.1);
+        let proj = space.projection();
         let (set, ledger) = match Self::live_now(f) {
             Some((set, ledger)) => (set, Some(ledger)),
             None => (&[][..], None),
@@ -171,7 +170,7 @@ impl AirClient {
         let (ms, _) = f.clock?;
         let space = self.space.as_ref()?.1.clone();
         let inp = Self::inputs(f, fallback)?;
-        let proj = LocalProjection::new(space.origin.0, space.origin.1);
+        let proj = space.projection();
         let live = mixed::count(set.iter().filter_map(|a| {
             let p = ocw_sim::air::live::position(a, &proj, space.relief(), ms)?;
             ((p[0] - f.eye[0]).hypot(p[2] - f.eye[2]) <= SKY_RADIUS_M).then_some(a.kind)
@@ -276,7 +275,7 @@ impl AirClient {
     ) -> Option<AirView> {
         let (ms, _) = f.clock?;
         let set = live.aircraft(ms)?;
-        let proj = LocalProjection::new(space.origin.0, space.origin.1);
+        let proj = space.projection();
         let upper = UpperAir::from_weather(inp.weather, inp.ground_m);
         let frame = LiveFrame {
             t_ms: ms,
@@ -532,6 +531,7 @@ mod mixed_tests {
     use ocw_sim::air::mixed::{Share, is_live, share};
     use ocw_weather::state::CloudType;
     use ocw_world::aero::{Aero, Aerodrome, AerodromeKind, Helipad};
+    use ocw_world::geo::Projection;
 
     /// The Black Forest world's origin.
     const PLACE: (f64, f64) = (47.92, 7.96);
@@ -938,7 +938,7 @@ mod mixed_tests {
             .clone();
         let start = (g.start_s * 1000.0) as i64;
         let p = g.state(g.start_s).pos;
-        let proj = LocalProjection::new(PLACE.0, PLACE.1);
+        let proj = Projection::local(PLACE.0, PLACE.1);
         // A live small plane 2 km east of where it starts, 300 m above.
         let (lat, lon) = proj.unproject([p[0] + 2000.0, p[2]]);
         let near = LiveAircraft {

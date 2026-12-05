@@ -31,7 +31,7 @@
 //! str = u16 length + UTF-8
 //! ```
 
-use crate::geo::LocalProjection;
+use crate::geo::Projection;
 use crate::package::Bytes;
 use crate::traffic::get_str;
 
@@ -140,7 +140,7 @@ impl Runway {
         a: (f64, f64),
         b: (f64, f64),
         width_m: f32,
-        proj: &LocalProjection,
+        proj: &Projection,
     ) -> Self {
         let (pa, pb) = (proj.project(a.0, a.1), proj.project(b.0, b.1));
         let (dx, dz) = (pb[0] - pa[0], pb[1] - pa[1]);
@@ -207,12 +207,7 @@ impl Aero {
     /// Adds the airports of [`NEARBY`] within `radius_km` of `centre`
     /// (lat, lon) that are not in the package already (by ICAO), with
     /// their runways; returns how many.
-    pub fn add_nearby(
-        &mut self,
-        centre: (f64, f64),
-        radius_km: f64,
-        proj: &LocalProjection,
-    ) -> usize {
+    pub fn add_nearby(&mut self, centre: (f64, f64), radius_km: f64, proj: &Projection) -> usize {
         let mut added = 0;
         for n in NEARBY {
             if self.by_icao(n.icao).is_some() || distance_km(centre, (n.lat, n.lon)) > radius_km {
@@ -576,7 +571,7 @@ mod tests {
 
     #[test]
     fn runway_heading_and_length_from_its_ends() {
-        let proj = LocalProjection::new(28.48, -16.34);
+        let proj = Projection::local(28.48, -16.34);
         // Due east, ~1 km.
         let r = Runway::from_ends("09/27", (28.48, -16.35), (28.48, -16.34), 45.0, &proj);
         assert!((r.heading_deg - 90.0).abs() < 0.5, "{}", r.heading_deg);
@@ -592,7 +587,7 @@ mod tests {
 
     #[test]
     fn nearby_airports_by_distance_and_not_twice() {
-        let proj = LocalProjection::new(28.40, -16.55);
+        let proj = Projection::local(28.40, -16.55);
         let mut a = Aero::default();
         // Tenerife's centre: both island airports, nothing of Europe.
         assert_eq!(a.add_nearby((28.27, -16.6), NEARBY_RADIUS_KM, &proj), 2);
@@ -611,7 +606,7 @@ mod tests {
         li.add_nearby(
             (47.14, 9.55),
             NEARBY_RADIUS_KM,
-            &LocalProjection::new(47.14, 9.55),
+            &Projection::local(47.14, 9.55),
         );
         let codes: Vec<&str> = li.aerodromes.iter().map(|a| a.icao.as_str()).collect();
         for c in ["LSZH", "LSZR", "EDNY"] {
@@ -623,7 +618,7 @@ mod tests {
         ad.add_nearby(
             (42.54, 1.57),
             NEARBY_RADIUS_KM,
-            &LocalProjection::new(42.54, 1.57),
+            &Projection::local(42.54, 1.57),
         );
         let codes: Vec<&str> = ad.aerodromes.iter().map(|a| a.icao.as_str()).collect();
         for c in ["LESU", "LEBL", "LFBO"] {
@@ -633,7 +628,7 @@ mod tests {
 
     #[test]
     fn round_trip_and_newer_layouts() {
-        let proj = LocalProjection::new(47.06, 9.50);
+        let proj = Projection::local(47.06, 9.50);
         let mut a = Aero::default();
         a.aerodromes.push(Aerodrome {
             osm_id: -42,

@@ -2811,7 +2811,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use ocw_world::buildings::{BuildingKind, Roof};
-    use ocw_world::geo::LocalProjection;
+    use ocw_world::geo::Projection;
 
     use super::*;
 
@@ -2850,6 +2850,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 
@@ -3364,7 +3365,7 @@ mod tests {
     /// Two 100 m packages side by side: home tiles x −2..=0, a neighbour
     /// with its own origin 0.001° east (about 76 m) and tiles 0..=2.
     fn two_packages() -> WorldSet {
-        let home = LocalProjection::new(47.0, 9.0);
+        let home = Projection::local(47.0, 9.0);
         let region = |w: f64, e: f64| {
             let (n, s) = (
                 home.unproject([0.0, -100.0]).0,
@@ -3419,7 +3420,7 @@ mod tests {
         let mut b = a.clone();
         b.name = "b".into();
         b.origin = (47.0, 9.001);
-        let shift = LocalProjection::new(47.0, 9.001).project(47.0, 9.0)[0];
+        let shift = Projection::local(47.0, 9.001).project(47.0, 9.0)[0];
         b.tiles = (0..=2)
             .map(|x| {
                 let key = TileKey { x, z: 0 };

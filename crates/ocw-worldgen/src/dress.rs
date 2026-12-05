@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::{RoadClass, RoadGraph};
 use ocw_world::package::WorldPackage;
 use ocw_world::road_dress::{
@@ -58,7 +58,7 @@ pub fn way_dresses(osm: &OsmData) -> HashMap<i64, WayDress> {
 
 /// Sidewalks mapped as separate ways (`footway=sidewalk`, not rideable)
 /// in local metres.
-pub fn sidewalk_ways(osm: &OsmData, proj: &LocalProjection) -> Vec<Vec<[f64; 2]>> {
+pub fn sidewalk_ways(osm: &OsmData, proj: &Projection) -> Vec<Vec<[f64; 2]>> {
     osm.ways
         .iter()
         .filter(|w| {
@@ -188,11 +188,7 @@ pub struct EdgeCrossing {
 /// The crossings, stop and give-way lines at the way nodes of `osm`, on the
 /// edges of `graph` (roads with a carriageway only: a zebra where a
 /// footway crosses a road is painted on the road).
-pub fn edge_crossings(
-    osm: &OsmData,
-    graph: &RoadGraph,
-    proj: &LocalProjection,
-) -> Vec<EdgeCrossing> {
+pub fn edge_crossings(osm: &OsmData, graph: &RoadGraph, proj: &Projection) -> Vec<EdgeCrossing> {
     let mut by_way: HashMap<i64, Vec<usize>> = HashMap::new();
     for (i, e) in graph.edges.iter().enumerate() {
         if !e.tunnel && carriageway(e.class) {
@@ -553,8 +549,8 @@ mod tests {
 
     /// Two crossing roads; a zebra mid-block on the main road, a stop sign
     /// at the junction node and a give-way node on the side road near it.
-    fn crossing_world() -> (OsmData, RoadGraph, LocalProjection) {
-        let proj = LocalProjection::new(47.0, 9.0);
+    fn crossing_world() -> (OsmData, RoadGraph, Projection) {
+        let proj = Projection::local(47.0, 9.0);
         let ll = |x: f64, z: f64| proj.unproject([x, z]);
         let mut osm = OsmData::default();
         let pts = [

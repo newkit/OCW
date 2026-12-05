@@ -37,7 +37,6 @@ use ocw_render::junction_mesh::{Owner, PackageJunctions, patch_mesh, shape_tile}
 use ocw_render::package::MeshArrays;
 use ocw_render::road_mesh::{Kind, RoadContext, decode_b, road_meshes, road_meshes_rows};
 use ocw_world::WorldPackage;
-use ocw_world::geo::LocalProjection;
 use ocw_world::graph::RoadGraph;
 use ocw_world::road_dress::{MarkCode, MarkingStyle};
 
@@ -134,7 +133,7 @@ struct Result {
 fn analyse(path: &str) {
     let pkg = WorldPackage::from_bytes(&std::fs::read(path).unwrap()).unwrap();
     let g = pkg.graph.clone().expect("road graph");
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let adj = g.adjacency();
     // Junctions: degree >= 2, all on the ground, not at the region border.
     let mut jidx: HashMap<usize, usize> = HashMap::new();

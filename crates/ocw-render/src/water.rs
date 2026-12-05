@@ -267,6 +267,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         p.look.water_lines = Some(WaterLines::from_lines(&lines, 100.0));
         p

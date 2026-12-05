@@ -7,6 +7,7 @@
 //! This crate must build for `wasm32-unknown-unknown` (spec §3.5).
 
 pub mod aero;
+pub mod area_index;
 pub mod bike_signs;
 pub mod border;
 pub mod bridges;

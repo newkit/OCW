@@ -311,12 +311,12 @@ impl StravaRecording {
     pub fn observe(
         &mut self,
         track: &dyn ocw_world::Track,
-        geo_origin: Option<(f64, f64)>,
+        geo: Option<ocw_world::geo::Projection>,
         s: Sample,
         wall_unix_s: i64,
     ) {
         if let Some(r) = self.recorder.as_mut() {
-            r.observe(track, geo_origin, s, wall_unix_s);
+            r.observe(track, geo, s, wall_unix_s);
         }
     }
 

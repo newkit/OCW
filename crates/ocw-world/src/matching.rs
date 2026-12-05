@@ -24,7 +24,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
-use crate::geo::LocalProjection;
+use crate::geo::Projection;
 use crate::gpx::Gpx;
 use crate::graph::VertexId;
 use crate::graph_route::{RouteBreak, RoutePlan};
@@ -163,15 +163,14 @@ impl std::fmt::Display for MatchError {
 
 impl std::error::Error for MatchError {}
 
-/// Matches a GPX file (projected around `origin`, the package's lat/lon).
+/// Matches a GPX file (projected with `proj`, the package's projection).
 pub fn match_gpx(
     net: &RoadNetwork,
     gpx: &Gpx,
-    origin: (f64, f64),
+    proj: Projection,
     name: &str,
     params: &MatchParams,
 ) -> Result<MatchReport, MatchError> {
-    let proj = LocalProjection::new(origin.0, origin.1);
     let pts: Vec<[f64; 2]> = gpx
         .points
         .iter()
@@ -196,16 +195,17 @@ pub enum CarriedOver {
     },
 }
 
-/// Carries `route` from the old package's graph (`old`, local metres
-/// around `old_origin`) over to a rebuilt one (`new`, around `new_origin`):
+/// Carries `route` from the old package's graph (`old`, local metres of
+/// projection `po`) over to a rebuilt one (`new`, projection `pn`; the
+/// two may differ, e.g. a package rebuilt in UTM, spec 4.7.3 KP):
 /// by stable edge ID if possible, otherwise by matching its old geometry.
 /// Errors when neither works (the route must be redone).
 pub fn carry_over(
     route: &crate::graph_route::GraphRoute,
     old: &RoadNetwork,
-    old_origin: (f64, f64),
+    po: Projection,
     new: &RoadNetwork,
-    new_origin: (f64, f64),
+    pn: Projection,
 ) -> Result<CarriedOver, String> {
     let why = match route.resolve(new) {
         Ok(plan) => return Ok(CarriedOver::Kept(plan)),
@@ -214,10 +214,6 @@ pub fn carry_over(
     let old_plan = route
         .resolve(old)
         .map_err(|e| format!("{why}; and it does not fit the old graph either: {e}"))?;
-    let (po, pn) = (
-        LocalProjection::new(old_origin.0, old_origin.1),
-        LocalProjection::new(new_origin.0, new_origin.1),
-    );
     let pts: Vec<[f64; 2]> = old_plan
         .points(old, 10.0)
         .into_iter()
@@ -1031,7 +1027,7 @@ mod tests {
         .unwrap();
         let stored = GraphRoute::from_plan(&r.plan, &old);
         // Same graph rebuilt: the stable IDs still fit.
-        let o = (47.1, 9.5);
+        let o = Projection::local(47.1, 9.5);
         let same = grid();
         assert!(matches!(
             carry_over(&stored, &old, o, &same, o).unwrap(),
@@ -1062,7 +1058,14 @@ mod tests {
         let text = include_str!("../tests/fixtures/grid-ride.gpx");
         let gpx = Gpx::parse(text).unwrap();
         let net = grid();
-        let r = match_gpx(&net, &gpx, (47.1, 9.5), "fixture", &MatchParams::default()).unwrap();
+        let r = match_gpx(
+            &net,
+            &gpx,
+            Projection::local(47.1, 9.5),
+            "fixture",
+            &MatchParams::default(),
+        )
+        .unwrap();
         assert!(r.off_road.is_empty(), "{}", r.summary());
         assert_eq!(edges_of(&r.plan)[0], edge(&net, 0, 1));
         assert!(r.gps_length_m > 500.0);

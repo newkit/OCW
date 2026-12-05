@@ -3,6 +3,7 @@
 //!
 //! - [`osm`]: OSM data in memory, PBF reading
 //! - [`areas`]: OSM areas (closed ways, multipolygons) and waterways
+//! - [`admin_areas`]: the area index of the region picker from OSM's administrative boundaries (spec 4.7.4 R-1)
 //! - [`landuse`]: land-use classification, splat-map rasterisation, water surfaces
 //! - [`buildings`]: building footprints, heights, roofs and placement
 //! - [`imagery`]: orthophotos and seasonal Sentinel-2 composites at local metres (spec §14 Phase 8 T3)
@@ -33,6 +34,7 @@
 //! - [`water`]: river and lake levels (spec §4.8)
 //! - [`traffic`]: traffic rules, signals, bus lines, car parks and aerodromes (sections `TRFC`, `AERO`; spec 14 Phase 18)
 
+pub mod admin_areas;
 pub mod areas;
 pub mod bridges;
 pub mod build;

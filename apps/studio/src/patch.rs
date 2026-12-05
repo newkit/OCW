@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ocw_edit::world::RoadTarget;
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::{Edge, RoadGraph};
 use ocw_world::package::WorldPackage;
 use ocw_world::patch::{LoadedPatch, OpRef, Outcome, Report, WorldPatch};
@@ -65,8 +65,8 @@ impl StudioPackage {
         }
     }
 
-    pub fn projection(&self) -> LocalProjection {
-        LocalProjection::new(self.pkg.origin.0, self.pkg.origin.1)
+    pub fn projection(&self) -> Projection {
+        self.pkg.projection()
     }
 
     /// The default patch file: `<package>.ocwpatch` next to the package.
@@ -250,7 +250,7 @@ impl Preview {
             patch: patch.clone(),
             lines: Vec::new(),
         }];
-        let (report, patched) = ocw_world::patch::preview(graph, pkg.pkg.origin, &stack);
+        let (report, patched) = ocw_world::patch::preview(graph, pkg.pkg.projection(), &stack);
         let mut profiles = BTreeMap::new();
         for e in &patched.edges {
             let Some(&i) = pkg.edges.get(&e.id.0) else {

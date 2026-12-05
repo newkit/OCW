@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::RoadGraph;
 use ocw_world::package::{TileKey, WorldPackage};
 use serde::{Deserialize, Serialize};
@@ -266,7 +266,7 @@ fn mismatch_stage(note: &str) -> Option<&'static str> {
 
 /// Every classified finding of `r` (made with [`crate::lint::lint_all`]).
 pub fn records(pkg: &WorldPackage, r: &LintReport) -> Vec<Record> {
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let size = f64::from(pkg.tile_size_m);
     let g = pkg.graph.as_deref();
     r.found
@@ -275,7 +275,7 @@ pub fn records(pkg: &WorldPackage, r: &LintReport) -> Vec<Record> {
         .collect()
 }
 
-fn record(f: &Found, proj: &LocalProjection, size: f64, g: Option<&RoadGraph>) -> Option<Record> {
+fn record(f: &Found, proj: &Projection, size: f64, g: Option<&RoadGraph>) -> Option<Record> {
     let c = classify(&f.key)?;
     let (lat, lon) = proj.unproject(f.case.at);
     let tile = TileKey::containing(f.case.at, size);
@@ -425,7 +425,7 @@ type Stretches = HashMap<usize, Vec<(f64, f64)>>;
 /// The quality level of `pkg` from its findings (spec 4.8.10 Q4 (a)).
 pub fn quality_level(pkg: &WorldPackage, r: &LintReport) -> QualityLevel {
     let mut q = QualityLevel::default();
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let size = f64::from(pkg.tile_size_m);
     let Some(g) = pkg.graph.as_deref() else {
         q.level_pct = 100.0;
@@ -864,7 +864,7 @@ pub fn check_report(stage: &str, pkg: &WorldPackage, r: &LintReport, mode: Mode)
         stage: stage.to_string(),
         ..Default::default()
     };
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     for f in &r.found {
         let Some(class) = classify(&f.key) else {
             continue;

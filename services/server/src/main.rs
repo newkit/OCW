@@ -572,7 +572,14 @@ fn load_options(args: &Args) -> Result<ocw_worldstore::LoadOptions, String> {
 
 /// Free ride on a world package's road graph (a path or a cached id, its
 /// signature checked), from a seeded random start, or along one of its routes.
-fn free_ride(args: &Args, spec: &str) -> (Course, (f64, f64), ocw_protocol::v1::WorldChange) {
+fn free_ride(
+    args: &Args,
+    spec: &str,
+) -> (
+    Course,
+    ocw_world::geo::Projection,
+    ocw_protocol::v1::WorldChange,
+) {
     let fail = |e: String| -> ! {
         eprintln!("{spec}: {e}");
         std::process::exit(1);
@@ -622,7 +629,14 @@ fn catalog(
 }
 
 /// The result of loading a world for a switch.
-type Loaded = Result<(Course, ocw_protocol::v1::WorldChange, (f64, f64)), String>;
+type Loaded = Result<
+    (
+        Course,
+        ocw_protocol::v1::WorldChange,
+        ocw_world::geo::Projection,
+    ),
+    String,
+>;
 
 /// How often the game loop logs the process's memory (spec 11.5 *Memory*).
 const MEMORY_LOG_EVERY: Duration = Duration::from_secs(300);
@@ -643,7 +657,7 @@ fn rss_mb(status: &str) -> Option<(u64, u64)> {
 #[derive(Clone)]
 struct Ridden {
     change: ocw_protocol::v1::WorldChange,
-    origin: (f64, f64),
+    origin: ocw_world::geo::Projection,
 }
 
 /// A world switch being loaded on its own thread (the session goes on).
@@ -730,7 +744,7 @@ fn pump_world_switch(
                 origin,
             });
             let (conns, bytes) = server.switch_world(course, change);
-            server.set_geo_origin(Some(origin));
+            server.set_geo_projection(Some(origin));
             tell(&conns, &bytes);
         }
         Err(e) => {
@@ -766,7 +780,7 @@ fn main() {
         }
     }
     let mut route_sha256 = String::new();
-    let mut geo_origin = None;
+    let mut geo_projection = None;
     // What the join link names (spec §6.2 *Join links*): the package and
     // the route.
     let mut link_world: (Option<String>, Option<String>) = (None, None);
@@ -776,7 +790,7 @@ fn main() {
     let course = match (&args.world, &args.route_file) {
         (Some(spec), _) => {
             let (course, origin, change) = free_ride(&args, spec);
-            geo_origin = Some(origin);
+            geo_projection = Some(origin);
             ridden = Some(Ridden {
                 change: change.clone(),
                 origin,
@@ -875,7 +889,8 @@ fn main() {
                 .filter(|w| *w != "real")
                 .map(|w| ocw_weather::presets::preset(w).expect("checked by the parser")),
             weather_seed: None,
-            geo_origin,
+            geo_origin: geo_projection.map(|p: ocw_world::geo::Projection| p.origin()),
+            geo_projection,
             real_weather: (args.weather.as_deref() == Some("real"))
                 .then_some(args.weather_provider),
             weather_physics: args.weather_physics == "on",

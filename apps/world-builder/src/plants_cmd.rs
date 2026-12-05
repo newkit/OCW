@@ -9,7 +9,6 @@
 use std::path::Path;
 
 use ocw_world::WorldPackage;
-use ocw_world::geo::LocalProjection;
 use ocw_world::road_clear::{Report, check_package};
 
 /// The report of `pkg` (named `name`): the counts by source, part and
@@ -41,7 +40,7 @@ pub fn report_text(name: &str, pkg: &WorldPackage, r: &Report, list: usize) -> S
         .map(|(s, n)| format!("{} {n}", s.label()))
         .collect();
     println!("  on: {}", surfaces.join(", "));
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     for v in r.violations.iter().take(list) {
         let f = v.plant.foot;
         let (lat, lon) = proj.unproject([f[0], f[2]]);
@@ -119,7 +118,7 @@ pub fn enforce(world: &Path) {
 /// surface).
 pub fn others(world: &Path) {
     let pkg = crate::read_package(world);
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let (found, [lamps, points, houses]) = ocw_worldgen::lint::objects_on_roads(&pkg);
     let count = |k: &str| found.iter().filter(|f| f.key.starts_with(k)).count();
     println!(

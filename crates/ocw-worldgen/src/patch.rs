@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ocw_world::RoadSurface;
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::{Edge, EdgeId, RoadGraph};
 use ocw_world::patch::{
     BikeAccess, LoadedPatch, PatchClass, PatchOneway, Plan, Report, Target, Targets,
@@ -166,7 +166,7 @@ impl Patching {
         self.surfaces.extend(s);
     }
 
-    pub fn on_profiles(&mut self, graph: &mut RoadGraph, proj: &LocalProjection) {
+    pub fn on_profiles(&mut self, graph: &mut RoadGraph, proj: &Projection) {
         apply_height_points(&self.plan, graph, proj, &mut self.report);
     }
 

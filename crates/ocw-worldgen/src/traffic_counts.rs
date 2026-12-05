@@ -53,7 +53,7 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::{Oneway, RoadClass, RoadGraph};
 use ocw_world::manifest::Attribution;
 use ocw_world::traffic::TrafficData;
@@ -503,7 +503,7 @@ pub fn match_stations(
     graph: &RoadGraph,
     rules: &TrafficData,
     names: &WayNames,
-    proj: &LocalProjection,
+    proj: &Projection,
     stations: &[Station],
     params: &Params,
     inside: impl Fn([f64; 2]) -> bool,
@@ -895,7 +895,7 @@ pub fn flow_svg(
     title: &str,
     graph: &RoadGraph,
     rules: &TrafficData,
-    proj: &LocalProjection,
+    proj: &Projection,
     stations: &[Station],
     matching: &Matching,
 ) -> String {

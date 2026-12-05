@@ -90,10 +90,10 @@ fn bearing_vec(deg: f64) -> [f64; 2] {
 /// carriageways 12 m either side, each in three edges of 2 km, a TF-28
 /// crossing right at the station, an unnumbered service road 28 m off;
 /// near SOMOSIERRA (TF-5) only a TF-28 road.
-fn tenerife() -> (Draw, LocalProjection, Vec<Station>, [usize; 6]) {
+fn tenerife() -> (Draw, Projection, Vec<Station>, [usize; 6]) {
     let (_, st) = fixture("tenerife.counts.csv");
     let anaza = &st[0];
-    let proj = LocalProjection::new(anaza.lat, anaza.lon);
+    let proj = Projection::local(anaza.lat, anaza.lon);
     let d = bearing_vec(anaza.dir1_bearing_deg.unwrap());
     let mut w = Draw::default();
     let mut up = [0; 3];
@@ -280,7 +280,7 @@ fn stations_match_the_carriageways_of_their_road() {
 fn names_shared_edges_and_outside() {
     let (_, st) = fixture("liechtenstein.counts.csv");
     let zoll = &st[1];
-    let proj = LocalProjection::new(zoll.lat, zoll.lon);
+    let proj = Projection::local(zoll.lat, zoll.lon);
     let bridge = proj.project(st[2].lat, st[2].lon);
     let mut w = Draw::default();
     let land = w.road(
@@ -338,7 +338,7 @@ fn names_shared_edges_and_outside() {
 fn spread_along_the_road_decays_by_distance_and_junctions() {
     let (_, st) = fixture("blackforest.counts.csv");
     let s = &st[0];
-    let proj = LocalProjection::new(s.lat, s.lon);
+    let proj = Projection::local(s.lat, s.lon);
     let mut w = Draw::default();
     // A B 500 west – east in 1 km edges from -2 to 30 km, a side road at
     // every vertex from 6.5 km on (junctions).
@@ -444,7 +444,7 @@ fn deterministic_and_rerunnable() {
 fn the_road_number_reaches_farther() {
     let (_, st) = fixture("blackforest.counts.csv");
     let s = [st[1].clone()];
-    let proj = LocalProjection::new(s[0].lat, s[0].lon);
+    let proj = Projection::local(s[0].lat, s[0].lon);
     for (reference, matched) in [(Some("B 500"), true), (None, false)] {
         let mut w = Draw::default();
         w.road(

@@ -76,7 +76,8 @@ pub struct CurrentWorld {
     pub name: String,
     pub routes: Vec<world::RouteInfo>,
     pub net: Option<std::sync::Arc<ocw_world::RoadNetwork>>,
-    pub origin: (f64, f64),
+    /// The projection of the package's metres (spec 4.7.3 KP).
+    pub projection: ocw_world::geo::Projection,
     /// What World → About this world shows.
     pub details: world::WorldDetails,
 }
@@ -146,7 +147,7 @@ pub fn insert_setup(world: &mut World, setup: RideSetup) {
                 name: w.render.home().name.clone(),
                 routes: w.routes,
                 net: w.net,
-                origin: w.origin,
+                projection: w.projection,
                 details: w.details,
             });
             world.insert_resource(w.info);
@@ -891,7 +892,7 @@ pub fn import_gpx(
         .net
         .as_ref()
         .ok_or("this world package has no road graph (format OCWPKG02 needed)")?;
-    let report = setup::match_gpx_file(file, net, w.origin)?;
+    let report = setup::match_gpx_file(file, net, w.projection)?;
     let route = ocw_world::GraphRoute::from_plan(&report.plan, net);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = catalog::route_file_name(dir, &route.name);
@@ -1768,6 +1769,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
         .to_bytes();
         std::fs::create_dir_all(dir).unwrap();
@@ -2010,11 +2012,11 @@ mod tests {
             name: "Example Land".into(),
             routes: Vec::new(),
             net: Some(line_network()),
-            origin,
+            projection: ocw_world::geo::Projection::local(origin.0, origin.1),
             details: world::WorldDetails::default(),
         });
         // A GPS track along the road, 30 m to 370 m.
-        let proj = ocw_world::geo::LocalProjection::new(origin.0, origin.1);
+        let proj = ocw_world::geo::Projection::local(origin.0, origin.1);
         let mut gpx = String::from("<gpx><trk><name>Along the road</name><trkseg>");
         for i in 0..=34 {
             let (lat, lon) = proj.unproject([30.0 + f64::from(i) * 10.0, 1.5]);
@@ -2181,7 +2183,7 @@ mod tests {
                 climb_m: None,
             }],
             net: Some(net),
-            origin: (47.1, 9.5),
+            projection: ocw_world::geo::Projection::local(47.1, 9.5),
             details: world::WorldDetails::default(),
         });
         refresh_catalog(app.world_mut());

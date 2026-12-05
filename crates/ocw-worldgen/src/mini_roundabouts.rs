@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::RoadGraph;
 use ocw_world::junction::section::MiniRoundabouts;
 
@@ -53,7 +53,7 @@ pub fn read_pbfs(paths: &[PathBuf]) -> Result<Vec<(i64, f64, f64)>, String> {
 /// nodes (lat, lon), the nearest for each node.
 pub fn match_vertices(
     g: &RoadGraph,
-    proj: &LocalProjection,
+    proj: &Projection,
     nodes: &[(i64, f64, f64)],
 ) -> MiniRoundabouts {
     let adj = g.adjacency();
@@ -101,7 +101,7 @@ mod tests {
     #[test]
     fn nodes_mark_the_junction_vertex_next_to_them() {
         let g = t_junction(RoadClass::Residential, 0.0, 0.0);
-        let proj = LocalProjection::new(47.0, 9.0);
+        let proj = Projection::local(47.0, 9.0);
         // A node 1.5 m from the T junction's vertex (0, 0), one 2 m from
         // a dead end (not a junction), one 10 m out on the main road.
         let at = |x: f64, z: f64| {
