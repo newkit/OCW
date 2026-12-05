@@ -185,8 +185,13 @@ pub enum PublicState {
         download: Option<String>,
         hint: String,
     },
-    /// Downloading the world (then joining).
-    Downloading { world: String, since_s: u64 },
+    /// Downloading the world (then joining); `progress`: "120 of 542 MB
+    /// (22 %), 6.1 MB/s, about 70 s left" once known.
+    Downloading {
+        world: String,
+        since_s: u64,
+        progress: String,
+    },
     /// The join info could not be had (or the download failed).
     Failed(String),
 }
@@ -217,10 +222,18 @@ impl PublicJoin {
             PublicState::Missing { why, hint, .. } => Some(format!(
                 "Not joined: {why}. The server names no download for it: {hint}."
             )),
-            PublicState::Downloading { world, since_s } => Some(format!(
-                "Downloading {world} for the public server … {:.0} s",
-                since(*since_s)
-            )),
+            PublicState::Downloading {
+                world,
+                since_s,
+                progress,
+            } => Some(if progress.is_empty() {
+                format!(
+                    "Downloading {world} for the public server … {:.0} s",
+                    since(*since_s)
+                )
+            } else {
+                format!("Downloading {world} for the public server: {progress}")
+            }),
             PublicState::Failed(e) => Some(format!("Not joined: {e}")),
         }
     }

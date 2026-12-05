@@ -166,8 +166,17 @@ impl Patching {
         self.surfaces.extend(s);
     }
 
-    pub fn on_profiles(&mut self, graph: &mut RoadGraph, proj: &Projection) {
-        apply_height_points(&self.plan, graph, proj, &mut self.report);
+    /// The height points on the reference profiles (bent smoothly through
+    /// them); returns them as (edge, metres from its `from` vertex,
+    /// height) for the joint height solve, which holds them (spec 4.8.10
+    /// B3: the patch's points are a constraint of the one solve, not a
+    /// step after it).
+    pub fn on_profiles(
+        &mut self,
+        graph: &mut RoadGraph,
+        proj: &Projection,
+    ) -> Vec<(usize, f64, f64)> {
+        apply_height_points(&self.plan, graph, proj, &mut self.report)
     }
 
     /// The warning signs at the ends of the roads the plan closed for

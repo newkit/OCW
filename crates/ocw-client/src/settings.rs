@@ -1161,6 +1161,36 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::App,
     },
+    // Download on join (spec 4.7.1 *Download on join*, W1): a public or
+    // shared ride whose world is missing downloads it from the files site.
+    SettingDef {
+        key: "worlds.download_on_join",
+        kind: Kind::Choice(&["auto", "ask", "off"]),
+        default: "auto",
+        description: "When a server you join rides a world you do not have: auto = download it from the files site (asks above worlds.ask_above_mb or from an unknown site), ask = always ask first, off = never (install it yourself) (spec 4.7.1)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: "worlds.ask_above_mb",
+        kind: Kind::Int {
+            min: 0,
+            max: 100_000,
+            step: 50,
+        },
+        default: "250",
+        description: "Download on join asks before a world larger than this, in MB (0 = always ask) (spec 4.7.1)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: "worlds.extra_hosts",
+        kind: Kind::Text,
+        default: "none",
+        description: "More files sites worlds may be downloaded and streamed from, besides the built-in ones: host or host:port, comma separated, https only (spec 4.7.1 Pinned hosts); none = only the built-in sites",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     // Key and button bindings (spec §3.2.1 M9, `bindings`): one key and
     // one gamepad button per ride action; read by the apps' input.
     keys_binding!("keys.faster", "Up", "Key: Faster (power +)"),

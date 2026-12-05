@@ -30,11 +30,57 @@ pub struct HttpResponse {
 pub trait RangeFetch {
     /// GET `url`; with a range, `Range: bytes=start-(end - 1)`.
     async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String>;
+
+    /// Whether the source answers now (spec 4.7.4 *When the network drops
+    /// mid-ride*): `false` while an HTTP source is offline – the stream
+    /// then serves what is cached and does not ask the network until the
+    /// source's back-off lets it try again. Files and memory: always.
+    fn online(&self) -> bool {
+        true
+    }
+
+    /// Whether the last request reached the source: `false` from a failure
+    /// until the next answer, also between the back-off's tries (the ride
+    /// stays in the cached area until the network is really back).
+    fn reachable(&self) -> bool {
+        self.online()
+    }
+
+    /// A chunk of `url` failed its SHA-256 twice (spec 4.7.1 *Mirrors*,
+    /// Q4: "a file fails its hash twice"): `true` if the source now serves
+    /// `url` from a mirror, so a third fetch is worth it.
+    fn damaged(&self, _url: &str) -> bool {
+        false
+    }
 }
 
 impl<F: RangeFetch> RangeFetch for &F {
     async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
         (**self).get(url, range).await
+    }
+    fn online(&self) -> bool {
+        (**self).online()
+    }
+    fn reachable(&self) -> bool {
+        (**self).reachable()
+    }
+    fn damaged(&self, url: &str) -> bool {
+        (**self).damaged(url)
+    }
+}
+
+impl<F: RangeFetch> RangeFetch for std::sync::Arc<F> {
+    async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
+        (**self).get(url, range).await
+    }
+    fn online(&self) -> bool {
+        (**self).online()
+    }
+    fn reachable(&self) -> bool {
+        (**self).reachable()
+    }
+    fn damaged(&self, url: &str) -> bool {
+        (**self).damaged(url)
     }
 }
 
@@ -372,7 +418,14 @@ pub async fn load_chunks_logged<F: RangeFetch, S: ChunkStore>(
     for i in retry {
         let c = &file.chunks[i];
         stats.refetched += 1;
-        let bytes = fetch_range(fetch, file_url, c.offset..c.offset + c.size, &mut stats).await?;
+        let mut bytes =
+            fetch_range(fetch, file_url, c.offset..c.offset + c.size, &mut stats).await?;
+        // Twice damaged: from the mirror once more, if there is one (4.7.1
+        // Q4), else the error naming the chunk.
+        if manifest.verify_chunk(&file.path, &c.name, &bytes).is_err() && fetch.damaged(file_url) {
+            stats.refetched += 1;
+            bytes = fetch_range(fetch, file_url, c.offset..c.offset + c.size, &mut stats).await?;
+        }
         if manifest.verify_chunk(&file.path, &c.name, &bytes).is_err() {
             return Err(StreamError::Corrupt {
                 file: file.path.clone(),

@@ -15,7 +15,7 @@ for p in "${pkgs[@]}"; do
   mkdir -p "$OUT/$dir"
   cp -p "$D/$dir"/*.route "$OUT/$dir/" 2>/dev/null || true
   echo "== $p"
-  "$WB" junctions --world "$D/$p.ocwpkg" --out "$OUT/$p.ocwpkg" > "$OUT/$p.junctions.log" 2>&1
+  "$WB" junctions --legacy --world "$D/$p.ocwpkg" --out "$OUT/$p.ocwpkg" > "$OUT/$p.junctions.log" 2>&1
   grep -E "^junctions:|^total" "$OUT/$p.junctions.log"
   ls -l "$D/$p.ocwpkg" "$OUT/$p.ocwpkg" | awk '{print $5, $9}'
   sha256sum "$OUT/$p.ocwpkg"
