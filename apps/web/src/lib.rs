@@ -1092,6 +1092,18 @@ pub fn page_net_stats() -> String {
     plugin::net_stats_json()
 }
 
+/// `window.ocw.frames()`: the frame-time recorder (spec 11.4.2 S5) as
+/// JSON – `perf.json`'s summary, checks and verdict, `frames_ms` (the last
+/// 600 frame times), `markers` (the hitch causes among them:
+/// `[frame, kind, ms, label]`, frames counted from the first given). Renewed
+/// once a second while the page asks; the first call may return an older
+/// record (or `{}`).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = frames)]
+pub fn page_frames() -> String {
+    plugin::frames_json()
+}
+
 /// `window.ocw.bridgeReport(kind, json)`: a report of the page to the
 /// desktop over the sensor bridge (any build; the headset's beacon is
 /// `xrReport`): its Sharing screen shows the last one's fps and frame time

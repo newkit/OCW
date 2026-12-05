@@ -246,7 +246,7 @@ impl FrameBudget {
     }
 
     /// The last markers, oldest first.
-    pub fn markers(&self) -> impl Iterator<Item = &StreamMarker> {
+    pub fn markers(&self) -> impl DoubleEndedIterator<Item = &StreamMarker> {
         self.markers.iter()
     }
 }

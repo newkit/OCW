@@ -1,0 +1,39 @@
+{
+ "date": "2026-12-05",
+ "meta": {
+  "adapter": "AMD Radeon RX Vega (RADV VEGA10)",
+  "app": "desktop",
+  "build": "0.2.9-b6f29fbc",
+  "busy": false,
+  "capped": true,
+  "exit": 0,
+  "gpu": "real",
+  "machine": "marge",
+  "preset": "high",
+  "scene": "forest",
+  "target_fps": 60.0,
+  "wall_s": 72.3,
+  "window": "1280x720"
+ },
+ "reason": "first baselines on marge, the Linux reference (11.4.2 Q2 (b)): its GPU through headless weston, capped at 60 fps",
+ "runs": 5,
+ "schema": 1,
+ "summary": {
+  "big_hitches": 0,
+  "compiles_after_warmup": 0,
+  "counted_s": 40.066749042510985,
+  "hitches": 0,
+  "hitches_per_min": 0.0,
+  "jitter_ms": 1.157811936939956,
+  "low1_fps": 52.41129659236177,
+  "max_ms": 31.2369441986084,
+  "mean_fps": 59.99996592326045,
+  "p50_ms": 16.666637420654297,
+  "p95_ms": 16.675987243652344,
+  "p99_ms": 16.681617736816406,
+  "p99_over_p50": 1.0009004241652422,
+  "stream_max_ms": 4.734115123748779,
+  "stream_over_budget": 0,
+  "unexplained": 0
+ }
+}

@@ -422,6 +422,16 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("net.overlay {}"),
     },
+    // Spec 11.4.2 Q6 (c): an optional performance graph (off), Settings
+    // → Display → Performance, console `perf graph on|off`.
+    SettingDef {
+        key: "display.perf_graph",
+        kind: Kind::Bool,
+        default: "off",
+        description: "Show the performance graph under the FPS counter (top right): the last 120 frame times as bars (green within the target, yellow slower, red a hitch) with p50, p99, 1 % low and hitches a minute (spec 11.4.2 Q6; console perf graph on|off)",
+        scope: Scope::Live,
+        apply: Apply::Command("perf graph {}"),
+    },
     SettingDef {
         key: "display.camera",
         kind: Kind::Choice(&["chase", "side", "top"]),

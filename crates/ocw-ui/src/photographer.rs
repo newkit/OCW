@@ -379,6 +379,7 @@ fn run(world: &mut World) {
     if enabled && !f.flying {
         // The client's track is borrowed from the world: the photographer
         // runs on a copy and is put back.
+        let started = bevy::platform::time::Instant::now();
         let ((scene_now, ev), p) = {
             let world_ref: &World = world;
             let client = crate::client(world_ref).expect("checked");
@@ -401,6 +402,13 @@ fn run(world: &mut World) {
             (r, p)
         };
         world.resource_mut::<RidePhotographer>().photographer = p;
+        // Its planning tick (every 5 s) can take long: a marker for the
+        // frame-time recorder (spec 11.4.2 S5).
+        crate::perf::mark_work(
+            world,
+            "photographer",
+            started.elapsed().as_secs_f32() * 1000.0,
+        );
         own_scene = scene_now;
         events = ev;
     } else {

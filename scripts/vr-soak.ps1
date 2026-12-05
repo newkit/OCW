@@ -15,8 +15,12 @@
   app's own `video` recorder; needs ffmpeg on PATH - without it the summary
   says so), media.txt (one line per picture / video: what it shows, for
   test-output\index.md on the coordinator), summary.txt (exit code, session
-  changes, the last frame statistics). Every test run records pictures and,
-  where it moves, a video (CLAUDE.md). Exit code: the app's.
+  changes, the last frame statistics), perf\perf.json and perf\frames.json
+  (the app's frame-time recorder, --perf-log: the headset's frames and missed
+  frames, the VR rules of spec 11.4.2 S11 – missed headset frames <= 0.1 %,
+  no frame over twice the headset's period after the warm-up – with their
+  verdict in summary.txt). Every test run records pictures and, where it
+  moves, a video (CLAUDE.md). Exit code: the app's.
 #>
 param(
     [int]$Minutes = 30,
@@ -79,6 +83,8 @@ if ($World) { $lines.Add("--world '$World'") }
 if ($Route) { $lines.Add("--route '$Route'") }
 foreach ($l in @("--virtual", "--power 500", '--cmd "ride.collisions off"', "--no-hearts", '--cmd "camera.shake off"', "--vr")) { $lines.Add($l) }
 $lines.Add($(if ($Windowed) { "--window $Window" } else { "--fullscreen" }))
+# The frame-time recorder (spec 11.4.2 S11): perf.json with the VR rules.
+$lines.Add("--perf-log '" + (Join-Path $outAbs "perf") + "'")
 for ($t = 20; $t -lt $secs; $t += $StatusEveryS) { $lines.Add("--at `"$t=vr status`"") }
 $n = 0
 for ($t = 60; $t -lt $secs; $t += $ShotEveryS) {
@@ -117,6 +123,18 @@ $log | Select-String -Pattern "VR loop \d+ s:" | Select-Object -Last 4 | ForEach
 $sum.Add("frame statistics (vr status):")
 $log | Select-String -Pattern "frames? .*missed|missed" | Select-Object -Last 12 | ForEach-Object { $sum.Add("  " + $_.Line) }
 $sum.Add("render distance steps: " + @($log -match "view distance:").Count)
+# The recorder's verdict (spec 11.4.2 S11; a warning, 11.4.2 Q3).
+$perfJson = Join-Path $outAbs "perf\perf.json"
+if (Test-Path $perfJson) {
+    $perf = Get-Content $perfJson -Raw | ConvertFrom-Json
+    $s = $perf.summary
+    $sum.Add(("frame record ({0}, target {1} fps): p50 {2:N1} ms, p99 {3:N1} ms, 1 % low {4:N0} fps, {5:N1} hitches/min: {6}" -f `
+        $perf.meta.app, $perf.meta.target_fps, $s.p50_ms, $s.p99_ms, $s.low1_fps, $s.hitches_per_min, $perf.verdict))
+    if ($s.vr) { $sum.Add(("headset frames: {0} missed of {1} (period {2:N1} ms, slowest {3:N1} ms)" -f $s.vr.missed, $s.vr.frames, $s.vr.period_ms, $s.vr.max_ms)) }
+    $perf.checks | Where-Object { -not $_.pass } | ForEach-Object { $sum.Add(("  FAIL {0}: {1:N2} {2} (limit {3:N2})" -f $_.name, $_.value, $_.unit, $_.limit)) }
+} else {
+    $sum.Add("frame record: none (perf\perf.json missing: an older build without --perf-log?)")
+}
 $sum.Add("screenshots: " + @(Get-ChildItem $outAbs -Filter "eye-*.jpg").Count)
 # The app's video (written to Videos\OCW): copied beside the run's pictures.
 $media = New-Object Collections.Generic.List[string]

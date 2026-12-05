@@ -1,0 +1,39 @@
+{
+ "date": "2026-12-03",
+ "meta": {
+  "adapter": "AMD Radeon RX 7700S (RADV NAVI33)",
+  "app": "desktop",
+  "build": "0.2.9-80986467-dirty",
+  "busy": false,
+  "capped": true,
+  "exit": 0,
+  "gpu": "real",
+  "machine": "leela",
+  "preset": "high",
+  "scene": "hills",
+  "target_fps": 60.0,
+  "wall_s": 61.5,
+  "window": "1280x720"
+ },
+ "reason": "first baseline on leela (its GPU through headless weston, capped at 60 fps), spec 11.4.2 S6; marge was disabled",
+ "runs": 5,
+ "schema": 1,
+ "summary": {
+  "big_hitches": 6,
+  "compiles_after_warmup": 1,
+  "counted_s": 39.90142028999328,
+  "hitches": 8,
+  "hitches_per_min": 12.029646977763779,
+  "jitter_ms": 7.041896164613442,
+  "low1_fps": 21.430142796271465,
+  "max_ms": 105.27652740478516,
+  "mean_fps": 58.970331955579525,
+  "p50_ms": 16.667217254638672,
+  "p95_ms": 16.851173400878906,
+  "p99_ms": 16.955530166625977,
+  "p99_over_p50": 1.017298203268279,
+  "stream_max_ms": 0.0,
+  "stream_over_budget": 0,
+  "unexplained": 8
+ }
+}
