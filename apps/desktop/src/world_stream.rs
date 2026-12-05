@@ -221,36 +221,17 @@ pub fn start(
     service.request(&first);
     let t0 = std::time::Instant::now();
     let mut failed = BTreeSet::new();
-    let mut orthos_waiting = first
-        .iter()
-        .filter(|(k, _)| opened.ortho.as_ref().is_some_and(|o| o.has(*k)))
-        .count();
-    let mut left = wanted;
-    while left > 0 || orthos_waiting > 0 {
-        let (tiles, orthos) = service.take();
-        for (k, r) in tiles {
-            left = left.saturating_sub(1);
-            if let Err(e) = r.and_then(|b| resident.arrive(k, &b)) {
-                warn!("world tile {},{}: {e}", k.x, k.z);
-                resident.failed(k);
-                failed.insert(k);
-            }
-        }
-        for (k, r) in orthos {
-            orthos_waiting = orthos_waiting.saturating_sub(1);
-            match r {
-                Ok(t) => resident.arrive_ortho(k, t),
-                Err(e) => warn!("orthophoto of tile {},{}: {e}", k.x, k.z),
-            }
-        }
-        if t0.elapsed().as_secs_f64() > START_TIMEOUT_S {
-            return Err(format!(
-                "the world's first tiles did not load in {START_TIMEOUT_S} s"
-            ));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    if resident.is_empty() {
+    wait_first(
+        &service,
+        &mut resident,
+        &first,
+        opened.ortho.as_deref(),
+        &mut failed,
+    )?;
+    // A start on a neighbour's road (a free ride in a world set) has no
+    // home tiles near it: the neighbours are primed instead
+    // ([`DesktopStream::prime_neighbours`]).
+    if resident.is_empty() && wanted > 0 {
         return Err("none of the world's first tiles loaded".into());
     }
     let pkg = Arc::new(
@@ -300,7 +281,121 @@ pub fn start(
     ))
 }
 
+/// Waits for the tiles `first` (and their orthophotos) of a stream that
+/// is being prepared – no frame waits; at most [`START_TIMEOUT_S`].
+fn wait_first(
+    service: &TileService,
+    resident: &mut ResidentTiles,
+    first: &[(TileKey, usize)],
+    ortho: Option<&ocw_worldstore::stream::file::OrthoFile>,
+    failed: &mut BTreeSet<TileKey>,
+) -> Result<(), String> {
+    let t0 = std::time::Instant::now();
+    let mut orthos_waiting = first
+        .iter()
+        .filter(|(k, _)| ortho.is_some_and(|o| o.has(*k)))
+        .count();
+    let mut left = first.len();
+    while left > 0 || orthos_waiting > 0 {
+        let (tiles, orthos) = service.take();
+        for (k, r) in tiles {
+            left = left.saturating_sub(1);
+            if let Err(e) = r.and_then(|b| resident.arrive(k, &b)) {
+                warn!("world tile {},{}: {e}", k.x, k.z);
+                resident.failed(k);
+                failed.insert(k);
+            }
+        }
+        for (k, r) in orthos {
+            orthos_waiting = orthos_waiting.saturating_sub(1);
+            match r {
+                Ok(t) => resident.arrive_ortho(k, t),
+                Err(e) => warn!("orthophoto of tile {},{}: {e}", k.x, k.z),
+            }
+        }
+        if t0.elapsed().as_secs_f64() > START_TIMEOUT_S {
+            return Err(format!(
+                "the world's first tiles did not load in {START_TIMEOUT_S} s"
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    Ok(())
+}
+
 impl DesktopStream {
+    /// The neighbours within reach of the start (spec 2.2.2), opened and
+    /// their fetch ring loaded before the ride, as the home package's: a
+    /// free ride in a world set may start on a neighbour's road, where the
+    /// home package has no tiles (4.7.4 Q6: nothing ridden is waited for).
+    pub fn prime_neighbours(
+        &mut self,
+        set: &mut ocw_world::WorldSet,
+        start: [f64; 2],
+    ) -> Result<(), String> {
+        let Some(specs) = self.neighbour_specs.clone() else {
+            return Ok(());
+        };
+        for r in set.plan_residency(start, &BTreeSet::new()) {
+            let ocw_world::world_set::Residency::Load(i) = r else {
+                continue;
+            };
+            if i >= self.neighbours.len() {
+                continue;
+            }
+            let mut o = match ocw_worldstore::stream::file::open_package(
+                &specs.specs[i],
+                &specs.opts,
+                OpenParams {
+                    far_spacing_m: Some(ocw_render::far_terrain::FAR_SPACING_M),
+                    ..OpenParams::default()
+                },
+            ) {
+                Ok(o) if o.world.identity == specs.identities[i] => o,
+                Ok(o) => {
+                    warn!(
+                        "world: {} changed ({} instead of {})",
+                        specs.specs[i], o.world.identity, specs.identities[i]
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    warn!("world: {}: {e}", specs.specs[i]);
+                    continue;
+                }
+            };
+            let service = o.serve();
+            let mut resident =
+                ResidentTiles::new(o.base.package.take(), &o.base.file, desktop_residency());
+            resident.set_ortho_head(o.ortho.as_ref().map(|x| x.head.clone()));
+            let Some(member) = set.members().get(i) else {
+                continue;
+            };
+            let q = member.frame.invert(start);
+            let first = resident.update_ahead(q, &[]);
+            let mut failed = BTreeSet::new();
+            wait_first(
+                &service,
+                &mut resident,
+                &first,
+                o.ortho.as_deref(),
+                &mut failed,
+            )?;
+            info!(
+                "world streaming: neighbour {} primed with {} tiles",
+                o.world.identity,
+                resident.len()
+            );
+            let pkg = resident
+                .take_package_within(q, resident.policy.keep_radius)
+                .map(Arc::new);
+            set.set_far(i, o.far.take().map(Arc::new));
+            set.set_streamed(i, pkg);
+            self.neighbours[i] = Neighbour::Streaming(Box::new(MemberStream { resident, service }));
+        }
+        Ok(())
+    }
+
     /// The neighbours of the world set: their tiles are streamed when the
     /// rider comes within 3 km of them (`WorldSet::plan_residency`, as the
     /// renderer's loader did with whole packages before).
@@ -771,6 +866,40 @@ mod tests {
             traffic: None,
             aero: None,
         }
+    }
+
+    /// A free ride in a world set may start on a neighbour's road, where
+    /// the home package has no tiles: the start is no error (it was, "none
+    /// of the world's first tiles loaded", on the Black Forest north with
+    /// its neighbours, 2026-12-05); the neighbours are primed instead.
+    #[test]
+    fn a_start_outside_the_home_package_is_no_error() {
+        let dir = std::env::temp_dir().join(format!("ocw-stream-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("streamtown.ocwpkg");
+        let full = package();
+        std::fs::write(&path, full.to_bytes()).unwrap();
+        let opts = ocw_worldstore::LoadOptions::new(
+            Default::default(),
+            ocw_worldstore::WorldCache::new(dir.join("cache")),
+        );
+        let mut opened = ocw_worldstore::stream::file::open_package(
+            path.to_str().unwrap(),
+            &opts,
+            OpenParams::default(),
+        )
+        .unwrap();
+        let parts = RideParts {
+            net: None,
+            road_feel: None,
+            ground: None,
+            obstacles: None,
+            woods: None,
+        };
+        let (stream, first) = start(&mut opened, [-50_000.0, 500.0], &[], parts).unwrap();
+        assert!(stream.resident.is_empty());
+        assert!(first.tiles.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Spec 4.7.4 S-1, regression at the app layer (CLAUDE.md): the

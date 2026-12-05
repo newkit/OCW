@@ -181,11 +181,13 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
             set.set_tile_keys(0, stream.resident.all_keys().collect::<Vec<_>>());
             // The neighbours stream the same way when the rider comes near
             // (the renderer's loader of whole packages is not used).
-            let stream = stream.with_neighbours(crate::world_stream::NeighbourSpecs {
+            let mut stream = stream.with_neighbours(crate::world_stream::NeighbourSpecs {
                 specs: hood.specs.clone(),
                 identities: hood.identities.clone(),
                 opts: worlds::load_options(args)?,
             });
+            // A start on a neighbour's road: its tiles before the ride too.
+            stream.prime_neighbours(&mut hood.set, start)?;
             Some(stream)
         }
         None => None,
