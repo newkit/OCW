@@ -106,10 +106,8 @@ def pinches(cdp, out):
         m1 = pinch(l + w / 2, t + h / 2, True)
         res["map"] = (m0.get("map_pinches"), m1.get("map_pinches"), m0.get("camera_distance"), m1.get("camera_distance"),
                       m0.get("map_level"), m1.get("map_level"))
-    shot = cdp.call("Page.captureScreenshot", {"format": "jpeg", "quality": 85})
-    import base64
-    with open(os.path.join(out, "pinch-ride-phone.jpg"), "wb") as f:
-        f.write(base64.b64decode(shot["data"]))
+    # Guarded against the garbled 3D view (scripts/shot_check.py).
+    cdp.screenshot(os.path.join(out, "pinch-ride-phone.jpg"), {"format": "jpeg", "quality": 85})
     return res
 
 

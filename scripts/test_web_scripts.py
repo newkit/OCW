@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the browser app's scripts (no network, no build, no browser):
-scripts/web-serve.py, scripts/web_browser.py, scripts/test-web-readme.py.
+scripts/web-serve.py, scripts/web_browser.py, scripts/test-web-readme.py,
+scripts/shot_check.py and the screenshot guard of test-web.py.
 
     python3 scripts/test_web_scripts.py
 """
@@ -22,6 +23,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in scripts/
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import web_browser as wb  # noqa: E402
+import shot_check as sc  # noqa: E402
 
 
 def load(name, file):
@@ -559,6 +561,283 @@ class PublicServerDefault(unittest.TestCase):
         # The page's built-in fallback is the same URL.
         page = Path(HERE, "..", "apps", "web", "web", "index.html").read_text()
         self.assertIn('const OCW_PUBLIC_JOIN_INFO = "https://ocw.newk.it:44433/join.json";', page)
+
+
+# ------------------------------------------------ garbled screenshots (11.4.4)
+
+FIX = HERE / "fixtures" / "shot-check"
+# Crops of real pictures: the browser test's "calendar select" of
+# 2026-12-03 03:46 on leela (the 3D view a mosaic), the app's own capture
+# of the same run, and a good "calendar select" of 2026-11-29.
+GARBLED = FIX / "garbled-calendar-select.jpg"
+GOOD = (FIX / "good-app-capture.jpg", FIX / "good-calendar-select.jpg")
+
+
+def can_decode():
+    return sc.decode_gray(GOOD[0].read_bytes()) is not None
+
+
+def pair_swizzled(w, h, seed=7):
+    """Grey bytes like the AMD mosaic: nested 8, 4 and 2 px blocks (the
+    swizzle's Z order) down to 2 × 2 pixel pairs, each level less
+    different from its neighbours than the one above."""
+    import random
+    rnd = random.Random(seed)
+    lv8, lv4 = {}, {}
+    px = bytearray(w * h)
+    for by in range(0, h, 2):
+        for bx in range(0, w, 2):
+            b8 = lv8.setdefault((by // 8, bx // 8), rnd.randrange(40, 216))
+            b4 = lv4.setdefault((by // 4, bx // 4), rnd.randrange(-24, 25))
+            v = max(0, min(255, b8 + b4 + rnd.randrange(-12, 13)))
+            for y in (by, by + 1):
+                px[y * w + bx] = px[y * w + bx + 1] = v
+    return bytes(px)
+
+
+def magnified(w, h, k=2):
+    """Grey bytes of a picture magnified k× without smoothing (the
+    close-up crops of the scene tests): pairs, but no nesting."""
+    small = rendered(w // k, h // k)
+    px = bytearray(w * h)
+    for y in range(h):
+        for x in range(w):
+            px[y * w + x] = small[(y // k) * (w // k) + x // k]
+    return bytes(px)
+
+
+def rendered(w, h):
+    """Grey bytes like a render: a gradient, diagonal 1 px lines (spokes),
+    a checkerboard dither patch and blocky text-like strokes."""
+    px = bytearray(w * h)
+    for y in range(h):
+        for x in range(w):
+            v = (x * 255 // w + y * 64 // h) % 256
+            if (x + 2 * y) % 37 == 0:
+                v = 20
+            if 40 <= x < 120 and 40 <= y < 100 and (x + y) % 2:
+                v = 230
+            if 150 <= x < 400 and 150 <= y < 200 and x % 9 in (2, 3) and y % 13 < 9:
+                v = 250
+            px[y * w + x] = v
+    return bytes(px)
+
+
+class ShotCheck(unittest.TestCase):
+    """scripts/shot_check.py finds the garbled 3D view (spec 11.4.4)."""
+
+    def test_the_swizzle_signature_is_garbled(self):
+        r = sc.score_gray(512, 256, pair_swizzled(512, 256))
+        self.assertEqual(r["verdict"], "garbled", r)
+        self.assertLess(r["odd_even"], sc.ODD_EVEN)
+
+    def test_renders_with_lines_dither_and_text_are_fine(self):
+        r = sc.score_gray(512, 256, rendered(512, 256))
+        self.assertEqual(r["verdict"], "ok", r)
+        flat = bytes(512 * 256)
+        self.assertEqual(sc.score_gray(512, 256, flat)["verdict"], "ok")
+
+    def test_icons_are_not_judged(self):
+        # The 16 px pixel-art icons (artwork/logos) have pairs and a grid.
+        r = sc.score_gray(16, 16, pair_swizzled(16, 16))
+        self.assertEqual((r["verdict"], r["reason"]), ("ok", "smaller than 64 px"))
+
+    def test_magnified_close_ups_are_fine(self):
+        # The wheel-contact and helmet close-ups (2026-11-13 / 15) are 2×
+        # crops: pixel pairs, but no nested blocks.
+        r = sc.score_gray(512, 256, magnified(512, 256, 2))
+        self.assertEqual(r["verdict"], "ok", r)
+
+    def test_a_partly_covered_3d_view_is_garbled(self):
+        # The mosaic in two regions, the rest a render (the HTML panels).
+        w, h = 1024, 256
+        good, bad = rendered(w, h), pair_swizzled(w, h)
+        px = bytearray(good)
+        for y in range(h):
+            px[y * w:y * w + 512] = bad[y * w:y * w + 512]
+        r = sc.score_gray(w, h, bytes(px))
+        self.assertEqual(r["verdict"], "garbled", r)
+        self.assertGreaterEqual(r["scrambled"], sc.GARBLED_REGIONS)
+
+    def test_sizes_from_the_headers(self):
+        self.assertEqual(sc.image_size(GARBLED.read_bytes()), (512, 384))
+        png = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (1280).to_bytes(4, "big") + (720).to_bytes(4, "big")
+        self.assertEqual(sc.image_size(png), (1280, 720))
+        self.assertIsNone(sc.image_size(b"not a picture"))
+
+    def test_the_users_example_and_good_pictures(self):
+        if not can_decode():
+            self.skipTest("neither Pillow nor ffmpeg here")
+        self.assertEqual(sc.check_file(str(GARBLED))["verdict"], "garbled")
+        for p in GOOD:
+            self.assertEqual(sc.check_file(str(p))["verdict"], "ok", p)
+
+    def test_undecodable_is_unknown(self):
+        self.assertEqual(sc.check_bytes(b"not a picture")["verdict"], "unknown")
+        # A decoder of last resort (the page's) is used.
+        got = sc.check_bytes(b"x", extra=(lambda d: (512, 256, pair_swizzled(512, 256)),))
+        self.assertEqual(got["verdict"], "garbled")
+
+    def test_the_cli_lists_garbled_pictures(self):
+        if not can_decode():
+            self.skipTest("neither Pillow nor ffmpeg here")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sc.main([str(FIX)]), 1)
+        self.assertIn("garbled-calendar-select.jpg", out.getvalue())
+        self.assertNotIn("good-", out.getvalue())
+
+
+class ScreenshotGuard(unittest.TestCase):
+    """The guard around every browser test screenshot (spec 11.4.4)."""
+
+    def check(self, data):
+        return {"verdict": data.decode(), "odd_even": 0.4, "boundary_x": 3, "boundary_y": 3,
+                "scrambled": 9, "regions": 9}
+
+    def test_a_good_capture_is_kept(self):
+        data, info = sc.guarded_shot(lambda: b"ok", (lambda: b"ok",), check=self.check)
+        self.assertEqual((data, info["source"]), (b"ok", "capture"))
+        self.assertNotIn("garbled_attempts", info)
+
+    def test_garbled_is_retaken_then_the_fallback(self):
+        shots = iter([b"garbled", b"garbled"])
+        data, info = sc.guarded_shot(lambda: next(shots), (lambda: None, lambda: b"ok"), check=self.check)
+        self.assertEqual((data, info["verdict"], info["source"]), (b"ok", "ok", "fallback 2"))
+        self.assertEqual([a["source"] for a in info["garbled_attempts"]],
+                         ["capture", "retake 1", "fallback 1"])
+        # A retake that comes out fine is used.
+        shots = iter([b"garbled", b"ok"])
+        data, info = sc.guarded_shot(lambda: next(shots), (), check=self.check)
+        self.assertEqual(info["source"], "retake 1")
+
+    def test_garbled_everywhere_stays_garbled(self):
+        def broken():
+            raise RuntimeError("no app")
+        data, info = sc.guarded_shot(lambda: b"garbled", (broken,), check=self.check)
+        self.assertEqual((data, info["verdict"]), (b"garbled", "garbled"))
+        self.assertEqual(info["garbled_attempts"][-1]["verdict"], "error")
+
+
+class FakeCdp(tw.Cdp):
+    """test-web.py's Cdp without a browser: the page's screenshot is the
+    leela mosaic, the app's own capture a good picture (or nothing)."""
+
+    def __init__(self, shot, app):
+        super().__init__(None, -1, -1)
+        self.shot, self.app, self.calls = shot, app, []
+
+    def call(self, method, params=None, session=True, timeout=30):
+        self.calls.append(method)
+        assert method == "Page.captureScreenshot", method
+        import base64
+        return {"data": base64.b64encode(self.shot).decode()}
+
+    def eval(self, expression, await_promise=False):
+        import base64
+        if expression == sc.APP_CAPTURE_JS:
+            self.calls.append("app capture")
+            return base64.b64encode(self.app).decode() if self.app else None
+        return None
+
+
+class GuardedBrowserShots(unittest.TestCase):
+    """Regression (2026-12-05): the browser suite on leela stored 39
+    mosaics as its screenshots. Through test-web.py's Cdp.screenshot – the
+    call every browser test makes – a garbled capture never lands as a
+    picture: the app's own capture replaces it, or the shot fails."""
+
+    def setUp(self):
+        if not can_decode():
+            self.skipTest("neither Pillow nor ffmpeg here")
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "web-calendar-select.jpg")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_the_mosaic_is_replaced_by_the_apps_capture(self):
+        cdp = FakeCdp(GARBLED.read_bytes(), GOOD[0].read_bytes())
+        self.assertEqual(cdp.screenshot(self.path), self.path)
+        self.assertEqual(Path(self.path).read_bytes(), GOOD[0].read_bytes())
+        self.assertEqual(cdp.calls, ["Page.captureScreenshot", "Page.captureScreenshot", "app capture"])
+        self.assertEqual(cdp.shot_checks[0]["source"], "fallback 1")
+        self.assertEqual(cdp.garbled, [])
+
+    def test_a_mosaic_without_fallback_fails_and_is_not_stored(self):
+        cdp = FakeCdp(GARBLED.read_bytes(), None)
+        with self.assertRaises(sc.GarbledScreenshot):
+            cdp.screenshot(self.path)
+        self.assertFalse(os.path.exists(self.path))
+        self.assertTrue(os.path.exists(self.path + ".garbled"))
+        # Not strict (test-web.py): listed, the run fails at its end.
+        cdp = FakeCdp(GARBLED.read_bytes(), None)
+        cdp.strict = False
+        cdp.screenshot(self.path)
+        self.assertEqual(cdp.garbled, [self.path])
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_clip_has_no_app_fallback(self):
+        cdp = FakeCdp(GARBLED.read_bytes(), GOOD[0].read_bytes())
+        cdp.strict = False
+        cdp.screenshot(self.path, {"format": "jpeg", "clip": {"x": 0, "y": 0, "width": 8, "height": 8}})
+        self.assertNotIn("app capture", cdp.calls)
+        self.assertEqual(cdp.garbled, [self.path])
+
+    def test_the_fallback_can_be_forced_for_a_run(self):
+        cdp = FakeCdp(GOOD[1].read_bytes(), GOOD[0].read_bytes())
+        old = os.environ.get("OCW_SHOT_CHECK")
+        os.environ["OCW_SHOT_CHECK"] = "force-fallback"
+        try:
+            cdp.screenshot(self.path)
+        finally:
+            if old is None:
+                del os.environ["OCW_SHOT_CHECK"]
+            else:
+                os.environ["OCW_SHOT_CHECK"] = old
+        self.assertEqual(Path(self.path).read_bytes(), GOOD[0].read_bytes())
+        self.assertEqual(cdp.shot_checks[0]["source"], "fallback 1")
+
+    def test_a_good_page_shot_is_kept_as_is(self):
+        cdp = FakeCdp(GOOD[1].read_bytes(), None)
+        cdp.screenshot(self.path)
+        self.assertEqual(Path(self.path).read_bytes(), GOOD[1].read_bytes())
+        self.assertEqual((cdp.calls, cdp.shot_checks), (["Page.captureScreenshot"], []))
+
+
+class OneGpuBrowser(unittest.TestCase):
+    """The browser sees one Vulkan GPU on Linux (spec 11.4.4)."""
+
+    def test_linux_gets_the_default_gpu_only(self):
+        env = wb.browser_env({"PATH": "/bin"}, system="Linux")
+        self.assertEqual(env["MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"], "1")
+        self.assertEqual(env["PATH"], "/bin")
+        self.assertEqual(wb.gpu_env_note(env), {"MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE": "1"})
+
+    def test_a_chosen_gpu_and_other_systems_are_left_alone(self):
+        for base in ({"DRI_PRIME": "1"}, {"MESA_VK_DEVICE_SELECT": "1002:7480"}, {"OCW_BROWSER_ALL_GPUS": "1"}):
+            self.assertNotIn("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE", wb.browser_env(base, system="Linux"))
+        for system in ("Windows", "Darwin"):
+            self.assertEqual(wb.browser_env({}, system=system), {})
+
+    def test_every_test_browser_is_muted(self):
+        # Test runs never play sound on a real speaker (2026-12-05: a
+        # test's sound reached a room speaker): every headless Chromium
+        # the scripts start has --mute-audio.
+        self.assertIn("--mute-audio", tw.chromium_flags("/p", 1, 1))
+        self.assertIn("--mute-audio", tw.chromium_flags("/p", 1, 1, gpu="webgl2"))
+        for f in sorted(HERE.glob("test-*.py")):
+            text = f.read_text()
+            if "--headless=new" in text:
+                self.assertIn('"--mute-audio"', text, f.name)
+
+    def test_every_browser_start_uses_it(self):
+        # Every script that starts Chromium itself passes the environment.
+        for f in sorted(HERE.glob("test-web*.py")):
+            text = f.read_text()
+            for m in __import__("re").finditer(r"subprocess\.Popen\(\[[^\]]*chrom", text):
+                call = text[m.start():text.index("\n\n", m.start())]
+                self.assertIn("env=web_browser.browser_env()", call, f.name)
 
 
 if __name__ == "__main__":

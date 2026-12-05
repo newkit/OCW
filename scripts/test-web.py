@@ -39,10 +39,19 @@ OUT/web-<time>-downloads/.
 With --world and --god: unicorn mode over the world after the ride
 (scripts/web_ui_test.py's unicorn part; `make test-web-unicorn`).
 
-Exits 0 when the module loaded, the server ticked, the rider rode and no
-uncaught exception happened (with --world: both loads were ready, the
-second from the cache, and the wasm memory stayed below --max-wasm-mb,
-default 1500 MB); 1 otherwise (the log says why).
+Every screenshot is checked for the garbled 3D view (scripts/shot_check.py,
+spec 11.4.4 *Garbled screenshots*): a garbled one is taken again, then
+through the app's own capture (its `screenshot` command, read back on the
+GPU that drew it, without the HTML on top); the summary lists them under
+`screenshots_checked`. One that stays garbled is not written (only
+NAME.jpg.garbled, for a look) and fails the run. OCW_SHOT_CHECK=force-fallback
+counts every page capture as garbled (a run of the fallback path where the
+pictures are fine).
+
+Exits 0 when the module loaded, the server ticked, the rider rode, no
+uncaught exception happened and no screenshot stayed garbled (with --world:
+both loads were ready, the second from the cache, and the wasm memory
+stayed below --max-wasm-mb, default 1500 MB); 1 otherwise (the log says why).
 """
 
 import argparse
@@ -62,6 +71,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import web_browser  # noqa: E402  (scripts/web_browser.py: the pinned browser)
+import shot_check  # noqa: E402  (scripts/shot_check.py: garbled screenshots)
 
 
 def web_serve():
@@ -82,6 +92,12 @@ class Cdp:
         self.buf = b""
         self.events = []
         self.session = None
+        # The screenshot guard (spec 11.4.4): every check that was not
+        # plainly fine (retaken, app capture, still garbled, not decodable),
+        # the paths that stayed garbled, and whether those raise.
+        self.shot_checks = []
+        self.garbled = []
+        self.strict = True
 
     def send(self, method, params=None, session=True):
         self.next_id += 1
@@ -124,11 +140,73 @@ class Cdp:
             "expression": expression, "awaitPromise": await_promise, "returnByValue": True})
         return r.get("result", {}).get("value")
 
-    def screenshot(self, path):
-        shot = self.call("Page.captureScreenshot", {"format": "jpeg", "quality": 90})
-        with open(path, "wb") as f:
-            f.write(base64.b64decode(shot["data"]))
+    def screenshot(self, path, params=None):
+        """Page.captureScreenshot to `path`, guarded (spec 11.4.4): a
+        garbled picture is taken again, then (whole page only) replaced by
+        the app's own capture. One that stays garbled is written as
+        PATH.garbled only and raises GarbledScreenshot (`strict`) or is
+        listed in `garbled`."""
+        params = params or {"format": "jpeg", "quality": 90}
+
+        taken = []
+
+        def take():
+            taken.append(base64.b64decode(self.call("Page.captureScreenshot", params)["data"]))
+            return taken[-1]
+
+        check = self.check_shot
+        if os.environ.get("OCW_SHOT_CHECK") == "force-fallback":
+            # A test of the fallback on a machine whose pictures are fine:
+            # the page's captures count as garbled, the app's are checked.
+            def check(data):
+                c = self.check_shot(data)
+                return dict(c, verdict="garbled", forced=True) if any(data is t for t in taken) else c
+
+        fallbacks = () if params.get("clip") else (self.app_capture,)
+        data, info = shot_check.guarded_shot(take, fallbacks, check=check)
+        return self.keep_shot(path, data, info)
+
+    def keep_shot(self, path, data, info):
+        """Writes a guarded shot (see `screenshot`); returns `path`."""
+        info = dict(info, path=path)
+        if info["verdict"] != "ok" or info.get("garbled_attempts"):
+            self.shot_checks.append(info)
+            print(f"screenshot {os.path.basename(path)}: {info['verdict']} ({info.get('source')}: "
+                  f"{shot_check.describe(info)})", file=sys.stderr)
+        if info["verdict"] == "garbled":
+            with open(path + ".garbled", "wb") as f:
+                f.write(data)
+            self.garbled.append(path)
+            if self.strict:
+                raise shot_check.GarbledScreenshot(f"{path}: {shot_check.describe(info)}")
+            return path
+        if data is not None:
+            with open(path, "wb") as f:
+                f.write(data)
         return path
+
+    def check_shot(self, data):
+        """shot_check.check_bytes, decoding in the page when this machine
+        has neither Pillow nor ffmpeg."""
+        return shot_check.check_bytes(data, extra=(self.page_gray,))
+
+    def page_gray(self, data):
+        """(w, h, grey bytes) of an encoded picture, decoded by the page's
+        own image decoder (a CPU 2D canvas), or None."""
+        got = self.eval(shot_check.PAGE_DECODE_JS % json.dumps(base64.b64encode(data).decode()),
+                        await_promise=True)
+        if not got:
+            return None
+        w, h, b64 = json.loads(got)
+        return w, h, base64.b64decode(b64)
+
+    def app_capture(self):
+        """The app's own screenshot (its `screenshot` command: the frame
+        read back on the GPU that drew it, HUD and menus included, the
+        page's HTML not) as JPEG bytes, caught before it becomes a
+        download; None without a running app."""
+        got = self.eval(shot_check.APP_CAPTURE_JS, await_promise=True)
+        return base64.b64decode(got) if got else None
 
 
 def console_text(event):
@@ -404,7 +482,8 @@ def start_browser(chromium, flags, log):
     # close_fds=False: the fd cleanup would run after preexec_fn and close
     # the new 3 and 4 again.
     proc = subprocess.Popen([chromium, *flags, "about:blank"], preexec_fn=child_fds,
-                            close_fds=False, stdout=log, stderr=subprocess.STDOUT)
+                            close_fds=False, stdout=log, stderr=subprocess.STDOUT,
+                            env=web_browser.browser_env())
     os.close(cmd_r)
     os.close(res_w)
     return proc, Cdp(proc, cmd_w, res_r)
@@ -488,6 +567,8 @@ def main():
     flags = chromium_flags(profile, w, h, a.gpu, a.software)
     log = open(base + ".log", "w")
     proc, cdp = start_browser(a.chromium, flags, log)
+    # A garbled screenshot fails the run at the end, not in the middle.
+    cdp.strict = False
     summary = {"url": url, "flags": flags, "ok": False, "browser": web_browser.describe(a.chromium)}
     lines = []
     try:
@@ -616,10 +697,15 @@ def main():
                 ok = False
             if a.teleport:
                 ok = ok and first["dropped"] >= 0 and first.get("screenshot_teleport") is not None
-        summary["ok"] = ok
+        summary["ok"] = ok and not cdp.garbled
     except Exception as e:  # noqa: BLE001 – reported in the summary
         summary["error"] = repr(e)
     finally:
+        # The screenshot guard (spec 11.4.4): retaken, app captures, the
+        # ones that stayed garbled (not written: NAME.jpg.garbled).
+        summary["screenshots_checked"] = cdp.shot_checks
+        summary["screenshots_garbled"] = cdp.garbled
+        summary["browser_env"] = web_browser.gpu_env_note()
         try:
             cdp.send("Browser.close", session=False)
             proc.wait(timeout=10)
@@ -634,7 +720,7 @@ def main():
         json.dump(summary, f, indent=2)
     print("\n".join(lines[-20:]))
     keys = ("ok", "gpu", "gpu_ok", "gpu_console", "view_ok", "view_console", "fps", "adapter", "page_timing", "joined_s",
-            "first_tick_s", "ticks", "last", "errors", "error", "second_load")
+            "first_tick_s", "ticks", "last", "errors", "error", "second_load", "screenshots_garbled")
     print(json.dumps({k: summary.get(k) for k in keys}, indent=2))
     if "ui" in summary:
         for c in summary["ui"]["checks"]:

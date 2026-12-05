@@ -168,7 +168,8 @@ class Run:
 
         self.blog = open(base + ".chromium.log", "w")
         self.proc = subprocess.Popen([a.chromium, *flags, "about:blank"], preexec_fn=child_fds,
-                                     close_fds=False, stdout=self.blog, stderr=subprocess.STDOUT)
+                                     close_fds=False, stdout=self.blog, stderr=subprocess.STDOUT,
+                                     env=web_browser.browser_env())
         os.close(cmd_r)
         os.close(res_w)
         self.cdp = tw.Cdp(self.proc, cmd_w, res_r)
