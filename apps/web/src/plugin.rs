@@ -1533,8 +1533,11 @@ mod tests {
         let session = &app.world().resource::<Session>().0;
         assert!(session.client.state().distance > 0.5, "it rides");
         assert!(app.world().resource::<RideView>().route_status.is_some());
-        // Teleport 3.5 km along the route (x ≈ 3600, tile 3): tiles 2..4
-        // come, tile 0 (ring 3 > keep 2) is dropped.
+        // Teleport 3.5 km along the route (x ≈ 3600, tile 3): tile 4 is
+        // there. Nothing is dropped: the road ahead (at least 5 km, spec
+        // 4.7.4 *Prefetch*) turns at the strip's end and comes back over
+        // the whole 5 km strip, so every tile stays (the drop itself is
+        // tested in `ResidentTiles`).
         app.world_mut()
             .resource_mut::<ConsoleState>()
             .queue("teleport 3.5");
@@ -1542,14 +1545,15 @@ mod tests {
         {
             let s = app.world().resource::<WorldStream>();
             let r = s.resident.as_ref().unwrap();
-            assert!(r.dropped_total >= 2, "{}", s.status_line(None));
             assert!(r.is_resident(ocw_world::TileKey { x: 4, z: 0 }));
-            assert!(!r.is_resident(ocw_world::TileKey { x: 0, z: 0 }));
+            assert!(
+                r.is_resident(ocw_world::TileKey { x: 0, z: 0 }),
+                "the road back"
+            );
             assert!(r.peak_bytes() >= r.resident_bytes());
         }
         let home = app.world().resource::<PackageWorld>().home().clone();
         assert!(home.tiles.contains_key(&ocw_world::TileKey { x: 4, z: 0 }));
-        assert!(!home.tiles.contains_key(&ocw_world::TileKey { x: 0, z: 0 }));
         app.world_mut()
             .resource_mut::<ConsoleState>()
             .queue("world.info");
