@@ -103,6 +103,10 @@ def main():
         session = v["sessionId"]
         summary["safari"] = v.get("capabilities", {}).get("browserVersion")
         query = a.query + ("" if a.gpu == "auto" else f"&gpu={a.gpu}")
+        # Safari is the Mac's real browser and WebDriver has no mute: no game
+        # sound at all in a test run (the page's noaudio switch; spec 11.4).
+        if os.environ.get("OCW_AUDIO") != "on":
+            query += "&noaudio=1"
         url = a.url + ("&" if "?" in a.url else "?") + query
         wd(port, "POST", f"/session/{session}/url", {"url": url}, timeout=120)
         time.sleep(a.seconds)

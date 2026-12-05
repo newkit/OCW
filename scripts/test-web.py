@@ -447,6 +447,8 @@ def chromium_flags(profile, w, h, gpu="webgpu", software=False):
         # page loads.
         "--no-proxy-server", "--password-store=basic",
         f"--window-size={w},{h}", "--hide-scrollbars", "--mute-audio",
+        # No real microphone either (spec 11.4): a fake capture device.
+        "--use-fake-device-for-media-stream",
         "--ignore-gpu-blocklist", "--enable-gpu-rasterization",
     ]
     if gpu == "webgpu":
@@ -479,6 +481,10 @@ def start_browser(chromium, flags, log):
         os.dup2(cmd_r, 3)
         os.dup2(res_w, 4)
 
+    # Test runs never play on a real speaker or open a real microphone
+    # (spec 11.4): --mute-audio and a fake capture device whatever flags the
+    # caller built.
+    flags = [*flags, *(f for f in ("--mute-audio", "--use-fake-device-for-media-stream") if f not in flags)]
     # close_fds=False: the fd cleanup would run after preexec_fn and close
     # the new 3 and 4 again.
     proc = subprocess.Popen([chromium, *flags, "about:blank"], preexec_fn=child_fds,

@@ -6,10 +6,11 @@
 //!   I2, I4, I5, I9 buried, I10 – I12, I14, I16, I17) fails the build at
 //!   its first finding, a **quality** class (I3, I6 – I9 floating, I13,
 //!   I15) is documented and counted against the world's quality level.
-//!   Until the stage that owns a safety class is built (W2 – W5) the class
-//!   is *pending* ([`Gate::Pending`]): measured and reported as a safety
-//!   finding, failing only with `--strict` – today's pipeline cannot hold
-//!   it, and no world is built with it (Q1 (a)).
+//!   Until the stage that owns a safety class is built (W2, W4, W5) the
+//!   class is *pending* ([`Gate::Pending`]): measured and reported as a
+//!   safety finding, failing only with `--strict` – today's pipeline cannot
+//!   hold it, and no world is built with it (Q1 (a)). I5 fails since W3
+//!   (the joint height solve: one height per vertex by construction).
 //! - **Findings.** [`records`] turns a lint with every finding kept
 //!   ([`crate::lint::lint_all`]) into one [`Record`] per finding: class,
 //!   invariant, place (lat / lon, tile), size and unit, the road or
@@ -120,7 +121,7 @@ const fn quality(
     }
 }
 
-const HEIGHTS: &str = "road heights (profiles, reconcile_profiles, relimit_grades)";
+const HEIGHTS: &str = "road heights (surface_solve, B3)";
 const OUTLINES: &str = "junction outlines (ocw_world::junction)";
 const TERRAIN: &str = "terrain (GraphTerrain, settle, smooth-terrain)";
 
@@ -145,9 +146,7 @@ pub fn classify(key: &str) -> Option<Class> {
         {
             safety("I4", "junction_without_surface", "", OUTLINES, Fail)
         }
-        "junction.height_mismatch" => {
-            safety("I5", "vertex_height_mismatch", "m", HEIGHTS, Pending("W3"))
-        }
+        "junction.height_mismatch" => safety("I5", "vertex_height_mismatch", "m", HEIGHTS, Fail),
         "junction.seam" => quality("I6", "junction_seam", "m", HEIGHTS),
         "junction.overlap" => quality("I6", "junction_overlap", "m²", OUTLINES),
         "junction.mouth.above_main" => quality("I6", "mouth_above_main", "m", HEIGHTS),
@@ -807,6 +806,44 @@ pub fn vertex_heights(g: &RoadGraph, ledger: Option<&ProfileLedger>) -> Vec<Mism
         });
     }
     out
+}
+
+/// The roads whose profile a stage other than the joint height solve
+/// wrote last (spec 4.8.10 Q2 (b): "do the roads only once" – nothing
+/// writes a road height after B3): (edge, that stage).
+pub fn written_after_b3(ledger: &ProfileLedger, edges: usize) -> Vec<(usize, &'static str)> {
+    (0..edges)
+        .filter_map(|e| {
+            let s = ledger.last(e)?;
+            (!crate::surface_solve::is_b3(s)).then_some((e, s))
+        })
+        .collect()
+}
+
+/// The check that B3 wrote every road last, after `stage`: a road written
+/// later fails the build (except with [`Mode::Report`]).
+pub fn check_b3_last(stage: &str, g: &RoadGraph, ledger: &ProfileLedger, mode: Mode) -> StageCheck {
+    let mut c = StageCheck {
+        stage: stage.to_string(),
+        ..Default::default()
+    };
+    let after = written_after_b3(ledger, g.edges.len());
+    if let Some(&(e, by)) = after.first() {
+        c.counts
+            .insert("heights_written_after_b3".into(), after.len());
+        if mode != Mode::Report {
+            let edge = &g.edges[e];
+            c.failure = Some((
+                "heights_written_after_b3".into(),
+                format!(
+                    "Q2 (b): {} road profiles written after the height solve, the first by {by} (edge {e}, way {}) – the roads are made once",
+                    after.len(),
+                    edge.osm_way
+                ),
+            ));
+        }
+    }
+    c
 }
 
 /// The result of the checks after one stage.

@@ -58,6 +58,7 @@ import subprocess
 import sys
 import threading
 import time
+from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
@@ -469,7 +470,7 @@ window.fetch = function (input, init) {
         for phone in phones:
             try:
                 if phone == "iphone":
-                    browser = pw.webkit.launch()
+                    browser = mute_browser(pw.webkit.launch())
                 else:
                     web_browser = load("web_browser", "web_browser.py")
                     exe = web_browser.find()
@@ -477,7 +478,7 @@ window.fetch = function (input, init) {
                             "--disable-blink-features=WebGPU", "--no-proxy-server", "--password-store=basic"]
                     args += (["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] if a.software
                              else ["--enable-features=Vulkan", "--use-angle=vulkan"])
-                    browser = pw.chromium.launch(executable_path=exe, args=args)
+                    browser = mute_browser(pw.chromium.launch(executable_path=exe, args=[*args, *MUTE_FLAGS]))
                 summary[phone] = browser.version
                 ride_case(browser, pw, phone)
                 taps_case(browser, pw, phone)

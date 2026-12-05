@@ -16,7 +16,7 @@ pbf=()
 for f in "$D/$dir"/*.osm.pbf; do [ -e "$f" ] && pbf+=(--pbf "$f"); done
 [ -s "$W/$name.cond.ocwpkg" ] || "$WB" condition --world "$D/$p.ocwpkg" --out "$W/$name.cond.ocwpkg" "${pbf[@]}" > "$W/$name.cond.log" 2>&1
 s=$(date +%s)
-"$WB" junctions --world "$W/$name.cond.ocwpkg" --out "$W/$name.$tag.ocwpkg" "${pbf[@]}" > "$W/$name.$tag.junctions.log" 2>&1
+"$WB" junctions --legacy --world "$W/$name.cond.ocwpkg" --out "$W/$name.$tag.ocwpkg" "${pbf[@]}" > "$W/$name.$tag.junctions.log" 2>&1
 echo "junctions $(( $(date +%s) - s )) s"
 "$WB" lint --world "$W/$name.$tag.ocwpkg" > "$W/$name.$tag.lint.txt" 2>&1
 grep -E '^(road\.vertical\.(kink|step|grade_over_limit)|junction\.(seam|overlap|mouth|no_surface)|side\.)' "$W/$name.$tag.lint.txt" | sed 's/, [0-9]* m$//' || true

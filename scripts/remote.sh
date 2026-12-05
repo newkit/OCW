@@ -281,6 +281,23 @@ if [ "${OCW_SCCACHE:-1}" != 0 ]; then
   sccache_sh="if [ -x \$HOME/.local/bin/sccache ]; then export RUSTC_WRAPPER=\$HOME/.local/bin/sccache SCCACHE_CACHE_SIZE=${sccache_size:-30G} SCCACHE_CLIENT_SIDE=1 SCCACHE_BASEDIRS=\$PWD; fi; "
 fi
 
+# No sound on real speakers, no real microphones (spec 11.4 *Tests are local
+# and self-contained*; user, 2026-12-05: a test's sound reached an AirPlay
+# speaker on the LAN through leela's PipeWire). Every run exports
+# OCW_AUDIO=off: the apps use their null audio backends (ocw_core::audio_env),
+# the test scripts mute Chromium (--mute-audio). On Linux the run's PulseAudio
+# and PipeWire clients also find no sound server (PULSE_SERVER,
+# PIPEWIRE_REMOTE pointing nowhere): ALSA's default device then fails instead
+# of playing. Only an explicit OCW_AUDIO=on here (a deliberate audio hardware
+# test the user asked for) keeps the devices.
+if [ "${OCW_AUDIO:-off}" = on ]; then
+  audio_sh="export OCW_AUDIO=on; "
+  audio_ps="\$env:OCW_AUDIO='on'; "
+else
+  audio_sh="export OCW_AUDIO=off PULSE_SERVER=unix:/nonexistent/ocw-no-audio PIPEWIRE_REMOTE=ocw-no-audio; "
+  audio_ps="\$env:OCW_AUDIO='off'; "
+fi
+
 SSH=(ssh -i "$key" -p "${port:-22}" -o IdentitiesOnly=yes -o BatchMode=yes
      -o UserKnownHostsFile="$config_dir/${ssh_dir:-ssh}/known_hosts" -o StrictHostKeyChecking=yes
      -o ConnectTimeout="${timeout_s:-10}")
@@ -923,7 +940,7 @@ run_windows() {
   # records $? of its last statement in $ocwOk (for the exit code).
   # rustup's cargo: in CARGO_HOME when it was moved off C:
   # (scripts/windows-move-toolchain.ps1), else %USERPROFILE%\.cargo.
-  run="Set-Location -LiteralPath $(psq "$repo"); New-Item -ItemType File -Force -Path '.ocw-last-run' | Out-Null; \$ocwCh = if (\$env:CARGO_HOME) { \$env:CARGO_HOME } else { Join-Path \$env:USERPROFILE '.cargo' }; \$env:Path = (Join-Path \$ocwCh 'bin') + ';' + \$env:Path;\$env:OCW_BUILD_ID='${build_id:-}'; ${jobs_ps}${sccache_ps}. ([scriptblock]::Create($(psq "$*") + [char]10 + '\$ocwOk = \$?'))"
+  run="Set-Location -LiteralPath $(psq "$repo"); New-Item -ItemType File -Force -Path '.ocw-last-run' | Out-Null; \$ocwCh = if (\$env:CARGO_HOME) { \$env:CARGO_HOME } else { Join-Path \$env:USERPROFILE '.cargo' }; \$env:Path = (Join-Path \$ocwCh 'bin') + ';' + \$env:Path;\$env:OCW_BUILD_ID='${build_id:-}'; ${jobs_ps}${sccache_ps}${audio_ps}. ([scriptblock]::Create($(psq "$*") + [char]10 + '\$ocwOk = \$?'))"
   ps="$(prio_ps)${marker_ps//$'\n'/ }"
   ps=${ps//@CHECKOUT@/"$(psq "$checkout_dir")"}
   ps=${ps//@BRANCH@/"$(psq "$branch")"}
@@ -1057,7 +1074,7 @@ case "$action" in
     # command; .ocw-last-run tells the janitor when the checkout was used.
     sync_sh="echo \"@@ocw-sync \$\$\"; read -r ocw_go; [ \"\$ocw_go\" = go ] || { echo 'remote.sh: tree sync failed' >&2; exit 1; }; "
     # The whole remote script runs under the build priority (prio_wrap).
-    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${shim_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && $*"
+    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${shim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && $*"
     logged with_sync "${SSH[@]}" "$target" "$(prio_wrap "$remote_sh")" || status=$?
     sync_s=$(cat "$snap_dir/sync_s" 2>/dev/null || true)
     # Builds only happen remotely: bring back a Cargo.lock that cargo

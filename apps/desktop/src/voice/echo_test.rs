@@ -187,6 +187,13 @@ fn run(shared: Arc<Shared>, rx: mpsc::Receiver<Cmd>) {
             }
             continue;
         }
+        // Test runs never open a real microphone or speaker (spec 11.4).
+        if ocw_core::audio_env::devices_off() {
+            if let Ok(mut err) = shared.error.lock() {
+                *err = Some("audio devices off (OCW_AUDIO=off)".into());
+            }
+            continue;
+        }
         let host = cpal::default_host();
         match open_input(&host, input.as_deref(), shared.clone()) {
             Ok(s) => streams.push(s),

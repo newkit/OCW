@@ -364,6 +364,8 @@ impl Plugin for WebUiPlugin {
         // photos go to the photos folder or downloads (Q3, v4.73); the
         // other riders' photographers, drones and flashes are drawn and
         // heard (Q2, v4.38).
+        // The region picker's globe (spec 4.7.4 R-3), as on the desktop.
+        app.add_plugins(ocw_ui::globe::GlobePlugin);
         app.add_plugins(crate::photo_wall::WebPhotoWallPlugin);
         app.add_plugins(ocw_ui::photographer::PhotographerPlugin { scale: 1.0 })
             .insert_resource(ocw_ui::photographer::PhotographerHooks {
@@ -707,6 +709,9 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
             "at": h.screen.map(|p| [p.x, p.y]),
         })).collect::<Vec<_>>(),
         "own_back": v.own_back,
+        // The bikes on the wall and the stand (the user, 2026-12-05: all
+        // of them from the first frame).
+        "bikes": v.bikes.iter().map(|b| b.profile.id()).collect::<Vec<_>>(),
         "arrival": v.arrival.as_ref().map(|(n, _)| n.clone()),
         "eye_dist": v.eye.distance(v.target),
         "moving": v.moving,
@@ -737,6 +742,7 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
         "hint": v.hint,
         "to_workshop": v.to_workshop,
         "to_dressing": v.to_dressing,
+        "go_ride": v.go_ride,
         "touch": v.touch,
     })
     .to_string()

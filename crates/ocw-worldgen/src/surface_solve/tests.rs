@@ -1,0 +1,353 @@
+use ocw_world::graph::{Edge, EdgeId, Oneway, PROFILE_STEP_M, RoadClass, RoadGraph, VertexId};
+use ocw_world::junction::fixtures;
+
+use super::*;
+
+fn grades(e: &Edge) -> Vec<f64> {
+    let len = e.length_m();
+    let n = e.profile.len();
+    (0..n - 1)
+        .map(|i| {
+            let a = i as f64 * PROFILE_STEP_M;
+            let b = if i + 2 == n {
+                len
+            } else {
+                (i + 1) as f64 * PROFILE_STEP_M
+            };
+            (e.profile[i + 1] - e.profile[i]) / (b - a)
+        })
+        .collect()
+}
+
+/// The profile of `e` read outward from vertex `v`.
+fn outward(g: &RoadGraph, e: usize, v: u32) -> Vec<f64> {
+    let edge = &g.edges[e];
+    if edge.from.0 == v {
+        edge.profile.clone()
+    } else {
+        edge.profile.iter().rev().copied().collect()
+    }
+}
+
+fn solve_default(g: &mut RoadGraph) -> Stats {
+    let plan = crate::surface_plan::of_graph(g);
+    surface_solve(
+        g,
+        &Inputs {
+            plan: Some(&plan),
+            ..Default::default()
+        },
+        &Options::default(),
+    )
+}
+
+#[test]
+fn one_height_per_vertex_by_construction() {
+    // Break the vertex heights first: every road ends somewhere else.
+    let mut g = fixtures::t_junction(RoadClass::Secondary, 0.04, 0.10);
+    for (k, e) in g.edges.iter_mut().enumerate() {
+        e.profile[0] += 0.3 * k as f64;
+        let n = e.profile.len();
+        e.profile[n - 1] -= 0.2 * k as f64;
+    }
+    let st = solve_default(&mut g);
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    let m = crate::findings::vertex_heights(&g, None);
+    assert!(m.is_empty(), "{m:?}");
+}
+
+#[test]
+fn t_junction_side_road_leaves_the_main_road_smoothly() {
+    // A secondary road climbing 6 %, a residential side road climbing 15 %
+    // straight from the vertex (the J1 slab).
+    let mut g = fixtures::t_junction(RoadClass::Secondary, 0.06, 0.15);
+    let before = g.clone();
+    let st = solve_default(&mut g);
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    assert!(st.violated.is_empty(), "{}", st.summary());
+    // The main road keeps its own profile within the cap (Q2 (b)).
+    for e in 0..2 {
+        for (a, b) in g.edges[e].profile.iter().zip(&before.edges[e].profile) {
+            assert!((a - b).abs() <= MAIN_CAP_M + 0.002, "main moved {a} vs {b}");
+        }
+    }
+    // Through the junction the main road's grade changes within its limit
+    // (0.5 % per metre on a secondary road: 2.5 points over 5 m).
+    let main_in = outward(&g, 0, 0);
+    let main_out = outward(&g, 1, 0);
+    let gin = (main_in[0] - main_in[1]) / 5.0;
+    let gout = (main_out[1] - main_out[0]) / 5.0;
+    assert!((gout - gin).abs() <= 0.025 + 1e-3, "{gin} → {gout}");
+    // The side road: flat across the main road (its surface is flat
+    // across), then into its grade at 1 % per metre (5 points per 5 m).
+    let side = outward(&g, 2, 0);
+    let gs: Vec<f64> = side.windows(2).map(|w| (w[1] - w[0]) / 5.0).collect();
+    assert!(
+        gs[0].abs() < 0.002,
+        "on the main road's surface: {:?}",
+        &gs[..4]
+    );
+    for w in gs.windows(2) {
+        assert!((w[1] - w[0]).abs() <= 0.05 + 1e-3, "{:?}", &gs[..8]);
+    }
+    assert!(gs.iter().all(|g| g.abs() <= 0.21 + 1e-3));
+    // It still reaches its own height at the far end within a metre.
+    let end = *side.last().unwrap();
+    assert!((end - 18.0).abs() < 1.0, "{end}");
+}
+
+#[test]
+fn crossing_without_a_through_road_is_one_plane() {
+    let mut g = fixtures::crossing([0.02, -0.05, 0.08, 0.01]);
+    let st = solve_default(&mut g);
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    assert!(crate::findings::vertex_heights(&g, None).is_empty());
+    for e in &g.edges {
+        for w in grades(e).windows(2) {
+            assert!((w[1] - w[0]).abs() <= 0.08 + 1e-3, "{w:?}");
+        }
+    }
+}
+
+fn line(len: f64, class: RoadClass, h: impl Fn(f64) -> f64) -> RoadGraph {
+    let n = (len / PROFILE_STEP_M).ceil() as usize;
+    let e = Edge {
+        id: EdgeId(1),
+        from: VertexId(0),
+        to: VertexId(1),
+        points: vec![[0.0, 0.0], [len, 0.0]],
+        class,
+        name: None,
+        width_m: 5.0,
+        bridge: false,
+        tunnel: false,
+        dead_end_m: None,
+        boundary: false,
+        oneway: Oneway::No,
+        osm_way: 1,
+        profile: (0..=n)
+            .map(|k| h((k as f64 * PROFILE_STEP_M).min(len)))
+            .collect(),
+    };
+    RoadGraph {
+        vertices: vec![[0.0, 0.0], [len, 0.0]],
+        edges: vec![e],
+        boundary_vertices: Default::default(),
+    }
+}
+
+#[test]
+fn bridge_deck_is_straight() {
+    // A valley of 12 m under a 60 m span.
+    let mut g = line(200.0, RoadClass::Tertiary, |s| {
+        if (70.0..130.0).contains(&s) {
+            100.0 - 12.0 * (1.0 - ((s - 100.0) / 30.0).powi(2))
+        } else {
+            100.0
+        }
+    });
+    let decks = [Deck {
+        edge: 0,
+        from_m: 70.0,
+        to_m: 130.0,
+    }];
+    let st = surface_solve(
+        &mut g,
+        &Inputs {
+            decks: &decks,
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    let p = &g.edges[0].profile;
+    for i in 15..=25 {
+        let second = p[i + 1] - 2.0 * p[i] + p[i - 1];
+        assert!(second.abs() < 0.003, "sample {i}: {second}");
+    }
+}
+
+#[test]
+fn snapped_end_takes_the_roads_height() {
+    // A path ending 2 m above the middle of a road it was snapped onto.
+    let mut g = line(100.0, RoadClass::Residential, |s| 50.0 + 0.02 * s);
+    g.vertices.push([50.0, 60.0]);
+    let n = 12;
+    g.edges.push(Edge {
+        id: EdgeId(2),
+        from: VertexId(2),
+        to: VertexId(2),
+        points: vec![[50.0, 60.0], [50.0, 0.0]],
+        class: RoadClass::Path,
+        name: None,
+        width_m: 2.0,
+        bridge: false,
+        tunnel: false,
+        dead_end_m: None,
+        boundary: false,
+        oneway: Oneway::No,
+        osm_way: 2,
+        profile: (0..=n).map(|k| 55.0 - 0.1 * k as f64).collect(),
+    });
+    // Its end is a vertex of its own (index 3) lying on edge 0 at 50 m.
+    g.vertices.push([50.0, 0.0]);
+    g.edges[1].to = VertexId(3);
+    let ties = [Tie {
+        vertex: 3,
+        onto: 0,
+        along: 50.0,
+    }];
+    let st = surface_solve(
+        &mut g,
+        &Inputs {
+            ties: &ties,
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    let end = *g.edges[1].profile.last().unwrap();
+    let road = g.edges[0].height_at(50.0).unwrap();
+    assert!((end - road).abs() < 0.003, "{end} vs {road}");
+}
+
+#[test]
+fn height_point_is_reached() {
+    let mut g = line(300.0, RoadClass::Residential, |s| 200.0 + 0.03 * s);
+    let targets = [Target {
+        edge: 0,
+        arc: 150.0,
+        height: 205.0,
+    }];
+    let st = surface_solve(
+        &mut g,
+        &Inputs {
+            targets: &targets,
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    let h = g.edges[0].height_at(150.0).unwrap();
+    assert!((h - 205.0).abs() < 0.02, "{h}");
+    // Within the road's curvature limit on the way.
+    for w in grades(&g.edges[0]).windows(2) {
+        assert!((w[1] - w[0]).abs() <= 0.05 + 1e-3);
+    }
+}
+
+#[test]
+fn source_steeper_than_the_class_is_listed() {
+    let mut g = line(100.0, RoadClass::Primary, |s| 10.0 + 0.22 * s);
+    let st = surface_solve(&mut g, &Inputs::default(), &Options::default());
+    assert!(!st.source_steep.is_empty());
+    assert!(st.source_steep.iter().all(|s| s.grade > 0.21));
+}
+
+#[test]
+fn blocks_meet_and_agree_with_one_solve() {
+    let (mut a, plan) = synthetic::network(12, 12, 160.0, 11);
+    let mut b = a.clone();
+    let inputs = Inputs {
+        plan: Some(&plan),
+        ..Default::default()
+    };
+    let sa = surface_solve(&mut a, &inputs, &Options::default());
+    let sb = surface_solve(
+        &mut b,
+        &inputs,
+        &Options {
+            block_m: 700.0,
+            ring_m: 300.0,
+            ..Default::default()
+        },
+    );
+    assert_eq!(sa.blocks.len(), 1);
+    assert!(sb.blocks.len() >= 9, "{}", sb.blocks.len());
+    // One height per vertex across the blocks' borders.
+    assert!(crate::findings::vertex_heights(&b, None).is_empty());
+    let reference = synthetic::network(12, 12, 160.0, 11).0;
+    let mut worst: f64 = 0.0;
+    let mut at = (0, 0);
+    for (k, (ea, eb)) in a.edges.iter().zip(&b.edges).enumerate() {
+        for (i, (x, y)) in ea.profile.iter().zip(&eb.profile).enumerate() {
+            if (x - y).abs() > worst {
+                worst = (x - y).abs();
+                at = (k, i);
+            }
+        }
+    }
+    let (k, i) = at;
+    let e = &a.edges[k];
+    println!(
+        "worst at edge {k} ({:?}, {} samples, from v{} {:?} to v{} {:?}) sample {i}: one solve {:.3}, blocks {:.3}, reference {:.3}",
+        e.class,
+        e.profile.len(),
+        e.from.0,
+        a.vertices[e.from.0 as usize],
+        e.to.0,
+        a.vertices[e.to.0 as usize],
+        e.profile[i],
+        b.edges[k].profile[i],
+        reference.edges[k].profile[i]
+    );
+    println!(
+        "one: {:?}\nblk: {:?}\nref: {:?}",
+        e.profile, b.edges[k].profile, reference.edges[k].profile
+    );
+    println!(
+        "blocks vs one solve: worst {worst:.4} m\n{}\n{}",
+        sa.summary(),
+        sb.summary()
+    );
+    assert!(worst < 0.25, "{worst}");
+}
+
+/// The determinism check (spec 4.8.10 W3, I17): the same network solved
+/// on Linux, macOS and Windows gives the same millimetres. The hash is
+/// fixed here; a machine that computes another fails.
+#[test]
+fn same_bits_everywhere() {
+    let (mut g, plan) = synthetic::network(14, 14, 150.0, 7);
+    let st = surface_solve(
+        &mut g,
+        &Inputs {
+            plan: Some(&plan),
+            ..Default::default()
+        },
+        &Options {
+            block_m: 900.0,
+            ring_m: 300.0,
+            ..Default::default()
+        },
+    );
+    let h = synthetic::profile_hash(&g);
+    println!("determinism: hash {h:016x}\n{}", st.summary());
+    assert_eq!(
+        h, SAME_BITS_HASH,
+        "this machine solves the network to other millimetres"
+    );
+}
+
+const SAME_BITS_HASH: u64 = 0xa89a_29a0_fdaf_48a3;
+
+/// A `--bbox` part: a road the context copy did not reach meets copied
+/// roads at a vertex 0.8 m apart (Black Forest north's test build, 2
+/// vertices) – the copied height wins and the other road ramps to it.
+#[test]
+fn a_part_keeps_one_height_per_vertex_after_the_context_copy() {
+    let mut g = fixtures::t_junction(RoadClass::Secondary, 0.04, 0.10);
+    solve_default(&mut g);
+    let v = g.edges[2].from.0;
+    let far_before = *g.edges[2].profile.last().unwrap();
+    // The side road keeps the part's own solve, 0.8 m off.
+    let at_v = |g: &RoadGraph, e: usize| outward(g, e, v)[0];
+    g.edges[2].profile[0] = at_v(&g, 0) + 0.8;
+    assert!(!crate::findings::vertex_heights(&g, None).is_empty());
+    let moved = join_vertices(&mut g, &[true, true, false]);
+    assert_eq!(moved, 1);
+    assert!(crate::findings::vertex_heights(&g, None).is_empty());
+    assert_eq!(at_v(&g, 2), at_v(&g, 0));
+    // Its far end is where it was.
+    assert_eq!(*g.edges[2].profile.last().unwrap(), far_before);
+}
