@@ -37,7 +37,8 @@ DEFAULT_SCENES = ROOT / "scripts/scenes.toml"
 HISTORY = ROOT / "test-output/build-history"
 # The world packages scenes can use (`world = true` is Liechtenstein,
 # `world = "blackforest"` the Black Forest, `world = "tenerife"` Tenerife,
-# `world = "andorra"` Andorra),
+# `world = "andorra"` Andorra, `world = "rhine-karlsruhe"` a local test
+# package of the Rhine at Karlsruhe),
 # by their path in a checkout
 # (scripts/fetch-pilot.sh REGION, then world-builder package).
 WORLDS = {
@@ -47,6 +48,9 @@ WORLDS = {
     "blackforest-north": "data/blackforest/blackforest-north.ocwpkg",
     "tenerife": "data/tenerife/tenerife.ocwpkg",
     "andorra": "data/andorra/andorra.ocwpkg",
+    # A local test package (not released): the Rhine at Karlsruhe, built
+    # on marge for a photo-match scene.
+    "rhine-karlsruhe": "data/rhine-karlsruhe/rhine-karlsruhe.ocwpkg",
 }
 DEFAULT_WORLD = "liechtenstein"
 SCENE_KEYS = {

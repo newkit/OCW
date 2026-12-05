@@ -74,6 +74,7 @@ impl Plugin for CameraPlugin {
         app.init_resource::<CameraMode>()
             .init_resource::<CameraOrbit>()
             .init_resource::<SkyLook>()
+            .init_resource::<CameraLens>()
             .init_resource::<CameraObstacles>()
             .init_resource::<CameraFocus>()
             .init_resource::<CameraTilt>()
@@ -381,6 +382,45 @@ pub struct FollowCamera;
 /// Milky Way in scenes): azimuth clockwise from north and elevation, °.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub struct SkyLook(pub Option<(f32, f32)>);
+
+/// The lens of the chase camera for photo matching (`camera.fov`,
+/// `camera.aim`; scenes that repeat a real photo): a vertical field of
+/// view instead of the default 45°, and the view turned from looking at
+/// the rider by `aim_yaw` (positive = to the right) and `aim_pitch`
+/// (positive = up), so the rider can stand off the picture's middle as
+/// in the photo. The default changes nothing.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct CameraLens {
+    /// Vertical field of view (rad); `None` = [`DEFAULT_FOV`].
+    pub fov_y: Option<f32>,
+    pub aim_yaw: f32,
+    pub aim_pitch: f32,
+}
+
+/// Narrowest and widest vertical field of view `camera.fov` takes (°).
+pub const LENS_FOV_DEG: (f32, f32) = (10.0, 120.0);
+/// Largest turn of `camera.aim` either way (°).
+pub const LENS_AIM_MAX_DEG: f32 = 60.0;
+
+impl CameraLens {
+    /// The vertical field of view of the ride cameras (rad).
+    pub fn fov(&self) -> f32 {
+        self.fov_y.unwrap_or(DEFAULT_FOV)
+    }
+
+    /// `rotation` (a camera looking at the rider, up = world up) turned by
+    /// the aim: first about the world's up (yaw, right positive), then
+    /// about the camera's own right axis (pitch, up positive) – so the
+    /// horizon stays level.
+    pub fn aimed(&self, rotation: Quat) -> Quat {
+        if self.aim_yaw == 0.0 && self.aim_pitch == 0.0 {
+            return rotation;
+        }
+        // Bevy turns left for a positive rotation about Y; the camera's
+        // local X is its right.
+        Quat::from_rotation_y(-self.aim_yaw) * rotation * Quat::from_rotation_x(self.aim_pitch)
+    }
+}
 
 /// Eye and view direction of a [`SkyLook`] at the rider: 6 m behind the
 /// rider (away from the view) and 2.2 m up, looking along the direction.
@@ -1129,9 +1169,10 @@ pub(crate) fn follow(
     mut focus: ResMut<CameraFocus>,
     mut smoothed_target: Local<Option<Vec3>>,
     mut tilt: Local<TiltState>,
-    (sky_look, mut link): (Option<Res<SkyLook>>, OrbitLink),
+    (sky_look, mut link, lens): (Option<Res<SkyLook>>, OrbitLink, Option<Res<CameraLens>>),
     close: CloseUpParams,
 ) {
+    let lens = lens.as_deref().copied().unwrap_or_default();
     // Not the orbit until the chase view below says so.
     link.set(false, None);
     // A guided camera path (spec §14 Phase 13 G5, flyover videos): the
@@ -1139,9 +1180,9 @@ pub(crate) fn follow(
     if let Some(g) = &view.guided_camera {
         for mut p in &mut projections {
             if let Projection::Perspective(pp) = &mut *p
-                && (pp.fov - DEFAULT_FOV).abs() > 1e-4
+                && (pp.fov - lens.fov()).abs() > 1e-4
             {
-                pp.fov = DEFAULT_FOV;
+                pp.fov = lens.fov();
             }
         }
         let Ok(mut cam) = camera.single_mut() else {
@@ -1167,7 +1208,7 @@ pub(crate) fn follow(
     let fov = view
         .flight
         .as_ref()
-        .map_or(DEFAULT_FOV, |f| flight_fov(f.speed_mps));
+        .map_or(lens.fov(), |f| flight_fov(f.speed_mps));
     for mut p in &mut projections {
         if let Projection::Perspective(pp) = &mut *p
             && (pp.fov - fov).abs() > 1e-4
@@ -1445,6 +1486,8 @@ pub(crate) fn follow(
         target
     };
     cam.look_at(target, Vec3::Y);
+    // A photo's framing (`camera.aim`): the view turned off the rider.
+    cam.rotation = lens.aimed(cam.rotation);
     // The shake after a crash or a hard bump (spec §14 Phase 12C): on top
     // of the smoothed eye, with a little roll.
     let fx = view.camera_fx;
@@ -1462,6 +1505,48 @@ mod tests {
 
     fn close(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4
+    }
+
+    /// `camera.aim` (photo matching): yaw turns the view about the world's
+    /// up (positive = right) and pitch about the camera's right axis, the
+    /// horizon stays level, and the default lens changes nothing.
+    #[test]
+    fn the_lens_aim_turns_the_view_and_keeps_the_horizon_level() {
+        let eye = Vec3::new(2.0, 1.6, 5.0);
+        let rider = Vec3::new(2.0, 1.6, -3.0); // straight ahead along −z
+        let look = Transform::from_translation(eye).looking_at(rider, Vec3::Y);
+        let lens = CameraLens::default();
+        assert_eq!(lens.aimed(look.rotation), look.rotation);
+        assert_eq!(lens.fov(), DEFAULT_FOV);
+        let right = CameraLens {
+            aim_yaw: 10f32.to_radians(),
+            ..lens
+        };
+        let dir = right.aimed(look.rotation) * Vec3::NEG_Z;
+        // −z forward, +x to the right: 10° to the right, level.
+        assert!(
+            (dir.x.atan2(-dir.z).to_degrees() - 10.0).abs() < 1e-3,
+            "{dir}"
+        );
+        assert!(dir.y.abs() < 1e-5);
+        let up = CameraLens {
+            aim_yaw: -20f32.to_radians(),
+            aim_pitch: 5f32.to_radians(),
+            ..lens
+        };
+        let r = up.aimed(look.rotation);
+        let dir = r * Vec3::NEG_Z;
+        assert!(
+            (dir.x.atan2(-dir.z).to_degrees() + 20.0).abs() < 1e-3,
+            "{dir}"
+        );
+        assert!((dir.y.asin().to_degrees() - 5.0).abs() < 1e-3, "{dir}");
+        // No roll: the camera's right stays horizontal.
+        assert!((r * Vec3::X).y.abs() < 1e-5);
+        assert!(close(
+            Transform::from_rotation(r).right().into(),
+            (r * Vec3::X).normalize()
+        ));
     }
 
     /// `p` in normalised device coordinates for a camera at `eye`

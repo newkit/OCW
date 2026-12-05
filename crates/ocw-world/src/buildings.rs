@@ -214,6 +214,9 @@ coded_enum! {
         Hotel = 11 => "hotel",
         Retail = 12 => "retail",
         Terrace = 13 => "terrace",
+        /// An industrial chimney (`building=chimney`, `man_made=chimney`):
+        /// a plain concrete shaft, no windows.
+        Chimney = 14 => "chimney",
     }
 }
 
@@ -234,6 +237,7 @@ impl BuildingUse {
             "hotel" => BuildingUse::Hotel,
             "retail" | "supermarket" | "kiosk" => BuildingUse::Retail,
             "terrace" => BuildingUse::Terrace,
+            "chimney" => BuildingUse::Chimney,
             _ => return None,
         })
     }
@@ -1142,6 +1146,39 @@ mod tests {
         assert_eq!(RoofShape::from_code(200), None);
     }
 
+    /// An industrial chimney's use (code 14, v8.15) goes through `BTAG`
+    /// and back; a reader that does not know a use code reads it as
+    /// untagged use (an industrial block).
+    #[test]
+    fn chimney_use_round_trips_through_btag() {
+        let chimney = Building {
+            kind: BuildingKind::Industrial,
+            outline: vec![[0.0, 0.0], [6.0, 0.0], [6.0, 6.0], [0.0, 6.0]],
+            holes: vec![],
+            base_y: 100.0,
+            eave_y: 172.0,
+            roof: Roof::Flat,
+            tags: BuildingTags {
+                building_use: Some(BuildingUse::Chimney),
+                ..Default::default()
+            },
+            parts: Default::default(),
+        };
+        let t = Buildings::from([(TileKey { x: 3, z: -1 }, vec![chimney.clone()])]);
+        let mut b = Vec::new();
+        assert!(write_building_tags(&t, &mut b));
+        let recs = read_building_tags(&b).unwrap();
+        assert_eq!(
+            recs[&TileKey { x: 3, z: -1 }][0].1.building_use,
+            Some(BuildingUse::Chimney)
+        );
+        let mut bare = t.clone();
+        bare.get_mut(&TileKey { x: 3, z: -1 }).unwrap()[0].tags = BuildingTags::default();
+        assert_eq!(apply_building_tags(&mut bare, recs), 0);
+        assert_eq!(bare, t);
+        assert_eq!(BuildingUse::from_code(15), None);
+    }
+
     /// Parts (section `BPRT`, v3.26) come back on their buildings with
     /// their own heights, roofs and tags; buildings without parts are left
     /// out; newer part fields are skipped; records of missing buildings
@@ -1275,6 +1312,9 @@ mod tests {
         }
         assert_eq!(BuildingUse::from_osm("barn"), Some(BuildingUse::Barn));
         assert_eq!(BuildingUse::from_osm("carport"), Some(BuildingUse::Canopy));
+        assert_eq!(BuildingUse::from_osm("chimney"), Some(BuildingUse::Chimney));
+        assert_eq!(BuildingUse::from_code(14), Some(BuildingUse::Chimney));
+        assert_eq!(BuildingUse::Chimney.name(), "chimney");
         assert_eq!(BuildingUse::from_osm("house"), None);
         assert_eq!(WallMaterial::from_osm("wood"), Some(WallMaterial::Timber));
         assert_eq!(

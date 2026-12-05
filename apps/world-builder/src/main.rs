@@ -2167,6 +2167,14 @@ fn package(args: PackageArgs) {
         eprintln!("{msg}");
         std::process::exit(1);
     }
+    // Water drawn where OSM has land fails the build (spec 4.8.1
+    // `water.on_land`); the package is still written, for the inspection.
+    let water_on_land = match inputs.as_ref() {
+        Some(i) if !no_areas && clean => {
+            water_on_land_failed(&pkg, &i.areas, i.sea.area.as_ref(), &i.lines)
+        }
+        _ => false,
+    };
     let bytes = stage("serialise", || pkg.to_bytes());
     if let Some(dir) = out.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -2205,6 +2213,10 @@ fn package(args: PackageArgs) {
         stats.dead_end_edges
     );
     println!("package: {}", out.display());
+    if water_on_land {
+        eprintln!("error: {}: water on land (see above)", out.display());
+        std::process::exit(1);
+    }
 }
 
 /// The stage profile of the build (spec §4.7): the table on stdout and,
@@ -3442,6 +3454,49 @@ fn pylons(
     );
 }
 
+/// The sea's frame of a built package: its tiles and
+/// [`SEA_FRAME_MARGIN_M`] around (spec 4.6).
+fn sea_frame(pkg: &ocw_world::WorldPackage) -> [f64; 4] {
+    let size = f64::from(pkg.tile_size_m);
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for k in pkg.tiles.keys() {
+        let o = k.origin(size);
+        lo = [lo[0].min(o[0]), lo[1].min(o[1])];
+        hi = [hi[0].max(o[0] + size), hi[1].max(o[1] + size)];
+    }
+    let m = SEA_FRAME_MARGIN_M;
+    [lo[0] - m, lo[1] - m, hi[0] + m, hi[1] + m]
+}
+
+/// The build check `water.on_land` (spec 4.8.1): water drawn where OSM
+/// has land. Prints the worst cases on stderr; `true` if there are any.
+fn water_on_land_failed(
+    pkg: &ocw_world::WorldPackage,
+    areas: &[ocw_worldgen::landuse::Area],
+    sea: Option<&ocw_worldgen::landuse::Area>,
+    lines: &[ocw_worldgen::landuse::WaterLine],
+) -> bool {
+    let t = stage("water on land", || {
+        ocw_worldgen::lint::water_on_land(pkg, areas, sea, lines)
+    });
+    if t.count == 0 {
+        println!("water on land: none");
+        return false;
+    }
+    let mut r = ocw_worldgen::lint::LintReport::default();
+    r.tallies.insert("water.on_land".into(), t);
+    let text = ocw_worldgen::lint::format_report(&r, pkg.origin);
+    // Skip the report's road line.
+    eprint!(
+        "error: water drawn where OSM has land (spec 4.8.1 water.on_land):\n{}",
+        text.lines()
+            .skip(1)
+            .map(|l| format!("{l}\n"))
+            .collect::<String>()
+    );
+    true
+}
+
 /// `world-builder shores` (see [`Cmd::Shores`]).
 fn shores(
     world: &std::path::Path,
@@ -3463,17 +3518,8 @@ fn shores(
     }
     let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
     let (areas, lines) = stage("areas", || ocw_worldgen::landuse::extract(&data, &proj));
-    // The sea's frame: the tiles and a kilometre around (spec 4.6).
-    let size = f64::from(pkg.tile_size_m);
-    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-    for k in pkg.tiles.keys() {
-        let o = k.origin(size);
-        lo = [lo[0].min(o[0]), lo[1].min(o[1])];
-        hi = [hi[0].max(o[0] + size), hi[1].max(o[1] + size)];
-    }
-    let m = SEA_FRAME_MARGIN_M;
     let sea = stage("sea", || {
-        ocw_worldgen::landuse::sea(&data, &proj, [lo[0] - m, lo[1] - m, hi[0] + m, hi[1] + m])
+        ocw_worldgen::landuse::sea(&data, &proj, sea_frame(&pkg))
     });
     let outlines = ocw_worldgen::shore::outlines(&areas, sea.area.as_ref());
     let sp = pkg.spacing_m();
@@ -4043,9 +4089,18 @@ fn lint(world: &std::path::Path, pbf: &[PathBuf]) {
             data.retain_near((s - m, w - m, n + m, e + m));
         }
         let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
-        ocw_worldgen::water::extract_water(&data, &proj)
+        // Water drawn where OSM has land (spec 4.8.1 `water.on_land`).
+        let (areas, lines) = ocw_worldgen::landuse::extract(&data, &proj);
+        let sea = ocw_worldgen::landuse::sea(&data, &proj, sea_frame(&pkg));
+        let on_land = ocw_worldgen::lint::water_on_land(&pkg, &areas, sea.area.as_ref(), &lines);
+        (ocw_worldgen::water::extract_water(&data, &proj), on_land)
     });
-    let report = ocw_worldgen::lint::lint(&pkg, water.as_ref());
+    let mut report = ocw_worldgen::lint::lint(&pkg, water.as_ref().map(|w| &w.0));
+    if let Some((_, t)) = water
+        && t.count > 0
+    {
+        report.tallies.insert("water.on_land".into(), t);
+    }
     print!("{}", ocw_worldgen::lint::format_report(&report, pkg.origin));
     // Roads without speed data (spec 14 Phase 18, 18E T2).
     match (&pkg.traffic, &pkg.graph) {
