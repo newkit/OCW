@@ -247,6 +247,13 @@ pub fn run(a: QualityArgs) {
         std::process::exit(2);
     });
     let water = crate::read_water(&pkg, &a.pbf);
+    // The ways' OSM layers separate crossings (the plan check, 4.8.10 W2).
+    if !a.pbf.is_empty() {
+        match ocw_worldgen::plan_check::read_layers_all(&a.pbf) {
+            Ok(l) => ocw_worldgen::plan_check::keep_layers(Some(l)),
+            Err(e) => eprintln!("layers: {e}"),
+        }
+    }
     let mut r = ocw_worldgen::lint::lint_all(&pkg, water.as_ref().map(|w| &w.0));
     // Water where OSM has land (I10): its worst places become findings.
     if let Some((_, t)) = &water

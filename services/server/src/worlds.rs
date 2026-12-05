@@ -179,6 +179,9 @@ pub fn load_course_at(
     let net = Arc::new(
         RoadNetwork::new(graph)
             .with_package_name(hood.set.name())
+            // The junction surfaces the world builder stored (spec 4.8.10
+            // W2): the server rides what the apps draw.
+            .with_package_junctions(&world.package)
             .with_obstacles(obstacles)
             .with_road_feel(road_feel)
             .with_leaves(Some(Arc::new(leaves)))

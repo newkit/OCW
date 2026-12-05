@@ -467,6 +467,13 @@ enum Cmd {
         /// Sign the renewed manifest with this signing key.
         #[arg(long, value_name = "KEY")]
         sign_key: Option<PathBuf>,
+        /// Only the road surface plan (spec 4.8.10 W2): the junction
+        /// sections made again from the package's graph as it is – every
+        /// junction a surface –, the profiles, strips and terrain left as
+        /// they are (measuring a published package with the plan: a test
+        /// build, never published).
+        #[arg(long)]
+        plan_only: bool,
     },
     /// Tunnels in the terrain (spec 4.3 *Tunnels and bridges in the
     /// terrain*, 4.8.1 `tunnel.*`): measures every tunnel of the package
@@ -842,7 +849,9 @@ fn package_network(
         );
         std::process::exit(1);
     });
-    ocw_world::RoadNetwork::new(graph).with_package_name(pkg.name.clone())
+    ocw_world::RoadNetwork::new(graph)
+        .with_package_name(pkg.name.clone())
+        .with_package_junctions(pkg)
 }
 
 /// `world-builder gpx`: match a GPX file and store the route.
@@ -1226,6 +1235,16 @@ fn read_osm(pbfs: &[PathBuf], near: &Region) -> OsmData {
     });
     let all = osm.ways.len();
     stage("retain near", || osm.retain_near(load_box(near)));
+    // The ways' OSM layers for the plan check's crossings (spec 4.8.10 W2).
+    ocw_worldgen::plan_check::keep_layers(Some(
+        osm.ways
+            .iter()
+            .filter_map(|w| {
+                let l = w.tag("layer")?.trim().parse::<i8>().ok()?;
+                (l != 0).then_some((w.id, l))
+            })
+            .collect(),
+    ));
     println!(
         "osm: {} of {all} highway ways near the region from {} extract(s), {:.1} s",
         osm.ways.len(),
@@ -3177,6 +3196,93 @@ fn places(
 /// junctions baked in – kinks across junctions rounded, profiles and strips
 /// reconciled with the junction surfaces, the terrain settled under them,
 /// sections JNCT and RDGE; everything else as it was.
+/// `world-builder junctions --plan-only` (spec 4.8.10 W2): the junction
+/// sections of the road surface plan for the package's graph as it is.
+fn junction_plan(
+    world: &std::path::Path,
+    out: Option<PathBuf>,
+    key: Option<&ocw_world::manifest::SigningKeyPair>,
+) {
+    use ocw_worldgen::junctions as j;
+    let mut pkg = stage("read package", || read_package(world));
+    let before = std::fs::metadata(world).map_or(0, |m| m.len());
+    let Some(g) = pkg.graph.clone() else {
+        eprintln!("{}: no road graph", world.display());
+        std::process::exit(1);
+    };
+    let was = pkg
+        .junctions
+        .as_ref()
+        .and_then(|d| d.index_for(&g))
+        .map(|i| (i.patches(), i.settled()));
+    stage("painted crossings", || j::keep_crossings(Some(&pkg), &g));
+    let settled = was.is_some_and(|w| w.1);
+    let Some(data) = stage("junction sections (JNCT, RDGE)", || {
+        j::junction_data(&pkg, settled)
+    }) else {
+        eprintln!("{}: no junction sections", world.display());
+        std::process::exit(1);
+    };
+    let js = j::junction_set(&g);
+    let plan = stage("the plan", || {
+        ocw_world::junction::plan::SurfacePlan::of(&g, &js)
+    });
+    let by_plan = plan.surfaces.iter().filter(|s| s.by_plan).count();
+    println!(
+        "plan (4.8.10 W2): {} junction surfaces ({} stored before), {by_plan} of them made by the plan; {} junctions that need a surface without one",
+        plan.surfaces.len(),
+        was.map_or(0, |w| w.0),
+        plan.without.len()
+    );
+    let mut why: std::collections::BTreeMap<&str, usize> = Default::default();
+    for (_, w) in &plan.without {
+        *why.entry(w).or_default() += 1;
+    }
+    for (w, n) in &why {
+        println!("plan:   {n} {w}");
+    }
+    for (v, w) in plan.without.iter().take(10) {
+        let q = g.vertices[*v as usize];
+        println!("plan:   vertex {v} at {:.1},{:.1}: {w}", q[0], q[1]);
+    }
+    println!("{}", junction_summary(&data));
+    pkg.junctions = Some(std::sync::Arc::new(data));
+    let path = out.unwrap_or_else(|| world.to_path_buf());
+    let bytes = stage("serialise", || pkg.to_bytes());
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    stage("write", || {
+        std::fs::write(&path, &bytes).unwrap_or_else(|e| {
+            eprintln!("{}: {e}", path.display());
+            std::process::exit(1);
+        })
+    });
+    print_sections(&bytes);
+    println!(
+        "plan: wrote {} ({:.1} MB, was {:.1} MB)",
+        path.display(),
+        bytes.len() as f64 / 1e6,
+        before as f64 / 1e6
+    );
+    if path != world {
+        dist::carry_manifest(world, &path);
+    }
+    stage("manifest + hash", || {
+        dist::write_manifest(
+            &path,
+            &dist::ManifestArgs {
+                id: None,
+                name: None,
+                version: None,
+                dem_attribution: Vec::new(),
+                patches: None,
+            },
+            key,
+        )
+    });
+}
+
 fn junctions(
     world: &std::path::Path,
     out: Option<PathBuf>,
@@ -4532,6 +4638,7 @@ fn main() {
             out,
             pbf,
             sign_key,
+            plan_only,
         } => {
             let key = sign_key.map(|k| {
                 ocw_worldstore::keys::read_signing_key(&k).unwrap_or_else(|e| {
@@ -4539,7 +4646,11 @@ fn main() {
                     std::process::exit(1);
                 })
             });
-            junctions(&world, out, &pbf, key.as_ref());
+            if plan_only {
+                junction_plan(&world, out, key.as_ref());
+            } else {
+                junctions(&world, out, &pbf, key.as_ref());
+            }
             print_stage_profile(None);
         }
         Cmd::Tunnels {

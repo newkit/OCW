@@ -148,7 +148,7 @@ pub fn classify(key: &str) -> Option<Class> {
                 "junction_without_surface",
                 "",
                 OUTLINES,
-                Pending("W2"),
+                Fail,
             )
         }
         "junction.height_mismatch" => {
@@ -183,6 +183,13 @@ pub fn classify(key: &str) -> Option<Class> {
         }
         "road.vertical.kink.other" => quality("I7", "kink", "points", HEIGHTS),
         "road.vertical.step" => quality("I7", "step", "m", HEIGHTS),
+        "plan.surface_overlap" => quality("I6", "surface_overlap", "m²", OUTLINES),
+        "crossing.untagged" => quality(
+            "I8",
+            "crossing_untagged",
+            "",
+            "road graph (crossings without layer / bridge / tunnel)",
+        ),
         "road.crossing_step_untagged" => quality(
             "I8",
             "crossing_untagged",
@@ -207,7 +214,7 @@ pub fn classify(key: &str) -> Option<Class> {
         }
         "tunnel.exposed" => safety("I12", "tunnel_exposed", "m", "tunnels", Fail),
         _ if k.starts_with("side.") => quality("I13", "junction_side", "", "junction sides"),
-        "road.holes" => safety("I14", "road_hole", "m²", "road strips", Pending("W2")),
+        "road.holes" => safety("I14", "road_hole", "m²", "road strips", Fail),
         "object.foot_off_ground" => quality("I15", "object_foot", "m", "placement"),
         _ if k.starts_with("seam.") => {
             safety("I16", "tile_seam", "m", "package tiles", Pending("W5"))
@@ -647,7 +654,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 30] = [
+const KEYS: [&str; 31] = [
     "plants.on_road",
     "occupancy.on_road.lamp",
     "occupancy.building_on_road",
@@ -678,6 +685,7 @@ const KEYS: [&str; 30] = [
     "water.missing",
     "water.lake_not_level",
     "road.vertical.kink.crease",
+    "plan.surface_overlap",
 ];
 
 /// The class of a class name.

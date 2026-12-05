@@ -170,6 +170,7 @@ pub fn world() -> WorldPackage {
                 members: Vec::new(),
                 inner: Vec::new(),
                 run_on: Vec::new(),
+                by_plan: false,
             }),
         )],
     };

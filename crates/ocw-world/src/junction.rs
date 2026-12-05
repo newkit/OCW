@@ -518,6 +518,9 @@ pub struct Patch {
     pub triangles: Vec<[u32; 3]>,
     pub min: P2,
     pub max: P2,
+    /// Made by the road surface plan (spec 4.8.10 W2, [`plan`]) where the
+    /// rules J1 – J9 give the junction no surface.
+    pub by_plan: bool,
 }
 
 /// An edge inside a cluster patch (J3): its own profile is a node of the
@@ -601,6 +604,10 @@ struct Site {
     /// A cluster whose outline may be any simple polygon, not only a
     /// star-shaped one (J9: where the star-shaped one cannot be made).
     free: bool,
+    /// The road surface plan's surface (spec 4.8.10 W2, [`plan`]) for a
+    /// junction the rules J1 – J9 leave without one: any simple outline,
+    /// acute corners and forks closed by a chord between the mouths.
+    plan: bool,
 }
 
 impl Site {
@@ -612,6 +619,7 @@ impl Site {
             run_on: Vec::new(),
             grow: true,
             free: false,
+            plan: false,
         }
     }
 
@@ -1239,6 +1247,7 @@ fn assemble(g: &RoadGraph, site: &Site, arms: Vec<Arm>) -> Result<Patch, &'stati
         triangles: Vec::new(),
         min: c,
         max: c,
+        by_plan: site.plan,
     };
     // Side arms of a through road (§4.8.8 Q6 (d), J3): their own surface
     // starts where their centre line leaves the main road's carriageway;
@@ -1643,6 +1652,7 @@ fn try_cluster(
         run_on: Vec::new(),
         grow: false,
         free: false,
+        plan: false,
     };
     // J7's corners between arms at different members first (their edge
     // lines meeting behind them, straight on through the cluster); where
@@ -1787,7 +1797,7 @@ fn outline_at(
         let (a, b) = (raws[i].dir, raws[(i + 1) % n].dir);
         wrap(b[1].atan2(b[0]) - a[1].atan2(a[0]))
     };
-    if (0..n).any(|i| gap(i) < MIN_CORNER_DEG.to_radians()) {
+    if !site.plan && (0..n).any(|i| gap(i) < MIN_CORNER_DEG.to_radians()) {
         return Err("a fork: arms closer than 4 degrees");
     }
     let fork_arm =
@@ -1796,7 +1806,7 @@ fn outline_at(
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            let max = if fork_arm(i) {
+            let max = if fork_arm(i) || site.plan {
                 FORK_MAX_MOUTH_M
             } else {
                 MAX_MOUTH_M
@@ -1855,7 +1865,18 @@ fn outline_at(
             // far out is a fork the patch cannot hold. In a cluster the
             // outline runs straight from mouth to mouth (two carriageways
             // side by side).
-            if phi > 2.0 || cluster {
+            // (The road surface plan, 4.8.10 W2: an acute corner too is
+            // closed by the chord between the mouths.)
+            if site.plan
+                && let Some((_, si, sj)) = intersect(li, ri.dir, lj, rj.dir)
+                && si > 0.0
+                && sj > 0.0
+            {
+                // Out to where the two strips part, within the caps.
+                need[i] = need[i].max((si + 0.5).min(caps[i]));
+                need[j] = need[j].max((sj + 0.5).min(caps[j]));
+            }
+            if phi > 2.0 || cluster || site.plan {
                 corners.push(None);
                 continue;
             }
@@ -2476,9 +2497,13 @@ fn stored_patch(g: &RoadGraph, v: usize, rec: &section::StoredPatch) -> Option<P
             run_on: rec.run_on.clone(),
             grow: true,
             free: false,
+            plan: rec.by_plan,
         }
     } else {
-        Site::single(g, v)
+        Site {
+            plan: rec.by_plan,
+            ..Site::single(g, v)
+        }
     };
     let c = site.centre;
     let mut arms = Vec::with_capacity(rec.arms.len());
@@ -3001,7 +3026,12 @@ impl JunctionSet {
                 return rule.map(Arc::new);
             }
             if !self.usable(g, v) {
-                return None;
+                // More arms than J1 – J9 take: the plan's surface (W2).
+                let adj = &self.adjacency[v];
+                return (adj.len() > MAX_ARMS && plan::needs_surface(g, adj, v))
+                    .then(|| plan::plan_patch(g, adj, v).ok())
+                    .flatten()
+                    .map(|p| Arc::new(VertexRule::Patch(p)));
             }
             let adj = &self.adjacency[v];
             // A cluster (J3): made at its first member, shared by the
@@ -3037,6 +3067,14 @@ impl JunctionSet {
                     .or_else(|| build_patch(g, adj, v))
                     .map(VertexRule::Patch)
             };
+            // The road surface plan (spec 4.8.10 W2): every junction that
+            // needs a surface gets one, where J1 – J9 give none.
+            let rule = rule.or_else(|| {
+                plan::needs_surface(g, adj, v)
+                    .then(|| plan::plan_patch(g, adj, v).ok())
+                    .flatten()
+                    .map(VertexRule::Patch)
+            });
             rule.map(Arc::new)
         })
         .clone()
@@ -3301,6 +3339,7 @@ impl JunctionSet {
             run_on,
             grow: true,
             free: false,
+            plan: false,
         };
         // Where the mouths moved out for the corners cannot be made, as
         // they were; and only where its sides bend no more than the
@@ -3401,6 +3440,12 @@ impl JunctionSet {
         .then_some(room)
     }
 
+    /// Whether vertex `v`'s surface was made by the road surface plan
+    /// (spec 4.8.10 W2) where J1 – J9 gave none.
+    pub fn is_plan(&self, g: &RoadGraph, v: usize) -> bool {
+        self.patch(g, v).is_some_and(|p| p.by_plan)
+    }
+
     /// The patch of vertex `v` if it is drawn there (a cluster's at its
     /// first member only): every patch once.
     pub fn own_patch(&self, g: &RoadGraph, v: usize) -> Option<&Patch> {
@@ -3414,8 +3459,8 @@ impl JunctionSet {
         if adj.len() < 2 {
             return Some("a dead end");
         }
-        if adj.len() > MAX_ARMS {
-            return Some("more than 8 arms");
+        if adj.len() > plan::PLAN_MAX_ARMS {
+            return Some("more than 16 arms");
         }
         if g.boundary_vertices.contains(&VertexId(v as u32)) {
             return Some("the region border");
@@ -3432,10 +3477,14 @@ impl JunctionSet {
         if self.rule(g, v).is_some() {
             return None;
         }
-        if adj.len() == 2 {
+        if adj.len() == 2 && !plan::needs_surface(g, adj, v) {
             return Some("a straight way split");
         }
-        try_patch(g, adj, v).err()
+        match plan::plan_patch(g, adj, v) {
+            Err(e) => Some(e),
+            // A package's junctions stored before the plan (W2).
+            Ok(_) => Some("stored without a surface"),
+        }
     }
 
     pub fn patch(&self, g: &RoadGraph, v: usize) -> Option<&Patch> {
@@ -4290,6 +4339,7 @@ impl JunctionSet {
 
 pub mod alongside;
 pub mod fixtures;
+pub mod plan;
 mod plane_mesh;
 pub mod section;
 mod sides;

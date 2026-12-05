@@ -449,6 +449,37 @@ impl RoadNetwork {
         self
     }
 
+    /// The junction surfaces stored in the package (section `JNCT`; spec
+    /// 4.7.4 S-1, 4.8.10 W2): the server and the prediction ride exactly
+    /// the surfaces the world builder made and the renderer draws, nothing
+    /// is built from the graph at run time. An index made for another
+    /// graph, or none (an old package), keeps the surfaces computed from
+    /// the graph (the renderer's fallback too).
+    pub fn with_junction_index(
+        mut self,
+        index: Option<std::sync::Arc<crate::junction::section::JunctionIndex>>,
+    ) -> Self {
+        if let Some(index) = index.filter(|i| i.fits(&self.graph)) {
+            self.junctions = std::sync::Arc::new(crate::junction::JunctionSet::with_index(
+                &self.graph,
+                Some(index),
+            ));
+        }
+        self
+    }
+
+    /// [`Self::with_junction_index`] from a package's junction sections.
+    pub fn with_package_junctions(self, pkg: &crate::package::WorldPackage) -> Self {
+        let index = pkg.junctions.as_ref().and_then(|j| j.index_for(&self.graph));
+        self.with_junction_index(index)
+    }
+
+    /// Whether the junction surfaces come from the package (section
+    /// `JNCT`) rather than computed from the graph.
+    pub fn junctions_stored(&self) -> bool {
+        self.junctions.is_stored()
+    }
+
     /// Fingerprint of the road graph (spec §6.5: client and server must use
     /// the same package).
     pub fn fingerprint(&self) -> u64 {

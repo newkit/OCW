@@ -73,6 +73,9 @@ fn every_check_has_its_class() {
     assert_eq!(c.gate, Gate::Pending("W3"));
     let c = classify("junction.no_surface.a_fork_arms_closer_than_4_degrees").unwrap();
     assert_eq!((c.invariant, c.severity), ("I4", Severity::Safety));
+    // W2 (spec 4.8.10): junctions without a surface and holes fail now.
+    assert_eq!(c.gate, Gate::Fail);
+    assert_eq!(classify("road.holes").unwrap().gate, Gate::Fail);
     // A straight way split needs no surface.
     assert!(classify("junction.no_surface.a_straight_way_split").is_none());
     assert_eq!(classify("plants.on_road").unwrap().gate, Gate::Fail);
@@ -241,14 +244,17 @@ fn acceptance_needs_the_level_no_failing_safety_class_and_the_ratchet() {
     // Below its own minimum.
     assert!(!accept(&ok, 95.0, None, Mode::Fail).accepted);
     // A pending safety class is reported, fails only when strict.
-    let pending = level(91.0, &[], &[("junction_without_surface", 12)]);
+    let pending = level(91.0, &[], &[("vertex_height_mismatch", 12)]);
     let a = accept(&pending, 80.0, None, Mode::Fail);
     assert!(a.accepted);
     assert_eq!(
         a.safety_pending,
-        vec![("junction_without_surface".to_string(), 12, "W2".to_string())]
+        vec![("vertex_height_mismatch".to_string(), 12, "W3".to_string())]
     );
     assert!(!accept(&pending, 80.0, None, Mode::Strict).accepted);
+    // Since W2 a junction without a surface fails the build.
+    let unsurfaced = level(91.0, &[], &[("junction_without_surface", 1)]);
+    assert!(!accept(&unsurfaced, 80.0, None, Mode::Fail).accepted);
     // A failing one never passes, but in report mode.
     let plants = level(99.0, &[], &[("plant_on_road", 1)]);
     let a = accept(&plants, 80.0, None, Mode::Fail);

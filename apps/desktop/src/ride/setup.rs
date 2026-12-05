@@ -237,6 +237,8 @@ fn whole_parts(
         Arc::new(
             RoadNetwork::new(graph)
                 .with_package_name(hood.set.name())
+                // The stored junction surfaces (spec 4.8.10 W2), as drawn.
+                .with_package_junctions(pkg)
                 .with_obstacles(obstacles.clone())
                 .with_road_feel(road_feel.clone())
                 // Wet leaves in the ride (spec 4.6.2 Q6).
@@ -286,6 +288,9 @@ fn streamed_parts(
         Arc::new(
             RoadNetwork::new(graph)
                 .with_package_name(hood.set.name())
+                // The stored junction surfaces (spec 4.8.10 W2): `JNCT`
+                // comes with the streamed base.
+                .with_package_junctions(base)
                 .with_obstacles(obstacles.clone())
                 .with_road_feel(road_feel.clone())
                 .with_leaves(Some(Arc::new(leaves)))

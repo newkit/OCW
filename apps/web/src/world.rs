@@ -309,6 +309,8 @@ pub fn world_ride(
     let net = Arc::new(
         RoadNetwork::new(graph)
             .with_package_name(pkg.name.clone())
+            // The stored junction surfaces (spec 4.8.10 W2), as drawn.
+            .with_package_junctions(pkg)
             .with_obstacles(obstacles)
             .with_road_feel(road_feel)
             .with_leaves(Some(Arc::new(leaves)))
