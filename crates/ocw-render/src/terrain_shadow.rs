@@ -244,7 +244,14 @@ fn update_map(
         return;
     };
     let set = world.set.clone();
-    let key = (set.generation(), set.tiles_version());
+    // A streamed world with its coarse far level (spec 4.7.4 S-1): the grid
+    // is not built again for every tile that streams in or out.
+    let streamed = if set.far_complete() {
+        0
+    } else {
+        set.tiles_version()
+    };
+    let key = (set.generation(), streamed);
     if map.grid_key != Some(key) && map.grid_task.as_ref().map(|t| t.0) != Some(key) {
         let s = set.clone();
         map.grid_task = Some((
