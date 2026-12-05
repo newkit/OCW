@@ -18,6 +18,10 @@ thiserror.workspace = true
 # Imagery index files (imagery.rs, spec §14 Phase 8 T3).
 serde.workspace = true
 serde_json.workspace = true
+# The golden set (worlds/golden.toml, spec 4.8.10 W1).
+toml.workspace = true
+# The compact object section measured for 4.8.10 Q6 (object_size.rs).
+miniz_oxide = "0.8"
 # Orthophoto cells from the WMS downloads (JPEG); pure Rust, MIT OR Apache-2.0 OR Zlib.
 zune-jpeg = "0.5"
 # JPEG encoding of the orthophoto corridor (spec §14 Phase 8 T7).
