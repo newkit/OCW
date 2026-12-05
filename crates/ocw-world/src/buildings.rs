@@ -1302,7 +1302,7 @@ mod tests {
     fn list_building_parts() {
         let path = std::env::var("OCW_PACKAGE").expect("OCW_PACKAGE");
         let p = crate::WorldPackage::from_bytes(&std::fs::read(path).unwrap()).unwrap();
-        let proj = crate::geo::LocalProjection::new(p.origin.0, p.origin.1);
+        let proj = p.projection();
         let (mut skeleton, mut parts, mut covered) = (0, 0, 0);
         for list in p.buildings.as_ref().unwrap().values() {
             for b in list {

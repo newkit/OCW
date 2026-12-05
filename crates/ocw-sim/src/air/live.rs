@@ -16,7 +16,7 @@
 //!
 //! Pure and wasm-safe; callers pass the instant.
 
-use ocw_world::geo::{EARTH_RADIUS_M, LocalProjection};
+use ocw_world::geo::{EARTH_RADIUS_M, Projection};
 
 use super::relief::Relief;
 use super::upper::{Contrail, UpperAir};
@@ -137,7 +137,7 @@ fn mission(kind: AirKind, above_m: f64, climb: f64) -> Mission {
 /// above the relief; `None` when too old.
 pub fn position(
     a: &LiveAircraft,
-    proj: &LocalProjection,
+    proj: &Projection,
     relief: &Relief,
     t_ms: i64,
 ) -> Option<[f64; 3]> {
@@ -235,7 +235,7 @@ fn rotor(kind: AirKind) -> f64 {
 /// blending of corrections after a new fetch.
 pub fn now(
     aircraft: &[LiveAircraft],
-    proj: &LocalProjection,
+    proj: &Projection,
     relief: &Relief,
     f: &LiveFrame,
     offset: impl Fn(u32) -> [f64; 3],
@@ -292,7 +292,7 @@ pub fn now(
 /// sound now arriving left it (on its extrapolated straight line).
 pub fn heard(
     aircraft: &[LiveAircraft],
-    proj: &LocalProjection,
+    proj: &Projection,
     relief: &Relief,
     t_ms: i64,
     listener: [f64; 3],
@@ -486,7 +486,7 @@ mod tests {
 
     #[test]
     fn frames_keep_the_budget_the_relief_and_the_contrail_rule() {
-        let proj = LocalProjection::new(47.92, 7.96);
+        let proj = Projection::local(47.92, 7.96);
         let relief = Relief::default();
         let cold = WeatherState {
             temperature_c: -2.0,
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn sound_comes_from_behind() {
-        let proj = LocalProjection::new(47.92, 7.96);
+        let proj = Projection::local(47.92, 7.96);
         let relief = Relief::default();
         let mut a = liner();
         a.alt_m = 3000.0;

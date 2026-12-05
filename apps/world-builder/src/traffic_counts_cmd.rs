@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use ocw_sim::traffic::demand::annual_day_factor;
 use ocw_sim::traffic::world::{region_of, unit_aadt};
-use ocw_world::geo::LocalProjection;
 use ocw_world::manifest::SigningKeyPair;
 use ocw_world::traffic::{TRAFFIC_TAG, write_traffic};
 use ocw_worldgen::traffic_counts::{self as tc, CountSource, Issue, Params, Station, WayNames};
@@ -54,7 +53,7 @@ pub fn run(a: &Args<'_>) {
         graph.edges.len(),
         names.by_way.len()
     );
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     // Inside: the box of the road graph.
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
     for v in &graph.vertices {

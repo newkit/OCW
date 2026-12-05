@@ -6,7 +6,7 @@
 use ocw_world::graph::{PROFILE_STEP_M, RoadClass, RoadGraph};
 
 use crate::dem::Dem;
-use crate::projection::LocalProjection;
+use crate::projection::Projection;
 
 /// Gradient limits of a road class: (max gradient, max gradient change per metre).
 pub fn limits(class: RoadClass) -> (f64, f64) {
@@ -672,7 +672,7 @@ fn relax_samples(
 ///    it stays on the terrain) and gradient change between fixed junctions.
 /// 4. The class gradient across junctions
 ///    ([`limit_grades_across_junctions`]).
-pub fn add_profiles(graph: &mut RoadGraph, dem: &Dem, proj: &LocalProjection) -> ProfileStats {
+pub fn add_profiles(graph: &mut RoadGraph, dem: &Dem, proj: &Projection) -> ProfileStats {
     let height = |p: [f64; 2]| {
         let (lat, lon) = proj.unproject(p);
         dem.elevation(lat, lon)

@@ -8,7 +8,6 @@
 //! so it builds for `wasm32-unknown-unknown` too (spec §3.5).
 
 use crate::buildings::{Building, BuildingKind, BuildingUse, Roof, RoofShape};
-use crate::geo::LocalProjection;
 use crate::graph::{Edge, RoadClass};
 use crate::landuse::LandClass;
 use crate::package::{TileKey, WorldPackage};
@@ -362,7 +361,7 @@ pub fn inspect(set: &WorldSet, p: [f64; 2], y: f64, heading: Option<[f64; 2]>) -
     let q = m.frame.invert(p);
     let size = f64::from(pkg.tile_size_m);
     out.tile = Some((m.id.clone(), TileKey::containing(q, size)));
-    out.lat_lon = Some(LocalProjection::new(pkg.origin.0, pkg.origin.1).unproject(q));
+    out.lat_lon = Some(pkg.projection().unproject(q));
     out.elevation_m = pkg.surface_height(q[0], q[1]);
     out.area = pkg
         .landuse
@@ -695,6 +694,7 @@ pub(crate) mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 

@@ -51,9 +51,10 @@ pub struct Route {
     road_width_m: f64,
     /// Stretches (from, to metres) with another surface than asphalt.
     surfaces: Vec<(f64, f64, Surface)>,
-    /// Geographic centre (lat, lon) of the local metres, if the route is on
-    /// real roads (route files); for the virtual GPS track (spec §2.8).
-    geo_origin: Option<(f64, f64)>,
+    /// The projection of the local metres, if the route is on real roads
+    /// (route files, packages); for the virtual GPS track (spec §2.8) and
+    /// the sun's place.
+    geo: Option<crate::geo::Projection>,
 }
 
 /// Errors when constructing a route.
@@ -108,7 +109,7 @@ impl Route {
             is_loop,
             road_width_m,
             surfaces: Vec::new(),
-            geo_origin: None,
+            geo: None,
         })
     }
 
@@ -119,23 +120,40 @@ impl Route {
         self
     }
 
-    /// The same route placed on the globe: `origin` (lat, lon) is the
-    /// projection centre of its local metres.
-    pub fn with_geo_origin(mut self, origin: (f64, f64)) -> Self {
-        self.geo_origin = Some(origin);
+    /// The same route placed on the globe with the local rule: `origin`
+    /// (lat, lon) is the projection centre of its local metres.
+    pub fn with_geo_origin(self, origin: (f64, f64)) -> Self {
+        self.with_projection(crate::geo::Projection::local(origin.0, origin.1))
+    }
+
+    /// The same route placed on the globe by `projection` (a package's,
+    /// spec 4.7.3 KP).
+    pub fn with_projection(mut self, projection: crate::geo::Projection) -> Self {
+        self.geo = Some(projection);
         self
     }
 
-    /// Projection centre (lat, lon) of a route on real roads.
+    /// The same route with the projection of `other` (none if it has none).
+    pub fn with_geo_of(mut self, other: &Route) -> Self {
+        self.geo = other.geo;
+        self
+    }
+
+    /// (lat, lon) of the local metres' origin of a route on real roads:
+    /// the place of the sun and the time zone.
     pub fn geo_origin(&self) -> Option<(f64, f64)> {
-        self.geo_origin
+        self.geo.map(|p| p.origin())
+    }
+
+    /// The projection of the local metres of a route on real roads.
+    pub fn geo_projection(&self) -> Option<crate::geo::Projection> {
+        self.geo
     }
 
     /// Latitude and longitude (degrees) of a local position (x east, z
-    /// south), if the route has a geographic origin.
+    /// south), if the route is placed on the globe.
     pub fn lat_lon(&self, x: f64, z: f64) -> Option<(f64, f64)> {
-        let (lat0, lon0) = self.geo_origin?;
-        Some(crate::geo::LocalProjection::new(lat0, lon0).unproject([x, z]))
+        Some(self.geo?.unproject([x, z]))
     }
 
     /// Surface stretches other than asphalt.
@@ -386,6 +404,20 @@ mod tests {
         // North is -z.
         let (lat, lon) = r.lat_lon(0.0, -1000.0).unwrap();
         assert!(lat > 47.15 && (lon - 9.55).abs() < 1e-12);
+    }
+
+    #[test]
+    fn lat_lon_with_a_utm_projection() {
+        let p = crate::geo::Projection::utm_around(47.92, 7.96);
+        let r = Route::test_loop().with_projection(p);
+        assert_eq!(r.geo_projection(), Some(p));
+        assert_eq!(r.geo_origin(), Some(p.origin()));
+        let (lat, lon) = r.lat_lon(500.0, -700.0).unwrap();
+        let back = p.project(lat, lon);
+        assert!((back[0] - 500.0).abs() < 1e-6 && (back[1] + 700.0).abs() < 1e-6);
+        // A placeholder route keeps it.
+        let other = Route::test_hills().with_geo_of(&r);
+        assert_eq!(other.geo_projection(), Some(p));
     }
 
     #[test]

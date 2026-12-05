@@ -1446,6 +1446,10 @@ pub fn package_facts(studio: &Studio) -> Option<crate::build::PackageFacts> {
         name: pkg.pkg.name.clone(),
         id: doc.content().package.id.clone(),
         origin: pkg.pkg.origin,
+        utm_zone: match pkg.pkg.projection() {
+            ocw_world::geo::Projection::Utm(u) => Some(u.zone.label()),
+            ocw_world::geo::Projection::Local(_) => None,
+        },
         time_zone: pkg.pkg.time_zone.clone(),
     })
 }

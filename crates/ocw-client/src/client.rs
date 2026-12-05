@@ -561,10 +561,7 @@ impl ClientCore {
             // The placeholder keeps the package's geographic origin: the
             // GPS line, the FIT track and the sun need it (it was lost
             // here from fae1547 to spec 3.40: no GPS line in route rides).
-            self.route = match self.route.geo_origin() {
-                Some(origin) => route.with_geo_origin(origin),
-                None => route,
-            };
+            self.route = route.with_geo_of(&self.route);
             self.event = EventClient::new(plan.name.clone());
             fr.plan = Some(plan);
         }
@@ -703,10 +700,24 @@ impl ClientCore {
         self.route.geo_origin()
     }
 
+    /// The projection of the local metres, if known: the GPS line, the
+    /// FIT track and everything else that turns positions into latitude /
+    /// longitude (spec 2.8, 4.7.3 KP).
+    pub fn geo_projection(&self) -> Option<ocw_world::geo::Projection> {
+        self.route.geo_projection()
+    }
+
     /// The same client with the geographic origin of its local metres
-    /// (free ride: the world package's), for the GPS track of rides.
+    /// (the local rule), for the GPS track of rides.
     pub fn with_geo_origin(mut self, origin: (f64, f64)) -> Self {
         self.route = self.route.clone().with_geo_origin(origin);
+        self
+    }
+
+    /// The same client with the projection of its local metres (free
+    /// ride: the world package's, spec 4.7.3 KP).
+    pub fn with_projection(mut self, projection: ocw_world::geo::Projection) -> Self {
+        self.route = self.route.clone().with_projection(projection);
         self
     }
 
@@ -2492,10 +2503,7 @@ impl ClientCore {
             5.0,
         )
         .expect("two distinct points");
-        self.route = match self.route.geo_origin() {
-            Some(origin) => route.with_geo_origin(origin),
-            None => route,
-        };
+        self.route = route.with_geo_of(&self.route);
         self.event = EventClient::new(id);
         fr.served = theirs;
     }

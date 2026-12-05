@@ -43,7 +43,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::RoadSurface;
-use crate::geo::LocalProjection;
+use crate::geo::Projection;
 use crate::graph::{EdgeId, Oneway, PROFILE_STEP_M, RoadClass, RoadGraph, VertexId};
 
 /// The format version this code reads and writes (`ocwpatch = 1`).
@@ -1148,20 +1148,15 @@ pub fn closed_edges(plan: &Plan, graph: &RoadGraph) -> Vec<usize> {
 
 /// What a patch stack does to a built package's road graph, without the
 /// OSM sources: way and edge targets against the graph ([`Targets::All`]),
-/// then the height points (`origin`: the package's projection origin).
+/// then the height points (`proj`: the package's projection).
 /// The report says what each operation did or why it found no target;
 /// the graph is the patched one (`world-builder patch check`, the
 /// studio's preview, 16C). Node positions stay unchecked.
-pub fn preview(
-    graph: &RoadGraph,
-    origin: (f64, f64),
-    stack: &[LoadedPatch],
-) -> (Report, RoadGraph) {
+pub fn preview(graph: &RoadGraph, proj: Projection, stack: &[LoadedPatch]) -> (Report, RoadGraph) {
     let mut report = Report::new(stack);
     let plan = Plan::new(stack, &mut report);
     let mut g = graph.clone();
     apply_road_edits(&plan, &mut g, Targets::All, &mut report);
-    let proj = LocalProjection::new(origin.0, origin.1);
     apply_height_points(&plan, &mut g, &proj, &mut report);
     (report, g)
 }
@@ -1307,7 +1302,7 @@ impl Placed {
 pub fn apply_height_points(
     plan: &Plan,
     graph: &mut RoadGraph,
-    proj: &LocalProjection,
+    proj: &Projection,
     report: &mut Report,
 ) {
     if plan.points.is_empty() {

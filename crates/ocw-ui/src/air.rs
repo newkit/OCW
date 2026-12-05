@@ -67,15 +67,17 @@ fn world_space(world: &World) -> Option<(u64, Box<dyn FnOnce() -> AirSpace>)> {
         return Some((key, Box::new(move || AirSpace::from_package(&home))));
     }
     // A route without a place (the test routes): the default place's sky.
-    let origin = crate::client(world)?
-        .geo_origin()
-        .unwrap_or(ocw_sky::zone::DEFAULT_PLACE);
+    let proj = crate::client(world)?.geo_projection().unwrap_or_else(|| {
+        let (lat, lon) = ocw_sky::zone::DEFAULT_PLACE;
+        ocw_world::geo::Projection::local(lat, lon)
+    });
+    let origin = proj.origin();
     let key = mix(origin.0.to_bits() ^ origin.1.to_bits().rotate_left(17));
     Some((
         key,
         Box::new(move || {
-            AirSpace::new(
-                origin,
+            AirSpace::new_in(
+                proj,
                 None,
                 ocw_sim::air::relief::Relief::default(),
                 |_, _| None,

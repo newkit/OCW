@@ -51,7 +51,10 @@
 //! [`crate::places`]; `TRFC` – the road traffic rules per edge, signals,
 //! bus stops and lines, car parks (spec 14 Phase 18, 18B, optional), see
 //! [`crate::traffic`]; `AERO` – aerodromes, runways and helipads (18C,
-//! optional), see [`crate::aero`]. A package
+//! optional), see [`crate::aero`]; `PROJ` – the map projection of the
+//! local metres (UTM zone and false origin, spec 4.7.3 KP; packages
+//! without it use the local rule around their origin), see
+//! [`crate::geo::write_projection`]. A package
 //! without sections is written as version 1, byte for byte as before.
 //!
 //! Tile `(x, z)` covers local metres `[x·size, (x+1)·size] × [z·size, (z+1)·size]`;
@@ -70,6 +73,7 @@ use crate::buildings::{
     write_building_parts, write_building_tags, write_buildings,
 };
 use crate::forest::{FOREST_TAG, read_forest, write_forest};
+use crate::geo::{PROJECTION_TAG, Projection, read_projection, write_projection};
 use crate::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
 use crate::graph_route::{GraphRoute, RouteStep};
 use crate::junction::section::{
@@ -223,9 +227,28 @@ pub struct WorldPackage {
     /// Aerodromes, runways and helipads (section `AERO`, 18C); `None` in
     /// older packages.
     pub aero: Option<Aero>,
+    /// The map projection of the local metres (section `PROJ`, spec 4.7.3
+    /// KP: UTM); `None` = the local rule around [`origin`](Self::origin),
+    /// as every package before it. Use [`projection`](Self::projection).
+    pub projection: Option<Projection>,
 }
 
 impl WorldPackage {
+    /// The projection of the package's metres: its `PROJ` section's, else
+    /// the local rule around its origin.
+    pub fn projection(&self) -> Projection {
+        self.projection
+            .unwrap_or_else(|| Projection::local(self.origin.0, self.origin.1))
+    }
+
+    /// Places the package's metres with `p` (spec 4.7.3 KP): the header
+    /// origin becomes `p`'s origin, and a UTM projection is written as the
+    /// `PROJ` section (the local rule needs none).
+    pub fn set_projection(&mut self, p: Projection) {
+        self.origin = p.origin();
+        self.projection = (!p.is_local()).then_some(p);
+    }
+
     pub fn spacing_m(&self) -> f64 {
         f64::from(self.tile_size_m) / f64::from(self.samples - 1)
     }
@@ -426,6 +449,11 @@ impl WorldPackage {
         }
         if let Some(z) = &self.time_zone {
             sections.push((TIME_ZONE_TAG, z.as_bytes().to_vec()));
+        }
+        if let Some(p) = self.projection.filter(|p| !p.is_local()) {
+            let mut payload = Vec::new();
+            write_projection(&p, &mut payload);
+            sections.push((PROJECTION_TAG, payload));
         }
         if let Some(p) = &self.look.palette {
             let mut payload = Vec::new();
@@ -822,6 +850,7 @@ struct Sections {
     junctions: JunctionData,
     traffic: Option<TrafficData>,
     aero: Option<Aero>,
+    projection: Option<Projection>,
 }
 
 impl Sections {
@@ -889,6 +918,7 @@ impl Sections {
             places: self.places,
             traffic: self.traffic.map(Arc::new),
             aero: self.aero,
+            projection: self.projection,
         }
     }
 }
@@ -997,6 +1027,8 @@ impl SectionReader {
             s.region = Some(read_region(payload)?);
         } else if &tag == BRIDGES_TAG && full {
             s.bridges = Some(read_bridges(payload)?);
+        } else if &tag == PROJECTION_TAG {
+            s.projection = Some(read_projection(payload)?);
         } else if &tag == TIME_ZONE_TAG {
             let z = std::str::from_utf8(payload)
                 .map_err(|_| "time zone id is not UTF-8")?
@@ -1874,6 +1906,7 @@ impl WorldPackage {
             // Package-wide: kept whole.
             traffic: self.traffic.clone(),
             aero: self.aero.clone(),
+            projection: self.projection,
         }
     }
 }
@@ -2480,6 +2513,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 
@@ -2571,6 +2605,59 @@ mod tests {
         );
         let old = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
         assert_eq!(old.time_zone, None);
+    }
+
+    /// Spec 4.7.3 KP: a UTM package records its projection in `PROJ` and
+    /// reads back with it, whole and streamed; packages with the local
+    /// rule (all worlds built before) are written byte for byte as before
+    /// and read with the local rule around their origin.
+    #[test]
+    fn the_projection_section_round_trips_and_is_optional() {
+        let old = package();
+        let old_bytes = old.to_bytes();
+        assert!(
+            !section_sizes(&old_bytes)
+                .iter()
+                .any(|(t, _)| t == PROJECTION_TAG)
+        );
+        let read = WorldPackage::from_bytes(&old_bytes).unwrap();
+        assert_eq!(read.projection, None);
+        assert_eq!(read.projection(), Projection::local(47.15, 9.55));
+        // The local rule set explicitly changes nothing.
+        let mut local = old.clone();
+        local.set_projection(Projection::local(47.15, 9.55));
+        assert_eq!(local.to_bytes(), old_bytes);
+        // UTM: the section, the origin of the frame, read back.
+        let utm = Projection::utm_around(47.15, 9.55);
+        let mut p = old.clone();
+        p.set_projection(utm);
+        assert_eq!(p.origin, utm.origin());
+        let bytes = p.to_bytes();
+        assert!(
+            section_sizes(&bytes)
+                .iter()
+                .any(|(t, _)| t == PROJECTION_TAG)
+        );
+        let back = WorldPackage::from_bytes(&bytes).unwrap();
+        assert_eq!(back.projection(), utm);
+        assert_eq!(back, p);
+        // Streamed (the desktop's and the browser's tiles around the
+        // rider): the base has it too.
+        let chunks = crate::manifest::package_chunks(&bytes).unwrap();
+        let header = &chunks.iter().find(|(n, _)| n == "header").unwrap().1;
+        let start = chunks
+            .iter()
+            .find(|(n, _)| n == "sections")
+            .unwrap()
+            .1
+            .start;
+        let s = StreamedPackage::from_parts(&bytes[header.clone()], &bytes[start..]).unwrap();
+        assert_eq!(s.base().projection(), utm);
+        // A newer projection layout is refused, not misplaced.
+        let mut payload = Vec::new();
+        write_projection(&utm, &mut payload);
+        payload[0] = 9;
+        assert!(read_projection(&payload).is_err());
     }
 
     #[test]

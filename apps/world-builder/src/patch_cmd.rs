@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use ocw_world::WorldPackage;
-use ocw_world::geo::LocalProjection;
 use ocw_world::patch::{LoadedPatch, Report, Targets, apply_height_points, apply_road_edits};
 use ocw_worldgen::osm::OsmData;
 use ocw_worldgen::patch::Patching;
@@ -167,7 +166,7 @@ pub fn check_package(
     };
     let Patching { plan, report, .. } = &mut patching;
     apply_road_edits(plan, &mut graph, targets, report);
-    let proj = LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     apply_height_points(plan, &mut graph, &proj, report);
     Ok(patching.report)
 }

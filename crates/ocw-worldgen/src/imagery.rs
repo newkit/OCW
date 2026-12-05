@@ -19,7 +19,7 @@
 //! Both carry the source's attribution (`name`, `licence`, `notice`,
 //! `url`, `date`), which goes into the package (`PALT`) and its manifest.
 //!
-//! Local metres map to the CRS through the package's [`LocalProjection`];
+//! Local metres map to the CRS through the package's [`Projection`];
 //! within a 1 km tile that map is affine to well under a centimetre, so
 //! [`OrthoReader`] projects three corners per tile instead of every pixel.
 
@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ocw_world::TileKey;
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::look::{ImagerySource, Season, SeasonInfo};
 use serde::Deserialize;
 
@@ -390,7 +390,7 @@ pub struct TileAffine {
 }
 
 impl TileAffine {
-    pub fn new(proj: &LocalProjection, crs: Crs, key: TileKey, size: f64) -> Self {
+    pub fn new(proj: &Projection, crs: Crs, key: TileKey, size: f64) -> Self {
         let origin = key.origin(size);
         let at = |dx: f64, dz: f64| {
             let (lat, lon) = proj.unproject([origin[0] + dx, origin[1] + dz]);
@@ -432,7 +432,7 @@ type CachedCell = ((usize, (i64, i64)), Option<Arc<Vec<u8>>>);
 /// small cache of decoded cells (one reader per thread).
 pub struct OrthoReader<'a> {
     sources: &'a [OrthoSource],
-    proj: LocalProjection,
+    proj: Projection,
     tile_size: f64,
     affine: Option<(TileKey, Vec<TileAffine>)>,
     cache: Vec<CachedCell>,
@@ -442,7 +442,7 @@ pub struct OrthoReader<'a> {
 }
 
 impl<'a> OrthoReader<'a> {
-    pub fn new(sources: &'a [OrthoSource], proj: LocalProjection, tile_size: f64) -> Self {
+    pub fn new(sources: &'a [OrthoSource], proj: Projection, tile_size: f64) -> Self {
         Self {
             sources,
             proj,
@@ -526,7 +526,7 @@ impl ColourSampler for OrthoReader<'_> {
 /// downloads of only what a package needs.
 pub fn package_cells(
     tiles: impl IntoIterator<Item = TileKey>,
-    proj: &LocalProjection,
+    proj: &Projection,
     crs: Crs,
     tile_size: f64,
     cell_m: f64,
@@ -609,7 +609,7 @@ pub(crate) mod tests {
     fn ortho_cells_are_read_at_local_metres() {
         let dir = tempfile::tempdir().unwrap();
         // Vaduz: the package origin and its LV95 point.
-        let proj = LocalProjection::new(47.14, 9.52);
+        let proj = Projection::local(47.14, 9.52);
         let at0 = Crs::Lv95.forward(47.14, 9.52);
         let cell_m = 100.0;
         let ci = (
@@ -656,7 +656,7 @@ pub(crate) mod tests {
 
     #[test]
     fn package_cells_cover_the_tiles() {
-        let proj = LocalProjection::new(47.14, 9.52);
+        let proj = Projection::local(47.14, 9.52);
         let tiles = [TileKey { x: 0, z: 0 }, TileKey { x: 3, z: -2 }];
         let cells = package_cells(tiles, &proj, Crs::Lv95, 1000.0, 1000.0, 50.0);
         // Every corner of the tiles lies in a listed cell.

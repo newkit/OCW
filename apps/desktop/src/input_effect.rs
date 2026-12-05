@@ -143,7 +143,7 @@ impl Rig {
                     offset_m: 0.0,
                     forward: true,
                 },
-                origin: (47.0, 9.5),
+                projection: ocw_world::geo::Projection::local(47.0, 9.5),
                 plan: Some(plan),
             });
         }

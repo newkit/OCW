@@ -10,7 +10,10 @@
 //!   tiles, its roads in the joined graph and its ground heights line up
 //!   with the home package to floating-point precision. Packages built
 //!   with a common projection origin (`world-builder package --origin`)
-//!   map with the identity.
+//!   map with the identity. UTM packages (spec 4.7.3 KP) of one zone map
+//!   by a pure shift (whole kilometres); a set mixing the local rule and
+//!   UTM, or two zones, is refused (the frame between zones with its
+//!   rotation comes with the global grid, 4.7.4).
 //! - **Road graph:** [`WorldSet::add_neighbour`] links the neighbour's
 //!   boundary vertices to the joined graph ([`crate::border`]) and adds it
 //!   when at least one road crosses; the joined graph is fixed for the
@@ -35,7 +38,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::border::{Placed, join_graphs, match_border};
-use crate::geo::LocalProjection;
+use crate::geo::Projection;
 use crate::graph::RoadGraph;
 use crate::package::{TileKey, WorldPackage};
 use crate::region::{PackageRegion, in_ring};
@@ -50,7 +53,7 @@ pub const UNLOAD_DISTANCE_M: f64 = 5000.0;
 pub const MAX_RESIDENT_NEIGHBOURS: usize = 2;
 
 /// Maps one package's local metres into another's: `x' = scale_x · x +
-/// offset[0]`, `z' = z + offset[1]` (exact for [`LocalProjection`]).
+/// offset[0]`, `z' = z + offset[1]` (exact for [`Projection`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
     pub scale_x: f64,
@@ -63,13 +66,38 @@ impl Frame {
         offset: [0.0, 0.0],
     };
 
+    /// From the metres of projection `from` into those of `to`: the local
+    /// rule around two origins, or UTM frames of one zone; an error for
+    /// other pairs (mixed kinds, two zones).
+    pub fn between_projections(from: &Projection, to: &Projection) -> Result<Self, String> {
+        if from == to {
+            return Ok(Self::IDENTITY);
+        }
+        if let Some(offset) = from.utm_shift_to(to) {
+            return Ok(Self {
+                scale_x: 1.0,
+                offset,
+            });
+        }
+        match (from, to) {
+            (Projection::Local(_), Projection::Local(_)) => {
+                Ok(Self::between(from.origin(), to.origin()))
+            }
+            _ => Err(format!(
+                "the packages are in different projections ({} and {}); rebuild them in one",
+                from.describe(),
+                to.describe()
+            )),
+        }
+    }
+
     /// From the metres around projection origin `from` into those around
-    /// `to` (both (lat, lon)).
+    /// `to` (both (lat, lon), the local rule).
     pub fn between(from: (f64, f64), to: (f64, f64)) -> Self {
         if from == to {
             return Self::IDENTITY;
         }
-        let target = LocalProjection::new(to.0, to.1);
+        let target = Projection::local(to.0, to.1);
         Self {
             scale_x: to.0.to_radians().cos() / from.0.to_radians().cos(),
             offset: target.project(from.0, from.1),
@@ -103,7 +131,7 @@ struct MetricRegion {
 }
 
 impl MetricRegion {
-    fn new(r: &PackageRegion, home: &LocalProjection) -> Self {
+    fn new(r: &PackageRegion, home: &Projection) -> Self {
         let a = home.project(r.north, r.west);
         let b = home.project(r.south, r.east);
         let ring = |ring: &Vec<(f64, f64)>| -> Vec<(f64, f64)> {
@@ -145,6 +173,8 @@ pub struct Member {
     pub id: String,
     pub name: String,
     pub origin: (f64, f64),
+    /// The package's projection.
+    pub projection: Projection,
     /// This package's metres → the home package's metres.
     pub frame: Frame,
     /// Roads linked to the packages before it (0 for the home package).
@@ -247,9 +277,10 @@ pub struct WorldSet {
     tiles_version: u64,
 }
 
-fn member(id: &str, pkg: &Arc<WorldPackage>, home_origin: (f64, f64), links: usize) -> Member {
-    let home = LocalProjection::new(home_origin.0, home_origin.1);
-    let frame = Frame::between(pkg.origin, home_origin);
+/// A member in the metres of `home`; its frame was checked before
+/// ([`Frame::between_projections`]).
+fn member(id: &str, pkg: &Arc<WorldPackage>, home: &Projection, links: usize) -> Member {
+    let frame = Frame::between_projections(&pkg.projection(), home).unwrap_or(Frame::IDENTITY);
     let size = f64::from(pkg.tile_size_m);
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
     for k in pkg.tiles.keys() {
@@ -266,10 +297,11 @@ fn member(id: &str, pkg: &Arc<WorldPackage>, home_origin: (f64, f64), links: usi
         id: id.into(),
         name: pkg.name.clone(),
         origin: pkg.origin,
+        projection: pkg.projection(),
         frame,
         links,
         crossings: Vec::new(),
-        region: pkg.region.as_ref().map(|r| MetricRegion::new(r, &home)),
+        region: pkg.region.as_ref().map(|r| MetricRegion::new(r, home)),
         tile_size_m: size,
         tile_keys: pkg.tiles.keys().copied().collect(),
         tiles_min: lo,
@@ -283,7 +315,7 @@ impl WorldSet {
     pub fn new(id: &str, home: Arc<WorldPackage>) -> Self {
         let graph = home.graph.clone();
         Self {
-            members: vec![member(id, &home, home.origin, 0)],
+            members: vec![member(id, &home, &home.projection(), 0)],
             graph,
             generation: 0,
             tiles_version: 0,
@@ -300,11 +332,11 @@ impl WorldSet {
     /// [`generation`]: Self::generation
     /// [`tiles_version`]: Self::tiles_version
     pub fn update_tiles(&mut self, i: usize, pkg: Arc<WorldPackage>) {
-        let home_origin = self.home().origin;
+        let home = self.home().projection;
         let Some(m) = self.members.get_mut(i) else {
             return;
         };
-        let fresh = member(&m.id, &pkg, home_origin, m.links);
+        let fresh = member(&m.id, &pkg, &home, m.links);
         m.tile_keys.extend(fresh.tile_keys);
         m.tiles_min = [
             m.tiles_min[0].min(fresh.tiles_min[0]),
@@ -343,8 +375,9 @@ impl WorldSet {
         let Some(joined) = &self.graph else {
             return Err("the home package has no road graph".into());
         };
-        let home_origin = self.home().origin;
-        let home_proj = LocalProjection::new(home_origin.0, home_origin.1);
+        let home_proj = self.home().projection;
+        Frame::between_projections(&pkg.projection(), &home_proj)
+            .map_err(|e| format!("{id}: {e}"))?;
         let centre = region.centre();
         let centre = home_proj.project(centre.0, centre.1);
         for m in &self.members {
@@ -357,11 +390,11 @@ impl WorldSet {
         }
         let a = Placed {
             graph: joined,
-            origin: home_origin,
+            projection: home_proj,
         };
         let b = Placed {
             graph: nb_graph,
-            origin: pkg.origin,
+            projection: pkg.projection(),
         };
         let links = match_border(a, b);
         if links.is_empty() {
@@ -373,7 +406,7 @@ impl WorldSet {
             .collect();
         let graph = join_graphs(a, b, &links);
         self.graph = Some(Arc::new(graph));
-        let mut m = member(id, &pkg, home_origin, links.len());
+        let mut m = member(id, &pkg, &home_proj, links.len());
         m.crossings = crossings;
         self.members.push(m);
         self.generation += 1;
@@ -612,6 +645,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         })
     }
 
@@ -621,7 +655,16 @@ mod tests {
     /// the road from the border on to x = +1500, its own origin
     /// `east_origin`, terrain at 200 m on tiles reaching 1 km back west.
     fn west_east(east_origin: (f64, f64)) -> (Arc<WorldPackage>, Arc<WorldPackage>) {
-        let home = LocalProjection::new(HOME.0, HOME.1);
+        west_east_in(
+            Projection::local(HOME.0, HOME.1),
+            Projection::local(east_origin.0, east_origin.1),
+        )
+    }
+
+    /// [`west_east`] with the two packages in projections `home` and
+    /// `east` (the border at `home`'s origin longitude).
+    fn west_east_in(home: Projection, east: Projection) -> (Arc<WorldPackage>, Arc<WorldPackage>) {
+        let home_origin = home.origin();
         let (n, s) = (
             home.unproject([0.0, -HALF_Z]).0,
             home.unproject([0.0, HALF_Z]).0,
@@ -641,7 +684,6 @@ mod tests {
         a.edges[1].osm_way = 77;
         a.edges[1].boundary = true;
         a.boundary_vertices.insert(VertexId(2));
-        let east = LocalProjection::new(east_origin.0, east_origin.1);
         let to_east = |x: f64, z: f64| {
             let (lat, lon) = home.unproject([x, z]);
             east.project(lat, lon)
@@ -665,21 +707,26 @@ mod tests {
         let x1 = (to_east(2000.0, 0.0)[0] / size).floor() as i32;
         let z0 = (to_east(0.0, -1000.0)[1] / size).floor() as i32;
         let z1 = (to_east(0.0, 999.0)[1] / size).floor() as i32;
+        let place = |p: Arc<WorldPackage>, proj: Projection| {
+            let mut p = Arc::unwrap_or_clone(p);
+            p.set_projection(proj);
+            Arc::new(p)
+        };
         let west = pkg(
             "West",
-            HOME,
-            PackageRegion::bbox(s, w, n, HOME.1),
+            home_origin,
+            PackageRegion::bbox(s, w, n, home_origin.1),
             a,
             tiles(-2, 0, -1, 0, 100.0),
         );
-        let east = pkg(
+        let east_pkg = pkg(
             "East",
-            east_origin,
-            PackageRegion::bbox(s, HOME.1, n, e),
+            east.origin(),
+            PackageRegion::bbox(s, home_origin.1, n, e),
             b,
             tiles(x0, x1, z0, z1, 200.0),
         );
-        (west, east)
+        (place(west, home), place(east_pkg, east))
     }
 
     #[test]
@@ -688,8 +735,8 @@ mod tests {
         let to = (47.1, 9.5);
         let f = Frame::between(from, to);
         let (pf, pt) = (
-            LocalProjection::new(from.0, from.1),
-            LocalProjection::new(to.0, to.1),
+            Projection::local(from.0, from.1),
+            Projection::local(to.0, to.1),
         );
         for p in [[0.0, 0.0], [12_345.0, -6_789.0], [-20_000.0, 15_000.0]] {
             let (lat, lon) = pf.unproject(p);
@@ -702,6 +749,44 @@ mod tests {
         assert!(Frame::between(to, to).is_identity());
         // Same latitude: a pure shift.
         assert_eq!(Frame::between((47.1, 9.6), to).scale_x, 1.0);
+    }
+
+    #[test]
+    fn utm_neighbours_of_one_zone_join_by_a_shift_and_mixed_sets_are_refused() {
+        // Spec 4.7.3 KP: two UTM 32N packages with false origins 3 km apart.
+        let home = Projection::utm_around(HOME.0, HOME.1);
+        let Projection::Utm(h) = home else {
+            unreachable!()
+        };
+        let east = Projection::Utm(crate::geo::UtmFrame {
+            easting0: h.easting0 + 3000.0,
+            northing0: h.northing0 - 1000.0,
+            ..h
+        });
+        let f = Frame::between_projections(&east, &home).unwrap();
+        assert_eq!(f.scale_x, 1.0);
+        assert_eq!(f.offset, [3000.0, 1000.0]);
+        let (west_pkg, east_pkg) = west_east_in(home, east);
+        let mut set = WorldSet::new("test/west", west_pkg.clone());
+        assert_eq!(set.add_neighbour("test/east", east_pkg), Ok(1));
+        assert_eq!(set.members()[1].frame, f);
+        let g = set.graph().unwrap();
+        assert_eq!(g.vertices.len(), 4 + 2, "the border vertex is shared");
+        let far = g.boundary_vertices.iter().next().unwrap();
+        let p = g.vertices[far.0 as usize];
+        assert!((p[0] - 1500.0).abs() < 1e-6 && p[1].abs() < 1e-6, "{p:?}");
+        // The local rule beside UTM: refused, nothing changes.
+        let (_, local_east) = west_east(HOME);
+        let mut set = WorldSet::new("test/west", west_pkg.clone());
+        let err = set.add_neighbour("test/east", local_east).unwrap_err();
+        assert!(err.contains("different projections"), "{err}");
+        assert_eq!(set.len(), 1);
+        // Another zone: refused too (the frame between zones is 4.7.4's).
+        let other = Projection::Utm(crate::geo::UtmFrame {
+            zone: crate::geo::UtmZone::new(33, false).unwrap(),
+            ..h
+        });
+        assert!(Frame::between_projections(&other, &home).is_err());
     }
 
     #[test]
@@ -866,7 +951,7 @@ mod tests {
         // MAX_RESIDENT_NEIGHBOURS stay resident.
         let (west, _) = west_east(HOME);
         let mut set = WorldSet::new("w", west);
-        let home = LocalProjection::new(HOME.0, HOME.1);
+        let home = Projection::local(HOME.0, HOME.1);
         for (k, gap) in [(1, 0.0), (2, 500.0), (3, 1000.0)] {
             let (w, e) = (
                 home.unproject([-3000.0 + 2000.0 * k as f64, 0.0]).1,
@@ -885,7 +970,7 @@ mod tests {
                     RoadGraph::default(),
                     tiles(0, 0, 0, 0, 1.0),
                 ),
-                HOME,
+                &home,
                 1,
             );
             set.members.push(m);

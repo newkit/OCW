@@ -14,7 +14,7 @@ use ocw_client::client::ClientCore;
 use ocw_render::RideView;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_world::TileKey;
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::inspect::{self as world_inspect, Inspection};
 
 /// The crosshair and the panel are refreshed this often (Hz).
@@ -58,9 +58,9 @@ impl Pins {
     }
 
     /// One line per pin: number, coordinates, latitude / longitude (with a
-    /// geographic origin), what was there and the `--start X,Z` to ride
-    /// from it (free ride).
-    pub fn lines(&self, geo_origin: Option<(f64, f64)>) -> Vec<String> {
+    /// projection, spec 4.7.3 KP), what was there and the `--start X,Z` to
+    /// ride from it (free ride).
+    pub fn lines(&self, geo: Option<Projection>) -> Vec<String> {
         if self.pins.is_empty() {
             return vec![
                 "no pins yet (P in unicorn mode puts one where the crosshair points)".into(),
@@ -69,10 +69,9 @@ impl Pins {
         self.pins
             .iter()
             .map(|p| {
-                let geo = geo_origin
-                    .map(|o| {
-                        let (lat, lon) =
-                            LocalProjection::new(o.0, o.1).unproject([p.pos[0], p.pos[2]]);
+                let geo = geo
+                    .map(|g| {
+                        let (lat, lon) = g.unproject([p.pos[0], p.pos[2]]);
                         format!("  {}", lat_lon(lat, lon))
                     })
                     .unwrap_or_default();
@@ -107,7 +106,8 @@ pub struct PanelFacts {
     pub scale: f64,
     /// Compass heading (degrees, 0 = north).
     pub heading_deg: f64,
-    pub geo_origin: Option<(f64, f64)>,
+    /// The projection of the world's metres (spec 4.7.3 KP).
+    pub geo: Option<Projection>,
     /// The package and tile under the unicorn.
     pub tile: Option<(String, TileKey)>,
     /// The local time of the place (Phase 9): hour, minute, UTC offset (s).
@@ -132,8 +132,8 @@ pub fn panel_lines(f: &PanelFacts) -> Vec<String> {
         ),
         format!("Position x {:.0} z {:.0} m", f.pos[0], f.pos[2]),
     ];
-    if let Some((lat0, lon0)) = f.geo_origin {
-        let (lat, lon) = LocalProjection::new(lat0, lon0).unproject([f.pos[0], f.pos[2]]);
+    if let Some(g) = f.geo {
+        let (lat, lon) = g.unproject([f.pos[0], f.pos[2]]);
         out.push(lat_lon(lat, lon));
     }
     if let Some((pkg, key)) = &f.tile {
@@ -299,7 +299,7 @@ pub(crate) fn inspect(world: &mut World) {
                 speed_mps: f.speed(),
                 scale: f.scale,
                 heading_deg: ocw_sim::god::heading_deg(f.yaw),
-                geo_origin: c.geo_origin(),
+                geo: c.geo_projection(),
                 tile: ray.2.and_then(|p| tile_at(&p.set, [f.pos[0], f.pos[2]])),
                 local_time: world
                     .get_resource::<RideView>()
@@ -331,7 +331,7 @@ fn put_pin(c: &ClientCore, world: &RayWorld<'_>, inspector: &mut Inspector) -> S
     inspector.last_s = f64::NEG_INFINITY;
     let line = inspector
         .pins
-        .lines(c.geo_origin())
+        .lines(c.geo_projection())
         .pop()
         .unwrap_or_default();
     info!("unicorn mode: {line}");
@@ -373,7 +373,7 @@ pub(crate) fn register_commands(app: &mut App) {
                 world.resource_mut::<Inspector>().pins.clear();
                 return Ok("pins removed".into());
             }
-            let origin = crate::client(world).and_then(|c| c.geo_origin());
+            let origin = crate::client(world).and_then(|c| c.geo_projection());
             Ok(world.resource::<Inspector>().pins.lines(origin).join("\n"))
         },
     ))
@@ -424,7 +424,7 @@ mod tests {
         assert!(p.lines(None)[0].starts_with("no pins"));
         assert_eq!(p.add([1234.4, 455.0, -567.6], "Landstrasse · way 4711"), 1);
         assert_eq!(p.add([10.0, 400.0, 20.0], "Area: forest"), 2);
-        let lines = p.lines(Some((47.14, 9.52)));
+        let lines = p.lines(Some(Projection::local(47.14, 9.52)));
         assert_eq!(lines.len(), 2);
         assert!(
             lines[0].starts_with("pin 1: x 1234 z -568, 455 m"),
@@ -452,7 +452,7 @@ mod tests {
             speed_mps: 100.0,
             scale: 2.0,
             heading_deg: 45.0,
-            geo_origin: Some((47.14, 9.52)),
+            geo: Some(Projection::local(47.14, 9.52)),
             tile: Some(("li-vaduz".into(), TileKey { x: 1, z: -3 })),
             local_time: Some((14, 5, 3600)),
             pins: 2,

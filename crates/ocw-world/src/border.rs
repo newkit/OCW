@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::geo::LocalProjection;
+use crate::geo::Projection;
 use crate::graph::{EdgeId, RoadGraph, VertexId};
 
 /// Boundary vertices of two packages closer than this are the same point.
@@ -34,22 +34,26 @@ pub struct BorderLink {
     pub gap_m: f64,
 }
 
-/// A package's road graph with the projection centre of its local metres.
+/// A package's road graph with the projection of its local metres.
 #[derive(Debug, Clone, Copy)]
 pub struct Placed<'a> {
     pub graph: &'a RoadGraph,
-    /// (lat, lon) of the local origin.
-    pub origin: (f64, f64),
+    /// The package's projection (its local rule or UTM frame).
+    pub projection: Projection,
 }
 
 impl Placed<'_> {
-    /// A local point of this package in the local metres of `other`.
-    fn in_frame_of(&self, p: [f64; 2], other: (f64, f64)) -> [f64; 2] {
-        if self.origin == other {
+    /// A local point of this package in the local metres of `other` (one
+    /// UTM zone: a pure shift; else through latitude / longitude).
+    fn in_frame_of(&self, p: [f64; 2], other: &Projection) -> [f64; 2] {
+        if self.projection == *other {
             return p;
         }
-        let (lat, lon) = LocalProjection::new(self.origin.0, self.origin.1).unproject(p);
-        LocalProjection::new(other.0, other.1).project(lat, lon)
+        if let Some(d) = self.projection.utm_shift_to(other) {
+            return [p[0] + d[0], p[1] + d[1]];
+        }
+        let (lat, lon) = self.projection.unproject(p);
+        other.project(lat, lon)
     }
 
     /// The edge ending at each boundary vertex (the cut road): the first
@@ -95,7 +99,7 @@ pub fn match_border(a: Placed, b: Placed) -> Vec<BorderLink> {
             if way_a.osm_way != way_b.osm_way && way_a.id != way_b.id {
                 continue;
             }
-            let pb = b.in_frame_of(b.graph.vertices[vb.0 as usize], a.origin);
+            let pb = b.in_frame_of(b.graph.vertices[vb.0 as usize], &a.projection);
             let gap_m = ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2)).sqrt();
             if gap_m <= LINK_TOLERANCE_M {
                 candidates.push(BorderLink {
@@ -133,7 +137,7 @@ pub fn join_graphs(a: Placed, b: Placed, links: &[BorderLink]) -> RoadGraph {
         match linked.get(&vb) {
             Some(&va) => map.push(va),
             None => {
-                g.vertices.push(b.in_frame_of(*v, a.origin));
+                g.vertices.push(b.in_frame_of(*v, &a.projection));
                 map.push(VertexId(g.vertices.len() as u32 - 1));
             }
         }
@@ -148,7 +152,7 @@ pub fn join_graphs(a: Placed, b: Placed, links: &[BorderLink]) -> RoadGraph {
         e.from = map[e.from.0 as usize];
         e.to = map[e.to.0 as usize];
         for p in &mut e.points {
-            *p = b.in_frame_of(*p, a.origin);
+            *p = b.in_frame_of(*p, &a.projection);
         }
         // The road meets the linked vertex exactly (the two cut ends may be
         // up to LINK_TOLERANCE_M apart).
@@ -211,8 +215,8 @@ mod tests {
         a.boundary_vertices.insert(VertexId(2));
         // B: east of the border, in B's metres.
         let to_b = |x: f64, z: f64| {
-            let (lat, lon) = LocalProjection::new(oa.0, oa.1).unproject([x, z]);
-            LocalProjection::new(ob.0, ob.1).project(lat, lon)
+            let (lat, lon) = Projection::local(oa.0, oa.1).unproject([x, z]);
+            Projection::local(ob.0, ob.1).project(lat, lon)
         };
         let vb = [
             to_b(0.0, 0.0),
@@ -241,7 +245,7 @@ mod tests {
         let (a, oa, b, _) = split();
         let pa = Placed {
             graph: &a,
-            origin: oa,
+            projection: Projection::local(oa.0, oa.1),
         };
         let idx = pa.boundary_edges();
         assert_eq!(idx.len(), 1);
@@ -253,7 +257,7 @@ mod tests {
         c.edges[3].boundary = true;
         let pc = Placed {
             graph: &c,
-            origin: oa,
+            projection: Projection::local(oa.0, oa.1),
         };
         assert_eq!(
             pc.boundary_edges()[&VertexId(2)],
@@ -264,13 +268,17 @@ mod tests {
         assert_eq!(pc_first(&c, oa), 1, "else the first edge");
         let pb = Placed {
             graph: &b,
-            origin: oa,
+            projection: Projection::local(oa.0, oa.1),
         };
         assert_eq!(pb.boundary_edges().len(), 2);
     }
 
     fn pc_first(g: &RoadGraph, origin: (f64, f64)) -> usize {
-        Placed { graph: g, origin }.boundary_edges()[&VertexId(2)]
+        Placed {
+            graph: g,
+            projection: Projection::local(origin.0, origin.1),
+        }
+        .boundary_edges()[&VertexId(2)]
     }
 
     #[test]
@@ -278,11 +286,11 @@ mod tests {
         let (a, oa, b, ob) = split();
         let pa = Placed {
             graph: &a,
-            origin: oa,
+            projection: Projection::local(oa.0, oa.1),
         };
         let pb = Placed {
             graph: &b,
-            origin: ob,
+            projection: Projection::local(ob.0, ob.1),
         };
         let links = match_border(pa, pb);
         assert_eq!(links.len(), 1, "{links:?}");
@@ -298,7 +306,7 @@ mod tests {
                 pa,
                 Placed {
                     graph: &other,
-                    origin: ob
+                    projection: Projection::local(ob.0, ob.1)
                 }
             )
             .is_empty()
@@ -306,7 +314,7 @@ mod tests {
         // Too far apart: not the same point.
         let far = Placed {
             graph: &b,
-            origin: (47.1, 9.5102),
+            projection: Projection::local(47.1, 9.5102),
         };
         assert!(match_border(pa, far).is_empty());
     }
@@ -316,11 +324,11 @@ mod tests {
         let (a, oa, b, ob) = split();
         let pa = Placed {
             graph: &a,
-            origin: oa,
+            projection: Projection::local(oa.0, oa.1),
         };
         let pb = Placed {
             graph: &b,
-            origin: ob,
+            projection: Projection::local(ob.0, ob.1),
         };
         let links = match_border(pa, pb);
         let joined = join_graphs(pa, pb, &links);
@@ -360,11 +368,11 @@ mod tests {
         b.edges[0].points[0][0] += 3.0;
         let pa = Placed {
             graph: &a,
-            origin: oa,
+            projection: Projection::local(oa.0, oa.1),
         };
         let pb = Placed {
             graph: &b,
-            origin: ob,
+            projection: Projection::local(ob.0, ob.1),
         };
         let links = match_border(pa, pb);
         assert_eq!(links.len(), 1);
@@ -383,11 +391,11 @@ mod tests {
         b.edges.push(dup);
         let pa = Placed {
             graph: &a,
-            origin: oa,
+            projection: Projection::local(oa.0, oa.1),
         };
         let pb = Placed {
             graph: &b,
-            origin: ob,
+            projection: Projection::local(ob.0, ob.1),
         };
         let joined = join_graphs(pa, pb, &match_border(pa, pb));
         assert_eq!(joined.edges.len(), 6);

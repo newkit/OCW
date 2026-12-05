@@ -1055,6 +1055,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         let world =
             ocw_world::obstacles::WorldObstacles::from_package(&pkg).map(std::sync::Arc::new);

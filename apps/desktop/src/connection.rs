@@ -31,8 +31,8 @@ pub struct ConnectionPlugin {
 pub struct FreeRideSetup {
     pub net: Arc<RoadNetwork>,
     pub start: FreeRideStart,
-    /// (lat, lon) of the package's local metres.
-    pub origin: (f64, f64),
+    /// The projection of the package's local metres (spec 4.7.3 KP).
+    pub projection: ocw_world::geo::Projection,
     /// A route on the road graph to follow (`--route NAME`, `--route-gpx`).
     pub plan: Option<Arc<RoutePlan>>,
 }
@@ -180,7 +180,10 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
     let free = world.get_resource::<FreeRideSetup>().cloned();
     // Where the session is on the globe (the server fetches real weather
     // there; spec §14 Phase 9, S7): the package's origin, else the route's.
-    let geo_origin = free.as_ref().map(|f| f.origin).or(route.geo_origin());
+    let geo = free
+        .as_ref()
+        .map(|f| f.projection)
+        .or(route.geo_projection());
     // The rider profile's weight and bike (physics profile id) go to
     // the server in the hello and into the prediction (spec §2.5,
     // §3.2.1); the look is cosmetic, for the other clients.
@@ -190,7 +193,7 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
     let (course, client) = match free {
         Some(FreeRideSetup {
             net,
-            origin,
+            projection,
             plan: Some(plan),
             ..
         }) => (
@@ -199,7 +202,7 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
                 plan: plan.clone(),
             },
             ClientCore::free_ride(net, args.name.clone(), profile)
-                .with_geo_origin(origin)
+                .with_projection(projection)
                 .with_route_plan(plan),
         ),
         Some(f) => (
@@ -207,7 +210,7 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
                 net: f.net.clone(),
                 start: f.start,
             },
-            ClientCore::free_ride(f.net, args.name.clone(), profile).with_geo_origin(f.origin),
+            ClientCore::free_ride(f.net, args.name.clone(), profile).with_projection(f.projection),
         ),
         None => (
             Course::Route(route.clone()),
@@ -278,7 +281,7 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
             collision_access: ocw_server::ClockAccess::Host,
             // The bundled voice server of this hosting (§7.1.6 V2).
             voice: h.voice,
-            ..local_config_at(&args, start_m, geo_origin)
+            ..local_config_at(&args, start_m, geo)
         };
         let (conn, counts) = LocalServer::spawn_hosting(course, config, h.net)
             .expect("failed to start the hosted server thread");
@@ -292,11 +295,11 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
         // Frame capture: the server shares the client's fixed-step game time.
         ServerLink::Stepped(Box::new(SteppedServer::with_config(
             course,
-            local_config_at(&args, start_m, geo_origin),
+            local_config_at(&args, start_m, geo),
         )))
     } else {
         ServerLink::Threaded(
-            LocalServer::spawn_with(course, local_config_at(&args, start_m, geo_origin))
+            LocalServer::spawn_with(course, local_config_at(&args, start_m, geo))
                 .expect("failed to start local server thread"),
         )
     };
@@ -389,10 +392,11 @@ pub fn with_stepped_server<R>(world: &World, f: impl FnOnce(&mut SteppedServer) 
 fn local_config_at(
     args: &Args,
     start_m: f64,
-    geo_origin: Option<(f64, f64)>,
+    geo: Option<ocw_world::geo::Projection>,
 ) -> ocw_server::ServerConfig {
     ocw_server::ServerConfig {
-        geo_origin,
+        geo_origin: geo.map(|p| p.origin()),
+        geo_projection: geo,
         ..ocw_server::local::local_config(args.bots, start_m)
     }
 }
@@ -1449,7 +1453,7 @@ pub(crate) mod tests {
                         offset_m: 100.0,
                         forward: true,
                     },
-                    origin: (47.14, 9.52),
+                    projection: ocw_world::geo::Projection::local(47.14, 9.52),
                     plan: None,
                 })
                 .add_plugins((

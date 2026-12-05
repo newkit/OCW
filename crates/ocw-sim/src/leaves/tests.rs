@@ -75,6 +75,7 @@ fn package_at(class: LandClass, origin: (f64, f64)) -> WorldPackage {
         junctions: None,
         traffic: None,
         aero: None,
+        projection: None,
     };
     pkg.look.forest = Some(forest);
     pkg

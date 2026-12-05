@@ -106,6 +106,13 @@ enum Cmd {
         /// origin share their metres and tile grid exactly.
         #[arg(long, value_parser = parse_latlon)]
         origin: Option<(f64, f64)>,
+        /// Map projection of the package's metres (spec 4.7.3 KP): `local`
+        /// (the rule around the origin, every package so far), `utm` (UTM
+        /// in the origin's zone, its false origin the grid's whole
+        /// kilometre near --origin) or `utm32n` / `utm:28N` (a zone).
+        /// Packages that join must share it (`lint --set` checks).
+        #[arg(long, default_value = "local", value_parser = ocw_worldgen::build::ProjectionChoice::parse)]
+        projection: ocw_worldgen::build::ProjectionChoice,
         /// IANA time zone of the area (spec §14 Phase 9; default: the zone
         /// of the region at the origin, e.g. Europe/Vaduz, Europe/Berlin,
         /// Atlantic/Canary).
@@ -632,6 +639,11 @@ enum Cmd {
         /// and lake checks.
         #[arg(long)]
         pbf: Vec<PathBuf>,
+        /// The other packages of the set this one joins (repeatable): the
+        /// lint fails when they mix projections – the local rule and UTM,
+        /// or two UTM zones (spec 4.7.3 KP).
+        #[arg(long, value_name = "PKG")]
+        set: Vec<PathBuf>,
     },
     /// Build a route along the road graph (preferring main roads) and write
     /// it with its elevation and the surrounding terrain (ocw-route file).
@@ -659,6 +671,9 @@ enum Cmd {
         /// Projection origin (lat,lon), as for `package --origin`.
         #[arg(long, value_parser = parse_latlon)]
         origin: Option<(f64, f64)>,
+        /// Map projection, as for `package --projection`.
+        #[arg(long, default_value = "local", value_parser = ocw_worldgen::build::ProjectionChoice::parse)]
+        projection: ocw_worldgen::build::ProjectionChoice,
         /// Skip the world cleaning passes, as for `package --no-clean`.
         #[arg(long)]
         no_clean: bool,
@@ -780,7 +795,7 @@ fn gpx(
     let report = ocw_world::matching::match_gpx(
         &net,
         &track,
-        pkg.origin,
+        pkg.projection(),
         &name,
         &ocw_world::matching::MatchParams::default(),
     )
@@ -839,8 +854,13 @@ fn routes(world: PathBuf, from: Option<PathBuf>, remove: Option<String>, export_
         let old_net = package_network(&old_pkg, old_path);
         let mut broken = 0;
         for route in &old_pkg.routes {
-            match ocw_world::matching::carry_over(route, &old_net, old_pkg.origin, &net, pkg.origin)
-            {
+            match ocw_world::matching::carry_over(
+                route,
+                &old_net,
+                old_pkg.projection(),
+                &net,
+                pkg.projection(),
+            ) {
                 Ok(ocw_world::matching::CarriedOver::Kept(_)) => {
                     println!("{}: kept (all stable edge IDs fit)", route.name);
                     pkg.put_route(route.clone());
@@ -872,7 +892,7 @@ fn routes(world: PathBuf, from: Option<PathBuf>, remove: Option<String>, export_
             eprintln!("no route {name:?}");
         }
     }
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     for route in &pkg.routes {
         match route.resolve(&net) {
             Ok(plan) => {
@@ -923,7 +943,7 @@ fn routes(world: PathBuf, from: Option<PathBuf>, remove: Option<String>, export_
 fn package_route(world: PathBuf, from: (f64, f64), to: (f64, f64), name: String) {
     let mut pkg = read_package(&world);
     let net = package_network(&pkg, &world);
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let graph = net.graph();
     let (va, vb) = (
         graph
@@ -1259,6 +1279,7 @@ fn cut_region(
     polys: &[PathBuf],
     bbox: Option<Region>,
     origin: Option<(f64, f64)>,
+    projection: ocw_worldgen::build::ProjectionChoice,
 ) -> (Region, Option<Region>) {
     let mut region = load_region(polys);
     let mut context = bbox.as_ref().map(|b| {
@@ -1277,9 +1298,12 @@ fn cut_region(
         }
     }
     region.origin = origin;
+    region.kind = projection;
     if let Some(c) = context.as_mut() {
         c.origin = Some(region.origin());
+        c.kind = projection;
     }
+    println!("projection: {}", region.projection().describe());
     (region, context)
 }
 
@@ -1302,7 +1326,7 @@ const SEA_FRAME_MARGIN_M: f64 = 5000.0;
 fn read_area_inputs(
     pbfs: &[PathBuf],
     near: &Region,
-    proj: &ocw_world::geo::LocalProjection,
+    proj: &ocw_world::geo::Projection,
 ) -> AreaInputs {
     let mut data = stage("read PBF areas", || {
         ocw_worldgen::areas::AreaData::read_pbfs(pbfs).unwrap_or_else(|e| {
@@ -1355,7 +1379,7 @@ fn prepared_graph(
     osm: &OsmData,
     dem: &Dem,
     region: &Region,
-    proj: &ocw_world::geo::LocalProjection,
+    proj: &ocw_world::geo::Projection,
     clean: Option<&ocw_worldgen::bridges::WaterTest>,
     log: bool,
     mut patching: Option<&mut Patching>,
@@ -1519,7 +1543,7 @@ fn profiled_graph(
 }
 
 fn route(args: RouteArgs) {
-    let (region, context) = cut_region(&args.src.poly, args.bbox, args.origin);
+    let (region, context) = cut_region(&args.src.poly, args.bbox, args.origin, args.projection);
     let proj = region.projection();
     let near = context.clone().unwrap_or_else(|| region.clone());
     let osm = read_osm(&args.src.pbf, &near);
@@ -1578,7 +1602,11 @@ fn route(args: RouteArgs) {
     };
     let file = ocw_world::RouteFile {
         name: args.name.clone(),
-        origin: region.origin(),
+        origin: proj.origin(),
+        projection: match proj {
+            ocw_world::geo::Projection::Utm(u) => Some(u),
+            ocw_world::geo::Projection::Local(_) => None,
+        },
         width_m: 6.5,
         points,
         surfaces: ocw_worldgen::route::path_surfaces(&graph, &path),
@@ -1656,6 +1684,7 @@ struct RouteArgs {
     out: PathBuf,
     bbox: Option<Region>,
     origin: Option<(f64, f64)>,
+    projection: ocw_worldgen::build::ProjectionChoice,
     no_clean: bool,
 }
 
@@ -1684,6 +1713,7 @@ struct PackageArgs {
     no_clean: bool,
     bbox: Option<Region>,
     origin: Option<(f64, f64)>,
+    projection: ocw_worldgen::build::ProjectionChoice,
     time_zone: Option<String>,
     out: PathBuf,
     /// The world patch stack (spec §14 Phase 16 16C), in order.
@@ -1787,13 +1817,14 @@ fn package(args: PackageArgs) {
         no_clean,
         bbox,
         origin,
+        projection,
         time_zone,
         out,
         patches,
         strict_patch,
     } = args;
     let t = Instant::now();
-    let (region, context) = cut_region(&src.poly, bbox, origin);
+    let (region, context) = cut_region(&src.poly, bbox, origin, projection);
     let proj = region.projection();
     let near = context.clone().unwrap_or_else(|| region.clone());
     let mut osm = stage("read OSM roads", || read_osm(&src.pbf, &near));
@@ -1849,7 +1880,7 @@ fn package(args: PackageArgs) {
     }
     let mut pkg = ocw_worldgen::package::build_package_on(
         &name,
-        region.origin(),
+        proj.origin(),
         graph,
         &terrain,
         1000.0,
@@ -1864,6 +1895,7 @@ fn package(args: PackageArgs) {
         },
     );
     stage_end();
+    pkg.set_projection(proj);
     pkg.region = Some(region.package_region());
     // Road surfaces from OSM `surface` (section RSRF, Phase 8 T2), on the
     // strips as built (before any cleaning).
@@ -2245,7 +2277,7 @@ impl OsmRoofColours {
             eprintln!("{e}");
             std::process::exit(1);
         });
-        let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+        let proj = pkg.projection();
         let size = f64::from(pkg.tile_size_m);
         let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
         for k in pkg.tiles.keys() {
@@ -2556,7 +2588,7 @@ fn package_box(pkg: &ocw_world::WorldPackage, margin_m: f64) -> (f64, f64, f64, 
         let ml = m / r.south.to_radians().cos().max(0.1);
         return (r.south - m, r.west - ml, r.north + m, r.east + ml);
     }
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let size = f64::from(pkg.tile_size_m);
     let (mut s, mut w, mut n, mut e) = (90.0f64, 180.0f64, -90.0f64, -180.0f64);
     for k in pkg.tiles.keys() {
@@ -2704,7 +2736,7 @@ fn vegetation(
         })
     });
     trees.retain_near(bounds);
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let raster = crops.map(|dir| {
         stage("read crop map", || {
             ocw_worldgen::vegetation::CropRaster::load(dir).unwrap_or_else(|e| {
@@ -2829,7 +2861,7 @@ fn traffic(
     });
     stage("retain near", || osm.retain_near(package_box(&pkg, 2000.0)));
     let data = read_traffic_osm(pbf, &pkg);
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let st = stage("traffic (TRFC, AERO)", || {
         ocw_worldgen::traffic::add_traffic(&mut pkg, &osm, &data, &proj)
     });
@@ -2936,7 +2968,7 @@ fn places(
     let mut pkg = stage("read package", || read_package(world));
     let before = std::fs::metadata(world).map_or(0, |m| m.len());
     let data = read_places(pbf, &pkg);
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let st = stage("places (PLCE)", || {
         ocw_worldgen::places::add_places(&mut pkg, &data, &proj)
     });
@@ -3113,7 +3145,7 @@ fn junctions(
                     std::process::exit(1);
                 })
             });
-            let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+            let proj = pkg.projection();
             let (south, west, north, east) = package_box(&pkg, 10.0);
             let near: Vec<(i64, f64, f64)> = nodes
                 .into_iter()
@@ -3343,7 +3375,7 @@ fn tunnels(
         println!("{}: {:.1} MB", path.display(), bytes.len() as f64 / 1e6);
     }
     let exposed = tn::check(&pkg, &tags);
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     for (way, a, b, w, at) in &exposed {
         let (la, lo) = proj.unproject(*at);
         println!(
@@ -3409,7 +3441,7 @@ fn pylons(
 ) {
     let mut pkg = stage("read package", || read_package(world));
     let data = read_barriers(pbf, &pkg);
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let lines = data.power_lines.len();
     let dismantled = data.power_lines.iter().filter(|l| l.dismantled).count();
     let n = stage("dismantled towers", || {
@@ -3461,7 +3493,7 @@ fn shores(
         let m = LOAD_MARGIN_DEG;
         data.retain_near((s - m, w - m, n + m, e + m));
     }
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let (areas, lines) = stage("areas", || ocw_worldgen::landuse::extract(&data, &proj));
     // The sea's frame: the tiles and a kilometre around (spec 4.6).
     let size = f64::from(pkg.tile_size_m);
@@ -3686,7 +3718,7 @@ fn obstacles(
     let mut pkg = stage("read package", || read_package(world));
     let before = std::fs::metadata(world).map_or(0, |m| m.len());
     let data = read_barriers(pbf, &pkg);
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     if lamps_only {
         let st = stage("street lamps (OBST)", || {
             ocw_worldgen::obstacles::set_street_lamps(&mut pkg, &data, &proj)
@@ -3828,7 +3860,7 @@ fn areas_at(pbf: &std::path::Path, (lat, lon): (f64, f64), radius: f64) {
         eprintln!("{}: {e}", pbf.display());
         std::process::exit(1);
     });
-    let proj = ocw_world::geo::LocalProjection::new(lat, lon);
+    let proj = ocw_world::geo::Projection::local(lat, lon);
     let local = |ring: &Vec<(f64, f64)>| -> Vec<[f64; 2]> {
         ring.iter().map(|&(a, b)| proj.project(a, b)).collect()
     };
@@ -4029,9 +4061,25 @@ fn dem_diff(src: &SourceArgs, bbox: &Region, step: f64) {
 }
 
 /// `world-builder lint`: the world lint report of a package (spec §4.8.1).
-fn lint(world: &std::path::Path, pbf: &[PathBuf]) {
+fn lint(world: &std::path::Path, pbf: &[PathBuf], set: &[PathBuf]) {
     let t = Instant::now();
     let pkg = read_package(world);
+    // The set it joins: one kind of projection (spec 4.7.3 KP).
+    let mut members = vec![(world.display().to_string(), pkg.projection())];
+    for p in set {
+        let s = ocw_world::summary::summarize_file(p).unwrap_or_else(|e| {
+            eprintln!("{}: {e}", p.display());
+            std::process::exit(1);
+        });
+        members.push((p.display().to_string(), s.projection()));
+    }
+    match ocw_worldgen::lint::set_projections(&members) {
+        Ok(line) => println!("{line}"),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
     let water = (!pbf.is_empty()).then(|| {
         let mut data = ocw_worldgen::areas::AreaData::read_pbfs(pbf).unwrap_or_else(|e| {
             eprintln!("{e}");
@@ -4042,11 +4090,14 @@ fn lint(world: &std::path::Path, pbf: &[PathBuf]) {
             let m = LOAD_MARGIN_DEG;
             data.retain_near((s - m, w - m, n + m, e + m));
         }
-        let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+        let proj = pkg.projection();
         ocw_worldgen::water::extract_water(&data, &proj)
     });
     let report = ocw_worldgen::lint::lint(&pkg, water.as_ref());
-    print!("{}", ocw_worldgen::lint::format_report(&report, pkg.origin));
+    print!(
+        "{}",
+        ocw_worldgen::lint::format_report(&report, pkg.projection())
+    );
     // Roads without speed data (spec 14 Phase 18, 18E T2).
     match (&pkg.traffic, &pkg.graph) {
         (Some(t), Some(g)) => print!("{}", speed_report(&t.speed_coverage(g))),
@@ -4062,7 +4113,7 @@ fn main() {
     recipe_cmd::log_invocation();
     match Cli::parse().command {
         Cmd::Areas { pbf, at, radius } => areas_at(&pbf, at, radius),
-        Cmd::Lint { world, pbf } => lint(&world, &pbf),
+        Cmd::Lint { world, pbf, set } => lint(&world, &pbf, &set),
         Cmd::DemImport {
             crs,
             cell,
@@ -4088,7 +4139,7 @@ fn main() {
             margin,
         } => {
             let pkg = read_package(&world);
-            let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+            let proj = pkg.projection();
             let cells = ocw_worldgen::imagery::package_cells(
                 pkg.tiles.keys().copied(),
                 &proj,
@@ -4390,7 +4441,7 @@ fn main() {
             } else {
                 println!("buildings: none");
             }
-            let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+            let proj = pkg.projection();
             let mut missing = 0;
             for &(lat, lon, want) in &peak {
                 let p = proj.project(lat, lon);
@@ -4527,6 +4578,7 @@ fn main() {
             no_clean,
             bbox,
             origin,
+            projection,
             time_zone,
             out,
             manifest,
@@ -4556,6 +4608,7 @@ fn main() {
                 no_clean,
                 bbox,
                 origin,
+                projection,
                 time_zone,
                 out: out.clone(),
                 patches,
@@ -4635,6 +4688,7 @@ fn main() {
             out,
             bbox,
             origin,
+            projection,
             no_clean,
             world: None,
         } => route(RouteArgs {
@@ -4646,6 +4700,7 @@ fn main() {
             out,
             bbox,
             origin,
+            projection,
             no_clean,
         }),
         Cmd::Graph {

@@ -436,8 +436,7 @@ fn main() {
         // Spec 18E T13: an excerpt around a place of the live road events.
         let bytes = std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e}"));
         let pkg = ocw_world::WorldPackage::skeleton_from_bytes(&bytes).expect("package");
-        let xz =
-            ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1).project(g[0], g[1]);
+        let xz = pkg.projection().project(g[0], g[1]);
         write_fixture_with(out, &net, [xz[0], xz[1], g[2]], Some((g[0], g[1])));
         println!(
             "wrote {out} (the place is at x {:.1}, z {:.1} of the package)",

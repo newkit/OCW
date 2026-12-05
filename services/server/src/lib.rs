@@ -169,6 +169,10 @@ pub struct ServerConfig {
     /// fetched (spec §14 Phase 9, S7). `None`: the route's, else the
     /// default place (Vaduz, like the sun).
     pub geo_origin: Option<(f64, f64)>,
+    /// The projection of the course's metres (a world package's, spec
+    /// 4.7.3 KP); `None`: the route's, else the local rule around
+    /// `geo_origin`.
+    pub geo_projection: Option<ocw_world::geo::Projection>,
     /// Start in real weather from this data source (`ocw-server --weather
     /// real`; needs a weather fetcher, [`GameServer::set_weather_fetcher`]).
     pub real_weather: Option<ocw_weather::real::Choice>,
@@ -423,6 +427,9 @@ pub struct GameServer {
     road_events: live_road_server::RoadEvents,
     /// (lat, lon) of the course's local metres.
     geo_origin: Option<(f64, f64)>,
+    /// Their projection (spec 4.7.3 KP); `None` with a `geo_origin`: the
+    /// local rule around it.
+    geo_projection: Option<ocw_world::geo::Projection>,
     /// The season the leaves on the road lie in (spec 4.6.2 Q6), from the
     /// world clock at the course's place.
     leaf_season: ocw_sim::leaves::LeafSeason,
@@ -634,10 +641,11 @@ impl GameServer {
     /// A session on `course` (a [`Route`] converts into one).
     pub fn new(course: impl Into<Course>, config: ServerConfig) -> Self {
         let course = course.into();
-        let geo_origin = config.geo_origin.or(match &course {
-            Course::Route(r) => r.geo_origin(),
+        let geo_projection = config.geo_projection.or(match &course {
+            Course::Route(r) => r.geo_projection(),
             _ => None,
         });
+        let geo_origin = config.geo_origin.or(geo_projection.map(|p| p.origin()));
         let session = new_session(course, &config);
         let epoch = config.real_epoch_ms.unwrap_or_else(unix_now_ms);
         let clock = ocw_sky::WorldClock::new(epoch);
@@ -684,6 +692,7 @@ impl GameServer {
             road_fetcher: None,
             road_events: Default::default(),
             geo_origin,
+            geo_projection,
             leaf_season: Default::default(),
             real_pressure_y_m: None,
             accounts: BTreeMap::new(),
@@ -807,8 +816,24 @@ impl GameServer {
     /// (the embedding knows it; spec §14 Phase 9, S7).
     pub fn set_geo_origin(&mut self, origin: Option<(f64, f64)>) {
         self.geo_origin = origin;
+        self.geo_projection = None;
         // The world's live road source (spec 18E T13).
         self.live_road.set_place(origin);
+    }
+
+    /// The course's projection after a world switch to a package (its
+    /// origin is the place, as [`set_geo_origin`](Self::set_geo_origin)).
+    pub fn set_geo_projection(&mut self, projection: Option<ocw_world::geo::Projection>) {
+        self.set_geo_origin(projection.map(|p| p.origin()));
+        self.geo_projection = projection;
+    }
+
+    /// The projection of the course's metres, if it is on the globe.
+    pub fn geo_projection(&self) -> Option<ocw_world::geo::Projection> {
+        self.geo_projection.or_else(|| {
+            self.geo_origin
+                .map(|(lat, lon)| ocw_world::geo::Projection::local(lat, lon))
+        })
     }
 
     /// The real weather's state, while it is on.
@@ -833,7 +858,10 @@ impl GameServer {
                 Some((p[0], p[1], p[2]))
             })
             .unwrap_or((0.0, 0.0, 0.0));
-        let (lat, lon) = ocw_world::geo::LocalProjection::new(origin.0, origin.1).unproject([x, z]);
+        let (lat, lon) = self
+            .geo_projection()
+            .unwrap_or_else(|| ocw_world::geo::Projection::local(origin.0, origin.1))
+            .unproject([x, z]);
         ocw_weather::real::Place {
             lat,
             lon,
@@ -864,8 +892,11 @@ impl GameServer {
     ) -> (Vec<ConnectionId>, Vec<u8>) {
         self.time_base_s = self.session_time_s();
         let course = course.into();
-        if let Course::Route(r) = &course {
-            self.geo_origin = r.geo_origin().or(self.geo_origin);
+        if let Course::Route(r) = &course
+            && let Some(p) = r.geo_projection()
+        {
+            self.geo_origin = Some(p.origin());
+            self.geo_projection = Some(p);
         }
         self.session = new_session(course, &self.config);
         // The vehicles of the old graph are gone (spec 18E T5).

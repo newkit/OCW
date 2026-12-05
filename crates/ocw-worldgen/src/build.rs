@@ -8,7 +8,8 @@ use ocw_world::region::{PackageRegion, in_ring};
 
 use crate::filter::{rideable, width_m};
 use crate::osm::{OsmData, Way};
-use crate::projection::LocalProjection;
+use crate::projection::Projection;
+use ocw_world::geo::{UtmFrame, UtmZone};
 
 /// A region: a latitude/longitude box, optionally narrowed to polygons
 /// (the extract boundary, e.g. a Geofabrik `.poly` file). Roads are cut
@@ -25,6 +26,37 @@ pub struct Region {
     /// centre. Packages meant as neighbours can share one (`world-builder
     /// package --origin`), so their metres differ by nothing at all.
     pub origin: Option<(f64, f64)>,
+    /// The projection kind of the package's metres (`world-builder
+    /// --projection`, spec 4.7.3 KP).
+    pub kind: ProjectionChoice,
+}
+
+/// Which projection a package is built in (spec 4.7.3 KP, 4.7.4 Q1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectionChoice {
+    /// The local rule around the origin, as every package before KP.
+    #[default]
+    Local,
+    /// UTM: the given zone, or the standard zone of the origin; the frame's
+    /// origin is the grid's whole kilometre nearest to the region's origin.
+    Utm(Option<UtmZone>),
+}
+
+impl ProjectionChoice {
+    /// `local`, `utm` (the origin's zone) or `utm32n` / `utm:32N` (a zone).
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let t = s.trim().to_ascii_lowercase();
+        match t.as_str() {
+            "local" => Ok(Self::Local),
+            "utm" => Ok(Self::Utm(None)),
+            _ => {
+                let z = t.strip_prefix("utm").map(|z| z.trim_start_matches(':'));
+                z.and_then(UtmZone::parse)
+                    .map(|z| Self::Utm(Some(z)))
+                    .ok_or_else(|| format!("unknown projection {s} (local, utm, utm32n, utm:28N)"))
+            }
+        }
+    }
 }
 
 /// Rings of a region boundary, (lat, lon) in degrees.
@@ -81,6 +113,7 @@ impl Region {
             max_lon,
             polygon: Polygon::default(),
             origin: None,
+            kind: ProjectionChoice::Local,
         }
     }
 
@@ -120,9 +153,21 @@ impl Region {
         self.origin.unwrap_or_else(|| self.center())
     }
 
-    pub fn projection(&self) -> LocalProjection {
+    /// The projection of the package's metres: the local rule around the
+    /// origin, or the UTM frame around it ([`ProjectionChoice`]). A
+    /// package's header origin is this projection's
+    /// [`origin`](Projection::origin) (in UTM the whole kilometre near the
+    /// region's origin).
+    pub fn projection(&self) -> Projection {
         let (lat, lon) = self.origin();
-        LocalProjection::new(lat, lon)
+        match self.kind {
+            ProjectionChoice::Local => Projection::local(lat, lon),
+            ProjectionChoice::Utm(zone) => Projection::Utm(UtmFrame::around_in(
+                zone.unwrap_or_else(|| UtmZone::of(lat, lon)),
+                lat,
+                lon,
+            )),
+        }
     }
 
     /// Narrowed to a box (`--bbox` together with `--poly`).

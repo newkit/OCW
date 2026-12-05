@@ -41,7 +41,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 
 use super::live::{ID_BIT, LiveAircraft, distance_m, position};
 use super::relief::Relief;
@@ -230,7 +230,7 @@ impl Separation {
         &mut self,
         f: &Flight,
         live: &[LiveAircraft],
-        proj: &LocalProjection,
+        proj: &Projection,
         relief: &Relief,
         now_s: f64,
     ) -> bool {
@@ -546,7 +546,7 @@ mod tests {
     /// already seen stays; the decision is kept.
     #[test]
     fn simulated_flights_start_clear_of_live_aircraft() {
-        let proj = LocalProjection::new(CENTRE.0, CENTRE.1);
+        let proj = Projection::local(CENTRE.0, CENTRE.1);
         let relief = Relief::default();
         let now = T0 as f64 / 1000.0 + 1.0;
         // The flight starts at (0, 900, 0).

@@ -26,7 +26,7 @@ pub mod formats;
 
 use std::sync::Arc;
 
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph_route::{GraphRoute, RoutePlan};
 use ocw_world::matching::{MatchError, MatchParams, match_track};
 use ocw_world::network::RoadNetwork;
@@ -49,6 +49,30 @@ pub struct RoutePackage {
     pub fingerprint: u64,
     /// The package's origin (lat, lon): local metres ↔ degrees.
     pub origin: (f64, f64),
+    /// The package's UTM frame (spec 4.7.3 KP); `None`: the local rule
+    /// around `origin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utm: Option<ocw_world::geo::UtmFrame>,
+}
+
+impl RoutePackage {
+    /// The projection of the package's metres.
+    pub fn projection(&self) -> Projection {
+        match self.utm {
+            Some(u) => Projection::Utm(u),
+            None => Projection::local(self.origin.0, self.origin.1),
+        }
+    }
+
+    /// The facts of `pkg` with its projection (`origin` and `utm`).
+    pub fn placed(mut self, projection: Projection) -> Self {
+        self.origin = projection.origin();
+        self.utm = match projection {
+            Projection::Utm(u) => Some(u),
+            Projection::Local(_) => None,
+        };
+        self
+    }
 }
 
 /// A via-point: where it was put (x, z) and where that is on the road.
@@ -299,8 +323,8 @@ impl RouteDoc {
         }
     }
 
-    pub fn projection(&self) -> LocalProjection {
-        LocalProjection::new(self.package.origin.0, self.package.origin.1)
+    pub fn projection(&self) -> Projection {
+        self.package.projection()
     }
 
     /// The route resolved on `net` (a loop if it is closed and closes).
@@ -1030,7 +1054,7 @@ pub fn track_parts(
     package: &RoutePackage,
     params: &MatchParams,
 ) -> Vec<TrackPart> {
-    let proj = LocalProjection::new(package.origin.0, package.origin.1);
+    let proj = package.projection();
     let (lo, hi) = graph_bounds(net);
     let m = params.search_radius_m;
     gpx.part_ranges()
@@ -1089,7 +1113,7 @@ pub fn import_track(
     track: &Track,
     params: &MatchParams,
 ) -> Result<ImportResult, String> {
-    let proj = LocalProjection::new(package.origin.0, package.origin.1);
+    let proj = package.projection();
     let pts: Vec<[f64; 2]> = track
         .points
         .iter()
@@ -1542,6 +1566,7 @@ mod tests {
             name: "Grid".into(),
             fingerprint: net.fingerprint(),
             origin: ORIGIN,
+            utm: None,
         }
     }
 
@@ -1959,7 +1984,7 @@ mod tests {
     #[test]
     fn a_planners_long_straight_road_is_no_gap() {
         let (net, _) = setup();
-        let proj = LocalProjection::new(ORIGIN.0, ORIGIN.1);
+        let proj = Projection::local(ORIGIN.0, ORIGIN.1);
         let track = |xz: &[[f64; 2]]| Track {
             name: None,
             format: "BRouter".into(),
@@ -2107,7 +2132,7 @@ mod tests {
     #[test]
     fn one_part_of_a_track_file_is_chosen_or_all_are_joined() {
         let (net, _) = setup();
-        let proj = LocalProjection::new(ORIGIN.0, ORIGIN.1);
+        let proj = Projection::local(ORIGIN.0, ORIGIN.1);
         // Two segments on the grid: row 1 east (600 m), then column 0 of
         // rows 2 – 3 far from where the first ends.
         let seg = |pts: &[[f64; 2]]| -> String {

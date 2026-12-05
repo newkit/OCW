@@ -38,8 +38,8 @@ pub struct WorldSetup {
     pub routes: Vec<super::world::RouteInfo>,
     /// What World → About this world shows.
     pub details: super::world::WorldDetails,
-    /// (lat, lon) of the package's local metres.
-    pub origin: (f64, f64),
+    /// The projection of the package's local metres (spec 4.7.3 KP).
+    pub projection: ocw_world::geo::Projection,
 }
 
 /// A built-in test route by name.
@@ -173,14 +173,14 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
             }
         })
         .collect();
-    let origin = pkg.origin;
+    let projection = pkg.projection();
     setup.world = Some(WorldSetup {
         info,
         render: worlds::package_world(args, hood),
         net,
         routes,
         details,
-        origin,
+        projection,
     });
     Ok(setup)
 }
@@ -239,7 +239,7 @@ fn free_ride_setup(
         );
         let (edge, offset_m, forward) = plan.start();
         return Ok(FreeRideSetup {
-            origin: pkg.origin,
+            projection: pkg.projection(),
             net,
             start: ocw_sim::FreeRideStart {
                 edge,
@@ -277,7 +277,7 @@ fn free_ride_setup(
         e.id.0
     );
     Ok(FreeRideSetup {
-        origin: pkg.origin,
+        projection: pkg.projection(),
         net,
         start: ocw_sim::FreeRideStart {
             edge,
@@ -292,7 +292,7 @@ fn free_ride_setup(
 pub fn match_gpx_file(
     path: &std::path::Path,
     net: &RoadNetwork,
-    origin: (f64, f64),
+    projection: ocw_world::geo::Projection,
 ) -> Result<ocw_world::matching::MatchReport, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let gpx = ocw_world::gpx::Gpx::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -303,7 +303,7 @@ pub fn match_gpx_file(
     ocw_world::matching::match_gpx(
         net,
         &gpx,
-        origin,
+        projection,
         &name,
         &ocw_world::matching::MatchParams::default(),
     )
@@ -318,7 +318,7 @@ fn graph_route_plan(
     net: &RoadNetwork,
 ) -> Result<ocw_world::RoutePlan, String> {
     if let Some(path) = &args.route_gpx {
-        let report = match_gpx_file(path, net, pkg.origin)?;
+        let report = match_gpx_file(path, net, pkg.projection())?;
         println!("{}", report.summary());
         return Ok(report.plan);
     }

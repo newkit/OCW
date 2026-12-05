@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ocw_world::aero::{Aero, Aerodrome, AerodromeKind, Helipad, NEARBY_RADIUS_KM, Runway};
-use ocw_world::geo::LocalProjection;
+use ocw_world::geo::Projection;
 use ocw_world::graph::{Edge, EdgeId, RoadGraph};
 use ocw_world::landuse::LandClass;
 use ocw_world::places::PlaceKind;
@@ -407,7 +407,7 @@ struct Countries {
 }
 
 impl Countries {
-    fn new(osm: &TrafficOsm, proj: &LocalProjection) -> Self {
+    fn new(osm: &TrafficOsm, proj: &Projection) -> Self {
         let mut outlines = Vec::new();
         for r in &osm.relations {
             let Some(code) = country_of_boundary(&r.tags) else {
@@ -515,7 +515,7 @@ fn midpoint(e: &Edge) -> [f64; 2] {
 }
 
 /// The way's node positions (package metres); `None` if a node is missing.
-fn way_points(osm: &OsmData, w: &Way, proj: &LocalProjection) -> Option<Vec<[f64; 2]>> {
+fn way_points(osm: &OsmData, w: &Way, proj: &Projection) -> Option<Vec<[f64; 2]>> {
     w.nodes
         .iter()
         .map(|n| osm.nodes.get(n).map(|&(la, lo)| proj.project(la, lo)))
@@ -601,7 +601,7 @@ pub fn add_traffic(
     pkg: &mut WorldPackage,
     osm: &OsmData,
     data: &TrafficOsm,
-    proj: &LocalProjection,
+    proj: &Projection,
 ) -> TrafficStats {
     let mut stats = TrafficStats::default();
     let Some(graph) = pkg.graph.clone() else {
@@ -785,7 +785,7 @@ fn controls(
     ways: &HashMap<i64, &Way>,
     placement: &[Option<Placement>],
     t: &TrafficData,
-    proj: &LocalProjection,
+    proj: &Projection,
 ) -> Vec<NodeControl> {
     let motor = |i: usize| {
         t.edges
@@ -1085,7 +1085,7 @@ fn ring_area_centroid(ring: &[[f64; 2]]) -> (f64, [f64; 2]) {
 
 /// The car parks: (OSM id, ways −id; centre; area if mapped as an area;
 /// tags).
-fn car_parks(data: &TrafficOsm, proj: &LocalProjection) -> Vec<(i64, [f64; 2], Option<f64>, Tags)> {
+fn car_parks(data: &TrafficOsm, proj: &Projection) -> Vec<(i64, [f64; 2], Option<f64>, Tags)> {
     let is_park = |t: &Tags| tag(t, "amenity") == Some("parking");
     let mut out = Vec::new();
     for (id, t) in &data.points {
@@ -1112,11 +1112,7 @@ fn car_parks(data: &TrafficOsm, proj: &LocalProjection) -> Vec<(i64, [f64; 2], O
 }
 
 /// The aerodromes, runways and helipads of `data` near the package.
-fn aerodromes(
-    data: &TrafficOsm,
-    proj: &LocalProjection,
-    on_tiles: &dyn Fn([f64; 2]) -> bool,
-) -> Aero {
+fn aerodromes(data: &TrafficOsm, proj: &Projection, on_tiles: &dyn Fn([f64; 2]) -> bool) -> Aero {
     let mut a = Aero::default();
     // (id, centre, ring, tags) of every aeroway element.
     let mut elements: Vec<Element<'_>> = Vec::new();

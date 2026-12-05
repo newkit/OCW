@@ -165,6 +165,7 @@ fn package(zone: &str) -> WorldPackage {
         junctions: None,
         traffic: None,
         aero: None,
+        projection: None,
     }
 }
 
@@ -178,7 +179,7 @@ fn built(zone: &str, outline: bool) -> (WorldPackage, TrafficStats) {
     let (graph, _) = build_road_graph(&osm, &Region::bbox(47.0, 9.4, 47.2, 9.6));
     let mut pkg = package(zone);
     pkg.graph = Some(graph.into());
-    let proj = LocalProjection::new(47.10, 9.50);
+    let proj = Projection::local(47.10, 9.50);
     let mut places = PlaceData::from_raw(&raw);
     places.retain_near((47.0, 9.4, 47.2, 9.6));
     add_places(&mut pkg, &places, &proj);

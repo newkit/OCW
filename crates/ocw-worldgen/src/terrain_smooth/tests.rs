@@ -90,6 +90,7 @@ fn hilly(road: bool) -> WorldPackage {
         junctions: None,
         traffic: None,
         aero: None,
+        projection: None,
     }
 }
 

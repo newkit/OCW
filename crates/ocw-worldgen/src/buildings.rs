@@ -12,7 +12,7 @@ use ocw_world::package::{TileKey, WorldPackage};
 
 use crate::areas::{AreaData, inside_rings};
 use crate::osm::Tags;
-use crate::projection::LocalProjection;
+use crate::projection::Projection;
 
 /// Height of one storey in metres.
 pub const LEVEL_M: f64 = 3.0;
@@ -48,7 +48,7 @@ pub fn parse_length(s: &str) -> Option<f64> {
 /// `building` (not `building:part`, which overlaps its building); each
 /// outer ring of a multipolygon becomes one footprint with the inner rings
 /// inside it.
-pub fn footprints(data: &AreaData, proj: &LocalProjection) -> Vec<Footprint> {
+pub fn footprints(data: &AreaData, proj: &Projection) -> Vec<Footprint> {
     let mut out = Vec::new();
     for a in data.areas() {
         if a.tags.get("building").is_none_or(|v| v == "no") {
@@ -621,7 +621,7 @@ fn place_on(
 
 /// The `building:part` footprints of an extract (closed ways and
 /// multipolygons tagged `building:part`, spec §14 Phase 8 T4 v3.26).
-pub fn part_footprints(data: &AreaData, proj: &LocalProjection) -> Vec<Footprint> {
+pub fn part_footprints(data: &AreaData, proj: &Projection) -> Vec<Footprint> {
     let mut out = Vec::new();
     for a in data.areas() {
         if a.tags.get("building:part").is_none_or(|v| v == "no") {
@@ -1315,6 +1315,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         let stats = add_buildings(
             &mut p,
@@ -1483,6 +1484,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         let (church, mut parts) = church_parts();
         // A stray part far from any building.

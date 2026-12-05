@@ -738,6 +738,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         std::fs::write(&path, pkg.to_bytes()).unwrap();
         // No manifest yet: nothing to refresh.
@@ -797,6 +798,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         std::fs::write(&path, pkg.to_bytes()).unwrap();
         let out = dir.path().join("worlds");
@@ -841,6 +843,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         std::fs::write(&path, pkg.to_bytes()).unwrap();
         path
@@ -1124,6 +1127,7 @@ mod tests {
             },
             traffic: None,
             aero: None,
+            projection: None,
         };
         std::fs::write(&path, pkg.to_bytes()).unwrap();
         let args = ManifestArgs {

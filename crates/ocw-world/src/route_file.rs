@@ -6,6 +6,9 @@
 //! ocw-route 1
 //! name Vaduz - Malbun
 //! origin 47.15 9.55          # projection centre (lat, lon) of the local metres
+//! projection utm 32N 412000 5309000  # optional (spec 4.7.3 KP): UTM zone and
+//!                            # false origin E N of the local metres; without
+//!                            # it the local rule around `origin`
 //! width 6.5                  # road width in metres
 //! points 2
 //! 0.0 455.2 0.0              # x (east) y (up) z (south), metres
@@ -54,6 +57,9 @@ impl ElevationGrid {
 pub struct RouteFile {
     pub name: String,
     pub origin: (f64, f64),
+    /// The UTM frame of the local metres (`projection` line); `None` = the
+    /// local rule around `origin`.
+    pub projection: Option<crate::geo::UtmFrame>,
     pub width_m: f64,
     pub points: Vec<[f64; 3]>,
     /// Stretches (from, to metres) with a surface other than asphalt.
@@ -71,6 +77,18 @@ impl RouteFile {
             self.width_m,
             self.points.len()
         );
+        if let Some(u) = &self.projection {
+            s = s.replacen(
+                "\nwidth ",
+                &format!(
+                    "\nprojection utm {} {} {}\nwidth ",
+                    u.zone.label(),
+                    u.easting0,
+                    u.northing0
+                ),
+                1,
+            );
+        }
         for p in &self.points {
             s.push_str(&format!("{:.2} {:.2} {:.2}\n", p[0], p[1], p[2]));
         }
@@ -113,6 +131,7 @@ impl RouteFile {
         let mut f = RouteFile {
             name: String::new(),
             origin: (0.0, 0.0),
+            projection: None,
             width_m: 6.0,
             points: Vec::new(),
             surfaces: Vec::new(),
@@ -125,6 +144,20 @@ impl RouteFile {
                 "origin" => {
                     let v = nums(rest, 2)?;
                     f.origin = (v[0], v[1]);
+                }
+                "projection" => {
+                    let t: Vec<&str> = rest.split_whitespace().collect();
+                    let bad = || format!("projection utm ZONE EASTING NORTHING: {rest}");
+                    if t.len() != 4 || t[0] != "utm" {
+                        return Err(bad());
+                    }
+                    let zone = crate::geo::UtmZone::parse(t[1]).ok_or_else(bad)?;
+                    let v = nums(&t[2..].join(" "), 2)?;
+                    f.projection = Some(crate::geo::UtmFrame {
+                        zone,
+                        easting0: v[0],
+                        northing0: v[1],
+                    });
                 }
                 "width" => f.width_m = nums(rest, 1)?[0],
                 "points" => {
@@ -190,7 +223,15 @@ impl RouteFile {
             self.width_m,
         )?
         .with_surfaces(self.surfaces.clone())
-        .with_geo_origin(self.origin))
+        .with_projection(self.geo_projection()))
+    }
+
+    /// The projection of the file's metres.
+    pub fn geo_projection(&self) -> crate::geo::Projection {
+        match self.projection {
+            Some(u) => crate::geo::Projection::Utm(u),
+            None => crate::geo::Projection::local(self.origin.0, self.origin.1),
+        }
     }
 }
 
@@ -202,6 +243,7 @@ mod tests {
         RouteFile {
             name: "Vaduz - Malbun".into(),
             origin: (47.15, 9.55),
+            projection: None,
             width_m: 6.5,
             points: vec![[0.0, 455.2, 0.0], [5.0, 455.4, -0.2], [10.0, 456.0, -0.5]],
             surfaces: vec![(5.0, 10.0, crate::Surface::Gravel)],
@@ -234,6 +276,30 @@ mod tests {
         let text = f.to_text();
         assert!(text.starts_with("ocw-route 1\nname Vaduz - Malbun\n"));
         assert_eq!(RouteFile::parse(&text).unwrap(), f);
+    }
+
+    #[test]
+    fn a_utm_route_file_round_trips_and_places_its_route() {
+        let p = crate::geo::Projection::utm_around(47.15, 9.55);
+        let crate::geo::Projection::Utm(u) = p else {
+            unreachable!()
+        };
+        let f = RouteFile {
+            origin: p.origin(),
+            projection: Some(u),
+            ..file()
+        };
+        let text = f.to_text();
+        assert!(text.contains("\nprojection utm 32N "), "{text}");
+        assert_eq!(RouteFile::parse(&text).unwrap(), f);
+        let r = f.to_route().unwrap();
+        assert_eq!(r.geo_projection(), Some(p));
+        // Older files: the local rule around the origin.
+        assert_eq!(
+            file().to_route().unwrap().geo_projection(),
+            Some(crate::geo::Projection::local(47.15, 9.55))
+        );
+        assert!(RouteFile::parse("ocw-route 1\nprojection lambert 1 2 3\n").is_err());
     }
 
     #[test]

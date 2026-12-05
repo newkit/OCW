@@ -201,6 +201,7 @@ pub(crate) fn lit_road_package() -> WorldPackage {
         junctions: None,
         traffic: None,
         aero: None,
+        projection: None,
     }
 }
 

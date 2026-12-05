@@ -68,6 +68,7 @@ fn package(ground: impl Fn(f64, f64) -> f64, over: Option<f64>) -> WorldPackage 
         junctions: None,
         traffic: None,
         aero: None,
+        projection: None,
     }
 }
 

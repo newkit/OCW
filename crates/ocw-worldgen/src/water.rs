@@ -36,7 +36,7 @@ use ocw_world::package::WorldPackage;
 use crate::areas::{AreaData, inside_rings};
 use crate::landuse::{SEA_LEVEL_M, SURFACE_MIN_WIDTH_M, WATER_DEPTH_M, classify, waterway_width};
 use crate::osm::Tags;
-use crate::projection::LocalProjection;
+use crate::projection::Projection;
 
 /// Spacing of the level samples along a river (m).
 pub const RIVER_STEP_M: f64 = 10.0;
@@ -80,7 +80,7 @@ pub fn is_river_surface(tags: &Tags) -> bool {
 }
 
 /// Rivers (lines with a drawn width) and lakes of an extract.
-pub fn extract_water(data: &AreaData, proj: &LocalProjection) -> WaterBodies {
+pub fn extract_water(data: &AreaData, proj: &Projection) -> WaterBodies {
     let project = |ring: &[(f64, f64)]| -> Vec<[f64; 2]> {
         ring.iter()
             .map(|&(lat, lon)| proj.project(lat, lon))
@@ -716,6 +716,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
     }
 

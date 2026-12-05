@@ -539,6 +539,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         let pj = PackageJunctions::new(&pkg);
         let drawn = placed_lamps(&pkg, key, pj.as_ref());

@@ -880,6 +880,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         };
         let b = Building {
             kind: BuildingKind::House,

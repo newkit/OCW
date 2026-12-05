@@ -617,7 +617,7 @@ pub fn format_report(
     buried: &[(usize, f64, f64, f64)],
 ) -> String {
     use std::fmt::Write;
-    let proj = ocw_world::geo::LocalProjection::new(pkg.origin.0, pkg.origin.1);
+    let proj = pkg.projection();
     let ll = |p: [f64; 2]| {
         let (la, lo) = proj.unproject(p);
         format!("{la:.5},{lo:.5} (x {:.0} z {:.0})", p[0], p[1])

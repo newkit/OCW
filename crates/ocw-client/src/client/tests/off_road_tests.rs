@@ -251,7 +251,7 @@ fn the_fit_file_counts_distance_elevation_and_the_real_gps_track_off_the_road() 
     let climbed = last.altitude_m.unwrap() - first.altitude_m.unwrap();
     assert!(climbed > 8.0, "{climbed}");
     // The GPS track is where the rider is off the road.
-    let proj = ocw_world::geo::LocalProjection::new(47.14, 9.52);
+    let proj = ocw_world::geo::Projection::local(47.14, 9.52);
     let p = h.server.session().off_road(h.me()).unwrap();
     let (lat, lon) = last.position.unwrap();
     let back = proj.project(lat, lon);

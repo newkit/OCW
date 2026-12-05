@@ -96,15 +96,16 @@ pub fn load_course(
     load_course_at(spec, route, opts, neighbours, seed).map(|(c, w, _)| (c, w))
 }
 
-/// [`load_course`] with the package's geographic origin (lat, lon) – where
-/// the server fetches real weather (spec §14 Phase 9, S7).
+/// [`load_course`] with the package's projection – its origin is where
+/// the server fetches real weather (spec §14 Phase 9, S7); positions turn
+/// into latitude / longitude with it (spec 4.7.3 KP).
 pub fn load_course_at(
     spec: &str,
     route: Option<&str>,
     opts: &LoadOptions,
     neighbours: bool,
     seed: u64,
-) -> Result<(Course, v1::WorldChange, (f64, f64)), String> {
+) -> Result<(Course, v1::WorldChange, ocw_world::geo::Projection), String> {
     let world = load_world(spec, opts).map_err(|e| match e {
         // A rider's own world whose key this server was not given (spec
         // §4.7 *User keys*): the operator decides, never a client.
@@ -199,7 +200,7 @@ pub fn load_course_at(
         by: String::new(),
     };
     let pkg = &world.package;
-    let origin = pkg.origin;
+    let origin = pkg.projection();
     if let Some(name) = route {
         let stored = pkg.route(name).ok_or_else(|| {
             let names: Vec<&str> = pkg.routes.iter().map(|r| r.name.as_str()).collect();
@@ -374,6 +375,7 @@ mod tests {
             junctions: None,
             traffic: None,
             aero: None,
+            projection: None,
         }
         .to_bytes()
     }

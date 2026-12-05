@@ -220,8 +220,8 @@ fn errors_name_the_line() {
 //                           |
 //                           v3
 
-fn proj() -> LocalProjection {
-    LocalProjection::new(47.0, 9.5)
+fn proj() -> Projection {
+    Projection::local(47.0, 9.5)
 }
 
 fn edge(id: u64, way: i64, from: u32, to: u32, pts: Vec<[f64; 2]>, height: f64) -> Edge {
@@ -652,7 +652,7 @@ fn the_preview_applies_a_stack_to_a_package_graph() {
         }),
         point("dip", [250.0, 0.0], Height::Raise(-2.0), 60.0),
     ]);
-    let (report, g) = preview(&graph(), (47.0, 9.5), &s);
+    let (report, g) = preview(&graph(), Projection::local(47.0, 9.5), &s);
     assert_eq!(report.missing_count(), 1, "{:?}", report.lines());
     assert!(matches!(
         report.get(OpRef { patch: 0, op: 2 }).unwrap().outcome,
