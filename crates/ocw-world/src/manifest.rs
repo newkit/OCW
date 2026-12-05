@@ -409,6 +409,12 @@ impl PackageIdentity {
     /// A package without a manifest (a local build): id `local/<name>`,
     /// version 0; the content hash still tells builds apart.
     pub fn local(name: &str, bytes: &[u8]) -> Self {
+        Self::local_hashed(name, sha256(bytes))
+    }
+
+    /// [`PackageIdentity::local`] of a file whose hash is known (a package
+    /// streamed from its file, spec 4.7.4 S-1).
+    pub fn local_hashed(name: &str, content_hash: Sha256Hash) -> Self {
         let slug: String = name
             .to_lowercase()
             .chars()
@@ -418,7 +424,7 @@ impl PackageIdentity {
         Self {
             id: format!("local/{}", if slug.is_empty() { "world" } else { slug }),
             version: 0,
-            content_hash: sha256(bytes),
+            content_hash,
         }
     }
 }

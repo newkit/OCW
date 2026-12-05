@@ -70,6 +70,9 @@ pub mod trust;
 pub mod ufo;
 pub mod view_distance;
 pub mod weather;
+// The tiles of a streamed world as they come and go (both apps; spec
+// 4.7.4 S-1).
+pub mod world_stream;
 // The workshop scene and the garage (spec 14 Phase 4; both apps since
 // 4O part 3).
 pub mod workshop;

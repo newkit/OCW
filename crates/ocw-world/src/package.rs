@@ -601,6 +601,59 @@ impl WorldPackage {
         Self::decode(bytes, false)
     }
 
+    /// [`WorldPackage::skeleton_from_bytes`] from the `header` chunk, the
+    /// tile keys and, for version 2, the `sections` chunk followed by the
+    /// `section …` chunks the skeleton reads (others may be left out):
+    /// a neighbour's skeleton without reading its whole file (spec 4.7.4
+    /// S-1).
+    pub fn skeleton_from_parts(
+        header: &[u8],
+        tiles: impl IntoIterator<Item = TileKey>,
+        sections: &[u8],
+    ) -> Result<Self, String> {
+        let mut r = Bytes::new(header);
+        let head = read_head(&mut r)?;
+        r.finish("package header")?;
+        let s = if head.version >= 2 {
+            let mut r = Bytes::new(sections);
+            let s = read_sections(&mut r, head.samples, false, true)?;
+            r.finish("package sections")?;
+            s
+        } else {
+            Sections::default()
+        };
+        let tiles = tiles
+            .into_iter()
+            .map(|key| {
+                (
+                    key,
+                    Tile {
+                        key,
+                        heights: Vec::new(),
+                        roads: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+        Ok(s.into_package(head, tiles))
+    }
+
+    /// The tags of the sections [`WorldPackage::skeleton_from_bytes`]
+    /// decodes (the rest is stepped over).
+    pub const SKELETON_SECTIONS: &'static [&'static [u8; 4]] = &[
+        GRAPH_TAG,
+        ROUTES_TAG,
+        REGION_TAG,
+        TIME_ZONE_TAG,
+        PALETTE_TAG,
+        crate::tunnels::TUNNELS_TAG,
+        OBSTACLES_TAG,
+        PLACES_TAG,
+        LANDMARKS_TAG,
+        TRAFFIC_TAG,
+        AERO_TAG,
+    ];
+
     /// Whether the tiles hold their terrain (not a skeleton).
     pub fn has_bulk(&self) -> bool {
         self.tiles.values().any(|t| !t.heights.is_empty()) || self.tiles.is_empty()
@@ -1772,6 +1825,112 @@ impl StreamedPackage {
         }
         p.tiles = tiles;
         p
+    }
+
+    /// [`StreamedPackage::package`] with the orthophoto corridor of the
+    /// given tiles (spec 4.7.4 S-1: the desktop reads a resident tile's
+    /// part of `ORTC` from the package file with the tile, never the whole
+    /// section): `head` is the corridor's header ([`crate::ortho::
+    /// OrthoCorridor`] without tiles).
+    pub fn package_with_ortho(
+        &self,
+        tiles: impl IntoIterator<Item = Tile>,
+        head: Option<&crate::ortho::OrthoCorridor>,
+        ortho: impl IntoIterator<Item = (TileKey, crate::ortho::OrthoTile)>,
+    ) -> WorldPackage {
+        let mut p = self.package(tiles);
+        if let Some(h) = head {
+            let mut c = crate::ortho::OrthoCorridor {
+                tiles: BTreeMap::new(),
+                ..h.clone()
+            };
+            c.tiles.extend(ortho);
+            p.look.ortho = Some(c);
+        }
+        p
+    }
+
+    /// The tile chunk's heights only, every `stride`-th sample of each
+    /// side (no roads): a tile of the coarse far level (spec 4.7.4 S-1).
+    pub fn read_coarse_tile(&self, bytes: &[u8], stride: usize) -> Result<Tile, String> {
+        let mut r = Bytes::new(bytes);
+        let full = read_tile(&mut r, self.head.samples, true)?;
+        r.finish("tile")?;
+        Ok(coarse_tile(&full, self.head.samples, stride))
+    }
+
+    /// The package the far terrain is drawn from (spec 4.5 *Far terrain*,
+    /// 4.7.4 S-1): every tile of the package as a coarse tile of
+    /// `samples` (from [`StreamedPackage::read_coarse_tile`]) with what the
+    /// far meshes read per tile – the land use, forest, seasonal maps and
+    /// vegetation – and the package-wide look; no road graph, buildings or
+    /// obstacles. Its far meshes are the full package's
+    /// ([`coarse_stride`]).
+    pub fn far_package(&self, tiles: BTreeMap<TileKey, Tile>, samples: u32) -> WorldPackage {
+        let b = &self.base;
+        let look = &b.look;
+        WorldPackage {
+            name: b.name.clone(),
+            origin: b.origin,
+            tile_size_m: b.tile_size_m,
+            samples,
+            landuse: self
+                .landuse
+                .as_ref()
+                .map(|index| index.land_use(tiles.keys().copied().chain(index.sea_tile))),
+            tiles,
+            graph: None,
+            buildings: None,
+            bridges: None,
+            routes: Vec::new(),
+            region: b.region.clone(),
+            time_zone: b.time_zone.clone(),
+            look: RegionLook {
+                palette: look.palette.clone(),
+                seasons: look.seasons.clone(),
+                forest: look.forest.clone(),
+                vegetation: look.vegetation.clone(),
+                ..RegionLook::default()
+            },
+            obstacles: None,
+            places: None,
+            junctions: None,
+            traffic: None,
+            aero: None,
+        }
+    }
+}
+
+/// The samples of a package grid kept by a coarse tile: the far terrain's
+/// own stride (`samples` per side, 100 m at 1 km tiles), so the far meshes
+/// of the coarse tiles are those of the full ones. Returns (stride,
+/// coarse samples per side).
+pub fn coarse_stride(samples: u32, spacing_m: f64, far_spacing_m: f64) -> (usize, u32) {
+    let cells = samples.max(2) as usize - 1;
+    let want = ((far_spacing_m / spacing_m).round() as usize).clamp(1, cells);
+    let stride = (1..=want)
+        .rev()
+        .find(|d| cells.is_multiple_of(*d))
+        .unwrap_or(1);
+    (stride, (cells / stride + 1) as u32)
+}
+
+/// `tile` (of `samples` per side) with every `stride`-th height and no
+/// roads.
+pub fn coarse_tile(tile: &Tile, samples: u32, stride: usize) -> Tile {
+    let n = samples as usize;
+    let stride = stride.max(1);
+    let m = (n - 1) / stride + 1;
+    let mut heights = Vec::with_capacity(m * m);
+    for k in 0..m {
+        for i in 0..m {
+            heights.push(tile.heights[(k * stride).min(n - 1) * n + (i * stride).min(n - 1)]);
+        }
+    }
+    Tile {
+        key: tile.key,
+        heights,
+        roads: Vec::new(),
     }
 }
 

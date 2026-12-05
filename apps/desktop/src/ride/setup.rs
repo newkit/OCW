@@ -40,6 +40,9 @@ pub struct WorldSetup {
     pub details: super::world::WorldDetails,
     /// (lat, lon) of the package's local metres.
     pub origin: (f64, f64),
+    /// The home package streamed from its file (spec 4.7.4 S-1; `None`
+    /// with `--whole-world` or a route file).
+    pub stream: Option<crate::world_stream::DesktopStream>,
 }
 
 /// A built-in test route by name.
@@ -77,8 +80,19 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
     let Some(spec) = &args.world else {
         return Ok(setup);
     };
-    let loaded = worlds::try_load(args, spec)?;
-    let hood = worlds::try_neighbourhood(args, spec, &loaded)?;
+    // The home package streamed from its file (spec 4.7.4 S-1): its base
+    // and coarse far level now, its tiles around the rider; a route file
+    // is fitted to the whole package's roads, so it loads it whole.
+    let mut opened = if args.whole_world || args.route_file.is_some() {
+        None
+    } else {
+        Some(crate::world_stream::open(args, spec)?)
+    };
+    let loaded = match &opened {
+        Some(o) => o.world.clone(),
+        None => worlds::try_load(args, spec)?,
+    };
+    let mut hood = worlds::try_neighbourhood(args, spec, &loaded)?;
     let info = WorldInfo::of(spec, &loaded, &hood);
     let details = super::world::WorldDetails::of(&loaded, &hood.worlds);
     let pkg = &loaded.package;
@@ -87,40 +101,11 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
     if let (Some(path), None) = (&args.route_file, &args.server) {
         setup.route = route_file_on_package(path, pkg)?;
     }
-    // The home package's static obstacles (spec §14 Phase 12 K3).
-    let obstacles = ocw_world::obstacles::WorldObstacles::from_package(pkg).map(Arc::new);
-    // The damaged roads under the wheels (spec Phase 8 Q12).
-    let road_feel = Some(Arc::new(ocw_world::road_feel::RoadFeelMap::from_package(
-        pkg,
-    )));
-    let ground = Some(Arc::new(ocw_world::ground::GroundMap::from_package(pkg)))
-        .filter(|g| g.tile_count() > 0);
-    // Off the road every drawn tree is an obstacle (spec 14 Phase 13 Q10
-    // (a)): the trunks are made on demand from the package the renderer
-    // draws (the same `Arc`, no copy).
-    let woods = ground
-        .as_ref()
-        .and(hood.set.home().package())
-        .filter(|p| p.landuse.is_some())
-        .map(|p| Arc::new(ocw_world::woods::Woods::new(p.clone())));
-    let net = hood.set.graph().cloned().map(|graph| {
-        Arc::new(
-            RoadNetwork::new(graph)
-                .with_package_name(hood.set.name())
-                .with_obstacles(obstacles)
-                .with_road_feel(road_feel.clone())
-                // Wet leaves in the ride (spec 4.6.2 Q6).
-                .with_leaves(Some(Arc::new(ocw_world::leaves::LeafMap::from_package(
-                    pkg,
-                ))))
-                // Riding off the road after a unicorn landing (spec §14
-                // Phase 13A): the home package's ground.
-                .with_ground(ground.clone())
-                .with_woods(woods)
-                // The road traffic's rules (spec 18E T5): its `TRFC`.
-                .with_traffic_of(pkg),
-        )
-    });
+    let parts = match &opened {
+        Some(o) => streamed_parts(o, &hood),
+        None => whole_parts(pkg, &hood),
+    };
+    let net = parts.net.clone();
     // `--world` alone: the package's first route, else a free ride.
     let world_alone = args.world_alone();
     let alone;
@@ -174,15 +159,146 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
         })
         .collect();
     let origin = pkg.origin;
+    // The streamed home package's first tiles: the start's surroundings
+    // and the first 5 km of the road ahead (4.7.4 Q6).
+    let stream = match opened.as_mut() {
+        Some(o) => {
+            let start = match &setup.free {
+                Some(f) => {
+                    let p = f.net.geometry(f.start.edge).point_at(f.start.offset_m);
+                    [p[0], p[2]]
+                }
+                None => {
+                    let p = setup.route.sample(0.0).position;
+                    [p[0], p[2]]
+                }
+            };
+            let ahead = crate::world_stream::start_ahead(setup.free.as_ref());
+            let (stream, first) = crate::world_stream::start(o, start, &ahead, parts)?;
+            let set = &mut hood.set;
+            set.set_streamed(0, Some(first));
+            set.set_far(0, o.far.take().map(Arc::new));
+            set.set_tile_keys(0, stream.resident.all_keys().collect::<Vec<_>>());
+            // The neighbours stream the same way when the rider comes near
+            // (the renderer's loader of whole packages is not used).
+            let stream = stream.with_neighbours(crate::world_stream::NeighbourSpecs {
+                specs: hood.specs.clone(),
+                identities: hood.identities.clone(),
+                opts: worlds::load_options(args)?,
+            });
+            Some(stream)
+        }
+        None => None,
+    };
+    let render = match &stream {
+        Some(_) => ocw_render::package::PackageWorld {
+            set: Arc::new(hood.set),
+            loader: None,
+        },
+        None => worlds::package_world(args, hood),
+    };
     setup.world = Some(WorldSetup {
         info,
-        render: worlds::package_world(args, hood),
+        render,
         net,
         routes,
         details,
         origin,
+        stream,
     });
     Ok(setup)
+}
+
+/// The ride's parts of a whole package: obstacles, road feel, ground,
+/// trees and the road network with its neighbours.
+fn whole_parts(
+    pkg: &ocw_world::WorldPackage,
+    hood: &ocw_worldstore::Neighbourhood,
+) -> crate::world_stream::RideParts {
+    // The home package's static obstacles (spec §14 Phase 12 K3).
+    let obstacles = ocw_world::obstacles::WorldObstacles::from_package(pkg).map(Arc::new);
+    // The damaged roads under the wheels (spec Phase 8 Q12).
+    let road_feel = Some(Arc::new(ocw_world::road_feel::RoadFeelMap::from_package(
+        pkg,
+    )));
+    let ground = Some(Arc::new(ocw_world::ground::GroundMap::from_package(pkg)))
+        .filter(|g| g.tile_count() > 0);
+    // Off the road every drawn tree is an obstacle (spec 14 Phase 13 Q10
+    // (a)): the trunks are made on demand from the package the renderer
+    // draws (the same `Arc`, no copy).
+    let woods = ground
+        .as_ref()
+        .and(hood.set.home().package())
+        .filter(|p| p.landuse.is_some())
+        .map(|p| Arc::new(ocw_world::woods::Woods::new(p.clone())));
+    let net = hood.set.graph().cloned().map(|graph| {
+        Arc::new(
+            RoadNetwork::new(graph)
+                .with_package_name(hood.set.name())
+                .with_obstacles(obstacles.clone())
+                .with_road_feel(road_feel.clone())
+                // Wet leaves in the ride (spec 4.6.2 Q6).
+                .with_leaves(Some(Arc::new(ocw_world::leaves::LeafMap::from_package(
+                    pkg,
+                ))))
+                // Riding off the road after a unicorn landing (spec §14
+                // Phase 13A): the home package's ground.
+                .with_ground(ground.clone())
+                .with_woods(woods.clone())
+                // The road traffic's rules (spec 18E T5): its `TRFC`.
+                .with_traffic_of(pkg),
+        )
+    });
+    crate::world_stream::RideParts {
+        net,
+        road_feel,
+        ground,
+        obstacles,
+        woods,
+    }
+}
+
+/// The ride's parts of a streamed package (spec 4.7.4 S-1, as the
+/// browser's): from its base, the tiles' parts added as they stream in.
+fn streamed_parts(
+    o: &ocw_worldstore::stream::file::OpenedPackage,
+    hood: &ocw_worldstore::Neighbourhood,
+) -> crate::world_stream::RideParts {
+    let base = o.base.package.base();
+    // Static obstacles from the base (OBST, buildings, railings, tunnel
+    // walls); the street lamps' poles come with the tiles.
+    let obstacles = Some(Arc::new(
+        ocw_world::obstacles::WorldObstacles::from_streamed_base(base),
+    ));
+    let road_feel = Some(Arc::new(ocw_world::road_feel::RoadFeelMap::from_package(
+        base,
+    )));
+    let ground = Some(Arc::new(ocw_world::ground::GroundMap::from_package(base)));
+    let woods = o
+        .base
+        .package
+        .land_use()
+        .map(|_| Arc::new(ocw_world::woods::Woods::empty(base.tile_size_m)));
+    let leaves = ocw_world::leaves::LeafMap::from_streamed(base, o.base.package.land_use());
+    let net = hood.set.graph().cloned().map(|graph| {
+        Arc::new(
+            RoadNetwork::new(graph)
+                .with_package_name(hood.set.name())
+                .with_obstacles(obstacles.clone())
+                .with_road_feel(road_feel.clone())
+                .with_leaves(Some(Arc::new(leaves)))
+                .with_ground(ground.clone())
+                .with_woods(woods.clone())
+                .with_traffic_of(base),
+        )
+    });
+    crate::world_stream::RideParts {
+        net,
+        road_feel,
+        ground,
+        obstacles,
+        woods,
+    }
 }
 
 /// What `--world` without a route option rides ([`Args::world_alone`]):

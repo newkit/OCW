@@ -565,7 +565,11 @@ struct FarPackage {
 fn build_far(set: &WorldSet, looks: &[TileLook]) -> Vec<FarPackage> {
     let mut out = Vec::new();
     for (i, m) in set.members().iter().enumerate() {
-        let Some(pkg) = m.package() else { continue };
+        // A streamed package's coarse far level (spec 4.7.4 S-1): every
+        // tile, whatever is resident; else the resident tiles.
+        let Some(pkg) = m.far().or(m.package()) else {
+            continue;
+        };
         let look = looks.get(i).cloned().unwrap_or_default();
         let keep = |q: [f64; 2]| set.draws(i, q);
         let keep: Keep = if set.has_seams() { Some(&keep) } else { None };
@@ -621,9 +625,15 @@ pub(crate) fn update_far_terrain(
         (Some(c), Some(v)) => (c.day(v), c.snow(v)),
         _ => (None, ocw_sky::season::Ramp::default()),
     };
+    // A streamed world with its coarse far level (spec 4.7.4 S-1) is not
+    // built again for every tile that streams in or out.
     let want: FarKey = (
         set.generation(),
-        set.tiles_version(),
+        if set.far_complete() {
+            0
+        } else {
+            set.tiles_version()
+        },
         library.is_some(),
         season.map(|b| b + if season_day.is_some() { 1000 } else { 0 }),
     );
@@ -636,13 +646,13 @@ pub(crate) fn update_far_terrain(
             .members()
             .iter()
             .map(|m| {
-                let tz = m.package().and_then(|p| p.time_zone.as_deref());
+                let tz = m.package().or(m.far()).and_then(|p| p.time_zone.as_deref());
                 let ground = library.as_deref().map(|lib| lib.set_for(tz));
                 let base = match (library.as_deref(), ground) {
                     (Some(lib), Some(g)) => TileLook::of_library(lib, g),
                     _ => TileLook::default(),
                 };
-                match m.package() {
+                match m.package().or(m.far()) {
                     Some(p) => base.with_region(&p.look, ground, day),
                     None => base,
                 }

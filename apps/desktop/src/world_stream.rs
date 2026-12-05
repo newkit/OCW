@@ -1,0 +1,912 @@
+//! The streamed world on the desktop (spec 4.7.4 S-1, = 4.7.3 K1b): the
+//! home package is not decoded whole any more. `ocw_worldstore::stream::
+//! file` opens it – the base (road graph, routes, the package-wide
+//! sections) decoded, every chunk verified, the coarse far level of every
+//! tile built once – and a background thread serves the tiles; this is
+//! the Bevy glue, the same model as the browser's (`apps/web/src/world.rs`,
+//! Phase 10 B2):
+//!
+//! - **at the start** ([`start`], on the thread that prepares the ride)
+//!   the fetch ring around the start (3 km) and the corridor of the first
+//!   5 km of the road ahead are loaded before the ride begins (4.7.4 Q6);
+//! - **while riding** ([`stream_world`], each frame, never waiting) the
+//!   arrived tiles are decoded into the resident set, the residency is
+//!   planned around the rider every [`PLAN_INTERVAL_S`] with the road
+//!   ahead ([`ocw_worldstore::stream::schedule`]: a route's corridor, or
+//!   every exit of the next junctions for 5 km or 10 minutes), tiles
+//!   beyond the keep radius or over the [`TILE_BUDGET_BYTES`] are dropped,
+//!   and the renderer, the ride's road feel, ground, trees and street
+//!   lamps get the resident tiles near the rider ([`ocw_ui::world_stream`],
+//!   shared with the browser);
+//! - [`StreamStats`] counts the frames whose rider stood on a tile that
+//!   was not there (the regression check of the principle "nothing ridden
+//!   or drawn is waited for": it must stay 0).
+//!
+//! `--whole-world` decodes the whole package as before (comparisons).
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use ocw_render::RideView;
+use ocw_render::package::PackageWorld;
+use ocw_world::package::TileKey;
+use ocw_world::{RoadNetwork, WorldPackage};
+use ocw_worldstore::stream::file::{OpenParams, OpenedPackage, TileService};
+use ocw_worldstore::stream::resident::{Residency, ResidentTiles};
+use ocw_worldstore::stream::schedule::{
+    CORRIDOR_M, STEP_M, ahead_m, corridor_tiles, junction_fan, track_ahead,
+};
+
+/// Seconds between residency plans while riding.
+pub const PLAN_INTERVAL_S: f64 = 0.25;
+/// Seconds between two updates of the renderer's package.
+pub const PUBLISH_INTERVAL_S: f64 = 1.0;
+/// Seconds between two computations of the road ahead.
+pub const AHEAD_INTERVAL_S: f64 = 1.0;
+/// Seconds between the streaming lines in the log.
+pub const LOG_INTERVAL_S: f64 = 10.0;
+/// The desktop's memory budget of decoded tiles (spec 4.7.4 S-1): about
+/// 1,700 settled tiles – the 121 of the keep radius and the corridor of
+/// the road ahead fit many times; with the base, the far level and the
+/// renderer the desktop stays within the 2 GB of 15.
+pub const TILE_BUDGET_BYTES: u64 = 256 << 20;
+/// The ride starts when the corridor of this much road ahead is resident
+/// (spec 4.7.4 Q6: the first 5 km; m).
+pub const START_AHEAD_M: f64 = 5000.0;
+/// The start waits at most this long for its tiles (s).
+pub const START_TIMEOUT_S: f64 = 120.0;
+
+/// The desktop's residency: 3 km around the rider (the fetch ring), 5 km
+/// kept (spec 4.7.4 *Prefetch* 2, 4), [`TILE_BUDGET_BYTES`].
+pub fn desktop_residency() -> Residency {
+    Residency {
+        fetch_radius: 3,
+        keep_radius: 5,
+        budget_bytes: TILE_BUDGET_BYTES,
+    }
+}
+
+/// What the streaming counted (logs, tests).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamStats {
+    /// Frames ridden.
+    pub frames: u64,
+    /// Frames whose rider was on a tile of the package that the drawn
+    /// world did not have (must stay 0).
+    pub frames_missing: u64,
+    /// Packages handed to the renderer.
+    pub published: u64,
+}
+
+/// The home package streamed from its file.
+#[derive(Resource)]
+pub struct DesktopStream {
+    pub resident: ResidentTiles,
+    service: TileService,
+    net: Option<Arc<RoadNetwork>>,
+    road_feel: Option<Arc<ocw_world::road_feel::RoadFeelMap>>,
+    ground: Option<Arc<ocw_world::ground::GroundMap>>,
+    obstacles: Option<Arc<ocw_world::obstacles::WorldObstacles>>,
+    woods: Option<Arc<ocw_world::woods::Woods>>,
+    lamp_pkg: Option<Arc<WorldPackage>>,
+    /// Tiles that failed (not asked for again).
+    pub failed: BTreeSet<TileKey>,
+    ahead: Vec<TileKey>,
+    last_plan_s: f64,
+    last_publish_s: f64,
+    last_ahead_s: f64,
+    last_log_s: f64,
+    /// [`PLAN_INTERVAL_S`], [`PUBLISH_INTERVAL_S`], [`AHEAD_INTERVAL_S`]
+    /// (tests ride faster than real time).
+    pub intervals_s: [f64; 3],
+    pub stats: StreamStats,
+    /// The neighbouring packages of the world set, streamed the same way
+    /// when the rider comes near them (index: member; 0 is the home).
+    neighbours: Vec<Neighbour>,
+    neighbour_specs: Option<Arc<NeighbourSpecs>>,
+    last_nb_publish_s: f64,
+}
+
+/// A neighbouring package (spec 2.2.2) streamed from its file.
+enum Neighbour {
+    /// Not near: only its skeleton is joined.
+    Idle,
+    /// Being opened on a thread (its base and far level).
+    Opening(std::thread::JoinHandle<Result<OpenedPackage, String>>),
+    Streaming(Box<MemberStream>),
+}
+
+/// A neighbour's resident tiles.
+struct MemberStream {
+    resident: ResidentTiles,
+    service: TileService,
+}
+
+/// How to open the neighbours again (from the `Neighbourhood`).
+pub struct NeighbourSpecs {
+    pub specs: Vec<String>,
+    pub identities: Vec<ocw_world::PackageIdentity>,
+    pub opts: ocw_worldstore::LoadOptions,
+}
+
+/// The ride's parts that follow the streamed tiles.
+pub struct RideParts {
+    pub net: Option<Arc<RoadNetwork>>,
+    pub road_feel: Option<Arc<ocw_world::road_feel::RoadFeelMap>>,
+    pub ground: Option<Arc<ocw_world::ground::GroundMap>>,
+    pub obstacles: Option<Arc<ocw_world::obstacles::WorldObstacles>>,
+    pub woods: Option<Arc<ocw_world::woods::Woods>>,
+}
+
+/// Opens `spec` for streaming, verified like `--world` always was.
+pub fn open(args: &crate::Args, spec: &str) -> Result<OpenedPackage, String> {
+    let opts = crate::worlds::load_options(args)?;
+    let o = ocw_worldstore::stream::file::open_package(
+        spec,
+        &opts,
+        OpenParams {
+            far_spacing_m: Some(ocw_render::far_terrain::FAR_SPACING_M),
+            ..OpenParams::default()
+        },
+    )
+    .map_err(|e| {
+        format!(
+            "{e}\n(world packages: spec §4.7; local builds load with a warning, cached ones must be signed unless --allow-unsigned)"
+        )
+    })?;
+    let line = ocw_worldstore::stream::file::describe(&o);
+    if o.world.trust.is_trusted() {
+        info!("world package {line}");
+    } else {
+        warn!("world package {line}");
+        eprintln!("warning: world package {line}");
+    }
+    Ok(o)
+}
+
+/// The road ahead of a start for the first tiles: the route's first
+/// [`START_AHEAD_M`], or every exit of the junctions ahead of a free
+/// ride's start.
+pub fn start_ahead(free: Option<&crate::connection::FreeRideSetup>) -> Vec<[f64; 2]> {
+    let Some(f) = free else {
+        return Vec::new();
+    };
+    match &f.plan {
+        Some(plan) => {
+            let pts = plan.points(&f.net, STEP_M);
+            let mut out = Vec::new();
+            let mut along = 0.0;
+            for w in pts.windows(2) {
+                if along > START_AHEAD_M {
+                    break;
+                }
+                out.push(w[0]);
+                along += (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+            }
+            out
+        }
+        None => junction_fan(
+            &f.net,
+            f.start.edge,
+            f.start.offset_m,
+            f.start.forward,
+            START_AHEAD_M,
+            STEP_M,
+        ),
+    }
+}
+
+/// Loads the tiles the ride needs first – the fetch ring around `start`
+/// and the corridor of `ahead` – waiting for them (the ride is being
+/// prepared; no frame waits), and returns the stream with the first
+/// package of resident tiles.
+pub fn start(
+    opened: &mut OpenedPackage,
+    start: [f64; 2],
+    ahead: &[[f64; 2]],
+    parts: RideParts,
+) -> Result<(DesktopStream, Arc<WorldPackage>), String> {
+    let service = opened.serve();
+    let mut resident = ResidentTiles::new(
+        opened.base.package.clone(),
+        &opened.base.file,
+        desktop_residency(),
+    );
+    resident.set_ortho_head(opened.ortho.as_ref().map(|o| o.head.clone()));
+    let size = f64::from(opened.base.package.head.tile_size_m);
+    let ahead_tiles = corridor_tiles(ahead, CORRIDOR_M, size);
+    let first = resident.update_ahead(start, &ahead_tiles);
+    let wanted = first.len();
+    service.request(&first);
+    let t0 = std::time::Instant::now();
+    let mut failed = BTreeSet::new();
+    let mut orthos_waiting = first
+        .iter()
+        .filter(|(k, _)| opened.ortho.as_ref().is_some_and(|o| o.has(*k)))
+        .count();
+    let mut left = wanted;
+    while left > 0 || orthos_waiting > 0 {
+        let (tiles, orthos) = service.take();
+        for (k, r) in tiles {
+            left = left.saturating_sub(1);
+            if let Err(e) = r.and_then(|b| resident.arrive(k, &b)) {
+                warn!("world tile {},{}: {e}", k.x, k.z);
+                resident.failed(k);
+                failed.insert(k);
+            }
+        }
+        for (k, r) in orthos {
+            orthos_waiting = orthos_waiting.saturating_sub(1);
+            match r {
+                Ok(t) => resident.arrive_ortho(k, t),
+                Err(e) => warn!("orthophoto of tile {},{}: {e}", k.x, k.z),
+            }
+        }
+        if t0.elapsed().as_secs_f64() > START_TIMEOUT_S {
+            return Err(format!(
+                "the world's first tiles did not load in {START_TIMEOUT_S} s"
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    if resident.is_empty() {
+        return Err("none of the world's first tiles loaded".into());
+    }
+    let pkg = Arc::new(
+        resident
+            .take_package_within(start, resident.policy.keep_radius)
+            .unwrap_or_else(|| opened.base.package.package(Vec::new())),
+    );
+    let line = format!(
+        "world streaming: started with {} tiles ({} of the road ahead, {:.1} MB decoded) in {:.0} ms",
+        resident.len(),
+        ahead_tiles.len(),
+        resident.resident_bytes() as f64 / 1e6,
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+    info!("{line}");
+    println!("{line}");
+    ocw_ui::world_stream::feel_tiles(parts.road_feel.as_deref(), &pkg);
+    if let Some(g) = &parts.ground {
+        g.add_package_tiles(&pkg);
+    }
+    if let Some(w) = &parts.woods {
+        w.set_package(pkg.clone());
+    }
+    Ok((
+        DesktopStream {
+            resident,
+            service,
+            net: parts.net,
+            road_feel: parts.road_feel,
+            ground: parts.ground,
+            obstacles: parts.obstacles,
+            woods: parts.woods,
+            lamp_pkg: Some(pkg.clone()),
+            failed,
+            ahead: ahead_tiles,
+            last_plan_s: f64::NEG_INFINITY,
+            last_publish_s: f64::NEG_INFINITY,
+            last_ahead_s: f64::NEG_INFINITY,
+            last_log_s: 0.0,
+            intervals_s: [PLAN_INTERVAL_S, PUBLISH_INTERVAL_S, AHEAD_INTERVAL_S],
+            stats: StreamStats::default(),
+            neighbours: Vec::new(),
+            neighbour_specs: None,
+            last_nb_publish_s: f64::NEG_INFINITY,
+        },
+        pkg,
+    ))
+}
+
+impl DesktopStream {
+    /// The neighbours of the world set: their tiles are streamed when the
+    /// rider comes within 3 km of them (`WorldSet::plan_residency`, as the
+    /// renderer's loader did with whole packages before).
+    pub fn with_neighbours(mut self, n: NeighbourSpecs) -> Self {
+        self.neighbours = (0..n.specs.len()).map(|_| Neighbour::Idle).collect();
+        self.neighbour_specs = Some(Arc::new(n));
+        self
+    }
+
+    /// Opens, streams and drops the neighbours by the rider's distance;
+    /// `centre` in home metres.
+    fn neighbours_step(&mut self, world: &mut World, centre: [f64; 2], reach: f64, publish: bool) {
+        let Some(specs) = self.neighbour_specs.clone() else {
+            return;
+        };
+        let Some(set) = world.get_resource::<PackageWorld>().map(|w| w.set.clone()) else {
+            return;
+        };
+        let mut changed: Vec<(usize, Option<Arc<WorldPackage>>)> = Vec::new();
+        let mut far: Vec<(usize, Option<Arc<WorldPackage>>)> = Vec::new();
+        // Opened ones start streaming.
+        for i in 1..self.neighbours.len() {
+            let done = matches!(&self.neighbours[i], Neighbour::Opening(h) if h.is_finished());
+            if !done {
+                continue;
+            }
+            let Neighbour::Opening(h) = std::mem::replace(&mut self.neighbours[i], Neighbour::Idle)
+            else {
+                continue;
+            };
+            match h
+                .join()
+                .unwrap_or_else(|_| Err("the opening thread panicked".into()))
+            {
+                Ok(mut o) if o.world.identity == specs.identities[i] => {
+                    info!("world streaming: neighbour {} opened", o.world.identity);
+                    let service = o.serve();
+                    let mut resident = ResidentTiles::new(
+                        o.base.package.clone(),
+                        &o.base.file,
+                        desktop_residency(),
+                    );
+                    resident.set_ortho_head(o.ortho.as_ref().map(|x| x.head.clone()));
+                    far.push((i, o.far.take().map(Arc::new)));
+                    self.neighbours[i] =
+                        Neighbour::Streaming(Box::new(MemberStream { resident, service }));
+                }
+                Ok(o) => warn!(
+                    "world: {} changed during the ride ({} instead of {})",
+                    specs.specs[i], o.world.identity, specs.identities[i]
+                ),
+                Err(e) => warn!("world: {}: {e}", specs.specs[i]),
+            }
+        }
+        // Which to open or drop.
+        let loading: BTreeSet<usize> = (1..self.neighbours.len())
+            .filter(|&i| {
+                !matches!(self.neighbours[i], Neighbour::Idle)
+                    && !set.members().get(i).is_some_and(|m| m.is_resident())
+            })
+            .collect();
+        for r in set.plan_residency_reach(centre, reach, &loading) {
+            match r {
+                ocw_world::world_set::Residency::Load(i) if i < self.neighbours.len() => {
+                    if !matches!(self.neighbours[i], Neighbour::Idle) {
+                        continue;
+                    }
+                    info!("world streaming: opening neighbour {}", specs.specs[i]);
+                    let (spec, opts) = (specs.specs[i].clone(), specs.opts.clone());
+                    let h = std::thread::Builder::new()
+                        .name("ocw-world-open".into())
+                        .spawn(move || {
+                            ocw_worldstore::stream::file::open_package(
+                                &spec,
+                                &opts,
+                                OpenParams {
+                                    far_spacing_m: Some(ocw_render::far_terrain::FAR_SPACING_M),
+                                    ..OpenParams::default()
+                                },
+                            )
+                            .map_err(|e| e.to_string())
+                        })
+                        .expect("a thread to open a world package");
+                    self.neighbours[i] = Neighbour::Opening(h);
+                }
+                ocw_world::world_set::Residency::Unload(i) if i < self.neighbours.len() => {
+                    info!("world streaming: dropping neighbour {}", specs.specs[i]);
+                    self.neighbours[i] = Neighbour::Idle;
+                    changed.push((i, None));
+                    far.push((i, None));
+                }
+                _ => {}
+            }
+        }
+        // The streaming ones: their tiles around the rider (in their own
+        // metres).
+        for (i, n) in self.neighbours.iter_mut().enumerate() {
+            let Neighbour::Streaming(m) = n else {
+                continue;
+            };
+            let (tiles, orthos) = m.service.take();
+            for (key, r) in tiles {
+                if let Err(e) = r.and_then(|b| m.resident.arrive(key, &b)) {
+                    m.resident.failed(key);
+                    warn!("world tile {},{} of {}: {e}", key.x, key.z, specs.specs[i]);
+                }
+            }
+            for (key, r) in orthos {
+                if let Ok(t) = r {
+                    m.resident.arrive_ortho(key, t);
+                }
+            }
+            let Some(member) = set.members().get(i) else {
+                continue;
+            };
+            let q = member.frame.invert(centre);
+            let wanted = m.resident.update_ahead(q, &[]);
+            m.service.request(&wanted);
+            if publish
+                && let Some(pkg) = m
+                    .resident
+                    .take_package_within(q, m.resident.policy.keep_radius)
+            {
+                changed.push((i, Some(Arc::new(pkg))));
+            }
+        }
+        if changed.is_empty() && far.is_empty() {
+            return;
+        }
+        let Some(mut pw) = world.get_resource_mut::<PackageWorld>() else {
+            return;
+        };
+        let set = Arc::make_mut(&mut pw.set);
+        for (i, f) in far {
+            set.set_far(i, f);
+        }
+        for (i, pkg) in changed {
+            set.set_streamed(i, pkg);
+        }
+        let ground = pw.ground();
+        let pavement = pw.pavement();
+        world.insert_resource(ground);
+        world.insert_resource(pavement);
+    }
+
+    /// One line on the streaming state.
+    pub fn status_line(&self) -> String {
+        let r = &self.resident;
+        format!(
+            "world streaming: {} of {} tiles resident ({:.1} MB, peak {:.1} MB), {} loaded, {} dropped, {} pending, {} ahead; {} frames, {} without the rider's tile{}",
+            r.len(),
+            r.tile_count(),
+            r.resident_bytes() as f64 / 1e6,
+            r.peak_bytes() as f64 / 1e6,
+            r.loaded_total,
+            r.dropped_total,
+            r.pending(),
+            self.ahead.len(),
+            self.stats.frames,
+            self.stats.frames_missing,
+            memory_line()
+        )
+    }
+
+    /// The tiles of the road ahead of the rider (home metres).
+    fn road_ahead(&self, world: &World, view: &RideView, centre: [f64; 2]) -> Vec<TileKey> {
+        let size = f64::from(self.resident.streamed().head.tile_size_m);
+        let focus = ocw_render::flight_world::stream_focus(view);
+        // Flying: around the point ahead.
+        if let Some(a) = focus.as_ref().and_then(|f| f.ahead) {
+            return corridor_tiles(&[a], size, size);
+        }
+        let Some(local) = view.local() else {
+            return Vec::new();
+        };
+        let track = view.track(local.id);
+        let d = local.state.distance;
+        let reach = ahead_m(local.state.speed);
+        let plan = world
+            .get_resource::<crate::connection::FreeRideSetup>()
+            .is_some_and(|f| f.plan.is_some());
+        let points = if plan || !view.free_ride {
+            // A route: its corridor.
+            track_ahead(
+                |s| {
+                    let p = track.sample(s).position;
+                    [p[0], p[2]]
+                },
+                d,
+                reach,
+                None,
+                STEP_M,
+            )
+        } else {
+            // Free ride: every exit of the junctions ahead.
+            let Some(net) = &self.net else {
+                return Vec::new();
+            };
+            let Some((edge, offset)) = net.nearest(centre) else {
+                return Vec::new();
+            };
+            let dir = track.sample(d).direction;
+            let g = net.geometry(edge);
+            let (a, b) = (
+                g.point_at(offset),
+                g.point_at((offset + 5.0).min(g.length())),
+            );
+            let along = [b[0] - a[0], b[2] - a[2]];
+            let forward = along[0] * dir[0] + along[1] * dir[1] >= 0.0;
+            junction_fan(net, edge, offset, forward, reach, STEP_M)
+        };
+        corridor_tiles(&points, CORRIDOR_M, size)
+    }
+}
+
+/// The resident memory of this process (Linux), for the log line.
+pub fn memory_line() -> String {
+    #[cfg(target_os = "linux")]
+    if let Ok(s) = std::fs::read_to_string("/proc/self/status") {
+        let field = |name: &str| {
+            s.lines()
+                .find(|l| l.starts_with(name))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+        };
+        if let (Some(rss), Some(hwm)) = (field("VmRSS:"), field("VmHWM:")) {
+            return format!(
+                "; resident memory {:.0} MB (peak {:.0} MB)",
+                rss as f64 / 1024.0,
+                hwm as f64 / 1024.0
+            );
+        }
+    }
+    String::new()
+}
+
+/// The streaming each frame: arrived tiles, residency around the rider
+/// and ahead, the renderer's package, the log line. Never waits.
+pub fn stream_world(world: &mut World) {
+    let now = world.resource::<Time>().elapsed_secs_f64();
+    let Some(mut s) = world.remove_resource::<DesktopStream>() else {
+        return;
+    };
+    // 1. What came.
+    let (tiles, orthos) = s.service.take();
+    for (key, r) in tiles {
+        if let Err(e) = r.and_then(|b| s.resident.arrive(key, &b)) {
+            s.resident.failed(key);
+            s.failed.insert(key);
+            warn!("world tile {},{}: {e}", key.x, key.z);
+        }
+    }
+    for (key, r) in orthos {
+        match r {
+            Ok(t) => s.resident.arrive_ortho(key, t),
+            Err(e) => warn!("orthophoto of tile {},{}: {e}", key.x, key.z),
+        }
+    }
+    // Where the rider (or the flying camera) is, and the road ahead when
+    // it is due.
+    let [plan_s, publish_s, ahead_s] = s.intervals_s;
+    let plan_due = now - s.last_plan_s >= plan_s;
+    let ahead_due = plan_due && now - s.last_ahead_s >= ahead_s;
+    let (centre, radius, rider, ahead) = match world.get_resource::<RideView>() {
+        Some(view) => {
+            let focus = ocw_render::flight_world::stream_focus(view);
+            let centre = focus.as_ref().map(|f| f.centre);
+            let rider = view.local().map(|l| {
+                let p = view.track(l.id).sample(l.state.distance).position;
+                [p[0], p[2]]
+            });
+            let ahead = match centre {
+                Some(c) if ahead_due => Some(s.road_ahead(world, view, c)),
+                _ => None,
+            };
+            (centre, focus.map(|f| f.radius), rider, ahead)
+        }
+        None => (None, None, None, None),
+    };
+    // 2. The plan around the rider, with the road ahead.
+    if let Some(c) = centre
+        && plan_due
+    {
+        s.last_plan_s = now;
+        if let Some(a) = ahead {
+            s.last_ahead_s = now;
+            s.ahead = a;
+        }
+        // The renderer's ring (wider while flying high) plus one.
+        let ring = radius.map_or(3, |r| r + 1).max(3);
+        s.resident.policy = Residency {
+            fetch_radius: ring,
+            keep_radius: ring + 2,
+            budget_bytes: TILE_BUDGET_BYTES,
+        };
+        let ahead = std::mem::take(&mut s.ahead);
+        let wanted: Vec<(TileKey, usize)> = s
+            .resident
+            .update_ahead(c, &ahead)
+            .into_iter()
+            .filter(|(k, _)| !s.failed.contains(k))
+            .collect();
+        s.ahead = ahead;
+        s.service.request(&wanted);
+    }
+    // 3. The resident tiles near the rider for the renderer and the ride.
+    if let Some(c) = centre
+        && now - s.last_publish_s >= publish_s
+    {
+        let keep = s.resident.policy.keep_radius;
+        if let Some(pkg) = s.resident.take_package_within(c, keep) {
+            s.last_publish_s = now;
+            if let Some(g) = &s.ground {
+                g.add_package_tiles(&pkg);
+            }
+            let pkg = Arc::new(pkg);
+            s.lamp_pkg = Some(pkg.clone());
+            ocw_ui::world_stream::publish(
+                world,
+                0,
+                pkg,
+                s.road_feel.as_deref(),
+                s.woods.as_deref(),
+            );
+            s.stats.published += 1;
+        }
+    }
+    // The neighbours, near the rider (or the camera).
+    if let Some(c) = centre
+        && plan_due
+        && s.neighbour_specs.is_some()
+    {
+        let reach = world
+            .get_resource::<RideView>()
+            .map_or(0.0, ocw_render::flight_world::neighbour_reach_m);
+        let publish = now - s.last_nb_publish_s >= publish_s;
+        if publish {
+            s.last_nb_publish_s = now;
+        }
+        s.neighbours_step(world, c, reach, publish);
+    }
+    // Poles only in wild mode (also off the road), as in the browser.
+    let wild = world
+        .get_resource::<crate::connection::ClientState>()
+        .is_some_and(|c| c.0.wild());
+    match (&s.lamp_pkg, centre) {
+        (Some(pkg), Some(c)) if wild => {
+            ocw_ui::world_stream::lamp_tiles(s.obstacles.as_deref(), pkg, Some(c))
+        }
+        _ => ocw_ui::world_stream::drop_lamp_tiles(s.obstacles.as_deref()),
+    }
+    // 4. The check: the drawn world has the tile under the rider.
+    if let Some(local) = rider {
+        s.stats.frames += 1;
+        if !drawn_has(world, &s.resident, local) {
+            s.stats.frames_missing += 1;
+        }
+    }
+    if now - s.last_log_s >= LOG_INTERVAL_S {
+        s.last_log_s = now;
+        info!("{}", s.status_line());
+    }
+    world.insert_resource(s);
+}
+
+/// Whether the drawn home package has the tile under `p` (when the
+/// package has one there at all).
+fn drawn_has(world: &World, r: &ResidentTiles, p: [f64; 2]) -> bool {
+    let key = r.tile_at(p);
+    if !r.all_keys().any(|k| k == key) {
+        return true;
+    }
+    world
+        .get_resource::<PackageWorld>()
+        .and_then(|w| w.set.home().package().cloned())
+        .is_some_and(|pkg| pkg.tiles.contains_key(&key))
+}
+
+/// `world.stream`: the streaming state in the console.
+fn status(world: &mut World) -> Result<String, String> {
+    world
+        .get_resource::<DesktopStream>()
+        .map(DesktopStream::status_line)
+        .ok_or_else(|| "the world is not streamed (no world, or --whole-world)".into())
+}
+
+pub struct WorldStreamPlugin;
+
+impl Plugin for WorldStreamPlugin {
+    fn build(&self, app: &mut App) {
+        use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
+        app.add_systems(Update, stream_world)
+            .console_command(ConsoleCommand::new(
+                Permission::User,
+                clap::Command::new("world.stream").about(
+                    "The streamed world: resident tiles, memory, the road ahead (spec 4.7.4 S-1)",
+                ),
+                |world, _| status(world),
+            ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+    use ocw_world::package::Tile;
+    use std::collections::BTreeMap;
+
+    /// "Streamtown": 16 × 5 tiles of 1 km, a road along z = 500 from x
+    /// 100 to 15,900 m.
+    fn package() -> WorldPackage {
+        let samples = 11;
+        let mut tiles = BTreeMap::new();
+        for x in 0..16 {
+            for z in -2..=2 {
+                let key = TileKey { x, z };
+                let heights = (0..samples * samples)
+                    .map(|i| 300.0 + (x * 7 + z) as f32 + i as f32 * 0.01)
+                    .collect();
+                tiles.insert(
+                    key,
+                    Tile {
+                        key,
+                        heights,
+                        roads: Vec::new(),
+                    },
+                );
+            }
+        }
+        let edge = Edge {
+            id: EdgeId(1),
+            from: VertexId(0),
+            to: VertexId(1),
+            points: vec![[100.0, 500.0], [15_900.0, 500.0]],
+            class: RoadClass::Secondary,
+            name: Some("Long Road".into()),
+            width_m: 6.0,
+            bridge: false,
+            tunnel: false,
+            dead_end_m: None,
+            boundary: false,
+            oneway: Oneway::No,
+            osm_way: 1,
+            profile: Vec::new(),
+        };
+        WorldPackage {
+            name: "Streamtown".into(),
+            origin: (47.0, 9.5),
+            tile_size_m: 1000.0,
+            samples: samples as u32,
+            tiles,
+            graph: Some(Arc::new(RoadGraph {
+                vertices: vec![[100.0, 500.0], [15_900.0, 500.0]],
+                edges: vec![edge],
+                ..RoadGraph::default()
+            })),
+            routes: Vec::new(),
+            region: None,
+            time_zone: None,
+            landuse: None,
+            buildings: None,
+            bridges: None,
+            look: Default::default(),
+            obstacles: None,
+            places: None,
+            junctions: None,
+            traffic: None,
+            aero: None,
+        }
+    }
+
+    /// Spec 4.7.4 S-1, regression at the app layer (CLAUDE.md): the
+    /// desktop rides a 15 km road through a streamed package on a slow
+    /// disk, far faster than real time, through its own `stream_world`
+    /// system and the renderer's `PackageWorld` – and the drawn world has
+    /// the tile under the rider in every frame (nothing ridden or drawn
+    /// is waited for), while the tiles behind are dropped.
+    #[test]
+    fn a_streamed_ride_never_reaches_a_tile_that_is_not_there() {
+        let dir = std::env::temp_dir().join(format!(
+            "ocw-stream-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("streamtown.ocwpkg");
+        let full = package();
+        std::fs::write(&path, full.to_bytes()).unwrap();
+        let opts = ocw_worldstore::LoadOptions::new(
+            Default::default(),
+            ocw_worldstore::WorldCache::new(dir.join("cache")),
+        );
+        let mut opened = ocw_worldstore::stream::file::open_package(
+            path.to_str().unwrap(),
+            &opts,
+            OpenParams::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            opened.far.as_ref().unwrap().tiles.len(),
+            80,
+            "the far level"
+        );
+        let net = Arc::new(RoadNetwork::new(full.graph.clone().unwrap()));
+        let parts = RideParts {
+            net: Some(net.clone()),
+            road_feel: None,
+            ground: None,
+            obstacles: None,
+            woods: None,
+        };
+        let start_at = [100.0, 500.0];
+        let ahead = junction_fan(&net, 0, 0.0, true, START_AHEAD_M, STEP_M);
+        let (mut stream, first) = start(&mut opened, start_at, &ahead, parts).unwrap();
+        // Ready before the ride: the 3 km around the start and 5 km ahead.
+        for x in 0..=5 {
+            assert!(stream.resident.is_resident(TileKey { x, z: 0 }), "{x}");
+        }
+        assert!(first.tiles.contains_key(&TileKey { x: 0, z: 0 }));
+        // A slow disk from now on: 3 ms per read.
+        stream
+            .service
+            .fetch
+            .delay_us
+            .store(3000, std::sync::atomic::Ordering::Relaxed);
+        stream.intervals_s = [0.0, 0.0, 0.0];
+        let mut set = ocw_world::WorldSet::new("local/streamtown", first);
+        set.set_far(0, opened.far.take().map(Arc::new));
+        set.set_tile_keys(0, stream.resident.all_keys().collect::<Vec<_>>());
+        let route = ocw_world::Route::from_points(
+            "long-road",
+            "Long Road",
+            vec![[100.0, 300.0, 500.0], [15_900.0, 300.0, 500.0]],
+            false,
+            6.0,
+        )
+        .unwrap();
+        let mut view = RideView::new(route);
+        view.riders.push(ocw_render::RiderView {
+            id: ocw_core::RiderId(1),
+            name: "Ada Rider".into(),
+            state: ocw_sim::RiderState {
+                speed: 15.0,
+                ..Default::default()
+            },
+            power_w: 250.0,
+            cadence_rpm: None,
+            heart_rate_bpm: None,
+            is_local: true,
+            bike: Default::default(),
+            look: None,
+            parts: Vec::new(),
+            crash: None,
+            wobble: 0.0,
+            damage: None,
+            cue: Default::default(),
+            signs: Default::default(),
+        });
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(view)
+            .insert_resource(PackageWorld {
+                set: Arc::new(set),
+                loader: None,
+            })
+            .insert_resource(stream)
+            .add_systems(Update, stream_world);
+        let mut slowest = 0.0f64;
+        let mut d = 0.0;
+        while d < 15_700.0 {
+            d += 10.0;
+            app.world_mut().resource_mut::<RideView>().riders[0]
+                .state
+                .distance = d;
+            let t = std::time::Instant::now();
+            app.update();
+            slowest = slowest.max(t.elapsed().as_secs_f64());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let s = app.world().resource::<DesktopStream>();
+        assert!(s.stats.frames > 1000, "{:?}", s.stats);
+        assert_eq!(s.stats.frames_missing, 0, "{}", s.status_line());
+        assert!(s.failed.is_empty());
+        // The road behind is gone, the end of the road is there.
+        assert!(!s.resident.is_resident(TileKey { x: 0, z: 0 }));
+        assert!(s.resident.is_resident(TileKey { x: 15, z: 0 }));
+        assert!(s.resident.dropped_total > 0);
+        let drawn = app
+            .world()
+            .resource::<PackageWorld>()
+            .set
+            .home()
+            .package()
+            .cloned()
+            .unwrap();
+        assert!(drawn.tiles.contains_key(&TileKey { x: 15, z: 0 }));
+        assert!(
+            !drawn.tiles.contains_key(&TileKey { x: 2, z: 0 }),
+            "kept only near the rider"
+        );
+        // The frames never waited for the disk (a read takes 3 ms; a
+        // frame that waited for a batch of tiles would take far longer).
+        assert!(slowest < 0.25, "slowest frame {slowest:.3} s");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

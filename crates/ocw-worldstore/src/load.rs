@@ -54,7 +54,7 @@ impl LoadOptions {
         }
     }
 
-    fn policy(&self, from_cache: bool) -> UnsignedPolicy {
+    pub(crate) fn policy(&self, from_cache: bool) -> UnsignedPolicy {
         let warn = if from_cache {
             self.allow_unsigned
         } else {
@@ -170,7 +170,7 @@ pub fn consent_needed(
 
 /// The package file `spec` names: an existing path, else the newest (or
 /// the given) version of a cache id.
-fn resolve(spec: &str, opts: &LoadOptions) -> Result<PathBuf, LoadError> {
+pub(crate) fn resolve(spec: &str, opts: &LoadOptions) -> Result<PathBuf, LoadError> {
     let path = Path::new(spec);
     if path.is_file() {
         return Ok(path.to_path_buf());
@@ -197,8 +197,10 @@ pub fn load_world(spec: &str, opts: &LoadOptions) -> Result<LoadedWorld, LoadErr
 /// Like [`load_world`] (verified the same way), but only the package's
 /// skeleton is decoded ([`WorldPackage::skeleton_from_bytes`]): for
 /// neighbours, whose tiles are read again when the rider comes near.
+/// Since spec 4.7.4 S-1 only the chunks of the skeleton's sections are
+/// read (each verified against the manifest), never the whole file.
 pub fn load_world_skeleton(spec: &str, opts: &LoadOptions) -> Result<LoadedWorld, LoadError> {
-    load_world_as(spec, opts, false)
+    crate::stream::file::open_skeleton(spec, opts)
 }
 
 fn load_world_as(spec: &str, opts: &LoadOptions, full: bool) -> Result<LoadedWorld, LoadError> {
