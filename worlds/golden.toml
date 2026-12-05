@@ -94,8 +94,8 @@ x = -2009.2
 z = -5393.8
 class = "junction_seam"
 max = 0.02
-since = "W3"
-note = "scene junction-dual-*"
+since = "W2"
+note = "scene junction-dual-*; W3 test build 0.03 m: the strips' seam, W2's surface model"
 
 [[case]]
 name = "Mini-roundabout"
@@ -155,8 +155,8 @@ lat = 48.69737
 lon = 8.20810
 class = "junction_seam"
 max = 0.02
-since = "W3"
-note = "4.8.10 part 3"
+since = "W2"
+note = "4.8.10 part 3; W3 test build 1.49 -> 0.19 m, the rest is the strips' seam (W2)"
 
 [[case]]
 name = "Tenerife vertex 26643 (2.65 m seam)"
