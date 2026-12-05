@@ -30,6 +30,8 @@
 //! - [`strava`]: the Strava recording with S (spec §2.8.1).
 //! - [`photographer`]: the ride photographer (spec §2.11): when and
 //!   where a photo is taken, the person or drone and the flash.
+//! - [`globe`]: the region picker's globe (spec 4.7.4 R-3), and
+//!   [`region_selection`]: what it shares with the region page's dropdowns.
 //! - [`world_trust`]: following the host to a world signed by a user key
 //!   (spec §4.7 *User keys*): load, ask (the trust dialog) or leave.
 //!
@@ -51,6 +53,7 @@ pub mod client;
 pub mod collisions;
 pub mod damage;
 pub mod event;
+pub mod globe;
 pub mod god_state;
 pub mod gps;
 pub mod history;
@@ -72,6 +75,9 @@ pub mod public;
 pub mod quality;
 pub mod reconnect;
 pub mod recording;
+// What the region page's dropdowns (R-2) and the globe (R-3) share
+// (spec 4.7.4), and the shipped area index.
+pub mod region_selection;
 pub mod ride_summary;
 pub mod rider_list;
 pub mod riders;

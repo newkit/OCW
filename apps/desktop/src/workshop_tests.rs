@@ -544,6 +544,83 @@ fn the_stand_goes_to_the_dressing_room() {
     }
 }
 
+/// The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05: 'Add a new
+/// button on the garage door "Go Ride! 🚴🏻"'; spec 4C *Go Ride*): opened
+/// from the menu, its click, the arrows with Enter and the pad's D-pad
+/// with A each leave the workshop into the ride – the menu stays closed,
+/// the steering comes back.
+#[test]
+fn go_ride_leaves_the_workshop_into_the_ride() {
+    use bevy::input::gamepad::{Gamepad, GamepadButton};
+    let mut app = app();
+    let riding = |app: &App| {
+        assert!(!view(app).open, "the workshop closed");
+        assert!(
+            !app.world().resource::<ocw_render::menu::MenuView>().open,
+            "no menu: the ride"
+        );
+        assert_eq!(*app.world().resource::<InputContext>(), InputContext::Ride);
+        let c = &app.world().resource::<ClientState>().0;
+        assert!(!c.steering_held(), "the steering is back");
+    };
+    // Its click (the button's pointer event).
+    open_from_menu(&mut app);
+    frames(&mut app, 60);
+    assert_eq!(view(&app).go_ride, Some(false), "Go Ride! shown");
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::GoRide);
+    frames(&mut app, 5);
+    riding(&app);
+    // The keys: Up onto it (its focus frame), Enter.
+    open_from_menu(&mut app);
+    frames(&mut app, 60);
+    for _ in 0..12 {
+        if scene(&app).go_ride_focus {
+            break;
+        }
+        tap(&mut app, KeyCode::ArrowUp);
+    }
+    assert!(scene(&app).go_ride_focus, "the arrows reach it");
+    assert_eq!(view(&app).go_ride, Some(true), "its focus frame");
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 5);
+    riding(&app);
+    // The pad: D-pad Up onto it, A.
+    open_from_menu(&mut app);
+    frames(&mut app, 60);
+    let pad = app.world_mut().spawn(Gamepad::default()).id();
+    let press = |app: &mut App, b: GamepadButton| {
+        app.world_mut()
+            .get_mut::<Gamepad>(pad)
+            .unwrap()
+            .digital_mut()
+            .press(b);
+        app.update();
+        let mut g = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
+        g.digital_mut().release(b);
+        g.digital_mut().clear();
+        app.update();
+    };
+    for _ in 0..12 {
+        if scene(&app).go_ride_focus {
+            break;
+        }
+        press(&mut app, GamepadButton::DPadUp);
+    }
+    assert!(scene(&app).go_ride_focus, "the D-pad reaches it");
+    press(&mut app, GamepadButton::South);
+    frames(&mut app, 5);
+    riding(&app);
+    // Not in the dressing room.
+    run(&mut app, "workshop open");
+    frames(&mut app, 30);
+    run(&mut app, "workshop dressing");
+    frames(&mut app, 60);
+    assert_eq!(view(&app).go_ride, None, "not in the dressing room");
+}
+
 /// The dressing room with the keyboard (spec 4C, W4; the tabs, v7.96):
 /// the rider's six hotspots, the tabs on the left (the Character tab and
 /// the body's regions) with the torso's open first, E / Q through its
@@ -1169,8 +1246,84 @@ fn signed_in_the_workshop_is_the_accounts() {
     {
         let s = app.world().resource::<WorkshopState>();
         let g = s.wallet.get("Rider").unwrap();
-        assert_eq!(g.bikes.len(), 1, "only the starter bike");
+        // Every profile's free starter bike (the user, 2026-12-05: "show
+        // all the other bikes from the beginning"), the folding one on
+        // the stand.
+        assert_eq!(g.bikes.len(), 7, "every starter bike");
+        assert!(g.bikes.iter().all(|b| b.starter));
         assert!(g.items.is_empty());
+    }
+    // The workshop opened signed in shows every bike from its first frame
+    // and keeps them when the backend's answer to the opening's sync
+    // comes (the user, 2026-12-05: "the other bikes are quickly shown when
+    // the room opens and are then later hidden") – also when the cached
+    // garage is one stored with only its starter bike (a backend of
+    // before 2026-12-05).
+    {
+        let stored = ocw_account_api::workshop::WorkshopState {
+            account: "acc".into(),
+            hearts: balance(&app),
+            garage: ocw_account_api::workshop::Garage::stand_only("Rider"),
+            ledger: Vec::new(),
+            at: 0,
+        };
+        {
+            let mut s = app.world_mut().resource_mut::<WorkshopState>();
+            s.wallet.adopt("Rider", &stored);
+            s.wallet.account.as_mut().unwrap().synced_at = 0;
+        }
+        tap(&mut app, KeyCode::Escape);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
+        let mut first: Option<(Vec<String>, Vec<ProfileId>)> = None;
+        for frame in 0..300 {
+            app.update();
+            if frame == 0 {
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.release(KeyCode::Enter);
+                keys.clear();
+            }
+            let v = view(&app);
+            if !v.open {
+                assert!(first.is_none(), "the workshop closed at frame {frame}");
+                continue;
+            }
+            let now = (
+                scene(&app).bikes.clone(),
+                v.bikes.iter().map(|b| b.profile).collect::<Vec<_>>(),
+            );
+            match &first {
+                None => {
+                    assert_eq!(now.0.len(), 7, "every bike in the first frame: {now:?}");
+                    assert_eq!(now.1.len(), 7, "every bike drawn in the first frame");
+                    assert_eq!(
+                        scene(&app).bikes[scene(&app).stand],
+                        ocw_account_api::workshop::STARTER_BIKE
+                    );
+                    first = Some(now);
+                }
+                Some(f) => assert_eq!(&now, f, "frame {frame}: no bike pops in or out"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(first.is_some(), "the workshop opened");
+        assert!(
+            app.world()
+                .resource::<WorkshopState>()
+                .wallet
+                .account
+                .as_ref()
+                .is_some_and(|a| a.synced_at > 0),
+            "the backend answered the opening's sync meanwhile"
+        );
+        tap(&mut app, KeyCode::Escape);
+        tap(&mut app, KeyCode::Escape);
+        frames(&mut app, 3);
+        assert!(!view(&app).open);
     }
     // A new account (the user, 2026-12-01): 1,000 ♥, the folding bike on
     // the stand and ridden.

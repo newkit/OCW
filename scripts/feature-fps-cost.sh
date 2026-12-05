@@ -21,6 +21,8 @@
 # config column (to compare two builds, alternating calls with ROUNDS 1).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A test run: no sound on a real speaker, no real microphone (spec 11.4).
+[ "${OCW_AUDIO:-}" = on ] || export OCW_AUDIO=off
 # Numbers with a decimal point whatever the locale (awk reads and prints them).
 export LC_ALL=C
 out=${1:?OUT.tsv}

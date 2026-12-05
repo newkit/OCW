@@ -11,6 +11,8 @@
 # binary (nothing is built). Windows: scripts/test-relaunch.ps1.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A test run: no sound on a real speaker, no real microphone (spec 11.4).
+[ "${OCW_AUDIO:-}" = on ] || export OCW_AUDIO=off
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 out=${1:-test-output/$(date +%F)/relaunch}
 mkdir -p "$out"

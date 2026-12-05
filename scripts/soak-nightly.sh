@@ -18,6 +18,8 @@
 # code is the run's, not the verdict's.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+# A test run: no sound on a real speaker, no real microphone (spec 11.4).
+[ "${OCW_AUDIO:-}" = on ] || export OCW_AUDIO=off
 minutes=${1:-30}
 machine=${2:-marge}
 day=$(date +%Y-%m-%d)

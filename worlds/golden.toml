@@ -146,7 +146,7 @@ lat = 47.06879
 lon = 9.48126
 class = "vertex_height_mismatch"
 max_count = 0
-note = "4.8.10 part 3; also a 3.54 m step on cycleway w6078420. Holds by construction since W3 (one height per vertex in the solve); fails a build again from v8.37 (I5)"
+note = "4.8.10 part 3; also a 3.54 m step on cycleway w6078420. Holds by construction since W3 (one height per vertex in the solve); fails a build from v8.40 (I5)"
 
 [[case]]
 name = "Black Forest north vertex 52644 (1.49 m seam)"

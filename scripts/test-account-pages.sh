@@ -68,7 +68,7 @@ OCW_OPEN_URL="$opener" \
 if [ -s "$out/signin-url.txt" ]; then
   url=$(head -n 1 "$out/signin-url.txt")
   case "$url" in *provider=*) echo "FAIL: the generic sign-in named a provider: $url"; exit 1 ;; esac
-  chromium --headless=new --no-sandbox --hide-scrollbars --window-size=480,900 \
+  chromium --headless=new --no-sandbox --mute-audio --hide-scrollbars --window-size=480,900 \
     --screenshot="$PWD/$out/choice-page.png" "$url" > /dev/null 2>&1 || true
 else
   echo "FAIL: account signin opened no URL"; exit 1
@@ -82,6 +82,6 @@ rm -f "$OCW_ACCOUNT_FILE"
 # The phone's side: a fresh code, its confirmation page.
 uri=$(curl -s -d client_id=ocw-kiosk -d scope=openid "$issuer/device_authorization" |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["verification_uri_complete"])')
-chromium --headless=new --no-sandbox --hide-scrollbars --window-size=480,860 \
+chromium --headless=new --no-sandbox --mute-audio --hide-scrollbars --window-size=480,860 \
   --screenshot="$PWD/$out/device-page.png" "$uri" > /dev/null 2>&1 || true
 ls -l "$out"

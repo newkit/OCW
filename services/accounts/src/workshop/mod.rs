@@ -140,6 +140,10 @@ fn begin(w: &mut Wallet, rider: &str) -> Vec<Booking> {
         if !rider.is_empty() {
             w.garage.rider = rider.into();
         }
+        // Every profile's free starter bike on the wall (the user,
+        // 2026-12-05: "show all the other bikes from the beginning"): a
+        // garage stored with only its starter gets the others once.
+        w.garage.add_missing_starters();
         return Vec::new();
     }
     w.started = true;
@@ -185,7 +189,9 @@ pub fn garage_read(store: &dyn WorkshopStore, account: &str, now: i64) -> Option
         },
         &mut |w| {
             if w.started {
-                seen = Some(w.garage.clone());
+                let mut g = w.garage.clone();
+                g.add_missing_starters();
+                seen = Some(g);
             }
             Err(ApiFail::new(409, "read_only", "read only"))
         },

@@ -100,7 +100,9 @@ foreach ($e in $Extra) { $lines.Add($e) }
 $argsFile = Join-Path $outAbs "ocw-desktop.args"
 [IO.File]::WriteAllText($argsFile, ($lines -join "`n") + "`n")
 $t0 = Get-Date
-$envVars = @("RUST_BACKTRACE=1", "OCW_ARGS_FILE=$argsFile")
+# A test run: no sound on a real speaker or the headset, no real microphone (spec 11.4).
+$ocwAudio = if ($env:OCW_AUDIO -eq 'on') { 'on' } else { 'off' }
+$envVars = @("RUST_BACKTRACE=1", "OCW_ARGS_FILE=$argsFile", "OCW_AUDIO=$ocwAudio")
 # The app finds ffmpeg on its PATH: put ffmpeg's folder first.
 # (win-gui-run sets it in a .cmd: %PATH% is the desktop session's own.)
 if ($ffmpeg) { $envVars += "PATH=$(Split-Path $ffmpeg);%PATH%" }

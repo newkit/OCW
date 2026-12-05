@@ -49,9 +49,9 @@ fetch() { curl -s -b "$jar" -c "$jar" -H 'Accept-Language: en' "$@"; }
 send() { local url=$1; shift; sleep 3; fetch -H "Origin: $issuer" -X POST "$url" "$@"; }
 shot() {
   local name=$1 html=$2
-  chromium --headless=new --no-sandbox --hide-scrollbars --window-size=1280,860 \
+  chromium --headless=new --no-sandbox --mute-audio --hide-scrollbars --window-size=1280,860 \
     --screenshot="$PWD/$out/$name-desktop.png" "file://$html" > /dev/null 2>&1 || true
-  chromium --headless=new --no-sandbox --hide-scrollbars --window-size=390,1180 \
+  chromium --headless=new --no-sandbox --mute-audio --hide-scrollbars --window-size=390,1180 \
     --screenshot="$PWD/$out/$name-phone.png" "file://$html" > /dev/null 2>&1 || true
 }
 last_link() {

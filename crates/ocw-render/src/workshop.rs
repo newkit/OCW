@@ -191,6 +191,11 @@ pub struct WorkshopView {
     /// dressing room to go there from the bike stand"): `Some(focused)`
     /// while shown.
     pub to_dressing: Option<bool>,
+    /// The garage door's "Go Ride! 🚴🏻" at the top left (spec 4C *Go
+    /// Ride*; the user, 2026-12-05: 'Add a new button on the garage door
+    /// "Go Ride! 🚴🏻"'): leaves the workshop into the ride;
+    /// `Some(focused)` while shown.
+    pub go_ride: Option<bool>,
     /// The rider's look's frame colour (bikes without paint).
     pub frame: Rgb,
     /// The rider in the changing corner (W4).
@@ -257,6 +262,7 @@ impl Default for WorkshopView {
             own_back: true,
             to_workshop: None,
             to_dressing: None,
+            go_ride: None,
             frame: ocw_core::RiderLook::default().frame,
             rider: None,
             mirror: true,
@@ -291,6 +297,8 @@ pub enum WorkshopPointerEvent {
     ToWorkshop,
     /// The stand's and the room's "Dressing room ›" (the dressing room).
     ToDressing,
+    /// The garage door's "Go Ride! 🚴🏻" (out of the workshop, riding).
+    GoRide,
 }
 
 #[derive(Resource, Debug, Default)]
@@ -606,6 +614,10 @@ struct ToWorkshopButton;
 #[derive(Component)]
 struct ToDressingButton;
 
+/// The garage door's "Go Ride! 🚴🏻" at the top left.
+#[derive(Component)]
+struct GoRideButton;
+
 /// The mirror's image at most this tall on WebGL 2 (px; a phone: spec 4C
 /// *The phone's memory budget*) and elsewhere: half the window's height
 /// up to this.
@@ -635,6 +647,14 @@ pub const TO_WORKSHOP: &str = "‹ Workshop";
 /// The stand's and the room's way to the dressing room: its label (the
 /// app has no German texts yet; *Umkleide ›* comes with the translations).
 pub const TO_DRESSING: &str = "Dressing room ›";
+/// The garage door's way out of the workshop into the ride: its label
+/// (the user, 2026-12-05; spec 4C *Go Ride*). The bicyclist with the
+/// light skin tone is drawn from the bundled emoji font
+/// (`crate::font::EMOJI_FONT`).
+pub const GO_RIDE: &str = "Go Ride! 🚴🏻";
+/// The garage door's roller-shutter grey, its slats a little lighter.
+const DOOR_GREY: Color = Color::srgba(0.30, 0.33, 0.36, 0.95);
+const DOOR_SLAT: Color = Color::srgba(0.46, 0.49, 0.52, 0.9);
 
 fn mesh_of(p: &Primitive) -> Mesh {
     let mut m = Mesh::new(
@@ -1191,6 +1211,75 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                     }
                 },
             );
+            // The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05: 'Add
+            // a new button on the garage door "Go Ride! 🚴🏻"'): a small
+            // roller-shutter door – grey slats under the label – at the
+            // top left, in the hearts' row; out of the workshop into the
+            // ride. 56 UI px tall (42 pt with a phone's `UiScale`).
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: vh(1.5),
+                    left: vw(2.0),
+                    min_height: px(56),
+                    min_width: px(200),
+                    padding: UiRect::axes(px(18), px(6)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(px(3)),
+                    border_radius: BorderRadius::top(px(10)),
+                    overflow: Overflow::clip(),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(DOOR_GREY),
+                BorderColor::all(Color::srgba(0.35, 0.85, 1.0, 0.9)),
+                GoRideButton,
+                TapTarget("ride".to_string()),
+            ))
+            .with_children(|door| {
+                // The shutter's slats behind the label.
+                door.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(0),
+                        right: px(0),
+                        top: px(0),
+                        bottom: px(0),
+                        flex_direction: FlexDirection::Column,
+                        justify_content: JustifyContent::SpaceEvenly,
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|slats| {
+                    for _ in 0..5 {
+                        slats.spawn((
+                            Node {
+                                width: percent(100),
+                                height: px(2),
+                                ..default()
+                            },
+                            BackgroundColor(DOOR_SLAT),
+                            Pickable::IGNORE,
+                        ));
+                    }
+                });
+                door.spawn((
+                    Text::new(GO_RIDE),
+                    crate::font::heading(FontSize::Px(26.0)),
+                    TextColor(Color::WHITE),
+                    TextShadow::default(),
+                    Pickable::IGNORE,
+                ));
+            })
+            .observe(
+                |click: On<PointerClick>, mut pointer: ResMut<WorkshopPointer>| {
+                    if click.button == PointerButton::Primary {
+                        pointer.0.push(WorkshopPointerEvent::GoRide);
+                    }
+                },
+            );
         })
         .id()
 }
@@ -1463,7 +1552,13 @@ fn draw_ui(
         Query<&mut Node, With<BackButton>>,
         Query<&mut Node, With<CaptionText>>,
         Query<(&mut Node, &mut BorderColor), With<ToWorkshopButton>>,
-        Query<(&mut Node, &mut BorderColor), (With<ToDressingButton>, Without<ToWorkshopButton>)>,
+        Query<
+            (&mut Node, &mut BorderColor, Has<GoRideButton>),
+            (
+                Or<(With<ToDressingButton>, With<GoRideButton>)>,
+                Without<ToWorkshopButton>,
+            ),
+        >,
         Query<&mut Node, With<FocusLabel>>,
     )>,
     cards: Query<Entity, With<Cards>>,
@@ -1526,8 +1621,12 @@ fn draw_ui(
             Display::None
         };
     }
-    for (shown, which) in [(view.to_workshop, 5), (view.to_dressing, 6)] {
-        let set = |(mut n, mut b): (Mut<Node>, Mut<BorderColor>)| {
+    for (shown, which) in [
+        (view.to_workshop, 5),
+        (view.to_dressing, 6),
+        (view.go_ride, 7),
+    ] {
+        let set = |mut n: Mut<Node>, mut b: Mut<BorderColor>| {
             let display = if shown.is_some() {
                 Display::Flex
             } else {
@@ -1546,11 +1645,16 @@ fn draw_ui(
             }
         };
         if which == 5 {
-            if let Ok(q) = nodes.p5().single_mut() {
-                set(q);
+            if let Ok((n, b)) = nodes.p5().single_mut() {
+                set(n, b);
             }
-        } else if let Ok(q) = nodes.p6().single_mut() {
-            set(q);
+        } else {
+            // "Dressing room ›" (6) and the garage door's "Go Ride!" (7).
+            for (n, b, ride) in nodes.p6().iter_mut() {
+                if ride == (which == 7) {
+                    set(n, b);
+                }
+            }
         }
     }
     // Cards and markers follow the camera: rebuilt every frame (a few
