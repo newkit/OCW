@@ -653,7 +653,8 @@ def main():
 
     browser_log = open(base + ".browser.log", "w")
     proc = subprocess.Popen([a.chromium, *flags, "about:blank"], preexec_fn=child_fds,
-                            close_fds=False, stdout=browser_log, stderr=subprocess.STDOUT)
+                            close_fds=False, stdout=browser_log, stderr=subprocess.STDOUT,
+                            env=web_browser.browser_env())
     os.close(cmd_r)
     os.close(res_w)
     r.cdp = tw.Cdp(proc, cmd_w, res_r)

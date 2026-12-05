@@ -98,7 +98,9 @@ def main():
     profile = tempfile.mkdtemp(prefix="ocw-wt-")
     flags = ["--headless=new", "--remote-debugging-pipe", f"--user-data-dir={profile}",
              "--no-first-run", "--no-default-browser-check", "--disable-extensions",
-             "--no-proxy-server", "--password-store=basic"] + a.chromium_flag
+             "--no-proxy-server", "--password-store=basic",
+             # Test runs never play on a real speaker.
+             "--mute-audio"] + a.chromium_flag
     if a.net_log:
         flags += [f"--log-net-log={os.path.abspath(a.net_log)}", "--net-log-capture-mode=Everything"]
     log = open(os.devnull, "w")
