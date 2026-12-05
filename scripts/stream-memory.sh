@@ -2,7 +2,7 @@
 # The desktop's resident memory with a world package decoded whole and
 # streamed from its file (spec 4.7.4 S-1): runs the release build headless
 # (drive.sh shot, Xvfb, software Vulkan) for SECONDS of a free ride and
-# polls the process's VmRSS / VmHWM every second.
+# polls the process's VmRSS / VmHWM every second. Never plays sound (--no-audio).
 #
 #   scripts/stream-memory.sh SECONDS PACKAGE [MODE…] [-- APP ARGS]
 #
@@ -47,7 +47,7 @@ for mode in "${modes[@]}"; do
     poller=$!
     OCW_APP=$app OCW_TEST_OUTPUT=off \
         .claude/skills/run-ocw/drive.sh shot "$out/$name.jpg" "$secs" -- \
-        --world "$pkg" --free-ride "${extra[@]}" "$@" >"$out/$name.drive" 2>&1 || true
+        --world "$pkg" --free-ride --no-audio "${extra[@]}" "$@" >"$out/$name.drive" 2>&1 || true
     kill "$poller" 2>/dev/null || true
     wait "$poller" 2>/dev/null || true
     peak=$(awk '{for (i=1;i<=NF;i++) if ($i=="VmHWM:") v=$(i+1)} END {printf "%.0f", v/1024}' "$log")
