@@ -97,6 +97,11 @@ impl Plugin for ConnectionPlugin {
         if !app.is_plugin_added::<ocw_ui::net::NetPlugin>() {
             app.add_plugins(ocw_ui::net::NetPlugin);
         }
+        // The frame-time recorder, `perf`, the performance graph (spec
+        // 11.4.2 S5; shared with the browser).
+        if !app.is_plugin_added::<ocw_ui::perf::PerfPlugin>() {
+            app.add_plugins(ocw_ui::perf::PerfPlugin);
+        }
         crate::reconnect::build(app);
         // `net check [HOST]`: a server check without joining.
         crate::netcheck::console::build(app);

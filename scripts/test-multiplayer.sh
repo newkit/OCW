@@ -269,6 +269,9 @@ if [ "$kiosk" = 1 ]; then
   # start with them: then stills only (deploy first, `make deploy-test`).
   kiosk_new=0
   R "$server_m" ssh "$kiosk_dir/ocw-desktop --help 2>/dev/null | grep -q -- --max-fps" >/dev/null 2>&1 && kiosk_new=1
+  # A build with the frame-time recorder (spec 11.4.2 S5 / S8).
+  kiosk_perf=0
+  R "$server_m" ssh "$kiosk_dir/ocw-desktop --help 2>/dev/null | grep -q -- --perf-log" >/dev/null 2>&1 && kiosk_perf=1
   [ "$kiosk_new" = 1 ] || say "note: the kiosk's build is older than this test (no --video-dir, --max-fps): stills only, no kiosk video, nothing while its screen is locked (make deploy-test first)"
   {
     echo "# multiplayer test $stamp (scripts/test-multiplayer.sh); restored afterwards"
@@ -285,6 +288,8 @@ if [ "$kiosk" = 1 ]; then
       at "$((t1 + 14))" "video start"
       at "$((t1 + 14 + video_s))" "video stop"
     fi
+    # Its frame-time record (spec 11.4.2 S8): perf.json / frames.json.
+    [ "$kiosk_perf" = 1 ] && echo "--perf-log $shots/perf --perf-app kiosk"
   } >"$out/kiosk-mp.args"
   R "$server_m" ssh "mkdir -p $shots && chmod 777 $shots && cat > $shots/kiosk-mp.args" <"$out/kiosk-mp.args" 2>&1 | redact_stream
   if R "$server_m" ssh "D=$kiosk_dir; S=$shots; set -e
@@ -324,6 +329,8 @@ if [ "$use_camera" = 1 ]; then
     echo "--server 127.0.0.1:$port --server-cert $fp --name $camera_name --virtual --power 200 --record false"
     echo "${cam_course[*]}"
     echo "--video-dir $cam --no-audio"
+    # Its frame-time record (spec 11.4.2 S8).
+    echo "--perf-log $cam/perf"
     for d in 30 50 65; do echo "--at \"$d=screenshot $cam/still-$d.jpg\""; done
     # A real-time 25 fps video from the app's own recorder (console
     # `video`); drive.sh shows the FPS counter and logs the render rate.
@@ -402,13 +409,33 @@ for l in "${logs[@]}"; do
   fi
 done
 
+# A client's frame-time record (spec 11.4.2 S8; --perf-log): one line into
+# the verdict – p50 / p99 frame time, 1 % low, hitches a minute and their
+# causes, the frame-rate rules' verdict. A warning, never the RESULT
+# (11.4.2 Q3).
+frame_record() {
+  [ -f "$2" ] || { say "$1 frame record: none (an older build without --perf-log)"; return 0; }
+  python3 - "$1" "$2" <<'PY' | tee -a "$out/verdict.txt"
+import json, sys
+who, path = sys.argv[1], sys.argv[2]
+p = json.load(open(path))
+s, m = p["summary"], p.get("meta", {})
+causes = ", ".join(f"{k} {v}" for k, v in s.get("causes", {}).items()) or "none"
+failed = [c["name"] for c in p.get("checks", []) if not c["pass"]]
+print(f"{who} frame record ({m.get('app')}, {m.get('gpu')} GPU): p50 {s['p50_ms']:.1f} ms, p99 {s['p99_ms']:.1f} ms, "
+      f"1 % low {s['low1_fps']:.0f} fps, {s['hitches_per_min']:.1f} hitches/min (causes: {causes}); "
+      f"frame-rate rules {p['verdict']}{' – ' + '; '.join(failed) if failed else ''} (a warning only)")
+PY
+}
+
 # Kiosk screenshots and a short video from the frames (made on the server
 # machine, which has ffmpeg).
 if [ "$kiosk" = 1 ]; then
   # The recorder names its file by date: the one MP4 there is the video.
   R "$server_m" ssh "cd $shots 2>/dev/null && v=\$(ls -t *.mp4 2>/dev/null | head -n 1) && [ -n \"\$v\" ] && mv -f \"\$v\" kiosk.mp4" >/dev/null 2>&1 || true
   mkdir -p "$out/kiosk"
-  R "$server_m" ssh "cd $shots && tar -cf - still-*.jpg kiosk.mp4 2>/dev/null" 2>/dev/null | tar -xf - -C "$out/kiosk" 2>/dev/null || true
+  R "$server_m" ssh "cd $shots && tar -cf - still-*.jpg kiosk.mp4 perf/perf.json perf/frames.json 2>/dev/null" 2>/dev/null | tar -xf - -C "$out/kiosk" 2>/dev/null || true
+  frame_record kiosk "$out/kiosk/perf/perf.json"
   say "kiosk images: $(ls "$out/kiosk" | grep -c jpg) stills$([ -f "$out/kiosk/kiosk.mp4" ] && echo ", kiosk.mp4 ($(video_info "$out/kiosk/kiosk.mp4"))")"
   R "$server_m" ssh "rm -rf $shots" >/dev/null 2>&1 || true
 fi
@@ -416,7 +443,8 @@ fi
 if [ "$use_camera" = 1 ]; then
   R "$server_m" ssh "cd $cam 2>/dev/null && v=\$(ls -t *.mp4 2>/dev/null | head -n 1) && [ -n \"\$v\" ] && mv -f \"\$v\" camera.mp4" >/dev/null 2>&1 || true
   mkdir -p "$out/camera"
-  R "$server_m" ssh "cd $cam && tar -cf - still-*.jpg final.jpg final.log camera.mp4 2>/dev/null" 2>/dev/null | tar -xf - -C "$out/camera" 2>/dev/null || true
+  R "$server_m" ssh "cd $cam && tar -cf - still-*.jpg final.jpg final.log camera.mp4 perf/perf.json perf/frames.json 2>/dev/null" 2>/dev/null | tar -xf - -C "$out/camera" 2>/dev/null || true
+  frame_record camera "$out/camera/perf/perf.json"
   if [ -f "$out/camera/final.log" ]; then
     sed 's/\x1b\[[0-9;]*m//g' "$out/camera/final.log" | redact_stream >"$out/camera/app.log"
     rm -f "$out/camera/final.log"

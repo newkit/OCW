@@ -1,0 +1,11 @@
+[Unit]
+Description=OCW nightly soak at 03:00 (spec 11.4.2 S9, Q4 (a)); installed only by `make soak-timer-install`
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+# A night missed (deb off) is not made up in the morning: the machines are busy then.
+Persistent=false
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

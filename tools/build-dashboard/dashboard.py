@@ -46,6 +46,7 @@ import claude_tasks
 import coordinator
 import deploy_servers
 import fix_tests
+import smoothness
 import janitor
 import spec_questions
 
@@ -55,7 +56,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -1486,6 +1487,9 @@ class Dashboard:
         # Fix commits without a test at the rider's layer (spec 11.4.3 T4).
         if getattr(self, "fix_tests", None) is not None:
             status["fix_tests"] = self.fix_tests.status()
+        # The frame-rate results and the gate of 11.4.2 Q3 (S10).
+        if getattr(self, "smoothness", None) is not None:
+            status["smoothness"] = self.smoothness.status()
         add_coordinator(status, getattr(self, "coordinator", None), getattr(self, "prompt_mask", None))
         add_agents(status, bm)
         # The page shows the enable/disable and slot controls only then.
@@ -1792,6 +1796,7 @@ def format_text(status: dict) -> str:
         lines.append("")
     lines += deploy_servers.text_lines(status.get("deploy_servers") or [])
     lines += fix_tests.text(status.get("fix_tests"))
+    lines += smoothness.text(status.get("smoothness"))
     lines += janitor_text(status.get("janitor") or {})
     if "art" in status:
         lines += art_text(status["art"])
@@ -3278,6 +3283,8 @@ def main(argv=None) -> int:
     dash.art_log = main_repo / "test-output" / "build-log"
     # Fix commits of the main checkout and the tests they added (11.4.3 T4).
     dash.fix_tests = fix_tests.FixTests(main_repo)
+    # The frame-rate runs in the main checkout's test-output/perf (11.4.2 S10).
+    dash.smoothness = smoothness.Smoothness(main_repo)
     if a.janitor_plan:
         print(janitor_plan_text(dash.janitor, builders))
         return 0
@@ -3298,6 +3305,8 @@ def main(argv=None) -> int:
         status["art"] = art_status(dash.art_log)
         dash.fix_tests.refresh()
         status["fix_tests"] = dash.fix_tests.status()
+        dash.smoothness.refresh()
+        status["smoothness"] = dash.smoothness.status()
         if dash.coordinator is not None:
             dash.coordinator.tick(block=True)
             dash.coordinator.tasks.refresh()
@@ -3327,6 +3336,7 @@ def main(argv=None) -> int:
     if dash.coordinator is not None:
         dash.coordinator.start()
     threading.Thread(target=dash.fix_tests.loop, args=(dash.stop,), daemon=True, name="fix-tests").start()
+    threading.Thread(target=dash.smoothness.loop, args=(dash.stop,), daemon=True, name="smoothness").start()
     # Also with --janitor off: the thread then only measures test-output/.
     threading.Thread(target=janitor_loop, args=(dash, dash.janitor, repo / "test-output"), daemon=True,
                      name="janitor").start()

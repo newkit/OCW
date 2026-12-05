@@ -60,6 +60,7 @@ fn consumers(dir: &Path) -> App {
     add(&mut app, ocw_ui::weather::WeatherPlugin);
     add(&mut app, ocw_ui::access::AccessPlugin);
     add(&mut app, ocw_ui::view_distance::ViewDistancePlugin);
+    add(&mut app, ocw_ui::perf::PerfPlugin);
     add(
         &mut app,
         ocw_ui::photographer::PhotographerPlugin { scale: 1.0 },
@@ -161,7 +162,8 @@ fn every_setting_survives_a_restart_and_reaches_its_consumer() {
     // Some consumers' effects, run as at the start in the settings' test
     // app: the HUD's switches and units, autodrive at the start.
     let mut app2 = app(&dir);
-    app2.insert_resource(loaded.settings);
+    app2.insert_resource(loaded.settings)
+        .add_plugins(ocw_ui::perf::PerfPlugin);
     {
         let mut console = app2.world_mut().resource_mut::<ConsoleState>();
         for line in &lines {
@@ -184,6 +186,10 @@ fn every_setting_survives_a_restart_and_reaches_its_consumer() {
     assert_eq!(
         w.resource::<ocw_render::net_overlay::NetOverlay>().show,
         on("display.net_overlay")
+    );
+    assert_eq!(
+        w.resource::<ocw_render::perf_graph::PerfGraph>().show,
+        on("display.perf_graph")
     );
     assert_eq!(
         w.resource::<ocw_render::hud::ShowGps>().0,

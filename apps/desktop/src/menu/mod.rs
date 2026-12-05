@@ -161,6 +161,7 @@ mod tests {
             ViewDistance,
             WorldDetail,
             Photographer,
+            Performance,
             Vr,
             RiderList,
             Account,
@@ -230,8 +231,8 @@ mod tests {
                 | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | EchoTest
                 | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal
                 | RidingAids | Folders | Graphics | ViewDistance | WorldDetail | Photographer
-                | Vr | RiderList | UnicornControls | UnicornFlight | TouchHand | Bindings
-                | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
+                | Performance | Vr | RiderList | UnicornControls | UnicornFlight | TouchHand
+                | Bindings | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
                 | HistoryRides | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_)
                 | HistoryWeeks | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting
                 | EventRules | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld

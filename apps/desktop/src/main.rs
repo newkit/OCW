@@ -419,6 +419,18 @@ pub struct Args {
     /// p95_ms=…` (mean, longest frame, median and 95th percentile frame).
     #[arg(long, value_name = "SECONDS")]
     pub log_fps: Option<f64>,
+    /// Record every frame's time with what happened in it (tiles built,
+    /// pipelines compiled, uploads, snapshots, jumps) and write perf.json
+    /// (the summary, the frame-rate rules, the verdict) and frames.json
+    /// (every frame) to PATH – a folder, or the perf.json file – every
+    /// 10 s and at the exit (spec 11.4.2 S5; console `perf`).
+    #[arg(long, value_name = "PATH")]
+    pub perf_log: Option<PathBuf>,
+    /// What the frame-rate target of `perf` / --perf-log is for: desktop
+    /// or kiosk (both 60 fps; spec 11.4.2 Q1). Default: desktop, a
+    /// headset's own rate in VR.
+    #[arg(long, value_name = "APP", value_parser = ["desktop", "kiosk"])]
+    pub perf_app: Option<String>,
     /// No sound: do not open an audio output (also off during --capture,
     /// whose game time does not run in real time).
     #[arg(long)]
@@ -688,6 +700,16 @@ fn main() -> AppExit {
         .insert_resource(ocw_render::frame_rate::LogRenderRate(
             args.log_fps.filter(|s| *s > 0.0),
         ))
+        // The frame-time recorder (spec 11.4.2 S5): what it is for and
+        // `--perf-log`.
+        .insert_resource(ocw_ui::perf::PerfContext {
+            app: match args.perf_app.as_deref() {
+                Some("kiosk") => Some(ocw_client::perf::PerfApp::Kiosk),
+                Some("desktop") => Some(ocw_client::perf::PerfApp::Desktop),
+                _ => None,
+            },
+            build: build_id().to_string(),
+        })
         // The render distance's dynamic mode holds still in screenshot and
         // capture runs: reproducible pictures (spec §14 Phase 10, 10G).
         .insert_resource(ocw_ui::view_distance::ViewDistanceContext {
@@ -770,6 +792,9 @@ fn main() -> AppExit {
     }
     if let Some(steps) = &args.relaunch_test {
         app.insert_resource(steps.clone());
+    }
+    if let Some(path) = &args.perf_log {
+        app.insert_resource(ocw_ui::perf::PerfLog::new(path.clone()));
     }
     let exit = app.run();
     let surface_adapter = surface::restart_adapter();

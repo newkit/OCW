@@ -149,6 +149,9 @@ pub enum Page {
     /// Graphics → Ride photographer (spec 2.11 Q5): the own photographer
     /// and whether the other riders' photographers are shown.
     Photographer,
+    /// Display → Performance (spec 11.4.2 Q6 (c)): the performance graph
+    /// and *Save performance report*.
+    Performance,
     /// Display → HUD → VR headset (spec 14 Phase 11, X1; the Display and
     /// Graphics pages are full): the headset switch and the mirror
     /// (desktop), the bike computer's size and tilt (both apps).
@@ -346,6 +349,7 @@ impl Page {
             Self::ViewDistance => "Render distance",
             Self::WorldDetail => "World detail",
             Self::Photographer => "Ride photographer",
+            Self::Performance => "Performance",
             Self::Vr => "VR headset",
             Self::RiderList => "Riders in this ride",
             Self::Account => "Account",
@@ -555,7 +559,9 @@ impl Page {
             Self::Voice => Some(Self::Audio),
             Self::RidingAids | Self::UnicornControls | Self::Bindings => Some(Self::Controls),
             Self::BindGroup(_) | Self::BindReset => Some(Self::Bindings),
-            Self::Graphics | Self::Accessibility | Self::Hud | Self::Camera => Some(Self::Display),
+            Self::Graphics | Self::Accessibility | Self::Hud | Self::Camera | Self::Performance => {
+                Some(Self::Display)
+            }
             Self::Vr => Some(Self::Hud),
             Self::ViewDistance | Self::WorldDetail | Self::Photographer => Some(Self::Graphics),
             Self::TrustedKey(_) => Some(Self::TrustedKeys),
@@ -685,6 +691,9 @@ impl Page {
             ],
             Self::Vr => &[
                 "In a headset all ride information is on the bike computer on the bar. Desktop: --vr or the switch here; browser: Enter VR on the page.",
+            ],
+            Self::Performance => &[
+                "The graph shows the last frames (red: a stutter). A report saves the frame times with what happened in them, for a bug report.",
             ],
             Self::Photographer => &[
                 "Yours: a person or a drone takes up to 5 photos of your ride. Others: hide their photographers, drones and flashes, for you only.",
@@ -1721,6 +1730,19 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
                 right: None,
                 confirm: Some(Activate::Open(Page::Graphics)),
             },
+            // Spec 11.4.2 Q6 (c): the graph and the report.
+            open_row(
+                "Performance",
+                settings
+                    .get("display.perf_graph")
+                    .ok()
+                    .map(|v| format!("graph {v}")),
+                Page::Performance,
+            ),
+        ],
+        Page::Performance => vec![
+            setting_row(settings, "display.perf_graph", "Performance graph"),
+            Row::action("Save performance report", "perf report"),
         ],
         Page::Graphics => vec![
             setting_row(settings, "display.quality", "Quality"),
