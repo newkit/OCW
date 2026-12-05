@@ -142,6 +142,55 @@ impl HttpRegionSource {
     }
 }
 
+/// R-2's region downloads from the files site: the Regions page's and the
+/// World menu's *Download* (spec 4.7.4 S-2, R-2).
+impl crate::regions::RegionSource for HttpRegionSource {
+    fn package(&mut self, world: &str) -> Result<crate::regions::SourcePackage, String> {
+        let p = HttpRegionSource::package(self, world)?;
+        Ok(crate::regions::SourcePackage {
+            id: p.id,
+            version: p.version,
+            file: p.file,
+        })
+    }
+
+    /// R-2's plan names a chunk by its name and SHA-256 (its offset may
+    /// differ between versions and sources): the offset comes from the
+    /// site's verified manifest.
+    fn chunk(&mut self, world: &str, version: u64, chunk: &Chunk) -> Result<Vec<u8>, String> {
+        let same = |c: &&Chunk| c.name == chunk.name && c.sha256 == chunk.sha256;
+        let known = self
+            .known
+            .get(world)
+            .filter(|p| p.version == version)
+            .and_then(|p| p.file.chunks.iter().find(same).cloned());
+        let c =
+            match known {
+                Some(c) => c,
+                None => {
+                    let p = HttpRegionSource::package(self, world)?;
+                    if p.version != version {
+                        return Err(format!(
+                            "{world}: the site has version {} now, not {version}",
+                            p.version
+                        ));
+                    }
+                    p.file.chunks.iter().find(same).cloned().ok_or_else(|| {
+                        format!("{world}: no chunk {} in its manifest", chunk.name)
+                    })?
+                }
+            };
+        HttpRegionSource::chunk(self, world, version, &c)
+    }
+}
+
+/// Where a files site keeps its packages: `pkg/` beside its catalogue
+/// (`https://…/worlds/catalogue.json` → `https://…/worlds/pkg/`), a world
+/// `ID` at `pkg/ID/latest`.
+pub fn packages_base(catalogue_url: &str) -> String {
+    crate::stream::sibling_url(catalogue_url, "pkg/")
+}
+
 /// What [`keep_area`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeepStats {
@@ -296,6 +345,52 @@ mod tests {
             site.server.log()[before..]
                 .iter()
                 .all(|l| !l.path.ends_with(".ocwpkg"))
+        );
+    }
+
+    /// R-2's engine over the files site (the Regions page's and the World
+    /// menu's Download, the package not on this computer): the region's
+    /// base and tile land content-addressed, verified; the site's packages
+    /// sit beside its catalogue.
+    #[test]
+    fn the_region_engine_downloads_from_the_files_site() {
+        let site = crate::stream::file::tests::site();
+        let source = HttpRegionSource::new(
+            HttpRangeFetch::new(HttpConfig::fast(HostList::local_only())),
+            &format!("{}/w/", site.server.url()),
+            site.trust(),
+            crate::load::tests::NOW,
+        );
+        use crate::regions::{
+            Command, Engine, FirstOf, MemoryRegionStore, MemorySource, RegionRequest, State,
+        };
+        let mut e = Engine::open(
+            FirstOf::new(MemorySource::default(), source),
+            MemoryRegionStore::default(),
+        );
+        e.handle(Command::Download(RegionRequest {
+            id: "ready:mini".into(),
+            name: "Mini".into(),
+            worlds: [("test/mini".to_string(), vec![(0, 0)])].into(),
+            estimate: 1,
+        }));
+        for _ in 0..1000 {
+            if e.step(u64::MAX).is_none() {
+                break;
+            }
+        }
+        let st = e.status();
+        let r = st.region("ready:mini").unwrap();
+        assert_eq!(r.state, Some(State::Done), "{r:?}");
+        assert!(r.done > 0 && r.done == r.total, "{r:?}");
+        assert!(!e.store.chunks.is_empty());
+        for (k, b) in &e.store.chunks {
+            assert_eq!(&ocw_world::manifest::sha256(b).to_string(), k);
+        }
+
+        assert_eq!(
+            packages_base("https://files.example.org/worlds/catalogue.json"),
+            "https://files.example.org/worlds/pkg/"
         );
     }
 }

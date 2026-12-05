@@ -15,15 +15,15 @@
 //! **The seams** (so the engine is pure, wasm-safe and tested without a
 //! network):
 //!
-//! - [`RegionSource`] – where packages come from. Built: local package
-//!   files ([`files::PackageFiles`], desktop) and [`MemorySource`]
-//!   (tests). **Next:** the files site over HTTP with 4.7.1's signed
-//!   catalogue and download engine (4.7.1 W1; it waits for the signing
-//!   root, 4.7.1 Q5) – an `HttpSource` behind this same trait, its
-//!   manifests verified by the trust store before their chunk hashes are
-//!   believed.
+//! - [`RegionSource`] – where packages come from: local package files
+//!   ([`files::PackageFiles`], desktop), the files site over HTTP
+//!   (`region_http::HttpRegionSource`, S-2: its manifests verified by the
+//!   trust store before their chunk hashes are believed), the two in order
+//!   ([`FirstOf`]: the desktop takes a package it has, else the site's)
+//!   and [`MemorySource`] (tests).
 //! - [`RegionStore`] – where chunks and the record go: a directory
-//!   ([`files::DirStore`], `<data dir>/ocw/worlds/regions/`) or memory.
+//!   ([`files::DirStore`], `<world cache>/regions/`, the layout the
+//!   streamed world reads first, S-2's `RegionChunks`) or memory.
 //! - [`RegionDownloader`] – what the apps' menus talk to: commands in,
 //!   [`Status`] out. [`files::Worker`] runs an [`Engine`] on a thread.
 //!
@@ -702,6 +702,52 @@ impl<Src: RegionSource, St: RegionStore> Engine<Src, St> {
                     _ => None,
                 })
             }),
+        }
+    }
+}
+
+/// Two sources in order: a world's package from `first` (the desktop:
+/// the packages on this computer), else from `second` (the files site,
+/// `region_http::HttpRegionSource`); its chunks then come from the one
+/// that had it.
+pub struct FirstOf<A, B> {
+    pub first: A,
+    pub second: B,
+    from_second: std::collections::BTreeSet<String>,
+}
+
+impl<A, B> FirstOf<A, B> {
+    pub fn new(first: A, second: B) -> Self {
+        Self {
+            first,
+            second,
+            from_second: Default::default(),
+        }
+    }
+}
+
+impl<A: RegionSource, B: RegionSource> RegionSource for FirstOf<A, B> {
+    fn package(&mut self, world: &str) -> Result<SourcePackage, String> {
+        match self.first.package(world) {
+            Ok(p) => {
+                self.from_second.remove(world);
+                Ok(p)
+            }
+            Err(a) => match self.second.package(world) {
+                Ok(p) => {
+                    self.from_second.insert(world.to_string());
+                    Ok(p)
+                }
+                Err(b) => Err(format!("{b} ({a})")),
+            },
+        }
+    }
+
+    fn chunk(&mut self, world: &str, version: u64, chunk: &Chunk) -> Result<Vec<u8>, String> {
+        if self.from_second.contains(world) {
+            self.second.chunk(world, version, chunk)
+        } else {
+            self.first.chunk(world, version, chunk)
         }
     }
 }

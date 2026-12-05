@@ -1,10 +1,13 @@
 //! The desktop's region downloader (spec 4.7.4 R-2): the engine of
 //! `ocw_worldstore::regions` on its own thread, the regions kept in
-//! `<world cache>/regions/` (`$OCW_WORLD_CACHE` moves it), the packages
-//! from this computer's world files – the cache, `--world` and the files
-//! beside it, the data folders (the World menu's discovery). Over HTTP
-//! from the files site comes with 4.7.1 W1 (its signed catalogue and
-//! signing root, 4.7.1 Q5) as the next `RegionSource`.
+//! `<world cache>/regions/` (`--world-cache` / `$OCW_WORLD_CACHE` move it;
+//! where the streamed world reads them first, S-2). A world's package
+//! comes from this computer's world files when it has one – the cache,
+//! `--world` and the files beside it, the data folders (the World menu's
+//! discovery) – else from the files site (S-2's `HttpRegionSource`: the
+//! catalogue's `pkg/` – `$OCW_WORLD_CATALOGUE` moves it –, pinned hosts
+//! with `worlds.extra_hosts`, the manifest verified by the trust store,
+//! every chunk by its SHA-256).
 
 use std::path::{Path, PathBuf};
 
@@ -14,7 +17,9 @@ use ocw_client::menu::regions::{self, Selection};
 use ocw_ui::regions::RegionDownloads;
 use ocw_world::area_index::format_size;
 use ocw_worldstore::discover::{SummaryMemo, WorldEntry};
-use ocw_worldstore::regions::files::{DirStore, PackageFiles, Worker, default_dir};
+use ocw_worldstore::region_http::{HttpRegionSource, packages_base};
+use ocw_worldstore::regions::FirstOf;
+use ocw_worldstore::regions::files::{DirStore, PackageFiles, Worker};
 
 use crate::Args;
 
@@ -89,10 +94,40 @@ pub fn downloads(args: &Args) -> RegionDownloads {
             .find(|w| w.blocked.is_none() && matches(world, &w.id, w.path.as_deref()))
             .and_then(|w| w.path.clone())
     };
-    RegionDownloads::with(Box::new(Worker::spawn(
-        PackageFiles::new(Box::new(resolve)),
-        DirStore::new(default_dir()),
-    )))
+    let files = PackageFiles::new(Box::new(resolve));
+    let store = DirStore::new(crate::worlds::cache(args).root().join("regions"));
+    RegionDownloads::with(Box::new(match files_site(args) {
+        Some(site) => Worker::spawn(FirstOf::new(files, site), store),
+        None => Worker::spawn(files, store),
+    }))
+}
+
+/// The files site's catalogue (`$OCW_WORLD_CATALOGUE`, else the public
+/// one; the same as *Download on join*'s).
+pub fn catalogue_url() -> String {
+    std::env::var("OCW_WORLD_CATALOGUE")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| ocw_worldstore::http::DEFAULT_CATALOGUE_URL.into())
+}
+
+/// The files site as a region source (`None`: the trust store cannot be
+/// read – then only this computer's packages).
+fn files_site(args: &Args) -> Option<HttpRegionSource> {
+    use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
+    let opts = crate::worlds::load_options(args)
+        .map_err(|e| bevy::log::warn!("region downloads: no files site ({e})"))
+        .ok()?;
+    let hosts = HostList::builtin().with_extra(&args.world_extra_hosts);
+    Some(HttpRegionSource::new(
+        HttpRangeFetch::new(HttpConfig {
+            hosts,
+            ..HttpConfig::default()
+        }),
+        &packages_base(&catalogue_url()),
+        opts.trust,
+        opts.now_unix_s,
+    ))
 }
 
 #[cfg(test)]
