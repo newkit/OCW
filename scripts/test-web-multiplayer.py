@@ -134,6 +134,8 @@ def start_chromium(a, log):
         "--no-first-run", "--no-default-browser-check", "--disable-extensions",
         "--no-proxy-server", "--password-store=basic",
         f"--window-size={w},{h}", "--hide-scrollbars", "--mute-audio",
+        # No real microphone either (spec 11.4): a fake capture device.
+        "--use-fake-device-for-media-stream",
         "--enable-unsafe-webgpu", "--ignore-gpu-blocklist",
         "--enable-features=Vulkan,WebGPUService",
         "--use-angle=vulkan", "--enable-gpu-rasterization",

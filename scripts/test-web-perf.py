@@ -43,6 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import perf_baseline as pb  # noqa: E402
+from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
 
 VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
 
@@ -149,7 +150,7 @@ class WebKitPage:
 
     def __init__(self, pw, url, size):
         w, h = size.split("x")
-        self.browser = pw.webkit.launch()
+        self.browser = mute_browser(pw.webkit.launch())
         self.page = self.browser.new_page(viewport={"width": int(w), "height": int(h)})
         self.page.add_init_script(RAF)
         self.page.goto(url)

@@ -38,6 +38,10 @@ import uuid
 
 TAG_ENV = "OCW_RELAUNCH_TEST_TAG"
 
+# A test run: no sound on a real speaker, no real microphone (spec 11.4).
+if os.environ.get("OCW_AUDIO") != "on":
+    os.environ["OCW_AUDIO"] = "off"
+
 
 def run_processes(tag):
     """Pids of the processes whose environment carries this run's tag."""

@@ -59,6 +59,12 @@ $name = "ocw-gui-run-$PID"
 $wrapper = Join-Path $env:TEMP "$name.cmd"
 $done = Join-Path $env:TEMP "$name.exit"
 Remove-Item $done -ErrorAction SilentlyContinue
+# Test runs never play on a real speaker or open a real microphone (spec
+# 11.4): the task gets OCW_AUDIO=off (the app's null audio backend) unless
+# this session has OCW_AUDIO=on (a deliberate audio hardware test) or
+# -EnvVars sets it.
+$audio = if ($env:OCW_AUDIO -eq 'on') { 'on' } else { 'off' }
+if (-not ($EnvVars | Where-Object { $_ -like 'OCW_AUDIO=*' })) { $EnvVars = @("OCW_AUDIO=$audio") + $EnvVars }
 $sets = ($EnvVars | Where-Object { $_ -match '^[A-Za-z_][A-Za-z0-9_]*=' } | ForEach-Object { "set `"$_`"" }) -join "`r`n"
 @"
 @echo off

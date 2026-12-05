@@ -50,6 +50,10 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import perf_baseline as pb  # noqa: E402
 
+# A test run: no sound on a real speaker, no real microphone (spec 11.4).
+if os.environ.get("OCW_AUDIO") != "on":
+    os.environ["OCW_AUDIO"] = "off"
+
 SOAK_REFERENCE_S = 1800.0
 
 
