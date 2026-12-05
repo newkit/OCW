@@ -29,6 +29,8 @@ param(
     [int]$TimeoutSec = 600
 )
 $ErrorActionPreference = "Stop"
+# A test run: no sound on a real speaker, no real microphone (spec 11.4).
+if ($env:OCW_AUDIO -ne 'on') { $env:OCW_AUDIO = 'off' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $exePath = (Resolve-Path $Exe).Path
 $name = [IO.Path]::GetFileNameWithoutExtension($exePath)

@@ -314,6 +314,13 @@ fn audio_thread(
             capture,
         } = cmd
         {
+            // Test runs never open a real microphone or speaker (spec
+            // 11.4): voice still connects, sends test samples and taps.
+            if ocw_core::audio_env::devices_off() {
+                tracing::info!("voice: audio devices off (OCW_AUDIO=off)");
+                drop(capture);
+                continue;
+            }
             let host = cpal::default_host();
             match open_output(&host, output.as_deref(), shared.clone()) {
                 Ok(s) => streams.push(s),

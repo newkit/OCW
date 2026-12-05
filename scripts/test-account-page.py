@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
 
 VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -105,7 +106,7 @@ def main():
         print("accounts backend (development, mails to files):", issuer)
         exe = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=exe, args=["--no-sandbox"])
+            browser = mute_browser(pw.chromium.launch(executable_path=exe, args=["--no-sandbox", *MUTE_FLAGS]))
             ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-GB")
             page = ctx.new_page()
 
@@ -236,7 +237,7 @@ def main():
         req = urllib.request.Request(issuer + "/device_authorization", data=b"client_id=ocw-kiosk&scope=openid")
         uri = json.load(urllib.request.urlopen(req))["verification_uri_complete"]
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=exe, args=["--no-sandbox"])
+            browser = mute_browser(pw.chromium.launch(executable_path=exe, args=["--no-sandbox", *MUTE_FLAGS]))
             ctx = browser.new_context(viewport={"width": 1280, "height": 900})
             page = ctx.new_page()
             page.goto(uri)

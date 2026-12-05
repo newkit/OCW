@@ -277,6 +277,9 @@ if [ "$kiosk" = 1 ]; then
     echo "# multiplayer test $stamp (scripts/test-multiplayer.sh); restored afterwards"
     echo "--server 127.0.0.1:$port --server-cert $fp"
     echo "--name $kiosk_name --virtual --power 200 --record false"
+    # A test run: no sound on the kiosk's speakers (spec 11.4; the kiosk
+    # runs in the desktop session, which remote.sh's OCW_AUDIO=off cannot reach).
+    echo "--no-audio"
     # The FPS counter (real render rate) in every picture, and a real-time
     # 25 fps video of $video_s s from the app's own recorder (console `video`).
     echo "--cmd \"fps on\""

@@ -166,6 +166,8 @@ def main():
         "--no-first-run", "--no-default-browser-check", "--disable-extensions",
         "--no-proxy-server", "--password-store=basic",
         f"--window-size={w},{h}", "--hide-scrollbars", "--mute-audio",
+        # No real microphone either (spec 11.4): a fake capture device.
+        "--use-fake-device-for-media-stream",
         "--ignore-gpu-blocklist", "--enable-gpu-rasterization",
         # WebGPU (Dawn on Vulkan) and WebGL 2 (ANGLE on Vulkan), the GPU.
         "--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPUService", "--use-angle=vulkan",

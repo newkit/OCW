@@ -232,6 +232,54 @@ class WebBrowser(unittest.TestCase):
         self.assertEqual(wb.find(p=pins, key="linux-x64", root=root, which=lambda n: None), "/opt/my/chrome")
 
 
+class NoSound(unittest.TestCase):
+    """Test runs never play on a real speaker (spec 11.4)."""
+
+    def test_mute_browser_puts_the_mute_into_every_page(self):
+        class Target:
+            def __init__(self):
+                self.scripts = []
+
+            def add_init_script(self, s):
+                self.scripts.append(s)
+
+        class Browser:
+            def new_context(self, **kw):
+                return Target()
+
+            def new_page(self, **kw):
+                return Target()
+
+        b = wb.mute_browser(Browser())
+        self.assertEqual(b.new_context(viewport=None).scripts, [wb.MUTE_JS])
+        self.assertEqual(b.new_page().scripts, [wb.MUTE_JS])
+        self.assertIn("createGain", wb.MUTE_JS)
+        self.assertIn("g.gain.value = 0", wb.MUTE_JS)
+
+    def test_start_browser_always_mutes_chromium(self):
+        flags = tw.chromium_flags("/p", 640, 480)
+        self.assertIn("--mute-audio", flags)
+        self.assertIn("--use-fake-device-for-media-stream", flags)
+        seen = {}
+
+        class Proc:
+            pass
+
+        def popen(cmd, **kw):
+            seen["cmd"] = cmd
+            return Proc()
+        orig = tw.subprocess.Popen
+        tw.subprocess.Popen = popen
+        try:
+            _, cdp = tw.start_browser("chromium", ["--headless=new"], None)
+            os.close(cdp.w)
+            os.close(cdp.r)
+        finally:
+            tw.subprocess.Popen = orig
+        self.assertIn("--mute-audio", seen["cmd"])
+        self.assertIn("--use-fake-device-for-media-stream", seen["cmd"])
+
+
 class ReadmeWalkthrough(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

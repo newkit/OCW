@@ -225,6 +225,55 @@ def fetch(pin, root=None, progress=True):
     return exe
 
 
+# ------------------------------------------------------------------ no sound
+# Test runs never play on a real speaker or open a real microphone (spec
+# 11.4 *Tests are local and self-contained*; user, 2026-12-05). Chromium
+# takes MUTE_FLAGS (--mute-audio); voice tests add FAKE_MEDIA_FLAGS. WebKit
+# (Playwright) has no such switch: mute_browser() puts MUTE_JS into every
+# page, which sends each AudioContext's output through a gain of 0 (the
+# graph still runs: levels, taps and recordings keep working) and mutes
+# every media element.
+MUTE_FLAGS = ["--mute-audio"]
+FAKE_MEDIA_FLAGS = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]
+MUTE_JS = r"""
+(() => {
+  const C = window.AudioContext || window.webkitAudioContext;
+  if (C && !C.prototype.__ocwMuted) {
+    let p = C.prototype, desc;
+    while (p && !(desc = Object.getOwnPropertyDescriptor(p, "destination"))) p = Object.getPrototypeOf(p);
+    if (desc && desc.get) {
+      const real = desc.get, mutes = new WeakMap();
+      Object.defineProperty(C.prototype, "destination", { configurable: true, get() {
+        let g = mutes.get(this);
+        if (!g) { g = this.createGain(); g.gain.value = 0; g.connect(real.call(this)); mutes.set(this, g); }
+        return g;
+      } });
+    }
+    C.prototype.__ocwMuted = true;
+  }
+  if (window.HTMLMediaElement) {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () { this.muted = true; return play.apply(this, arguments); };
+  }
+  window.__ocwMuted = true;
+})();
+"""
+
+
+def mute_browser(browser):
+    """Mutes every page of a Playwright browser (WebKit or Chromium): its
+    new_context / new_page add MUTE_JS. Returns the browser."""
+    for name in ("new_context", "new_page"):
+        orig = getattr(browser, name)
+
+        def made(*args, _orig=orig, **kw):
+            target = _orig(*args, **kw)
+            target.add_init_script(MUTE_JS)
+            return target
+        setattr(browser, name, made)
+    return browser
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     cmd = argv[0] if argv else "path"
