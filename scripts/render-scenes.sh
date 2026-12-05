@@ -19,6 +19,8 @@
 # skipped. Details: README.md, "Scene harness"; the logic is render_scenes.py.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A test run: no sound on a real speaker, no real microphone (spec 11.4).
+[ "${OCW_AUDIO:-}" = on ] || export OCW_AUDIO=off
 # The material library (spec §4.6) for the world scenes; OCW_MATERIALS=off
 # renders the flat colours (before / after comparisons). Not for --remote
 # (the remote run fetches it there) or --list / --pick.

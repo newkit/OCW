@@ -57,6 +57,7 @@ import subprocess
 import sys
 import threading
 import time
+from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
@@ -363,7 +364,7 @@ def main():
 
     summary = {"ok": False, "url": url, "label": label}
     with sync_playwright() as pw:
-        browser = pw.webkit.launch()
+        browser = mute_browser(pw.webkit.launch())
         summary["webkit"] = browser.version
         dev = dict(pw.devices["iPhone 15 landscape" if a.landscape else "iPhone 15"])
         if a.viewport:

@@ -16,6 +16,8 @@
 # or pass a saved binary, e.g. the previous commit's).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A test run: no sound on a real speaker, no real microphone (spec 11.4).
+[ "${OCW_AUDIO:-}" = on ] || export OCW_AUDIO=off
 # Numbers with a decimal point whatever the locale (awk reads and prints them).
 export LC_ALL=C
 app=target/release/ocw-desktop seconds=40 warmup=12 size=1280x720 label="" keep_log=""
