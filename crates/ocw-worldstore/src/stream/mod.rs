@@ -31,10 +31,13 @@
 
 pub mod cache;
 pub mod driver;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod file;
 pub mod load;
 pub mod plan;
 pub mod progress;
 pub mod resident;
+pub mod schedule;
 
 pub use cache::{ChunkCache, ChunkStore, MemoryStore};
 pub use load::{HttpResponse, MemoryFetch, RangeFetch, Source, StreamError};

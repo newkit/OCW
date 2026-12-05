@@ -151,10 +151,19 @@ pub fn insert_setup(world: &mut World, setup: RideSetup) {
             });
             world.insert_resource(w.info);
             world.insert_resource(w.render);
+            // The streamed home package (spec 4.7.4 S-1); the old ride's
+            // stream (its tile thread) ends with it.
+            match w.stream {
+                Some(s) => world.insert_resource(s),
+                None => {
+                    world.remove_resource::<crate::world_stream::DesktopStream>();
+                }
+            }
         }
         None => {
             world.remove_resource::<crate::worlds::WorldInfo>();
             world.remove_resource::<ocw_render::package::PackageWorld>();
+            world.remove_resource::<crate::world_stream::DesktopStream>();
         }
     }
     world.insert_resource(current);

@@ -139,7 +139,11 @@ impl HeightGrid {
     /// package that owns the ground at a node gives its height).
     pub fn of_set(set: &WorldSet, cell_m: f64, max_side: usize) -> Option<Self> {
         let mut b: Option<[f64; 4]> = None;
-        for m in set.members().iter().filter(|m| m.is_resident()) {
+        for m in set
+            .members()
+            .iter()
+            .filter(|m| m.is_resident() || m.far().is_some())
+        {
             let (lo, hi) = m.tile_bounds();
             let t = [lo[0], lo[1], hi[0], hi[1]];
             b = Some(b.map_or(t, |b| {
@@ -155,7 +159,7 @@ impl HeightGrid {
             let at = |i: usize| {
                 let m = &set.members()[i];
                 let q = m.frame.invert(p);
-                m.package()?.height(q[0], q[1])
+                m.height(q)
             };
             set.owner(p).and_then(at)
         };

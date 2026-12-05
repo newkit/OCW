@@ -14,6 +14,10 @@ use ocw_world::package::{StreamedPackage, Tile, TileKey, WorldPackage};
 
 use super::plan::{tile_chunks, tiles_around};
 
+/// A tile's decoded size before any is resident (for the budget's first
+/// plan): about a settled 1 km tile's heights and roads.
+pub const EST_TILE_BYTES: u64 = 150 << 10;
+
 /// Which tiles stay in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Residency {
@@ -91,6 +95,92 @@ impl Residency {
         }
         ResidencyPlan { fetch, drop }
     }
+
+    /// The plan at `centre` with the tiles `ahead` (spec 4.7.4 *Prefetch*,
+    /// S-1: the corridor of the road ahead, nearest along the road first;
+    /// [`super::schedule`]): the fetch ring first, then the tiles ahead in
+    /// their order; a resident tile ahead is kept also beyond the keep
+    /// radius. The budget holds the fetch ring always, then the tiles
+    /// ahead in their order while they fit (a tile not resident counted at
+    /// the resident tiles' mean size, `est_bytes` while none is), then the
+    /// other resident tiles within the keep radius, nearest first; what
+    /// does not fit is dropped (or not asked for) – never the fetch ring.
+    pub fn plan_ahead<V>(
+        &self,
+        available: &BTreeMap<TileKey, V>,
+        resident: &BTreeMap<TileKey, u64>,
+        pending: &BTreeSet<TileKey>,
+        centre: TileKey,
+        ahead: &[TileKey],
+        est_bytes: u64,
+    ) -> ResidencyPlan {
+        let near = tiles_around(available, centre, self.fetch_radius);
+        let near_set: BTreeSet<TileKey> = near.iter().copied().collect();
+        let mut seen = near_set.clone();
+        let ahead: Vec<TileKey> = ahead
+            .iter()
+            .copied()
+            .filter(|k| available.contains_key(k) && seen.insert(*k))
+            .collect();
+        let wanted: BTreeSet<TileKey> = seen;
+        let mean = if resident.is_empty() {
+            est_bytes.max(1)
+        } else {
+            (resident.values().sum::<u64>() / resident.len() as u64).max(1)
+        };
+        let size_of = |k: &TileKey| resident.get(k).copied().unwrap_or(mean);
+        // Not wanted and beyond the keep radius: dropped at once.
+        let mut drop: Vec<TileKey> = resident
+            .keys()
+            .filter(|k| !wanted.contains(k) && k.ring(centre) > self.keep_radius)
+            .copied()
+            .collect();
+        // The fetch ring always.
+        let mut fetch: Vec<TileKey> = near
+            .iter()
+            .filter(|k| !resident.contains_key(k) && !pending.contains(k))
+            .copied()
+            .collect();
+        let mut used: u64 = near.iter().map(size_of).sum();
+        // The tiles ahead in their order while they fit; the resident ones
+        // beyond that go.
+        let mut cut = ahead.len();
+        for (i, k) in ahead.iter().enumerate() {
+            let c = size_of(k);
+            if used + c > self.budget_bytes {
+                cut = i;
+                break;
+            }
+            used += c;
+            if !resident.contains_key(k) && !pending.contains(k) {
+                fetch.push(*k);
+            }
+        }
+        drop.extend(ahead[cut..].iter().filter(|k| resident.contains_key(k)));
+        // The rest within the keep radius while it fits, nearest first
+        // (dropped farthest first).
+        let d2 = |k: &TileKey| {
+            let (dx, dz) = (k.x - centre.x, k.z - centre.z);
+            dx * dx + dz * dz
+        };
+        let mut spare: Vec<(&TileKey, &u64)> = resident
+            .iter()
+            .filter(|(k, _)| !wanted.contains(k) && k.ring(centre) <= self.keep_radius)
+            .collect();
+        spare.sort_by_key(|(k, _)| (d2(k), **k));
+        let mut spare_drop: Vec<TileKey> = Vec::new();
+        for (k, b) in spare {
+            if used + b <= self.budget_bytes {
+                used += b;
+            } else {
+                spare_drop.push(*k);
+            }
+        }
+        spare_drop.sort_by_key(|k| (std::cmp::Reverse(d2(k)), *k));
+        drop.extend(spare_drop);
+        debug_assert!(drop.iter().all(|k| !near_set.contains(k)));
+        ResidencyPlan { fetch, drop }
+    }
 }
 
 /// A streamed package's resident tiles.
@@ -102,6 +192,10 @@ pub struct ResidentTiles {
     tiles: BTreeMap<TileKey, Tile>,
     sizes: BTreeMap<TileKey, u64>,
     pending: BTreeSet<TileKey>,
+    /// The orthophoto corridor's header and the resident tiles' parts of
+    /// it (spec 4.7.4 S-1: the desktop reads them from the package file).
+    ortho_head: Option<ocw_world::ortho::OrthoCorridor>,
+    ortho: BTreeMap<TileKey, ocw_world::ortho::OrthoTile>,
     pub policy: Residency,
     peak_bytes: u64,
     /// Tiles came or went since the last [`ResidentTiles::take_package`].
@@ -118,6 +212,8 @@ impl ResidentTiles {
             tiles: BTreeMap::new(),
             sizes: BTreeMap::new(),
             pending: BTreeSet::new(),
+            ortho_head: None,
+            ortho: BTreeMap::new(),
             policy,
             peak_bytes: 0,
             dirty: true,
@@ -144,6 +240,7 @@ impl ResidentTiles {
         for k in &plan.drop {
             self.tiles.remove(k);
             self.sizes.remove(k);
+            self.ortho.remove(k);
             self.dropped_total += 1;
             self.dirty = true;
         }
@@ -154,6 +251,85 @@ impl ResidentTiles {
                 (k, self.chunks[&k])
             })
             .collect()
+    }
+
+    /// Plans around `p` with the tiles `ahead` (spec 4.7.4 S-1,
+    /// [`Residency::plan_ahead`]): drops what is not wanted (at once) and
+    /// returns the tiles to fetch with their chunk indices, now marked
+    /// pending.
+    pub fn update_ahead(&mut self, p: [f64; 2], ahead: &[TileKey]) -> Vec<(TileKey, usize)> {
+        let plan = self.policy.plan_ahead(
+            &self.chunks,
+            &self.sizes,
+            &self.pending,
+            self.tile_at(p),
+            ahead,
+            EST_TILE_BYTES,
+        );
+        for k in &plan.drop {
+            self.tiles.remove(k);
+            self.sizes.remove(k);
+            self.ortho.remove(k);
+            self.dropped_total += 1;
+            self.dirty = true;
+        }
+        plan.fetch
+            .into_iter()
+            .map(|k| {
+                self.pending.insert(k);
+                (k, self.chunks[&k])
+            })
+            .collect()
+    }
+
+    /// The orthophoto corridor's header (its tiles come with
+    /// [`ResidentTiles::arrive_ortho`]).
+    pub fn set_ortho_head(&mut self, head: Option<ocw_world::ortho::OrthoCorridor>) {
+        self.ortho_head = head;
+    }
+
+    /// A resident (or pending) tile's part of the orthophoto corridor;
+    /// dropped with its tile.
+    pub fn arrive_ortho(&mut self, key: TileKey, tile: ocw_world::ortho::OrthoTile) {
+        if self.tiles.contains_key(&key) || self.pending.contains(&key) {
+            self.ortho.insert(key, tile);
+            self.dirty = true;
+        }
+    }
+
+    /// The tiles that are resident.
+    pub fn keys(&self) -> impl Iterator<Item = TileKey> + '_ {
+        self.tiles.keys().copied()
+    }
+
+    /// Every tile of the package (from the manifest's chunks).
+    pub fn all_keys(&self) -> impl Iterator<Item = TileKey> + '_ {
+        self.chunks.keys().copied()
+    }
+
+    /// The package with the resident tiles within `ring` of the tile under
+    /// `p` (and their orthophotos), if tiles came or went: what the
+    /// renderer and the ride get (spec 4.7.4 S-1 – the tiles further
+    /// ahead stay decoded here until the rider comes near).
+    pub fn take_package_within(&mut self, p: [f64; 2], ring: i32) -> Option<WorldPackage> {
+        if !std::mem::take(&mut self.dirty) {
+            return None;
+        }
+        let c = self.tile_at(p);
+        let near = |k: &TileKey| k.ring(c) <= ring;
+        Some(
+            self.package.package_with_ortho(
+                self.tiles
+                    .iter()
+                    .filter(|(k, _)| near(k))
+                    .map(|(_, t)| t.clone()),
+                self.ortho_head.as_ref(),
+                self.ortho
+                    .iter()
+                    .filter(|(k, _)| near(k))
+                    .map(|(k, t)| (*k, t.clone())),
+            ),
+        )
     }
 
     /// A fetched (verified) tile chunk: decoded and kept, unless the
@@ -178,6 +354,7 @@ impl ResidentTiles {
     /// A tile that could not be fetched (it may be asked for again).
     pub fn failed(&mut self, key: TileKey) {
         self.pending.remove(&key);
+        self.ortho.remove(&key);
     }
 
     pub fn is_resident(&self, key: TileKey) -> bool {
@@ -223,7 +400,11 @@ impl ResidentTiles {
         if !std::mem::take(&mut self.dirty) {
             return None;
         }
-        Some(self.package.package(self.tiles.values().cloned()))
+        Some(self.package.package_with_ortho(
+            self.tiles.values().cloned(),
+            self.ortho_head.as_ref(),
+            self.ortho.iter().map(|(k, t)| (*k, t.clone())),
+        ))
     }
 }
 
@@ -302,6 +483,137 @@ mod tests {
         };
         let p = tiny.plan(&available, &resident, &BTreeSet::new(), key(0, 0));
         assert_eq!(p.drop.len(), 81 - 9);
+    }
+
+    fn grid(r: i32) -> BTreeMap<TileKey, ()> {
+        (-r..=r)
+            .flat_map(|x| (-r..=r).map(move |z| (key(x, z), ())))
+            .collect()
+    }
+
+    /// Spec 4.7.4 S-1, a position: everything within 3 km (the 7 × 7
+    /// tiles of the fetch ring, nearest first); after a move, what is
+    /// beyond the keep radius (5) goes, what is within it stays.
+    #[test]
+    fn the_scheduler_loads_three_km_around_the_rider_and_keeps_five() {
+        let available = grid(20);
+        let policy = Residency {
+            fetch_radius: 3,
+            keep_radius: 5,
+            budget_bytes: u64::MAX,
+        };
+        let none = BTreeSet::new();
+        let p = policy.plan_ahead(&available, &BTreeMap::new(), &none, key(0, 0), &[], 1);
+        assert_eq!(p.fetch.len(), 49);
+        assert_eq!(p.fetch[0], key(0, 0));
+        assert!(p.fetch.iter().all(|k| k.ring(key(0, 0)) <= 3));
+        let resident: BTreeMap<TileKey, u64> = p.fetch.iter().map(|k| (*k, 10)).collect();
+        // 4 km east: ring 3 around (4,0) – columns 1 … 7; the old columns
+        // −3 … 0 are within 5 of (4,0) only from −1 on.
+        let p = policy.plan_ahead(&available, &resident, &none, key(4, 0), &[], 1);
+        let mut dropped = p.drop.clone();
+        dropped.sort();
+        let want: Vec<TileKey> = (-3..=3)
+            .flat_map(|z| [key(-3, z), key(-2, z)])
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        assert_eq!(dropped, want);
+        assert_eq!(p.fetch.len(), 4 * 7, "columns 4 … 7 come");
+    }
+
+    /// Spec 4.7.4 S-1, a route: after the fetch ring the corridor ahead in
+    /// riding order; a tile ahead stays beyond the keep radius, the road
+    /// behind goes.
+    #[test]
+    fn the_scheduler_loads_the_route_ahead_and_keeps_it() {
+        let available = grid(30);
+        let policy = Residency {
+            fetch_radius: 1,
+            keep_radius: 2,
+            budget_bytes: u64::MAX,
+        };
+        let ahead: Vec<TileKey> = (0..=12).map(|x| key(x, 0)).collect();
+        let none = BTreeSet::new();
+        let p = policy.plan_ahead(&available, &BTreeMap::new(), &none, key(0, 0), &ahead, 1);
+        assert_eq!(p.fetch.len(), 9 + 11, "the ring, then (2,0) … (12,0)");
+        assert!(p.fetch[..9].iter().all(|k| k.ring(key(0, 0)) <= 1));
+        assert_eq!(p.fetch[9], key(2, 0));
+        assert_eq!(*p.fetch.last().unwrap(), key(12, 0));
+        // Resident; the rider rode to (3,0): (12,0) is 9 rings ahead and
+        // stays; the tiles behind beyond ring 2 go.
+        let resident: BTreeMap<TileKey, u64> = p.fetch.iter().map(|k| (*k, 10)).collect();
+        let ahead: Vec<TileKey> = (3..=15).map(|x| key(x, 0)).collect();
+        let p = policy.plan_ahead(&available, &resident, &none, key(3, 0), &ahead, 1);
+        assert!(!p.drop.contains(&key(12, 0)));
+        assert!(p.drop.contains(&key(0, 0)) && p.drop.contains(&key(-1, 1)));
+        assert!(!p.drop.contains(&key(1, 0)), "within the keep radius");
+        assert_eq!(
+            &p.fetch[p.fetch.len() - 3..],
+            [key(13, 0), key(14, 0), key(15, 0)]
+        );
+    }
+
+    /// Spec 4.7.4 S-1, a junction fan: both exits of the Y ahead are
+    /// loaded, the road behind is not.
+    #[test]
+    fn the_scheduler_loads_every_exit_of_the_junction_ahead() {
+        use crate::stream::schedule::{CORRIDOR_M, STEP_M, corridor_tiles, junction_fan};
+        let net = crate::stream::schedule::tests::y_junction();
+        let pts = junction_fan(&net, 0, 1000.0, true, 8000.0, STEP_M);
+        let ahead = corridor_tiles(&pts, CORRIDOR_M, 1000.0);
+        let available = grid(15);
+        let policy = Residency::default();
+        let p = policy.plan_ahead(
+            &available,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            key(1, 0),
+            &ahead,
+            1,
+        );
+        let f: BTreeSet<TileKey> = p.fetch.iter().copied().collect();
+        // North-east and south-east, 5 km beyond the junction.
+        assert!(f.contains(&key(7, -5)) && f.contains(&key(7, 4)));
+        // Behind: only the fetch ring reaches west (x ≥ −2).
+        assert!(f.iter().all(|k| k.x >= -2));
+        assert!(!f.contains(&key(-3, 0)));
+    }
+
+    /// Spec 4.7.4 S-1, the memory budget: the tiles ahead are asked for
+    /// only while they fit; over the budget the spare tiles go first,
+    /// then the farthest ahead – never the fetch ring.
+    #[test]
+    fn the_scheduler_keeps_to_the_memory_budget() {
+        let available = grid(30);
+        let policy = Residency {
+            fetch_radius: 1,
+            keep_radius: 3,
+            budget_bytes: 150,
+        };
+        let ahead: Vec<TileKey> = (2..=20).map(|x| key(x, 0)).collect();
+        let none = BTreeSet::new();
+        let p = policy.plan_ahead(&available, &BTreeMap::new(), &none, key(0, 0), &ahead, 10);
+        // 9 ring tiles (90) and 6 ahead (60) fit 150.
+        assert_eq!(p.fetch.len(), 15);
+        assert_eq!(*p.fetch.last().unwrap(), key(7, 0));
+        // Over the budget: spare tiles (within the keep radius but not
+        // wanted) first, the farthest first, then the far end ahead.
+        let mut resident: BTreeMap<TileKey, u64> = p.fetch.iter().map(|k| (*k, 10)).collect();
+        resident.insert(key(-3, 3), 10);
+        resident.insert(key(-1, 2), 10);
+        let p = policy.plan_ahead(&available, &resident, &none, key(0, 0), &ahead, 10);
+        assert_eq!(p.drop.len(), 2);
+        assert_eq!(p.drop[0], key(-3, 3), "the farthest spare one first");
+        assert!(p.fetch.is_empty());
+        // A budget below the ring: the ring stays, everything else goes.
+        let tiny = Residency {
+            budget_bytes: 1,
+            ..policy
+        };
+        let p = tiny.plan_ahead(&available, &resident, &none, key(0, 0), &ahead, 10);
+        assert!(p.drop.iter().all(|k| k.ring(key(0, 0)) > 1));
+        assert_eq!(p.drop.len(), resident.len() - 9);
     }
 
     #[test]

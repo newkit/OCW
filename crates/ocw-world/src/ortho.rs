@@ -446,6 +446,95 @@ pub fn read_ortho(bytes: &[u8]) -> Result<OrthoCorridor, String> {
     })
 }
 
+/// Counts what is read through it (for [`index_ortho`]).
+struct Counted<'a, R> {
+    r: &'a mut R,
+    at: u64,
+}
+
+impl<R: std::io::Read> Counted<'_, R> {
+    fn take(&mut self, n: usize) -> Result<Vec<u8>, String> {
+        let mut b = vec![0u8; n];
+        self.r
+            .read_exact(&mut b)
+            .map_err(|e| format!("orthophoto corridor: {e}"))?;
+        self.at += n as u64;
+        Ok(b)
+    }
+
+    fn skip(&mut self, n: u64) -> Result<(), String> {
+        let mut part = <&mut R as std::io::Read>::take(&mut *self.r, n);
+        let got = std::io::copy(&mut part, &mut std::io::sink())
+            .map_err(|e| format!("orthophoto corridor: {e}"))?;
+        if got != n {
+            return Err("orthophoto corridor truncated".into());
+        }
+        self.at += n;
+        Ok(())
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+}
+
+/// Where each tile's record lies in an `ORTC` payload read through `r`
+/// (spec 4.7.4 S-1: the desktop reads a resident tile's corridor from the
+/// package file with the tile, never the whole section): the corridor's
+/// header (without tiles) and per tile the byte range of its record,
+/// relative to the payload's start. Every byte is read once (the caller
+/// hashes the section through `r`); the images are stepped over, not kept.
+pub type OrthoSpans = Vec<(TileKey, std::ops::Range<u64>)>;
+
+/// See [`OrthoSpans`].
+pub fn index_ortho(r: &mut impl std::io::Read) -> Result<(OrthoCorridor, OrthoSpans), String> {
+    let mut c = Counted { r, at: 0 };
+    // Version, pixel, half width, chunks, weight cells, encoding, sources.
+    let mut head_bytes = c.take(4 + 4 + 4 + 2 + 2 + 1 + 1)?;
+    let n = head_bytes[17] as usize;
+    head_bytes.extend(c.take(n)?);
+    let count = c.u32()?;
+    head_bytes.extend(0u32.to_le_bytes());
+    let head = read_ortho(&head_bytes)?;
+    let mut tiles = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let start = c.at;
+        let x = c.u32()? as i32;
+        let z = c.u32()? as i32;
+        let wl = c.u32()?;
+        c.skip(u64::from(wl))?;
+        let cn = c.take(2)?;
+        for _ in 0..u16::from_le_bytes([cn[0], cn[1]]) {
+            c.take(2)?;
+            let len = c.u32()?;
+            c.skip(u64::from(len))?;
+        }
+        tiles.push((TileKey { x, z }, start..c.at));
+    }
+    Ok((head, tiles))
+}
+
+/// One tile's record of an `ORTC` payload (a range of [`index_ortho`]),
+/// read with the corridor's header `head`.
+pub fn read_ortho_tile(bytes: &[u8], head: &OrthoCorridor) -> Result<(TileKey, OrthoTile), String> {
+    let h = OrthoCorridor {
+        tiles: BTreeMap::new(),
+        ..head.clone()
+    };
+    let mut b = Vec::with_capacity(bytes.len() + 32);
+    write_ortho(&h, &mut b);
+    // The header's last u32 is the tile count: one.
+    let l = b.len();
+    b[l - 4..].copy_from_slice(&1u32.to_le_bytes());
+    b.extend_from_slice(bytes);
+    read_ortho(&b)?
+        .tiles
+        .into_iter()
+        .next()
+        .ok_or_else(|| "orthophoto tile record is empty".into())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -477,6 +566,29 @@ pub(crate) mod tests {
             sources: vec![0, 1],
             tiles,
         }
+    }
+
+    /// Spec 4.7.4 S-1: the desktop finds each tile's record in the section
+    /// and reads it alone; it equals the tile of the whole section.
+    #[test]
+    fn a_tile_record_is_read_alone() {
+        let mut c = sample_corridor();
+        let mut other = c.tiles[&TileKey { x: 0, z: 0 }].clone();
+        other.chunks.insert((1, 2), vec![7; 300]);
+        c.tiles.insert(TileKey { x: -3, z: 5 }, other);
+        let mut b = Vec::new();
+        write_ortho(&c, &mut b);
+        let (head, spans) = index_ortho(&mut b.as_slice()).unwrap();
+        assert!(head.tiles.is_empty());
+        assert_eq!(head.sources, c.sources);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans.last().unwrap().1.end, b.len() as u64);
+        for (key, r) in &spans {
+            let (k, t) = read_ortho_tile(&b[r.start as usize..r.end as usize], &head).unwrap();
+            assert_eq!(k, *key);
+            assert_eq!(t, c.tiles[key]);
+        }
+        assert!(index_ortho(&mut &b[..b.len() - 1]).is_err(), "truncated");
     }
 
     #[test]

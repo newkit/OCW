@@ -27,7 +27,6 @@ as `report.json`) with its chart. Warns only (11.4.2 Q3), exit 0 unless
 Run it on marge (GPU); the Mac for WebKit.
 """
 import argparse
-import base64
 import datetime
 import importlib.util
 import json
@@ -132,9 +131,9 @@ class ChromiumPage:
             self.cdp.pump(0.25)
 
     def shot(self, path):
-        d = self.cdp.call("Page.captureScreenshot", {"format": "jpeg", "quality": 88})
-        with open(path, "wb") as f:
-            f.write(base64.b64decode(d["data"]))
+        # Guarded against the garbled 3D view (scripts/shot_check.py,
+        # spec 11.4.4): the graph shots of 2026-12-03 on leela were mosaics.
+        self.cdp.screenshot(path, {"format": "jpeg", "quality": 88})
 
     def close(self):
         try:

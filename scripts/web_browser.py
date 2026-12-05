@@ -274,6 +274,40 @@ def mute_browser(browser):
     return browser
 
 
+# One Vulkan GPU for the whole browser (spec 11.4.4 *Garbled screenshots*):
+# on a machine with two GPUs (leela: Radeon 780M + RX 7700S) Dawn took the
+# fast GPU for WebGPU (the app asks for high performance) while Chromium's
+# compositor (ANGLE on Vulkan) runs on the default one; the canvas crossed
+# between them as a dma-buf whose AMD tiling neither GPU shares, and every
+# reader outside Dawn – the screenshots, the canvas video – got a mosaic.
+# Mesa's device-select layer then shows only the default GPU to every
+# Vulkan user of the browser. No effect with one GPU or without Mesa.
+ONE_GPU_ENV = {"MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE": "1"}
+
+
+def browser_env(base=None, system=None):
+    """The environment the tests start the browser with: `base` (default
+    os.environ) plus ONE_GPU_ENV on Linux, unless OCW_BROWSER_ALL_GPUS=1
+    or the caller chose a device itself (MESA_VK_DEVICE_SELECT,
+    DRI_PRIME)."""
+    env = dict(os.environ if base is None else base)
+    system = (system or platform.system()).lower()
+    if system != "linux" or env.get("OCW_BROWSER_ALL_GPUS") == "1":
+        return env
+    if any(k in env for k in ("MESA_VK_DEVICE_SELECT", "DRI_PRIME")):
+        return env
+    for k, v in ONE_GPU_ENV.items():
+        env.setdefault(k, v)
+    return env
+
+
+def gpu_env_note(env=None):
+    """The GPU selection variables of browser_env(), for a test's summary."""
+    env = browser_env() if env is None else env
+    return {k: env[k] for k in ("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE", "MESA_VK_DEVICE_SELECT",
+                                "DRI_PRIME", "OCW_BROWSER_ALL_GPUS") if k in env}
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     cmd = argv[0] if argv else "path"

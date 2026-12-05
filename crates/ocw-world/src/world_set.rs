@@ -158,6 +158,11 @@ pub struct Member {
     tiles_min: [f64; 2],
     tiles_max: [f64; 2],
     resident: Option<Arc<WorldPackage>>,
+    /// The coarse far level of a streamed package (spec 4.7.4 S-1): every
+    /// tile's heights at the far terrain's grid with the land use and look
+    /// the far meshes read ([`crate::package::StreamedPackage::far_package`]);
+    /// `None`: the far terrain is drawn from the resident tiles.
+    far: Option<Arc<WorldPackage>>,
 }
 
 impl Member {
@@ -168,6 +173,20 @@ impl Member {
 
     pub fn is_resident(&self) -> bool {
         self.resident.is_some()
+    }
+
+    /// The coarse far level of a streamed package (spec 4.7.4 S-1).
+    pub fn far(&self) -> Option<&Arc<WorldPackage>> {
+        self.far.as_ref()
+    }
+
+    /// Terrain height at `q` (this package's metres): from the resident
+    /// tile, else from the coarse far level.
+    pub fn height(&self, q: [f64; 2]) -> Option<f64> {
+        self.resident
+            .as_ref()
+            .and_then(|p| p.height(q[0], q[1]))
+            .or_else(|| self.far.as_ref()?.height(q[0], q[1]))
     }
 
     /// The package has a tile at `p` (home metres).
@@ -275,7 +294,22 @@ fn member(id: &str, pkg: &Arc<WorldPackage>, home_origin: (f64, f64), links: usi
         tiles_min: lo,
         tiles_max: hi,
         resident: Some(pkg.clone()),
+        far: None,
     }
+}
+
+/// Box of `keys` (tiles of `size` m) in home metres through `frame`.
+fn keys_box(keys: &BTreeSet<TileKey>, size: f64, frame: &Frame) -> ([f64; 2], [f64; 2]) {
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for k in keys {
+        let o = k.origin(size);
+        for corner in [o, [o[0] + size, o[1] + size]] {
+            let c = frame.apply(corner);
+            lo = [lo[0].min(c[0]), lo[1].min(c[1])];
+            hi = [hi[0].max(c[0]), hi[1].max(c[1])];
+        }
+    }
+    (lo, hi)
 }
 
 impl WorldSet {
@@ -316,6 +350,64 @@ impl WorldSet {
         ];
         m.resident = Some(pkg);
         self.tiles_version += 1;
+    }
+
+    /// A streamed member (spec 4.7.4 S-1): every tile its package has
+    /// (from the manifest's chunks), so the box, the ground's owner and
+    /// god mode's area are the whole package's before its tiles arrive.
+    pub fn set_tile_keys(&mut self, i: usize, keys: impl IntoIterator<Item = TileKey>) {
+        let Some(m) = self.members.get_mut(i) else {
+            return;
+        };
+        m.tile_keys.extend(keys);
+        if !m.tile_keys.is_empty() {
+            let (lo, hi) = keys_box(&m.tile_keys, m.tile_size_m, &m.frame);
+            m.tiles_min = lo;
+            m.tiles_max = hi;
+        }
+        self.generation += 1;
+    }
+
+    /// The coarse far level of member `i` (spec 4.7.4 S-1; `None`: drawn
+    /// from the resident tiles again). A change of the world set: the far
+    /// terrain is built again.
+    pub fn set_far(&mut self, i: usize, far: Option<Arc<WorldPackage>>) {
+        if let Some(m) = self.members.get_mut(i) {
+            m.far = far;
+            self.generation += 1;
+        }
+    }
+
+    /// Whether every member that has tiles has a coarse far level: the far
+    /// terrain need not be built again when tiles stream in or out.
+    pub fn far_complete(&self) -> bool {
+        self.members.iter().all(|m| m.far.is_some())
+    }
+
+    /// The streamed tiles of member `i` (spec 4.7.4 S-1, neighbours too):
+    /// `Some` – the package with the tiles loaded now, as
+    /// [`WorldSet::update_tiles`] (a neighbour that had none becomes
+    /// resident: a change of residency); `None` – its tiles dropped (the
+    /// rider moved away from it). The home package always stays.
+    pub fn set_streamed(&mut self, i: usize, pkg: Option<Arc<WorldPackage>>) {
+        let Some(m) = self.members.get(i) else {
+            return;
+        };
+        let was = m.is_resident();
+        match pkg {
+            Some(p) => {
+                self.update_tiles(i, p);
+                if !was {
+                    self.generation += 1;
+                }
+            }
+            None if i > 0 && was => {
+                self.members[i].resident = None;
+                self.generation += 1;
+                self.tiles_version += 1;
+            }
+            None => {}
+        }
     }
 
     /// Counts [`update_tiles`](Self::update_tiles) calls.

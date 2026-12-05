@@ -281,10 +281,8 @@ class Run:
         params = {"format": "jpeg", "quality": 90}
         if clip:
             params["clip"] = dict(clip, scale=1)
-        data = self.cdp.call("Page.captureScreenshot", params)["data"]
-        with open(path, "wb") as f:
-            f.write(base64.b64decode(data))
-        return path
+        # Guarded against the garbled 3D view (scripts/shot_check.py).
+        return self.cdp.screenshot(path, params)
 
 
 def main():

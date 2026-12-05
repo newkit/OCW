@@ -52,6 +52,7 @@ mod weather;
 mod winconsole;
 mod workout;
 mod workshop;
+mod world_stream;
 mod worlds;
 
 // Shared with the browser app (spec §14 Phase 10): `crate::client`,
@@ -234,6 +235,12 @@ pub struct Args {
     /// neighbouring packages its roads continue into (spec §2.2.2).
     #[arg(long, requires = "world")]
     pub no_neighbours: bool,
+    /// Decode the whole world package into memory, as before the
+    /// streamed world (spec 4.7.4 S-1; for comparisons). By default only
+    /// the tiles around the rider and ahead are loaded from the package
+    /// file, and those left behind are dropped.
+    #[arg(long, requires = "world")]
+    pub whole_world: bool,
     /// Free ride start: the road nearest local X,Z metres (x east, z
     /// south of the package origin). Default: a random road (or a fixed one
     /// for --screenshot / --capture runs; see --random-start).
@@ -770,6 +777,8 @@ fn main() -> AppExit {
             weather::WeatherPlugin,
             workshop::WorkshopPlugin,
         ))
+        // The streamed world (spec 4.7.4 S-1).
+        .add_plugins(world_stream::WorldStreamPlugin)
         // The workshop's photo wall (spec 14 Phase 4, 4P W-P4).
         .add_plugins(photo_wall::PhotoWallPlugin)
         .add_plugins(ocw_ui::start_cover::StartCoverPlugin)
