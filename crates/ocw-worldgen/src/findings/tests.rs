@@ -70,7 +70,7 @@ fn found(key: &str, at: [f64; 2], value: f64, place: Place) -> Found {
 fn every_check_has_its_class() {
     let c = classify("junction.height_mismatch").unwrap();
     assert_eq!((c.invariant, c.severity), ("I5", Severity::Safety));
-    assert_eq!(c.gate, Gate::Pending("W3"));
+    assert_eq!(c.gate, Gate::Fail);
     let c = classify("junction.no_surface.a_fork_arms_closer_than_4_degrees").unwrap();
     assert_eq!((c.invariant, c.severity), ("I4", Severity::Safety));
     // A straight way split needs no surface.
@@ -292,8 +292,40 @@ fn the_ledger_names_the_stage_that_wrote_a_profile_last() {
     assert_eq!(c.counts["vertex_height_mismatch"], 1);
     let (_, text) = c.failure.unwrap();
     assert!(text.contains("patch: road heights"), "{text}");
-    // Pending in the normal mode: counted, not failing.
-    assert!(check_graph("x", &g, &l, Mode::Fail).failure.is_none());
+    // Failing in the normal mode too since W3 (the joint height solve);
+    // only measured with `report`.
+    assert!(check_graph("x", &g, &l, Mode::Fail).failure.is_some());
+    assert!(check_graph("x", &g, &l, Mode::Report).failure.is_none());
+}
+
+#[test]
+fn nothing_writes_a_road_height_after_the_solve() {
+    let mut g = t_junction(RoadClass::Secondary, 0.04, 0.08);
+    let mut l = ProfileLedger::new();
+    l.record("profiles", &g);
+    let plan = crate::surface_plan::of_graph(&g);
+    crate::surface_solve::surface_solve(
+        &mut g,
+        &crate::surface_solve::Inputs {
+            plan: Some(&plan),
+            ..Default::default()
+        },
+        &Default::default(),
+    );
+    l.record(crate::surface_solve::STAGE, &g);
+    // The solve wrote every road last (Q2 (b)).
+    assert!(written_after_b3(&l, g.edges.len()).is_empty());
+    assert!(check_b3_last("solve", &g, &l, Mode::Fail).failure.is_none());
+    // A later stage that moves a road fails the build.
+    g.edges[1].profile[3] += 0.2;
+    l.record("smooth through kinks", &g);
+    assert_eq!(
+        written_after_b3(&l, g.edges.len()),
+        vec![(1, "smooth through kinks")]
+    );
+    let c = check_b3_last("smooth through kinks", &g, &l, Mode::Fail);
+    assert!(c.failure.unwrap().1.contains("smooth through kinks"));
+    assert!(check_b3_last("x", &g, &l, Mode::Report).failure.is_none());
 }
 
 #[test]

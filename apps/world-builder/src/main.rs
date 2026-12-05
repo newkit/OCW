@@ -52,6 +52,27 @@ struct Cli {
     /// safety class fails; `report` – measure only.
     #[arg(long, global = true, default_value = "fail")]
     invariants: ocw_worldgen::findings::Mode,
+    /// How the road heights are made (spec 4.8.10 B3, W3): `solve` – the
+    /// joint height solve of every road and junction surface, nothing
+    /// writes a road height after it; `legacy` – the chain it replaced
+    /// (ties, easing, curves, through kinks, reconciliation, the patch's
+    /// points last), kept only to measure test builds before / after.
+    #[arg(long, global = true, default_value = "solve")]
+    heights: Heights,
+}
+
+/// How the road heights are made (`--heights`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+enum Heights {
+    #[default]
+    Solve,
+    Legacy,
+}
+
+static HEIGHTS: std::sync::OnceLock<Heights> = std::sync::OnceLock::new();
+
+fn heights() -> Heights {
+    HEIGHTS.get().copied().unwrap_or_default()
 }
 
 #[derive(Subcommand)]
@@ -452,7 +473,9 @@ enum Cmd {
     /// and strips reconciled with the junction surfaces, the terrain
     /// settled under them, and the sections JNCT (the junction rules and
     /// outlines) and RDGE (the edge of every strip); every other section
-    /// as it was (the manifest is renewed); `package` does the same.
+    /// as it was (the manifest is renewed). Since the joint height solve
+    /// (spec 4.8.10 W3, Q2 (b): the roads are made once) it only measures
+    /// what it would change; `--legacy` rewrites an old package as before.
     Junctions {
         /// The package (rewritten in place unless --out is given).
         #[arg(long)]
@@ -467,6 +490,12 @@ enum Cmd {
         /// Sign the renewed manifest with this signing key.
         #[arg(long, value_name = "KEY")]
         sign_key: Option<PathBuf>,
+        /// Rewrite the package (an old package built before the height
+        /// solve; the post-step of 4.8.8 J2). Without it nothing is
+        /// written: a package's road heights come from its build's height
+        /// solve and no later step moves them (spec 4.8.10 Q2 (b)).
+        #[arg(long)]
+        legacy: bool,
     },
     /// Tunnels in the terrain (spec 4.3 *Tunnels and bridges in the
     /// terrain*, 4.8.1 `tunnel.*`): measures every tunnel of the package
@@ -1503,6 +1532,74 @@ fn prepared_graph(
     };
     check("profiles", &graph);
     let mut spans = Vec::new();
+    if let Some(water) = clean
+        && heights() == Heights::Solve
+    {
+        let ground = |p: [f64; 2]| {
+            let (lat, lon) = proj.unproject(p);
+            dem.elevation(lat, lon)
+        };
+        // The joint height solve (spec 4.8.10 B3, W3): the bridge decks
+        // found on the roads' own profiles, the snapped ends, the patch's
+        // height points and the junction surfaces' plan are its inputs;
+        // every road and junction height comes out of it at once, and
+        // nothing writes one afterwards (Q2 (b)).
+        spans = stage("bridge detection", || {
+            ocw_worldgen::bridges::detect_spans(&graph, water, &ground)
+        });
+        let points = match patching {
+            Some(p) => {
+                let t = stage("patch: height points (reference)", || {
+                    p.on_profiles(&mut graph, proj)
+                });
+                check("patch: height points (reference)", &graph);
+                t
+            }
+            None => Vec::new(),
+        };
+        let plan = stage("junction surfaces (plan)", || {
+            ocw_worldgen::surface_plan::of_graph(&graph)
+        });
+        use ocw_worldgen::surface_solve as ss;
+        let ties: Vec<ss::Tie> = snaps
+            .iter()
+            .map(|s| ss::Tie {
+                vertex: s.vertex.0,
+                onto: s.onto,
+                along: s.along,
+            })
+            .collect();
+        let decks: Vec<ss::Deck> = spans
+            .iter()
+            .map(|s| ss::Deck {
+                edge: s.edge,
+                from_m: s.from_m,
+                to_m: s.to_m,
+            })
+            .collect();
+        let targets: Vec<ss::Target> = points
+            .iter()
+            .map(|&(edge, arc, height)| ss::Target { edge, arc, height })
+            .collect();
+        let st = stage(ss::STAGE, || {
+            ss::surface_solve(
+                &mut graph,
+                &ss::Inputs {
+                    plan: Some(&plan),
+                    decks: &decks,
+                    ties: &ties,
+                    targets: &targets,
+                },
+                &ss::Options::default(),
+            )
+        });
+        check(ss::STAGE, &graph);
+        if log {
+            print_solve(&st, &graph, proj);
+            quality_cmd::heights_solved();
+        }
+        return (graph, stats, spans);
+    }
     if let Some(water) = clean {
         let (tied, mouths, curves) = stage("tie ends, junction mouths, vertical curves", || {
             let tied = clean::tie_snapped_heights(&mut graph, &snaps);
@@ -1621,12 +1718,18 @@ fn profiled_graph(
         let (g, _, cspans) = stage("context graph", || {
             prepared_graph(osm, dem, &c, &proj, clean, false, patching)
         });
-        let taken = stage("transfer profiles", || {
-            ocw_worldgen::profile::transfer_profiles(&mut graph, &g, 0.5)
+        let kept = stage("transfer profiles", || {
+            ocw_worldgen::profile::transfer_profiles_kept(&mut graph, &g, 0.5)
         });
-        quality_cmd::graph_stage("transfer profiles", &graph);
+        let taken = kept.iter().filter(|&&k| k).count();
+        // One height per vertex where a copied road meets one the copy did
+        // not reach (I5).
+        let joined = ocw_worldgen::surface_solve::join_vertices(&mut graph, &kept);
+        // A copy of the context's solved heights (B3's output), not a
+        // writer of its own (spec 4.8.10 Q2 (b)).
+        quality_cmd::graph_stage(ocw_worldgen::surface_solve::STAGE_CONTEXT, &graph);
         println!(
-            "context: {} road edges up to {CONTEXT_DEG}° around the box; {taken} of {} profiles taken from them",
+            "context: {} road edges up to {CONTEXT_DEG}° around the box; {taken} of {} profiles taken from them, {joined} road ends joined to their vertex",
             g.edges.len(),
             graph.edges.len()
         );
@@ -1825,6 +1928,73 @@ struct PackageArgs {
 fn package_time_zone(given: Option<String>, origin: (f64, f64)) -> Result<String, String> {
     let zone = given.unwrap_or_else(|| ocw_sky::zone::zone_for(origin.0, origin.1));
     ocw_sky::Zone::get(&zone).map(|z| z.id().to_owned())
+}
+
+/// The build log of the joint height solve (spec 4.8.10 B3, W3): the
+/// summary, each block, and the stretches whose source is steeper than
+/// their class allows (listed with their place, never silently).
+fn print_solve(
+    st: &ocw_worldgen::surface_solve::Stats,
+    g: &ocw_world::graph::RoadGraph,
+    proj: &ocw_world::geo::Projection,
+) {
+    println!("{}", st.summary());
+    for b in &st.blocks {
+        println!(
+            "  block {:?}: {} own + {} context roads, {} unknowns, {} rows, L {} non-zeros, {} iterations ({} factorisations){}, residual {:.1e} m, {:.2} s",
+            b.block,
+            b.own_edges,
+            b.context_edges,
+            b.unknowns,
+            b.rows,
+            b.nnz_l,
+            b.iterations,
+            b.factorisations,
+            if b.solved { "" } else { " – iteration limit" },
+            b.prim_res,
+            b.seconds
+        );
+    }
+    for r in &st.relaxed {
+        let (lat, lon) = proj.unproject(r.at);
+        println!("  relaxed {} by {:.3} at {lat:.5},{lon:.5}", r.kind, r.over);
+    }
+    for w in &st.worst_moves {
+        let e = &g.edges[w.edge];
+        let (lat, lon) =
+            proj.unproject(ocw_worldgen::surface_solve::point_along(&e.points, w.at_m));
+        println!(
+            "  moved {:+.2} m from its own profile: w{} {:?}{}{} edge {} at {:.0} of {:.0} m, {lat:.5},{lon:.5}",
+            w.moved_m,
+            e.osm_way,
+            e.class,
+            if w.capped { " (capped)" } else { "" },
+            if e.bridge {
+                " bridge"
+            } else if e.tunnel {
+                " tunnel"
+            } else {
+                ""
+            },
+            w.edge,
+            w.at_m,
+            e.length_m()
+        );
+    }
+    let mut steep = st.source_steep.clone();
+    steep.sort_by(|a, b| b.grade.abs().total_cmp(&a.grade.abs()));
+    for s in steep.iter().take(10) {
+        let e = &g.edges[s.edge];
+        let (lat, lon) =
+            proj.unproject(ocw_worldgen::surface_solve::point_along(&e.points, s.at_m));
+        println!(
+            "  source steeper than its class: w{} {:?} {:.1} % (limit {:.0} %) at {lat:.5},{lon:.5}",
+            e.osm_way,
+            e.class,
+            s.grade * 100.0,
+            s.limit * 100.0
+        );
+    }
 }
 
 /// The build log line of the junction passes (spec §4.8.8 J2).
@@ -3182,6 +3352,7 @@ fn junctions(
     out: Option<PathBuf>,
     pbf: &[PathBuf],
     key: Option<&ocw_world::manifest::SigningKeyPair>,
+    legacy: bool,
 ) {
     use ocw_worldgen::junctions as j;
     let t = Instant::now();
@@ -3250,6 +3421,13 @@ fn junctions(
         .filter(|(a, b)| a.profile != b.profile)
         .count();
     println!("junctions: {changed} road profiles changed, {moved} strip points moved");
+    if !legacy {
+        // The roads are made once (spec 4.8.10 Q2 (b)): measured only.
+        println!(
+            "junctions: nothing written – road heights come from the build's height solve (spec 4.8.10 B3); --legacy rewrites an old package"
+        );
+        return;
+    }
     pkg.graph = Some(g.into());
     let ts = Instant::now();
     let ss = stage("settle terrain under roads", || settle_junctions(&mut pkg));
@@ -4303,6 +4481,7 @@ fn main() {
     recipe_cmd::log_invocation();
     let cli = Cli::parse();
     quality_cmd::set_mode(cli.invariants);
+    let _ = HEIGHTS.set(cli.heights);
     match cli.command {
         Cmd::Areas { pbf, at, radius } => areas_at(&pbf, at, radius),
         Cmd::AreasIndex {
@@ -4532,6 +4711,7 @@ fn main() {
             out,
             pbf,
             sign_key,
+            legacy,
         } => {
             let key = sign_key.map(|k| {
                 ocw_worldstore::keys::read_signing_key(&k).unwrap_or_else(|e| {
@@ -4539,7 +4719,7 @@ fn main() {
                     std::process::exit(1);
                 })
             });
-            junctions(&world, out, &pbf, key.as_ref());
+            junctions(&world, out, &pbf, key.as_ref(), legacy);
             print_stage_profile(None);
         }
         Cmd::Tunnels {
