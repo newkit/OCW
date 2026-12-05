@@ -1,0 +1,13 @@
+# The area index both apps ship (spec 4.7.4 *The area index*, milestone
+# R-1), compiled in by ocw_client::region_selection::BUNDLED_INDEX so the
+# region picker (its dropdowns, R-2, and its globe, R-3) works offline at
+# the first start. Rebuild with the world packages:
+# scripts/build-area-index.sh OUT_DIR, then copy OUT_DIR/areas.json.deflate
+# here. Every file here needs an entry (spec 13; a test checks it).
+
+[[file]]
+path = "areas.json.deflate"
+source = "world-builder areas-index over the world packages of version 2026.12.05 and OSM's boundary=administrative relations (scripts/build-area-index.sh on marge, 2026-12-05)"
+licence = "ODbL 1.0"
+attribution = "Boundaries © OpenStreetMap contributors"
+changes = "derived: outlines simplified to 100 m, measured against the built tiles; unsigned until 4.7.1 Q5 gives a signing root"

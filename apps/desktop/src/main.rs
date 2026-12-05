@@ -775,6 +775,9 @@ fn main() -> AppExit {
         // The workshop's photo wall (spec 14 Phase 4, 4P W-P4).
         .add_plugins(photo_wall::PhotoWallPlugin)
         .add_plugins(ocw_ui::start_cover::StartCoverPlugin)
+        // The region picker's globe (spec 4.7.4 R-3), shared with the
+        // browser app.
+        .add_plugins(ocw_ui::globe::GlobePlugin)
         .add_plugins((
             // The camera's shake setting and guided paths (spec §14 Phase 12C,
             // Phase 13 G5) and the rider list (13E).

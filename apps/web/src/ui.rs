@@ -364,6 +364,8 @@ impl Plugin for WebUiPlugin {
         // photos go to the photos folder or downloads (Q3, v4.73); the
         // other riders' photographers, drones and flashes are drawn and
         // heard (Q2, v4.38).
+        // The region picker's globe (spec 4.7.4 R-3), as on the desktop.
+        app.add_plugins(ocw_ui::globe::GlobePlugin);
         app.add_plugins(crate::photo_wall::WebPhotoWallPlugin);
         app.add_plugins(ocw_ui::photographer::PhotographerPlugin { scale: 1.0 })
             .insert_resource(ocw_ui::photographer::PhotographerHooks {
