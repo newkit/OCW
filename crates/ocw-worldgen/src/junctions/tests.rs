@@ -64,25 +64,6 @@ fn package(g: &RoadGraph) -> WorldPackage {
     }
 }
 
-/// [`package`] with its junctions stored as a package made before the
-/// road surface plan (spec 4.8.10 W2) has them: the plan's surfaces left
-/// out – the junctions without a surface of today's published worlds.
-fn package_before_w2(g: &RoadGraph) -> WorldPackage {
-    use ocw_world::junction::section::StoredRule;
-    let mut pkg = package(g);
-    let js = JunctionSet::new(g);
-    let mut index = JunctionIndex::of_set(g, &js, 0);
-    index
-        .rules
-        .retain(|(_, r)| !matches!(r, StoredRule::Patch(p) if p.by_plan));
-    pkg.junctions = Some(Arc::new(JunctionData {
-        index: Some(Arc::new(index)),
-        strip_edges: None,
-        mini_roundabouts: None,
-    }));
-    pkg
-}
-
 /// After the reconciliation the profiles near a junction are its drawn
 /// surface (to the fixed point's residual), the drawn surface itself
 /// stays where it was (the main road's), the side road takes the main
@@ -1612,10 +1593,10 @@ fn the_black_forest_path_view_keeps_its_round_nose() {
 #[test]
 fn junctions_without_a_surface_are_measured_as_drawn() {
     let f = fork(3.0);
-    let (_, without) = seams_all(&package_before_w2(&f), &f);
+    let (_, without) = seams_all(&package(&f), &f);
     assert_eq!(without.len(), 1);
     let (level, why) = &without[0];
-    assert!(why.contains("stored without"), "{why}");
+    assert!(why.contains("lie on each other"), "{why}");
     assert_eq!(level.degree, 3);
     assert!(level.zfight_m2 > ZFIGHT_M2, "{level:?}");
     assert!(level.seam_m < 0.1, "{level:?}");
@@ -1624,15 +1605,15 @@ fn junctions_without_a_surface_are_measured_as_drawn() {
     for h in &mut g.edges[2].profile {
         *h += 0.4;
     }
-    let (_, without) = seams_all(&package_before_w2(&g), &g);
+    let (_, without) = seams_all(&package(&g), &g);
     let (high, _) = &without[0];
     assert!(high.seam_m > 0.3, "{high:?}");
     assert!(high.verge_m2 > VERGE_M2, "{high:?}");
     assert!(high.verge_dh > 0.3, "{high:?}");
-    let r = crate::lint::lint(&package_before_w2(&g), None);
+    let r = crate::lint::lint(&package(&g), None);
     assert_eq!(r.count("junction.unsurfaced.step"), 1);
     assert_eq!(r.count("junction.unsurfaced.verge"), 1);
-    assert_eq!(r.count("junction.no_surface.stored_without_a_surface"), 1);
+    assert_eq!(r.count("junction.no_surface.its_arms_lie_on_each_other"), 1);
     assert_eq!(
         r.tallies
             .iter()
