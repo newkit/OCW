@@ -1426,8 +1426,8 @@ description = "World -> Regions (spec 4.7.4 R-2): Germany > Regierungsbezirk Fre
 world = "blackforest"
 args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
 riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 58.0\nheight_cm = 164.0\n"
-at = ["0.5=time pause", "0.5=time 2026-09-12 16:30", "1=character --hair-colour #6D4C41 --age 41", "3=region select osm-r2106112", "3.2=menu regions", "3.6=menu down", "3.9=menu down", "4.2=menu down", "4.6=menu select"]
-shot = 8
+at = ["0.5=time pause", "0.5=time 2026-09-12 16:30", "1=character --hair-colour #6D4C41 --age 40s", "1=region select osm-r2106112", "1.4=menu regions", "1.8=menu down", "2.2=menu down", "2.6=menu down", "3=menu select"]
+shot = 14
 
 [[scene]]
 name = "regions-district"
@@ -1435,8 +1435,8 @@ description = "World -> Regions (spec 4.7.4 R-2): Landkreis Lörrach selected - 
 world = "blackforest"
 args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
 riders = "active = \"Cleo Sprinter\"\n[[rider]]\nname = \"Cleo Sprinter\"\nweight_kg = 74.0\nheight_cm = 183.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-02 09:15", "1=character --hair-colour #F9A825 --age 27", "3=region select osm-r62587", "3.2=menu regions", "3.6=menu down", "3.9=menu down", "4.2=menu down"]
-shot = 7
+at = ["0.5=time pause", "0.5=time 2026-06-02 09:15", "1=character --hair-colour #F9A825 --age 20s", "1=region select osm-r62587", "1.4=menu regions", "1.8=menu down", "2.2=menu down", "2.6=menu down"]
+shot = 14
 
 [[scene]]
 name = "regions-downloading"
@@ -1444,16 +1444,16 @@ description = "World -> Regions (spec 4.7.4 R-2): the ready-made region Black Fo
 world = "blackforest"
 args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
 riders = "active = \"Dora Descender\"\n[[rider]]\nname = \"Dora Descender\"\nweight_kg = 63.0\nheight_cm = 170.0\n"
-at = ["0.5=time pause", "0.5=time 2026-10-03 12:00", "1=character --hair-colour #212121 --age 55", "1=region select ready:black-forest", "1.2=region download", "1.4=menu regions", "1.8=menu down", "2.2=menu down"]
+at = ["0.5=time pause", "0.5=time 2026-10-03 12:00", "1=character --hair-colour #212121 --age 50s", "1=region select ready:black-forest", "1.2=region download", "1.4=menu regions", "1.8=menu down", "2.2=menu down"]
 shot = 14
 
 [[scene]]
 name = "regions-download-page"
-description = "World -> Regions -> Downloads -> Black Forest (spec 4.7.4 R-2): the download's page - share, MB of MB, speed and time left; Pause, Show, Cancel the download (asks first)"
+description = "World -> Regions -> Downloads -> Black Forest (spec 4.7.4 R-2): the download's page once it is kept - its state, Show on the Regions page, Delete (asks first)"
 world = "blackforest"
 args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
 riders = "active = \"Eda Rouleur\"\n[[rider]]\nname = \"Eda Rouleur\"\nweight_kg = 69.0\nheight_cm = 176.0\n"
-at = ["0.5=time pause", "0.5=time 2026-08-20 18:45", "1=character --hair-colour #8D6E63 --age 36", "1=region download ready:black-forest", "1.4=menu region-downloads", "2=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-08-20 18:45", "1=character --hair-colour #8D6E63 --age 30s", "1=region download ready:black-forest", "1.4=menu region-downloads", "2=menu select"]
 shot = 14
 
 # --- Black Forest world package (world = "blackforest") ---------------------

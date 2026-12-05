@@ -95,7 +95,7 @@ def main():
             ui.pump(0.3)
         # Another look than the default rider (CLAUDE.md: vary the riders).
         for line in ("weather.transition instant", "weather clear", "time 2026-05-14 10:30",
-                     "character --hair-colour #3E2723 --age 33"):
+                     "character --hair-colour #3E2723 --age 30s"):
             ui.console(line)
         ui.pump(3.0)
 

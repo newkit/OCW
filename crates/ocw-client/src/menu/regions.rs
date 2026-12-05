@@ -771,7 +771,11 @@ fn disk_line(info: &RegionsInfo, index: &AreaIndex) -> String {
     let new = new_bytes(index, info.selection, &info.ids(true));
     let kept = format!(
         "regions {}; tile cache {} GB (world.cache_gb)",
-        format_size(info.downloads.stored),
+        // (Nothing kept: "none", not the sizes' smallest "0.1 MB".)
+        match info.downloads.stored {
+            0 => "none".to_owned(),
+            b => format_size(b),
+        },
         info.cache_gb
     );
     match info.downloads.free {

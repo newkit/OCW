@@ -426,6 +426,16 @@ fn the_disk_and_quota_lines() {
     );
     // At most four lines: the page-fit test's budget.
     assert!(t.len() <= 4, "{t:?}");
+    // Nothing kept yet: "none".
+    let none = Status {
+        free: Some(412_000_000_000),
+        ..Status::default()
+    };
+    let t0 = super::text(Page::Regions, &info(&sel, &none));
+    assert!(
+        t0.contains(&"412.0 GB free; regions none; tile cache 5 GB (world.cache_gb).".to_string()),
+        "{t0:?}"
+    );
     // Not enough: the line says it and Download is dimmed.
     let s = Status {
         free: Some(300_000_000),
