@@ -5,8 +5,8 @@
                                 [--chromium chromium] [--size 1280x720]
 
 One headless Chromium (WebGPU) rides the Hills test route with a varied
-rider (`character …`), opens World → Download worlds (the Regions page) by keys (Esc menu → World →
-Regions), chooses Germany › Regierungsbezirk Freiburg by the dropdown rows'
+rider (`character …`), opens the Regions page by keys (Esc menu → World →
+Download worlds), chooses Germany › Regierungsbezirk Freiburg by the dropdown rows'
 arrows (`menu right` on the Country and Regierungsbezirk rows), opens the
 district dropdown as a list, picks Landkreis Lörrach there and shows the
 page with the district selected; then a click on the globe as the globe
@@ -18,6 +18,7 @@ why; `region download` is refused.
   OUT/web-regions-<time>-regions.jpg    Regions, nothing chosen
   OUT/web-regions-<time>-dropdown.jpg   the district dropdown open
   OUT/web-regions-<time>-district.jpg   Landkreis Lörrach selected
+  OUT/web-regions-<time>-pick.jpg       the globe's bar: Not built yet
   OUT/web-regions-<time>-ready.jpg      the ready-made regions
   OUT/web-regions-<time>-phone.jpg      … at phone size (390 x 844)
   OUT/web-regions-<time>.json / .log    the menu rows, checks
@@ -154,8 +155,9 @@ def main():
         # The globe's click in the Atlantic (R-3 sends it as `region pick`).
         ui.console("region pick 40 -30")
         ui.pump(0.8)
-        noted = ui.wait_menu(lambda m: any("Not built yet" in t for t in m.get("text", [])),
-                             timeout=3.0)
+        # (The notice is on the globe's bar, not in the page's text.)
+        picked = [str(x) for x in (ui.console_state().get("log") or [])]
+        ui.shot("pick")
         ui.console("region download")
         ui.pump(0.5)
         log_lines = [str(x) for x in (ui.console_state().get("log") or [])]
@@ -193,8 +195,7 @@ def main():
         ui.check("the browser keeps no regions yet: it says why",
                  any("Keep for offline" in t for t in text), text)
         ui.check("a click outside the built areas: Not built yet",
-                 bool(noted) and any("Not built yet" in t for t in noted.get("text", [])),
-                 (noted or {}).get("text", []))
+                 any("Not built yet" in l for l in picked[-3:]), picked[-3:])
         ui.check("region download is refused in the browser",
                  any("Keep for offline" in l for l in log_lines + lines), log_lines[-8:])
         ui.check("the four ready-made regions",

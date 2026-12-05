@@ -941,7 +941,10 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         },
         scope: false,
         // World → Regions: docked right, the globe beside it (spec 4.7.4).
-        dock_right: matches!(page, Page::Sub(p) if crate::regions::with_globe(p)),
+        // Docked right beside the globe; without it (a phone in
+        // portrait) the panel stays where every page is.
+        dock_right: matches!(page, Page::Sub(p) if crate::regions::with_globe(p))
+            && crate::regions::globe_shown(world),
     };
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {
@@ -1225,9 +1228,10 @@ mod tests {
         }
     }
 
-    /// World → Download worlds: the boundaries' attribution is on the
-    /// globe's bar beside the page; without the globe (a phone in
-    /// portrait) the page's status line says it (spec 4.7.4 R-2).
+    /// World → Download worlds: the page docks beside the globe and the
+    /// boundaries' attribution is on the globe's bar; without the globe (a
+    /// phone in portrait) the page is not docked and its status line says
+    /// the attribution (spec 4.7.4 R-2).
     #[test]
     fn the_regions_page_keeps_its_attribution_without_the_globe() {
         use crate::globe::GlobeView;
@@ -1243,9 +1247,12 @@ mod tests {
         });
         let v = view_of(app.world(), &m);
         assert!(!v.status.contains(attribution), "{:?}", v.status);
+        assert!(v.dock_right, "beside the globe");
         app.world_mut().resource_mut::<GlobeView>().shown = false;
         let v = view_of(app.world(), &m);
         assert!(v.status.contains(attribution), "{:?}", v.status);
+        // (The phone's picture had the docked panel off the screen.)
+        assert!(!v.dock_right, "no globe: not docked");
     }
 
     /// The browser's own pages fit a 16:9 window with their text, like
