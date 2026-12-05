@@ -1514,8 +1514,10 @@ mod tests {
             pw.home().traffic.is_none(),
             "no road traffic in the browser"
         );
-        // Fetch radius 1 at tile 0,0 of the 5 × 2 package: 4 tiles.
-        assert_eq!(pw.home().tiles.len(), 4);
+        // The ride starts with the ring around tile 0,0 and the corridor
+        // of the route's first 5 km (spec 4.7.4 Q6 (b)): the whole 5 × 2
+        // package here.
+        assert_eq!(pw.home().tiles.len(), 10);
         assert!(pw.home().graph.is_some());
         assert!(app.world().resource::<RideView>().free_ride);
         {
