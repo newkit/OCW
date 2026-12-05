@@ -176,6 +176,109 @@ pub fn track_ahead(
     out
 }
 
+/// A ride starts when the corridor of this much road ahead is on the
+/// device (spec 4.7.4 Q6 (b): the first 5 km, then stream; m).
+pub const START_AHEAD_M: f64 = 5000.0;
+
+/// The points of `points` (a route, nearest first) up to `reach_m` along
+/// them: the first 5 km whose corridor a ride waits for (4.7.4 Q6).
+pub fn first_m(points: &[[f64; 2]], reach_m: f64) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    let mut along = 0.0;
+    for (i, p) in points.iter().enumerate() {
+        if along > reach_m {
+            break;
+        }
+        out.push(*p);
+        if let Some(q) = points.get(i + 1) {
+            along += (q[0] - p[0]).hypot(q[1] - p[1]);
+        }
+    }
+    out
+}
+
+/// How far along a track from `from_m` every tile under the road is on
+/// the device (`cached` says it of a tile; spec 4.7.4 *When the network
+/// drops mid-ride*: "Offline – the world is cached for 8.4 km ahead"):
+/// the distance to the first point whose tile is not, at most `max_m`
+/// (or to `length_m`, the track's end).
+pub fn cached_ahead_m(
+    sample: impl Fn(f64) -> [f64; 2],
+    from_m: f64,
+    max_m: f64,
+    length_m: Option<f64>,
+    tile_size_m: f64,
+    cached: impl Fn(TileKey) -> bool,
+) -> f64 {
+    let end = length_m.map_or(from_m + max_m, |l| l.min(from_m + max_m));
+    let step = (tile_size_m / 10.0).clamp(10.0, STEP_M);
+    let mut d = from_m;
+    while d <= end {
+        if !cached(TileKey::containing(sample(d), tile_size_m)) {
+            return (d - from_m).max(0.0);
+        }
+        d += step;
+    }
+    (end - from_m).max(0.0)
+}
+
+/// The radius around `centre` (m) within which every tile is on the
+/// device (free ride's "cached for 3.0 km around you"): whole rings of
+/// tiles, at most `max_rings`.
+pub fn cached_radius_m(
+    centre: [f64; 2],
+    tile_size_m: f64,
+    max_rings: i32,
+    cached: impl Fn(TileKey) -> bool,
+) -> f64 {
+    let c = TileKey::containing(centre, tile_size_m);
+    let mut ok_rings = -1;
+    'rings: for r in 0..=max_rings {
+        for dz in -r..=r {
+            for dx in -r..=r {
+                if dx.abs().max(dz.abs()) != r {
+                    continue;
+                }
+                if !cached(TileKey {
+                    x: c.x + dx,
+                    z: c.z + dz,
+                }) {
+                    break 'rings;
+                }
+            }
+        }
+        ok_rings = r;
+    }
+    if ok_rings < 0 {
+        return 0.0;
+    }
+    // From the rider to the nearest edge of the cached square.
+    let o = c.origin(tile_size_m);
+    let inner = [
+        centre[0] - o[0],
+        o[0] + tile_size_m - centre[0],
+        centre[1] - o[1],
+        o[1] + tile_size_m - centre[1],
+    ]
+    .into_iter()
+    .fold(f64::INFINITY, f64::min);
+    inner + f64::from(ok_rings) * tile_size_m
+}
+
+/// The HUD's offline note (spec 4.7.4): the cached distance along the
+/// route, or in free ride the radius cached at full detail.
+pub fn offline_note(ahead_m: Option<f64>, radius_m: Option<f64>) -> String {
+    let km = |m: f64| (m / 100.0).floor() / 10.0;
+    match (ahead_m, radius_m) {
+        (Some(a), _) => format!("Offline – the world is cached for {:.1} km ahead", km(a)),
+        (None, Some(r)) => format!(
+            "Offline – the world is cached for {:.1} km around you",
+            km(r)
+        ),
+        (None, None) => "Offline – riding on what is cached".into(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -225,6 +328,38 @@ pub(crate) mod tests {
             ..RoadGraph::default()
         };
         RoadNetwork::new(g)
+    }
+
+    #[test]
+    fn the_cached_distance_and_radius_and_the_note() {
+        // A road east along z = 500; tiles of columns 0 … 4 are cached.
+        let cached = |k: TileKey| (0..=4).contains(&k.x) && (-3..=3).contains(&k.z);
+        let along = |d: f64| [d, 500.0];
+        let a = cached_ahead_m(along, 1200.0, 50_000.0, None, 1000.0, cached);
+        // Column 5 starts at x 5000: 3.8 km ahead of x 1200.
+        assert!((a - 3800.0).abs() <= 100.0, "{a}");
+        // The track's end comes first.
+        assert_eq!(
+            cached_ahead_m(along, 1200.0, 50_000.0, Some(2000.0), 1000.0, cached),
+            800.0
+        );
+        // Free ride at (2500, 500): rings 0 … 2 cached (columns 0 … 4),
+        // ring 3 is not – 2 km plus 0.5 km to the edge of the centre tile.
+        let r = cached_radius_m([2500.0, 500.0], 1000.0, 6, cached);
+        assert!((r - 2500.0).abs() < 1e-9, "{r}");
+        assert_eq!(cached_radius_m([9500.0, 500.0], 1000.0, 6, cached), 0.0);
+        assert_eq!(
+            offline_note(Some(8_460.0), None),
+            "Offline – the world is cached for 8.4 km ahead"
+        );
+        assert_eq!(
+            offline_note(None, Some(2_500.0)),
+            "Offline – the world is cached for 2.5 km around you"
+        );
+        // The first 5 km of a route.
+        let pts: Vec<[f64; 2]> = (0..=40).map(|i| [i as f64 * 250.0, 0.0]).collect();
+        let f = first_m(&pts, START_AHEAD_M);
+        assert_eq!(f.last().unwrap()[0], 5000.0);
     }
 
     #[test]

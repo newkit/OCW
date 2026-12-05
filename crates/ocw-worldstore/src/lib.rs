@@ -20,22 +20,35 @@
 //! - [`discover`]: the worlds that can be ridden here (the World menu)
 //! - [`stream`]: a package streamed by chunk over HTTP range requests,
 //!   verified chunk by chunk, cached behind a [`stream::ChunkStore`]
-//!   (the browser's OPFS), with the tiles kept resident around the rider
+//!   (the browser's OPFS, the desktop's [`stream::disk::DiskStore`]),
+//!   with the tiles kept resident around the rider
+//! - [`catalogue`]: the signed world catalogue of the files site (4.7.1)
+//! - [`http`]: HTTP(S) with pinned hosts, `If-Range`, back-off and
+//!   mirrors (4.7.1, 4.7.4 S-2); [`download`]: whole packages into the
+//!   cache with progress, pause, cancel and the disk check (4.7.1 W1)
+//! - [`serve`]: a local range server for tests and app runs
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cache;
+pub mod catalogue;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod details;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod discover;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod download;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod fetch;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod load;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod neighbours;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod serve;
 pub mod stream;
 pub mod trust;
 pub mod userkeys;

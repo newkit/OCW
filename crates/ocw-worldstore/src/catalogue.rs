@@ -1,0 +1,565 @@
+//! The world catalogue (spec 4.7.1 *The catalogue*): the files site's
+//! `worlds/catalogue.json`, the list of worlds the apps can download or
+//! stream – each with its version, package and manifest (path, size,
+//! SHA-256), signer, routes, neighbours, older versions and mirrors.
+//!
+//! - **Signed** like a manifest (the signing key's certificate, the signed
+//!   JSON as raw bytes, the signature under [`CATALOGUE_CONTEXT`]) by the
+//!   key that signs the worlds; the beta's is the preview root's (4.7.1 Q5
+//!   (c)). Every package is protected by its own manifest anyway; the
+//!   catalogue's signature keeps a third party from offering old versions
+//!   or hiding new ones, and a client refuses a catalogue older than the
+//!   one it has ([`Catalogue::newer_than`]).
+//! - **Relative paths:** every `path` is relative to the catalogue's URL
+//!   ([`resolve`]), so the port 44433 and a later move change nothing.
+//! - **Safe names:** paths are relative segments (no `..`, no `\`, no
+//!   drive letters, no leading `/`), ids are package ids, file names
+//!   single segments; at most [`MAX_CATALOGUE_BYTES`].
+//!
+//! Pure and wasm-safe: the browser reads the same file (4.7.1 W3).
+
+use std::collections::BTreeMap;
+
+use ocw_world::manifest::{
+    SignedDocument, SigningKeyClaims, SigningKeyPair, TrustStore, VerifyError,
+};
+use serde::{Deserialize, Serialize};
+
+/// The context string of the catalogue's signature.
+pub const CATALOGUE_CONTEXT: &[u8] = b"OCW world catalogue v1\0";
+/// The format this reader writes.
+pub const CATALOGUE_FORMAT: u32 = 1;
+/// The newest catalogue reader this build is (a catalogue whose
+/// `min_reader` is higher is refused with a message to update the app).
+pub const READER_VERSION: u32 = 1;
+/// Largest catalogue accepted (six worlds are about 10 kB).
+pub const MAX_CATALOGUE_BYTES: u64 = 1 << 20;
+/// Its file name in `worlds/`.
+pub const CATALOGUE_FILE: &str = "catalogue.json";
+/// The folder of the packages under `worlds/` (`pkg/<id>/<version>/`).
+pub const PACKAGES_DIR: &str = "pkg";
+
+/// A file the catalogue points at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRef {
+    /// Relative to the catalogue's URL.
+    pub path: String,
+    pub size: u64,
+    /// Hex.
+    pub sha256: String,
+}
+
+/// A route of a world.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouteRef {
+    pub name: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub km: f64,
+    #[serde(default)]
+    pub climb_m: f64,
+    /// The route file (`.route`), if one is published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileRef>,
+}
+
+/// Where a world lies.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct RegionInfo {
+    #[serde(default)]
+    pub country: String,
+    #[serde(default)]
+    pub area: String,
+    /// South, west, north, east (degrees), from the manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<[f64; 4]>,
+}
+
+/// Who signed a world.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SignerInfo {
+    /// The signing key's id (hex).
+    #[serde(default)]
+    pub key_id: String,
+    /// `production`, `preview` or `user`.
+    #[serde(default)]
+    pub root: String,
+}
+
+/// An older version still on the site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Previous {
+    pub version: u64,
+    pub sha256: String,
+    /// The manifest's path.
+    pub path: String,
+}
+
+/// The same files elsewhere (spec 4.7.1 *Mirrors*).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mirror {
+    /// `github`: release assets of `repo` at `tag`; `url`: the same file
+    /// names under `base`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base: String,
+    /// The world's file names (`manifest.json`, `<id>.ocwpkg`) → the
+    /// mirror's flat asset names (GitHub has no folders).
+    #[serde(default)]
+    pub assets: BTreeMap<String, String>,
+}
+
+impl Mirror {
+    /// The mirror's URL of the world's file `name`, if it has it.
+    pub fn url_of(&self, name: &str) -> Option<String> {
+        match self.kind.as_str() {
+            "github" => {
+                let asset = self.assets.get(name)?;
+                Some(format!(
+                    "https://github.com/{}/releases/download/{}/{asset}",
+                    self.repo, self.tag
+                ))
+            }
+            "url" => {
+                let asset = self.assets.get(name).map_or(name, String::as_str);
+                let base = self.base.trim_end_matches('/');
+                Some(format!("{base}/{asset}"))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A world of the catalogue.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CatalogueWorld {
+    /// The package id (`europe/andorra`).
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub region: RegionInfo,
+    pub version: u64,
+    #[serde(default)]
+    pub created_unix_s: i64,
+    #[serde(default)]
+    pub package_format: String,
+    /// The oldest app that reads the package.
+    #[serde(default)]
+    pub min_app: String,
+    pub package: FileRef,
+    pub manifest: FileRef,
+    #[serde(default)]
+    pub signer: SignerInfo,
+    #[serde(default)]
+    pub routes: Vec<RouteRef>,
+    /// Ids of the packages that join it as parts (2.2.2).
+    #[serde(default)]
+    pub neighbours: Vec<String>,
+    /// The world with parts it belongs to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    #[serde(default)]
+    pub previous: Vec<Previous>,
+    #[serde(default)]
+    pub mirrors: Vec<Mirror>,
+    #[serde(default)]
+    pub attribution: String,
+}
+
+impl CatalogueWorld {
+    /// Package and route bytes (what a download fetches; the manifest is
+    /// small).
+    pub fn download_bytes(&self) -> u64 {
+        self.package.size
+            + self
+                .routes
+                .iter()
+                .filter_map(|r| r.file.as_ref())
+                .map(|f| f.size)
+                .sum::<u64>()
+    }
+
+    /// The mirror URLs of a file of this world, by its file name.
+    pub fn mirror_urls(&self, name: &str) -> Vec<String> {
+        self.mirrors.iter().filter_map(|m| m.url_of(name)).collect()
+    }
+}
+
+/// The catalogue.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Catalogue {
+    pub format: u32,
+    pub generated_unix_s: i64,
+    #[serde(default = "one")]
+    pub min_reader: u32,
+    pub worlds: Vec<CatalogueWorld>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// A relative path of the catalogue: segments without `..`, `\`, drive
+/// letters, empty parts or a leading `/`.
+pub fn check_path(path: &str) -> Result<(), String> {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains("://")
+        || path.contains(['?', '#'])
+    {
+        return Err(format!("{path:?}: not a relative path"));
+    }
+    for seg in path.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+            return Err(format!("{path:?}: bad path segment {seg:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// The last segment of a path (a file name).
+pub fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// `path` against the catalogue's URL (`https://h:44433/worlds/catalogue.json`
+/// + `pkg/a/1/manifest.json` → `https://h:44433/worlds/pkg/a/1/manifest.json`).
+pub fn resolve(catalogue_url: &str, path: &str) -> String {
+    crate::stream::sibling_url(catalogue_url, path)
+}
+
+impl Catalogue {
+    pub fn new(generated_unix_s: i64, worlds: Vec<CatalogueWorld>) -> Self {
+        Self {
+            format: CATALOGUE_FORMAT,
+            generated_unix_s,
+            min_reader: 1,
+            worlds,
+        }
+    }
+
+    /// Checks ids, paths and names (spec 4.7.1 *Names*).
+    pub fn check(&self) -> Result<(), String> {
+        if self.min_reader > READER_VERSION {
+            return Err(format!(
+                "the world catalogue needs a newer app (reader {} > {READER_VERSION}): update the app",
+                self.min_reader
+            ));
+        }
+        for w in &self.worlds {
+            ocw_world::manifest::validate_id(&w.id).map_err(|e| format!("catalogue: {e}"))?;
+            check_path(&w.package.path)?;
+            check_path(&w.manifest.path)?;
+            for r in &w.routes {
+                if let Some(f) = &r.file {
+                    check_path(&f.path)?;
+                }
+            }
+            for p in &w.previous {
+                check_path(&p.path)?;
+            }
+            for n in &w.neighbours {
+                ocw_world::manifest::validate_id(n).map_err(|e| format!("catalogue: {e}"))?;
+            }
+            for m in &w.mirrors {
+                for a in m.assets.keys().chain(m.assets.values()) {
+                    if a.is_empty() || a.contains(['/', '\\']) || a == ".." {
+                        return Err(format!("catalogue: {a:?} is not a file name"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The world `id` (its newest entry).
+    pub fn world(&self, id: &str) -> Option<&CatalogueWorld> {
+        self.worlds
+            .iter()
+            .filter(|w| w.id == id)
+            .max_by_key(|w| w.version)
+    }
+
+    /// The world whose package (or an older version of it) has this
+    /// SHA-256 (a server's join info, spec 4.7.1).
+    pub fn by_sha256(&self, sha256: &str) -> Option<(&CatalogueWorld, Option<&Previous>)> {
+        let sha = sha256.to_ascii_lowercase();
+        for w in &self.worlds {
+            if w.package.sha256.eq_ignore_ascii_case(&sha) {
+                return Some((w, None));
+            }
+            if let Some(p) = w.previous.iter().find(|p| p.sha256.eq_ignore_ascii_case(&sha)) {
+                return Some((w, Some(p)));
+            }
+        }
+        None
+    }
+
+    /// Whether this catalogue may replace `cached` (never an older one;
+    /// spec 4.7.1 *Signed*).
+    pub fn newer_than(&self, cached: &Catalogue) -> bool {
+        self.generated_unix_s >= cached.generated_unix_s
+    }
+
+    /// The file without a signature (tests, local catalogues).
+    pub fn to_unsigned_json(&self) -> String {
+        let raw = serde_json::to_string_pretty(self).expect("serializable");
+        format!("{{\"signed\":{raw}}}\n")
+    }
+
+    /// The file signed by `key` under [`CATALOGUE_CONTEXT`].
+    pub fn to_signed_json(&self, key: &SigningKeyPair) -> String {
+        let doc = key.sign_document(CATALOGUE_CONTEXT, self);
+        serde_json::to_string(&doc).expect("serializable") + "\n"
+    }
+}
+
+/// A read catalogue: its content and, if signed, the signature.
+#[derive(Debug, Clone)]
+pub struct LoadedCatalogue {
+    pub catalogue: Catalogue,
+    signed: Option<SignedDocument>,
+}
+
+impl LoadedCatalogue {
+    pub fn is_signed(&self) -> bool {
+        self.signed.is_some()
+    }
+
+    /// Checks the signature chain against `trust` at `now_unix_s` (an
+    /// unsigned catalogue is refused: the apps never use one from the
+    /// network).
+    pub fn verify(
+        &self,
+        trust: &TrustStore,
+        now_unix_s: i64,
+    ) -> Result<SigningKeyClaims, VerifyError> {
+        let doc = self.signed.as_ref().ok_or(VerifyError::Unsigned)?;
+        doc.verify(
+            trust,
+            CATALOGUE_CONTEXT,
+            self.catalogue.generated_unix_s,
+            now_unix_s,
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct Probe<'a> {
+    #[serde(borrow)]
+    signed: &'a serde_json::value::RawValue,
+    #[serde(default)]
+    key: Option<serde_json::Value>,
+}
+
+/// Reads a catalogue file (signed or not) and checks its names; the
+/// signature is checked with [`LoadedCatalogue::verify`].
+pub fn read(bytes: &[u8]) -> Result<LoadedCatalogue, String> {
+    if bytes.len() as u64 > MAX_CATALOGUE_BYTES {
+        return Err(format!(
+            "the world catalogue is larger than {} MB",
+            MAX_CATALOGUE_BYTES >> 20
+        ));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "the world catalogue is not UTF-8")?;
+    let probe: Probe<'_> = serde_json::from_str(text).map_err(|e| format!("catalogue: {e}"))?;
+    let catalogue: Catalogue =
+        serde_json::from_str(probe.signed.get()).map_err(|e| format!("catalogue: {e}"))?;
+    catalogue.check()?;
+    let signed = if probe.key.is_some() {
+        Some(serde_json::from_str::<SignedDocument>(text).map_err(|e| format!("catalogue: {e}"))?)
+    } else {
+        None
+    };
+    Ok(LoadedCatalogue { catalogue, signed })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ocw_world::manifest::RootKeyPair;
+
+    pub(crate) fn world(id: &str, version: u64) -> CatalogueWorld {
+        let base = format!("{PACKAGES_DIR}/{id}/{version}");
+        let file = id.rsplit('/').next().unwrap();
+        CatalogueWorld {
+            id: id.into(),
+            name: "Fictional Valley".into(),
+            region: RegionInfo {
+                country: "Fictionia".into(),
+                area: "Valley".into(),
+                bounds: Some([47.0, 9.4, 47.3, 9.7]),
+            },
+            version,
+            created_unix_s: 1_000,
+            package_format: "OCWPKG02".into(),
+            min_app: "0.2.7".into(),
+            package: FileRef {
+                path: format!("{base}/{file}.ocwpkg"),
+                size: 300_000_000,
+                sha256: "ab".repeat(32),
+            },
+            manifest: FileRef {
+                path: format!("{base}/manifest.json"),
+                size: 9_000,
+                sha256: "cd".repeat(32),
+            },
+            signer: SignerInfo {
+                key_id: "0e304f1125d98d87".into(),
+                root: "preview".into(),
+            },
+            routes: vec![RouteRef {
+                name: "Valley loop".into(),
+                slug: "valley-loop".into(),
+                km: 30.0,
+                climb_m: 400.0,
+                file: Some(FileRef {
+                    path: format!("{base}/valley-loop.route"),
+                    size: 20_000,
+                    sha256: "ef".repeat(32),
+                }),
+            }],
+            neighbours: vec![],
+            group: String::new(),
+            previous: vec![Previous {
+                version: version - 1,
+                sha256: "12".repeat(32),
+                path: format!("{PACKAGES_DIR}/{id}/{}/manifest.json", version - 1),
+            }],
+            mirrors: vec![Mirror {
+                kind: "github".into(),
+                repo: "newkit/OCW".into(),
+                tag: "web-preview-worlds".into(),
+                base: String::new(),
+                assets: [(format!("{file}.ocwpkg"), format!("{file}-{version}.ocwpkg"))]
+                    .into(),
+            }],
+            attribution: "© OpenStreetMap contributors".into(),
+        }
+    }
+
+    fn key(root: &RootKeyPair, seed: u8) -> SigningKeyPair {
+        let cert = root.certify(
+            "catalogue signer",
+            SigningKeyPair::public_key_of([seed; 32]),
+            0,
+            10_000_000,
+        );
+        SigningKeyPair::new([seed; 32], cert).unwrap()
+    }
+
+    #[test]
+    fn a_signed_catalogue_round_trips_and_is_checked() {
+        let root = RootKeyPair::from_seed("preview root", [3; 32]);
+        let cat = Catalogue::new(5_000, vec![world("test/fictional-valley", 4)]);
+        let text = cat.to_signed_json(&key(&root, 4));
+        let loaded = read(text.as_bytes()).unwrap();
+        assert!(loaded.is_signed());
+        assert_eq!(loaded.catalogue, cat);
+        let trust = TrustStore::new([root.public()]);
+        loaded.verify(&trust, 6_000).unwrap();
+        // Another root: refused.
+        let other = TrustStore::new([RootKeyPair::from_seed("x", [9; 32]).public()]);
+        assert!(loaded.verify(&other, 6_000).is_err());
+        // A changed byte in the signed part: refused.
+        let tampered = text.replace("Fictional Valley", "Fictional Va1ley");
+        assert!(read(tampered.as_bytes()).unwrap().verify(&trust, 6_000).is_err());
+        // Unsigned: read, but never trusted.
+        let unsigned = read(cat.to_unsigned_json().as_bytes()).unwrap();
+        assert!(matches!(
+            unsigned.verify(&trust, 6_000),
+            Err(VerifyError::Unsigned)
+        ));
+        // A revoked signing key: refused.
+        let mut revoked = trust.clone();
+        revoked.revoked.push(key(&root, 4).claims().key_id);
+        assert!(loaded.verify(&revoked, 6_000).is_err());
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_and_bad_names_refused() {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&Catalogue::new(1, vec![world("test/a", 2)]).to_unsigned_json())
+                .unwrap();
+        v["signed"]["future_field"] = serde_json::json!({"x": 1});
+        v["signed"]["worlds"][0]["also_new"] = serde_json::json!(true);
+        assert!(read(v.to_string().as_bytes()).is_ok());
+        // Missing optional fields: defaults.
+        let minimal = r#"{"signed":{"format":1,"generated_unix_s":1,"worlds":[{"id":"test/a","name":"A","version":1,"package":{"path":"pkg/test/a/1/a.ocwpkg","size":1,"sha256":"00"},"manifest":{"path":"pkg/test/a/1/manifest.json","size":1,"sha256":"00"}}]}}"#;
+        let c = read(minimal.as_bytes()).unwrap().catalogue;
+        assert_eq!(c.min_reader, 1);
+        assert!(c.worlds[0].routes.is_empty());
+        for bad in [
+            "../etc/passwd",
+            "/abs/x",
+            "pkg/../../x",
+            "C:/x",
+            "a\\b",
+            "pkg//x",
+            "https://h/x",
+        ] {
+            let mut w = world("test/a", 2);
+            w.package.path = bad.into();
+            let t = Catalogue::new(1, vec![w]).to_unsigned_json();
+            assert!(read(t.as_bytes()).is_err(), "{bad}");
+        }
+        let mut w = world("test/a", 2);
+        w.id = "Bad Id".into();
+        assert!(read(Catalogue::new(1, vec![w]).to_unsigned_json().as_bytes()).is_err());
+        let mut w = world("test/a", 2);
+        w.mirrors[0].assets.insert("a.ocwpkg".into(), "../x".into());
+        assert!(read(Catalogue::new(1, vec![w]).to_unsigned_json().as_bytes()).is_err());
+        // Too large.
+        let big = vec![b' '; (MAX_CATALOGUE_BYTES + 1) as usize];
+        assert!(read(&big).unwrap_err().contains("larger"));
+        // A newer reader needed.
+        let mut c = Catalogue::new(1, vec![]);
+        c.min_reader = READER_VERSION + 1;
+        assert!(read(c.to_unsigned_json().as_bytes()).unwrap_err().contains("newer app"));
+    }
+
+    #[test]
+    fn paths_resolve_against_a_url_with_a_port() {
+        let url = "https://ocw-files.newk.it:44433/worlds/catalogue.json";
+        assert_eq!(
+            resolve(url, "pkg/europe/andorra/27/manifest.json"),
+            "https://ocw-files.newk.it:44433/worlds/pkg/europe/andorra/27/manifest.json"
+        );
+        let w = world("europe/andorra", 27);
+        assert_eq!(
+            w.mirror_urls("andorra.ocwpkg"),
+            vec!["https://github.com/newkit/OCW/releases/download/web-preview-worlds/andorra-27.ocwpkg"]
+        );
+        assert!(w.mirror_urls("manifest.json").is_empty());
+        let m = Mirror {
+            kind: "url".into(),
+            repo: String::new(),
+            tag: String::new(),
+            base: "http://127.0.0.1:9/m/".into(),
+            assets: BTreeMap::new(),
+        };
+        assert_eq!(m.url_of("a.ocwpkg").unwrap(), "http://127.0.0.1:9/m/a.ocwpkg");
+        assert_eq!(file_name("pkg/a/1/a.ocwpkg"), "a.ocwpkg");
+    }
+
+    #[test]
+    fn older_catalogues_are_refused_and_worlds_found_by_hash() {
+        let old = Catalogue::new(100, vec![world("test/a", 2)]);
+        let new = Catalogue::new(200, vec![world("test/a", 3)]);
+        assert!(new.newer_than(&old));
+        assert!(!old.newer_than(&new));
+        assert_eq!(new.world("test/a").unwrap().version, 3);
+        let (w, prev) = new.by_sha256(&"AB".repeat(32)).unwrap();
+        assert_eq!((w.version, prev.is_none()), (3, true));
+        let (_, prev) = new.by_sha256(&"12".repeat(32)).unwrap();
+        assert_eq!(prev.unwrap().version, 2);
+        assert!(new.by_sha256("ff").is_none());
+        assert_eq!(world("test/a", 2).download_bytes(), 300_020_000);
+    }
+}

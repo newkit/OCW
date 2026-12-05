@@ -30,6 +30,8 @@
 //! `<base>/<id>/latest` with the newest version number.
 
 pub mod cache;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod disk;
 pub mod driver;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod file;
