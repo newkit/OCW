@@ -1292,6 +1292,30 @@ mod tests {
         };
         let h = resolve(&canopy, None, s, 0, &LOOK);
         assert!(h.canopy && h.window.is_none() && h.parapet == 0.0);
+        // An industrial chimney: a plain concrete shaft – no windows, no
+        // parapet, eaves or roof chimney, in every style.
+        for style in 0..s.styles.len() {
+            let chimney = Building {
+                kind: BuildingKind::Industrial,
+                roof: Roof::Flat,
+                tags: BuildingTags {
+                    building_use: Some(BuildingUse::Chimney),
+                    ..Default::default()
+                },
+                ..house(
+                    BuildingKind::Industrial,
+                    BuildingTags::default(),
+                    [0.0, 0.0],
+                )
+            };
+            let h = resolve(&chimney, None, s, style, &LOOK);
+            assert!(
+                h.window.is_none() && h.parapet == 0.0 && h.overhang == 0.0,
+                "{h:?}"
+            );
+            assert!(!h.chimney && !h.shape.is_pitched());
+            assert_eq!(h.wall.layer, Layer::Concrete);
+        }
         assert!((h.wall_bottom - (h.eave_y - 0.35)).abs() < 1e-5);
         // Storeys from the wall height (6 m: two of 3 m) when untagged.
         let b = house(

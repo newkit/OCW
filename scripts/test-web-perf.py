@@ -110,6 +110,9 @@ class ChromiumPage:
         w, h = size.split("x")
         self.profile = tempfile.mkdtemp(prefix="ocw-chromium-perf-")
         flags = tw.chromium_flags(self.profile, int(w), int(h), gpu=gpu, software=software)
+        # Never a sound on a real speaker (user rule, 2026-12-05).
+        if "--mute-audio" not in flags:
+            flags.append("--mute-audio")
         self.proc, self.cdp = tw.start_browser(chromium, flags, log)
         targets = self.cdp.call("Target.getTargets", session=False)["targetInfos"]
         target = next(t for t in targets if t["type"] == "page")

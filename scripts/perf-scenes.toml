@@ -18,7 +18,8 @@
 [defaults]
 # Every scene: the virtual trainer, no other riders unless the scene says,
 # fixed time and weather, the dynamic render distance off.
-args = ["--virtual", "--no-args-file", "--power", "250", "--name", "Ada Rider",
+# --no-audio: test runs never play sound on a real speaker (user rule, 2026-12-05).
+args = ["--virtual", "--no-args-file", "--no-audio", "--power", "250", "--name", "Ada Rider",
         "--real-weather", "false", "--random-start", "false"]
 cmds = ["view auto off", "time 2026-06-20 11:00", "weather clear"]
 

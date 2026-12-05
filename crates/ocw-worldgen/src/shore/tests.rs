@@ -301,3 +301,117 @@ fn the_sea_keeps_level_zero_along_its_fitted_coast() {
         at.len()
     );
 }
+
+/// 4 × 4 tiles of 100 m across a river dike (the Rhine at Wörth,
+/// 2026-12-05): land behind the dike at 97 m – below the river's surface
+/// –, the dike's crest at 104 m for x 90 – 110, its river side falling to
+/// the river bank at x 130, the river (its DEM surface 97.5 m) beyond.
+fn dike_package() -> WorldPackage {
+    let mut p = package();
+    for (key, t) in p.tiles.iter_mut() {
+        for (j, h) in t.heights.iter_mut().enumerate() {
+            let x = f64::from(key.x) * 100.0 + (j % 11) as f64 * 10.0;
+            *h = if x < 90.0 {
+                97.0
+            } else if x <= 110.0 {
+                104.0
+            } else if x < 130.0 {
+                104.0 - (x - 110.0) * 0.3
+            } else {
+                97.5
+            } as f32;
+        }
+    }
+    p
+}
+
+/// Water drawn where OSM has land (the Rhine dike at Wörth, 2026-12-05):
+/// the river is mapped as an area east of x 130 and as a line 50 m inside
+/// it tagged `width=200`, a meadow west of it. The line's 100 m band
+/// reached over the dike to x 80: the land use marked the meadow, the dike
+/// and the land behind it as water and carved them a metre below the
+/// level – water on both sides of the dike road. Now the area is the
+/// river's surface, no vertex west of the bank gets a visible level, and
+/// the build check `water.on_land` passes; the old land use (the line's
+/// band without the area) fails it.
+#[test]
+fn a_river_lines_width_does_not_flood_the_land_beside_its_area() {
+    let river_area = Area::new(
+        LandClass::Water,
+        vec![vec![
+            [130.0, -100.0],
+            [500.0, -100.0],
+            [500.0, 500.0],
+            [130.0, 500.0],
+        ]],
+    );
+    let meadow = Area::new(
+        LandClass::Meadow,
+        vec![vec![
+            [-100.0, -100.0],
+            [130.0, -100.0],
+            [130.0, 500.0],
+            [-100.0, 500.0],
+        ]],
+    );
+    let line = WaterLine {
+        points: vec![[180.0, -50.0], [180.0, 450.0]],
+        width_m: 200.0,
+    };
+    let areas = vec![meadow.clone(), river_area.clone()];
+    let lines = vec![line];
+    // `land`: the areas the land-use step sees; the shore fit sees all.
+    let build = |land: &[Area]| {
+        let mut p = dike_package();
+        add_landuse(&mut p, land, &lines, 20);
+        let outlines = outlines(&areas, None);
+        fit_shores(&mut p, &outlines, &HashSet::new(), &no_road);
+        rivers(&mut p, &lines, &outlines, &HashSet::new(), &no_road);
+        p
+    };
+    // Visible water (level above the drawn ground) by x.
+    let wet_at = |p: &WorldPackage, x: f64| {
+        let lu = p.landuse.as_ref().unwrap();
+        (0..=40).any(|k| {
+            let z = f64::from(k) * 10.0;
+            let key = TileKey::containing([x.min(399.0), z.min(399.0)], 100.0);
+            let o = key.origin(100.0);
+            let (i, kk) = (
+                ((x - o[0]) / 10.0).round() as u32,
+                ((z - o[1]) / 10.0).round() as u32,
+            );
+            let v = kk * 11 + i;
+            let h = p.tiles[&key].heights[v as usize];
+            lu.tiles[&key].water_level(v).is_some_and(|l| l > h + 0.05)
+        })
+    };
+    let p = build(&areas);
+    for x in [0.0, 50.0, 80.0, 90.0, 100.0, 110.0] {
+        assert!(!wet_at(&p, x), "water on land at x {x}");
+    }
+    assert!(
+        wet_at(&p, 150.0) && wet_at(&p, 300.0),
+        "the river has water"
+    );
+    let t = crate::lint::water_on_land(&p, &areas, None, &lines);
+    assert_eq!(t.count, 0, "{t:?}");
+    // The land behind the dike lies below the river and stays dry: no
+    // level leaks over the dike.
+    let lu = p.landuse.as_ref().unwrap();
+    let key = TileKey { x: 0, z: 1 };
+    for i in 0..9u32 {
+        assert_eq!(lu.tiles[&key].water_level(5 * 11 + i), None, "x {}", i * 10);
+    }
+    // The old land use – the line's band as if no area covered it – put
+    // water on the meadow, the dike and the land behind it; the check
+    // finds it there, the band (from x 80) and the level ring one step
+    // beyond it (the bank at x 130, 2.5 grid steps of tolerance).
+    let old = build(std::slice::from_ref(&meadow));
+    assert!(wet_at(&old, 80.0) && wet_at(&old, 100.0));
+    let t = crate::lint::water_on_land(&old, &areas, None, &lines);
+    assert!(t.count >= 3 * 41, "{t:?}");
+    assert!(
+        t.worst.iter().all(|c| c.at[0] >= 69.0 && c.at[0] <= 106.0),
+        "{t:?}"
+    );
+}

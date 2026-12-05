@@ -10280,3 +10280,32 @@ at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1=character --body b --hai
 video = 20
 warmup = 2
 pick = false
+
+# --- Photo match: the Rhine near Karlsruhe (2026-11-28, after the user's
+# photo) ----------------------------------------------------------------------
+# A local test package (`world = "rhine-karlsruhe"`, built on marge, not
+# released). The chase camera at a phone's height behind a made-up rider,
+# the lens of the photo (`camera.fov`, `camera.aim`: portrait, the rider
+# right of the middle), a late-November early afternoon with the low sun in
+# the south-south-west. Never the unicorn here.
+
+[[scene]]
+name = "photo-rhine-karlsruhe"
+description = "Photo match (portrait): the paved path along the Rhine dike near Karlsruhe heading south on a late-November early afternoon, the river on the left, the power station's chimneys across the water, Jonas Deichgraf (made-up) in a dark kit with a white band ahead on the right of the path, the low sun ahead-right (no HUD)"
+world = "rhine-karlsruhe"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "44,-500", "--bots", "0", "--power", "45", "--window", "1126x2000"]
+riders = """
+active = "Jonas Deichgraf"
+
+[[rider]]
+name = "Jonas Deichgraf"
+weight_kg = 74.0
+height_cm = 183.0
+bike = "road-aero"
+jersey_color = "#141416"
+helmet_color = "#F2F2F2"
+kit = "band"
+"""
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-11-22 13:30", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.5=hud.map off", "0.6=character --body a --hair short --hair-colour #3B2A20 --skin 4", "0.7=kit.design --pattern band --jersey #141416 --second #F4F4F4 --shorts #141416 --socks #141416 --shoes #141416 --gloves #141416 --helmet #F2F2F2", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=camera.tilt off", "2=camera.fov 67", "2=camera.orbit -7.1 14.8 5.47", "2=camera.aim -9.7 0.65"]
+shot = 14
+pick = false
