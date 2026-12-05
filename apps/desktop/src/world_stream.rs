@@ -209,7 +209,7 @@ pub fn start(
 ) -> Result<(DesktopStream, Arc<WorldPackage>), String> {
     let service = opened.serve();
     let mut resident = ResidentTiles::new(
-        opened.base.package.clone(),
+        opened.base.package.take(),
         &opened.base.file,
         desktop_residency(),
     );
@@ -339,7 +339,7 @@ impl DesktopStream {
                     info!("world streaming: neighbour {} opened", o.world.identity);
                     let service = o.serve();
                     let mut resident = ResidentTiles::new(
-                        o.base.package.clone(),
+                        o.base.package.take(),
                         &o.base.file,
                         desktop_residency(),
                     );

@@ -53,7 +53,13 @@ pub fn corridor_tiles(points: &[[f64; 2]], corridor_m: f64, tile_size_m: f64) ->
                 }
             }
         }
-        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // The tile under the point first (a point on a tile's edge is 0 m
+        // from its neighbour too).
+        near.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then((a.1 != c).cmp(&(b.1 != c)))
+                .then(a.1.cmp(&b.1))
+        });
         for (_, k) in near {
             seen.insert(k);
             out.push(k);

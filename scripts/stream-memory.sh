@@ -24,6 +24,7 @@ done
 source ~/.cargo/env 2>/dev/null || true
 cargo build -q --release -p ocw-desktop
 out=${OCW_MEM_OUT:-${TMPDIR:-/tmp}/ocw-stream-memory}
+app=$PWD/target/release/ocw-desktop
 mkdir -p "$out"
 for mode in "${modes[@]}"; do
     extra=()
@@ -34,7 +35,8 @@ for mode in "${modes[@]}"; do
     (
         # Poll the app's memory while it runs.
         for _ in $(seq 1 $((secs + 240))); do
-            pid=$(pgrep -n -x ocw-desktop || true)
+            # This checkout's binary only (a kiosk may run another one).
+            pid=$(pgrep -n -f "^$app( |$)" || true)
             if [[ -n $pid ]]; then
                 awk '/VmRSS|VmHWM/ {printf "%s %s ", $1, $2} END {print ""}' \
                     "/proc/$pid/status" >>"$log" 2>/dev/null || true
@@ -43,7 +45,7 @@ for mode in "${modes[@]}"; do
         done
     ) &
     poller=$!
-    OCW_APP=target/release/ocw-desktop OCW_TEST_OUTPUT=off \
+    OCW_APP=$app OCW_TEST_OUTPUT=off \
         .claude/skills/run-ocw/drive.sh shot "$out/$name.jpg" "$secs" -- \
         --world "$pkg" --free-ride "${extra[@]}" "$@" >"$out/$name.drive" 2>&1 || true
     kill "$poller" 2>/dev/null || true

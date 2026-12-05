@@ -1618,10 +1618,12 @@ impl<'a, 'b> BaseDecoder<'a, 'b> {
 /// Sections a streaming client does not fetch with the base (spec §14
 /// Phase 8 T7, Phase 10 B2): the orthophoto corridor (`ORTC`) is tens to
 /// hundreds of MB in one chunk, more than the browser should load before
-/// the first tile; streamed packages are drawn without it. The stored
-/// junctions (`JNCT`, spec §4.8.8 J2: 1 – 20 MB) are left out too: a
-/// streaming client computes the same junctions from the graph.
-pub const STREAM_SKIPPED_SECTIONS: &[&[u8; 4]] = &[ORTHO_TAG, JUNCTIONS_TAG];
+/// the first tile; streamed packages are drawn without it (the desktop
+/// reads each resident tile's part from the file, 4.7.4 S-1). The stored
+/// junctions (`JNCT`, 4.8.8 J2) are **not** skipped (decision of the user,
+/// 2026-12-05, 4.7.4 S-1): both apps draw the junction surfaces built
+/// beforehand, streamed with the base, and build none at runtime.
+pub const STREAM_SKIPPED_SECTIONS: &[&[u8; 4]] = &[ORTHO_TAG];
 
 /// A package streamed in chunks (spec §4.5, §4.7; the browser app, spec
 /// §14 Phase 10 B2): the `header` chunk and the sections are decoded once,
@@ -1782,6 +1784,23 @@ impl StreamedPackage {
     /// The encoded land use (section `LUSE`), if the package has one.
     pub fn land_use(&self) -> Option<&crate::landuse::LandUseIndex> {
         self.landuse.as_ref()
+    }
+
+    /// Moves the package out, leaving one without per-tile parts (the
+    /// graph and the package-wide parts shared): the decoded base is held
+    /// once, by whoever serves its tiles (the desktop, spec 4.7.4 S-1 –
+    /// a clone of Tenerife's base is 250 MB more at the start).
+    pub fn take(&mut self) -> Self {
+        let hollow = Self {
+            head: self.head.clone(),
+            base: self.base.cut(&BTreeSet::new()),
+            surfaces: BTreeMap::new(),
+            dress: BTreeMap::new(),
+            lit: BTreeMap::new(),
+            condition: BTreeMap::new(),
+            landuse: None,
+        };
+        std::mem::replace(self, hollow)
     }
 
     /// Decodes one `tile X,Z` chunk, with its road surfaces and dress.

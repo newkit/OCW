@@ -1307,6 +1307,13 @@ pub(crate) mod tests {
     fn the_browser_skips_the_traffic_section() {
         let config = options().stream_config(0).unwrap();
         assert_eq!(config.skip_sections, vec![*ocw_world::traffic::TRAFFIC_TAG]);
+        // The junctions built beforehand come with the base and are drawn
+        // as built (the user, 2026-12-05; spec 4.7.4 S-1).
+        use ocw_world::junction::section::{JUNCTIONS_TAG, MINI_ROUNDABOUTS_TAG, STRIP_EDGES_TAG};
+        for tag in [JUNCTIONS_TAG, STRIP_EDGES_TAG, MINI_ROUNDABOUTS_TAG] {
+            assert!(!config.skip_sections.contains(tag));
+            assert!(!ocw_world::package::STREAM_SKIPPED_SECTIONS.contains(&tag));
+        }
         assert!(config.log.is_some(), "the stages go to the page log");
         let all = WorldOptions {
             skip_sections: Vec::new(),

@@ -502,7 +502,8 @@ fn verified(spec: &str, opts: &LoadOptions) -> Result<Verified, LoadError> {
 /// `load_world_skeleton`, before S-1).
 pub fn open_skeleton(spec: &str, opts: &LoadOptions) -> Result<LoadedWorld, LoadError> {
     let v = verified(spec, opts)?;
-    let fetch = FileFetch::new(&v.path, "", Vec::new());
+    // No manifest is fetched: its URL is one no chunk read asks for.
+    let fetch = FileFetch::new(&v.path, "manifest:none", Vec::new());
     let file = &v.copy.files[0];
     let wanted: Vec<usize> = file
         .chunks
@@ -525,7 +526,7 @@ pub fn open_skeleton(spec: &str, opts: &LoadOptions) -> Result<LoadedWorld, Load
         None::<&super::ChunkCache<MemoryStore>>,
         &v.copy,
         file,
-        "",
+        &v.path.to_string_lossy(),
         &wanted,
         RangeParams::default(),
         &mut |_, _| {},
@@ -977,6 +978,264 @@ pub(crate) mod tests {
                 assert_eq!(*t, full.tiles[k]);
             }
         }
+    }
+
+    /// A package with a road graph whose stored junctions (`JNCT`, `RDGE`,
+    /// `JMRB`) differ from the ones computed from the graph: a crossing at
+    /// the corner of four tiles, one outline point of its patch moved.
+    fn junction_package() -> WorldPackage {
+        use ocw_world::junction::JunctionSet;
+        use ocw_world::junction::fixtures::{crossing, strips};
+        use ocw_world::junction::section::{
+            FLAG_SETTLED, JunctionData, JunctionIndex, MiniRoundabouts, StoredRule,
+            strip_edges_of,
+        };
+        use ocw_world::package::Tile;
+        let g = crossing([0.05, -0.04, 0.10, 0.0]);
+        let size = 1000.0;
+        let mut tiles: BTreeMap<TileKey, Tile> = BTreeMap::new();
+        for (_, s) in strips(&g) {
+            // Split as the world builder splits them: a run reaches one
+            // point into the next tile.
+            let mut runs: Vec<(TileKey, Vec<[f32; 3]>)> = Vec::new();
+            for (i, p) in s.points.iter().enumerate() {
+                let key = TileKey::containing([f64::from(p[0]), f64::from(p[2])], size);
+                match runs.last_mut() {
+                    Some((k, run)) if *k == key => run.push(*p),
+                    last => {
+                        if let Some((_, run)) = last {
+                            run.push(*p);
+                        }
+                        let mut run = Vec::new();
+                        if i > 0 {
+                            run.push(s.points[i - 1]);
+                        }
+                        run.push(*p);
+                        runs.push((key, run));
+                    }
+                }
+            }
+            for (key, run) in runs.into_iter().filter(|r| r.1.len() >= 2) {
+                tiles
+                    .entry(key)
+                    .or_insert_with(|| Tile {
+                        key,
+                        heights: vec![0.0; 9],
+                        roads: Vec::new(),
+                    })
+                    .roads
+                    .push(ocw_world::RoadStrip {
+                        points: run,
+                        ..s.clone()
+                    });
+            }
+        }
+        // Two tiles more without roads, away from the crossing.
+        for key in [TileKey { x: 3, z: 0 }, TileKey { x: 3, z: 1 }] {
+            tiles.insert(
+                key,
+                Tile {
+                    key,
+                    heights: vec![1.0; 9],
+                    roads: Vec::new(),
+                },
+            );
+        }
+        let mut pkg = crate::stream::load::tests::package();
+        pkg.tiles = tiles;
+        pkg.graph = Some(g.clone().into());
+        let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), FLAG_SETTLED);
+        let moved = index
+            .rules
+            .iter_mut()
+            .find_map(|(_, r)| match r {
+                StoredRule::Patch(p) => p.outline.first_mut(),
+                _ => None,
+            })
+            .expect("the crossing has a patch");
+        moved.d[0] += 0.5;
+        pkg.junctions = Some(Arc::new(JunctionData {
+            index: Some(Arc::new(index)),
+            strip_edges: Some(strip_edges_of(&pkg, &g)),
+            mini_roundabouts: Some(MiniRoundabouts {
+                vertex_count: g.vertices.len() as u32,
+                vertices: vec![0],
+            }),
+        }));
+        pkg
+    }
+
+    /// The package of `tiles` as the browser streams it (spec 14 Phase 10
+    /// B2): the driver over HTTP, the base without the road traffic
+    /// (`apps/web`'s `BROWSER_SKIPPED_SECTIONS`).
+    fn browser_stream(bytes: &[u8], tiles: &[(TileKey, usize)]) -> WorldPackage {
+        use crate::stream::load::MemoryFetch;
+        let base_url = "https://w.example/worlds/";
+        let mut m = Manifest::new("test/mini", "Mini", 3, 0, "test", vec![]).unwrap();
+        m.add_file("mini.ocwpkg", bytes).unwrap();
+        let dir = format!("{base_url}test/mini/3/");
+        let fetch = MemoryFetch::with([
+            (format!("{base_url}test/mini/latest"), b"3\n".to_vec()),
+            (
+                format!("{dir}manifest.json"),
+                SignedManifest::unsigned(&m).to_json().into_bytes(),
+            ),
+            (format!("{dir}mini.ocwpkg"), bytes.to_vec()),
+        ]);
+        let config = StreamConfig {
+            world: "test/mini".into(),
+            source: WorldRef::parse("test/mini", base_url).unwrap(),
+            trust: TrustStore::default(),
+            policy: UnsignedPolicy::Warn,
+            now_unix_s: 1000,
+            ranges: RangeParams::default(),
+            cache_budget: 1 << 20,
+            batch_tiles: 4,
+            keep: None,
+            skip_sections: vec![*ocw_world::traffic::TRAFFIC_TAG],
+            log: None,
+            slice_bytes: None,
+        };
+        let store = MemoryStore::default();
+        let shared = Mutex::new(StreamShared::default());
+        let mut d = StreamDriver::new(&fetch, Some(&store), config, Box::new(|| 0.0));
+        let step = |d: &mut StreamDriver<&MemoryFetch, &MemoryStore>| {
+            for _ in 0..100 {
+                if !now(d.step(&shared)) {
+                    break;
+                }
+            }
+        };
+        step(&mut d);
+        let base = shared.lock().unwrap().base.take().expect("the base");
+        shared.lock().unwrap().requests = tiles.to_vec();
+        step(&mut d);
+        let mut r = ResidentTiles::new(
+            base.package,
+            &base.file,
+            Residency {
+                fetch_radius: 1,
+                keep_radius: 1,
+                budget_bytes: u64::MAX,
+            },
+        );
+        for (k, b) in std::mem::take(&mut shared.lock().unwrap().arrived) {
+            r.arrive(k, &b.unwrap()).unwrap();
+        }
+        r.take_package().unwrap()
+    }
+
+    /// Spec 4.7.4 S-1 (4.8.8 J2): a streamed ride draws the junctions the
+    /// whole package draws – the stored junction rules (`JNCT`), strip
+    /// edges (`RDGE`) and mini-roundabouts (`JMRB`) come with the streamed
+    /// tiles, not computed from the graph; the junction surfaces of a
+    /// streamed and a whole load of the same tiles are the same.
+    #[test]
+    fn streamed_tiles_draw_the_stored_junctions() {
+        use ocw_world::junction::JunctionSet;
+        let bytes = junction_package().to_bytes();
+        let full = WorldPackage::from_bytes(&bytes).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("mini.ocwpkg");
+        std::fs::write(&p, &bytes).unwrap();
+        let mut o = open_package(
+            p.to_str().unwrap(),
+            &opts(tmp.path()),
+            OpenParams::default(),
+        )
+        .unwrap();
+        let svc = o.serve();
+        let mut r = ResidentTiles::new(
+            o.base.package.clone(),
+            &o.base.file,
+            Residency {
+                fetch_radius: 1,
+                keep_radius: 1,
+                budget_bytes: u64::MAX,
+            },
+        );
+        let want = r.update_ahead([0.0, 0.0], &[]);
+        assert_eq!(want.len(), 3, "the crossing's three tiles: {want:?}");
+        svc.request(&want);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut got = 0;
+        while got < want.len() {
+            assert!(std::time::Instant::now() < deadline, "tiles came");
+            let (tiles, _) = svc.take();
+            for (k, b) in tiles {
+                r.arrive(k, &b.unwrap()).unwrap();
+                got += 1;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let streamed = r.take_package().unwrap();
+        assert_eq!(streamed.tiles.len(), 3);
+        // The stored sections, as the whole load has them.
+        assert_eq!(streamed.junctions, full.junctions);
+        let g = full.graph.as_deref().unwrap();
+        let sg = streamed.graph.as_deref().unwrap();
+        let stored = |p: &WorldPackage, g| {
+            JunctionSet::with_index(g, p.junctions.as_ref().and_then(|j| j.index_for(g)))
+        };
+        let (whole_set, streamed_set) = (stored(&full, g), stored(&streamed, sg));
+        assert!(whole_set.is_stored() && streamed_set.is_stored());
+        let computed = JunctionSet::new(g);
+        let mut differ = 0;
+        for v in 0..g.vertices.len() {
+            assert_eq!(streamed_set.rule(sg, v), whole_set.rule(g, v), "vertex {v}");
+            differ += usize::from(computed.rule(g, v) != whole_set.rule(g, v));
+        }
+        assert!(differ > 0, "the stored junctions differ from the computed ones");
+        // The strip edges of every resident tile.
+        let edges = full.junctions.as_ref().unwrap().strip_edges_for(g).unwrap();
+        let s_edges = streamed
+            .junctions
+            .as_ref()
+            .unwrap()
+            .strip_edges_for(sg)
+            .unwrap();
+        for (k, t) in &streamed.tiles {
+            assert_eq!(
+                s_edges.tile(*k, t.roads.len()),
+                edges.tile(*k, full.tiles[k].roads.len())
+            );
+        }
+        // The browser's stream of the same package (the same driver over
+        // HTTP, its base without the road traffic): the same junctions,
+        // tile for tile (the user, 2026-12-05: both apps draw the junctions
+        // built beforehand).
+        let browser = browser_stream(&bytes, &want);
+        assert!(browser.junctions.as_ref().is_some_and(|j| j.index.is_some()));
+        assert_eq!(browser.junctions, streamed.junctions);
+        assert_eq!(
+            browser.tiles.keys().collect::<Vec<_>>(),
+            streamed.tiles.keys().collect::<Vec<_>>()
+        );
+        let bg = browser.graph.as_deref().unwrap();
+        let browser_set = stored(&browser, bg);
+        assert!(browser_set.is_stored());
+        for v in 0..g.vertices.len() {
+            assert_eq!(browser_set.rule(bg, v), streamed_set.rule(sg, v), "vertex {v}");
+        }
+        // Every version of the streamed package shares one copy.
+        let w = r.update_ahead([3500.0, 500.0], &[]);
+        svc.request(&w);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut got = 0;
+        while got < w.len() {
+            assert!(std::time::Instant::now() < deadline, "tiles came");
+            let (tiles, _) = svc.take();
+            for (k, b) in tiles {
+                r.arrive(k, &b.unwrap()).unwrap();
+                got += 1;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let later = r.take_package().unwrap();
+        assert!(Arc::ptr_eq(
+            later.junctions.as_ref().unwrap(),
+            streamed.junctions.as_ref().unwrap()
+        ));
     }
 
     /// Spec 4.7.4 S-1: the orthophoto corridor is not decoded whole; each
