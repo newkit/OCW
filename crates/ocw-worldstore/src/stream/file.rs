@@ -847,6 +847,23 @@ impl TileService {
         (tiles, ortho)
     }
 
+    /// What the service's thread is doing (for errors): running or not,
+    /// and the stream's stage and error.
+    pub fn state(&self) -> String {
+        let alive = self.thread.as_ref().is_some_and(|t| !t.is_finished());
+        let s = self.shared.lock().expect("not poisoned");
+        format!(
+            "thread {}, stage {:?}{}",
+            if alive { "running" } else { "ended" },
+            s.progress.stage,
+            s.progress
+                .error
+                .as_deref()
+                .map(|e| format!(", {e}"))
+                .unwrap_or_default()
+        )
+    }
+
     /// Requests not served yet.
     pub fn queued(&self) -> usize {
         self.shared.lock().expect("not poisoned").requests.len()
@@ -977,6 +994,55 @@ pub(crate) mod tests {
             for (k, t) in &pkg.tiles {
                 assert_eq!(*t, full.tiles[k]);
             }
+        }
+    }
+
+    /// Two packages streamed at once (a home and a neighbour, each with
+    /// its own tile service): the second one's tiles arrive too.
+    #[test]
+    fn two_packages_stream_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a_dir, b_dir) = (tmp.path().join("a"), tmp.path().join("b"));
+        std::fs::create_dir_all(&a_dir).unwrap();
+        std::fs::create_dir_all(&b_dir).unwrap();
+        let (pa, _) = write(&a_dir, true);
+        let (pb, _) = write(&b_dir, false);
+        let mut a = open_package(
+            pa.to_str().unwrap(),
+            &opts(tmp.path()),
+            OpenParams::default(),
+        )
+        .unwrap();
+        let _sa = a.serve();
+        let mut b = open_package(
+            pb.to_str().unwrap(),
+            &opts(tmp.path()),
+            OpenParams::default(),
+        )
+        .unwrap();
+        let sb = b.serve();
+        let mut r = ResidentTiles::new(
+            b.base.package.take(),
+            &b.base.file,
+            Residency {
+                fetch_radius: 1,
+                keep_radius: 1,
+                budget_bytes: u64::MAX,
+            },
+        );
+        let want = r.update_ahead([100.0, 100.0], &[]);
+        assert_eq!(want.len(), 4);
+        sb.request(&want);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut got = 0;
+        while got < want.len() {
+            assert!(std::time::Instant::now() < deadline, "tiles came: {got}");
+            let (tiles, _) = sb.take();
+            for (k, bytes) in tiles {
+                r.arrive(k, &bytes.unwrap()).unwrap();
+                got += 1;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

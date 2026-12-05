@@ -315,7 +315,10 @@ fn wait_first(
         }
         if t0.elapsed().as_secs_f64() > START_TIMEOUT_S {
             return Err(format!(
-                "the world's first tiles did not load in {START_TIMEOUT_S} s"
+                "the world's first tiles did not load in {START_TIMEOUT_S} s ({left} of {} tiles and {orthos_waiting} orthophotos missing, {} requests queued; {})",
+                first.len(),
+                service.queued(),
+                service.state()
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -373,6 +376,7 @@ impl DesktopStream {
             };
             let q = member.frame.invert(start);
             let first = resident.update_ahead(q, &[]);
+            service.request(&first);
             let mut failed = BTreeSet::new();
             wait_first(
                 &service,
