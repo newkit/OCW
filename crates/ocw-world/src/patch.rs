@@ -1298,15 +1298,17 @@ impl Placed {
 /// passes through every point, each fading out along the graph over its
 /// radius, so junctions stay continuous. Points that find no road are
 /// reported missing; points without coordinates yet ([`Position::Node`])
-/// are reported unchecked.
+/// are reported unchecked. Returns the points placed: (edge, metres from
+/// its `from` vertex, height) – the world builder's height solve holds them
+/// (spec 4.8.10 B3).
 pub fn apply_height_points(
     plan: &Plan,
     graph: &mut RoadGraph,
     proj: &Projection,
     report: &mut Report,
-) {
+) -> Vec<(usize, f64, f64)> {
     if plan.points.is_empty() {
-        return;
+        return Vec::new();
     }
     let adj = graph.adjacency();
     let mut placed: Vec<Placed> = Vec::new();
@@ -1356,7 +1358,7 @@ pub fn apply_height_points(
         });
     }
     if placed.is_empty() {
-        return;
+        return Vec::new();
     }
     // Weights between the points: w[i][j] = influence of point j at point i.
     let n = placed.len();
@@ -1424,6 +1426,7 @@ pub fn apply_height_points(
             report.applied(o, what.clone());
         }
     }
+    placed.iter().map(|q| (q.edge, q.arc, q.target)).collect()
 }
 
 #[cfg(test)]

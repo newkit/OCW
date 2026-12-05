@@ -50,6 +50,9 @@ fn conclude(c: &StageCheck) {
 pub struct Checks {
     pub ledger: ProfileLedger,
     pub done: Vec<StageCheck>,
+    /// The joint height solve made the road heights (spec 4.8.10 B3): from
+    /// then on no stage may write one (Q2 (b)).
+    pub solved: bool,
 }
 
 impl Checks {
@@ -60,6 +63,10 @@ impl Checks {
         let c = findings::check_graph(stage, g, &self.ledger, mode());
         conclude(&c);
         self.done.push(c);
+        if self.solved {
+            let c = findings::check_b3_last(stage, g, &self.ledger, mode());
+            conclude(&c);
+        }
     }
 
     /// After a stage of the package: the lint's `parts`.
@@ -91,6 +98,12 @@ pub fn graph_stage(stage: &'static str, g: &ocw_world::graph::RoadGraph) {
     with_build(|c| c.graph(stage, g));
 }
 
+/// The joint height solve made the build's road heights: every later
+/// check verifies that it wrote every road last (spec 4.8.10 Q2 (b)).
+pub fn heights_solved() {
+    with_build(|c| c.solved = true);
+}
+
 /// After a stage of the package (the lint's `parts`).
 pub fn package_stage(stage: &str, pkg: &WorldPackage, parts: Parts) {
     with_build(|c| c.package(stage, pkg, parts));
@@ -103,6 +116,21 @@ pub fn finish_build(pkg: &WorldPackage, out: &Path) {
     let Some(mut checks) = BUILD.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return;
     };
+    // The stored heights are the height solve's (Q2 (b)): the package's
+    // graph against the ledger.
+    if checks.solved
+        && let Some(g) = pkg.graph.as_deref()
+    {
+        checks.ledger.record("package (after the height solve)", g);
+        let b3 = findings::check_b3_last("package", g, &checks.ledger, mode());
+        println!(
+            "invariants after package: {} road profiles, the height solve wrote every one last: {}",
+            g.edges.len(),
+            if b3.counts.is_empty() { "yes" } else { "no" }
+        );
+        conclude(&b3);
+        checks.done.push(b3);
+    }
     let r = ocw_worldgen::lint::lint_all(pkg, None);
     let c = findings::check_report("package", pkg, &r, mode());
     let records = findings::records(pkg, &r);
