@@ -987,8 +987,7 @@ pub(crate) mod tests {
         use ocw_world::junction::JunctionSet;
         use ocw_world::junction::fixtures::{crossing, strips};
         use ocw_world::junction::section::{
-            FLAG_SETTLED, JunctionData, JunctionIndex, MiniRoundabouts, StoredRule,
-            strip_edges_of,
+            FLAG_SETTLED, JunctionData, JunctionIndex, MiniRoundabouts, StoredRule, strip_edges_of,
         };
         use ocw_world::package::Tile;
         let g = crossing([0.05, -0.04, 0.10, 0.0]);
@@ -1185,7 +1184,10 @@ pub(crate) mod tests {
             assert_eq!(streamed_set.rule(sg, v), whole_set.rule(g, v), "vertex {v}");
             differ += usize::from(computed.rule(g, v) != whole_set.rule(g, v));
         }
-        assert!(differ > 0, "the stored junctions differ from the computed ones");
+        assert!(
+            differ > 0,
+            "the stored junctions differ from the computed ones"
+        );
         // The strip edges of every resident tile.
         let edges = full.junctions.as_ref().unwrap().strip_edges_for(g).unwrap();
         let s_edges = streamed
@@ -1205,7 +1207,12 @@ pub(crate) mod tests {
         // tile for tile (the user, 2026-12-05: both apps draw the junctions
         // built beforehand).
         let browser = browser_stream(&bytes, &want);
-        assert!(browser.junctions.as_ref().is_some_and(|j| j.index.is_some()));
+        assert!(
+            browser
+                .junctions
+                .as_ref()
+                .is_some_and(|j| j.index.is_some())
+        );
         assert_eq!(browser.junctions, streamed.junctions);
         assert_eq!(
             browser.tiles.keys().collect::<Vec<_>>(),
@@ -1215,7 +1222,11 @@ pub(crate) mod tests {
         let browser_set = stored(&browser, bg);
         assert!(browser_set.is_stored());
         for v in 0..g.vertices.len() {
-            assert_eq!(browser_set.rule(bg, v), streamed_set.rule(sg, v), "vertex {v}");
+            assert_eq!(
+                browser_set.rule(bg, v),
+                streamed_set.rule(sg, v),
+                "vertex {v}"
+            );
         }
         // Every version of the streamed package shares one copy.
         let w = r.update_ahead([3500.0, 500.0], &[]);
