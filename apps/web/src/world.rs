@@ -43,6 +43,8 @@ pub const PLAN_INTERVAL_S: f64 = 0.25;
 /// Seconds between two updates of the renderer's package (each rebuilds
 /// the far terrain).
 pub const PUBLISH_INTERVAL_S: f64 = 1.0;
+/// Seconds between two computations of the road ahead (as the desktop).
+pub const AHEAD_INTERVAL_S: f64 = 1.0;
 /// Seconds between the streaming lines in the log (the browser test reads
 /// them).
 pub const LOG_INTERVAL_S: f64 = 2.0;
@@ -535,6 +537,13 @@ pub struct WorldStream {
     /// since (the world-wide builds of the first frames, 10G).
     started_s: f64,
     stage_mark: u64,
+    /// The ride follows a route (its corridor ahead is streamed), and the
+    /// tiles of the road ahead (spec 4.7.4 *Prefetch*, the desktop's rules).
+    routed: bool,
+    ahead: Vec<TileKey>,
+    last_ahead_s: f64,
+    /// The ride's road network (the junctions ahead in free ride).
+    net: Option<Arc<RoadNetwork>>,
 }
 
 impl WorldStream {
@@ -564,6 +573,10 @@ impl WorldStream {
             woods: None,
             started_s: 0.0,
             stage_mark: 0,
+            routed: false,
+            ahead: Vec::new(),
+            last_ahead_s: f64::NEG_INFINITY,
+            net: None,
         }
     }
 
@@ -639,7 +652,27 @@ fn on_base(stream: &mut WorldStream, base: StreamBase) -> Result<(), String> {
     info!("world ride: {}", ride.description);
     stage(&format!("ride prepared: {}", ride.description));
     let mut resident = ResidentTiles::new(base.package, &base.file, stream.options.residency);
-    let first = resident.update(ride.start);
+    // The ride starts with the ring around the start and the corridor of
+    // the first 5 km of a route (spec 4.7.4 Q6 (b)); the route's whole
+    // corridor is prefetched into the chunk cache behind them (*Prefetch*
+    // 3) – the desktop's rules (`ocw_worldstore::stream::schedule`).
+    use ocw_worldstore::stream::schedule as sched;
+    let size = f64::from(resident.streamed().head.tile_size_m);
+    let route: Vec<[f64; 2]> = match &ride.course {
+        ocw_server::Course::RouteRide { net, plan } => plan.points(net, sched::STEP_M),
+        _ => Vec::new(),
+    };
+    let first_ahead = sched::corridor_tiles(
+        &sched::first_m(&route, sched::START_AHEAD_M),
+        sched::CORRIDOR_M,
+        size,
+    );
+    let first = resident.update_ahead(ride.start, &first_ahead);
+    stream.routed = !route.is_empty();
+    stream.shared.lock().expect("not poisoned").prefetch = sched::prefetch_chunks(
+        &sched::corridor_tiles(&route, sched::CORRIDOR_M, size),
+        &ocw_worldstore::stream::plan::tile_chunks(&base.file),
+    );
     stage(&format!("{} first tiles asked for", first.len()));
     let n = stream.request(first);
     stream
@@ -664,6 +697,10 @@ fn take_arrived(stream: &mut WorldStream, console: Option<&mut ConsoleState>) {
         let r = result.and_then(|bytes| resident.arrive(key, &bytes));
         if let Err(e) = r {
             resident.failed(key);
+            // Offline: asked for again later (spec 4.7.4).
+            if ocw_worldstore::stream::driver::is_offline_error(&e) {
+                continue;
+            }
             stream.failed.insert(key);
             warn!("world tile {},{}: {e}", key.x, key.z);
             if let Some(c) = console.as_deref_mut() {
@@ -744,7 +781,21 @@ pub fn stream_world(world: &mut World) {
         let centre = focus.as_ref().map(|f| f.centre);
         if let (Some(focus), Some(r)) = (focus, stream.resident.as_mut()) {
             r.policy = policy;
-            let wanted = r.update(focus.centre);
+            // The road ahead (the shared rules), every AHEAD_INTERVAL_S.
+            if now - stream.last_ahead_s >= AHEAD_INTERVAL_S
+                && let Some(view) = world.get_resource::<RideView>()
+            {
+                stream.last_ahead_s = now;
+                let size = f64::from(r.streamed().head.tile_size_m);
+                stream.ahead = ocw_ui::world_stream::road_ahead(
+                    view,
+                    stream.net.as_deref(),
+                    stream.routed,
+                    focus.centre,
+                    size,
+                );
+            }
+            let wanted = r.update_ahead(focus.centre, &stream.ahead);
             stream.request(wanted);
         }
         if now - stream.last_publish_s >= PUBLISH_INTERVAL_S
@@ -844,6 +895,10 @@ fn start_ride(world: &mut World, stream: &mut WorldStream, ride: WorldRide, now:
     if let Some(g) = &stream.ground {
         g.add_package_tiles(&pkg);
     }
+    stream.net = match &ride.course {
+        Course::FreeRide { net, .. } | Course::RouteRide { net, .. } => Some(net.clone()),
+        Course::Route(_) => None,
+    };
     stream.obstacles = match &ride.course {
         Course::FreeRide { net, .. } | Course::RouteRide { net, .. } => net.obstacles().cloned(),
         Course::Route(_) => None,

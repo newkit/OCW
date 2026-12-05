@@ -57,6 +57,14 @@ tested on the deploy server – binaries come from a build machine.
     publish-worlds MACHINE DIR [--set NAME] [--no-latest]
                                   a release folder / a world set with its
                                   SHA256SUMS into the download area
+    publish-worlds MACHINE DIR --packages
+                                  a publish tree for streaming and download
+                                  (spec 4.7.1 W1): DIR/pkg/<id>/<version>/
+                                  (world-builder publish --out DIR/pkg) and
+                                  its signed DIR/catalogue.json (world-builder
+                                  catalogue DIR --key KEY) to files_domain
+                                  /worlds/ – the packages first, checked
+                                  there, the catalogue last
   the home page (game_domain /; spec 9.2 H1)
     home-sync MACHINE [--version X.Y.Z] [--dry-run]
                                   build the home page here (deploy/server/home/)
@@ -2971,7 +2979,64 @@ def cmd_publish_release(d: Deploy, a) -> int:
     return 0 if ok else 1
 
 
+PACKAGE_PATH = re.compile(r"^pkg/[A-Za-z0-9][A-Za-z0-9._/-]*$")
+
+
+def world_packages(src: Path):
+    """The files of a publish tree to send (relative names) and its
+    catalogue, or an error: only a signed catalogue, every file it names
+    here, nothing outside pkg/."""
+    cat = src / "catalogue.json"
+    if not cat.is_file():
+        return None, "%s: no catalogue.json – run `world-builder catalogue %s --key KEY` first" % (src, src)
+    try:
+        doc = json.loads(cat.read_text(encoding="utf-8"))
+    except ValueError as e:
+        return None, "catalogue.json: %s" % e
+    if not isinstance(doc, dict) or "key" not in doc or "signature" not in doc:
+        return None, "catalogue.json is not signed: the apps refuse an unsigned catalogue"
+    names = sorted(str(p.relative_to(src)).replace(os.sep, "/") for p in (src / "pkg").rglob("*")
+                   if p.is_file() and not any(part.startswith(".") for part in p.relative_to(src).parts))
+    bad = [n for n in names if not PACKAGE_PATH.match(n) or ".." in n.split("/")]
+    if bad:
+        return None, "not a package path: %s" % " ".join(bad[:5])
+    signed = doc.get("signed") or {}
+    wanted = []
+    for w in signed.get("worlds", []):
+        for f in [w.get("package") or {}, w.get("manifest") or {}]:
+            if f.get("path"):
+                wanted.append(f["path"])
+    missing = [p for p in wanted if p not in names]
+    if missing:
+        return None, "the catalogue names files that are not here: %s" % " ".join(missing[:5])
+    return names, None
+
+
+def cmd_publish_world_packages(d: Deploy, a) -> int:
+    usable(d)
+    if not d.files_domain:
+        print("%s has no files_domain: no download area" % d.name, file=sys.stderr)
+        return 2
+    src = Path(a.dir)
+    names, err = world_packages(src)
+    if err:
+        print(err, file=sys.stderr)
+        return 2
+    sums = {n: ocw_site.sha256_file(str(src / n)) for n in names}
+    ok = push_set(d, {n: str(src / n) for n in names}, sums, "www/files/worlds", "world packages")
+    if ok:
+        # The catalogue last: it never names a file that is not there yet.
+        cat = {"catalogue.json": ocw_site.sha256_file(str(src / "catalogue.json"))}
+        ok = push_set(d, {"catalogue.json": str(src / "catalogue.json")}, cat, "www/files/worlds",
+                      "world catalogue")
+    site(d, "record-sync", d.data_root, "worlds",
+         json.dumps({"set": "packages", "files": len(names) + 1, "ok": ok}), check=False)
+    return 0 if ok else 1
+
+
 def cmd_publish_worlds(d: Deploy, a) -> int:
+    if getattr(a, "packages", False):
+        return cmd_publish_world_packages(d, a)
     usable(d)
     if not d.files_domain:
         print("%s has no files_domain: no download area" % d.name, file=sys.stderr)
@@ -3293,6 +3358,8 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--no-latest", action="store_true")
         if name == "publish-worlds":
             p.add_argument("--set")
+            p.add_argument("--packages", action="store_true",
+                           help="a publish tree with its signed catalogue.json (spec 4.7.1 W1)")
         if name == "backup":
             p.add_argument("--fetch")
         home_args(name, p)

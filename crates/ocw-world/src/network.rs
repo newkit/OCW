@@ -238,6 +238,9 @@ pub struct RoadNetwork {
     /// [`crate::closure_gates`]): set from the live road events, shared by
     /// every clone.
     closure_gates: crate::closure_gates::GateHandle,
+    /// The tiles on the device while a streamed world is offline (spec
+    /// 4.7.4, [`crate::cached_area`]); shared by every clone.
+    cached_area: crate::cached_area::CachedAreaHandle,
 }
 
 /// Cell size of the edge index (m).
@@ -312,7 +315,42 @@ impl RoadNetwork {
             traffic: None,
             traffic_country: crate::traffic::Country::Other,
             closure_gates: Default::default(),
+            cached_area: Default::default(),
         }
+    }
+
+    /// Limits riding to the tiles on the device (`None`: online, every
+    /// road rides) on this network and every clone of it (spec 4.7.4);
+    /// whether it changed.
+    pub fn set_cached_area(&self, area: Option<crate::cached_area::CachedArea>) -> bool {
+        self.cached_area.set(area)
+    }
+
+    /// The cached area in force, if the world is offline.
+    pub fn cached_area(&self) -> Option<std::sync::Arc<crate::cached_area::CachedArea>> {
+        self.cached_area.get()
+    }
+
+    /// Whether edge `e` lies wholly on the tiles on the device (always,
+    /// while online).
+    pub fn edge_cached(&self, e: usize) -> bool {
+        self.cached_area
+            .get()
+            .is_none_or(|a| a.has_polyline(&self.graph.edges[e].points))
+    }
+
+    /// Whether the way on from `v` is closed only by the cached area's
+    /// edge (spec 4.7.4: the U-turn of an offline ride).
+    pub fn exits_beyond_cache(
+        &self,
+        v: VertexId,
+        arrival: Option<(usize, bool)>,
+        heading: [f64; 2],
+    ) -> bool {
+        self.cached_area.get().is_some()
+            && !self
+                .exits_filtered(v, arrival, heading, false, false)
+                .is_empty()
     }
 
     /// The gaps of the "Road closed" barriers in force (spec 18D / 18L):
@@ -562,28 +600,37 @@ impl RoadNetwork {
         arrival: Option<(usize, bool)>,
         heading: [f64; 2],
     ) -> Vec<Exit> {
-        let out = self.exits_with(v, arrival, heading, false);
+        let out = self.exits_filtered(v, arrival, heading, false, true);
         // A rider who arrives against a one-way road (only after an
         // automatic U-turn at a dead end or the region border on one) and
         // finds no legal way on rides on against it rather than turning
         // again, which would send them back into the dead end for ever.
         let contraflow = arrival.is_some_and(|(e, f)| !self.graph.edges[e].oneway.allows(f));
         if out.is_empty() && contraflow {
-            return self.exits_with(v, arrival, heading, true);
+            return self.exits_filtered(v, arrival, heading, true, true);
         }
         out
     }
 
-    fn exits_with(
+    fn exits_filtered(
         &self,
         v: VertexId,
         arrival: Option<(usize, bool)>,
         heading: [f64; 2],
         ignore_oneway: bool,
+        cached_only: bool,
     ) -> Vec<Exit> {
         let mut out = Vec::new();
+        let area = if cached_only {
+            self.cached_area.get()
+        } else {
+            None
+        };
         for &e in self.edges_at(v) {
             let edge = &self.graph.edges[e];
+            if area.as_ref().is_some_and(|a| !a.has_polyline(&edge.points)) {
+                continue;
+            }
             for forward in [true, false] {
                 if self.start_vertex(e, forward) != v
                     || !(ignore_oneway || edge.oneway.allows(forward))

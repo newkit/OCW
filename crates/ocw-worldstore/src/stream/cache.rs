@@ -156,6 +156,21 @@ pub fn chunk_file_name(id: &str, version: u64, chunk: &str) -> String {
     format!("{}@{version}@{}", clean(id), clean(chunk))
 }
 
+/// Chunks kept elsewhere that the cache never evicts (spec 4.7.4 *The
+/// cache*: downloaded regions are pinned – they go only when the rider
+/// deletes the region): looked up by the chunk's SHA-256 before the
+/// cache's own files and the network; what they return is checked like
+/// any cached chunk. The desktop's are the region downloads' chunk files
+/// (`stream::disk::RegionChunks`).
+pub trait PinnedChunks: Send + Sync {
+    /// The chunk's bytes, if a pinned store holds it.
+    fn read(&self, chunk: &Chunk) -> Option<Vec<u8>>;
+    /// Whether a pinned store holds it (without reading it).
+    fn has(&self, chunk: &Chunk) -> bool;
+    /// Bytes the pinned stores hold (shown beside the cache's limit).
+    fn bytes(&self) -> u64;
+}
+
 /// What the cache did (the loading screen's "from cache" line).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheStats {
@@ -164,6 +179,8 @@ pub struct CacheStats {
     pub misses: u64,
     /// Cached files that no longer matched the manifest (removed).
     pub damaged: u64,
+    /// Chunks served by the pinned (downloaded) regions.
+    pub pinned_hits: u64,
     pub stored: u64,
     pub evicted: u64,
     pub write_errors: u64,
@@ -175,6 +192,7 @@ pub struct ChunkCache<S> {
     index: Mutex<CacheIndex>,
     budget: u64,
     stats: Mutex<CacheStats>,
+    pinned: Option<std::sync::Arc<dyn PinnedChunks>>,
 }
 
 impl<S: ChunkStore> ChunkCache<S> {
@@ -190,7 +208,32 @@ impl<S: ChunkStore> ChunkCache<S> {
             index: Mutex::new(index),
             budget,
             stats: Mutex::new(CacheStats::default()),
+            pinned: None,
         }
+    }
+
+    /// The same cache that also reads `pinned` chunks (never evicted).
+    pub fn with_pinned(mut self, pinned: Option<std::sync::Arc<dyn PinnedChunks>>) -> Self {
+        self.pinned = pinned;
+        self
+    }
+
+    /// Bytes the pinned (downloaded) regions hold, shown beside the limit.
+    pub fn pinned_bytes(&self) -> u64 {
+        self.pinned.as_ref().map_or(0, |p| p.bytes())
+    }
+
+    /// Whether the chunk is on this device (the cache's index or a pinned
+    /// region), without reading it: the cached area of an offline ride
+    /// (spec 4.7.4). A damaged file still counts until it is read.
+    pub fn contains(&self, id: &str, version: u64, chunk: &Chunk) -> bool {
+        self.pinned.as_ref().is_some_and(|p| p.has(chunk))
+            || self
+                .index
+                .lock()
+                .expect("not poisoned")
+                .entries
+                .contains_key(&chunk_file_name(id, version, &chunk.name))
     }
 
     pub fn budget(&self) -> u64 {
@@ -217,6 +260,17 @@ impl<S: ChunkStore> ChunkCache<S> {
     /// The chunk's bytes if they are cached and still match `chunk`
     /// (size and SHA-256 of the manifest); a mismatch is removed.
     pub async fn get(&self, id: &str, version: u64, chunk: &Chunk) -> Option<Vec<u8>> {
+        if let Some(b) = self.pinned.as_ref().and_then(|p| p.read(chunk))
+            && b.len() as u64 == chunk.size
+            && sha256(&b) == chunk.sha256
+        {
+            self.stat(|s| {
+                s.hits += 1;
+                s.pinned_hits += 1;
+                s.hit_bytes += b.len() as u64;
+            });
+            return Some(b);
+        }
         let name = chunk_file_name(id, version, &chunk.name);
         let known = self
             .index
@@ -271,7 +325,8 @@ impl<S: ChunkStore> ChunkCache<S> {
         chunk: &Chunk,
         bytes: &[u8],
     ) -> Result<Vec<String>, String> {
-        if bytes.len() as u64 > self.budget {
+        // Too big for the budget, or kept by a downloaded region already.
+        if bytes.len() as u64 > self.budget || self.pinned.as_ref().is_some_and(|p| p.has(chunk)) {
             return Ok(Vec::new());
         }
         let name = chunk_file_name(id, version, &chunk.name);

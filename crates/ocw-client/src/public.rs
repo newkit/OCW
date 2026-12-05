@@ -353,6 +353,37 @@ pub fn match_world(
 
 /// What to do when the world is missing and there is nowhere to download
 /// it from (the public server names no download source yet).
+/// `worlds.download_on_join` (spec 4.7.1 *Download on join*).
+pub const DOWNLOAD_ON_JOIN: &str = "worlds.download_on_join";
+/// `worlds.ask_above_mb`.
+pub const ASK_ABOVE_MB: &str = "worlds.ask_above_mb";
+
+/// What a join does when its world is missing and the server names a
+/// download for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinDownload {
+    /// Shows what is missing; the rider installs or downloads it.
+    Off,
+    /// Downloads by itself, asking first above this many bytes (0:
+    /// always asks).
+    Auto { ask_above: u64 },
+}
+
+/// The setting's choice for a download from `manifest_url`: `auto`
+/// downloads (asking above `ask_above_mb`), from a site that is not one
+/// of the pinned hosts (`pinned`) it always asks; `ask` always asks;
+/// `off` never downloads.
+pub fn join_download(mode: &str, ask_above_mb: u64, pinned: bool) -> JoinDownload {
+    match mode {
+        "off" => JoinDownload::Off,
+        "ask" => JoinDownload::Auto { ask_above: 0 },
+        _ if !pinned => JoinDownload::Auto { ask_above: 0 },
+        _ => JoinDownload::Auto {
+            ask_above: ask_above_mb.saturating_mul(1_000_000),
+        },
+    }
+}
+
 pub fn install_hint(spec: &str) -> String {
     format!(
         "install the package {spec} (it comes with the release zips and the browser preview's worlds; World -> Change world lists those found, or ocw-desktop --fetch-world MANIFEST-URL) and join again"
@@ -674,6 +705,35 @@ mod tests {
 
     /// The accounts server (9.2 H3): the default, another one, off, and
     /// what is refused.
+    /// Spec 4.7.1 *Download on join*: auto downloads the 40 MB world
+    /// at once, asks before the 300 MB one (over 250 MB) and before any
+    /// from a site that is not pinned; ask always asks; off never.
+    #[test]
+    fn download_on_join_follows_the_setting_and_the_size() {
+        let mb = 1_000_000;
+        let auto = join_download("auto", 250, true);
+        assert_eq!(
+            auto,
+            JoinDownload::Auto {
+                ask_above: 250 * mb
+            }
+        );
+        let JoinDownload::Auto { ask_above } = auto else {
+            unreachable!()
+        };
+        assert!(40 * mb <= ask_above, "Fictional Valley (40 MB) downloads");
+        assert!(300 * mb > ask_above, "Fictional Ridge (300 MB) asks");
+        assert_eq!(
+            join_download("auto", 250, false),
+            JoinDownload::Auto { ask_above: 0 }
+        );
+        assert_eq!(
+            join_download("ask", 250, true),
+            JoinDownload::Auto { ask_above: 0 }
+        );
+        assert_eq!(join_download("off", 250, true), JoinDownload::Off);
+    }
+
     #[test]
     fn the_account_setting_resolves_to_the_public_accounts_server_or_none() {
         assert_eq!(PUBLIC_ACCOUNT_SERVER, "https://ocw.newk.it:44433/id");

@@ -7491,6 +7491,7 @@ name = "ocw-worldstore"
 version = "0.2.9"
 dependencies = [
  "dirs",
+ "fs2",
  "getrandom 0.3.4",
  "ocw-world",
  "serde",

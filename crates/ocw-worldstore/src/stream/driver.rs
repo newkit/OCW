@@ -14,7 +14,19 @@
 //!    dialog's request until the app answers (trusted keys go on,
 //!    declined fails);
 //! 4. the base (header and sections) is loaded, verified and decoded;
-//! 5. then the tiles the app asks for, batch by batch.
+//! 5. then the tiles the app asks for, batch by batch;
+//! 6. when no tile is asked for, the **prefetch** (spec 4.7.4 *Prefetch*,
+//!    S-2): the chunks the app listed in [`StreamShared::prefetch`] (the
+//!    route's corridor to its end, the junctions' exits) are fetched into
+//!    the chunk cache only – verified and stored, not decoded – so a
+//!    network drop later finds them on the device.
+//!
+//! **Offline** ([`RangeFetch::online`] false, spec 4.7.4 *When the network
+//! drops mid-ride*): the tiles asked for come from the cache only (a
+//! missing one is answered with an error starting with [`OFFLINE`], which
+//! the apps ask for again when the network is back), nothing is
+//! prefetched, and [`StreamShared::cached`] lists the tile chunks on the
+//! device – the cached area the ride stays in.
 
 use std::sync::{Arc, Mutex};
 
@@ -48,6 +60,18 @@ pub const SLICED_SECTIONS: &[&str] = &["section LUSE", "section SEAS", "section 
 /// The base is fetched and decoded in batches of about this many bytes
 /// (a section larger than this comes alone).
 pub const BASE_BATCH_BYTES: u64 = 8 << 20;
+
+/// Errors of tiles that could not be fetched because the source is
+/// offline start with this (not a damaged tile: asked for again later).
+pub const OFFLINE: &str = "offline: ";
+
+/// Whether a tile's error is [`OFFLINE`] (try again when online).
+pub fn is_offline_error(e: &str) -> bool {
+    e.starts_with(OFFLINE)
+}
+
+/// Chunks prefetched per step (one merged range request at most).
+pub const PREFETCH_BATCH: usize = 8;
 
 /// Where the driver tells the stages of a world's load (the browser's
 /// page log, spec 14 Phase 10, 10G *Bisecting a phone's crash*: the phone
@@ -154,6 +178,20 @@ pub struct StreamShared {
     pub persisted: Option<bool>,
     /// The trust dialog's question and its answer (spec §4.7 *User keys*).
     pub consent: Consent,
+    /// Chunk indices to fetch into the cache only, in order (spec 4.7.4
+    /// *Prefetch*); the app replaces the list as the rider moves, the
+    /// driver takes from its front while no tile is asked for.
+    pub prefetch: Vec<usize>,
+    /// What the prefetch transferred.
+    pub prefetch_stats: LoadStats,
+    /// The source does not answer (spec 4.7.4: the network dropped).
+    pub offline: bool,
+    /// While offline: the indices of the tile chunks on the device (the
+    /// cached area); `None` while online.
+    pub cached: Option<std::sync::Arc<std::collections::BTreeSet<usize>>>,
+    /// Bytes the pinned (downloaded) regions hold, beside the cache's
+    /// limit ([`Storage`]).
+    pub pinned_bytes: u64,
 }
 
 /// A user-signed package waiting for the user (spec §4.7 *User keys*).
@@ -190,9 +228,19 @@ pub struct StreamDriver<F, S> {
     manifest: Option<(Manifest, TrustStatus, FileEntry, String)>,
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
     started_ms: f64,
+    pinned: Option<Arc<dyn super::cache::PinnedChunks>>,
+    /// The source's state at the last step (offline transitions).
+    was_online: bool,
 }
 
 impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
+    /// The same driver whose cache also reads `pinned` chunks (the
+    /// downloaded regions, never evicted; spec 4.7.4).
+    pub fn with_pinned(mut self, pinned: Option<Arc<dyn super::cache::PinnedChunks>>) -> Self {
+        self.pinned = pinned;
+        self
+    }
+
     /// `clock` gives milliseconds (the browser's `performance.now()`).
     pub fn new(
         fetch: F,
@@ -210,6 +258,8 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
             manifest: None,
             clock,
             started_ms,
+            pinned: None,
+            was_online: true,
         }
     }
 
@@ -254,7 +304,11 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
         match std::mem::replace(&mut self.state, State::Failed) {
             State::Start => {
                 if let Some(store) = self.store.take() {
-                    self.cache = Some(ChunkCache::open(store, self.config.cache_budget).await);
+                    self.cache = Some(
+                        ChunkCache::open(store, self.config.cache_budget)
+                            .await
+                            .with_pinned(self.pinned.clone()),
+                    );
                 }
                 {
                     let mut s = shared.lock().expect("not poisoned");
@@ -332,7 +386,11 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
             }
             State::Tiles => {
                 self.state = State::Tiles;
-                self.tiles_step(shared).await
+                self.watch_online(shared);
+                if self.tiles_step(shared).await {
+                    return true;
+                }
+                self.prefetch_step(shared).await
             }
             State::Failed => false,
         }
@@ -570,6 +628,89 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
         Ok(())
     }
 
+    /// Notes the source going offline or coming back (spec 4.7.4): while
+    /// offline, [`StreamShared::cached`] lists the tile chunks here.
+    fn watch_online(&mut self, shared: &Mutex<StreamShared>) {
+        let online = self.fetch.reachable();
+        let pinned = self.cache.as_ref().map_or(0, ChunkCache::pinned_bytes);
+        if online == self.was_online {
+            let mut s = shared.lock().expect("not poisoned");
+            s.offline = !online;
+            s.pinned_bytes = pinned;
+            return;
+        }
+        self.was_online = online;
+        let cached = (!online).then(|| Arc::new(self.cached_tiles()));
+        let mut s = shared.lock().expect("not poisoned");
+        s.offline = !online;
+        s.pinned_bytes = pinned;
+        s.cached = cached;
+    }
+
+    /// The indices of the tile chunks on the device (cache or pinned).
+    pub fn cached_tiles(&self) -> std::collections::BTreeSet<usize> {
+        let (Some((m, _, file, _)), Some(cache)) = (&self.manifest, &self.cache) else {
+            return Default::default();
+        };
+        super::plan::tile_chunks(file)
+            .into_values()
+            .filter(|&i| cache.contains(&m.id, m.version, &file.chunks[i]))
+            .collect()
+    }
+
+    /// Fetches the front of [`StreamShared::prefetch`] into the cache.
+    async fn prefetch_step(&mut self, shared: &Mutex<StreamShared>) -> bool {
+        if !self.fetch.online() {
+            return false;
+        }
+        let (Some((m, _, file, file_url)), Some(cache)) = (&self.manifest, &self.cache) else {
+            shared.lock().expect("not poisoned").prefetch.clear();
+            return false;
+        };
+        let batch: Vec<usize> = {
+            let mut s = shared.lock().expect("not poisoned");
+            let mut out = Vec::new();
+            while out.len() < PREFETCH_BATCH && !s.prefetch.is_empty() {
+                let i = s.prefetch.remove(0);
+                if file
+                    .chunks
+                    .get(i)
+                    .is_some_and(|c| !cache.contains(&m.id, m.version, c))
+                {
+                    out.push(i);
+                }
+            }
+            out
+        };
+        if batch.is_empty() {
+            return false;
+        }
+        let r = load_chunks(
+            &self.fetch,
+            Some(cache),
+            m,
+            file,
+            file_url,
+            &batch,
+            self.config.ranges,
+            &mut |_, _| {},
+        )
+        .await;
+        let mut s = shared.lock().expect("not poisoned");
+        match r {
+            Ok((_, stats)) => s.prefetch_stats.add(&stats),
+            // Not fetched because the network went: the batch waits at
+            // the front (a damaged chunk is not asked for again).
+            Err(_) if !self.fetch.online() => {
+                for i in batch.into_iter().rev() {
+                    s.prefetch.insert(0, i);
+                }
+            }
+            Err(_) => {}
+        }
+        true
+    }
+
     async fn tiles_step(&mut self, shared: &Mutex<StreamShared>) -> bool {
         let batch: Vec<(TileKey, usize)> = {
             let mut s = shared.lock().expect("not poisoned");
@@ -581,6 +722,23 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
         }
         let (m, _, file, file_url) = self.manifest.clone().expect("after the manifest");
         let wanted: Vec<usize> = batch.iter().map(|&(_, i)| i).collect();
+        // Offline: what the cache has, the rest asked for again later.
+        if !self.fetch.online() {
+            let mut got = Vec::new();
+            for &(key, i) in &batch {
+                let hit = match &self.cache {
+                    Some(c) => c.get(&m.id, m.version, &file.chunks[i]).await,
+                    None => None,
+                };
+                got.push((
+                    key,
+                    hit.ok_or_else(|| format!("{OFFLINE}tile {},{} is not cached", key.x, key.z)),
+                ));
+            }
+            let mut s = shared.lock().expect("not poisoned");
+            s.arrived.extend(got);
+            return true;
+        }
         let result = load_chunks(
             &self.fetch,
             self.cache.as_ref(),
@@ -619,11 +777,16 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
                 }
             }
             Err(e) => {
-                let msg = e.to_string();
+                // The network failed (not a damaged tile): asked for again.
+                let msg = match &e {
+                    StreamError::Transport(_) => format!("{OFFLINE}{e}"),
+                    StreamError::Status(_, code) if *code >= 500 => format!("{OFFLINE}{e}"),
+                    _ => e.to_string(),
+                };
                 for (key, _) in batch {
                     s.arrived.push((key, Err(msg.clone())));
                 }
-                if s.progress.stage == Stage::FirstTiles {
+                if s.progress.stage == Stage::FirstTiles && !is_offline_error(&msg) {
                     s.progress.stage = Stage::Failed;
                     s.progress.error = Some(msg);
                 }

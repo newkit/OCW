@@ -663,6 +663,36 @@ class TransferTests(Tmp):
         self.assertTrue((self.root / "state/syncs/worlds.json").is_file())
         self.assert_port()
 
+    def test_publish_world_packages(self):
+        """publish-worlds --packages (spec 4.7.1 W1): a publish tree's
+        packages to www/files/worlds/pkg/, checked there, then its signed
+        catalogue; an unsigned catalogue or a missing file is refused."""
+        tree = self.tmp / "publish"
+        files = {"pkg/test/valley/4/manifest.json": b"{}", "pkg/test/valley/4/valley.ocwpkg": b"PKG"}
+        for n, b in files.items():
+            (tree / n).parent.mkdir(parents=True, exist_ok=True)
+            (tree / n).write_bytes(b)
+        cat = {"signed": {"format": 1, "generated_unix_s": 1, "worlds": [
+            {"id": "test/valley", "name": "Fictional Valley", "version": 4,
+             "package": {"path": "pkg/test/valley/4/valley.ocwpkg", "size": 3, "sha256": sha(b"PKG")},
+             "manifest": {"path": "pkg/test/valley/4/manifest.json", "size": 2, "sha256": sha(b"{}")}}]}}
+        (tree / "catalogue.json").write_text(json.dumps(cat))
+        a = argparse.Namespace(dir=str(tree), version=None, no_latest=False, set=None, packages=True)
+        self.assertEqual(self.quiet(ds.cmd_publish_worlds, self.d, a), 2, "unsigned: refused")
+        cat["key"], cat["signature"] = {"kind": "ocw-signing-key"}, "00"
+        (tree / "catalogue.json").write_text(json.dumps(cat))
+        (tree / "pkg/test/valley/4/valley.ocwpkg").unlink()
+        self.assertEqual(self.quiet(ds.cmd_publish_worlds, self.d, a), 2, "a missing package: refused")
+        (tree / "pkg/test/valley/4/valley.ocwpkg").write_bytes(b"PKG")
+        self.assertEqual(self.quiet(ds.cmd_publish_worlds, self.d, a), 0, self.out)
+        w = self.root / "www/files/worlds"
+        self.assertEqual((w / "pkg/test/valley/4/valley.ocwpkg").read_bytes(), b"PKG")
+        self.assertTrue((w / "catalogue.json").is_file())
+        sums = ocw_site.parse_sums((w / "SHA256SUMS").read_text())
+        self.assertIn("catalogue.json", sums)
+        self.assertIn("pkg/test/valley/4/manifest.json", sums)
+        self.assert_port()
+
     def test_art_sync(self):
         """OCW-ART's publish plan: each area to www/files/art/AREA (checked
         there, SHA256SUMS, an index), MANIFEST.tsv, the site to www/art/site."""

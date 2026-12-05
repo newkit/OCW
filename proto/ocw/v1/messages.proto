@@ -1398,7 +1398,8 @@ message PathStep {
   double from_m = 2;
   double to_m = 3;
   // Instead of an edge, a U-turn loop: 1 dead end, 2 region border,
-  // 3 manual (spec §2.2.2).
+  // 3 manual (spec §2.2.2), 4 the edge of the cached area while the
+  // world is offline (spec 4.7.4).
   uint32 turnaround = 4;
 }
 

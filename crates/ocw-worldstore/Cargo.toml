@@ -24,6 +24,9 @@ dirs.workspace = true
 getrandom.workspace = true
 # Downloads over HTTP(S) (MIT OR Apache-2.0; rustls, no OpenSSL).
 ureq.workspace = true
+# Free disk space for the region downloads' disk check (spec 4.7.4 R-2;
+# MIT OR Apache-2.0).
+fs2 = "0.4"
 
 [dev-dependencies]
 # Temporary directories in tests (MIT OR Apache-2.0).

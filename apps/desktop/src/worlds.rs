@@ -61,7 +61,10 @@ pub fn try_neighbourhood(
     home: &LoadedWorld,
 ) -> Result<Neighbourhood, String> {
     let opts = load_options(args)?;
-    let hood = ocw_worldstore::neighbourhood(home, spec, &opts, !args.no_neighbours);
+    // A world streamed from a files site rides alone (its neighbours come
+    // with the global grid, 4.7.4 S-3).
+    let alone = args.no_neighbours || crate::world_stream::is_url(spec);
+    let hood = ocw_worldstore::neighbourhood(home, spec, &opts, !alone);
     for line in &hood.log {
         info!("{line}");
         println!("{line}");
@@ -137,6 +140,9 @@ pub fn handle_cli(args: &Args) {
         println!("{}", list(args));
         std::process::exit(0);
     }
+    if let Some(url) = &args.keep_region {
+        keep_region(args, url);
+    }
     let Some(url) = &args.fetch_world else {
         return;
     };
@@ -184,6 +190,84 @@ pub fn handle_cli(args: &Args) {
         );
         std::process::exit(0);
     }
+}
+
+/// `--keep-region URL`: *Keep for offline* of a region of a world on a
+/// files site (spec 4.7.4 S-2).
+fn keep_region(args: &Args, url: &str) {
+    use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
+    use ocw_worldstore::region_http::{HttpRegionSource, keep_area};
+    let opts = load_options(args).unwrap_or_else(|e| fail(e));
+    let hosts = HostList::builtin().with_extra(&args.world_extra_hosts);
+    hosts.check(url).unwrap_or_else(|e| fail(e));
+    let started = std::time::Instant::now();
+    // The centre: --keep-at, else the first route's start (the base is
+    // streamed for it, into the stream's cache).
+    let (centre, tile_m) = match args.keep_at {
+        Some((x, z)) => ([x, z], None),
+        None => {
+            let o = crate::world_stream::open_url(args, url).unwrap_or_else(|e| fail(e));
+            let pkg = o.base.package.base();
+            let c = first_route_start(pkg).unwrap_or_else(|| {
+                fail(format!(
+                    "{url}: no route to keep a region around; give --keep-at X,Z"
+                ))
+            });
+            (c, Some(f64::from(pkg.tile_size_m)))
+        }
+    };
+    let tile_m = tile_m.unwrap_or(1000.0);
+    let rings = ((args.keep_radius_km * 1000.0) / tile_m).ceil().max(0.0) as i32;
+    let mut source = HttpRegionSource::new(
+        HttpRangeFetch::new(HttpConfig {
+            hosts,
+            ..HttpConfig::default()
+        }),
+        "",
+        opts.trust.clone(),
+        opts.now_unix_s,
+    );
+    let regions = ocw_worldstore::stream::disk::RegionChunks::in_cache(opts.cache.root());
+    let mut last = std::time::Instant::now();
+    let st = keep_area(&mut source, url, centre, rings, &regions, &mut |s| {
+        if last.elapsed().as_secs_f64() >= 1.0 {
+            last = std::time::Instant::now();
+            println!(
+                "keeping: {} of {} chunks, {:.1} MB",
+                s.fetched,
+                s.chunks,
+                s.fetched_bytes as f64 / 1e6
+            );
+        }
+    })
+    .unwrap_or_else(|e| fail(format!("{url}: {e}")));
+    println!(
+        "kept for offline: {} tiles around {:.0},{:.0} ({} rings) and the base – {} chunks, {:.1} MB ({:.1} MB fetched now) in {:.1} s",
+        st.tiles,
+        centre[0],
+        centre[1],
+        rings,
+        st.chunks,
+        st.bytes as f64 / 1e6,
+        st.fetched_bytes as f64 / 1e6,
+        started.elapsed().as_secs_f64()
+    );
+    if args.world.is_none() {
+        std::process::exit(0);
+    }
+}
+
+/// Where a package's first route starts (package metres).
+fn first_route_start(pkg: &ocw_world::WorldPackage) -> Option<[f64; 2]> {
+    let graph = pkg.graph.as_deref()?;
+    let route = pkg.routes.first()?;
+    let (id, from_m) = route.steps.iter().find_map(|s| match s {
+        ocw_world::RouteStep::Edge { id, from_m, .. } => Some((*id, *from_m)),
+        _ => None,
+    })?;
+    let edge = graph.edges.iter().find(|e| e.id == id)?;
+    let p = ocw_world::network::EdgeGeometry::new(edge).point_at(from_m);
+    Some([p[0], p[2]])
 }
 
 /// Loads `--world`, verified; the reason if it is refused.

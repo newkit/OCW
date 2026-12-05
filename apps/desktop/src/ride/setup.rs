@@ -174,6 +174,9 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
                 }
             };
             let ahead = crate::world_stream::start_ahead(setup.free.as_ref());
+            let mut parts = parts;
+            parts.route_points =
+                crate::world_stream::route_points(setup.free.as_ref(), &setup.route);
             let (stream, first) = crate::world_stream::start(o, start, &ahead, parts)?;
             let set = &mut hood.set;
             set.set_streamed(0, Some(first));
@@ -254,6 +257,7 @@ fn whole_parts(
         )
     });
     crate::world_stream::RideParts {
+        route_points: Vec::new(),
         net,
         road_feel,
         ground,
@@ -300,6 +304,7 @@ fn streamed_parts(
         )
     });
     crate::world_stream::RideParts {
+        route_points: Vec::new(),
         net,
         road_feel,
         ground,
