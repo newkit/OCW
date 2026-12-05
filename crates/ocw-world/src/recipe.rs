@@ -100,7 +100,18 @@ pub struct Recipe {
     pub sources: Vec<Source>,
     #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
+    /// The quality level the world must reach to be accepted (%, spec
+    /// 4.8.10 Q4 (a)): the share of its road length free of quality
+    /// findings; at least [`QUALITY_MIN_FLOOR`], [`QUALITY_MIN_DEFAULT`]
+    /// when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_min: Option<f64>,
 }
+
+/// The lowest `quality_min` a world may set (%; 4.8.10 Q4).
+pub const QUALITY_MIN_FLOOR: f64 = 80.0;
+/// The `quality_min` of a recipe that sets none (%).
+pub const QUALITY_MIN_DEFAULT: f64 = 80.0;
 
 /// Source data a step needs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +160,20 @@ impl Recipe {
             script: None,
             sources: Vec::new(),
             steps: Vec::new(),
+            quality_min: None,
+        }
+    }
+
+    /// The recipe beside package `package` (`<stem>.recipe.toml`), if
+    /// there is one.
+    pub fn read_beside(package: &Path) -> Result<Option<Self>, String> {
+        let p = recipe_path(package);
+        match std::fs::read_to_string(&p) {
+            Ok(text) => Self::parse(&text)
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", p.display())),
         }
     }
 
@@ -185,6 +210,13 @@ impl Recipe {
     pub fn problem(&self) -> Option<String> {
         if self.package.trim().is_empty() {
             return Some("no package id".into());
+        }
+        if let Some(q) = self.quality_min
+            && !(QUALITY_MIN_FLOOR..=100.0).contains(&q)
+        {
+            return Some(format!(
+                "quality_min {q} %: a world needs at least {QUALITY_MIN_FLOOR} % of its road length free of quality findings (spec 4.8.10 Q4), at most 100 %"
+            ));
         }
         match self.steps.first() {
             None => return Some("no steps".into()),
@@ -622,5 +654,37 @@ mod tests {
             recipe_path(Path::new("/w/li.ocwpkg")),
             PathBuf::from("/w/li.recipe.toml")
         );
+    }
+
+    /// Spec 4.8.10 Q4 (a): a world's quality level in its recipe, at least
+    /// 80 %; the recipe beside a package is found by its name.
+    #[test]
+    fn the_quality_minimum_is_at_least_80_percent() {
+        let mut r = Recipe::from_log(
+            "europe/liechtenstein",
+            Path::new("d/li.ocwpkg"),
+            &log(),
+            info,
+        );
+        assert_eq!(r.quality_min, None);
+        r.quality_min = Some(85.0);
+        let back = Recipe::parse(&r.to_toml()).unwrap();
+        assert_eq!(back.quality_min, Some(85.0));
+        r.quality_min = Some(75.0);
+        let e = Recipe::parse(&r.to_toml()).unwrap_err();
+        assert!(e.contains("at least 80"), "{e}");
+        r.quality_min = Some(101.0);
+        assert!(Recipe::parse(&r.to_toml()).is_err());
+        let dir = std::env::temp_dir().join(format!("ocw-recipe-q-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pkg = dir.join("li.ocwpkg");
+        assert_eq!(Recipe::read_beside(&pkg), Ok(None));
+        r.quality_min = Some(90.0);
+        std::fs::write(recipe_path(&pkg), r.to_toml()).unwrap();
+        assert_eq!(
+            Recipe::read_beside(&pkg).unwrap().unwrap().quality_min,
+            Some(90.0)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

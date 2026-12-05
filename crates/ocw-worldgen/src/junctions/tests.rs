@@ -1581,3 +1581,49 @@ fn the_black_forest_path_view_keeps_its_round_nose() {
         .fold(0.0f64, f64::max);
     assert!(worst < 27.5, "{worst:.1}°");
 }
+
+/// Spec 4.8.10 W1: the junctions without a surface are measured as drawn
+/// (their square-ended strips): a fork of 3° gets no surface; level arms
+/// lie on each other (overlap, no step), an arm 0.4 m higher shows its
+/// step, and its kerb band over the lower road's carriageway is a verge –
+/// the lint counts both (`junction.unsurfaced.*`).
+#[test]
+fn junctions_without_a_surface_are_measured_as_drawn() {
+    let f = fork(3.0);
+    let (_, without) = seams_all(&package(&f), &f);
+    assert_eq!(without.len(), 1);
+    let (level, why) = &without[0];
+    assert!(why.contains("fork"), "{why}");
+    assert_eq!(level.degree, 3);
+    assert!(level.zfight_m2 > ZFIGHT_M2, "{level:?}");
+    assert!(level.seam_m < 0.1, "{level:?}");
+    // One arm lifted by 0.4 m along its whole length.
+    let mut g = f.clone();
+    for h in &mut g.edges[2].profile {
+        *h += 0.4;
+    }
+    let (_, without) = seams_all(&package(&g), &g);
+    let (high, _) = &without[0];
+    assert!(high.seam_m > 0.3, "{high:?}");
+    assert!(high.verge_m2 > VERGE_M2, "{high:?}");
+    assert!(high.verge_dh > 0.3, "{high:?}");
+    let r = crate::lint::lint(&package(&g), None);
+    assert_eq!(r.count("junction.unsurfaced.step"), 1);
+    assert_eq!(r.count("junction.unsurfaced.verge"), 1);
+    assert_eq!(
+        r.count("junction.no_surface.a_fork_arms_closer_than_4_degrees"),
+        1
+    );
+    assert_eq!(
+        r.tallies
+            .iter()
+            .filter(|(k, _)| k.starts_with("junction.no_surface."))
+            .map(|(_, t)| t.count)
+            .sum::<usize>(),
+        1
+    );
+    // A T junction has a surface: nothing measured as unsurfaced.
+    let t = t_junction(RoadClass::Secondary, 0.0, 0.0);
+    let (_, none) = seams_all(&package(&t), &t);
+    assert!(none.is_empty());
+}

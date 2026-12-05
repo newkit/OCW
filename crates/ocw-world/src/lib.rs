@@ -34,6 +34,7 @@ pub mod manifest;
 pub mod matching;
 pub mod network;
 pub mod obstacles;
+pub mod occupancy;
 pub mod ortho;
 pub mod package;
 pub mod patch;
