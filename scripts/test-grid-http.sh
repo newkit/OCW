@@ -20,7 +20,8 @@
 #   4. the desktop streams `…/worlds/grid/latest` (X11 and Wayland
 #      screenshots, a short video), a second start from the cache;
 #   5. the browser app (target/web, `make web`) streams the same grid
-#      (scripts/test-web.py --world …/grid/latest), unless OCW_GRID_WEB=0.
+#      (scripts/test-web.py --world …/grid/latest), unless OCW_GRID_WEB=0
+#      (OCW_GRID_DESKTOP=0 skips 4 and 4b).
 #
 # Pictures, the logs and the header check go to test-output/DAY/grid-http/
 # (drive.sh and test-web.py archive them with index.md rows). Test builds
@@ -163,7 +164,7 @@ check() { # NAME CURL-ARGS... : the response's status and headers
 python3 - "$OUT/headers.txt" "$served_by" <<'EOF'
 import sys
 text = open(sys.argv[1]).read().lower()
-if "caddy" not in sys.argv[2].lower():
+if not sys.argv[2].startswith("Caddy"):
     sys.exit(0)
 blocks = {b.split("\n", 1)[0].strip(): b for b in text.split("--- ")[1:]}
 need = {
@@ -182,6 +183,7 @@ sys.exit(1 if bad else 0)
 EOF
 echo "headers: ok"
 
+if [ "${OCW_GRID_DESKTOP:-1}" = 1 ]; then  # OCW_GRID_DESKTOP=0: the browser only
 echo "== 4. the desktop streams $base/latest"
 cargo build -q -p ocw-desktop
 look() {
@@ -232,6 +234,11 @@ grep -E "world version|riding|joined session|refused" "$OUT/desktop-session-vers
   | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-300 | head -n 12 | tee "$OUT/session-version.txt" || true
 grep -q "riding the session's version test-li" "$OUT/desktop-session-version.log" \
   || { echo "the desktop did not follow the session's version" >&2; exit 1; }
+# … and joined the session again on it (a new connection: the first run
+# of this test stayed at "Connecting..." after the switch).
+sed -n '/ride switch: riding/,$p' "$OUT/desktop-session-version.log" | grep -q "joined session" \
+  || { echo "the desktop did not join the session again after loading its version" >&2; exit 1; }
+fi
 
 if [ "${OCW_GRID_WEB:-1}" = 1 ]; then
   echo "== 5. the browser app streams the same grid"
@@ -241,6 +248,8 @@ if [ "${OCW_GRID_WEB:-1}" = 1 ]; then
   mkdir -p target/web/worlds
   hex=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("public_key") or d.get("key") or d.get("public"))' "$G/keys/root.pub.json")
   python3 scripts/test-web.py --out "$OUT" --world "$base/latest" --route vaduz-malbun \
-    --trust-root "$hex" --teleport 4 --seconds 15 --software 2>&1 | tail -n 25
+    --trust-root "$hex" --teleport 4 --seconds 15 >"$OUT/web.txt" 2>&1 || web_rc=$?
+  tail -n 25 "$OUT/web.txt"
+  [ "${web_rc:-0}" = 0 ] || { echo "the browser run failed" >&2; exit 1; }
 fi
 echo "done: $OUT"

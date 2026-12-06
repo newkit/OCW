@@ -109,6 +109,10 @@ struct Follow {
 enum Then {
     /// The host switched the world: join again on the same connection.
     Follow,
+    /// The session's grid version (spec 4.7.4 S-3e): the server's session
+    /// goes on, so the client joins again on a new connection (a second
+    /// hello on the old one is ignored).
+    Rejoin,
     /// Ride → Join: ride on the probe's server ([`join`]).
     Join,
     /// Ride → Host a ride: ride on the hosted server ([`host`]).
@@ -518,7 +522,8 @@ pub struct SessionVersionTried(pub Option<Vec<u8>>);
 /// site (`…/grid/latest` or `…/grid/<version>/root.json`) loads the
 /// session's version from the same site – its root by the hash the
 /// server named (a tile shared by both versions comes from the cache) –
-/// and joins again on the same connection. A world from this computer's
+/// and joins again on a new connection (the session goes on; a second
+/// hello on the old one is ignored). A world from this computer's
 /// files keeps the note only (the rider opens the session's version).
 fn follow_session_version(world: &mut World) {
     let Some(client) = world.get_resource::<ClientState>() else {
@@ -556,7 +561,7 @@ fn follow_session_version(world: &mut World) {
         name: format!("world version {}", theirs.version),
         sha256: theirs.root_sha256.clone(),
         graph_hash: None,
-        then: Then::Follow,
+        then: Then::Rejoin,
     };
     let msg = match start_load(world, choice, Some(follow)) {
         Ok(_) => format!(
