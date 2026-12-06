@@ -260,7 +260,7 @@ class LoopTest(unittest.TestCase):
         jan.tree_facts = lambda local: rules.make_facts(["main", "open"], merged=["main"])
         inv = "@@now %d\n@@disks\n/dev/x %d %d %d 0%% /\n@@checkouts\n" % (
             NOW, 1000 * GB // 1024, 600 * GB // 1024, 400 * GB // 1024)
-        for c in ("ocw-server", "ocw-server-gone", "ocw-server-open"):
+        for c in ("ocw-server", "ocw-server-worktree-agent-gone", "ocw-server-open"):
             inv += "c %d %d 0 %d 0 0 0 %s\n" % (21 * GB // 1024, 20 * GB // 1024, NOW - 5 * H, c)
         inv += "@@busy\n@@end\n"
         base_ssh = jan.ssh
@@ -271,13 +271,13 @@ class LoopTest(unittest.TestCase):
                 return inv
             if "src/ocw-server" in script and "@@deleted" in script:
                 self.stdin.append(stdin)
-                return "@@deleted target ocw-server-gone %d\n@@end\n" % (20 * GB // 1024)
+                return "@@deleted target ocw-server-worktree-agent-gone %d\n@@end\n" % (20 * GB // 1024)
             return base_ssh(m, script, timeout, stdin)
         jan.ssh = ssh
         res = jan.tick(self.state(60))
         paths = sorted(a["path"] for a in res["actions"] if a["result"] == "deleted")
-        self.assertEqual(paths, ["OCW-worktree-agent-gone/target", "ocw-server-gone/target"])
-        self.assertEqual(self.stdin[-1], "target ocw-server-gone\n")
+        self.assertEqual(paths, ["OCW-worktree-agent-gone/target", "ocw-server-worktree-agent-gone/target"])
+        self.assertEqual(self.stdin[-1], "target ocw-server-worktree-agent-gone\n")
         self.assertEqual(res["count"], 2)
         # Without the checkout here nothing of the tree is touched.
         self.assertEqual(rules.other_trees(self.dir / "elsewhere" / "OCW"), [])
