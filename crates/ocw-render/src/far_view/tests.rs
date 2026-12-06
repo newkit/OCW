@@ -468,6 +468,40 @@ fn far_view_holds_its_tiles() {
     assert!(fv.is_empty());
 }
 
+/// `far.goto` over a streamed world: the height at a place from the finest
+/// tile there (L1 before L2), between its vertices.
+#[test]
+fn the_far_view_knows_the_height_of_a_place() {
+    let mut fv = FarView::default();
+    let l1 = LodName {
+        level: Level::L1,
+        zone: z32(),
+        e_km: 448,
+        n_km: 5344,
+    };
+    let mut t = LodTile::empty(l1);
+    for k in 0..N {
+        for i in 0..N {
+            let (e, n) = l1.vertex_en(i, k);
+            t.heights[k * N + i] =
+                (500.0 + (e - 448_000.0) * 0.1 + (n - 5_344_000.0) * 0.01) as f32;
+        }
+    }
+    let mut l2 = LodTile::empty(l1.parent());
+    l2.heights.fill(2000.0);
+    fv.insert(t);
+    fv.insert(l2);
+    // Inside the L1: the plane exactly, also between vertices.
+    let (lat, lon) = z32().inverse(449_050.0, 5_346_030.0);
+    let h = fv.height_at(lat, lon).unwrap();
+    assert!((h - (500.0 + 105.0 + 20.3)).abs() < 0.05, "{h}");
+    // Beside it, in the L2 only.
+    let (lat, lon) = z32().inverse(455_000.0, 5_350_000.0);
+    assert_eq!(fv.height_at(lat, lon), Some(2000.0));
+    // Nowhere near: nothing.
+    assert_eq!(fv.height_at(0.0, 0.0), None);
+}
+
 /// On the globe (spec 4.7.4 R-3, the near 3D view): every vertex at its
 /// latitude and longitude, its height above the sphere, the flat ground's
 /// normals pointing away from the Earth's centre.

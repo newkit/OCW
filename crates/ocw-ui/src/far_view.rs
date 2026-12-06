@@ -178,7 +178,8 @@ impl FarViewLoader {
         }
         let (w, h, p, f) = plan.counts();
         self.status = format!(
-            "far view: {h} of {w} tiles here, {p} on the way, {f} failed ({})",
+            "far view: {h} of {w} tiles here, {p} on the way, {f} failed, {} held ({})",
+            view.len(),
             self.index_url
         );
     }
@@ -269,8 +270,23 @@ fn plugin(app: &mut App) {
                 return Err("no world".into());
             };
             let p = w.set.home().projection.project(lat, lon);
+            // `god.pose` counts from the loaded ground; where the level-0
+            // tiles are not here yet (a streamed world), from the far
+            // view's height there, so the unicorn is not put into a
+            // mountain.
+            let loaded = world
+                .get_resource::<ocw_render::Ground>()
+                .and_then(|g| (g.0)(p[0], p[1]))
+                .is_some();
+            let far = world
+                .get_resource::<ocw_render::far_view::FarView>()
+                .and_then(|f| f.height_at(lat, lon));
+            let h = match (loaded, far) {
+                (false, Some(g)) => h + f64::from(g),
+                _ => h,
+            };
             let mut c = world.resource_mut::<ocw_render::console::ConsoleState>();
-            c.queue(format!("god.pose {:.1} {:.1} {h} {yaw} {pitch}", p[0], p[1]));
+            c.queue(format!("god.pose {:.1} {:.1} {h:.0} {yaw} {pitch}", p[0], p[1]));
             Ok(format!("far.goto: home metres {:.0} {:.0}", p[0], p[1]))
         },
     ));

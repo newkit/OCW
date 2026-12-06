@@ -107,6 +107,41 @@ impl FarView {
         self.tiles.keys()
     }
 
+    /// The terrain height at `(lat, lon)` from the finest tile here that
+    /// has it (bilinear between its vertices; `None`: no tile or no data).
+    /// Used where the level-0 tiles are not loaded (`far.goto`).
+    pub fn height_at(&self, lat: f64, lon: f64) -> Option<f32> {
+        let mut zones: Vec<UtmZone> = self.tiles.keys().map(|n| n.zone).collect();
+        zones.sort_by_key(|z| (z.number, z.south));
+        zones.dedup();
+        for level in [Level::L1, Level::L2] {
+            for &zone in &zones {
+                let (e, n) = zone.forward(lat, lon);
+                let name = LodName::containing(level, zone, e, n);
+                let Some(t) = self.tiles.get(&name) else {
+                    continue;
+                };
+                let [w, _, _, top] = name.rect_m();
+                let sp = level.spacing_m();
+                let (u, v) = ((e - w) / sp, (top - n) / sp);
+                let last = (N - 1) as f64;
+                let (u, v) = (u.clamp(0.0, last), v.clamp(0.0, last));
+                let (i, k) = (
+                    (u.floor() as usize).min(N - 2),
+                    (v.floor() as usize).min(N - 2),
+                );
+                let (fu, fv) = ((u - i as f64) as f32, (v - k as f64) as f32);
+                let h = |a: usize, b: usize| t.height(a, b);
+                let y = (h(i, k) * (1.0 - fu) + h(i + 1, k) * fu) * (1.0 - fv)
+                    + (h(i, k + 1) * (1.0 - fu) + h(i + 1, k + 1) * fu) * fv;
+                if y.is_finite() {
+                    return Some(y);
+                }
+            }
+        }
+        None
+    }
+
     /// Drawn (on, with tiles).
     pub fn active(&self) -> bool {
         !self.off && !self.tiles.is_empty()

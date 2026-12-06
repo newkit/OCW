@@ -159,11 +159,12 @@ impl FarViewPlan {
         Ok(t)
     }
 
-    /// Wanted, fetched, waiting, failed.
+    /// Wanted, wanted and here, waiting, failed (tiles kept beyond the
+    /// wanted set until they leave the eviction margin are not counted).
     pub fn counts(&self) -> (usize, usize, usize, usize) {
         (
             self.wanted.len(),
-            self.have.len(),
+            self.wanted.iter().filter(|n| self.have.contains(n)).count(),
             self.pending.len(),
             self.failed.len(),
         )
