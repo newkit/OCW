@@ -12109,6 +12109,7 @@ name = "world-builder"
 version = "0.2.9"
 dependencies = [
  "clap",
+ "ocw-render",
  "ocw-sim",
  "ocw-sky",
  "ocw-world",
