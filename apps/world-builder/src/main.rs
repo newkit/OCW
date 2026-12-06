@@ -25,6 +25,7 @@ mod areas_index_cmd;
 mod catalogue_cmd;
 mod dist;
 mod grid_cmd;
+mod incremental_cmd;
 mod lod_cmd;
 mod patch_cmd;
 mod plants_cmd;
@@ -794,6 +795,90 @@ enum Cmd {
         out: PathBuf,
         #[arg(long, default_value_t = 8)]
         threads: usize,
+        /// The incremental build (spec 4.7.4 S-3d): the previous version's
+        /// folder; with --dirty-from only the dirty L1 tiles and the L2
+        /// tiles above them are built again, the others are kept.
+        #[arg(long, requires = "dirty_from")]
+        update: Option<PathBuf>,
+        /// The `grid-update --report` file naming the dirty L1 tiles.
+        #[arg(long, requires = "update")]
+        dirty_from: Option<PathBuf>,
+    },
+    /// The OSM changes between two builds (spec 4.7.4 S-3d): the changed
+    /// objects from change files (--osc, e.g. Geofabrik's daily `.osc.gz`)
+    /// or, without any, by comparing the two extracts object by object,
+    /// with their old and new geometry from the extracts; writes them as
+    /// JSON for `grid-update --changes`.
+    OsmChanges {
+        /// The extracts of the previous build (repeatable).
+        #[arg(long, required = true)]
+        old: Vec<PathBuf>,
+        /// The extracts of the new build (repeatable).
+        #[arg(long, required = true)]
+        new: Vec<PathBuf>,
+        /// OSM change files between them (repeatable).
+        #[arg(long)]
+        osc: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// A grid version built incrementally from the previous one (spec 4.7.4
+    /// S-3d): the dirty tiles of the changes (within 1 km of a changed
+    /// object, the touched through-roads, 200 m around their junctions) and
+    /// their graph blocks are cut from the new build (--world); every other
+    /// file is kept from --prev (linked), so it keeps its hash. --verify
+    /// cuts the whole build too and compares (the determinism check):
+    /// a kept file the full build changed is a miss of the rule, taken from
+    /// the full build (--strict: an error).
+    GridUpdate {
+        /// The previous version's folder (`grid.json` and its files).
+        #[arg(long)]
+        prev: PathBuf,
+        /// The previous build's package (its road graph for the rule).
+        #[arg(long)]
+        prev_world: Option<PathBuf>,
+        /// The new build's UTM package.
+        #[arg(long)]
+        world: PathBuf,
+        /// `osm-changes` output.
+        #[arg(long)]
+        changes: Option<PathBuf>,
+        /// A builder change: every tile dirty.
+        #[arg(long)]
+        all: bool,
+        /// A new DEM or imagery over this box (south,west,north,east;
+        /// repeatable): its tiles are dirty.
+        #[arg(long, value_parser = parse_bbox)]
+        area: Vec<Region>,
+        /// Cut every graph block again (not only those of dirty tiles).
+        #[arg(long)]
+        all_blocks: bool,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value = "test")]
+        version: String,
+        #[arg(long)]
+        verify: bool,
+        #[arg(long, requires = "verify")]
+        strict: bool,
+        /// The numbers and the dirty tiles as JSON.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        /// A map of the dirty tiles (SVG).
+        #[arg(long)]
+        svg: Option<PathBuf>,
+    },
+    /// Two grid versions compared file by file (tiles, graph blocks,
+    /// far-view tiles, manifests): what changed and what a rider on the
+    /// first downloads to ride the second (spec 4.7.4 S-3d).
+    GridCompare {
+        a: PathBuf,
+        b: PathBuf,
+        #[arg(long)]
+        json: Option<PathBuf>,
+        /// Exit 1 if any file differs (the determinism check).
+        #[arg(long)]
+        expect_same: bool,
     },
     /// No plant on a road (the world-building rule of 2026-11-28): every
     /// plant the package draws (tree grid, mapped trees and tree rows,
@@ -5230,7 +5315,19 @@ fn main() {
             version,
             out,
             threads,
+            update,
+            dirty_from,
         } => {
+            let update = match (update, dirty_from) {
+                (Some(u), Some(d)) => match lod_cmd::dirty_l1_of_report(&d) {
+                    Ok(set) => Some((u, set)),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        std::process::exit(1);
+                    }
+                },
+                _ => None,
+            };
             let a = lod_cmd::LodArgs {
                 worlds: world,
                 dem,
@@ -5242,8 +5339,64 @@ fn main() {
                 version,
                 out,
                 threads,
+                update,
             };
             if let Err(e) = lod_cmd::run(&a) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        Cmd::OsmChanges { old, new, osc, out } => {
+            if let Err(e) = incremental_cmd::osm_changes(&old, &new, &osc, &out) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        Cmd::GridUpdate {
+            prev,
+            prev_world,
+            world,
+            changes,
+            all,
+            area,
+            all_blocks,
+            out,
+            version,
+            verify,
+            strict,
+            report,
+            svg,
+        } => {
+            let a = incremental_cmd::UpdateArgs {
+                prev,
+                prev_world,
+                world,
+                changes,
+                all,
+                areas: area
+                    .iter()
+                    .map(|r| (r.min_lat, r.min_lon, r.max_lat, r.max_lon))
+                    .collect(),
+                all_blocks,
+                out,
+                version,
+                verify,
+                strict,
+                report,
+                svg,
+            };
+            if let Err(e) = incremental_cmd::update(&a) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        Cmd::GridCompare {
+            a,
+            b,
+            json,
+            expect_same,
+        } => {
+            if let Err(e) = incremental_cmd::compare(&a, &b, json.as_deref(), expect_same) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }

@@ -35,6 +35,60 @@ pub struct LodArgs {
     pub version: String,
     pub out: PathBuf,
     pub threads: usize,
+    /// The incremental build (spec 4.7.4 S-3d): the previous version's
+    /// folder and the L1 tiles to build again (`grid-update --report`'s
+    /// `dirty_l1`); the L2 tiles above them are built again too, every
+    /// other tile is kept from the previous version.
+    pub update: Option<(PathBuf, BTreeSet<LodName>)>,
+}
+
+/// The dirty L1 tiles of a `grid-update` report.
+pub fn dirty_l1_of_report(path: &Path) -> Result<BTreeSet<LodName>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    v.get("dirty_l1")
+        .and_then(|l| l.as_array())
+        .ok_or_else(|| format!("{}: no dirty_l1 list", path.display()))?
+        .iter()
+        .map(|n| {
+            n.as_str()
+                .and_then(LodName::parse)
+                .ok_or_else(|| format!("{}: bad tile name {n}", path.display()))
+        })
+        .collect()
+}
+
+/// The previous version's pyramid for an incremental build.
+struct Prev {
+    dir: PathBuf,
+    entries: HashMap<LodName, LodEntry>,
+}
+
+impl Prev {
+    fn read(dir: &Path) -> Result<Self, String> {
+        let p = dir.join(LOD_INDEX_FILE);
+        let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let index = LodIndex::from_json(&text)?;
+        let entries = index
+            .tiles
+            .into_iter()
+            .filter_map(|e| LodName::parse(&e.name).map(|n| (n, e)))
+            .collect();
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            entries,
+        })
+    }
+
+    /// A kept tile, decoded (checked against its hash first).
+    fn tile(&self, n: &LodName) -> Option<Arc<LodTile>> {
+        let e = self.entries.get(n)?;
+        let bytes = std::fs::read(self.dir.join(&e.path)).ok()?;
+        (sha256(&bytes) == e.sha256)
+            .then(|| LodTile::decode(&bytes).ok().map(Arc::new))
+            .flatten()
+    }
 }
 
 fn read_world(w: &Path) -> Result<WorldPackage, String> {
@@ -143,6 +197,38 @@ pub fn run(a: &LodArgs) -> Result<(), String> {
         // Without a DEM only the L2 squares over the built L1s.
         l2.retain(|t| built.iter().any(|b| b.parent() == *t));
     }
+    // An incremental build: only the dirty L1 tiles, the L2 tiles above
+    // them and what the previous version does not have; the rest is kept.
+    let prev = a
+        .update
+        .as_ref()
+        .map(|(dir, _)| Prev::read(dir))
+        .transpose()?;
+    let mut kept: Vec<LodName> = Vec::new();
+    if let (Some(p), Some((_, dirty))) = (&prev, &a.update) {
+        let all1 = std::mem::take(&mut l1);
+        for n in all1 {
+            if dirty.contains(&n) || !p.entries.contains_key(&n) {
+                l1.insert(n);
+            } else {
+                kept.push(n);
+            }
+        }
+        let parents: BTreeSet<LodName> = l1.iter().map(LodName::parent).collect();
+        let all2 = std::mem::take(&mut l2);
+        for n in all2 {
+            if parents.contains(&n) || !p.entries.contains_key(&n) {
+                l2.insert(n);
+            } else {
+                kept.push(n);
+            }
+        }
+    }
+    let kept_l1: BTreeSet<LodName> = kept
+        .iter()
+        .copied()
+        .filter(|n| n.level == Level::L1)
+        .collect();
     // L1, rows of squares to each thread (the WorldCover chunks stay warm).
     let mut l1_list: Vec<LodName> = l1.into_iter().collect();
     l1_list.sort_by_key(|n| (std::cmp::Reverse(n.n_km), n.e_km));
@@ -201,7 +287,13 @@ pub fn run(a: &LodArgs) -> Result<(), String> {
                 let demg = dem.as_ref().map(|d| DemGround::new(d, &covers));
                 let fallback: Vec<&dyn GroundSource> =
                     demg.iter().map(|d| d as &dyn GroundSource).collect();
-                let get = |n: &LodName| l1_tiles.get(n).cloned();
+                let get = |n: &LodName| {
+                    l1_tiles.get(n).cloned().or_else(|| {
+                        prev.as_ref()
+                            .filter(|_| kept_l1.contains(n))
+                            .and_then(|p| p.tile(n))
+                    })
+                };
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(name) = l2_list.get(i) else { break };
@@ -239,6 +331,29 @@ pub fn run(a: &LodArgs) -> Result<(), String> {
             from: t.sources.label().into(),
             sea: t.sea,
         });
+    }
+    // The kept tiles: the previous version's files, linked (or copied).
+    if let Some(p) = &prev {
+        for n in &kept {
+            let e = &p.entries[n];
+            let (from, to) = (p.dir.join(&e.path), a.out.join(&e.path));
+            if let Some(d) = to.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            let _ = std::fs::remove_file(&to);
+            if std::fs::hard_link(&from, &to).is_err() {
+                std::fs::copy(&from, &to).map_err(|err| format!("{}: {err}", from.display()))?;
+            }
+            entries.push(e.clone());
+        }
+        entries.sort_by_key(|e| LodName::parse(&e.name));
+        println!(
+            "  incremental: {} L1 and {} L2 tiles built again, {} kept from {}",
+            l1_tiles.len(),
+            l2_tiles.len(),
+            kept.len(),
+            p.dir.display()
+        );
     }
     let mut licences = Vec::new();
     if !pkgs.is_empty() {
