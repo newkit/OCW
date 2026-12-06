@@ -133,7 +133,11 @@ fn curved_arms_are_covered_along_their_real_centre_lines() {
     let g = curved_fork(1.0, 120.0);
     assert!(without(&g).is_empty(), "{:?}", without(&g));
     assert_eq!(check_surfaces(&g, "curved fork 1°"), 1);
-    assert!(JunctionSet::new(&g).own_patch(&g, 0).is_some_and(Patch::follows));
+    assert!(
+        JunctionSet::new(&g)
+            .own_patch(&g, 0)
+            .is_some_and(Patch::follows)
+    );
 }
 
 #[test]
@@ -543,7 +547,10 @@ fn a_wide_roundabout_is_one_surface_round_its_island() {
         p.members,
         p.inner,
         p.holes.len(),
-        p.arms.iter().map(|a| (a.edge, a.mouth_m)).collect::<Vec<_>>()
+        p.arms
+            .iter()
+            .map(|a| (a.edge, a.mouth_m))
+            .collect::<Vec<_>>()
     );
     assert_eq!(p.members.len(), 12);
     for v in 1..12 {
@@ -574,7 +581,12 @@ fn a_wide_roundabout_is_one_surface_round_its_island() {
     }
     // It follows the 3 % slope.
     let hx = |x: f64| p.height_at([x, 0.0]).unwrap();
-    assert!((hx(16.0) - hx(6.0) - 0.3).abs() < 0.1, "{} {}", hx(6.0), hx(16.0));
+    assert!(
+        (hx(16.0) - hx(6.0) - 0.3).abs() < 0.1,
+        "{} {}",
+        hx(6.0),
+        hx(16.0)
+    );
     // Stored with its hole, made again the same.
     let index = JunctionIndex::of_set(&g, &js, super::super::section::FLAG_PLAN);
     let mut bytes = Vec::new();

@@ -1045,7 +1045,11 @@ fn a_painted_crossing_stays_where_osm_has_it() {
     let kept = JunctionSet::new(&g).with_crossings(&g, Arc::new(per_edge));
     // J3's cluster is not made (W2b's plan may still join them where one
     // would have no surface – a surface before a painted crossing).
-    assert!(!kept.patch(&g, 0).is_some_and(|p| p.is_cluster() && !p.by_plan));
+    assert!(
+        !kept
+            .patch(&g, 0)
+            .is_some_and(|p| p.is_cluster() && !p.by_plan)
+    );
 }
 
 /// The junction shapes and the road-clear checks run while the browser

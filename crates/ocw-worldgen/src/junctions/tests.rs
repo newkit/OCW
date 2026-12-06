@@ -214,9 +214,9 @@ fn patched_vertices_skip_the_mouth_easing() {
         0
     );
     assert_eq!(skipped, g);
-    // A fork of 3°: its arms lie on each other out to the cap, no
+    // A fork of 1°: its arms lie on each other out to the cap, no
     // surface (W2 reports it).
-    assert!(!patched_vertices(&fork(3.0))[0]);
+    assert!(!patched_vertices(&fork(1.0))[0]);
 }
 
 /// A through road changing its grade at a junction (Valünastrasse: −3 %
@@ -385,9 +385,9 @@ fn the_seam_lint_measures_the_drawn_surfaces() {
     assert!(m.seam_m < 0.01, "{m:?}");
     // 2 m × 8 m of the disc (radius 4 m) under both.
     assert!(m.zfight_m2 > 12.0 && m.zfight_m2 < 18.0, "{m:?}");
-    // A 3° fork: its arms lie on each other out to the cap, no surface
+    // A 1° fork: its arms lie on each other out to the cap, no surface
     // (W2), listed with that reason.
-    let f = fork(3.0);
+    let f = fork(1.0);
     let (_, without) = seams(&package(&f), &f);
     assert_eq!(without.len(), 1);
     assert!(without[0].1.contains("lie on each other"), "{without:?}");
@@ -1585,14 +1585,36 @@ fn the_black_forest_path_view_keeps_its_round_nose() {
     assert!(worst < 27.5, "{worst:.1}°");
 }
 
+/// [`fork`] with arms `len` metres long.
+fn short_fork(spread_deg: f64, len: f64) -> RoadGraph {
+    let h = (spread_deg / 2.0).to_radians();
+    let v = [
+        [0.0, 0.0],
+        [-len, 0.0],
+        [len * h.cos(), -len * h.sin()],
+        [len * h.cos(), len * h.sin()],
+    ];
+    fixtures::graph(
+        &v,
+        vec![
+            Road::straight(&v, 1, 0, RoadClass::Residential, 5.0, move |s| {
+                (s - len) * 0.03
+            }),
+            Road::straight(&v, 0, 2, RoadClass::Residential, 5.0, |s| s * 0.03),
+            Road::straight(&v, 0, 3, RoadClass::Residential, 5.0, |s| s * 0.05),
+        ],
+    )
+}
+
 /// Spec 4.8.10 W1: the junctions without a surface are measured as drawn
-/// (their square-ended strips): a fork of 3° gets no surface; level arms
+/// (their square-ended strips): a fork of 3° whose arms end 60 m out
+/// (where they still lie on each other) gets no surface; level arms
 /// lie on each other (overlap, no step), an arm 0.4 m higher shows its
 /// step, and its kerb band over the lower road's carriageway is a verge –
 /// the lint counts both (`junction.unsurfaced.*`).
 #[test]
 fn junctions_without_a_surface_are_measured_as_drawn() {
-    let f = fork(3.0);
+    let f = short_fork(3.0, 60.0);
     let (_, without) = seams_all(&package(&f), &f);
     assert_eq!(without.len(), 1);
     let (level, why) = &without[0];

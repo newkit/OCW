@@ -146,10 +146,12 @@ fn band_poly(b: &Band) -> Result<Poly, &'static str> {
             let (n1, n2) = (left(dirs[k - 1]), left(dirs[k]));
             let m = unit(add(n1, n2));
             let c1 = dot(m, n1);
-            if c1 < 0.5 {
+            if c1 < 0.25 {
                 return Err("a road bends too sharply for its band");
             }
-            mul(m, b.half / c1)
+            // The mitre at most twice the half width (a bend over 120°
+            // in one step: its outer corner cut).
+            mul(m, b.half / c1.max(0.5))
         };
         l.push(add(c[k], off));
         r.push(sub(c[k], off));
@@ -173,9 +175,10 @@ fn band_poly(b: &Band) -> Result<Poly, &'static str> {
     let s = pts.len();
     cut(r[0], l[0], SIDE_STEP_M, &mut pts);
     tags.extend(std::iter::repeat_n(None, pts.len() - s));
-    if super::plane_mesh::crossing_pieces(&pts).first().is_some() {
-        return Err("a road curves tighter than its half width");
-    }
+    // A road curving tighter than its half width: its inner side crosses
+    // itself – the loop it turns there is cut off at the crossing (the
+    // band's inner edge pinches to a point, as the carriageway does).
+    untangle(&mut pts, &mut tags)?;
     if signed_area(&pts) < 0.0 {
         // Mirror the order: piece k (k → k+1) becomes piece (n−2−k).
         pts.reverse();
@@ -191,6 +194,63 @@ fn band_poly(b: &Band) -> Result<Poly, &'static str> {
     }
     Ok(Poly::new(pts, tags))
 }
+
+/// Cuts the loops off a closed outline that crosses itself (pieces k → k+1
+/// with their tags): at each crossing of two pieces the side with fewer
+/// points goes – unless it holds the mouth row, then the other.
+fn untangle(pts: &mut Vec<P2>, tags: &mut Vec<Option<usize>>) -> Result<(), &'static str> {
+    for _ in 0..UNTANGLE_MAX {
+        let n = pts.len();
+        let mut hit = None;
+        'find: for i in 0..n {
+            for j in i + 2..n {
+                if i == 0 && j == n - 1 {
+                    continue;
+                }
+                let (a0, a1, b0, b1) = (pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n]);
+                if let Some((t, _)) = crossing(a0, a1, b0, b1) {
+                    hit = Some((i, j, add(a0, mul(sub(a1, a0), t))));
+                    break 'find;
+                }
+            }
+        }
+        let Some((i, j, x)) = hit else {
+            return if n >= 3 {
+                Ok(())
+            } else {
+                Err("a road curves tighter than its half width")
+            };
+        };
+        // Inner: points i+1 ..= j (pieces i+1 .. j−1 and the halves of i
+        // and j); outer: the rest.
+        let inner_mouth = (i + 1..j).any(|k| tags[k].is_some());
+        let outer_mouth = (j + 1..n).chain(0..i).any(|k| tags[k].is_some());
+        let drop_inner = if inner_mouth == outer_mouth {
+            j - i <= n - (j - i)
+        } else {
+            !inner_mouth
+        };
+        if drop_inner {
+            // … i, X, j+1 …: piece i ends at X, piece X → j+1 is j's.
+            let tj = tags[j];
+            pts.splice(i + 1..=j, [x]);
+            tags.splice(i + 1..=j, [tj]);
+        } else {
+            // X, i+1 … j: the loop alone, X → i+1 is i's.
+            let mut p2 = vec![x];
+            p2.extend_from_slice(&pts[i + 1..=j]);
+            let mut t2 = vec![tags[i]];
+            t2.extend_from_slice(&tags[i + 1..j]);
+            t2.push(tags[j]);
+            *pts = p2;
+            *tags = t2;
+        }
+    }
+    Err("a road curves tighter than its half width")
+}
+
+/// How many loops [`untangle`] cuts off at most.
+const UNTANGLE_MAX: usize = 64;
 
 fn disc_poly(c: P2, r: f64) -> Poly {
     let n = ((std::f64::consts::TAU * r / 0.75).ceil() as usize).max(24);
@@ -299,8 +359,7 @@ pub fn union_loops(bands: &[Band], discs: &[(P2, f64)]) -> Result<Loops, &'stati
     // The kept pieces: (from, to, tag).
     let mut kept: Vec<(P2, P2, Option<usize>)> = Vec::new();
     for (a, p) in polys.iter().enumerate() {
-        for k in 0..p.pts.len() {
-            let s = &mut splits[a][k];
+        for (k, s) in splits[a].iter_mut().enumerate() {
             s.sort_by(|x, y| x.0.total_cmp(&y.0));
             for w in s.windows(2) {
                 let (x0, x1) = (w[0].1, w[1].1);
@@ -339,7 +398,11 @@ pub fn union_loops(bands: &[Band], discs: &[(P2, f64)]) -> Result<Loops, &'stati
         for dx in -1..=1 {
             for dz in -1..=1 {
                 if let Some(l) = starts.get(&(x + dx, z + dz)) {
-                    v.extend(l.iter().copied().filter(|&i| norm(sub(kept[i].0, q)) < 2e-6));
+                    v.extend(
+                        l.iter()
+                            .copied()
+                            .filter(|&i| norm(sub(kept[i].0, q)) < 2e-6),
+                    );
                 }
             }
         }
@@ -508,6 +571,53 @@ mod tests {
         assert_eq!(sorted, vec![0, 1, 2, 3], "{runs:?}");
     }
 
+    /// A road curving tighter than its half width (a right-angle bend of
+    /// radius 2 m, 7 m wide): its band's inner side pinches instead of
+    /// turning a loop, the band is one simple outline holding the whole
+    /// carriageway.
+    #[test]
+    fn a_band_round_a_tight_bend_pinches_on_its_inner_side() {
+        let mut line = vec![[-20.0, 0.0], [0.0, 0.0]];
+        for k in 1..9 {
+            let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2 * f64::from(k) / 9.0;
+            line.push([2.0 * a.cos(), 2.0 + 2.0 * a.sin()]);
+        }
+        line.extend([[2.0, 2.0], [2.0, 20.0]]);
+        let b = Band {
+            line: line.clone(),
+            half: 3.5,
+            mouth: Some(0),
+        };
+        let l = union_loops(&[b], &[]).expect("one outline");
+        let pts: Vec<P2> = l.outer.iter().map(|x| x.0).collect();
+        assert!(super::super::plane_mesh::crossing_pieces(&pts).is_empty());
+        assert!(l.outer.iter().any(|x| x.1 == Some(0)), "the mouth kept");
+        // Every point of the carriageway (1 cm inside its edges) inside.
+        let inside = |q: P2| {
+            let mut c = false;
+            for k in 0..pts.len() {
+                let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+                if (a[1] > q[1]) != (b[1] > q[1])
+                    && q[0] < a[0] + (q[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+                {
+                    c = !c;
+                }
+            }
+            c
+        };
+        for w in line.windows(2) {
+            let d = unit(sub(w[1], w[0]));
+            let side = [-d[1], d[0]];
+            for t in [0.25, 0.5, 0.75] {
+                let c = add(w[0], mul(sub(w[1], w[0]), t));
+                for s in [-3.4, 0.0, 3.4] {
+                    let q = add(c, mul(side, s));
+                    assert!(inside(q), "{q:?} not inside");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_ring_keeps_its_island_as_a_hole() {
         // A ring of radius 15 m, 7 m wide, as 8 bands between 8 vertices.
@@ -539,7 +649,10 @@ mod tests {
         assert_eq!(l.holes.len(), 1);
         let island = signed_area(&l.holes[0]);
         // The island: radius 11.5 m.
-        assert!((island - std::f64::consts::PI * 11.5 * 11.5).abs() < 15.0, "{island}");
+        assert!(
+            (island - std::f64::consts::PI * 11.5 * 11.5).abs() < 15.0,
+            "{island}"
+        );
         assert!(super::super::plane_mesh::simple_ccw(&l.holes[0]));
         let outer: Vec<P2> = l.outer.iter().map(|x| x.0).collect();
         assert!(super::super::plane_mesh::simple_ccw(&outer));
@@ -559,9 +672,6 @@ mod tests {
                 mouth: Some(1),
             },
         ];
-        assert_eq!(
-            union_loops(&bands, &[]),
-            Err("the surface falls apart")
-        );
+        assert_eq!(union_loops(&bands, &[]), Err("the surface falls apart"));
     }
 }

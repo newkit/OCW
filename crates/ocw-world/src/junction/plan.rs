@@ -301,7 +301,9 @@ pub fn arms_stacked(g: &RoadGraph, p: &Patch) -> bool {
             lines[i].iter().any(|&(q, h)| {
                 let w = lines[j]
                     .windows(2)
-                    .min_by(|x, y| seg_dist(q, x[0].0, x[1].0).total_cmp(&seg_dist(q, y[0].0, y[1].0)))
+                    .min_by(|x, y| {
+                        seg_dist(q, x[0].0, x[1].0).total_cmp(&seg_dist(q, y[0].0, y[1].0))
+                    })
                     .expect("a piece");
                 let d = seg_dist(q, w[0].0, w[1].0);
                 d < a.half + b.half
@@ -1022,6 +1024,16 @@ pub const PLAN_CLUSTER_MAX_ARMS: usize = 24;
 /// [`PLAN_CLUSTER_MAX`] or its surface cannot be made, the next shorter
 /// (spec 4.8.10 part 6: "up to 40 m instead of 12 m").
 pub const PLAN_CLUSTER_EDGE_M: [f64; 3] = [40.0, 20.0, 12.0];
+/// A W2b member's disc ends this far before its shortest arm's room (m) …
+const DISC_ROOM_M: f64 = 0.1;
+/// … and is at least this wide (m).
+const DISC_MIN_M: f64 = 0.4;
+/// Junctions at most this far apart (m) lie in one W2b cluster wherever
+/// it is made (an arm this short has no room for its mouth).
+pub const PLAN_LINK_M: f64 = 10.0;
+/// A dead end at most this far from a W2b cluster's junction (m) lies
+/// inside its surface.
+pub const PLAN_STUB_M: f64 = 12.0;
 /// A W2b mouth lies this far before what the edge's far end takes (m).
 pub const PLAN_ROOM_MARGIN_M: f64 = 0.3;
 /// A W2b mouth row's corners lie at least this far outside every other
@@ -1073,17 +1085,6 @@ pub(super) fn union_surface(
     if raws.len() > PLAN_CLUSTER_MAX_ARMS {
         return Err("more arms than a surface takes");
     }
-    // The member discs: a little wider than their widest road.
-    let discs: Vec<(P2, f64)> = members
-        .iter()
-        .map(|&m| {
-            let half = adjacency[m as usize]
-                .iter()
-                .map(|&e| g.edges[e].width_m / 2.0)
-                .fold(0.5f64, f64::max);
-            (g.vertices[m as usize], half + DISC_MARGIN_M)
-        })
-        .collect();
     let inner_lines: Vec<(Vec<(P2, P2)>, f64)> = inner
         .iter()
         .map(|&ei| {
@@ -1098,6 +1099,26 @@ pub(super) fn union_surface(
                 .min(W2B_MAX_MOUTH_M)
                 .min(r.len - 0.3)
                 .max(0.5)
+        })
+        .collect();
+    // The member discs: a little wider than their widest road, but inside
+    // the shortest room an arm there has (an edge of 2 m to a bridge: its
+    // mouth lies within 2 m).
+    let discs: Vec<(P2, f64)> = members
+        .iter()
+        .map(|&m| {
+            let at = g.vertices[m as usize];
+            let half = adjacency[m as usize]
+                .iter()
+                .map(|&e| g.edges[e].width_m / 2.0)
+                .fold(0.5f64, f64::max);
+            let room = raws
+                .iter()
+                .zip(&caps)
+                .filter(|(r, _)| r.origin == at)
+                .map(|(_, &c)| c - DISC_ROOM_M)
+                .fold(f64::INFINITY, f64::min);
+            (at, (half + DISC_MARGIN_M).min(room).max(DISC_MIN_M))
         })
         .collect();
     let mouths = mouths_among(g, &raws, &caps, &inner_lines, &discs);
@@ -1198,9 +1219,10 @@ fn covers_inner(g: &RoadGraph, p: &Patch) -> bool {
         (0..=steps).all(|k| {
             let (q, fwd) = super::frame_at(&e.points, &cum, len * k as f64 / steps as f64);
             let across = (half - 0.15).max(0.0);
-            [-1.0, 0.0, 1.0]
-                .iter()
-                .all(|s| p.height_at(add(q, mul(side_pos(fwd), s * across))).is_some())
+            [-1.0, 0.0, 1.0].iter().all(|s| {
+                p.height_at(add(q, mul(side_pos(fwd), s * across)))
+                    .is_some()
+            })
         })
     })
 }
@@ -1248,7 +1270,9 @@ fn mouths_among(
                         || inner
                             .iter()
                             .any(|(line, half)| line_dist(q, line) < half + CLEAR_M)
-                        || discs.iter().any(|(c, rad)| norm(sub(q, *c)) < rad + CLEAR_M)
+                        || discs
+                            .iter()
+                            .any(|(c, rad)| norm(sub(q, *c)) < rad + CLEAR_M)
                 })
             };
             while m < cap && on_other(m) {

@@ -2978,6 +2978,11 @@ pub type Crossings = Vec<Vec<(f64, f64)>>;
 /// The mouths of a vertex's patch: (edge, its `from` end there, mouth m).
 type Mouths = Vec<(usize, bool, f64)>;
 
+/// A vertex's W2b level-1 rule, or why it has none.
+type L1Entry = (Option<Arc<VertexRule>>, Option<&'static str>);
+/// A W2b cluster's surface, or why it could not be made.
+type ClusterEntry = Result<Arc<VertexRule>, &'static str>;
+
 /// The junctions of a road graph, computed per vertex when first asked.
 #[derive(Debug)]
 pub struct JunctionSet {
@@ -2994,10 +2999,10 @@ pub struct JunctionSet {
     l0: Vec<OnceLock<Option<Arc<VertexRule>>>>,
     /// … and with W2b's surface at one vertex where level 0 gives none
     /// (level 1; with the reason where it gives none either).
-    l1: Vec<OnceLock<(Option<Arc<VertexRule>>, Option<&'static str>)>>,
+    l1: Vec<OnceLock<L1Entry>>,
     /// Per [`plan::PLAN_CLUSTER_EDGE_M`] and first member: W2b's cluster
     /// surface (level 2) or why it could not be made.
-    plan_clusters: [Vec<OnceLock<Result<Arc<VertexRule>, &'static str>>>; 3],
+    plan_clusters: [Vec<OnceLock<ClusterEntry>>; 3],
     /// Per vertex: the mouths of its patch alone (edge, its `from` end
     /// there, mouth m), `None` when it gets none (clusters, J3).
     alone: Vec<OnceLock<Option<Mouths>>>,
@@ -3179,7 +3184,13 @@ impl JunctionSet {
             if let Some((members, inner)) = self.cluster_of(g, v) {
                 let first = members[0] as usize;
                 if first == v {
-                    if let Ok(p) = try_cluster(g, &self.adjacency, &members, &inner, self.crossings.as_deref()) {
+                    if let Ok(p) = try_cluster(
+                        g,
+                        &self.adjacency,
+                        &members,
+                        &inner,
+                        self.crossings.as_deref(),
+                    ) {
                         return Some(Arc::new(VertexRule::Patch(p)));
                     }
                 } else if let Some(r) = self.l0_rule(g, first)
@@ -3224,7 +3235,11 @@ impl JunctionSet {
     /// surface at the vertex (spec 4.8.10 W2b: any outline, the mouths out
     /// to the room the edges' far ends leave), with the reason where it
     /// has none.
-    fn l1_entry(&self, g: &RoadGraph, v: usize) -> &(Option<Arc<VertexRule>>, Option<&'static str>) {
+    fn l1_entry(
+        &self,
+        g: &RoadGraph,
+        v: usize,
+    ) -> &(Option<Arc<VertexRule>>, Option<&'static str>) {
         self.l1[v].get_or_init(|| {
             if let Some(r) = self.l0_rule(g, v) {
                 return (Some(r), None);
@@ -3268,7 +3283,12 @@ impl JunctionSet {
     /// of it (m from that end) by `rule` (a rule of the vertex there):
     /// its surface's mouth on the edge, its mitre's shift; `None` where it
     /// has no rule.
-    fn far_take(g: &RoadGraph, ei: usize, far_from: bool, rule: Option<&VertexRule>) -> Option<f64> {
+    fn far_take(
+        g: &RoadGraph,
+        ei: usize,
+        far_from: bool,
+        rule: Option<&VertexRule>,
+    ) -> Option<f64> {
         match rule? {
             VertexRule::Patch(p) => {
                 if p.inner.contains(&ei) {
@@ -3332,12 +3352,12 @@ impl JunctionSet {
             && self.l1_rule(g, v).is_none()
     }
 
-    /// Whether a W2b cluster may take vertex `v` in: two or more roads,
+    /// Whether a W2b cluster may take vertex `v` in: one or more roads,
     /// not at the region border, no bridge, tunnel or loop at it, the
     /// height solve planned it.
     fn cluster_member_ok(&self, g: &RoadGraph, v: usize) -> bool {
         let adj = &self.adjacency[v];
-        adj.len() >= 2
+        !adj.is_empty()
             && self.plan_allowed(v)
             && !g.boundary_vertices.contains(&VertexId(v as u32))
             && !adj.iter().any(|&e| {
@@ -3372,7 +3392,27 @@ impl JunctionSet {
                 continue;
             }
             let w = g.edges[ei].other(VertexId(v as u32)).0 as usize;
-            if w != v && self.cluster_member_ok(g, w) && (fv || self.failed(g, w)) {
+            // A way split on a short edge is taken in too: the arm runs on
+            // past it (a 2 m edge to a way split leaves no room for a
+            // mouth).
+            // A dead end a few metres on (its stub lies inside the
+            // surface) likewise.
+            // Any junction a few metres on likewise: its arm there has no
+            // room for a mouth. (Both ways: the cluster is the same from
+            // any of its members.)
+            let split = |x: usize| {
+                let ax = self.adjacency[x].len();
+                (ax == 2 && !plan::needs_surface(g, &self.adjacency[x], x))
+                    || (ax == 1 && g.edges[ei].length_m() <= plan::PLAN_STUB_M)
+            };
+            if w != v
+                && self.cluster_member_ok(g, w)
+                && (fv
+                    || split(v)
+                    || split(w)
+                    || self.failed(g, w)
+                    || g.edges[ei].length_m() <= plan::PLAN_LINK_M)
+            {
                 out.push(w);
             }
         }
@@ -3411,7 +3451,11 @@ impl JunctionSet {
     /// own: then a cluster's arm towards it takes only its share of the
     /// edge between them.
     fn near_failure(&self, g: &RoadGraph, x: usize) -> bool {
-        self.failed(g, x) || !self.cluster_links(g, x, 0).is_empty()
+        self.failed(g, x)
+            || self
+                .cluster_links(g, x, 0)
+                .iter()
+                .any(|&w| self.failed(g, w))
     }
 
     /// The W2b cluster surface of `members` at level `lvl` (made once, at
@@ -3431,7 +3475,16 @@ impl JunctionSet {
                     for &ei in &self.adjacency[m as usize] {
                         let e = &g.edges[ei];
                         let (a, b) = (e.from.0 as usize, e.to.0 as usize);
-                        if is_member(a) && is_member(b) && self.cluster_edge_ok(g, ei, lvl) {
+                        // Every edge between two members lies inside, up to
+                        // twice the longest level's (two arms on one edge
+                        // would lie on each other).
+                        let e_ok = e.from != e.to
+                            && !self.side[ei]
+                            && !e.bridge
+                            && !e.tunnel
+                            && e.profile.len() >= 2
+                            && e.length_m() <= 2.0 * plan::PLAN_CLUSTER_EDGE_M[0];
+                        if is_member(a) && is_member(b) && e_ok {
                             inner.push(ei);
                         }
                     }
@@ -4787,10 +4840,10 @@ impl JunctionSet {
 pub mod alongside;
 pub mod fixtures;
 pub mod plan;
-mod union;
 mod plane_mesh;
 pub mod section;
 mod sides;
+mod union;
 
 #[cfg(test)]
 mod tests;

@@ -371,7 +371,9 @@ fn a_narrow_fork_s_surface_bends_with_its_roads() {
     let base = graph(
         &v,
         vec![
-            Road::straight(&v, 1, 0, RoadClass::Residential, 5.0, |s| (s - 100.0) * 0.08),
+            Road::straight(&v, 1, 0, RoadClass::Residential, 5.0, |s| {
+                (s - 100.0) * 0.08
+            }),
             Road::straight(&v, 0, 2, RoadClass::Residential, 5.0, crest),
             Road::straight(&v, 0, 3, RoadClass::Residential, 5.0, crest),
         ],

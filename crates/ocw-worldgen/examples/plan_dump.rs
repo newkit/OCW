@@ -50,7 +50,7 @@ fn main() {
                     prof.reverse();
                 }
                 prof.truncate(31);
-                let far = e.other(e.from_if(v)).0 as usize;
+                let far = e.other(e.vertex_id(v)).0 as usize;
                 serde_json::json!({
                     "edge": ei,
                     "way": e.osm_way,
@@ -86,12 +86,12 @@ fn main() {
     );
 }
 
-trait FromIf {
-    fn from_if(&self, v: usize) -> ocw_world::graph::VertexId;
+trait EndAt {
+    fn vertex_id(&self, v: usize) -> ocw_world::graph::VertexId;
 }
 
-impl FromIf for ocw_world::graph::Edge {
-    fn from_if(&self, v: usize) -> ocw_world::graph::VertexId {
+impl EndAt for ocw_world::graph::Edge {
+    fn vertex_id(&self, v: usize) -> ocw_world::graph::VertexId {
         if self.from.0 as usize == v {
             self.from
         } else {
