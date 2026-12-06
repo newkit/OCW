@@ -98,12 +98,27 @@ def selftest(m, ssh) -> tuple:
     return lines, ok
 
 
-def gc_machine(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bool, log, only: str | None = None) -> tuple:
-    """(lines, bytes freed or to free) for one machine."""
+def gc_machine(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bool, log, only: str | None = None,
+               trees=()) -> tuple:
+    """(lines, bytes freed or to free) for one machine; `trees`: (name,
+    facts) of the other trees (cleanup_rules.other_trees), after the main one."""
     try:
         ssh(m, "'@@ok'" if m.os == "windows" else "echo @@ok", 45)
     except Exception as e:
         return ["== %s: unreachable, skipped (%s)" % (m.name, e)], 0
+    lines, freed = gc_tree(m, ssh, facts, lim, delete, branch, verbose, log, only)
+    for name, tree_facts in trees:
+        more, more_freed = gc_tree(rules.tree_machine(m, name), ssh, tree_facts, lim, delete, branch, verbose, log, only,
+                                   label="%s (%s)" % (m.name, name))
+        lines += more
+        freed += more_freed
+    return lines, freed
+
+
+def gc_tree(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bool, log, only: str | None = None,
+            label: str | None = None) -> tuple:
+    """(lines, bytes) for the checkouts next to `m.repo_path`."""
+    label = label or m.name
     base = rules.base_name(m.repo_path)
     lines = []
     try:
@@ -117,11 +132,11 @@ def gc_machine(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bo
             items = p["items"]
             disks = ", ".join("%s %s%% used, %s free" % (d["name"], janitor.disk_pct(d), rules.gb(d.get("free")))
                               for d in inv["disks"])
-            lines.append("== %s: %s; %d checkouts" % (m.name, disks, len(inv["checkouts"])))
+            lines.append("== %s: %s; %d checkouts" % (label, disks, len(inv["checkouts"])))
             lines += rules.plan_text(p, verbose, delete)
         todo = [i for i in items if i["delete"]]
         if branch:
-            lines.append("== %s" % m.name)
+            lines.append("== %s" % label)
         if not delete and not branch:
             freed = sum(i["bytes"] for i in todo)
         else:
@@ -143,9 +158,9 @@ def gc_machine(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bo
                          "class": i["cls"], "action": "delete" if r["result"] == "deleted" else "failed",
                          "mode": "on", "source": SOURCE})
     except Exception as e:
-        return lines + ["== %s: failed (%s: %s)" % (m.name, type(e).__name__, e)], 0
+        return lines + ["== %s: failed (%s: %s)" % (label, type(e).__name__, e)], 0
     lines.append("  %s %s on %s" % ("freed" if delete else "would free" + ("" if branch else " (GC=1)"),
-                                    rules.gb(freed), m.name))
+                                    rules.gb(freed), label))
     return lines, freed
 
 
@@ -205,10 +220,11 @@ def main(argv=None) -> int:
             bad += not ok
         return 1 if bad else 0
     facts = None if a.branch else rules.git_facts(main_repo)
+    trees = [(n, None if a.branch else rules.git_facts(p)) for n, p in rules.other_trees(main_repo)]
     lim = rules.limits()
     with ThreadPoolExecutor(max_workers=max(1, len(machines))) as ex:
-        results = list(ex.map(lambda m: gc_machine(m, ssh, facts, lim, delete, a.branch, a.verbose, logger.log, a.only),
-                              machines))
+        results = list(ex.map(lambda m: gc_machine(m, ssh, facts, lim, delete, a.branch, a.verbose, logger.log, a.only,
+                                                   trees), machines))
     total = 0
     for lines, freed in results:
         print("\n".join(lines))

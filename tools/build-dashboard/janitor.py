@@ -484,6 +484,10 @@ class Janitor:
     def facts(self) -> dict:
         return rules.git_facts(self.repo)
 
+    def tree_facts(self, local: Path) -> dict:
+        """The facts of another tree's checkout here (other_trees)."""
+        return rules.git_facts(local)
+
     def plan(self, m, inv: dict, now: float, with_sweep: bool = True) -> dict:
         sweep = None
         disk = inv.get("disk") or {}
@@ -521,6 +525,7 @@ class Janitor:
         else:
             acts = self.execute(m, p, name)
             res["freed"] = sum(a.get("freed") or 0 for a in acts)
+        acts += self.other_trees(m, name, now, res)
         done = [a for a in acts if a["result"] in ("planned", "deleted")]
         res.update(count=len(done), bytes=sum(a.get("bytes") or 0 for a in done),
                    actions=[{k: a.get(k) for k in ("kind", "path", "bytes", "reason", "result")}
@@ -528,6 +533,27 @@ class Janitor:
         self.results[name] = res
         self.save_state()
         return res
+
+    def other_trees(self, m, name: str, now: float, res: dict) -> list:
+        """The same rules for the other trees' checkouts on the machine
+        (cleanup_rules.other_trees: only with their checkout here; never
+        their main checkout, no sweep): their actions, results set."""
+        out = []
+        for tree, local in rules.other_trees(self.repo):
+            v = rules.tree_machine(m, tree)
+            try:
+                inv = self.inventory(v)
+                p = plan_machine(inv, self.tree_facts(local), now, self.limits, None, self.free_min)
+            except Exception as e:
+                self.log({"machine": name, "action": "error", "reason": "%s: %s: %s" % (tree, type(e).__name__, e)})
+                continue
+            if self.mode == "dry-run":
+                out += [dict(a, result="planned") for a in p["actions"]]
+            else:
+                acts = self.execute(v, p, name)
+                res["freed"] = (res.get("freed") or 0) + sum(a.get("freed") or 0 for a in acts)
+                out += acts
+        return out
 
     def execute(self, m, p: dict, name: str) -> list:
         out = []

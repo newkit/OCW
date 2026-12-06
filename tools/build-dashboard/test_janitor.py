@@ -248,6 +248,46 @@ class LoopTest(unittest.TestCase):
         st = self.state(60, disks=[{"name": "home", "role": "home, checkouts", "free": 30 * GB}])
         self.assertEqual(jan.tick(st)["why"], "disk")
 
+    def test_other_trees_are_cleaned_by_the_same_rules(self):
+        """The private repository's checkouts (remote.sh OCW_REMOTE_TREE,
+        ~/src/ocw-server-<branch>) – only with its checkout next to ours,
+        decided by its own branches; its main checkout never."""
+        jan, log = self.make("on", 60)
+        main = self.dir / "OCW"
+        (self.dir / "ocw-server" / ".git").mkdir(parents=True)
+        main.mkdir()
+        jan.repo = main
+        jan.tree_facts = lambda local: rules.make_facts(["main", "open"], merged=["main"])
+        inv = "@@now %d\n@@disks\n/dev/x %d %d %d 0%% /\n@@checkouts\n" % (
+            NOW, 1000 * GB // 1024, 600 * GB // 1024, 400 * GB // 1024)
+        for c in ("ocw-server", "ocw-server-gone", "ocw-server-open"):
+            inv += "c %d %d 0 %d 0 0 0 %s\n" % (21 * GB // 1024, 20 * GB // 1024, NOW - 5 * H, c)
+        inv += "@@busy\n@@end\n"
+        base_ssh = jan.ssh
+
+        def ssh(m, script, timeout, stdin=None):
+            if "src/ocw-server" in script and "@@checkouts" in script:
+                self.calls.append(script)
+                return inv
+            if "src/ocw-server" in script and "@@deleted" in script:
+                self.stdin.append(stdin)
+                return "@@deleted target ocw-server-gone %d\n@@end\n" % (20 * GB // 1024)
+            return base_ssh(m, script, timeout, stdin)
+        jan.ssh = ssh
+        res = jan.tick(self.state(60))
+        paths = sorted(a["path"] for a in res["actions"] if a["result"] == "deleted")
+        self.assertEqual(paths, ["OCW-worktree-agent-gone/target", "ocw-server-gone/target"])
+        self.assertEqual(self.stdin[-1], "target ocw-server-gone\n")
+        self.assertEqual(res["count"], 2)
+        # Without the checkout here nothing of the tree is touched.
+        self.assertEqual(rules.other_trees(self.dir / "elsewhere" / "OCW"), [])
+
+    def test_tree_paths_are_the_repo_paths_siblings(self):
+        self.assertEqual(rules.tree_path("~/src/OCW", "ocw-server"), "~/src/ocw-server")
+        self.assertEqual(rules.tree_path("D:\\src\\OCW\\", "ocw-server"), "D:\\src\\ocw-server")
+        m = rules.tree_machine(FakeMachine(), "ocw-server")
+        self.assertEqual((m.name, m.repo_path), ("m1", "~/src/ocw-server"))
+
     def test_the_last_pass_survives_a_restart(self):
         jan, log = self.make("on", 60)
         jan.tick(self.state(60))

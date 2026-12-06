@@ -539,6 +539,33 @@ EOF
   [ "$fail" = 0 ]
 ) || fail=1
 
+# Another checkout (OCW_REMOTE_TREE, the private hosting repository): the
+# machine's checkout is the sibling of repo_path named like the tree, on
+# Linux and Windows; a missing tree is refused before anything runs.
+(
+  c=$(mktemp -d); t=$(mktemp -d)
+  trap 'rm -rf "$c" "$t"' EXIT
+  mkdir -p "$t/ocw-server"
+  cat >"$c/machines.toml" <<'EOF'
+[[machine]]
+name = "lin"
+os = "linux"
+host = "lin.invalid"
+repo_path = "/home/b/src/OCW"
+
+[[machine]]
+name = "win"
+os = "windows"
+host = "win.invalid"
+repo_path = "D:\\src\\OCW"
+EOF
+  R() { OCW_BUILD_LOG=0 OCW_REMOTE_CONFIG=$c OCW_REMOTE_DIR= OCW_REMOTE_TREE=$t/$1 scripts/remote.sh "$2" checkout; }
+  check "$(R ocw-server lin)" /home/b/src/ocw-server "tree: the Linux checkout is repo_path's sibling named like the tree"
+  check "$(R ocw-server win)" 'D:\src\ocw-server' "tree: the Windows checkout too"
+  out=$(R missing lin 2>&1) && rc=0 || rc=$?
+  check "$rc/$(printf '%s' "$out" | grep -c 'is not a directory')" 1/1 "tree: a missing tree is refused"
+) || fail=1
+
 # Deploy servers (role "deploy", spec 11.6): never a build or test machine –
 # run and sync refused (also as a deploy, also when the dashboard's file
 # says enabled), enabled exits 3, no slots; field works.
