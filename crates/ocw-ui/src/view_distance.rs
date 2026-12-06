@@ -142,7 +142,7 @@ pub fn view_command(world: &mut World, words: &[String]) -> Result<(), String> {
             other => {
                 state.setting = DistanceSetting::parse(other).ok_or_else(|| {
                     format!(
-                        "{other:?}: a distance in km (1 – 60), unlimited or preset; auto on|off; target FPS"
+                        "{other:?}: a distance in km (1 – 400), unlimited (= 400) or preset; auto on|off; target FPS"
                     )
                 })?;
                 i += 1;

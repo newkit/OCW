@@ -13,7 +13,7 @@
 //   where it is at or above it, so every pixel is drawn exactly once; a
 //   band with its start below 0 is off.
 
-import bevy_pbr::mesh_view_bindings::view;
+import bevy_pbr::render::mesh_view_bindings::view;
 
 // (1 − 0.13) / (2 × 6,371 km).
 const CURVE_K: f32 = 6.827813e-8;

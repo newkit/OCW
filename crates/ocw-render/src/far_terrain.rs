@@ -211,10 +211,6 @@ pub struct FarMaterialPlugin;
 impl Plugin for FarMaterialPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "far.wesl");
-        // The blended level switches and the Earth's curvature (spec 4.7.4
-        // Q12), used by the far, terrain, road, house and water materials.
-        bevy::shader::load_shader_library!(app, "lod_blend.wesl");
-        embedded_asset!(app, "curved.wesl");
         app.add_plugins(MaterialPlugin::<FarMaterial>::default())
             .init_resource::<FarBacklight>()
             .add_systems(Update, sync_far_light);

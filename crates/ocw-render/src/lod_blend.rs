@@ -372,6 +372,35 @@ pub(crate) fn plugin(app: &mut App) {
 mod tests {
     use super::*;
 
+    /// Regression (Q12 scenes, 2026-12-06): `lod_blend.wesl` imported
+    /// `bevy_pbr::mesh_view_bindings`, the WGSL `#import` path, which Bevy's
+    /// WESL resolver does not know – every terrain, far and see-through
+    /// pipeline then failed to compile and the ground vanished while the
+    /// unit tests passed. WESL shaders reach those modules under
+    /// `bevy_pbr::render::…`.
+    #[test]
+    fn wesl_shaders_import_bevy_pbr_by_its_wesl_path() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "wesl") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for line in text.lines().map(str::trim_start) {
+                    assert!(
+                        !line.starts_with("import bevy_pbr::mesh_"),
+                        "{}: {line} (use bevy_pbr::render::…)",
+                        path.display()
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 3, "found the shaders");
+        let lib = std::fs::read_to_string(dir.join("lod_blend.wesl")).unwrap();
+        assert!(lib.contains("import bevy_pbr::render::mesh_view_bindings::view;"));
+    }
+
     /// The shader's constant is the CPU's curvature (spec 4.7.4 Q12).
     #[test]
     fn the_shader_curves_like_the_formula() {

@@ -558,6 +558,11 @@ pub struct OcwRenderPlugins;
 
 impl Plugin for OcwRenderPlugins {
     fn build(&self, app: &mut App) {
+        // The blended level switches and the Earth's curvature (spec 4.7.4
+        // Q12), used by the far, terrain, road, house, water and
+        // see-through materials: registered before any of them.
+        bevy::shader::load_shader_library!(app, "lod_blend.wesl");
+        bevy::asset::embedded_asset!(app, "curved.wesl");
         app.add_plugins((
             font::UiFontPlugin,
             see_through::SeeThroughPlugin,
