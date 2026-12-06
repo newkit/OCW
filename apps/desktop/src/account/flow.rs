@@ -625,21 +625,22 @@ pub fn open_browser(url: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    //! The desktop client against the real backend and the fake providers,
-    //! all in-process (spec §11.4: no network beyond the loopback).
+    //! The desktop client against the fake sign-in issuer
+    //! (`ocw-test-issuer`), in-process (spec §11.4: no network beyond the
+    //! loopback). The hosted accounts service's own pages and rules are
+    //! tested where it is developed.
 
     use super::*;
-    use ocw_accounts::fake::{DevBackend, TestBrowser};
+    use ocw_test_issuer::{TestBrowser, TestIssuer};
 
     struct Env {
-        _rt: tokio::runtime::Runtime,
-        dev: DevBackend,
+        dev: TestIssuer,
     }
 
     fn env() -> Env {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let dev = rt.block_on(DevBackend::start("127.0.0.1:0", None)).unwrap();
-        Env { _rt: rt, dev }
+        Env {
+            dev: TestIssuer::start().unwrap(),
+        }
     }
 
     /// The "system browser": the fake providers approve at once.
@@ -669,13 +670,7 @@ mod tests {
         assert_eq!(s.name, "Ada Rider");
         assert_eq!(s.providers, ["google"]);
         // The game server would accept it.
-        assert!(
-            e.dev
-                .service
-                .verifier()
-                .verify(&s.access_token, now_s())
-                .is_ok()
-        );
+        assert!(e.dev.verifier().verify(&s.access_token, now_s()).is_ok());
         // Link Strava to the same account.
         let linked = c
             .sign_in(
@@ -704,25 +699,16 @@ mod tests {
 
     /// The generic *Sign in* (9.1.1, 2026-12-01): the authorize URL names
     /// no provider, so the server shows its own sign-in page; its way to
-    /// the fake Google and its e-mail form both bring the code back to the
-    /// loopback. (Nothing about the page's look is assumed: a link to
-    /// Google, a form with a password field.)
+    /// the fake Google brings the code back to the loopback. (Nothing about
+    /// the page's look is assumed: a link to Google.)
     #[test]
     fn the_generic_sign_in_goes_through_the_servers_choice_page() {
-        use ocw_accounts::fake::FakeSmtp;
         use std::sync::{Arc, Mutex};
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let (dev, smtp) = rt.block_on(async {
-            let smtp = FakeSmtp::start().await.unwrap();
-            let dev = DevBackend::start_with("127.0.0.1:0", None, Some(smtp.config()))
-                .await
-                .unwrap();
-            (dev, smtp)
-        });
+        let dev = TestIssuer::start().unwrap();
         let mut c = AuthClient::new(&dev.issuer, ocw_auth::CLIENT_DESKTOP);
         let no = AtomicBool::new(false);
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-        // Google: the choice page's first button.
+        // Google: the choice page's link.
         let log = seen.clone();
         let google = move |url: &str| -> Result<(), String> {
             log.lock().unwrap().push(url.to_owned());
@@ -748,98 +734,6 @@ mod tests {
         let redirect = &pairs.iter().find(|(k, _)| k == "redirect_uri").unwrap().1;
         assert!(redirect.starts_with("http://127.0.0.1:"), "{redirect}");
         assert!(redirect.ends_with(client::LOOPBACK_PATH));
-
-        // An e-mail account (made up), created on the server's pages.
-        let email = "bea.climber@example.org";
-        let pw = "violet tandem lighthouse";
-        let b = TestBrowser::new();
-        let form_of = |page: &ocw_accounts::fake::Page| -> Vec<(String, String)> {
-            ["csrf", "t", "req", "token"]
-                .iter()
-                .filter_map(|k| TestBrowser::field(&page.body, k).map(|v| (k.to_string(), v)))
-                .collect()
-        };
-        // Sends the page's form (the one with `field`) to its action.
-        let send = |b: &TestBrowser,
-                    page: &ocw_accounts::fake::Page,
-                    field: &str,
-                    extra: &[(&str, &str)]| {
-            let action = absolute(
-                &dev.issuer,
-                &TestBrowser::form_with_field(&page.body, field).expect(&page.body),
-            );
-            // The form time: at least 2 s after the form was shown.
-            std::thread::sleep(Duration::from_millis(2100));
-            let mut pairs = form_of(page);
-            pairs.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-            let p: Vec<(&str, &str)> = pairs
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            b.submit(&action, &p).unwrap()
-        };
-        let signup = b.open(&format!("{}/signup", dev.issuer)).unwrap();
-        let sent = send(
-            &b,
-            &signup,
-            "email",
-            &[
-                ("email", email),
-                ("password", pw),
-                ("name", "Bea Climber"),
-                ("age", "yes"),
-            ],
-        );
-        assert_eq!(sent.status, 200, "{}", sent.body);
-        dev.service.deliver_mail();
-        let link = smtp.to(email)[0]
-            .link(&format!("{}/confirm?token=", dev.issuer))
-            .unwrap();
-        let confirm = b.open(&link).unwrap();
-        let done = send(&b, &confirm, "csrf", &[]);
-        assert_eq!(done.status, 200, "{}", done.body);
-
-        // The e-mail form on the same choice page.
-        let email_way = move |url: &str| -> Result<(), String> {
-            let url = url.to_owned();
-            std::thread::spawn(move || {
-                let b = TestBrowser::new();
-                let page = b.open(&url).unwrap();
-                let action = absolute(
-                    &url,
-                    &TestBrowser::form_with_field(&page.body, "password").expect(&page.body),
-                );
-                std::thread::sleep(Duration::from_millis(2100));
-                let mut pairs: Vec<(String, String)> = ["csrf", "t", "req"]
-                    .iter()
-                    .filter_map(|k| TestBrowser::field(&page.body, k).map(|v| (k.to_string(), v)))
-                    .collect();
-                pairs.push(("email".into(), "bea.climber@example.org".into()));
-                pairs.push(("password".into(), "violet tandem lighthouse".into()));
-                let p: Vec<(&str, &str)> = pairs
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), v.as_str()))
-                    .collect();
-                let _ = b.submit(&action, &p);
-            });
-            Ok(())
-        };
-        let s = c
-            .sign_in(None, None, &email_way, &no, Duration::from_secs(20))
-            .unwrap();
-        assert_eq!(s.name, "Bea Climber");
-        assert_eq!(s.providers, ["password"]);
-        drop(rt);
-    }
-
-    /// A form's action made absolute against the page's origin.
-    fn absolute(base: &str, action: &str) -> String {
-        if action.starts_with("http://") || action.starts_with("https://") {
-            return action.to_owned();
-        }
-        let host = base.find("://").map_or(0, |i| i + 3);
-        let origin = base[host..].find('/').map_or(base, |i| &base[..host + i]);
-        format!("{origin}{action}")
     }
 
     #[test]
