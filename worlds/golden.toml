@@ -178,6 +178,40 @@ max = 0.02
 since = "W3"
 note = "4.8.10 part 3"
 
+# --- holes in the road surface (I14, W2b (6): measured on the drawn meshes) --
+
+[[case]]
+name = "Adlerkreisel: no hole in the ring"
+world = "liechtenstein"
+x = -2484.2
+z = 2061.0
+radius_m = 40.0
+class = "road_hole"
+max_count = 0
+since = "W2b"
+note = "published package 2026-11-28: 3 places of 4.1 – 5.2 m² on the ring's primary (Joint(2)); the larger clusters (Q7 (1))"
+
+[[case]]
+name = "Andorra's fold: no hole between the two plan surfaces"
+world = "andorra"
+x = -10322.0
+z = 11512.0
+radius_m = 40.0
+class = "road_hole"
+max_count = 0
+since = "W2b"
+note = "W2 plan-only test package: about 90 m² of holes and 522 m² folded carriageway on a service road (Q7 (7))"
+
+[[case]]
+name = "Dual carriageway: no hole between the strips"
+world = "liechtenstein"
+x = -2009.2
+z = -5393.8
+radius_m = 40.0
+class = "road_hole"
+max_count = 0
+note = "scene junction-dual-*; W2b (5)"
+
 # --- the other classes ---------------------------------------------------
 
 [[case]]

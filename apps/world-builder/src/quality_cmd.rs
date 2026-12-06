@@ -131,7 +131,9 @@ pub fn finish_build(pkg: &WorldPackage, out: &Path) {
         conclude(&b3);
         checks.done.push(b3);
     }
-    let r = ocw_worldgen::lint::lint_all(pkg, None);
+    let mut r = ocw_worldgen::lint::lint_all(pkg, None);
+    // Holes in the road surface as both apps draw it (I14, W2b (6)).
+    crate::holes_cmd::check(pkg, &mut r);
     let c = findings::check_report("package", pkg, &r, mode());
     let records = findings::records(pkg, &r);
     let level = findings::quality_level(pkg, &r);
@@ -238,6 +240,15 @@ pub fn after_post_step(name: &str, pkg: &WorldPackage) {
     }
     let mut c = Checks::default();
     c.package(name, pkg, parts);
+    // The junction sections change the drawn surfaces: their holes (I14).
+    if name == "junctions" {
+        let mut r = ocw_worldgen::lint::LintReport {
+            keep_all: true,
+            ..Default::default()
+        };
+        crate::holes_cmd::check(pkg, &mut r);
+        conclude(&findings::check_report(name, pkg, &r, mode()));
+    }
 }
 
 /// The arguments of `world-builder quality`.
@@ -251,6 +262,8 @@ pub struct QualityArgs {
     pub name: Option<String>,
     pub plants: bool,
     pub objects: bool,
+    /// Skip the measure of holes (I14; a quick look only).
+    pub no_holes: bool,
 }
 
 /// The world's name for the golden set: the package's file stem.
@@ -299,6 +312,9 @@ pub fn run(a: QualityArgs) {
     }
     if a.plants {
         plants(&pkg, &mut r);
+    }
+    if !a.no_holes {
+        crate::holes_cmd::check(&pkg, &mut r);
     }
     let records = findings::records(&pkg, &r);
     let level = findings::quality_level(&pkg, &r);

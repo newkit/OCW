@@ -13,6 +13,10 @@ ocw-sim.workspace = true
 # The time zone of a package (spec §14 Phase 9).
 ocw-sky.workspace = true
 ocw-worldgen.workspace = true
+# The build's own measure of holes on the meshes both apps draw (spec
+# 4.8.10 W2b (6), I14): the renderer's road and junction meshing, run
+# headless (`ocw_render::road_holes::measure_package`).
+ocw-render.workspace = true
 ocw-worldstore.workspace = true
 clap.workspace = true
 # findings.jsonl and quality.json (spec 4.8.10 W1).
