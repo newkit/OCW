@@ -16,7 +16,9 @@
 //! **Download on join** (spec 4.7.1, W1): with `worlds.download_on_join`
 //! auto (the default) a missing world downloads by itself – from the join
 //! info's `world_manifest`, else from the signed world catalogue's world
-//! with the server's SHA-256 – through `ocw_worldstore::download` (pinned
+//! with the server's SHA-256, else from the public mirror's copy of the
+//! server's world by its id and version ([`public::PUBLIC_WORLD_MIRROR`],
+//! checked to name the server's SHA-256 before any package byte) – through `ocw_worldstore::download` (pinned
 //! hosts, resume, the mirror, the disk check), its progress on the page;
 //! above `worlds.ask_above_mb` (250 MB) or from a site that is not pinned
 //! it asks first (*Download the world and join*); `off` only says what is
@@ -168,10 +170,23 @@ pub struct JoinWorld {
     /// The signed world catalogue (`OCW_WORLD_CATALOGUE` for a test
     /// site).
     pub catalogue_url: String,
+    /// The public world mirror, when neither the join info nor the
+    /// catalogue offers the server's world (`OCW_WORLD_MIRROR` for a test
+    /// site, else [`public::PUBLIC_WORLD_MIRROR`]; empty: none).
+    pub mirror_url: String,
+}
+
+/// A test app's world sites (the catalogue and the mirror instead of
+/// the public ones; no test touches the network).
+#[derive(Resource, Clone)]
+pub struct WorldSites {
+    pub catalogue_url: String,
+    pub mirror_url: String,
 }
 
 impl JoinWorld {
     pub fn of(world: &World) -> Self {
+        let sites = world.get_resource::<WorldSites>();
         let get = |k: &str, d: &str| {
             world
                 .get_resource::<ocw_ui::settings::UserSettings>()
@@ -181,8 +196,20 @@ impl JoinWorld {
             mode: get(public::DOWNLOAD_ON_JOIN, "auto"),
             ask_above_mb: get(public::ASK_ABOVE_MB, "250").parse().unwrap_or(250),
             extra_hosts: get("worlds.extra_hosts", "none").replace("none", ""),
-            catalogue_url: std::env::var("OCW_WORLD_CATALOGUE")
-                .unwrap_or_else(|_| ocw_worldstore::http::DEFAULT_CATALOGUE_URL.into()),
+            catalogue_url: sites.map_or_else(
+                || {
+                    std::env::var("OCW_WORLD_CATALOGUE")
+                        .unwrap_or_else(|_| ocw_worldstore::http::DEFAULT_CATALOGUE_URL.into())
+                },
+                |s| s.catalogue_url.clone(),
+            ),
+            mirror_url: sites.map_or_else(
+                || {
+                    std::env::var("OCW_WORLD_MIRROR")
+                        .unwrap_or_else(|_| public::PUBLIC_WORLD_MIRROR.into())
+                },
+                |s| s.mirror_url.clone(),
+            ),
         }
     }
 
@@ -239,18 +266,28 @@ fn download_world(
                     .filter(|(_, prev)| prev.is_none())
                     .map(|(w, _)| DownloadRequest::of_catalogue(&plan.catalogue_url, w))
             });
-            match found {
-                Ok(Some(r)) => r,
-                Ok(None) => {
-                    return missing(
-                        format!("{why} (the world catalogue does not offer this build)"),
-                        None,
-                    );
-                }
+            let offered = match found {
+                Ok(Some(r)) => Ok(r),
+                Ok(None) => Err("the world catalogue does not offer this build".to_owned()),
                 Err(e) => {
                     warn!("world catalogue {}: {e}", plan.catalogue_url);
-                    return missing(why, None);
+                    Err("the world catalogue cannot be read".to_owned())
                 }
+            };
+            match offered {
+                Ok(r) => r,
+                // The public mirror's copy of the server's world (the
+                // server's SHA-256 is checked before any package byte).
+                Err(e) => match info.mirror_manifest(&plan.mirror_url) {
+                    Some(m) => {
+                        info!("{e}: the world from the public mirror {m}");
+                        DownloadRequest {
+                            manifest_url: m,
+                            ..DownloadRequest::default()
+                        }
+                    }
+                    None => return missing(format!("{why} ({e})"), None),
+                },
             }
         }
     };
@@ -580,6 +617,7 @@ mod tests {
             ask_above_mb: mb,
             extra_hosts: String::new(),
             catalogue_url: format!("{}/w/catalogue.json", site.url()),
+            mirror_url: String::new(),
         };
         let pkg_requests = || {
             site.log()

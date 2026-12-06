@@ -36,6 +36,16 @@ pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it:44433";
 pub const PUBLIC_ACCOUNT_SERVER: &str = "https://ocw.newk.it:44433/id";
 /// The desktop's setting that changes or clears [`PUBLIC_ACCOUNT_SERVER`].
 pub const ACCOUNT_SETTING: &str = "account.server";
+/// The fallback for a join's missing world when neither the join info
+/// (`world_manifest`) nor the signed world catalogue offers it (spec 4.7.1
+/// *Download on join*, Q4 (a), Q5 (c)): the browser preview's published
+/// worlds, signed by the web preview's root, in `world-builder publish`'s
+/// layout (`<id>/<version>/manifest.json`). The download takes it only if
+/// its manifest names the server's package SHA-256 (before any package
+/// byte). Added 2026-12-06: the deploy server names no manifest and the
+/// files site had no catalogue yet, so a desktop without the server's
+/// world could not join the public server.
+pub const PUBLIC_WORLD_MIRROR: &str = "https://newkit.github.io/OCW/worlds/";
 /// The setting that changes or clears [`PUBLIC_JOIN_INFO`].
 pub const SETTING: &str = "net.public_server";
 /// The largest join info read (the server's is about 600 bytes).
@@ -251,6 +261,25 @@ impl JoinInfo {
             webtransport: web_url.map(str::to_owned),
             cert_hashes,
         })
+    }
+
+    /// The server's world's manifest under `mirror`
+    /// ([`PUBLIC_WORLD_MIRROR`]): only for a full manifest id
+    /// (`europe/spain/tenerife`) with its version and SHA-256, so the
+    /// download can be checked to be the server's build; `None` for an
+    /// empty mirror.
+    pub fn mirror_manifest(&self, mirror: &str) -> Option<String> {
+        let id = self.world.as_deref()?;
+        let version = self.world_version?;
+        self.world_sha256.as_ref()?;
+        if mirror.is_empty()
+            || !id.contains('/')
+            || id.split('/').any(|p| p.is_empty() || p == "." || p == "..")
+        {
+            return None;
+        }
+        let base = mirror.trim_end_matches('/');
+        Some(format!("{base}/{id}/{version}/manifest.json"))
     }
 
     /// `liechtenstein@10` (or the id alone).
@@ -542,6 +571,56 @@ mod tests {
             install_hint("europe/spain/tenerife@18")
                 .contains("install the package europe/spain/tenerife@18")
         );
+    }
+
+    /// The deploy server names no `world_manifest` and the files site had
+    /// no catalogue (2026-12-06: a desktop without Tenerife could not join
+    /// the public server): the world's manifest on the public mirror by its
+    /// full id and version, only with the SHA-256 to check it against.
+    #[test]
+    fn the_mirror_names_the_servers_world_by_id_and_version() {
+        let json = format!(
+            r#"{{"webtransport": "https://203.0.113.9:47801", "cert_hashes": ["{FP}"],
+                "world": "europe/spain/tenerife", "world_version": 18, "world_sha256": "{SHA}"}}"#
+        );
+        let i = JoinInfo::parse(&json).unwrap();
+        assert_eq!(
+            i.mirror_manifest(PUBLIC_WORLD_MIRROR).as_deref(),
+            Some("https://newkit.github.io/OCW/worlds/europe/spain/tenerife/18/manifest.json")
+        );
+        assert_eq!(
+            i.mirror_manifest("http://127.0.0.1:9/w").as_deref(),
+            Some("http://127.0.0.1:9/w/europe/spain/tenerife/18/manifest.json")
+        );
+        assert_eq!(i.mirror_manifest(""), None, "no mirror");
+        for broken in [
+            JoinInfo {
+                world_version: None,
+                ..i.clone()
+            },
+            JoinInfo {
+                world_sha256: None,
+                ..i.clone()
+            },
+            JoinInfo {
+                world: Some("tenerife".into()),
+                ..i.clone()
+            },
+            JoinInfo {
+                world: Some("europe/../etc".into()),
+                ..i.clone()
+            },
+            JoinInfo {
+                world: None,
+                ..i.clone()
+            },
+        ] {
+            assert_eq!(
+                broken.mirror_manifest(PUBLIC_WORLD_MIRROR),
+                None,
+                "{broken:?}"
+            );
+        }
     }
 
     /// The registry's default is the built-in server; the setting's

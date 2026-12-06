@@ -21,6 +21,9 @@ host: no dev trust options. Checks, each with its own screenshot:
   webgl2     Chromium without WebGPU: the page falls back to the WebGL 2
              build and rides
   credits    credits.html loads (attribution, ODbL, privacy)
+  together   only with --only together: ?together=1 rides on the public
+             server (its join info, the server's world streamed,
+             WebTransport): joined, snapshots coming, no refusal
 
 Every response with status >= 400 is a failure (no 404s). Writes OUT/
 preview-<time>-<check>.jpg, preview-<time>.log and preview-<time>.json;
@@ -140,7 +143,7 @@ def main():
     else:
         url = a.url if a.url.endswith("/") else a.url + "/"
     only = set(filter(None, a.only.split(",")))
-    want = lambda c: not only or c in only  # noqa: E731
+    want = lambda c: (not only and c != "together") or c in only  # noqa: E731
     lines, checks = [], []
     summary = {"url": url, "local_site": a.site, "checks": checks,
                "browser": tw.web_browser.describe(a.chromium)}
@@ -212,6 +215,38 @@ def main():
                 shot = b.cdp.screenshot(f"{base}-untrusted.jpg")
                 check("untrusted", len(ignored) >= 3,
                       f"the dev trust options ignored on the public page: {ignored}", screenshot=shot)
+            if want("together"):
+                # Riding together on the public server (spec 11.5, 11.6):
+                # the page fetches the join info, streams the server's
+                # world and joins over WebTransport. Only by --only
+                # together: it joins the real public server.
+                mark = len(b.cdp.events)
+                b.cdp.call("Page.navigate", {"url": url + "?together=1&name=Bea%20Climber"})
+                end = time.time() + a.timeout
+                said, joined, refused, running = [], None, None, []
+                while time.time() < end and refused is None and len(running) < 3:
+                    b.cdp.pump(0.5)
+                    said = [tw.console_text(e) for e in b.cdp.events[mark:]
+                            if e["method"] == "Runtime.consoleAPICalled"]
+                    joined = joined or next((t for t in said if "joined the remote server" in t), None)
+                    refused = next((t for t in said if "server rejected us" in t
+                                    or "game server: refused" in t), None)
+                    running = [t for t in said if "remote server running" in t
+                               and "snapshots" in t and "snapshots = 0;" not in t]
+                if not refused:
+                    until = time.time() + a.seconds
+                    while time.time() < until:
+                        b.cdp.pump(0.5)
+                    said = [tw.console_text(e) for e in b.cdp.events[mark:]
+                            if e["method"] == "Runtime.consoleAPICalled"]
+                    running = [t for t in said if "remote server running" in t]
+                shot = b.cdp.screenshot(f"{base}-together.jpg")
+                lines.extend(f"[together] {t}" for t in said)
+                status = b.cdp.eval("document.getElementById('ocw-status')?.hidden ? '' : "
+                                    "(document.getElementById('ocw-status')?.textContent || '')") or ""
+                check("together", joined and running and not refused,
+                      f"joined: {joined}; refused: {refused}; status: {status[:300]!r}; "
+                      f"last: {running[-1] if running else said[-3:]}", screenshot=shot)
         finally:
             b.close()
         if want("webgl2"):
