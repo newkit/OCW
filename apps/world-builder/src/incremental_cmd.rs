@@ -13,7 +13,8 @@ use std::time::Instant;
 use ocw_world::WorldPackage;
 use ocw_world::graph::RoadGraph;
 use ocw_world::grid::files::{
-    GridIndex, INDEX_FILE, INDEX_FORMAT, TileEntry, ZoneEntry, grid_files, grid_files_update,
+    BlockEntry, GridIndex, INDEX_FILE, INDEX_FORMAT, TileEntry, ZoneEntry, grid_files,
+    grid_files_update,
 };
 use ocw_world::grid::{GridBlock, GridTile};
 use ocw_world::lod::index::{LOD_INDEX_FILE, LodIndex};
@@ -265,8 +266,9 @@ pub fn update(a: &UpdateArgs) -> Result<(), String> {
     let mut dirty_blocks: BTreeSet<GridBlock> = dirty_tiles_g.iter().map(GridTile::block).collect();
     // A graph block holds the whole road graph's vertex numbering and its
     // fingerprint (S-3a), so any change of the graph changes every block:
-    // all of them are cut then (deviation of S-3d until W5 / Q11 give the
-    // blocks fixed boundaries).
+    // all of them are cut then (deviation of S-3d until W5 gives the
+    // blocks stable ids). Since Q11 (a) a block holds no tile's details, so
+    // a change of a tile's details alone no longer changes its block.
     let graph_changed = match (&old_graph, &pkg.graph) {
         (Some(a), Some(b)) => a.fingerprint() != b.fingerprint(),
         (None, None) => false,
@@ -798,6 +800,38 @@ pub fn compare(
     };
     // name -> (sha256, size) per kind.
     type Files = BTreeMap<String, (String, u64)>;
+    // The tiles' parts a rider fetches (spec 4.7.4 Q11 (a)): the stream
+    // part – the record with the tile's details – (before Q11 the record
+    // and the sections, the same bytes), and the orthophoto (the desktop).
+    let parts = |g: &Option<GridIndex>| -> Files {
+        let mut out = Files::new();
+        if let Some(g) = g {
+            for z in &g.zones {
+                for t in &z.tiles {
+                    match t.stream {
+                        Some(p) => {
+                            out.insert(
+                                format!("{} stream", t.name),
+                                (p.sha256.to_string(), p.size),
+                            );
+                        }
+                        None => {
+                            for (k, p) in [("record", t.record), ("sections", t.sections)] {
+                                out.insert(
+                                    format!("{} {k}", t.name),
+                                    (p.sha256.to_string(), p.size),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(o) = t.ortho {
+                        out.insert(format!("{} ortho", t.name), (o.sha256.to_string(), o.size));
+                    }
+                }
+            }
+        }
+        out
+    };
     let lists = |g: &Option<GridIndex>, l: &Option<LodIndex>| -> [Files; 3] {
         let mut out: [Files; 3] = Default::default();
         if let Some(g) = g {
@@ -909,15 +943,38 @@ pub fn compare(
             json!({"count": mb.len(), "new": n_new, "bytes": new, "root": root}),
         );
     }
+    // What the stream fetches of the tiles: their parts, not whole files.
+    let (pa, pb) = (parts(&ga), parts(&gb));
+    let have_parts: BTreeSet<&str> = pa.values().map(|v| v.0.as_str()).collect();
+    let part_bytes = |ortho: bool| -> u64 {
+        pb.iter()
+            .filter(|(k, v)| k.ends_with(" ortho") == ortho && !have_parts.contains(v.0.as_str()))
+            .map(|(_, v)| v.1)
+            .sum()
+    };
+    let (stream_bytes, ortho_bytes) = (part_bytes(false), part_bytes(true));
+    let whole_tiles = report["tiles"]["bytes"].as_u64().unwrap_or(0);
+    let parts_download = download - whole_tiles + stream_bytes + ortho_bytes;
     println!(
-        "{} -> {}: {} file(s) differ; a rider on the first fetches {:.2} MB to ride the second",
+        "  tile parts a rider fetches: {:.2} MB (record and details) + {:.2} MB of orthophotos (the desktop)",
+        stream_bytes as f64 / 1e6,
+        ortho_bytes as f64 / 1e6
+    );
+    report.insert(
+        "tile_parts".into(),
+        json!({"stream_bytes": stream_bytes, "ortho_bytes": ortho_bytes}),
+    );
+    println!(
+        "{} -> {}: {} file(s) differ; a rider on the first fetches {:.2} MB to ride the second ({:.2} MB of whole files)",
         a.display(),
         b.display(),
         differ,
+        parts_download as f64 / 1e6,
         download as f64 / 1e6
     );
     report.insert("differ".into(), json!(differ));
-    report.insert("download_bytes".into(), json!(download));
+    report.insert("download_bytes".into(), json!(parts_download));
+    report.insert("download_whole_files_bytes".into(), json!(download));
     if let Some(p) = json_out {
         write(
             p,
@@ -928,6 +985,127 @@ pub fn compare(
     }
     if expect_same && differ > 0 {
         return Err(format!("{differ} file(s) differ"));
+    }
+    Ok(())
+}
+
+/// `world-builder grid-first-ride` (spec 4.7.4 Q11): what a rider's first
+/// ride on the version in `dir` downloads near a point.
+pub fn first_ride(
+    dir: &Path,
+    at: Option<&str>,
+    radius: i32,
+    block_reach_km: f64,
+    zone: Option<&str>,
+    json_out: Option<&Path>,
+) -> Result<(), String> {
+    let index = GridIndex::parse(&read_text(&dir.join(INDEX_FILE))?)?;
+    let z = match zone {
+        Some(l) => index.zone(l).ok_or_else(|| format!("no zone {l}"))?,
+        None => index.zones.first().ok_or("no zones")?,
+    };
+    let tiles: Vec<(GridTile, &TileEntry)> = z
+        .tiles
+        .iter()
+        .filter_map(|t| Some((GridTile::parse(&t.name)?, t)))
+        .collect();
+    if tiles.is_empty() {
+        return Err("the zone has no tiles".into());
+    }
+    // The point (km of the zone): given, or the block corner nearest the
+    // middle of the zone's tiles.
+    let (e, n) = match at {
+        Some(s) => {
+            let (a, b) = s.split_once(',').ok_or("--at E_KM,N_KM")?;
+            (
+                a.trim().parse::<f64>().map_err(|e| e.to_string())?,
+                b.trim().parse::<f64>().map_err(|e| e.to_string())?,
+            )
+        }
+        None => {
+            let k = tiles.len() as f64;
+            let me = tiles
+                .iter()
+                .map(|(t, _)| f64::from(t.e_km) + 0.5)
+                .sum::<f64>()
+                / k;
+            let mn = tiles
+                .iter()
+                .map(|(t, _)| f64::from(t.n_km) + 0.5)
+                .sum::<f64>()
+                / k;
+            let b = ocw_world::grid::BLOCK_TILES as f64;
+            ((me / b).round() * b, (mn / b).round() * b)
+        }
+    };
+    let te = e.floor() as i32;
+    let tn = n.floor() as i32;
+    let stream_size = |t: &TileEntry| t.stream.map_or(t.record.size + t.sections.size, |p| p.size);
+    let near: Vec<&TileEntry> = tiles
+        .iter()
+        .filter(|(t, _)| (t.e_km - te).abs().max((t.n_km - tn).abs()) <= radius)
+        .map(|(_, t)| *t)
+        .collect();
+    let tile_bytes: u64 = near.iter().map(|t| stream_size(t)).sum();
+    let ortho_bytes: u64 = near.iter().filter_map(|t| t.ortho).map(|o| o.size).sum();
+    let b_m = ocw_world::grid::BLOCK_TILES as f64;
+    let reach: Vec<&BlockEntry> = z
+        .blocks
+        .iter()
+        .filter(|b| {
+            GridBlock::parse(&b.name).is_some_and(|g| {
+                let (e0, n0) = (f64::from(g.e_km), f64::from(g.n_km));
+                let de = (e0 - e).max(e - (e0 + b_m)).max(0.0);
+                let dn = (n0 - n).max(n - (n0 + b_m)).max(0.0);
+                de.hypot(dn) <= block_reach_km
+            })
+        })
+        .collect();
+    let reach_bytes: u64 = reach.iter().map(|b| b.size).sum();
+    let all_bytes: u64 = z.blocks.iter().map(|b| b.size).sum();
+    let details = z.tiles.iter().all(|t| t.stream.is_some());
+    println!(
+        "{} zone {} ({}): a first ride at {e:.1} / {n:.1} km",
+        dir.display(),
+        z.zone,
+        if details {
+            "tiles carry their details, Q11 (a)"
+        } else {
+            "blocks carry the tiles' details, before Q11"
+        }
+    );
+    for b in &reach {
+        println!("  block {} {:.2} MB", b.name, b.size as f64 / 1e6);
+    }
+    println!(
+        "  {} blocks within {block_reach_km} km: {:.2} MB; all {} blocks of the zone (what the apps fetch at the start): {:.2} MB",
+        reach.len(),
+        reach_bytes as f64 / 1e6,
+        z.blocks.len(),
+        all_bytes as f64 / 1e6
+    );
+    println!(
+        "  {} tiles within ring {radius}: {:.2} MB streamed (record and details) + {:.2} MB orthophotos (the desktop)",
+        near.len(),
+        tile_bytes as f64 / 1e6,
+        ortho_bytes as f64 / 1e6
+    );
+    println!(
+        "  first ride: {:.2} MB with the blocks near the point, {:.2} MB with all the zone's blocks",
+        (reach_bytes + tile_bytes) as f64 / 1e6,
+        (all_bytes + tile_bytes) as f64 / 1e6
+    );
+    if let Some(p) = json_out {
+        let r = json!({
+            "zone": z.zone, "at_km": [e, n], "details_in_tiles": details,
+            "blocks_near": reach.iter().map(|b| json!({"name": b.name, "bytes": b.size})).collect::<Vec<_>>(),
+            "blocks_near_bytes": reach_bytes, "blocks_all": z.blocks.len(), "blocks_all_bytes": all_bytes,
+            "tiles": near.len(), "tile_bytes": tile_bytes, "ortho_bytes": ortho_bytes,
+        });
+        write(
+            p,
+            serde_json::to_string_pretty(&r).expect("json").as_bytes(),
+        )?;
     }
     Ok(())
 }

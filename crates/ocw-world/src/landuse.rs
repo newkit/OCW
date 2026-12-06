@@ -392,6 +392,11 @@ impl LandUseIndex {
         self.tiles.is_empty()
     }
 
+    /// Whether tile `key` has land use here.
+    pub fn has(&self, key: TileKey) -> bool {
+        self.tiles.contains_key(&key)
+    }
+
     /// The tiles that have land use.
     pub fn keys(&self) -> impl Iterator<Item = TileKey> + '_ {
         self.tiles.keys().copied()
