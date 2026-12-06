@@ -839,14 +839,27 @@ fn project_onto(points: &[[f64; 2]], p: [f64; 2]) -> (f64, f64) {
 /// way) has the same heights where the road crosses. Edges not fully
 /// covered by the source keep their own profile. Returns the edges taken over.
 pub fn transfer_profiles(target: &mut RoadGraph, source: &RoadGraph, tolerance_m: f64) -> usize {
+    transfer_profiles_kept(target, source, tolerance_m)
+        .iter()
+        .filter(|&&k| k)
+        .count()
+}
+
+/// [`transfer_profiles`], telling per target edge whether its profile was
+/// taken from the source (for `surface_solve::join_vertices`).
+pub fn transfer_profiles_kept(
+    target: &mut RoadGraph,
+    source: &RoadGraph,
+    tolerance_m: f64,
+) -> Vec<bool> {
     let mut by_way: std::collections::HashMap<i64, Vec<usize>> = Default::default();
     for (i, e) in source.edges.iter().enumerate() {
         if !e.profile.is_empty() {
             by_way.entry(e.osm_way).or_default().push(i);
         }
     }
-    let mut taken = 0;
-    for e in &mut target.edges {
+    let mut taken = vec![false; target.edges.len()];
+    for (ei, e) in target.edges.iter_mut().enumerate() {
         let Some(candidates) = by_way.get(&e.osm_way) else {
             continue;
         };
@@ -870,7 +883,7 @@ pub fn transfer_profiles(target: &mut RoadGraph, source: &RoadGraph, tolerance_m
             .collect();
         if let Some(profile) = new {
             e.profile = profile;
-            taken += 1;
+            taken[ei] = true;
         }
     }
     taken

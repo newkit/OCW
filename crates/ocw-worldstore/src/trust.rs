@@ -11,6 +11,16 @@
 //!   preview's worlds, never in the repository or CI.
 //! - **Extra roots:** `--trust-root FILE` and every `*.pub.json` in
 //!   `~/.config/ocw/trusted-roots/` (for private servers and own builds).
+//! - **The root of the downloadable worlds** ([`ROOT_STAGE`], spec 4.7.1
+//!   Q5 (c)): in the **beta** both apps trust the preview root too, so the
+//!   worlds the files site serves (preview-signed) download, stream and
+//!   ride; **before the first release with downloads** the stage becomes
+//!   [`RootStage::Release`]: the production root's public key goes into
+//!   [`PRODUCTION_ROOTS`], and the preview root is then *revoked*
+//!   ([`TrustConfig::builtin_store`] adds its key id to the revoked list),
+//!   so a leaked preview key cannot sign worlds release apps accept. The
+//!   switch is these two constants; the browser's preview page keeps its
+//!   own preview trust until its worlds are re-signed.
 //! - **Revoked keys** ([`REVOKED_KEY_IDS`]) are refused even if a trusted
 //!   root signed them.
 //! - **User keys** (spec §4.7 *User keys*): the keys the user trusted in
@@ -35,6 +45,24 @@ pub const PRODUCTION_ROOTS: &[&str] = &[];
 
 /// Ids of revoked root or signing keys (hex).
 pub const REVOKED_KEY_IDS: &[&str] = &[];
+
+/// Which root signs the worlds the apps download (spec 4.7.1 Q5 (c)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootStage {
+    /// The beta: the preview root is trusted beside the production roots
+    /// (none yet); the files site serves preview-signed worlds.
+    Beta,
+    /// A release with downloads: only the production roots; the preview
+    /// root is revoked.
+    Release,
+}
+
+/// This build's stage. **To release:** put the production root's public
+/// key JSON into [`PRODUCTION_ROOTS`] and set this to
+/// [`RootStage::Release`] (the test `the_release_stage_revokes_the_preview_root`
+/// checks that a release trusts a production root and refuses the
+/// preview root's worlds).
+pub const ROOT_STAGE: RootStage = RootStage::Beta;
 
 /// The development roots, marked `dev_only`.
 pub fn dev_roots() -> Vec<RootKey> {
@@ -91,6 +119,10 @@ pub struct TrustConfig {
     pub user_keys: Vec<RootKey>,
     /// Also the keys accepted with *Load once* in this run.
     pub session_keys: bool,
+    /// The stage of the downloadable worlds' root (spec 4.7.1 Q5 (c)):
+    /// `Beta` adds the preview root, `Release` revokes it; `None` (the
+    /// default of tests and tools that say what they trust) neither.
+    pub stage: Option<RootStage>,
 }
 
 impl TrustConfig {
@@ -104,6 +136,7 @@ impl TrustConfig {
             user_keys_file: user_keys_path(),
             user_keys: Vec::new(),
             session_keys: true,
+            stage: Some(ROOT_STAGE),
         }
     }
 
@@ -139,6 +172,9 @@ impl TrustConfig {
         if self.dev_roots {
             roots.extend(dev_roots());
         }
+        if self.stage == Some(RootStage::Beta) {
+            roots.extend(preview_roots());
+        }
         let mut files = self.root_files.clone();
         if let Some(dir) = &self.roots_dir
             && let Ok(entries) = std::fs::read_dir(dir)
@@ -155,10 +191,15 @@ impl TrustConfig {
         }
         let mut seen = std::collections::BTreeSet::new();
         roots.retain(|r| seen.insert(r.key_id));
-        let revoked = REVOKED_KEY_IDS
+        let mut revoked: Vec<_> = REVOKED_KEY_IDS
             .iter()
             .map(|h| Hex::parse(h))
             .collect::<Result<_, _>>()?;
+        if self.stage == Some(RootStage::Release) {
+            let preview: Vec<_> = preview_roots().iter().map(|r| r.key_id).collect();
+            roots.retain(|r| !preview.contains(&r.key_id));
+            revoked.extend(preview);
+        }
         Ok(TrustStore { roots, revoked })
     }
 }
@@ -254,6 +295,58 @@ mod tests {
             .is_err()
         );
         assert!(parse_roots("[]").unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_beta_trusts_the_preview_root_and_a_release_revokes_it() {
+        use ocw_world::manifest::{Manifest, SignedManifest, SigningKeyPair};
+        // A world signed under a stand-in preview root (the real one's
+        // secret never leaves its build machine): the beta's store with
+        // that root trusts it, the release's store refuses it as revoked.
+        let preview = RootKeyPair::from_seed("OCW web preview root (test)", [11; 32]);
+        let cert = preview.certify(
+            "preview signer",
+            SigningKeyPair::public_key_of([12; 32]),
+            0,
+            i64::MAX / 2,
+        );
+        let key = SigningKeyPair::new([12; 32], cert).unwrap();
+        let mut m =
+            Manifest::new("test/valley", "Fictional Valley", 1, 1000, "test", vec![]).unwrap();
+        m.add_file("valley.ocwpkg", b"bytes").unwrap();
+        let signed = SignedManifest::signed(&m, &key);
+        let beta = TrustConfig {
+            stage: Some(RootStage::Beta),
+            ..TrustConfig::default()
+        }
+        .builtin_store()
+        .unwrap();
+        assert!(
+            beta.roots
+                .iter()
+                .any(|r| preview_roots().iter().any(|p| p.key_id == r.key_id))
+        );
+        let mut beta_test = beta.clone();
+        beta_test.roots.push(preview.public());
+        assert!(signed.verify_signature(&beta_test, 2000).is_ok());
+        // The release: the preview root is gone and its key id revoked.
+        let release = TrustConfig {
+            stage: Some(RootStage::Release),
+            ..TrustConfig::default()
+        }
+        .builtin_store()
+        .unwrap();
+        for p in preview_roots() {
+            assert!(release.roots.iter().all(|r| r.key_id != p.key_id));
+            assert!(release.revoked.contains(&p.key_id));
+        }
+        let mut release_test = release.clone();
+        release_test.roots.push(preview.public());
+        release_test.revoked.push(preview.public().key_id);
+        assert!(signed.verify_signature(&release_test, 2000).is_err());
+        // This build is the beta (4.7.1 Q5 (c), 2026-12-05).
+        assert_eq!(ROOT_STAGE, RootStage::Beta);
+        assert_eq!(TrustConfig::for_build().stage, Some(RootStage::Beta));
     }
 
     #[test]

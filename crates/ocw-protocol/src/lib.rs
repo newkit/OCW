@@ -881,6 +881,7 @@ pub fn path_update(c: &ocw_sim::PathChange, net: &RoadNetwork) -> v1::PathUpdate
                         TurnReason::DeadEnd => 1,
                         TurnReason::Boundary => 2,
                         TurnReason::Manual => 3,
+                        TurnReason::Uncached => 4,
                     },
                 },
             })
@@ -908,6 +909,7 @@ pub fn path_segments(u: &v1::PathUpdate, net: &RoadNetwork) -> Result<Vec<Segmen
                 }
                 1 => Segment::Turnaround(TurnReason::DeadEnd),
                 2 => Segment::Turnaround(TurnReason::Boundary),
+                4 => Segment::Turnaround(TurnReason::Uncached),
                 _ => Segment::Turnaround(TurnReason::Manual),
             })
         })

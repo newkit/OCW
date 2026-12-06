@@ -222,6 +222,20 @@ pub struct Args {
     /// --world is given.
     #[arg(long, value_name = "URL")]
     pub fetch_world: Option<String>,
+    /// Keep a region of a world on a files site for offline rides (spec
+    /// 4.7.4 S-2, *Keep for offline* of a package-based region): the
+    /// manifest URL; the package's base and every tile within
+    /// --keep-radius-km of --keep-at (default: its first route's start)
+    /// are downloaded, checked and kept. Then exits, unless --world is
+    /// given.
+    #[arg(long, value_name = "URL")]
+    pub keep_region: Option<String>,
+    /// The kept region's radius around its centre, km.
+    #[arg(long, value_name = "KM", default_value_t = 2.0)]
+    pub keep_radius_km: f64,
+    /// The kept region's centre: package metres X,Z.
+    #[arg(long, value_name = "X,Z", value_parser = parse_xz, allow_hyphen_values = true)]
+    pub keep_at: Option<(f64, f64)>,
     /// List the world packages in the cache and exit.
     #[arg(long)]
     pub list_worlds: bool,
@@ -235,6 +249,13 @@ pub struct Args {
     /// neighbouring packages its roads continue into (spec §2.2.2).
     #[arg(long, requires = "world")]
     pub no_neighbours: bool,
+    /// The chunk cache's limit for worlds streamed from a files site, GB
+    /// (setting `world.cache_gb`, spec 4.7.4 S-2).
+    #[arg(skip = 5u64)]
+    pub world_cache_gb: u64,
+    /// More files sites (setting `worlds.extra_hosts`, spec 4.7.1).
+    #[arg(skip)]
+    pub world_extra_hosts: String,
     /// Decode the whole world package into memory, as before the
     /// streamed world (spec 4.7.4 S-1; for comparisons). By default only
     /// the tiles around the rider and ahead are loaded from the package
@@ -589,6 +610,16 @@ fn main() -> AppExit {
     // settings and the local riders (spec 3.2.1): before anything reads
     // the options they fill in.
     let loaded = settings::load(&mut args, &matches);
+    // The streamed world's cache and files sites (spec 4.7.4 S-2): read
+    // when a ride opens its world.
+    if let ocw_client::settings::Value::Int(gb) = loaded.settings.value("world.cache_gb") {
+        args.world_cache_gb = gb.clamp(1, 500) as u64;
+    }
+    args.world_extra_hosts = loaded
+        .settings
+        .value("worlds.extra_hosts")
+        .to_string()
+        .replace("none", "");
     for n in &loaded.migrated {
         eprintln!("config: moved {n}");
     }
