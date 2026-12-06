@@ -226,6 +226,45 @@ fn many_arms_and_close_arms_get_a_surface() {
     }
 }
 
+/// A main road along x and a street leaving it at 25° that then runs
+/// beside it (0.45 m between their carriageways) from 15 m to 50 m out,
+/// level with it to 14 m and `terrace` metres above it from 24 m.
+fn terrace(terrace: f64) -> RoadGraph {
+    let v = [[0.0, 0.0], [-100.0, 0.0], [120.0, 0.0], [60.0, 30.0]];
+    let roads = vec![
+        Road::straight(&v, 1, 0, RoadClass::Secondary, 6.5, |_| 0.0),
+        Road::straight(&v, 0, 2, RoadClass::Secondary, 6.5, |_| 0.0),
+        Road {
+            from: 0,
+            to: 3,
+            points: vec![[0.0, 0.0], [13.3, 6.2], [50.0, 6.2], [60.0, 30.0]],
+            class: RoadClass::Residential,
+            width_m: 5.0,
+            height: Box::new(move |s| terrace * ((s - 14.0) / 10.0).clamp(0.0, 1.0)),
+        },
+    ];
+    graph(&v, roads)
+}
+
+#[test]
+fn a_street_on_a_terrace_beside_the_road_gets_no_surface() {
+    // Andorra (-7110, -167): a street 3 m above the main road beside it
+    // for 30 m; a surface where they part pulled the street's corner down
+    // to the main road's edge along their whole run side by side.
+    assert_eq!(
+        without(&terrace(3.0)),
+        vec![(0, "its arms run beside each other at different heights")]
+    );
+    // At the main road's level it is no terrace.
+    assert!(
+        without(&terrace(0.0))
+            .iter()
+            .all(|w| w.1 != "its arms run beside each other at different heights"),
+        "{:?}",
+        without(&terrace(0.0))
+    );
+}
+
 #[test]
 fn a_surface_never_covers_another_road() {
     // The ten-arm star with a road not joined to it passing 5 m from its

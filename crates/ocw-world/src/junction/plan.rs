@@ -150,6 +150,7 @@ pub fn plan_patch(
                 && let Ok(p) = finish(patch, outline)
                 && covers(g, &p)
                 && !covers_another(g, grid, side, &p, v)
+                && !arms_beside(g, &p)
             {
                 return Ok(p);
             }
@@ -160,9 +161,73 @@ pub fn plan_patch(
         Err("the surface leaves part of an arm uncovered or more than 1 m off its profile")
     } else if covers_another(g, grid, side, &p, v) {
         Err("the surface would cover another road")
+    } else if arms_beside(g, &p) {
+        Err("its arms run beside each other at different heights")
     } else {
         Ok(p)
     }
+}
+
+/// How far out from the vertex [`arms_beside`] looks (m).
+const BESIDE_REACH_M: f64 = 40.0;
+/// Arms closer than their half widths and this (m) run beside each other …
+const BESIDE_GAP_M: f64 = 1.0;
+/// … and fail [`arms_beside`] where their heights differ by more (m) …
+const BESIDE_DH_M: f64 = 0.5;
+/// … for at least this much of an arm (m).
+const BESIDE_RUN_M: f64 = 5.0;
+
+/// Whether two arms of patch `p` run beside each other beyond both their
+/// mouths (within [`BESIDE_REACH_M`] of the vertex, their carriageways
+/// less than [`BESIDE_GAP_M`] apart, for [`BESIDE_RUN_M`] or more) at
+/// heights more than [`BESIDE_DH_M`] apart: a
+/// road on a terrace above another that it joins further on. A surface
+/// there would pull the upper road's corner down to the lower road's edge
+/// along their whole run side by side (J3) – the junction keeps none and is
+/// reported (Andorra: a street 3 m above the main road beside it for
+/// 30 m, drawn on the main road's level).
+pub fn arms_beside(g: &RoadGraph, p: &Patch) -> bool {
+    let lines: Vec<Vec<(P2, f64, f64)>> = p
+        .arms
+        .iter()
+        .map(|a| {
+            let e = &g.edges[a.edge];
+            let len = super::cumulative(&e.points).last().copied().unwrap_or(0.0);
+            let upto = BESIDE_REACH_M.min(len);
+            let line = centre_line(g, a.edge, a.at_from, upto);
+            let n = line.len().saturating_sub(1).max(1);
+            line.into_iter()
+                .enumerate()
+                .map(|(k, (q, _))| {
+                    let m = upto * k as f64 / n as f64;
+                    (q, super::height(e, if a.at_from { m } else { len - m }), m)
+                })
+                .collect()
+        })
+        .collect();
+    p.arms.iter().enumerate().any(|(i, a)| {
+        p.arms.iter().enumerate().any(|(j, b)| {
+            if i == j {
+                return false;
+            }
+            let reach = a.half + b.half + BESIDE_GAP_M;
+            // Both beyond their mouths (outside the surface), for at least
+            // BESIDE_RUN_M of this arm.
+            let other: Vec<&[(P2, f64, f64)]> =
+                lines[j].windows(2).filter(|w| w[0].2 > b.mouth_m).collect();
+            let close = lines[i]
+                .iter()
+                .filter(|x| x.2 > a.mouth_m)
+                .filter(|&&(q, h, _)| {
+                    other.iter().any(|w| {
+                        seg_dist(q, w[0].0, w[1].0) < reach
+                            && (h - 0.5 * (w[0].1 + w[1].1)).abs() > BESIDE_DH_M
+                    })
+                })
+                .count();
+            close as f64 * EDGE_STEP_M >= BESIDE_RUN_M
+        })
+    })
 }
 
 /// The cell of [`EdgeGrid`] (m).
