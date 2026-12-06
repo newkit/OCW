@@ -794,7 +794,7 @@ mod tests {
 
     #[test]
     fn the_qr_code_has_a_quiet_zone() {
-        let link = "https://newkit.github.io/OCW/?bridge=7K2MQ9XP4DA";
+        let link = "https://ocw.newk.it:44433/ride/?bridge=7K2MQ9XP4DA";
         let (rgba, w) = qr_image(link).unwrap();
         assert_eq!(rgba.len(), (w * w * 4) as usize);
         // Version 3 (29 modules) or so, plus 2 × 4 quiet modules.

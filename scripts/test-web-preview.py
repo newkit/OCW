@@ -3,12 +3,14 @@
 
     scripts/test-web-preview.py --url https://newkit.github.io/OCW/   the live site
     scripts/test-web-preview.py --site target/web-preview-site        the assembled site
-        [--out test-output/web-preview] [--chromium chromium] [--seconds 10]
+        [--prefix /ride/] [--out test-output/web-preview] [--chromium chromium] [--seconds 10]
 
 With --site the site is served on a free local port under a host name that
 is not localhost (`ocw-preview.test`, mapped to 127.0.0.1 and treated as a
 secure origin by Chromium's flags), so the page behaves as on the public
-host: no dev trust options. Checks, each with its own screenshot:
+host: no dev trust options. --prefix /ride/ serves it under that path, as
+the deploy server does (spec 11.6 *Browser app*: game_domain /ride/), with
+the same COOP / COEP headers. Checks, each with its own screenshot:
 
   start      the start page: config.json read, the rides listed, nothing big
              fetched before a ride is chosen
@@ -129,6 +131,8 @@ def main():
     p.add_argument("--world", default="liechtenstein")
     p.add_argument("--route", default="vaduz-malbun")
     p.add_argument("--only", default="", help="comma-separated checks (default: all)")
+    p.add_argument("--prefix", default="/",
+                   help="with --site: the path the site is served under (e.g. /ride/, as on the deploy server)")
     a = p.parse_args()
     a.chromium = a.chromium or tw.web_browser.find()
     os.makedirs(a.out, exist_ok=True)
@@ -136,10 +140,17 @@ def main():
     base = os.path.join(a.out, f"preview-{stamp}")
     httpd = origin = None
     if a.site:
-        httpd = ws.server(a.site, stats={})
+        prefix = "/" + a.prefix.strip("/") + "/" if a.prefix.strip("/") else "/"
+        top = a.site
+        if prefix != "/":
+            # The site under PREFIX: a scratch folder with a link to it.
+            top = tempfile.mkdtemp(prefix="ocw-preview-prefix-")
+            os.makedirs(os.path.dirname(os.path.join(top, prefix.strip("/"))), exist_ok=True)
+            os.symlink(os.path.abspath(a.site), os.path.join(top, prefix.strip("/")))
+        httpd = ws.server(top, stats={})
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         origin = f"http://{HOST}:{httpd.server_address[1]}"
-        url = origin + "/"
+        url = origin + prefix
     else:
         url = a.url if a.url.endswith("/") else a.url + "/"
     only = set(filter(None, a.only.split(",")))

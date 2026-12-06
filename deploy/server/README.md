@@ -176,6 +176,8 @@ CloudDNS in the CCP makes the REST key enough.
 | `art-prune MACHINE [--art DIR] [--withheld FILE] [--not-in-plan [--plan FILE]] [--dry-run]` | Deletes from `www/files/art/` what OCW-ART no longer publishes – `art-sync` never deletes, so a file published before it was withheld stays served until this runs: every file named in OCW-ART's `build-history/withheld.txt` (`DAY/name`, a comment after the name allowed), matched by its day folder and name in every area (`media/DAY/`, and `gallery/`, `days/`, `videos/` where a day folder holds it); with `--not-in-plan` also the files of `media/`, `gallery/` and `days/` the publish plan does not name (an area the plan leaves empty is never emptied; `videos/` never). Then each touched folder's `SHA256SUMS` without them (a media day left empty goes with its index), `MANIFEST.tsv` and the indexes again (`ocw_site.py art-index`), as `art-sync` writes them. `--dry-run`: each path with its size and reason, the counts and MB per area and how many of the withheld files are on the server – nothing changed. Output masked as everywhere in the kit. |
 | `publish-release MACHINE DIR [--version X.Y.Z] [--no-latest]` | A release folder (`~/ocw-release-X.Y.Z`, with the `SHA256SUMS` of `make release-publish`) to `www/files/releases/vX.Y.Z/`; then `releases/latest.json` and `index.json`, and the home page sent again with the new version in its download links (`home-sync`). |
 | `home-sync MACHINE [--version X.Y.Z] [--dry-run]` | The home page of the game domain (spec 9.2 H1): built here by `deploy/server/home/build.py` (the pictures of `media.toml` fetched once from the art site into `~/.cache/ocw/home-media/`, checked by SHA-256; the page refused when its check finds a problem), sent to `www/home/` (rsync `--delete`, the filled-in legal pages kept), checked there against its `SHA256SUMS`, then the legal pages filled in from `config/home.toml` (`ocw_site.py home-legal`). The version: the README's latest release unless given. It ends with `fonts-sync`. See *The home page*. |
+| `web-deploy MACHINE DIR [--id ID] [--dry-run]` | The browser app (spec 11.6 *Browser app*, 14 Phase 10 B8): an assembled preview site (`make web-preview web-preview-xr web-preview-site` → `target/web-preview-site/`: both modules, `xr/`, `config.json`, `credits.html` and the preview-signed worlds under `worlds/`) to `www/ride-sites/ID/` – ID is the commit its `config.json` names and a hash of its file set, so the same files resume the same deploy. The new folder is first filled there with hard links to the current site (`ocw_site.py web-seed`: rsync then sends only what changed and writes a changed file anew, so the live site is never touched), the files are checked here and sent (`--partial-dir`, resumable), checked there against the set's `SHA256SUMS`, then `web-activate` hashes every file again, removes what the set does not name and points `www/ride` – what Caddy serves at `https://GAME_DOMAIN/ride/` – at it in one step (a symlink replaced by `rename`); the one before stays as `www/ride.prev`; 3 older sites are kept. `--dry-run`: the plan and rsync's list of what differs from the live site (`rsync -n`), nothing changed there. The Caddy route reaches an existing server with `accounts-setup` (`ocw-caddy-route`). |
+| `web-rollback MACHINE` | Swaps `www/ride` and `www/ride.prev` (no restart: the next page load gets the other site). |
 | `fonts-sync MACHINE [--dry-run]` | The headings' fonts (spec 3.2.7 *Brand font*) to `www/fonts/`, served at `https://GAME_DOMAIN/fonts/` (Caddy's `handle /fonts/*`: font types, a week's cache, CORS only for the browser preview's origin `https://newkit.github.io`): the open fallback `Oswald-Bold.ttf` from the repo and, where deb has them, the licensed brand font's files from the main checkout's git-ignored `config/fonts/brand/` (`scripts/brand-font.sh build`; never committed, never on GitHub; names printed, never contents); rsync `--delete`, checked there against their `SHA256SUMS`. The route reaches an existing server's Caddyfile with `accounts-setup` (`ocw-caddy-route`) or the bootstrap. |
 | `home-imprint MACHINE [--set KEY=VALUE]... [--from FILE]` | The operator's details for the imprint and the privacy pages into the server's `config/home.toml` (`[imprint]`: `name`, `street`, `postcode_city`, `country`, `managing_directors`, `register_court`, `register_number`, `vat_id`, `email`, `phone`; each value on ssh's stdin, never printed; an empty value removes a key), then the legal pages filled in again; prints the keys still missing. `email` is shown **only as an image**: rendered here with ffmpeg's `drawtext` (DejaVu Sans) into `imprint-contact.png` / `imprint-contact-dark.png` and sent to `www/home/` (refused, nothing set, when ffmpeg or `drawtext` is missing – never a text fallback). `phone=none` leaves the telephone line out. |
 | `publish-worlds MACHINE DIR [--set NAME] [--no-latest]` | The world files of a folder's `SHA256SUMS` (`ocw-world-*.zip`, `*-osm-source.zip`, packages, manifests, routes, `*.latest`, `preview-worlds.json` – a release folder or `target/web-preview-worlds/release/` fetched from marge) to `www/files/worlds/NAME/` (NAME: the version in the zip names, else the folder's name); then `worlds/latest.json`. |
@@ -382,7 +384,41 @@ microphone and location; pages 5 minutes, pictures a day in the cache. No
 cookies. The game domain's access log (`/var/log/caddy/game.log`) keeps the
 client address masked (IPv4 /24, IPv6 /48) and leaves LiveKit's
 `access_token` out of the logged URI. `/id/…` is reserved for the accounts
-service (9.2 H2).
+service (9.2 H2), `/ride/` for the browser app (below).
+
+## The browser app (`/ride/`)
+
+Since 2026-12-06 the browser app's home is `https://GAME_DOMAIN[:PORT]/ride/`
+(spec 11.6 *Browser app*, 9.2 Q8 (a), 14 Phase 10 B8; the user: "use the
+deploy server now as default"); GitHub Pages (`https://newkit.github.io/OCW/`)
+stays as a mirror built from the same commit by the *Web preview* workflow.
+The site is the preview site `make web-preview-site` assembles – the WebGPU
+and WebGL 2 modules, the WebXR build at `xr/`, `config.json` (the public
+server's join info, voice and sign-in), `credits.html` and the worlds,
+signed with the web preview's root, at `worlds/` – byte for byte the files
+GitHub Pages gets: every path is relative, so the worlds' signatures and
+the page work under `/ride/` as under `/OCW/`. `web-deploy` sends it (above).
+
+Caddy's `handle /ride/*` (in the game site, before the home page; `redir
+/ride /ride/ 308`) serves `DATA_ROOT/www/ride` with the headers `make
+web-serve` sends: `Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Embedder-Policy: require-corp` and
+`Cross-Origin-Resource-Policy: same-origin` (the page is cross-origin
+isolated), `application/wasm` for the modules, byte ranges for the world
+packages (`file_server`), zstd / gzip for text and wasm (not the packages),
+`no-cache` for everything but the worlds (the module names carry no hash:
+the page and its module must come from the same deploy; unchanged files
+answer 304) and a day for `worlds/` (versioned paths); `SHA256SUMS`, the
+verify cache and `site.txt` answer 404. No `Content-Security-Policy` or
+`Permissions-Policy` there (the app needs wasm, `wss://`, the microphone for
+voice and Web Bluetooth). Everything the page fetches from the server –
+`/join.json`, `/id/…`, `/fonts/…` – is now on its own origin; the accounts'
+CORS, the fonts' CORS and the join info's `*` stay for the mirror.
+
+To put it on a server: `accounts-setup MACHINE --dry-run` shows the route
+(and the accounts' new redirect URIs and links), `accounts-setup MACHINE`
+applies it (Caddy validated and reloaded, `ocw-accounts` restarted for its
+changed config), then `web-deploy MACHINE DIR`.
 
 ## Mail: sending and receiving
 
@@ -661,10 +697,14 @@ What `accounts-setup` sets up (`accounts-setup.sh`, idempotent):
   `trusted_proxy = "127.0.0.1"` (Caddy's `X-Forwarded-For` for the rate
   limits), the three apps (spec 9.2 H3: `ocw-desktop` – a loopback
   redirect on any port –, `ocw-kiosk` – the device flow –, `ocw-web` with
-  the live page's exact redirect URIs `https://newkit.github.io/OCW/`,
-  `…/OCW/index.html`, `…/OCW/xr/`, `…/OCW/xr/index.html` and the game
-  domain's `/ride/` for later (Q8); CORS for discovery, token, user info
-  and the account calls from those two origins only), the account page's
+  the exact redirect URIs of the game domain's `/ride/` (the default since
+  2026-12-06, Q8 (a)), `…/ride/index.html`, `…/ride/xr/`,
+  `…/ride/xr/index.html` and the same four of the mirror on GitHub Pages
+  (`https://newkit.github.io/OCW/` …); CORS for discovery, token, user info
+  and the account calls from those two origins only), `ride_app` and
+  `[downloads] play` = the game domain's `/ride/` (the account page's *Ride
+  in the browser*, *Workshop*, *Dressing room* with `#signin=CODE`, and its
+  download section), the account page's
   own client `ocw-account-web` (spec 9.2 H6: its one redirect URI
   `…/id/account/callback`, no CORS; the service adds it by itself when a
   config lacks it), Google with `client_secret_env`.
@@ -780,7 +820,13 @@ certificates (issued again).
 (`test_home.py`: each path of the game domain's Caddy routes to the right
 place, the headers and the masked log, the site build and its check, the
 legal pages filled from the server's config, `home-sync` / `home-imprint`
-end to end); the entry and its
+end to end); the browser app's route (its headers, the same isolation as
+`web-serve.py`), `web-deploy` (dry run without any ssh, a real deploy
+checked file by file, the seed's hard links, a second deploy keeping the
+first as prev, `web-rollback`, a folder that is not a site refused) and
+the server side's switch (a damaged or incomplete site never live, left
+over files removed, a real folder at `www/ride` never replaced, pruning
+never touching current or prev); the entry and its
 checks, the rendered kit, the checksum logic on both sides, the server-side
 helper (current / prev, automatic rollback, worlds, `latest.json`), and
 every transfer end to end against a local folder with a fake ssh and rsync

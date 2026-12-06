@@ -73,6 +73,19 @@ tested on the deploy server – binaries come from a build machine.
                                   catalogue DIR --key KEY) to files_domain
                                   /worlds/ – the packages first, checked
                                   there, the catalogue last
+  the browser app (game_domain /ride/; spec 11.6 *Browser app*)
+    web-deploy MACHINE DIR [--id ID] [--dry-run]
+                                  an assembled preview site (make web-preview
+                                  web-preview-xr web-preview-site) to
+                                  DATA_ROOT/www/ride-sites/ID: seeded there
+                                  from the current site by hard links, what
+                                  differs sent, every file checked by
+                                  SHA-256 on both sides, then www/ride (what
+                                  Caddy serves at /ride/) pointed at it in
+                                  one step; the one before stays as
+                                  www/ride.prev; --dry-run: the plan and
+                                  rsync's list, nothing changed
+    web-rollback MACHINE          www/ride and www/ride.prev swapped
   the home page (game_domain /; spec 9.2 H1)
     home-sync MACHINE [--version X.Y.Z] [--dry-run]
                                   build the home page here (deploy/server/home/)
@@ -571,8 +584,9 @@ OPEN_FONTS = {"Oswald-Bold.ttf": REPO / "crates" / "ocw-render" / "assets" / "fo
 # machine (scripts/brand-font.sh build) into deb's git-ignored
 # config/fonts/brand/ – never in git, never on GitHub; only sent here.
 BRAND_FONT_FILES = ("gobold-uplow.woff2", "gobold-uplow-italic.woff2", "gobold-uplow.otf")
-# The browser app's public preview (GitHub Pages) may fetch the fonts: CORS
-# for its origin only (the font is then served by our server, not GitHub).
+# The browser app's mirror on GitHub Pages may fetch the fonts: CORS for its
+# origin only (the font is then served by our server, not GitHub); the
+# game domain's /ride/ (web_route) loads them from its own origin.
 PREVIEW_ORIGIN = "https://newkit.github.io"
 FONT_TYPES = (("woff2", "font/woff2"), ("otf", "font/otf"), ("ttf", "font/ttf"))
 
@@ -617,11 +631,67 @@ def fonts_route(d: Deploy) -> list:
     return out
 
 
+# ---- the browser app (spec 11.6 *Browser app*, 14 Phase 10 B8, 9.2 Q8 (a)):
+# the assembled preview site (scripts/web-preview-site.py) at game_domain
+# /ride/ – DATA_ROOT/www/ride, a link to www/ride-sites/ID (web-deploy; the
+# one before as www/ride.prev, web-rollback). Its worlds are part of the
+# site (/ride/worlds/, the preview-signed files byte for byte as on GitHub
+# Pages), so their signatures stay valid.
+
+WEB_LINK = "www/ride"  # the served link (DATA_ROOT/www/ride → ride-sites/ID)
+WEB_SITES = "www/ride-sites"  # one folder per deployed site
+WEB_KEEP = 3  # sites kept besides the current and the previous one
+# Files of a site that are never served (the checksums, the verify cache,
+# rsync's partial folder, the site's size list).
+WEB_HIDDEN = ("/ride/SHA256SUMS", "/ride/.ocw-verified.json", "/ride/.rsync-partial/*", "/ride/site.txt")
+# Types Caddy might not know (the rest by extension: .html, .js, .json, .png, .svg, .css).
+WEB_TYPES = (("wasm", "application/wasm"), ("webmanifest", "application/manifest+json"),
+             ("ocwpkg", "application/octet-stream"))
+
+
+def web_route(d: Deploy) -> list:
+    """The game site's /ride/ route (Caddy): the browser app with the
+    headers make web-serve sends (scripts/web-serve.py: COOP same-origin,
+    COEP require-corp, CORP same-origin – the page is cross-origin
+    isolated), the wasm MIME type, range requests (file_server answers
+    them: the worlds stream in parts), compressed text and wasm (zstd,
+    gzip; the packages are not: octet-stream); the pages, scripts and
+    modules revalidated on every load (their names carry no hash: a page
+    and its module must come from the same deploy; unchanged files answer
+    304), the worlds (versioned paths) kept a day; /ride → /ride/."""
+    out = ["\t# Browser app (spec 11.6 *Browser app*, 14 Phase 10 B8): DATA_ROOT/www/ride (a link",
+           "\t# to the deployed site, web-deploy); the headers of make web-serve (cross-origin",
+           "\t# isolated), wasm's type, range requests for the worlds; all but the worlds revalidated.",
+           "\tredir /ride /ride/ 308",
+           "\thandle /ride/* {",
+           "\t\troot * %s/www" % d.data_root,
+           "\t\tencode zstd gzip",
+           "\t\theader {",
+           "\t\t\tCross-Origin-Opener-Policy same-origin",
+           "\t\t\tCross-Origin-Embedder-Policy require-corp",
+           "\t\t\tCross-Origin-Resource-Policy same-origin",
+           "\t\t\tX-Content-Type-Options nosniff",
+           "\t\t\tReferrer-Policy strict-origin-when-cross-origin",
+           "\t\t}"]
+    for ext, mime in WEB_TYPES:
+        out += ["\t\t@%s path *.%s" % (ext, ext), "\t\theader @%s Content-Type %s" % (ext, mime)]
+    out += ["\t\t@webworlds path /ride/worlds/*",
+            "\t\theader @webworlds Cache-Control \"public, max-age=86400\"",
+            "\t\t@webapp not path /ride/worlds/*",
+            "\t\theader @webapp Cache-Control \"no-cache\"",
+            "\t\t@hidden path %s" % " ".join(WEB_HIDDEN),
+            "\t\trespond @hidden 404",
+            "\t\tfile_server",
+            "\t}"]
+    return out
+
+
 def caddy_route(d: Deploy) -> list:
     """What accounts-setup puts at the top of the server's game site
-    (kit/ocw-caddy-route, replacing older copies): the fonts' route and the
-    accounts' – the same lines and order as game_site renders."""
-    return fonts_route(d) + accounts_route(d)
+    (kit/ocw-caddy-route, replacing older copies): the fonts' route, the
+    browser app's and the accounts' – the same lines and order as
+    game_site renders."""
+    return fonts_route(d) + web_route(d) + accounts_route(d)
 
 
 def fonts_sync(d: Deploy, dry: bool = False) -> bool:
@@ -665,8 +735,9 @@ def game_site(d: Deploy) -> list:
     files (DATA_ROOT/www/home; /imprint → imprint.html). /id/* is the
     accounts service's (H2), first, before the catch-all home page
     (accounts_route; the same place kit/ocw-caddy-route puts it), after
-    the fonts (fonts_route, spec 3.2.7 *Brand font*)."""
-    return fonts_route(d) + accounts_route(d) + [
+    the fonts (fonts_route, spec 3.2.7 *Brand font*) and the browser app
+    at /ride/ (web_route, spec 11.6 *Browser app*)."""
+    return caddy_route(d) + [
         "\t@game path %s" % " ".join(GAME_PATHS),
         "\thandle @game {", "\t\treverse_proxy 127.0.0.1:8080", "\t}",
         "\t@upgrade header Upgrade *",
@@ -1549,13 +1620,20 @@ def lvp_icd(d) -> str:
 
 
 AGE_RECIPIENTS = "/etc/ocw/backup-age-recipients"
-# The public browser app (spec 9.2 H3: it signs in here by default). Its
-# redirect URI is the page's own address without the query: the page at
-# /OCW/ (also reached as /OCW/index.html) and the WebXR page at /OCW/xr/.
-WEB_APP_PAGE = "https://newkit.github.io/OCW/"
-WEB_APP_PAGES = (WEB_APP_PAGE, WEB_APP_PAGE + "index.html", WEB_APP_PAGE + "xr/", WEB_APP_PAGE + "xr/index.html")
-# The browser app on the game domain later (9.2 Q8, H8): /ride/ there.
+# The public browser app (spec 9.2 H3: it signs in here by default): since
+# 2026-12-06 (9.2 Q8 (a), 11.6 *Browser app*) the game domain's /ride/ is
+# its home – the account page and the downloads link it – and GitHub Pages
+# (/OCW/) stays as a mirror that still signs in. A page's redirect URI is
+# its own address without the query: the page (also reached as
+# index.html) and the WebXR page at xr/.
 GAME_DOMAIN_WEB_PATH = "/ride/"
+WEB_APP_MIRROR = "https://newkit.github.io/OCW/"
+WEB_PAGE_NAMES = ("", "index.html", "xr/", "xr/index.html")
+
+
+def web_app_page(d: Deploy) -> str:
+    """https://GAME_DOMAIN[:PORT]/ride/ – the browser app's address."""
+    return d.https_url(d.game_domain) + GAME_DOMAIN_WEB_PATH
 # The game server reads the accounts service's keys locally (9.2 H3): on the
 # server the public name points to the LAN address, where the outside port
 # does not exist; the tokens still name the public issuer.
@@ -1569,9 +1647,9 @@ def accounts_on(d: Deploy) -> bool:
 def web_clients(d: Deploy) -> tuple:
     """The browser app's redirect URIs and the origins its page calls the
     token, user info and discovery endpoints from (CORS; spec 9.2 H3): the
-    live page on GitHub Pages and the game domain's /ride/ (Q8)."""
-    game = d.https_url(d.game_domain)
-    uris = list(WEB_APP_PAGES) + [game + GAME_DOMAIN_WEB_PATH]
+    game domain's /ride/ (Q8 (a), the default) and the mirror on GitHub
+    Pages, each with index.html and the WebXR page."""
+    uris = [base + n for base in (web_app_page(d), WEB_APP_MIRROR) for n in WEB_PAGE_NAMES]
     origins = []
     for u in uris:
         o = "/".join(u.split("/", 3)[:3])
@@ -1641,10 +1719,11 @@ def accounts_toml(d: Deploy) -> str:
 issuer = {_toml_str(accounts_issuer(d))}
 listen = {_toml_str(ACCOUNTS_LISTEN)}
 audience = "ocw"
-# The account page's Workshop / Dressing room buttons (spec 9.2.1 P5) open the
-# live browser app with open=workshop|mirror and return= {accounts_issuer(d)}/account
-# (later the game domain's /ride/, 9.2 Q8).
-ride_app = {_toml_str(WEB_APP_PAGE)}
+# The account page's Ride in the browser and Workshop / Dressing room buttons
+# (spec 9.2.1 P5, 9.2 *Sign-in from the account page*) open the browser app on
+# this domain's /ride/ (9.2 Q8 (a), 11.6) with #signin=CODE, open=workshop|mirror
+# and return= {accounts_issuer(d)}/account.
+ride_app = {_toml_str(web_app_page(d))}
 
 # The rider's portrait (spec 9.2.1 P4): the portrait worker (ocw-portrait.service,
 # software Vulkan) renders it; its token comes from {PORTRAIT_TOKEN_FILE}
@@ -1662,7 +1741,7 @@ job_timeout_s = 120
 [downloads]
 latest = {_toml_str(root + "/www/files/releases/latest.json")}
 refresh_s = 300
-play = {_toml_str(WEB_APP_PAGE)}
+play = {_toml_str(web_app_page(d))}
 
 [keys]
 dir = {_toml_str(root + "/accounts/keys/signing")}
@@ -3203,6 +3282,111 @@ def cmd_backup(d: Deploy, a) -> int:
 # ---- the accounts service (spec 9.2 H2)
 
 
+# ---- the browser app at game_domain /ride/ (spec 11.6 *Browser app*)
+
+_BUILD_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+def web_site_files(src: Path) -> dict:
+    """name → local path of every file of an assembled preview site
+    (scripts/web-preview-site.py's output), names relative to it; its own
+    SHA256SUMS and verify cache left out. Refuses names the server's check
+    would not take."""
+    files = {}
+    for p in sorted(src.rglob("*")):
+        if p.is_symlink() and p.is_dir():
+            raise ConfigError("%s: a linked folder in the site" % p.relative_to(src))
+        if not p.is_file():
+            continue
+        name = p.relative_to(src).as_posix()
+        if name in ("SHA256SUMS", ocw_site.CACHE) or name.startswith(".rsync-partial/"):
+            continue
+        if not ocw_site.safe_name(name):
+            raise ConfigError("%s: a name the server's check refuses" % name)
+        files[name] = str(p)
+    return files
+
+
+def web_site_id(src: Path, sums: dict) -> str:
+    """The site's id: the commit config.json's `build` names (web-preview-site
+    --build-id "COMMIT (DATE)") and the first 10 hex digits of its file set's
+    checksum – the same files give the same id (a deploy is resumable)."""
+    commit = "site"
+    try:
+        b = str(json.loads((src / "config.json").read_text(encoding="utf-8")).get("build") or "").split()
+        if b and _BUILD_COMMIT.match(b[0]):
+            commit = b[0]
+    except (OSError, ValueError):
+        pass
+    digest = hashlib.sha256(ocw_site.format_sums(sums).encode("utf-8")).hexdigest()[:10]
+    return "%s-%s" % (commit, digest)
+
+
+def web_site_check(src: Path) -> list:
+    """What a site needs before it goes out: the page, its config and both
+    modules (and with xr/ its WebXR module)."""
+    need = ["index.html", "config.json", "ocw_web_bg.wasm", "ocw_web_webgl2_bg.wasm"]
+    if (src / "xr").is_dir():
+        need += ["xr/index.html", "xr/config.json", "xr/ocw_web_webxr_bg.wasm"]
+    return [n for n in need if not (src / n).is_file()]
+
+
+def cmd_web_deploy(d: Deploy, a) -> int:
+    """An assembled preview site to DATA_ROOT/www/ride-sites/ID: seeded there
+    from the current site by hard links, the changed files sent (rsync,
+    resumable), every file checked by SHA-256 here and there, then
+    www/ride pointed at it (atomic; the one before kept as www/ride.prev).
+    --dry-run: the plan and rsync's list against the current site; nothing
+    changes there."""
+    usable(d)
+    if not d.game_domain:
+        print("%s has no game_domain: no /ride/" % d.name, file=sys.stderr)
+        return 2
+    src = Path(a.dir)
+    if not src.is_dir():
+        print("%s: no such folder (make web-preview-site)" % src, file=sys.stderr)
+        return 2
+    missing = web_site_check(src)
+    if missing:
+        print("%s is not an assembled site: %s missing (make web-preview web-preview-xr web-preview-site)"
+              % (src, " ".join(missing)), file=sys.stderr)
+        return 2
+    files = web_site_files(src)
+    sums = {n: ocw_site.sha256_file(Path(p)) for n, p in files.items()}
+    wid = a.id or web_site_id(src, sums)
+    if not ocw_site.ID_RE.match(wid):
+        print("bad site id %r" % wid, file=sys.stderr)
+        return 2
+    size = sum(os.path.getsize(p) for p in files.values())
+    worlds = sum(1 for n in files if n.startswith("worlds/") and n.endswith(".ocwpkg"))
+    print("web-deploy %s: site %s, %d file(s), %.1f MB (%d world package(s)%s) → %s/%s, served at %s"
+          % (d.name, wid, len(files), size / 1e6, worlds, ", WebXR at xr/" if (src / "xr").is_dir() else "",
+             WEB_SITES, wid, web_app_page(d)))
+    if a.dry_run:
+        print("[plan] seed %s/%s from the current site by hard links, send what differs, check every file there, "
+              "point %s at it (the current one becomes %s.prev), keep %d older sites" % (
+                  WEB_SITES, wid, WEB_LINK, WEB_LINK, WEB_KEEP))
+        print("[plan] what differs from the current site (rsync -n; '>f' = sent; no current site yet: every file):")
+        return rsync(d, [str(src) + "/"], WEB_LINK, ["--exclude=/SHA256SUMS", "--exclude=/%s" % ocw_site.CACHE],
+                     dry=True)
+    site(d, "web-seed", d.data_root, wid)
+    if not push_set(d, files, sums, "%s/%s" % (WEB_SITES, wid), "web " + wid):
+        return 1
+    r = site(d, "web-activate", d.data_root, wid, check=False)
+    site(d, "prune-web", d.data_root, check=False)
+    site(d, "record-sync", d.data_root, "web", json.dumps({"site": wid, "files": len(files), "ok": r.returncode == 0}),
+         check=False)
+    if r.returncode == 0:
+        print("web-deploy: %s is live at %s (back: scripts/deploy-server.sh web-rollback %s)"
+              % (wid, web_app_page(d), d.name))
+    return r.returncode
+
+
+def cmd_web_rollback(d: Deploy, a) -> int:
+    usable(d)
+    return site(d, "web-rollback", d.data_root, check=False).returncode
+
+
 def _accounts_on(d: Deploy) -> bool:
     if not accounts_on(d):
         print("%s: accounts is %r in machines.toml – set accounts = \"on\" (its commented example: "
@@ -3339,6 +3523,8 @@ COMMANDS = {
 }
 # The home page (spec 9.2 H1).
 COMMANDS.update({"home-sync": cmd_home_sync, "home-imprint": cmd_home_imprint, "fonts-sync": cmd_fonts_sync})
+# The browser app (spec 11.6 *Browser app*).
+COMMANDS.update({"web-deploy": cmd_web_deploy, "web-rollback": cmd_web_rollback})
 
 
 def home_args(name: str, p):
@@ -3347,6 +3533,10 @@ def home_args(name: str, p):
         p.add_argument("--dry-run", action="store_true")
     if name == "fonts-sync":
         p.add_argument("--dry-run", action="store_true")
+    if name == "web-deploy":
+        p.add_argument("dir", help="an assembled preview site (make web-preview-site: target/web-preview-site)")
+        p.add_argument("--id", help="the site's id (default: COMMIT-HASH from its config.json and file set)")
+        p.add_argument("--dry-run", action="store_true", help="the plan and what differs; nothing changed")
     if name == "home-imprint":
         p.add_argument("--set", action="append", metavar="KEY=VALUE",
                        help="one detail (keys: %s)" % " ".join(k for k, _ in ocw_site.HOME_KEYS))

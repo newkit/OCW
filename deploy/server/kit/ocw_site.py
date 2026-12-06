@@ -20,6 +20,13 @@ coordinator, so both sides check files the same way. Standard library only
     ocw_site.py activate-accounts ROOT ID | rollback-accounts ROOT | prune-accounts ROOT
           the same for the accounts service (accounts/current, ocw-accounts,
           up when its discovery answers; spec 9.2 H2)
+    ocw_site.py web-seed ROOT ID | web-activate ROOT ID | web-rollback ROOT | prune-web ROOT
+          the browser app (spec 11.6 *Browser app*): www/ride-sites/ID
+          hard-linked from the current site before an upload; checked
+          against its SHA256SUMS (every file), files it does not name
+          removed, www/ride pointed at it (atomic; www/ride.prev keeps the
+          one before); swap back; old sites removed (3 kept, never current
+          or prev)
     ocw_site.py install-world ROOT INCOMING [--use NAME]
           move a verified package set (pkg, manifest, routes) from
           INCOMING into worlds/live (the replaced files stay as NAME.prev);
@@ -352,6 +359,154 @@ def prune_bundles(root: Path, keep: int = 5, area: str = "server") -> list:
         return []
     protect = {_link(root, "current", area), _link(root, "prev", area)}
     ds = sorted((p for p in bins.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
+    gone = []
+    for p in ds[keep:]:
+        if p.name not in protect:
+            shutil.rmtree(p)
+            gone.append(p.name)
+    return gone
+
+
+# --------------------------------------------------------------------------
+# The browser app (spec 11.6 *Browser app*): www/ride → ride-sites/ID, the
+# one before as www/ride.prev; Caddy serves www/ride at game_domain /ride/.
+# --------------------------------------------------------------------------
+
+WEB_LINK = "www/ride"
+WEB_PREV = "www/ride.prev"
+WEB_SITES = "www/ride-sites"
+# Never part of a site's file set: its checksums, the verify cache, rsync's
+# partial folder and push_set's checksums in flight.
+_WEB_OWN = ("SHA256SUMS", CACHE, ".rsync-partial", ".SHA256SUMS.new")
+
+
+def _web_target(root: Path, rel: str) -> str | None:
+    try:
+        return os.readlink(root / rel).rstrip("/").rsplit("/", 1)[-1]
+    except OSError:
+        return None
+
+
+def _web_set(root: Path, rel: str, wid: str | None):
+    """Points www/ride or www/ride.prev at ride-sites/WID, atomically
+    (None: removes the link). Refuses to replace a real folder."""
+    p = root / rel
+    if p.exists() and not p.is_symlink():
+        raise ValueError("%s is a folder, not a link: move it away first" % rel)
+    if wid is None:
+        if p.is_symlink():
+            p.unlink()
+        return
+    tmp = p.parent / (".%s.new" % p.name)
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    os.symlink("ride-sites/" + wid, tmp)
+    os.replace(tmp, p)  # atomic: a page load sees the old site or the new one
+
+
+def _web_files(d: Path) -> list:
+    """The site's files under d, relative, without its own bookkeeping."""
+    out = []
+    for dirpath, dirs, files in os.walk(d):
+        rel = os.path.relpath(dirpath, d)
+        if rel == ".":
+            dirs[:] = [x for x in dirs if x not in _WEB_OWN]
+        for f in files:
+            name = f if rel == "." else "%s/%s" % (rel, f)
+            if rel == "." and f in _WEB_OWN:
+                continue
+            out.append(name)
+    return sorted(out)
+
+
+def web_seed(root: Path, wid: str) -> int:
+    """ride-sites/WID made from the current site by hard links (rsync then
+    sends only what changed; it writes a changed file anew, so the current
+    site is never touched). Nothing to do when WID exists already (a resumed
+    deploy) or no site is current."""
+    if not ID_RE.match(wid):
+        print("web-seed: bad site id %r" % wid, file=sys.stderr)
+        return 2
+    dst = root / WEB_SITES / wid
+    if dst.exists():
+        print("web-seed: %s exists (resumed)" % wid)
+        return 0
+    cur = _web_target(root, WEB_LINK)
+    dst.mkdir(parents=True)
+    if not cur or not (root / WEB_SITES / cur).is_dir() or cur == wid:
+        print("web-seed: %s new (no current site)" % wid)
+        return 0
+    src = root / WEB_SITES / cur
+    n = 0
+    for name in _web_files(src):
+        (dst / name).parent.mkdir(parents=True, exist_ok=True)
+        os.link(src / name, dst / name)
+        n += 1
+    print("web-seed: %s from %s (%d file(s) linked)" % (wid, cur, n))
+    return 0
+
+
+def web_activate(root: Path, wid: str) -> int:
+    """Checks ride-sites/WID against its SHA256SUMS (every file hashed),
+    removes files the set does not name (left from the seed), then points
+    www/ride at it and www/ride.prev at the site before."""
+    if not ID_RE.match(wid):
+        print("web-activate: bad site id %r" % wid, file=sys.stderr)
+        return 2
+    d = root / WEB_SITES / wid
+    try:
+        sums = parse_sums((d / "SHA256SUMS").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        print("web-activate: %s: no usable SHA256SUMS (%s)" % (wid, e), file=sys.stderr)
+        return 1
+    if "index.html" not in sums or "config.json" not in sums:
+        print("web-activate: %s: SHA256SUMS lists no index.html / config.json" % wid, file=sys.stderr)
+        return 1
+    res = verify(d, sums, use_cache=False)
+    if res["bad"] or res["missing"]:
+        print("web-activate: %s does not match its SHA256SUMS: %s" % (wid, " ".join(res["bad"] + res["missing"])),
+              file=sys.stderr)
+        return 1
+    extra = [n for n in _web_files(d) if n not in sums]
+    for n in extra:
+        (d / n).unlink()
+    for dirpath, dirs, files in os.walk(d, topdown=False):
+        if Path(dirpath) != d and not os.listdir(dirpath):
+            os.rmdir(dirpath)
+    shutil.rmtree(d / ".rsync-partial", ignore_errors=True)
+    cur = _web_target(root, WEB_LINK)
+    if cur == wid:
+        print("web-activate: %s is already the current site (%d files)" % (wid, len(sums)))
+        return 0
+    _web_set(root, WEB_LINK, wid)
+    if cur:
+        _web_set(root, WEB_PREV, cur)
+    print("web-activate: current %s (%d files checked, %d left over removed; prev %s)"
+          % (wid, len(sums), len(extra), cur or "none"))
+    return 0
+
+
+def web_rollback(root: Path) -> int:
+    """Swaps www/ride and www/ride.prev."""
+    cur, prev = _web_target(root, WEB_LINK), _web_target(root, WEB_PREV)
+    if not prev or not (root / WEB_SITES / prev).is_dir():
+        print("web-rollback: no previous site", file=sys.stderr)
+        return 1
+    _web_set(root, WEB_LINK, prev)
+    _web_set(root, WEB_PREV, cur)
+    print("web-rollback: current %s (prev %s)" % (prev, cur or "none"))
+    return 0
+
+
+def prune_web(root: Path, keep: int = 3) -> list:
+    """Removes old sites beyond the newest KEEP, never the current or the
+    previous one; returns the removed ids."""
+    sites = root / WEB_SITES
+    if not sites.is_dir():
+        return []
+    protect = {_web_target(root, WEB_LINK), _web_target(root, WEB_PREV)}
+    ds = sorted((p for p in sites.iterdir() if p.is_dir() and not p.is_symlink()),
+                key=lambda p: p.stat().st_mtime, reverse=True)
     gone = []
     for p in ds[keep:]:
         if p.name not in protect:
@@ -905,6 +1060,23 @@ def main(argv=None) -> int:
         return rollback_server(Path(rest[0]), area="accounts")
     if cmd == "prune-accounts":
         print(" ".join(prune_bundles(Path(rest[0]), area="accounts")) or "nothing to prune")
+        return 0
+    if cmd == "web-seed":
+        return web_seed(Path(rest[0]), rest[1])
+    if cmd == "web-activate":
+        try:
+            return web_activate(Path(rest[0]), rest[1])
+        except ValueError as e:
+            print("web-activate: %s" % e, file=sys.stderr)
+            return 1
+    if cmd == "web-rollback":
+        try:
+            return web_rollback(Path(rest[0]))
+        except ValueError as e:
+            print("web-rollback: %s" % e, file=sys.stderr)
+            return 1
+    if cmd == "prune-web":
+        print(" ".join(prune_web(Path(rest[0]))) or "nothing to prune")
         return 0
     if cmd == "install-world":
         use = rest[rest.index("--use") + 1] if "--use" in rest else None

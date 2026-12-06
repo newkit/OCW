@@ -421,7 +421,7 @@ and compiled to WebAssembly with <code>wasm-bindgen</code> and binaryen's <code>
 
 <h2 id="privacy">Privacy</h2>
 <ul>
-<li><b>No tracking:</b> no analytics, no cookies, no advertising, no accounts. The page loads only from
+<li><b>No tracking:</b> no analytics, no cookies, no advertising; an account only if you sign in. The page loads only from
 this site; riding alone it does not call other servers.</li>
 <li><b>Riding together</b> (the rides on the public server): the page connects to OCW's game and voice
 server at <code>ocw.newk.it</code> (a server run by the project). Everyone on it sees the name you
@@ -438,10 +438,14 @@ System), so the next visit loads them from there. Clear them with the browser's 
 <li><b>Bluetooth:</b> trainers and sensors connect only after you choose them in the browser's own chooser;
 their data stays in the page.</li>
 <li><b>Rides</b> are not uploaded anywhere; screenshots, videos and FIT files are downloads to your computer.</li>
-<li><b>Hosting:</b> the site is served by GitHub Pages, which logs visitors' IP addresses for security
+<li><b>Hosting:</b> the app is served by OCW's own server at <code>ocw.newk.it/ride/</code>, whose access
+log keeps visitors' addresses shortened (the last part of an IPv4 address dropped); its privacy page:
+<a href="https://ocw.newk.it:44433/privacy">ocw.newk.it/privacy</a>. The same site is mirrored on GitHub Pages
+(<code>newkit.github.io/OCW/</code>), which logs visitors' IP addresses for security
 (<a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>).</li>
+<li><b>Signing in</b> (Settings → Account) is optional and goes to OCW's account server at
+<code>ocw.newk.it/id</code>; see its privacy page for what an account keeps.</li>
 </ul>
-<p class="dim">Sign-in is coming in the hosted version; this note will grow with it.</p>
 </main>
 </body>
 </html>
