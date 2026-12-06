@@ -398,6 +398,34 @@ fn dump_hole_spots() {
                         .map(|a| (a.edge, a.half, a.mouth_m, a.centre))
                         .collect::<Vec<_>>()
                 );
+                // The mouth corners as the patch draws them, and its
+                // surface there (the strips' first rows meet them).
+                for o in p.outline.iter().filter(|o| o.mouth.is_some()) {
+                    eprintln!(
+                        "   mouth of arm {:?} (edge {}): ({:.2},{:.3},{:.2}) surface {:?}",
+                        o.mouth,
+                        o.mouth.map_or(usize::MAX, |m| p.arms[m].edge),
+                        o.p[0],
+                        o.p[1],
+                        o.p[2],
+                        p.height_at([o.p[0], o.p[2]])
+                            .map(|h| (h * 1000.0).round() / 1000.0)
+                    );
+                }
+                for (ai, a) in p.arms.iter().enumerate() {
+                    eprintln!(
+                        "   arm {ai} (edge {}): h {:.3} row {:.3}/{:.3} blend {:.2} past {:.2} corner from {:.2} cross {:.3} len {:.2}",
+                        a.edge,
+                        a.h,
+                        a.row[0][1],
+                        a.row[1][1],
+                        a.blend_m,
+                        pj.set.past_m(g, p, ai),
+                        a.edge_m,
+                        a.cross,
+                        a.len
+                    );
+                }
             }
         }
         for (v, q) in g.vertices.iter().enumerate() {

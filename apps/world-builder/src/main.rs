@@ -1814,6 +1814,19 @@ fn prepared_graph(
             .iter()
             .map(|&(edge, arc, height)| ss::Target { edge, arc, height })
             .collect();
+        // The clearance at grade-separated crossings (I8, 4.5 m; W2b (4)):
+        // separated by bridge, tunnel or the extracts' OSM layers.
+        let clearances = stage("crossings: clearance rows", || {
+            let cs = ocw_worldgen::plan_check::plan_crossings(&graph);
+            ocw_worldgen::clearance::of_crossings(&graph, &cs)
+        });
+        if log {
+            println!(
+                "crossings: {} grade-separated with a clearance of {} m and the upper structure",
+                clearances.len(),
+                ocw_worldgen::clearance::CLEARANCE_M
+            );
+        }
         let st = stage(ss::STAGE, || {
             ss::surface_solve(
                 &mut graph,
@@ -1822,6 +1835,7 @@ fn prepared_graph(
                     decks: &decks,
                     ties: &ties,
                     targets: &targets,
+                    clearances: &clearances,
                 },
                 &ss::Options::default(),
             )
