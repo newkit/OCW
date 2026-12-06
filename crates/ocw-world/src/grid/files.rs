@@ -1,0 +1,468 @@
+//! The files of a grid version (spec 4.7.4 S-3a): one `.ocwtile` per
+//! tile, one `.ocwblock` per graph block and the version index
+//! `grid.json` (before S-3c's signed root and block manifests: the list of
+//! the version's files with their sizes and SHA-256).
+//!
+//! **`.ocwtile`** – everything a package holds for the tile, in the
+//! package's own encodings, as parts a reader fetches on their own:
+//!
+//! ```text
+//! magic "OCWTILE1"
+//! tile name: u16 length + UTF-8 ("32N/456/5427")
+//! tile size (m) f32, grid samples per side u32, package origin lat, lon f64 f64
+//! part count u32, per part: tag [u8; 4], offset u64 (from the file's
+//!   start), length u64, SHA-256 [u8; 32]
+//! the parts:
+//!   TILE  the tile record – the package's `tile X,Z` chunk, byte for byte
+//!         (terrain heights, road strips; X,Z in the zone's frame)
+//!   SECT  the tile's sections: count u32, per section tag, length u64,
+//!         payload – every per-tile section of the package cut to the tile
+//!         (land use, buildings and their tags and parts, bridges, roof
+//!         colours, seasons, forest, vegetation, water lines, obstacles,
+//!         the road surfaces, dress, lights and condition), its strip
+//!         edges (`RDGE`) and the projection (`PROJ`); section layouts are
+//!         the package's and pass through unchanged
+//!   ORTC  the tile's orthophoto corridor (an `ORTC` payload with this tile
+//!         only; optional) – with its own SHA-256, so a client can stream it
+//!         tile by tile (S-2 could not: the package hashes the section whole)
+//! ```
+//!
+//! **`.ocwblock`** – the graph block and its area's package-wide parts:
+//!
+//! ```text
+//! magic "OCWBLK01"
+//! block name: u16 length + UTF-8 ("32N/448/5424/16")
+//! a package without tiles: header (tile count 0) and its sections – the
+//!   graph block (`GRPH`), its cut record (`GBLK`, [`super::cut::write_cut`]),
+//!   routes, places, landmarks, junction rules (`JNCT`, `JMRB`), traffic,
+//!   tunnel sections, the per-tile sections of its tiles (until the stream
+//!   decodes them per tile: a transition, see the spec's S-3a), and the
+//!   package constants (projection, time zone, palette, region)
+//! ```
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
+
+use super::cut::{BlockPart, CUT_TAG, CutInfo, read_cut, tile_ortho, tile_package, write_cut};
+use super::{GridBlock, GridTile};
+use crate::geo::UtmFrame;
+use crate::manifest::{Sha256Hash, sha256};
+use crate::package::{Bytes, MAGIC, MAGIC_V2, TileKey, WorldPackage, package_layout};
+
+pub const TILE_MAGIC: &[u8; 8] = b"OCWTILE1";
+pub const BLOCK_MAGIC: &[u8; 8] = b"OCWBLK01";
+pub const TILE_PART: &[u8; 4] = b"TILE";
+pub const SECT_PART: &[u8; 4] = b"SECT";
+pub const ORTHO_PART: &[u8; 4] = b"ORTC";
+/// The version index's file name.
+pub const INDEX_FILE: &str = "grid.json";
+pub const INDEX_FORMAT: u32 = 1;
+
+/// One part of a tile file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Part {
+    pub offset: u64,
+    pub size: u64,
+    pub sha256: Sha256Hash,
+}
+
+impl Part {
+    pub fn range(&self) -> Range<u64> {
+        self.offset..self.offset + self.size
+    }
+}
+
+/// A tile file's head: what it is and where its parts lie.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileHead {
+    pub tile: GridTile,
+    pub tile_size_m: f32,
+    pub samples: u32,
+    pub origin: (f64, f64),
+    pub parts: Vec<([u8; 4], Part)>,
+}
+
+impl TileHead {
+    pub fn part(&self, tag: &[u8; 4]) -> Option<Part> {
+        self.parts.iter().find(|(t, _)| t == tag).map(|(_, p)| *p)
+    }
+}
+
+/// The header of a package with these fields and `tiles` tiles.
+pub fn package_header(name: &str, origin: (f64, f64), tile_size_m: f32, samples: u32, tiles: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(MAGIC_V2);
+    b.extend((name.len() as u32).to_le_bytes());
+    b.extend(name.as_bytes());
+    b.extend(origin.0.to_le_bytes());
+    b.extend(origin.1.to_le_bytes());
+    b.extend(tile_size_m.to_le_bytes());
+    b.extend(samples.to_le_bytes());
+    b.extend(tiles.to_le_bytes());
+    b
+}
+
+/// The sections part of an encoded package (count and sections; a count
+/// of 0 for version 1).
+/// Header range, tiles range and the sections' bytes.
+type SectionsOf = (Range<usize>, Range<usize>, Vec<u8>);
+
+fn sections_of(bytes: &[u8]) -> Result<SectionsOf, String> {
+    let (header, tiles, sections) = package_layout(bytes)?;
+    let s = if bytes[..8] == *MAGIC {
+        0u32.to_le_bytes().to_vec()
+    } else {
+        bytes[sections].to_vec()
+    };
+    Ok((header, tiles, s))
+}
+
+/// Tile `key` of `pkg` as an `.ocwtile` (the package on the grid: its
+/// frame's origin on whole kilometres).
+pub fn write_tile(pkg: &WorldPackage, frame: &UtmFrame, key: TileKey) -> Result<Vec<u8>, String> {
+    let tile = GridTile::of_key(frame, key).ok_or("the package is not on the grid")?;
+    let one = tile_package(pkg, key);
+    let bytes = one.to_bytes();
+    let (_, tiles, sect) = sections_of(&bytes)?;
+    let mut parts: Vec<([u8; 4], Vec<u8>)> = vec![(*TILE_PART, bytes[tiles].to_vec()), (*SECT_PART, sect)];
+    if let Some(o) = tile_ortho(pkg, key) {
+        let mut b = Vec::new();
+        crate::ortho::write_ortho(&o, &mut b);
+        parts.push((*ORTHO_PART, b));
+    }
+    let name = tile.name();
+    let mut head = Vec::new();
+    head.extend_from_slice(TILE_MAGIC);
+    head.extend((name.len() as u16).to_le_bytes());
+    head.extend(name.as_bytes());
+    head.extend(pkg.tile_size_m.to_le_bytes());
+    head.extend(pkg.samples.to_le_bytes());
+    head.extend(pkg.origin.0.to_le_bytes());
+    head.extend(pkg.origin.1.to_le_bytes());
+    head.extend((parts.len() as u32).to_le_bytes());
+    let table = parts.len() * (4 + 8 + 8 + 32);
+    let mut at = (head.len() + table) as u64;
+    for (tag, p) in &parts {
+        head.extend_from_slice(tag);
+        head.extend(at.to_le_bytes());
+        head.extend((p.len() as u64).to_le_bytes());
+        head.extend(sha256(p).0);
+        at += p.len() as u64;
+    }
+    for (_, p) in parts {
+        head.extend(p);
+    }
+    Ok(head)
+}
+
+/// Reads a tile file's head (the first bytes of the file are enough: up
+/// to the end of the part table).
+pub fn read_tile_head(bytes: &[u8]) -> Result<TileHead, String> {
+    let mut r = Bytes::new(bytes);
+    if r.take(8)? != TILE_MAGIC {
+        return Err(if bytes.starts_with(b"OCWTILE") {
+            "tile file version is not supported; please update".into()
+        } else {
+            "not an OCW tile file (OCWTILE1)".into()
+        });
+    }
+    let len = usize::from(u16::from_le_bytes(r.arr()?));
+    let name = String::from_utf8(r.take(len)?.to_vec()).map_err(|e| e.to_string())?;
+    let tile = GridTile::parse(&name).ok_or_else(|| format!("{name}: not a tile name"))?;
+    let tile_size_m = r.f32()?;
+    let samples = r.u32()?;
+    let origin = (r.f64()?, r.f64()?);
+    let n = r.u32()? as usize;
+    if n > 64 {
+        return Err("tile file: too many parts".into());
+    }
+    let mut parts = Vec::with_capacity(n);
+    for _ in 0..n {
+        let tag: [u8; 4] = r.arr()?;
+        let offset = r.u64()?;
+        let size = r.u64()?;
+        let sha = crate::manifest::Hex(r.arr()?);
+        parts.push((tag, Part { offset, size, sha256: sha }));
+    }
+    Ok(TileHead {
+        tile,
+        tile_size_m,
+        samples,
+        origin,
+        parts,
+    })
+}
+
+/// A part of a whole tile file, checked against its SHA-256.
+pub fn tile_part<'a>(bytes: &'a [u8], head: &TileHead, tag: &[u8; 4]) -> Result<Option<&'a [u8]>, String> {
+    let Some(p) = head.part(tag) else {
+        return Ok(None);
+    };
+    let b = bytes
+        .get(p.offset as usize..(p.offset + p.size) as usize)
+        .ok_or("tile file truncated")?;
+    if sha256(b) != p.sha256 {
+        return Err(format!(
+            "tile {}: part {} does not match its SHA-256",
+            head.tile.name(),
+            String::from_utf8_lossy(tag)
+        ));
+    }
+    Ok(Some(b))
+}
+
+/// A whole tile file decoded: the one-tile package it holds (the tile with
+/// every per-tile part, as [`WorldPackage::cut`] to the tile gives it) and
+/// its orthophotos.
+pub fn read_tile(bytes: &[u8]) -> Result<(TileHead, WorldPackage), String> {
+    let head = read_tile_head(bytes)?;
+    let record = tile_part(bytes, &head, TILE_PART)?.ok_or("tile file without its tile")?;
+    let sect = tile_part(bytes, &head, SECT_PART)?.unwrap_or(&[0, 0, 0, 0]);
+    let mut pkg_bytes = package_header("", head.origin, head.tile_size_m, head.samples, 1);
+    pkg_bytes.extend_from_slice(record);
+    pkg_bytes.extend_from_slice(sect);
+    let mut pkg = WorldPackage::from_bytes(&pkg_bytes)?;
+    if let Some(o) = tile_part(bytes, &head, ORTHO_PART)? {
+        pkg.look.ortho = Some(crate::ortho::read_ortho(o)?);
+    }
+    Ok((head, pkg))
+}
+
+/// A block's part as an `.ocwblock` (its package without the tile
+/// records, the cut record appended as a section).
+pub fn write_block(part: &BlockPart) -> Result<Vec<u8>, String> {
+    let bytes = part.package.to_bytes();
+    let (header, _, sect) = sections_of(&bytes)?;
+    let mut header = bytes[header].to_vec();
+    header[..8].copy_from_slice(MAGIC_V2);
+    let n = header.len();
+    header[n - 4..].copy_from_slice(&0u32.to_le_bytes());
+    let count = u32::from_le_bytes(sect[..4].try_into().expect("4 bytes"));
+    let mut cut = Vec::new();
+    write_cut(&part.info, &mut cut);
+    let name = part.block.name();
+    let mut out = Vec::with_capacity(bytes.len() + cut.len() + 64);
+    out.extend_from_slice(BLOCK_MAGIC);
+    out.extend((name.len() as u16).to_le_bytes());
+    out.extend(name.as_bytes());
+    out.extend(header);
+    out.extend((count + 1).to_le_bytes());
+    out.extend_from_slice(&sect[4..]);
+    out.extend_from_slice(CUT_TAG);
+    out.extend((cut.len() as u64).to_le_bytes());
+    out.extend(cut);
+    Ok(out)
+}
+
+/// A block file: its name, the package bytes (header, no tiles, sections)
+/// and its cut record.
+#[derive(Debug)]
+pub struct BlockFile<'a> {
+    pub block: GridBlock,
+    pub header: &'a [u8],
+    pub sections: &'a [u8],
+    pub cut: CutInfo,
+}
+
+/// Reads a block file.
+pub fn read_block(bytes: &[u8]) -> Result<BlockFile<'_>, String> {
+    let mut r = Bytes::new(bytes);
+    if r.take(8)? != BLOCK_MAGIC {
+        return Err(if bytes.starts_with(b"OCWBLK") {
+            "graph block version is not supported; please update".into()
+        } else {
+            "not an OCW graph block (OCWBLK01)".into()
+        });
+    }
+    let len = usize::from(u16::from_le_bytes(r.arr()?));
+    let name = String::from_utf8(r.take(len)?.to_vec()).map_err(|e| e.to_string())?;
+    let block = GridBlock::parse(&name).ok_or_else(|| format!("{name}: not a block name"))?;
+    let at = r.position();
+    let pkg = &bytes[at..];
+    let (header, tiles, sections) = package_layout(pkg)?;
+    if !tiles.is_empty() {
+        return Err(format!("block {name}: holds tiles"));
+    }
+    let spans = crate::package::section_list(pkg)?;
+    let cut = spans
+        .iter()
+        .find(|(t, _)| t == CUT_TAG)
+        .ok_or_else(|| format!("block {name}: no cut record (GBLK)"))?;
+    let cut = read_cut(&pkg[cut.1.clone()])?;
+    if cut.block != block {
+        return Err(format!("block {name}: its cut record is of {}", cut.block.name()));
+    }
+    Ok(BlockFile {
+        block,
+        header: &pkg[header],
+        sections: &pkg[sections],
+        cut,
+    })
+}
+
+/// One block in the version index.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlockEntry {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub sha256: Sha256Hash,
+    /// The block's tiles (names), for a client that wants the block's area.
+    pub tiles: u32,
+}
+
+/// One tile in the version index.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TileEntry {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub sha256: Sha256Hash,
+    /// The tile record (what the stream fetches and verifies).
+    pub record: Part,
+    /// The tile's sections.
+    pub sections: Part,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ortho: Option<Part>,
+    /// A tile of the overlap band beyond the zone's border.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overlap: bool,
+}
+
+/// One zone of a grid version: its frame (the metres its tile keys and
+/// graph blocks are in), the package fields and its files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ZoneEntry {
+    /// "32N".
+    pub zone: String,
+    /// The frame's false origin (whole kilometres).
+    pub easting0: f64,
+    pub northing0: f64,
+    /// The package header's fields.
+    pub name: String,
+    pub origin: (f64, f64),
+    pub tile_size_m: f32,
+    pub samples: u32,
+    pub blocks: Vec<BlockEntry>,
+    pub tiles: Vec<TileEntry>,
+}
+
+impl ZoneEntry {
+    pub fn frame(&self) -> Result<UtmFrame, String> {
+        let zone = crate::geo::UtmZone::parse(&self.zone)
+            .ok_or_else(|| format!("{}: not a UTM zone", self.zone))?;
+        Ok(UtmFrame {
+            zone,
+            easting0: self.easting0,
+            northing0: self.northing0,
+        })
+    }
+
+    /// The tiles by their key in the zone's frame.
+    pub fn tile_keys(&self) -> Result<BTreeMap<TileKey, &TileEntry>, String> {
+        let frame = self.frame()?;
+        self.tiles
+            .iter()
+            .map(|t| {
+                let g = GridTile::parse(&t.name).ok_or_else(|| format!("{}: not a tile", t.name))?;
+                let k = g
+                    .key_in(&frame)
+                    .ok_or_else(|| format!("{}: not in the zone's frame", t.name))?;
+                Ok((k, t))
+            })
+            .collect()
+    }
+}
+
+/// The version index `grid.json` (spec 4.7.4 S-3a; S-3c replaces it with
+/// the signed root and block manifests).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GridIndex {
+    pub format: u32,
+    /// The world version ("2026.12.06", a test build's label).
+    pub version: String,
+    /// What it was cut from (a package name, for logs).
+    pub source: String,
+    pub zones: Vec<ZoneEntry>,
+}
+
+impl GridIndex {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.len() > 64 << 20 {
+            return Err("grid index too large".into());
+        }
+        let i: Self = serde_json::from_str(text).map_err(|e| format!("grid index: {e}"))?;
+        if i.format != INDEX_FORMAT {
+            return Err(format!(
+                "grid index format {} is not supported; please update",
+                i.format
+            ));
+        }
+        Ok(i)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("serialisable")
+    }
+
+    pub fn zone(&self, label: &str) -> Option<&ZoneEntry> {
+        self.zones.iter().find(|z| z.zone == label)
+    }
+}
+
+/// Files by their path in the version, with their bytes.
+pub type GridFileList = Vec<(String, Vec<u8>)>;
+
+/// A package cut on the grid into its files: the zone's index entry and
+/// the files (path, bytes) – what `world-builder grid` writes.
+pub fn grid_files(pkg: &WorldPackage) -> Result<(ZoneEntry, GridFileList), String> {
+    let frame = super::cut::grid_frame(pkg)?;
+    let parts = super::cut::cut_package(pkg)?;
+    let mut files = Vec::new();
+    let mut blocks = Vec::new();
+    let mut tiles = Vec::new();
+    for part in &parts {
+        let bytes = write_block(part)?;
+        let path = part.block.path();
+        blocks.push(BlockEntry {
+            name: part.block.name(),
+            path: path.clone(),
+            size: bytes.len() as u64,
+            sha256: sha256(&bytes),
+            tiles: part.package.tiles.len() as u32,
+        });
+        files.push((path, bytes));
+    }
+    for &key in pkg.tiles.keys() {
+        let t = GridTile::of_key(&frame, key).expect("on the grid");
+        let bytes = write_tile(pkg, &frame, key)?;
+        let head = read_tile_head(&bytes)?;
+        tiles.push(TileEntry {
+            name: t.name(),
+            path: t.path(),
+            size: bytes.len() as u64,
+            sha256: sha256(&bytes),
+            record: head.part(TILE_PART).ok_or("no tile part")?,
+            sections: head.part(SECT_PART).ok_or("no sections part")?,
+            ortho: head.part(ORTHO_PART),
+            overlap: t.is_overlap(),
+        });
+        files.push((t.path(), bytes));
+    }
+    Ok((
+        ZoneEntry {
+            zone: frame.zone.label(),
+            easting0: frame.easting0,
+            northing0: frame.northing0,
+            name: pkg.name.clone(),
+            origin: pkg.origin,
+            tile_size_m: pkg.tile_size_m,
+            samples: pkg.samples,
+            blocks,
+            tiles,
+        },
+        files,
+    ))
+}

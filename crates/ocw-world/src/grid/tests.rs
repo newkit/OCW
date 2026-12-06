@@ -1,0 +1,518 @@
+//! The grid's names, zones, graph blocks and files (spec 4.7.4 S-3a), on
+//! made-up roads.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use super::cut::{CUT_POINT, cut_graph, cut_package, heal, join_blocks, piece_id};
+use super::files::{GridIndex, INDEX_FORMAT, grid_files, read_block, read_tile};
+use super::*;
+use crate::geo::{Projection, UtmFrame, UtmZone};
+use crate::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+use crate::graph_route::{GraphRoute, RouteStep};
+use crate::junction::section::{
+    JunctionData, JunctionIndex, MiniRoundabouts, StoredRule, StripEdges,
+};
+use crate::network::RoadNetwork;
+use crate::package::{RoadStrip, Tile, WorldPackage};
+use crate::path::{RidePath, TurnReason};
+use crate::places::{OsmElement, Place, PlaceKind, Places};
+use crate::region::PackageRegion;
+use crate::road_surface::RoadSurface;
+
+fn z32() -> UtmZone {
+    UtmZone::new(32, false).unwrap()
+}
+
+#[test]
+fn tile_and_block_names() {
+    let t = GridTile {
+        zone: z32(),
+        e_km: 456,
+        n_km: 5427,
+    };
+    assert_eq!(t.name(), "32N/456/5427");
+    assert_eq!(GridTile::parse("32N/456/5427"), Some(t));
+    assert_eq!(t.path(), "tiles/32N/456/5427.ocwtile");
+    for bad in ["32n/456/5427", "32N/456", "32N/456/5427/1", "99N/1/2", "32N/x/1"] {
+        assert_eq!(GridTile::parse(bad), None, "{bad}");
+    }
+    let b = t.block();
+    assert_eq!((b.e_km, b.n_km), (448, 5424));
+    assert_eq!(b.name(), "32N/448/5424/16");
+    assert_eq!(GridBlock::parse("32N/448/5424/16"), Some(b));
+    assert_eq!(GridBlock::parse("32N/450/5424/16"), None, "not on the 16 km lines");
+    assert_eq!(b.path(), "blocks/32N/448_5424.ocwblock");
+    assert!(b.contains(&t));
+    // Negative kilometres (west of the false easting's origin) round down.
+    let w = GridTile {
+        zone: z32(),
+        e_km: -1,
+        n_km: 15,
+    };
+    assert_eq!((w.block().e_km, w.block().n_km), (-16, 0));
+    // A UTM package's keys: x east from E0, z south from N0.
+    let f = UtmFrame {
+        zone: z32(),
+        easting0: 456_000.0,
+        northing0: 5_428_000.0,
+    };
+    assert_eq!(GridTile::of_key(&f, TileKey { x: 0, z: 0 }), Some(t));
+    assert_eq!(t.key_in(&f), Some(TileKey { x: 0, z: 0 }));
+    let k = TileKey { x: -9, z: 4 };
+    assert_eq!(GridTile::of_key(&f, k).unwrap().key_in(&f), Some(k));
+    // The block of a point and its square.
+    assert_eq!(GridBlock::at(&f, [500.0, 500.0]), b);
+    let (lo, hi) = b.rect_in(&f);
+    assert_eq!((lo, hi), ([-8000.0, -12_000.0], [8000.0, 4000.0]));
+    // Off the kilometre lines: not on the grid.
+    let off = UtmFrame {
+        easting0: 456_500.0,
+        ..f
+    };
+    assert!(!on_grid(&off) && on_grid(&f));
+    assert_eq!(GridTile::of_key(&off, k), None);
+    // The tile's centre is in its zone; one beyond the border is overlap.
+    assert_eq!(t.owner_zone(), z32());
+    assert!(!t.is_overlap());
+}
+
+#[test]
+fn zones_at_the_borders_and_the_overlap_band() {
+    let z31 = UtmZone::new(31, false).unwrap();
+    let z33 = UtmZone::new(33, false).unwrap();
+    // 6 E: 750 m into 32N, 750 m into 31N, 3.7 km into 32N.
+    assert_eq!(zones_for(47.5, 6.01), vec![z32(), z31]);
+    assert_eq!(zones_for(47.5, 5.99), vec![z31, z32()]);
+    assert_eq!(zones_for(47.5, 6.05), vec![z32()]);
+    // 12 E likewise.
+    assert_eq!(zones_for(47.5, 11.99), vec![z32(), z33]);
+    assert_eq!(zones_for(47.5, 12.1), vec![z33]);
+    // The band is 2 km along the parallel.
+    let deg_per_km = 1.0 / (111.32 * 47.5f64.to_radians().cos());
+    assert!(built_in_zone(z32(), 47.5, 6.0 - 1.9 * deg_per_km));
+    assert!(!built_in_zone(z32(), 47.5, 6.0 - 2.1 * deg_per_km));
+    let d = zone_border_distance_m(z32(), 47.5, 6.0 + deg_per_km);
+    assert!((d - 1000.0).abs() < 5.0, "{d}");
+    // A tile of each zone's band is built in both, and both clients use
+    // the owner's copy.
+    let lat = 47.5;
+    assert_eq!(choose_zone((lat, 5.99)), z31);
+    assert_eq!(choose_zone((lat, 6.01)), z32());
+    // A 32N tile beyond 6 E's west side: overlap.
+    let (e, n) = z32().forward(lat, 5.995);
+    let t = GridTile {
+        zone: z32(),
+        e_km: (e / 1000.0).floor() as i32,
+        n_km: (n / 1000.0).floor() as i32,
+    };
+    assert!(t.is_overlap(), "{}", t.name());
+    assert_eq!(t.owner_zone(), z31);
+}
+
+/// A frame on the 16 km lines: x = 0 and z = 0 are block borders.
+fn frame() -> UtmFrame {
+    UtmFrame {
+        zone: z32(),
+        easting0: 448_000.0,
+        northing0: 5_344_000.0,
+    }
+}
+
+fn edge(id: u64, from: u32, to: u32, points: Vec<[f64; 2]>) -> Edge {
+    let len: f64 = points
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum();
+    let n = (len / 5.0).ceil() as usize + 1;
+    Edge {
+        id: EdgeId(id),
+        from: VertexId(from),
+        to: VertexId(to),
+        points,
+        class: RoadClass::Secondary,
+        name: Some(format!("Ada-Weg {id}")),
+        width_m: 6.0,
+        bridge: false,
+        tunnel: false,
+        dead_end_m: None,
+        boundary: false,
+        oneway: Oneway::No,
+        osm_way: id as i64 * 10,
+        // Heights as f32 values (the package stores them so).
+        profile: (0..n).map(|i| f64::from(300.0f32 + i as f32 * 0.25)).collect(),
+    }
+}
+
+/// Made-up roads over four blocks: an east–west road crossing x = 0, a
+/// north–south one crossing z = 0, a diagonal through the corner (0, 0)
+/// with a bend, a short road inside one block and a lone vertex.
+fn roads() -> RoadGraph {
+    let vertices = vec![
+        [-1800.0, -500.0],
+        [-500.0, -500.0],
+        [1800.0, -500.0],
+        [-500.0, 900.0],
+        [-1500.0, -1500.0],
+        [1500.0, 1500.0],
+        [-1200.0, -1200.0],
+        [1700.0, 1700.0],
+    ];
+    let edges = vec![
+        edge(1, 0, 1, vec![[-1800.0, -500.0], [-500.0, -500.0]]),
+        edge(2, 1, 2, vec![[-500.0, -500.0], [600.0, -480.0], [1800.0, -500.0]]),
+        edge(3, 1, 3, vec![[-500.0, -500.0], [-500.0, 900.0]]),
+        edge(4, 4, 5, vec![[-1500.0, -1500.0], [-200.0, -300.0], [1500.0, 1500.0]]),
+        edge(5, 4, 6, vec![[-1500.0, -1500.0], [-1200.0, -1200.0]]),
+    ];
+    let mut g = RoadGraph {
+        vertices,
+        edges,
+        boundary_vertices: BTreeSet::from([VertexId(0), VertexId(2)]),
+    };
+    g.edges[0].boundary = true;
+    g.edges[1].boundary = true;
+    g.edges[2].dead_end_m = Some(1400.0);
+    g
+}
+
+#[test]
+fn a_graph_cut_into_blocks_joins_back_exactly() {
+    let g = roads();
+    let f = frame();
+    let blocks = cut_graph(&g, &f);
+    assert_eq!(blocks.len(), 4, "{:?}", blocks.keys().collect::<Vec<_>>());
+    // Every vertex once, by its place.
+    let total: usize = blocks
+        .values()
+        .map(|b| b.info.vertices.iter().filter(|&&v| v != CUT_POINT).count())
+        .sum();
+    assert_eq!(total, g.vertices.len());
+    // The cut points lie on a block line, in both blocks at the same spot.
+    for b in blocks.values() {
+        for (lv, &gv) in b.info.vertices.iter().enumerate() {
+            if gv != CUT_POINT {
+                continue;
+            }
+            let p = b.graph.vertices[lv];
+            assert!(p[0] == 0.0 || p[1] == 0.0, "{p:?}");
+            assert!(b.graph.boundary_vertices.contains(&VertexId(lv as u32)));
+            let twins = blocks
+                .values()
+                .flat_map(|o| o.graph.vertices.iter())
+                .filter(|q| **q == p)
+                .count();
+            assert!(twins >= 2, "{p:?}");
+        }
+        // Pieces carry the cut marker in their stable ids.
+        for (le, &(ge, k, n)) in b.info.edges.iter().enumerate() {
+            let e = &b.graph.edges[le];
+            if n > 1 {
+                assert_eq!(e.id, piece_id(g.edges[ge as usize].id, k));
+                assert!(e.boundary);
+                // The profile every 5 m with the last sample at the end.
+                let len = e.length_m();
+                assert_eq!(e.profile.len(), (len / 5.0).ceil() as usize + 1, "{len}");
+            } else {
+                assert_eq!(e.id, g.edges[ge as usize].id);
+            }
+        }
+    }
+    // The diagonal through the corner is cut into three (it touches the
+    // corner's line twice), the east-west road into two.
+    let pieces_of = |id: u64| {
+        blocks
+            .values()
+            .flat_map(|b| b.info.edges.iter())
+            .filter(|(ge, _, _)| g.edges[*ge as usize].id == EdgeId(id))
+            .count()
+    };
+    assert_eq!(pieces_of(2), 2);
+    assert_eq!(pieces_of(3), 2);
+    assert!(pieces_of(4) >= 2);
+    assert_eq!(pieces_of(5), 1);
+    // Ids stable across cuts, unique within the cut.
+    let again = cut_graph(&g, &f);
+    assert_eq!(again, blocks);
+    let mut ids = BTreeSet::new();
+    for b in blocks.values() {
+        for e in &b.graph.edges {
+            assert!(ids.insert(e.id), "{:?} twice", e.id);
+        }
+    }
+    // All the blocks: exactly the graph (fingerprint, ids, profiles).
+    let all: Vec<_> = blocks.values().collect();
+    let healed = heal(&all).expect("the whole area");
+    assert_eq!(healed, g);
+    assert_eq!(healed.fingerprint(), g.fingerprint());
+    // In another order too.
+    let rev: Vec<_> = blocks.values().rev().collect();
+    assert_eq!(heal(&rev).unwrap(), g);
+    // Through the section's encoding.
+    for b in blocks.values() {
+        let mut bytes = Vec::new();
+        super::cut::write_cut(&b.info, &mut bytes);
+        assert_eq!(super::cut::read_cut(&bytes).unwrap(), b.info);
+    }
+}
+
+#[test]
+fn a_part_of_the_blocks_joins_at_the_cut_ends_and_is_ridden_across() {
+    let g = roads();
+    let f = frame();
+    let blocks = cut_graph(&g, &f);
+    // The two southern blocks (z > 0 is south): the east-west road at
+    // z = −500 is in the two northern ones.
+    let north: Vec<_> = blocks
+        .iter()
+        .filter(|(b, _)| b.n_km == 5344)
+        .map(|(_, b)| b)
+        .collect();
+    assert_eq!(north.len(), 2);
+    assert!(heal(&north).is_none(), "a part is not the whole graph");
+    let joined = join_blocks(&north, Projection::Utm(f)).unwrap();
+    // The road from x = −1800 runs on across x = 0 to x = 1800: one path,
+    // no U-turn at the block border.
+    let net = Arc::new(RoadNetwork::new(joined.clone()));
+    let start = joined
+        .edges
+        .iter()
+        .position(|e| e.points[0] == [-1800.0, -500.0])
+        .unwrap();
+    let mut p = RidePath::start(net, start, 10.0, true, 0.0, 0);
+    for d in [1000.0, 2000.0, 3000.0, 4000.0] {
+        p.extend(d, &mut |j| {
+            // Straight on: the arm towards +x.
+            j.default
+        });
+    }
+    let (at, reason) = p.turnaround_ahead(0.0).unwrap();
+    assert_eq!(reason, TurnReason::Boundary);
+    assert!(at > 3000.0, "rides across the block border to the east end: {at}");
+    // The cut ends were linked: no boundary vertex left on x = 0.
+    let on_line = joined
+        .boundary_vertices
+        .iter()
+        .filter(|v| {
+            let p = joined.vertices[v.0 as usize];
+            p[0] == 0.0 && p[1] < 0.0
+        })
+        .count();
+    assert_eq!(on_line, 0, "the cut ends at x = 0 were joined");
+}
+
+fn tile(key: TileKey, h: f32) -> Tile {
+    let mut road = RoadStrip {
+        class: RoadClass::Secondary,
+        width_m: 6.0,
+        points: vec![[0.0, h, 0.0], [500.0, h, 10.0]],
+        surface: RoadSurface::of_class(RoadClass::Secondary),
+        dress: crate::road_dress::RoadDress::of_class(RoadClass::Secondary, 6.0),
+        lit: crate::lamps::RoadLit::Unknown,
+        condition: crate::road_condition::RoadCondition::UNKNOWN,
+    };
+    if key.x == 0 {
+        // Another surface than the class's: the tile's RSRF record.
+        road.surface = RoadSurface::Gravel;
+        road.lit = crate::lamps::RoadLit::Yes;
+    }
+    Tile {
+        key,
+        heights: (0..9).map(|i| h + i as f32).collect(),
+        roads: vec![road],
+    }
+}
+
+fn place(name: &str, pos: [f32; 2], id: i64) -> Place {
+    Place {
+        kind: PlaceKind::Village,
+        rank: 5,
+        pos,
+        name: name.into(),
+        names: Vec::new(),
+        population: Some(100 * id as u32),
+        capital: None,
+        area: false,
+        element: OsmElement::Node,
+        osm_id: id,
+    }
+}
+
+/// A made-up UTM package on the grid: tiles over four blocks, the roads,
+/// routes, places, junction rules and strip edges.
+fn package() -> WorldPackage {
+    let f = frame();
+    let g = roads();
+    let mut tiles = BTreeMap::new();
+    for x in -2..=1 {
+        for z in -2..=1 {
+            let k = TileKey { x, z };
+            tiles.insert(k, tile(k, 100.0 + (x * 10 + z) as f32));
+        }
+    }
+    let fp = g.fingerprint();
+    let routes = vec![
+        GraphRoute {
+            name: "Eastward".into(),
+            steps: vec![
+                RouteStep::Edge {
+                    id: EdgeId(1),
+                    from_m: 0.0,
+                    to_m: 1300.0,
+                },
+                RouteStep::Edge {
+                    id: EdgeId(2),
+                    from_m: 0.0,
+                    to_m: 2000.0,
+                },
+            ],
+            is_loop: false,
+        },
+        GraphRoute {
+            name: "Diagonal back".into(),
+            steps: vec![RouteStep::Edge {
+                id: EdgeId(4),
+                from_m: 3000.0,
+                to_m: 100.0,
+            }],
+            is_loop: false,
+        },
+    ];
+    let mut p = WorldPackage {
+        name: "Fictional Grid".into(),
+        origin: f.origin(),
+        tile_size_m: 1000.0,
+        samples: 3,
+        tiles,
+        graph: Some(Arc::new(g)),
+        landuse: None,
+        buildings: None,
+        bridges: None,
+        routes,
+        region: Some(PackageRegion::bbox(48.2, 7.9, 48.3, 8.1)),
+        time_zone: Some("Europe/Berlin".into()),
+        look: Default::default(),
+        obstacles: None,
+        places: Some(Places::new(vec![
+            place("Ada Dorf", [-900.0, -700.0], 1),
+            place("Bea Weiler", [900.0, 700.0], 2),
+            place("Cleo Hof", [-100.0, 300.0], 3),
+        ])),
+        junctions: Some(Arc::new(JunctionData {
+            index: Some(Arc::new(JunctionIndex {
+                flags: 1,
+                fingerprint: fp,
+                vertex_count: 8,
+                rules: vec![(1, StoredRule::Mitre), (4, StoredRule::Mitre), (5, StoredRule::Mitre)],
+            })),
+            strip_edges: Some(StripEdges {
+                fingerprint: fp,
+                tiles: BTreeMap::from([(TileKey { x: -1, z: -1 }, vec![0]), (TileKey { x: 0, z: 0 }, vec![1])]),
+            }),
+            mini_roundabouts: Some(MiniRoundabouts {
+                vertex_count: 8,
+                vertices: vec![1, 5],
+            }),
+        })),
+        traffic: None,
+        aero: None,
+        projection: None,
+    };
+    p.set_projection(Projection::Utm(f));
+    p
+}
+
+#[test]
+fn a_package_cut_into_grid_files_reads_back_exactly() {
+    let pkg = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
+    let (zone, files) = grid_files(&pkg).unwrap();
+    assert_eq!(zone.zone, "32N");
+    assert_eq!(zone.tiles.len(), 16);
+    assert_eq!(zone.blocks.len(), 4);
+    let by_path: BTreeMap<&str, &[u8]> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    // Every tile file decodes to the package's tile with all its per-tile
+    // parts (here: the road looks, the strip edges, the projection).
+    for t in &zone.tiles {
+        let bytes = by_path[t.path.as_str()];
+        assert_eq!(crate::manifest::sha256(bytes), t.sha256);
+        let (head, one) = read_tile(bytes).unwrap();
+        assert_eq!(head.tile.name(), t.name);
+        let key = head.tile.key_in(&zone.frame().unwrap()).unwrap();
+        assert_eq!(one.tiles.len(), 1);
+        assert_eq!(one.tiles[&key], pkg.tiles[&key], "{}", t.name);
+        assert_eq!(one.projection, pkg.projection);
+        // The tile file holds no name (the index has it).
+        let mut want = super::cut::tile_package(&pkg, key);
+        want.name.clear();
+        assert_eq!(one.to_bytes()[..], want.to_bytes()[..]);
+        // The record part is the package's tile chunk.
+        assert_eq!(
+            &bytes[t.record.offset as usize..(t.record.offset + t.record.size) as usize],
+            &crate::package::tile_record(&pkg.tiles[&key])[..]
+        );
+    }
+    // The blocks joined with all tiles give the package back, byte for byte.
+    let blocks: Vec<Vec<u8>> = zone.blocks.iter().map(|b| by_path[b.path.as_str()].to_vec()).collect();
+    for (b, bytes) in zone.blocks.iter().zip(&blocks) {
+        assert_eq!(read_block(bytes).unwrap().block.name(), b.name);
+    }
+    let a = assemble::assemble(&zone, &blocks).unwrap();
+    assert!(a.whole_graph);
+    let back = a.package.package(pkg.tiles.values().cloned());
+    assert_eq!(back.to_bytes(), pkg.to_bytes());
+    // The routes kept their order, the junction rules fit the graph.
+    assert_eq!(back.routes[0].name, "Eastward");
+    let j = back.junctions.as_ref().unwrap().index.as_ref().unwrap();
+    assert!(j.fits(back.graph.as_ref().unwrap()));
+    // The index round trip.
+    let index = GridIndex {
+        format: INDEX_FORMAT,
+        version: "test".into(),
+        source: pkg.name.clone(),
+        zones: vec![zone.clone()],
+    };
+    assert_eq!(GridIndex::parse(&index.to_json()).unwrap(), index);
+    // Each block holds its area's parts only.
+    let parts = cut_package(&pkg).unwrap();
+    let places: usize = parts
+        .iter()
+        .map(|p| p.package.places.as_ref().unwrap().places.len())
+        .sum();
+    assert_eq!(places, 3);
+    assert!(parts.iter().all(|p| p.package.places.as_ref().unwrap().places.len() <= 1));
+    let routes: Vec<usize> = parts.iter().map(|p| p.package.routes.len()).collect();
+    assert_eq!(routes.iter().sum::<usize>(), 2);
+}
+
+#[test]
+fn a_local_package_is_not_cut() {
+    let mut pkg = package();
+    pkg.projection = None;
+    let e = cut_package(&pkg).unwrap_err();
+    assert!(e.contains("local rule"), "{e}");
+}
+
+#[test]
+fn damaged_or_foreign_files_are_refused() {
+    let pkg = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
+    let (zone, files) = grid_files(&pkg).unwrap();
+    let t = &zone.tiles[0];
+    let mut bytes = files.iter().find(|(p, _)| *p == t.path).unwrap().1.clone();
+    let at = t.record.offset as usize + 10;
+    bytes[at] ^= 0xff;
+    let e = read_tile(&bytes).unwrap_err();
+    assert!(e.contains("SHA-256"), "{e}");
+    assert!(read_tile(b"OCWTILE9........").unwrap_err().contains("update"));
+    assert!(read_block(b"OCWBLK07........").unwrap_err().contains("update"));
+    assert!(read_block(b"something else..").is_err());
+    let mut j = GridIndex {
+        format: 2,
+        version: "x".into(),
+        source: "y".into(),
+        zones: vec![],
+    }
+    .to_json();
+    assert!(GridIndex::parse(&j).unwrap_err().contains("update"));
+    j.clear();
+    assert!(GridIndex::parse("{").is_err());
+}

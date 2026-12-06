@@ -1957,9 +1957,10 @@ pub fn water_on_land(
 
 /// The projections of a set of packages that join (spec 4.7.3 KP, 2.2.2):
 /// every member must map into the first one's metres – the local rule
-/// around any origins, or UTM frames of one zone. A set mixing the local
-/// rule and UTM, or two UTM zones, is refused with the first misfit (the
-/// rider's world set would refuse to join it as well). `members` are
+/// around any origins, or UTM frames (of one zone by a shift, of two
+/// zones by a rotation and a shift, spec 4.7.4 S-3a). A set mixing the
+/// local rule and UTM is refused with the first misfit (the rider's world
+/// set would refuse to join it as well). `members` are
 /// (name, projection), the home package first.
 pub fn set_projections(members: &[(String, ocw_world::geo::Projection)]) -> Result<String, String> {
     let Some((home_name, home)) = members.first() else {
@@ -2065,7 +2066,8 @@ mod tests {
             ])
             .is_ok()
         );
-        // Mixed kinds and two zones are refused, naming the misfit.
+        // Mixed kinds are refused, naming the misfit; two zones join by a
+        // frame with a rotation since the grid (spec 4.7.4 S-3a).
         let e = set_projections(&[
             ("south".into(), utm),
             ("old".into(), Projection::local(47.92, 7.96)),
@@ -2076,7 +2078,7 @@ mod tests {
             zone: UtmZone::new(31, false).unwrap(),
             ..u
         });
-        assert!(set_projections(&[("a".into(), utm), ("b".into(), other_zone)]).is_err());
+        assert!(set_projections(&[("a".into(), utm), ("b".into(), other_zone)]).is_ok());
     }
     use ocw_world::buildings::{Building, BuildingKind, Roof};
     use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, VertexId};

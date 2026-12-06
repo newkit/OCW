@@ -231,6 +231,9 @@ pub struct StreamDriver<F, S> {
     pinned: Option<Arc<dyn super::cache::PinnedChunks>>,
     /// The source's state at the last step (offline transitions).
     was_online: bool,
+    /// The base is known already (a grid's joined blocks, spec 4.7.4
+    /// S-3a): the driver only serves tiles.
+    known_base: bool,
 }
 
 impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
@@ -260,7 +263,23 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
             started_ms,
             pinned: None,
             was_online: true,
+            known_base: false,
         }
+    }
+
+    /// The same driver for a base that is known already (a grid's joined
+    /// blocks, spec 4.7.4 S-3a): no manifest or base is fetched, only the
+    /// tiles of `file` – each checked against its SHA-256 in it.
+    pub fn with_known_base(
+        mut self,
+        manifest: Manifest,
+        trust: TrustStatus,
+        file: FileEntry,
+        file_url: String,
+    ) -> Self {
+        self.manifest = Some((manifest, trust, file, file_url));
+        self.known_base = true;
+        self
     }
 
     pub fn cache(&self) -> Option<&ChunkCache<S>> {
@@ -318,7 +337,11 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
                     let st = self.storage(&s);
                     s.progress.storage = Some(st);
                 }
-                self.state = State::Resolve;
+                self.state = if self.known_base {
+                    State::Tiles
+                } else {
+                    State::Resolve
+                };
                 true
             }
             State::Resolve => {

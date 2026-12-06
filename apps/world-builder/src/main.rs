@@ -24,6 +24,7 @@
 mod areas_index_cmd;
 mod catalogue_cmd;
 mod dist;
+mod grid_cmd;
 mod patch_cmd;
 mod plants_cmd;
 mod quality_cmd;
@@ -713,6 +714,24 @@ enum Cmd {
         #[arg(long, value_parser = parse_peak)]
         peak: Vec<(f64, f64, f64)>,
     },
+    /// The global grid's files of UTM packages (spec 4.7.4 S-3a, migration
+    /// step 3): a `.ocwtile` per 1 km tile and a `.ocwblock` per 16 x 16 km
+    /// graph block on the zone's kilometre lines, and the version index
+    /// `grid.json`, written into `--out` beside the packages (which stay).
+    /// `--world DIR` rides from it. With `--measure`: only the graph blocks'
+    /// count and sizes, also of a local-rule package (graph reprojected).
+    Grid {
+        /// UTM packages, one per zone (repeatable).
+        #[arg(long, required = true)]
+        world: Vec<PathBuf>,
+        #[arg(long, required_unless_present = "measure")]
+        out: Option<PathBuf>,
+        /// The version label in `grid.json`.
+        #[arg(long, default_value = "test")]
+        version: String,
+        #[arg(long)]
+        measure: bool,
+    },
     /// No plant on a road (the world-building rule of 2026-11-28): every
     /// plant the package draws (tree grid, mapped trees and tree rows,
     /// plantation rows, field stands) against the drawn road surfaces
@@ -743,8 +762,8 @@ enum Cmd {
         #[arg(long)]
         pbf: Vec<PathBuf>,
         /// The other packages of the set this one joins (repeatable): the
-        /// lint fails when they mix projections – the local rule and UTM,
-        /// or two UTM zones (spec 4.7.3 KP).
+        /// lint fails when they mix projections – the local rule and UTM
+        /// (spec 4.7.3 KP; two UTM zones join since 4.7.4 S-3a).
         #[arg(long, value_name = "PKG")]
         set: Vec<PathBuf>,
     },
@@ -4996,6 +5015,22 @@ fn main() {
                 std::process::exit(1);
             }
             plants_cmd::enforce(&world);
+        }
+        Cmd::Grid {
+            world,
+            out,
+            version,
+            measure,
+        } => {
+            let r = if measure {
+                world.iter().try_for_each(|w| grid_cmd::measure(w))
+            } else {
+                grid_cmd::run(&world, out.as_deref().expect("clap"), &version)
+            };
+            if let Err(e) = r {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
         }
         Cmd::PlantsCheck {
             world,

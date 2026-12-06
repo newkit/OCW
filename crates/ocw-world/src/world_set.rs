@@ -11,9 +11,11 @@
 //!   with the home package to floating-point precision. Packages built
 //!   with a common projection origin (`world-builder package --origin`)
 //!   map with the identity. UTM packages (spec 4.7.3 KP) of one zone map
-//!   by a pure shift (whole kilometres); a set mixing the local rule and
-//!   UTM, or two zones, is refused (the frame between zones with its
-//!   rotation comes with the global grid, 4.7.4).
+//!   by a pure shift (whole kilometres); UTM packages of two zones (the
+//!   global grid across a zone border, spec 4.7.4 S-3a) by a rotation by
+//!   the difference of their grid convergences and a shift, fitted where
+//!   their roads cross ([`Frame::between_zones`]); a set mixing the local
+//!   rule and UTM is refused.
 //! - **Road graph:** [`WorldSet::add_neighbour`] links the neighbour's
 //!   boundary vertices to the joined graph ([`crate::border`]) and adds it
 //!   when at least one road crosses; the joined graph is fixed for the
@@ -52,43 +54,105 @@ pub const UNLOAD_DISTANCE_M: f64 = 5000.0;
 /// (the nearest ones). A package is about 30 MB in memory.
 pub const MAX_RESIDENT_NEIGHBOURS: usize = 2;
 
-/// Maps one package's local metres into another's: `x' = scale_x · x +
-/// offset[0]`, `z' = z + offset[1]` (exact for [`Projection`]).
+/// Maps one package's local metres into another's: `x' = scale_x · x`
+/// (the local rule's scale), then turned by `rotation` about the vertical
+/// and shifted by `offset`: `x'' = cos·x' + sin·z + offset[0]`, `z'' =
+/// −sin·x' + cos·z + offset[1]` – the order and sense of a Bevy
+/// transform's scale, rotation about +y and translation. Exact for the
+/// local rule and within one UTM zone (no rotation); between two zones a
+/// rotation and a shift fitted at one point ([`Frame::between_zones`],
+/// spec 4.7.4 S-3a).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
     pub scale_x: f64,
+    /// Rotation about the vertical (radians; positive turns +x towards
+    /// −z, as `Quat::from_rotation_y`); 0 but between two UTM zones.
+    pub rotation: f64,
     pub offset: [f64; 2],
 }
 
 impl Frame {
     pub const IDENTITY: Frame = Frame {
         scale_x: 1.0,
+        rotation: 0.0,
         offset: [0.0, 0.0],
     };
 
+    /// A pure shift.
+    pub fn shift(offset: [f64; 2]) -> Self {
+        Self {
+            offset,
+            ..Self::IDENTITY
+        }
+    }
+
     /// From the metres of projection `from` into those of `to`: the local
-    /// rule around two origins, or UTM frames of one zone; an error for
-    /// other pairs (mixed kinds, two zones).
+    /// rule around two origins, or UTM frames of one zone (exact); two
+    /// zones fitted halfway between the two origins
+    /// ([`Frame::between_projections_at`] fits at a given point); an error
+    /// for the local rule mixed with UTM.
     pub fn between_projections(from: &Projection, to: &Projection) -> Result<Self, String> {
+        let (a, b) = (from.origin(), to.origin());
+        Self::between_projections_at(from, to, ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0))
+    }
+
+    /// [`Frame::between_projections`] with two UTM zones fitted at `at`
+    /// (lat, lon): where the two areas meet (their roads' crossings).
+    pub fn between_projections_at(
+        from: &Projection,
+        to: &Projection,
+        at: (f64, f64),
+    ) -> Result<Self, String> {
         if from == to {
             return Ok(Self::IDENTITY);
         }
         if let Some(offset) = from.utm_shift_to(to) {
-            return Ok(Self {
-                scale_x: 1.0,
-                offset,
-            });
+            return Ok(Self::shift(offset));
         }
         match (from, to) {
             (Projection::Local(_), Projection::Local(_)) => {
                 Ok(Self::between(from.origin(), to.origin()))
             }
+            (Projection::Utm(_), Projection::Utm(_)) => Ok(Self::between_zones(from, to, at)),
             _ => Err(format!(
                 "the packages are in different projections ({} and {}); rebuild them in one",
                 from.describe(),
                 to.describe()
             )),
         }
+    }
+
+    /// From the metres of `from` into those of `to` (UTM frames of two
+    /// zones), fitted at `at` (lat, lon), spec 4.7.4 *Projection zones*:
+    /// the rotation is the angle between the two grids' east directions
+    /// there – the difference of the grid convergences, 2 × 2.2° across a
+    /// zone border at 48 N – and the shift puts `at` exactly on itself.
+    /// The two grids' scales differ by less than 3e-5 within the 2 km
+    /// overlap band of a border (both zones' scale factors are equal on
+    /// it) and are left out, as the spec's "a rotation and a shift" says.
+    /// Away from `at` the fit drifts as the convergence changes along the
+    /// border (about 0.35 m at 8 km, 1.4 m at 16 km at 48 N; measured in
+    /// the tests), so a world set fits it where the roads cross.
+    pub fn between_zones(from: &Projection, to: &Projection, at: (f64, f64)) -> Self {
+        let pa = from.project(at.0, at.1);
+        let pb = to.project(at.0, at.1);
+        // A step of about 100 m east along the parallel, in both grids.
+        let d = (100.0 / (crate::geo::prime_vertical_radius(at.0) * at.0.to_radians().cos()))
+            .to_degrees();
+        let qa = from.project(at.0, at.1 + d);
+        let qb = to.project(at.0, at.1 + d);
+        let ang_a = (qa[1] - pa[1]).atan2(qa[0] - pa[0]);
+        let ang_b = (qb[1] - pb[1]).atan2(qb[0] - pb[0]);
+        // The +y rotation turns +x towards −z: a direction at angle θ
+        // (atan2 of z over x) goes to θ − rotation.
+        let mut f = Self {
+            scale_x: 1.0,
+            rotation: ang_a - ang_b,
+            offset: [0.0, 0.0],
+        };
+        let r = f.apply(pa);
+        f.offset = [pb[0] - r[0], pb[1] - r[1]];
+        f
     }
 
     /// From the metres around projection origin `from` into those around
@@ -100,19 +164,43 @@ impl Frame {
         let target = Projection::local(to.0, to.1);
         Self {
             scale_x: to.0.to_radians().cos() / from.0.to_radians().cos(),
+            rotation: 0.0,
             offset: target.project(from.0, from.1),
         }
     }
 
     pub fn apply(&self, p: [f64; 2]) -> [f64; 2] {
-        [self.scale_x * p[0] + self.offset[0], p[1] + self.offset[1]]
+        let x = self.scale_x * p[0];
+        if self.rotation == 0.0 {
+            return [x + self.offset[0], p[1] + self.offset[1]];
+        }
+        let (s, c) = self.rotation.sin_cos();
+        [
+            c * x + s * p[1] + self.offset[0],
+            -s * x + c * p[1] + self.offset[1],
+        ]
     }
 
     pub fn invert(&self, p: [f64; 2]) -> [f64; 2] {
-        [
-            (p[0] - self.offset[0]) / self.scale_x,
-            p[1] - self.offset[1],
-        ]
+        let (x, z) = (p[0] - self.offset[0], p[1] - self.offset[1]);
+        if self.rotation == 0.0 {
+            return [x / self.scale_x, z];
+        }
+        let (s, c) = self.rotation.sin_cos();
+        [(c * x - s * z) / self.scale_x, s * x + c * z]
+    }
+
+    /// The inverse map (from `to`'s metres into `from`'s), when there is
+    /// no east–west scale (UTM frames).
+    pub fn inverse(&self) -> Self {
+        let mut f = Self {
+            scale_x: 1.0 / self.scale_x,
+            rotation: -self.rotation,
+            offset: [0.0, 0.0],
+        };
+        let o = f.apply(self.offset);
+        f.offset = [-o[0], -o[1]];
+        f
     }
 
     pub fn is_identity(&self) -> bool {
@@ -300,6 +388,17 @@ pub struct WorldSet {
 /// ([`Frame::between_projections`]).
 fn member(id: &str, pkg: &Arc<WorldPackage>, home: &Projection, links: usize) -> Member {
     let frame = Frame::between_projections(&pkg.projection(), home).unwrap_or(Frame::IDENTITY);
+    member_in(id, pkg, home, links, frame)
+}
+
+/// A member mapped into home metres by `frame`.
+fn member_in(
+    id: &str,
+    pkg: &Arc<WorldPackage>,
+    home: &Projection,
+    links: usize,
+    frame: Frame,
+) -> Member {
     let size = f64::from(pkg.tile_size_m);
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
     for k in pkg.tiles.keys() {
@@ -328,6 +427,21 @@ fn member(id: &str, pkg: &Arc<WorldPackage>, home: &Projection, links: usize) ->
         resident: Some(pkg.clone()),
         far: None,
     }
+}
+
+/// `g` with its vertices and points mapped by `frame` (a neighbour's
+/// roads in home metres; the profiles stay: lengths are kept).
+fn map_graph(g: &RoadGraph, frame: &Frame) -> RoadGraph {
+    let mut out = g.clone();
+    for v in &mut out.vertices {
+        *v = frame.apply(*v);
+    }
+    for e in &mut out.edges {
+        for p in &mut e.points {
+            *p = frame.apply(*p);
+        }
+    }
+    out
 }
 
 /// Box of `keys` (tiles of `size` m) in home metres through `frame`.
@@ -370,7 +484,7 @@ impl WorldSet {
         let Some(m) = self.members.get_mut(i) else {
             return;
         };
-        let fresh = member(&m.id, &pkg, &home, m.links);
+        let fresh = member_in(&m.id, &pkg, &home, m.links, m.frame);
         m.tile_keys.extend(fresh.tile_keys);
         m.tiles_min = [
             m.tiles_min[0].min(fresh.tiles_min[0]),
@@ -492,13 +606,36 @@ impl WorldSet {
         if links.is_empty() {
             return Err(format!("{id}: no road crosses the border to it"));
         }
-        let crossings = links
+        let crossings: Vec<[f64; 2]> = links
             .iter()
             .map(|l| joined.vertices[l.here.0 as usize])
             .collect();
-        let graph = join_graphs(a, b, &links);
+        // Two UTM zones (spec 4.7.4 S-3a): the frame with its rotation is
+        // fitted at the middle of the crossings, and the neighbour's roads
+        // join through it – the same map as its tiles, so roads and ground
+        // agree; the linked ends meet exactly (`join_graphs`).
+        let frame = match (pkg.projection(), home_proj) {
+            (Projection::Utm(x), Projection::Utm(y)) if x.zone != y.zone => {
+                let n = crossings.len() as f64;
+                let mid = crossings
+                    .iter()
+                    .fold([0.0, 0.0], |a, c| [a[0] + c[0] / n, a[1] + c[1] / n]);
+                Frame::between_zones(&pkg.projection(), &home_proj, home_proj.unproject(mid))
+            }
+            (from, to) => Frame::between_projections(&from, &to).map_err(|e| format!("{id}: {e}"))?,
+        };
+        let graph = if frame.rotation != 0.0 {
+            let mapped = map_graph(nb_graph, &frame);
+            let b = Placed {
+                graph: &mapped,
+                projection: home_proj,
+            };
+            join_graphs(a, b, &links)
+        } else {
+            join_graphs(a, b, &links)
+        };
         self.graph = Some(Arc::new(graph));
-        let mut m = member(id, &pkg, &home_proj, links.len());
+        let mut m = member_in(id, &pkg, &home_proj, links.len(), frame);
         m.crossings = crossings;
         self.members.push(m);
         self.generation += 1;
@@ -873,12 +1010,98 @@ mod tests {
         let err = set.add_neighbour("test/east", local_east).unwrap_err();
         assert!(err.contains("different projections"), "{err}");
         assert_eq!(set.len(), 1);
-        // Another zone: refused too (the frame between zones is 4.7.4's).
+        // Another zone: a frame with a rotation (spec 4.7.4 S-3a).
         let other = Projection::Utm(crate::geo::UtmFrame {
             zone: crate::geo::UtmZone::new(33, false).unwrap(),
             ..h
         });
-        assert!(Frame::between_projections(&other, &home).is_err());
+        let f = Frame::between_projections(&other, &home).unwrap();
+        assert!(f.rotation.abs() > 0.01, "{f:?}");
+    }
+
+    /// Two UTM zones (spec 4.7.4 S-3a): a made-up road crossing a zone
+    /// border, built in each zone, joins through a frame with the
+    /// convergences' rotation; the joined road is continuous within 5 cm
+    /// where it is mapped and a ride crosses without a U-turn – across the
+    /// 31N / 32N border at 6 E and the 32N / 33N border at 12 E.
+    #[test]
+    fn two_zones_join_by_a_rotated_frame_and_the_ride_crosses() {
+        use crate::geo::{UtmFrame, UtmZone};
+        for (west_zone, lon) in [(31u8, 6.0), (32, 12.0)] {
+            let wz = UtmZone::new(west_zone, false).unwrap();
+            let ez = UtmZone::new(west_zone + 1, false).unwrap();
+            let home = Projection::Utm(UtmFrame::around_in(wz, 47.5, lon));
+            let east = Projection::Utm(UtmFrame::around_in(ez, 47.5, lon));
+            let (west_pkg, east_pkg) = west_east_in(home, east);
+            let mut set = WorldSet::new("test/west", west_pkg);
+            assert_eq!(set.add_neighbour("test/east", east_pkg.clone()), Ok(1));
+            let f = set.members()[1].frame;
+            // 2 x 2.21 degrees at 47.5 N, the east zone's grid turned
+            // against the west zone's.
+            let deg = f.rotation.to_degrees();
+            assert!((deg.abs() - 4.42).abs() < 0.05, "{deg}");
+            // Every point of the east package lands within 5 cm of where
+            // its latitude / longitude is in home metres.
+            let g = set.graph().unwrap().clone();
+            assert_eq!(g.vertices.len(), 4 + 2, "the border vertex is shared");
+            for v in &east_pkg.graph.as_ref().unwrap().vertices {
+                let (lat, lon) = east.unproject(*v);
+                let exact = home.project(lat, lon);
+                let q = f.apply(*v);
+                let err = (q[0] - exact[0]).hypot(q[1] - exact[1]);
+                assert!(err < 0.05, "{err} m at {v:?}");
+                let back = f.invert(q);
+                assert!((back[0] - v[0]).abs() < 1e-6 && (back[1] - v[1]).abs() < 1e-6);
+            }
+            // The joined road is continuous at the border (the linked ends
+            // meet exactly) and ridden across without a U-turn.
+            for e in &g.edges {
+                assert_eq!(e.points[0], g.vertices[e.from.0 as usize]);
+                assert_eq!(*e.points.last().unwrap(), g.vertices[e.to.0 as usize]);
+            }
+            let net = Arc::new(RoadNetwork::new(g));
+            let mut p = RidePath::start(net, 0, 100.0, true, 0.0, 0);
+            p.extend(0.0, &mut |j| j.default);
+            p.extend(800.0, &mut |j| j.default);
+            p.extend(1500.0, &mut |j| j.default);
+            let (at, reason) = p.turnaround_ahead(0.0).unwrap();
+            assert_eq!(reason, TurnReason::Boundary);
+            assert!(at > 2500.0, "turns at the east end, not the border: {at}");
+            // The tiles of the east zone map with the same frame.
+            assert!(set.members()[1].tile_bounds().1[0] > 1000.0);
+        }
+    }
+
+    /// How far the frame between two zones drifts from the exact
+    /// projection along the border (spec 4.7.4 S-3a: the numbers in the
+    /// spec): fitted at 47.5 N, 6 E.
+    #[test]
+    fn the_frame_between_zones_drifts_slowly_along_the_border() {
+        use crate::geo::{UtmFrame, UtmZone};
+        let a = Projection::Utm(UtmFrame::around_in(UtmZone::new(32, false).unwrap(), 47.5, 6.0));
+        let b = Projection::Utm(UtmFrame::around_in(UtmZone::new(31, false).unwrap(), 47.5, 6.0));
+        let f = Frame::between_zones(&a, &b, (47.5, 6.0));
+        let err_at = |north_m: f64, east_m: f64| {
+            let lat = 47.5 + north_m / 111_200.0;
+            let lon = 6.0 + east_m / (111_200.0 * 47.5f64.to_radians().cos());
+            let p = a.project(lat, lon);
+            let exact = b.project(lat, lon);
+            let q = f.apply(p);
+            (q[0] - exact[0]).hypot(q[1] - exact[1])
+        };
+        assert!(err_at(0.0, 0.0) < 1e-6);
+        // Within the 2 km band at the crossing: millimetres to centimetres.
+        assert!(err_at(0.0, 2000.0) < 0.05, "{}", err_at(0.0, 2000.0));
+        assert!(err_at(1000.0, 0.0) < 0.05, "{}", err_at(1000.0, 0.0));
+        // Along the border it grows with the square of the distance.
+        let (e8, e16) = (err_at(8000.0, 0.0), err_at(16_000.0, 0.0));
+        eprintln!("frame drift along the border: 8 km {e8:.3} m, 16 km {e16:.3} m, 2 km east {:.4} m", err_at(0.0, 2000.0));
+        assert!(e8 < 0.6 && e16 < 2.4 && e16 > 2.5 * e8, "{e8} {e16}");
+        // The inverse frame maps back.
+        let inv = f.inverse();
+        let p = [1234.5, -678.9];
+        let q = inv.apply(f.apply(p));
+        assert!((q[0] - p[0]).abs() < 1e-9 && (q[1] - p[1]).abs() < 1e-9);
     }
 
     #[test]

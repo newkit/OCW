@@ -843,10 +843,7 @@ mod tests {
             vec![
                 SourcePackage {
                     pkg: pkg.clone(),
-                    frame: ocw_world::world_set::Frame {
-                        scale_x: 1.0,
-                        offset: [100.0, -50.0],
-                    },
+                    frame: ocw_world::world_set::Frame::shift([100.0, -50.0]),
                 },
                 // The same package again (overlapping neighbours): once.
                 SourcePackage {
@@ -864,10 +861,7 @@ mod tests {
         assert_eq!(ls[2].kind, LabelKind::Peak);
         assert_eq!(ls[3].text(), ")( Dora Pass 1800 m");
         assert_eq!(ls[0].population, 9_000);
-        let f = ocw_world::world_set::Frame {
-            scale_x: 1.0,
-            offset: [100.0, -50.0],
-        };
+        let f = ocw_world::world_set::Frame::shift([100.0, -50.0]);
         assert_eq!(ls[1].pos, f.apply([10.0, 20.0]));
         // Packages without the section: no labels.
         let none = MapSource::new(
