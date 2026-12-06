@@ -567,3 +567,6 @@ fn damaged_or_foreign_files_are_refused() {
     j.clear();
     assert!(GridIndex::parse("{").is_err());
 }
+
+// Spec 4.7.4 S-3c: the signed root and block manifests.
+mod root_manifests;

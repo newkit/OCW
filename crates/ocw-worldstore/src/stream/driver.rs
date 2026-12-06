@@ -192,6 +192,9 @@ pub struct StreamShared {
     /// Bytes the pinned (downloaded) regions hold, beside the cache's
     /// limit ([`Storage`]).
     pub pinned_bytes: u64,
+    /// A grid world: the version, root and blocks the ride pinned (spec
+    /// 4.7.4 S-3c), set with the base.
+    pub grid: Option<crate::stream::grid::GridWorldId>,
 }
 
 /// A user-signed package waiting for the user (spec §4.7 *User keys*).
@@ -672,12 +675,12 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
 
     /// The indices of the tile chunks on the device (cache or pinned).
     pub fn cached_tiles(&self) -> std::collections::BTreeSet<usize> {
-        let (Some((m, _, file, _)), Some(cache)) = (&self.manifest, &self.cache) else {
+        let (Some((_, _, file, _)), Some(cache)) = (&self.manifest, &self.cache) else {
             return Default::default();
         };
         super::plan::tile_chunks(file)
             .into_values()
-            .filter(|&i| cache.contains(&m.id, m.version, &file.chunks[i]))
+            .filter(|&i| cache.contains(&file.chunks[i]))
             .collect()
     }
 
@@ -695,11 +698,7 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
             let mut out = Vec::new();
             while out.len() < PREFETCH_BATCH && !s.prefetch.is_empty() {
                 let i = s.prefetch.remove(0);
-                if file
-                    .chunks
-                    .get(i)
-                    .is_some_and(|c| !cache.contains(&m.id, m.version, c))
-                {
+                if file.chunks.get(i).is_some_and(|c| !cache.contains(c)) {
                     out.push(i);
                 }
             }
@@ -750,7 +749,7 @@ impl<F: RangeFetch, S: ChunkStore> StreamDriver<F, S> {
             let mut got = Vec::new();
             for &(key, i) in &batch {
                 let hit = match &self.cache {
-                    Some(c) => c.get(&m.id, m.version, &file.chunks[i]).await,
+                    Some(c) => c.get(&file.chunks[i]).await,
                     None => None,
                 };
                 got.push((

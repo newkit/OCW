@@ -743,6 +743,26 @@ enum Cmd {
         #[arg(long)]
         measure: bool,
     },
+    /// The signed root and block manifests of a version (spec 4.7.4 S-3c):
+    /// reads `grid.json` and / or `lod.json` in DIR, writes one block
+    /// manifest per 64 x 64 km square (`manifests/<sha256>.json`: the
+    /// square's graph blocks, tiles and L1 / L2 tiles with their SHA-256)
+    /// and `root.json` listing them, signed by --key (unsigned without:
+    /// loads only with the unsigned switch). `--latest` points the grid's
+    /// `latest` beside DIR at it (DIR's name is the version).
+    GridRoot {
+        /// The version's folder (with `grid.json` and / or `lod.json`).
+        dir: PathBuf,
+        /// Signing key file (from `keys new-signing`).
+        #[arg(long, value_name = "KEY")]
+        key: Option<PathBuf>,
+        /// The version (default: DIR's folder name).
+        #[arg(long)]
+        version: Option<String>,
+        /// Write `../latest` naming this version.
+        #[arg(long)]
+        latest: bool,
+    },
     /// The far view's L1 / L2 pyramid (spec 4.7.4 S-3b): L1 (4 km, 100 m
     /// grid) from the worlds' level-0 tiles, L2 (16 km, 400 m) from 16 L1
     /// tiles, and around the built area – out to --l1-km / --l2-km – from
@@ -5224,6 +5244,23 @@ fn main() {
                 threads,
             };
             if let Err(e) = lod_cmd::run(&a) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        Cmd::GridRoot {
+            dir,
+            key,
+            version,
+            latest,
+        } => {
+            let key = key.map(|k| {
+                ocw_worldstore::keys::read_signing_key(&k).unwrap_or_else(|e| {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                })
+            });
+            if let Err(e) = grid_cmd::root(&dir, key.as_ref(), version.as_deref(), latest) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }

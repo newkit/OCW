@@ -1265,6 +1265,26 @@ message WorldChange {
   bytes content_sha256 = 6;
   // Who asked for it (display name).
   string by = 7;
+  // A grid world: the version, signed root and graph blocks the session
+  // rides (spec 4.7.4 S-3c); absent for a package.
+  WorldGridId grid = 8;
+}
+
+// The grid world a session rides (spec 4.7.4 S-3c *One world version per
+// ride*): the version label, the SHA-256 of its signed root.json (empty:
+// an unsigned local build), the zone and the graph blocks with their
+// SHA-256. A client riding another version of the same world sees the
+// difference and says so.
+message WorldGridId {
+  string version = 1;
+  bytes root_sha256 = 2;
+  string zone = 3;
+  repeated GridBlockRef blocks = 4;
+}
+
+message GridBlockRef {
+  string name = 1;
+  bytes sha256 = 2;
 }
 
 // Answer to a VoiceTokenRequest (spec §7): the LiveKit server URL and an
@@ -1489,6 +1509,9 @@ message Welcome {
   // The server sends RiderUpdate.input_client_tick for this client's rider
   // (spec 6.2.1 O2): the client replays its prediction from there.
   bool input_ack = 31;
+  // A grid world: the version, signed root and graph blocks the session
+  // rides (spec 4.7.4 S-3c). Absent for a package and from older servers.
+  WorldGridId world_grid = 32;
 }
 
 enum ClockMode {

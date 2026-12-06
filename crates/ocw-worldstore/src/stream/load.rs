@@ -361,7 +361,7 @@ pub async fn load_chunks_logged<F: RangeFetch, S: ChunkStore>(
             continue;
         }
         let hit = match cache {
-            Some(cache) => cache.get(&manifest.id, manifest.version, c).await,
+            Some(cache) => cache.get(c).await,
             None => None,
         };
         match hit {
@@ -455,9 +455,7 @@ pub async fn load_chunks_logged<F: RangeFetch, S: ChunkStore>(
         progress(c.size, Source::Network);
         if let Some(cache) = cache {
             // Not cached (quota, no OPFS): the ride goes on without.
-            let _ = cache
-                .put(&manifest.id, manifest.version, c, &chunk.bytes)
-                .await;
+            let _ = cache.put(c, &chunk.bytes).await;
         }
     }
     if cache.is_some() && stored > 0 {
@@ -627,7 +625,7 @@ pub(crate) mod tests {
             "{e}"
         );
         assert!(e.to_string().contains("damaged"), "{e}");
-        assert!(ready(cache.get("test/mini", 3, c)).is_none());
+        assert!(ready(cache.get(c)).is_none());
         assert_eq!(cache.used(), 0);
         // A missing file is an HTTP error, not a panic.
         let fetch = MemoryFetch::default();

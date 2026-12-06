@@ -80,13 +80,23 @@ pub struct LoadedWorld {
     pub path: PathBuf,
     /// The manifest file, if any.
     pub manifest_path: Option<PathBuf>,
+    /// A zone of a grid version (spec 4.7.4 S-3c): the version, its root
+    /// manifest's hash and the graph blocks joined – what the game server
+    /// names in `Welcome` and the join info.
+    pub grid: Option<crate::stream::grid::GridWorldId>,
 }
 
 impl LoadedWorld {
     /// One line for logs and the console.
     pub fn describe(&self) -> String {
+        // A grid world: the version its signed root names (spec 4.7.4 S-3c).
+        let version = self
+            .grid
+            .as_ref()
+            .map(|g| format!(" version {}", g.version))
+            .unwrap_or_default();
         format!(
-            "{} [{}] from {}",
+            "{}{version} [{}] from {}",
             self.identity,
             self.trust,
             self.path.display()
@@ -304,6 +314,7 @@ fn load_path(
         trust,
         path: path.into(),
         manifest_path,
+        grid: None,
     })
 }
 

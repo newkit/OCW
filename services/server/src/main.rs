@@ -900,6 +900,9 @@ fn main() {
             ownership: start_ownership(&args, auth.as_ref()),
         },
     );
+    // A grid world: the version, root and blocks every Welcome names
+    // (spec 4.7.4 S-3c).
+    server.set_world_grid(ridden.as_ref().and_then(|r| r.change.grid.clone()));
     // Real weather (spec §14 Phase 9, S7): the server asks the providers,
     // never the clients.
     server.set_weather_fetcher(Box::new(
@@ -1392,6 +1395,8 @@ struct JoinWorld {
     version: Option<u64>,
     sha256: Option<String>,
     route: Option<String>,
+    /// A grid world's version (spec 4.7.4 S-3c).
+    grid_version: Option<String>,
 }
 
 impl JoinWorld {
@@ -1408,6 +1413,7 @@ impl JoinWorld {
                     .collect()
             }),
             route: (!change.route.is_empty()).then(|| change.route.clone()),
+            grid_version: change.grid.as_ref().map(|g| g.version.clone()),
         }
     }
 }
@@ -1552,6 +1558,7 @@ fn join_info(args: &Args, net: &NetServer, world: &JoinWorld) -> ocw_server::net
         world: world.id.clone(),
         world_version: world.version,
         world_sha256: world.sha256.clone(),
+        world_grid_version: world.grid_version.clone(),
         route: world.route.clone(),
         query: String::new(),
         join: public_join_link(

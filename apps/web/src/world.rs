@@ -176,12 +176,10 @@ impl WorldOptions {
         match self.far_view.as_deref() {
             Some("off") => None,
             Some(u) => Some(u.to_string()),
-            None => self
-                .spec
-                .split('#')
-                .next()
-                .filter(|s| s.ends_with("grid.json"))
-                .map(|_| ocw_ui::far_view::index_beside(&self.spec)),
+            // Beside a grid world: its signed root (S-3c), else the
+            // unsigned `lod.json` beside its `grid.json`.
+            None => ocw_worldstore::stream::grid::is_grid_url(&self.spec)
+                .then(|| ocw_ui::far_view::index_beside(&self.spec)),
         }
     }
 
@@ -662,12 +660,25 @@ fn on_base(stream: &mut WorldStream, base: StreamBase) -> Result<(), String> {
         base.package.head.tile_count,
         base.trust
     );
-    let ride = world_ride(
+    let mut ride = world_ride(
         base.package.base(),
         base.package.land_use(),
         &stream.options,
         &stream.session.name,
     )?;
+    // The grid world's version the ride pinned (spec 4.7.4 S-3c): compared
+    // with a shared session server's.
+    let grid = stream.shared.lock().expect("not poisoned").grid.clone();
+    if let Some(g) = &grid {
+        info!(
+            "world version {} ({})",
+            g.version,
+            g.root_sha256
+                .map_or_else(|| "unsigned".to_string(), |s| s.to_string())
+        );
+    }
+    ride.client
+        .set_world_grid(grid.as_ref().map(ocw_client::world_trust::grid_id));
     info!("world ride: {}", ride.description);
     stage(&format!("ride prepared: {}", ride.description));
     let mut resident = ResidentTiles::new(base.package, &base.file, stream.options.residency);
@@ -1010,8 +1021,22 @@ impl Plugin for WebWorldPlugin {
             let fetch: Box<dyn ocw_ui::far_view::LodFetch> = Box::new(crate::browser::FarViewFetch);
             #[cfg(not(target_arch = "wasm32"))]
             let fetch: Box<dyn ocw_ui::far_view::LodFetch> =
-                Box::new(ocw_ui::far_view::NativeFetch);
-            app.insert_resource(ocw_ui::far_view::FarViewLoader::new(index, fetch));
+                Box::new(ocw_ui::far_view::NativeFetch::default());
+            // The page's trust: a signed root checked by it; an unsigned
+            // `lod.json` or untrusted root only with the unsigned switch
+            // (spec 4.7.4 S-3c).
+            let params = ocw_worldstore::stream::grid::IndexParams {
+                trust: self.options.trust_store(),
+                now_unix_s: ocw_server::unix_now_ms() / 1000,
+                policy: if self.options.allow_unsigned {
+                    ocw_world::manifest::UnsignedPolicy::Warn
+                } else {
+                    ocw_world::manifest::UnsignedPolicy::Refuse
+                },
+            };
+            app.insert_resource(
+                ocw_ui::far_view::FarViewLoader::new(index, fetch).with_params(params),
+            );
         }
         #[cfg(not(target_arch = "wasm32"))]
         app.add_systems(PreUpdate, drive_native.before(stream_world));

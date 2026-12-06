@@ -1140,6 +1140,20 @@ impl SignedDocument {
         issued_unix_s: i64,
         now_unix_s: i64,
     ) -> Result<SigningKeyClaims, VerifyError> {
+        self.verify_signer(trust, context, issued_unix_s, now_unix_s)
+            .map(|s| s.signing_key)
+    }
+
+    /// [`Self::verify`] with who vouched for the document (the root's name
+    /// and flags beside the signing key's claims), as a manifest's check
+    /// gives it – a grid's root manifest (spec 4.7.4 S-3c).
+    pub fn verify_signer(
+        &self,
+        trust: &TrustStore,
+        context: &[u8],
+        issued_unix_s: i64,
+        now_unix_s: i64,
+    ) -> Result<Signer, VerifyError> {
         let (claims, root) = self.key.verify(trust)?;
         for id in [root.key_id, claims.key_id] {
             if trust.revoked.contains(&id) {
@@ -1167,7 +1181,13 @@ impl SignedDocument {
                 now_unix_s,
             });
         }
-        Ok(claims)
+        Ok(Signer {
+            root_name: root.name.clone(),
+            root_key_id: root.key_id,
+            root_dev_only: root.dev_only,
+            root_user: root.user,
+            signing_key: claims,
+        })
     }
 }
 

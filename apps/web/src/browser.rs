@@ -580,13 +580,25 @@ async fn drive(
         s.quota = quota;
         s.persisted = persisted;
     }
-    // A grid version (spec 4.7.4 S-3a: `?world=…/grid.json[#ZONE]`): its
-    // blocks joined into the base here, its tiles through the same driver
-    // from the tile files.
+    // A grid version (spec 4.7.4 S-3a / S-3c: `?world=…/root.json[#ZONE]`,
+    // `…/grid/latest`, or the unsigned `…/grid.json`): its signed root and
+    // block manifests checked, its blocks joined into the base here, its
+    // tiles through the same driver from the tile files. The root, the
+    // manifests and the blocks are kept in OPFS beside the tiles, so the
+    // version the last ride pinned starts offline too.
     if ocw_worldstore::stream::grid::is_grid_url(&config.world) {
-        let opened =
-            ocw_worldstore::stream::grid::open_base(&BrowserFetch, &config.world, config.policy)
-                .await;
+        let params = ocw_worldstore::stream::grid::IndexParams {
+            trust: config.trust.clone(),
+            now_unix_s: config.now_unix_s,
+            policy: config.policy,
+        };
+        let opened = ocw_worldstore::stream::grid::open_base(
+            &BrowserFetch,
+            &config.world,
+            &params,
+            store.as_ref(),
+        )
+        .await;
         let g = match opened {
             Ok(g) => g,
             Err(e) => {
@@ -619,6 +631,7 @@ async fn drive(
             let mut s = shared.lock().expect("not poisoned");
             s.progress.stage = Stage::FirstTiles;
             s.base = Some(base);
+            s.grid = Some(g.world_id());
         }
         run(d, shared).await;
         return;

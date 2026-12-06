@@ -119,15 +119,18 @@ fn files_site(args: &Args) -> Option<HttpRegionSource> {
         .map_err(|e| bevy::log::warn!("region downloads: no files site ({e})"))
         .ok()?;
     let hosts = HostList::builtin().with_extra(&args.world_extra_hosts);
-    Some(HttpRegionSource::new(
-        HttpRangeFetch::new(HttpConfig {
-            hosts,
-            ..HttpConfig::default()
-        }),
-        &packages_base(&catalogue_url()),
-        opts.trust,
-        opts.now_unix_s,
-    ))
+    Some(
+        HttpRegionSource::new(
+            HttpRangeFetch::new(HttpConfig {
+                hosts,
+                ..HttpConfig::default()
+            }),
+            &packages_base(&catalogue_url()),
+            opts.trust,
+            opts.now_unix_s,
+        )
+        .with_meta(ocw_worldstore::stream::disk::meta_dir(opts.cache.root())),
+    )
 }
 
 #[cfg(test)]

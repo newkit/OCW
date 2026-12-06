@@ -49,6 +49,10 @@ pub trait LodFetch: Send + Sync + 'static {
 
 /// The key of the index's fetch.
 const INDEX_KEY: &str = "lod.json";
+/// The key of a signed root's fetch (after a `latest`).
+const ROOT_KEY: &str = "root.json";
+/// The keys of the block manifests' fetches: `manifest:<n>`.
+const MANIFEST_KEY: &str = "manifest:";
 /// Files asked for at once.
 pub const IN_FLIGHT: usize = 12;
 
@@ -68,6 +72,23 @@ pub struct FarViewLoader {
     /// Kept files by SHA-256 (a region kept for offline rides): read
     /// before the network.
     local: Option<Local>,
+    /// How a signed root is checked (spec 4.7.4 S-3c) and whether an
+    /// unsigned `lod.json` may load (with a warning).
+    params: ocw_worldstore::stream::grid::IndexParams,
+    /// A signed root being read: it, its URL and the block manifests come
+    /// so far.
+    root: Option<RootRead>,
+    /// The root a grid's `latest` named, while it is fetched.
+    latest_root: Option<String>,
+    /// The index is signed by a trusted key (`far.status`).
+    pub signed: bool,
+}
+
+/// A root manifest whose block manifests are being fetched.
+struct RootRead {
+    url: String,
+    opened: ocw_world::grid::root::OpenedRoot,
+    got: std::collections::BTreeMap<usize, ocw_world::grid::root::BlockManifest>,
 }
 
 /// A lookup of kept files by their SHA-256 (hex).
@@ -82,9 +103,17 @@ impl FarViewLoader {
             inbox: Inbox::default(),
             asked_index: false,
             in_flight: 0,
-            status: "far view: waiting for lod.json".into(),
+            status: "far view: waiting for its index".into(),
             attributions: Vec::new(),
             local: None,
+            params: ocw_worldstore::stream::grid::IndexParams {
+                trust: Default::default(),
+                now_unix_s: 0,
+                policy: ocw_world::manifest::UnsignedPolicy::Warn,
+            },
+            root: None,
+            latest_root: None,
+            signed: false,
         }
     }
 
@@ -92,6 +121,152 @@ impl FarViewLoader {
     pub fn with_local(mut self, local: Local) -> Self {
         self.local = Some(local);
         self
+    }
+
+    /// Checks a signed root (`root.json`, a grid's `latest`) against
+    /// `params.trust` at `params.now_unix_s`; under
+    /// [`ocw_world::manifest::UnsignedPolicy::Refuse`] an unsigned
+    /// `lod.json` or an untrusted root is refused (spec 4.7.4 S-3c: never an
+    /// unsigned index from the network).
+    pub fn with_params(mut self, params: ocw_worldstore::stream::grid::IndexParams) -> Self {
+        self.params = params;
+        self
+    }
+
+    fn planned(&mut self, ix: LodIndex, base: String) {
+        self.attributions = ix.licences.iter().map(|l| l.attribution.clone()).collect();
+        info!(
+            "far view: {} tiles in {} ({}{})",
+            ix.tiles.len(),
+            self.index_url,
+            ix.source,
+            if self.signed { ", signed" } else { "" }
+        );
+        self.plan = Some(FarViewPlan::new(ix, base));
+    }
+
+    fn failed(&mut self, e: String) {
+        warn!("far view: {}: {e}", self.index_url);
+        self.status = format!("far view: no index ({e})");
+    }
+
+    /// A root manifest came (`url`): checked, its block manifests asked
+    /// for.
+    fn root_came(&mut self, url: String, bytes: &[u8]) {
+        let p = &self.params;
+        match ocw_world::grid::root::open_root(bytes, &p.trust, p.now_unix_s, p.policy) {
+            Ok(opened) => {
+                self.signed = opened.trust.is_trusted();
+                if !self.signed {
+                    warn!("far view: {url}: {}", opened.trust);
+                }
+                let base = base_of(&url);
+                for (i, m) in opened.root.manifests.iter().enumerate() {
+                    self.fetch.request(
+                        format!("{MANIFEST_KEY}{i}"),
+                        ocw_worldstore::farview::join(&base, &m.path),
+                        self.inbox.clone(),
+                    );
+                }
+                let done = opened.root.manifests.is_empty();
+                self.root = Some(RootRead {
+                    url,
+                    opened,
+                    got: Default::default(),
+                });
+                if done {
+                    self.root_done();
+                }
+            }
+            Err(e) => self.failed(e.to_string()),
+        }
+    }
+
+    /// Every block manifest came: the pyramid's index from them.
+    fn root_done(&mut self) {
+        let Some(r) = self.root.take() else {
+            return;
+        };
+        let ms: Vec<_> = r.got.into_values().collect();
+        match r.opened.index(&ms) {
+            Ok(ix) => match ix.lod {
+                Some(lod) => self.planned(lod, base_of(&r.url)),
+                None => self.failed("the root lists no far view".into()),
+            },
+            Err(e) => self.failed(e),
+        }
+    }
+
+    /// An index answer (`key` one of the index keys).
+    fn index_came(&mut self, key: &str, r: Result<Vec<u8>, String>) {
+        let bytes = match r {
+            Ok(b) => b,
+            Err(e) => {
+                self.root = None;
+                return self.failed(e);
+            }
+        };
+        if let Some(i) = key.strip_prefix(MANIFEST_KEY) {
+            let Some(root) = self.root.as_mut() else {
+                return;
+            };
+            let Some((i, m)) = i
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| Some((i, root.opened.root.manifests.get(i)?.clone())))
+            else {
+                return;
+            };
+            match root.opened.manifest(&m, &bytes) {
+                Ok(bm) => {
+                    root.got.insert(i, bm);
+                    if root.got.len() == root.opened.root.manifests.len() {
+                        self.root_done();
+                    }
+                }
+                Err(e) => {
+                    self.root = None;
+                    self.failed(e);
+                }
+            }
+            return;
+        }
+        if key == ROOT_KEY {
+            let url = self.latest_root.take().unwrap_or_default();
+            return self.root_came(url, &bytes);
+        }
+        // The first answer: what the index URL names.
+        let url = self.index_url.clone();
+        let name = url.rsplit(['/', '\\']).next().unwrap_or_default();
+        if name == ocw_world::grid::root::LATEST_FILE {
+            match ocw_world::grid::root::read_latest(&String::from_utf8_lossy(&bytes)) {
+                Ok(v) => {
+                    let root_url = ocw_worldstore::farview::join(
+                        &ocw_worldstore::farview::join(&base_of(&url), &v),
+                        ocw_world::grid::root::ROOT_FILE,
+                    );
+                    self.status = format!("far view: reading {root_url}");
+                    self.latest_root = Some(root_url.clone());
+                    self.fetch
+                        .request(ROOT_KEY.into(), root_url, self.inbox.clone());
+                }
+                Err(e) => self.failed(e),
+            }
+        } else if name == ocw_world::grid::root::ROOT_FILE {
+            self.root_came(url, &bytes);
+        } else {
+            // An unsigned `lod.json` (local builds): only with the switch.
+            if let Err(e) = ocw_world::manifest::apply_policy(
+                Err(ocw_world::manifest::VerifyError::Unsigned),
+                self.params.policy,
+            ) {
+                return self.failed(format!("{e} (an unsigned lod.json)"));
+            }
+            match LodIndex::from_json(&String::from_utf8_lossy(&bytes)) {
+                Ok(ix) => self.planned(ix, base_of(&url)),
+                Err(e) => self.failed(e),
+            }
+        }
     }
 
     /// The plan (tests, status).
@@ -118,26 +293,8 @@ impl FarViewLoader {
                 .request(INDEX_KEY.into(), self.index_url.clone(), self.inbox.clone());
         }
         for (key, r) in self.inbox.take() {
-            if key == INDEX_KEY {
-                match r.and_then(|b| {
-                    LodIndex::from_json(&String::from_utf8_lossy(&b)).map_err(|e| e.to_string())
-                }) {
-                    Ok(ix) => {
-                        self.attributions =
-                            ix.licences.iter().map(|l| l.attribution.clone()).collect();
-                        info!(
-                            "far view: {} tiles in {} ({})",
-                            ix.tiles.len(),
-                            self.index_url,
-                            ix.source
-                        );
-                        self.plan = Some(FarViewPlan::new(ix, base_of(&self.index_url)));
-                    }
-                    Err(e) => {
-                        warn!("far view: {}: {e}", self.index_url);
-                        self.status = format!("far view: no index ({e})");
-                    }
-                }
+            if key == INDEX_KEY || key == ROOT_KEY || key.starts_with(MANIFEST_KEY) {
+                self.index_came(&key, r);
                 continue;
             }
             self.in_flight = self.in_flight.saturating_sub(1);
@@ -211,15 +368,25 @@ pub fn drive_far_view(
 }
 
 /// Files and HTTP(S) on a thread per request (the desktop, the tools).
+/// With `keep` (the stream's `meta` folder, spec 4.7.4 S-3c) the small
+/// files of a site – a root, its block manifests, `latest` – are kept when
+/// they come and read from there when the site does not answer, so a world
+/// kept for offline rides has its far view's index at hand; their checks
+/// run on every use.
 #[cfg(not(target_arch = "wasm32"))]
-pub struct NativeFetch;
+#[derive(Default)]
+pub struct NativeFetch {
+    pub keep: Option<std::path::PathBuf>,
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LodFetch for NativeFetch {
     fn request(&self, key: String, url: String, inbox: Inbox) {
+        let keep = self.keep.clone();
         std::thread::spawn(move || {
             let r = if url.starts_with("http://") || url.starts_with("https://") {
-                ocw_worldstore::fetch::transport_for(&url)
+                let small = url.ends_with(".json") || url.ends_with("/latest");
+                let got = ocw_worldstore::fetch::transport_for(&url)
                     .get(&url, 0)
                     .and_then(|mut resp| {
                         if resp.status != 200 {
@@ -229,7 +396,17 @@ impl LodFetch for NativeFetch {
                         std::io::Read::read_to_end(&mut resp.body, &mut b)
                             .map_err(|e| format!("{url}: {e}"))?;
                         Ok(b)
-                    })
+                    });
+                match (got, keep.filter(|_| small)) {
+                    (Ok(b), Some(dir)) => {
+                        let _ = ocw_worldstore::stream::file::keep_meta(&dir, &url, &b);
+                        Ok(b)
+                    }
+                    (Err(e), Some(dir)) => {
+                        ocw_worldstore::stream::file::kept_meta(&dir, &url).ok_or(e)
+                    }
+                    (r, _) => r,
+                }
             } else {
                 std::fs::read(&url).map_err(|e| format!("{url}: {e}"))
             };
@@ -310,18 +487,34 @@ fn plugin(app: &mut App) {
     ));
 }
 
-/// Where a world's `lod.json` is looked for: beside a grid's `grid.json`
-/// (a `grid.json#ZONE` URL or path, or a grid folder) or beside a package
-/// file.
+/// Where a world's far view index is looked for (spec 4.7.4 S-3b, S-3c):
+/// a signed grid's own `root.json` or `grid/latest`; beside an unsigned
+/// grid's `grid.json` (a `grid.json#ZONE` URL or path, or a grid folder) or
+/// a local package file its `lod.json`; beside a package on a files site
+/// (`https://…/manifest.json`) its signed `root.json` (never an unsigned
+/// index from the network).
 pub fn index_beside(world: &str) -> String {
     let w = world.split('#').next().unwrap_or(world);
     let w = w.trim_end_matches(['/', '\\']);
+    let name = w.rsplit(['/', '\\']).next().unwrap_or_default();
+    if name == ocw_world::grid::root::ROOT_FILE
+        || (name == ocw_world::grid::root::LATEST_FILE
+            && ocw_worldstore::stream::grid::source_of(w).is_some())
+    {
+        return w.to_string();
+    }
     let dir = if w.ends_with(".json") || w.ends_with(".ocwpkg") || w.ends_with(".ocwtile") {
         base_of(w)
     } else {
         w.to_string()
     };
-    ocw_worldstore::farview::join(&dir, ocw_world::lod::index::LOD_INDEX_FILE)
+    let remote = w.starts_with("http://") || w.starts_with("https://");
+    let file = if remote && name != ocw_world::grid::files::INDEX_FILE {
+        ocw_world::grid::root::ROOT_FILE
+    } else {
+        ocw_world::lod::index::LOD_INDEX_FILE
+    };
+    ocw_worldstore::farview::join(&dir, file)
 }
 
 #[cfg(test)]
@@ -382,9 +575,133 @@ mod tests {
         assert!(view.names().any(|n| n.level == Level::L2));
         assert!(loader.status.contains("tiles here"));
         assert_eq!(index_beside("w/blackforest.ocwpkg"), "w/lod.json");
+        // Over the network only a signed root (spec 4.7.4 S-3c).
         assert_eq!(
             index_beside("https://h.invalid/grid/1/"),
-            "https://h.invalid/grid/1/lod.json"
+            "https://h.invalid/grid/1/root.json"
         );
+        assert_eq!(
+            index_beside("https://h.invalid/w/li/21/manifest.json"),
+            "https://h.invalid/w/li/21/root.json"
+        );
+        assert_eq!(
+            index_beside("https://h.invalid/grid/1/root.json#32N"),
+            "https://h.invalid/grid/1/root.json"
+        );
+        assert_eq!(
+            index_beside("https://h.invalid/worlds/grid/latest"),
+            "https://h.invalid/worlds/grid/latest"
+        );
+    }
+
+    /// Spec 4.7.4 S-3c: the far view's index from a signed root (directly
+    /// or through a grid's `latest`): the root's signature, then each block
+    /// manifest's hash, then the tiles'; a tampered manifest, an untrusted
+    /// root or – without the switch – an unsigned `lod.json` give no far
+    /// view.
+    #[test]
+    fn the_loader_reads_a_signed_root_and_refuses_what_is_not() {
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair, TrustStore, UnsignedPolicy};
+        const NOW: i64 = 1_800_000_000;
+        let zone = UtmZone::new(32, false).unwrap();
+        let (e, n) = zone.forward(47.1, 9.5);
+        let mut files = HashMap::new();
+        let mut tiles = Vec::new();
+        for (level, r) in [(Level::L1, 9_000.0), (Level::L2, 40_000.0)] {
+            for name in ocw_world::lod::tiles_within(level, zone, e, n, r) {
+                let bytes = LodTile::empty(name).encode();
+                tiles.push(LodEntry {
+                    name: name.name(),
+                    path: name.path(),
+                    size: bytes.len() as u64,
+                    sha256: ocw_world::manifest::sha256(&bytes),
+                    from: "dem".into(),
+                    sea: false,
+                });
+                files.insert(format!("site/grid/v2/{}", name.path()), bytes);
+            }
+        }
+        let ix = LodIndex {
+            tiles,
+            ..LodIndex::default()
+        };
+        let root_key = RootKeyPair::from_seed("Fictional root", [21; 32]);
+        let cert = root_key.certify(
+            "fictional signing",
+            SigningKeyPair::public_key_of([22; 32]),
+            NOW - 10,
+            NOW + 100,
+        );
+        let key = SigningKeyPair::new([22; 32], cert).unwrap();
+        let built = ocw_world::grid::root::build(None, Some(&ix), "v2", NOW).unwrap();
+        for (p, b) in &built.files {
+            files.insert(format!("site/grid/v2/{p}"), b.clone());
+        }
+        files.insert(
+            "site/grid/v2/root.json".into(),
+            ocw_world::grid::root::to_signed_json(&built.root, &key).into_bytes(),
+        );
+        files.insert("site/grid/latest".into(), b"v2\n".to_vec());
+        files.insert("site/grid/v2/lod.json".into(), ix.to_json().into_bytes());
+        let params = |trust: TrustStore, policy| ocw_worldstore::stream::grid::IndexParams {
+            trust,
+            now_unix_s: NOW,
+            policy,
+        };
+        let trusted = TrustStore::new([root_key.public()]);
+        let run = |index: &str, files: &HashMap<String, Vec<u8>>, p| {
+            let mut loader = FarViewLoader::new(index, Box::new(Mem(files.clone()))).with_params(p);
+            let mut view = FarView::default();
+            for _ in 0..100 {
+                loader.step(Some((47.1, 9.5)), &mut view);
+            }
+            (loader, view)
+        };
+        for index in ["site/grid/v2/root.json", "site/grid/latest"] {
+            let (loader, view) = run(
+                index,
+                &files,
+                params(trusted.clone(), UnsignedPolicy::Refuse),
+            );
+            let (w, h, _, f) = loader.plan().expect(index).counts();
+            assert!(w > 0 && h == w && f == 0, "{index}: {w} {h} {f}");
+            assert_eq!(view.len(), w);
+            assert!(loader.signed);
+        }
+        // An untrusted root: refused (no far view).
+        let (loader, view) = run(
+            "site/grid/v2/root.json",
+            &files,
+            params(TrustStore::default(), UnsignedPolicy::Refuse),
+        );
+        assert!(
+            loader.plan().is_none() && view.is_empty(),
+            "{}",
+            loader.status
+        );
+        // A block manifest changed on the site: refused.
+        let mut bad = files.clone();
+        let m = format!("site/grid/v2/{}", built.root.manifests[0].path);
+        bad.get_mut(&m).unwrap().push(b' ');
+        let (loader, _) = run(
+            "site/grid/v2/root.json",
+            &bad,
+            params(trusted.clone(), UnsignedPolicy::Refuse),
+        );
+        assert!(loader.plan().is_none());
+        assert!(loader.status.contains("SHA-256"), "{}", loader.status);
+        // An unsigned lod.json: only with the switch.
+        let (loader, _) = run(
+            "site/grid/v2/lod.json",
+            &files,
+            params(trusted.clone(), UnsignedPolicy::Refuse),
+        );
+        assert!(loader.plan().is_none(), "{}", loader.status);
+        let (loader, _) = run(
+            "site/grid/v2/lod.json",
+            &files,
+            params(trusted, UnsignedPolicy::Warn),
+        );
+        assert!(loader.plan().is_some());
     }
 }

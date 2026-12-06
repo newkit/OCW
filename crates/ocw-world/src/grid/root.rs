@@ -1,0 +1,683 @@
+//! The signed manifests of a world version (spec 4.7.4 S-3c, *Signatures
+//! per tile and versions*): one **root manifest** per version
+//! (`root.json`, signed under [`ROOT_CONTEXT`] like a package's manifest:
+//! the signing key's certificate, the signed JSON as raw bytes and the
+//! signature) that lists the **block manifests** by SHA-256 – one per
+//! 64 × 64 km square of a zone – and each block manifest lists the files of
+//! its square with their size and SHA-256: the graph blocks (`.ocwblock`),
+//! the level-0 tiles (`.ocwtile`, with their parts) and the far view's
+//! L1 / L2 tiles (`.ocwlod`). A Merkle tree of two levels: one signature
+//! covers a version of the whole world, the checks are per file, and
+//! nothing is used before its check.
+//!
+//! - A block manifest holds no version: an unchanged square has the same
+//!   bytes and hash in the next version, so it is stored and fetched once
+//!   (content-addressed: `manifests/<sha256>.json`).
+//! - Which files list which content is the block manifest's business
+//!   alone: a tile entry lists the tile file's parts (`record`, `sections`,
+//!   `ortho`) and a block entry the block file; where a tile's own details
+//!   live (Q11 – the tile file only, or the graph block too) changes the
+//!   files and their parts, not this format.
+//! - The root replaces S-3a's `grid.json` and S-3b's `lod.json` for a
+//!   signed version: [`OpenedRoot::index`] gives both back from the checked
+//!   manifests, so everything that reads a grid or a pyramid reads a
+//!   signed version the same way. The unsigned indexes stay for local test
+//!   builds (with the unsigned switch).
+//!
+//! Pure and wasm-safe: the files come from the caller.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use super::files::{BlockEntry, GridIndex, INDEX_FORMAT, TileEntry, ZoneEntry};
+use super::{GridBlock, GridTile};
+use crate::geo::UtmZone;
+use crate::lod::LodName;
+use crate::lod::index::{LOD_INDEX_FORMAT, LodEntry, LodIndex, LodLicence};
+use crate::manifest::{
+    Sha256Hash, SignedDocument, SigningKeyPair, TrustStatus, TrustStore, UnsignedPolicy,
+    VerifyError, apply_policy, sha256,
+};
+
+/// The context string of the root manifest's signature.
+pub const ROOT_CONTEXT: &[u8] = b"OCW world root v1\0";
+/// The root manifest's file name in a version's folder.
+pub const ROOT_FILE: &str = "root.json";
+/// The pointer to the newest version beside the versions' folders (its
+/// text: the version's folder name).
+pub const LATEST_FILE: &str = "latest";
+/// The folder of the block manifests in a version's folder.
+pub const MANIFESTS_DIR: &str = "manifests";
+/// The format this reader writes and reads.
+pub const ROOT_FORMAT: u32 = 1;
+/// A block manifest's square (km).
+pub const SQUARE_KM: i32 = 64;
+/// Largest root manifest accepted (Europe's land: about 2,500 squares).
+pub const MAX_ROOT_BYTES: usize = 16 << 20;
+/// Largest block manifest accepted (4,096 tiles of about 300 bytes each).
+pub const MAX_MANIFEST_BYTES: usize = 8 << 20;
+
+/// A block manifest's 64 × 64 km square of a zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Square {
+    pub zone: UtmZone,
+    /// South-west corner (km, multiples of [`SQUARE_KM`]).
+    pub e_km: i32,
+    pub n_km: i32,
+}
+
+impl Square {
+    /// The square holding the kilometre `(e_km, n_km)` of `zone`.
+    pub fn containing(zone: UtmZone, e_km: i32, n_km: i32) -> Self {
+        Self {
+            zone,
+            e_km: e_km.div_euclid(SQUARE_KM) * SQUARE_KM,
+            n_km: n_km.div_euclid(SQUARE_KM) * SQUARE_KM,
+        }
+    }
+
+    pub fn of_tile(t: &GridTile) -> Self {
+        Self::containing(t.zone, t.e_km, t.n_km)
+    }
+
+    pub fn of_block(b: &GridBlock) -> Self {
+        Self::containing(b.zone, b.e_km, b.n_km)
+    }
+
+    pub fn of_lod(l: &LodName) -> Self {
+        Self::containing(l.zone, l.e_km, l.n_km)
+    }
+
+    /// "32N/448/5376/64".
+    pub fn name(&self) -> String {
+        format!(
+            "{}/{}/{}/{SQUARE_KM}",
+            self.zone.label(),
+            self.e_km,
+            self.n_km
+        )
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut it = s.split('/');
+        let zone = UtmZone::parse(it.next()?)?;
+        let e_km: i32 = it.next()?.parse().ok()?;
+        let n_km: i32 = it.next()?.parse().ok()?;
+        let size: i32 = it.next()?.parse().ok()?;
+        let sq = Self::containing(zone, e_km, n_km);
+        (it.next().is_none() && size == SQUARE_KM && sq.e_km == e_km && sq.n_km == n_km)
+            .then_some(sq)
+    }
+}
+
+/// A zone of the version: what its tiles' package header holds and its
+/// graph blocks in the order they join.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootZone {
+    /// "32N".
+    pub zone: String,
+    pub easting0: f64,
+    pub northing0: f64,
+    pub name: String,
+    pub origin: (f64, f64),
+    pub tile_size_m: f32,
+    pub samples: u32,
+    /// The zone's graph blocks by name, in the order the index had them
+    /// (they are joined in this order).
+    pub blocks: Vec<String>,
+}
+
+/// A block manifest in the root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestRef {
+    /// "32N/448/5376/64".
+    pub square: String,
+    /// Relative to the root's folder (`manifests/<sha256>.json`).
+    pub path: String,
+    pub size: u64,
+    pub sha256: Sha256Hash,
+    /// What it lists (for logs and download sizes before fetching it).
+    #[serde(default)]
+    pub tiles: u32,
+    #[serde(default)]
+    pub blocks: u32,
+    #[serde(default)]
+    pub lod: u32,
+    /// Bytes of the files it lists.
+    #[serde(default)]
+    pub bytes: u64,
+}
+
+/// The far view's pyramid of the version: where it came from and the
+/// licences of its sources (the tiles are in the block manifests).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootLod {
+    pub source: String,
+    pub licences: Vec<LodLicence>,
+}
+
+/// The root manifest (the signed JSON of `root.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootManifest {
+    pub format: u32,
+    /// The world version ("2026.12.06", plus a build number when rebuilt
+    /// the same day; a test build's label).
+    pub version: String,
+    /// When it was signed (the signing key's validity is checked at it).
+    pub created_unix_s: i64,
+    /// What it was built from (for logs).
+    pub source: String,
+    pub zones: Vec<RootZone>,
+    pub manifests: Vec<ManifestRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lod: Option<RootLod>,
+}
+
+/// A block manifest: the files of one square (no version: see the module
+/// docs).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockManifest {
+    pub format: u32,
+    pub square: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<BlockEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiles: Vec<TileEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lod: Vec<LodEntry>,
+}
+
+impl BlockManifest {
+    /// Its bytes as stored (compact JSON: the same content gives the same
+    /// bytes and hash in every version).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("serialisable")
+    }
+
+    fn bytes_listed(&self) -> u64 {
+        self.blocks.iter().map(|b| b.size).sum::<u64>()
+            + self.tiles.iter().map(|t| t.size).sum::<u64>()
+            + self.lod.iter().map(|l| l.size).sum::<u64>()
+    }
+}
+
+/// What [`build`] makes: the root (to be signed) and the block manifests'
+/// files (path, bytes).
+#[derive(Debug, Clone)]
+pub struct BuiltRoot {
+    pub root: RootManifest,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// The root and block manifests of a version from its grid index and / or
+/// its pyramid's index (both in the root's folder, their paths relative to
+/// it): every file they list goes into the block manifest of its square.
+pub fn build(
+    grid: Option<&GridIndex>,
+    lod: Option<&LodIndex>,
+    version: &str,
+    created_unix_s: i64,
+) -> Result<BuiltRoot, String> {
+    check_version(version)?;
+    let mut squares: BTreeMap<Square, BlockManifest> = BTreeMap::new();
+    fn of(squares: &mut BTreeMap<Square, BlockManifest>, sq: Square) -> &mut BlockManifest {
+        squares.entry(sq).or_insert_with(|| BlockManifest {
+            format: ROOT_FORMAT,
+            square: sq.name(),
+            blocks: Vec::new(),
+            tiles: Vec::new(),
+            lod: Vec::new(),
+        })
+    }
+    let mut zones = Vec::new();
+    let mut sources = Vec::new();
+    if let Some(g) = grid {
+        sources.push(g.source.clone());
+        for z in &g.zones {
+            let zone = z.frame()?.zone;
+            for b in &z.blocks {
+                let name = GridBlock::parse(&b.name)
+                    .ok_or_else(|| format!("{}: not a graph block", b.name))?;
+                if name.zone != zone {
+                    return Err(format!("{}: not of zone {}", b.name, z.zone));
+                }
+                of(&mut squares, Square::of_block(&name))
+                    .blocks
+                    .push(b.clone());
+            }
+            for t in &z.tiles {
+                let name =
+                    GridTile::parse(&t.name).ok_or_else(|| format!("{}: not a tile", t.name))?;
+                if name.zone != zone {
+                    return Err(format!("{}: not of zone {}", t.name, z.zone));
+                }
+                of(&mut squares, Square::of_tile(&name))
+                    .tiles
+                    .push(t.clone());
+            }
+            zones.push(RootZone {
+                zone: z.zone.clone(),
+                easting0: z.easting0,
+                northing0: z.northing0,
+                name: z.name.clone(),
+                origin: z.origin,
+                tile_size_m: z.tile_size_m,
+                samples: z.samples,
+                blocks: z.blocks.iter().map(|b| b.name.clone()).collect(),
+            });
+        }
+    }
+    let root_lod = match lod {
+        Some(ix) => {
+            sources.push(ix.source.clone());
+            for t in &ix.tiles {
+                let n = LodName::parse(&t.name)
+                    .ok_or_else(|| format!("{}: not a pyramid tile", t.name))?;
+                of(&mut squares, Square::of_lod(&n)).lod.push(t.clone());
+            }
+            Some(RootLod {
+                source: ix.source.clone(),
+                licences: ix.licences.clone(),
+            })
+        }
+        None => None,
+    };
+    let mut files = Vec::new();
+    let mut manifests = Vec::new();
+    for (sq, mut m) in squares {
+        m.lod.sort_by(|a, b| a.name.cmp(&b.name));
+        let bytes = m.to_bytes();
+        let sha = sha256(&bytes);
+        let path = format!("{MANIFESTS_DIR}/{sha}.json");
+        manifests.push(ManifestRef {
+            square: sq.name(),
+            path: path.clone(),
+            size: bytes.len() as u64,
+            sha256: sha,
+            tiles: m.tiles.len() as u32,
+            blocks: m.blocks.len() as u32,
+            lod: m.lod.len() as u32,
+            bytes: m.bytes_listed(),
+        });
+        files.push((path, bytes));
+    }
+    sources.dedup();
+    Ok(BuiltRoot {
+        root: RootManifest {
+            format: ROOT_FORMAT,
+            version: version.into(),
+            created_unix_s,
+            source: sources.join(" + "),
+            zones,
+            manifests,
+            lod: root_lod,
+        },
+        files,
+    })
+}
+
+/// A version's name is a folder name: letters, digits, `.`, `-`, `_`.
+pub fn check_version(v: &str) -> Result<(), String> {
+    let ok = !v.is_empty()
+        && v.len() <= 64
+        && v != "."
+        && v != ".."
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{v:?}: not a world version (letters, digits, . - _)"
+        ))
+    }
+}
+
+/// The version a `latest` file names.
+pub fn read_latest(text: &str) -> Result<String, String> {
+    let v = text.trim();
+    check_version(v).map_err(|e| format!("latest: {e}"))?;
+    Ok(v.to_string())
+}
+
+/// `root.json` signed by `key`.
+pub fn to_signed_json(root: &RootManifest, key: &SigningKeyPair) -> String {
+    let doc = key.sign_document(ROOT_CONTEXT, root);
+    serde_json::to_string_pretty(&doc).expect("serialisable") + "\n"
+}
+
+/// `root.json` without a signature (local test builds: loads only with the
+/// unsigned switch).
+pub fn to_unsigned_json(root: &RootManifest) -> String {
+    let raw = serde_json::to_string_pretty(root).expect("serialisable");
+    format!("{{\"signed\":{raw}}}\n")
+}
+
+#[derive(Deserialize)]
+struct Probe<'a> {
+    #[serde(borrow)]
+    signed: &'a RawValue,
+    #[serde(default)]
+    signature: Option<serde_json::Value>,
+}
+
+/// A root manifest read and checked: its content, its SHA-256 (the
+/// version's identity – a ride and its server name it) and who vouched for
+/// it.
+#[derive(Debug, Clone)]
+pub struct OpenedRoot {
+    pub root: RootManifest,
+    pub sha256: Sha256Hash,
+    pub trust: TrustStatus,
+}
+
+/// Why a root was not opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RootError {
+    /// Not a root manifest, or one this app cannot read.
+    Malformed(String),
+    /// The signature check (or the policy) refused it.
+    Verify(VerifyError),
+}
+
+impl std::fmt::Display for RootError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Malformed(e) => write!(f, "root manifest: {e}"),
+            Self::Verify(e) => write!(f, "root manifest: {e}"),
+        }
+    }
+}
+
+impl From<RootError> for String {
+    fn from(e: RootError) -> String {
+        e.to_string()
+    }
+}
+
+/// Reads `root.json` and checks its signature against `trust` at
+/// `now_unix_s` (a root by an unknown or revoked key, a changed byte, an
+/// unsigned root: refused, or – trust failures only – let through with a
+/// warning under [`UnsignedPolicy::Warn`], the local builds' switch).
+pub fn open_root(
+    bytes: &[u8],
+    trust: &TrustStore,
+    now_unix_s: i64,
+    policy: UnsignedPolicy,
+) -> Result<OpenedRoot, RootError> {
+    let bad = |e: String| RootError::Malformed(e);
+    if bytes.len() > MAX_ROOT_BYTES {
+        return Err(bad(format!("larger than {} MB", MAX_ROOT_BYTES >> 20)));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| bad("not UTF-8".into()))?;
+    let probe: Probe = serde_json::from_str(text).map_err(|e| bad(e.to_string()))?;
+    let root: RootManifest = serde_json::from_str(probe.signed.get())
+        .map_err(|e| {
+            // A newer format is "please update", not "damaged".
+            let fmt = serde_json::from_str::<serde_json::Value>(probe.signed.get())
+                .ok()
+                .and_then(|v| v.get("format")?.as_u64());
+            match fmt {
+                Some(f) if f != u64::from(ROOT_FORMAT) => {
+                    format!("format {f} is not supported; please update the app")
+                }
+                _ => e.to_string(),
+            }
+        })
+        .map_err(bad)?;
+    check_root(&root).map_err(bad)?;
+    let checked = match probe.signature {
+        None => Err(VerifyError::Unsigned),
+        Some(_) => {
+            let doc: SignedDocument =
+                serde_json::from_str(text).map_err(|e| bad(format!("signature: {e}")))?;
+            doc.verify_signer(trust, ROOT_CONTEXT, root.created_unix_s, now_unix_s)
+        }
+    };
+    let trust = apply_policy(checked, policy).map_err(RootError::Verify)?;
+    Ok(OpenedRoot {
+        root,
+        sha256: sha256(bytes),
+        trust,
+    })
+}
+
+fn check_path(p: &str) -> Result<(), String> {
+    if p.is_empty()
+        || p.starts_with('/')
+        || p.contains(['\\', '?', '#', ':'])
+        || p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return Err(format!("{p:?}: not a relative path"));
+    }
+    Ok(())
+}
+
+fn check_root(r: &RootManifest) -> Result<(), String> {
+    if r.format != ROOT_FORMAT {
+        return Err(format!(
+            "format {} is not supported; please update the app",
+            r.format
+        ));
+    }
+    check_version(&r.version)?;
+    let mut seen = BTreeSet::new();
+    for z in &r.zones {
+        UtmZone::parse(&z.zone).ok_or_else(|| format!("{}: not a UTM zone", z.zone))?;
+        if !seen.insert(z.zone.clone()) {
+            return Err(format!("zone {} twice", z.zone));
+        }
+    }
+    let mut squares = BTreeSet::new();
+    for m in &r.manifests {
+        check_path(&m.path)?;
+        Square::parse(&m.square).ok_or_else(|| format!("{}: not a square", m.square))?;
+        if !squares.insert(m.square.clone()) {
+            return Err(format!("square {} twice", m.square));
+        }
+    }
+    Ok(())
+}
+
+/// A version's grid and pyramid as the unsigned indexes gave them, from
+/// the checked manifests.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RootIndex {
+    pub grid: Option<GridIndex>,
+    pub lod: Option<LodIndex>,
+}
+
+impl OpenedRoot {
+    /// The block manifest `r` of this root from its bytes: refused unless
+    /// its size and SHA-256 are the root's and every file it lists lies in
+    /// its square.
+    pub fn manifest(&self, r: &ManifestRef, bytes: &[u8]) -> Result<BlockManifest, String> {
+        if bytes.len() > MAX_MANIFEST_BYTES
+            || bytes.len() as u64 != r.size
+            || sha256(bytes) != r.sha256
+        {
+            return Err(format!(
+                "{}: does not match its SHA-256 in the root manifest",
+                r.path
+            ));
+        }
+        let m: BlockManifest =
+            serde_json::from_slice(bytes).map_err(|e| format!("{}: {e}", r.path))?;
+        if m.format != ROOT_FORMAT {
+            return Err(format!(
+                "{}: format {} is not supported; please update the app",
+                r.path, m.format
+            ));
+        }
+        if m.square != r.square {
+            return Err(format!(
+                "{}: the manifest of square {}, not {}",
+                r.path, m.square, r.square
+            ));
+        }
+        let sq = Square::parse(&m.square).ok_or("not a square")?;
+        let outside = |what: &str| format!("{}: {what} lies outside square {}", r.path, m.square);
+        for b in &m.blocks {
+            check_path(&b.path)?;
+            match GridBlock::parse(&b.name) {
+                Some(n) if Square::of_block(&n) == sq => {}
+                _ => return Err(outside(&b.name)),
+            }
+        }
+        for t in &m.tiles {
+            check_path(&t.path)?;
+            match GridTile::parse(&t.name) {
+                Some(n) if Square::of_tile(&n) == sq => {}
+                _ => return Err(outside(&t.name)),
+            }
+        }
+        for l in &m.lod {
+            check_path(&l.path)?;
+            match LodName::parse(&l.name) {
+                Some(n) if Square::of_lod(&n) == sq && n.path() == l.path => {}
+                _ => return Err(outside(&l.name)),
+            }
+        }
+        Ok(m)
+    }
+
+    /// The grid index and the pyramid's index of the version from every one
+    /// of its block manifests (checked by [`Self::manifest`]).
+    pub fn index(&self, manifests: &[BlockManifest]) -> Result<RootIndex, String> {
+        let r = &self.root;
+        let have: BTreeSet<&str> = manifests.iter().map(|m| m.square.as_str()).collect();
+        if let Some(m) = r
+            .manifests
+            .iter()
+            .find(|m| !have.contains(m.square.as_str()))
+        {
+            return Err(format!("the manifest of square {} is missing", m.square));
+        }
+        let mut blocks: BTreeMap<&str, &BlockEntry> = BTreeMap::new();
+        let mut tiles: BTreeMap<String, Vec<&TileEntry>> = BTreeMap::new();
+        let mut lod: Vec<LodEntry> = Vec::new();
+        for m in manifests {
+            for b in &m.blocks {
+                blocks.insert(b.name.as_str(), b);
+            }
+            for t in &m.tiles {
+                let zone = t.name.split('/').next().unwrap_or_default().to_string();
+                tiles.entry(zone).or_default().push(t);
+            }
+            lod.extend(m.lod.iter().cloned());
+        }
+        let mut zones = Vec::with_capacity(r.zones.len());
+        let mut used = 0usize;
+        for z in &r.zones {
+            let mut entry = ZoneEntry {
+                zone: z.zone.clone(),
+                easting0: z.easting0,
+                northing0: z.northing0,
+                name: z.name.clone(),
+                origin: z.origin,
+                tile_size_m: z.tile_size_m,
+                samples: z.samples,
+                blocks: Vec::with_capacity(z.blocks.len()),
+                tiles: Vec::new(),
+            };
+            for name in &z.blocks {
+                let b = blocks
+                    .get(name.as_str())
+                    .ok_or_else(|| format!("graph block {name} is in no block manifest"))?;
+                entry.blocks.push((*b).clone());
+                used += 1;
+            }
+            let frame = entry.frame()?;
+            let mut ts: Vec<(crate::package::TileKey, TileEntry)> = Vec::new();
+            for t in tiles.remove(&z.zone).unwrap_or_default() {
+                let k = GridTile::parse(&t.name)
+                    .and_then(|g| g.key_in(&frame))
+                    .ok_or_else(|| format!("{}: not in zone {}'s frame", t.name, z.zone))?;
+                ts.push((k, t.clone()));
+            }
+            ts.sort_by_key(|(k, _)| *k);
+            entry.tiles = ts.into_iter().map(|(_, t)| t).collect();
+            zones.push(entry);
+        }
+        if used != blocks.len() {
+            return Err("a block manifest lists a graph block no zone of the root has".into());
+        }
+        if let Some((zone, _)) = tiles.into_iter().next() {
+            return Err(format!(
+                "a block manifest lists tiles of zone {zone}, which the root does not have"
+            ));
+        }
+        let grid = (!zones.is_empty()).then(|| GridIndex {
+            format: INDEX_FORMAT,
+            version: r.version.clone(),
+            source: r.source.clone(),
+            zones,
+        });
+        let lod = match &r.lod {
+            Some(l) => {
+                lod.sort_by(|a, b| a.name.cmp(&b.name));
+                Some(LodIndex {
+                    format: LOD_INDEX_FORMAT,
+                    version: r.version.clone(),
+                    source: l.source.clone(),
+                    licences: l.licences.clone(),
+                    tiles: lod,
+                })
+            }
+            None if lod.is_empty() => None,
+            None => return Err("pyramid tiles without the root's pyramid entry".into()),
+        };
+        Ok(RootIndex { grid, lod })
+    }
+}
+
+/// The manifests a set of files needs, for a region download or an
+/// update: the block manifests whose square holds one of `squares`.
+pub fn manifests_for<'a>(
+    root: &'a RootManifest,
+    squares: &BTreeSet<Square>,
+) -> Vec<&'a ManifestRef> {
+    root.manifests
+        .iter()
+        .filter(|m| Square::parse(&m.square).is_some_and(|s| squares.contains(&s)))
+        .collect()
+}
+
+/// The files that differ between two versions' block manifests (by path
+/// and SHA-256): what a client on `old` fetches to ride `new` (spec 4.7.4
+/// *Multiplayer*: only the changed tiles). Unchanged squares (the same
+/// manifest hash) are skipped without reading.
+pub fn changed_files(old: &[BlockManifest], new: &[BlockManifest]) -> Vec<(String, Sha256Hash)> {
+    let had: BTreeSet<Sha256Hash> = old
+        .iter()
+        .flat_map(|m| {
+            m.blocks
+                .iter()
+                .map(|b| b.sha256)
+                .chain(m.tiles.iter().map(|t| t.sha256))
+                .chain(m.lod.iter().map(|l| l.sha256))
+        })
+        .collect();
+    let mut out = Vec::new();
+    for m in new {
+        for (p, s) in m
+            .blocks
+            .iter()
+            .map(|b| (&b.path, b.sha256))
+            .chain(m.tiles.iter().map(|t| (&t.path, t.sha256)))
+            .chain(m.lod.iter().map(|l| (&l.path, l.sha256)))
+        {
+            if !had.contains(&s) {
+                out.push((p.clone(), s));
+            }
+        }
+    }
+    out
+}

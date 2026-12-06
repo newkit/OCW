@@ -86,6 +86,32 @@ pub struct NetStats {
     pub extrapolated_ticks: [u64; 5],
 }
 
+/// The note of [`ClientCore::world_version_note`]: `ours` against the
+/// server's `theirs`.
+pub fn world_version_note(ours: &v1::WorldGridId, theirs: &v1::WorldGridId) -> Option<String> {
+    if ours.root_sha256 == theirs.root_sha256 && ours.version == theirs.version {
+        return None;
+    }
+    let short = |g: &v1::WorldGridId| {
+        let hex: String = g
+            .root_sha256
+            .iter()
+            .take(4)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if hex.is_empty() {
+            format!("{} (unsigned)", g.version)
+        } else {
+            format!("{} (root {hex}…)", g.version)
+        }
+    };
+    Some(format!(
+        "world version: this session rides {}, you ride {} – the roads are the same, rebuilt places may look different; open the world again to ride the session's version",
+        short(theirs),
+        short(ours)
+    ))
+}
+
 /// Something the user should be told about (shown in the console).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
@@ -166,6 +192,10 @@ pub struct ClientCore {
     /// hello's (spec §14 Phase 4, 4N N1; from the Welcome).
     shown_name: Option<String>,
     name_note: Option<String>,
+    /// The grid world's version this client rides (its pinned root, spec
+    /// 4.7.4 S-3c) and the one the session's server named in its Welcome.
+    world_grid: Option<v1::WorldGridId>,
+    server_grid: Option<v1::WorldGridId>,
     rider_id: Option<RiderId>,
     predictor: Predictor,
     /// Predicted state before the last physics step: rendering interpolates
@@ -403,6 +433,8 @@ impl ClientCore {
             name: name.into(),
             shown_name: None,
             name_note: None,
+            world_grid: None,
+            server_grid: None,
             rider_id: None,
             predictor: Predictor::new(profile, RiderState::default()),
             prev_state: RiderState::default(),
@@ -1061,6 +1093,7 @@ impl ClientCore {
                 }
                 self.shown_name = Some(w.display_name.clone()).filter(|n| !n.is_empty());
                 self.name_note = w.name_note.clone();
+                self.server_grid = w.world_grid.clone();
                 self.voice_offered = w.voice;
                 // A new session: its server says again whom to keep apart.
                 self.voice_apart.clear();
@@ -4041,6 +4074,23 @@ impl ClientCore {
     pub fn name_note(&self) -> Option<&str> {
         self.name_note.as_deref()
     }
+    /// The grid world's version this client loaded (spec 4.7.4 S-3c), set
+    /// by the app from the world it opened.
+    pub fn set_world_grid(&mut self, grid: Option<v1::WorldGridId>) {
+        self.world_grid = grid;
+    }
+    /// The grid world's version the session's server rides (its Welcome).
+    pub fn server_grid(&self) -> Option<&v1::WorldGridId> {
+        self.server_grid.as_ref()
+    }
+    /// A note when this client rides another version of the session's grid
+    /// world than its server (spec 4.7.4 S-3c *One world version per
+    /// ride*): the roads are the same (else the Welcome is refused), the
+    /// ground, buildings and trees of a rebuilt tile may differ. None when
+    /// both ride the same root or either is not a grid world.
+    pub fn world_version_note(&self) -> Option<String> {
+        world_version_note(self.world_grid.as_ref()?, self.server_grid.as_ref()?)
+    }
     pub fn state(&self) -> RiderState {
         self.predictor.state()
     }
@@ -4840,6 +4890,48 @@ mod tests {
         }
         assert_eq!(h.client.echo_rider(), None);
         assert!(h.client.view(h.time_s, 1.0).iter().all(|r| r.id.0 != 99));
+    }
+
+    /// Spec 4.7.4 S-3c: a client riding another version of the session's
+    /// grid world than its server is told when it joins (the note the apps
+    /// print with the Joined notice); the same version, or a package: no
+    /// note.
+    #[test]
+    fn a_client_on_another_world_version_is_told_when_it_joins() {
+        let g = |v: &str, b: u8| v1::WorldGridId {
+            version: v.into(),
+            root_sha256: vec![b; 32],
+            zone: "32N".into(),
+            blocks: Vec::new(),
+        };
+        let join = |server_grid: Option<v1::WorldGridId>, ours: Option<v1::WorldGridId>| {
+            let mut server = GameServer::new(
+                route(),
+                ServerConfig {
+                    voice: None,
+                    ..Default::default()
+                },
+            );
+            server.set_world_grid(server_grid);
+            let mut client = ClientCore::new(route(), "Bea Climber", RiderProfile::default());
+            client.set_world_grid(ours);
+            let h = Harness::with(server, client);
+            assert!(matches!(h.notices[0], Notice::Joined { .. }));
+            h.client.world_version_note()
+        };
+        let note = join(Some(g("2026.12.06", 0xb2)), Some(g("2026.12.05", 0xa1))).unwrap();
+        assert!(note.contains("2026.12.06 (root b2b2b2b2"), "{note}");
+        assert!(note.contains("you ride 2026.12.05"), "{note}");
+        assert_eq!(
+            join(Some(g("2026.12.06", 0xb2)), Some(g("2026.12.06", 0xb2))),
+            None
+        );
+        assert_eq!(
+            join(None, Some(g("2026.12.06", 0xb2))),
+            None,
+            "older server"
+        );
+        assert_eq!(join(Some(g("2026.12.06", 0xb2)), None), None, "a package");
     }
 
     #[test]

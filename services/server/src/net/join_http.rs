@@ -82,6 +82,10 @@ pub struct JoinInfo {
     pub world_version: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_sha256: Option<String>,
+    /// A grid world's version label (spec 4.7.4 S-3c): the page rides the
+    /// same version (its root's SHA-256 is `world_sha256`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_grid_version: Option<String>,
     /// The route ridden (none: a free ride); a test route's name without a
     /// world.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -555,6 +559,7 @@ mod tests {
             world: Some("liechtenstein".into()),
             world_version: Some(10),
             world_sha256: Some("cc".repeat(32)),
+            world_grid_version: None,
             route: None,
             query: String::new(),
             join: Some(format!(

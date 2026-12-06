@@ -83,6 +83,23 @@ pub fn bake_woods(pkg: &ocw_world::WorldPackage) -> ocw_world::woods::Woods {
     ocw_world::woods::Woods::baked(pkg.tile_size_m, tiles)
 }
 
+/// The grid world's version for the protocol (spec 4.7.4 S-3c).
+pub fn grid_id(g: &ocw_worldstore::stream::grid::GridWorldId) -> v1::WorldGridId {
+    v1::WorldGridId {
+        version: g.version.clone(),
+        root_sha256: g.root_sha256.map(|s| s.0.to_vec()).unwrap_or_default(),
+        zone: g.zone.clone(),
+        blocks: g
+            .blocks
+            .iter()
+            .map(|(name, sha)| v1::GridBlockRef {
+                name: name.clone(),
+                sha256: sha.0.to_vec(),
+            })
+            .collect(),
+    }
+}
+
 /// Loads `spec` (verified, with its installed neighbours) and builds the
 /// course: the route `route` of the package, else a free ride from a start
 /// chosen by `seed`; with the [`v1::WorldChange`] that tells the clients.
@@ -201,6 +218,7 @@ pub fn load_course_at(
         route: route.unwrap_or_default().to_owned(),
         content_sha256: world.identity.content_hash.0.to_vec(),
         by: String::new(),
+        grid: world.grid.as_ref().map(grid_id),
     };
     let pkg = &world.package;
     let origin = pkg.projection();

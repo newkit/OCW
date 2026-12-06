@@ -349,6 +349,10 @@ fn frame(
                 if let Some(note) = session.0.client.name_note() {
                     console.print(note.to_string());
                 }
+                // Another version of the session's grid world (spec 4.7.4 S-3c).
+                if let Some(note) = session.0.client.world_version_note() {
+                    console.print(note);
+                }
             }
             Notice::Rejected(reason) => {
                 error!(%reason, "server rejected us");

@@ -396,6 +396,9 @@ pub struct GameServer {
     time_base_s: f64,
     /// An allowed world switch, waiting for the embedding to load it.
     pending_world: Option<WorldSwitch>,
+    /// The grid world's version, signed root and blocks the session rides
+    /// (spec 4.7.4 S-3c), named in every Welcome; none for a package.
+    world_grid: Option<v1::WorldGridId>,
     /// The organiser's weather of the current event (spec §14 Phase 9,
     /// S5): its id and weather; locks the weather until the event is over.
     event_weather: Option<(u32, ocw_weather::machine::EventWeather)>,
@@ -678,6 +681,7 @@ impl GameServer {
             ride_starts: (0, 0),
             time_base_s: 0.0,
             pending_world: None,
+            world_grid: None,
             event_weather: None,
             real,
             fetcher: None,
@@ -880,6 +884,18 @@ impl GameServer {
         self.pending_world.is_some()
     }
 
+    /// The grid world's version the session rides (spec 4.7.4 S-3c *One
+    /// world version per ride*): set by the embedding from the loaded
+    /// world's [`v1::WorldChange::grid`]; a switch sets it again.
+    pub fn set_world_grid(&mut self, grid: Option<v1::WorldGridId>) {
+        self.world_grid = grid;
+    }
+
+    /// The grid world's version the session rides.
+    pub fn world_grid(&self) -> Option<&v1::WorldGridId> {
+        self.world_grid.as_ref()
+    }
+
     /// Ends the session and starts a new one on `course` (another world,
     /// spec §3.2.1): the bots ride again, the world clock goes on, every
     /// rider leaves the session (connections stay) and joins again with a
@@ -899,6 +915,7 @@ impl GameServer {
             self.geo_projection = Some(p);
         }
         self.session = new_session(course, &self.config);
+        self.world_grid = change.grid.clone();
         // The vehicles of the old graph are gone (spec 18E T5).
         self.vehicles.world_changed();
         // The live aircraft were for the old place (18E T10).
@@ -1947,6 +1964,7 @@ impl GameServer {
             ride_restart: true,
             compact_snapshots: hello.compact_snapshots,
             input_ack: true,
+            world_grid: self.world_grid.clone(),
         })
     }
 
@@ -5234,6 +5252,44 @@ mod tests {
         let stranger = server.connect();
         let reply = server.handle(stranger, &encode(&ocw_protocol::world_request("x", None)));
         assert!(matches!(decode_server(&reply[0]).unwrap(), S::Reject(_)));
+    }
+
+    /// Spec 4.7.4 S-3c *One world version per ride*: the server names the
+    /// grid version its session rides in every Welcome – the version it
+    /// started on, and after a switch the new one – so a client riding
+    /// another version sees it; a package session names none.
+    #[test]
+    fn the_welcome_names_the_sessions_grid_version() {
+        let grid = |v: &str, b: u8| v1::WorldGridId {
+            version: v.into(),
+            root_sha256: vec![b; 32],
+            zone: "32N".into(),
+            blocks: vec![v1::GridBlockRef {
+                name: "32N/752/5216/16".into(),
+                sha256: vec![b ^ 0x55; 32],
+            }],
+        };
+        let mut server = world_server(ClockAccess::Host);
+        assert!(join(&mut server).1.world_grid.is_none(), "a package");
+        server.set_world_grid(Some(grid("2026.12.05", 0xa1)));
+        let (_, w) = join(&mut server);
+        assert_eq!(w.world_grid, Some(grid("2026.12.05", 0xa1)));
+        // A switch to a newer version: the next Welcome names it.
+        server.switch_world(
+            Route::test_hills(),
+            v1::WorldChange {
+                package_id: "grid/32n".into(),
+                grid: Some(grid("2026.12.06", 0xb2)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(server.world_grid(), Some(&grid("2026.12.06", 0xb2)));
+        let (_, w) = join(&mut server);
+        let g = w.world_grid.unwrap();
+        assert_eq!((g.version.as_str(), g.root_sha256[0]), ("2026.12.06", 0xb2));
+        // A switch to a package: none.
+        server.switch_world(Route::test_loop(), v1::WorldChange::default());
+        assert!(join(&mut server).1.world_grid.is_none());
     }
 
     /// The switch itself: a new session (bots again, nobody joined), the

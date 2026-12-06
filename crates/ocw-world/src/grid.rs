@@ -28,6 +28,7 @@
 pub mod assemble;
 pub mod cut;
 pub mod files;
+pub mod root;
 #[cfg(test)]
 mod tests;
 

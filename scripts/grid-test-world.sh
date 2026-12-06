@@ -12,6 +12,14 @@
 #                data/grid-test/li/grid/.
 # measure:       the graph blocks of the existing packages (Black Forest
 #                north, Liechtenstein; local rule, graph reprojected).
+# sign DIR:      the signed root and block manifests of the grid version in
+#                DIR (spec 4.7.4 S-3c) with the test key in
+#                data/grid-test/keys/ (made on first use: a made-up test root,
+#                trusted with --trust-root data/grid-test/keys/root.pub.json
+#                on the desktop, ?trust-root=HEX in the browser); `latest`
+#                beside DIR names it.
+#
+# The madeup and liechtenstein builds are signed so (S-3c).
 #
 # Everything goes to data/grid-test/ (git-ignored): test builds only, never
 # published, never copied to kiosks or the deploy server.
@@ -22,6 +30,16 @@ WB=target/release/world-builder
 G=data/grid-test
 mkdir -p "$G"
 what=${1:-madeup}
+# The test signing key (made-up names; never a release key).
+K=$G/keys
+sign() {
+  if [ ! -f "$K/test-grid.key" ]; then
+    mkdir -p "$K"
+    $WB keys init-root --name "OCW grid test root (made up)" --dir "$K"
+    $WB keys new-signing --name "grid test builds" --root "$K/root.key" --out "$K/test-grid.key"
+  fi
+  $WB grid-root "$1" --key "$K/test-grid.key" --latest
+}
 case $what in
 madeup)
   python3 scripts/grid-test-world.py "$G"
@@ -39,19 +57,24 @@ madeup)
     --from 47.5025,6.001 --to 47.5029,6.095
   $WB lint --world "$G/west.ocwpkg" --set "$G/east.ocwpkg" | tail -3 || true
   rm -rf "$G/grid"
-  $WB grid --world "$G/west.ocwpkg" --world "$G/east.ocwpkg" --out "$G/grid" --version test-madeup
+  $WB grid --world "$G/west.ocwpkg" --world "$G/east.ocwpkg" --out "$G/grid/test-madeup" --version test-madeup
+  sign "$G/grid/test-madeup"
   ;;
 liechtenstein)
   D=${OCW_GRID_DATA:-$HOME/src/OCW/data}/pilot
   mkdir -p "$G/li"
   $WB package --pbf "$D/liechtenstein.osm.pbf" --poly "$D/liechtenstein.poly" \
     --hgt "$D/N47E009.hgt" --name "Liechtenstein UTM (test)" \
-    --projection utm --out "$G/li/liechtenstein-utm.ocwpkg"
+    --projection utm --invariants report --out "$G/li/liechtenstein-utm.ocwpkg"
   $WB route --world "$G/li/liechtenstein-utm.ocwpkg" --name "Vaduz - Malbun" \
     --from 47.1395,9.5220 --to 47.1013,9.6094
   rm -rf "$G/li/grid"
-  $WB grid --world "$G/li/liechtenstein-utm.ocwpkg" --out "$G/li/grid" --version test-li
+  $WB grid --world "$G/li/liechtenstein-utm.ocwpkg" --out "$G/li/grid/test-li" --version test-li
+  sign "$G/li/grid/test-li"
   $WB grid --measure --world "$G/li/liechtenstein-utm.ocwpkg"
+  ;;
+sign)
+  sign "${2:?usage: $0 sign DIR}"
   ;;
 measure)
   # The packages of the main checkout (read only).
@@ -61,7 +84,7 @@ measure)
   done
   ;;
 *)
-  echo "usage: $0 [madeup|liechtenstein|measure]" >&2
+  echo "usage: $0 [madeup|liechtenstein|measure|sign DIR]" >&2
   exit 2
   ;;
 esac

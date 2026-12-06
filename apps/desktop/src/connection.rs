@@ -238,6 +238,12 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
         .with_parts(&parts)
         .with_damage(damage);
     client.set_proximity_cue(rules.proximity_cue);
+    // The grid world's version this client rides (spec 4.7.4 S-3c).
+    client.set_world_grid(
+        world
+            .get_resource::<crate::worlds::WorldInfo>()
+            .and_then(|i| i.grid.clone()),
+    );
     client.set_hit_warning(rules.hit_warning);
     let start_m = match &course {
         Course::Route(route) => crate::start_point(&args, route),
@@ -637,6 +643,10 @@ fn poll_server(
                 // The server replaced the name (spec §14 Phase 4, 4N N1).
                 if let Some(note) = client.0.name_note() {
                     console.print(note.to_string());
+                }
+                // Another version of the session's grid world (spec 4.7.4 S-3c).
+                if let Some(note) = client.0.world_version_note() {
+                    console.print(note);
                 }
             }
             Some(Notice::Rejected(reason)) => {

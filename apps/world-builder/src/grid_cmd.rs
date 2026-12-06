@@ -70,6 +70,98 @@ pub fn run(worlds: &[PathBuf], out: &Path, version: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// `world-builder grid-root` (spec 4.7.4 S-3c): the signed root and block
+/// manifests of the version in `dir` from its `grid.json` and / or
+/// `lod.json`.
+pub fn root(
+    dir: &Path,
+    key: Option<&ocw_world::manifest::SigningKeyPair>,
+    version: Option<&str>,
+    latest: bool,
+) -> Result<(), String> {
+    use ocw_world::grid::root;
+    use ocw_world::lod::index::{LOD_INDEX_FILE, LodIndex};
+    let t0 = std::time::Instant::now();
+    let text = |name: &str| -> Result<Option<String>, String> {
+        let p = dir.join(name);
+        if !p.is_file() {
+            return Ok(None);
+        }
+        std::fs::read_to_string(&p)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let grid = text(INDEX_FILE)?
+        .map(|t| GridIndex::parse(&t))
+        .transpose()?;
+    let lod = text(LOD_INDEX_FILE)?
+        .map(|t| LodIndex::from_json(&t))
+        .transpose()?;
+    if grid.is_none() && lod.is_none() {
+        return Err(format!(
+            "{}: neither {INDEX_FILE} nor {LOD_INDEX_FILE}",
+            dir.display()
+        ));
+    }
+    let dir_name = dir
+        .canonicalize()
+        .ok()
+        .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let version = version.map_or(dir_name, str::to_string);
+    let created = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let built = root::build(grid.as_ref(), lod.as_ref(), &version, created)?;
+    let mut bytes = 0u64;
+    for (path, b) in &built.files {
+        let p = dir.join(path);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        std::fs::write(&p, b).map_err(|e| format!("{}: {e}", p.display()))?;
+        bytes += b.len() as u64;
+    }
+    let json = match key {
+        Some(k) => root::to_signed_json(&built.root, k),
+        None => {
+            eprintln!(
+                "warning: no --key: root.json is unsigned (loads only with the unsigned switch)"
+            );
+            root::to_unsigned_json(&built.root)
+        }
+    };
+    let p = dir.join(root::ROOT_FILE);
+    std::fs::write(&p, &json).map_err(|e| format!("{}: {e}", p.display()))?;
+    let r = &built.root;
+    let (tiles, blocks, lods, listed) = r.manifests.iter().fold((0, 0, 0, 0u64), |a, m| {
+        (a.0 + m.tiles, a.1 + m.blocks, a.2 + m.lod, a.3 + m.bytes)
+    });
+    let largest = r.manifests.iter().map(|m| m.size).max().unwrap_or(0);
+    println!(
+        "version {version}: {} block manifests ({:.1} kB, largest {:.1} kB) for {tiles} tiles, {blocks} graph blocks and {lods} far-view tiles ({:.1} MB listed); root.json {:.1} kB, {}; {:.0} ms",
+        r.manifests.len(),
+        bytes as f64 / 1e3,
+        largest as f64 / 1e3,
+        listed as f64 / 1e6,
+        json.len() as f64 / 1e3,
+        if key.is_some() { "signed" } else { "UNSIGNED" },
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+    if latest {
+        let parent = dir
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .parent()
+            .ok_or("the version's folder has no parent")?
+            .to_path_buf();
+        let l = parent.join(root::LATEST_FILE);
+        std::fs::write(&l, format!("{version}\n")).map_err(|e| format!("{}: {e}", l.display()))?;
+        println!("{} → {version}", l.display());
+    }
+    Ok(())
+}
+
 fn read(w: &Path) -> Result<WorldPackage, String> {
     let bytes = std::fs::read(w).map_err(|e| format!("{}: {e}", w.display()))?;
     WorldPackage::from_bytes(&bytes).map_err(|e| format!("{}: {e}", w.display()))

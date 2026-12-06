@@ -1,5 +1,6 @@
 //! The chunk cache of streamed packages (spec §4.7, §14 Phase 10 B2):
-//! verified chunks stored per package id, version and chunk name behind a
+//! verified chunks stored by their SHA-256 (content-addressed since spec
+//! 4.7.4 S-3c: a chunk unchanged between two versions is kept once) behind a
 //! [`ChunkStore`] – the browser's Origin Private File System in the web
 //! app, [`MemoryStore`] in tests – with an index of sizes and last use,
 //! and least-recently-used eviction when the stored bytes exceed a budget.
@@ -141,19 +142,20 @@ impl CacheIndex {
     }
 }
 
-/// The file name of a chunk: `<id with / as ~>@<version>@<chunk>` with the
-/// chunk name's blanks and commas as `_` (`liechtenstein@21@tile_3_-4`).
-pub fn chunk_file_name(id: &str, version: u64, chunk: &str) -> String {
-    let clean = |s: &str| -> String {
-        s.chars()
-            .map(|c| match c {
-                'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '#' => c,
-                '/' => '~',
-                _ => '_',
-            })
-            .collect()
-    };
-    format!("{}@{version}@{}", clean(id), clean(chunk))
+/// The file name of a chunk: its SHA-256 in hex (spec 4.7.4 S-3c, *The
+/// cache*: content-addressed – a tile unchanged between two world versions,
+/// or shared by two packages, is stored and fetched once).
+pub fn content_name(chunk: &Chunk) -> String {
+    chunk.sha256.to_string()
+}
+
+/// A content name (64 lower-case hex digits), not an older cache's
+/// `<id>@<version>@<chunk>` name.
+pub fn is_content_name(name: &str) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Chunks kept elsewhere that the cache never evicts (spec 4.7.4 *The
@@ -199,10 +201,22 @@ impl<S: ChunkStore> ChunkCache<S> {
     /// Opens the cache in `store` (an unreadable index starts afresh; its
     /// files are then unknown and overwritten as chunks come again).
     pub async fn open(store: S, budget: u64) -> Self {
-        let index = match store.read(INDEX_FILE).await {
+        let mut index: CacheIndex = match store.read(INDEX_FILE).await {
             Ok(Some(b)) => serde_json::from_slice(&b).unwrap_or_default(),
             _ => CacheIndex::default(),
         };
+        // An older cache's files (named by package, version and chunk,
+        // before S-3c's content addresses): removed, fetched again by hash.
+        let old: Vec<String> = index
+            .entries
+            .keys()
+            .filter(|n| !is_content_name(n))
+            .cloned()
+            .collect();
+        for n in &old {
+            let _ = store.remove(n).await;
+            index.entries.remove(n);
+        }
         Self {
             store,
             index: Mutex::new(index),
@@ -226,14 +240,14 @@ impl<S: ChunkStore> ChunkCache<S> {
     /// Whether the chunk is on this device (the cache's index or a pinned
     /// region), without reading it: the cached area of an offline ride
     /// (spec 4.7.4). A damaged file still counts until it is read.
-    pub fn contains(&self, id: &str, version: u64, chunk: &Chunk) -> bool {
+    pub fn contains(&self, chunk: &Chunk) -> bool {
         self.pinned.as_ref().is_some_and(|p| p.has(chunk))
             || self
                 .index
                 .lock()
                 .expect("not poisoned")
                 .entries
-                .contains_key(&chunk_file_name(id, version, &chunk.name))
+                .contains_key(&content_name(chunk))
     }
 
     pub fn budget(&self) -> u64 {
@@ -259,7 +273,7 @@ impl<S: ChunkStore> ChunkCache<S> {
 
     /// The chunk's bytes if they are cached and still match `chunk`
     /// (size and SHA-256 of the manifest); a mismatch is removed.
-    pub async fn get(&self, id: &str, version: u64, chunk: &Chunk) -> Option<Vec<u8>> {
+    pub async fn get(&self, chunk: &Chunk) -> Option<Vec<u8>> {
         if let Some(b) = self.pinned.as_ref().and_then(|p| p.read(chunk))
             && b.len() as u64 == chunk.size
             && sha256(&b) == chunk.sha256
@@ -271,7 +285,7 @@ impl<S: ChunkStore> ChunkCache<S> {
             });
             return Some(b);
         }
-        let name = chunk_file_name(id, version, &chunk.name);
+        let name = content_name(chunk);
         let known = self
             .index
             .lock()
@@ -318,18 +332,12 @@ impl<S: ChunkStore> ChunkCache<S> {
 
     /// Stores a verified chunk, evicts the least recently used ones over
     /// the budget and saves the index. Returns the evicted file names.
-    pub async fn put(
-        &self,
-        id: &str,
-        version: u64,
-        chunk: &Chunk,
-        bytes: &[u8],
-    ) -> Result<Vec<String>, String> {
+    pub async fn put(&self, chunk: &Chunk, bytes: &[u8]) -> Result<Vec<String>, String> {
         // Too big for the budget, or kept by a downloaded region already.
         if bytes.len() as u64 > self.budget || self.pinned.as_ref().is_some_and(|p| p.has(chunk)) {
             return Ok(Vec::new());
         }
-        let name = chunk_file_name(id, version, &chunk.name);
+        let name = content_name(chunk);
         if let Err(e) = self.store.write(&name, bytes).await {
             self.stat(|s| s.write_errors += 1);
             return Err(e);
@@ -398,32 +406,40 @@ mod tests {
 
     #[test]
     fn file_names() {
-        assert_eq!(
-            chunk_file_name("europe/liechtenstein", 21, "tile 3,-4"),
-            "europe~liechtenstein@21@tile_3_-4"
-        );
-        assert_eq!(
-            chunk_file_name("li", 2, "section SEAS#2"),
-            "li@2@section_SEAS#2"
-        );
+        let a = chunk("tile 3,-4", b"aaaa");
+        assert_eq!(content_name(&a), sha256(b"aaaa").to_string());
+        assert!(is_content_name(&content_name(&a)));
+        assert!(!is_content_name("europe~liechtenstein@21@tile_3_-4"));
     }
 
+    /// Spec 4.7.4 S-3c: the cache is content-addressed – a chunk with the
+    /// same bytes in another version (another name, another package) is
+    /// the same file, stored and fetched once.
     #[test]
     fn chunks_come_back_verified_and_are_reused() {
         let store = MemoryStore::default();
         let cache = ready(ChunkCache::open(&store, 1000));
         let a = chunk("tile 0,0", b"aaaa");
-        assert_eq!(ready(cache.get("li", 1, &a)), None);
-        ready(cache.put("li", 1, &a, b"aaaa")).unwrap();
-        assert_eq!(ready(cache.get("li", 1, &a)).as_deref(), Some(&b"aaaa"[..]));
-        // Another version is another chunk.
-        assert_eq!(ready(cache.get("li", 2, &a)), None);
+        assert_eq!(ready(cache.get(&a)), None);
+        ready(cache.put(&a, b"aaaa")).unwrap();
+        assert_eq!(ready(cache.get(&a)).as_deref(), Some(&b"aaaa"[..]));
+        // The same tile in another version (or under another name): the
+        // same file.
+        let same = Chunk {
+            name: "tile 7,7".into(),
+            offset: 99,
+            ..a.clone()
+        };
+        assert!(cache.contains(&same));
+        assert_eq!(ready(cache.get(&same)).as_deref(), Some(&b"aaaa"[..]));
+        ready(cache.put(&same, b"aaaa")).unwrap();
+        assert_eq!(cache.index().entries.len(), 1, "stored once");
         assert_eq!(cache.used(), 4);
         // Reopened (the next visit): the index is read back.
         drop(cache);
         let cache = ready(ChunkCache::open(&store, 1000));
         assert_eq!(cache.used(), 4);
-        assert!(ready(cache.get("li", 1, &a)).is_some());
+        assert!(ready(cache.get(&a)).is_some());
         let s = cache.stats();
         assert_eq!((s.hits, s.hit_bytes, s.misses), (1, 4, 0));
     }
@@ -433,24 +449,20 @@ mod tests {
         let store = MemoryStore::default();
         let cache = ready(ChunkCache::open(&store, 1000));
         let a = chunk("tile 0,0", b"aaaa");
-        ready(cache.put("li", 1, &a, b"aaaa")).unwrap();
+        ready(cache.put(&a, b"aaaa")).unwrap();
         store
             .files
             .lock()
             .unwrap()
-            .insert(chunk_file_name("li", 1, "tile 0,0"), b"aaab".to_vec());
-        assert_eq!(ready(cache.get("li", 1, &a)), None);
+            .insert(content_name(&a), b"aaab".to_vec());
+        assert_eq!(ready(cache.get(&a)), None);
         assert_eq!(cache.stats().damaged, 1);
         assert_eq!(cache.used(), 0);
-        assert!(
-            !store
-                .names()
-                .contains(&chunk_file_name("li", 1, "tile 0,0"))
-        );
+        assert!(!store.names().contains(&content_name(&a)));
         // A file missing behind the index's back: a miss, the entry goes.
-        ready(cache.put("li", 1, &a, b"aaaa")).unwrap();
+        ready(cache.put(&a, b"aaaa")).unwrap();
         store.files.lock().unwrap().clear();
-        assert_eq!(ready(cache.get("li", 1, &a)), None);
+        assert_eq!(ready(cache.get(&a)), None);
         assert_eq!(cache.used(), 0);
     }
 
@@ -465,25 +477,21 @@ mod tests {
             chunk("b", b"bbbb"),
             chunk("c", b"cccc"),
         );
-        ready(cache.put("li", 1, &a, b"aaaa")).unwrap();
-        ready(cache.put("li", 1, &b, b"bbbb")).unwrap();
+        ready(cache.put(&a, b"aaaa")).unwrap();
+        ready(cache.put(&b, b"bbbb")).unwrap();
         // a is used again: b is now the oldest.
-        assert!(ready(cache.get("li", 1, &a)).is_some());
-        let evicted = ready(cache.put("li", 1, &c, b"cccc")).unwrap();
-        assert_eq!(evicted, [chunk_file_name("li", 1, "b")]);
+        assert!(ready(cache.get(&a)).is_some());
+        let evicted = ready(cache.put(&c, b"cccc")).unwrap();
+        assert_eq!(evicted, [content_name(&b)]);
         assert_eq!(cache.used(), 8);
-        assert!(ready(cache.get("li", 1, &b)).is_none());
-        assert!(ready(cache.get("li", 1, &a)).is_some());
-        assert!(!store.names().contains(&chunk_file_name("li", 1, "b")));
+        assert!(ready(cache.get(&b)).is_none());
+        assert!(ready(cache.get(&a)).is_some());
+        assert!(!store.names().contains(&content_name(&b)));
         assert_eq!(cache.stats().evicted, 1);
         // A chunk larger than the whole budget is not stored.
         let big = chunk("big", &[0; 11]);
-        assert!(
-            ready(cache.put("li", 1, &big, &[0; 11]))
-                .unwrap()
-                .is_empty()
-        );
-        assert!(ready(cache.get("li", 1, &big)).is_none());
+        assert!(ready(cache.put(&big, &[0; 11])).unwrap().is_empty());
+        assert!(ready(cache.get(&big)).is_none());
         assert_eq!(cache.used(), 8);
     }
 
@@ -495,7 +503,7 @@ mod tests {
             .fail_writes
             .store(true, std::sync::atomic::Ordering::Relaxed);
         let a = chunk("a", b"aaaa");
-        assert!(ready(cache.put("li", 1, &a, b"aaaa")).is_err());
+        assert!(ready(cache.put(&a, b"aaaa")).is_err());
         assert_eq!(cache.used(), 0);
         assert_eq!(cache.stats().write_errors, 1);
         // A broken index file: an empty cache, not an error.

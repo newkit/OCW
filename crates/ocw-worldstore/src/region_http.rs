@@ -36,7 +36,13 @@ pub struct HttpRegionSource {
     pub base: String,
     pub trust: TrustStore,
     pub now_unix_s: i64,
+    /// Where the far view's signed root and block manifests are kept for
+    /// offline rides (`<world cache>/stream/meta`, spec 4.7.4 S-3c): the
+    /// far view loader finds them there under the same URLs.
+    pub meta: Option<std::path::PathBuf>,
     known: BTreeMap<String, SitePackage>,
+    /// The far view of a world: its version folder's URL and the pyramid.
+    far: BTreeMap<String, (String, ocw_world::lod::index::LodIndex)>,
 }
 
 impl HttpRegionSource {
@@ -46,8 +52,73 @@ impl HttpRegionSource {
             base: base.into(),
             trust,
             now_unix_s,
+            meta: None,
             known: BTreeMap::new(),
+            far: BTreeMap::new(),
         }
+    }
+
+    /// Keeps the far view's index documents in `dir` (see [`Self::meta`]).
+    pub fn with_meta(mut self, dir: std::path::PathBuf) -> Self {
+        self.meta = Some(dir);
+        self
+    }
+
+    /// A small file of the site, kept in [`Self::meta`] when it came and
+    /// read from there when the site does not answer.
+    fn kept_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        let got = self.http.get_blocking(url, None).and_then(|r| {
+            if r.status == 200 {
+                Ok(r.body)
+            } else {
+                Err(format!("{url}: HTTP status {}", r.status))
+            }
+        });
+        match (got, &self.meta) {
+            (Ok(b), Some(m)) => {
+                let _ = crate::stream::file::keep_meta(m, url, &b);
+                Ok(b)
+            }
+            (Ok(b), None) => Ok(b),
+            (Err(e), Some(m)) => crate::stream::file::kept_meta(m, url).ok_or(e),
+            (Err(e), None) => Err(e),
+        }
+    }
+
+    /// The far view's pyramid of `world` from the signed `root.json` beside
+    /// its package's manifest (spec 4.7.4 S-3c): the root checked by the
+    /// trust store (never unsigned or untrusted from the network), each
+    /// block manifest by the root's SHA-256; both kept for offline rides.
+    pub fn far_index(&mut self, world: &str) -> Result<ocw_world::lod::index::LodIndex, String> {
+        use ocw_world::grid::root;
+        if let Some((_, lod)) = self.far.get(world) {
+            return Ok(lod.clone());
+        }
+        let p = match self.known.get(world) {
+            Some(p) => p.clone(),
+            None => self.package(world)?,
+        };
+        let dir = p
+            .url
+            .rsplit_once('/')
+            .map_or(String::new(), |(d, _)| format!("{d}/"));
+        let root_url = format!("{dir}{}", root::ROOT_FILE);
+        let bytes = self.kept_bytes(&root_url)?;
+        let opened = root::open_root(&bytes, &self.trust, self.now_unix_s, UnsignedPolicy::Refuse)
+            .map_err(|e| format!("{root_url}: {e}"))?;
+        let mut manifests = Vec::new();
+        for m in &opened.root.manifests {
+            let url = format!("{dir}{}", m.path);
+            let b = self.kept_bytes(&url)?;
+            manifests.push(opened.manifest(m, &b).map_err(|e| format!("{url}: {e}"))?);
+        }
+        let lod = opened
+            .index(&manifests)
+            .map_err(|e| format!("{root_url}: {e}"))?
+            .lod
+            .ok_or_else(|| format!("{root_url}: lists no far view"))?;
+        self.far.insert(world.into(), (dir, lod.clone()));
+        Ok(lod)
     }
 
     fn text(&self, url: &str) -> Result<String, String> {
@@ -181,6 +252,25 @@ impl crate::regions::RegionSource for HttpRegionSource {
                 }
             };
         HttpRegionSource::chunk(self, world, version, &c)
+    }
+
+    /// The far view beside the package (spec 4.7.4 S-3c): from its signed
+    /// root only; a world without one has none.
+    fn far_view(&mut self, world: &str) -> Option<ocw_world::lod::index::LodIndex> {
+        self.far_index(world).ok()
+    }
+
+    fn far_file(&mut self, world: &str, path: &str) -> Result<Vec<u8>, String> {
+        if !self.far.contains_key(world) {
+            self.far_index(world)?;
+        }
+        let dir = &self.far[world].0;
+        let url = format!("{dir}{path}");
+        let r = self.http.get_blocking(&url, None)?;
+        if r.status != 200 {
+            return Err(format!("{url}: HTTP status {}", r.status));
+        }
+        Ok(r.body)
     }
 }
 
@@ -346,6 +436,85 @@ mod tests {
                 .iter()
                 .all(|l| !l.path.ends_with(".ocwpkg"))
         );
+    }
+
+    /// Spec 4.7.4 S-3c (what S-3b left open): a package world kept for
+    /// offline takes its far view from the signed `root.json` beside its
+    /// manifest – the root checked by the trust store, the block manifests
+    /// by the root's hashes – and keeps both in the meta folder, so the far
+    /// view is at hand offline; an untrusted root or a changed manifest
+    /// gives no far view.
+    #[test]
+    fn a_kept_world_carries_its_signed_far_view_index() {
+        use ocw_world::lod::index::{LodEntry, LodIndex};
+        use ocw_world::lod::{Level, LodTile};
+        let site = crate::stream::file::tests::site();
+        let (_, key) = crate::load::tests::keys();
+        let zone = ocw_world::geo::UtmZone::new(32, false).unwrap();
+        let (e, n) = zone.forward(47.1, 9.5);
+        let mut tiles = Vec::new();
+        for name in ocw_world::lod::tiles_within(Level::L1, zone, e, n, 5_000.0) {
+            let bytes = LodTile::empty(name).encode();
+            tiles.push(LodEntry {
+                name: name.name(),
+                path: name.path(),
+                size: bytes.len() as u64,
+                sha256: ocw_world::manifest::sha256(&bytes),
+                from: "dem".into(),
+                sea: false,
+            });
+            site.server
+                .put(&format!("w/test/mini/3/{}", name.path()), bytes);
+        }
+        tiles.sort_by(|a, b| a.name.cmp(&b.name));
+        let ix = LodIndex {
+            tiles,
+            ..LodIndex::default()
+        };
+        let built =
+            ocw_world::grid::root::build(None, Some(&ix), "3", crate::load::tests::NOW).unwrap();
+        for (p, b) in &built.files {
+            site.server.put(&format!("w/test/mini/3/{p}"), b.clone());
+        }
+        site.server.put(
+            "w/test/mini/3/root.json",
+            ocw_world::grid::root::to_signed_json(&built.root, &key).into_bytes(),
+        );
+        let meta = tempfile::tempdir().unwrap();
+        let source = |trust| {
+            HttpRegionSource::new(
+                HttpRangeFetch::new(HttpConfig::fast(HostList::local_only())),
+                &format!("{}/w/", site.server.url()),
+                trust,
+                crate::load::tests::NOW,
+            )
+            .with_meta(meta.path().to_path_buf())
+        };
+        use crate::regions::RegionSource;
+        let mut s = source(site.trust());
+        let got = s.far_view("test/mini").unwrap();
+        assert_eq!(got.tiles, ix.tiles);
+        let t = &ix.tiles[0];
+        let b = s.far_file("test/mini", &t.path).unwrap();
+        assert_eq!(ocw_world::manifest::sha256(&b), t.sha256);
+        // Offline: the kept root and manifests, checked again.
+        site.server.set_down(true);
+        let mut off = source(site.trust());
+        off.known.insert(
+            "test/mini".into(),
+            s.known.get("test/mini").unwrap().clone(),
+        );
+        assert_eq!(off.far_view("test/mini").unwrap().tiles, ix.tiles);
+        let mut stranger = source(TrustStore::default());
+        stranger.known = off.known.clone();
+        assert!(stranger.far_view("test/mini").is_none());
+        site.server.set_down(false);
+        // A block manifest changed on the site: no far view.
+        let (path, bytes) = &built.files[0];
+        let mut bad = bytes.clone();
+        bad[2] ^= 1;
+        site.server.put(&format!("w/test/mini/3/{path}"), bad);
+        assert!(source(site.trust()).far_view("test/mini").is_none());
     }
 
     /// R-2's engine over the files site (the Regions page's and the World

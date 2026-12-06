@@ -236,13 +236,282 @@ pub fn ortho_tile(
 }
 
 /// A spec names a grid version over HTTP or a path: it ends in
-/// `grid.json`, with an optional `#ZONE` (the browser's `?world=`).
+/// `root.json` (a signed version, S-3c), `grid.json` (S-3a's unsigned
+/// index) or `grid/latest` (the newest version of a grid, pinned when the
+/// ride starts), with an optional `#ZONE` (the browser's `?world=`).
 pub fn is_grid_url(spec: &str) -> bool {
-    let path = match spec.rsplit_once(ZONE_SEP) {
-        Some((p, z)) if ocw_world::geo::UtmZone::parse(z).is_some() => p,
-        _ => spec,
+    source_of(spec).is_some()
+}
+
+/// Which file names a grid version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexKind {
+    /// `root.json`: the signed root manifest (spec 4.7.4 S-3c).
+    Root,
+    /// `grid.json`: S-3a's unsigned index (local test builds).
+    Unsigned,
+    /// `latest` beside the versions' folders: the version it names.
+    Latest,
+}
+
+/// A grid spec taken apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GridSource {
+    /// The folder of the named file, ending in `/` (or empty).
+    pub dir: String,
+    pub kind: IndexKind,
+    pub zone: Option<String>,
+}
+
+impl GridSource {
+    /// The named file's URL or path.
+    pub fn url(&self) -> String {
+        let name = match self.kind {
+            IndexKind::Root => ocw_world::grid::root::ROOT_FILE,
+            IndexKind::Unsigned => ocw_world::grid::files::INDEX_FILE,
+            IndexKind::Latest => ocw_world::grid::root::LATEST_FILE,
+        };
+        format!("{}{name}", self.dir)
+    }
+}
+
+/// `…/root.json`, `…/grid.json` or `…/grid/latest`, each with an optional
+/// `#ZONE`; `None` for anything else (a package).
+pub fn source_of(spec: &str) -> Option<GridSource> {
+    let (path, zone) = match spec.rsplit_once(ZONE_SEP) {
+        Some((p, z)) if ocw_world::geo::UtmZone::parse(z).is_some() => (p, Some(z.to_string())),
+        _ => (spec, None),
     };
-    path.ends_with(ocw_world::grid::files::INDEX_FILE)
+    let (dir, name) = match path.rfind(['/', '\\']) {
+        Some(i) => (&path[..=i], &path[i + 1..]),
+        None => ("", path),
+    };
+    let kind = match name {
+        n if n == ocw_world::grid::root::ROOT_FILE => IndexKind::Root,
+        n if n == ocw_world::grid::files::INDEX_FILE => IndexKind::Unsigned,
+        n if n == ocw_world::grid::root::LATEST_FILE
+            && dir.trim_end_matches(['/', '\\']).ends_with("grid") =>
+        {
+            IndexKind::Latest
+        }
+        _ => return None,
+    };
+    Some(GridSource {
+        dir: dir.to_string(),
+        kind,
+        zone,
+    })
+}
+
+/// What a ride pinned when it started (spec 4.7.4 *One world version per
+/// ride*): the version, its root manifest's hash and the checked indexes.
+/// Everything the ride reads afterwards is checked against these – a
+/// newer version found meanwhile (a moved `latest`) changes nothing until
+/// the next ride opens it.
+#[derive(Debug, Clone)]
+pub struct GridVersion {
+    pub version: String,
+    /// The root manifest's SHA-256 (the version's identity; `None`: an
+    /// unsigned `grid.json`).
+    pub root_sha256: Option<ocw_world::manifest::Sha256Hash>,
+    /// The identity of the index read: the root's hash, or the
+    /// `grid.json`'s.
+    pub index_sha256: ocw_world::manifest::Sha256Hash,
+    pub trust: ocw_world::manifest::TrustStatus,
+    /// The version's folder (ending in `/`).
+    pub base_url: String,
+    pub index: GridIndex,
+    /// The far view's pyramid of the version (in the signed manifests).
+    pub lod: Option<ocw_world::lod::index::LodIndex>,
+    /// Opened from the device's kept copy (the site did not answer).
+    pub offline: bool,
+}
+
+/// What the game server and the join info say about a grid world (spec
+/// 4.7.4 S-3c, *The server's road graph*): the version, its root's hash,
+/// the zone ridden and the graph blocks the session's graph is joined
+/// from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GridWorldId {
+    pub version: String,
+    pub root_sha256: Option<ocw_world::manifest::Sha256Hash>,
+    pub zone: String,
+    /// Block name and the block file's SHA-256, in the order joined.
+    pub blocks: Vec<(String, ocw_world::manifest::Sha256Hash)>,
+}
+
+impl GridWorldId {
+    pub fn of(v: &GridVersion, zone: &ZoneEntry) -> Self {
+        Self {
+            version: v.version.clone(),
+            root_sha256: v.root_sha256,
+            zone: zone.zone.clone(),
+            blocks: zone
+                .blocks
+                .iter()
+                .map(|b| (b.name.clone(), b.sha256))
+                .collect(),
+        }
+    }
+}
+
+/// How a root is checked.
+#[derive(Debug, Clone)]
+pub struct IndexParams {
+    pub trust: ocw_world::manifest::TrustStore,
+    pub now_unix_s: i64,
+    /// Unsigned or untrusted roots and unsigned `grid.json`: refused, or
+    /// loaded with a warning (local builds, the browser's unsigned switch).
+    pub policy: ocw_world::manifest::UnsignedPolicy,
+}
+
+/// The kept copy's name of the pin of a root or `latest` URL: the root's
+/// hash (and version) the last ride from it used, for an offline start.
+pub fn pin_name(url: &str) -> String {
+    format!("pin-{}", &sha256(url.as_bytes()).to_string()[..32])
+}
+
+async fn kept<S: super::ChunkStore>(
+    keep: Option<&S>,
+    sha: &ocw_world::manifest::Sha256Hash,
+) -> Option<Vec<u8>> {
+    let b = keep?.read(&sha.to_string()).await.ok()??;
+    (sha256(&b) == *sha).then_some(b)
+}
+
+async fn put_kept<S: super::ChunkStore>(keep: Option<&S>, bytes: &[u8]) {
+    if let Some(k) = keep {
+        let _ = k.write(&sha256(bytes).to_string(), bytes).await;
+    }
+}
+
+/// Opens the index of the grid version `spec` names (spec 4.7.4 S-3c):
+/// - `root.json`: the root manifest's signature checked against
+///   `params.trust`, then each block manifest checked against its hash in
+///   the root, then the grid's and the pyramid's indexes from them – every
+///   file the ride reads later is checked against its hash there;
+/// - `grid/latest`: the version it names, pinned for this ride;
+/// - `grid.json`: S-3a's unsigned index (only under the unsigned switch).
+///
+/// `keep` (the device's chunk store) gets the root, the block manifests
+/// and the pin, so the next ride starts offline from them (the signature
+/// checked again); the content-addressed manifests are read from it before
+/// the network.
+pub async fn open_index<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    spec: &str,
+    params: &IndexParams,
+    keep: Option<&S>,
+) -> Result<GridVersion, String> {
+    use ocw_world::grid::root;
+    let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
+    if src.kind == IndexKind::Unsigned {
+        let index_url = src.url();
+        let text = get_all(fetch, &index_url).await?;
+        let index = GridIndex::parse(&String::from_utf8_lossy(&text))?;
+        let trust = ocw_world::manifest::apply_policy(
+            Err(ocw_world::manifest::VerifyError::Unsigned),
+            params.policy,
+        )
+        .map_err(|e| format!("{index_url}: {e}"))?;
+        return Ok(GridVersion {
+            version: index.version.clone(),
+            root_sha256: None,
+            index_sha256: index_hash(&text),
+            trust,
+            base_url: src.dir.clone(),
+            index,
+            lod: None,
+            offline: false,
+        });
+    }
+    // The root's URL (a `latest` names the version's folder).
+    let mut offline = false;
+    let (base_url, root_url, pins) = match src.kind {
+        IndexKind::Latest => {
+            let latest_url = src.url();
+            match get_all(fetch, &latest_url).await {
+                Ok(t) => {
+                    let v = root::read_latest(&String::from_utf8_lossy(&t))?;
+                    let base = format!("{}{v}/", src.dir);
+                    let root_url = format!("{base}{}", root::ROOT_FILE);
+                    (base, root_url, vec![latest_url])
+                }
+                Err(e) => {
+                    // Offline: the version the last ride used.
+                    let pin = match keep {
+                        Some(k) => k.read(&pin_name(&latest_url)).await.ok().flatten(),
+                        None => None,
+                    };
+                    let pin = pin.ok_or_else(|| format!("{e} (and no version kept here)"))?;
+                    let text = String::from_utf8_lossy(&pin).to_string();
+                    let v = text.split_whitespace().nth(1).unwrap_or_default();
+                    root::check_version(v)?;
+                    let base = format!("{}{v}/", src.dir);
+                    let root_url = format!("{base}{}", root::ROOT_FILE);
+                    (base, root_url, vec![latest_url])
+                }
+            }
+        }
+        _ => (src.dir.clone(), src.url(), Vec::new()),
+    };
+    let root_bytes = match get_all(fetch, &root_url).await {
+        Ok(b) => b,
+        Err(e) => {
+            let pinned = match keep {
+                Some(k) => k.read(&pin_name(&root_url)).await.ok().flatten(),
+                None => None,
+            };
+            let sha = pinned
+                .and_then(|p| {
+                    let t = String::from_utf8_lossy(&p).to_string();
+                    ocw_world::manifest::Hex::<32>::parse(t.split_whitespace().next()?).ok()
+                })
+                .ok_or_else(|| format!("{e} (and no root manifest kept here)"))?;
+            offline = true;
+            kept(keep, &sha)
+                .await
+                .ok_or_else(|| format!("{e} (the kept root manifest is gone or damaged)"))?
+        }
+    };
+    let opened = root::open_root(&root_bytes, &params.trust, params.now_unix_s, params.policy)
+        .map_err(|e| format!("{root_url}: {e}"))?;
+    let mut manifests = Vec::with_capacity(opened.root.manifests.len());
+    for r in &opened.root.manifests {
+        let bytes = match kept(keep, &r.sha256).await {
+            Some(b) => b,
+            None => {
+                let b = get_all(fetch, &format!("{base_url}{}", r.path)).await?;
+                put_kept(keep, &b).await;
+                b
+            }
+        };
+        manifests.push(opened.manifest(r, &bytes)?);
+    }
+    let ix = opened.index(&manifests)?;
+    if let Some(k) = keep {
+        put_kept(keep, &root_bytes).await;
+        let pin = format!("{} {}", opened.sha256, opened.root.version);
+        for url in pins.iter().chain(std::iter::once(&root_url)) {
+            let _ = k.write(&pin_name(url), pin.as_bytes()).await;
+        }
+    }
+    let index = ix.grid.unwrap_or_else(|| GridIndex {
+        format: ocw_world::grid::files::INDEX_FORMAT,
+        version: opened.root.version.clone(),
+        source: opened.root.source.clone(),
+        zones: Vec::new(),
+    });
+    Ok(GridVersion {
+        version: opened.root.version.clone(),
+        root_sha256: Some(opened.sha256),
+        index_sha256: opened.sha256,
+        trust: opened.trust,
+        base_url,
+        index,
+        lod: ix.lod,
+        offline,
+    })
 }
 
 /// A grid zone opened over a [`RangeFetch`]: its base joined from the
@@ -255,9 +524,16 @@ pub struct GridOpened {
     pub base_url: String,
     pub whole_graph: bool,
     pub zone: ZoneEntry,
+    /// The version this ride pinned (its root, the checked indexes).
+    pub version: GridVersion,
 }
 
 impl GridOpened {
+    /// What the server and the join info say about this world.
+    pub fn world_id(&self) -> GridWorldId {
+        GridWorldId::of(&self.version, &self.zone)
+    }
+
     /// The fetch the driver uses: the virtual package file over `inner`.
     pub fn fetch<F>(&self, inner: F) -> GridFetch<F> {
         GridFetch {
@@ -281,49 +557,53 @@ async fn get_all<F: RangeFetch>(fetch: &F, url: &str) -> Result<Vec<u8>, String>
     Ok(r.body)
 }
 
-/// Opens zone `spec`'s grid (`…/grid.json[#ZONE]`) through `fetch`: the
-/// index, the zone's blocks (each checked against its SHA-256 in the
-/// index) joined into the base. Unsigned (the grid's signatures come with
-/// S-3c): refused unless `policy` lets unsigned worlds load with a
-/// warning.
-pub async fn open_base<F: RangeFetch>(
+/// Opens zone `spec`'s grid (`…/root.json`, `…/grid/latest` or the
+/// unsigned `…/grid.json`, each with `[#ZONE]`) through `fetch`: the index
+/// ([`open_index`]: the signed root and its block manifests checked), then
+/// the zone's blocks – each checked against its SHA-256 there, read from
+/// `keep` first and kept there – joined into the base.
+pub async fn open_base<F: RangeFetch, S: super::ChunkStore>(
     fetch: &F,
     spec: &str,
-    policy: ocw_world::manifest::UnsignedPolicy,
+    params: &IndexParams,
+    keep: Option<&S>,
 ) -> Result<GridOpened, String> {
-    let (dir, zone) = split_spec(spec);
-    let base_url = if dir.ends_with('/') {
-        dir
-    } else {
-        format!("{dir}/")
-    };
-    let index_url = format!("{base_url}{}", ocw_world::grid::files::INDEX_FILE);
-    let text = get_all(fetch, &index_url).await?;
-    let index = GridIndex::parse(&String::from_utf8_lossy(&text))?;
-    let zone = pick_zone(&index, zone.as_deref())?.clone();
-    let trust =
-        ocw_world::manifest::apply_policy(Err(ocw_world::manifest::VerifyError::Unsigned), policy)
-            .map_err(|e| format!("{index_url}: {e}"))?;
+    let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
+    let version = open_index(fetch, spec, params, keep).await?;
+    let base_url = version.base_url.clone();
+    let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
     let mut blocks = Vec::with_capacity(zone.blocks.len());
     for b in &zone.blocks {
-        let bytes = get_all(fetch, &format!("{base_url}{}", b.path)).await?;
-        if sha256(&bytes) != b.sha256 || bytes.len() as u64 != b.size {
-            return Err(format!(
-                "{}: does not match its SHA-256 in the grid index",
-                b.path
-            ));
-        }
+        let bytes = match kept(keep, &b.sha256).await {
+            Some(k) => k,
+            None => {
+                let bytes = get_all(fetch, &format!("{base_url}{}", b.path)).await?;
+                if sha256(&bytes) != b.sha256 || bytes.len() as u64 != b.size {
+                    return Err(format!(
+                        "{}: does not match its SHA-256 in the {}",
+                        b.path,
+                        if version.root_sha256.is_some() {
+                            "block manifest"
+                        } else {
+                            "grid index"
+                        }
+                    ));
+                }
+                put_kept(keep, &bytes).await;
+                bytes
+            }
+        };
         blocks.push(bytes);
     }
     let a = ocw_world::grid::assemble::assemble(&zone, &blocks)?;
     let file_name = format!("grid-{}.ocwgrid", zone.zone.to_ascii_lowercase());
-    let layout = std::sync::Arc::new(GridLayout::new(&zone, &file_name, index_hash(&text))?);
-    let manifest = layout.manifest(&zone, &index.version)?;
+    let layout = std::sync::Arc::new(GridLayout::new(&zone, &file_name, version.index_sha256)?);
+    let manifest = layout.manifest(&zone, &version.version)?;
     Ok(GridOpened {
         base: super::driver::StreamBase {
             package: a.package,
             manifest,
-            trust,
+            trust: version.trust.clone(),
             file: layout.entry.clone(),
             file_url: format!("{base_url}{file_name}"),
         },
@@ -331,8 +611,12 @@ pub async fn open_base<F: RangeFetch>(
         base_url,
         whole_graph: a.whole_graph,
         zone,
+        version,
     })
 }
+
+#[cfg(test)]
+mod signed_tests;
 
 #[cfg(test)]
 mod tests {

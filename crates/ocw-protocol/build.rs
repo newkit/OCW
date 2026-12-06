@@ -20,6 +20,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::path::Path::new(&out).join("ocw_descriptor.bin"),
         bare.encode_to_vec(),
     )?;
-    prost_build::Config::new().compile_fds(descriptors)?;
+    // prost derives Eq / Hash only for messages without repeated message
+    // fields; WorldGridId (spec 4.7.4 S-3c) has one, WorldChange carries it.
+    prost_build::Config::new()
+        .type_attribute(".ocw.v1.WorldGridId", "#[derive(Eq, Hash)]")
+        .type_attribute(".ocw.v1.WorldChange", "#[derive(Eq, Hash)]")
+        .compile_fds(descriptors)?;
     Ok(())
 }

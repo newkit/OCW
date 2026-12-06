@@ -53,6 +53,25 @@ pub fn follow(
     }
 }
 
+/// A grid world's version for the protocol (spec 4.7.4 S-3c): what this
+/// client rides, compared with the server's Welcome (the game server has
+/// the same in `ocw_server::worlds::grid_id`).
+pub fn grid_id(g: &ocw_worldstore::stream::grid::GridWorldId) -> v1::WorldGridId {
+    v1::WorldGridId {
+        version: g.version.clone(),
+        root_sha256: g.root_sha256.map(|s| s.0.to_vec()).unwrap_or_default(),
+        zone: g.zone.clone(),
+        blocks: g
+            .blocks
+            .iter()
+            .map(|(name, sha)| v1::GridBlockRef {
+                name: name.clone(),
+                sha256: sha.0.to_vec(),
+            })
+            .collect(),
+    }
+}
+
 /// The message of a rider who declined the host's world.
 pub fn leave_message(world_name: &str) -> String {
     format!("You left the shared ride: you did not trust the key that signed {world_name}.")

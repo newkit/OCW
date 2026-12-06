@@ -29,6 +29,9 @@ pub struct WorldInfo {
     pub attributions: Vec<String>,
     /// The joined neighbouring packages, one line each.
     pub neighbours: Vec<String>,
+    /// A grid world's version, root and blocks (spec 4.7.4 S-3c): compared
+    /// with the version a shared session's server names.
+    pub grid: Option<ocw_protocol::v1::WorldGridId>,
 }
 
 impl WorldInfo {
@@ -49,6 +52,7 @@ impl WorldInfo {
             trusted: w.trust.is_trusted() && hood.worlds.iter().all(|n| n.trust.is_trusted()),
             attributions,
             neighbours: hood.worlds.iter().map(LoadedWorld::describe).collect(),
+            grid: w.grid.as_ref().map(ocw_client::world_trust::grid_id),
         }
     }
 }
@@ -119,21 +123,64 @@ pub fn startup_consent(args: &Args) -> Option<ocw_worldstore::userkeys::TrustReq
     ocw_worldstore::consent_needed(spec, &opts).ok().flatten()
 }
 
-/// The far view's `lod.json` (spec 4.7.4 S-3b): `--far-view`, else one
-/// beside the `--world` file or grid folder.
+/// The far view's index (spec 4.7.4 S-3b, S-3c): `--far-view`, else a
+/// grid's signed `root.json` (or its `latest`), else the `lod.json` beside
+/// the `--world` file or grid folder; for a world on a files site the
+/// signed `root.json` beside its manifest.
 pub fn far_view_index(args: &Args) -> Option<String> {
     match args.far_view.as_deref() {
         Some("off") => None,
         Some(x) => Some(x.to_string()),
         None => {
             let w = args.world.as_deref()?;
+            if w.starts_with("http://") || w.starts_with("https://") {
+                return Some(ocw_ui::far_view::index_beside(w));
+            }
             let path = w.split('#').next().unwrap_or(w);
             if !std::path::Path::new(path).exists() {
                 return None;
             }
+            // A grid's own index: the root of the version ridden.
+            if let Some(g) = ocw_worldstore::stream::file::grid_spec(w)
+                && ocw_worldstore::stream::grid::source_of(&g.index.to_string_lossy())
+                    .is_some_and(|s| s.kind != ocw_worldstore::stream::grid::IndexKind::Unsigned)
+            {
+                return Some(g.index.to_string_lossy().into_owned());
+            }
             let ix = ocw_ui::far_view::index_beside(w);
+            let root = ocw_worldstore::farview::join(
+                &ocw_worldstore::farview::base_of(&ix),
+                ocw_world::grid::root::ROOT_FILE,
+            );
+            if std::path::Path::new(&root).is_file() {
+                return Some(root);
+            }
             std::path::Path::new(&ix).is_file().then_some(ix)
         }
+    }
+}
+
+/// How the far view checks its index: this run's trust store; an
+/// unsigned `lod.json` or untrusted root only from this computer's files
+/// (local builds) unless `--require-signed`, from the network only with
+/// `--allow-unsigned` (spec 4.7.4 S-3c).
+pub fn far_view_params(args: &Args, index: &str) -> ocw_worldstore::stream::grid::IndexParams {
+    use ocw_world::manifest::UnsignedPolicy;
+    let remote = index.starts_with("http://") || index.starts_with("https://");
+    let warn = if remote {
+        args.allow_unsigned
+    } else {
+        !args.require_signed
+    };
+    let opts = load_options(args).ok();
+    ocw_worldstore::stream::grid::IndexParams {
+        trust: opts.as_ref().map(|o| o.trust.clone()).unwrap_or_default(),
+        now_unix_s: opts.map_or_else(ocw_worldstore::now_unix_s, |o| o.now_unix_s),
+        policy: if warn {
+            UnsignedPolicy::Warn
+        } else {
+            UnsignedPolicy::Refuse
+        },
     }
 }
 
@@ -244,7 +291,8 @@ fn keep_region(args: &Args, url: &str) {
         "",
         opts.trust.clone(),
         opts.now_unix_s,
-    );
+    )
+    .with_meta(ocw_worldstore::stream::disk::meta_dir(opts.cache.root()));
     let regions = ocw_worldstore::stream::disk::RegionChunks::in_cache(opts.cache.root());
     let mut last = std::time::Instant::now();
     let st = keep_area(&mut source, url, centre, rings, &regions, &mut |s| {

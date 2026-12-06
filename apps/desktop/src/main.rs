@@ -780,9 +780,17 @@ fn main() -> AppExit {
         let kept = ocw_worldstore::regions::files::DirStore::new(
             ocw_worldstore::regions::files::default_dir(),
         );
+        // The signed root and manifests of a site kept beside the stream's
+        // (spec 4.7.4 S-3c): a kept world's far view also starts offline.
+        let meta = ocw_worldstore::stream::disk::meta_dir(worlds::cache(&args).root());
+        let params = worlds::far_view_params(&args, &index);
         app.insert_resource(
-            ocw_ui::far_view::FarViewLoader::new(index, Box::new(ocw_ui::far_view::NativeFetch))
-                .with_local(Box::new(move |key| kept.get(key))),
+            ocw_ui::far_view::FarViewLoader::new(
+                index,
+                Box::new(ocw_ui::far_view::NativeFetch { keep: Some(meta) }),
+            )
+            .with_local(Box::new(move |key| kept.get(key)))
+            .with_params(params),
         );
     }
     app.add_plugins(plugins)
