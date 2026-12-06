@@ -622,7 +622,9 @@ impl WorldSet {
                     .fold([0.0, 0.0], |a, c| [a[0] + c[0] / n, a[1] + c[1] / n]);
                 Frame::between_zones(&pkg.projection(), &home_proj, home_proj.unproject(mid))
             }
-            (from, to) => Frame::between_projections(&from, &to).map_err(|e| format!("{id}: {e}"))?,
+            (from, to) => {
+                Frame::between_projections(&from, &to).map_err(|e| format!("{id}: {e}"))?
+            }
         };
         let graph = if frame.rotation != 0.0 {
             let mapped = map_graph(nb_graph, &frame);
@@ -1078,8 +1080,16 @@ mod tests {
     #[test]
     fn the_frame_between_zones_drifts_slowly_along_the_border() {
         use crate::geo::{UtmFrame, UtmZone};
-        let a = Projection::Utm(UtmFrame::around_in(UtmZone::new(32, false).unwrap(), 47.5, 6.0));
-        let b = Projection::Utm(UtmFrame::around_in(UtmZone::new(31, false).unwrap(), 47.5, 6.0));
+        let a = Projection::Utm(UtmFrame::around_in(
+            UtmZone::new(32, false).unwrap(),
+            47.5,
+            6.0,
+        ));
+        let b = Projection::Utm(UtmFrame::around_in(
+            UtmZone::new(31, false).unwrap(),
+            47.5,
+            6.0,
+        ));
         let f = Frame::between_zones(&a, &b, (47.5, 6.0));
         let err_at = |north_m: f64, east_m: f64| {
             let lat = 47.5 + north_m / 111_200.0;
@@ -1095,7 +1105,10 @@ mod tests {
         assert!(err_at(1000.0, 0.0) < 0.05, "{}", err_at(1000.0, 0.0));
         // Along the border it grows with the square of the distance.
         let (e8, e16) = (err_at(8000.0, 0.0), err_at(16_000.0, 0.0));
-        eprintln!("frame drift along the border: 8 km {e8:.3} m, 16 km {e16:.3} m, 2 km east {:.4} m", err_at(0.0, 2000.0));
+        eprintln!(
+            "frame drift along the border: 8 km {e8:.3} m, 16 km {e16:.3} m, 2 km east {:.4} m",
+            err_at(0.0, 2000.0)
+        );
         assert!(e8 < 0.6 && e16 < 2.4 && e16 > 2.5 * e8, "{e8} {e16}");
         // The inverse frame maps back.
         let inv = f.inverse();

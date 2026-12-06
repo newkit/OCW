@@ -40,13 +40,7 @@ pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, Strin
         let sp = StreamedPackage::from_parts(f.header, f.sections)
             .map_err(|e| format!("block {}: {e}", f.block.name()))?;
         let graph = sp.base().graph.as_deref().cloned().unwrap_or_default();
-        parts.push((
-            sp,
-            BlockGraph {
-                graph,
-                info: f.cut,
-            },
-        ));
+        parts.push((sp, BlockGraph { graph, info: f.cut }));
     }
     let Some(first) = parts.first() else {
         return Err(format!("zone {}: no graph blocks", zone.zone));

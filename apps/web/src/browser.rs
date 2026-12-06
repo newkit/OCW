@@ -566,12 +566,9 @@ async fn drive(
     // blocks joined into the base here, its tiles through the same driver
     // from the tile files.
     if ocw_worldstore::stream::grid::is_grid_url(&config.world) {
-        let opened = ocw_worldstore::stream::grid::open_base(
-            &BrowserFetch,
-            &config.world,
-            config.policy,
-        )
-        .await;
+        let opened =
+            ocw_worldstore::stream::grid::open_base(&BrowserFetch, &config.world, config.policy)
+                .await;
         let g = match opened {
             Ok(g) => g,
             Err(e) => {
@@ -586,11 +583,20 @@ async fn drive(
             g.zone.zone,
             g.zone.blocks.len(),
             g.zone.tiles.len(),
-            if g.whole_graph { "" } else { " (a part: joined at the cut ends)" }
+            if g.whole_graph {
+                ""
+            } else {
+                " (a part: joined at the cut ends)"
+            }
         );
         let base = g.base.clone();
         let d = StreamDriver::new(g.fetch(BrowserFetch), store, config, Box::new(now_ms))
-            .with_known_base(base.manifest.clone(), base.trust.clone(), base.file.clone(), base.file_url.clone());
+            .with_known_base(
+                base.manifest.clone(),
+                base.trust.clone(),
+                base.file.clone(),
+                base.file_url.clone(),
+            );
         {
             let mut s = shared.lock().expect("not poisoned");
             s.progress.stage = Stage::FirstTiles;
@@ -604,7 +610,10 @@ async fn drive(
 }
 
 /// Steps the driver until it fails (the page lives as long as the ride).
-async fn run<F: RangeFetch, S: ChunkStore>(mut d: StreamDriver<F, S>, shared: Arc<Mutex<StreamShared>>) {
+async fn run<F: RangeFetch, S: ChunkStore>(
+    mut d: StreamDriver<F, S>,
+    shared: Arc<Mutex<StreamShared>>,
+) {
     let mut idle = 0u32;
     loop {
         if d.step(&shared).await {

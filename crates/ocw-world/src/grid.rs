@@ -225,7 +225,8 @@ pub fn zone_border_distance_m(zone: UtmZone, lat: f64, lon: f64) -> f64 {
     let cm = zone.central_meridian();
     let d = (lon - cm + 540.0).rem_euclid(360.0) - 180.0;
     let inside_deg = 3.0 - d.abs();
-    let per_deg = crate::geo::prime_vertical_radius(lat) * lat.to_radians().cos() * 1f64.to_radians();
+    let per_deg =
+        crate::geo::prime_vertical_radius(lat) * lat.to_radians().cos() * 1f64.to_radians();
     inside_deg * per_deg
 }
 

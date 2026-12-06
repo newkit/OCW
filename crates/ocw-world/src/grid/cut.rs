@@ -202,17 +202,26 @@ pub fn cut_graph(g: &RoadGraph, frame: &UtmFrame) -> BTreeMap<GridBlock, BlockGr
             routes: Vec::new(),
         },
     };
-    let vertex_block: Vec<GridBlock> = g.vertices.iter().map(|&p| GridBlock::at(frame, p)).collect();
+    let vertex_block: Vec<GridBlock> = g
+        .vertices
+        .iter()
+        .map(|&p| GridBlock::at(frame, p))
+        .collect();
     // Every vertex in the block of its position, in growing order.
     for (i, &p) in g.vertices.iter().enumerate() {
-        let b = out.entry(vertex_block[i]).or_insert_with(|| new_block(vertex_block[i]));
+        let b = out
+            .entry(vertex_block[i])
+            .or_insert_with(|| new_block(vertex_block[i]));
         let v = VertexId(b.graph.vertices.len() as u32);
         b.graph.vertices.push(p);
         b.info.vertices.push(i as u32);
         if g.boundary_vertices.contains(&VertexId(i as u32)) {
             b.graph.boundary_vertices.insert(v);
         }
-        local.entry(vertex_block[i]).or_default().insert(i as u32, v);
+        local
+            .entry(vertex_block[i])
+            .or_default()
+            .insert(i as u32, v);
     }
     for (ei, e) in g.edges.iter().enumerate() {
         let ps = pieces(frame, e);
@@ -234,7 +243,9 @@ pub fn cut_graph(g: &RoadGraph, frame: &UtmFrame) -> BTreeMap<GridBlock, BlockGr
         }
         let mut touched = BTreeSet::new();
         for (k, piece) in ps.iter().enumerate() {
-            let b = out.entry(piece.block).or_insert_with(|| new_block(piece.block));
+            let b = out
+                .entry(piece.block)
+                .or_insert_with(|| new_block(piece.block));
             touched.insert(piece.block);
             let len: f64 = piece.points.windows(2).map(|w| dist(w[0], w[1])).sum();
             let end = |at_start: bool, b: &mut BlockGraph| -> VertexId {
@@ -526,8 +537,13 @@ pub fn cut_package(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
     }
     let blocks: BTreeSet<GridBlock> = graphs.keys().chain(tiles.keys()).copied().collect();
     let at = |p: [f64; 2]| GridBlock::at(&frame, p);
-    let edge_block: Vec<GridBlock> = g.edges.iter().map(|e| at(g.vertices[e.from.0 as usize])).collect();
-    let by_id: BTreeMap<EdgeId, usize> = g.edges.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+    let edge_block: Vec<GridBlock> = g
+        .edges
+        .iter()
+        .map(|e| at(g.vertices[e.from.0 as usize]))
+        .collect();
+    let by_id: BTreeMap<EdgeId, usize> =
+        g.edges.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
     let id_block = |id: EdgeId| by_id.get(&id).map(|&i| edge_block[i]);
     let vertex_block = |v: u32| g.vertices.get(v as usize).map(|&p| at(p));
     // The route's start.
@@ -547,14 +563,20 @@ pub fn cut_package(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
         for p in pts {
             *n.entry(at(p)).or_default() += 1;
         }
-        n.into_iter().max_by_key(|&(b, c)| (c, std::cmp::Reverse(b))).map(|(b, _)| b)
+        n.into_iter()
+            .max_by_key(|&(b, c)| (c, std::cmp::Reverse(b)))
+            .map(|(b, _)| b)
     };
     let bus_block = pkg.traffic.as_ref().and_then(|t| {
         majority(
             t.stops
                 .iter()
                 .map(|s| [f64::from(s.pos[0]), f64::from(s.pos[1])])
-                .chain(t.parking.iter().map(|p| [f64::from(p.pos[0]), f64::from(p.pos[1])]))
+                .chain(
+                    t.parking
+                        .iter()
+                        .map(|p| [f64::from(p.pos[0]), f64::from(p.pos[1])]),
+                )
                 .collect(),
         )
     });
@@ -564,10 +586,16 @@ pub fn cut_package(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
             a.aerodromes
                 .iter()
                 .map(|d| proj.project(d.lat_lon.0, d.lat_lon.1))
-                .chain(a.helipads.iter().map(|h| [f64::from(h.pos[0]), f64::from(h.pos[1])]))
-                .chain(a.runways.iter().map(|r| {
-                    [f64::from(r.ends[0][0]), f64::from(r.ends[0][1])]
-                }))
+                .chain(
+                    a.helipads
+                        .iter()
+                        .map(|h| [f64::from(h.pos[0]), f64::from(h.pos[1])]),
+                )
+                .chain(
+                    a.runways
+                        .iter()
+                        .map(|r| [f64::from(r.ends[0][0]), f64::from(r.ends[0][1])]),
+                )
                 .collect(),
         )
     });
@@ -611,7 +639,12 @@ pub fn cut_package(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
             let mine = |pos: [f32; 2]| at([f64::from(pos[0]), f64::from(pos[1])]) == block;
             Places {
                 places: pl.places.iter().filter(|x| mine(x.pos)).cloned().collect(),
-                landmarks: pl.landmarks.iter().filter(|x| mine(x.pos)).cloned().collect(),
+                landmarks: pl
+                    .landmarks
+                    .iter()
+                    .filter(|x| mine(x.pos))
+                    .cloned()
+                    .collect(),
             }
         });
         p.junctions = pkg.junctions.as_ref().map(|j| {
@@ -666,19 +699,27 @@ pub fn cut_package(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
                     .cloned()
                     .collect(),
                 stops: if bus { t.stops.clone() } else { Vec::new() },
-                bus_routes: if bus { t.bus_routes.clone() } else { Vec::new() },
+                bus_routes: if bus {
+                    t.bus_routes.clone()
+                } else {
+                    Vec::new()
+                },
                 parking: if bus { t.parking.clone() } else { Vec::new() },
             })
         });
         p.aero = pkg.aero.clone().filter(|_| aero_block == Some(block));
-        p.look.tunnels = pkg.look.tunnels.as_ref().map(|t| crate::tunnels::TunnelSections {
-            edges: t
-                .edges
-                .iter()
-                .filter(|(id, _)| id_block(EdgeId(**id)).unwrap_or(block) == block)
-                .map(|(k, v)| (*k, v.clone()))
-                .collect(),
-        });
+        p.look.tunnels = pkg
+            .look
+            .tunnels
+            .as_ref()
+            .map(|t| crate::tunnels::TunnelSections {
+                edges: t
+                    .edges
+                    .iter()
+                    .filter(|(id, _)| id_block(EdgeId(**id)).unwrap_or(block) == block)
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect(),
+            });
         // The orthophotos go with each tile ([`super::files`]).
         p.look.ortho = None;
         out.push(BlockPart {
@@ -722,8 +763,12 @@ pub fn tile_package(pkg: &WorldPackage, key: TileKey) -> WorldPackage {
     p.look.ortho = None;
     p.junctions = pkg.junctions.as_ref().and_then(|j| {
         let s = j.strip_edges.as_ref()?;
-        let tiles: BTreeMap<TileKey, Vec<u32>> =
-            s.tiles.get(&key).map(|v| (key, v.clone())).into_iter().collect();
+        let tiles: BTreeMap<TileKey, Vec<u32>> = s
+            .tiles
+            .get(&key)
+            .map(|v| (key, v.clone()))
+            .into_iter()
+            .collect();
         (!tiles.is_empty()).then(|| {
             Arc::new(JunctionData {
                 index: None,

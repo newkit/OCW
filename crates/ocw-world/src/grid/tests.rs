@@ -34,14 +34,24 @@ fn tile_and_block_names() {
     assert_eq!(t.name(), "32N/456/5427");
     assert_eq!(GridTile::parse("32N/456/5427"), Some(t));
     assert_eq!(t.path(), "tiles/32N/456/5427.ocwtile");
-    for bad in ["32n/456/5427", "32N/456", "32N/456/5427/1", "99N/1/2", "32N/x/1"] {
+    for bad in [
+        "32n/456/5427",
+        "32N/456",
+        "32N/456/5427/1",
+        "99N/1/2",
+        "32N/x/1",
+    ] {
         assert_eq!(GridTile::parse(bad), None, "{bad}");
     }
     let b = t.block();
     assert_eq!((b.e_km, b.n_km), (448, 5424));
     assert_eq!(b.name(), "32N/448/5424/16");
     assert_eq!(GridBlock::parse("32N/448/5424/16"), Some(b));
-    assert_eq!(GridBlock::parse("32N/450/5424/16"), None, "not on the 16 km lines");
+    assert_eq!(
+        GridBlock::parse("32N/450/5424/16"),
+        None,
+        "not on the 16 km lines"
+    );
     assert_eq!(b.path(), "blocks/32N/448_5424.ocwblock");
     assert!(b.contains(&t));
     // Negative kilometres (west of the false easting's origin) round down.
@@ -140,7 +150,9 @@ fn edge(id: u64, from: u32, to: u32, points: Vec<[f64; 2]>) -> Edge {
         oneway: Oneway::No,
         osm_way: id as i64 * 10,
         // Heights as f32 values (the package stores them so).
-        profile: (0..n).map(|i| f64::from(300.0f32 + i as f32 * 0.25)).collect(),
+        profile: (0..n)
+            .map(|i| f64::from(300.0f32 + i as f32 * 0.25))
+            .collect(),
     }
 }
 
@@ -160,9 +172,19 @@ fn roads() -> RoadGraph {
     ];
     let edges = vec![
         edge(1, 0, 1, vec![[-1800.0, -500.0], [-500.0, -500.0]]),
-        edge(2, 1, 2, vec![[-500.0, -500.0], [600.0, -480.0], [1800.0, -500.0]]),
+        edge(
+            2,
+            1,
+            2,
+            vec![[-500.0, -500.0], [600.0, -480.0], [1800.0, -500.0]],
+        ),
         edge(3, 1, 3, vec![[-500.0, -500.0], [-500.0, 900.0]]),
-        edge(4, 4, 5, vec![[-1500.0, -1500.0], [-200.0, -300.0], [1500.0, 1500.0]]),
+        edge(
+            4,
+            4,
+            5,
+            vec![[-1500.0, -1500.0], [-200.0, -300.0], [1500.0, 1500.0]],
+        ),
         edge(5, 4, 6, vec![[-1500.0, -1500.0], [-1200.0, -1200.0]]),
     ];
     let mut g = RoadGraph {
@@ -288,7 +310,10 @@ fn a_part_of_the_blocks_joins_at_the_cut_ends_and_is_ridden_across() {
     }
     let (at, reason) = p.turnaround_ahead(0.0).unwrap();
     assert_eq!(reason, TurnReason::Boundary);
-    assert!(at > 3000.0, "rides across the block border to the east end: {at}");
+    assert!(
+        at > 3000.0,
+        "rides across the block border to the east end: {at}"
+    );
     // The cut ends were linked: no boundary vertex left on x = 0.
     let on_line = joined
         .boundary_vertices
@@ -403,11 +428,18 @@ fn package() -> WorldPackage {
                 flags: 1,
                 fingerprint: fp,
                 vertex_count: 8,
-                rules: vec![(1, StoredRule::Mitre), (4, StoredRule::Mitre), (5, StoredRule::Mitre)],
+                rules: vec![
+                    (1, StoredRule::Mitre),
+                    (4, StoredRule::Mitre),
+                    (5, StoredRule::Mitre),
+                ],
             })),
             strip_edges: Some(StripEdges {
                 fingerprint: fp,
-                tiles: BTreeMap::from([(TileKey { x: -1, z: -1 }, vec![0]), (TileKey { x: 0, z: 0 }, vec![1])]),
+                tiles: BTreeMap::from([
+                    (TileKey { x: -1, z: -1 }, vec![0]),
+                    (TileKey { x: 0, z: 0 }, vec![1]),
+                ]),
             }),
             mini_roundabouts: Some(MiniRoundabouts {
                 vertex_count: 8,
@@ -429,7 +461,10 @@ fn a_package_cut_into_grid_files_reads_back_exactly() {
     assert_eq!(zone.zone, "32N");
     assert_eq!(zone.tiles.len(), 16);
     assert_eq!(zone.blocks.len(), 4);
-    let by_path: BTreeMap<&str, &[u8]> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let by_path: BTreeMap<&str, &[u8]> = files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
     // Every tile file decodes to the package's tile with all its per-tile
     // parts (here: the road looks, the strip edges, the projection).
     for t in &zone.tiles {
@@ -452,7 +487,11 @@ fn a_package_cut_into_grid_files_reads_back_exactly() {
         );
     }
     // The blocks joined with all tiles give the package back, byte for byte.
-    let blocks: Vec<Vec<u8>> = zone.blocks.iter().map(|b| by_path[b.path.as_str()].to_vec()).collect();
+    let blocks: Vec<Vec<u8>> = zone
+        .blocks
+        .iter()
+        .map(|b| by_path[b.path.as_str()].to_vec())
+        .collect();
     for (b, bytes) in zone.blocks.iter().zip(&blocks) {
         assert_eq!(read_block(bytes).unwrap().block.name(), b.name);
     }
@@ -479,7 +518,11 @@ fn a_package_cut_into_grid_files_reads_back_exactly() {
         .map(|p| p.package.places.as_ref().unwrap().places.len())
         .sum();
     assert_eq!(places, 3);
-    assert!(parts.iter().all(|p| p.package.places.as_ref().unwrap().places.len() <= 1));
+    assert!(
+        parts
+            .iter()
+            .all(|p| p.package.places.as_ref().unwrap().places.len() <= 1)
+    );
     let routes: Vec<usize> = parts.iter().map(|p| p.package.routes.len()).collect();
     assert_eq!(routes.iter().sum::<usize>(), 2);
 }
@@ -502,8 +545,16 @@ fn damaged_or_foreign_files_are_refused() {
     bytes[at] ^= 0xff;
     let e = read_tile(&bytes).unwrap_err();
     assert!(e.contains("SHA-256"), "{e}");
-    assert!(read_tile(b"OCWTILE9........").unwrap_err().contains("update"));
-    assert!(read_block(b"OCWBLK07........").unwrap_err().contains("update"));
+    assert!(
+        read_tile(b"OCWTILE9........")
+            .unwrap_err()
+            .contains("update")
+    );
+    assert!(
+        read_block(b"OCWBLK07........")
+            .unwrap_err()
+            .contains("update")
+    );
     assert!(read_block(b"something else..").is_err());
     let mut j = GridIndex {
         format: 2,

@@ -50,7 +50,10 @@ pub fn pick_zone<'a>(index: &'a GridIndex, zone: Option<&str>) -> Result<&'a Zon
                     .join(", ")
             )
         }),
-        None => index.zones.first().ok_or_else(|| "the grid has no zones".into()),
+        None => index
+            .zones
+            .first()
+            .ok_or_else(|| "the grid has no zones".into()),
     }
 }
 
@@ -114,7 +117,9 @@ impl GridLayout {
                 range.start, range.end, self.entry.size
             ));
         }
-        let first = self.segments.partition_point(|(r, _, _)| r.end <= range.start);
+        let first = self
+            .segments
+            .partition_point(|(r, _, _)| r.end <= range.start);
         let mut out = Vec::new();
         for (r, path, off) in &self.segments[first..] {
             if r.start >= range.end {
@@ -130,10 +135,7 @@ impl GridLayout {
     /// An unsigned manifest for the virtual file (the driver checks every
     /// chunk against it; the grid's own signatures come with S-3c).
     pub fn manifest(&self, zone: &ZoneEntry, version: &str) -> Result<Manifest, String> {
-        let id = format!(
-            "local/grid-{}",
-            zone.zone.to_ascii_lowercase()
-        );
+        let id = format!("local/grid-{}", zone.zone.to_ascii_lowercase());
         let mut m = Manifest::new(
             &id,
             &format!("{} ({}, grid {version})", zone.name, zone.zone),
@@ -299,11 +301,9 @@ pub async fn open_base<F: RangeFetch>(
     let text = get_all(fetch, &index_url).await?;
     let index = GridIndex::parse(&String::from_utf8_lossy(&text))?;
     let zone = pick_zone(&index, zone.as_deref())?.clone();
-    let trust = ocw_world::manifest::apply_policy(
-        Err(ocw_world::manifest::VerifyError::Unsigned),
-        policy,
-    )
-    .map_err(|e| format!("{index_url}: {e}"))?;
+    let trust =
+        ocw_world::manifest::apply_policy(Err(ocw_world::manifest::VerifyError::Unsigned), policy)
+            .map_err(|e| format!("{index_url}: {e}"))?;
     let mut blocks = Vec::with_capacity(zone.blocks.len());
     for b in &zone.blocks {
         let bytes = get_all(fetch, &format!("{base_url}{}", b.path)).await?;
@@ -344,6 +344,13 @@ mod tests {
         assert!(is_grid_url("worlds/g/grid.json#31N"));
         assert!(!is_grid_url("worlds/g/manifest.json"));
         assert!(!is_grid_url("test/mini@3"));
+        // A page's `world=…/grid.json#31N` is a URL, not a package id.
+        assert_eq!(
+            super::super::WorldRef::parse("worlds/g/grid.json#31N", "worlds/"),
+            Ok(super::super::WorldRef::Manifest(
+                "worlds/g/grid.json#31N".into()
+            ))
+        );
     }
 
     #[test]
@@ -354,7 +361,10 @@ mod tests {
             split_spec("/w/grid/grid.json#31N"),
             ("/w/grid".into(), Some("31N".into()))
         );
-        assert_eq!(split_spec("/w/grid#32N"), ("/w/grid".into(), Some("32N".into())));
+        assert_eq!(
+            split_spec("/w/grid#32N"),
+            ("/w/grid".into(), Some("32N".into()))
+        );
         assert_eq!(split_spec("grid.json"), (".".into(), None));
         // Not a zone: part of the path.
         assert_eq!(split_spec("/w/a#b"), ("/w/a#b".into(), None));

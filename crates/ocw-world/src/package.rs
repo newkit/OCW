@@ -2377,7 +2377,11 @@ pub fn package_layout(
     let header = 0..r.pos;
     let (start, _) = section_spans(bytes)?;
     if bytes[..8] == *MAGIC {
-        return Ok((header.clone(), header.end..bytes.len(), bytes.len()..bytes.len()));
+        return Ok((
+            header.clone(),
+            header.end..bytes.len(),
+            bytes.len()..bytes.len(),
+        ));
     }
     Ok((header.clone(), header.end..start, start..bytes.len()))
 }

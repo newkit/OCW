@@ -108,7 +108,11 @@ pub fn measure(world: &Path) -> Result<(), String> {
             let (lat, lon) = pkg.origin;
             let u = UtmFrame::around(lat, lon);
             let to = Projection::Utm(u);
-            (u, reproject(&g, &proj, &to), "local rule, graph reprojected")
+            (
+                u,
+                reproject(&g, &proj, &to),
+                "local rule, graph reprojected",
+            )
         }
     };
     let t0 = std::time::Instant::now();

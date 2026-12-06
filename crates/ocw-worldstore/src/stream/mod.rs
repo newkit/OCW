@@ -113,6 +113,7 @@ impl WorldRef {
         }
         if spec.contains("://")
             || spec.ends_with(".json")
+            || grid::is_grid_url(spec)
             || spec.starts_with('/')
             || spec.starts_with('.')
         {

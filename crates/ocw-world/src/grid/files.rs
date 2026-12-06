@@ -91,7 +91,13 @@ impl TileHead {
 }
 
 /// The header of a package with these fields and `tiles` tiles.
-pub fn package_header(name: &str, origin: (f64, f64), tile_size_m: f32, samples: u32, tiles: u32) -> Vec<u8> {
+pub fn package_header(
+    name: &str,
+    origin: (f64, f64),
+    tile_size_m: f32,
+    samples: u32,
+    tiles: u32,
+) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend_from_slice(MAGIC_V2);
     b.extend((name.len() as u32).to_le_bytes());
@@ -126,7 +132,8 @@ pub fn write_tile(pkg: &WorldPackage, frame: &UtmFrame, key: TileKey) -> Result<
     let one = tile_package(pkg, key);
     let bytes = one.to_bytes();
     let (_, tiles, sect) = sections_of(&bytes)?;
-    let mut parts: Vec<([u8; 4], Vec<u8>)> = vec![(*TILE_PART, bytes[tiles].to_vec()), (*SECT_PART, sect)];
+    let mut parts: Vec<([u8; 4], Vec<u8>)> =
+        vec![(*TILE_PART, bytes[tiles].to_vec()), (*SECT_PART, sect)];
     if let Some(o) = tile_ortho(pkg, key) {
         let mut b = Vec::new();
         crate::ortho::write_ortho(&o, &mut b);
@@ -184,7 +191,14 @@ pub fn read_tile_head(bytes: &[u8]) -> Result<TileHead, String> {
         let offset = r.u64()?;
         let size = r.u64()?;
         let sha = crate::manifest::Hex(r.arr()?);
-        parts.push((tag, Part { offset, size, sha256: sha }));
+        parts.push((
+            tag,
+            Part {
+                offset,
+                size,
+                sha256: sha,
+            },
+        ));
     }
     Ok(TileHead {
         tile,
@@ -196,7 +210,11 @@ pub fn read_tile_head(bytes: &[u8]) -> Result<TileHead, String> {
 }
 
 /// A part of a whole tile file, checked against its SHA-256.
-pub fn tile_part<'a>(bytes: &'a [u8], head: &TileHead, tag: &[u8; 4]) -> Result<Option<&'a [u8]>, String> {
+pub fn tile_part<'a>(
+    bytes: &'a [u8],
+    head: &TileHead,
+    tag: &[u8; 4],
+) -> Result<Option<&'a [u8]>, String> {
     let Some(p) = head.part(tag) else {
         return Ok(None);
     };
@@ -292,7 +310,10 @@ pub fn read_block(bytes: &[u8]) -> Result<BlockFile<'_>, String> {
         .ok_or_else(|| format!("block {name}: no cut record (GBLK)"))?;
     let cut = read_cut(&pkg[cut.1.clone()])?;
     if cut.block != block {
-        return Err(format!("block {name}: its cut record is of {}", cut.block.name()));
+        return Err(format!(
+            "block {name}: its cut record is of {}",
+            cut.block.name()
+        ));
     }
     Ok(BlockFile {
         block,
@@ -366,7 +387,8 @@ impl ZoneEntry {
         self.tiles
             .iter()
             .map(|t| {
-                let g = GridTile::parse(&t.name).ok_or_else(|| format!("{}: not a tile", t.name))?;
+                let g =
+                    GridTile::parse(&t.name).ok_or_else(|| format!("{}: not a tile", t.name))?;
                 let k = g
                     .key_in(&frame)
                     .ok_or_else(|| format!("{}: not in the zone's frame", t.name))?;

@@ -143,7 +143,8 @@ impl LocalFiles {
                     .map_err(|e| format!("{path}: {e}"))?;
             }
             None => {
-                f.read_to_end(&mut buf).map_err(|e| format!("{path}: {e}"))?;
+                f.read_to_end(&mut buf)
+                    .map_err(|e| format!("{path}: {e}"))?;
             }
         }
         self.read_bytes
@@ -497,7 +498,11 @@ impl OrthoFile {
         t?;
         Ok(Some(Self {
             head,
-            spans: layout.ortho.iter().map(|(k, (_, r, _))| (*k, r.clone())).collect(),
+            spans: layout
+                .ortho
+                .iter()
+                .map(|(k, (_, r, _))| (*k, r.clone()))
+                .collect(),
             grid: Some(layout.clone()),
         }))
     }
@@ -888,9 +893,13 @@ fn grid_base(
     LoadError,
 > {
     let err = |e: String| LoadError::Package(g.index.clone(), e);
-    let text = std::fs::read(&g.index).map_err(|e| LoadError::Io(g.index.clone(), e.to_string()))?;
-    let index = ocw_world::grid::files::GridIndex::parse(&String::from_utf8_lossy(&text)).map_err(err)?;
-    let zone = super::grid::pick_zone(&index, g.zone.as_deref()).map_err(err)?.clone();
+    let text =
+        std::fs::read(&g.index).map_err(|e| LoadError::Io(g.index.clone(), e.to_string()))?;
+    let index =
+        ocw_world::grid::files::GridIndex::parse(&String::from_utf8_lossy(&text)).map_err(err)?;
+    let zone = super::grid::pick_zone(&index, g.zone.as_deref())
+        .map_err(err)?
+        .clone();
     let trust = apply_policy(Err(VerifyError::Unsigned), opts.policy(false))
         .map_err(|e| LoadError::Verify(g.index.clone(), e))?;
     let mut blocks = Vec::with_capacity(zone.blocks.len());
@@ -932,7 +941,10 @@ pub fn load_grid(g: &GridSpec, opts: &LoadOptions) -> Result<LoadedWorld, LoadEr
         let path = g.dir.join(&t.path);
         let bytes = std::fs::read(&path).map_err(|e| LoadError::Io(path.clone(), e.to_string()))?;
         if ocw_world::manifest::sha256(&bytes) != t.sha256 {
-            return Err(LoadError::Verify(path, VerifyError::HashMismatch(t.path.clone())));
+            return Err(LoadError::Verify(
+                path,
+                VerifyError::HashMismatch(t.path.clone()),
+            ));
         }
         let (_, one) = ocw_world::grid::files::read_tile(&bytes).map_err(|e| err(&path, e))?;
         tiles.extend(one.tiles.into_values());
@@ -1021,7 +1033,8 @@ pub fn open_grid(
     let err = |e: String| LoadError::Package(g.index.clone(), e);
     let file_name = format!("grid-{}.ocwgrid", zone.zone.to_ascii_lowercase());
     let layout = Arc::new(
-        super::grid::GridLayout::new(&zone, &file_name, world.identity.content_hash).map_err(err)?,
+        super::grid::GridLayout::new(&zone, &file_name, world.identity.content_hash)
+            .map_err(err)?,
     );
     let version = std::fs::read_to_string(&g.index)
         .ok()
@@ -1073,7 +1086,12 @@ pub fn open_grid(
         config,
         Box::new(move || clock_start.elapsed().as_secs_f64() * 1000.0),
     )
-    .with_known_base(manifest, world.trust.clone(), layout.entry.clone(), file_url);
+    .with_known_base(
+        manifest,
+        world.trust.clone(),
+        layout.entry.clone(),
+        file_url,
+    );
     let ortho = match fetch.grid() {
         Some(gf) => OrthoFile::of_grid(&layout, &gf.inner, &base_url)
             .map_err(err)?
@@ -2334,7 +2352,11 @@ pub(crate) mod tests {
             source: pkg.name.clone(),
             zones: vec![zone.clone()],
         };
-        std::fs::write(root.join(ocw_world::grid::files::INDEX_FILE), index.to_json()).unwrap();
+        std::fs::write(
+            root.join(ocw_world::grid::files::INDEX_FILE),
+            index.to_json(),
+        )
+        .unwrap();
         (root, pkg, zone)
     }
 
@@ -2350,7 +2372,10 @@ pub(crate) mod tests {
         assert_eq!(zone.blocks.len(), 2, "the road crosses a block line");
         let spec = root.to_str().unwrap();
         let mut o = open_package(spec, &opts(tmp.path()), OpenParams::default()).unwrap();
-        assert!(!o.world.trust.is_trusted(), "unsigned: loads with a warning");
+        assert!(
+            !o.world.trust.is_trusted(),
+            "unsigned: loads with a warning"
+        );
         assert_eq!(o.world.package.graph, pkg.graph);
         assert_eq!(o.base.package.base().projection, pkg.projection);
         assert_eq!(o.far.as_ref().unwrap().tiles.len(), pkg.tiles.len());
