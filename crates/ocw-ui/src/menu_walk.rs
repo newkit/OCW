@@ -123,6 +123,8 @@ pub fn expect(page: Page, platform: Platform) -> Reach {
         Page::ConfirmPatch => App("OCW Studio's question"),
         Page::ConfirmForget => Data("a trusted world key"),
         Page::ConfirmDelete => Data("a ride in the training history"),
+        Page::ConfirmRegionDelete => Data("a downloaded region"),
+        Page::ConfirmRegionCancel => Data("a region downloading"),
         Page::Sub(p) => expect_sub(p, platform),
     }
 }
@@ -207,6 +209,11 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::HostLink => Data("hosting a ride"),
         P::Start => App("the desktop's start choice"),
         P::Traffic | P::TrafficMore => Walk,
+        // World → Regions (spec 4.7.4 R-2; the desktop's under Change
+        // world): the dropdowns as lists, the ready-made regions, the
+        // download list; a region's page needs one in the list.
+        P::Regions | P::RegionLevel(_) | P::RegionReady | P::RegionDownloads => Walk,
+        P::RegionDownload(_) => Data("a region in the download list"),
     }
 }
 
@@ -312,6 +319,11 @@ pub fn all_pages() -> Vec<Page> {
         P::Start,
         P::Traffic,
         P::TrafficMore,
+        P::Regions,
+        P::RegionLevel(0),
+        P::RegionReady,
+        P::RegionDownloads,
+        P::RegionDownload(0),
     ];
     [
         Page::Top,
@@ -329,6 +341,8 @@ pub fn all_pages() -> Vec<Page> {
         Page::ConfirmTrust,
         Page::ConfirmForget,
         Page::ConfirmDelete,
+        Page::ConfirmRegionDelete,
+        Page::ConfirmRegionCancel,
         Page::ConfirmPatch,
     ]
     .into_iter()
@@ -624,6 +638,14 @@ fn steps(app: &App) -> (Vec<Step>, Vec<String>) {
                     Some(Activate::AskDelete(line)) => {
                         lines.push(line.clone());
                         Step::Open(Page::ConfirmDelete)
+                    }
+                    Some(Activate::AskRegionDelete(line)) => {
+                        lines.push(line.clone());
+                        Step::Open(Page::ConfirmRegionDelete)
+                    }
+                    Some(Activate::AskRegionCancel(line)) => {
+                        lines.push(line.clone());
+                        Step::Open(Page::ConfirmRegionCancel)
                     }
                     Some(
                         Activate::Command(line) | Activate::Run(line) | Activate::CommandBack(line),

@@ -27,6 +27,8 @@ pub mod history;
 pub mod join;
 pub mod model;
 pub mod pages;
+// World → Regions (spec 4.7.4 R-2).
+pub mod regions;
 pub mod sharing;
 pub mod start;
 pub mod time;
@@ -80,6 +82,16 @@ pub fn hint(page: Page, list_pages: usize, depth: usize) -> String {
                     ""
                 }
             );
+        }
+        // World → Regions (spec 4.7.4 R-2): one line, the page is full;
+        // Tab / Y give the globe beside it the keys (R-3).
+        Page::Sub(
+            p @ (pages::Page::Regions | pages::Page::RegionLevel(_) | pages::Page::RegionReady),
+        ) if regions::is_regions_page(p) => {
+            return format!("↑↓ ←→ move  Enter/A select  Tab/Y globe  Esc/B {back}");
+        }
+        Page::Sub(p) if regions::is_regions_page(p) => {
+            return format!("↑/↓ move   ←/→ change   Enter/A select   Esc/B {back}");
         }
         Page::Sub(p) if p.is_weather_page() => {
             // One line at 16:9 (the generic hint is longer).

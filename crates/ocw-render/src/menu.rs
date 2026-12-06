@@ -125,6 +125,10 @@ pub struct MenuView {
     /// The echo test page's meters and waveforms between the text and the
     /// items (spec 7.1.14), drawn from [`crate::echo_scope::EchoScope`].
     pub scope: bool,
+    /// Dock the panel at the window's right edge at its normal width,
+    /// without the veil: World → Regions, the globe on the window's left
+    /// beside it (spec 4.7.4 R-2 / R-3).
+    pub dock_right: bool,
 }
 
 /// A month view (World → Time → Calendar): the buttons over the grid (items
@@ -505,6 +509,8 @@ const GRID_ICON_PX: u32 = 128;
 pub(crate) const PANEL_MAX_VW: f32 = 94.0;
 /// The panel's height budget: the page must fit into it.
 pub const PANEL_MAX_VH: f32 = 94.0;
+/// The margin of a docked panel from the window's edge (vh).
+pub const DOCK_MARGIN_VH: f32 = 2.0;
 pub(crate) const PANEL_PAD_X_VH: f32 = 4.0;
 pub(crate) const PANEL_PAD_Y_VH: f32 = 2.5;
 pub(crate) const PANEL_BORDER_VH: f32 = 0.3;
@@ -553,6 +559,18 @@ pub fn wrapped_lines(text: &str, width_vh: f32, font_vh: f32) -> usize {
 /// (width / height).
 pub fn content_width_vh(aspect: f32) -> f32 {
     panel_content_vh(PANEL_WIDTH_VH, aspect)
+}
+
+/// The room a panel docked at the right edge ([`MenuView::dock_right`])
+/// takes in a `width` × `height` window (logical px), its margin
+/// included: what is left of it is free (World → Regions: the globe).
+pub fn docked_panel_px(width: f32, height: f32) -> f32 {
+    if width <= 0.0 || height <= 0.0 {
+        return width.max(0.0);
+    }
+    let (aspect, scale) = menu_fit(width / height);
+    let vh = height / 100.0 * scale;
+    ((PANEL_WIDTH_VH.min(PANEL_MAX_VW * aspect) + DOCK_MARGIN_VH) * vh).min(width)
 }
 
 fn panel_content_vh(panel_vh: f32, aspect: f32) -> f32 {
@@ -1791,12 +1809,16 @@ fn draw_menu(
     }
     // The side panel (the character editor): docked left, the scene
     // beside it free.
+    // World → Regions: docked right, the globe left of it.
     let justify = if view.side {
         JustifyContent::FlexStart
+    } else if view.dock_right {
+        JustifyContent::FlexEnd
     } else {
         JustifyContent::Center
     };
-    let veil_colour = Color::srgba(0.0, 0.0, 0.0, if view.side { 0.0 } else { 0.45 });
+    let docked = view.side || view.dock_right;
+    let veil_colour = Color::srgba(0.0, 0.0, 0.0, if docked { 0.0 } else { 0.45 });
     if veil.0 != veil_colour {
         veil.0 = veil_colour;
     }
@@ -1804,6 +1826,8 @@ fn draw_menu(
         node.justify_content = justify;
         node.padding = if view.side {
             UiRect::left(vh(2.0))
+        } else if view.dock_right {
+            UiRect::right(vh(DOCK_MARGIN_VH))
         } else {
             UiRect::ZERO
         };

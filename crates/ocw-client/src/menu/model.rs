@@ -120,6 +120,13 @@ pub enum Page {
     /// spec 14 Phase 7, 7A): what goes and what stays comes from the app
     /// (`menu::history::delete_text`); Cancel is focused.
     ConfirmDelete,
+    /// "Delete this region?" before a `region delete …` line ([`Menu::pending`];
+    /// spec 4.7.4 R-2): what goes and what stays from `menu::regions`;
+    /// Cancel is focused.
+    ConfirmRegionDelete,
+    /// "Stop this download?" before a `region cancel …` line; Cancel is
+    /// focused.
+    ConfirmRegionCancel,
     /// OCW Studio's question when a package with a world patch next to it
     /// opens (spec 14 Phase 16, 16H Q16 (b)): *Load it* (focused) / *Open
     /// without it*; the patch's summary (changes, author, date) comes from
@@ -579,6 +586,14 @@ const DELETE_ITEMS: &[Item] = &[
     item("Delete the ride", ItemKind::RunPendingLeaveRide),
     item("Cancel", ItemKind::Back),
 ];
+const REGION_DELETE_ITEMS: &[Item] = &[
+    item("Delete the region", ItemKind::RunPendingLeaveRide),
+    item("Cancel", ItemKind::Back),
+];
+const REGION_CANCEL_ITEMS: &[Item] = &[
+    item("Stop and remove it", ItemKind::RunPendingLeaveRide),
+    item("Cancel", ItemKind::Back),
+];
 const EVENT_ITEMS: &[Item] = &[
     item("Start now", ItemKind::RunPending),
     // The organiser's rules of the event (spec §14 Phase 12 K6).
@@ -715,6 +730,19 @@ impl Page {
                 // Which ride, what goes and what stays: from the app.
                 text: &[],
                 items: DELETE_ITEMS,
+                initial_focus: 1,
+            },
+            Page::ConfirmRegionDelete => PageDef {
+                title: "Delete this region?",
+                // Which region, what stays: from `menu::regions`.
+                text: &[],
+                items: REGION_DELETE_ITEMS,
+                initial_focus: 1,
+            },
+            Page::ConfirmRegionCancel => PageDef {
+                title: "Stop this download?",
+                text: &[],
+                items: REGION_CANCEL_ITEMS,
                 initial_focus: 1,
             },
             Page::ConfirmEvent => PageDef {
@@ -1325,13 +1353,15 @@ impl Menu {
             ItemKind::RunPendingLeaveRide => {
                 let line = self.pending.take();
                 self.back();
-                // The ride's own pages (its page, its file page) go too.
+                // The ride's own pages (its page, its file page) go too; a
+                // deleted region's page (spec 4.7.4 R-2).
                 while matches!(
                     self.page(),
                     Some(Page::Sub(
                         sub::Page::HistoryRide(_)
                             | sub::Page::HistoryRideFile(_)
                             | sub::Page::HistoryClimbs(_)
+                            | sub::Page::RegionDownload(_)
                     ))
                 ) && self.stack.len() > 1
                 {
@@ -1367,6 +1397,8 @@ impl Menu {
             Some(Activate::Ask(line)) => self.ask(line),
             Some(Activate::AskForget(line)) => self.ask_on(Page::ConfirmForget, line),
             Some(Activate::AskDelete(line)) => self.ask_on(Page::ConfirmDelete, line),
+            Some(Activate::AskRegionDelete(line)) => self.ask_on(Page::ConfirmRegionDelete, line),
+            Some(Activate::AskRegionCancel(line)) => self.ask_on(Page::ConfirmRegionCancel, line),
             Some(Activate::Run(line)) => self.run_and_close(line),
             Some(Activate::CommandBack(line)) => {
                 self.stack.pop();
@@ -1434,6 +1466,8 @@ impl Menu {
                         | sub::Page::BindGroup(_)
                         | sub::Page::TrustedKey(_)
                         | sub::Page::Device(_)
+                        | sub::Page::RegionLevel(_)
+                        | sub::Page::RegionDownload(_)
                 ) && self.rows.is_empty()
                 {
                     self.stack.pop();
@@ -1462,6 +1496,8 @@ impl Menu {
                         | Page::ConfirmEvent
                         | Page::ConfirmForget
                         | Page::ConfirmDelete
+                        | Page::ConfirmRegionDelete
+                        | Page::ConfirmRegionCancel
                 )
             ) {
                 self.pending = None;
