@@ -91,7 +91,7 @@ impl StreamRadius {
 }
 
 /// The most the ring around a flying camera grows with its height (spec
-/// 4.7.4 Q12: with the render distance – 7 × 7 tiles below 100 km, 9 × 9
+/// 4.7.4 Q12: with the render distance – 7 × 7 tiles below 100 km, 13 × 13
 /// from there; `ocw_ui::view_distance::apply`,
 /// [`crate::flight_world::flight_radius_max`]).
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]

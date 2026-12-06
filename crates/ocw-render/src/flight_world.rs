@@ -168,13 +168,15 @@ pub const AHEAD_S: f64 = 3.0;
 pub const AHEAD_MAX_M: f64 = 3_000.0;
 /// The ring around the unicorn grows by one tile per this much height
 /// above the ground (m) …
-pub const RADIUS_PER_HEIGHT_M: f64 = 600.0;
+pub const RADIUS_PER_HEIGHT_M: f64 = 500.0;
 /// … up to this radius (3 = 7 × 7 tiles; the far terrain covers the rest)
 /// at render distances below [`WIDE_RING_VIEW_M`] …
 pub const MAX_FLIGHT_RADIUS: i32 = 3;
-/// … and up to this one (9 × 9 tiles) from there (spec 4.7.4 Q12: the
-/// level-0 ring grows with the render distance and the height).
-pub const WIDE_FLIGHT_RADIUS: i32 = 4;
+/// … and up to this one (13 × 13 tiles, R0 5.9 km) from there (spec 4.7.4
+/// Q12: the level-0 ring grows with the render distance and the height –
+/// from 2,000 m above the ground the nearest ground in view is about 3 km
+/// away, so a 4-tile ring faded out almost all of it).
+pub const WIDE_FLIGHT_RADIUS: i32 = 6;
 /// The render distance from which the flight ring may grow to
 /// [`WIDE_FLIGHT_RADIUS`] (m).
 pub const WIDE_RING_VIEW_M: f64 = 100_000.0;
@@ -331,10 +333,12 @@ mod tests {
     #[test]
     fn the_tiles_stream_ahead_and_wider_with_altitude() {
         assert_eq!(flight_radius(0.0), STREAM_RADIUS);
-        assert_eq!(flight_radius(599.0), STREAM_RADIUS);
-        assert_eq!(flight_radius(700.0), STREAM_RADIUS + 1);
-        assert_eq!(flight_radius(700.0), MAX_FLIGHT_RADIUS);
-        assert_eq!(flight_radius(1_300.0), WIDE_FLIGHT_RADIUS);
+        assert_eq!(flight_radius(499.0), STREAM_RADIUS);
+        assert_eq!(flight_radius(600.0), STREAM_RADIUS + 1);
+        assert_eq!(flight_radius(600.0), MAX_FLIGHT_RADIUS);
+        assert_eq!(flight_radius(1_100.0), STREAM_RADIUS + 2);
+        // The Liechtenstein scene: 2,141 m above the Rhine valley.
+        assert_eq!(flight_radius(2_141.0), WIDE_FLIGHT_RADIUS);
         assert_eq!(flight_radius(5_000.0), WIDE_FLIGHT_RADIUS);
         // The ring's most follows the render distance (Q12).
         assert_eq!(flight_radius_max(Some(60_000.0)), MAX_FLIGHT_RADIUS);
