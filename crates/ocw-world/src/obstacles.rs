@@ -44,7 +44,9 @@ use crate::buildings::Buildings;
 use crate::graph::RoadGraph;
 use crate::package::{Bytes, TileKey, WorldPackage};
 
+mod details;
 mod streamed;
+pub use details::StreamedDetails;
 pub use streamed::{Pole, StreamedLamps};
 
 /// Section tag.
@@ -779,6 +781,9 @@ pub struct WorldObstacles {
     /// The street lamp poles of a streamed package's resident tiles (the
     /// browser; [`Self::add_streamed_lamps`]), after the package's own.
     streamed: StreamedLamps,
+    /// The obstacles of a streamed grid zone's resident tiles (spec 4.7.4
+    /// Q11 (a): its blocks hold none; [`Self::sync_streamed_details`]).
+    details: StreamedDetails,
 }
 
 /// A line's id: its source, its number and the segment.
@@ -807,6 +812,7 @@ impl WorldObstacles {
             tree_side: crate::trees::cells_per_side(pkg.tile_size_m),
             tiles: BTreeMap::new(),
             streamed: StreamedLamps::default(),
+            details: StreamedDetails::default(),
         };
         if let Some(o) = &pkg.obstacles {
             w.tree_side = usize::from(o.tree_side);
@@ -922,7 +928,7 @@ impl WorldObstacles {
     /// The version of tile `key`'s solids: changes when streamed poles
     /// come into it or go (a cached index of another version is stale).
     pub fn tile_version(&self, key: TileKey) -> u64 {
-        self.streamed.version(key)
+        self.streamed.version(key) + self.details.version(key)
     }
 
     /// Adds the segments of a line to every tile they reach.
@@ -1077,10 +1083,21 @@ impl WorldObstacles {
     /// byte per candidate, `side`² of them), if any – the trunks made off
     /// the road leave these out ([`crate::woods`]).
     pub fn tile_tree_cells(&self, key: TileKey) -> Option<(usize, Vec<u8>)> {
-        let src = self.tiles.get(&key)?;
-        let side = self.tree_side;
+        let (side, trees) = match self.tiles.get(&key) {
+            Some(src) if !src.trees.is_empty() => (self.tree_side, src.trees.clone()),
+            _ => {
+                let streamed = self.details.sources_in(key);
+                let (_, src) = streamed
+                    .into_iter()
+                    .find(|(k, s)| *k == key && !s.trees.is_empty())?;
+                (
+                    self.details.tree_side().unwrap_or(self.tree_side),
+                    src.trees,
+                )
+            }
+        };
         TileObstacles {
-            trees: src.trees.clone(),
+            trees,
             ..Default::default()
         }
         .tree_cells(side)
@@ -1090,36 +1107,32 @@ impl WorldObstacles {
     /// The feet (x, z) of the planted trees stored for tile `key` (orchard
     /// rows and mapped trees within wild mode's reach).
     pub fn tile_planted_feet(&self, key: TileKey) -> Vec<[f32; 2]> {
-        self.tiles.get(&key).map_or_else(Vec::new, |t| {
+        let planted = |t: &TileSource| -> Vec<[f32; 2]> {
             t.points
                 .iter()
                 .filter(|p| p.kind == ObstacleKind::PlantedTree)
                 .map(|p| p.pos)
                 .collect()
-        })
+        };
+        let mut out = self.tiles.get(&key).map_or_else(Vec::new, planted);
+        for (_, t) in self.details.sources_in(key) {
+            out.extend(planted(&t));
+        }
+        out
     }
 
     /// Approximate memory (bytes), for the logs.
     pub fn approx_bytes(&self) -> usize {
-        self.tiles
-            .values()
-            .map(|t| {
-                t.points.len() * std::mem::size_of::<PointObstacle>()
-                    + t.pieces.len() * std::mem::size_of::<Piece>()
-                    + t.rings.len() * 12
-                    + t.ring_points.len() * 8
-                    + t.trees.len()
-                    + t.lamps.len() * 12
-                    + std::mem::size_of::<TileSource>()
-            })
-            .sum::<usize>()
+        self.tiles.values().map(source_bytes).sum::<usize>()
             + self.streamed.approx_bytes()
+            + self.details.approx_bytes()
     }
 
     /// Tiles with anything solid (those with streamed poles included).
     pub fn tiles(&self) -> impl Iterator<Item = TileKey> + '_ {
         let mut keys: Vec<TileKey> = self.tiles.keys().copied().collect();
         keys.extend(self.streamed.foot_tiles());
+        keys.extend(self.details.tiles());
         keys.sort();
         keys.dedup();
         keys.into_iter()
@@ -1142,29 +1155,8 @@ impl WorldObstacles {
         let mut solids = Vec::new();
         let tile_id = (key.x as u32 as u64 & 0xFFFF) << 40 | (key.z as u32 as u64 & 0xFFFF) << 24;
         let mut part = 0u64;
-        for p in &src.points {
-            let c = [f64::from(p.pos[0]), f64::from(p.pos[1])];
-            // Planted trees hit as trees, their trunk as wide as stored.
-            let tree = match p.kind {
-                ObstacleKind::PlantedTree if p.width_m > 0.0 => Some(f64::from(p.width_m) / 2.0),
-                ObstacleKind::PlantedTree => Some(p.kind.radius_m()),
-                _ => None,
-            };
-            let (kind, parts) = match tree {
-                Some(r) => (ObstacleKind::Tree, vec![ShapePart::circle(r)]),
-                None => (p.kind, shapes.parts(p.kind)),
-            };
-            let yaw = yaw_of_angle(f64::from(p.angle));
-            for sp in parts {
-                solids.push(Solid {
-                    shape: sp.shape(c, yaw),
-                    kind,
-                    y: None,
-                    id: 5 << 56 | tile_id | part,
-                });
-                part += 1;
-            }
-        }
+        let mut trunk = 0u64;
+        push_points(src, shapes, tile_id, &mut part, &mut solids);
         let poles = shapes.parts(ObstacleKind::StreetLamp);
         let streamed = self.streamed.poles_in(key);
         for (i, (foot, yaw)) in src.lamps.iter().chain(&streamed).enumerate() {
@@ -1178,8 +1170,88 @@ impl WorldObstacles {
                 });
             }
         }
+        self.push_rest(key, src, None, self.tree_side, &mut trunk, &mut solids);
+        // The streamed tiles' parts (spec 4.7.4 Q11 (a)) after the
+        // package's own, their rings numbered from their source tile.
+        let side = self.details.tree_side().unwrap_or(self.tree_side);
+        for (from, src) in self.details.sources_in(key) {
+            push_points(&src, shapes, tile_id, &mut part, &mut solids);
+            self.push_rest(key, &src, Some(from), side, &mut trunk, &mut solids);
+        }
+        (!solids.is_empty()).then(|| {
+            TileIndex::new(
+                key.origin(f64::from(self.tile_size_m)),
+                self.tile_size_m,
+                solids,
+            )
+        })
+    }
+}
+
+/// What a tile source takes in memory (about).
+fn source_bytes(t: &TileSource) -> usize {
+    t.points.len() * std::mem::size_of::<PointObstacle>()
+        + t.pieces.len() * std::mem::size_of::<Piece>()
+        + t.rings.len() * 12
+        + t.ring_points.len() * 8
+        + t.trees.len()
+        + t.lamps.len() * 12
+        + std::mem::size_of::<TileSource>()
+}
+
+/// The point obstacles of `src` as solids.
+fn push_points(
+    src: &TileSource,
+    shapes: &PointShapes,
+    tile_id: u64,
+    part: &mut u64,
+    solids: &mut Vec<Solid>,
+) {
+    for p in &src.points {
+        let c = [f64::from(p.pos[0]), f64::from(p.pos[1])];
+        // Planted trees hit as trees, their trunk as wide as stored.
+        let tree = match p.kind {
+            ObstacleKind::PlantedTree if p.width_m > 0.0 => Some(f64::from(p.width_m) / 2.0),
+            ObstacleKind::PlantedTree => Some(p.kind.radius_m()),
+            _ => None,
+        };
+        let (kind, parts) = match tree {
+            Some(r) => (ObstacleKind::Tree, vec![ShapePart::circle(r)]),
+            None => (p.kind, shapes.parts(p.kind)),
+        };
+        let yaw = yaw_of_angle(f64::from(p.angle));
+        for sp in parts {
+            solids.push(Solid {
+                shape: sp.shape(c, yaw),
+                kind,
+                y: None,
+                id: 5 << 56 | tile_id | *part,
+            });
+            *part += 1;
+        }
+    }
+}
+
+impl WorldObstacles {
+    /// The building walls, line pieces and tree trunks of `src` in tile
+    /// `key` as solids; `from`: the streamed tile they came with (its
+    /// rings get ids of their own, spec 4.7.4 Q11 (a)).
+    fn push_rest(
+        &self,
+        key: TileKey,
+        src: &TileSource,
+        from: Option<TileKey>,
+        tree_side: usize,
+        trunk: &mut u64,
+        solids: &mut Vec<Solid>,
+    ) {
         for &(n, start, len) in &src.rings {
             let ring = &src.ring_points[start as usize..(start + len) as usize];
+            let line = match from {
+                None => n as usize,
+                Some(k) => ((details::salt(k) << 16) | (u64::from(n) & 0xFFFF)) as usize,
+            };
+            let source = if from.is_some() { 10 } else { 2 };
             for (k, a) in ring.iter().enumerate() {
                 let b = ring[(k + 1) % ring.len()];
                 if *a == b {
@@ -1193,7 +1265,7 @@ impl WorldObstacles {
                     },
                     kind: ObstacleKind::Building,
                     y: None,
-                    id: piece_id(2, n as usize, k),
+                    id: piece_id(source, line, k),
                 });
             }
         }
@@ -1210,17 +1282,13 @@ impl WorldObstacles {
             });
         }
         if !src.trees.is_empty() {
-            let side = self.tree_side;
             let cells = TileObstacles {
                 trees: src.trees.clone(),
                 ..Default::default()
             }
-            .tree_cells(side);
+            .tree_cells(tree_side);
             if let Some(cells) = cells {
-                for (i, (c, r)) in crate::trees::trunks_from_cells(key, self.tile_size_m, &cells)
-                    .into_iter()
-                    .enumerate()
-                {
+                for (c, r) in crate::trees::trunks_from_cells(key, self.tile_size_m, &cells) {
                     solids.push(Solid {
                         shape: Shape::Circle { c, r },
                         kind: ObstacleKind::Tree,
@@ -1228,18 +1296,12 @@ impl WorldObstacles {
                         id: 6 << 56
                             | (key.x as u32 as u64 & 0xFFFF) << 40
                             | (key.z as u32 as u64 & 0xFFFF) << 24
-                            | i as u64,
+                            | *trunk,
                     });
+                    *trunk += 1;
                 }
             }
         }
-        (!solids.is_empty()).then(|| {
-            TileIndex::new(
-                key.origin(f64::from(self.tile_size_m)),
-                self.tile_size_m,
-                solids,
-            )
-        })
     }
 }
 
@@ -1377,7 +1439,7 @@ pub fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 mod tests {
     use super::*;
 
-    fn empty_package() -> WorldPackage {
+    pub(crate) fn empty_package() -> WorldPackage {
         WorldPackage {
             name: "Empty".into(),
             origin: (47.0, 9.0),

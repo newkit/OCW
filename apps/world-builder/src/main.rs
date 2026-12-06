@@ -881,6 +881,29 @@ enum Cmd {
         #[arg(long)]
         expect_same: bool,
     },
+    /// What a rider's first ride on a grid version downloads near a
+    /// point (spec 4.7.4 Q11): the graph blocks within `--block-reach` of
+    /// it (a corner of four blocks by default: the nearest block corner
+    /// to the zone's middle), all the zone's blocks (what the apps fetch
+    /// today), and the tiles within `--radius` of its tile (their
+    /// streamed parts: record and details).
+    GridFirstRide {
+        dir: PathBuf,
+        /// The point: easting,northing in km of the zone (default: the
+        /// block corner nearest the middle of the zone's tiles).
+        #[arg(long)]
+        at: Option<String>,
+        /// The tiles' ring around the point's tile (the apps' fetch ring).
+        #[arg(long, default_value_t = 3)]
+        radius: i32,
+        /// Blocks whose square comes this close to the point (km).
+        #[arg(long, default_value_t = 2.0)]
+        block_reach: f64,
+        #[arg(long)]
+        zone: Option<String>,
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
     /// No plant on a road (the world-building rule of 2026-11-28): every
     /// plant the package draws (tree grid, mapped trees and tree rows,
     /// plantation rows, field stands) against the drawn road surfaces
@@ -5442,6 +5465,26 @@ fn main() {
             expect_same,
         } => {
             if let Err(e) = incremental_cmd::compare(&a, &b, json.as_deref(), expect_same) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        Cmd::GridFirstRide {
+            dir,
+            at,
+            radius,
+            block_reach,
+            zone,
+            json,
+        } => {
+            if let Err(e) = incremental_cmd::first_ride(
+                &dir,
+                at.as_deref(),
+                radius,
+                block_reach,
+                zone.as_deref(),
+                json.as_deref(),
+            ) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }

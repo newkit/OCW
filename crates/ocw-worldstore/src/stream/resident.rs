@@ -241,6 +241,7 @@ impl ResidentTiles {
             self.tiles.remove(k);
             self.sizes.remove(k);
             self.ortho.remove(k);
+            self.package.drop_tile_details(*k);
             self.dropped_total += 1;
             self.dirty = true;
         }
@@ -270,6 +271,7 @@ impl ResidentTiles {
             self.tiles.remove(k);
             self.sizes.remove(k);
             self.ortho.remove(k);
+            self.package.drop_tile_details(*k);
             self.dropped_total += 1;
             self.dirty = true;
         }
@@ -333,11 +335,16 @@ impl ResidentTiles {
     }
 
     /// A fetched (verified) tile chunk: decoded and kept, unless the
-    /// rider moved on so far that it would be dropped at once.
+    /// rider moved on so far that it would be dropped at once. A chunk
+    /// with the tile's details (a grid zone's, spec 4.7.4 Q11 (a)) adds
+    /// them to the package until the tile is dropped.
     pub fn arrive(&mut self, key: TileKey, bytes: &[u8]) -> Result<(), String> {
         self.pending.remove(&key);
-        let tile = self.package.read_tile(bytes)?;
+        let tile = self.package.arrive_tile(bytes)?;
         if tile.key != key {
+            if !self.tiles.contains_key(&tile.key) {
+                self.package.drop_tile_details(tile.key);
+            }
             return Err(format!(
                 "tile chunk {},{} holds tile {},{}",
                 key.x, key.z, tile.key.x, tile.key.z

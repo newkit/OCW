@@ -5,7 +5,10 @@
 //! graphs joined at the cut ends ([`super::cut::join_blocks`]: the blocks
 //! of a whole area give back exactly the graph they were cut from, so its
 //! stored junctions and routes fit). The tiles then stream from their
-//! `.ocwtile` files like a package's tile chunks.
+//! `.ocwtile` files like a package's tile chunks – since spec 4.7.4 Q11
+//! (a) each with its own details (`OCWBLK02` blocks hold none:
+//! [`StreamedPackage::arrive_tile`]); a zone of `OCWBLK01` blocks gets the
+//! details from its blocks, as before.
 
 use std::sync::Arc;
 
@@ -21,6 +24,9 @@ pub struct Assembled {
     /// junctions and routes fit); `false`: a part, joined at the cut ends.
     pub whole_graph: bool,
     pub blocks: usize,
+    /// The tiles carry their details (`OCWBLK02` blocks, spec 4.7.4 Q11
+    /// (a)): the stream fetches each tile's record with its sections.
+    pub details_in_tiles: bool,
 }
 
 /// Joins the zone's blocks (`blocks`: the `.ocwblock` files' bytes, each
@@ -28,8 +34,14 @@ pub struct Assembled {
 pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, String> {
     let frame = zone.frame()?;
     let mut parts: Vec<(StreamedPackage, BlockGraph)> = Vec::with_capacity(blocks.len());
+    let mut kinds = (0usize, 0usize);
     for bytes in blocks {
         let f = read_block(bytes)?;
+        if f.details {
+            kinds.0 += 1;
+        } else {
+            kinds.1 += 1;
+        }
         if f.block.zone != frame.zone {
             return Err(format!(
                 "block {} is not of zone {}",
@@ -45,6 +57,19 @@ pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, Strin
     let Some(first) = parts.first() else {
         return Err(format!("zone {}: no graph blocks", zone.zone));
     };
+    if kinds.0 > 0 && kinds.1 > 0 {
+        return Err(format!(
+            "zone {}: {} graph blocks carry their tiles' details (OCWBLK01, cut before spec 4.7.4 Q11) and {} do not (OCWBLK02): cut the version again",
+            zone.zone, kinds.0, kinds.1
+        ));
+    }
+    let details_in_tiles = kinds.1 > 0;
+    if details_in_tiles && let Some(t) = zone.tiles.iter().find(|t| t.stream.is_none()) {
+        return Err(format!(
+            "zone {}: tile {} has no stream part in the index (its blocks hold no details): cut the version again",
+            zone.zone, t.name
+        ));
+    }
     let had_graph = first.0.base().graph.is_some();
     let graphs: Vec<&BlockGraph> = parts.iter().map(|(_, g)| g).collect();
     let healed = super::cut::heal(&graphs);
@@ -70,6 +95,7 @@ pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, Strin
         keyed.sort_by_key(|(i, _)| *i);
         routes.extend(keyed.into_iter().map(|(_, r)| r));
     }
+    package.set_tile_details(details_in_tiles);
     package.set_head(PackageHead {
         version: 2,
         name: zone.name.clone(),
@@ -82,5 +108,6 @@ pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, Strin
         package,
         whole_graph,
         blocks: n,
+        details_in_tiles,
     })
 }

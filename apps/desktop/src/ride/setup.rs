@@ -266,6 +266,20 @@ fn whole_parts(
     }
 }
 
+/// The streamed ride's static obstacles: from the base (`OBST`, buildings,
+/// railings, tunnel walls) – or, for a grid zone whose tiles carry their
+/// details (spec 4.7.4 Q11 (a)), from the tiles as they come
+/// (`ocw_ui::world_stream::detail_tiles`); the street lamps' poles always
+/// come with the tiles.
+pub(crate) fn streamed_obstacles(
+    o: &ocw_worldstore::stream::file::OpenedPackage,
+) -> Arc<ocw_world::obstacles::WorldObstacles> {
+    Arc::new(
+        ocw_world::obstacles::WorldObstacles::from_streamed_base(o.base.package.base())
+            .with_streamed_details(o.base.package.carries_tile_details()),
+    )
+}
+
 /// The ride's parts of a streamed package (spec 4.7.4 S-1, as the
 /// browser's): from its base, the tiles' parts added as they stream in.
 fn streamed_parts(
@@ -273,21 +287,16 @@ fn streamed_parts(
     hood: &ocw_worldstore::Neighbourhood,
 ) -> crate::world_stream::RideParts {
     let base = o.base.package.base();
-    // Static obstacles from the base (OBST, buildings, railings, tunnel
-    // walls); the street lamps' poles come with the tiles.
-    let obstacles = Some(Arc::new(
-        ocw_world::obstacles::WorldObstacles::from_streamed_base(base),
-    ));
+    let details = o.base.package.carries_tile_details();
+    let obstacles = Some(streamed_obstacles(o));
     let road_feel = Some(Arc::new(ocw_world::road_feel::RoadFeelMap::from_package(
         base,
     )));
     let ground = Some(Arc::new(ocw_world::ground::GroundMap::from_package(base)));
-    let woods = o
-        .base
-        .package
-        .land_use()
-        .map(|_| Arc::new(ocw_world::woods::Woods::empty(base.tile_size_m)));
-    let leaves = ocw_world::leaves::LeafMap::from_streamed(base, o.base.package.land_use());
+    let woods = (o.base.package.land_use().is_some() || details)
+        .then(|| Arc::new(ocw_world::woods::Woods::empty(base.tile_size_m)));
+    let leaves = ocw_world::leaves::LeafMap::from_streamed(base, o.base.package.land_use())
+        .with_streamed_tiles(details);
     let net = hood.set.graph().cloned().map(|graph| {
         Arc::new(
             RoadNetwork::new(graph)
