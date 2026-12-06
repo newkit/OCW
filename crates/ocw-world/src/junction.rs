@@ -3583,14 +3583,27 @@ impl JunctionSet {
             return 0.0;
         }
         let ends = self.ends(g, a.edge);
+        // The other end's patch turning its own cross slope to flat along
+        // this edge too: the two turns share the room between the mouths
+        // (else both ends' generated rows cover the whole edge and the
+        // strip folds where they interleave – spec 4.8.10 W2, Andorra's
+        // service road between two plan surfaces).
+        let mut shared = false;
         let other = ends[usize::from(a.at_from)]
             .as_ref()
             .map_or(0.0, |r| match r {
-                EndRule::Patch(q, i) => q.arms[*i].mouth_m + q.arms[*i].blend_m,
+                EndRule::Patch(q, i) => {
+                    let b = &q.arms[*i];
+                    shared = b.cross != 0.0 && b.warp_m > 0.0 && b.blend_m <= 0.0;
+                    b.mouth_m + b.blend_m
+                }
                 EndRule::Mitre(m, _) => m.shift_m + 0.3,
                 EndRule::Inside(_) => a.len,
             });
-        a.warp_m.min(a.len - a.mouth_m - other).max(0.0)
+        let room = a.len - a.mouth_m - other;
+        a.warp_m
+            .min(if shared { 0.5 * room } else { room })
+            .max(0.0)
     }
 
     /// How far past its mouth an arm's strip has generated rows (m): its

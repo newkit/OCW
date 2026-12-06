@@ -1060,3 +1060,52 @@ fn the_tile_build_geometry_uses_no_hypot() {
         assert!((len(x, y) - f64::hypot(x, y)).abs() <= 1e-12 * (1.0 + f64::hypot(x, y)));
     }
 }
+
+/// Spec 4.8.10 W2 (Andorra: a service road between two junction surfaces,
+/// its strip folded): an edge whose two ends' mouths both lean (J5) turns
+/// each lean to flat on its own half of the room between the mouths – the
+/// two turns never overlap.
+#[test]
+fn two_leaning_mouths_share_the_edge_between_them() {
+    use fixtures::Road;
+    // Two main roads 26 m apart, across a 9 % slope, and a street between
+    // them: each of its mouths leans with its main road's grade.
+    let v = [
+        [-80.0, 0.0],
+        [0.0, 0.0],
+        [80.0, 0.0],
+        [-80.0, 26.0],
+        [0.0, 26.0],
+        [80.0, 26.0],
+    ];
+    let main = |s: f64| (s - 80.0) * 0.09;
+    let g = fixtures::graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, RoadClass::Secondary, 7.0, main),
+            Road::straight(&v, 1, 2, RoadClass::Secondary, 7.0, |s| s * 0.09),
+            Road::straight(&v, 3, 4, RoadClass::Secondary, 7.0, main),
+            Road::straight(&v, 4, 5, RoadClass::Secondary, 7.0, |s| s * 0.09),
+            Road::straight(&v, 1, 4, RoadClass::Residential, 5.0, |_| 0.0),
+        ],
+    );
+    let js = JunctionSet::new(&g);
+    let arm = |v: usize| {
+        let p = js.patch(&g, v).expect("a patch");
+        let i = p.arms.iter().position(|a| a.edge == 4).expect("the street");
+        (p.arms[i].clone(), js.warp_len(&g, &p, i))
+    };
+    let ((a, wa), (b, wb)) = (arm(1), arm(4));
+    assert!(a.cross != 0.0 && b.cross != 0.0, "{} {}", a.cross, b.cross);
+    let room = a.len - a.mouth_m - b.mouth_m;
+    // Each alone would take more than half the room …
+    assert!(
+        a.warp_m + b.warp_m > room,
+        "{} + {} vs {room}",
+        a.warp_m,
+        b.warp_m
+    );
+    // … together they share it.
+    assert!(wa > 0.0 && wb > 0.0);
+    assert!(wa + wb <= room + 1e-9, "{wa} + {wb} > {room}");
+}

@@ -137,6 +137,26 @@ fn analyse(path: &PathBuf, full: bool) -> Report {
             let near = ocw_render::bridges::bridges_near(&pkg, k);
             let m = tile_road_meshes(&pkg, tile, &near, None, junctions.as_ref());
             inv = inverted_area_m2(&m.roads, &[0]);
+            if inv > 5.0 && std::env::var("OCW_HOLES_REPORT").is_ok_and(|v| v == "1") {
+                // Where: the largest folded carriageway triangle's centre.
+                let mut worst = (0.0f32, 0.0f32, 0.0f32);
+                for t in m.roads.indices.as_chunks::<3>().0 {
+                    let (_, kind, _) =
+                        ocw_render::road_mesh::decode_b(m.roads.uvs_b[t[0] as usize][0]);
+                    let v = t.map(|i| m.roads.positions[i as usize]);
+                    let d = (v[1][0] - v[0][0]) * (v[2][2] - v[0][2])
+                        - (v[1][2] - v[0][2]) * (v[2][0] - v[0][0]);
+                    if kind == 0 && d / 2.0 > worst.0 {
+                        let x = (v[0][0] + v[1][0] + v[2][0]) / 3.0;
+                        let z = (v[0][2] + v[1][2] + v[2][2]) / 3.0;
+                        worst = (d / 2.0, x, z);
+                    }
+                }
+                eprintln!(
+                    "  folded carriageway in tile {},{}: {inv:.1} m², the largest triangle ({:.2} m²) at ({:.1}, {:.1})",
+                    k.x, k.z, worst.0, worst.1, worst.2
+                );
+            }
             index.add(&m.roads);
         }
         meshed.insert(k, (index, inv));
