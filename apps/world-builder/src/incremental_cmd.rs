@@ -1075,7 +1075,26 @@ pub fn first_ride(
         }
     );
     for b in &reach {
-        println!("  block {} {:.2} MB", b.name, b.size as f64 / 1e6);
+        // Its largest sections (what a block holds since Q11: the network).
+        let mut top = std::fs::read(dir.join(&b.path))
+            .ok()
+            .and_then(|bytes| {
+                let len = usize::from(u16::from_le_bytes(bytes.get(8..10)?.try_into().ok()?));
+                Some(ocw_world::package::section_sizes(bytes.get(10 + len..)?))
+            })
+            .unwrap_or_default();
+        top.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let top: Vec<String> = top
+            .iter()
+            .take(6)
+            .map(|(t, n)| format!("{} {:.2}", String::from_utf8_lossy(t), *n as f64 / 1e6))
+            .collect();
+        println!(
+            "  block {} {:.2} MB (largest sections, MB: {})",
+            b.name,
+            b.size as f64 / 1e6,
+            top.join(", ")
+        );
     }
     println!(
         "  {} blocks within {block_reach_km} km: {:.2} MB; all {} blocks of the zone (what the apps fetch at the start): {:.2} MB",
