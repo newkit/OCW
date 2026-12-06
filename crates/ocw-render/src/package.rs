@@ -273,6 +273,8 @@ impl Plugin for PackagePlugin {
                     upload_tiles,
                     crate::far_terrain::update_far_terrain,
                     crate::far_terrain::hide_far_under_near,
+                    crate::far_view::update_far_view,
+                    crate::far_view::far_view_visibility,
                     crate::vegetation::lazy_plants,
                     crate::ground_detail::lazy_ground,
                 )
@@ -282,6 +284,7 @@ impl Plugin for PackagePlugin {
             .add_systems(Update, crate::far_terrain::package_view)
             .add_systems(Update, crate::flight_world::show_details);
         crate::far_terrain::register_commands(app);
+        crate::far_view::plugin(app);
         crate::ground_detail::register(app);
     }
 }
@@ -383,7 +386,7 @@ impl MeshArrays {
     /// the houses' material codes in the alpha, stay 32-bit floats), no
     /// colour at all when there is none ([`Self::drop_white`]). The shaders
     /// read them as the same `vec3<f32>` / `vec4<f32>`.
-    pub(crate) fn mesh(self) -> Mesh {
+    pub fn mesh(self) -> Mesh {
         let mut m = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
@@ -1888,6 +1891,10 @@ pub(crate) fn reset_streaming(world: &mut World) {
     if let Some(mut far) = world.remove_resource::<crate::far_terrain::FarTerrain>() {
         far.clear(world);
         world.insert_resource(far);
+    }
+    if let Some(mut fv) = world.remove_resource::<crate::far_view::FarViewMeshes>() {
+        fv.clear(world);
+        world.insert_resource(fv);
     }
 }
 

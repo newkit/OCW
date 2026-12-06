@@ -40,6 +40,7 @@ pub mod details;
 pub mod discover;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
+pub mod farview;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fetch;
 #[cfg(not(target_arch = "wasm32"))]

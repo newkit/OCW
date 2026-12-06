@@ -23,6 +23,7 @@ pub mod echo_scope;
 pub mod echo_tag;
 pub mod event_hud;
 pub mod far_terrain;
+pub mod far_view;
 pub mod flight_world;
 pub mod flora;
 pub mod flora_files;

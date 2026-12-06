@@ -38,6 +38,12 @@ impl DirStore {
         &self.root
     }
 
+    /// A stored chunk's bytes (the far view reads its kept tiles, spec
+    /// 4.7.4 S-3b).
+    pub fn get(&self, key: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.path(key)).ok()
+    }
+
     fn path(&self, key: &str) -> PathBuf {
         let k: String = key
             .chars()
@@ -174,6 +180,24 @@ impl RegionSource for PackageFiles {
         f.read_exact(&mut out).map_err(|e| e.to_string())?;
         Ok(out)
     }
+
+    /// The `lod.json` beside the package file (spec 4.7.4 S-3b).
+    fn far_view(&mut self, world: &str) -> Option<ocw_world::lod::index::LodIndex> {
+        let path = (self.resolve)(world)?;
+        let ix = path.parent()?.join(ocw_world::lod::index::LOD_INDEX_FILE);
+        let text = std::fs::read_to_string(ix).ok()?;
+        ocw_world::lod::index::LodIndex::from_json(&text).ok()
+    }
+
+    fn far_file(&mut self, world: &str, rel: &str) -> Result<Vec<u8>, String> {
+        let path =
+            (self.resolve)(world).ok_or_else(|| "no package file for it here".to_string())?;
+        if rel.split(['/', '\\']).any(|p| p == ".." || p.is_empty()) {
+            return Err(format!("{rel}: not a path in the pyramid"));
+        }
+        let f = path.parent().unwrap_or(Path::new(".")).join(rel);
+        std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))
+    }
 }
 
 /// Bytes fetched between two looks at the commands (a pause is quick).
@@ -281,6 +305,7 @@ mod tests {
             name: format!("Kreis {id}"),
             worlds: [("test/mini".to_string(), tiles)].into(),
             estimate: 1000,
+            far_points: Vec::new(),
         }
     }
 

@@ -52,7 +52,7 @@ pub fn disk_needed(bytes: u64) -> u64 {
 }
 
 /// What the rider asked to keep: a region's tiles per world.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RegionRequest {
     /// The area's id (`osm-r62587`, `DE-BW`), `ready:<id>` for a ready-made
     /// region, `all` for every country.
@@ -64,7 +64,16 @@ pub struct RegionRequest {
     /// The index's estimate of its size (bytes), shown until the plan
     /// knows the exact one.
     pub estimate: u64,
+    /// Points of the area (lat, lon): the far view's pyramid tiles around
+    /// them are kept too (spec 4.7.4 S-3b: L1 within 30 km, L2 within
+    /// 120 km), when a world has a `lod.json`. Empty: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub far_points: Vec<(f64, f64)>,
 }
+
+/// A far-view file's chunk name in a plan: this prefix and its path in
+/// the pyramid (`far:lod/L1/32N/456_5424.ocwlod`).
+pub const FAR_PREFIX: &str = "far:";
 
 /// A package as a [`RegionSource`] offers it.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +91,43 @@ pub trait RegionSource {
     fn package(&mut self, world: &str) -> Result<SourcePackage, String>;
     /// The bytes of `chunk` of that package (checked by the caller).
     fn chunk(&mut self, world: &str, version: u64, chunk: &Chunk) -> Result<Vec<u8>, String>;
+    /// The far view's pyramid index of `world` (spec 4.7.4 S-3b), if it
+    /// has one.
+    fn far_view(&mut self, _world: &str) -> Option<ocw_world::lod::index::LodIndex> {
+        None
+    }
+    /// A file of that pyramid (its path in the index; checked by the
+    /// caller).
+    fn far_file(&mut self, world: &str, path: &str) -> Result<Vec<u8>, String> {
+        Err(format!("{world}: no far view here ({path})"))
+    }
+}
+
+/// The far view's files a region keeps of `world` (see
+/// [`RegionRequest::far_points`]).
+pub fn plan_far_view(
+    world: &str,
+    index: &ocw_world::lod::index::LodIndex,
+    points: &[(f64, f64)],
+) -> PackagePlan {
+    PackagePlan {
+        world: world.into(),
+        id: format!("far-view/{}", index.version),
+        version: 0,
+        chunks: index
+            .for_region(
+                points,
+                ocw_world::lod::L1_RANGE_M,
+                ocw_world::lod::L2_RANGE_M,
+            )
+            .into_iter()
+            .map(|e| PlannedChunk {
+                name: format!("{FAR_PREFIX}{}", e.path),
+                size: e.size,
+                key: e.sha256.to_string(),
+            })
+            .collect(),
+    }
 }
 
 /// Where chunks and the record go. Keys are SHA-256 hex strings.
@@ -181,7 +227,7 @@ pub fn plan_package(world: &str, pkg: &SourcePackage, tiles: &[(i32, i32)]) -> P
 }
 
 /// A region in the record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RegionRecord {
     pub request: RegionRequest,
     pub state: State,
@@ -204,7 +250,7 @@ impl RegionRecord {
 }
 
 /// The saved record: every region the rider keeps or is downloading.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub regions: Vec<RegionRecord>,
 }
@@ -518,6 +564,12 @@ impl<Src: RegionSource, St: RegionStore> Engine<Src, St> {
                         return Some(0);
                     }
                 }
+                // The far view around the area (spec 4.7.4 S-3b).
+                if !req.far_points.is_empty()
+                    && let Some(ix) = self.source.far_view(world)
+                {
+                    plan.push(plan_far_view(world, &ix, &req.far_points));
+                }
             }
             let r = &mut self.record.regions[at];
             r.plan = plan;
@@ -576,7 +628,11 @@ impl<Src: RegionSource, St: RegionStore> Engine<Src, St> {
                     }
                 },
             };
-            let bytes = match self.source.chunk(&world, version, &chunk) {
+            let fetched = match c.name.strip_prefix(FAR_PREFIX) {
+                Some(path) => self.source.far_file(&world, path),
+                None => self.source.chunk(&world, version, &chunk),
+            };
+            let bytes = match fetched {
                 Ok(b) => b,
                 Err(e) => {
                     self.record.regions[at].state = State::Failed(format!("{world}: {e}"));
@@ -750,6 +806,22 @@ impl<A: RegionSource, B: RegionSource> RegionSource for FirstOf<A, B> {
             self.first.chunk(world, version, chunk)
         }
     }
+
+    fn far_view(&mut self, world: &str) -> Option<ocw_world::lod::index::LodIndex> {
+        if self.from_second.contains(world) {
+            self.second.far_view(world)
+        } else {
+            self.first.far_view(world)
+        }
+    }
+
+    fn far_file(&mut self, world: &str, path: &str) -> Result<Vec<u8>, String> {
+        if self.from_second.contains(world) {
+            self.second.far_file(world, path)
+        } else {
+            self.first.far_file(world, path)
+        }
+    }
 }
 
 /// Packages in memory (tests; a page's own packages later).
@@ -761,6 +833,8 @@ pub struct MemorySource {
     pub served: usize,
     /// Serve damaged bytes (tests).
     pub damage: bool,
+    /// World id → its pyramid index and files by path (spec 4.7.4 S-3b).
+    pub far: BTreeMap<String, (ocw_world::lod::index::LodIndex, BTreeMap<String, Vec<u8>>)>,
 }
 
 impl MemorySource {
@@ -820,6 +894,18 @@ impl RegionSource for MemorySource {
             *b ^= 0xff;
         }
         Ok(out)
+    }
+
+    fn far_view(&mut self, world: &str) -> Option<ocw_world::lod::index::LodIndex> {
+        self.far.get(world).map(|(ix, _)| ix.clone())
+    }
+
+    fn far_file(&mut self, world: &str, path: &str) -> Result<Vec<u8>, String> {
+        self.served += 1;
+        self.far
+            .get(world)
+            .and_then(|(_, f)| f.get(path).cloned())
+            .ok_or_else(|| format!("no far file {path}"))
     }
 }
 

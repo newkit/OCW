@@ -26,8 +26,8 @@
 //! Console: `globe show | hide | goto | frame | select | pick | cached |
 //! zoom | turn | tour | info`.
 //!
-//! The near 3D view of 4.7.4 (L1 / L2 far-view tiles close up) waits for
-//! the pyramid of S-3b.
+//! The near 3D view of 4.7.4 (L1 / L2 far-view tiles close up):
+//! [`crate::globe_near`], below 400 km when the world has a pyramid.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -208,6 +208,8 @@ pub struct GlobePlugin;
 impl Plugin for GlobePlugin {
     fn build(&self, app: &mut App) {
         crate::region_select::init(app);
+        // The near 3D view from the far view's pyramid (S-3b).
+        crate::globe_near::plugin(app);
         app.init_resource::<GlobeView>()
             .init_resource::<GlobeStats>()
             .init_resource::<Tour>()

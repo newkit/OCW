@@ -119,6 +119,24 @@ pub fn startup_consent(args: &Args) -> Option<ocw_worldstore::userkeys::TrustReq
     ocw_worldstore::consent_needed(spec, &opts).ok().flatten()
 }
 
+/// The far view's `lod.json` (spec 4.7.4 S-3b): `--far-view`, else one
+/// beside the `--world` file or grid folder.
+pub fn far_view_index(args: &Args) -> Option<String> {
+    match args.far_view.as_deref() {
+        Some("off") => None,
+        Some(x) => Some(x.to_string()),
+        None => {
+            let w = args.world.as_deref()?;
+            let path = w.split('#').next().unwrap_or(w);
+            if !std::path::Path::new(path).exists() {
+                return None;
+            }
+            let ix = ocw_ui::far_view::index_beside(w);
+            std::path::Path::new(&ix).is_file().then_some(ix)
+        }
+    }
+}
+
 pub fn load_options(args: &Args) -> Result<LoadOptions, String> {
     let trust = trust_config(args).trust_store()?;
     Ok(LoadOptions {

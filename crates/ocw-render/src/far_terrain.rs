@@ -260,6 +260,41 @@ fn linear(c: [f32; 3]) -> [f32; 4] {
     [l.red, l.green, l.blue, 1.0]
 }
 
+/// One of the 4 × 4 points a far vertex's colour is averaged over: its land
+/// class, the measured forest there and its satellite colour (sRGB bytes,
+/// where the world has the seasonal maps).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FarPoint {
+    pub class: LandClass,
+    pub forest: Option<ocw_world::forest::ForestCell>,
+    pub satellite: Option<[u8; 3]>,
+}
+
+/// What a far mesh is drawn from: a package's tile ([`far_tile_arrays`]) or
+/// a sub-square of the far view's pyramid (`crate::far_view`, spec 4.7.4
+/// S-3b) – the same colours from the same inputs.
+pub struct FarGrid<'a> {
+    /// Vertices per side.
+    pub m: usize,
+    /// Their spacing (m).
+    pub s: f64,
+    /// Height of vertex `(i, k)` (`i` along +x, `k` along +z; NaN: none,
+    /// its cells are not drawn).
+    pub height: &'a dyn Fn(usize, usize) -> f32,
+    /// Where vertex `(i, k)` lies (x, z in the mesh's metres).
+    pub position: &'a dyn Fn(usize, usize) -> [f64; 2],
+    /// Point `(a, b)` of the 4 × 4 around vertex `(i, k)`; `None` without
+    /// land use (the plain grass of a tile without it).
+    pub point: &'a dyn Fn(usize, usize, usize, usize) -> Option<FarPoint>,
+    /// The flora region (the conifers' green, the tree line).
+    pub region: ocw_world::flora::FloraRegion,
+    /// How deep the skirts reach (m).
+    pub skirt: f32,
+    /// Whether cell `(i, k)` (between vertices `i, i + 1` and `k, k + 1`)
+    /// is drawn.
+    pub keep: &'a dyn Fn(usize, usize) -> bool,
+}
+
 /// Far mesh of a tile, in the package's metres: the heights of every
 /// [`far_stride`]-th sample, vertex colours from the land use averaged
 /// over the far cell around each vertex (the classes' colours of `look`,
@@ -276,6 +311,58 @@ pub fn far_tile_arrays(pkg: &WorldPackage, tile: &Tile, look: &TileLook, keep: K
         |i: usize, k: usize| tile.heights[(k * stride).min(n - 1) * n + (i * stride).min(n - 1)];
     let landuse = tile_landuse(pkg, tile.key);
     let forest = ocw_world::trees::tile_forest(pkg, tile.key);
+    // The tile's seasonal satellite map, as on the near tiles' colour maps
+    // (spec 14 Phase 8 T3; v6.58: the far ground looks like what is there).
+    let satellite = crate::package::SatelliteMap::of_tile(pkg, tile.key, &look.season_weights);
+    let point = |i: usize, k: usize, a: usize, b: usize| -> Option<FarPoint> {
+        let (lu, cells) = landuse?;
+        // The 4 × 4 points over the far cell.
+        let (cells, cs) = (cells as usize, size / f64::from(cells));
+        let x = (i as f64 + (a as f64 + 0.5) / 4.0 - 0.5) * s;
+        let z = (k as f64 + (b as f64 + 0.5) / 4.0 - 0.5) * s;
+        let c = ((x / cs).floor().max(0.0) as usize).min(cells - 1);
+        let r = ((z / cs).floor().max(0.0) as usize).min(cells - 1);
+        let class = lu.classes[r * cells + c];
+        // The measured forest (spec §14 Phase 8 T3).
+        let measured = forest.and_then(|(f, n)| f.at(tile.key, size, n, o[0] + x, o[1] + z));
+        let (u, v) = ((x / size).clamp(0.0, 1.0), (z / size).clamp(0.0, 1.0));
+        Some(FarPoint {
+            class,
+            forest: measured,
+            satellite: satellite.as_ref().map(|sat| sat.at(u, v)),
+        })
+    };
+    let position = |i: usize, k: usize| [o[0] + i as f64 * s, o[1] + k as f64 * s];
+    let height = |i: usize, k: usize| h(i, k);
+    let kept = |i: usize, k: usize| {
+        keep.is_none_or(|f| f([o[0] + (i as f64 + 0.5) * s, o[1] + (k as f64 + 0.5) * s]))
+    };
+    far_grid_arrays(
+        &FarGrid {
+            m,
+            s,
+            height: &height,
+            position: &position,
+            point: &point,
+            region: ocw_world::flora::FloraRegion::at(pkg.origin.0, pkg.origin.1),
+            skirt: FAR_SKIRT_M,
+            keep: &kept,
+        },
+        look,
+    )
+}
+
+/// The far mesh of a [`FarGrid`]: the far terrain's colours (see
+/// [`far_tile_arrays`]) at every vertex with a height, the cells between
+/// four of them that `keep` accepts, and skirts along the grid's border.
+pub fn far_grid_arrays(g: &FarGrid, look: &TileLook) -> MeshArrays {
+    let (m, s) = (g.m, g.s);
+    let raw = |i: usize, k: usize| (g.height)(i, k);
+    // A missing neighbour's height is the vertex's own (for the slope).
+    let h = |i: usize, k: usize, own: f32| {
+        let v = raw(i, k);
+        if v.is_finite() { v } else { own }
+    };
     let palette = look.palette.as_deref();
     let flat = |c: LandClass| {
         crate::region_look::stone_grey(
@@ -287,24 +374,20 @@ pub fn far_tile_arrays(pkg: &WorldPackage, tile: &Tile, look: &TileLook, keep: K
     };
     // The conifers' green from afar by region (spec §14 Phase 8 T8): the
     // Canary pines lighter and more yellow than spruce and fir.
-    let region = ocw_world::flora::FloraRegion::at(pkg.origin.0, pkg.origin.1);
+    let region = g.region;
     let conifers = crate::flora::far_conifers(region);
     let tree_line = region.tree_line_m();
-    // The tile's seasonal satellite map, as on the near tiles' colour maps
-    // (spec 14 Phase 8 T3; v6.58: the far ground looks like what is there).
-    let satellite = crate::package::SatelliteMap::of_tile(pkg, tile.key, &look.season_weights);
     let mut out = MeshArrays::default();
     for k in 0..m {
         for i in 0..m {
+            let own = raw(i, k);
+            let hv = if own.is_finite() { own } else { 0.0 };
             let (il, ir) = (i.saturating_sub(1), (i + 1).min(m - 1));
             let (ku, kd) = (k.saturating_sub(1), (k + 1).min(m - 1));
-            let dx = (h(ir, k) - h(il, k)) / ((ir - il) as f64 * s) as f32;
-            let dz = (h(i, kd) - h(i, ku)) / ((kd - ku) as f64 * s) as f32;
-            out.positions.push([
-                (o[0] + i as f64 * s) as f32,
-                h(i, k),
-                (o[1] + k as f64 * s) as f32,
-            ]);
+            let dx = (h(ir, k, hv) - h(il, k, hv)) / ((ir - il) as f64 * s) as f32;
+            let dz = (h(i, kd, hv) - h(i, ku, hv)) / ((kd - ku) as f64 * s) as f32;
+            let p = (g.position)(i, k);
+            out.positions.push([p[0] as f32, hv, p[1] as f32]);
             out.normals
                 .push(Vec3::new(-dx, 1.0, -dz).normalize().to_array());
             let slope = (dx * dx + dz * dz).sqrt();
@@ -319,81 +402,71 @@ pub fn far_tile_arrays(pkg: &WorldPackage, tile: &Tile, look: &TileLook, keep: K
             // The season at this vertex's altitude (spec §14 Phase 9, S8):
             // the meadows' and fields' colours, the canopy's (deciduous
             // woods bare or coloured), the climatological snow.
-            let alt = f64::from(h(i, k));
+            let alt = f64::from(hv);
             let day = look.season.as_deref();
             let tones = day.map(|d| crate::season::CanopyTones::new(conifers, alt, d));
             let mut trees = 0.0f32;
             let alpine = crate::ground::alpine_share(alt, tree_line);
             let russet = day.map_or(0.0, |d| crate::season::russet_amount(d, alt, tree_line));
             let stone = crate::region_look::alpine_stone(flat);
-            let colour = match landuse {
-                Some((lu, cells)) => {
-                    // The mean colour of 4 × 4 points over the far cell.
-                    let (cells, cs) = (cells as usize, size / f64::from(cells));
-                    let mut sum = [0.0f32; 3];
-                    for b in 0..4 {
-                        for a in 0..4 {
-                            let x = (i as f64 + (a as f64 + 0.5) / 4.0 - 0.5) * s;
-                            let z = (k as f64 + (b as f64 + 0.5) / 4.0 - 0.5) * s;
-                            let c = ((x / cs).floor().max(0.0) as usize).min(cells - 1);
-                            let r = ((z / cs).floor().max(0.0) as usize).min(cells - 1);
-                            let class = lu.classes[r * cells + c];
-                            // The measured forest (spec §14 Phase 8 T3):
-                            // the density thins or fills the crowns, the
-                            // broadleaf share colours them.
-                            let measured = forest
-                                .and_then(|(f, n)| f.at(tile.key, size, n, o[0] + x, o[1] + z));
-                            let canopy = tones.map_or(CANOPY, |t| {
-                                t.at(measured
-                                    .and_then(|m| m.broadleaf)
-                                    .map(|b| f32::from(b) / 100.0))
-                            });
-                            let mut col = flat(class);
-                            if let Some(d) = day {
-                                col = crate::season::ground_colour(class, col, alt, d, tree_line);
-                            }
-                            if crate::ground::turns_alpine(class) && alpine > 0.0 {
-                                let k = alpine * crate::ground::ALPINE_STONE;
-                                col = std::array::from_fn(|j| col[j] + (stone[j] - col[j]) * k);
-                            }
-                            if !matches!(class, LandClass::Water | LandClass::Glacier) {
-                                let t = rock_t(class);
-                                col = std::array::from_fn(|j| col[j] + (rock[j] - col[j]) * t);
-                                // The far tiles have no trees: their crowns
-                                // tint the ground (not on rock faces).
-                                let w = measured_tree_cover(class, measured.map(|m| m.density))
-                                    * (1.0 - t);
-                                col = std::array::from_fn(|j| col[j] + (canopy[j] - col[j]) * w);
-                                trees += w / 16.0;
-                            }
-                            if let Some(sat) =
-                                satellite.as_ref().filter(|_| class != LandClass::Water)
-                            {
-                                let (u, v) =
-                                    ((x / size).clamp(0.0, 1.0), (z / size).clamp(0.0, 1.0));
-                                let russet = match day {
-                                    Some(_) if crate::ground::turns_alpine(class) => russet,
-                                    _ => 0.0,
-                                };
-                                col = crate::region_look::far_colour_alpine(
-                                    col,
-                                    Some(sat.at(u, v)),
-                                    alpine,
-                                    russet,
-                                );
-                            }
-                            for (acc, c) in sum.iter_mut().zip(col) {
-                                *acc += c / 16.0;
-                            }
+            let colour = if (g.point)(i, k, 0, 0).is_some() {
+                // The mean colour of 4 × 4 points over the far cell.
+                let mut sum = [0.0f32; 3];
+                for b in 0..4 {
+                    for a in 0..4 {
+                        let Some(pt) = (g.point)(i, k, a, b) else {
+                            continue;
+                        };
+                        let class = pt.class;
+                        // The measured forest (spec §14 Phase 8 T3): the
+                        // density thins or fills the crowns, the broadleaf
+                        // share colours them.
+                        let measured = pt.forest;
+                        let canopy = tones.map_or(CANOPY, |t| {
+                            t.at(measured
+                                .and_then(|m| m.broadleaf)
+                                .map(|b| f32::from(b) / 100.0))
+                        });
+                        let mut col = flat(class);
+                        if let Some(d) = day {
+                            col = crate::season::ground_colour(class, col, alt, d, tree_line);
+                        }
+                        if crate::ground::turns_alpine(class) && alpine > 0.0 {
+                            let k = alpine * crate::ground::ALPINE_STONE;
+                            col = std::array::from_fn(|j| col[j] + (stone[j] - col[j]) * k);
+                        }
+                        if !matches!(class, LandClass::Water | LandClass::Glacier) {
+                            let t = rock_t(class);
+                            col = std::array::from_fn(|j| col[j] + (rock[j] - col[j]) * t);
+                            // The far tiles have no trees: their crowns
+                            // tint the ground (not on rock faces).
+                            let w =
+                                measured_tree_cover(class, measured.map(|m| m.density)) * (1.0 - t);
+                            col = std::array::from_fn(|j| col[j] + (canopy[j] - col[j]) * w);
+                            trees += w / 16.0;
+                        }
+                        if let Some(sat) = pt.satellite.filter(|_| class != LandClass::Water) {
+                            let russet = match day {
+                                Some(_) if crate::ground::turns_alpine(class) => russet,
+                                _ => 0.0,
+                            };
+                            col = crate::region_look::far_colour_alpine(
+                                col,
+                                Some(sat),
+                                alpine,
+                                russet,
+                            );
+                        }
+                        for (acc, c) in sum.iter_mut().zip(col) {
+                            *acc += c / 16.0;
                         }
                     }
-                    sum
                 }
-                None => {
-                    let grass = [0.33, 0.52, 0.25];
-                    let t = rock_t(LandClass::Default);
-                    std::array::from_fn(|j| grass[j] + (ROCK[j] - grass[j]) * t)
-                }
+                sum
+            } else {
+                let grass = [0.33, 0.52, 0.25];
+                let t = rock_t(LandClass::Default);
+                std::array::from_fn(|j| grass[j] + (ROCK[j] - grass[j]) * t)
             };
             let colour = crate::season::far_snow(colour, look.snow.at(alt), slope, trees);
             out.colors.push(linear(colour));
@@ -403,7 +476,11 @@ pub fn far_tile_arrays(pkg: &WorldPackage, tile: &Tile, look: &TileLook, keep: K
     }
     let v = |i: usize, k: usize| (k * m + i) as u32;
     let kept = |i: usize, k: usize| {
-        keep.is_none_or(|f| f([o[0] + (i as f64 + 0.5) * s, o[1] + (k as f64 + 0.5) * s]))
+        (g.keep)(i, k)
+            && raw(i, k).is_finite()
+            && raw(i + 1, k).is_finite()
+            && raw(i, k + 1).is_finite()
+            && raw(i + 1, k + 1).is_finite()
     };
     for k in 0..m - 1 {
         for i in 0..m - 1 {
@@ -434,7 +511,7 @@ pub fn far_tile_arrays(pkg: &WorldPackage, tile: &Tile, look: &TileLook, keep: K
         for (i, k) in [(i0, k0), (i1, k1)] {
             let top = v(i, k) as usize;
             let mut p = out.positions[top];
-            p[1] -= FAR_SKIRT_M;
+            p[1] -= g.skirt;
             out.positions.push(p);
             out.normals.push(out.normals[top]);
             out.colors.push(out.colors[top]);
@@ -484,7 +561,7 @@ pub fn edge_distance(extent: Option<[f64; 4]>, sea: bool, p: [f64; 2]) -> Option
 }
 
 /// The union of two boxes.
-fn union(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
+pub(crate) fn union(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
     a.map_or(b, |a| {
         [
             a[0].min(b[0]),
@@ -539,6 +616,11 @@ impl FarTerrain {
     }
 
     /// Despawns everything (a ride switch).
+    /// The box of its tiles (home metres) and whether it has a sea plane.
+    pub(crate) fn extent(&self) -> (Option<[f64; 4]>, bool) {
+        (self.extent, self.sea)
+    }
+
     pub(crate) fn clear(&mut self, world: &mut World) {
         for e in std::mem::take(&mut self.parents) {
             if let Ok(e) = world.get_entity_mut(e) {
@@ -550,7 +632,9 @@ impl FarTerrain {
 }
 
 /// What the far terrain is built for (see [`FarTerrain::built`]).
-type FarKey = (u64, u64, bool, Option<u32>);
+/// The last field: the members the far view's pyramid draws instead
+/// (spec 4.7.4 S-3b, a bit per member).
+type FarKey = (u64, u64, bool, Option<u32>, u64);
 
 /// The far meshes of one package.
 struct FarPackage {
@@ -562,9 +646,14 @@ struct FarPackage {
     sea: Option<[f64; 4]>,
 }
 
-fn build_far(set: &WorldSet, looks: &[TileLook]) -> Vec<FarPackage> {
+fn build_far(set: &WorldSet, looks: &[TileLook], replaced: &[bool]) -> Vec<FarPackage> {
     let mut out = Vec::new();
     for (i, m) in set.members().iter().enumerate() {
+        // Drawn by the far view's pyramid (spec 4.7.4 S-3b): its tiles lie
+        // on the pyramid's grid.
+        if replaced.get(i).copied().unwrap_or(false) {
+            continue;
+        }
         // A streamed package's coarse far level (spec 4.7.4 S-1): every
         // tile, whatever is resident; else the resident tiles.
         let Some(pkg) = m.far().or(m.package()) else {
@@ -591,6 +680,34 @@ fn build_far(set: &WorldSet, looks: &[TileLook]) -> Vec<FarPackage> {
     out
 }
 
+/// The far look of each member of `set`: the class colours of the streamed
+/// tiles (the region look tinted by the season), so near and far agree.
+pub(crate) fn far_looks(
+    set: &WorldSet,
+    library: Option<&MaterialLibrary>,
+    season: Option<u32>,
+    season_day: Option<std::sync::Arc<ocw_sky::season::SeasonDay>>,
+    snow: ocw_sky::season::Ramp,
+) -> Vec<TileLook> {
+    let day = season.map(crate::region_look::bucket_day);
+    set.members()
+        .iter()
+        .map(|m| {
+            let tz = m.package().or(m.far()).and_then(|p| p.time_zone.as_deref());
+            let ground = library.map(|lib| lib.set_for(tz));
+            let base = match (library, ground) {
+                (Some(lib), Some(g)) => TileLook::of_library(lib, g),
+                _ => TileLook::default(),
+            };
+            match m.package().or(m.far()) {
+                Some(p) => base.with_region(&p.look, ground, day),
+                None => base,
+            }
+            .with_season(season_day.clone(), snow)
+        })
+        .collect()
+}
+
 /// Builds the far terrain when the world set (or the look) changes and
 /// spawns it when built; the old far terrain stays until then.
 #[allow(clippy::too_many_arguments)] // a Bevy system
@@ -608,6 +725,7 @@ pub(crate) fn update_far_terrain(
     scene: Option<Res<crate::late::SceneGeneration>>,
     hold: Option<Res<crate::late::HoldResults>>,
     mut budget: Option<ResMut<crate::stream_budget::FrameBudget>>,
+    far_view: Option<Res<crate::far_view::FarView>>,
 ) {
     let scene = crate::late::current(scene.as_deref());
     let set = world.set.clone();
@@ -636,33 +754,24 @@ pub(crate) fn update_far_terrain(
         },
         library.is_some(),
         season.map(|b| b + if season_day.is_some() { 1000 } else { 0 }),
+        far_view.as_deref().map_or(0, |f| {
+            f.replaced(&set)
+                .iter()
+                .enumerate()
+                .fold(0u64, |m, (i, &r)| m | (u64::from(r) << i.min(63)))
+        }),
     );
     let pending = far.task.as_ref().map(|t| t.0);
     if far.built != Some(want) && pending != Some(want) {
-        // The class colours of the streamed tiles (the region look tinted
-        // by the season), so near and far agree.
-        let day = season.map(crate::region_look::bucket_day);
-        let looks: Vec<TileLook> = set
-            .members()
-            .iter()
-            .map(|m| {
-                let tz = m.package().or(m.far()).and_then(|p| p.time_zone.as_deref());
-                let ground = library.as_deref().map(|lib| lib.set_for(tz));
-                let base = match (library.as_deref(), ground) {
-                    (Some(lib), Some(g)) => TileLook::of_library(lib, g),
-                    _ => TileLook::default(),
-                };
-                match m.package().or(m.far()) {
-                    Some(p) => base.with_region(&p.look, ground, day),
-                    None => base,
-                }
-                .with_season(season_day.clone(), snow)
-            })
-            .collect();
+        let looks = far_looks(&set, library.as_deref(), season, season_day.clone(), snow);
         let s = set.clone();
+        let replaced = far_view
+            .as_deref()
+            .map(|f| f.replaced(&s))
+            .unwrap_or_default();
         far.task = Some((
             want,
-            AsyncComputeTaskPool::get().spawn(async move { build_far(&s, &looks) }),
+            AsyncComputeTaskPool::get().spawn(async move { build_far(&s, &looks, &replaced) }),
         ));
     }
     let Some(materials) = materials else { return };
@@ -767,7 +876,7 @@ pub struct FarTile;
 #[derive(Component)]
 pub struct SeaPlane;
 
-fn sea_plane(min: [f64; 2], max: [f64; 2]) -> Mesh {
+pub(crate) fn sea_plane(min: [f64; 2], max: [f64; 2]) -> Mesh {
     let (x0, z0, x1, z1) = (min[0] as f32, min[1] as f32, max[0] as f32, max[1] as f32);
     let y = SEA_PLANE_Y;
     MeshArrays {
@@ -941,6 +1050,7 @@ pub(crate) fn package_view(
     time: Res<Time>,
     mut eased: Local<Option<Option<f32>>>,
     cull: Option<ResMut<FarCull>>,
+    far_view: Option<Res<crate::far_view::FarViewMeshes>>,
 ) {
     let p = view.as_deref().and_then(|view| {
         let l = view.local()?;
@@ -950,7 +1060,18 @@ pub(crate) fn package_view(
     let (far_m, falloff) = if world.is_some() {
         // No rider (or no far terrain) yet: the near fog.
         let edge = match p {
-            Some(p) if far.built.is_some() => edge_distance(far.extent, far.sea, p),
+            Some(p)
+                if far.built.is_some()
+                    || far_view.as_deref().is_some_and(|f| f.extent().0.is_some()) =>
+            {
+                // The far view's pyramid (spec 4.7.4 S-3b) goes on beyond.
+                let (fx, fsea) = far_view.as_deref().map_or((None, false), |f| f.extent());
+                let extent = match (far.extent, fx) {
+                    (Some(a), Some(b)) => Some(union(Some(a), b)),
+                    (a, b) => a.or(b),
+                };
+                edge_distance(extent, far.sea || fsea, p)
+            }
             _ => Some(0.0),
         };
         (FAR_VIEW_M, package_fog(edge))

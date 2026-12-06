@@ -25,6 +25,7 @@ mod areas_index_cmd;
 mod catalogue_cmd;
 mod dist;
 mod grid_cmd;
+mod lod_cmd;
 mod patch_cmd;
 mod plants_cmd;
 mod quality_cmd;
@@ -731,6 +732,38 @@ enum Cmd {
         version: String,
         #[arg(long)]
         measure: bool,
+    },
+    /// The far view's L1 / L2 pyramid (spec 4.7.4 S-3b): L1 (4 km, 100 m
+    /// grid) from the worlds' level-0 tiles, L2 (16 km, 400 m) from 16 L1
+    /// tiles, and around the built area – out to --l1-km / --l2-km – from
+    /// the DEM (SRTM .hgt folder) and ESA WorldCover (folder of its
+    /// 3° GeoTIFF tiles); writes lod/… and lod.json into --out.
+    Lod {
+        /// Packages or grid folders (repeatable; none: --around only).
+        #[arg(long)]
+        world: Vec<PathBuf>,
+        /// A folder of SRTM .hgt tiles.
+        #[arg(long)]
+        dem: Option<PathBuf>,
+        /// A folder of ESA WorldCover tiles.
+        #[arg(long)]
+        cover: Option<PathBuf>,
+        /// Also the far view around this point (lat,lon; repeatable).
+        #[arg(long, value_parser = parse_latlon)]
+        around: Vec<(f64, f64)>,
+        /// The UTM zone ("32N"; default: the first world's).
+        #[arg(long)]
+        zone: Option<String>,
+        #[arg(long, default_value_t = 30.0)]
+        l1_km: f64,
+        #[arg(long, default_value_t = 120.0)]
+        l2_km: f64,
+        #[arg(long, default_value = "test")]
+        version: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 8)]
+        threads: usize,
     },
     /// No plant on a road (the world-building rule of 2026-11-28): every
     /// plant the package draws (tree grid, mapped trees and tree rows,
@@ -5015,6 +5048,35 @@ fn main() {
                 std::process::exit(1);
             }
             plants_cmd::enforce(&world);
+        }
+        Cmd::Lod {
+            world,
+            dem,
+            cover,
+            around,
+            zone,
+            l1_km,
+            l2_km,
+            version,
+            out,
+            threads,
+        } => {
+            let a = lod_cmd::LodArgs {
+                worlds: world,
+                dem,
+                cover,
+                around,
+                zone,
+                l1_km,
+                l2_km,
+                version,
+                out,
+                threads,
+            };
+            if let Err(e) = lod_cmd::run(&a) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
         }
         Cmd::Grid {
             world,

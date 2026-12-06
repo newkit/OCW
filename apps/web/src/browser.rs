@@ -235,6 +235,24 @@ pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
         .ok_or_else(|| format!("join info {url}: no text"))
 }
 
+/// The far view's files (spec 4.7.4 S-3b) with `fetch()`.
+pub struct FarViewFetch;
+
+impl ocw_ui::far_view::LodFetch for FarViewFetch {
+    fn request(&self, key: String, url: String, inbox: ocw_ui::far_view::Inbox) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let r = BrowserFetch.get(&url, None).await.and_then(|resp| {
+                if resp.status == 200 {
+                    Ok(resp.body)
+                } else {
+                    Err(format!("{url}: HTTP {}", resp.status))
+                }
+            });
+            inbox.put(key, r);
+        });
+    }
+}
+
 /// `fetch()` with `Range: bytes=a-b`.
 pub struct BrowserFetch;
 

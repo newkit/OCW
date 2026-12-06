@@ -294,6 +294,10 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
                 _ => bad(),
             },
             ("cache", Some(w)) => w.use_cache = value != "0",
+            // The far view's pyramid (spec 4.7.4 S-3b).
+            ("farview", Some(w)) if !value.trim().is_empty() => {
+                w.far_view = Some(value.trim().into())
+            }
             // The neighbour tiles meshed near the rider only (10G).
             ("reach", Some(w)) => match (value.as_str(), value.parse::<f64>()) {
                 ("off", _) => w.near_reach = Some(None),

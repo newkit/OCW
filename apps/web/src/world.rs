@@ -144,6 +144,9 @@ pub struct WorldOptions {
     /// (`memory::MemoryMode::near_reach_m`; `Some(None)`: the whole ring;
     /// 10G *The first tiles' GPU memory*).
     pub near_reach: Option<Option<f64>>,
+    /// `?farview=URL|off`: the far view's `lod.json` (spec 4.7.4 S-3b);
+    /// `None`: the one beside a `grid.json` world.
+    pub far_view: Option<String>,
 }
 
 impl WorldOptions {
@@ -163,6 +166,22 @@ impl WorldOptions {
             course_rings: None,
             skip_sections: BROWSER_SKIPPED_SECTIONS.to_vec(),
             near_reach: None,
+            far_view: None,
+        }
+    }
+
+    /// The far view's `lod.json` URL (spec 4.7.4 S-3b): `?farview=`, else
+    /// beside a grid world's `grid.json`.
+    pub fn far_view_index(&self) -> Option<String> {
+        match self.far_view.as_deref() {
+            Some("off") => None,
+            Some(u) => Some(u.to_string()),
+            None => self
+                .spec
+                .split('#')
+                .next()
+                .filter(|s| s.ends_with("grid.json"))
+                .map(|_| ocw_ui::far_view::index_beside(&self.spec)),
         }
     }
 
@@ -983,6 +1002,15 @@ impl Plugin for WebWorldPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(WorldStream::new(self.options.clone(), self.session.clone()))
             .add_systems(PreUpdate, stream_world);
+        // The far view from the grid's pyramid (spec 4.7.4 S-3b).
+        if let Some(index) = self.options.far_view_index() {
+            #[cfg(target_arch = "wasm32")]
+            let fetch: Box<dyn ocw_ui::far_view::LodFetch> = Box::new(crate::browser::FarViewFetch);
+            #[cfg(not(target_arch = "wasm32"))]
+            let fetch: Box<dyn ocw_ui::far_view::LodFetch> =
+                Box::new(ocw_ui::far_view::NativeFetch);
+            app.insert_resource(ocw_ui::far_view::FarViewLoader::new(index, fetch));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         app.add_systems(PreUpdate, drive_native.before(stream_world));
     }

@@ -28,6 +28,7 @@ fn request(id: &str, tiles: &[(i32, i32)]) -> RegionRequest {
         name: format!("Kreis {id}"),
         worlds: [(WORLD.to_string(), tiles.to_vec())].into(),
         estimate: 5_000,
+        far_points: Vec::new(),
     }
 }
 
@@ -246,5 +247,85 @@ fn a_world_the_source_lacks_stops_the_region() {
         matches!(state(&e, "a"), Some(State::Failed(m)) if m.contains("fx/other")),
         "{:?}",
         e.status()
+    );
+}
+
+/// A region keeps the far view around its area too (spec 4.7.4 S-3b):
+/// the pyramid's L1 tiles within 30 km and its L2 tiles within 120 km,
+/// verified and stored content-addressed; a damaged file is refused.
+#[test]
+fn a_region_keeps_the_far_view_around_its_area() {
+    use ocw_world::geo::UtmZone;
+    use ocw_world::lod::index::{LodEntry, LodIndex};
+    use ocw_world::lod::{Level, LodTile, tiles_within};
+    let zone = UtmZone::new(32, false).unwrap();
+    let (e0, n0) = zone.forward(47.15, 9.55);
+    let mut files = BTreeMap::new();
+    let mut tiles = Vec::new();
+    for (level, r) in [(Level::L1, 60_000.0), (Level::L2, 200_000.0)] {
+        for name in tiles_within(level, zone, e0, n0, r) {
+            let b = LodTile::empty(name).encode();
+            tiles.push(LodEntry {
+                name: name.name(),
+                path: name.path(),
+                size: b.len() as u64,
+                sha256: sha256(&b),
+                from: "dem".into(),
+                sea: false,
+            });
+            files.insert(name.path(), b);
+        }
+    }
+    let ix = LodIndex {
+        version: "1".into(),
+        tiles,
+        ..LodIndex::default()
+    };
+    let mut src = source(3);
+    src.far.insert(WORLD.into(), (ix.clone(), files.clone()));
+    let mut e = Engine::open(src, MemoryRegionStore::default());
+    let mut req = request("li", &[(0, 0)]);
+    req.far_points = vec![(47.05, 9.5), (47.25, 9.6)];
+    e.handle(Command::Download(req));
+    run(&mut e);
+    assert_eq!(state(&e, "li"), Some(State::Done));
+    let far = ix.for_region(&[(47.05, 9.5), (47.25, 9.6)], 30_000.0, 120_000.0);
+    assert!(
+        far.iter().any(|t| t.name.starts_with("L1/"))
+            && far.iter().any(|t| t.name.starts_with("L2/"))
+    );
+    for t in &far {
+        assert_eq!(
+            e.store.chunks.get(&t.sha256.to_string()),
+            files.get(&t.path),
+            "{}",
+            t.name
+        );
+    }
+    // Not the whole pyramid: only what lies around the area.
+    assert!(far.len() < ix.tiles.len());
+    let plan = &e.record().regions[0].plan;
+    assert!(
+        plan.iter()
+            .any(|p| p.id == "far-view/1" && p.chunks.len() == far.len())
+    );
+    // A damaged far file stops the download, nothing is stored.
+    let mut src = source(3);
+    let mut bad = files.clone();
+    for b in bad.values_mut() {
+        b[9] ^= 1;
+    }
+    src.far.insert(WORLD.into(), (ix.clone(), bad));
+    let mut e = Engine::open(src, MemoryRegionStore::default());
+    let mut req = request("li", &[(0, 0)]);
+    req.far_points = vec![(47.15, 9.55)];
+    e.handle(Command::Download(req));
+    run(&mut e);
+    assert!(matches!(state(&e, "li"), Some(State::Failed(_))));
+    assert!(
+        !e.store
+            .chunks
+            .keys()
+            .any(|k| far.iter().any(|t| t.sha256.to_string() == *k))
     );
 }

@@ -286,8 +286,61 @@ pub fn request(index: &AreaIndex, sel: &Selection) -> Option<RegionRequest> {
             .map(|(w, runs)| (w.clone(), runs.iter().collect()))
             .collect(),
         estimate: set.bytes,
+        far_points: far_points(index, sel),
     })
 }
+
+/// Points of a selection's outline and inside it (lat, lon), about every
+/// [`FAR_POINT_KM`] km: the far view's pyramid tiles around them are kept
+/// with the region (spec 4.7.4 S-3b). *All countries*: none.
+pub fn far_points(index: &AreaIndex, sel: &Selection) -> Vec<(f64, f64)> {
+    let outline = match sel {
+        Selection::All => return Vec::new(),
+        Selection::Area(id) => index.area(id).map(|a| &a.outline),
+        Selection::Ready(id) => index
+            .ready_made
+            .iter()
+            .find(|r| &r.id == id)
+            .map(|r| &r.outline),
+    };
+    let Some(outline) = outline else {
+        return Vec::new();
+    };
+    let step_deg = FAR_POINT_KM / 111.0;
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let (mut lat0, mut lat1, mut lon0, mut lon1) = (90.0f64, -90.0f64, 180.0f64, -180.0f64);
+    for poly in outline {
+        let mut last: Option<[f64; 2]> = None;
+        for &p in &poly.outer {
+            lat0 = lat0.min(p[0]);
+            lat1 = lat1.max(p[0]);
+            lon0 = lon0.min(p[1]);
+            lon1 = lon1.max(p[1]);
+            if last.is_none_or(|l| (l[0] - p[0]).abs().max((l[1] - p[1]).abs()) >= step_deg) {
+                out.push((p[0], p[1]));
+                last = Some(p);
+            }
+        }
+    }
+    // Inside (a lattice over the box): the L1 ring reaches 30 km from the
+    // outline, a wide area has more in its middle.
+    if lat1 >= lat0 {
+        let mut lat = lat0;
+        while lat <= lat1 {
+            let mut lon = lon0;
+            let dlon = step_deg / lat.to_radians().cos().max(0.2);
+            while lon <= lon1 {
+                out.push((lat, lon));
+                lon += dlon;
+            }
+            lat += step_deg;
+        }
+    }
+    out
+}
+
+/// The spacing of [`far_points`] (km).
+pub const FAR_POINT_KM: f64 = 8.0;
 
 /// Whether this app can download regions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

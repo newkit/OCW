@@ -1,0 +1,500 @@
+//! The far view from the pyramid (spec 4.7.4 S-3b): the same far ground as
+//! the package's far terrain, levels switched without holes or cracks.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use ocw_world::WorldPackage;
+use ocw_world::forest::{ForestCover, ForestTile};
+use ocw_world::geo::{Projection, UtmFrame, UtmZone};
+use ocw_world::grid::GridTile;
+use ocw_world::landuse::{LandClass, LandUse, LandUseTile};
+use ocw_world::lod::build::{GroundSource, PackageGround, build_l2, build_tile, l1_of_package};
+use ocw_world::lod::{Ground, Level, LodName, LodTile, N, NO_DATA, Sources};
+use ocw_world::package::{Tile, TileKey};
+
+use super::*;
+use crate::far_terrain::far_tile_arrays;
+
+fn z32() -> UtmZone {
+    UtmZone::new(32, false).unwrap()
+}
+
+const E0: f64 = 448_000.0;
+const N0: f64 = 5_352_000.0;
+
+fn hill(e: f64, n: f64) -> f32 {
+    (900.0 + 300.0 * (e / 1300.0).sin() * (n / 1700.0).cos() + 40.0 * (e / 230.0).cos()) as f32
+}
+
+fn class_at(e: f64, n: f64) -> LandClass {
+    match ((e / 130.0).floor() as i64 * 3 + (n / 170.0).floor() as i64).rem_euclid(6) {
+        0 => LandClass::Meadow,
+        1 | 2 => LandClass::Forest,
+        3 => LandClass::Farmland,
+        4 => LandClass::Water,
+        _ => LandClass::Rock,
+    }
+}
+
+/// An 8 × 8 km UTM package on the grid (four L1 squares), 10 m heights and
+/// land use, 20 m forest.
+fn package() -> WorldPackage {
+    let frame = UtmFrame {
+        zone: z32(),
+        easting0: E0,
+        northing0: N0,
+    };
+    let n = 101usize;
+    let (mut tiles, mut lu, mut forest) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    for x in 0..8 {
+        for z in 0..8 {
+            let key = TileKey { x, z };
+            let o = key.origin(1000.0);
+            let heights = (0..n * n)
+                .map(|j| {
+                    hill(
+                        E0 + o[0] + 10.0 * (j % n) as f64,
+                        N0 - o[1] - 10.0 * (j / n) as f64,
+                    )
+                })
+                .collect();
+            tiles.insert(
+                key,
+                Tile {
+                    key,
+                    heights,
+                    roads: Vec::new(),
+                },
+            );
+            let classes = (0..100 * 100)
+                .map(|j| {
+                    class_at(
+                        E0 + o[0] + 10.0 * (j % 100) as f64 + 5.0,
+                        N0 - o[1] - 10.0 * (j / 100) as f64 - 5.0,
+                    )
+                })
+                .collect();
+            lu.insert(
+                key,
+                LandUseTile {
+                    classes,
+                    water: Vec::new(),
+                },
+            );
+            forest.insert(
+                key,
+                ForestTile {
+                    density: (0..2500).map(|j| (j % 9 * 12) as u8).collect(),
+                    broadleaf: (0..2500)
+                        .map(|j| if j % 4 == 0 { 255 } else { (j % 80) as u8 })
+                        .collect(),
+                },
+            );
+        }
+    }
+    let mut p = WorldPackage {
+        name: "Fictional Far View".into(),
+        origin: frame.origin(),
+        tile_size_m: 1000.0,
+        samples: n as u32,
+        tiles,
+        graph: None,
+        landuse: Some(LandUse {
+            cells: 100,
+            tiles: lu,
+        }),
+        buildings: None,
+        bridges: None,
+        routes: Vec::new(),
+        region: None,
+        time_zone: None,
+        look: Default::default(),
+        obstacles: None,
+        places: None,
+        junctions: None,
+        traffic: None,
+        aero: None,
+        projection: None,
+    };
+    p.look.forest = Some(ForestCover {
+        cells: 50,
+        sources: Vec::new(),
+        tiles: forest,
+    });
+    p.set_projection(Projection::Utm(frame));
+    p
+}
+
+fn looks() -> Vec<TileLook> {
+    let palette: Vec<[f32; 3]> = (0..17)
+        .map(|c| [0.1 + 0.04 * c as f32, 0.5 - 0.02 * c as f32, 0.3])
+        .collect();
+    vec![
+        TileLook::default(),
+        TileLook {
+            palette: Some(palette),
+            ..Default::default()
+        },
+    ]
+}
+
+/// L1 from level-0 tiles draws today's far terrain cell for cell: the
+/// vertices of each level-0 tile's far mesh – positions, heights, normals,
+/// colours, the crowns' and stones' shares – inside the tile (its border
+/// vertices sample their neighbour's land use instead of clamping to their
+/// own tile's, the only difference).
+#[test]
+fn l1_from_level_0_draws_the_far_terrain_cell_for_cell() {
+    let pkg = package();
+    let src = PackageGround::new(&pkg);
+    let to_home = ToHome::new(pkg.projection());
+    let mut compared = 0;
+    for look in looks() {
+        for name in l1_of_package(&pkg, z32()) {
+            let t = build_tile(name, &[&src]);
+            for ((sx, sk), (e_km, n_km)) in name.sub_squares() {
+                let key = GridTile {
+                    zone: z32(),
+                    e_km,
+                    n_km,
+                }
+                .key_in(&UtmFrame {
+                    zone: z32(),
+                    easting0: E0,
+                    northing0: N0,
+                })
+                .unwrap();
+                let far = far_tile_arrays(&pkg, &pkg.tiles[&key], &look, None);
+                let lod = lod_sub_arrays(&t, sx, sk, &look, &to_home, &|_| false);
+                // The same grid of 11 × 11 vertices, the same cells.
+                assert_eq!(far.indices.len(), lod.indices.len());
+                for k in 1..10 {
+                    for i in 1..10 {
+                        let v = k * 11 + i;
+                        for q in 0..3 {
+                            assert!((far.positions[v][q] - lod.positions[v][q]).abs() < 1e-3);
+                            assert!((far.normals[v][q] - lod.normals[v][q]).abs() < 1e-6);
+                            assert!(
+                                (far.colors[v][q] - lod.colors[v][q]).abs() < 1e-6,
+                                "{name:?} {sx},{sk} vertex {i},{k}: {:?} vs {:?}",
+                                far.colors[v],
+                                lod.colors[v]
+                            );
+                        }
+                        assert_eq!(far.uvs[v], lod.uvs[v]);
+                        compared += 1;
+                    }
+                }
+                // Heights on the border too: the level-0 samples.
+                for v in 0..121 {
+                    assert_eq!(far.positions[v][1], lod.positions[v][1]);
+                }
+            }
+        }
+    }
+    assert_eq!(compared, 2 * 64 * 81);
+}
+
+/// Sixteen L1 squares of an L2, some loaded, some within range; level-0
+/// tiles drawn here and there: every 1 km square is drawn by exactly one
+/// level – none twice, none missing.
+#[test]
+fn the_level_switch_leaves_no_hole_where_a_finer_tile_is_missing() {
+    let l2 = LodName {
+        level: Level::L2,
+        zone: z32(),
+        e_km: 448,
+        n_km: 5344,
+    };
+    // Deterministic mixes of loaded L1s, ranges and level-0 tiles.
+    for seed in 0..64u32 {
+        let r = |i: u32| (seed.wrapping_mul(2654435761) ^ i.wrapping_mul(40503)) % 7;
+        // L1 tiles loaded, and of those the ones in range.
+        let (mut loaded, mut in_range) = (HashSet::new(), HashSet::new());
+        for sk in 0..4 {
+            for sx in 0..4 {
+                let v = r((sk * 4 + sx) as u32);
+                if v < 5 {
+                    loaded.insert(l2.child(sx, sk));
+                }
+                if v < 3 {
+                    in_range.insert(l2.child(sx, sk));
+                }
+            }
+        }
+        let mut level0 = HashSet::new();
+        for e in 448..464 {
+            for n in 5344..5360 {
+                if r(1000 + (e * 31 + n) as u32) < 2 {
+                    level0.insert(GridTile {
+                        zone: z32(),
+                        e_km: e,
+                        n_km: n,
+                    });
+                }
+            }
+        }
+        let is_level0 = |t: &GridTile| level0.contains(t);
+        // As the system: loaded, and in range or under a level-0 tile.
+        let active: HashSet<LodName> = loaded
+            .iter()
+            .filter(|n| {
+                in_range.contains(*n)
+                    || n.sub_squares()
+                        .iter()
+                        .any(|((sx, sk), _)| is_level0(&n.grid_tile(*sx, *sk)))
+            })
+            .copied()
+            .collect();
+        let l1_active = |n: &LodName| active.contains(n);
+        let mut drawn: HashMap<(i32, i32), u32> = HashMap::new();
+        for (sq2, (e4, n4)) in l2.sub_squares() {
+            if sub_visible(&l2, sq2.0, sq2.1, &l1_active, &is_level0) {
+                for e in e4..e4 + 4 {
+                    for n in n4..n4 + 4 {
+                        *drawn.entry((e, n)).or_default() += 1;
+                    }
+                }
+            }
+            let l1 = l2.child(sq2.0, sq2.1);
+            for ((sx, sk), (e, n)) in l1.sub_squares() {
+                if sub_visible(&l1, sx, sk, &l1_active, &is_level0) {
+                    *drawn.entry((e, n)).or_default() += 1;
+                }
+            }
+        }
+        for t in &level0 {
+            // A level-0 tile is drawn by the streamer; its square counts
+            // when the pyramid above it is not drawn there instead.
+            *drawn.entry((t.e_km, t.n_km)).or_default() += 1;
+        }
+        for e in 448..464 {
+            for n in 5344..5360 {
+                let c = drawn.get(&(e, n)).copied().unwrap_or(0);
+                let l1_missing = !loaded.contains(&LodName::containing(
+                    Level::L1,
+                    z32(),
+                    f64::from(e) * 1000.0 + 1.0,
+                    f64::from(n) * 1000.0 + 1.0,
+                ));
+                // Only where the L1 tile has not come (it is fetched
+                // before any level-0 tile, spec 4.7.4 *Prefetch*) does the
+                // L2 square lie under a level-0 tile.
+                let expected = if l1_missing
+                    && level0.contains(&GridTile {
+                        zone: z32(),
+                        e_km: e,
+                        n_km: n,
+                    }) {
+                    2
+                } else {
+                    1
+                };
+                assert_eq!(c, expected, "seed {seed}: square {e},{n}");
+            }
+        }
+    }
+}
+
+/// A rough DEM for the cracks: Alpine relief with 100 m sharp ridges.
+struct Rough;
+
+impl GroundSource for Rough {
+    fn height(&self, _z: UtmZone, e: f64, n: f64) -> Option<f32> {
+        let ridge = |x: f64| 1.0 - 2.0 * ((x / 900.0).fract() - 0.5).abs();
+        Some(
+            (1800.0 + 900.0 * (e / 5100.0).sin() * (n / 3700.0).cos() + 400.0 * ridge(e + 0.7 * n))
+                as f32,
+        )
+    }
+    fn ground(&self, _z: UtmZone, _e: f64, _n: f64) -> Option<Ground> {
+        Some(Ground {
+            class: LandClass::Meadow as u8,
+            density: NO_DATA,
+            broadleaf: NO_DATA,
+        })
+    }
+    fn kind(&self) -> Sources {
+        Sources {
+            level0: false,
+            dem: true,
+        }
+    }
+}
+
+/// Where an L1 square meets an L2 square, the L1 edge's 100 m vertices
+/// stray from the L2 edge's 400 m line by less than the skirts reach (the
+/// crack is closed by the higher side's skirt); every sub-mesh has skirts
+/// on all four sides.
+#[test]
+fn the_skirts_close_the_cracks_between_the_levels() {
+    let l2 = LodName {
+        level: Level::L2,
+        zone: z32(),
+        e_km: 448,
+        n_km: 5344,
+    };
+    let mut l1s = HashMap::new();
+    for sk in 0..4 {
+        for sx in 0..4 {
+            let n = l2.child(sx, sk);
+            l1s.insert(n, Arc::new(build_tile(n, &[&Rough])));
+        }
+    }
+    let get = |n: &LodName| l1s.get(n).cloned();
+    let t2 = build_l2(l2, &get, &[]);
+    let (mut worst, mut checked) = (0.0f32, 0);
+    // Along every L1 border inside the L2 (the lines every 10 L2 cells).
+    for line in [0usize, 10, 20, 30, 40] {
+        for j in 0..40 {
+            for q in 0..4 {
+                // The L1 vertex between L2 vertices j and j + 1, along x.
+                let (a, b) = (t2.height(j, line), t2.height(j + 1, line));
+                let f = q as f32 / 4.0;
+                let l2h = a + (b - a) * f;
+                let gx = 4 * j + q;
+                let (tx, lx) = ((gx / 40).min(3), gx - 40 * (gx / 40).min(3));
+                let (tk, lk) = (
+                    (4 * line / 40).min(3),
+                    4 * line - 40 * (4 * line / 40).min(3),
+                );
+                let l1 = &l1s[&l2.child(tx, tk)];
+                let crack = l1.height(lx, lk) - l2h;
+                worst = worst.max(crack.abs());
+                // The higher side's skirt reaches the lower edge: the L1
+                // sub-square on the line, or the L2's.
+                let l1_sub = (lx.min(39) / 10, lk.min(39) / 10);
+                if crack > 0.0 {
+                    assert!(
+                        sub_skirt(l1, l1_sub.0, l1_sub.1) >= crack,
+                        "L1 {tx},{tk} above the L2 by {crack} m"
+                    );
+                } else {
+                    assert!(
+                        sub_skirt(&t2, tx, tk) >= -crack,
+                        "L2 above the L1 by {} m",
+                        -crack
+                    );
+                    if lk == 0 && tk > 0 {
+                        assert!(sub_skirt(&t2, tx, tk - 1) >= -crack);
+                    }
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(
+        worst > 50.0 && checked > 500,
+        "the relief has cracks to close: {worst} m"
+    );
+    // Skirts on all four sides of a sub-mesh.
+    let to_home = ToHome::new(Projection::Utm(UtmFrame {
+        zone: z32(),
+        easting0: E0,
+        northing0: N0,
+    }));
+    let a = lod_sub_arrays(&t2, 1, 2, &TileLook::default(), &to_home, &|_| false);
+    assert_eq!(a.positions.len(), 121 + 4 * 10 * 2);
+    let skirt = &a.positions[121..];
+    assert!(skirt.iter().all(|p| p[1] < 1800.0 + 1400.0));
+    let top: f32 = a.positions[..121]
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::MAX, f32::min);
+    assert!(
+        skirt.iter().map(|p| p[1]).fold(f32::MAX, f32::min) <= top - sub_skirt(&t2, 1, 2) + 1e-3
+    );
+    // The L2's stored skirts survive the file.
+    assert!(t2.skirts.iter().any(|&d| d > 0));
+    assert_eq!(LodTile::decode(&t2.encode()).unwrap().skirts, t2.skirts);
+}
+
+/// A local-rule package keeps its own far terrain: the pyramid leaves out
+/// the cells on it; a member on the grid is drawn by the pyramid.
+#[test]
+fn the_pyramid_draws_beside_a_local_package_and_instead_of_a_grid_one() {
+    let pkg = package();
+    let grid = WorldSet::new("grid", Arc::new(pkg.clone()));
+    let mut fv = FarView::default();
+    assert_eq!(
+        fv.replaced(&grid),
+        vec![false],
+        "no tiles: nothing replaced"
+    );
+    let src = PackageGround::new(&pkg);
+    fv.insert(build_tile(l1_of_package(&pkg, z32())[0], &[&src]));
+    assert_eq!(fv.replaced(&grid), vec![true]);
+    fv.off = true;
+    assert_eq!(
+        fv.replaced(&grid),
+        vec![false],
+        "far.view off: today's far terrain"
+    );
+    let mut local = pkg.clone();
+    local.set_projection(Projection::local(pkg.origin.0, pkg.origin.1));
+    let set = WorldSet::new("local", Arc::new(local));
+    fv.off = false;
+    assert_eq!(fv.replaced(&set), vec![false]);
+    // Its cells: dropped where the local package has tiles.
+    let t = build_tile(l1_of_package(&pkg, z32())[0], &[&src]);
+    let to_home = ToHome::new(set.home().projection);
+    let member = &set.members()[0];
+    let pk = member.package().unwrap().clone();
+    let drop = |p: [f64; 2]| pk.tiles.contains_key(&TileKey::containing(p, 1000.0));
+    let all = lod_sub_arrays(&t, 0, 0, &TileLook::default(), &to_home, &|_| false);
+    let some = lod_sub_arrays(&t, 0, 0, &TileLook::default(), &to_home, &drop);
+    assert!(some.indices.len() < all.indices.len());
+    let _ = N;
+}
+
+/// The far view's settings: on by default, the L1 range, the tile set.
+#[test]
+fn far_view_holds_its_tiles() {
+    let mut fv = FarView::default();
+    assert!(!fv.active());
+    let t = LodTile::empty(LodName {
+        level: Level::L1,
+        zone: z32(),
+        e_km: 448,
+        n_km: 5344,
+    });
+    let name = t.name;
+    fv.insert(t);
+    assert!(fv.active() && fv.contains(&name) && fv.len() == 1);
+    assert_eq!(fv.l1_range_m, 30_000.0);
+    assert!(fv.remove(&name));
+    assert!(!fv.remove(&name));
+    assert!(fv.is_empty());
+}
+
+/// On the globe (spec 4.7.4 R-3, the near 3D view): every vertex at its
+/// latitude and longitude, its height above the sphere, the flat ground's
+/// normals pointing away from the Earth's centre.
+#[test]
+fn a_tile_on_the_globe_lies_on_the_sphere_at_its_height() {
+    let name = LodName {
+        level: Level::L2,
+        zone: z32(),
+        e_km: 448,
+        n_km: 5344,
+    };
+    let mut t = LodTile::empty(name);
+    t.heights.fill(1200.0);
+    t.classes.fill(LandClass::Meadow as u8);
+    let a = globe_arrays(&t, &TileLook::default(), 6371.0, 0.16, 1.0);
+    assert_eq!(a.positions.len(), 16 * (121 + 80));
+    let top: Vec<_> = a.positions.iter().zip(&a.normals).take(121).collect();
+    for (p, n) in top {
+        let r = (p[0] as f64).hypot(p[1] as f64).hypot(p[2] as f64);
+        assert!((r - (6371.0 + 0.16 + 1.2)).abs() < 0.002, "{r}");
+        let dot = (p[0] * n[0] + p[1] * n[1] + p[2] * n[2]) as f64 / r;
+        assert!(dot > 0.999, "{dot}");
+    }
+    // Its corner where the zone says.
+    let (lat, lon) = z32().inverse(448_000.0, 5_360_000.0);
+    let p = a.positions[0];
+    let r = (p[0] as f64).hypot(p[1] as f64).hypot(p[2] as f64);
+    assert!(((p[1] as f64 / r).asin().to_degrees() - lat).abs() < 1e-4);
+    assert!(((p[0] as f64).atan2(p[2] as f64).to_degrees() - lon).abs() < 1e-4);
+}

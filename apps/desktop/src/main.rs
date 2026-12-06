@@ -202,6 +202,12 @@ pub struct Args {
     /// ride). It is verified against its manifest on load (spec §4.7).
     #[arg(long, value_name = "PATH|ID")]
     pub world: Option<String>,
+    /// The far view's pyramid (spec 4.7.4 S-3b): the `lod.json` (path or
+    /// URL) of the global grid's L1 / L2 tiles, drawn out to the far plane
+    /// – L1 within 30 km, L2 within 120 km. Default: a `lod.json` beside
+    /// the --world file or grid; `off`: none (today's far terrain only).
+    #[arg(long, value_name = "PATH|URL|off")]
+    pub far_view: Option<String>,
     /// Accept world packages that are not signed by a trusted key from the
     /// cache too (with a warning). Local files are accepted with a warning
     /// anyway.
@@ -768,6 +774,17 @@ fn main() -> AppExit {
     if let Some(render) = vr_start.render_plugin() {
         plugins = plugins.set(render);
     }
+    if let Some(index) = worlds::far_view_index(&args) {
+        info!("far view: {index}");
+        // The tiles of regions kept for offline rides first (R-2).
+        let kept = ocw_worldstore::regions::files::DirStore::new(
+            ocw_worldstore::regions::files::default_dir(),
+        );
+        app.insert_resource(
+            ocw_ui::far_view::FarViewLoader::new(index, Box::new(ocw_ui::far_view::NativeFetch))
+                .with_local(Box::new(move |key| kept.get(key))),
+        );
+    }
     app.add_plugins(plugins)
         // The client prediction runs in FixedUpdate at the same rate as the server tick.
         .insert_resource(Time::<Fixed>::from_hz(f64::from(SIM_TICK_HZ)))
@@ -863,6 +880,8 @@ fn main() -> AppExit {
         // The region picker's globe (spec 4.7.4 R-3), shared with the
         // browser app.
         .add_plugins(ocw_ui::globe::GlobePlugin)
+        // The far view from the grid's pyramid (spec 4.7.4 S-3b).
+        .add_plugins(ocw_ui::far_view::FarViewPlugin)
         .add_plugins((
             // The camera's shake setting and guided paths (spec §14 Phase 12C,
             // Phase 13 G5) and the rider list (13E).
