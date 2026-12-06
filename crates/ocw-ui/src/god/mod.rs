@@ -330,16 +330,29 @@ pub fn pad_flight(p: &Gamepad, rest: &mut [Option<f32>; 2]) -> PadFlight {
     }
 }
 
-/// The world set's area, else the route's (grown by 3 km).
+/// The world set's box `(min, max)` grown to the far view's extent
+/// (`[x0, z0, x1, z1]`); `None` while both are empty.
+fn with_far_view(
+    (mut min, mut max): ([f64; 2], [f64; 2]),
+    far: Option<[f64; 4]>,
+) -> Option<Bounds> {
+    if let Some(f) = far {
+        min = [min[0].min(f[0]), min[1].min(f[1])];
+        max = [max[0].max(f[2]), max[1].max(f[3])];
+    }
+    (min[0] <= max[0] && min[1] <= max[1]).then_some(Bounds { min, max })
+}
+
+/// The world set's area – with the far view's (spec 4.7.4 S-3b: a
+/// streamed world's tiles come as the unicorn flies over its far view) –,
+/// else the route's (grown by 3 km).
 fn flight_bounds(
     packages: Option<&ocw_render::package::PackageWorld>,
+    far: Option<[f64; 4]>,
     view: Option<&RideView>,
 ) -> Option<Bounds> {
-    if let Some(w) = packages {
-        let (min, max) = w.set.bounds();
-        if min[0] <= max[0] && min[1] <= max[1] {
-            return Some(Bounds { min, max });
-        }
+    if let Some(b) = packages.and_then(|w| with_far_view(w.set.bounds(), far)) {
+        return Some(b);
     }
     let (min, max) = ocw_render::route_bounds(&view?.route);
     (min[0] <= max[0]).then(|| Bounds { min, max }.grown(3_000.0))
@@ -492,6 +505,9 @@ fn fly(world: &mut World) {
         .cloned();
     let bounds = flight_bounds(
         world.get_resource::<ocw_render::package::PackageWorld>(),
+        world
+            .get_resource::<ocw_render::far_view::FarViewMeshes>()
+            .and_then(|f| f.extent().0),
         world.get_resource::<RideView>(),
     );
     let surface = |x: f64, z: f64| {
@@ -942,6 +958,27 @@ mod tests {
     use ocw_world::Route;
 
     use super::*;
+
+    /// A streamed world's set covers only the tiles loaded so far; the
+    /// unicorn may fly over the far view around it (spec 4.7.4 S-3b: the
+    /// browser's `far.goto` to the Feldberg was held at the loaded area's
+    /// edge, 13 km away).
+    #[test]
+    fn the_unicorn_flies_over_the_far_view() {
+        let loaded = ([-500.0, -500.0], [1500.0, 2500.0]);
+        let b = with_far_view(loaded, Some([-30_000.0, -40_000.0, 30_000.0, 20_000.0])).unwrap();
+        assert_eq!(
+            (b.min, b.max),
+            ([-30_000.0, -40_000.0], [30_000.0, 20_000.0])
+        );
+        let b = with_far_view(loaded, None).unwrap();
+        assert_eq!((b.min, b.max), loaded);
+        // Nothing loaded yet: the far view alone.
+        let empty = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        let b = with_far_view(empty, Some([0.0, 0.0, 4000.0, 4000.0])).unwrap();
+        assert_eq!((b.min, b.max), ([0.0, 0.0], [4000.0, 4000.0]));
+        assert!(with_far_view(empty, None).is_none());
+    }
 
     #[test]
     fn the_rider_list_shows_who_flies() {
