@@ -524,10 +524,10 @@ impl LodTile {
         let mut maps = Vec::with_capacity(seasons);
         for _ in 0..seasons {
             let raw = plane(&mut q, N * N * 3)?;
-            maps.push(raw.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect());
+            maps.push(raw.as_chunks::<3>().0.to_vec());
         }
         let mut skirts = [0u16; 16];
-        for (d, b) in skirts.iter_mut().zip(plane(&mut q, 32)?.chunks_exact(2)) {
+        for (d, b) in skirts.iter_mut().zip(plane(&mut q, 32)?.as_chunks::<2>().0) {
             *d = u16::from_le_bytes([b[0], b[1]]);
         }
         if q != body.len() {

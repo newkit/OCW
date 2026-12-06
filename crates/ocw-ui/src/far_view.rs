@@ -14,9 +14,12 @@ use ocw_world::lod::LodName;
 use ocw_world::lod::index::LodIndex;
 use ocw_worldstore::farview::{FarViewPlan, base_of};
 
+/// Answered fetches: key and bytes (or why not).
+pub type Answers = Vec<(String, Result<Vec<u8>, String>)>;
+
 /// Fetches go here when they are answered.
 #[derive(Clone, Default)]
-pub struct Inbox(Arc<Mutex<Vec<(String, Result<Vec<u8>, String>)>>>);
+pub struct Inbox(Arc<Mutex<Answers>>);
 
 impl Inbox {
     pub fn put(&self, key: String, r: Result<Vec<u8>, String>) {
@@ -26,11 +29,11 @@ impl Inbox {
     }
 
     /// Everything answered so far.
-    pub fn take_all(&self) -> Vec<(String, Result<Vec<u8>, String>)> {
+    pub fn take_all(&self) -> Answers {
         self.take()
     }
 
-    fn take(&self) -> Vec<(String, Result<Vec<u8>, String>)> {
+    fn take(&self) -> Answers {
         self.0
             .lock()
             .map(|mut v| std::mem::take(&mut *v))
@@ -247,6 +250,30 @@ impl Plugin for FarViewPlugin {
 fn plugin(app: &mut App) {
     use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
     app.add_systems(Update, drive_far_view);
+    app.console_command(ConsoleCommand::new(
+        Permission::User,
+        clap::Command::new("far.goto")
+            .about("Unicorn mode at a place (spec 4.7.4 S-3b, far-view comparisons): LAT LON (degrees), HEIGHT m above the ground, YAW (deg, 0 = north) and PITCH (deg); runs god.pose there (after god on)")
+            .arg(clap::Arg::new("lat").required(true).allow_negative_numbers(true).value_parser(clap::value_parser!(f64)))
+            .arg(clap::Arg::new("lon").required(true).allow_negative_numbers(true).value_parser(clap::value_parser!(f64)))
+            .arg(clap::Arg::new("height").required(true).value_parser(clap::value_parser!(f64)))
+            .arg(clap::Arg::new("yaw").allow_negative_numbers(true).value_parser(clap::value_parser!(f64)))
+            .arg(clap::Arg::new("pitch").allow_negative_numbers(true).value_parser(clap::value_parser!(f64))),
+        |world, m| {
+            let lat = *m.get_one::<f64>("lat").expect("required");
+            let lon = *m.get_one::<f64>("lon").expect("required");
+            let h = *m.get_one::<f64>("height").expect("required");
+            let yaw = m.get_one::<f64>("yaw").copied().unwrap_or(0.0);
+            let pitch = m.get_one::<f64>("pitch").copied().unwrap_or(-5.0);
+            let Some(w) = world.get_resource::<PackageWorld>() else {
+                return Err("no world".into());
+            };
+            let p = w.set.home().projection.project(lat, lon);
+            let mut c = world.resource_mut::<ocw_render::console::ConsoleState>();
+            c.queue(format!("god.pose {:.1} {:.1} {h} {yaw} {pitch}", p[0], p[1]));
+            Ok(format!("far.goto: home metres {:.0} {:.0}", p[0], p[1]))
+        },
+    ));
     app.console_command(ConsoleCommand::new(
         Permission::User,
         clap::Command::new("far.status")

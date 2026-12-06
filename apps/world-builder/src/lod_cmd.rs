@@ -293,7 +293,7 @@ pub fn run(a: &LodArgs) -> Result<(), String> {
             )
         })
         .collect();
-    line.sort_by(|a, b| b.0.cmp(&a.0));
+    line.sort_by_key(|a| std::cmp::Reverse(a.0));
     println!(
         "  L1 land classes: {}",
         line.into_iter().map(|l| l.1).collect::<Vec<_>>().join(", ")

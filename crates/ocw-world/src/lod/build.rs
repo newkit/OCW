@@ -63,7 +63,20 @@ pub fn build_tile(name: LodName, layers: &[&dyn GroundSource]) -> LodTile {
         for c in 0..RASTER {
             let (e, n) = name.raster_en(c, r);
             for (li, l) in layers.iter().enumerate() {
-                if let Some(g) = l.ground(z, e, n) {
+                if let Some(mut g) = l.ground(z, e, n) {
+                    // Level-0 ground without land use (a package's land use
+                    // ends at its region's border) takes the class of the
+                    // next layer that has one (the land cover map), so the
+                    // far view does not show a plain green field there.
+                    if unclassed(g.class) {
+                        if let Some(h) = layers[li + 1..]
+                            .iter()
+                            .filter_map(|m| m.ground(z, e, n))
+                            .find(|h| !unclassed(h.class))
+                        {
+                            g = h;
+                        }
+                    }
                     let j = r * RASTER + c;
                     t.classes[j] = g.class;
                     t.density[j] = g.density;
@@ -126,6 +139,11 @@ pub fn build_tile(name: LodName, layers: &[&dyn GroundSource]) -> LodTile {
     }
     t.sea = has_sea(&t);
     t
+}
+
+/// A class that says nothing about the ground (no land use there).
+fn unclassed(class: u8) -> bool {
+    class == LandClass::Default as u8 || class == super::NO_DATA
 }
 
 fn merge(a: &mut Sources, b: Sources) {
@@ -257,8 +275,8 @@ pub fn build_l2(
                     .max_by_key(|&q| (counts[q], std::cmp::Reverse(q)))
                     .unwrap();
                 t.classes[j] = best as u8;
-                t.density[j] = if dn > 0 { (dsum / dn) as u8 } else { NO_DATA };
-                t.broadleaf[j] = if bn > 0 { (bsum / bn) as u8 } else { NO_DATA };
+                t.density[j] = dsum.checked_div(dn).map_or(NO_DATA, |v| v as u8);
+                t.broadleaf[j] = bsum.checked_div(bn).map_or(NO_DATA, |v| v as u8);
             } else {
                 let (e, n) = name.raster_en(c, r);
                 for f in fallback {
@@ -415,6 +433,9 @@ pub fn l1_rise(t: &LodTile, sx: usize, sk: usize) -> f32 {
     rise
 }
 
+/// A package's season maps by tile and season, read once.
+type SeasonMaps = HashMap<(TileKey, usize), Option<Arc<Vec<[u8; 3]>>>>;
+
 /// The level-0 tiles of a package as a [`GroundSource`]: heights from its
 /// tiles (exact samples on the grid's lines for a UTM package of the same
 /// zone; bilinear otherwise), the land class, forest and seasonal tints of
@@ -425,7 +446,7 @@ pub struct PackageGround<'a> {
     /// The package's UTM frame when it is UTM (exact metres in its zone).
     utm: Option<UtmFrame>,
     size: f64,
-    maps: RefCell<HashMap<(TileKey, usize), Option<Arc<Vec<[u8; 3]>>>>>,
+    maps: RefCell<SeasonMaps>,
 }
 
 impl<'a> PackageGround<'a> {

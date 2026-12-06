@@ -312,6 +312,30 @@ impl GroundSource for FakeDem {
 }
 
 #[test]
+fn level_0_ground_without_land_use_takes_the_land_cover_class() {
+    // The package's land use ends at its region's border (OSM clipped to a
+    // country): its tiles east of E 452 km have no land use (class 0).
+    let mut pkg = package();
+    for (k, t) in pkg.landuse.as_mut().unwrap().tiles.iter_mut() {
+        if k.x >= 4 {
+            t.classes.fill(LandClass::Default);
+        }
+    }
+    let src = PackageGround::new(&pkg);
+    let t = build_tile(l1(452, 5348), &[&src, &FakeDem]);
+    let alone = build_tile(l1(452, 5348), &[&src]);
+    let c = RASTER / 2;
+    // The heights stay level 0; the class comes from the land cover.
+    assert_eq!(t.height(20, 20).to_bits(), alone.height(20, 20).to_bits());
+    assert_eq!(alone.ground(c, c).class, LandClass::Default as u8);
+    assert_eq!(t.ground(c, c).class, LandClass::Meadow as u8);
+    // Where the package has land use, it wins.
+    let west = build_tile(l1(448, 5348), &[&src, &FakeDem]);
+    let (e, n) = west.name.raster_en(c, c);
+    assert_eq!(west.ground(c, c).class, class_at(e, n) as u8);
+}
+
+#[test]
 fn beyond_the_built_area_the_dem_and_the_land_cover_alone() {
     let mut pkg = package();
     // The package ends at E 454 km: half of the L1 at 452 km beyond it.

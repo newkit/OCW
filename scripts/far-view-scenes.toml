@@ -1,0 +1,122 @@
+# The far view from the global grid's L1 / L2 pyramid (spec 4.7.4 S-3b):
+# before / after pairs (`--far-view off` is today's far terrain only), a
+# ride on a streamed grid with most level-0 tiles not loaded, the level
+# switch as a video, the globe's near 3D view. The pyramids are test builds
+# on marge (`world-builder lod … --out data/lod-test/NAME`, never published):
+#
+#   scripts/render-scenes.sh --scenes scripts/far-view-scenes.toml \
+#     --world blackforest=data/blackforest/blackforest.ocwpkg \
+#     --world tenerife=data/tenerife/tenerife.ocwpkg \
+#     --world liechtenstein=data/lod-test/li-utm/grid/grid.json --x11
+#
+# The riders are made up and differ from scene to scene.
+
+[defaults]
+cmds = ["weather clear"]
+
+[[scene]]
+name = "fv-feldberg-south"
+description = "Far view (S-3b): from 250 m above the Feldberg looking south-south-east towards the Alps – the L1 / L2 pyramid from the package's tiles and beyond them from SRTM and ESA WorldCover"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test/blackforest/lod.json", "--bots", "0"]
+at = ["1=time 2026-07-02 11:00", "3=god on", "4=far.goto 47.874 8.004 250 160 -2", "16=far.view", "16=far.status"]
+shot = 18
+
+[[scene]]
+name = "fv-feldberg-south-before"
+description = "The same view with today's far terrain only (far view off): the package's 100 m far mesh, nothing beyond its border"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "off", "--bots", "0"]
+at = ["1=time 2026-07-02 11:00", "3=god on", "4=far.goto 47.874 8.004 250 160 -2"]
+shot = 18
+
+[[scene]]
+name = "fv-teide-west"
+description = "Far view (S-3b): from above the Teide looking west-south-west – La Gomera from SRTM and WorldCover beyond Tenerife's own tiles, the sea plane under the pyramid"
+world = "tenerife"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test/tenerife/lod.json", "--bots", "0"]
+at = ["1=time 2026-07-02 17:00", "3=god on", "4=far.goto 28.2723 -16.6426 200 255 -3", "16=far.view", "16=far.status"]
+shot = 18
+
+[[scene]]
+name = "fv-teide-west-before"
+description = "The same view with today's far terrain only (far view off): the other islands are missing"
+world = "tenerife"
+args = ["--world", "{world}", "--far-view", "off", "--bots", "0"]
+at = ["1=time 2026-07-02 17:00", "3=god on", "4=far.goto 28.2723 -16.6426 200 255 -3"]
+shot = 18
+
+[[scene]]
+name = "fv-grid-ride"
+description = "A rider on the streamed Liechtenstein grid (UTM 32N): only the level-0 tiles within 3 km are loaded, beyond them the pyramid's L1 and L2 – no holes; chase camera"
+world = "liechtenstein"
+args = ["--world", "{world}", "--free-ride", "--bots", "1", "--power", "260"]
+at = ["1=time 2026-07-02 10:00", "14=far.view", "14=far.status"]
+shot = 16
+riders = """
+active = "Ada Rider"
+
+[[rider]]
+name = "Ada Rider"
+weight_kg = 58.0
+ftp_w = 210
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "fv-grid-above"
+description = "The same streamed grid from 2.5 km above Vaduz looking south: the loaded level-0 tiles around the rider, the L1 and L2 squares beyond, no holes and no cracks where they meet"
+world = "liechtenstein"
+args = ["--world", "{world}", "--free-ride", "--bots", "0"]
+at = ["1=time 2026-07-02 10:00", "3=god on", "4=far.goto 47.16 9.52 2500 190 -25", "16=far.view"]
+shot = 18
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 71.0
+ftp_w = 280
+bike = "gravel"
+frame_color = "#D84315"
+jersey_color = "#1E88E5"
+helmet_color = "#212121"
+kit = "stripes"
+"""
+
+[[scene]]
+name = "fv-grid-above-before"
+description = "The same with the far view off: the streamed grid's far terrain only where tiles are loaded"
+world = "liechtenstein"
+args = ["--world", "{world}", "--free-ride", "--bots", "0", "--far-view", "off"]
+at = ["1=time 2026-07-02 10:00", "3=god on", "4=far.goto 47.16 9.52 2500 190 -25"]
+shot = 18
+
+[[scene]]
+name = "fv-level-switch"
+description = "Video: the far view's level switch – the L1 range drawn in to 3 km and out again to 30 km above the Rhine valley; whole sub-squares change, no hole, no crack"
+world = "liechtenstein"
+args = ["--world", "{world}", "--free-ride", "--bots", "0"]
+at = ["1=time 2026-07-02 10:00", "3=god on", "4=far.goto 47.16 9.52 2500 190 -25", "7=far.l1-range 3", "9.5=far.l1-range 10", "11.5=far.l1-range 30"]
+warmup = 6
+video = 8
+
+[[scene]]
+name = "fv-globe-near"
+description = "The region picker's globe close up (R-3's near 3D view): the Rhine valley and the Alps from 40 km up, drawn from the pyramid's L1 and L2 tiles on the sphere"
+world = "liechtenstein"
+args = ["--world", "{world}", "--free-ride", "--bots", "0"]
+at = ["3=globe show", "4=globe goto 47.1 9.55 40", "18=far.status"]
+shot = 20
+
+[[scene]]
+name = "fv-globe-near-high"
+description = "The globe at 250 km: the near view's L2 tiles only, the Alps' relief on the sphere"
+world = "liechtenstein"
+args = ["--world", "{world}", "--free-ride", "--bots", "0"]
+at = ["3=globe show", "4=globe goto 47.0 9.3 250"]
+shot = 20
