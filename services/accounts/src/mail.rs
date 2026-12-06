@@ -52,7 +52,7 @@ pub trait Sender: Send + Sync {
     fn send(&self, from: &Mailbox, mail: &NewMail) -> Result<(), SendError>;
 }
 
-fn message(from: &Mailbox, mail: &NewMail) -> Result<Message, SendError> {
+pub(crate) fn message(from: &Mailbox, mail: &NewMail) -> Result<Message, SendError> {
     let bad = |e: String| SendError {
         permanent: true,
         message: e,

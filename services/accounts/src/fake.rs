@@ -601,6 +601,26 @@ fn decode_words(h: &str) -> String {
     out
 }
 
+/// The `boundary=` values of a message's multipart headers.
+fn boundaries(data: &str) -> Vec<String> {
+    let lower = data.to_ascii_lowercase();
+    lower
+        .match_indices("boundary=")
+        .map(|(i, m)| {
+            let v = &data[i + m.len()..];
+            match v.strip_prefix('"') {
+                Some(q) => q.split('"').next().unwrap_or(""),
+                None => v
+                    .split(|c: char| c == ';' || c.is_whitespace())
+                    .next()
+                    .unwrap_or(""),
+            }
+            .to_owned()
+        })
+        .filter(|b| !b.is_empty())
+        .collect()
+}
+
 /// The body of the first MIME part of `kind`, decoded.
 fn mime_part(data: &str, kind: &str) -> String {
     let data = data.replace("\r\n", "\n");
@@ -612,7 +632,25 @@ fn mime_part(data: &str, kind: &str) -> String {
     };
     let part = &data[at..];
     let (head, rest) = part.split_once("\n\n").unwrap_or((part, ""));
-    let body = rest.split("\n--").next().unwrap_or(rest);
+    // The part ends at the next line with one of the message's boundaries
+    // (`--boundary` or `--boundary--`), not at any line that starts with
+    // `--`: a wrapped line of the text may (a link's token with `--`).
+    let bounds = boundaries(&data);
+    let end = rest
+        .split_inclusive('\n')
+        .scan(0, |at, line| {
+            let start = *at;
+            *at += line.len();
+            Some((start, line.trim_end()))
+        })
+        .find(|(_, l)| {
+            l.strip_prefix("--").is_some_and(|b| {
+                let b = b.strip_suffix("--").unwrap_or(b);
+                bounds.iter().any(|x| x == b)
+            })
+        })
+        .map_or(rest.len(), |(start, _)| start);
+    let body = rest[..end].strip_suffix('\n').unwrap_or(&rest[..end]);
     let enc = head.to_ascii_lowercase();
     let bytes = if enc.contains("content-transfer-encoding: base64") {
         b64_decode(body)
@@ -1261,5 +1299,36 @@ mod tests {
                 .as_deref(),
             Some("abc")
         );
+    }
+
+    /// A mailed link is read whole wherever its token has `--`: the
+    /// quoted-printable text wraps the long link line, and a wrapped line
+    /// that starts with `--` is not the end of the MIME part (only the
+    /// message's boundary is). Before, the part ended there, the link was
+    /// cut to `…=` and its page said "This link has expired"
+    /// (`every_sign_in_page_offers_email_beside_google`, email.rs:274,
+    /// once on Win11Builder, 2026-12-06: one token in about 4,000).
+    #[test]
+    fn a_mailed_link_with_dashes_at_a_line_wrap_is_read_whole() {
+        let from: lettre::message::Mailbox = "OCW <noreply@example.org>".parse().unwrap();
+        let prefix = "http://127.0.0.1:49155/confirm?token=";
+        for k in 0..42 {
+            let token = format!("{}--{}", "A".repeat(k), "b".repeat(41 - k));
+            let link = format!("{prefix}{token}");
+            let mail = crate::templates::confirm(
+                crate::templates::Lang::En,
+                "ada.rider@example.org",
+                "Ada Rider",
+                &link,
+            );
+            let m = crate::mail::message(&from, &mail).unwrap();
+            let r = Received {
+                from: "noreply@example.org".into(),
+                to: vec!["ada.rider@example.org".into()],
+                data: String::from_utf8(m.formatted()).unwrap(),
+            };
+            assert_eq!(r.link(prefix).as_deref(), Some(link.as_str()), "k = {k}");
+            assert!(r.html().contains(&token), "k = {k}");
+        }
     }
 }
