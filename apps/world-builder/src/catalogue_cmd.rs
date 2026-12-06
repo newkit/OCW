@@ -58,6 +58,52 @@ fn manifests(dir: &Path) -> Vec<String> {
     out
 }
 
+/// The global grid's versions in the tree (spec 4.7.4 S-3e): every signed
+/// `grid/<version>/root.json` – the same layout as the files site's
+/// `worlds/grid/` (`deploy-server.sh publish-grid` sends each version
+/// there, the catalogue goes after it) – and `grid/latest`. Unsigned roots
+/// are left out with a warning.
+fn grid_versions(dir: &Path) -> Option<ocw_worldstore::catalogue::CatalogueGrid> {
+    use ocw_worldstore::catalogue::{CatalogueGrid, GRID_DIR, grid_version_of_root};
+    let grid = dir.join(GRID_DIR);
+    let mut versions = Vec::new();
+    let mut names: Vec<String> = std::fs::read_dir(&grid)
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().join(ocw_world::grid::root::ROOT_FILE).is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    for v in names {
+        let rel = format!("{GRID_DIR}/{v}/{}", ocw_world::grid::root::ROOT_FILE);
+        let bytes = std::fs::read(dir.join(&rel)).unwrap_or_else(|e| fail(format!("{rel}: {e}")));
+        match grid_version_of_root(&rel, &bytes) {
+            Ok(r) => {
+                println!(
+                    "  grid {} (zones {}, {:.1} MB, root {}…)",
+                    r.version,
+                    r.zones.join(", "),
+                    r.bytes as f64 / 1e6,
+                    &r.root.sha256[..12]
+                );
+                versions.push(r);
+            }
+            Err(e) => eprintln!("warning: {e} – left out"),
+        }
+    }
+    if versions.is_empty() {
+        return None;
+    }
+    let latest = format!("{GRID_DIR}/{}", ocw_world::grid::root::LATEST_FILE);
+    match std::fs::read_to_string(dir.join(&latest)) {
+        Ok(t) if versions.iter().any(|v| v.version == t.trim()) => {}
+        _ => eprintln!(
+            "warning: {latest} does not name a version listed here (publish-grid moves it on the site)"
+        ),
+    }
+    Some(CatalogueGrid { latest, versions })
+}
+
 /// The GitHub release asset name of a file of a world (flat).
 pub fn github_asset(id: &str, version: u64, file: &str) -> String {
     format!("{}-{version}-{file}", id.replace('/', "-"))
@@ -111,16 +157,18 @@ pub fn run(a: Args) {
             Err(e) => eprintln!("warning: {rel}: {e} – left out"),
         }
     }
-    if worlds.is_empty() {
+    let grid = grid_versions(&a.dir);
+    if worlds.is_empty() && grid.is_none() {
         fail(format!(
-            "{}: no published worlds (…/<id>/<version>/manifest.json)",
+            "{}: no published worlds (…/<id>/<version>/manifest.json) and no grid (grid/<version>/root.json)",
             a.dir.display()
         ));
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let catalogue = catalogue_of(now, worlds);
+    let mut catalogue = catalogue_of(now, worlds);
+    catalogue.grid = grid;
     catalogue.check().unwrap_or_else(|e| fail(e));
     let text = match &a.key {
         Some(k) => {
@@ -135,9 +183,14 @@ pub fn run(a: Args) {
     let out = a.dir.join(CATALOGUE_FILE);
     std::fs::write(&out, text).unwrap_or_else(|e| fail(format!("{}: {e}", out.display())));
     println!(
-        "{}: {} worlds{}",
+        "{}: {} worlds{}{}",
         out.display(),
         catalogue.worlds.len(),
+        catalogue
+            .grid
+            .as_ref()
+            .map(|g| format!(", {} grid version(s)", g.versions.len()))
+            .unwrap_or_default(),
         if a.key.is_some() { ", signed" } else { "" }
     );
 }
@@ -179,6 +232,53 @@ mod tests {
             github_asset("europe/andorra", 7, "andorra.ocwpkg"),
             "europe-andorra-7-andorra.ocwpkg"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Spec 4.7.4 S-3e: the tree's signed grid versions are listed (an
+    /// unsigned one left out), with `grid/latest`; no grid folder: none.
+    #[test]
+    fn the_grid_versions_of_a_publish_tree_are_listed() {
+        use ocw_world::grid::root;
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
+        let dir = std::env::temp_dir().join(format!("wb-catalogue-grid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(grid_versions(&dir).is_none());
+        let r = RootKeyPair::from_seed("Fictional grid root", [7; 32]);
+        let s = [8; 32];
+        let cert = r.certify(
+            "fictional",
+            SigningKeyPair::public_key_of(s),
+            0,
+            i64::MAX / 2,
+        );
+        let key = SigningKeyPair::new(s, cert).unwrap();
+        for (v, signed) in [
+            ("2026.12.05", true),
+            ("2026.12.06", true),
+            ("test-unsigned", false),
+        ] {
+            let built = root::build(None, None, v, 10).unwrap();
+            let text = if signed {
+                root::to_signed_json(&built.root, &key)
+            } else {
+                root::to_unsigned_json(&built.root)
+            };
+            let d = dir.join("grid").join(v);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(root::ROOT_FILE), text).unwrap();
+        }
+        std::fs::write(dir.join("grid/latest"), "2026.12.06\n").unwrap();
+        let g = grid_versions(&dir).unwrap();
+        assert_eq!(g.latest, "grid/latest");
+        assert_eq!(
+            g.versions
+                .iter()
+                .map(|v| v.version.as_str())
+                .collect::<Vec<_>>(),
+            ["2026.12.05", "2026.12.06"]
+        );
+        assert_eq!(g.versions[1].root.path, "grid/2026.12.06/root.json");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

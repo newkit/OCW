@@ -11,6 +11,8 @@
 //! - [`forest`]: forest type and tree cover density (Copernicus HRL) per cell (Phase 8 T3)
 //! - [`osm`]: OSM data in memory, PBF reading, OSM XML for fixtures
 //! - [`diff`]: which stable edge IDs survive a rebuild (route re-matching)
+//! - [`osm_changes`]: the OSM changes between two builds, from change files or two extracts (spec 4.7.4 S-3d)
+//! - [`incremental`]: the dirty-tile rule of the incremental world build (spec 4.7.4 S-3d)
 //! - [`filter`]: rideable ways and road classes
 //! - [`projection`]: local metric projection
 //! - [`build`]: ways → road graph with stable edge IDs, cleanup, dead ends
@@ -54,6 +56,7 @@ pub mod findings;
 pub mod forest;
 pub mod golden;
 pub mod imagery;
+pub mod incremental;
 pub mod junctions;
 pub mod landuse;
 pub mod lint;
@@ -61,6 +64,7 @@ pub mod mini_roundabouts;
 pub mod object_size;
 pub mod obstacles;
 pub mod osm;
+pub mod osm_changes;
 pub mod package;
 pub mod par;
 pub mod patch;

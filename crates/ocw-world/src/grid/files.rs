@@ -19,9 +19,13 @@
 //!         payload – every per-tile section of the package cut to the tile
 //!         (land use, buildings and their tags and parts, bridges, roof
 //!         colours, seasons, forest, vegetation, water lines, obstacles,
-//!         the road surfaces, dress, lights and condition), its strip
-//!         edges (`RDGE`) and the projection (`PROJ`); section layouts are
-//!         the package's and pass through unchanged
+//!         the road surfaces, dress, lights and condition) and the
+//!         projection (`PROJ`); section layouts are the package's and pass
+//!         through unchanged – except the strip edges: not `RDGE` (graph
+//!         indices under the whole graph's fingerprint, which change with any
+//!         road edit anywhere) but `RDGI`, the stable edge id of each strip
+//!         ([`STRIP_EDGE_IDS_TAG`]; spec 4.7.4 S-3d: a tile's file depends
+//!         only on what is near it, so an unchanged tile keeps its hash)
 //!   ORTC  the tile's orthophoto corridor (an `ORTC` payload with this tile
 //!         only; optional) – with its own SHA-256, so a client can stream it
 //!         tile by tile (S-2 could not: the package hashes the section whole)
@@ -40,7 +44,7 @@
 //!   package constants (projection, time zone, palette, region)
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -56,6 +60,78 @@ pub const BLOCK_MAGIC: &[u8; 8] = b"OCWBLK01";
 pub const TILE_PART: &[u8; 4] = b"TILE";
 pub const SECT_PART: &[u8; 4] = b"SECT";
 pub const ORTHO_PART: &[u8; 4] = b"ORTC";
+/// A tile file's strip edges by stable edge id (spec 4.7.4 S-3d): version
+/// u8 (1), strip count u32, per strip its edge's id u64 ([`NO_EDGE_ID`]:
+/// none). Readers without it match strips by geometry, as for `RDGE`.
+pub const STRIP_EDGE_IDS_TAG: &[u8; 4] = b"RDGI";
+/// A strip with no edge in [`STRIP_EDGE_IDS_TAG`].
+pub const NO_EDGE_ID: u64 = u64::MAX;
+const STRIP_EDGE_IDS_VERSION: u8 = 1;
+
+/// The stable edge ids of tile `key`'s strips (from the package's `RDGE`
+/// when it fits the package's graph).
+pub fn strip_edge_ids(pkg: &WorldPackage, key: TileKey) -> Option<Vec<u64>> {
+    let g = pkg.graph.as_ref()?;
+    let s = pkg.junctions.as_ref()?.strip_edges_for(g)?;
+    let idx = s.tiles.get(&key)?;
+    Some(
+        idx.iter()
+            .map(|&i| {
+                g.edges
+                    .get(i as usize)
+                    .filter(|_| i != crate::junction::section::NO_EDGE)
+                    .map_or(NO_EDGE_ID, |e| e.id.0)
+            })
+            .collect(),
+    )
+}
+
+/// A tile file's strip edge ids (`RDGI`), if it has them.
+pub fn read_strip_edge_ids(bytes: &[u8]) -> Result<Option<Vec<u64>>, String> {
+    let head = read_tile_head(bytes)?;
+    let Some(sect) = tile_part(bytes, &head, SECT_PART)? else {
+        return Ok(None);
+    };
+    let mut r = Bytes::new(sect);
+    let n = r.u32()?;
+    for _ in 0..n {
+        let tag: [u8; 4] = r.arr()?;
+        let len = r.u64()? as usize;
+        let body = r.take(len)?;
+        if &tag == STRIP_EDGE_IDS_TAG {
+            let mut b = Bytes::new(body);
+            if b.u8()? != STRIP_EDGE_IDS_VERSION {
+                return Ok(None);
+            }
+            let m = b.u32()? as usize;
+            let mut ids = Vec::with_capacity(m.min(body.len() / 8));
+            for _ in 0..m {
+                ids.push(b.u64()?);
+            }
+            b.finish("strip edge ids")?;
+            return Ok(Some(ids));
+        }
+    }
+    Ok(None)
+}
+
+/// Strip edge ids as indices into `g` (`NO_EDGE` where the id is not in it).
+pub fn strip_edges_in(ids: &[u64], g: &crate::graph::RoadGraph) -> Vec<u32> {
+    let by_id: std::collections::HashMap<u64, u32> = g
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id.0, i as u32))
+        .collect();
+    ids.iter()
+        .map(|id| {
+            by_id
+                .get(id)
+                .copied()
+                .unwrap_or(crate::junction::section::NO_EDGE)
+        })
+        .collect()
+}
 /// The version index's file name.
 pub const INDEX_FILE: &str = "grid.json";
 pub const INDEX_FORMAT: u32 = 1;
@@ -129,9 +205,24 @@ fn sections_of(bytes: &[u8]) -> Result<SectionsOf, String> {
 /// frame's origin on whole kilometres).
 pub fn write_tile(pkg: &WorldPackage, frame: &UtmFrame, key: TileKey) -> Result<Vec<u8>, String> {
     let tile = GridTile::of_key(frame, key).ok_or("the package is not on the grid")?;
-    let one = tile_package(pkg, key);
+    let mut one = tile_package(pkg, key);
+    // The strip edges by stable id, not by the whole graph's indices.
+    one.junctions = None;
+    let ids = strip_edge_ids(pkg, key);
     let bytes = one.to_bytes();
-    let (_, tiles, sect) = sections_of(&bytes)?;
+    let (_, tiles, mut sect) = sections_of(&bytes)?;
+    if let Some(ids) = ids {
+        let count = u32::from_le_bytes(sect[..4].try_into().expect("4 bytes"));
+        sect[..4].copy_from_slice(&(count + 1).to_le_bytes());
+        let mut body = vec![STRIP_EDGE_IDS_VERSION];
+        body.extend((ids.len() as u32).to_le_bytes());
+        for id in ids {
+            body.extend(id.to_le_bytes());
+        }
+        sect.extend_from_slice(STRIP_EDGE_IDS_TAG);
+        sect.extend((body.len() as u64).to_le_bytes());
+        sect.extend(body);
+    }
     let mut parts: Vec<([u8; 4], Vec<u8>)> =
         vec![(*TILE_PART, bytes[tiles].to_vec()), (*SECT_PART, sect)];
     if let Some(o) = tile_ortho(pkg, key) {
@@ -437,6 +528,51 @@ impl GridIndex {
 /// Files by their path in the version, with their bytes.
 pub type GridFileList = Vec<(String, Vec<u8>)>;
 
+/// A block file's index entry.
+pub fn block_entry(part: &BlockPart, bytes: &[u8]) -> BlockEntry {
+    BlockEntry {
+        name: part.block.name(),
+        path: part.block.path(),
+        size: bytes.len() as u64,
+        sha256: sha256(bytes),
+        tiles: part.package.tiles.len() as u32,
+    }
+}
+
+/// A tile file's index entry.
+pub fn tile_entry(t: GridTile, bytes: &[u8]) -> Result<TileEntry, String> {
+    let head = read_tile_head(bytes)?;
+    Ok(TileEntry {
+        name: t.name(),
+        path: t.path(),
+        size: bytes.len() as u64,
+        sha256: sha256(bytes),
+        record: head.part(TILE_PART).ok_or("no tile part")?,
+        sections: head.part(SECT_PART).ok_or("no sections part")?,
+        ortho: head.part(ORTHO_PART),
+        overlap: t.is_overlap(),
+    })
+}
+
+fn zone_entry(
+    pkg: &WorldPackage,
+    frame: &UtmFrame,
+    blocks: Vec<BlockEntry>,
+    tiles: Vec<TileEntry>,
+) -> ZoneEntry {
+    ZoneEntry {
+        zone: frame.zone.label(),
+        easting0: frame.easting0,
+        northing0: frame.northing0,
+        name: pkg.name.clone(),
+        origin: pkg.origin,
+        tile_size_m: pkg.tile_size_m,
+        samples: pkg.samples,
+        blocks,
+        tiles,
+    }
+}
+
 /// A package cut on the grid into its files: the zone's index entry and
 /// the files (path, bytes) – what `world-builder grid` writes.
 pub fn grid_files(pkg: &WorldPackage) -> Result<(ZoneEntry, GridFileList), String> {
@@ -447,44 +583,78 @@ pub fn grid_files(pkg: &WorldPackage) -> Result<(ZoneEntry, GridFileList), Strin
     let mut tiles = Vec::new();
     for part in &parts {
         let bytes = write_block(part)?;
-        let path = part.block.path();
-        blocks.push(BlockEntry {
-            name: part.block.name(),
-            path: path.clone(),
-            size: bytes.len() as u64,
-            sha256: sha256(&bytes),
-            tiles: part.package.tiles.len() as u32,
-        });
-        files.push((path, bytes));
+        blocks.push(block_entry(part, &bytes));
+        files.push((part.block.path(), bytes));
     }
     for &key in pkg.tiles.keys() {
         let t = GridTile::of_key(&frame, key).expect("on the grid");
         let bytes = write_tile(pkg, &frame, key)?;
-        let head = read_tile_head(&bytes)?;
-        tiles.push(TileEntry {
-            name: t.name(),
-            path: t.path(),
-            size: bytes.len() as u64,
-            sha256: sha256(&bytes),
-            record: head.part(TILE_PART).ok_or("no tile part")?,
-            sections: head.part(SECT_PART).ok_or("no sections part")?,
-            ortho: head.part(ORTHO_PART),
-            overlap: t.is_overlap(),
-        });
+        tiles.push(tile_entry(t, &bytes)?);
         files.push((t.path(), bytes));
     }
-    Ok((
-        ZoneEntry {
-            zone: frame.zone.label(),
-            easting0: frame.easting0,
-            northing0: frame.northing0,
-            name: pkg.name.clone(),
-            origin: pkg.origin,
-            tile_size_m: pkg.tile_size_m,
-            samples: pkg.samples,
-            blocks,
-            tiles,
-        },
-        files,
-    ))
+    Ok((zone_entry(pkg, &frame, blocks, tiles), files))
+}
+
+/// What [`grid_files_update`] gives: the zone's entry, the files cut
+/// (path, bytes) and the paths kept from the previous version.
+pub type GridUpdate = (ZoneEntry, GridFileList, Vec<String>);
+
+/// A new version of a zone built incrementally (spec 4.7.4 S-3d): the
+/// tiles in `tiles` and the blocks in `blocks` are cut from `pkg` (and any
+/// tile or block `prev` does not have); every other one keeps `prev`'s
+/// entry, whose file the caller copies unchanged. Tiles and blocks `pkg`
+/// no longer has are left out.
+pub fn grid_files_update(
+    pkg: &WorldPackage,
+    prev: &ZoneEntry,
+    tiles: &BTreeSet<GridTile>,
+    blocks: &BTreeSet<GridBlock>,
+) -> Result<GridUpdate, String> {
+    let frame = super::cut::grid_frame(pkg)?;
+    if prev.frame()? != frame
+        || prev.name != pkg.name
+        || prev.origin != pkg.origin
+        || prev.samples != pkg.samples
+        || prev.tile_size_m != pkg.tile_size_m
+    {
+        return Err(format!(
+            "the previous version's zone {} has another frame or header: build it in full",
+            prev.zone
+        ));
+    }
+    let prev_blocks: BTreeMap<&str, &BlockEntry> =
+        prev.blocks.iter().map(|b| (b.name.as_str(), b)).collect();
+    let prev_tiles: BTreeMap<&str, &TileEntry> =
+        prev.tiles.iter().map(|t| (t.name.as_str(), t)).collect();
+    let parts = super::cut::cut_package(pkg)?;
+    let (mut files, mut kept) = (Vec::new(), Vec::new());
+    let (mut block_list, mut tile_list) = (Vec::new(), Vec::new());
+    for part in &parts {
+        match prev_blocks.get(part.block.name().as_str()) {
+            Some(e) if !blocks.contains(&part.block) => {
+                block_list.push((*e).clone());
+                kept.push(e.path.clone());
+            }
+            _ => {
+                let bytes = write_block(part)?;
+                block_list.push(block_entry(part, &bytes));
+                files.push((part.block.path(), bytes));
+            }
+        }
+    }
+    for &key in pkg.tiles.keys() {
+        let t = GridTile::of_key(&frame, key).expect("on the grid");
+        match prev_tiles.get(t.name().as_str()) {
+            Some(e) if !tiles.contains(&t) => {
+                tile_list.push((*e).clone());
+                kept.push(e.path.clone());
+            }
+            _ => {
+                let bytes = write_tile(pkg, &frame, key)?;
+                tile_list.push(tile_entry(t, &bytes)?);
+                files.push((t.path(), bytes));
+            }
+        }
+    }
+    Ok((zone_entry(pkg, &frame, block_list, tile_list), files, kept))
 }

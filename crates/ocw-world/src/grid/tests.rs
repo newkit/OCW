@@ -476,10 +476,22 @@ fn a_package_cut_into_grid_files_reads_back_exactly() {
         assert_eq!(one.tiles.len(), 1);
         assert_eq!(one.tiles[&key], pkg.tiles[&key], "{}", t.name);
         assert_eq!(one.projection, pkg.projection);
-        // The tile file holds no name (the index has it).
+        // The tile file holds no name (the index has it), and its strip
+        // edges by stable id (RDGI), not by the graph's indices.
         let mut want = super::cut::tile_package(&pkg, key);
         want.name.clear();
+        let stored = want
+            .junctions
+            .take()
+            .and_then(|j| j.strip_edges.clone())
+            .map(|s| s.tiles[&key].clone());
         assert_eq!(one.to_bytes()[..], want.to_bytes()[..]);
+        let ids = super::files::read_strip_edge_ids(bytes).unwrap();
+        assert_eq!(ids.is_some(), stored.is_some(), "{}", t.name);
+        if let (Some(ids), Some(stored)) = (ids, stored) {
+            let g = pkg.graph.as_ref().unwrap();
+            assert_eq!(super::files::strip_edges_in(&ids, g), stored);
+        }
         // The record part is the package's tile chunk.
         assert_eq!(
             &bytes[t.record.offset as usize..(t.record.offset + t.record.size) as usize],
@@ -525,6 +537,115 @@ fn a_package_cut_into_grid_files_reads_back_exactly() {
     );
     let routes: Vec<usize> = parts.iter().map(|p| p.package.routes.len()).collect();
     assert_eq!(routes.iter().sum::<usize>(), 2);
+}
+
+/// The fixture package with a road added far from tile (0, 0) – at the
+/// front of the edge list, so every edge index moves and the graph's
+/// fingerprint changes – and its strip edges stored for the new graph.
+fn package_with_a_new_road() -> WorldPackage {
+    let mut p = package();
+    let mut g = (**p.graph.as_ref().unwrap()).clone();
+    let n = g.vertices.len() as u32;
+    g.vertices.push([-1900.0, 1800.0]);
+    g.vertices.push([-1700.0, 1900.0]);
+    g.edges.insert(
+        0,
+        edge(9, n, n + 1, vec![[-1900.0, 1800.0], [-1700.0, 1900.0]]),
+    );
+    let fp = g.fingerprint();
+    let mut j = (**p.junctions.as_ref().unwrap()).clone();
+    j.strip_edges = Some(StripEdges {
+        fingerprint: fp,
+        tiles: BTreeMap::from([
+            (TileKey { x: -1, z: -1 }, vec![1]),
+            (TileKey { x: 0, z: 0 }, vec![2]),
+        ]),
+    });
+    j.index = None;
+    j.mini_roundabouts = None;
+    p.junctions = Some(Arc::new(j));
+    p.graph = Some(Arc::new(g));
+    WorldPackage::from_bytes(&p.to_bytes()).unwrap()
+}
+
+#[test]
+fn a_tile_file_does_not_change_with_a_road_far_away() {
+    // Spec 4.7.4 S-3d: the tile files hold nothing of the whole graph (the
+    // strip edges by stable id), so a road edit elsewhere keeps their hash.
+    let a = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
+    let b = package_with_a_new_road();
+    assert_ne!(
+        a.graph.as_ref().unwrap().fingerprint(),
+        b.graph.as_ref().unwrap().fingerprint()
+    );
+    let (za, fa) = grid_files(&a).unwrap();
+    let (zb, fb) = grid_files(&b).unwrap();
+    assert_eq!(za.tiles, zb.tiles, "every tile file the same");
+    let files =
+        |f: &[(String, Vec<u8>)]| -> BTreeMap<String, Vec<u8>> { f.iter().cloned().collect() };
+    let (fa, fb) = (files(&fa), files(&fb));
+    for t in &zb.tiles {
+        assert_eq!(fa[&t.path], fb[&t.path], "{}", t.name);
+    }
+    // The strip edges still find their edges in the new graph.
+    let k = zb
+        .tiles
+        .iter()
+        .find(|t| t.name.ends_with("/448/5343"))
+        .unwrap();
+    let ids = super::files::read_strip_edge_ids(&fb[&k.path])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        super::files::strip_edges_in(&ids, b.graph.as_ref().unwrap()),
+        vec![2]
+    );
+    // The blocks hold the whole graph's numbering: they change.
+    assert_ne!(za.blocks, zb.blocks);
+}
+
+#[test]
+fn an_update_cuts_only_the_dirty_tiles_and_keeps_the_rest() {
+    use super::files::grid_files_update;
+    let a = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
+    let (prev, _) = grid_files(&a).unwrap();
+    // The new build: one tile's ground raised.
+    let mut b = package_with_a_new_road();
+    let key = TileKey { x: 1, z: 1 };
+    for h in &mut b.tiles.get_mut(&key).unwrap().heights {
+        *h += 2.0;
+    }
+    let frame = super::cut::grid_frame(&b).unwrap();
+    let dirty = BTreeSet::from([GridTile::of_key(&frame, key).unwrap()]);
+    let all_blocks: BTreeSet<GridBlock> = prev
+        .blocks
+        .iter()
+        .map(|x| GridBlock::parse(&x.name).unwrap())
+        .collect();
+    let (zone, cut, kept) = grid_files_update(&b, &prev, &dirty, &all_blocks).unwrap();
+    assert_eq!(cut.len(), 1 + all_blocks.len(), "one tile and the blocks");
+    assert_eq!(kept.len(), prev.tiles.len() - 1);
+    // The incremental version equals a full cut of the new build.
+    let (full, _) = grid_files(&b).unwrap();
+    assert_eq!(zone, full);
+    // A dirty set that misses the changed tile keeps its old file: the
+    // full cut tells (what `grid-update --verify` checks).
+    let (zone, _, _) = grid_files_update(&b, &prev, &BTreeSet::new(), &all_blocks).unwrap();
+    let differ: Vec<&str> = zone
+        .tiles
+        .iter()
+        .zip(&full.tiles)
+        .filter(|(x, y)| x.sha256 != y.sha256)
+        .map(|(x, _)| x.name.as_str())
+        .collect();
+    assert_eq!(
+        differ,
+        [GridTile::of_key(&frame, key).unwrap().name().as_str()]
+    );
+    // Another header (here: another name) is refused.
+    let mut c = b.clone();
+    c.name = "Another Grid".into();
+    assert!(grid_files_update(&c, &prev, &dirty, &all_blocks).is_err());
 }
 
 #[test]

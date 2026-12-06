@@ -551,7 +551,7 @@ fn xml_unescape(s: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn way(id: i64, nodes: &[i64]) -> Way {
@@ -565,7 +565,7 @@ mod tests {
     /// A minimal protobuf encoder for a test PBF (spec of the format:
     /// wiki.openstreetmap.org/wiki/PBF_Format): uncompressed blobs of plain
     /// nodes and ways.
-    mod pbf {
+    pub(crate) mod pbf {
         fn varint(out: &mut Vec<u8>, mut v: u64) {
             while v >= 0x80 {
                 out.push((v as u8) | 0x80);
