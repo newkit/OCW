@@ -211,13 +211,22 @@ impl TestIssuer {
 
     /// A one-time sign-in code of `account` for `kind` (the account page's
     /// *Open in the app*).
+    /// A one-time sign-in code of `account` for `kind` of app, as the
+    /// account page shows it: 12 consonants as `XXXX-XXXX-XXXX` (typed in
+    /// any case, with or without dashes).
     pub fn new_signin_code(&self, account: &str, kind: AppKind) -> String {
-        let code = random_text()[..12].to_ascii_uppercase();
+        const CHARS: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
+        let mut b = [0u8; 12];
+        getrandom::fill(&mut b).expect("the OS random source works");
+        let code: String = b
+            .iter()
+            .map(|x| CHARS[*x as usize % CHARS.len()] as char)
+            .collect();
         self.shared
             .lock()
             .signin_codes
             .insert(code.clone(), (account.to_owned(), kind, false));
-        code
+        format!("{}-{}-{}", &code[..4], &code[4..8], &code[8..])
     }
 
     /// The account's balance (the sum of its ledger).
@@ -789,7 +798,12 @@ fn token(s: &Shared, req: &Request) -> Response {
                 Some((account, kind, used)) if !*used => {
                     *used = true;
                     let fits = match kind {
-                        AppKind::Device => true,
+                        AppKind::Device => [
+                            ocw_auth::CLIENT_WEB,
+                            ocw_auth::CLIENT_DESKTOP,
+                            ocw_auth::CLIENT_KIOSK,
+                        ]
+                        .contains(&client.as_str()),
                         AppKind::Desktop => client == ocw_auth::CLIENT_DESKTOP,
                         AppKind::Web => client == ocw_auth::CLIENT_WEB,
                     };
