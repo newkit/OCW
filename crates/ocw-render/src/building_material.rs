@@ -191,6 +191,11 @@ impl BuildingExtension {
 }
 
 impl MaterialExtension for BuildingExtension {
+    /// The Earth's curvature (spec 4.7.4 Q12).
+    fn vertex_shader() -> ShaderRef {
+        crate::lod_blend::curved_vertex(crate::switches::plain_arrays())
+    }
+
     fn fragment_shader() -> ShaderRef {
         // The bisect switch (10G): Bevy's standard shader.
         crate::switches::shader_or_default(

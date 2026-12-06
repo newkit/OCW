@@ -118,13 +118,18 @@ impl LodIndex {
         z
     }
 
-    /// The far view around a point (lat, lon): the index's L1 tiles within
-    /// `l1_m` and L2 tiles within `l2_m` (in the point's zone and every
-    /// other zone of the index), nearest first, L2 before L1 (the far view
-    /// is fetched first, spec 4.7.4 *Prefetch*).
-    pub fn around(&self, lat: f64, lon: f64, l1_m: f64, l2_m: f64) -> Vec<&LodEntry> {
+    /// The far view around a point (lat, lon): the index's L1, L2 and L3
+    /// tiles within `radii` (m, per level; 0: none of that level) in the
+    /// point's zone and every other zone of the index, coarse levels first
+    /// (the far view is fetched first, spec 4.7.4 *Prefetch*), each level
+    /// nearest first.
+    pub fn around(&self, lat: f64, lon: f64, radii: [f64; 3]) -> Vec<&LodEntry> {
         let mut out = Vec::new();
-        for (level, r) in [(Level::L2, l2_m), (Level::L1, l1_m)] {
+        for level in [Level::L3, Level::L2, Level::L1] {
+            let r = radii[level.index()];
+            if r <= 0.0 {
+                continue;
+            }
             for zone in self.zones() {
                 let (e, n) = zone.forward(lat, lon);
                 for t in tiles_within(level, zone, e, n, r) {
@@ -138,21 +143,32 @@ impl LodIndex {
     }
 
     /// The tiles a region download keeps (spec 4.7.4 *What a region
-    /// download holds* (3)): the L1 tiles within `l1_m` and the L2 tiles
-    /// within `l2_m` of any of `points` (lat, lon: the area's tiles),
-    /// each once.
-    pub fn for_region(&self, points: &[(f64, f64)], l1_m: f64, l2_m: f64) -> Vec<&LodEntry> {
+    /// download holds* (3)): the tiles of each level within `radii` (m,
+    /// per level) of any of `points` (lat, lon: the area's tiles), each
+    /// once.
+    pub fn for_region(&self, points: &[(f64, f64)], radii: [f64; 3]) -> Vec<&LodEntry> {
         let mut names = std::collections::BTreeSet::new();
         for zone in self.zones() {
             for &(lat, lon) in points {
                 let (e, n) = zone.forward(lat, lon);
-                for (level, r) in [(Level::L1, l1_m), (Level::L2, l2_m)] {
-                    names.extend(tiles_within(level, zone, e, n, r));
+                for level in Level::ALL {
+                    let r = radii[level.index()];
+                    if r > 0.0 {
+                        names.extend(tiles_within(level, zone, e, n, r));
+                    }
                 }
             }
         }
         names.iter().filter_map(|n| self.entry(n)).collect()
     }
+}
+
+/// The radii (m) of L1, L2 and L3 a device fetches for a render distance
+/// (`None`: unlimited, 400 km; spec 4.7.4 Q12): [`super::Reach::fetch`]'s
+/// reaches.
+pub fn fetch_radii(view_m: Option<f64>) -> [f64; 3] {
+    let r = super::Reach::fetch(view_m);
+    [r.l1_m, r.l2_m, r.l3_m]
 }
 
 /// The licence entries of the sources the world builder reads.

@@ -369,7 +369,14 @@ fn run(world: &mut World, verb: &str, args: &[String]) -> Result<String, String>
                 Some(id) => sel_of(id)?,
                 None => selection(world, &index),
             };
-            let req = model::request(&index, &sel).ok_or("nothing to download")?;
+            let mut req = model::request(&index, &sel).ok_or("nothing to download")?;
+            // The far view kept out to the render distance's upper limit
+            // (spec 4.7.4 Q12; unlimited: 400 km).
+            req.far_km = Some(
+                crate::view_distance::upper_limit(world).map_or(ocw_world::lod::L3_RANGE_M, |m| {
+                    m.min(ocw_world::lod::L3_RANGE_M)
+                }) / 1000.0,
+            );
             let msg = format!("downloading {} ({})", req.name, format_size(req.estimate));
             world
                 .resource::<RegionDownloads>()

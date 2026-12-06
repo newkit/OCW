@@ -453,7 +453,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "display.view_distance",
         kind: Kind::Choice(crate::view_distance::DISTANCE_CHOICES),
         default: "preset",
-        description: "Render distance in km (1 to 60) or unlimited; preset = the quality preset's (High unlimited, Medium 30, Low 8). The upper limit of the dynamic mode",
+        description: "Render distance in km (1 – 10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400) or unlimited (= 400 km); preset = the quality preset's (High unlimited, Medium 30, Low 8). The upper limit of the dynamic mode; the far view's data are fetched this far. Another number is taken as the nearest step",
         scope: Scope::Live,
         apply: Apply::Command("view {}"),
     },
@@ -1445,7 +1445,16 @@ impl SettingDef {
             Kind::Choice(choices) => choices
                 .iter()
                 .find(|c| c.eq_ignore_ascii_case(text))
-                .map(|c| Value::Text((*c).to_string()))
+                .copied()
+                // The render distance (spec 4.7.4 Q12): another number –
+                // a value stored before the slider's steps – is the
+                // nearest step.
+                .or_else(|| {
+                    (self.key == "display.view_distance")
+                        .then(|| crate::view_distance::nearest_choice(text))
+                        .flatten()
+                })
+                .map(|c| Value::Text(c.to_string()))
                 .ok_or_else(|| {
                     format!(
                         "{}: expected one of {}, not {text:?}",

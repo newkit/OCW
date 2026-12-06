@@ -169,15 +169,34 @@ pub const AHEAD_MAX_M: f64 = 3_000.0;
 /// The ring around the unicorn grows by one tile per this much height
 /// above the ground (m) …
 pub const RADIUS_PER_HEIGHT_M: f64 = 600.0;
-/// … up to this radius (3 = 7 × 7 tiles; the far terrain covers the rest).
+/// … up to this radius (3 = 7 × 7 tiles; the far terrain covers the rest)
+/// at render distances below [`WIDE_RING_VIEW_M`] …
 pub const MAX_FLIGHT_RADIUS: i32 = 3;
+/// … and up to this one (9 × 9 tiles) from there (spec 4.7.4 Q12: the
+/// level-0 ring grows with the render distance and the height).
+pub const WIDE_FLIGHT_RADIUS: i32 = 4;
+/// The render distance from which the flight ring may grow to
+/// [`WIDE_FLIGHT_RADIUS`] (m).
+pub const WIDE_RING_VIEW_M: f64 = 100_000.0;
+
+/// The most the ring around the unicorn grows for the render distance
+/// `view_m` (`None`: unlimited).
+pub fn flight_radius_max(view_m: Option<f64>) -> i32 {
+    if view_m.is_none_or(|v| v >= WIDE_RING_VIEW_M) {
+        WIDE_FLIGHT_RADIUS
+    } else {
+        MAX_FLIGHT_RADIUS
+    }
+}
 /// Neighbour packages load this many seconds of flight earlier (spec
 /// §4.7: within 3 km + 10 s of flight).
 pub const NEIGHBOUR_AHEAD_S: f64 = 10.0;
 
 /// The ring of tiles around the unicorn at `height_m` above the ground.
+/// (at most [`WIDE_FLIGHT_RADIUS`]; [`crate::package::FlightRadiusMax`]
+/// holds it to the render distance's).
 pub fn flight_radius(height_m: f64) -> i32 {
-    (STREAM_RADIUS + (height_m.max(0.0) / RADIUS_PER_HEIGHT_M) as i32).min(MAX_FLIGHT_RADIUS)
+    (STREAM_RADIUS + (height_m.max(0.0) / RADIUS_PER_HEIGHT_M) as i32).min(WIDE_FLIGHT_RADIUS)
 }
 
 /// Where the tiles stream for the view: around the rider while riding,
@@ -314,7 +333,13 @@ mod tests {
         assert_eq!(flight_radius(0.0), STREAM_RADIUS);
         assert_eq!(flight_radius(599.0), STREAM_RADIUS);
         assert_eq!(flight_radius(700.0), STREAM_RADIUS + 1);
-        assert_eq!(flight_radius(5_000.0), MAX_FLIGHT_RADIUS);
+        assert_eq!(flight_radius(700.0), MAX_FLIGHT_RADIUS);
+        assert_eq!(flight_radius(1_300.0), WIDE_FLIGHT_RADIUS);
+        assert_eq!(flight_radius(5_000.0), WIDE_FLIGHT_RADIUS);
+        // The ring's most follows the render distance (Q12).
+        assert_eq!(flight_radius_max(Some(60_000.0)), MAX_FLIGHT_RADIUS);
+        assert_eq!(flight_radius_max(Some(120_000.0)), WIDE_FLIGHT_RADIUS);
+        assert_eq!(flight_radius_max(None), WIDE_FLIGHT_RADIUS);
         // Hovering: around the unicorn only.
         let f = stream_focus(&flying(20.0, [0.0, 0.0])).unwrap();
         assert_eq!(f.centre, [1000.0, -2000.0]);

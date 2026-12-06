@@ -43,6 +43,7 @@ pub mod junction;
 pub mod junction_mesh;
 pub mod late;
 pub mod lod;
+pub mod lod_blend;
 pub mod materials;
 pub mod media;
 pub mod menu;

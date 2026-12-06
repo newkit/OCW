@@ -46,6 +46,13 @@ pub type FarMaterial = ExtendedMaterial<StandardMaterial, FarExtension>;
 pub struct FarLook {
     pub params: Vec4,
     pub sun: Vec4,
+    /// The level's blend (spec 4.7.4 Q12, `crate::lod_blend`; a start
+    /// below 0: off): xy the geomorph's band, zw the band it fades in over
+    /// (the finer level's, where that is drawn over it).
+    pub lod: Vec4,
+    /// xy: the band it fades out over (its own, where the coarser level
+    /// is under it).
+    pub lod_out: Vec4,
 }
 
 impl Default for FarLook {
@@ -53,6 +60,8 @@ impl Default for FarLook {
         Self {
             params: Vec4::new(0.35, 0.2, 0.3, FAR_BACKLIGHT),
             sun: Vec4::new(0.0, 1.0, 0.0, FAR_BACKLIGHT_OPEN),
+            lod: Vec4::splat(-1.0),
+            lod_out: Vec4::new(-1.0, -1.0, 0.0, 0.0),
         }
     }
 }
@@ -151,6 +160,16 @@ pub struct FarExtension {
 }
 
 impl MaterialExtension for FarExtension {
+    /// The geomorph and the Earth's curvature (spec 4.7.4 Q12).
+    fn vertex_shader() -> ShaderRef {
+        crate::switches::shader_or_default(
+            crate::switches::plain_other(),
+            ShaderRef::Path(
+                AssetPath::from_path_buf(embedded_path!("far.wesl")).with_source("embedded"),
+            ),
+        )
+    }
+
     fn fragment_shader() -> ShaderRef {
         // The bisect switch (10G): Bevy's standard shader.
         crate::switches::shader_or_default(
@@ -192,6 +211,10 @@ pub struct FarMaterialPlugin;
 impl Plugin for FarMaterialPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "far.wesl");
+        // The blended level switches and the Earth's curvature (spec 4.7.4
+        // Q12), used by the far, terrain, road, house and water materials.
+        bevy::shader::load_shader_library!(app, "lod_blend.wesl");
+        embedded_asset!(app, "curved.wesl");
         app.add_plugins(MaterialPlugin::<FarMaterial>::default())
             .init_resource::<FarBacklight>()
             .add_systems(Update, sync_far_light);
@@ -203,13 +226,21 @@ impl Plugin for FarMaterialPlugin {
 pub const FAR_SPACING_M: f64 = 100.0;
 /// The skirts along a far tile's border reach this far down (m).
 pub const FAR_SKIRT_M: f32 = 40.0;
-/// Camera far plane with a world package (m; Bevy's default is 1 km).
-pub const FAR_VIEW_M: f32 = 120_000.0;
+/// The render distance's *unlimited* (m; spec 4.7.4 Q12: 400 km, the far
+/// view's reach).
+pub const MAX_VIEW_M: f32 = 400_000.0;
+/// The far plane is this many times the render distance (the fog has left
+/// about 1 % there).
+pub const FAR_PLANE_SHARE: f32 = 1.5;
+/// Camera far plane with a world package at the render distance's
+/// unlimited (m; Bevy's default is 1 km): 1.5 × 400 km.
+pub const FAR_VIEW_M: f32 = FAR_PLANE_SHARE * MAX_VIEW_M;
 /// Where the fog of a package world starts (m), as on the test routes.
 pub const FOG_START_M: f32 = 250.0;
 /// Fog end with nothing missing around (islands: the sea plane closes the
-/// horizon) (m): the Teide at 8 km is 13 % fogged, the coast at 40 km 66 %.
-pub const FOG_END_M: f32 = 60_000.0;
+/// horizon) at the render distance's unlimited (m; spec 4.7.4 Q12: the fog
+/// follows the render distance; before, 60 km).
+pub const FOG_END_M: f32 = MAX_VIEW_M;
 /// Fog end at least, however near the package's end (m): the old fog.
 pub const FOG_END_MIN_M: f32 = 1_800.0;
 /// The sea plane lies this far below the sea level (m): under the tiles'
@@ -293,6 +324,10 @@ pub struct FarGrid<'a> {
     /// Whether cell `(i, k)` (between vertices `i, i + 1` and `k, k + 1`)
     /// is drawn.
     pub keep: &'a dyn Fn(usize, usize) -> bool,
+    /// The offset from vertex `(i, k)` to the next coarser level's surface
+    /// (the geomorph, spec 4.7.4 Q12; `None`: none – no coarser level on
+    /// this grid). Into the mesh's second texture coordinates.
+    pub morph: Option<&'a dyn Fn(usize, usize) -> f32>,
 }
 
 /// Far mesh of a tile, in the package's metres: the heights of every
@@ -347,6 +382,9 @@ pub fn far_tile_arrays(pkg: &WorldPackage, tile: &Tile, look: &TileLook, keep: K
             region: ocw_world::flora::FloraRegion::at(pkg.origin.0, pkg.origin.1),
             skirt: FAR_SKIRT_M,
             keep: &kept,
+            // A package's far terrain has no coarser level on its grid (the
+            // pyramid replaces a package on it).
+            morph: None,
         },
         look,
     )
@@ -472,6 +510,9 @@ pub fn far_grid_arrays(g: &FarGrid, look: &TileLook) -> MeshArrays {
             out.colors.push(linear(colour));
             // The far material's crowns and stones (`far.wesl`).
             out.uvs.push([trees, alpine]);
+            if let Some(m) = g.morph {
+                out.uvs_b.push([m(i, k), 0.0]);
+            }
         }
     }
     let v = |i: usize, k: usize| (k * m + i) as u32;
@@ -516,6 +557,9 @@ pub fn far_grid_arrays(g: &FarGrid, look: &TileLook) -> MeshArrays {
             out.normals.push(out.normals[top]);
             out.colors.push(out.colors[top]);
             out.uvs.push(out.uvs[top]);
+            if !out.uvs_b.is_empty() {
+                out.uvs_b.push(out.uvs_b[top]);
+            }
         }
         let (a, b) = (v(i0, k0), v(i1, k1));
         out.indices.extend([a, base, b, b, base, base + 1]);
@@ -577,7 +621,14 @@ pub(crate) fn union(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
 /// [`FOG_END_MIN_M`]), at most [`FOG_END_M`] – without an end (islands)
 /// [`FOG_END_M`].
 pub fn package_fog(edge: Option<f64>) -> FogFalloff {
-    let end = edge.map_or(FOG_END_M, |e| (e as f32).clamp(FOG_END_MIN_M, FOG_END_M));
+    package_fog_to(edge, FOG_END_M)
+}
+
+/// [`package_fog`] with the render distance `view_m` as its farthest end
+/// (spec 4.7.4 Q12: the fog follows the render distance).
+pub fn package_fog_to(edge: Option<f64>, view_m: f32) -> FogFalloff {
+    let most = view_m.max(FOG_END_MIN_M);
+    let end = edge.map_or(most, |e| (e as f32).clamp(FOG_END_MIN_M, most));
     FogFalloff::Linear {
         start: FOG_START_M,
         end,
@@ -876,20 +927,42 @@ pub struct FarTile;
 #[derive(Component)]
 pub struct SeaPlane;
 
+/// The sea plane's cells are at most this large (m): the Earth's
+/// curvature bends it per vertex (spec 4.7.4 Q12; the drop between two
+/// vertices 4 km apart is within 0.3 m of the curve).
+pub const SEA_CELL_M: f64 = 4_000.0;
+
 pub(crate) fn sea_plane(min: [f64; 2], max: [f64; 2]) -> Mesh {
-    let (x0, z0, x1, z1) = (min[0] as f32, min[1] as f32, max[0] as f32, max[1] as f32);
+    sea_plane_arrays(min, max).mesh()
+}
+
+/// The sea plane's grid from `min` to `max` (x, z), cells of at most
+/// [`SEA_CELL_M`] (at most 256 a side).
+pub fn sea_plane_arrays(min: [f64; 2], max: [f64; 2]) -> MeshArrays {
     let y = SEA_PLANE_Y;
-    MeshArrays {
-        positions: vec![[x0, y, z0], [x1, y, z0], [x0, y, z1], [x1, y, z1]],
-        normals: vec![[0.0, 1.0, 0.0]; 4],
-        // The colour of the tiles' water (`package::water_arrays`); deep
-        // sea for the water material.
-        colors: vec![linear([0.16, 0.30, 0.37]); 4],
-        uvs: vec![[50.0, crate::water::KIND_SEA]; 4],
-        indices: vec![0, 2, 1, 1, 2, 3],
-        ..Default::default()
+    let cells = |a: f64, b: f64| (((b - a) / SEA_CELL_M).ceil() as usize).clamp(1, 256);
+    let (nx, nz) = (cells(min[0], max[0]), cells(min[1], max[1]));
+    let mut m = MeshArrays::default();
+    for k in 0..=nz {
+        for i in 0..=nx {
+            let x = min[0] + (max[0] - min[0]) * i as f64 / nx as f64;
+            let z = min[1] + (max[1] - min[1]) * k as f64 / nz as f64;
+            m.positions.push([x as f32, y, z as f32]);
+            m.normals.push([0.0, 1.0, 0.0]);
+            // The colour of the tiles' water (`package::water_arrays`);
+            // deep sea for the water material.
+            m.colors.push(linear([0.16, 0.30, 0.37]));
+            m.uvs.push([50.0, crate::water::KIND_SEA]);
+        }
     }
-    .mesh()
+    let v = |i: usize, k: usize| (k * (nx + 1) + i) as u32;
+    for k in 0..nz {
+        for i in 0..nx {
+            let (a, b, c, d) = (v(i, k), v(i + 1, k), v(i, k + 1), v(i + 1, k + 1));
+            m.indices.extend([a, c, b, b, c, d]);
+        }
+    }
+    m
 }
 
 /// How far the camera sees (m) when the render distance (spec §14 Phase
@@ -968,6 +1041,7 @@ pub fn box_distance(p: Vec3, centre: Vec3, half: Vec3) -> f32 {
 
 /// A far tile is hidden while its full tile is loaded, and when it lies
 /// wholly beyond the view's limit ([`FarCull`]).
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
 pub(crate) fn hide_far_under_near(
     far: Res<FarTerrain>,
     streamer: Res<TileStreamer>,
@@ -979,10 +1053,19 @@ pub(crate) fn hide_far_under_near(
             &mut Visibility,
             Option<&bevy::camera::primitives::Aabb>,
             &GlobalTransform,
+            &mut MeshMaterial3d<FarMaterial>,
         ),
         With<FarTile>,
     >,
+    (blend, mut variants, mut far_materials, mut coarse): (
+        Option<Res<crate::lod_blend::LodBlend>>,
+        Option<ResMut<crate::lod_blend::FarVariants>>,
+        Option<ResMut<Assets<FarMaterial>>>,
+        Option<ResMut<crate::lod_blend::CoarseUnder>>,
+    ),
 ) {
+    let blend = blend.as_deref().copied().unwrap_or_default();
+    let mut under = std::collections::HashSet::new();
     let eye = cameras.iter().next().map(|g| g.translation());
     // The hiding belongs to the new fog (`sky.fog new`); the legacy fog,
     // the default, keeps every far tile as before 10G.
@@ -994,9 +1077,58 @@ pub(crate) fn hide_far_under_near(
     let mut hidden = 0;
     let mut below_eye = 0;
     for (id, &e) in &far.tiles {
-        let Ok((mut v, aabb, gt)) = tiles.get_mut(e) else {
+        let Ok((mut v, aabb, gt, mut mat)) = tiles.get_mut(e) else {
             continue;
         };
+        // The blended switch from the level-0 tile (spec 4.7.4 Q12): the
+        // far tile under a loaded one fades in over the ring's band and is
+        // hidden only nearer than it.
+        let loaded = streamer.loaded.contains_key(id);
+        let span = match (eye, aabb) {
+            (Some(eye), Some(b)) => {
+                let m = gt.affine().matrix3;
+                let half = b.half_extents;
+                let hx = m.row(0).abs().dot(half);
+                let hz = m.row(2).abs().dot(half);
+                let c = gt.transform_point(Vec3::from(b.center));
+                Some(crate::far_view::rect_span(
+                    [
+                        f64::from(c.x - hx),
+                        f64::from(c.z - hz),
+                        f64::from(c.x + hx),
+                        f64::from(c.z + hz),
+                    ],
+                    f64::from(eye.x),
+                    f64::from(eye.z),
+                ))
+            }
+            _ => None,
+        };
+        let covered = if blend.off {
+            loaded
+        } else {
+            let (start, _) = ocw_world::lod::Reach::band(blend.reach.level0_m);
+            loaded && span.is_none_or(|(_, far)| far < start)
+        };
+        if loaded && !blend.off {
+            under.insert(*id);
+        }
+        if let (Some(variants), Some(assets)) =
+            (variants.as_deref_mut(), far_materials.as_deref_mut())
+        {
+            let want = variants.get(
+                assets,
+                crate::lod_blend::FarVariant {
+                    kind: crate::lod_blend::FarKind::Package,
+                    inner: loaded,
+                    outer: false,
+                },
+                &blend,
+            );
+            if mat.0 != want {
+                mat.0 = want;
+            }
+        }
         let beyond = match (limit, eye, aabb) {
             (Some(limit), Some(eye), Some(b)) => {
                 // The box in world space: the tile's frame scales x.
@@ -1019,7 +1151,7 @@ pub(crate) fn hide_far_under_near(
             _ => false,
         };
         hidden += usize::from(beyond);
-        let want = if streamer.loaded.contains_key(id) || beyond {
+        let want = if covered || beyond {
             Visibility::Hidden
         } else {
             Visibility::Visible
@@ -1027,6 +1159,11 @@ pub(crate) fn hide_far_under_near(
         if *v != want {
             *v = want;
         }
+    }
+    if let Some(c) = coarse.as_deref_mut()
+        && c.far != under
+    {
+        c.far = under;
     }
     if let Some(mut c) = cull
         && (c.hidden, c.below_eye) != (hidden, below_eye)
@@ -1051,7 +1188,24 @@ pub(crate) fn package_view(
     mut eased: Local<Option<Option<f32>>>,
     cull: Option<ResMut<FarCull>>,
     far_view: Option<Res<crate::far_view::FarViewMeshes>>,
+    (mut shown_view, blend): (
+        Option<ResMut<crate::lod_blend::ShownView>>,
+        Option<Res<crate::lod_blend::LodBlend>>,
+    ),
 ) {
+    // The render distance (spec 14 Phase 10 10G; Q12: it drives the far
+    // plane, the fog and the far view's levels): eased over 2 s, so a step
+    // of the dynamic mode never jumps; no quality: unlimited (400 km).
+    let target = quality.as_deref().and_then(|q| q.0.view_m);
+    let shown = match *eased {
+        Some(shown) => {
+            crate::quality::ease_view(shown, target, time.delta_secs().min(0.25), MAX_VIEW_M)
+        }
+        // The first frame: at once.
+        None => target,
+    };
+    *eased = Some(shown);
+    let view_m = shown.unwrap_or(MAX_VIEW_M).min(MAX_VIEW_M);
     let p = view.as_deref().and_then(|view| {
         let l = view.local()?;
         let q = view.track(l.id).sample(l.state.distance).position;
@@ -1074,7 +1228,7 @@ pub(crate) fn package_view(
             }
             _ => Some(0.0),
         };
-        (FAR_VIEW_M, package_fog(edge))
+        (FAR_PLANE_SHARE * view_m, package_fog_to(edge, view_m))
     } else {
         (
             PerspectiveProjection::default().far,
@@ -1083,34 +1237,33 @@ pub(crate) fn package_view(
     };
     // The weather's fog (spec §14 Phase 9, S4): its visibility when it is
     // shorter than the distance fog's reach.
+    // `far.weather-fog clear` (spec 4.7.4 Q13, open; comparisons): clear
+    // air's 40 km is not applied, only a real haze, mist or rain.
+    let clear_air = blend.as_deref().is_some_and(|b| b.clear_air);
     let falloff = match view
         .as_deref()
         .and_then(|v| crate::weather::fog_visibility(v, clouds.as_deref()))
+        .filter(|vis| !(clear_air && *vis >= 0.99 * ocw_weather::state::CLEAR_VISIBILITY_M))
     {
         Some(vis) if vis < 0.9 * fog_reach(&falloff) => FogFalloff::from_visibility(vis),
         _ => falloff,
     };
     // The quality preset's view distance (spec §14 Phase 10 B7; High:
-    // none), or the render distance that replaces it (10G): eased over
-    // 2 s, so a step of the dynamic mode never jumps.
+    // none), or the render distance that replaces it (10G).
     let (far_m, falloff) = match quality.as_deref() {
-        Some(q) => {
-            let target = q.0.view_m;
-            let shown = match *eased {
-                Some(shown) => crate::quality::ease_view(
-                    shown,
-                    target,
-                    time.delta_secs().min(0.25),
-                    FAR_VIEW_M,
-                ),
-                // The first frame: at once.
-                None => target,
-            };
-            *eased = Some(shown);
-            crate::quality::limit_view_to(shown, far_m, falloff)
-        }
+        Some(_) => crate::quality::limit_view_to(shown, far_m, falloff),
         None => (far_m, falloff),
     };
+    if let Some(sv) = shown_view.as_deref_mut() {
+        let want = crate::lod_blend::ShownView {
+            view_m: shown,
+            far_m,
+            fog_reach_m: fog_reach(&falloff),
+        };
+        if *sv != want {
+            *sv = want;
+        }
+    }
     // Far tiles wholly beyond a limited view are hidden (10G): from
     // [`CULL_SHARE`] × the far plane on, where the fog has left 0.25 % of
     // them – no edge shows.

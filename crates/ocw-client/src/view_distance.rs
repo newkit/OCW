@@ -8,9 +8,12 @@
 //! Three settings (Settings → Display → Graphics → Render distance):
 //!
 //! - `display.view_distance` ([`DistanceSetting`]): `preset` (the quality
-//!   preset's own: High unlimited, Medium 30 km, Low 8 km), 1 – 60 km, or
-//!   `unlimited` (the world's reach). It is the **upper limit** of the
-//!   dynamic mode.
+//!   preset's own: High unlimited, Medium 30 km, Low 8 km), 1 – 400 km on
+//!   the slider's steps ([`KM_CHOICES`]: 1 – 10 by 1 km, then 12, 15, 20,
+//!   25, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400; spec 4.7.4
+//!   Q12), or `unlimited` (= 400 km, the far view's reach). It is the
+//!   **upper limit** of the dynamic mode. A value from before Q12 (any km
+//!   of 1 – 60) is read as the nearest step ([`nearest_km`]).
 //! - `display.view_distance_auto`: the dynamic mode, **on by default
 //!   everywhere** (Q8): [`Controller`] steps the distance down when the
 //!   frame rate stays below the target and up when there is room.
@@ -29,14 +32,27 @@ use crate::settings::Settings;
 
 /// The slider's range in km.
 pub const MIN_KM: u32 = 1;
-pub const MAX_KM: u32 = 60;
-/// The slider's top below unlimited (m).
+pub const MAX_KM: u32 = 400;
+/// The slider's top below unlimited (m); unlimited is as far (the far
+/// view's reach, spec 4.7.4 Q12).
 pub const MAX_M: f32 = MAX_KM as f32 * 1000.0;
 /// The dynamic mode never goes below this distance (m; a slider set lower
 /// is kept).
 pub const FLOOR_M: f32 = 1_500.0;
+/// A step down from beyond this distance goes straight to it (m; spec
+/// 4.7.4 Q12): beyond it the far view adds only its coarse levels (L2 /
+/// L3), so the frames come from the nearer kilometres.
+pub const FAR_STEP_M: f32 = 60_000.0;
 
-/// `display.view_distance`'s words: `preset`, 1 – 60 (km), `unlimited`.
+/// The slider's steps (km; spec 4.7.4 Q12): 1 – 10 by 1 km, then ever
+/// larger steps out to 400 km.
+pub const KM_CHOICES: &[u32] = &[
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250,
+    300, 400,
+];
+
+/// `display.view_distance`'s words: `preset`, the steps of
+/// [`KM_CHOICES`] (km), `unlimited`.
 pub const DISTANCE_CHOICES: &[&str] = &[
     "preset",
     "1",
@@ -49,58 +65,51 @@ pub const DISTANCE_CHOICES: &[&str] = &[
     "8",
     "9",
     "10",
-    "11",
     "12",
-    "13",
-    "14",
     "15",
-    "16",
-    "17",
-    "18",
-    "19",
     "20",
-    "21",
-    "22",
-    "23",
-    "24",
     "25",
-    "26",
-    "27",
-    "28",
-    "29",
     "30",
-    "31",
-    "32",
-    "33",
-    "34",
-    "35",
-    "36",
-    "37",
-    "38",
-    "39",
     "40",
-    "41",
-    "42",
-    "43",
-    "44",
-    "45",
-    "46",
-    "47",
-    "48",
-    "49",
     "50",
-    "51",
-    "52",
-    "53",
-    "54",
-    "55",
-    "56",
-    "57",
-    "58",
-    "59",
     "60",
+    "80",
+    "100",
+    "120",
+    "150",
+    "200",
+    "250",
+    "300",
+    "400",
     "unlimited",
 ];
+
+/// The slider's step nearest to `km` (on a log scale: 11 → 12, 13 → 12,
+/// 45 → 50; above 400 → 400; `None` below 1 km or not a number): stored
+/// values from before Q12 and typed ones keep working.
+pub fn nearest_km(km: f64) -> Option<u32> {
+    if !km.is_finite() || km < 0.5 {
+        return None;
+    }
+    let l = km.ln();
+    KM_CHOICES.iter().copied().min_by(|a, b| {
+        let da = (f64::from(*a).ln() - l).abs();
+        let db = (f64::from(*b).ln() - l).abs();
+        da.total_cmp(&db).then(b.cmp(a))
+    })
+}
+
+/// The word of `display.view_distance` a typed or stored value stands for
+/// (`"11"` → `"12"`, `"500km"` → `"400"`), if it is a distance.
+pub fn nearest_choice(text: &str) -> Option<&'static str> {
+    let t = text.trim().to_ascii_lowercase();
+    let n = t.strip_suffix("km").unwrap_or(&t).trim();
+    let km = nearest_km(n.parse::<f64>().ok()?)?;
+    DISTANCE_CHOICES
+        .iter()
+        .copied()
+        .find(|w| w.parse::<u32>().ok() == Some(km))
+}
 
 /// `display.target_fps`'s words.
 pub const TARGET_CHOICES: &[&str] = &["auto", "display", "30", "45", "60", "72", "90", "120"];
@@ -111,14 +120,15 @@ pub enum DistanceSetting {
     /// The quality preset's own distance.
     #[default]
     Preset,
-    /// 1 – 60 km.
+    /// A step of the slider ([`KM_CHOICES`]).
     Km(u32),
-    /// As far as the world reaches.
+    /// As far as the far view reaches (400 km).
     Unlimited,
 }
 
 impl DistanceSetting {
-    /// `preset`, `unlimited`, `12` or `12km`.
+    /// `preset`, `unlimited`, `12` or `12km`; another distance is the
+    /// nearest step (`11` → 12 km, `700` → 400 km).
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.trim().to_ascii_lowercase();
         match s.as_str() {
@@ -126,8 +136,7 @@ impl DistanceSetting {
             "unlimited" => Some(Self::Unlimited),
             _ => {
                 let n = s.strip_suffix("km").unwrap_or(&s).trim();
-                let k: u32 = n.parse().ok()?;
-                (MIN_KM..=MAX_KM).contains(&k).then_some(Self::Km(k))
+                nearest_km(n.parse::<f64>().ok()?).map(Self::Km)
             }
         }
     }
@@ -152,18 +161,21 @@ impl DistanceSetting {
     }
 
     /// The slider one step left (`dir` < 0) or right: from the distance it
-    /// stands for (`preset`: the preset's), by 1 km, 60 km ↔ unlimited.
+    /// stands for (`preset`: the preset's) to the next of [`KM_CHOICES`],
+    /// 400 km ↔ unlimited.
     pub fn step(self, preset_m: Option<f32>, dir: i32) -> Self {
-        let km = self
+        let at = self
             .ceiling(preset_m)
-            .map(|m| ((m / 1000.0).round() as u32).clamp(MIN_KM, MAX_KM));
-        match (km, dir.signum()) {
+            .and_then(|m| nearest_km(f64::from(m) / 1000.0))
+            .and_then(|k| KM_CHOICES.iter().position(|&c| c == k));
+        let last = KM_CHOICES.len() - 1;
+        match (at, dir.signum()) {
             (None, -1) => Self::Km(MAX_KM),
             (None, _) => Self::Unlimited,
-            (Some(k), -1) => Self::Km(k.saturating_sub(1).max(MIN_KM)),
-            (Some(k), 1) if k >= MAX_KM => Self::Unlimited,
-            (Some(k), 1) => Self::Km(k + 1),
-            (Some(k), _) => Self::Km(k),
+            (Some(i), -1) => Self::Km(KM_CHOICES[i.saturating_sub(1)]),
+            (Some(i), 1) if i >= last => Self::Unlimited,
+            (Some(i), 1) => Self::Km(KM_CHOICES[i + 1]),
+            (Some(i), _) => Self::Km(KM_CHOICES[i]),
         }
     }
 
@@ -581,14 +593,17 @@ impl Controller {
         if down && self.distance > floor {
             let from = self.distance;
             // Where the frame rate last rose: shorter distances should help.
-            let reach = |m: f32| if m.is_infinite() { 2.0 * MAX_M } else { m };
+            // Beyond [`FAR_STEP_M`] only the coarse far levels are added,
+            // which cost little: the gain is judged from 2 × it (spec 4.7.4
+            // Q12; unlimited is 400 km).
+            let reach = |m: f32| m.min(2.0 * FAR_STEP_M);
             let anchor = match self.anchor {
                 Some((d, f)) if fps <= p.gain_ratio * f => (d, f),
                 _ => (from, fps),
             };
             self.anchor = Some(anchor);
-            let next = if from.is_infinite() {
-                MAX_M
+            let next = if from > FAR_STEP_M {
+                FAR_STEP_M
             } else {
                 from * p.down
             };
@@ -613,8 +628,11 @@ impl Controller {
                 // Too slow: -15 %, and not back up to near the slow distance
                 // for a while.
                 None => {
-                    self.distance = if from.is_infinite() {
-                        MAX_M.min(ceiling)
+                    // From beyond 60 km (unlimited = 400 km) the first
+                    // step is to 60 km: what lies beyond is the far
+                    // view's coarse levels, which cost little.
+                    self.distance = if from > FAR_STEP_M {
+                        FAR_STEP_M.min(ceiling)
                     } else {
                         from * p.down
                     }
@@ -1009,9 +1027,10 @@ mod tests {
                 .iter()
                 .all(|(_, d, _)| d.unwrap_or(f32::MAX) >= FLOOR_M)
         );
-        // The way down from unlimited is 60 km, then -15 % steps.
+        // The way down from unlimited (= 400 km, spec 4.7.4 Q12) is first
+        // to 60 km, then -15 % steps.
         assert_eq!(run.steps[0].1.from, None);
-        assert_eq!(run.steps[0].1.to, Some(MAX_M));
+        assert_eq!(run.steps[0].1.to, Some(FAR_STEP_M));
         assert!(matches!(run.steps[0].1.why, Why::VerySlow { .. }));
 
         let mut c = Controller::new(Some(30.0 * KM));
@@ -1075,23 +1094,61 @@ mod tests {
             let d = DistanceSetting::parse(w).unwrap();
             assert_eq!(d.name(), *w);
         }
-        assert_eq!(DISTANCE_CHOICES.len(), 62);
+        // Spec 4.7.4 Q12: 1 – 10 by 1 km, then 12 … 400, preset and
+        // unlimited.
+        assert_eq!(DISTANCE_CHOICES.len(), 28);
+        assert_eq!(KM_CHOICES.len(), 26);
+        for (w, k) in DISTANCE_CHOICES[1..27].iter().zip(KM_CHOICES) {
+            assert_eq!(w.parse::<u32>().unwrap(), *k);
+        }
         assert_eq!(DistanceSetting::parse("12km"), Some(Km(12)));
         assert_eq!(DistanceSetting::parse(" 12 KM"), Some(Km(12)));
         assert_eq!(DistanceSetting::parse("0"), None);
-        assert_eq!(DistanceSetting::parse("61"), None);
+        assert_eq!(DistanceSetting::parse("-3"), None);
+        assert_eq!(DistanceSetting::parse("far"), None);
+        // Values from before Q12 (1 – 60 by 1 km) and typed ones: the
+        // nearest step.
+        assert_eq!(DistanceSetting::parse("11"), Some(Km(12)));
+        assert_eq!(DistanceSetting::parse("13"), Some(Km(12)));
+        assert_eq!(DistanceSetting::parse("14"), Some(Km(15)));
+        assert_eq!(DistanceSetting::parse("45"), Some(Km(50)));
+        assert_eq!(DistanceSetting::parse("61"), Some(Km(60)));
+        assert_eq!(DistanceSetting::parse("700"), Some(Km(400)));
+        for old in 1..=60u32 {
+            let k = match DistanceSetting::parse(&old.to_string()) {
+                Some(Km(k)) => k,
+                other => panic!("{old}: {other:?}"),
+            };
+            assert!(KM_CHOICES.contains(&k));
+            let r = f64::from(k) / f64::from(old);
+            assert!((0.8..=1.25).contains(&r), "{old} → {k}");
+        }
+        assert_eq!(nearest_choice("11"), Some("12"));
+        assert_eq!(nearest_choice("unlimited"), None);
         let medium = Some(30.0 * KM);
         assert_eq!(Preset.ceiling(medium), medium);
         assert_eq!(Km(12).ceiling(medium), Some(12.0 * KM));
         assert_eq!(Unlimited.ceiling(medium), None);
         // The slider moves from what the preset stands for.
-        assert_eq!(Preset.step(medium, -1), Km(29));
-        assert_eq!(Preset.step(medium, 1), Km(31));
-        assert_eq!(Preset.step(None, -1), Km(60));
+        assert_eq!(Preset.step(medium, -1), Km(25));
+        assert_eq!(Preset.step(medium, 1), Km(40));
+        assert_eq!(Preset.step(None, -1), Km(400));
         assert_eq!(Preset.step(None, 1), Unlimited);
-        assert_eq!(Km(60).step(None, 1), Unlimited);
-        assert_eq!(Unlimited.step(None, -1), Km(60));
+        assert_eq!(Km(400).step(None, 1), Unlimited);
+        assert_eq!(Unlimited.step(None, -1), Km(400));
         assert_eq!(Km(1).step(None, -1), Km(1));
+        assert_eq!(Km(10).step(None, 1), Km(12));
+        assert_eq!(Km(12).step(None, -1), Km(10));
+        // Through the whole slider and back.
+        let mut d = Km(1);
+        let mut seen = vec![1];
+        while d != Unlimited {
+            d = d.step(None, 1);
+            if let Km(k) = d {
+                seen.push(k);
+            }
+        }
+        assert_eq!(seen, KM_CHOICES);
         assert_eq!(Preset.label(medium), "preset (30 km)");
         assert_eq!(Km(8).label(None), "8 km");
         assert_eq!(Unlimited.label(medium), "unlimited");
@@ -1123,7 +1180,7 @@ mod tests {
         s.set("display.view_distance", "12").unwrap();
         s.set("display.view_distance_auto", "off").unwrap();
         s.set("display.target_fps", "90").unwrap();
-        assert!(s.set("display.view_distance", "61").is_err());
+        assert!(s.set("display.view_distance", "far").is_err());
         assert!(s.set("display.target_fps", "5").is_err());
         let text = s.to_toml();
         let (again, warnings) = Settings::parse(&text).unwrap();
@@ -1140,8 +1197,8 @@ mod tests {
         let r = rows(&again, &info);
         assert!(r.len() <= 6, "the ten-foot rule");
         assert_eq!(r[0].value.as_deref(), Some("12 km"));
-        assert_eq!(r[0].left.as_deref(), Some("set display.view_distance 11"));
-        assert_eq!(r[0].right.as_deref(), Some("set display.view_distance 13"));
+        assert_eq!(r[0].left.as_deref(), Some("set display.view_distance 10"));
+        assert_eq!(r[0].right.as_deref(), Some("set display.view_distance 15"));
         assert_eq!(
             r[0].confirm,
             Some(Activate::Command("set display.view_distance preset".into()))
@@ -1160,6 +1217,16 @@ mod tests {
             r[0].right.as_deref(),
             Some("set display.view_distance unlimited")
         );
-        assert_eq!(r[0].left.as_deref(), Some("set display.view_distance 60"));
+        assert_eq!(r[0].left.as_deref(), Some("set display.view_distance 400"));
+        // A value stored before Q12 (1 – 60 by 1 km): read as the nearest
+        // step, no warning.
+        let (old, warnings) = Settings::parse("[display]\nview_distance = \"11\"\n").unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(read_settings(&old).0, DistanceSetting::Km(12));
+        let (old, warnings) = Settings::parse("[display]\nview_distance = \"47\"\n").unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(read_settings(&old).0, DistanceSetting::Km(50));
+        s.set("display.view_distance", "33").unwrap();
+        assert_eq!(read_settings(&s).0, DistanceSetting::Km(30));
     }
 }

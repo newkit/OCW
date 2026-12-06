@@ -532,3 +532,141 @@ fn a_tile_on_the_globe_lies_on_the_sphere_at_its_height() {
     assert!(((p[1] as f64 / r).asin().to_degrees() - lat).abs() < 1e-4);
     assert!(((p[0] as f64).atan2(p[2] as f64).to_degrees() - lon).abs() < 1e-4);
 }
+
+/// The blended switches (spec 4.7.4 Q12) as the system draws them: random
+/// render distances, rings, eyes and loaded sets (each finer tile only
+/// where its coarser one has come, as the loader fetches them); at random
+/// points and screen noise every pixel is drawn by exactly one level –
+/// the level-0 tiles, L1, L2, L3 – with each square's visibility and its
+/// material's bands ([`crate::lod_blend::LodBlend::far_lod`],
+/// `lod_blend.wesl`'s `keep`). No hole and no double at any switch.
+#[test]
+fn the_blended_switches_draw_every_pixel_once() {
+    use crate::lod_blend::{FarKind, FarVariant, LodBlend};
+    use ocw_world::lod::Reach;
+    use ocw_world::lod::blend::keep;
+    let z = z32();
+    let to_home = ToHome::zone_metres();
+    let l3 = LodName::containing(Level::L3, z, 448_000.0 + 10.0, 5_312_000.0 + 10.0);
+    let [w, s, e, n] = l3.rect_m();
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let band = |v: f32, w: f32| (v >= 0.0).then_some((f64::from(v), f64::from(w)));
+    let mut checked = 0;
+    for _case in 0..60 {
+        // The render distance from 2 to 400 km, the ring 1 – 4 tiles.
+        let view = 2_000.0 * 200f64.powf(rnd());
+        let ring = 1 + (rnd() * 4.0) as i32;
+        let level0_m = crate::lod_blend::level0_reach(ring, 1000.0);
+        let reach = Reach::new(Some(view), level0_m).rounded(50.0);
+        let blend = LodBlend {
+            reach,
+            ..Default::default()
+        };
+        // The loaded sets: L3 always; L2 children 80 %, L1 70 % of those.
+        let mut built: HashSet<LodName> = HashSet::from([l3]);
+        for sk in 0..4 {
+            for sx in 0..4 {
+                let c2 = l3.child(sx, sk);
+                if rnd() < 0.8 {
+                    built.insert(c2);
+                    for k in 0..4 {
+                        for i in 0..4 {
+                            if rnd() < 0.7 {
+                                built.insert(c2.child(i, k));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The eye inside the L3 tile; its level-0 ring loaded (the
+        // tiles of the square around it), some missing.
+        let (ex, en) = (w + rnd() * (e - w), s + rnd() * (n - s));
+        let eye = to_home.apply(z, ex, en);
+        let (te, tn) = ((ex / 1000.0).floor() as i32, (en / 1000.0).floor() as i32);
+        let mut level0: HashSet<(i32, i32)> = HashSet::new();
+        for dn in -ring..=ring {
+            for de in -ring..=ring {
+                if rnd() < 0.9 {
+                    level0.insert((te + de, tn + dn));
+                }
+            }
+        }
+        let sub_of = |name: LodName, pe: f64, pn: f64| {
+            let q = name.level.size_m() / 4.0;
+            let [w, _, _, top] = name.rect_m();
+            let sx = (((pe - w) / q).floor() as usize).min(3);
+            let sk = (((top - pn) / q).floor() as usize).min(3);
+            (sx, sk)
+        };
+        for _ in 0..400 {
+            // A point within 1.3 × the render distance (or anywhere).
+            let (pe, pn) = (w + rnd() * (e - w), s + rnd() * (n - s));
+            let p = to_home.apply(z, pe, pn);
+            let d = (p[0] - eye[0]).hypot(p[1] - eye[1]);
+            let noise = rnd();
+            let mut drawn = Vec::new();
+            // Level 0: a loaded tile, fading out where L1 is under it.
+            let g = ((pe / 1000.0).floor() as i32, (pn / 1000.0).floor() as i32);
+            let l1 = LodName::containing(Level::L1, z, pe, pn);
+            if level0.contains(&g) {
+                let lod = blend.terrain_lod(built.contains(&l1));
+                if keep(noise, d, None, band(lod.z, lod.w)) {
+                    drawn.push("level 0");
+                }
+            }
+            for level in [Level::L1, Level::L2, Level::L3] {
+                let name = LodName::containing(level, z, pe, pn);
+                if !built.contains(&name) {
+                    continue;
+                }
+                let (sx, sk) = sub_of(name, pe, pn);
+                let finer = match level {
+                    Level::L1 => {
+                        let t = name.grid_tile(sx, sk);
+                        level0.contains(&(t.e_km, t.n_km))
+                    }
+                    _ => built.contains(&name.child(sx, sk)),
+                };
+                let parent = level != Level::L3 && built.contains(&name.parent());
+                let (near, far) = rect_span(sub_rect(&name, sx, sk, &to_home), eye[0], eye[1]);
+                let (visible, v): (bool, FarVariant) =
+                    blended_variant(level, &reach, finer, parent, near, far);
+                assert_eq!(v.kind, FarKind::of(level));
+                if !visible {
+                    continue;
+                }
+                let (lod, out) = blend.far_lod(v);
+                if keep(noise, d, band(lod.z, lod.w), band(out.x, out.y)) {
+                    drawn.push(match level {
+                        Level::L1 => "L1",
+                        Level::L2 => "L2",
+                        Level::L3 => "L3",
+                    });
+                }
+            }
+            // Only where L1 has come may a level-0 tile lie over a coarser
+            // level (as before Q12: the L1 tile is fetched before any
+            // level-0 tile); elsewhere exactly one.
+            let l2 = LodName::containing(Level::L2, z, pe, pn);
+            let hole_free = built.contains(&l2) || reach.l3_m > 0.0;
+            if level0.contains(&g) && !built.contains(&l1) {
+                assert!(!drawn.is_empty(), "{drawn:?} at {d:.0} m, {reach:?}");
+            } else if hole_free {
+                assert_eq!(
+                    drawn.len(),
+                    1,
+                    "{drawn:?} at {d:.0} m, noise {noise:.3}, {reach:?}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 10_000, "{checked}");
+}

@@ -223,6 +223,18 @@ fn base_preset(world: &World) -> QualityPreset {
         .unwrap_or_default()
 }
 
+/// The render distance's upper limit (m; `None`: unlimited): the
+/// setting's, or the quality preset's. The far view's data are fetched out
+/// to it (spec 4.7.4 Q12) and the flying ring grows with it.
+pub fn upper_limit(world: &World) -> Option<f64> {
+    let base = base_preset(world);
+    match world.get_resource::<ViewDistanceState>() {
+        Some(s) => s.setting.ceiling(base.view_m),
+        None => base.view_m,
+    }
+    .map(f64::from)
+}
+
 /// The preset with the render distance that runs, for the renderer
 /// (`ocw_ui::quality::set_quality` uses it too).
 pub fn adjusted(world: &World, base: QualityPreset) -> QualityPreset {
@@ -370,6 +382,18 @@ pub fn apply(world: &mut World) {
     );
     if world.get_resource::<StreamRadius>().map(|r| r.0) != Some(ring) {
         world.insert_resource(StreamRadius(ring));
+    }
+    // The flying ring grows with the upper limit, and the far view's data
+    // are fetched out to it (spec 4.7.4 Q12).
+    let upper = upper_limit(world);
+    let fetch = crate::far_view::FarFetchReach(upper);
+    if world.get_resource::<crate::far_view::FarFetchReach>() != Some(&fetch) {
+        world.insert_resource(fetch);
+    }
+    let flight =
+        ocw_render::package::FlightRadiusMax(ocw_render::flight_world::flight_radius_max(upper));
+    if world.get_resource::<ocw_render::package::FlightRadiusMax>() != Some(&flight) {
+        world.insert_resource(flight);
     }
     if world.get_resource::<FpsBadgeNote>().map(|n| n.0.as_str()) != Some(note.as_str()) {
         world.insert_resource(FpsBadgeNote(note));

@@ -6,12 +6,15 @@
 // lighting is Bevy's.
 
 import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    mesh_functions,
+    view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_view_bindings::view,
 };
 import ocw_render::terrain_shadow;
+import ocw_render::lod_blend;
 
 struct TunnelCut {
     // x: number of pieces; y: wall height; z: crown height (m).
@@ -49,6 +52,11 @@ struct TerrainLook {
     // The seasonal colours (linear, `season::palette_uniform`): the ground
     // palette, then the two russet tones of dormant alpine grass.
     season_colours: array<vec4<f32>, 12>,
+    // The switch to the far level (spec 4.7.4 Q12, `lod_blend`; a start
+    // below 0: off): xy the geomorph's band (the vertex moves to the far
+    // grid's surface, its offset in uv_b.x), zw the band the tile fades out
+    // over where the far level is under it.
+    lod: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -269,12 +277,49 @@ fn sample_layer(layer: u32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, far: f32
     return out;
 }
 
+// The level-0 tile's vertex: the geomorph to the far grid's surface over
+// the last 15 % of the ring's reach and the Earth's curvature (Q12).
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+@if(VERTEX_NORMALS)
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    var wp = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+@if(VERTEX_UVS_B) {
+    wp.y = wp.y + lod_blend::morph(lod_blend::ground_distance(wp.xyz), look.lod.xy) * vertex.uv_b.x;
+}
+    wp = lod_blend::curved(wp);
+    out.world_position = wp;
+    out.position = position_world_to_clip(wp.xyz);
+@if(VERTEX_UVS_A)
+    out.uv = vertex.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = vertex.uv_b;
+@if(VERTEX_TANGENTS)
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, vertex_in.instance_index);
+@if(VERTEX_COLORS)
+    out.color = vertex.color;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = vertex_in.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(vertex_in.instance_index, world_from_local[3]);
+    return out;
+}
+
 @fragment
 fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     if tunnel_cut_inside(in.world_position.xyz) {
+        discard;
+    }
+    // The round boundary to the far level: the pixels cross-fade over the
+    // last 15 % of the ring's reach (Q12).
+    let gd = lod_blend::ground_distance(in.world_position.xyz);
+    if !lod_blend::keep(lod_blend::noise(in.position.xy), gd, vec2<f32>(-1.0, -1.0), look.lod.zw) {
         discard;
     }
 
@@ -445,6 +490,15 @@ fn fragment(
         }
         pbr_input.material.base_color = vec4<f32>(c, pbr_input.material.base_color.a);
         pbr_input.material.perceptual_roughness = r;
+    }
+
+    // Towards the far level the ground takes the far material's light (no
+    // specular, fully rough: `far_terrain::far_material`), so both sides of
+    // the cross-fade are lit alike (Q12).
+    if look.lod.z >= 0.0 {
+        let t = lod_blend::ramp(look.lod.z - (look.lod.w - look.lod.z), look.lod.z, gd);
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 1.0, t);
+        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.0), t);
     }
 
     var out: FragmentOutput;

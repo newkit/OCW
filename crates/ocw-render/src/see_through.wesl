@@ -12,6 +12,7 @@ import bevy_pbr::render::{
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import ocw_render::terrain_shadow;
+import ocw_render::lod_blend;
 
 struct SeeThroughFade {
     // xyz: the rider's head; w: gap before it where the sight fade ends
@@ -100,6 +101,8 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         let d = sway_offset(height, 9.0, amount, phase);
         wp = vec4<f32>(wp.x + see_through.wind.x * d, wp.y - 0.08 * d * d, wp.z + see_through.wind.z * d, wp.w);
     }
+    // The Earth's curvature (spec 4.7.4 Q12).
+    wp = lod_blend::curved(wp);
     out.world_position = wp;
     out.position = position_world_to_clip(wp.xyz);
 @if(VERTEX_UVS_A)
