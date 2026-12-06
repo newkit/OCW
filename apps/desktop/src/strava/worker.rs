@@ -505,6 +505,20 @@ mod tests {
         let s = wait_for(&w, |s| s.connected);
         assert_eq!(s.athlete.as_deref(), Some("Rider"));
         assert_eq!(s.counts, SyncCounts::default());
+        // The thread syncs once by itself as it starts (automatic upload
+        // on, linked), after `connected` shows. Wait until that run is over:
+        // a start-up sync still going could pick up the recording below
+        // and the `RideSaved` run come after it, busy again while this test
+        // looks (it happened on Windows). Commands run in order and a
+        // manual sync answers, so after its answer the thread is idle.
+        w.send(Command::Sync { retry: false });
+        let msg = w
+            .messages
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5));
+        assert_eq!(msg.unwrap(), "Strava: no Strava recording to upload");
+        assert!(http.urls().is_empty());
 
         http.reply(201, r#"{"id":1,"error":null,"activity_id":77}"#);
         // A whole ride is never uploaded (spec 2.8.1 Q6), its Strava
