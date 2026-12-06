@@ -5,7 +5,7 @@
 # (after, OCWBLK02) – the same place, the same rider, looking the same.
 # Run on marge after the versions exist (test builds, never published):
 #
-#   scripts/remote.sh marge run scripts/grid-q11-shots.sh [desktop|web|all]
+#   scripts/remote.sh marge run scripts/grid-q11-shots.sh [desktop|x11|web|all]
 #
 # DATA (default data/grid-test/li-q11): before/ and after/ (signed with
 # keys/test-grid.key, trusted with keys/root.pub.json). Pictures go to
@@ -40,13 +40,17 @@ x11=$(rider "$T/cfg-x11" "Lina Gravel" gravel "#2E7D32" "#FFB300" "#ECEFF1" band
 way=$(rider "$T/cfg-wayland" "Tomas Kettenblatt" road "#B71C1C" "#1565C0" "#212121" stripes)
 common=(--route "Vaduz - Malbun" --power 0 --bots 0 --trust-root "$T/keys/root.pub.json"
   --cmd "time 2026-09-20 11:00" --cmd "teleport 1.4")
-if [ "$what" = desktop ] || [ "$what" = all ]; then
+# OCW_Q11_SHOT_S: seconds before each shot (the software renderer of the
+# X11 run needs longer on a loaded machine).
+wait_s=${OCW_Q11_SHOT_S:-45}
+if [ "$what" = desktop ] || [ "$what" = x11 ] || [ "$what" = all ]; then
   cargo build -q -p ocw-desktop
   for v in before after; do
-    OCW_CONFIG_DIR=$x11 OCW_SIZE=1920x1080 $drive shot "$OUT/li-$v-x11.jpg" 45 -- \
+    OCW_CONFIG_DIR=$x11 OCW_SIZE=1920x1080 $drive shot "$OUT/li-$v-x11.jpg" "$wait_s" -- \
       --world "$T/$v/root.json" "${common[@]}" --cmd "camera.mode side" \
       --cmd "character --body a --hair short --skin 3"
-    OCW_CONFIG_DIR=$way OCW_SIZE=1920x1080 $drive shot-wayland "$OUT/li-$v-wayland.jpg" 45 -- \
+    [ "$what" = x11 ] && continue
+    OCW_CONFIG_DIR=$way OCW_SIZE=1920x1080 $drive shot-wayland "$OUT/li-$v-wayland.jpg" "$wait_s" -- \
       --world "$T/$v/root.json" "${common[@]}" --cmd "camera.mode chase" \
       --cmd "character --body b --hair ponytail --hair-colour #6D4C41 --skin 5"
   done
