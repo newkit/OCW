@@ -137,8 +137,8 @@ The 21 bindable actions of `ocw_client::bindings::Action` (Faster, Stop, SteerLe
 | Browser app: load, ride, menus | `test-web.py` and 30 siblings | partly | on demand on marge only (T11) |
 | Browser offline / cached worlds | `ocw-worldstore/stream/cache.rs` (2), `web/world.rs` | partly | a second visit without network rides the cached world (T11) |
 | iOS / Safari limits | `test-web-ios.py`, `test-web-safari.py`, `test-web-webkit.py` | partly | on demand; the 6.83 / 6.89 crashes were found by the user (T11) |
-| Accounts: sign-in (Google, e-mail), session, credit | `services/accounts/tests/flows.rs`, `ocw-auth`, `ocw-account-api`, `test-accounts.sh` | partly | the desktop and browser flows end to end against a local accounts service (T12) |
-| Deploy kit | `deploy/server/test_deploy_server.py`, `test-container*.sh` | partly | not in the merge checks (T13) |
+| Accounts: sign-in (Google, e-mail), session, credit | `ocw-auth`, `ocw-account-api`, the apps against `ocw-test-issuer` (the service's own tests: private repository, spec 10) | partly | the desktop and browser flows end to end against a local accounts service (T12) |
+| Deploy kit | in the private hosting repository (spec 10); here `test_deploy_servers.py` (the role) | partly | not in the merge checks (T13) |
 | VR | `ocw-xr` (62), `test-vr-monado.sh`, Weela runs | partly | headset: M |
 | Studio | `apps/studio` (124), `ocw-edit` (62) | covered | – |
 

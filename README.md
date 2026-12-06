@@ -1212,7 +1212,7 @@ or the server and bot builds, where it needs them). Screenshots, logs and JSON s
 
 <https://ocw.newk.it:44433/ride/> is the public browser app (spec 11.6
 *Browser app*, 14 Phase 10 B8: served by the deploy server since
-2026-12-06, `scripts/deploy-server.sh web-deploy`), and
+2026-12-06, deployed with the private deploy kit), and
 <https://newkit.github.io/OCW/> its mirror on GitHub Pages (B8a) – the
 same site, built from the same commit: its start page offers the Hills and Loop test routes and
 Liechtenstein (Vaduz – Malbun and a free ride), with virtual power or a
@@ -1287,13 +1287,10 @@ ignored, the WebGL 2 fallback, the credits page and that nothing answers
 4xx/5xx; screenshots go to `test-output/web-preview/`.
 
 **On the deploy server** the same site goes to `/ride/` (spec 11.6
-*Browser app*; `deploy/server/README.md` *The browser app*): build and
-assemble it on a build machine (`make web-preview web-preview-xr
-web-preview-site`, with `--build-id "COMMIT (DATE)"` as the workflow does),
-fetch `target/web-preview-site/` to deb, then
-`scripts/deploy-server.sh web-deploy ocw DIR --dry-run` (the plan) and
-`scripts/deploy-server.sh web-deploy ocw DIR` (checked file by file, switched
-in one step; `web-rollback ocw` goes back). Caddy sends the headers of
+*Browser app*): build and assemble it on a build machine (`make web-preview
+web-preview-xr web-preview-site`, with `--build-id "COMMIT (DATE)"` as the
+workflow does); the private deploy kit sends it (checked file by file,
+switched in one step, with a rollback). Caddy sends the headers of
 `make web-serve` (COOP / COEP: cross-origin isolated) and range requests
 for the worlds.
 
@@ -3898,205 +3895,18 @@ The browser app takes the page option `auth=https://accounts.example.org`
 `config.json` (`"signin"`).
 `OCW_OPEN_URL="firefox --new-window"` chooses the browser the desktop opens.
 
-### Running the accounts server
+### The accounts server
 
-The accounts server is part of `ocw-server` (crate `services/accounts`). It
-speaks OpenID Connect towards the apps (`/.well-known/openid-configuration`,
-`/authorize`, `/token`, `/jwks`, `/device_authorization`, `/revoke`,
-`/userinfo`, `/account/…`), so Keycloak or Authentik could replace it later.
-
-**Try it locally with fake providers** (no registration, every sign-in
-succeeds as a test user; never for real riders):
-
-```bash
-cargo run -p ocw-server -- --auth-dev 127.0.0.1:8480 --bots 0
-cargo run -p ocw-desktop -- --account-server http://127.0.0.1:8480
-# With a shared ride on the same server (tokens checked in the hello):
-cargo run -p ocw-server -- --auth-dev --listen 127.0.0.1:47800 --bots 3
-cargo run -p ocw-desktop -- --account-server http://127.0.0.1:8480 --server 127.0.0.1:47800 --insecure-dev
-```
-
-`--auth-dev-web http://127.0.0.1:8000/` also allows the browser app served
-there (`make web-serve`, page `?auth=http://127.0.0.1:8480`).
-
-**Going live** needs, from the operator:
-
-1. **A public HTTPS domain** for the accounts server, e.g.
-   `accounts.example.org`, with a TLS reverse proxy (Caddy, nginx) in front of
-   the server's `listen` address (default `127.0.0.1:8480`). This URL is the
-   `issuer`.
-2. **A Google OAuth client:** Google Cloud Console → *APIs & Services* →
-   *OAuth consent screen* (app name Open Cycling World, scopes `openid`,
-   `profile`, `email`) → *Credentials* → *Create credentials* → *OAuth client
-   ID* → type **Web application**; *Authorized redirect URI*
-   `https://accounts.example.org/callback/google` (exactly). Note the client
-   id and secret.
-3. **A Strava API application:** <https://www.strava.com/settings/api>;
-   *Authorization Callback Domain* `accounts.example.org`. The server's
-   redirect URI is `https://accounts.example.org/callback/strava`. Note the
-   client id and secret. Strava's default limits (200 requests per 15
-   minutes, 2,000 per day) are respected by the server.
-4. **The configuration:** `cp services/accounts/accounts.example.toml
-   config/accounts.toml` (git-ignored), fill in `issuer`, the `[google]` and
-   `[strava]` ids and secrets, and for the browser app its page under
-   `[[clients]] id = "ocw-web"` (`redirect_uris`, `origins`). Signing keys,
-   the account store and the key that encrypts Strava's tokens are created
-   on first start under `config/accounts/` (mode 0600; back them up, never
-   commit them).
-5. **Run it:** `ocw-server --auth-config config/accounts.toml --listen …`
-   (the game server checks the tokens with the same keys). A game server
-   elsewhere checks them with `--auth-issuer https://accounts.example.org`
-   (add `--auth-jwks-url http://127.0.0.1:8480/jwks` when it reaches the
-   accounts server by another address than its public name, as the deploy
-   server does); `--auth-required` refuses anonymous riders.
-
-Redirect URIs at a glance: Google `https://<domain>/callback/google`, Strava
-callback domain `<domain>`; the desktop app uses a loopback redirect
-`http://127.0.0.1:<any port>/callback` (nothing to register), the browser app
-its exact page, kiosks the device code (`https://<domain>/device`). The
-hosted backend keeps everything in **PostgreSQL** (`[storage] kind =
-"postgres"`, below); `kind = "file"` (one private JSON file) and `"memory"`
-stay for development – there the workshop and hearts live only in memory.
-
-### Accounts with PostgreSQL: workshop and hearts
-
-With PostgreSQL the backend keeps each account's **workshop and hearts**
-(spec 14 Phase 4, 4O): the hearts balance with an append-only ledger (every
-credit and debit with its reason – start, ride, purchase, sale … – and a
-reference), the bikes, parts and kit, purchases and sales at the parts
-catalogue's prices (`assets/parts.toml`), and the hearts of rides. Every new
-account starts fresh with **1,000 ♥** and nothing bought: a free starter bike –
-the **folding bike** – with its base parts, the base kit (Q21 (a); local test
-wallets are not imported, also when the first sign-in adopts a local rider).
-Accounts made before 2026-12-01 keep their bikes; those with fewer than
-1,000 ♥ were topped up to 1,000 ♥ once (migration `0009_start_hearts.sql`). A
-frameset bought is a complete bike with base parts in every slot (Q18 (a));
-the cheapest costs 1,390 ♥, so a new rider buys kit and the folding bike's
-computer first. The balance
-never goes below zero (checked in the transaction and by the database).
-
-**The configuration** (in `config/accounts.toml`, git-ignored):
-
-```toml
-[storage]
-kind = "postgres"
-# The URL holds the password: give it in the environment, not here.
-url_env = "DATABASE_URL"   # the default; `url = "postgres://…"` also works
-max_connections = 8
-secrets_key = "config/accounts/secrets.key"
-
-[hearts]
-# Game servers whose signing key one of these roots certified credit
-# hearts directly (Q19 (a)); every other ride counts through the summary
-# the app uploads, after the plausibility checks of spec 6.4.
-roots = ["config/accounts/ocw-root.pub.json"]
-revoked = []               # key ids (16 hex digits) of revoked keys
-```
-
-The migrations (`services/accounts/migrations/`, `sqlx`) run when the backend
-starts; it needs one database and a role that owns it. PostgreSQL 17 is the
-version the tests pin (16 works as well). **Run it locally:**
-
-```bash
-# A PostgreSQL of your own (any install; this one is a throw-away cluster):
-initdb -D ~/ocw-pg -U ocw --auth=trust && pg_ctl -D ~/ocw-pg -o "-p 5433" -l ~/ocw-pg.log start
-export DATABASE_URL=postgres://ocw@127.0.0.1:5433/postgres
-cargo run -p ocw-server -- --auth-config config/accounts.toml --bots 0
-```
-
-**How the game connects:** the apps sign in as above and then use the same
-backend with their access token (`Authorization: Bearer …`):
-
-| Endpoint | What |
-|---|---|
-| `GET /workshop` | the account's balance, garage (bikes, items, worn kit) and the newest ledger lines |
-| `GET /workshop/ledger` | the newest ledger lines |
-| `POST /workshop/purchase` | `{"action":"buy_part","bike":…,"part":…}` or `{"action":"buy_bike","frame":…,"with":[…]}`; needs an `Idempotency-Key` header |
-| `POST /workshop/sell` | `{"action":"sell","item":N}` or `{"action":"sell_bike","bike":…}`; needs an `Idempotency-Key` |
-| `POST /workshop/garage` | `equip`, `unequip`, `select`, `paint` (free) |
-| `POST /rides/summary` | the app's summary of a ride (1 Hz power, cadence, heart rate, devices): credited once per ride id after the checks, implausible rides held for review |
-| `POST /rides/credit` | no token: a ride credit signed by a game server's certified key (`SigningKeyPair::sign_document` with `RIDE_CREDIT_CONTEXT`) |
-
-A request repeated with the same `Idempotency-Key` (or a ride sent again)
-gets the first answer and changes nothing; the same key with another request
-is refused. The wire types are in `crates/ocw-account-api` (shared with the
-apps), with the plausibility checks and the apps' offline queue (Q20 (a):
-offline the workshop is read-only with the bikes and kit last synced, and
-ride summaries wait in a queue that is uploaded once the backend answers).
-
-**Tests:** `make test-accounts` (on marge or leela) unpacks a pinned
-PostgreSQL 17.11 (portable Linux x86_64 binaries, SHA-256 checked, cached in
-`~/.cache/ocw/`; nothing is installed), starts a throw-away cluster in a
-temporary directory and runs the accounts tests against it and against the
-memory store.
-
-**In the desktop app:** signed in (*Settings → Account*, with
-`--account-server URL` or `OCW_ACCOUNT_SERVER`), the workshop is the
-account's: its balance, bikes, parts and kit; the balance line reads
-"1,000 ♥ · account" for a new account. Buying, selling, fitting, selecting and painting are sent
-to the backend and answered a moment later – the app never waits for it
-(the line reads "saving …" meanwhile; the answer is printed in the console).
-Opening the workshop fetches the account's balance and garage again.
-Signed in, the account's workshop also replaces the free garage of
-*Ride locally* (Training mode). Signed out, the workshop is the **local test
-wallet** as before, marked "local test wallet" (in Training mode "free
-(Training mode) · local"); it is never imported into an account. Right after
-signing in, until the backend answers (a server woken from sleep takes a few
-seconds), the line reads "connecting to your account …". Repairs are the
-account's too (`workshop.repair PART|all`, the workshop's repair dialog): the
-damage a ride leaves on the bike and the rider's injury are sent to the
-account after the ride, and a repair costs the same as in the local garage.
-Hanging a spare frameset and `hearts.grant` are not available with an
-account yet.
-
-**The rider is the account's too** (W5b): signed in, the rider you ride –
-name, weight, height, FTP, bike profile, the character and the kit's look –
-is the account's (`GET` / `PUT /account/rider`), the same on every computer
-and in the browser; the first sign-in brings the rider you rode until then
-(unless it still has the default name "Rider": give yourself a name first),
-and every change goes back to the account a moment later. The name follows
-the name rules (2–20 characters of any script) and is unique on the
-backend: a name another rider has is refused and the account's stays. It
-becomes the account's name, the one others see in a ride. Signed out, the
-local rider profiles (`ocw.toml [riders]`) ride again.
-
-**Offline** (no network, the backend down): the app rides with the bikes and
-kit last synced – kept in `<data dir>/ocw/accounts/<account>/workshop.json` –
-and the workshop is read-only ("account, offline (read-only)"). Every ride
-that earns hearts is summed up from its recording (power, cadence and heart
-rate once a second; seconds of virtual power count nothing) and queued in
-`ride-queue.jsonl` next to it; the account thread uploads the queue when the
-backend answers (it tries again every minute) and the backend credits each
-ride once, after its checks.
-
-**In the browser app:** the same workshop – the bike stand, the part
-pickers, the changing corner and the jersey designer – on the signed-in
-rider's account (*Workshop* in the menu, or `workshop open`): the balance
-reads "· account", purchases and sales are sent with `fetch()` and answered
-a moment later, and the workshop last synced is kept in the page's
-`localStorage`, so a page opened offline shows it read-only. A ride saved
-with *Captures → Download this ride (FIT)* (`ride.save`) is summed up for the account
-like on the desktop, queued in `localStorage` and uploaded when the backend
-answers. Signed out, the workshop, the character and the garage stay locked
-("log in to customize"): the browser has no local wallet.
-
-**A game server that credits hearts itself** (Q19 (a)): `ocw-server
---credit-key server-signing.key [--credit-backend https://accounts.example.org]`
-with a signing key the project's root key certified (`world-builder keys
-new-signing`), and that root in the backend's `[hearts] roots`. When a
-signed-in rider leaves, the server signs a ride credit (work, climbing,
-distance) and posts it to `/rides/credit`, retrying while the backend does
-not answer; its welcome tells the apps, which then upload no summary of
-that ride. Without `--credit-key` the apps upload their rides themselves.
-
-**A game server that checks the parts** (4O W5d): with `--check-parts` (and a
-sign-in; the garages come from `--credit-backend` or the sign-in's issuer)
-the server fetches a signed-in rider's garage with the rider's own token
-when they join or change bikes, and counts only the parts the account owns:
-a part not owned counts as the base part, a bike profile the garage has no
-bike of as the starter's road bike, and anonymous riders ride base parts.
-Until the garage arrives (a backend woken from sleep takes a few seconds)
-only base parts count; then the bike asked for applies again.
+The accounts service the apps sign in with (`https://ocw.newk.it:44433/id`,
+spec 9.1.1 and 9.2) is developed in a separate private repository, like the
+hosted server's extras and the deploy kit (spec 10 *The hosting is
+private*). It speaks OpenID Connect towards the apps
+(`/.well-known/openid-configuration`, `/authorize`, `/token`, `/jwks`,
+`/device_authorization`, `/revoke`, `/userinfo`, `/account/…`; the shared
+types are in `ocw-auth` and `ocw-account-api`), so any issuer of that shape
+works: `--account-server URL` / `account.server` point the apps at it.
+OCW's own tests sign in against `crates/ocw-test-issuer`, a fake issuer on
+the loopback interface.
 
 ## Running the server
 
@@ -4155,7 +3965,7 @@ ocw-desktop --server 127.0.0.1 --insecure-dev     # server on the same machine o
 
 Every app offers the public server first (spec 11.5 *The public server as the
 default*). Since 2026-11-29 it is the project's own deploy server (spec 11.6
-Q1 (b), `deploy/server/`), riding Tenerife (Puerto de la Cruz – Teide). Its address is one constant, `ocw_client::public::PUBLIC_JOIN_INFO` =
+Q1 (b)), riding Tenerife (Puerto de la Cruz – Teide). Its address is one constant, `ocw_client::public::PUBLIC_JOIN_INFO` =
 `https://ocw.newk.it:44433/join.json` (voice: `PUBLIC_VOICE` =
 `wss://ocw.newk.it:44433`; HTTPS and voice share the external port 44433, the
 game is on UDP 47800 – QUIC – and 47801 – WebTransport); it changes when the
@@ -4236,7 +4046,7 @@ sudo ufw allow 47800/udp          # or your firewall's equivalent
 - **The course:** the server rides one world and route (`--world`, `--route`) or a test route (`--test-route loop|hills`). Riders must give the same; the server refuses a mismatch with a message saying what it rides.
 - **One start place:** in a free ride every rider starts at the server's start, in the start formation (riders who join later take the first free place there, never on someone standing there). By default the server picks a proper road from `--seed` (never a service road or track; the log says `everyone starts here: …`); `--start X,Z` puts it on the road nearest that point of the package (local metres east and south of its origin, as `ocw-desktop --start` and the x=, z= of the server log). A route ride starts at its route's start.
 - **Restart:** R (or Ride → Restart) on a shared ride asks the server to put you back at its start: the ride so far is saved and a new recording starts; the others see you jump there. A server older than spec v7.45 cannot: the app says so (leave the shared ride and join again instead).
-- **Sign-in (optional):** with an accounts server (see [Running the accounts server](#running-the-accounts-server)), `--auth-issuer https://accounts.example.org` checks riders' sign-in and `--auth-required` refuses anonymous riders.
+- **Sign-in:** the plain `ocw-server` lets everyone ride under the name they chose; checking riders' sign-in (and refusing anonymous riders) is a hosted extra built on the server library's hooks (`ocw_server::cli::Extras`; see [The accounts server](#the-accounts-server)).
 
 **On each rider's computer:**
 
@@ -5307,7 +5117,7 @@ deploys. Environment:
 | `OCW_KIOSK_SERVER=join` | Never start a server: wait for one on the port and join it |
 | `OCW_KIOSK_LISTEN` | The server's address and UDP port (default `0.0.0.0:47800`) |
 | `OCW_KIOSK_BOTS` | Bots on the server (default 10) |
-| `OCW_KIOSK_SERVER_ARGS` | More `ocw-server` options, e.g. `--auth-issuer https://…` |
+| `OCW_KIOSK_SERVER_ARGS` | More `ocw-server` options, e.g. `--bots 3` |
 | `OCW_KIOSK_SERVER=remote` | Join a remote server instead (below; the deployed `kiosk.env` sets it) |
 
 The server's log is `~/.local/state/ocw/server.log`. Open UDP 47800 in the machine's firewall for riders on other machines.
