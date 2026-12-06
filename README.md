@@ -3838,9 +3838,20 @@ game's data. One account can have several ways linked.
   account); after the sign-in the browser tab says you can close it and the
   page shows *Signed in as …*. In the browser app the page goes to the
   sign-in and comes back. (`account signin google` goes straight to Google.)
-- *Sign in with a code (kiosk)*: for a kiosk, a trainer PC without a keyboard
-  or a headset. The page shows a URL and a code like `BCDF-GHJK`; open the URL
-  on your phone, check that the code matches, sign in there.
+- *Sign in with a code*: on your account page (signed in), *Sign in a kiosk
+  or another device* shows a one-time code like `BCDF-GHJK-LMNP` (and a QR
+  code); type it here (console: `account code BCDF-GHJK-LMNP`). It works
+  once, for 2 minutes.
+- *Sign in on a phone (kiosk)* (desktop): for a kiosk, a trainer PC without
+  a keyboard or a headset. The page shows a URL and a code like
+  `BCDF-GHJK`; open the URL on your phone, check that the code matches,
+  sign in there.
+
+**From the account page:** *Ride in the browser*, *Workshop & dressing
+room* and *Open in the desktop app* sign that app in as the account on the
+page with a one-time code (in the link's `#…` for the browser app; an
+`ocw://signin?code=…` link or `ocw-desktop --signin-code CODE` for the
+desktop app). An account the app kept before is signed out there.
 - Signed in: *Manage account* opens the server's account page (in a new tab
   in the browser app), *Sign out* ends the sign-in on the server too. The
   console's `account link google|strava` adds another provider to the same

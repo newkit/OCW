@@ -220,6 +220,22 @@ impl AuthClient {
         .map_err(FlowError::Failed)
     }
 
+    /// Exchanges the account page's one-time sign-in code for this app's
+    /// own session (spec 9.2 *Sign-in from the account page*). A used,
+    /// expired or another app's code: [`FlowError::SignInAgain`] with the
+    /// server's plain words.
+    pub fn sign_in_with_code(&mut self, code: &str) -> Result<Session, FlowError> {
+        let d = self.discovery()?;
+        let (status, body) = self.post(
+            &d.token_endpoint,
+            &client::signin_code_form(&self.client_id, code),
+            None,
+        )?;
+        let t = client::parse_token_response(status, &body)?;
+        Session::from_response(&t, now_s(), &self.issuer, &self.client_id, None, None)
+            .map_err(FlowError::Failed)
+    }
+
     /// Starts the device flow (kiosk, headset).
     pub fn device_start(&mut self) -> Result<DeviceAuthorization, FlowError> {
         let d = self.discovery()?;

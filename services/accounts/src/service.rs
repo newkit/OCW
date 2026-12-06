@@ -133,6 +133,8 @@ pub(crate) struct Ephemeral {
     pub(crate) forms: HashMap<String, (Target, i64)>,
     /// The account page's sign-ins in progress (9.2 H6), by their `state`.
     pub(crate) web_logins: HashMap<String, crate::web::WebLogin>,
+    /// The account page's one-time sign-in codes (spec 9.2), by hash.
+    signin_codes: HashMap<String, crate::signin_code::SigninCode>,
 }
 
 impl Ephemeral {
@@ -147,6 +149,8 @@ impl Ephemeral {
         self.tickets.retain(|_, k| now < k.expires_at);
         self.forms.retain(|_, (_, at)| now - *at < t.login_s);
         self.web_logins.retain(|_, l| now - l.created < t.login_s);
+        self.signin_codes
+            .retain(|_, c| now - c.created < crate::signin_code::CODE_S);
     }
 }
 
@@ -1135,6 +1139,9 @@ impl AuthService {
             Some("refresh_token") => {
                 self.refresh(client_id, get("refresh_token").unwrap_or_default())
             }
+            Some(ocw_auth::oidc::GRANT_SIGNIN_CODE) => {
+                self.redeem_signin_code(client_id, get("code").unwrap_or_default())
+            }
             Some(GRANT_DEVICE_CODE) => {
                 self.poll_device(client_id, get("device_code").unwrap_or_default())
             }
@@ -1165,6 +1172,73 @@ impl AuthService {
         )?;
         self.eph().redeemed.insert(hash, (family, self.now()));
         Ok(resp)
+    }
+
+    /// A one-time sign-in code for `account` and the `kind` of app (the
+    /// signed-in account page, spec 9.2 *Sign-in from the account page*):
+    /// its text (12 characters, see [`crate::signin_code`]); only its hash
+    /// is kept, for [`crate::signin_code::CODE_S`] seconds.
+    pub fn new_signin_code(
+        &self,
+        account: &str,
+        kind: crate::signin_code::AppKind,
+        auth_time: i64,
+    ) -> String {
+        let now = self.now();
+        let mut eph = self.eph();
+        let code = loop {
+            let c = crate::signin_code::from_random(&crate::random_bytes::<12>());
+            if !eph.signin_codes.contains_key(&token_hash(&c)) {
+                break c;
+            }
+        };
+        eph.signin_codes.insert(
+            token_hash(&code),
+            crate::signin_code::SigninCode {
+                account: account.to_owned(),
+                kind,
+                created: now,
+                auth_time,
+            },
+        );
+        tracing::info!(%account, kind = kind.id(), "one-time sign-in code made");
+        code
+    }
+
+    /// `/token` with a sign-in code: single use (a refused attempt uses it
+    /// up too), valid [`crate::signin_code::CODE_S`] seconds, only for the
+    /// app kind it was made for; the app gets a sign-in of its own (a new
+    /// refresh family, listed under the account's sessions).
+    fn redeem_signin_code(&self, client_id: &str, code: &str) -> Result<TokenResponse, OAuthError> {
+        use crate::signin_code::{CODE_S, REFUSED, normalize};
+        let Some(code) = normalize(code) else {
+            return Err(invalid_grant(REFUSED));
+        };
+        let rec = self.eph().signin_codes.remove(&token_hash(&code));
+        let Some(rec) = rec else {
+            return Err(invalid_grant(REFUSED));
+        };
+        if self.now() - rec.created >= CODE_S {
+            return Err(invalid_grant(REFUSED));
+        }
+        if !rec.kind.accepts(client_id) {
+            return Err(invalid_grant(
+                "This sign-in code was made for another app. Make a new one on your account page.",
+            ));
+        }
+        let account = self
+            .store
+            .account(&rec.account)
+            .ok_or_else(|| invalid_grant("no account"))?;
+        tracing::info!(account = %rec.account, client = client_id, "signed in with a one-time sign-in code");
+        self.issue(
+            &account,
+            client_id,
+            ocw_auth::oidc::APP_SCOPE,
+            rec.auth_time,
+            None,
+            Some((random_token(), self.now())),
+        )
     }
 
     /// The account page's code (9.2 H6): checked like an app's – single

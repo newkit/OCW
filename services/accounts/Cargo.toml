@@ -37,6 +37,10 @@ rand = "0.8"
 # checks, the parts catalogue and its prices, the hearts rates, the key
 # hierarchy that certifies game servers (spec 4.7).
 ocw-account-api.workspace = true
+# The account page's one-time sign-in code as a QR code for a kiosk or a
+# phone (spec 9.2; MIT OR Apache-2.0, already in the tree for the desktop's
+# sensor bridge): drawn as inline SVG squares, no image file.
+qrcode = { version = "0.14", default-features = false }
 ocw-assets.workspace = true
 ocw-core.workspace = true
 # The repairs' prices (spec 14 Phase 4, W6; the damage parts).

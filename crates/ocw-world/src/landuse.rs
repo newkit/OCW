@@ -319,6 +319,24 @@ impl LandUseIndex {
         })
     }
 
+    /// Adds `other`'s tiles (another part of the same package's land use:
+    /// the grid's blocks joined into one base, spec 4.7.4 S-3a). The sea
+    /// tile is the first by key, as one section's would be.
+    pub fn absorb(&mut self, other: LandUseIndex) -> Result<(), String> {
+        if (other.cells, other.samples) != (self.cells, self.samples) {
+            return Err("land use of another grid".into());
+        }
+        let base = self.bytes.len();
+        self.bytes.extend_from_slice(&other.bytes);
+        self.tiles
+            .extend(other.tiles.into_iter().map(|(k, at)| (k, at + base)));
+        self.sea_tile = match (self.sea_tile, other.sea_tile) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        Ok(())
+    }
+
     /// The tile's land use, decoded.
     pub fn tile(&self, key: TileKey) -> Option<LandUseTile> {
         let at = *self.tiles.get(&key)?;

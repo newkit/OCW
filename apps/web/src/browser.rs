@@ -562,7 +562,58 @@ async fn drive(
         s.quota = quota;
         s.persisted = persisted;
     }
-    let mut d = StreamDriver::new(BrowserFetch, store, config, Box::new(now_ms));
+    // A grid version (spec 4.7.4 S-3a: `?world=…/grid.json[#ZONE]`): its
+    // blocks joined into the base here, its tiles through the same driver
+    // from the tile files.
+    if ocw_worldstore::stream::grid::is_grid_url(&config.world) {
+        let opened =
+            ocw_worldstore::stream::grid::open_base(&BrowserFetch, &config.world, config.policy)
+                .await;
+        let g = match opened {
+            Ok(g) => g,
+            Err(e) => {
+                let mut s = shared.lock().expect("not poisoned");
+                s.progress.stage = Stage::Failed;
+                s.progress.error = Some(e);
+                return;
+            }
+        };
+        info!(
+            "grid zone {}: {} blocks, {} tiles{}",
+            g.zone.zone,
+            g.zone.blocks.len(),
+            g.zone.tiles.len(),
+            if g.whole_graph {
+                ""
+            } else {
+                " (a part: joined at the cut ends)"
+            }
+        );
+        let base = g.base.clone();
+        let d = StreamDriver::new(g.fetch(BrowserFetch), store, config, Box::new(now_ms))
+            .with_known_base(
+                base.manifest.clone(),
+                base.trust.clone(),
+                base.file.clone(),
+                base.file_url.clone(),
+            );
+        {
+            let mut s = shared.lock().expect("not poisoned");
+            s.progress.stage = Stage::FirstTiles;
+            s.base = Some(base);
+        }
+        run(d, shared).await;
+        return;
+    }
+    let d = StreamDriver::new(BrowserFetch, store, config, Box::new(now_ms));
+    run(d, shared).await;
+}
+
+/// Steps the driver until it fails (the page lives as long as the ride).
+async fn run<F: RangeFetch, S: ChunkStore>(
+    mut d: StreamDriver<F, S>,
+    shared: Arc<Mutex<StreamShared>>,
+) {
     let mut idle = 0u32;
     loop {
         if d.step(&shared).await {

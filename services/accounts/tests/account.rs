@@ -1632,6 +1632,112 @@ fn apps_continue_as_and_sign_up_from_the_login_page() {
     );
 }
 
+/// Spec 9.2 *Sign-in from the account page*: the signed-in page makes a
+/// one-time sign-in code per app kind – the browser app's in its link's
+/// fragment, the desktop's and a device's on a page; `/token` exchanges it
+/// once, within 2 minutes, only for the kind of app it was made for, for
+/// the account that made it: Ada's page → Ada, then Ada out and Bea in on
+/// the same browser → Bea.
+#[test]
+fn one_time_sign_in_codes_from_the_account_page() {
+    let e = env_cfg(false, |c| {
+        c.ride_app = Some("https://ride.example.org/".into())
+    })
+    .unwrap();
+    let ada = addr("Ada.Rider");
+    let bea = addr("Bea.Climber");
+    e.account(&ada, &rider("Ada"));
+    e.account(&bea, &rider("Bea"));
+    let b = TestBrowser::new();
+    let make = |page: &Page, app: &str| -> Result<String, Page> {
+        b.submit_until(
+            &e.url("/account/signin-code"),
+            &[("csrf", &field(&page.body, "csrf")), ("app", app)],
+            "https://ride.example.org/",
+        )
+    };
+    let exchange =
+        |client: &str, code: &str| post(&e.url("/token"), &client::signin_code_form(client, code));
+    let sub_of = |body: &str| {
+        let t: TokenResponse = serde_json::from_str(body).unwrap();
+        let mut r = agent()
+            .get(&e.url("/userinfo"))
+            .header("authorization", &format!("Bearer {}", t.access_token))
+            .call()
+            .unwrap();
+        r.body_mut().read_to_string().unwrap()
+    };
+    let code_of_fragment = |to: &str| to.split_once("#signin=").unwrap().1.to_owned();
+    let page = e.web_sign_in_in(&b, &ada, PW);
+    // Web: the fragment; once, for the browser app only.
+    let to = make(&page, "web").unwrap_or_else(|p| panic!("{}", p.body));
+    assert!(to.starts_with("https://ride.example.org/#signin="), "{to}");
+    let code = code_of_fragment(&to);
+    let (st, body) = exchange(CLIENT_DESKTOP, &code);
+    assert_eq!(st, 400, "a browser code is not the desktop's: {body}");
+    assert!(body.contains("another app"), "{body}");
+    let (st, body) = exchange(ocw_auth::CLIENT_WEB, &code);
+    assert_eq!(st, 400, "a refused attempt used it up: {body}");
+    let to = make(&page, "web").unwrap();
+    let code = code_of_fragment(&to);
+    let (st, body) = exchange(ocw_auth::CLIENT_WEB, &code.to_lowercase());
+    assert_eq!(st, 200, "{body}");
+    assert!(sub_of(&body).contains(&e.id_of(&ada)));
+    let (st, body) = exchange(ocw_auth::CLIENT_WEB, &code);
+    assert_eq!(st, 400, "single use: {body}");
+    assert!(body.contains("used already or has expired"), "{body}");
+    // Expired after 2 minutes.
+    let code = code_of_fragment(&make(&page, "web").unwrap());
+    e.advance(121);
+    let (st, _) = exchange(ocw_auth::CLIENT_WEB, &code);
+    assert_eq!(st, 400, "expired");
+    // Desktop: a page with the ocw:// link, the code and the command line.
+    let page = e.account_page(&b);
+    let desk = make(&page, "desktop").unwrap_err();
+    assert_eq!(desk.status, 200);
+    let link = href(&desk.body, "Open Open Cycling World");
+    let code = client::signin_code_of_link(&link).unwrap();
+    assert!(desk.body.contains(&format!("--signin-code {code}")));
+    let (st, body) = exchange(CLIENT_DESKTOP, &code);
+    assert_eq!(st, 200, "{body}");
+    assert!(sub_of(&body).contains(&e.id_of(&ada)));
+    // Device: the code as text (typed with dashes) and a QR code; any app.
+    let dev = make(&e.account_page(&b), "device").unwrap_err();
+    assert!(dev.body.contains("<svg"), "{}", dev.body);
+    let shown = dev
+        .body
+        .split("<b>")
+        .nth(1)
+        .unwrap()
+        .split("</b>")
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_eq!(shown.len(), 14, "{shown}");
+    let (st, body) = exchange(CLIENT_KIOSK, &shown);
+    assert_eq!(st, 200, "{body}");
+    // Ada signs out on the page, Bea signs in: Bea's codes are Bea's.
+    let page = e.account_page(&b);
+    e.send_in(&b, &page, "/account/signout", &[]);
+    let page = e.web_sign_in_in(&b, &bea, PW);
+    let code = code_of_fragment(&make(&page, "web").unwrap());
+    let (st, body) = exchange(ocw_auth::CLIENT_WEB, &code);
+    assert_eq!(st, 200, "{body}");
+    let who = sub_of(&body);
+    assert!(
+        who.contains(&e.id_of(&bea)) && !who.contains(&e.id_of(&ada)),
+        "{who}"
+    );
+    // Signed out, no code: the form goes to the sign-in.
+    let page = e.account_page(&b);
+    e.send_in(&b, &page, "/account/signout", &[]);
+    let out = b.submit(
+        &e.url("/account/signin-code"),
+        &[("csrf", &field(&page.body, "csrf")), ("app", "web")],
+    );
+    assert!(out.map(|p| !p.url.contains("#signin=")).unwrap_or(true));
+}
+
 /// The device page is the Log in page too: e-mail first, *No account?
 /// Create one* keeps the device's code through the sign-up.
 #[test]
@@ -1747,10 +1853,36 @@ fn the_account_page_shows_the_rider_summary_and_the_workshop_links() {
         form_urlencoded::byte_serialize(format!("{}/account", e.issuer).as_bytes()).collect();
     // One button for both (the user, 2026-12-01: "combine workshop and
     // dressing room as one button in the account page"): the room.
-    let want = format!(r#"href="https://ride.example.org/?open=workshop&amp;return={ret}""#);
-    assert!(page.body.contains(&want), "{want}: {}", page.body);
-    assert!(!page.body.contains("open=mirror"), "{}", page.body);
-    assert!(page.body.contains(">Workshop &amp; dressing room</a>"));
+    // A form that makes a one-time sign-in code (spec 9.2), then goes to
+    // the browser app's workshop with it.
+    assert!(
+        page.body.contains(r#"name="open" value="workshop""#),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains(r#"value="mirror""#), "{}", page.body);
+    assert!(page.body.contains(">Workshop &amp; dressing room</button>"));
+    let at = page.body.find(r#"value="workshop""#).unwrap();
+    let start = page.body[..at].rfind("<form").unwrap();
+    let form = &page.body[start..at + page.body[at..].find("</form>").unwrap()];
+    let to = e
+        .browser
+        .submit_until(
+            &e.url("/account/signin-code"),
+            &[
+                ("csrf", &field(form, "csrf")),
+                ("app", "web"),
+                ("open", "workshop"),
+            ],
+            "https://ride.example.org/",
+        )
+        .unwrap_or_else(|p| panic!("{}", p.body));
+    assert!(
+        to.starts_with(&format!(
+            "https://ride.example.org/?open=workshop&return={ret}#signin="
+        )),
+        "{to}"
+    );
     // The workshop never opened: no garage, and reading started none.
     let id = e.id_of(&email);
     assert!(!page.body.contains("On the stand"), "{}", page.body);
@@ -1780,14 +1912,14 @@ fn the_account_page_shows_the_rider_summary_and_the_workshop_links() {
     // The same in German.
     e.browser.set_language("de-DE,de;q=0.9");
     let de = e.browser.open(&e.url("/account")).unwrap();
-    assert!(de.body.contains(">Werkstatt &amp; Umkleide</a>"));
+    assert!(de.body.contains(">Werkstatt &amp; Umkleide</button>"));
     // No ride_app: no buttons, the note says where the workshop is.
     let plain = env();
     let other = addr("Vic.Velo");
     plain.account(&other, &rider("Vic"));
     let p = plain.web_sign_in(&other, PW);
     assert!(
-        !p.body.contains("open=workshop") && p.body.contains("in the apps"),
+        !p.body.contains(r#"value="workshop""#) && p.body.contains("in the apps"),
         "{}",
         p.body
     );

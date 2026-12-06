@@ -145,6 +145,7 @@ impl FakeGoogle {
             .route("/authorize", get(g_authorize))
             .route("/token", post(g_token))
             .route("/jwks", get(g_jwks))
+            .route("/dev/user", post(g_set_user))
             .with_state(state.clone());
         tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
@@ -193,6 +194,24 @@ async fn g_discovery(State(s): State<Arc<GoogleState>>) -> Response {
         "code_challenge_methods_supported": ["S256"],
     }))
     .into_response()
+}
+
+/// `POST /dev/user` (form `subject`, `name`, `email`): who the fake
+/// Google signs in from now on – the end-to-end tests' second made-up
+/// rider (spec 9.2.1 *Launch*: Ada Rider, then Bea Climber). The fake
+/// only listens on the loopback address and never runs in production.
+async fn g_set_user(State(s): State<Arc<GoogleState>>, Form(f): Form<Pairs>) -> Response {
+    let (Some(subject), Some(name), Some(email)) =
+        (param(&f, "subject"), param(&f, "name"), param(&f, "email"))
+    else {
+        return (StatusCode::BAD_REQUEST, "subject, name and email required").into_response();
+    };
+    *s.user.lock().unwrap_or_else(|e| e.into_inner()) = FakeUser {
+        subject: subject.into(),
+        name: name.into(),
+        email: email.into(),
+    };
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn g_jwks(State(s): State<Arc<GoogleState>>) -> Response {

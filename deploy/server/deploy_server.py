@@ -53,6 +53,14 @@ tested on the deploy server – binaries come from a build machine.
                                   media}/ (checked on both sides, a
                                   SHA256SUMS and an index per folder,
                                   MANIFEST.tsv), the site to art_domain
+    art-prune MACHINE [--art DIR] [--withheld FILE] [--not-in-plan [--plan FILE]] [--dry-run]
+                                  delete from files_domain /art/ the files
+                                  OCW-ART withheld (build-history/withheld.txt:
+                                  DAY/name, in every area) and, --not-in-plan,
+                                  the files of media/, gallery/ and days/ its
+                                  publish plan does not name; then each
+                                  folder's SHA256SUMS, the indexes and
+                                  MANIFEST.tsv; --dry-run: paths, counts, sizes
     publish-release MACHINE DIR [--version X.Y.Z] [--no-latest]
     publish-worlds MACHINE DIR [--set NAME] [--no-latest]
                                   a release folder / a world set with its
@@ -2813,6 +2821,50 @@ def cmd_art_sync(d: Deploy, a) -> int:
     return 0 if ok else 1
 
 
+def cmd_art_prune(d: Deploy, a) -> int:
+    """Deletes the withheld files (OCW-ART's withheld.txt) – and with
+    --not-in-plan the files of media/, gallery/ and days/ its publish plan
+    does not name – from files_domain /art/, then writes each folder's
+    SHA256SUMS, the indexes and MANIFEST.tsv again (as art-sync does);
+    --dry-run lists them and changes nothing. art-sync never deletes."""
+    usable(d)
+    if not d.files_domain:
+        print("%s needs files_domain for the art project's files" % d.name, file=sys.stderr)
+        return 2
+    art = art_dir(a)
+    wpath = Path(a.withheld) if a.withheld else art / "build-history" / "withheld.txt"
+    try:
+        withheld = [n for n in (l.split("#", 1)[0].strip() for l in wpath.read_text(encoding="utf-8").splitlines())
+                    if n]
+    except OSError as e:
+        raise ConfigError("no withheld list %s (%s)" % (wpath, type(e).__name__)) from None
+    spec: dict = {"withheld": withheld}
+    plan = {}
+    if a.not_in_plan:
+        plan = art_plan(Path(a.plan) if a.plan else art / "build-history" / ".work" / "server" / "publish.json")
+        spec["keep"] = {area: sorted((plan.get("areas") or {}).get(area) or {}) for area in ART_AREAS}
+    print("art-prune: %d withheld file(s) listed%s%s" % (len(withheld), ", files not in the publish plan too"
+                                                       if a.not_in_plan else "", " (dry run)" if a.dry_run else ""))
+    rel = "kit/art-prune.json"
+    put_text(d, rel, json.dumps(spec))
+    try:
+        args = ["art-prune", "%s/%s" % (d.data_root, ART_FILES), "%s/%s" % (d.data_root, rel)]
+        r = site(d, *(args + (["--dry-run"] if a.dry_run else [])), check=False)
+    finally:
+        ssh(d, "rm -f %s" % shlex.quote("%s/%s" % (d.data_root, rel)), check=False)
+    ok = r.returncode == 0
+    if a.dry_run:
+        print("dry run: nothing changed")
+        return 0 if ok else 1
+    manifest = art / "build-history" / "MANIFEST.tsv"
+    if manifest.is_file():
+        put_text(d, "%s/MANIFEST.tsv" % ART_FILES, manifest.read_text(encoding="utf-8"))
+    base = plan.get("files_base_url", "") if plan else ""
+    ok &= site(d, "art-index", "%s/%s" % (d.data_root, ART_FILES), base, check=False).returncode == 0
+    site(d, "record-sync", d.data_root, "art-prune", json.dumps({"ok": bool(ok)}), check=False)
+    return 0 if ok else 1
+
+
 # ---- the home page (spec 9.2 H1)
 
 HOME_LEGAL = ("imprint.html", "privacy.html", "datenschutz.html")  # filled in there (home-legal)
@@ -3279,7 +3331,7 @@ COMMANDS = {
     "check": cmd_check, "pubkey": cmd_pubkey, "trust-host": cmd_trust_host, "render": cmd_render,
     "bootstrap": cmd_bootstrap, "build": cmd_build, "deploy": cmd_deploy, "rollback": cmd_rollback,
     "deploy-world": cmd_deploy_world, "rollback-world": cmd_rollback_world, "set-secret": cmd_set_secret,
-    "art-sync": cmd_art_sync, "publish-release": cmd_publish_release, "publish-worlds": cmd_publish_worlds,
+    "art-sync": cmd_art_sync, "art-prune": cmd_art_prune, "publish-release": cmd_publish_release, "publish-worlds": cmd_publish_worlds,
     "status": cmd_status, "backup": cmd_backup, "certs": cmd_certs, "session": cmd_session,
     "livekit-keys": cmd_livekit_keys, "mail-setup": cmd_mail_setup, "mail-dns": cmd_mail_dns,
     "mail-test": cmd_mail_test, "mail-inbox": cmd_mail_inbox, "accounts-setup": cmd_accounts_setup, "accounts-deploy": cmd_accounts_deploy,
@@ -3352,6 +3404,13 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--site", action="store_true", help="only the site (art_domain)")
             p.add_argument("--no-site", action="store_true", help="the same as --files")
             p.add_argument("--dry-run", action="store_true")
+        if name == "art-prune":
+            p.add_argument("--art", help="the OCW-ART checkout (default: next to the main checkout)")
+            p.add_argument("--withheld", help="the withheld list (default: ART/build-history/withheld.txt)")
+            p.add_argument("--not-in-plan", action="store_true",
+                           help="also the files of media/, gallery/ and days/ the publish plan does not name")
+            p.add_argument("--plan", help="its publish plan (default: ART/build-history/.work/server/publish.json)")
+            p.add_argument("--dry-run", action="store_true", help="only list them; nothing changed")
         if name == "publish-release":
             p.add_argument("--version")
         if name in ("publish-release", "publish-worlds"):

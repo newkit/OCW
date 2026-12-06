@@ -117,6 +117,51 @@ impl FileFetch {
 pub enum PackageFetch {
     File(FileFetch),
     Http(Box<crate::http::HttpRangeFetch>, Option<PathBuf>),
+    /// A zone of a grid version on this computer (spec 4.7.4 S-3a): its
+    /// virtual package file over the tile files.
+    Grid(super::grid::GridFetch<LocalFiles>),
+}
+
+/// Range reads of local files named by their path (a grid's tile files).
+#[derive(Debug, Default)]
+pub struct LocalFiles {
+    /// Bytes read so far.
+    pub read_bytes: std::sync::atomic::AtomicU64,
+}
+
+impl LocalFiles {
+    /// `range` of the file at `path` (all of it without a range).
+    pub fn read(&self, path: &str, range: Option<Range<u64>>) -> Result<Vec<u8>, String> {
+        let mut f = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        let mut buf = Vec::new();
+        match range {
+            Some(r) => {
+                f.seek(SeekFrom::Start(r.start))
+                    .map_err(|e| format!("{path}: {e}"))?;
+                f.take(r.end - r.start)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| format!("{path}: {e}"))?;
+            }
+            None => {
+                f.read_to_end(&mut buf)
+                    .map_err(|e| format!("{path}: {e}"))?;
+            }
+        }
+        self.read_bytes
+            .fetch_add(buf.len() as u64, Ordering::Relaxed);
+        Ok(buf)
+    }
+}
+
+impl RangeFetch for LocalFiles {
+    async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
+        let partial = range.is_some();
+        let body = self.read(url, range)?;
+        Ok(HttpResponse {
+            status: if partial { 206 } else { 200 },
+            body,
+        })
+    }
 }
 
 /// The kept copy of a small file of the site (`latest`, a manifest).
@@ -132,7 +177,7 @@ impl PackageFetch {
     pub fn file(&self) -> Option<&FileFetch> {
         match self {
             Self::File(f) => Some(f),
-            Self::Http(..) => None,
+            Self::Http(..) | Self::Grid(_) => None,
         }
     }
 
@@ -140,7 +185,15 @@ impl PackageFetch {
     pub fn http(&self) -> Option<&crate::http::HttpRangeFetch> {
         match self {
             Self::Http(h, _) => Some(h.as_ref()),
-            Self::File(_) => None,
+            Self::File(_) | Self::Grid(_) => None,
+        }
+    }
+
+    /// The grid source (spec 4.7.4 S-3a).
+    pub fn grid(&self) -> Option<&super::grid::GridFetch<LocalFiles>> {
+        match self {
+            Self::Grid(g) => Some(g),
+            _ => None,
         }
     }
 }
@@ -149,6 +202,7 @@ impl RangeFetch for PackageFetch {
     async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
         match self {
             Self::File(f) => f.get(url, range).await,
+            Self::Grid(g) => g.get(url, range).await,
             Self::Http(h, meta) => {
                 let small = range.is_none() && (url.ends_with("/latest") || url.ends_with(".json"));
                 let r = h.get(url, range).await;
@@ -180,19 +234,19 @@ impl RangeFetch for PackageFetch {
     }
     fn online(&self) -> bool {
         match self {
-            Self::File(_) => true,
+            Self::File(_) | Self::Grid(_) => true,
             Self::Http(h, _) => h.online(),
         }
     }
     fn reachable(&self) -> bool {
         match self {
-            Self::File(_) => true,
+            Self::File(_) | Self::Grid(_) => true,
             Self::Http(h, _) => h.reachable(),
         }
     }
     fn damaged(&self, url: &str) -> bool {
         match self {
-            Self::File(_) => false,
+            Self::File(_) | Self::Grid(_) => false,
             Self::Http(h, _) => h.damaged(url),
         }
     }
@@ -364,6 +418,9 @@ pub fn scan_package(path: &Path) -> Result<FileEntry, String> {
 pub struct OrthoFile {
     pub head: OrthoCorridor,
     spans: BTreeMap<TileKey, Range<u64>>,
+    /// A grid's orthophotos (spec 4.7.4 S-3a): each tile's part in its own
+    /// file, checked against its own SHA-256 (no whole-section hash).
+    grid: Option<Arc<super::grid::GridLayout>>,
 }
 
 impl OrthoFile {
@@ -419,6 +476,34 @@ impl OrthoFile {
                 .into_iter()
                 .map(|(k, r)| (k, base + r.start..base + r.end))
                 .collect(),
+            grid: None,
+        }))
+    }
+
+    /// The orthophotos of a grid zone's tiles (`Ok(None)`: none has one):
+    /// the corridor's header from the first tile's part, each tile's part
+    /// read with the tile.
+    pub fn of_grid(
+        layout: &Arc<super::grid::GridLayout>,
+        files: &LocalFiles,
+        base: &str,
+    ) -> Result<Option<Self>, String> {
+        let Some((key, (path, range, sha))) = layout.ortho.iter().next() else {
+            return Ok(None);
+        };
+        let b = files.read(&format!("{base}{path}"), Some(range.clone()))?;
+        let t = super::grid::ortho_tile(&b, sha, *key);
+        let mut head = ocw_world::ortho::read_ortho(&b)?;
+        head.tiles.clear();
+        t?;
+        Ok(Some(Self {
+            head,
+            spans: layout
+                .ortho
+                .iter()
+                .map(|(k, (_, r, _))| (*k, r.clone()))
+                .collect(),
+            grid: Some(layout.clone()),
         }))
     }
 
@@ -431,9 +516,17 @@ impl OrthoFile {
     }
 
     /// Tile `key`'s part, read through `fetch` (`None`: none there).
-    pub fn read(&self, fetch: &FileFetch, key: TileKey) -> Option<Result<OrthoTile, String>> {
+    pub fn read(&self, fetch: &PackageFetch, key: TileKey) -> Option<Result<OrthoTile, String>> {
+        if let (Some(layout), Some(g)) = (&self.grid, fetch.grid()) {
+            let (path, range, sha) = layout.ortho.get(&key)?;
+            return Some(
+                g.inner
+                    .read(&format!("{}{path}", g.base), Some(range.clone()))
+                    .and_then(|b| super::grid::ortho_tile(&b, sha, key)),
+            );
+        }
         let r = self.spans.get(&key)?.clone();
-        Some(fetch.read(r).and_then(|b| {
+        Some(fetch.file()?.read(r).and_then(|b| {
             let (k, t) = ocw_world::ortho::read_ortho_tile(&b, &self.head)?;
             if k == key {
                 Ok(t)
@@ -597,6 +690,9 @@ fn verified(spec: &str, opts: &LoadOptions) -> Result<Verified, LoadError> {
 /// verified – the file is never read whole (it was, by
 /// `load_world_skeleton`, before S-1).
 pub fn open_skeleton(spec: &str, opts: &LoadOptions) -> Result<LoadedWorld, LoadError> {
+    if let Some(g) = grid_spec(spec) {
+        return Ok(grid_base(&g, opts)?.1);
+    }
     let v = verified(spec, opts)?;
     // No manifest is fetched: its URL is one no chunk read asks for.
     let fetch = FileFetch::new(&v.path, "manifest:none", Vec::new());
@@ -667,6 +763,9 @@ pub fn open_package(
     opts: &LoadOptions,
     params: OpenParams,
 ) -> Result<OpenedPackage, LoadError> {
+    if let Some(g) = grid_spec(spec) {
+        return open_grid(&g, opts, params);
+    }
     let Verified {
         path,
         manifest,
@@ -749,6 +848,269 @@ pub fn open_package(
             path: path.clone(),
             manifest_path,
         },
+        base,
+        far,
+        ortho,
+        driver,
+        fetch,
+        url: None,
+        open_ms: started.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+/// A grid version on this computer named by a spec (spec 4.7.4 S-3a):
+/// its folder, its index file and the zone asked for.
+#[derive(Debug, Clone)]
+pub struct GridSpec {
+    pub dir: PathBuf,
+    pub index: PathBuf,
+    pub zone: Option<String>,
+}
+
+/// `spec` names a grid version: a folder with `grid.json`, or that file,
+/// with an optional `#ZONE`.
+pub fn grid_spec(spec: &str) -> Option<GridSpec> {
+    let (dir, zone) = super::grid::split_spec(spec);
+    let dir = PathBuf::from(dir);
+    let index = dir.join(ocw_world::grid::files::INDEX_FILE);
+    index.is_file().then_some(GridSpec { dir, index, zone })
+}
+
+/// The grid's index, the zone and its blocks joined into the base (each
+/// block checked against its SHA-256 in the index), with what
+/// [`crate::load_world`] would say about it: local and unsigned (the
+/// grid's signatures come with S-3c), so it loads with a warning like a
+/// local build.
+fn grid_base(
+    g: &GridSpec,
+    opts: &LoadOptions,
+) -> Result<
+    (
+        ocw_world::grid::files::ZoneEntry,
+        LoadedWorld,
+        ocw_world::grid::assemble::Assembled,
+    ),
+    LoadError,
+> {
+    let err = |e: String| LoadError::Package(g.index.clone(), e);
+    let text =
+        std::fs::read(&g.index).map_err(|e| LoadError::Io(g.index.clone(), e.to_string()))?;
+    let index =
+        ocw_world::grid::files::GridIndex::parse(&String::from_utf8_lossy(&text)).map_err(err)?;
+    let zone = super::grid::pick_zone(&index, g.zone.as_deref())
+        .map_err(err)?
+        .clone();
+    let trust = apply_policy(Err(VerifyError::Unsigned), opts.policy(false))
+        .map_err(|e| LoadError::Verify(g.index.clone(), e))?;
+    let mut blocks = Vec::with_capacity(zone.blocks.len());
+    for b in &zone.blocks {
+        let path = g.dir.join(&b.path);
+        let bytes = std::fs::read(&path).map_err(|e| LoadError::Io(path.clone(), e.to_string()))?;
+        if ocw_world::manifest::sha256(&bytes) != b.sha256 || bytes.len() as u64 != b.size {
+            return Err(LoadError::Verify(
+                path,
+                VerifyError::HashMismatch(b.path.clone()),
+            ));
+        }
+        blocks.push(bytes);
+    }
+    let assembled = ocw_world::grid::assemble::assemble(&zone, &blocks).map_err(err)?;
+    let sha = super::grid::index_hash(&text);
+    let identity = PackageIdentity::local_hashed(&format!("{} {}", zone.name, zone.zone), sha);
+    let keys = zone.tile_keys().map_err(err)?;
+    let world = LoadedWorld {
+        package: grid_skeleton(assembled.package.base(), keys.keys().copied()),
+        identity,
+        manifest: None,
+        trust,
+        path: g.index.clone(),
+        manifest_path: None,
+    };
+    Ok((zone, world, assembled))
+}
+
+/// A zone of a grid version loaded whole (spec 4.7.4 S-3a): the blocks
+/// joined, every tile read from its file and checked – what
+/// [`crate::load_world`] gives for a grid (a route file fitted to the
+/// whole world, a neighbour reloaded).
+pub fn load_grid(g: &GridSpec, opts: &LoadOptions) -> Result<LoadedWorld, LoadError> {
+    let (zone, mut world, assembled) = grid_base(g, opts)?;
+    let err = |p: &Path, e: String| LoadError::Package(p.to_path_buf(), e);
+    let mut tiles = Vec::with_capacity(zone.tiles.len());
+    for t in &zone.tiles {
+        let path = g.dir.join(&t.path);
+        let bytes = std::fs::read(&path).map_err(|e| LoadError::Io(path.clone(), e.to_string()))?;
+        if ocw_world::manifest::sha256(&bytes) != t.sha256 {
+            return Err(LoadError::Verify(
+                path,
+                VerifyError::HashMismatch(t.path.clone()),
+            ));
+        }
+        let (_, one) = ocw_world::grid::files::read_tile(&bytes).map_err(|e| err(&path, e))?;
+        tiles.extend(one.tiles.into_values());
+    }
+    world.package = assembled.package.package(tiles);
+    Ok(world)
+}
+
+/// The other zones of the grid version `spec` names, as specs
+/// (`DIR#ZONE`) – a ride's neighbours across the zone borders.
+pub fn grid_zone_specs(spec: &str) -> Vec<String> {
+    let Some(g) = grid_spec(spec) else {
+        return Vec::new();
+    };
+    let Some(index) = std::fs::read_to_string(&g.index)
+        .ok()
+        .and_then(|t| ocw_world::grid::files::GridIndex::parse(&t).ok())
+    else {
+        return Vec::new();
+    };
+    let home = g
+        .zone
+        .clone()
+        .or_else(|| index.zones.first().map(|z| z.zone.clone()));
+    index
+        .zones
+        .iter()
+        .filter(|z| Some(&z.zone) != home.as_ref())
+        .map(|z| format!("{}#{}", g.dir.display(), z.zone))
+        .collect()
+}
+
+/// What a grid zone's skeleton holds ([`open_skeleton`]): the base without
+/// its bulk (land use, buildings, looks, junctions), the tiles by key.
+fn grid_skeleton(b: &WorldPackage, keys: impl Iterator<Item = TileKey>) -> WorldPackage {
+    let look = ocw_world::look::RegionLook {
+        palette: b.look.palette.clone(),
+        tunnels: b.look.tunnels.clone(),
+        ..Default::default()
+    };
+    WorldPackage {
+        name: b.name.clone(),
+        origin: b.origin,
+        tile_size_m: b.tile_size_m,
+        samples: b.samples,
+        tiles: keys
+            .map(|key| {
+                (
+                    key,
+                    Tile {
+                        key,
+                        heights: Vec::new(),
+                        roads: Vec::new(),
+                    },
+                )
+            })
+            .collect(),
+        graph: b.graph.clone(),
+        routes: b.routes.clone(),
+        region: b.region.clone(),
+        time_zone: b.time_zone.clone(),
+        landuse: None,
+        buildings: None,
+        bridges: None,
+        look,
+        obstacles: b.obstacles.clone(),
+        places: b.places.clone(),
+        junctions: None,
+        traffic: b.traffic.clone(),
+        aero: b.aero.clone(),
+        projection: b.projection,
+    }
+}
+
+/// Opens a zone of a grid version for streaming (spec 4.7.4 S-3a): the
+/// blocks joined into the base now, the tiles from their files as the
+/// rider needs them – through the same driver, residency and far level as
+/// a package.
+pub fn open_grid(
+    g: &GridSpec,
+    opts: &LoadOptions,
+    params: OpenParams,
+) -> Result<OpenedPackage, LoadError> {
+    let started = std::time::Instant::now();
+    let (zone, mut world, assembled) = grid_base(g, opts)?;
+    let err = |e: String| LoadError::Package(g.index.clone(), e);
+    let file_name = format!("grid-{}.ocwgrid", zone.zone.to_ascii_lowercase());
+    let layout = Arc::new(
+        super::grid::GridLayout::new(&zone, &file_name, world.identity.content_hash)
+            .map_err(err)?,
+    );
+    let version = std::fs::read_to_string(&g.index)
+        .ok()
+        .and_then(|t| ocw_world::grid::files::GridIndex::parse(&t).ok())
+        .map(|i| i.version)
+        .unwrap_or_default();
+    let manifest = layout.manifest(&zone, &version).map_err(err)?;
+    let dir = g.dir.to_string_lossy().into_owned();
+    let base_url = if dir.ends_with('/') || dir.ends_with('\\') {
+        dir.clone()
+    } else {
+        format!("{dir}/")
+    };
+    let manifest_url = format!("{base_url}{MANIFEST_FILE}");
+    let file_url = format!("{base_url}{file_name}");
+    let fetch = Arc::new(PackageFetch::Grid(super::grid::GridFetch {
+        inner: LocalFiles::default(),
+        base: base_url.clone(),
+        file_url: file_url.clone(),
+        manifest_url: manifest_url.clone(),
+        manifest: SignedManifest::unsigned(&manifest).to_json().into_bytes(),
+        layout: layout.clone(),
+    }));
+    let config = StreamConfig {
+        world: g.index.to_string_lossy().into_owned(),
+        source: WorldRef::Manifest(manifest_url),
+        trust: TrustStore::default(),
+        policy: UnsignedPolicy::Warn,
+        now_unix_s: opts.now_unix_s,
+        ranges: RangeParams::default(),
+        cache_budget: 0,
+        batch_tiles: 16,
+        keep: None,
+        skip_sections: Vec::new(),
+        log: None,
+        slice_bytes: None,
+    };
+    let clock_start = started;
+    let base = StreamBase {
+        package: assembled.package,
+        manifest: manifest.clone(),
+        trust: world.trust.clone(),
+        file: layout.entry.clone(),
+        file_url: file_url.clone(),
+    };
+    let driver: StreamDriver<Arc<PackageFetch>, DiskStore> = StreamDriver::new(
+        fetch.clone(),
+        None,
+        config,
+        Box::new(move || clock_start.elapsed().as_secs_f64() * 1000.0),
+    )
+    .with_known_base(
+        manifest,
+        world.trust.clone(),
+        layout.entry.clone(),
+        file_url,
+    );
+    let ortho = match fetch.grid() {
+        Some(gf) => OrthoFile::of_grid(&layout, &gf.inner, &base_url)
+            .map_err(err)?
+            .map(Arc::new),
+        None => None,
+    };
+    let far = match params.far_spacing_m {
+        Some(sp) => Some(far_level(&fetch, None, &base, sp, params.far_batch.max(1)).map_err(err)?),
+        None => None,
+    };
+    world.package = light_package(&base.package, far.as_ref());
+    if !assembled.whole_graph {
+        eprintln!(
+            "warning: grid {}: its blocks do not cover the whole graph; joined at the cut ends",
+            g.index.display()
+        );
+    }
+    Ok(OpenedPackage {
+        world,
         base,
         far,
         ortho,
@@ -1002,7 +1364,7 @@ impl OpenedPackage {
                         worked = true;
                         let got: Vec<(TileKey, Result<OrthoTile, String>)> = keys
                             .into_iter()
-                            .filter_map(|k| Some((k, o.as_ref()?.read(f.file()?, k)?)))
+                            .filter_map(|k| Some((k, o.as_ref()?.read(&f, k)?)))
                             .collect();
                         q.lock().expect("not poisoned").arrived.extend(got);
                     }
@@ -1938,6 +2300,174 @@ pub(crate) mod tests {
             );
             assert_eq!(w.identity.content_hash, ocw_world::manifest::sha256(&bytes));
         }
+    }
+
+    /// The test package as a UTM build on the grid's kilometre lines with
+    /// a made-up road across the block line x = 2000 (E 768 km), cut into
+    /// grid files in `dir/grid` (spec 4.7.4 S-3a).
+    fn write_grid(dir: &Path) -> (PathBuf, WorldPackage, ocw_world::grid::files::ZoneEntry) {
+        use ocw_world::geo::{Projection, UtmFrame, UtmZone};
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+        let mut pkg = crate::stream::load::tests::package();
+        pkg.set_projection(Projection::Utm(UtmFrame {
+            zone: UtmZone::new(32, false).unwrap(),
+            easting0: 766_000.0,
+            northing0: 5_232_000.0,
+        }));
+        let points = vec![[100.0, 1500.0], [2000.0, 1490.0], [3900.0, 1500.0]];
+        let len = 3800.5_f64;
+        pkg.graph = Some(Arc::new(RoadGraph {
+            vertices: vec![points[0], points[2]],
+            edges: vec![Edge {
+                id: EdgeId(7),
+                from: VertexId(0),
+                to: VertexId(1),
+                points,
+                class: RoadClass::Secondary,
+                name: Some("Ada-Strasse".into()),
+                width_m: 6.0,
+                bridge: false,
+                tunnel: false,
+                dead_end_m: None,
+                boundary: false,
+                oneway: Oneway::No,
+                osm_way: 70,
+                profile: (0..=(len / 5.0).ceil() as usize)
+                    .map(|i| f64::from(400.0f32 + i as f32 * 0.1))
+                    .collect(),
+            }],
+            boundary_vertices: Default::default(),
+        }));
+        let pkg = WorldPackage::from_bytes(&pkg.to_bytes()).unwrap();
+        let (zone, files) = ocw_world::grid::files::grid_files(&pkg).unwrap();
+        let root = dir.join("grid");
+        for (path, bytes) in &files {
+            let p = root.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+        let index = ocw_world::grid::files::GridIndex {
+            format: ocw_world::grid::files::INDEX_FORMAT,
+            version: "test".into(),
+            source: pkg.name.clone(),
+            zones: vec![zone.clone()],
+        };
+        std::fs::write(
+            root.join(ocw_world::grid::files::INDEX_FILE),
+            index.to_json(),
+        )
+        .unwrap();
+        (root, pkg, zone)
+    }
+
+    /// Spec 4.7.4 S-3a: a world rides from its grid files – the blocks
+    /// joined into the base (the graph exactly as built), the tiles from
+    /// their `.ocwtile` files through the same stream as a package's,
+    /// each checked; loaded whole it is the package byte for byte; a
+    /// damaged tile file is refused when its tile is asked for.
+    #[test]
+    fn a_world_streams_from_its_grid_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, pkg, zone) = write_grid(tmp.path());
+        assert_eq!(zone.blocks.len(), 2, "the road crosses a block line");
+        let spec = root.to_str().unwrap();
+        let mut o = open_package(spec, &opts(tmp.path()), OpenParams::default()).unwrap();
+        assert!(
+            !o.world.trust.is_trusted(),
+            "unsigned: loads with a warning"
+        );
+        assert_eq!(o.world.package.graph, pkg.graph);
+        assert_eq!(o.base.package.base().projection, pkg.projection);
+        assert_eq!(o.far.as_ref().unwrap().tiles.len(), pkg.tiles.len());
+        let svc = o.serve();
+        let mut r = ResidentTiles::new(
+            o.base.package.clone(),
+            &o.base.file,
+            Residency {
+                fetch_radius: 1,
+                keep_radius: 1,
+                budget_bytes: u64::MAX,
+            },
+        );
+        let want = r.update_ahead([1900.0, 1500.0], &[]);
+        assert_eq!(want.len(), 9, "the tile and its ring");
+        svc.request(&want);
+        for (k, b) in take_n(&svc, 9) {
+            r.arrive(k, &b.unwrap()).unwrap();
+        }
+        let got = r.take_package().unwrap();
+        assert_eq!(got.tiles.len(), 9);
+        for (k, t) in &got.tiles {
+            assert_eq!(*t, pkg.tiles[k], "tile {k:?}");
+        }
+        // The browser's way (any RangeFetch, here the files): the same
+        // base, and its virtual file serves the same tile bytes.
+        let files = LocalFiles::default();
+        let index = format!("{spec}/grid.json");
+        let g = crate::stream::cache::ready(crate::stream::grid::open_base(
+            &files,
+            &index,
+            UnsignedPolicy::Warn,
+        ))
+        .unwrap();
+        assert!(g.whole_graph);
+        assert_eq!(g.base.package.base().graph, pkg.graph);
+        assert_eq!(g.base.file, o.base.file);
+        let gf = g.fetch(LocalFiles::default());
+        let c = &g.base.file.chunks[3];
+        let r = crate::stream::cache::ready(
+            gf.get(&g.base.file_url, Some(c.offset..c.offset + c.size)),
+        )
+        .unwrap();
+        assert_eq!(ocw_world::manifest::sha256(&r.body), c.sha256);
+        assert!(
+            crate::stream::cache::ready(crate::stream::grid::open_base(
+                &files,
+                &index,
+                UnsignedPolicy::Refuse,
+            ))
+            .is_err(),
+            "unsigned grids need the unsigned switch"
+        );
+        // Loaded whole (a route file, a neighbour's reload): the package.
+        let w = crate::load_world(spec, &opts(tmp.path())).unwrap();
+        assert_eq!(w.package.to_bytes(), pkg.to_bytes());
+        assert_eq!(w.identity, o.world.identity);
+        let sk = open_skeleton(&format!("{spec}#32N"), &opts(tmp.path())).unwrap();
+        assert_eq!(sk.package.graph, pkg.graph);
+        assert_eq!(sk.package.tiles.len(), pkg.tiles.len());
+        assert!(open_skeleton(&format!("{spec}#33N"), &opts(tmp.path())).is_err());
+        // A damaged tile file: its tile is refused.
+        let t = &zone.tiles[0];
+        let p = root.join(&t.path);
+        let mut bytes = std::fs::read(&p).unwrap();
+        bytes[(t.record.offset + 9) as usize] ^= 0xff;
+        std::fs::write(&p, &bytes).unwrap();
+        let mut o = open_package(
+            spec,
+            &opts(tmp.path()),
+            OpenParams {
+                far_spacing_m: None,
+                ..OpenParams::default()
+            },
+        )
+        .unwrap();
+        let svc = o.serve();
+        let key = ocw_world::grid::GridTile::parse(&t.name)
+            .unwrap()
+            .key_in(&zone.frame().unwrap())
+            .unwrap();
+        let idx = o
+            .base
+            .file
+            .chunks
+            .iter()
+            .position(|c| c.name == format!("tile {},{}", key.x, key.z))
+            .unwrap();
+        svc.request(&[(key, idx)]);
+        let (_, r) = take_n(&svc, 1).remove(0);
+        assert!(r.is_err());
+        assert!(crate::load_world(spec, &opts(tmp.path())).is_err());
     }
 
     /// A damaged tile is refused (its hash), the base is checked too.

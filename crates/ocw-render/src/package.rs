@@ -291,8 +291,9 @@ impl Plugin for PackagePlugin {
 pub fn frame_transform(f: &Frame) -> Transform {
     Transform {
         translation: Vec3::new(f.offset[0] as f32, 0.0, f.offset[1] as f32),
+        // Between two UTM zones (spec 4.7.4 S-3a): Frame::apply's sense.
+        rotation: Quat::from_rotation_y(f.rotation as f32),
         scale: Vec3::new(f.scale_x as f32, 1.0, 1.0),
-        ..default()
     }
 }
 

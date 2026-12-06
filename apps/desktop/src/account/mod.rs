@@ -205,6 +205,21 @@ impl Plugin for AccountPlugin {
                 None
             });
         let open_url = self.open_url.unwrap_or(flow::open_browser);
+        // Started from the account page (spec 9.2): `--signin-code CODE` or
+        // the system's `ocw://signin?code=CODE`.
+        let signin_code = app
+            .world()
+            .get_resource::<crate::Args>()
+            .map(crate::Args::signin_code)
+            .transpose()
+            .unwrap_or_else(|e| {
+                warn!("sign-in: {e}");
+                None
+            })
+            .flatten();
+        if signin_code.is_some() && issuer.is_none() {
+            warn!("sign-in: a sign-in code was given, but sign-in is off (no accounts server)");
+        }
         let worker = issuer.clone().and_then(|issuer| {
             // `OCW_ACCOUNT_FILE`: a private file instead of the keyring
             // (scripts, headless runs).
@@ -237,6 +252,7 @@ impl Plugin for AccountPlugin {
                 client_id: ocw_auth::CLIENT_DESKTOP.into(),
                 store,
                 open_url,
+                signin_code: signin_code.clone(),
             })
             .map_err(|e| warn!("sign-in: cannot start its thread: {e}"))
             .ok()
@@ -278,11 +294,34 @@ fn print_messages(account: Res<Account>, mut console: ResMut<ConsoleState>) {
 }
 
 /// The Account page follows the worker's state.
-fn refresh_menu(account: Res<Account>, menu: Option<ResMut<AccountMenu>>) {
+fn refresh_menu(
+    account: Res<Account>,
+    menu: Option<ResMut<AccountMenu>>,
+    entry: Option<ResMut<ocw_ui::code_entry::CodeEntry>>,
+) {
+    // Settings -> Account -> *Sign in with a code* (spec 9.2): Enter signs
+    // in with the typed code, Esc drops it.
+    let mut typing = None;
+    if let Some(mut e) = entry {
+        match e.take_end() {
+            Some(ocw_ui::join::FieldEnd::Enter) => {
+                let code = e.text().to_owned();
+                e.cancel();
+                if let Some(w) = &account.worker
+                    && !code.trim().is_empty()
+                {
+                    w.send(Cmd::SigninCode(code));
+                }
+            }
+            Some(ocw_ui::join::FieldEnd::Escape) => e.cancel(),
+            None => {}
+        }
+        typing = e.shown();
+    }
     let Some(mut menu) = menu else {
         return;
     };
-    let info = match &account.worker {
+    let mut info = match &account.worker {
         Some(w) => w
             .shared
             .lock()
@@ -291,6 +330,7 @@ fn refresh_menu(account: Res<Account>, menu: Option<ResMut<AccountMenu>>) {
             .clone(),
         None => Default::default(),
     };
+    info.code_typing = typing;
     if menu.0 != info {
         menu.0 = info;
     }
@@ -312,13 +352,13 @@ fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("account")
-            .about("Sign in at the account server's page (spec 9.1): status, signin, manage, link, unlink, signout, cancel, export, delete")
+            .about("Sign in at the account server's page (spec 9.1): status, signin, code, manage, link, unlink, signout, cancel, export, delete")
             .subcommand_required(false)
             .subcommand(Command::new("status").about("Show who is signed in"))
             .subcommand(
                 Command::new("signin")
                     .about("Sign in on the account server's page in the browser (it offers Google and e-mail; a provider goes straight there), or with a code on a kiosk")
-                    .arg(provider_arg())
+                    .arg(Arg::new("provider").value_parser(["google", "strava", "password"]).help("google, strava or password (the e-mail sign-in); none: the server's page"))
                     .arg(
                         Arg::new("code")
                             .long("code")
@@ -335,6 +375,11 @@ fn register_commands(app: &mut App) {
             )
             .subcommand(Command::new("signout").about("Sign out (ends the sign-in at the server)"))
             .subcommand(Command::new("cancel").about("Stop waiting for the browser or the code"))
+            .subcommand(
+                Command::new("code")
+                    .about("Sign in with the account page's one-time code (spec 9.2); without CODE: type it in Settings -> Account")
+                    .arg(Arg::new("CODE")),
+            )
             .subcommand(
                 Command::new("export")
                     .about("Save your account's data (spec 12) as JSON")
@@ -395,6 +440,22 @@ fn register_commands(app: &mut App) {
                     worker(world)?.send(Cmd::SignOut);
                     Ok("signing out …".into())
                 }
+                Some(("code", sub)) => {
+                    let w = worker(world)?;
+                    match sub.get_one::<String>("CODE") {
+                        Some(c) => {
+                            w.send(Cmd::SigninCode(c.clone()));
+                            Ok("signing in with the code …".into())
+                        }
+                        None => {
+                            world
+                                .get_resource_mut::<ocw_ui::code_entry::CodeEntry>()
+                                .ok_or("no menu to type the code in")?
+                                .start();
+                            Ok("type the sign-in code: Enter signs in, Esc cancels".into())
+                        }
+                    }
+                }
                 Some(("cancel", _)) => {
                     let w = worker(world)?;
                     w.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -419,6 +480,7 @@ fn register_commands(app: &mut App) {
 mod tests {
     use std::time::Duration;
 
+    use clap::Parser as _;
     use ocw_accounts::fake::{DevBackend, TestBrowser};
     use ocw_client::account::AccountState;
     use ocw_render::console::ConsoleCorePlugin;
@@ -632,6 +694,169 @@ mod tests {
         wait(&mut a, &|s| *s == AccountState::SignedOut);
         assert!(access_token(a.world()).is_none());
         assert!(!dir.join("account.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Spec 9.1.1: `account signin [google|strava|password|--code]` –
+    /// `password` opens the server's e-mail sign-in straight away (found
+    /// by the e-mail sign-in's run, 2026-12-06: only google and strava
+    /// were accepted).
+    #[test]
+    fn signin_takes_every_way_of_the_spec() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dev = rt.block_on(DevBackend::start("127.0.0.1:0", None)).unwrap();
+        let dir = std::env::temp_dir().join(format!("ocw-account-pw-{}", std::process::id()));
+        let mut a = app(Some(dev.issuer.clone()), dir.join("account.json"));
+        let said = run(&mut a, "account signin password");
+        assert!(said.contains("opening the E-mail sign-in"), "{said}");
+        let mut url = None;
+        for _ in 0..200 {
+            url = opened_with("provider=password");
+            if url.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let url = url.expect("the e-mail sign-in opened");
+        assert!(
+            url.starts_with(&format!("{}/authorize?", dev.issuer)),
+            "{url}"
+        );
+        run(&mut a, "account cancel");
+        assert!(!run(&mut a, "account signin email").contains("opening"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn app_with_args(issuer: &str, file: PathBuf, argv: &[&str]) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
+            .init_resource::<AccountMenu>()
+            .insert_resource(crate::Args::parse_from(
+                std::iter::once("ocw-desktop").chain(argv.iter().copied()),
+            ))
+            .add_plugins(AccountPlugin {
+                issuer: Some(issuer.into()),
+                file: Some(file),
+                open_url: Some(test_browser),
+                data_dir: None,
+            });
+        app
+    }
+
+    /// Spec 9.2 *Sign-in from the account page*, the desktop: the app kept
+    /// Ada's sign-in; started from Bea's account page (`--signin-code`,
+    /// then the system's `ocw://signin?code=` link) it is Bea's – Ada is
+    /// never shown, her sign-in is ended at the server – and a used code
+    /// is refused in plain words, the kept sign-in ended too.
+    #[test]
+    fn a_sign_in_code_replaces_the_kept_account() {
+        use ocw_accounts::signin_code::AppKind;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dev = rt.block_on(DevBackend::start("127.0.0.1:0", None)).unwrap();
+        let dir = std::env::temp_dir().join(format!("ocw-account-code-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("account.json");
+        let wait = |a: &mut App, done: &dyn Fn(&AccountState) -> bool, never: &str| {
+            for _ in 0..400 {
+                a.update();
+                let s = &a.world().resource::<AccountMenu>().state;
+                if let AccountState::SignedIn { name, .. } = s {
+                    assert_ne!(name, never, "the kept account was shown");
+                }
+                if done(s) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("timed out: {:?}", a.world().resource::<AccountMenu>().0);
+        };
+        let signed_in = |who: &'static str| move |s: &AccountState| matches!(s, AccountState::SignedIn { name, .. } if name == who);
+        // Ada signs in in the app; it keeps her sign-in.
+        let mut a = app(Some(dev.issuer.clone()), file.clone());
+        run(&mut a, "account signin google");
+        wait(&mut a, &signed_in("Ada Rider"), "");
+        drop(a);
+        let ada = store::TokenStore::File(file.clone()).load().unwrap();
+        // Bea has an account (her own sign-in elsewhere).
+        dev.google
+            .set_user("g-bea", "Bea Climber", "bea.climber@example.org");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let bea = flow::AuthClient::new(&dev.issuer, ocw_auth::CLIENT_DESKTOP)
+            .sign_in(None, None, &test_browser, &cancel, Duration::from_secs(20))
+            .unwrap();
+        assert_eq!(bea.name, "Bea Climber");
+        // Started with Bea's code: Bea, never Ada.
+        let code =
+            dev.service
+                .new_signin_code(&bea.account_id, AppKind::Desktop, dev.service.now());
+        let mut b = app_with_args(&dev.issuer, file.clone(), &["--signin-code", &code]);
+        assert!(matches!(
+            b.world()
+                .resource::<Account>()
+                .worker
+                .as_ref()
+                .unwrap()
+                .shared
+                .lock()
+                .unwrap()
+                .info
+                .state,
+            AccountState::Waiting { .. }
+        ));
+        wait(&mut b, &signed_in("Bea Climber"), "Ada Rider");
+        let kept = store::TokenStore::File(file.clone()).load().unwrap();
+        assert_eq!(kept.account_id, bea.account_id);
+        let token = access_token(b.world()).expect("Bea's token for the hello");
+        let claims = dev
+            .service
+            .verifier()
+            .verify(&token, flow::now_s())
+            .unwrap();
+        assert_eq!(claims.name, "Bea Climber");
+        // Ada's kept sign-in was ended at the server.
+        assert!(matches!(
+            flow::AuthClient::new(&dev.issuer, ocw_auth::CLIENT_DESKTOP).refresh(&ada),
+            Err(flow::FlowError::SignInAgain(_))
+        ));
+        drop(b);
+        // The system's link: Ada's code, Bea kept → Ada.
+        let code =
+            dev.service
+                .new_signin_code(&ada.account_id, AppKind::Desktop, dev.service.now());
+        let link = format!("ocw://signin?code={code}");
+        let mut c = app_with_args(&dev.issuer, file.clone(), &[&link]);
+        wait(&mut c, &signed_in("Ada Rider"), "Bea Climber");
+        drop(c);
+        // The same code again: refused in plain words, signed out.
+        let mut d = app_with_args(&dev.issuer, file.clone(), &[&link]);
+        wait(&mut d, &|s| *s == AccountState::SignedOut, "Ada Rider");
+        let m = d
+            .world()
+            .resource::<AccountMenu>()
+            .message
+            .clone()
+            .unwrap_or_default();
+        assert!(m.contains("used already or has expired"), "{m}");
+        assert!(store::TokenStore::File(file.clone()).load().is_none());
+        // Typed in (a kiosk's Settings -> Account, here the console): a
+        // device code works in the desktop app too.
+        let code = dev
+            .service
+            .new_signin_code(&bea.account_id, AppKind::Device, dev.service.now());
+        assert!(run(&mut d, &format!("account code {code}")).contains("signing in"));
+        wait(&mut d, &signed_in("Bea Climber"), "Ada Rider");
+        // A browser's code is not the desktop's.
+        let code = dev
+            .service
+            .new_signin_code(&ada.account_id, AppKind::Web, dev.service.now());
+        run(&mut d, &format!("account code {code}"));
+        wait(&mut d, &|s| *s == AccountState::SignedOut, "Ada Rider");
+        assert!(
+            crate::Args::try_parse_from(["ocw-desktop", "ocw://other"])
+                .unwrap()
+                .signin_code()
+                .is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

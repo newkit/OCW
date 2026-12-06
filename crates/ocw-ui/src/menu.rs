@@ -142,6 +142,7 @@ impl Plugin for MenuPlugin {
             .init_resource::<AudioDeviceMenu>()
             .init_resource::<DevicesMenu>()
             .init_resource::<crate::key_entry::KeyEntry>()
+            .init_resource::<crate::code_entry::CodeEntry>()
             .init_resource::<MenuRideMode>()
             .add_systems(
                 Update,
@@ -594,7 +595,11 @@ fn menu_input(world: &mut World) {
     world.resource_mut::<MenuState>().menu.set_room(room);
     // A text field of Ride → Join is typed into: this frame's keys are its.
     // The ANT+ network key is typed (Devices → ANT+, spec 14 Phase 17).
-    if crate::join::capture(world) | crate::key_entry::capture(world) {
+    // The account page's sign-in code is typed (spec 9.2).
+    if crate::join::capture(world)
+        | crate::key_entry::capture(world)
+        | crate::code_entry::capture(world)
+    {
         world.resource_mut::<MenuState>().repeat.reset();
         world.resource_mut::<MenuPointer>().0.clear();
         return;
@@ -852,7 +857,12 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                 Page::Sub(sub::Page::Account) => {
                     let empty = AccountMenu::default();
                     let a = world.get_resource::<AccountMenu>().unwrap_or(&empty);
-                    std::iter::once(a.note()).chain(a.text()).collect()
+                    // The note asks to sign in: only while signed out.
+                    (!a.signed_in())
+                        .then(|| a.note())
+                        .into_iter()
+                        .chain(a.text())
+                        .collect()
                 }
                 _ => Vec::new(),
             })
@@ -1207,9 +1217,13 @@ mod tests {
             let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
             assert_eq!(labels[0], "Sign in", "{platform:?}");
             assert_eq!(
-                labels.contains(&"Sign in with a code (kiosk)"),
+                labels.contains(&"Sign in on a phone (kiosk)"),
                 platform == Platform::Desktop,
                 "{labels:?}"
+            );
+            assert!(
+                labels.contains(&"Sign in with a code"),
+                "{platform:?}: {labels:?}"
             );
             assert!(rows.len() <= 6, "{labels:?}");
             // Signed in: the server's account page and sign out.
@@ -1225,6 +1239,14 @@ mod tests {
                 "{labels:?}"
             );
             assert!(rows.len() <= 6, "{labels:?}");
+            // The note asks to sign in only while signed out (found by the
+            // e-mail sign-in's run, 2026-12-06).
+            let v = view_of(app.world(), &m);
+            assert!(
+                v.text.iter().all(|t| !t.starts_with("Sign in to keep")),
+                "{platform:?}: {:?}",
+                v.text
+            );
         }
     }
 

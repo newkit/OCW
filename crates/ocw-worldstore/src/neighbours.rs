@@ -240,6 +240,21 @@ pub fn neighbourhood(
     // Breadth first: the packages touching the members joined so far.
     let mut regions = vec![home_box];
     let mut tried: BTreeSet<String> = BTreeSet::new();
+    // A grid's other zones first (spec 4.7.4 S-3a): joined across the zone
+    // border by the rotated frame where a road crosses.
+    for spec in crate::stream::file::grid_zone_specs(home_spec) {
+        if n.set.len() >= MAX_MEMBERS {
+            break;
+        }
+        tried.insert(spec.clone());
+        let c = Candidate {
+            id: spec.clone(),
+            spec,
+        };
+        if let Some(r) = join(&mut n, c, opts) {
+            regions.push(r);
+        }
+    }
     loop {
         let fresh: Vec<Candidate> = candidates_near(home, &regions, opts)
             .into_iter()

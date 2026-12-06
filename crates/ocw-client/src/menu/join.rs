@@ -218,7 +218,14 @@ impl PublicJoin {
                 why,
                 download: Some(_),
                 ..
-            } => Some(format!("Not joined: {why}. Download it to join (below).")),
+            } => {
+                // A question ends the sentence itself ("… download it to
+                // join?"): no full stop after it.
+                let stop = if why.ends_with('?') { "" } else { "." };
+                Some(format!(
+                    "Not joined: {why}{stop} Download it to join (below)."
+                ))
+            }
             PublicState::Missing { why, hint, .. } => Some(format!(
                 "Not joined: {why}. The server names no download for it: {hint}."
             )),
@@ -536,6 +543,16 @@ mod tests {
         assert_eq!(
             r[1].confirm,
             Some(Activate::Command("join.public --download".into()))
+        );
+        // The engine's question ends the sentence (no "?." on the page).
+        i.public.as_mut().unwrap().state = PublicState::Missing {
+            why: "the public server rides the world europe/spain/tenerife@18, which is not installed here; Tenerife is 543 MB – download it to join?".into(),
+            download: Some("https://newkit.github.io/OCW/worlds/europe/spain/tenerife/18/manifest.json".into()),
+            hint: String::new(),
+        };
+        assert_eq!(
+            text(&i, 0.0)[0],
+            "Not joined: the public server rides the world europe/spain/tenerife@18, which is not installed here; Tenerife is 543 MB – download it to join? Download it to join (below)."
         );
         // `net.public_server off`: no row.
         i.public = None;

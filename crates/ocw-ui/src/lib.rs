@@ -40,6 +40,7 @@ pub mod app_icon;
 pub mod bindings;
 pub mod calendar;
 pub mod character;
+pub mod code_entry;
 pub mod collisions;
 pub mod controls;
 pub mod echo_test;

@@ -204,6 +204,10 @@ pub fn load_world_skeleton(spec: &str, opts: &LoadOptions) -> Result<LoadedWorld
 }
 
 fn load_world_as(spec: &str, opts: &LoadOptions, full: bool) -> Result<LoadedWorld, LoadError> {
+    // A zone of a grid version (spec 4.7.4 S-3a).
+    if let Some(g) = crate::stream::file::grid_spec(spec) {
+        return crate::stream::file::load_grid(&g, opts);
+    }
     let path = Path::new(spec);
     if path.is_file() {
         return load_path(path, opts.policy(false), opts, full);

@@ -389,6 +389,55 @@ class SumsTests(Tmp):
         self.assertNotIn("gone.zip", days)  # only files that are there
         self.assertIn('href="media/"', (top / "index.html").read_text())
 
+    def test_art_prune(self):
+        """Withheld files go from every area (matched by day and name), their
+        lines from SHA256SUMS; with a plan, media/gallery/days files it does
+        not name go too (videos never); emptied day folders are removed."""
+        top = self.tmp / "art"
+        media = {"2026-11-19/garbled.png": b"g", "2026-11-19/fine.png": b"f", "2026-11-20/only.png": b"o",
+                 "2026-11-21/stray.png": b"s"}
+        sums = {}
+        for n, b in media.items():
+            (top / "media" / n).parent.mkdir(parents=True, exist_ok=True)
+            (top / "media" / n).write_bytes(b)
+            sums[n] = sha(b)
+        (top / "media/SHA256SUMS").write_text(ocw_site.format_sums(sums))
+        (top / "media/.rsync-partial").mkdir()
+        (top / "gallery/2026-11-20").mkdir(parents=True)
+        (top / "gallery/2026-11-20/only.png").write_bytes(b"o")  # an old layout: found in every area
+        (top / "gallery/gallery-2026-11-19.zip").write_bytes(b"z")
+        (top / "videos").mkdir()
+        (top / "videos/old.mp4").write_bytes(b"v")
+        (top / "days").mkdir()
+        (top / "days/index.md").write_text("x")
+        ocw_site.art_index(top)
+        withheld = ["# a comment", "2026-11-19/garbled.png", "2026-11-20/only.png  # a note", "2026-11-22/never-sent.png"]
+        dry = ocw_site.art_prune(top, withheld, dry=True)
+        self.assertEqual({a: [g[0] for g in v] for a, v in dry["areas"].items()},
+                         {"media": ["2026-11-19/garbled.png", "2026-11-20/only.png"], "gallery": ["2026-11-20/only.png"]})
+        self.assertEqual(dry["found"], {("2026-11-19", "garbled.png"), ("2026-11-20", "only.png")})
+        self.assertTrue((top / "media/2026-11-19/garbled.png").is_file())  # dry run: nothing changed
+        self.assertEqual(ocw_site.parse_sums((top / "media/SHA256SUMS").read_text()), sums)
+        keep = {"media": ["2026-11-19/fine.png", "2026-11-20/only.png"], "gallery": ["gallery-2026-11-19.zip"],
+                "days": [], "videos": []}
+        res = ocw_site.art_prune(top, withheld, keep)
+        self.assertEqual([(g[0], g[2]) for g in res["areas"]["media"]],
+                         [("2026-11-19/garbled.png", "withheld"), ("2026-11-20/only.png", "withheld"),
+                          ("2026-11-21/stray.png", "not in plan")])
+        self.assertEqual(res["skipped"], ["days"])  # an empty plan area never empties a folder
+        self.assertFalse((top / "media/2026-11-19/garbled.png").exists())
+        self.assertTrue((top / "media/2026-11-19/fine.png").is_file())
+        self.assertFalse((top / "media/2026-11-20").exists())  # emptied: index and sums removed too
+        self.assertFalse((top / "gallery/2026-11-20/only.png").exists())
+        self.assertTrue((top / "gallery/gallery-2026-11-19.zip").is_file())
+        self.assertTrue((top / "videos/old.mp4").is_file())  # videos/ is never pruned as not in plan
+        self.assertTrue((top / "days/index.md").is_file())
+        self.assertEqual(ocw_site.parse_sums((top / "media/SHA256SUMS").read_text()),
+                         {"2026-11-19/fine.png": sha(b"f")})
+        ocw_site.art_index(top)
+        self.assertNotIn("garbled", (top / "media/2026-11-19/index.html").read_text())
+        self.assertNotIn("2026-11-20", (top / "media/index.html").read_text())
+
     def test_release_and_world_names(self):
         self.assertEqual(ds.release_version(["OpenCyclingWorld-0.2.7-f99daa2a-web.zip",
                                              "OpenCyclingWorld-Studio-0.2.7-f99daa2a-macos-arm64.dmg", "x.zip"]), "0.2.7")
@@ -743,6 +792,35 @@ class TransferTests(Tmp):
         # --files with a file that no longer matches the plan: not sent, the run fails.
         a.site, a.files = False, True
         self.assertEqual(self.quiet(ds.cmd_art_sync, self.d, a), 1, self.out)
+        self.assert_port()
+
+    def test_art_prune_command(self):
+        """art-prune against the local 'server': --dry-run lists and changes
+        nothing; the real run deletes the withheld file, rewrites the sums,
+        the indexes and MANIFEST.tsv."""
+        art = self.tmp / "OCW-ART"
+        h = art / "build-history"
+        h.mkdir(parents=True)
+        (h / "withheld.txt").write_text("# list\n2026-11-19/garbled.png\n")
+        (h / "MANIFEST.tsv").write_text("file\tsize\tsha256\tsource\turl\n")
+        top = self.root / "www/files/art"
+        sums = self.make_set(top / "media", {"2026-11-19/garbled.png": b"g", "2026-11-19/fine.png": b"f"})
+        ocw_site.art_index(top)
+        a = argparse.Namespace(art=str(art), withheld=None, not_in_plan=False, plan=None, dry_run=True)
+        self.assertEqual(self.quiet(ds.cmd_art_prune, self.d, a), 0, self.out)
+        self.assertIn("would delete media/2026-11-19/garbled.png", self.out)
+        self.assertIn("withheld: 1 listed, 1 found", self.out)
+        self.assertTrue((top / "media/2026-11-19/garbled.png").is_file())
+        self.assertFalse((top / "MANIFEST.tsv").exists())
+        a.dry_run = False
+        self.assertEqual(self.quiet(ds.cmd_art_prune, self.d, a), 0, self.out)
+        self.assertFalse((top / "media/2026-11-19/garbled.png").exists())
+        self.assertEqual(ocw_site.parse_sums((top / "media/SHA256SUMS").read_text()),
+                         {"2026-11-19/fine.png": sums["2026-11-19/fine.png"]})
+        self.assertNotIn("garbled", (top / "media/2026-11-19/index.html").read_text())
+        self.assertTrue((top / "MANIFEST.tsv").is_file())
+        self.assertFalse((self.root / "kit/art-prune.json").exists())
+        self.assertTrue(json.loads((self.root / "state/syncs/art-prune.json").read_text())["ok"])
         self.assert_port()
 
     def test_deploy_and_rollback(self):

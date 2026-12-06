@@ -284,8 +284,15 @@ mod tests {
             let id = icon.app_id;
             assert!(entry.contains(&format!("Icon={id}\n")), "{id}");
             assert!(entry.contains(&format!("StartupWMClass={id}\n")), "{id}");
-            assert!(entry.contains(&format!("Exec={id}\n")), "{id}");
+            assert!(entry.contains(&format!("Exec={id}")), "{id}");
         }
+        // The game takes `ocw://` links (spec 9.2: the account page's
+        // `ocw://signin?code=`, spec 6.2 join links) from the system.
+        assert!(GAME.desktop_entry.contains("Exec=ocw-desktop %u\n"));
+        assert!(
+            GAME.desktop_entry
+                .contains("MimeType=x-scheme-handler/ocw;\n")
+        );
     }
 
     #[test]

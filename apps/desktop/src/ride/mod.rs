@@ -1366,6 +1366,194 @@ mod tests {
         thread.join().unwrap();
     }
 
+    /// The deploy server's join info names no download and the files site
+    /// has no world catalogue (2026-12-06: a desktop without the server's
+    /// world could not join the public server – "the server names no
+    /// download for it"): the page offers the world from the public mirror
+    /// by its id and version, refuses another build before a package byte,
+    /// downloads the server's build (signature and hashes checked) and
+    /// joins (spec 4.7.1 *Download on join*, 11.6).
+    #[test]
+    fn downloads_the_public_servers_world_from_the_mirror_and_joins() {
+        use ocw_client::join::JoinState;
+        use ocw_client::menu::join::PublicState;
+        use ocw_world::manifest::{
+            Attribution, Manifest, RootKeyPair, SignedManifest, SigningKeyPair,
+        };
+        let (mut app, rides) = app("join-public-mirror");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let public_of = |w: &World| {
+            w.resource::<ocw_ui::join::JoinUi>()
+                .info
+                .public
+                .clone()
+                .map(|p| p.state)
+        };
+        // The mirror: a package and its signed manifest in the publish
+        // layout (`<id>/<version>/manifest.json`), signed under a root this
+        // app trusts (`--trust-root`); no catalogue on the files site.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let root = RootKeyPair::from_seed("Mirror test root", [21; 32]);
+        let cert = root.certify(
+            "mirror test key",
+            SigningKeyPair::public_key_of([22; 32]),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new([22; 32], cert).unwrap();
+        std::fs::create_dir_all(&rides).unwrap();
+        let root_file = rides.join("mirror-root.pub.json");
+        std::fs::write(&root_file, root.public().to_json()).unwrap();
+        app.world_mut()
+            .resource_mut::<Args>()
+            .trust_root
+            .push(root_file);
+        let pkg: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let sha = ocw_world::manifest::sha256(&pkg).to_string();
+        let mut m = Manifest::new(
+            "fiction/valley",
+            "Fictional Valley",
+            3,
+            now - 60,
+            "test",
+            vec![Attribution::openstreetmap()],
+        )
+        .unwrap();
+        m.add_file("valley.ocwpkg", &pkg).unwrap();
+        let site = ocw_worldstore::serve::RangeServer::memory([
+            (
+                "mirror/fiction/valley/3/manifest.json".to_string(),
+                SignedManifest::signed(&m, &key).to_json().into_bytes(),
+            ),
+            (
+                "mirror/fiction/valley/3/valley.ocwpkg".to_string(),
+                pkg.clone(),
+            ),
+        ]);
+        app.insert_resource(public::WorldSites {
+            catalogue_url: format!("{}/worlds/catalogue.json", site.url()),
+            mirror_url: format!("{}/mirror/", site.url()),
+        });
+        let (addr, fp, stop, thread) = crate::connection::tests::remote_server(1);
+        let port = addr.port();
+        // As the deploy server serves it: no world_manifest.
+        let link_fp = fp.clone();
+        let info = move |sha: &str| {
+            let fp = &link_fp;
+            format!(
+                r#"{{"join": "ocw://127.0.0.1:{port}?cert={fp}&world=fiction/valley@3",
+                    "world": "fiction/valley", "world_version": 3, "world_sha256": "{sha}"}}"#
+            )
+        };
+        let served = std::sync::Arc::new(std::sync::Mutex::new(info(&"cd".repeat(32))));
+        let s = served.clone();
+        app.insert_resource(public::PublicFetcher(std::sync::Arc::new(
+            move |_: &str| Ok(s.lock().unwrap().clone()),
+        )));
+        let pkg_requests = || {
+            site.log()
+                .iter()
+                .filter(|l| l.path.ends_with(".ocwpkg"))
+                .count()
+        };
+        // Another build than the server's on the mirror: not offered, no
+        // package byte, nothing joined.
+        run(&mut app, "join public");
+        assert!(update_until(&mut app, |w| matches!(
+            public_of(w),
+            Some(PublicState::Missing { .. } | PublicState::Failed(_))
+        )));
+        assert_eq!(pkg_requests(), 0);
+        assert_eq!(join_state(app.world()), JoinState::Idle);
+        // The server's build: downloaded by itself (under 250 MB), joined.
+        *served.lock().unwrap() = info(&sha);
+        run(&mut app, "join public");
+        assert!(
+            update_until(&mut app, |w| matches!(
+                join_state(w),
+                JoinState::Joined { .. }
+            )),
+            "{:?} {:?}",
+            public_of(app.world()),
+            join_state(app.world())
+        );
+        assert_eq!(pkg_requests(), 1);
+        let cache = ocw_worldstore::WorldCache::new(rides.join("no-cache"));
+        assert!(cache.resolve("fiction/valley@3").is_some());
+        assert_eq!(
+            app.world().resource::<Args>().server.as_deref(),
+            Some(format!("127.0.0.1:{port}").as_str())
+        );
+        // A world over worlds.ask_above_mb (here 0: always ask): the page
+        // offers the mirror's copy (*Download the world and join*).
+        run(&mut app, "leave");
+        let mut m3 = Manifest::new(
+            "fiction/ridge",
+            "Fictional Ridge",
+            5,
+            now - 60,
+            "test",
+            vec![Attribution::openstreetmap()],
+        )
+        .unwrap();
+        m3.add_file("ridge.ocwpkg", &pkg).unwrap();
+        site.put(
+            "mirror/fiction/ridge/5/manifest.json",
+            SignedManifest::signed(&m3, &key).to_json().into_bytes(),
+        );
+        site.put("mirror/fiction/ridge/5/ridge.ocwpkg", pkg.clone());
+        // worlds.ask_above_mb 0: always ask.
+        let mut settings = ocw_ui::settings::UserSettings::default();
+        settings
+            .settings
+            .set(ocw_client::public::ASK_ABOVE_MB, "0")
+            .unwrap();
+        app.insert_resource(settings);
+        *served.lock().unwrap() = format!(
+            r#"{{"join": "ocw://127.0.0.1:{port}?cert={fp}&world=fiction/ridge@5",
+                "world": "fiction/ridge", "world_version": 5, "world_sha256": "{sha}"}}"#
+        );
+        let log = run(&mut app, "join public");
+        assert!(
+            update_until(&mut app, |w| matches!(
+                public_of(w),
+                Some(PublicState::Missing {
+                    download: Some(_),
+                    ..
+                })
+            )),
+            "{log} {:?} {:?}",
+            public_of(app.world()),
+            join_state(app.world())
+        );
+        let Some(PublicState::Missing { download, why, .. }) = public_of(app.world()) else {
+            unreachable!()
+        };
+        assert!(
+            download
+                .as_deref()
+                .is_some_and(|d| d.ends_with("/mirror/fiction/ridge/5/manifest.json")),
+            "{download:?}"
+        );
+        assert!(why.contains("download it to join?"), "{why}");
+        let rows = ocw_client::menu::join::rows(
+            ocw_client::menu::pages::Page::Join,
+            &app.world().resource::<ocw_ui::join::JoinUi>().info,
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.label == "Download the world and join"),
+            "{rows:?}"
+        );
+        assert_eq!(pkg_requests(), 1, "nothing of it fetched before the answer");
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
     /// The server's world is not installed here: said plainly, the ride
     /// goes on.
     #[test]

@@ -65,6 +65,9 @@ pub struct AccountInfo {
     /// whether sign-in is offered at all – the server's page shows the
     /// choice.
     pub providers: Option<Vec<Provider>>,
+    /// The account page's one-time sign-in code being typed under *Sign
+    /// in with a code* (spec 9.2), as the row shows it; `None`: not typing.
+    pub code_typing: Option<String>,
 }
 
 impl AccountInfo {
@@ -157,11 +160,17 @@ pub fn rows(info: &AccountInfo, desktop: bool) -> Vec<Row> {
                 // One generic row: the server's page offers the ways to
                 // sign in (Google, e-mail, later Strava).
                 out.push(Row::action("Sign in", "account signin"));
+                // The account page's one-time code typed in (spec 9.2: a
+                // kiosk or another device), in both apps.
+                let mut code = Row::action("Sign in with a code", "account code");
+                code.value = info.code_typing.clone();
+                out.push(code);
                 if desktop {
-                    // The device flow; its page on the server offers the
-                    // same ways.
+                    // The device flow: this app shows a code, a phone
+                    // confirms it (its page on the server offers the same
+                    // ways).
                     out.push(Row::action(
-                        "Sign in with a code (kiosk)",
+                        "Sign in on a phone (kiosk)",
                         "account signin --code",
                     ));
                 }
@@ -231,6 +240,7 @@ mod tests {
             state,
             message: None,
             providers: None,
+            code_typing: None,
         }
     }
 
@@ -250,14 +260,17 @@ mod tests {
                 lines(&rows(&i, true)),
                 [
                     "account signin",
+                    "account code",
                     "account signin --code",
                     "open Riders",
                     "open Folders"
                 ]
             );
-            assert_eq!(lines(&rows(&i, false)), ["account signin"]);
+            assert_eq!(lines(&rows(&i, false)), ["account signin", "account code"]);
             assert_eq!(rows(&i, true)[0].label, "Sign in");
-            assert_eq!(rows(&i, true)[1].label, "Sign in with a code (kiosk)");
+            // The account page's code typed in (spec 9.2), both apps.
+            assert_eq!(rows(&i, false)[1].label, "Sign in with a code");
+            assert_eq!(rows(&i, true)[2].label, "Sign in on a phone (kiosk)");
             for r in rows(&i, true) {
                 for p in Provider::EVERY {
                     assert!(!r.label.contains(p.name()), "{}", r.label);
@@ -265,6 +278,10 @@ mod tests {
             }
         }
         assert!(i.status().contains("anonymously"));
+        // While the code is typed the row shows it.
+        i.code_typing = Some("BCDF-GH|".into());
+        assert_eq!(rows(&i, false)[1].value.as_deref(), Some("BCDF-GH|"));
+        i.code_typing = None;
         // A server that offers no way to sign in says so.
         i.providers = Some(vec![]);
         assert_eq!(

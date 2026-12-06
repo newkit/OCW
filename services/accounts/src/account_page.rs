@@ -227,6 +227,183 @@ pub fn ride_links(app: &str, account_page: &str) -> (String, String) {
     (link("workshop"), link("mirror"))
 }
 
+/// Where the browser app goes with a one-time sign-in code (spec 9.2
+/// *Sign-in from the account page*): `app` – with `open=` and `return=`
+/// the account page for the workshop ([`ride_links`]) – and the code in
+/// the fragment (`#signin=CODE`: never sent to a server, never in a log;
+/// the app takes it out of the address bar at once).
+pub fn web_launch(app: &str, open: Option<&str>, account_page: &str, code: &str) -> String {
+    let base = match open {
+        Some("mirror") => ride_links(app, account_page).1,
+        Some(_) => ride_links(app, account_page).0,
+        None => app.split('#').next().unwrap_or(app).to_owned(),
+    };
+    format!("{base}#signin={code}")
+}
+
+/// The desktop's link for a code (its URL handler, spec 9.2).
+pub fn desktop_link(code: &str) -> String {
+    format!("ocw://signin?code={code}")
+}
+
+/// A form of the signed-in page that makes a one-time sign-in code for
+/// `app` (`web`, `desktop`, `device`) and goes on with it
+/// (`POST /account/signin-code`).
+fn code_form(s: &Shell, app: &str, open: Option<&str>, label: &str, class: &str) -> String {
+    format!(
+        r#"<form method="post" action="{action}" class="launch">{csrf}<input type="hidden" name="app" value="{app}">{open}<button class="{class}" type="submit">{label}</button></form>"#,
+        action = escape(&format!("{}/account/signin-code", s.base)),
+        csrf = csrf_field(&s.csrf),
+        open = open
+            .map(|o| format!(r#"<input type="hidden" name="open" value="{}">"#, escape(o)))
+            .unwrap_or_default(),
+        label = escape(label),
+    )
+}
+
+/// *Sign in an app*: the overview's buttons that sign an app in as this
+/// account with a one-time code (spec 9.2).
+fn sign_in_apps(v: &AccountView) -> String {
+    let l = v.shell.lang;
+    let s = &v.shell;
+    let mut buttons = String::new();
+    if v.extras.ride_links.is_some() {
+        buttons.push_str(&code_form(
+            s,
+            "web",
+            None,
+            t(l, "Ride in the browser", "Im Browser fahren"),
+            "primary",
+        ));
+    }
+    buttons.push_str(&code_form(
+        s,
+        "desktop",
+        None,
+        t(l, "Open in the desktop app", "In der Desktop-App öffnen"),
+        "",
+    ));
+    buttons.push_str(&code_form(
+        s,
+        "device",
+        None,
+        t(
+            l,
+            "Sign in a kiosk or another device",
+            "Einen Kiosk oder ein anderes Gerät anmelden",
+        ),
+        "",
+    ));
+    format!(
+        r#"<section aria-labelledby="h-apps"><h2 id="h-apps">{h}</h2>{buttons}<p class="note">{note}</p></section>"#,
+        h = t(l, "Sign in an app", "Eine App anmelden"),
+        note = t(
+            l,
+            "Each button makes a one-time sign-in code for this account, valid for 2 minutes: the app opened with it is signed in as you, and an account it kept before is signed out there.",
+            "Jeder Knopf erzeugt einen einmaligen Anmeldecode für dieses Konto, 2 Minuten gültig: Die damit geöffnete App ist mit deinem Konto angemeldet, ein dort gespeichertes anderes Konto wird abgemeldet."
+        ),
+    )
+}
+
+/// The page after *Open in the desktop app*: the `ocw://` link (the
+/// installed app's handler), the code and the command line as the fallback.
+pub fn desktop_code_page(l: Lang, code: &str) -> String {
+    let shown = crate::signin_code::shown(code);
+    page_in(
+        l.id(),
+        t(l, "Open the desktop app", "Die Desktop-App öffnen"),
+        &format!(
+            r#"<p>{intro}</p>
+<p><a class="button primary" href="{link}">{open}</a></p>
+<p>{or}</p>
+<p class="code" aria-label="{code_label}"><b>{shown}</b></p>
+<p>{cmd}</p><pre>ocw-desktop --signin-code {code}</pre>
+<p class="note">{valid}</p>"#,
+            intro = t(
+                l,
+                "Your one-time sign-in code is ready. Open Open Cycling World with it – the app signs in as you.",
+                "Dein einmaliger Anmeldecode ist fertig. Öffne Open Cycling World damit – die App meldet sich mit deinem Konto an."
+            ),
+            link = escape(&desktop_link(code)),
+            open = t(l, "Open Open Cycling World", "Open Cycling World öffnen"),
+            or = t(
+                l,
+                "Nothing happens? Type the code in the app under Settings → Account → Sign in with a code:",
+                "Passiert nichts? Gib den Code in der App unter Einstellungen → Konto → Mit einem Code anmelden ein:"
+            ),
+            code_label = t(l, "Sign-in code", "Anmeldecode"),
+            shown = escape(&shown),
+            cmd = t(l, "Or start the app with it:", "Oder starte die App damit:"),
+            code = escape(code),
+            valid = t(
+                l,
+                "The code works once, for 2 minutes. Never give it to anyone.",
+                "Der Code gilt einmal, 2 Minuten lang. Gib ihn niemandem weiter."
+            ),
+        ),
+        false,
+    )
+}
+
+/// The page after *Sign in a kiosk or another device*: the code as text
+/// and as a QR code (`qr`: what it holds – the browser app's link with
+/// the code when there is one, else the code).
+pub fn device_code_page(l: Lang, code: &str, qr: &str) -> String {
+    let shown = crate::signin_code::shown(code);
+    page_in(
+        l.id(),
+        t(l, "Sign in another device", "Ein anderes Gerät anmelden"),
+        &format!(
+            r#"<p>{intro}</p>
+<p class="code" aria-label="{code_label}" style="font-size:2rem;letter-spacing:.08em"><b>{shown}</b></p>
+<figure class="qr" style="max-width:240px;margin:1rem 0">{svg}<figcaption class="note">{scan}</figcaption></figure>
+<p class="note">{valid}</p>"#,
+            intro = t(
+                l,
+                "In the app on the kiosk or the other device, open Settings → Account → Sign in with a code and type this code:",
+                "Öffne in der App auf dem Kiosk oder dem anderen Gerät Einstellungen → Konto → Mit einem Code anmelden und gib diesen Code ein:"
+            ),
+            code_label = t(l, "Sign-in code", "Anmeldecode"),
+            shown = escape(&shown),
+            svg = qr_svg(qr, t(l, "QR code of the sign-in", "QR-Code der Anmeldung")),
+            scan = t(
+                l,
+                "On a phone: scan it to ride in the browser, signed in.",
+                "Auf einem Telefon: scannen, um angemeldet im Browser zu fahren."
+            ),
+            valid = t(
+                l,
+                "The code works once, for 2 minutes. Never give it to anyone.",
+                "Der Code gilt einmal, 2 Minuten lang. Gib ihn niemandem weiter."
+            ),
+        ),
+        false,
+    )
+}
+
+/// `text` as a QR code in inline SVG (squares; the CSP loads no image).
+pub fn qr_svg(text: &str, label: &str) -> String {
+    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else {
+        return String::new();
+    };
+    let n = code.width();
+    let colors = code.to_colors();
+    let quiet = 4;
+    let size = n + 2 * quiet;
+    let mut path = String::new();
+    for y in 0..n {
+        for x in 0..n {
+            if colors[y * n + x] == qrcode::Color::Dark {
+                path.push_str(&format!("M{} {}h1v1h-1z", x + quiet, y + quiet));
+            }
+        }
+    }
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" role="img" aria-label="{label}" shape-rendering="crispEdges"><rect width="{size}" height="{size}" fill="#fff"/><path d="{path}" fill="#000"/></svg>"##,
+        label = escape(label),
+    )
+}
+
 /// *Download OCW* as the overview shows it: what to offer and the
 /// visitor's system (first).
 #[derive(Debug, Clone)]
@@ -460,11 +637,19 @@ fn rider_summary(v: &AccountView) -> String {
         // One button for both (the user, 2026-12-01: "combine workshop
         // and dressing room as one button in the account page"): the room
         // opens, the mirror is one tap away; `open=mirror` links still work.
-        Some((workshop, _mirror)) => out.push_str(&format!(
-            r#"<p class="ride-links dl"><a class="button primary" href="{}">{}</a></p>
+        // A form, not a link (spec 9.2 *Sign-in from the account page*):
+        // it makes a one-time sign-in code, so the app opens as this
+        // account – never as one it kept from before.
+        Some(_) => out.push_str(&format!(
+            r#"<div class="ride-links">{}</div>
 <p class="note">{}</p>"#,
-            escape(workshop),
-            escape(t(l, "Workshop & dressing room", "Werkstatt & Umkleide")),
+            code_form(
+                &v.shell,
+                "web",
+                Some("workshop"),
+                t(l, "Workshop & dressing room", "Werkstatt & Umkleide"),
+                "primary"
+            ),
             t(
                 l,
                 "It opens the browser app signed in: your bikes and parts at the stand, your rider's look and kit at the mirror. Changes are saved to your account; Back to my account brings you here again. The desktop app has the same workshop.",
@@ -500,11 +685,25 @@ fn mb(bytes: u64) -> String {
 /// *Download OCW*: the version, per platform its files (the visitor's
 /// system first, marked), *Play in the browser*, and the release page.
 /// Without `latest.json`: the latest release's page.
-fn download(l: Lang, d: &DownloadView) -> String {
+fn download(v: &AccountView, d: &DownloadView) -> String {
+    let l = v.shell.lang;
     let o = &d.offer;
     let mut rows = String::new();
     for p in Platform::order(d.first) {
         let links: String = match p {
+            // Signed in with a one-time code (spec 9.2) when the page
+            // knows the browser app; else the plain link.
+            Platform::Browser if v.extras.ride_links.is_some() => code_form(
+                &v.shell,
+                "web",
+                None,
+                t(l, "Ride in the browser", "Im Browser fahren"),
+                if p == d.first {
+                    "small primary"
+                } else {
+                    "small"
+                },
+            ),
             Platform::Browser => match &o.play {
                 Some(play) => format!(
                     r#"<a class="button small{}" href="{}">{}</a>"#,
@@ -651,8 +850,10 @@ fn overview(v: &AccountView) -> String {
             "Fahrername und Sprache änderst du im Profil"
         ),
     ));
+    // Spec 9.2: sign an app in as this account (one-time codes).
+    b.push_str(&sign_in_apps(v));
     if let Some(d) = &v.download {
-        b.push_str(&download(l, d));
+        b.push_str(&download(v, d));
     }
     b
 }
@@ -1404,6 +1605,77 @@ mod tests {
             account(&v)
         };
         assert!(de.contains("OCW herunterladen") && de.contains("Neueste Version herunterladen"));
+        // Spec 9.2: with the browser app known, the row signs it in with a
+        // one-time code (a form), never a plain link.
+        v.shell.lang = Lang::En;
+        v.extras.ride_links = Some(ride_links(
+            "https://ride.example.org/",
+            "https://ocw.example.org:44433/id/account",
+        ));
+        let p = account(&v);
+        let row = &p[p.find(r#"data-platform="browser""#).unwrap()..];
+        let row = &row[..row.find("</li>").unwrap()];
+        assert!(row.contains("/account/signin-code") && row.contains(r#"name="app" value="web""#));
+        assert!(
+            row.contains("Ride in the browser") && !row.contains("href="),
+            "{row}"
+        );
+    }
+
+    /// Spec 9.2 *Sign-in from the account page*: the launch URLs carry the
+    /// code only in the fragment; the desktop's link; the pages show the
+    /// code, the command line, the QR code (inline SVG, no script).
+    #[test]
+    fn the_sign_in_code_links_and_pages() {
+        let back = "https://ocw.example.org:44433/id/account";
+        assert_eq!(
+            web_launch("https://ride.example.org/", None, back, "BCDFGHJKLMNP"),
+            "https://ride.example.org/#signin=BCDFGHJKLMNP"
+        );
+        assert_eq!(
+            web_launch(
+                "https://ride.example.org/?auth=x",
+                Some("workshop"),
+                back,
+                "BCDF"
+            ),
+            "https://ride.example.org/?auth=x&open=workshop&return=https%3A%2F%2Focw.example.org%3A44433%2Fid%2Faccount#signin=BCDF"
+        );
+        assert!(
+            web_launch("https://ride.example.org/", Some("mirror"), back, "BCDF")
+                .contains("open=mirror&")
+        );
+        assert_eq!(desktop_link("BCDF"), "ocw://signin?code=BCDF");
+        for l in [Lang::En, Lang::De] {
+            let d = desktop_code_page(l, "BCDFGHJKLMNP");
+            assert!(d.contains(r#"href="ocw://signin?code=BCDFGHJKLMNP""#));
+            assert!(d.contains("BCDF-GHJK-LMNP") && d.contains("--signin-code BCDFGHJKLMNP"));
+            let k = device_code_page(
+                l,
+                "BCDFGHJKLMNP",
+                "https://ride.example.org/#signin=BCDFGHJKLMNP",
+            );
+            assert!(
+                k.contains("BCDF-GHJK-LMNP") && k.contains("<svg") && k.contains("<path d=\"M")
+            );
+            for p in [d, k] {
+                assert!(!p.contains("<script"));
+            }
+        }
+        // The overview's three buttons (two without the browser app).
+        let mut v = view(Lang::En, Tab::Overview);
+        let p = account(&v);
+        assert!(
+            p.contains("Open in the desktop app")
+                && p.contains("Sign in a kiosk or another device")
+        );
+        assert!(!p.contains("Ride in the browser"));
+        v.extras.ride_links = Some(ride_links("https://ride.example.org/", back));
+        let p = account(&v);
+        assert!(p.contains("Ride in the browser"));
+        for app in ["web", "desktop", "device"] {
+            assert!(p.contains(&format!(r#"name="app" value="{app}""#)), "{app}");
+        }
     }
 
     /// 9.2.1 P5: the links into the browser app, built from its page and
@@ -1433,8 +1705,9 @@ mod tests {
     }
 
     /// 9.2.1 P5: on the overview the summary (hearts, bikes, the bike on
-    /// the stand) and the two buttons, in both languages; plain links –
-    /// no script, no form, no image (the portrait comes with P1 – P4).
+    /// the stand) and the button, in both languages: a form that makes a
+    /// one-time sign-in code (spec 9.2), no script, no image (the portrait
+    /// comes with P1 – P4).
     #[test]
     fn the_rider_summary_and_the_buttons() {
         for (lang, words) in [
@@ -1478,23 +1751,28 @@ mod tests {
             }
             assert!(p.contains("<b>120</b>") && p.contains("<b>3</b>"));
             assert!(p.contains("Road – &lt;aero&gt; 2"), "escaped");
-            assert!(p.contains(
-                r#"href="https://newkit.github.io/OCW/?open=workshop&amp;return=https%3A%2F%2Focw.example.org%3A44433%2Fid%2Faccount""#
-            ));
+            // A form that makes a one-time sign-in code for the browser
+            // app's workshop (spec 9.2), not a plain link.
+            assert!(p.contains(r#"name="open" value="workshop""#));
+            assert!(!p.contains("open=workshop"), "no plain link");
             // One button (the user, 2026-12-01): the room, not the mirror.
-            assert!(!p.contains("?open=mirror"), "no second button");
-            assert_eq!(p.matches("open=workshop").count(), 1);
+            assert!(!p.contains(r#"value="mirror""#), "no second button");
+            assert_eq!(p.matches(r#"value="workshop""#).count(), 1);
             // Inside the rider's section.
             let rider = p.find(r#"id="h-rider""#).unwrap();
             let next = p[rider..].find("<section").map_or(p.len(), |i| rider + i);
-            let at = p.find("open=workshop").unwrap();
+            let at = p.find(r#"value="workshop""#).unwrap();
             assert!(at > rider && at < next);
-            // No script and no new form; no image until the portrait.
+            // No script; no image until the portrait; two more forms (the
+            // workshop and *Ride in the browser*).
             assert!(!p.contains("<script") && !p.contains("<img"));
-            assert_eq!(p.matches("<form ").count(), plain.matches("<form ").count());
+            assert_eq!(
+                p.matches("<form ").count(),
+                plain.matches("<form ").count() + 2
+            );
             // Without the buttons the page says where the workshop is.
             assert!(
-                !plain.contains("open=workshop")
+                !plain.contains(r#"value="workshop""#)
                     && plain.contains(if lang == Lang::En {
                         "in the apps"
                     } else {
