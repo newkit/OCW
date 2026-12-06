@@ -646,6 +646,17 @@ fn keep_report(kind: &str, data: &serde_json::Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The tests that share a trainer bind the bridge's UDP port slots
+    /// (47810 – 47813, the first free one); run in parallel, one test's
+    /// restart could take the slot another just freed, and the "same code
+    /// after a restart" (the slot is part of the code) would see another
+    /// slot – it happened on Windows. They take this lock in turn.
+    static PORTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn ports() -> std::sync::MutexGuard<'static, ()> {
+        PORTS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// 14I W4: a report is one JSON line with its time, kind and data; the
     /// file name keeps only the kind's letters.
     #[test]
@@ -697,6 +708,7 @@ mod tests {
         use crate::client::ClientCore;
         use crate::connection::ClientState;
         use ocw_core::RiderProfile;
+        let _ports = ports();
         let mut b = Bridge::default();
         b.start(false).expect("starts");
         let code = b.host.as_ref().unwrap().code.to_string();
@@ -811,6 +823,7 @@ mod tests {
     /// same code after a restart, a new code, stop.
     #[test]
     fn sharing_starts_keeps_its_code_and_stops() {
+        let _ports = ports();
         let dir = std::env::temp_dir().join(format!("ocw-bridge-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let files = crate::config::ConfigFiles::in_dir(&dir);
