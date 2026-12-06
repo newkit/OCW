@@ -108,7 +108,36 @@ pub fn router(svc: Arc<AuthService>) -> Router {
         .route("/health", get(|| async { "ok" }))
         // The account page and web sessions (spec 9.2 H6).
         .merge(crate::account_routes::routes())
+        // A request no route takes still has its body read before the
+        // answer (after every route: the 405 fallback reaches only the
+        // routes registered before it).
+        .fallback(unrouted_404)
+        .method_not_allowed_fallback(unrouted_405)
         .with_state(svc)
+}
+
+/// The most of an unrouted request's body that is read (and dropped)
+/// before its answer: the 2 MiB axum takes by default for a body.
+const UNROUTED_DRAIN: usize = 2 * 1024 * 1024;
+
+/// Reads the body of a request no route takes, so its answer is not cut
+/// off: axum's own 404 / 405 answer without reading it, hyper then closes
+/// the connection over the unread bytes and on Windows the client gets a
+/// broken connection (`ConnectionAborted`, os error 10053) instead of the
+/// status – the photo wall's `PUT /account/wall/a/b` failed so on
+/// Win11Builder (2026-12-06). A larger body is still cut off.
+async fn drain(body: axum::body::Body) {
+    let _ = axum::body::to_bytes(body, UNROUTED_DRAIN).await;
+}
+
+async fn unrouted_404(body: axum::body::Body) -> StatusCode {
+    drain(body).await;
+    StatusCode::NOT_FOUND
+}
+
+async fn unrouted_405(body: axum::body::Body) -> StatusCode {
+    drain(body).await;
+    StatusCode::METHOD_NOT_ALLOWED
 }
 
 /// Serves the router on `listener` until the task is dropped.

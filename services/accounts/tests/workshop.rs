@@ -1432,6 +1432,35 @@ fn photo_wall_in_the_account(e: &Env) {
     );
 }
 
+/// A request with a body that no route takes (a bad photo id `a/b`, a
+/// wrong method) is answered with its status, never a broken connection:
+/// the server reads the body before it answers. Before, axum answered 404
+/// / 405 without reading it and hyper closed the connection over the
+/// unread bytes; on Windows the client then saw `ConnectionAborted`
+/// (os error 10053) instead of the 404 (`photo_wall_in_the_account`,
+/// Win11Builder, 2026-12-06).
+#[test]
+fn unrouted_requests_with_a_body_get_their_status() {
+    let e = env(None);
+    let body = "x".repeat(256 * 1024);
+    for k in 0..40 {
+        let r = agent()
+            .put(&e.url("/account/wall/a/b"))
+            .header("content-type", "application/json")
+            .send(body.as_str())
+            .unwrap_or_else(|err| panic!("PUT {k}: {err}"));
+        assert_eq!(r.status().as_u16(), 404, "PUT {k}");
+        // `/health` takes only GET.
+        let r = agent()
+            .post(&e.url("/health"))
+            .send(body.as_str())
+            .unwrap_or_else(|err| panic!("POST {k}: {err}"));
+        assert_eq!(r.status().as_u16(), 405, "POST {k}");
+        let allow = r.headers().get("allow").map(|v| v.to_str().unwrap());
+        assert!(allow.is_some_and(|a| a.contains("GET")), "{allow:?}");
+    }
+}
+
 macro_rules! both {
     ($($name:ident),* $(,)?) => {
         mod memory {
