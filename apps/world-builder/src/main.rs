@@ -25,6 +25,7 @@ mod areas_index_cmd;
 mod catalogue_cmd;
 mod dist;
 mod grid_cmd;
+mod holes_cmd;
 mod incremental_cmd;
 mod lod_cmd;
 mod patch_cmd;
@@ -953,6 +954,28 @@ enum Cmd {
         /// would add (4.8.10 Q6 (b)).
         #[arg(long)]
         objects: bool,
+        /// Skip the measure of holes in the drawn road surface (I14; a
+        /// quick look only – a build always measures them).
+        #[arg(long)]
+        no_holes: bool,
+    },
+    /// The holes in a package's road surface as both apps draw it (spec
+    /// 4.8.10 W2b (6), I14): every tile meshed by the renderer's own road
+    /// and junction meshing and probed on a 0.25 m grid; prints the places
+    /// (area, place, road) and the summary. Exits 1 if a place is larger
+    /// than 0.25 m² (not with `--invariants report`).
+    Holes {
+        #[arg(long)]
+        world: PathBuf,
+        /// Only these tiles (`x,z;x,z…`).
+        #[arg(long)]
+        tiles: Option<String>,
+        /// Write every place as CSV.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// Print this many of the largest places.
+        #[arg(long, default_value_t = 30)]
+        top: usize,
     },
     /// Build a route along the road graph (preferring main roads) and write
     /// it with its elevation and the surrounding terrain (ocw-route file).
@@ -4845,6 +4868,7 @@ fn main() {
             name,
             plants,
             objects,
+            no_holes,
         } => quality_cmd::run(quality_cmd::QualityArgs {
             world,
             out,
@@ -4855,7 +4879,14 @@ fn main() {
             name,
             plants,
             objects,
+            no_holes,
         }),
+        Cmd::Holes {
+            world,
+            tiles,
+            csv,
+            top,
+        } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
         Cmd::DemImport {
             crs,
             cell,

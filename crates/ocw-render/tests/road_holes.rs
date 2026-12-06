@@ -21,20 +21,16 @@
 //!
 //! Run: `cargo test --release -p ocw-render --test road_holes -- --nocapture`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
 
 use bevy::math::Vec3;
 use ocw_render::package::tile_road_meshes;
-use ocw_render::road_holes::{
-    HoleSample, Indexes, SurfaceIndex, inverted_area_m2, probe_strips, spots,
-};
+use ocw_render::road_holes::{HoleSample, PackageSample, TOLERANCE_M2, measure_package, spots};
 use ocw_world::WorldPackage;
-use ocw_world::package::{RoadStrip, TileKey};
+use ocw_world::package::TileKey;
 
-/// Hole spots up to this size are counted apart (m²: four samples).
-const TOLERANCE_M2: f32 = 0.25;
 /// A hole spot this large is plainly visible from the saddle (m²).
 const LARGE_M2: f32 = 2.0;
 /// At most this many [`LARGE_M2`] spots per 100 km of road (2026-11-28,
@@ -46,9 +42,6 @@ const MAX_LARGE_PER_100KM: f64 = 1.0;
 /// At most this much hole area per km of road (m²; before 0.8 – 1.9,
 /// after 0.11 – 0.18).
 const MAX_M2_PER_KM: f64 = 0.3;
-/// A sample over a road drawn within this height of the strip is a step,
-/// not a hole (m).
-const STEP_M: f32 = 3.0;
 /// Tiles probed per world in the CI-sized run.
 const SAMPLE_TILES: usize = 6;
 
@@ -79,15 +72,8 @@ fn strip_len(p: &[[f32; 3]]) -> f32 {
         .sum()
 }
 
-/// One hole sample with what the analysis knows about its strip.
-struct Found {
-    h: HoleSample,
-    key: TileKey,
-    class: String,
-    width: f32,
-    /// Terrain height under the sample less the sample's height (m).
-    ground_dy: Option<f32>,
-}
+/// One uncovered sample with what the measure knows about its strip.
+type Found = PackageSample;
 
 struct Report {
     name: String,
@@ -98,17 +84,13 @@ struct Report {
     inverted_m2: f32,
 }
 
-/// The tiles probed and, per probed tile, its strips drawn as strips (J7
-/// paths along a road are drawn as bands of the road and left out).
+/// The tiles probed (all, or the CI sample) through the build's own
+/// measure (`road_holes::measure_package`, spec 4.8.10 W2b (6)).
 fn analyse(path: &PathBuf, full: bool) -> Report {
     let bytes = std::fs::read(path).expect("package");
     let pkg = WorldPackage::from_bytes(&bytes).expect("readable package");
     drop(bytes);
-    let size = f64::from(pkg.tile_size_m);
-    let junctions = ocw_render::junction_mesh::PackageJunctions::new(&pkg);
-    let probed: BTreeSet<TileKey> = if full {
-        pkg.tiles.keys().copied().collect()
-    } else {
+    let probed: Option<BTreeSet<TileKey>> = (!full).then(|| {
         let mut by_road: Vec<(f32, TileKey)> = pkg
             .tiles
             .values()
@@ -120,124 +102,20 @@ fn analyse(path: &PathBuf, full: bool) -> Report {
         let step = (by_road.len() / SAMPLE_TILES).max(1);
         set.extend(by_road.iter().step_by(step).take(SAMPLE_TILES).map(|x| x.1));
         set
-    };
-    // Row by row (z), with the meshes of the rows around kept (memory).
-    let mut rows: BTreeMap<i32, Vec<TileKey>> = BTreeMap::new();
-    for k in &probed {
-        rows.entry(k.z).or_default().push(*k);
-    }
-    let mut meshed: HashMap<TileKey, (SurfaceIndex, f32)> = HashMap::new();
-    let mesh = |k: TileKey, meshed: &mut HashMap<TileKey, (SurfaceIndex, f32)>| {
-        if meshed.contains_key(&k) {
-            return;
-        }
-        let mut index = SurfaceIndex::new();
-        let mut inv = 0.0;
-        if let Some(tile) = pkg.tiles.get(&k) {
-            let near = ocw_render::bridges::bridges_near(&pkg, k);
-            let m = tile_road_meshes(&pkg, tile, &near, None, junctions.as_ref());
-            inv = inverted_area_m2(&m.roads, &[0]);
-            if inv > 5.0 && std::env::var("OCW_HOLES_REPORT").is_ok_and(|v| v == "1") {
-                // Where: the largest folded carriageway triangle's centre.
-                let mut worst = (0.0f32, 0.0f32, 0.0f32);
-                for t in m.roads.indices.as_chunks::<3>().0 {
-                    let (_, kind, _) =
-                        ocw_render::road_mesh::decode_b(m.roads.uvs_b[t[0] as usize][0]);
-                    let v = t.map(|i| m.roads.positions[i as usize]);
-                    let d = (v[1][0] - v[0][0]) * (v[2][2] - v[0][2])
-                        - (v[1][2] - v[0][2]) * (v[2][0] - v[0][0]);
-                    if kind == 0 && d / 2.0 > worst.0 {
-                        let x = (v[0][0] + v[1][0] + v[2][0]) / 3.0;
-                        let z = (v[0][2] + v[1][2] + v[2][2]) / 3.0;
-                        worst = (d / 2.0, x, z);
-                    }
-                }
+    });
+    let m = measure_package(&pkg, probed.as_ref());
+    if std::env::var("OCW_HOLES_REPORT").is_ok_and(|v| v == "1") {
+        for (k, inv, at, a) in &m.folds {
+            if *inv > 5.0 {
                 eprintln!(
-                    "  folded carriageway in tile {},{}: {inv:.1} m², the largest triangle ({:.2} m²) at ({:.1}, {:.1})",
-                    k.x, k.z, worst.0, worst.1, worst.2
+                    "  folded carriageway in tile {},{}: {inv:.1} m², the largest triangle ({a:.2} m²) at ({:.1}, {:.1})",
+                    k.x, k.z, at[0], at[1]
                 );
-            }
-            index.add(&m.roads);
-        }
-        meshed.insert(k, (index, inv));
-    };
-    let mut km = 0.0;
-    let mut samples = 0;
-    let mut found = Vec::new();
-    let mut inverted_m2 = 0.0;
-    for (&z, keys) in &rows {
-        meshed.retain(|k, _| k.z >= z - 1);
-        for k in keys {
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    mesh(
-                        TileKey {
-                            x: k.x + dx,
-                            z: k.z + dz,
-                        },
-                        &mut meshed,
-                    );
-                }
-            }
-            inverted_m2 += meshed[k].1;
-            // The 3 × 3 tiles' triangles, as one index for the probe.
-            let index = Indexes(
-                (-1..=1)
-                    .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
-                    .filter_map(|(dx, dz)| {
-                        meshed.get(&TileKey {
-                            x: k.x + dx,
-                            z: k.z + dz,
-                        })
-                    })
-                    .map(|(i, _)| i)
-                    .collect(),
-            );
-            let tile = &pkg.tiles[k];
-            let strips: Vec<&RoadStrip> = match (junctions.as_ref(), pkg.graph.as_ref()) {
-                (Some(pj), Some(g)) => {
-                    let matched = pj.strip_edges(g, *k, &tile.roads);
-                    tile.roads
-                        .iter()
-                        .zip(&matched)
-                        .filter(|(_, e)| {
-                            e.is_none_or(|e| !pj.set.side_paths().get(e).copied().unwrap_or(false))
-                        })
-                        .map(|(s, _)| s)
-                        .collect()
-                }
-                _ => tile.roads.iter().collect(),
-            };
-            let strips: Vec<RoadStrip> = strips.into_iter().cloned().collect();
-            km += strips
-                .iter()
-                .map(|s| f64::from(strip_len(&s.points)))
-                .sum::<f64>()
-                / 1000.0;
-            let o = k.origin(size);
-            let keep = |q: Vec3| {
-                let (x, z) = (f64::from(q.x) - o[0], f64::from(q.z) - o[1]);
-                (0.0..size).contains(&x) && (0.0..size).contains(&z)
-            };
-            let (n, holes) = probe_strips(&strips, &index, &keep);
-            samples += n;
-            for h in holes {
-                let s = &strips[h.strip];
-                let ground_dy = pkg
-                    .surface_height(f64::from(h.at.x), f64::from(h.at.z))
-                    .map(|g| g as f32 - h.at.y);
-                found.push(Found {
-                    h,
-                    key: *k,
-                    class: format!("{:?}", s.class),
-                    width: s.width_m,
-                    ground_dy,
-                });
             }
         }
     }
     let mut by = BTreeMap::new();
-    for f in &found {
+    for f in &m.found {
         let what = format!(
             "{:?} at {:?}{}",
             f.h.probe,
@@ -256,11 +134,11 @@ fn analyse(path: &PathBuf, full: bool) -> Report {
     }
     Report {
         name: path.file_name().unwrap().to_string_lossy().into_owned(),
-        km,
-        samples,
+        km: m.km,
+        samples: m.samples,
         by,
-        found,
-        inverted_m2,
+        found: m.found,
+        inverted_m2: m.inverted_m2,
     }
 }
 
@@ -286,10 +164,10 @@ fn shipped_worlds_have_no_holes_in_their_roads() {
     let mut failures = Vec::new();
     for p in &paths {
         let r = analyse(p, full);
-        // Holes: no drawn road within STEP_M of the strip's height there.
+        // Holes: no drawn road within STEP_DY_M of the strip's height there.
         // Samples over a road drawn nearer (a side road laid under a main
         // road it crosses at another height, J4) are steps, counted apart.
-        let hole = |f: &Found| f.h.dy.is_none_or(|d| d.abs() > STEP_M);
+        let hole = |f: &Found| f.is_hole();
         let holes: Vec<HoleSample> = r.found.iter().filter(|f| hole(f)).map(|f| f.h).collect();
         let steps = r.found.len() - holes.len();
         // Spots, with the strip index replaced by the found sample's index.
@@ -325,7 +203,7 @@ fn shipped_worlds_have_no_holes_in_their_roads() {
         let line = |s: &ocw_render::road_holes::Spot| {
             let f = &r.found[s.strip];
             format!(
-                "({:.1}, {:.1}, {:.1}) {:.2} m² {:?} {:?} r {:.1} m across {:+.1} road dy {} ground dy {} {} {:.1} m tile {},{}",
+                "({:.1}, {:.1}, {:.1}) {:.2} m² {:?} {:?} r {:.1} m across {:+.1} road dy {} ground dy {} {:?} {:.1} m tile {},{}",
                 s.at.x,
                 s.at.y,
                 s.at.z,
@@ -337,9 +215,9 @@ fn shipped_worlds_have_no_holes_in_their_roads() {
                 f.h.dy.map_or("-".into(), |d| format!("{d:+.2}")),
                 f.ground_dy.map_or("-".into(), |d| format!("{d:+.2}")),
                 f.class,
-                f.width,
-                f.key.x,
-                f.key.z
+                f.width_m,
+                f.tile.x,
+                f.tile.z
             )
         };
         for s in sp.iter().take(30) {
@@ -350,7 +228,7 @@ fn shipped_worlds_have_no_holes_in_their_roads() {
                 let x = &r.found[s.strip];
                 writeln!(
                     f,
-                    "{},{:.2},{:.2},{:.2},{},{:.3},{:?},{:?},{:.1},{:.2},{},{},{},{:.1},{} {}",
+                    "{},{:.2},{:.2},{:.2},{},{:.3},{:?},{:?},{:.1},{:.2},{},{},{:?},{:.1},{} {}",
                     r.name,
                     s.at.x,
                     s.at.y,
@@ -364,9 +242,9 @@ fn shipped_worlds_have_no_holes_in_their_roads() {
                     x.h.dy.map_or(String::new(), |d| format!("{d:.2}")),
                     x.ground_dy.map_or(String::new(), |d| format!("{d:.2}")),
                     x.class,
-                    x.width,
-                    x.key.x,
-                    x.key.z
+                    x.width_m,
+                    x.tile.x,
+                    x.tile.z
                 )
                 .unwrap();
             }
