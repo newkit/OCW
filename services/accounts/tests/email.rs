@@ -445,6 +445,112 @@ fn discovery_names_the_email_sign_in() {
     assert_eq!(d.ocw_providers, [Provider::Google, Provider::Password]);
 }
 
+/// What a sign-in page must offer while the server has the e-mail
+/// accounts: the address and password form, *Forgot your password?*,
+/// *No account? Create one* – and Google beside them, not instead.
+fn offers_email_and_google(where_: &str, body: &str) {
+    for (what, needle) in [
+        ("the e-mail field", r#"name="email""#),
+        ("the password field", r#"type="password""#),
+        ("the password reset", "/reset"),
+        ("the sign-up", "No account? Create one"),
+        ("Google", "Sign in with Google"),
+    ] {
+        assert!(body.contains(needle), "{where_}: no {what}:\n{body}");
+    }
+}
+
+/// The report of 2026-12-05 ("in 0.2.9 i only saw login via google"):
+/// with the public server's providers (Google and e-mail), every way a
+/// rider reaches the sign-in offers the e-mail sign-in and the sign-up
+/// next to Google – the account page signed out, the desktop's generic
+/// *Sign in* (the choice page without `provider`), the browser app's, a
+/// second sign-in while a web session is open ("Continue as …"), a
+/// `prompt=login` and the kiosk's code page – and the *Create an account*
+/// page offers *Use e-mail*. Without a mailer, discovery names no e-mail
+/// sign-in and no page shows the form (the two never disagree).
+#[test]
+fn every_sign_in_page_offers_email_beside_google() {
+    const WEB: &str = "http://127.0.0.1:5998/";
+    let e = env_with(false, |cfg| {
+        let mut clients = Config::default_clients();
+        if let Some(c) = clients.iter_mut().find(|c| c.id == ocw_auth::CLIENT_WEB) {
+            c.redirect_uris.push(WEB.into());
+        }
+        cfg.clients = clients;
+    })
+    .unwrap();
+    // The account page, signed out: the choice page of its own client.
+    let page = e.browser.open(&e.url("/account")).unwrap();
+    assert_eq!(page.status, 200, "{}", page.body);
+    offers_email_and_google("the account page", &page.body);
+    // The desktop's generic sign-in and the browser app's: no provider.
+    let p = e.pending(None);
+    let desktop = e.authorize(&p, CLIENT_DESKTOP);
+    offers_email_and_google("the desktop's sign-in", &desktop.body);
+    let web = e
+        .browser
+        .open(
+            &PendingLogin::new(&[7u8; 96], WEB, None)
+                .authorize_url(&e.url("/authorize"), ocw_auth::CLIENT_WEB),
+        )
+        .unwrap();
+    assert_eq!(web.status, 200, "{}", web.body);
+    offers_email_and_google("the browser app's sign-in", &web.body);
+    // *Create an account* from there: e-mail first, Google second.
+    let req = field(&desktop.body, "req");
+    let create = e
+        .browser
+        .open(&format!(
+            "{}?{}",
+            e.url("/create"),
+            client::form(&[("req", &req)])
+        ))
+        .unwrap();
+    assert!(create.body.contains("Use e-mail"), "{}", create.body);
+    assert!(create.body.contains("Use Google"), "{}", create.body);
+    // Signed in on the web (an e-mail account): the next app's sign-in
+    // shows "Continue as …" and still the form; `prompt=login` the form.
+    let email = addr("Bea.Climber");
+    e.account(&email, &rider("Bea"));
+    let again = e.authorize(&e.pending(None), CLIENT_DESKTOP);
+    assert!(again.body.contains("Continue as"), "{}", again.body);
+    offers_email_and_google("a second sign-in (Continue as)", &again.body);
+    let fresh = e
+        .browser
+        .open(&format!(
+            "{}&prompt=login",
+            e.pending(None)
+                .authorize_url(&e.url("/authorize"), CLIENT_DESKTOP)
+        ))
+        .unwrap();
+    assert!(!fresh.body.contains("Continue as"), "{}", fresh.body);
+    offers_email_and_google("prompt=login", &fresh.body);
+    // The kiosk's code page.
+    let (st, b) = post(
+        &e.url("/device_authorization"),
+        &client::device_start_form(CLIENT_KIOSK),
+        None,
+    );
+    assert_eq!(st, 200, "{b}");
+    let d: DeviceAuthorization = serde_json::from_str(&b).unwrap();
+    let device = e
+        .browser
+        .open(d.verification_uri_complete.as_deref().unwrap())
+        .unwrap();
+    assert!(device.body.contains("/device/password"), "{}", device.body);
+    offers_email_and_google("the kiosk's code page", &device.body);
+
+    // No mailer: discovery and the page agree – Google only.
+    let off = env_with(false, |cfg| cfg.mail = None).unwrap();
+    let (_, b) = get(&off.url("/.well-known/openid-configuration"), None);
+    let d: Discovery = serde_json::from_str(&b).unwrap();
+    assert_eq!(d.ocw_providers, [Provider::Google]);
+    let page = off.authorize(&off.pending(None), CLIENT_DESKTOP);
+    assert!(!page.body.contains(r#"type="password""#), "{}", page.body);
+    assert!(page.body.contains("Sign in with Google"), "{}", page.body);
+}
+
 /// A wrong password and an unknown address: the same status and words;
 /// the delay after failures (1 s, doubling) holds even the right password
 /// back, and a good sign-in resets it.

@@ -773,7 +773,12 @@ impl DevBackend {
         let issuer = format!("http://{addr}");
         let mut cfg = Config::dev(&issuer);
         cfg.google = Some(google.config());
-        cfg.strava = Some(strava.config());
+        // OCW_AUTH_DEV_STRAVA=off: Google and e-mail only, as the public
+        // server offers them (Strava is postponed, 9.2 H3) – the e-mail
+        // sign-in's browser test and its pictures.
+        if std::env::var("OCW_AUTH_DEV_STRAVA").as_deref() != Ok("off") {
+            cfg.strava = Some(strava.config());
+        }
         let mut clients = Config::default_clients();
         if let Some((page, origin)) = web
             && let Some(c) = clients.iter_mut().find(|c| c.id == ocw_auth::CLIENT_WEB)
