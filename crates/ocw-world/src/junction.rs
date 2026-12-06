@@ -3609,8 +3609,8 @@ impl JunctionSet {
         // The other end's patch turning its own cross slope to flat along
         // this edge too: the two turns share the room between the mouths
         // (else both ends' generated rows cover the whole edge and the
-        // strip folds where they interleave – spec 4.8.10 W2, Andorra's
-        // service road between two plan surfaces).
+        // strip can fold where they interleave – spec 4.8.10 W2; this was
+        // not the cause of Andorra's fold at (-10322, 11512), which is Q7).
         let mut shared = false;
         let other = ends[usize::from(a.at_from)]
             .as_ref()

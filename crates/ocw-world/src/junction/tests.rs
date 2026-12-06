@@ -1061,8 +1061,8 @@ fn the_tile_build_geometry_uses_no_hypot() {
     }
 }
 
-/// Spec 4.8.10 W2 (Andorra: a service road between two junction surfaces,
-/// its strip folded): an edge whose two ends' mouths both lean (J5) turns
+/// Spec 4.8.10 W2 (a street between two junction surfaces whose ends both
+/// lean): an edge whose two ends' mouths both lean (J5) turns
 /// each lean to flat on its own half of the room between the mouths – the
 /// two turns never overlap.
 #[test]
