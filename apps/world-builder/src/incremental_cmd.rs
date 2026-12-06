@@ -263,7 +263,16 @@ pub fn update(a: &UpdateArgs) -> Result<(), String> {
         .filter_map(|&k| GridTile::of_key(&frame, k))
         .collect();
     let mut dirty_blocks: BTreeSet<GridBlock> = dirty_tiles_g.iter().map(GridTile::block).collect();
-    if a.all_blocks {
+    // A graph block holds the whole road graph's vertex numbering and its
+    // fingerprint (S-3a), so any change of the graph changes every block:
+    // all of them are cut then (deviation of S-3d until W5 / Q11 give the
+    // blocks fixed boundaries).
+    let graph_changed = match (&old_graph, &pkg.graph) {
+        (Some(a), Some(b)) => a.fingerprint() != b.fingerprint(),
+        (None, None) => false,
+        _ => true,
+    };
+    if a.all_blocks || graph_changed {
         dirty_blocks.extend(prev.blocks.iter().filter_map(|b| GridBlock::parse(&b.name)));
         for k in pkg.tiles.keys() {
             if let Some(t) = GridTile::of_key(&frame, *k) {
@@ -446,7 +455,7 @@ pub fn update(a: &UpdateArgs) -> Result<(), String> {
     let pct = |n: usize| 100.0 * n as f64 / total.max(1) as f64;
     let l1: BTreeSet<String> = dirty_l1(&dirty_tiles_g).iter().map(|n| n.name()).collect();
     println!(
-        "grid-update {} from {}: {} changed objects; {} of {} tiles dirty ({:.1} %: {} near a change, {} on {} touched roads ({:.0} km), {} near their junctions), {} graph blocks of {} cut; {} tiles changed ({} of them dirty), {} blocks changed{}",
+        "grid-update {} from {}: {} changed objects; {} of {} tiles dirty ({:.1} %: {} near a change, {} on {} touched roads ({:.0} km), {} near their junctions), {} graph blocks of {} cut{}; {} tiles changed ({} of them dirty), {} blocks changed{}",
         a.version,
         prev_index.version,
         changes.objects.len(),
@@ -460,6 +469,11 @@ pub fn update(a: &UpdateArgs) -> Result<(), String> {
         count(DirtyReason::Junction),
         dirty_blocks.len(),
         zone.blocks.len(),
+        if graph_changed {
+            " (the road graph changed: all)"
+        } else {
+            ""
+        },
         changed.len(),
         changed_in_dirty,
         changed_blocks.len(),
@@ -533,6 +547,7 @@ pub fn update(a: &UpdateArgs) -> Result<(), String> {
             "road_km": dirty.road_km,
             "blocks": zone.blocks.len(),
             "blocks_cut": dirty_blocks.len(),
+            "graph_changed": graph_changed,
             "changed": changed.len(),
             "changed_in_dirty": changed_in_dirty,
             "changed_blocks": changed_blocks.len(),
