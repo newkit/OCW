@@ -10367,3 +10367,68 @@ kit = "band"
 at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-11-22 13:30", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.5=hud.map off", "0.6=character --body a --hair short --hair-colour #3B2A20 --skin 4", "0.7=kit.design --pattern band --jersey #141416 --second #F4F4F4 --shorts #141416 --socks #141416 --shoes #141416 --gloves #141416 --helmet #F2F2F2", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=camera.tilt off", "2=camera.fov 67", "2=camera.orbit -7.1 14.8 5.47", "2=camera.aim -9.7 0.65"]
 shot = 14
 pick = false
+
+# --- The global grid (spec 4.7.4 S-3a): test builds on marge only -----------
+# `scripts/grid-test-world.sh madeup` / `liechtenstein` write the grid files
+# into data/grid-test/ (never published); without them these scenes fail.
+
+[[scene]]
+name = "grid-zone-edge"
+description = "Spec 4.7.4 S-3a: a ride from grid files across the UTM zone border at 6 E (made-up test world: the 31N zone's tiles and graph blocks, the 32N zone joined by the frame with the convergence's 4.4 degree rotation), rider height, chase camera"
+args = ["--world", "data/grid-test/grid#31N", "--free-ride", "--start", "4700,-330", "--bots", "0", "--power", "450"]
+riders = """
+active = "Ines Meridian"
+
+[[rider]]
+name = "Ines Meridian"
+weight_kg = 58.0
+ftp_w = 240
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#263238"
+kit = "chevrons"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-12 16:30"]
+shot = 20
+
+[[scene]]
+name = "grid-block-edge"
+description = "Spec 4.7.4 S-3a: Liechtenstein ridden from its grid files (a UTM test build cut into 1 km .ocwtile files and 16 km graph blocks) on the route Vaduz - Malbun where the road crosses the block line E 544 km (blocks 32N/528/5216 and 32N/544/5216), rider height, chase camera"
+args = ["--world", "data/grid-test/li/grid", "--route", "Vaduz - Malbun", "--bots", "1", "--power", "380"]
+riders = """
+active = "Oskar Blockmann"
+
+[[rider]]
+name = "Oskar Blockmann"
+weight_kg = 86.0
+ftp_w = 280
+bike = "gravel"
+frame_color = "#D84315"
+jersey_color = "#1E88E5"
+helmet_color = "#F2F2EE"
+kit = "stripes"
+"""
+at = ["0.5=time pause", "0.5=time 2026-09-20 11:00", "13=teleport 10.47"]
+shot = 16
+
+[[scene]]
+name = "grid-block-edge-video"
+description = "Spec 4.7.4 S-3a: a short ride from Liechtenstein's grid files across the graph block line E 544 km (tiles streaming from their .ocwtile files)"
+args = ["--world", "data/grid-test/li/grid", "--route", "Vaduz - Malbun", "--bots", "0", "--power", "420"]
+riders = """
+active = "Pia Kachel"
+
+[[rider]]
+name = "Pia Kachel"
+weight_kg = 61.0
+ftp_w = 250
+bike = "tt"
+frame_color = "#FAFAFA"
+jersey_color = "#C62828"
+helmet_color = "#C62828"
+kit = "band"
+"""
+at = ["0.5=time pause", "0.5=time 2026-09-20 11:00", "3.5=teleport 10.49"]
+video = 8
+warmup = 4

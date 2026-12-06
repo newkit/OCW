@@ -574,22 +574,7 @@ impl WorldPackage {
         b.extend(self.samples.to_le_bytes());
         b.extend((self.tiles.len() as u32).to_le_bytes());
         for t in self.tiles.values() {
-            b.extend(t.key.x.to_le_bytes());
-            b.extend(t.key.z.to_le_bytes());
-            for h in &t.heights {
-                b.extend(h.to_le_bytes());
-            }
-            b.extend((t.roads.len() as u32).to_le_bytes());
-            for r in &t.roads {
-                b.push(class_code(r.class));
-                b.extend(r.width_m.to_le_bytes());
-                b.extend((r.points.len() as u32).to_le_bytes());
-                for p in &r.points {
-                    for c in p {
-                        b.extend(c.to_le_bytes());
-                    }
-                }
-            }
+            write_tile_record(t, &mut b);
         }
         if !sections.is_empty() {
             b.extend((sections.len() as u32).to_le_bytes());
@@ -2100,6 +2085,234 @@ impl WorldPackage {
     }
 }
 
+impl WorldPackage {
+    /// Adds the parts of `other` – another part of the same package cut on
+    /// the grid (spec 4.7.4 S-3a, [`crate::grid::assemble`]): its tiles and
+    /// per-tile parts, routes, places, junction rules, traffic and tunnel
+    /// sections; the package constants (projection, time zone, palette,
+    /// region) are kept from `self` (a different region is added as more
+    /// rings). The road graph is the caller's (the blocks' graphs are
+    /// joined on their own). Every field is named, so a new part has to
+    /// say how it joins.
+    pub fn absorb(&mut self, other: WorldPackage) {
+        fn add<K: Ord, V>(a: &mut Option<BTreeMap<K, V>>, b: Option<BTreeMap<K, V>>) {
+            match (a.as_mut(), b) {
+                (Some(x), Some(y)) => x.extend(y),
+                (None, y) => *a = y,
+                (_, None) => {}
+            }
+        }
+        let WorldPackage {
+            name: _,
+            origin: _,
+            tile_size_m: _,
+            samples: _,
+            tiles,
+            graph: _,
+            landuse,
+            buildings,
+            bridges,
+            routes,
+            region,
+            time_zone,
+            look,
+            obstacles,
+            places,
+            junctions,
+            traffic,
+            aero,
+            projection,
+        } = other;
+        self.tiles.extend(tiles);
+        match (self.landuse.as_mut(), landuse) {
+            (Some(a), Some(b)) => a.tiles.extend(b.tiles),
+            (None, b) => self.landuse = b,
+            _ => {}
+        }
+        add(&mut self.buildings, buildings);
+        add(&mut self.bridges, bridges);
+        self.routes.extend(routes);
+        match (self.region.as_mut(), region) {
+            (Some(a), Some(b)) if *a != b => {
+                a.south = a.south.min(b.south);
+                a.west = a.west.min(b.west);
+                a.north = a.north.max(b.north);
+                a.east = a.east.max(b.east);
+                a.outer.extend(b.outer);
+                a.holes.extend(b.holes);
+            }
+            (None, b) => self.region = b,
+            _ => {}
+        }
+        if self.time_zone.is_none() {
+            self.time_zone = time_zone;
+        }
+        let RegionLook {
+            palette,
+            roofs,
+            seasons,
+            ortho,
+            forest,
+            vegetation,
+            water_lines,
+            tunnels,
+        } = look;
+        let me = &mut self.look;
+        if me.palette.is_none() {
+            me.palette = palette;
+        }
+        add(&mut me.roofs, roofs);
+        match (me.seasons.as_mut(), seasons) {
+            (Some(a), Some(b)) => a.tiles.extend(b.tiles),
+            (None, b) => me.seasons = b,
+            _ => {}
+        }
+        match (me.ortho.as_mut(), ortho) {
+            (Some(a), Some(b)) => a.tiles.extend(b.tiles),
+            (None, b) => me.ortho = b,
+            _ => {}
+        }
+        match (me.forest.as_mut(), forest) {
+            (Some(a), Some(b)) => a.tiles.extend(b.tiles),
+            (None, b) => me.forest = b,
+            _ => {}
+        }
+        match (me.vegetation.as_mut(), vegetation) {
+            (Some(a), Some(b)) => a.tiles.extend(b.tiles),
+            (None, b) => me.vegetation = b,
+            _ => {}
+        }
+        match (me.water_lines.as_mut(), water_lines) {
+            (Some(a), Some(b)) => a.tiles.extend(b.tiles),
+            (None, b) => me.water_lines = b,
+            _ => {}
+        }
+        match (me.tunnels.as_mut(), tunnels) {
+            (Some(a), Some(b)) => a.edges.extend(b.edges),
+            (None, b) => me.tunnels = b,
+            _ => {}
+        }
+        match (self.obstacles.as_mut(), obstacles) {
+            (Some(a), Some(b)) => a.tiles.extend(b.tiles),
+            (None, b) => self.obstacles = b,
+            _ => {}
+        }
+        match (self.places.as_mut(), places) {
+            (Some(a), Some(b)) => {
+                a.places.extend(b.places);
+                Places::normalise(&mut a.places);
+                a.landmarks.extend(b.landmarks);
+                crate::landmarks::normalise(&mut a.landmarks);
+            }
+            (None, b) => self.places = b,
+            _ => {}
+        }
+        match (self.junctions.take(), junctions) {
+            (Some(a), Some(b)) => {
+                let mut a = Arc::unwrap_or_clone(a);
+                let b = Arc::unwrap_or_clone(b);
+                a.index = match (a.index, b.index) {
+                    (Some(x), Some(y)) => {
+                        let mut x = Arc::unwrap_or_clone(x);
+                        let y = Arc::unwrap_or_clone(y);
+                        x.rules.extend(y.rules);
+                        x.rules.sort_by_key(|r| r.0);
+                        Some(Arc::new(x))
+                    }
+                    (x, y) => x.or(y),
+                };
+                a.strip_edges = match (a.strip_edges, b.strip_edges) {
+                    (Some(mut x), Some(y)) => {
+                        x.tiles.extend(y.tiles);
+                        Some(x)
+                    }
+                    (x, y) => x.or(y),
+                };
+                a.mini_roundabouts = match (a.mini_roundabouts, b.mini_roundabouts) {
+                    (Some(mut x), Some(y)) => {
+                        x.vertices.extend(y.vertices);
+                        x.vertices.sort_unstable();
+                        Some(x)
+                    }
+                    (x, y) => x.or(y),
+                };
+                self.junctions = Some(Arc::new(a));
+            }
+            (a, b) => self.junctions = a.or(b),
+        }
+        match (self.traffic.take(), traffic) {
+            (Some(a), Some(b)) => {
+                let mut a = Arc::unwrap_or_clone(a);
+                let b = Arc::unwrap_or_clone(b);
+                a.edges.extend(b.edges);
+                a.controls.extend(b.controls);
+                a.sort();
+                a.stops.extend(b.stops);
+                a.bus_routes.extend(b.bus_routes);
+                a.parking.extend(b.parking);
+                self.traffic = Some(Arc::new(a));
+            }
+            (a, b) => self.traffic = a.or(b),
+        }
+        match (self.aero.as_mut(), aero) {
+            (Some(a), Some(b)) => {
+                a.aerodromes.extend(b.aerodromes);
+                a.runways.extend(b.runways);
+                a.helipads.extend(b.helipads);
+            }
+            (None, b) => self.aero = b,
+            _ => {}
+        }
+        if self.projection.is_none() {
+            self.projection = projection;
+        }
+    }
+}
+
+impl StreamedPackage {
+    /// Adds another part of the same package (the grid's blocks joined
+    /// into one base, spec 4.7.4 S-3a): [`WorldPackage::absorb`] and the
+    /// per-tile road looks and land use.
+    pub fn absorb(&mut self, other: StreamedPackage) -> Result<(), String> {
+        let StreamedPackage {
+            head: _,
+            base,
+            surfaces,
+            dress,
+            lit,
+            condition,
+            landuse,
+        } = other;
+        self.base.absorb(base);
+        self.surfaces.extend(surfaces);
+        self.dress.extend(dress);
+        self.lit.extend(lit);
+        self.condition.extend(condition);
+        match (self.landuse.as_mut(), landuse) {
+            (Some(a), Some(b)) => a.absorb(b)?,
+            (None, b) => self.landuse = b,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The base's road graph replaced (the grid's joined blocks).
+    pub fn set_graph(&mut self, graph: Option<Arc<RoadGraph>>) {
+        self.base.graph = graph;
+    }
+
+    /// The base's routes in a new order (the grid's blocks keep each
+    /// route's place in the package).
+    pub fn routes_mut(&mut self) -> &mut Vec<GraphRoute> {
+        &mut self.base.routes
+    }
+
+    /// The header replaced (the grid's joined blocks: the tile count).
+    pub fn set_head(&mut self, head: PackageHead) {
+        self.head = head;
+    }
+}
+
 /// Tags and payload sizes of the tagged sections of an encoded package
 /// (empty for version 1 or unreadable bytes), for reports.
 pub fn section_sizes(bytes: &[u8]) -> Vec<([u8; 4], u64)> {
@@ -2143,6 +2356,71 @@ fn section_spans(bytes: &[u8]) -> Result<(usize, Vec<SectionSpan>), String> {
         return Err("trailing bytes after the last section".into());
     }
     Ok((start, out))
+}
+
+/// Where the header, the tile records and the sections (the count and
+/// the tagged sections; empty for version 1) of an encoded package lie
+/// (the grid's tile and block files take them apart, spec 4.7.4 S-3a).
+#[allow(clippy::type_complexity)]
+pub fn package_layout(
+    bytes: &[u8],
+) -> Result<
+    (
+        std::ops::Range<usize>,
+        std::ops::Range<usize>,
+        std::ops::Range<usize>,
+    ),
+    String,
+> {
+    let mut r = Bytes::new(bytes);
+    read_head(&mut r)?;
+    let header = 0..r.pos;
+    let (start, _) = section_spans(bytes)?;
+    if bytes[..8] == *MAGIC {
+        return Ok((
+            header.clone(),
+            header.end..bytes.len(),
+            bytes.len()..bytes.len(),
+        ));
+    }
+    Ok((header.clone(), header.end..start, start..bytes.len()))
+}
+
+/// Each section's tag and payload range.
+pub type SectionSpans = Vec<([u8; 4], std::ops::Range<usize>)>;
+
+/// Each section's tag and payload range in an encoded package (none for
+/// version 1).
+pub fn section_list(bytes: &[u8]) -> Result<SectionSpans, String> {
+    section_spans(bytes).map(|(_, s)| s)
+}
+
+/// A tile's record as the package holds it (its `tile X,Z` chunk): key,
+/// heights, road strips.
+fn write_tile_record(t: &Tile, b: &mut Vec<u8>) {
+    b.extend(t.key.x.to_le_bytes());
+    b.extend(t.key.z.to_le_bytes());
+    for h in &t.heights {
+        b.extend(h.to_le_bytes());
+    }
+    b.extend((t.roads.len() as u32).to_le_bytes());
+    for r in &t.roads {
+        b.push(class_code(r.class));
+        b.extend(r.width_m.to_le_bytes());
+        b.extend((r.points.len() as u32).to_le_bytes());
+        for p in &r.points {
+            for c in p {
+                b.extend(c.to_le_bytes());
+            }
+        }
+    }
+}
+
+/// [`write_tile_record`] into a new buffer: the bytes of the tile's chunk.
+pub fn tile_record(t: &Tile) -> Vec<u8> {
+    let mut b = Vec::new();
+    write_tile_record(t, &mut b);
+    b
 }
 
 /// The encoded package with one section's payload replaced (or the

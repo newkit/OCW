@@ -22,6 +22,7 @@ pub mod gpx;
 pub mod gradient;
 pub mod graph;
 pub mod graph_route;
+pub mod grid;
 pub mod ground;
 pub mod inspect;
 pub mod junction;

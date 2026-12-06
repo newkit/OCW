@@ -35,6 +35,7 @@ pub mod disk;
 pub mod driver;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod file;
+pub mod grid;
 pub mod load;
 pub mod plan;
 pub mod progress;
@@ -112,6 +113,7 @@ impl WorldRef {
         }
         if spec.contains("://")
             || spec.ends_with(".json")
+            || grid::is_grid_url(spec)
             || spec.starts_with('/')
             || spec.starts_with('.')
         {
