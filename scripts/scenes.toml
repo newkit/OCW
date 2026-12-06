@@ -10343,3 +10343,19 @@ world = true
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3348.6,9616.2", "--bots", "0", "--power", "0"]
 at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair long --hair-colour #111111 --skin 1", "0.7=kit.design --pattern band --jersey #8E24AA --second #F2F2EE --shorts #8E24AA --helmet #1E1E22", "1=camera.orbit 200 75 40"]
 shot = 9
+
+[[scene]]
+name = "w2-balzers-bridge-side"
+description = "W2 (from the side): Balzers, the cycleway bridge after W3's solve – its 12 m link to the junction drawn (before: taken for a sidewalk, not drawn; the rider rode over nothing beside the deck)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-5473.0,10087.1", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair short --hair-colour #3B2A1E --skin 4", "0.7=kit.design --pattern plain --jersey #1E6FB8 --second #F4C430 --shorts #1E1E22 --helmet #F4C430", "1=camera.orbit 90 40 4"]
+shot = 9
+
+[[scene]]
+name = "w2-balzers-bridge-rider"
+description = "W2 (rider height): Balzers, the cycleway bridge after W3's solve – its 12 m link to the junction drawn"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-5473.0,10087.1", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair long --hair-colour #D8B46A --skin 1", "0.7=kit.design --pattern gradient --jersey #00897B --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE --helmet #00897B", "1=camera.orbit 160 6 9"]
+shot = 9
