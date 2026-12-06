@@ -68,13 +68,19 @@ MEDIA_TOML = HERE / "media.toml"
 LOGO = REPO / "artwork" / "logos" / "ocw.svg"
 REPO_URL = "https://github.com/newkit/OCW"
 ART_REPO_URL = "https://github.com/newkit/OCW-ART"
-WEB_APP = "https://newkit.github.io/OCW/"
-WEB_XR = "https://newkit.github.io/OCW/xr/"
+# The browser app on this domain (spec 11.6 *Browser app*, 9.2 Q8 (a): the
+# default since 2026-12-06; Caddy's /ride/ route) and its mirror on GitHub
+# Pages.
+WEB_APP = "/ride/"
+WEB_XR = "/ride/xr/"
+WEB_MIRROR = "https://newkit.github.io/OCW/"
 FILES_URL = "https://ocw-files.newk.it:44433"
 ART_URL = "https://ocw-art.newk.it:44433"
 # Paths on the game domain that are not files of this site (Caddy routes
 # them elsewhere: the game server's join endpoint, the status page).
 ROUTES = ("/status", "/join.json", "/stats.json")
+# Path prefixes served by other routes of the game domain (the browser app).
+ROUTE_PREFIXES = ("/ride/",)
 LEGAL = ("imprint", "privacy", "datenschutz")
 
 
@@ -391,17 +397,17 @@ def index_html(media: dict, version: str | None, files_url: str, art_url: str,
     b.append("</div><p>More in the <a href=\"%s#readme\">README</a>.</p></div></section>\n" % REPO_URL)
     # How to ride
     b.append("<section id=\"ride\"><div class=\"wrap\"><h2>How to ride</h2><div class=\"steps\">"
-             "<div><h3>In the browser</h3><p><a href=\"%s\">newkit.github.io/OCW</a> – nothing to install. "
-             "Chrome or Edge connect a smart trainer over Bluetooth; every other browser rides with virtual "
-             "power.</p></div>"
+             "<div><h3>In the browser</h3><p><a href=\"%s\">Ride in the browser</a>, right here – nothing to "
+             "install. Chrome or Edge connect a smart trainer over Bluetooth; every other browser rides with "
+             "virtual power. (The same app is mirrored on <a href=\"%s\">GitHub Pages</a>.)</p></div>"
              "<div><h3>On your computer</h3><p>Linux, Windows and macOS: %s. Unpack it and start the app; the "
              "worlds are separate downloads in the same release.</p></div>"
-             "<div><h3>In VR</h3><p>Open <a href=\"%s\">newkit.github.io/OCW/xr</a> in the Meta Quest's browser "
+             "<div><h3>In VR</h3><p>Open <a href=\"%s\">the VR page</a> (ocw.newk.it/ride/xr) in the Meta Quest's browser "
              "and press <em>Enter VR</em> (a test build).</p></div>"
              "<div><h3>What you need</h3><p>A smart trainer with Bluetooth (FTMS, e.g. a Wahoo KICKR), or a "
              "power meter, or nothing at all: the keyboard and virtual power work too. Heart rate over "
              "Bluetooth.</p></div>"
-             "</div></div></section>\n" % (WEB_APP, rel, WEB_XR))
+             "</div></div></section>\n" % (WEB_APP, WEB_MIRROR, rel, WEB_XR))
     # Built in the open
     b.append("<section id=\"open\"><div class=\"wrap\"><h2>Built in the open</h2>"
              "<p>OCW is built by a human and a crowd of AI agents, in the open: every decision is in the "
@@ -634,7 +640,7 @@ def check(out: Path, media_path: Path | None = None) -> list:
                 problems.append("%s: %s %r is not an absolute local path" % (f.name, kind, ref))
                 continue
             path = ref.split("#")[0].split("?")[0]
-            if path in ROUTES or path == "/":
+            if path in ROUTES or path == "/" or path.startswith(ROUTE_PREFIXES):
                 continue
             if path.lstrip("/") in LEGAL:
                 if not (out / ("%s.tmpl.html" % path.lstrip("/"))).is_file():

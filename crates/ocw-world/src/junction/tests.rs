@@ -222,8 +222,9 @@ fn forks_get_a_patch_unless_too_narrow() {
     check_outline(&p);
     check_mouths(&fork(40.0), &p);
     // J3: a 10° fork – its arms separate 29 m out – gets a patch too, its
-    // mouths beyond 25 m (at most 40 m); a 3° fork keeps the overlapping
-    // strips.
+    // mouths beyond 25 m (at most 40 m); a 3° fork, whose arms still lie
+    // on each other there, gets none (the road surface plan, spec 4.8.10
+    // W2, reports it rather than leave an arm's strip through a surface).
     let g = fork(10.0);
     let p = patch_at(&g, 0);
     check_outline(&p);
@@ -234,7 +235,9 @@ fn forks_get_a_patch_unless_too_narrow() {
         p.arms.iter().map(|a| a.mouth_m).collect::<Vec<_>>()
     );
     assert!(p.arms.iter().all(|a| a.mouth_m <= FORK_MAX_MOUTH_M));
-    assert!(JunctionSet::new(&fork(3.0)).patch(&fork(3.0), 0).is_none());
+    let narrow = fork(3.0);
+    let set = JunctionSet::new(&narrow);
+    assert!(set.patch(&narrow, 0).is_none());
 }
 
 #[test]
@@ -1056,4 +1059,53 @@ fn the_tile_build_geometry_uses_no_hypot() {
     for (x, y) in [(0.0, 0.0), (1e-7, 2e-7), (12_345.6, -7_890.1)] {
         assert!((len(x, y) - f64::hypot(x, y)).abs() <= 1e-12 * (1.0 + f64::hypot(x, y)));
     }
+}
+
+/// Spec 4.8.10 W2 (a street between two junction surfaces whose ends both
+/// lean): an edge whose two ends' mouths both lean (J5) turns
+/// each lean to flat on its own half of the room between the mouths – the
+/// two turns never overlap.
+#[test]
+fn two_leaning_mouths_share_the_edge_between_them() {
+    use fixtures::Road;
+    // Two main roads 26 m apart, across a 9 % slope, and a street between
+    // them: each of its mouths leans with its main road's grade.
+    let v = [
+        [-80.0, 0.0],
+        [0.0, 0.0],
+        [80.0, 0.0],
+        [-80.0, 26.0],
+        [0.0, 26.0],
+        [80.0, 26.0],
+    ];
+    let main = |s: f64| (s - 80.0) * 0.09;
+    let g = fixtures::graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, RoadClass::Secondary, 7.0, main),
+            Road::straight(&v, 1, 2, RoadClass::Secondary, 7.0, |s| s * 0.09),
+            Road::straight(&v, 3, 4, RoadClass::Secondary, 7.0, main),
+            Road::straight(&v, 4, 5, RoadClass::Secondary, 7.0, |s| s * 0.09),
+            Road::straight(&v, 1, 4, RoadClass::Residential, 5.0, |_| 0.0),
+        ],
+    );
+    let js = JunctionSet::new(&g);
+    let arm = |v: usize| {
+        let p = js.patch(&g, v).expect("a patch");
+        let i = p.arms.iter().position(|a| a.edge == 4).expect("the street");
+        (p.arms[i].clone(), js.warp_len(&g, p, i))
+    };
+    let ((a, wa), (b, wb)) = (arm(1), arm(4));
+    assert!(a.cross != 0.0 && b.cross != 0.0, "{} {}", a.cross, b.cross);
+    let room = a.len - a.mouth_m - b.mouth_m;
+    // Each alone would take more than half the room …
+    assert!(
+        a.warp_m + b.warp_m > room,
+        "{} + {} vs {room}",
+        a.warp_m,
+        b.warp_m
+    );
+    // … together they share it.
+    assert!(wa > 0.0 && wb > 0.0);
+    assert!(wa + wb <= room + 1e-9, "{wa} + {wb} > {room}");
 }

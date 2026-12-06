@@ -41,7 +41,16 @@
 //!     run-on count u8, the members that are such way splits u32 (J8; the
 //!     patch's centre is the centroid of the other members)
 //!   cluster member: the first member u32 (its patch is that one's)
+//!   patch and cluster patch, last (W2, spec 4.8.10; older readers skip
+//!     it): plan u8 (bit 0: the road surface plan made this surface where
+//!     J1 – J9 gave the junction none – an outline that need only be a
+//!     simple polygon, meshed by constrained triangulation)
 //! ```
+//!
+//! Flags bit 1 (W2): made with the road surface plan – every junction that
+//! needs a surface has one. Layout 5 stays: the plan's surfaces are
+//! records like the others (their arms and outline), so readers of layout 5
+//! draw and ride them as they are.
 //!
 //! Vertices without a record have no junction surface (the overlapping
 //! strips of before). Mitres store only their kind: they are cheap.
@@ -83,6 +92,10 @@ const JUNCTIONS_VERSION: u8 = 5;
 const STRIP_EDGES_VERSION: u8 = 1;
 /// `JNCT` flag: profiles reconciled, terrain settled (J2).
 pub const FLAG_SETTLED: u8 = 1;
+/// `JNCT` flag: made with the road surface plan (spec 4.8.10 W2) – every
+/// junction that needs a surface has one; a vertex without a record needs
+/// none (a straight way split) or the plan check listed it.
+pub const FLAG_PLAN: u8 = 2;
 
 /// One arm of a stored patch.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +125,9 @@ pub struct StoredPatch {
     pub inner: Vec<u32>,
     /// The members that are way splits its arms run on past (J8; growing).
     pub run_on: Vec<u32>,
+    /// Made by the road surface plan (spec 4.8.10 W2) where J1 – J9 gave
+    /// the junction none (the record's trailing `plan` byte).
+    pub by_plan: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -174,6 +190,7 @@ impl JunctionIndex {
                                 mouth: o.mouth.map(|m| m as u8),
                             })
                             .collect(),
+                        by_plan: p.by_plan,
                     })
                 }
             };
@@ -203,6 +220,11 @@ impl JunctionIndex {
     /// The profiles are reconciled and the terrain settled (J2).
     pub fn settled(&self) -> bool {
         self.flags & FLAG_SETTLED != 0
+    }
+
+    /// Made with the road surface plan (spec 4.8.10 W2).
+    pub fn planned(&self) -> bool {
+        self.flags & FLAG_PLAN != 0
     }
 
     pub fn patches(&self) -> usize {
@@ -479,6 +501,8 @@ pub fn write_junctions(i: &JunctionIndex, b: &mut Vec<u8>) {
                         r.extend(w.to_le_bytes());
                     }
                 }
+                // W2's field (older readers skip it): bit 0 the plan made it.
+                r.push(u8::from(p.by_plan));
             }
         }
         b.extend((r.len() as u16).to_le_bytes());
@@ -546,12 +570,15 @@ pub fn read_junctions(payload: &[u8]) -> Result<JunctionIndex, String> {
                         return Err("junction cluster without its vertex".into());
                     }
                 }
+                // W2 (spec 4.8.10): the trailing `plan` byte, where written.
+                let by_plan = q.u8().is_ok_and(|b| b & 1 != 0);
                 StoredRule::Patch(StoredPatch {
                     arms,
                     outline,
                     members,
                     inner,
                     run_on,
+                    by_plan,
                 })
             }
             // A kind from a newer builder: no surface here.

@@ -209,7 +209,7 @@ class RenderTests(Tmp):
         self.assertIn("auto_https off", c)
         self.assertIn("protocols h1 h2\n", c)
         # The fonts' route first (spec 3.2.7), then the game server's paths.
-        fonts = "\n".join(ds.fonts_route(self.deploy()))
+        fonts = "\n".join(ds.fonts_route(self.deploy()) + ds.web_route(self.deploy()))
         self.assertIn("https://play.example.test:443 {\n\timport ocw_tls\n" + fonts + "\n\t@game path /join.json", c)
         self.assertIn("https://art.example.test:443 {\n\timport ocw_tls", c)
         self.assertIn("tls /etc/ocw/certs/fullchain.pem /etc/ocw/certs/key.pem", c)
@@ -249,9 +249,39 @@ class RenderTests(Tmp):
         with self.assertRaises(ds.ConfigError):
             ds.netcup_from_config(self.tmp)
 
+    def test_the_browser_app_route(self):
+        """Spec 11.6 *Browser app*: /ride/ on the game site, before the
+        catch-all home page, with the headers make web-serve sends, wasm's
+        type, the worlds kept a day and the rest revalidated, its own
+        bookkeeping never served; /ride redirects."""
+        d = self.deploy(acme_challenge="dns-netcup", public_https_port=44433)
+        c = ds.caddyfile(d)
+        game = c.split("https://play.example.test:443 {", 1)[1].split("\n}\n", 1)[0]
+        block = game.split("\thandle /ride/* {\n", 1)[1].split("\n\t}\n", 1)[0]
+        self.assertEqual(game.count("handle /ride/* {"), 1)
+        self.assertIn("\tredir /ride /ride/ 308\n", game)
+        self.assertLess(game.index("handle /ride/*"), game.index("\thandle {\n"))
+        self.assertIn("\t\troot * /srv/ocw/www\n", block)  # /ride/x → www/ride/x (the link)
+        for h in ("Cross-Origin-Opener-Policy same-origin", "Cross-Origin-Embedder-Policy require-corp",
+                  "Cross-Origin-Resource-Policy same-origin", "X-Content-Type-Options nosniff",
+                  "header @wasm Content-Type application/wasm", "file_server"):
+            self.assertIn(h, block)
+        # The same isolation headers as the local server the tests use.
+        serve = (HERE.parent.parent / "scripts" / "web-serve.py").read_text()
+        for h in ('"Cross-Origin-Opener-Policy", "same-origin"', '"Cross-Origin-Embedder-Policy", "require-corp"'):
+            self.assertIn(h, serve)
+        self.assertIn('@webworlds path /ride/worlds/*\n\t\theader @webworlds Cache-Control "public, max-age=86400"',
+                      block)
+        self.assertIn('@webapp not path /ride/worlds/*\n\t\theader @webapp Cache-Control "no-cache"', block)
+        self.assertIn("@hidden path /ride/SHA256SUMS /ride/.ocw-verified.json", block)
+        self.assertNotIn("Content-Security-Policy", block)  # the app's own needs (wasm, wss, Bluetooth)
+        self.assertNotIn("Permissions-Policy", block)  # voice needs the microphone
+        self.assertEqual(c.count("{"), c.count("}"))
+        self.assertEqual(ds.web_app_page(d), "https://play.example.test:44433/ride/")
+
     def test_caddyfile_sites(self):
         c = ds.caddyfile(self.deploy())
-        fonts = "\n".join(ds.fonts_route(self.deploy()))
+        fonts = "\n".join(ds.fonts_route(self.deploy()) + ds.web_route(self.deploy()))
         self.assertIn("play.example.test {\n" + fonts + "\n\t@game path /join.json", c)
         self.assertIn("root * /srv/ocw/www/art/site", c)
         self.assertNotIn("www/art/files", c)  # the art files moved to files_domain /art/ (2026-11-30)
@@ -471,6 +501,69 @@ class ServerSideTests(Tmp):
     def quiet(self, f, *a):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             return f(*a)
+
+    def web_site(self, wid, items):
+        d = self.root / "www/ride-sites" / wid
+        d.mkdir(parents=True)
+        for n, b in items.items():
+            (d / n).parent.mkdir(parents=True, exist_ok=True)
+            (d / n).write_bytes(b)
+        (d / "SHA256SUMS").write_text(ocw_site.format_sums({n: sha(b) for n, b in items.items()}))
+        return d
+
+    def test_web_sites_switch_atomically_and_roll_back(self):
+        """Spec 11.6 *Browser app*: www/ride points at the checked site,
+        www/ride.prev at the one before; a bad site never goes live; a seed
+        links the current site's files (never its checksums)."""
+        site1 = {"index.html": b"<p>1", "config.json": b"{}", "worlds/w/1/w.ocwpkg": b"W" * 100}
+        self.web_site("aaa-1", site1)
+        self.assertEqual(self.quiet(ocw_site.web_activate, self.root, "aaa-1"), 0)
+        self.assertEqual(os.readlink(self.root / "www/ride"), "ride-sites/aaa-1")
+        self.assertFalse((self.root / "www/ride.prev").is_symlink())
+        self.assertEqual((self.root / "www/ride/index.html").read_bytes(), b"<p>1")
+        # The next site seeded from the current one: hard links, no SHA256SUMS.
+        self.assertEqual(self.quiet(ocw_site.web_seed, self.root, "bbb-2"), 0)
+        new = self.root / "www/ride-sites/bbb-2"
+        self.assertEqual(os.stat(new / "worlds/w/1/w.ocwpkg").st_ino,
+                         os.stat(self.root / "www/ride-sites/aaa-1/worlds/w/1/w.ocwpkg").st_ino)
+        self.assertFalse((new / "SHA256SUMS").exists())
+        # A changed file is written anew (as rsync does), the old site keeps its own.
+        (new / "index.html").unlink()
+        (new / "index.html").write_bytes(b"<p>2")
+        (new / "SHA256SUMS").write_text(ocw_site.format_sums(
+            {"index.html": sha(b"<p>2"), "config.json": sha(b"{}")}))
+        # Not named by the new set: removed when it goes live (left from the seed).
+        self.assertEqual(self.quiet(ocw_site.web_activate, self.root, "bbb-2"), 0)
+        self.assertFalse((new / "worlds").exists())
+        self.assertEqual(os.readlink(self.root / "www/ride"), "ride-sites/bbb-2")
+        self.assertEqual(os.readlink(self.root / "www/ride.prev"), "ride-sites/aaa-1")
+        self.assertEqual((self.root / "www/ride-sites/aaa-1/index.html").read_bytes(), b"<p>1")
+        self.assertTrue((self.root / "www/ride-sites/aaa-1/worlds/w/1/w.ocwpkg").exists())
+        # A damaged site is refused; the current one stays.
+        bad = self.web_site("ccc-3", {"index.html": b"x", "config.json": b"{}"})
+        (bad / "index.html").write_bytes(b"damaged")
+        self.assertEqual(self.quiet(ocw_site.web_activate, self.root, "ccc-3"), 1)
+        self.assertEqual(os.readlink(self.root / "www/ride"), "ride-sites/bbb-2")
+        self.web_site("ddd-4", {"other.html": b"x"})  # no page, no config
+        self.assertEqual(self.quiet(ocw_site.web_activate, self.root, "ddd-4"), 1)
+        self.assertEqual(self.quiet(ocw_site.web_activate, self.root, "../x"), 2)
+        # Back and forth.
+        self.assertEqual(self.quiet(ocw_site.web_rollback, self.root), 0)
+        self.assertEqual(os.readlink(self.root / "www/ride"), "ride-sites/aaa-1")
+        self.assertEqual(os.readlink(self.root / "www/ride.prev"), "ride-sites/bbb-2")
+        # Pruning keeps current and prev.
+        for i in range(5):
+            self.web_site("old-%d" % i, {"index.html": b"o", "config.json": b"{}"})
+        gone = ocw_site.prune_web(self.root, keep=1)
+        self.assertNotIn("aaa-1", gone)
+        self.assertNotIn("bbb-2", gone)
+        self.assertTrue((self.root / "www/ride-sites/aaa-1").is_dir())
+        self.assertTrue((self.root / "www/ride-sites/bbb-2").is_dir())
+        # A real folder at www/ride is never replaced.
+        os.unlink(self.root / "www/ride")
+        (self.root / "www/ride").mkdir()
+        self.assertEqual(ocw_site.main(["web-activate", str(self.root), "bbb-2"]), 1)
+        self.assertTrue((self.root / "www/ride").is_dir())
 
     def test_activate_keeps_prev_and_rolls_back(self):
         self.bundle("v1")
@@ -822,6 +915,56 @@ class TransferTests(Tmp):
         self.assertFalse((self.root / "kit/art-prune.json").exists())
         self.assertTrue(json.loads((self.root / "state/syncs/art-prune.json").read_text())["ok"])
         self.assert_port()
+
+    def test_web_deploy_dry_run_real_and_rollback(self):
+        """Spec 11.6 *Browser app*: web-deploy --dry-run changes nothing
+        there; a real deploy checks every file there and switches www/ride;
+        a second one sends only what changed and keeps the first as prev."""
+        site = self.tmp / "site"
+        items = {"index.html": b"<p>one", "config.json": b'{"build": "abc1234 (2026-12-06)"}',
+                 "ocw_web_bg.wasm": b"\0asm1", "ocw_web_webgl2_bg.wasm": b"\0asm2",
+                 "xr/index.html": b"<p>xr", "xr/config.json": b"{}", "xr/ocw_web_webxr_bg.wasm": b"\0asm3",
+                 "worlds/europe/w/1/w.ocwpkg": b"P" * 5000, ".nojekyll": b""}
+        for n, b in items.items():
+            (site / n).parent.mkdir(parents=True, exist_ok=True)
+            (site / n).write_bytes(b)
+        ns = argparse.Namespace(dir=str(site), id=None, dry_run=True)
+        self.assertEqual(self.quiet(ds.cmd_web_deploy, self.d, ns), 0, self.out)
+        self.assertIn("[plan]", self.out)
+        self.assertIn("https://play.example.test/ride/", self.out)
+        self.assertFalse((self.root / "www").exists(), "a dry run changes nothing there")
+        self.assertFalse([l for l in self.log.read_text().splitlines() if l.startswith("ssh ")])
+        ns.dry_run = False
+        self.assertEqual(self.quiet(ds.cmd_web_deploy, self.d, ns), 0, self.out)
+        link = os.readlink(self.root / "www/ride")
+        self.assertTrue(re.fullmatch(r"ride-sites/abc1234-[0-9a-f]{10}", link), link)
+        served = self.root / "www/ride"
+        for n, b in items.items():
+            self.assertEqual((served / n).read_bytes(), b, n)
+        self.assertEqual(sorted(ocw_site.parse_sums((served / "SHA256SUMS").read_text())), sorted(items))
+        self.assertTrue(json.loads((self.root / "state/syncs/web.json").read_text())["ok"])
+        # The same files again: the same id, nothing to do.
+        self.assertEqual(self.quiet(ds.cmd_web_deploy, self.d, ns), 0, self.out)
+        self.assertIn("already the current site", self.out)
+        # A new build: only the page changed; the package is linked from the seed.
+        first = link
+        (site / "index.html").write_bytes(b"<p>two")
+        self.log.write_text("")
+        self.assertEqual(self.quiet(ds.cmd_web_deploy, self.d, ns), 0, self.out)
+        second = os.readlink(self.root / "www/ride")
+        self.assertNotEqual(second, first)
+        self.assertEqual(os.readlink(self.root / "www/ride.prev"), first)
+        self.assertEqual((self.root / "www/ride/index.html").read_bytes(), b"<p>two")
+        self.assertEqual((self.root / "www" / first / "index.html").read_bytes(), b"<p>one")
+        self.assertEqual(os.stat(self.root / "www" / first / "worlds/europe/w/1/w.ocwpkg").st_ino,
+                         os.stat(self.root / "www" / second / "worlds/europe/w/1/w.ocwpkg").st_ino)
+        self.assertEqual(self.quiet(ds.cmd_web_rollback, self.d, argparse.Namespace()), 0, self.out)
+        self.assertEqual(os.readlink(self.root / "www/ride"), first)
+        self.assert_port()
+        # Not a site: refused before anything is sent.
+        (site / "ocw_web_webgl2_bg.wasm").unlink()
+        self.assertEqual(self.quiet(ds.cmd_web_deploy, self.d, ns), 2, self.out)
+        self.assertIn("ocw_web_webgl2_bg.wasm", self.out)
 
     def test_deploy_and_rollback(self):
         (self.root / "server/bin").mkdir(parents=True)
@@ -1897,14 +2040,17 @@ class AccountsTests(Tmp):
         self.assertNotIn("client_secret", cfg["google"])
         self.assertIn("https://play.example.test:44433/id/callback/google", f("/etc/ocw/accounts.toml"))
         # The apps (9.2 H3): the desktop on any loopback port, the kiosk by
-        # the device flow, the browser app's pages exactly – the live page
-        # (also as index.html), its WebXR page, the game domain's /ride/
-        # (Q8) – with CORS for their origins only.
-        # The account page's Workshop / Dressing room open the live page (9.2.1 P5).
-        self.assertEqual(cfg["ride_app"], "https://newkit.github.io/OCW/")
+        # the device flow, the browser app's pages exactly – the game
+        # domain's /ride/ (Q8 (a), the default since 2026-12-06) and the
+        # mirror on GitHub Pages, each also as index.html and with its
+        # WebXR page – with CORS for their origins only.
+        # The account page's Ride in the browser / Workshop / Dressing room
+        # open the game domain's /ride/ (9.2.1 P5, 11.6 *Browser app*).
+        self.assertEqual(cfg["ride_app"], "https://play.example.test:44433/ride/")
+        self.assertEqual(cfg["ride_app"], ds.web_app_page(d))
         # Download OCW (9.2 H6): the files site's latest.json on this machine.
         self.assertEqual(cfg["downloads"]["latest"], "/srv/ocw/www/files/releases/latest.json")
-        self.assertEqual(cfg["downloads"]["play"], "https://newkit.github.io/OCW/")
+        self.assertEqual(cfg["downloads"]["play"], "https://play.example.test:44433/ride/")
         self.assertEqual(cfg["downloads"]["refresh_s"], 300)
         clients = {c["id"]: c for c in cfg["clients"]}
         self.assertEqual(sorted(clients), ["ocw-account-web", "ocw-desktop", "ocw-kiosk", "ocw-web"])
@@ -1918,12 +2064,15 @@ class AccountsTests(Tmp):
         self.assertIs(clients["ocw-kiosk"]["device"], True)
         self.assertNotIn("device", clients["ocw-web"])
         web = clients["ocw-web"]
-        self.assertEqual(web["redirect_uris"], ["https://newkit.github.io/OCW/",
+        self.assertEqual(web["redirect_uris"], ["https://play.example.test:44433/ride/",
+                                                "https://play.example.test:44433/ride/index.html",
+                                                "https://play.example.test:44433/ride/xr/",
+                                                "https://play.example.test:44433/ride/xr/index.html",
+                                                "https://newkit.github.io/OCW/",
                                                 "https://newkit.github.io/OCW/index.html",
                                                 "https://newkit.github.io/OCW/xr/",
-                                                "https://newkit.github.io/OCW/xr/index.html",
-                                                "https://play.example.test:44433/ride/"])
-        self.assertEqual(web["origins"], ["https://newkit.github.io", "https://play.example.test:44433"])
+                                                "https://newkit.github.io/OCW/xr/index.html"])
+        self.assertEqual(web["origins"], ["https://play.example.test:44433", "https://newkit.github.io"])
         for c in clients.values():
             if c["id"] != "ocw-web":
                 self.assertNotIn("origins", c, "CORS only for the browser app's page")
@@ -2157,6 +2306,14 @@ class AccountsTests(Tmp):
             r = self.route_in(older, on)
             self.assertEqual(r.stdout, ds.caddyfile(on))
             self.assertEqual(r.stdout.count("handle /fonts/*"), 1)
+            # One from before the browser app's /ride/ (spec 11.6 *Browser
+            # app*) gets it, once, with its redirect.
+            older = off.replace(NL.join(ds.web_route(on)) + NL, "", 1)
+            self.assertNotIn("handle /ride/*", older)
+            r = self.route_in(older, on)
+            self.assertEqual(r.stdout, ds.caddyfile(on))
+            self.assertEqual(r.stdout.count("handle /ride/*"), 1)
+            self.assertEqual(r.stdout.count("redir /ride /ride/ 308"), 1)
         # Another rendering of the game site (the home page's handle blocks)
         # keeps every line; only the route is added, once, at the top.
         home = off.replace("\treverse_proxy 127.0.0.1:8080\n", "\t@game path /join.json\n\thandle @game {\n"
@@ -2193,7 +2350,7 @@ class AccountsTests(Tmp):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("[do]   install packages: postgresql postgresql-17 age", r.stdout)
         # The Caddyfile's change shown: only the route's lines, all added.
-        self.assertIn("[do]   Caddy route /id/*", r.stdout)
+        self.assertIn("[do]   Caddy routes /id/*, /fonts/*, /ride/", r.stdout)
         shown = [l.strip() for l in r.stdout.splitlines() if l.startswith("         ")]
         self.assertTrue(shown and all(l.startswith("+") for l in shown), shown)
         self.assertEqual([l[1:].strip() for l in shown],

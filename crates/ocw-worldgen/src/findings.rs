@@ -6,11 +6,13 @@
 //!   I2, I4, I5, I9 buried, I10 – I12, I14, I16, I17) fails the build at
 //!   its first finding, a **quality** class (I3, I6 – I9 floating, I13,
 //!   I15) is documented and counted against the world's quality level.
-//!   Until the stage that owns a safety class is built (W2, W4, W5) the
-//!   class is *pending* ([`Gate::Pending`]): measured and reported as a
-//!   safety finding, failing only with `--strict` – today's pipeline cannot
-//!   hold it, and no world is built with it (Q1 (a)). I5 fails since W3
-//!   (the joint height solve: one height per vertex by construction).
+//!   Until the stage that owns a safety class is built (W4, W5) the class
+//!   is *pending* ([`Gate::Pending`]): measured and reported as a safety
+//!   finding, failing only with `--strict` – today's pipeline cannot hold
+//!   it, and no world is built with it (Q1 (a)). I4 and I14 fail since W2
+//!   (the road surface plan: every junction a surface, or reported), I5
+//!   since W3 (the joint height solve: one height per vertex by
+//!   construction).
 //! - **Findings.** [`records`] turns a lint with every finding kept
 //!   ([`crate::lint::lint_all`]) into one [`Record`] per finding: class,
 //!   invariant, place (lat / lon, tile), size and unit, the road or
@@ -144,13 +146,7 @@ pub fn classify(key: &str) -> Option<Class> {
         _ if k.starts_with("junction.no_surface.")
             && k != "junction.no_surface.a_straight_way_split" =>
         {
-            safety(
-                "I4",
-                "junction_without_surface",
-                "",
-                OUTLINES,
-                Pending("W2"),
-            )
+            safety("I4", "junction_without_surface", "", OUTLINES, Fail)
         }
         "junction.height_mismatch" => safety("I5", "vertex_height_mismatch", "m", HEIGHTS, Fail),
         "junction.seam" => quality("I6", "junction_seam", "m", HEIGHTS),
@@ -182,6 +178,13 @@ pub fn classify(key: &str) -> Option<Class> {
         }
         "road.vertical.kink.other" => quality("I7", "kink", "points", HEIGHTS),
         "road.vertical.step" => quality("I7", "step", "m", HEIGHTS),
+        "plan.surface_overlap" => quality("I6", "surface_overlap", "m²", OUTLINES),
+        "crossing.untagged" => quality(
+            "I8",
+            "crossing_untagged",
+            "",
+            "road graph (crossings without layer / bridge / tunnel)",
+        ),
         "road.crossing_step_untagged" => quality(
             "I8",
             "crossing_untagged",
@@ -206,7 +209,7 @@ pub fn classify(key: &str) -> Option<Class> {
         }
         "tunnel.exposed" => safety("I12", "tunnel_exposed", "m", "tunnels", Fail),
         _ if k.starts_with("side.") => quality("I13", "junction_side", "", "junction sides"),
-        "road.holes" => safety("I14", "road_hole", "m²", "road strips", Pending("W2")),
+        "road.holes" => safety("I14", "road_hole", "m²", "road strips", Fail),
         "object.foot_off_ground" => quality("I15", "object_foot", "m", "placement"),
         _ if k.starts_with("seam.") => {
             safety("I16", "tile_seam", "m", "package tiles", Pending("W5"))
@@ -646,7 +649,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 30] = [
+const KEYS: [&str; 31] = [
     "plants.on_road",
     "occupancy.on_road.lamp",
     "occupancy.building_on_road",
@@ -677,6 +680,7 @@ const KEYS: [&str; 30] = [
     "water.missing",
     "water.lake_not_level",
     "road.vertical.kink.crease",
+    "plan.surface_overlap",
 ];
 
 /// The class of a class name.

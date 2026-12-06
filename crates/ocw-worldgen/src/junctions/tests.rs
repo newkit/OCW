@@ -214,7 +214,8 @@ fn patched_vertices_skip_the_mouth_easing() {
         0
     );
     assert_eq!(skipped, g);
-    // A fork the patch cannot hold keeps no patch.
+    // A fork of 3°: its arms lie on each other out to the cap, no
+    // surface (W2 reports it).
     assert!(!patched_vertices(&fork(3.0))[0]);
 }
 
@@ -384,10 +385,12 @@ fn the_seam_lint_measures_the_drawn_surfaces() {
     assert!(m.seam_m < 0.01, "{m:?}");
     // 2 m × 8 m of the disc (radius 4 m) under both.
     assert!(m.zfight_m2 > 12.0 && m.zfight_m2 < 18.0, "{m:?}");
+    // A 3° fork: its arms lie on each other out to the cap, no surface
+    // (W2), listed with that reason.
     let f = fork(3.0);
     let (_, without) = seams(&package(&f), &f);
     assert_eq!(without.len(), 1);
-    assert!(without[0].1.contains("fork"), "{without:?}");
+    assert!(without[0].1.contains("lie on each other"), "{without:?}");
 }
 
 /// The sections for the final graph: the index gives the computed rules,
@@ -1593,7 +1596,7 @@ fn junctions_without_a_surface_are_measured_as_drawn() {
     let (_, without) = seams_all(&package(&f), &f);
     assert_eq!(without.len(), 1);
     let (level, why) = &without[0];
-    assert!(why.contains("fork"), "{why}");
+    assert!(why.contains("lie on each other"), "{why}");
     assert_eq!(level.degree, 3);
     assert!(level.zfight_m2 > ZFIGHT_M2, "{level:?}");
     assert!(level.seam_m < 0.1, "{level:?}");
@@ -1610,10 +1613,7 @@ fn junctions_without_a_surface_are_measured_as_drawn() {
     let r = crate::lint::lint(&package(&g), None);
     assert_eq!(r.count("junction.unsurfaced.step"), 1);
     assert_eq!(r.count("junction.unsurfaced.verge"), 1);
-    assert_eq!(
-        r.count("junction.no_surface.a_fork_arms_closer_than_4_degrees"),
-        1
-    );
+    assert_eq!(r.count("junction.no_surface.its_arms_lie_on_each_other"), 1);
     assert_eq!(
         r.tallies
             .iter()

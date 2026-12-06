@@ -423,6 +423,7 @@ fn run_parts(
         }
         if parts.junctions {
             lint_junctions(pkg, g, &mut r);
+            lint_plan(pkg, g, &mut r);
         }
     }
     if parts.water {
@@ -763,6 +764,73 @@ fn lint_junctions(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut L
             1.0,
             case(g.vertices[v], 0.0, 0, format!("vertex {v}")),
             Place::Vertex(v as u32),
+        );
+    }
+}
+
+/// The plan check (spec 4.8.10 B1, W2; [`crate::plan_check`]):
+/// `plan.surface_overlap` – two junction surfaces on each other (m²);
+/// `crossing.untagged` – two roads crossing without a shared vertex and
+/// without a bridge, a tunnel or another OSM `layer` (one drawn through
+/// the other); the separated crossings are counted
+/// (`crossing.separated.{bridge,tunnel,layer}`, no finding).
+fn lint_plan(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut LintReport) {
+    use crate::plan_check::{crossing_counts, plan_crossings, surface_overlaps};
+    use ocw_world::junction::plan::Separation;
+    let js = match pkg.junctions.as_ref() {
+        Some(j) => ocw_world::junction::JunctionSet::with_index(g, j.index_for(g)),
+        None => crate::junctions::junction_set(g),
+    };
+    r.tallies
+        .entry("plan.surface_overlap".to_string())
+        .or_default();
+    for o in surface_overlaps(g, &js) {
+        r.add_at(
+            "plan.surface_overlap",
+            o.area_m2,
+            case(
+                o.at,
+                o.area_m2,
+                0,
+                format!(
+                    "the surfaces of vertices {} and {}, {:.1} m²",
+                    o.vertices[0], o.vertices[1], o.area_m2
+                ),
+            ),
+            Place::Vertex(o.vertices[0]),
+        );
+    }
+    let cs = plan_crossings(g);
+    let n = crossing_counts(&cs);
+    for (k, name) in ["bridge", "tunnel", "layer"].iter().enumerate() {
+        r.tallies
+            .entry(format!("crossing.separated.{name}"))
+            .or_default()
+            .count = n[k];
+    }
+    r.tallies
+        .entry("crossing.untagged".to_string())
+        .or_default();
+    for c in cs.iter().filter(|c| c.separation == Separation::Untagged) {
+        let [(a, sa), (b, _)] = c.edges;
+        let (ea, eb) = (&g.edges[a], &g.edges[b]);
+        r.add_at(
+            "crossing.untagged",
+            1.0,
+            case(
+                c.at,
+                1.0,
+                ea.osm_way,
+                format!(
+                    "w{} through w{} without a shared node, bridge, tunnel or layer",
+                    ea.osm_way, eb.osm_way
+                ),
+            ),
+            Place::Edge {
+                edge: a as u32,
+                from_m: (sa - 2.5).max(0.0),
+                to_m: sa + 2.5,
+            },
         );
     }
 }

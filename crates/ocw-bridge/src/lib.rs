@@ -35,8 +35,10 @@ pub const PATH: &str = "/ocw-bridge/1";
 /// preview: `?bridge=CODE` connects at once.
 pub const PAGE_OPTION: &str = "bridge";
 
-/// The public preview (GitHub Pages, spec 14 Phase 10 B8a).
-pub const PREVIEW_URL: &str = "https://newkit.github.io/OCW/";
+/// The public browser app: on the deploy server's game domain since
+/// 2026-12-06 (spec 11.6 *Browser app*, 14 Phase 10 B8; GitHub Pages,
+/// `https://newkit.github.io/OCW/`, stays as its mirror).
+pub const PREVIEW_URL: &str = "https://ocw.newk.it:44433/ride/";
 
 /// The link that opens the preview with the code filled in (the desktop's
 /// QR code).
@@ -102,7 +104,7 @@ mod tests {
     fn the_page_link_carries_the_code() {
         let c = PairingCode::new(Ipv4Addr::new(192, 168, 1, 2), 0, 5);
         let link = page_link(PREVIEW_URL, &c);
-        assert!(link.starts_with("https://newkit.github.io/OCW/?bridge="));
+        assert!(link.starts_with("https://ocw.newk.it:44433/ride/?bridge="));
         assert_eq!(PairingCode::parse(link.rsplit('=').next().unwrap()), Ok(c));
         assert!(page_link("http://localhost:8000/?world=x", &c).contains("?world=x&bridge="));
     }

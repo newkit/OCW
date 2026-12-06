@@ -10368,6 +10368,56 @@ at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-11-22 13:
 shot = 14
 pick = false
 
+# 4.8.10 W2: the road surface plan's junctions – before (published package)
+# and after (the plan's test build), the same look in both; scripts/w2-scenes.sh.
+[[scene]]
+name = "w2-adlerkreisel-rider"
+description = "W2 road surface plan (rider height): Vaduz, Adlerkreisel – the ring's junctions with a surface each (10 had none before)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2484.2,2061.0", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair long --hair-colour #C08A3E --skin 2", "0.7=kit.design --pattern sash --jersey #2E7D32 --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE --helmet #2E7D32", "1=camera.orbit 330 5 11"]
+shot = 9
+
+[[scene]]
+name = "w2-adlerkreisel-top"
+description = "W2 road surface plan (from above): Vaduz, Adlerkreisel – the ring's junctions with a surface each (10 had none before)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2484.2,2061.0", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #222222 --skin 5", "0.7=kit.design --pattern stripes --jersey #E53935 --second #F2F2EE --shorts #1E1E22 --helmet #F2F2EE", "1=camera.orbit 200 75 45"]
+shot = 9
+
+[[scene]]
+name = "w2-landstrasse-split-rider"
+description = "W2 road surface plan (rider height): Balzers, Landstrasse / Gagoz – the way split in a bend now has one surface (steps up to 0.46 m before)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3348.6,9616.2", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair short --hair-colour #6B4423 --skin 3", "0.7=kit.design --pattern chevrons --jersey #1E88E5 --second #FDD835 --shorts #1E1E22 --socks #FDD835 --helmet #1E88E5", "1=camera.orbit 160 6 9"]
+shot = 9
+
+[[scene]]
+name = "w2-landstrasse-split-top"
+description = "W2 road surface plan (from above): Balzers, Landstrasse / Gagoz – the way split in a bend now has one surface (steps up to 0.46 m before)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3348.6,9616.2", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair long --hair-colour #111111 --skin 1", "0.7=kit.design --pattern band --jersey #8E24AA --second #F2F2EE --shorts #8E24AA --helmet #1E1E22", "1=camera.orbit 200 75 40"]
+shot = 9
+
+[[scene]]
+name = "w2-balzers-bridge-side"
+description = "W2 (from the side): Balzers, the cycleway bridge after W3's solve – its 12 m link to the junction drawn (before: taken for a sidewalk, not drawn; the rider rode over nothing beside the deck)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-5473.0,10087.1", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair short --hair-colour #3B2A1E --skin 4", "0.7=kit.design --pattern plain --jersey #1E6FB8 --second #F4C430 --shorts #1E1E22 --helmet #F4C430", "1=camera.orbit 90 40 4"]
+shot = 9
+
+[[scene]]
+name = "w2-balzers-bridge-rider"
+description = "W2 (rider height): Balzers, the cycleway bridge after W3's solve – its 12 m link to the junction drawn"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-5473.0,10087.1", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair long --hair-colour #D8B46A --skin 1", "0.7=kit.design --pattern gradient --jersey #00897B --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE --helmet #00897B", "1=camera.orbit 160 6 9"]
+shot = 9
+
 # --- The global grid (spec 4.7.4 S-3a): test builds on marge only -----------
 # `scripts/grid-test-world.sh madeup` / `liechtenstein` write the grid files
 # into data/grid-test/ (never published); without them these scenes fail.

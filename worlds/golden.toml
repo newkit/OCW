@@ -74,7 +74,7 @@ z = 2061.0
 radius_m = 40.0
 class = "junction_without_surface"
 max_count = 0
-since = "W2"
+since = "W2b"
 note = "4.8.8; scene junction-adlerkreisel-*"
 
 [[case]]
@@ -84,7 +84,7 @@ x = -3348.6
 z = 9616.2
 class = "unsurfaced_step"
 max = 0.02
-since = "W2"
+since = "W2b"
 note = "scene junction-landstrasse-split-*"
 
 [[case]]
@@ -94,7 +94,7 @@ x = -2009.2
 z = -5393.8
 class = "junction_seam"
 max = 0.02
-since = "W2"
+since = "W2b"
 note = "scene junction-dual-*; W3 test build 0.03 m: the strips' seam, W2's surface model"
 
 [[case]]
@@ -155,7 +155,7 @@ lat = 48.69737
 lon = 8.20810
 class = "junction_seam"
 max = 0.02
-since = "W2"
+since = "W2b"
 note = "4.8.10 part 3; W3 test build 1.49 -> 0.19 m, the rest is the strips' seam (W2)"
 
 [[case]]

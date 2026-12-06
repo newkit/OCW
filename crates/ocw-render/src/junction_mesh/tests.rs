@@ -126,6 +126,14 @@ fn junction_surfaces_meet_the_strips_without_steps_or_overlaps() {
         ("crossing", crossing([0.06, -0.04, 0.10, 0.0])),
         ("hairpin", split(150.0, 5.0, 5.0, 0.1)),
         ("width change", split(4.0, 12.0, 5.0, 0.03)),
+        // The road surface plan's surfaces (spec 4.8.10 W2): no hole, no
+        // step, no kerb or sidewalk on the road where J1 – J9 left the
+        // junction without a surface.
+        ("plan: T at 10°", fixtures::t_junction_at(0.04, 0.06, 10.0)),
+        (
+            "plan: T at 170°",
+            fixtures::t_junction_at(-0.05, 0.05, 170.0),
+        ),
     ] {
         let p = parts(&g);
         assert!(
@@ -837,5 +845,44 @@ fn sidewalk_ways_are_drawn_as_a_band_of_their_street_s_side() {
         let a = std::f32::consts::PI * (1.0 + 0.5 * k as f32 / 18.0);
         let q = c + Vec2::new(a.cos(), a.sin()) * (6.0 - 1.25);
         assert!(on(q.x, q.y), "round the corner at {q}");
+    }
+}
+
+/// Spec 4.8.10 W2 (the Balzers cycleway bridge seen after W3's solve: the
+/// rider rode over nothing beside the deck): a path going on from a bridge
+/// is drawn as a strip of its own, even where it runs beside a street at
+/// its level – it was taken for the street's sidewalk and not drawn.
+#[test]
+fn a_path_going_on_from_a_bridge_is_drawn() {
+    let v = [
+        [-30.0, 0.0],
+        [60.0, 0.0],
+        [0.0, 4.5],
+        [12.0, 4.5],
+        [12.0, 60.0],
+    ];
+    let flat = |_: f64| 0.0;
+    let mut g = fixtures::graph(
+        &v,
+        vec![
+            fixtures::Road::straight(&v, 0, 1, RoadClass::Residential, 6.0, flat),
+            fixtures::Road::straight(&v, 2, 3, RoadClass::Cycleway, 2.0, flat),
+            fixtures::Road::straight(&v, 3, 4, RoadClass::Cycleway, 2.5, flat),
+        ],
+    );
+    g.edges[2].bridge = true;
+    let parts = parts(&g);
+    let link: Vec<[Vec3; 3]> = surface_tris(&parts, &[Kind::Surface])
+        .into_iter()
+        .filter(|(o, _)| *o == Owner::Edge(1))
+        .map(|(_, t)| t)
+        .collect();
+    for k in 1..=11 {
+        let x = k as f32;
+        let h = link.iter().find_map(|t| tri_height(t, x, 4.5, 1e-4));
+        assert!(
+            h.is_some_and(|h| h.abs() < 0.05),
+            "the link at x {x}: {h:?}"
+        );
     }
 }

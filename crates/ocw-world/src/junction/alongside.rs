@@ -16,7 +16,11 @@
 //! server and the prediction: a path or cycleway whose every point – its
 //! first and last [`ALONG_END_M`] left out, where it turns to a crossing –
 //! lies within [`ALONG_GAP_M`] of a road's edge, alongside it within
-//! [`ALONG_DEG`].
+//! [`ALONG_DEG`]. A path that goes on from a bridge or a tunnel (an end at
+//! one's end) is never a side path: it carries the structure's way to the
+//! ground and is drawn as a strip of its own (spec 4.8.10 W2 – a cycleway
+//! bridge's 12 m link to its junction in Balzers was drawn as a band of a
+//! street it is not beside, and the rider rode over nothing).
 
 use std::collections::HashMap;
 
@@ -131,8 +135,23 @@ pub fn side_paths(g: &RoadGraph) -> Vec<bool> {
         let e = &g.edges[ei];
         !is_path(e.class) && e.from != e.to && e.points.len() >= 2
     };
+    let mut structure_end = vec![false; g.vertices.len()];
+    for e in g.edges.iter().filter(|e| e.bridge || e.tunnel) {
+        for v in [e.from.0 as usize, e.to.0 as usize] {
+            if let Some(s) = structure_end.get_mut(v) {
+                *s = true;
+            }
+        }
+    }
+    let at_structure = |v: crate::graph::VertexId| structure_end.get(v.0 as usize) == Some(&true);
     let candidate = |e: &crate::graph::Edge| {
-        is_path(e.class) && !e.bridge && !e.tunnel && e.from != e.to && e.points.len() >= 2
+        is_path(e.class)
+            && !e.bridge
+            && !e.tunnel
+            && e.from != e.to
+            && e.points.len() >= 2
+            && !at_structure(e.from)
+            && !at_structure(e.to)
     };
     // Only the cells the paths' checks below look into (each check is
     // within `12 + half + ALONG_GAP_M` of a point on the path).
@@ -397,6 +416,33 @@ mod tests {
         assert_eq!(p.members, [0, 2, 5]);
         // The sidewalks' corner has no surface of its own.
         assert!(js.patch(&g, 7).is_none());
+    }
+
+    /// Spec 4.8.10 W2: a path going on from a bridge is its own, even
+    /// where it runs beside a street at its level (Balzers' cycleway
+    /// bridge: its 12 m link to the junction was a side band of a street it
+    /// is not beside, and the rider rode over nothing).
+    #[test]
+    fn a_path_going_on_from_a_bridge_is_its_own() {
+        let v = [
+            [-30.0, 0.0],
+            [60.0, 0.0],
+            [0.0, 4.5],
+            [12.0, 4.5],
+            [12.0, 60.0],
+        ];
+        let roads = || {
+            vec![
+                Road::straight(&v, 0, 1, RoadClass::Residential, 6.0, flat),
+                Road::straight(&v, 2, 3, RoadClass::Cycleway, 2.0, flat),
+                Road::straight(&v, 3, 4, RoadClass::Cycleway, 2.5, flat),
+            ]
+        };
+        let g = graph(&v, roads());
+        assert_eq!(side_paths(&g), [false, true, false]);
+        let mut g = graph(&v, roads());
+        g.edges[2].bridge = true;
+        assert_eq!(side_paths(&g), [false, false, false]);
     }
 
     #[test]

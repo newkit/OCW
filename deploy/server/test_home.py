@@ -245,8 +245,10 @@ class BuildTests(Tmp):
     def test_the_page(self):
         out, _ = self.build()
         page = (out / "index.html").read_text()
-        for want in ('href="https://newkit.github.io/OCW/"', "Ride now in your browser", "Create an account",
-                     "coming soon", 'href="https://newkit.github.io/OCW/xr/"', "github.com/newkit/OCW/releases/tag/v0.2.8",
+        # The browser app on this domain (spec 11.6 *Browser app*), GitHub Pages as its mirror.
+        for want in ('class="btn main" href="/ride/"', "Ride now in your browser", "Create an account",
+                     'href="https://newkit.github.io/OCW/"', 'href="/ride/?world=',
+                     "coming soon", 'href="/ride/xr/"', "github.com/newkit/OCW/releases/tag/v0.2.8",
                      "https://files.example.test:44433/releases/v0.2.8/", "https://art.example.test:44433/",
                      'href="/imprint"', 'href="/privacy"', 'href="/datenschutz"', 'href="/status"',
                      'src="/home.js"', "OpenStreetMap contributors", "SPECIFICATION.md", "OCW-ART"):
