@@ -1610,6 +1610,9 @@ fn prepared_graph(
         let plan = stage("junction surfaces (plan)", || {
             ocw_worldgen::surface_plan::of_graph(&graph)
         });
+        // The junction sections after the solve keep the plan's surfaces
+        // where the solve laid their arms (spec 4.8.10 W2 → W3).
+        ocw_worldgen::junctions::keep_plan_vertices(&graph, Some(&plan));
         use ocw_worldgen::surface_solve as ss;
         let ties: Vec<ss::Tie> = snaps
             .iter()

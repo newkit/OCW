@@ -485,3 +485,23 @@ fn the_ride_takes_the_stored_surfaces_not_the_graphs() {
     let other = crate::RoadNetwork::new(g.clone()).with_junction_index(Some(Arc::new(index)));
     assert!(!other.junctions_stored());
 }
+
+/// Spec 4.8.10 W2 → W3: after the joint height solve the plan makes its
+/// surfaces only where the solve planned them (its gates read heights the
+/// solve changed: a surface the solve did not lay its arms onto stood 2 m
+/// off them at Valünastrasse).
+#[test]
+fn the_plan_keeps_to_the_solve_s_vertices() {
+    let g = star(10, 36.0);
+    let n = g.vertices.len();
+    let set = |at: bool| JunctionSet::new(&g).with_plan_vertices(&g, Arc::new(vec![at; n]));
+    assert!(set(true).patch(&g, 0).is_some_and(|p| p.by_plan));
+    assert!(set(false).patch(&g, 0).is_none());
+    assert_eq!(
+        SurfacePlan::of(&g, &set(false)).without,
+        vec![(0, "no surface in the height solve's plan")]
+    );
+    // A mask for another graph is ignored.
+    let other = JunctionSet::new(&g).with_plan_vertices(&g, Arc::new(vec![false; n + 1]));
+    assert!(other.patch(&g, 0).is_some());
+}

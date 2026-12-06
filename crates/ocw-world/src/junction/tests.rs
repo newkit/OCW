@@ -1093,7 +1093,7 @@ fn two_leaning_mouths_share_the_edge_between_them() {
     let arm = |v: usize| {
         let p = js.patch(&g, v).expect("a patch");
         let i = p.arms.iter().position(|a| a.edge == 4).expect("the street");
-        (p.arms[i].clone(), js.warp_len(&g, &p, i))
+        (p.arms[i].clone(), js.warp_len(&g, p, i))
     };
     let ((a, wa), (b, wb)) = (arm(1), arm(4));
     assert!(a.cross != 0.0 && b.cross != 0.0, "{} {}", a.cross, b.cross);

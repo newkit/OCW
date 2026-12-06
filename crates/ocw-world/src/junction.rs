@@ -2921,6 +2921,10 @@ pub struct JunctionSet {
     /// The edges by place, for the road surface plan's check that a
     /// surface covers no other road (W2); made at its first use.
     edge_grid: OnceLock<Arc<plan::EdgeGrid>>,
+    /// Where the road surface plan may make a surface (per vertex; `None`:
+    /// anywhere): the vertices the joint height solve took as planned
+    /// surfaces ([`JunctionSet::with_plan_vertices`]).
+    plan_at: Option<Arc<Vec<bool>>>,
 }
 
 impl Clone for JunctionSet {
@@ -2934,6 +2938,7 @@ impl Clone for JunctionSet {
             stored: self.stored.clone(),
             crossings: self.crossings.clone(),
             edge_grid: self.edge_grid.clone(),
+            plan_at: self.plan_at.clone(),
         }
     }
 }
@@ -2956,7 +2961,22 @@ impl JunctionSet {
             stored: None,
             crossings: None,
             edge_grid: OnceLock::new(),
+            plan_at: None,
         }
+    }
+
+    /// The road surface plan makes its surfaces only at the vertices of
+    /// `at` (spec 4.8.10 W2 → W3): the plan's gates read the roads'
+    /// heights, so after the joint height solve they could choose other
+    /// vertices than the solve planned for – a surface the solve did not
+    /// lay its arms onto stands off them (Valünastrasse: 2 m). The
+    /// world builder passes the solve's vertices; ignored when `at` is not
+    /// one flag per vertex.
+    pub fn with_plan_vertices(mut self, g: &RoadGraph, at: Arc<Vec<bool>>) -> Self {
+        if at.len() == g.vertices.len() {
+            self.plan_at = Some(at);
+        }
+        self
     }
 
     /// The junctions of `g` from its package's stored index (section
@@ -3459,6 +3479,9 @@ impl JunctionSet {
 
     /// The road surface plan's surface at vertex `v` ([`plan::plan_patch`]).
     fn plan_patch(&self, g: &RoadGraph, v: usize) -> Result<Patch, &'static str> {
+        if self.plan_at.as_ref().is_some_and(|at| !at[v]) {
+            return Err("no surface in the height solve's plan");
+        }
         let grid = self
             .edge_grid
             .get_or_init(|| Arc::new(plan::EdgeGrid::new(g)));

@@ -74,10 +74,35 @@ static CROSSINGS: std::sync::RwLock<Option<Arc<ocw_world::junction::Crossings>>>
 /// painted crossings [`keep_crossings`] read (J9), so that no cluster or
 /// longer mouth swallows one the junctions' own patches leave.
 pub fn junction_set(graph: &RoadGraph) -> JunctionSet {
-    let js = JunctionSet::new(graph);
+    let mut js = JunctionSet::new(graph);
+    if let Some(at) = PLAN_AT.read().ok().and_then(|c| c.clone()) {
+        js = js.with_plan_vertices(graph, at);
+    }
     match CROSSINGS.read().ok().and_then(|c| c.clone()) {
         Some(c) => js.with_crossings(graph, c),
         None => js,
+    }
+}
+
+/// The vertices the joint height solve planned a junction surface at
+/// ([`keep_plan_vertices`]).
+static PLAN_AT: std::sync::RwLock<Option<Arc<Vec<bool>>>> = std::sync::RwLock::new(None);
+
+/// The junction sets made from now on ([`junction_set`]) make the road
+/// surface plan's surfaces only at the vertices of `plan` – the solve's
+/// (spec 4.8.10 W2 → W3: the plan's gates read heights, the solve changes
+/// them); `None` forgets them.
+pub fn keep_plan_vertices(graph: &RoadGraph, plan: Option<&crate::surface_plan::SurfacePlan>) {
+    let value = plan.map(|p| {
+        Arc::new(
+            p.by_vertex(graph.vertices.len())
+                .iter()
+                .map(Option::is_some)
+                .collect::<Vec<bool>>(),
+        )
+    });
+    if let Ok(mut c) = PLAN_AT.write() {
+        *c = value;
     }
 }
 
