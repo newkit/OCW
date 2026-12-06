@@ -625,7 +625,9 @@ fn svg(
     );
     let px = 18.0;
     let (w, h) = (f64::from(x1 - x0) * px, f64::from(z1 - z0) * px);
-    let top = 64.0;
+    let top = 84.0;
+    let page_w = w.max(560.0);
+    let legend_h = 6.0 * 20.0 + 16.0;
     let x = |m: f64| (m / 1000.0 - f64::from(x0)) * px;
     let y = |m: f64| (m / 1000.0 - f64::from(z0)) * px + top;
     let mut s = String::new();
@@ -633,15 +635,17 @@ fn svg(
         s,
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{:.0}" height="{:.0}" font-family="sans-serif" font-size="13">
 <rect width="100%" height="100%" fill="#fafaf7"/>
+<defs><clipPath id="map"><rect x="0" y="{top}" width="{w:.0}" height="{h:.0}"/></clipPath></defs>
 "##,
-        w,
-        h + top + 40.0
+        page_w,
+        h + top + legend_h
     );
     let total = keys.len();
     let _ = writeln!(
         s,
         r##"<text x="8" y="20" font-size="16" font-weight="bold">Incremental world build: {version} from {prev}</text>
-<text x="8" y="40">{objects} changed OSM objects; {} of {total} tiles dirty ({:.1} %), {} changed; {} roads touched ({:.0} km)</text>"##,
+<text x="8" y="44">{objects} changed OSM objects; {} of {total} tiles dirty ({:.1} %), {} changed;</text>
+<text x="8" y="64">{} through-roads touched ({:.0} km)</text>"##,
         dirty_keys.len(),
         100.0 * dirty_keys.len() as f64 / total.max(1) as f64,
         changed.len(),
@@ -677,7 +681,7 @@ fn svg(
     if let Some(g) = &pkg.graph {
         let _ = write!(
             s,
-            r##"<g fill="none" stroke="#6b6b66" stroke-linecap="round">"##
+            r##"<g fill="none" stroke="#6b6b66" stroke-linecap="round" clip-path="url(#map)">"##
         );
         for e in &g.edges {
             use ocw_world::graph::RoadClass as C;
@@ -700,7 +704,10 @@ fn svg(
         }
         let _ = writeln!(s, "</g>");
     }
-    let _ = write!(s, r##"<g fill="#111" stroke="#111" stroke-width="0.8">"##);
+    let _ = write!(
+        s,
+        r##"<g fill="#111" stroke="#111" stroke-width="0.8" clip-path="url(#map)">"##
+    );
     for c in shapes {
         match c {
             Change::Line(l) if l.len() == 1 => {
@@ -727,27 +734,25 @@ fn svg(
         }
     }
     let _ = writeln!(s, "</g>");
-    let ly = h + top + 24.0;
-    let mut lx = 8.0;
+    let mut ly = h + top + 24.0;
     for (c, label) in [
-        ("#f6c27a", "within 1 km of a change"),
-        ("#8fb8e0", "on a touched through-road"),
-        ("#c3a6dd", "200 m around its junctions"),
-        ("#ecece6", "kept"),
-        ("#d62728", "missed by the rule"),
+        ("#f6c27a", "dirty: within 1 km of a change"),
+        ("#8fb8e0", "dirty: on a touched through-road"),
+        ("#c3a6dd", "dirty: 200 m around its junctions"),
+        ("#ecece6", "kept (not rebuilt)"),
+        ("#d62728", "changed but missed by the rule"),
     ] {
         let _ = writeln!(
             s,
-            r##"<rect x="{lx}" y="{:.0}" width="14" height="14" fill="{c}"/><text x="{:.0}" y="{:.0}">{label}</text>"##,
+            r##"<rect x="8" y="{:.0}" width="14" height="14" fill="{c}" stroke="#999" stroke-width="0.4"/><text x="28" y="{ly:.0}">{label}</text>"##,
             ly - 11.0,
-            lx + 18.0,
-            ly
         );
-        lx += 34.0 + 7.2 * label.len() as f64;
+        ly += 20.0;
     }
     let _ = writeln!(
         s,
-        r##"<text x="{lx}" y="{ly:.0}">dark outline: hash changed; black: changed OSM objects</text>"##
+        r##"<rect x="8" y="{:.0}" width="14" height="14" fill="none" stroke="#222" stroke-width="1.6"/><text x="28" y="{ly:.0}">tile file changed; black marks: changed OSM objects</text>"##,
+        ly - 11.0
     );
     s.push_str("</svg>\n");
     s
