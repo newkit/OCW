@@ -1,6 +1,7 @@
 # <img src="artwork/logos/ocw.svg" alt="OCW logo" height="40" align="top"> Open Cycling World
 
-**Try it in your browser: <https://newkit.github.io/OCW/>** – ride solo on the
+**Try it in your browser: <https://ocw.newk.it:44433/ride/>** (mirror:
+<https://newkit.github.io/OCW/>) – ride solo on the
 test routes or in the worlds, or **ride together with everyone on the public
 server** (Tenerife, Puerto de la Cruz – Teide, with voice chat; who is riding:
 <https://ocw.newk.it:44433/status>), with virtual power or a smart
@@ -210,11 +211,13 @@ trainers and sensors over **Web Bluetooth** (B4), play the game sound and
 join voice calls (B5), has the desktop's menus, settings, captures and
 gamepad support (B6), and flies in **Unicorn mode** like the desktop
 (Phase 13 G5). It draws with **WebGPU**, or with **WebGL 2** where
-WebGPU is missing (B7). A **public preview** runs on GitHub Pages
+WebGPU is missing (B7). The **public browser app** runs on the deploy
+server (<https://ocw.newk.it:44433/ride/>, B8, spec 11.6 *Browser app*;
+since 2026-12-06 the default) with a mirror on GitHub Pages
 (<https://newkit.github.io/OCW/>, B8a): the test routes and the worlds
 solo, and riding together on the public server; see [The public preview](#the-public-preview-github-pages)
-for how it is built and updated. Full hosting (B8) comes later; until
-then you build the app and serve it yourself, as below.
+for how it is built and updated. To try your own changes you build the
+app and serve it yourself, as below.
 
 #### 1. What you need
 
@@ -654,7 +657,7 @@ Phase 10, 10D.2). No account, no server:
    `7K2M-Q9XP-4DA`), the address and a **QR code** of the preview link with
    the code (`bridge.share on|off|new-code`, `bridge.status`,
    `--share-bridge`).
-2. **Browser** (<https://newkit.github.io/OCW/>): Settings → Trainer →
+2. **Browser** (<https://ocw.newk.it:44433/ride/>): Settings → Trainer →
    Devices → **Use a trainer from another device** → *Enter the pairing
    code* (the system keyboard opens), or scan the QR code with the tablet's
    camera (`?bridge=CODE`; console `bridge.pair CODE`, `bridge.stop`,
@@ -674,7 +677,8 @@ end (desktop + headless Chromium).
 #### VR in the headset's browser (WebXR): the first headset run
 
 The WebXR build (spec 14 Phase 14, 14I) is published next to the preview
-at **https://newkit.github.io/OCW/xr/** (`make web-preview-xr`; locally
+at **https://ocw.newk.it:44433/ride/xr/** (mirror:
+`https://newkit.github.io/OCW/xr/`; `make web-preview-xr`; locally
 `make web-xr` and `?xr=1`). It is a test build for the Meta Quest
 browser. For the first run (14I W4, about 10 minutes):
 
@@ -683,7 +687,7 @@ browser. For the first run (14I W4, about 10 minutes):
    Devices → *Share with a browser* shows a pairing code like
    `7K2M-Q9XP-4DA` (allow UDP 47810–47813 in its firewall).
 2. **In the headset**, open the Quest browser at
-   `newkit.github.io/OCW/xr/` and pick *Liechtenstein* on the start
+   `ocw.newk.it:44433/ride/xr/` and pick *Liechtenstein* on the start
    page (the world streams while you ride; the first visit downloads the
    app, later visits use the cache).
 3. **Pair before entering VR:** type the code into the panel *Trainer
@@ -1206,8 +1210,11 @@ or the server and bot builds, where it needs them). Screenshots, logs and JSON s
 
 #### The public preview (GitHub Pages)
 
-<https://newkit.github.io/OCW/> is a solo preview of the browser app (spec
-§14 Phase 10 B8a): its start page offers the Hills and Loop test routes and
+<https://ocw.newk.it:44433/ride/> is the public browser app (spec 11.6
+*Browser app*, 14 Phase 10 B8: served by the deploy server since
+2026-12-06, `scripts/deploy-server.sh web-deploy`), and
+<https://newkit.github.io/OCW/> its mirror on GitHub Pages (B8a) – the
+same site, built from the same commit: its start page offers the Hills and Loop test routes and
 Liechtenstein (Vaduz – Malbun and a free ride), with virtual power or a
 trainer over Web Bluetooth in Chromium. Sign-in is off there ("coming in
 the hosted version"). `credits.html` has the attribution, the licences and
@@ -1278,6 +1285,17 @@ limit). `make test-web-preview` checks the start page, the Hills route,
 Liechtenstein from the preview root, that the dev trust options are
 ignored, the WebGL 2 fallback, the credits page and that nothing answers
 4xx/5xx; screenshots go to `test-output/web-preview/`.
+
+**On the deploy server** the same site goes to `/ride/` (spec 11.6
+*Browser app*; `deploy/server/README.md` *The browser app*): build and
+assemble it on a build machine (`make web-preview web-preview-xr
+web-preview-site`, with `--build-id "COMMIT (DATE)"` as the workflow does),
+fetch `target/web-preview-site/` to deb, then
+`scripts/deploy-server.sh web-deploy ocw DIR --dry-run` (the plan) and
+`scripts/deploy-server.sh web-deploy ocw DIR` (checked file by file, switched
+in one step; `web-rollback ocw` goes back). Caddy sends the headers of
+`make web-serve` (COOP / COEP: cross-origin isolated) and range requests
+for the worlds.
 
 **The workflow** `.github/workflows/web-preview.yml` builds the preview
 on GitHub's runner (`make deps-web`, `scripts/fetch-binaryen.sh`, `make
@@ -2032,7 +2050,7 @@ Then start the app: the left stick steers, the triggers ride and stop (see
 
 ## Riding in VR (preview)
 
-**Try it in the headset: <https://newkit.github.io/OCW/xr/>** – open it in the Meta Quest browser and press *Enter VR* (the WebXR test build; details below).
+**Try it in the headset: <https://ocw.newk.it:44433/ride/xr/>** (mirror: <https://newkit.github.io/OCW/xr/>) – open it in the Meta Quest browser and press *Enter VR* (the WebXR test build; details below).
 
 OCW rides in a VR headset two ways – **PC VR** in the desktop app (OpenXR,
 spec 14 Phase 11) and **WebXR** in the headset's own browser (spec 14
@@ -2044,7 +2062,7 @@ through the same mapping (`ocw_xr`, `ocw_render::vr`):
 |---|---|---|
 | Headset | any OpenXR headset on the PC: the Quest over Meta Quest Link (Windows), SteamVR / ALVR or Monado (Linux) | the Meta Quest browser (Quest 1 first) |
 | Who renders | the PC's GPU, both eyes at the headset's rate (72 Hz on the Quest 1) | the headset itself (WebGL 2) |
-| Start | `ocw-desktop --vr` (a `--features vr` build) or *Settings → Display → HUD → VR headset* | *Enter VR* on `newkit.github.io/OCW/xr/` |
+| Start | `ocw-desktop --vr` (a `--features vr` build) or *Settings → Display → HUD → VR headset* | *Enter VR* on `ocw.newk.it:44433/ride/xr/` |
 | Without a headset | `ocw-desktop --vr-sim` (both eyes on the monitor) | `make test-web-xr` (an emulated Quest 1) |
 | Ride information | the bike computer on the out-front mount (no flat HUD in the eyes), size and tilt: `vr computer size 275`, `vr computer tilt -10` – the same in both | the same |
 | Right stick | rides: forward faster, back stop, left / right steer and pick the junction exit | the same |

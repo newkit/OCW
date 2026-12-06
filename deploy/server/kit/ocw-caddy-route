@@ -1,10 +1,12 @@
 #!/bin/sh
-# The accounts service's Caddy route and the fonts' (spec 9.2 H2, 3.2.7) in a Caddyfile, used by
+# The accounts service's Caddy route, the fonts' and the browser app's (spec
+# 9.2 H2, 3.2.7, 11.6 *Browser app*) in a Caddyfile, used by
 # accounts-setup.sh: prints CADDYFILE with ROUTE (the rendered lines of
-# deploy_server.accounts_route) as the first lines of DOMAIN's site block –
+# deploy_server.caddy_route) as the first lines of DOMAIN's site block –
 # after its opening line and its `import ocw_tls` – and an older copy of the
-# route (its comment lines and its `handle_path /id/* { … }` and
-# `handle /fonts/* { … }` blocks) removed. Nothing else of the file changes, whoever rendered it (the
+# route (its comment lines, its `handle_path /id/* { … }`,
+# `handle /fonts/* { … }` and `handle /ride/* { … }` blocks and the
+# `redir /ride /ride/ 308` line) removed. Nothing else of the file changes, whoever rendered it (the
 # bootstrap, the home page), so the result equals what the kit renders with
 # accounts = "on"; run again it changes nothing.
 #
@@ -24,11 +26,13 @@ awk -v domain="$domain" -v routefile="$route" '
   function emit() { for (i = 1; i <= n; i++) print r[i]; pending = 0; found = 1 }
   # An older copy of the route: its comments and its blocks (the fonts,
   # spec 3.2.7 *Brand font*, and the accounts).
-  /^\t# (Accounts \(spec 9\.2 H2\)|Fonts \(spec 3\.2)/ { cskip = 1; next }
+  /^\t# (Accounts \(spec 9\.2 H2\)|Fonts \(spec 3\.2|Browser app \(spec 11\.6)/ { cskip = 1; next }
   cskip && /^\t# / { next }
   { cskip = 0 }
   /^\thandle_path \/id\/\* \{$/ { skip = 1; next }
   /^\thandle \/fonts\/\* \{$/ { skip = 1; next }
+  /^\thandle \/ride\/\* \{$/ { skip = 1; next }
+  /^\tredir \/ride \/ride\/ 308$/ { next }
   skip { if ($0 == "\t}") skip = 0; next }
   {
     if (pending && $0 != "\timport ocw_tls") emit()

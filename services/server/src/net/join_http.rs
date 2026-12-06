@@ -739,7 +739,7 @@ mod tests {
         assert!(page.contains("Content-Type: text/html; charset=utf-8\r\n"));
         assert!(page.contains("Content-Security-Policy: default-src 'none';"));
         assert!(page.contains("Ride now in your browser"));
-        assert!(page.contains("https://newkit.github.io/OCW/?together=1"));
+        assert!(page.contains("https://ocw.newk.it:44433/ride/?together=1"));
         assert!(page.contains(&format!(
             "ocw://203.0.113.7?cert={}&amp;world=liechtenstein@10",
             "dd".repeat(32)

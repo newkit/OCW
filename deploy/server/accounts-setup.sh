@@ -162,9 +162,9 @@ cf=${OCW_CADDYFILE:-/etc/caddy/Caddyfile}
 if [ -r "$cf" ]; then
   new=$kit/Caddyfile.new
   sh "$kit/ocw-caddy-route" "$cf" "$kit/caddy-route.txt" "$OCW_GAME_DOMAIN" >"$new"
-  if cmp -s "$cf" "$new"; then ok "Caddy route /id/* in $cf"
+  if cmp -s "$cf" "$new"; then ok "Caddy routes /id/*, /fonts/*, /ride/ in $cf"
   else
-    todo "Caddy route /id/* in $cf (the accounts service; nothing else changes):"
+    todo "Caddy routes /id/*, /fonts/*, /ride/ in $cf (the accounts service, the fonts, the browser app; nothing else changes):"
     diff -u "$cf" "$new" | sed -n '3,$p' | grep '^[-+]' | sed 's/^/         /' || true
     if [ "$plan" = 0 ]; then
       cp -p "$cf" "$cf.ocw-pre-accounts"
@@ -248,7 +248,7 @@ if ! skipped services; then
     fi
     if was caddy; then
       if caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-        systemctl reload caddy && say "[done] caddy reloaded (the /id route)"
+        systemctl reload caddy && say "[done] caddy reloaded (the /id, /fonts and /ride routes)"
       else
         caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile || true
         if [ -f /etc/caddy/Caddyfile.ocw-pre-accounts ]; then cp -p /etc/caddy/Caddyfile.ocw-pre-accounts /etc/caddy/Caddyfile; fi
