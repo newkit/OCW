@@ -68,14 +68,13 @@ pub fn build_tile(name: LodName, layers: &[&dyn GroundSource]) -> LodTile {
                     // ends at its region's border) takes the class of the
                     // next layer that has one (the land cover map), so the
                     // far view does not show a plain green field there.
-                    if unclassed(g.class) {
-                        if let Some(h) = layers[li + 1..]
+                    if unclassed(g.class)
+                        && let Some(h) = layers[li + 1..]
                             .iter()
                             .filter_map(|m| m.ground(z, e, n))
                             .find(|h| !unclassed(h.class))
-                        {
-                            g = h;
-                        }
+                    {
+                        g = h;
                     }
                     let j = r * RASTER + c;
                     t.classes[j] = g.class;
