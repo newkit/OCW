@@ -3361,12 +3361,13 @@ def cmd_web_deploy(d: Deploy, a) -> int:
     worlds = sum(1 for n in files if n.startswith("worlds/") and n.endswith(".ocwpkg"))
     print("web-deploy %s: site %s, %d file(s), %.1f MB (%d world package(s)%s) → %s/%s, served at %s"
           % (d.name, wid, len(files), size / 1e6, worlds, ", WebXR at xr/" if (src / "xr").is_dir() else "",
-             WEB_SITES, wid, web_app_page(d)))
+             WEB_SITES, wid, web_app_page(d)), flush=True)
     if a.dry_run:
         print("[plan] seed %s/%s from the current site by hard links, send what differs, check every file there, "
               "point %s at it (the current one becomes %s.prev), keep %d older sites" % (
                   WEB_SITES, wid, WEB_LINK, WEB_LINK, WEB_KEEP))
-        print("[plan] what differs from the current site (rsync -n; '>f' = sent; no current site yet: every file):")
+        print("[plan] what differs from the current site (rsync -n; '>f' = sent; no current site yet: every "
+              "file):", flush=True)
         return rsync(d, [str(src) + "/"], WEB_LINK, ["--exclude=/SHA256SUMS", "--exclude=/%s" % ocw_site.CACHE],
                      dry=True)
     site(d, "web-seed", d.data_root, wid)
