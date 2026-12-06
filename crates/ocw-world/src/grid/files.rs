@@ -34,15 +34,26 @@
 //! **`.ocwblock`** – the graph block and its area's package-wide parts:
 //!
 //! ```text
-//! magic "OCWBLK01"
+//! magic "OCWBLK02"
 //! block name: u16 length + UTF-8 ("32N/448/5424/16")
 //! a package without tiles: header (tile count 0) and its sections – the
-//!   graph block (`GRPH`), its cut record (`GBLK`, [`super::cut::write_cut`]),
-//!   routes, places, landmarks, junction rules (`JNCT`, `JMRB`), traffic,
-//!   tunnel sections, the per-tile sections of its tiles (until the stream
-//!   decodes them per tile: a transition, see the spec's S-3a), and the
-//!   package constants (projection, time zone, palette, region)
+//!   graph block (`GRPH`, with the through-roads' profiles), its cut record
+//!   (`GBLK`, [`super::cut::write_cut`]), routes, places, landmarks,
+//!   junction rules (`JNCT`, `JMRB`), traffic, tunnel sections and the
+//!   package constants (projection, time zone, palette, region) – nothing
+//!   of a single tile: a tile's own details live only in its tile file
+//!   (spec 4.7.4 Q11 (a)), and the stream decodes them when the tile comes
 //! ```
+//!
+//! `OCWBLK01` (S-3a's transition, before Q11) also carried the per-tile
+//! sections of the block's tiles; such blocks are still read – their
+//! zone's details come from the blocks, as before (a zone mixing both is
+//! refused: [`super::assemble`]).
+//!
+//! Each tile's index entry lists `stream`: the tile record and its
+//! sections part as one range (they lie side by side in the file) with
+//! its SHA-256 – the chunk the stream fetches for a tile of a zone with
+//! `OCWBLK02` blocks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -56,7 +67,10 @@ use crate::manifest::{Sha256Hash, sha256};
 use crate::package::{Bytes, MAGIC, MAGIC_V2, TileKey, WorldPackage, package_layout};
 
 pub const TILE_MAGIC: &[u8; 8] = b"OCWTILE1";
-pub const BLOCK_MAGIC: &[u8; 8] = b"OCWBLK01";
+/// A graph block without the tiles' details (spec 4.7.4 Q11 (a)).
+pub const BLOCK_MAGIC: &[u8; 8] = b"OCWBLK02";
+/// A graph block of S-3a's transition, with its tiles' details (read only).
+pub const BLOCK_MAGIC_V1: &[u8; 8] = b"OCWBLK01";
 pub const TILE_PART: &[u8; 4] = b"TILE";
 pub const SECT_PART: &[u8; 4] = b"SECT";
 pub const ORTHO_PART: &[u8; 4] = b"ORTC";
@@ -92,6 +106,11 @@ pub fn read_strip_edge_ids(bytes: &[u8]) -> Result<Option<Vec<u64>>, String> {
     let Some(sect) = tile_part(bytes, &head, SECT_PART)? else {
         return Ok(None);
     };
+    strip_edge_ids_in_sections(sect)
+}
+
+/// The strip edge ids (`RDGI`) in a tile file's sections part, if there.
+pub fn strip_edge_ids_in_sections(sect: &[u8]) -> Result<Option<Vec<u64>>, String> {
     let mut r = Bytes::new(sect);
     let n = r.u32()?;
     for _ in 0..n {
@@ -353,7 +372,11 @@ pub fn write_block(part: &BlockPart) -> Result<Vec<u8>, String> {
     write_cut(&part.info, &mut cut);
     let name = part.block.name();
     let mut out = Vec::with_capacity(bytes.len() + cut.len() + 64);
-    out.extend_from_slice(BLOCK_MAGIC);
+    out.extend_from_slice(if part.details {
+        BLOCK_MAGIC_V1
+    } else {
+        BLOCK_MAGIC
+    });
     out.extend((name.len() as u16).to_le_bytes());
     out.extend(name.as_bytes());
     out.extend(header);
@@ -370,6 +393,9 @@ pub fn write_block(part: &BlockPart) -> Result<Vec<u8>, String> {
 #[derive(Debug)]
 pub struct BlockFile<'a> {
     pub block: GridBlock,
+    /// An `OCWBLK01` block: it carries its tiles' details (before spec
+    /// 4.7.4 Q11); `false`: the tiles carry them.
+    pub details: bool,
     pub header: &'a [u8],
     pub sections: &'a [u8],
     pub cut: CutInfo,
@@ -378,13 +404,18 @@ pub struct BlockFile<'a> {
 /// Reads a block file.
 pub fn read_block(bytes: &[u8]) -> Result<BlockFile<'_>, String> {
     let mut r = Bytes::new(bytes);
-    if r.take(8)? != BLOCK_MAGIC {
+    let magic = r.take(8)?;
+    let details = if magic == BLOCK_MAGIC {
+        false
+    } else if magic == BLOCK_MAGIC_V1 {
+        true
+    } else {
         return Err(if bytes.starts_with(b"OCWBLK") {
             "graph block version is not supported; please update".into()
         } else {
-            "not an OCW graph block (OCWBLK01)".into()
+            "not an OCW graph block (OCWBLK02)".into()
         });
-    }
+    };
     let len = usize::from(u16::from_le_bytes(r.arr()?));
     let name = String::from_utf8(r.take(len)?.to_vec()).map_err(|e| e.to_string())?;
     let block = GridBlock::parse(&name).ok_or_else(|| format!("{name}: not a block name"))?;
@@ -408,6 +439,7 @@ pub fn read_block(bytes: &[u8]) -> Result<BlockFile<'_>, String> {
     }
     Ok(BlockFile {
         block,
+        details,
         header: &pkg[header],
         sections: &pkg[sections],
         cut,
@@ -438,6 +470,12 @@ pub struct TileEntry {
     pub sections: Part,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ortho: Option<Part>,
+    /// The record and the sections as one range (side by side in the
+    /// file) with its SHA-256: what the stream fetches for a tile whose
+    /// details are not in the graph blocks (spec 4.7.4 Q11 (a)); absent in
+    /// versions cut before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<Part>,
     /// A tile of the overlap band beyond the zone's border.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overlap: bool,
@@ -535,22 +573,40 @@ pub fn block_entry(part: &BlockPart, bytes: &[u8]) -> BlockEntry {
         path: part.block.path(),
         size: bytes.len() as u64,
         sha256: sha256(bytes),
-        tiles: part.package.tiles.len() as u32,
+        tiles: part.tiles,
     }
 }
 
 /// A tile file's index entry.
 pub fn tile_entry(t: GridTile, bytes: &[u8]) -> Result<TileEntry, String> {
     let head = read_tile_head(bytes)?;
+    let record = head.part(TILE_PART).ok_or("no tile part")?;
+    let sections = head.part(SECT_PART).ok_or("no sections part")?;
     Ok(TileEntry {
         name: t.name(),
         path: t.path(),
         size: bytes.len() as u64,
         sha256: sha256(bytes),
-        record: head.part(TILE_PART).ok_or("no tile part")?,
-        sections: head.part(SECT_PART).ok_or("no sections part")?,
+        record,
+        sections,
         ortho: head.part(ORTHO_PART),
+        stream: Some(stream_part(bytes, record, sections)?),
         overlap: t.is_overlap(),
+    })
+}
+
+/// The record and the sections of a tile file as one part (they lie side
+/// by side): the stream's chunk of the tile (spec 4.7.4 Q11 (a)).
+pub fn stream_part(bytes: &[u8], record: Part, sections: Part) -> Result<Part, String> {
+    if sections.offset != record.offset + record.size {
+        return Err("tile file: the sections do not follow the record".into());
+    }
+    let range = record.offset as usize..(sections.offset + sections.size) as usize;
+    let b = bytes.get(range).ok_or("tile file truncated")?;
+    Ok(Part {
+        offset: record.offset,
+        size: record.size + sections.size,
+        sha256: sha256(b),
     })
 }
 
@@ -626,12 +682,17 @@ pub fn grid_files_update(
         prev.blocks.iter().map(|b| (b.name.as_str(), b)).collect();
     let prev_tiles: BTreeMap<&str, &TileEntry> =
         prev.tiles.iter().map(|t| (t.name.as_str(), t)).collect();
+    // A previous version cut before spec 4.7.4 Q11 (a) (its tile entries
+    // without the stream part, its blocks with the tiles' details): every
+    // block is cut again and every tile gets its entry anew – the tile
+    // files themselves keep their bytes and hashes.
+    let before_q11 = prev.tiles.iter().any(|t| t.stream.is_none());
     let parts = super::cut::cut_package(pkg)?;
     let (mut files, mut kept) = (Vec::new(), Vec::new());
     let (mut block_list, mut tile_list) = (Vec::new(), Vec::new());
     for part in &parts {
         match prev_blocks.get(part.block.name().as_str()) {
-            Some(e) if !blocks.contains(&part.block) => {
+            Some(e) if !blocks.contains(&part.block) && !before_q11 => {
                 block_list.push((*e).clone());
                 kept.push(e.path.clone());
             }
@@ -645,7 +706,7 @@ pub fn grid_files_update(
     for &key in pkg.tiles.keys() {
         let t = GridTile::of_key(&frame, key).expect("on the grid");
         match prev_tiles.get(t.name().as_str()) {
-            Some(e) if !tiles.contains(&t) => {
+            Some(e) if !tiles.contains(&t) && !before_q11 => {
                 tile_list.push((*e).clone());
                 kept.push(e.path.clone());
             }

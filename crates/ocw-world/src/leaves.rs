@@ -251,6 +251,56 @@ pub struct LeafMap {
     tile_size_m: f64,
     region: FloraRegion,
     tiles: BTreeMap<TileKey, LeafTile>,
+    /// The tiles of a streamed grid zone whose tiles carry their land use
+    /// (spec 4.7.4 Q11 (a)): mapped as they come, dropped as they go
+    /// ([`LeafMap::sync_streamed`]); shared by the server and the
+    /// prediction like the road feel.
+    streamed: StreamedLeaves,
+}
+
+/// The streamed tiles of a [`LeafMap`] (off unless streamed).
+#[derive(Default)]
+struct StreamedLeaves {
+    on: std::sync::atomic::AtomicBool,
+    tiles: std::sync::RwLock<BTreeMap<TileKey, LeafTile>>,
+}
+
+impl StreamedLeaves {
+    fn on(&self) -> bool {
+        self.on.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<TileKey, LeafTile>> {
+        self.tiles.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, BTreeMap<TileKey, LeafTile>> {
+        self.tiles.write().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Clone for StreamedLeaves {
+    fn clone(&self) -> Self {
+        Self {
+            on: std::sync::atomic::AtomicBool::new(self.on()),
+            tiles: std::sync::RwLock::new(self.read().clone()),
+        }
+    }
+}
+
+impl PartialEq for StreamedLeaves {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other) || (self.on() == other.on() && *self.read() == *other.read())
+    }
+}
+
+impl std::fmt::Debug for StreamedLeaves {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamedLeaves")
+            .field("on", &self.on())
+            .field("tiles", &self.read().len())
+            .finish()
+    }
 }
 
 impl LeafMap {
@@ -285,30 +335,54 @@ impl LeafMap {
             tile_size_m: f64::from(pkg.tile_size_m),
             region: FloraRegion::at(pkg.origin.0, pkg.origin.1),
             tiles: BTreeMap::new(),
+            streamed: StreamedLeaves::default(),
         }
     }
 
-    fn add_tile(&mut self, key: TileKey, lu: &LandUse, forest: Option<&ForestCover>) {
-        let size = self.tile_size_m;
-        let class_at = |x: f64, z: f64| lu.class_at(size, x, z).unwrap_or_default();
-        let n = LEAF_CELLS as usize;
-        let mut nibbles = Vec::with_capacity(n * n);
-        for r in 0..LEAF_CELLS {
-            for c in 0..LEAF_CELLS {
-                nibbles.push(cell_code(size, key, c, r, &class_at, forest).nibble());
+    /// The tiles' leaves come with the streamed tiles (spec 4.7.4 Q11 (a):
+    /// a grid zone whose blocks hold no land use;
+    /// [`LeafMap::sync_streamed`]).
+    pub fn with_streamed_tiles(self, on: bool) -> Self {
+        self.set_streamed_tiles(on);
+        self
+    }
+
+    /// [`LeafMap::with_streamed_tiles`] on a shared map (before its first
+    /// tiles).
+    pub fn set_streamed_tiles(&self, on: bool) {
+        self.streamed
+            .on
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Maps the tiles of `pkg` (the resident package of a grid zone whose
+    /// tiles carry their land use) not mapped yet and drops those no
+    /// longer in it; nothing unless streamed. Returns (mapped, dropped).
+    pub fn sync_streamed(&self, pkg: &WorldPackage) -> (usize, usize) {
+        if !self.streamed.on() {
+            return (0, 0);
+        }
+        let mut w = self.streamed.write();
+        let before = w.len();
+        w.retain(|k, _| pkg.tiles.contains_key(k));
+        let dropped = before - w.len();
+        let mut mapped = 0;
+        if let Some(lu) = &pkg.landuse {
+            for key in pkg.tiles.keys() {
+                if w.contains_key(key) || !lu.tiles.contains_key(key) {
+                    continue;
+                }
+                let t = leaf_tile(self.tile_size_m, *key, lu, pkg.look.forest.as_ref());
+                w.insert(*key, t);
+                mapped += 1;
             }
         }
-        let tile = if nibbles.iter().all(|&v| v == nibbles[0]) {
-            LeafTile::Uniform(nibbles[0])
-        } else {
-            LeafTile::Grid(
-                nibbles
-                    .chunks(2)
-                    .map(|p| p[0] | (p.get(1).copied().unwrap_or(0) << 4))
-                    .collect(),
-            )
-        };
-        self.tiles.insert(key, tile);
+        (mapped, dropped)
+    }
+
+    fn add_tile(&mut self, key: TileKey, lu: &LandUse, forest: Option<&ForestCover>) {
+        let t = leaf_tile(self.tile_size_m, key, lu, forest);
+        self.tiles.insert(key, t);
     }
 
     /// The region (by the package's origin).
@@ -319,13 +393,18 @@ impl LeafMap {
     /// The code at (x, z) (package metres).
     pub fn code_at(&self, x: f64, z: f64) -> LeafCode {
         let (key, c, r) = cell_of(self.tile_size_m, x, z);
-        match self.tiles.get(&key) {
+        let code = |t: Option<&LeafTile>| match t {
             None => LeafCode::Open,
             Some(LeafTile::Uniform(v)) => LeafCode::from_nibble(*v),
             Some(LeafTile::Grid(g)) => {
                 let i = (r * LEAF_CELLS + c) as usize;
                 LeafCode::from_nibble(g[i / 2] >> (4 * (i % 2)))
             }
+        };
+        match self.tiles.get(&key) {
+            Some(t) => code(Some(t)),
+            None if self.streamed.on() => code(self.streamed.read().get(&key)),
+            None => LeafCode::Open,
         }
     }
 
@@ -335,24 +414,45 @@ impl LeafMap {
         per_metre(self.code_at(x, z), self.region, alt_m, fall, snow)
     }
 
-    /// Tiles mapped.
+    /// Tiles mapped (the streamed ones included).
     pub fn len(&self) -> usize {
-        self.tiles.len()
+        self.tiles.len() + self.streamed.read().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tiles.is_empty()
+        self.len() == 0
     }
 
     /// The bytes it keeps (about).
     pub fn approx_bytes(&self) -> usize {
-        self.tiles
-            .values()
-            .map(|t| match t {
-                LeafTile::Uniform(_) => 32,
-                LeafTile::Grid(g) => 32 + g.len(),
-            })
-            .sum()
+        let size = |t: &LeafTile| match t {
+            LeafTile::Uniform(_) => 32,
+            LeafTile::Grid(g) => 32 + g.len(),
+        };
+        self.tiles.values().map(size).sum::<usize>()
+            + self.streamed.read().values().map(size).sum::<usize>()
+    }
+}
+
+/// One tile of the map from its land use (and the forest's leaf type).
+fn leaf_tile(size: f64, key: TileKey, lu: &LandUse, forest: Option<&ForestCover>) -> LeafTile {
+    let class_at = |x: f64, z: f64| lu.class_at(size, x, z).unwrap_or_default();
+    let n = LEAF_CELLS as usize;
+    let mut nibbles = Vec::with_capacity(n * n);
+    for r in 0..LEAF_CELLS {
+        for c in 0..LEAF_CELLS {
+            nibbles.push(cell_code(size, key, c, r, &class_at, forest).nibble());
+        }
+    }
+    if nibbles.iter().all(|&v| v == nibbles[0]) {
+        LeafTile::Uniform(nibbles[0])
+    } else {
+        LeafTile::Grid(
+            nibbles
+                .chunks(2)
+                .map(|p| p[0] | (p.get(1).copied().unwrap_or(0) << 4))
+                .collect(),
+        )
     }
 }
 
@@ -429,6 +529,45 @@ mod tests {
         };
         pkg.look.forest = Some(forest);
         pkg
+    }
+
+    /// Spec 4.7.4 Q11 (a): a streamed grid zone's leaves come with its
+    /// tiles (their land use and forest) – the same codes as the whole
+    /// package's – and go with them; off for a package's base.
+    #[test]
+    fn the_streamed_tiles_bring_their_leaves() {
+        let mut pkg = package();
+        let key = TileKey { x: 0, z: 0 };
+        pkg.tiles.insert(
+            key,
+            crate::package::Tile {
+                key,
+                heights: vec![0.0; 4],
+                roads: Vec::new(),
+            },
+        );
+        let whole = LeafMap::from_package(&pkg);
+        let base = WorldPackage::empty_like(&pkg);
+        let off = LeafMap::from_streamed(&base, None);
+        assert_eq!(off.sync_streamed(&pkg), (0, 0));
+        let map = LeafMap::from_streamed(&base, None).with_streamed_tiles(true);
+        assert!(map.is_empty());
+        assert_eq!(map.code_at(100.0, 100.0), LeafCode::Open);
+        assert_eq!(map.sync_streamed(&pkg), (1, 0));
+        assert_eq!(map.sync_streamed(&pkg), (0, 0), "once");
+        for (x, z) in [
+            (100.0, 100.0),
+            (100.0, 700.0),
+            (800.0, 800.0),
+            (610.0, 200.0),
+        ] {
+            assert_eq!(map.code_at(x, z), whole.code_at(x, z), "{x} {z}");
+        }
+        assert_eq!(map.len(), 1);
+        let mut gone = pkg.clone();
+        gone.tiles.clear();
+        assert_eq!(map.sync_streamed(&gone), (0, 1));
+        assert_eq!(map.code_at(100.0, 100.0), LeafCode::Open);
     }
 
     #[test]

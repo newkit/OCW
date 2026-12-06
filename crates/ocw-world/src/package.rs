@@ -1671,6 +1671,14 @@ pub struct StreamedPackage {
     /// The land use, decoded per tile for [`StreamedPackage::package`]
     /// (the base has none).
     landuse: Option<crate::landuse::LandUseIndex>,
+    /// Each tile chunk carries the tile's own details after its record
+    /// (spec 4.7.4 Q11 (a): a grid zone whose graph blocks hold only the
+    /// road network – the land use, buildings, road looks and strip edges
+    /// come with each tile, [`StreamedPackage::arrive_tile`]).
+    tile_details: bool,
+    /// The base graph's fingerprint and its edges by stable id (the strip
+    /// edges of an arriving tile, `RDGI`), made once per graph.
+    edge_ids: Option<Arc<(u64, std::collections::HashMap<u64, u32>)>>,
 }
 
 impl StreamedPackage {
@@ -1780,6 +1788,8 @@ impl StreamedPackage {
             lit,
             condition,
             landuse,
+            tile_details: false,
+            edge_ids: None,
         }
     }
 
@@ -1826,26 +1836,24 @@ impl StreamedPackage {
             lit: BTreeMap::new(),
             condition: BTreeMap::new(),
             landuse: None,
+            tile_details: self.tile_details,
+            edge_ids: self.edge_ids.clone(),
         };
         std::mem::replace(self, hollow)
     }
 
     /// Decodes one `tile X,Z` chunk, with its road surfaces and dress.
+    /// A chunk that carries its tile's details (spec 4.7.4 Q11 (a)) gets
+    /// its road looks from them; nothing is kept
+    /// ([`StreamedPackage::arrive_tile`] keeps the details).
     pub fn read_tile(&self, bytes: &[u8]) -> Result<Tile, String> {
-        let mut r = Bytes::new(bytes);
-        let mut tile = read_tile(&mut r, self.head.samples, true)?;
-        r.finish("tile")?;
-        if let Some(s) = self.surfaces.get(&tile.key) {
-            apply_surfaces(&mut tile, s)?;
-        }
-        if let Some(d) = self.dress.get(&tile.key) {
-            apply_dress(&mut tile, d)?;
-        }
-        if let Some(l) = self.lit.get(&tile.key) {
-            apply_lit(&mut tile, l)?;
-        }
-        if let Some(c) = self.condition.get(&tile.key) {
-            apply_condition(&mut tile, c)?;
+        let (mut tile, rest) = self.split_chunk(bytes)?;
+        match rest {
+            Some(sect) => {
+                let (d, _) = self.tile_details_of(sect)?;
+                Self::apply_looks(&d, &mut tile)?;
+            }
+            None => Self::apply_looks(self, &mut tile)?,
         }
         Ok(tile)
     }
@@ -1899,9 +1907,7 @@ impl StreamedPackage {
     /// The tile chunk's heights only, every `stride`-th sample of each
     /// side (no roads): a tile of the coarse far level (spec 4.7.4 S-1).
     pub fn read_coarse_tile(&self, bytes: &[u8], stride: usize) -> Result<Tile, String> {
-        let mut r = Bytes::new(bytes);
-        let full = read_tile(&mut r, self.head.samples, true)?;
-        r.finish("tile")?;
+        let (full, _) = self.split_chunk(bytes)?;
         Ok(coarse_tile(&full, self.head.samples, stride))
     }
 
@@ -2015,6 +2021,111 @@ fn cut_map<T: Clone>(m: &BTreeMap<TileKey, T>, keep: &BTreeSet<TileKey>) -> BTre
 }
 
 impl WorldPackage {
+    /// A package with `p`'s name, origin, tile size and samples and
+    /// nothing else.
+    pub fn empty_like(p: &WorldPackage) -> WorldPackage {
+        WorldPackage {
+            name: p.name.clone(),
+            origin: p.origin,
+            tile_size_m: p.tile_size_m,
+            samples: p.samples,
+            tiles: BTreeMap::new(),
+            graph: None,
+            landuse: None,
+            buildings: None,
+            bridges: None,
+            routes: Vec::new(),
+            region: None,
+            time_zone: None,
+            look: RegionLook::default(),
+            obstacles: None,
+            places: None,
+            junctions: None,
+            traffic: None,
+            aero: None,
+            projection: None,
+        }
+    }
+
+    /// Removes tile `key` and its per-tile parts (those [`WorldPackage::cut`]
+    /// keeps per tile, and the tile's strip edges); the package-wide parts
+    /// stay. Every field is named, so a new part has to say whether it is
+    /// kept per tile.
+    pub fn remove_tile_parts(&mut self, key: TileKey) {
+        let WorldPackage {
+            name: _,
+            origin: _,
+            tile_size_m: _,
+            samples: _,
+            tiles,
+            graph: _,
+            landuse,
+            buildings,
+            bridges,
+            routes: _,
+            region: _,
+            time_zone: _,
+            look,
+            obstacles,
+            places: _,
+            junctions,
+            traffic: _,
+            aero: _,
+            projection: _,
+        } = self;
+        tiles.remove(&key);
+        if let Some(l) = landuse {
+            l.tiles.remove(&key);
+        }
+        if let Some(b) = buildings {
+            b.remove(&key);
+        }
+        if let Some(b) = bridges {
+            b.remove(&key);
+        }
+        let RegionLook {
+            palette: _,
+            roofs,
+            seasons,
+            ortho,
+            forest,
+            vegetation,
+            water_lines,
+            tunnels: _,
+        } = look;
+        if let Some(r) = roofs {
+            r.remove(&key);
+        }
+        if let Some(s) = seasons {
+            s.tiles.remove(&key);
+        }
+        if let Some(o) = ortho {
+            o.tiles.remove(&key);
+        }
+        if let Some(f) = forest {
+            f.tiles.remove(&key);
+        }
+        if let Some(v) = vegetation {
+            v.tiles.remove(&key);
+        }
+        if let Some(w) = water_lines {
+            w.tiles.remove(&key);
+        }
+        if let Some(o) = obstacles {
+            o.tiles.remove(&key);
+        }
+        if let Some(j) = junctions
+            && j.strip_edges
+                .as_ref()
+                .is_some_and(|s| s.tiles.contains_key(&key))
+        {
+            let j = Arc::make_mut(j);
+            if let Some(s) = j.strip_edges.as_mut() {
+                s.tiles.remove(&key);
+            }
+        }
+    }
+
     /// This package with its tiles and per-tile parts only for `keep`, the
     /// package-wide parts as they are and the road graph shared (see
     /// [`StreamedPackage::package`]). Every field is named, so a new part
@@ -2282,6 +2393,8 @@ impl StreamedPackage {
             lit,
             condition,
             landuse,
+            tile_details: _,
+            edge_ids: _,
         } = other;
         self.base.absorb(base);
         self.surfaces.extend(surfaces);
@@ -2299,6 +2412,192 @@ impl StreamedPackage {
     /// The base's road graph replaced (the grid's joined blocks).
     pub fn set_graph(&mut self, graph: Option<Arc<RoadGraph>>) {
         self.base.graph = graph;
+        self.edge_ids = None;
+    }
+
+    /// Whether each tile chunk carries the tile's own details after its
+    /// record (spec 4.7.4 Q11 (a): a grid zone whose blocks hold only the
+    /// road network).
+    pub fn carries_tile_details(&self) -> bool {
+        self.tile_details
+    }
+
+    /// The tile chunks carry their tiles' details (the grid's thin
+    /// blocks, [`crate::grid::assemble`]).
+    pub fn set_tile_details(&mut self, on: bool) {
+        self.tile_details = on;
+    }
+
+    /// A tile chunk taken apart: the tile record (decoded) and, when the
+    /// chunks carry their details, the sections after it (a tile file's
+    /// `SECT` part: a section count, then the sections).
+    fn split_chunk<'a>(&self, bytes: &'a [u8]) -> Result<(Tile, Option<&'a [u8]>), String> {
+        let mut r = Bytes::new(bytes);
+        let tile = read_tile(&mut r, self.head.samples, true)?;
+        if !self.tile_details {
+            r.finish("tile")?;
+            return Ok((tile, None));
+        }
+        let at = r.position();
+        Ok((tile, Some(&bytes[at..])))
+    }
+
+    /// A tile's details (the sections part of its tile file) decoded as a
+    /// package part without tiles, and its strip edges by stable id.
+    fn tile_details_of(&self, sect: &[u8]) -> Result<(StreamedPackage, Option<Vec<u64>>), String> {
+        let mut r = Bytes::new(sect);
+        let s = read_sections(&mut r, self.head.samples, true, true)?;
+        r.finish("tile details")?;
+        let ids = crate::grid::files::strip_edge_ids_in_sections(sect)?;
+        Ok((Self::of_sections(self.head.clone(), s), ids))
+    }
+
+    /// The road looks (surfaces, dress, lights, condition) of `from`'s
+    /// maps put on `tile`.
+    fn apply_looks(from: &StreamedPackage, tile: &mut Tile) -> Result<(), String> {
+        if let Some(s) = from.surfaces.get(&tile.key) {
+            apply_surfaces(tile, s)?;
+        }
+        if let Some(d) = from.dress.get(&tile.key) {
+            apply_dress(tile, d)?;
+        }
+        if let Some(l) = from.lit.get(&tile.key) {
+            apply_lit(tile, l)?;
+        }
+        if let Some(c) = from.condition.get(&tile.key) {
+            apply_condition(tile, c)?;
+        }
+        Ok(())
+    }
+
+    /// A tile chunk that arrived (spec 4.7.4 Q11 (a)): decoded like
+    /// [`StreamedPackage::read_tile`], and when the chunks carry their
+    /// tiles' details, those details – land use, buildings, bridges, roof
+    /// colours, seasons, forest, vegetation, water lines, obstacles, road
+    /// looks and strip edges – are added to the base, so
+    /// [`StreamedPackage::package`] has them for this tile from now on
+    /// (until [`StreamedPackage::drop_tile_details`]).
+    pub fn arrive_tile(&mut self, bytes: &[u8]) -> Result<Tile, String> {
+        let (mut tile, rest) = self.split_chunk(bytes)?;
+        if let Some(sect) = rest {
+            let (d, ids) = self.tile_details_of(sect)?;
+            self.add_tile_details(tile.key, d, ids)?;
+        }
+        Self::apply_looks(self, &mut tile)?;
+        Ok(tile)
+    }
+
+    /// Adds one tile's decoded details (replacing what it had).
+    fn add_tile_details(
+        &mut self,
+        key: TileKey,
+        d: StreamedPackage,
+        ids: Option<Vec<u64>>,
+    ) -> Result<(), String> {
+        if self.landuse.as_ref().is_some_and(|l| l.has(key)) {
+            self.drop_tile_details(key);
+        }
+        self.absorb(d)?;
+        let Some(ids) = ids else {
+            return Ok(());
+        };
+        let Some(g) = self.base.graph.clone() else {
+            return Ok(());
+        };
+        let lookup = self
+            .edge_ids
+            .get_or_insert_with(|| {
+                Arc::new((
+                    g.fingerprint(),
+                    g.edges
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| (e.id.0, i as u32))
+                        .collect(),
+                ))
+            })
+            .clone();
+        let idx: Vec<u32> = ids
+            .iter()
+            .map(|id| {
+                lookup
+                    .1
+                    .get(id)
+                    .copied()
+                    .unwrap_or(crate::junction::section::NO_EDGE)
+            })
+            .collect();
+        let j =
+            Arc::make_mut(self.base.junctions.get_or_insert_with(|| {
+                Arc::new(crate::junction::section::JunctionData::default())
+            }));
+        let s = j
+            .strip_edges
+            .get_or_insert_with(|| crate::junction::section::StripEdges {
+                fingerprint: lookup.0,
+                tiles: BTreeMap::new(),
+            });
+        s.fingerprint = lookup.0;
+        s.tiles.insert(key, idx);
+        Ok(())
+    }
+
+    /// Forgets tile `key`'s details (its tile left the memory; spec 4.7.4
+    /// Q11 (a)). Only for chunks that carry their details – a package's
+    /// base keeps its own. The sea tile's land use stays (the far
+    /// terrain's sea).
+    pub fn drop_tile_details(&mut self, key: TileKey) {
+        if !self.tile_details {
+            return;
+        }
+        self.base.remove_tile_parts(key);
+        self.surfaces.remove(&key);
+        self.dress.remove(&key);
+        self.lit.remove(&key);
+        self.condition.remove(&key);
+        if let Some(l) = self.landuse.as_mut()
+            && l.has(key)
+            && l.sea_tile != Some(key)
+        {
+            let keep: BTreeSet<TileKey> = l.keys().filter(|k| *k != key).collect();
+            l.retain(&keep);
+        }
+    }
+
+    /// Adds what the far meshes read of a tile chunk's details – the land
+    /// use, seasonal maps, forest and vegetation
+    /// ([`StreamedPackage::far_package`]) – and nothing else: the far
+    /// level of a grid zone whose chunks carry their details (spec 4.7.4
+    /// Q11 (a)). A chunk without details adds nothing.
+    pub fn add_far_details(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let (_, rest) = self.split_chunk(bytes)?;
+        let Some(sect) = rest else {
+            return Ok(());
+        };
+        let (mut d, _) = self.tile_details_of(sect)?;
+        let b = &mut d.base;
+        let keep = crate::look::RegionLook {
+            seasons: b.look.seasons.take(),
+            forest: b.look.forest.take(),
+            vegetation: b.look.vegetation.take(),
+            ..Default::default()
+        };
+        let far = StreamedPackage {
+            head: d.head.clone(),
+            base: WorldPackage {
+                look: keep,
+                projection: b.projection,
+                ..WorldPackage::empty_like(b)
+            },
+            surfaces: BTreeMap::new(),
+            dress: BTreeMap::new(),
+            lit: BTreeMap::new(),
+            condition: BTreeMap::new(),
+            landuse: d.landuse.take(),
+            tile_details: false,
+            edge_ids: None,
+        };
+        self.absorb(far)
     }
 
     /// The base's routes in a new order (the grid's blocks keep each

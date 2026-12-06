@@ -26,6 +26,10 @@
 #   determinism    day 0 built a second time (every tile, block and far-view
 #                  tile byte for byte), and the last day's incremental
 #                  version against a full one (grid and pyramid)
+#   q11            the week cut again with the tiles' details only in the
+#                  tile files (spec 4.7.4 Q11 (a)) into grid-q11/ and
+#                  report-q11/ (the older cut stays in grid/), a first ride
+#                  near a block corner of both, an older version updated
 #   table          the week's numbers as a Markdown table (report/week.md)
 #   shot N TILE    a desktop screenshot (drive.sh, X11) of a free ride on
 #                  day N's signed version, started in the middle of TILE
@@ -106,8 +110,8 @@ ensure() {
   [ -s "$D/pkg/$1.ocwpkg.seconds" ] || [ -n "$(log_seconds "$1")" ] || package "${n%b}" "$1"
 }
 seconds() { if [ -s "$D/pkg/$1.ocwpkg.seconds" ]; then cat "$D/pkg/$1.ocwpkg.seconds"; else log_seconds "$1"; fi; }
-V=$D/grid
-R=$D/report
+V=${OCW_S3D_GRID:-$D/grid}
+R=${OCW_S3D_REPORT:-$D/report}
 K=$D/keys
 sign() { # DIR
   if [ ! -f "$K/test-grid.key" ]; then
@@ -201,6 +205,30 @@ TOML
     --free-ride --start "$x,$z" --bots 0 --power 220 --cmd "time 2026-06-20 17:30" \
     --cmd "character --body b --hair ponytail --hair-colour #6D4C41 --skin 5"
 }
+q11() { # the week cut again with the tiles' details only in the tile files
+  # (spec 4.7.4 Q11 (a)) into grid-q11/ and report-q11/, beside the
+  # versions cut before (grid/, report/: blocks with the details); a first
+  # ride at a block corner of both, and the update of an old version.
+  local old=$D/grid
+  export OCW_S3D_GRID=$D/grid-q11 OCW_S3D_REPORT=$D/report-q11
+  V=$OCW_S3D_GRID R=$OCW_S3D_REPORT
+  base
+  for i in $(seq 1 "$DAYS"); do day "$i"; done
+  for v in "$old" "$V"; do
+    $WB grid-first-ride "$v/d0" --json "$R/first-ride-$(basename "$v").json"
+  done
+  # A version cut before Q11 updated by the new builder: every file cut again.
+  rm -rf "$D/grid-q11-from-old"
+  $WB grid-update --prev "$old/d0" --prev-world "$D/pkg/d0.ocwpkg" --world "$D/pkg/d1.ocwpkg" \
+    --changes "$D/changes/d1.json" --out "$D/grid-q11-from-old" --version d1 --verify \
+    --report "$R/from-old.json" | tail -3
+  # (no pyramid in it: only its tiles and blocks must equal d1's)
+  $WB grid-compare "$V/d1" "$D/grid-q11-from-old" --json "$R/from-old-compare.json" | grep -E "^  (tiles|blocks):" 
+  $WB grid-compare "$old/d0" "$V/d0" --json "$R/old-to-new-compare.json" | grep -E "^  (tiles|blocks):" 
+  for i in $(seq 1 "$DAYS"); do
+    grep -h '"download_bytes"' "$R/d$i-compare.json" | sed "s/^/d$i /"
+  done
+}
 table() {
   python3 -I scripts/grid-incremental-table.py "$R" "$DAYS" "$START" "$D/diffs/karlsruhe" | tee "$R/week.md"
 }
@@ -224,6 +252,7 @@ week)
   ;;
 determinism) build; determinism ;;
 table) table ;;
+q11) build; q11 ;;
 shot) shot "${2:?usage: $0 shot N TILE}" "${3:?usage: $0 shot N TILE}" ;;
 *)
   echo "usage: $0 fetch|package N [OUT]|packages|base|day N|week|determinism|table|shot N TILE" >&2

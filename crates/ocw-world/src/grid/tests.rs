@@ -509,7 +509,11 @@ fn a_package_cut_into_grid_files_reads_back_exactly() {
     }
     let a = assemble::assemble(&zone, &blocks).unwrap();
     assert!(a.whole_graph);
-    let back = a.package.package(pkg.tiles.values().cloned());
+    assert!(
+        a.details_in_tiles,
+        "OCWBLK02: the tiles carry their details"
+    );
+    let back = stream_all(a.package, &zone, &by_path);
     assert_eq!(back.to_bytes(), pkg.to_bytes());
     // The routes kept their order, the junction rules fit the graph.
     assert_eq!(back.routes[0].name, "Eastward");
@@ -537,6 +541,299 @@ fn a_package_cut_into_grid_files_reads_back_exactly() {
     );
     let routes: Vec<usize> = parts.iter().map(|p| p.package.routes.len()).collect();
     assert_eq!(routes.iter().sum::<usize>(), 2);
+}
+
+/// Every tile of `zone` arrives in `sp` as the stream fetches it (the
+/// index's stream part: the record with the tile's details), then the
+/// package of all of them.
+fn stream_all(
+    mut sp: crate::package::StreamedPackage,
+    zone: &super::files::ZoneEntry,
+    by_path: &BTreeMap<&str, &[u8]>,
+) -> WorldPackage {
+    let mut tiles = Vec::new();
+    for t in &zone.tiles {
+        let bytes = by_path[t.path.as_str()];
+        let p = t.stream.expect("a stream part");
+        let chunk = &bytes[p.offset as usize..(p.offset + p.size) as usize];
+        assert_eq!(crate::manifest::sha256(chunk), p.sha256);
+        tiles.push(sp.arrive_tile(chunk).unwrap());
+    }
+    sp.package(tiles)
+}
+
+/// The fixture with the tiles' own details: land use, a house and a
+/// bollard in every tile.
+fn package_with_details() -> WorldPackage {
+    use crate::buildings::{Building, BuildingKind, Roof};
+    use crate::landuse::{LandClass, LandUse, LandUseTile};
+    use crate::obstacles::{ObstacleKind, Obstacles, PointObstacle, TileObstacles};
+    let mut p = package();
+    let keys: Vec<TileKey> = p.tiles.keys().copied().collect();
+    let mut lu = BTreeMap::new();
+    let mut houses = BTreeMap::new();
+    let mut obst = BTreeMap::new();
+    for (i, k) in keys.iter().enumerate() {
+        let (x0, z0) = (k.x as f32 * 1000.0, k.z as f32 * 1000.0);
+        lu.insert(
+            *k,
+            LandUseTile {
+                classes: (0..16)
+                    .map(|c| {
+                        if (c + i) % 3 == 0 {
+                            LandClass::Forest
+                        } else {
+                            LandClass::Meadow
+                        }
+                    })
+                    .collect(),
+                water: Vec::new(),
+            },
+        );
+        houses.insert(
+            *k,
+            vec![Building {
+                kind: BuildingKind::House,
+                outline: vec![
+                    [x0 + 300.0, z0 + 300.0],
+                    [x0 + 312.0, z0 + 300.0],
+                    [x0 + 312.0, z0 + 310.0],
+                    [x0 + 300.0, z0 + 310.0],
+                ],
+                holes: vec![],
+                base_y: 99.0,
+                eave_y: 106.0 + i as f32,
+                roof: Roof::Flat,
+                tags: Default::default(),
+                parts: Default::default(),
+            }],
+        );
+        obst.insert(
+            *k,
+            TileObstacles {
+                points: vec![PointObstacle {
+                    kind: ObstacleKind::Bollard,
+                    flags: 0,
+                    pos: [x0 + 600.0, z0 + 650.0],
+                    angle: 0.0,
+                    width_m: 0.0,
+                    height_m: 1.0,
+                }],
+                lines: Vec::new(),
+                trees: Vec::new(),
+            },
+        );
+    }
+    p.landuse = Some(LandUse {
+        cells: 4,
+        tiles: lu,
+    });
+    p.buildings = Some(houses);
+    p.obstacles = Some(Obstacles {
+        tree_side: 125,
+        tiles: obst,
+    });
+    WorldPackage::from_bytes(&p.to_bytes()).unwrap()
+}
+
+/// Spec 4.7.4 Q11 (a): a graph block keeps the road network, junction
+/// rules, places and routes – nothing of a single tile; the tiles' details
+/// are only in their tile files, and a block is smaller than one of S-3a's
+/// transition that carried them.
+#[test]
+fn a_block_holds_no_tile_details() {
+    use super::cut::cut_package_with_details;
+    use super::files::write_block;
+    let pkg = package_with_details();
+    let parts = cut_package(&pkg).unwrap();
+    for p in &parts {
+        let b = &p.package;
+        assert!(b.tiles.is_empty(), "{}", p.block.name());
+        assert!(b.landuse.is_none() && b.buildings.is_none() && b.obstacles.is_none());
+        assert!(b.look.seasons.is_none() && b.look.forest.is_none() && b.look.roofs.is_none());
+        assert!(
+            b.junctions.as_ref().is_none_or(|j| j.strip_edges.is_none()),
+            "no strip edges: they are in the tiles (RDGI)"
+        );
+        assert!(!p.details);
+        assert!(p.tiles > 0);
+        let bytes = write_block(p).unwrap();
+        assert!(bytes.starts_with(super::files::BLOCK_MAGIC));
+        let f = read_block(&bytes).unwrap();
+        assert!(!f.details);
+    }
+    // The road network, its rules, places and routes are all there.
+    let rules: usize = parts
+        .iter()
+        .filter_map(|p| p.package.junctions.as_ref()?.index.as_ref())
+        .map(|i| i.rules.len())
+        .sum();
+    assert_eq!(rules, 3);
+    assert_eq!(
+        parts.iter().map(|p| p.package.routes.len()).sum::<usize>(),
+        2
+    );
+    // Smaller than the blocks with the details.
+    let thin: usize = parts.iter().map(|p| write_block(p).unwrap().len()).sum();
+    let fat_parts = cut_package_with_details(&pkg).unwrap();
+    let fat: usize = fat_parts
+        .iter()
+        .map(|p| write_block(p).unwrap().len())
+        .sum();
+    assert!(thin < fat, "{thin} < {fat}");
+    assert!(
+        fat_parts
+            .iter()
+            .all(|p| p.details && !p.package.tiles.is_empty())
+    );
+}
+
+/// Spec 4.7.4 Q11 (a): a tile decoded with its details – the stream's
+/// chunk (record and sections) brings the tile's land use, building,
+/// obstacles and strip edges into the base while the tile is there, and
+/// they go with it.
+#[test]
+fn a_tile_streams_with_its_details() {
+    let pkg = package_with_details();
+    let (zone, files) = grid_files(&pkg).unwrap();
+    let by_path: BTreeMap<&str, &[u8]> = files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    let blocks: Vec<Vec<u8>> = zone
+        .blocks
+        .iter()
+        .map(|b| by_path[b.path.as_str()].to_vec())
+        .collect();
+    let a = assemble::assemble(&zone, &blocks).unwrap();
+    let mut sp = a.package;
+    assert!(sp.carries_tile_details());
+    // The base: no details before any tile came.
+    assert!(sp.base().buildings.is_none() && sp.land_use().is_none());
+    let frame = zone.frame().unwrap();
+    let chunk = |key: TileKey| -> Vec<u8> {
+        let t = zone
+            .tiles
+            .iter()
+            .find(|t| GridTile::parse(&t.name).unwrap().key_in(&frame) == Some(key))
+            .unwrap();
+        let p = t.stream.unwrap();
+        by_path[t.path.as_str()][p.offset as usize..(p.offset + p.size) as usize].to_vec()
+    };
+    let k = TileKey { x: 0, z: 0 };
+    // `read_tile` decodes the tile with its road looks and keeps nothing.
+    let t = sp.read_tile(&chunk(k)).unwrap();
+    assert_eq!(t, pkg.tiles[&k]);
+    assert!(sp.base().buildings.is_none());
+    // `arrive_tile` keeps its details.
+    let t = sp.arrive_tile(&chunk(k)).unwrap();
+    assert_eq!(t, pkg.tiles[&k]);
+    let one = sp.package([t.clone()]);
+    assert_eq!(
+        one.buildings.as_ref().unwrap()[&k],
+        pkg.buildings.as_ref().unwrap()[&k]
+    );
+    assert_eq!(
+        one.landuse.as_ref().unwrap().tiles[&k],
+        pkg.landuse.as_ref().unwrap().tiles[&k]
+    );
+    assert_eq!(
+        one.obstacles.as_ref().unwrap().tiles[&k],
+        pkg.obstacles.as_ref().unwrap().tiles[&k]
+    );
+    // Its strip edges, resolved against the joined graph.
+    let g = one.graph.as_ref().unwrap();
+    let j = one.junctions.as_ref().unwrap();
+    let want = pkg.junctions.as_ref().unwrap();
+    assert_eq!(
+        j.strip_edges_for(g).unwrap().tiles[&k],
+        want.strip_edges.as_ref().unwrap().tiles[&k]
+    );
+    // The neighbour's details are not there until it comes.
+    let n = TileKey { x: 1, z: 0 };
+    assert!(!one.buildings.as_ref().unwrap().contains_key(&n));
+    sp.arrive_tile(&chunk(n)).unwrap();
+    // Arriving twice keeps one copy.
+    sp.arrive_tile(&chunk(n)).unwrap();
+    assert_eq!(sp.land_use().unwrap().len(), 2);
+    // Dropped with the tile.
+    sp.drop_tile_details(k);
+    let after = sp.package([t]);
+    assert!(!after.buildings.as_ref().unwrap().contains_key(&k));
+    assert!(!after.landuse.as_ref().unwrap().tiles.contains_key(&k));
+    let strips = sp.base().junctions.as_ref().unwrap();
+    assert!(!strips.strip_edges.as_ref().unwrap().tiles.contains_key(&k));
+    assert_eq!(sp.land_use().unwrap().len(), 1);
+    // The far level's details: the land use of every tile, no buildings.
+    let mut far = sp.clone();
+    for t in &zone.tiles {
+        let key = GridTile::parse(&t.name).unwrap().key_in(&frame).unwrap();
+        far.add_far_details(&chunk(key)).unwrap();
+    }
+    assert_eq!(far.land_use().unwrap().len(), pkg.tiles.len());
+    assert_eq!(
+        far.base().buildings.as_ref().map_or(0, |b| b.len()),
+        sp.base().buildings.as_ref().map_or(0, |b| b.len())
+    );
+}
+
+/// Spec 4.7.4 Q11: a version cut before (`OCWBLK01` blocks carrying the
+/// tiles' details, tile entries without the stream part) still loads –
+/// the details come from its blocks as before; a zone mixing both kinds
+/// of block is refused with a message.
+#[test]
+fn an_older_grid_with_details_in_its_blocks_still_loads() {
+    use super::cut::cut_package_with_details;
+    use super::files::{block_entry, write_block};
+    let pkg = package_with_details();
+    let (mut zone, files) = grid_files(&pkg).unwrap();
+    let by_path: BTreeMap<&str, &[u8]> = files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    // The older version: fat blocks, no stream parts in the index.
+    let fat = cut_package_with_details(&pkg).unwrap();
+    let fat_bytes: Vec<Vec<u8>> = fat.iter().map(|p| write_block(p).unwrap()).collect();
+    assert!(
+        fat_bytes
+            .iter()
+            .all(|b| b.starts_with(super::files::BLOCK_MAGIC_V1))
+    );
+    let mut old = zone.clone();
+    old.blocks = fat
+        .iter()
+        .zip(&fat_bytes)
+        .map(|(p, b)| block_entry(p, b))
+        .collect();
+    for t in &mut old.tiles {
+        t.stream = None;
+    }
+    let a = assemble::assemble(&old, &fat_bytes).unwrap();
+    assert!(!a.details_in_tiles);
+    assert!(!a.package.carries_tile_details());
+    let back = a.package.package(pkg.tiles.values().cloned());
+    assert_eq!(back.to_bytes(), pkg.to_bytes());
+    // The records alone are the chunks then (no details after them).
+    let t = &old.tiles[0];
+    let file = by_path[t.path.as_str()];
+    let rec = &file[t.record.offset as usize..(t.record.offset + t.record.size) as usize];
+    a.package.read_tile(rec).unwrap();
+    // Mixed: refused.
+    let thin: Vec<Vec<u8>> = zone
+        .blocks
+        .iter()
+        .map(|b| by_path[b.path.as_str()].to_vec())
+        .collect();
+    let mut mixed = fat_bytes.clone();
+    mixed[0] = thin[0].clone();
+    let e = assemble::assemble(&zone, &mixed).err().unwrap();
+    assert!(e.contains("cut the version again"), "{e}");
+    // Thin blocks with an index without stream parts: refused.
+    for t in &mut zone.tiles {
+        t.stream = None;
+    }
+    let e = assemble::assemble(&zone, &thin).err().unwrap();
+    assert!(e.contains("no stream part"), "{e}");
 }
 
 /// The fixture package with a road added far from tile (0, 0) – at the
@@ -646,6 +943,38 @@ fn an_update_cuts_only_the_dirty_tiles_and_keeps_the_rest() {
     let mut c = b.clone();
     c.name = "Another Grid".into();
     assert!(grid_files_update(&c, &prev, &dirty, &all_blocks).is_err());
+}
+
+/// Spec 4.7.4 Q11: an update from a version cut before (blocks with the
+/// tiles' details, tile entries without the stream part) cuts every block
+/// and tile again – the new version is a full cut of the new build, and an
+/// unchanged tile's file keeps its bytes.
+#[test]
+fn an_update_from_a_version_before_q11_cuts_everything_again() {
+    use super::files::grid_files_update;
+    let pkg = package_with_details();
+    let (full, files) = grid_files(&pkg).unwrap();
+    let mut prev = full.clone();
+    for t in &mut prev.tiles {
+        t.stream = None;
+    }
+    let (zone, cut, kept) =
+        grid_files_update(&pkg, &prev, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+    assert!(kept.is_empty(), "nothing kept: {kept:?}");
+    assert_eq!(cut.len(), full.tiles.len() + full.blocks.len());
+    assert_eq!(zone, full);
+    assert!(zone.tiles.iter().all(|t| t.stream.is_some()));
+    let before: BTreeMap<&String, &Vec<u8>> = files.iter().map(|(p, b)| (p, b)).collect();
+    for (path, bytes) in &cut {
+        if path.ends_with(".ocwtile") {
+            assert_eq!(before[path], bytes, "{path}: the tile file keeps its bytes");
+        }
+    }
+    // From a version cut with Q11 nothing undirty is cut.
+    let (_, cut, kept) =
+        grid_files_update(&pkg, &full, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+    assert!(cut.is_empty());
+    assert_eq!(kept.len(), full.tiles.len() + full.blocks.len());
 }
 
 #[test]
