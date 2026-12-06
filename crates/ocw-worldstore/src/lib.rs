@@ -27,6 +27,9 @@
 //!   mirrors (4.7.1, 4.7.4 S-2); [`download`]: whole packages into the
 //!   cache with progress, pause, cancel and the disk check (4.7.1 W1)
 //! - [`serve`]: a local range server for tests and app runs
+//! - [`regions`]: region downloads for offline rides (spec 4.7.4 R-2):
+//!   an area's chunks of its packages, content-addressed, pause, resume,
+//!   cancel, update, delete
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cache;
@@ -47,8 +50,10 @@ pub mod keys;
 pub mod load;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod neighbours;
+// Region downloads for offline rides (spec 4.7.4, R-2).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod region_http;
+pub mod regions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod serve;
 pub mod stream;

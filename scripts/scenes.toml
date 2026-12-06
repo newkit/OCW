@@ -1416,6 +1416,64 @@ riders = "active = \"Ana Pedal\"\n[[rider]]\nname = \"Ana Pedal\"\nweight_kg = 6
 at = ["0.5=time pause", "0.5=time 2026-07-02 22:45", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #3B2417 --skin 3", "1=camera.path key -2332 1265 1289 300 -22", "1=camera.path key -2332 1265 1289 300 -22", "1.5=camera.path play --seconds 100000"]
 shot = 12
 
+# --- World -> Regions (spec 4.7.4 R-2) ---------------------------------------
+# The region picker over a Black Forest ride; the regions download from the
+# Black Forest packages beside {world} into the scene's fresh world cache.
+
+[[scene]]
+name = "regions-world-entry"
+description = "World -> Change world (spec 4.7.4 R-2): the Download worlds row (focused) that opens the region picker with the globe, above the packages found"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Ida Tempo\"\n[[rider]]\nname = \"Ida Tempo\"\nweight_kg = 81.0\nheight_cm = 188.0\n"
+at = ["0.5=time pause", "0.5=time 2026-05-14 11:00", "1=character --hair-colour #C62828 --age 60s", "1.4=menu open", "1.8=menu down", "2.2=menu down", "2.6=menu select", "3=menu select", "3.4=menu down"]
+shot = 14
+
+[[scene]]
+name = "regions-world-download"
+description = "World -> Change world -> a listed world (spec 4.7.4 R-2): its Download link (focused) for offline rides (the ready-made region it belongs to, with its size), or its Offline copy's progress once it is kept"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Jo Grimpeur\"\n[[rider]]\nname = \"Jo Grimpeur\"\nweight_kg = 61.0\nheight_cm = 169.0\n"
+at = ["0.5=time pause", "0.5=time 2026-07-21 19:30", "1=character --hair-colour #FFF59D --age 30s", "1.4=menu open", "1.8=menu down", "2.2=menu down", "2.6=menu select", "3=menu select", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu down", "4.9=menu down", "5.2=menu down", "5.5=menu down", "5.8=menu down"]
+shot = 14
+
+[[scene]]
+name = "regions-dropdown"
+description = "World -> Regions (spec 4.7.4 R-2): Germany > Regierungsbezirk Freiburg chosen, the district dropdown open as a list - All first, then the districts with their sizes and built shares"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 58.0\nheight_cm = 164.0\n"
+at = ["0.5=time pause", "0.5=time 2026-09-12 16:30", "1=character --hair-colour #6D4C41 --age 40s", "1=region select osm-r2106112", "1.4=menu regions", "1.8=menu down", "2.2=menu down", "2.6=menu down", "3=menu select"]
+shot = 14
+
+[[scene]]
+name = "regions-district"
+description = "World -> Regions (spec 4.7.4 R-2): Landkreis Lörrach selected - the path line Germany > Baden-Württemberg > Regierungsbezirk Freiburg > Landkreis Lörrach, its size and built share, the package's shared data, the disk line, Download"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Cleo Sprinter\"\n[[rider]]\nname = \"Cleo Sprinter\"\nweight_kg = 74.0\nheight_cm = 183.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-02 09:15", "1=character --hair-colour #F9A825 --age 20s", "1=region select osm-r62587", "1.4=menu regions", "1.8=menu down", "2.2=menu down", "2.6=menu down"]
+shot = 14
+
+[[scene]]
+name = "regions-downloading"
+description = "World -> Regions (spec 4.7.4 R-2): the ready-made region Black Forest downloading from the Black Forest packages on this computer - Pause with the share done, the speed in the status line"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Dora Descender\"\n[[rider]]\nname = \"Dora Descender\"\nweight_kg = 63.0\nheight_cm = 170.0\n"
+at = ["0.5=time pause", "0.5=time 2026-10-03 12:00", "1=character --hair-colour #212121 --age 50s", "1=region select ready:black-forest", "1.2=region download", "1.4=menu regions", "1.8=menu down", "2.2=menu down"]
+shot = 14
+
+[[scene]]
+name = "regions-download-page"
+description = "World -> Regions -> Downloads -> Black Forest (spec 4.7.4 R-2): the download's page once it is kept - its state, Show on the Regions page, Delete (asks first)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Eda Rouleur\"\n[[rider]]\nname = \"Eda Rouleur\"\nweight_kg = 69.0\nheight_cm = 176.0\n"
+at = ["0.5=time pause", "0.5=time 2026-08-20 18:45", "1=character --hair-colour #8D6E63 --age 30s", "1=region download ready:black-forest", "1.4=menu region-downloads", "2=menu select"]
+shot = 14
+
 # --- Black Forest world package (world = "blackforest") ---------------------
 # scripts/fetch-pilot.sh blackforest && scripts/build-blackforest.sh
 # (data/blackforest/blackforest.ocwpkg, the southern Black Forest, spec §4.7).
@@ -2140,7 +2198,7 @@ shot = 6
 
 [[scene]]
 name = "menu-world-change"
-description = "In-game menu: World -> Change world: About this world, the packages found (Liechtenstein, the Black Forest next to it) and the test routes"
+description = "In-game menu: World -> Change world: About this world, Regions, the packages found (Liechtenstein, the Black Forest next to it) and the test routes"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
 at = ["3=menu open", "3.4=menu down", "3.8=menu down", "4.2=menu select", "4.6=menu select"]
@@ -2254,7 +2312,7 @@ name = "world-switch-blackforest"
 description = "Video: World -> Change world -> Black Forest -> Ride in the running app: the Liechtenstein ride is saved, the Black Forest loads and the new ride starts (no restart)"
 world = true
 args = ["--world", "{world}", "--bots", "3"]
-at = ["3.5=menu open", "4=menu down", "4.4=menu down", "4.8=menu select", "5.4=menu select", "5.9=menu down", "6.3=menu down", "6.8=menu select", "7.6=menu select", "8.2=menu up", "8.8=menu select"]
+at = ["3.5=menu open", "4=menu down", "4.4=menu down", "4.8=menu select", "5.4=menu select", "5.7=menu down", "6.0=menu down", "6.3=menu down", "6.8=menu select", "7.6=menu select", "8.2=menu up", "8.8=menu select"]
 warmup = 3
 video = 16
 

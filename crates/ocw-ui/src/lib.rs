@@ -65,6 +65,8 @@ pub mod profiles;
 pub mod quality;
 // What the region page's dropdowns (R-2) and the globe (R-3) share.
 pub mod region_select;
+// World → Regions (spec 4.7.4 R-2): the page, the downloads, `region …`.
+pub mod regions;
 pub mod riders_page;
 pub mod settings;
 // The start cover: nothing of a scene before it is ready (3.2 *Start*).

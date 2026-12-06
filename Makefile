@@ -91,9 +91,9 @@ VIDEO ?= /tmp/ocw.mp4
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
-.PHONY: help test-web-workshop-mouse test-portrait test-deploy-server test-deploy-server-container test-accounts test-web-account test-web-account-workshop test-web-start test-web-trust test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
+.PHONY: help test-web-workshop-mouse test-portrait test-deploy-server test-deploy-server-container test-accounts test-web-account test-email-signin test-web-account-workshop test-web-start test-web-trust test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
-	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
+	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado \
 	test-perf test-perf-scripts perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
@@ -373,6 +373,10 @@ test-web-account: web ## Headless Chromium: sign in with the fake Google through
 	$(CARGO) build -p ocw-server
 	scripts/test-web-account.py --out test-output/web
 
+test-email-signin: web ## Headless Chromium (Playwright): the e-mail sign-in from every place a rider signs in – the account page (sign-up, the mailed link, sign-in), the password reset, the desktop's generic Sign in, the browser app's Settings → Account, the kiosk's code – on ocw-server --auth-dev with Google and e-mail as the public server (spec 9.1.1, 9.2 H5); screenshots into test-output/email-signin/
+	$(CARGO) build -p ocw-server
+	scripts/test-email-signin.py --out test-output/email-signin --web target/web
+
 test-web-account-workshop: web ## Headless Chromium: the account page's Workshop / Dressing room into the web app signed in ("Continue as"), a jersey change, Back to my account, the change in GET /account/rider; the portrait drawn, rendered by ocw-portrait (lavapipe) and rendered again after the change; two tabs saving at once (412, the merge, the one-line note) (spec 9.2.1 P1-P6, ocw-server --auth-dev); then the dressing room in WebKit as an iPhone (390 x 844 at 3, WebGL 2; make deps-webkit): every body region tapped (no panic, no WebGL error), the markers on the turned rider's bones, ‹ Workshop / Esc / a tap beside → the room (spec 4C); screenshots into test-output/account-workshop/ and test-output/dressing-webkit/
 	$(CARGO) build -p ocw-server
 	$(CARGO) build --release -p ocw-portrait
@@ -424,6 +428,9 @@ WEB_WORLD_ROUTE ?= vaduz-malbun
 test-web-world: web web-worlds ## Headless Chromium: stream $(WEB_WORLD) from the dev server, ride $(WEB_WORLD_ROUTE), teleport, reload from the OPFS cache; screenshots into test-output/web/
 	scripts/test-web.py --out test-output/web --world $(WEB_WORLD) --route $(WEB_WORLD_ROUTE) --seconds 15 --teleport 6 --time noon
 
+test-web-regions: web ## Headless Chromium: World → Regions (spec 4.7.4 R-2) by keys – the dropdowns (Germany, Regierungsbezirk Freiburg, the district list, Landkreis Lörrach), the ready-made regions, a globe click outside the built areas, no downloads in the browser yet (R-4); screenshots into test-output/web-regions/
+	scripts/test-web-regions.py --out test-output/web-regions
+
 test-web-trust: web ## Headless Chromium: a world signed by a throwaway user key opens the trust dialog (spec §4.7 User keys): fingerprint, Cancel focused, declined, trusted, remembered; screenshots into test-output/web/
 	scripts/test-web-trust.py --out test-output/web --package $(firstword $(WEB_WORLD_PKGS))
 
@@ -466,6 +473,8 @@ test-bridge: web web-worlds ## The sensor bridge end to end (spec 14 Phase 10, 1
 
 test-stream-http: ## The streamed world over HTTP end to end (spec 4.7.4 S-2, 4.7.1 W1; on marge: the preview-signed worlds and key): a local files site with a signed catalogue, Keep for offline of a region, a ride online with the network cut mid-ride, the region ridden offline to its edge; screenshots (X11, Wayland), a video and logs into test-output/DAY/stream-http/
 	scripts/test-stream-http.sh
+test-regions-http: ## World → Download worlds over HTTP end to end (spec 4.7.4 R-2 on S-2; on marge: the preview-signed worlds and key): a local files site, the Regions page downloads a ready-made region from it, the kept chunks checked on disk, the world then ridden with its tiles from the kept region; screenshots (X11, Wayland) and logs into test-output/DAY/regions-http/
+	scripts/test-regions-http.sh
 
 test-portrait: ## The rider's portrait (spec 9.2.1 P1): three seeded looks rendered by ocw-portrait on lavapipe, each three times (the same pixels), against the golden images (≤ 2 % of the pixels off by > 8 levels); times and peak memory and the worker's hand-over against a fake accounts service (UPDATE=1: new golden images; marge, leela)
 	CARGO="$(CARGO)" scripts/test-portrait.sh

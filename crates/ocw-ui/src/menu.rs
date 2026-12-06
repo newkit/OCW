@@ -132,6 +132,10 @@ impl Plugin for MenuPlugin {
         if !app.is_plugin_added::<crate::character::CharacterEditorPlugin>() {
             app.add_plugins(crate::character::CharacterEditorPlugin);
         }
+        // World → Regions (spec 4.7.4 R-2).
+        if !app.is_plugin_added::<crate::regions::RegionsPlugin>() {
+            app.add_plugins(crate::regions::RegionsPlugin);
+        }
         app.init_resource::<MenuState>()
             .init_resource::<VoiceMenu>()
             .init_resource::<AccountMenu>()
@@ -174,6 +178,8 @@ impl Plugin for MenuPlugin {
                                 "devices",
                                 "device",
                                 "traffic",
+                                "regions",
+                                "region-downloads",
                                 "hr",
                                 "hr-scan",
                                 "hr-sensor",
@@ -237,6 +243,10 @@ impl Plugin for MenuPlugin {
                         )),
                         // World → Traffic (spec 14 Phase 18, 3.4.2 Q1; scenes).
                         Some("traffic") => Action::OpenSub(sub::Page::Traffic),
+                        // World → Regions and its download list (spec 4.7.4
+                        // R-2; scenes).
+                        Some("regions") => Action::OpenSub(sub::Page::Regions),
+                        Some("region-downloads") => Action::OpenSub(sub::Page::RegionDownloads),
                         // Settings → Display → Camera (spec 3.2.6 C4; scenes).
                         Some("camera") => Action::OpenSub(sub::Page::Camera),
                         // Settings → Trainer → Heart-rate sensor, its Discover list
@@ -374,6 +384,10 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
             .map(|w| w.0.clone())
             .unwrap_or_default();
         ocw_client::menu::weather::rows(page, &w)
+    } else if ocw_client::menu::regions::is_regions_page(page) {
+        // World → Regions (spec 4.7.4 R-2): the index, the selection and
+        // the app's downloads.
+        crate::regions::rows(world, page)
     } else if ocw_client::menu::traffic::is_traffic_page(page) {
         // World → Traffic (spec 14 Phase 18): the session's road
         // traffic and who decides it.
@@ -592,6 +606,12 @@ fn menu_input(world: &mut World) {
         world.resource_mut::<MenuPointer>().0.clear();
         return;
     }
+    // World → Regions: the globe beside the page has the keys and the pad
+    // (Tab / Y), spec 4.7.4 R-3.
+    if crate::regions::capture(world) {
+        world.resource_mut::<MenuState>().repeat.reset();
+        return;
+    }
     let swap = settings(world)
         .get("controls.pad_confirm")
         .is_ok_and(|v| v.to_string() == "east");
@@ -756,6 +776,22 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             (Page::Sub(sub::Page::RiderList), _, _) => {
                 rider_list.map(|l| l.summary()).unwrap_or_default()
             }
+            // World → Regions: what downloads (spec 4.7.4 R-2).
+            // (The Regions page itself has none: its action and Downloads
+            // rows say it, the page is full.) Without the globe (a phone
+            // in portrait) its bar's attribution moves here.
+            (Page::Sub(p), _, _) if ocw_client::menu::regions::is_regions_page(p) => {
+                let s = if p == sub::Page::Regions {
+                    String::new()
+                } else {
+                    crate::regions::status(world)
+                };
+                if crate::regions::with_globe(p) && !crate::regions::globe_shown(world) {
+                    crate::regions::with_attribution(s)
+                } else {
+                    s
+                }
+            }
             (Page::Sub(sub::Page::Account), _, _) => world
                 .get_resource::<AccountMenu>()
                 .map(|a| a.status())
@@ -804,6 +840,15 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             // The generic note, the device flow's code and URL, the last
             // sign-in message.
             .chain(match page {
+                // World → Regions: the selection, sizes, disk (4.7.4 R-2).
+                Page::Sub(p) if ocw_client::menu::regions::is_regions_page(p) => {
+                    crate::regions::text(world, p)
+                }
+                // The region's delete / cancel question.
+                Page::ConfirmRegionDelete | Page::ConfirmRegionCancel => menu
+                    .pending()
+                    .map(|l| crate::regions::confirm_text(world, l))
+                    .unwrap_or_default(),
                 Page::Sub(sub::Page::Account) => {
                     let empty = AccountMenu::default();
                     let a = world.get_resource::<AccountMenu>().unwrap_or(&empty);
@@ -816,7 +861,9 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             .collect(),
         items: menu.labels(),
         focused: menu.focus(),
-        hint: ocw_client::menu::hint(page, menu.list_pages(), menu.depth()),
+        hint: crate::regions::globe_hint(world)
+            .filter(|_| matches!(page, Page::Sub(p) if crate::regions::with_globe(p)))
+            .unwrap_or_else(|| ocw_client::menu::hint(page, menu.list_pages(), menu.depth())),
         dimmed: menu.dimmed(),
         grid: match page {
             Page::Sub(p @ sub::Page::WeatherPresets) if p.grid_columns().is_some() => {
@@ -893,6 +940,11 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             _ => None,
         },
         scope: false,
+        // World → Regions: docked right, the globe beside it (spec 4.7.4).
+        // Docked right beside the globe; without it (a phone in
+        // portrait) the panel stays where every page is.
+        dock_right: matches!(page, Page::Sub(p) if crate::regions::with_globe(p))
+            && crate::regions::globe_shown(world),
     };
     // The calendar's title is its month.
     if let Some(c) = &view.calendar {
@@ -1176,6 +1228,33 @@ mod tests {
         }
     }
 
+    /// World → Download worlds: the page docks beside the globe and the
+    /// boundaries' attribution is on the globe's bar; without the globe (a
+    /// phone in portrait) the page is not docked and its status line says
+    /// the attribution (spec 4.7.4 R-2).
+    #[test]
+    fn the_regions_page_keeps_its_attribution_without_the_globe() {
+        use crate::globe::GlobeView;
+        let mut app = app(Platform::Browser);
+        let mut m = Menu::for_platform(Platform::Browser);
+        m.apply(Action::Open);
+        m.apply(Action::OpenSub(sub::Page::Regions));
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Regions)));
+        let attribution = ocw_client::menu::regions::ATTRIBUTION;
+        app.world_mut().insert_resource(GlobeView {
+            shown: true,
+            ..Default::default()
+        });
+        let v = view_of(app.world(), &m);
+        assert!(!v.status.contains(attribution), "{:?}", v.status);
+        assert!(v.dock_right, "beside the globe");
+        app.world_mut().resource_mut::<GlobeView>().shown = false;
+        let v = view_of(app.world(), &m);
+        assert!(v.status.contains(attribution), "{:?}", v.status);
+        // (The phone's picture had the docked panel off the screen.)
+        assert!(!v.dock_right, "no globe: not docked");
+    }
+
     /// The browser's own pages fit a 16:9 window with their text, like
     /// the desktop's (`menu::tests` in the desktop app).
     #[test]
@@ -1398,8 +1477,11 @@ mod tests {
                 let what = format!("{platform:?} by {by:?}");
                 let v = walk(&mut fresh(), by, &["World"]);
                 assert_eq!(v.title, "World", "{what}");
+                // (In the phone's room the browser's World page – with
+                // Regions, spec 4.7.4 R-2 – is paged: Traffic on its
+                // second page, reached below.)
                 assert!(
-                    v.items.iter().any(|i| i.starts_with("Traffic:  ")),
+                    by == By::Touch || v.items.iter().any(|i| i.starts_with("Traffic:  ")),
                     "{what}: the World page's Traffic row shows the master switch: {:?}",
                     v.items
                 );

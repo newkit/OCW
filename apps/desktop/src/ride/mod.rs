@@ -211,7 +211,10 @@ fn gpx_dirs() -> Vec<PathBuf> {
 
 /// Where and how worlds are looked for: the cache, the package ridden now
 /// (or `--world`) and the files next to it, the data directories.
-fn discovery(args: &Args, current: Option<&CurrentRide>) -> ocw_worldstore::discover::Discovery {
+pub(crate) fn discovery(
+    args: &Args,
+    current: Option<&CurrentRide>,
+) -> ocw_worldstore::discover::Discovery {
     let opts = crate::worlds::load_options(args).ok();
     let given = current
         .and_then(|c| c.world.as_ref().map(|w| w.spec.clone()))
@@ -1858,10 +1861,11 @@ mod tests {
         for line in ["menu open", "menu down", "menu down", "menu select"] {
             run(&mut app, line);
         }
-        // World → Change world → (About this world, no packages here) →
-        // Test route: Hills → "Change the ride?" → Ride now.
+        // World → Change world → (About this world, Regions, no packages
+        // here) → Test route: Hills → "Change the ride?" → Ride now.
         for line in [
             "menu select",
+            "menu down",
             "menu down",
             "menu down",
             "menu select",
