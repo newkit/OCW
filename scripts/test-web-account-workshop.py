@@ -13,10 +13,10 @@ The rider's way, made-up names only (the fake Google's Ada Rider):
     → the account page signed in: the summary and the *Workshop* /
     *Dressing room* buttons with their URLs (this page, `open=`,
     `return=` the account page);
- 2. *Workshop* → the app starts without a world (no world file fetched),
-    sends the rider to the backend's sign-in, which offers "Continue as
-    Ada Rider" (the web session, 9.2 H6) → one click → back in the app,
-    signed in, the workshop open (`open=` and `return=` kept);
+ 2. *Workshop & dressing room* (a form: a one-time sign-in code, spec
+    9.2 *Sign-in from the account page*) → the app starts without a world
+    (no world file fetched), signed in by the code, the workshop open
+    (`open=` and `return=` kept, the code gone from the address bar);
  3. *Back to my account* → the account page, now with the bikes;
  4. *Dressing room* → signed in at once (the kept session) → the
     changing corner → a jersey colour changed → *Back to my account*
@@ -287,10 +287,15 @@ def main():
         check("the account page signed in as Ada Rider", "Ada Rider" in text and "Signed in as" in text, href())
         # One button for both (the user, 2026-12-01: "combine workshop and
         # dressing room as one button in the account page").
-        workshop = link("Workshop & dressing room")
+        # A form that makes a one-time sign-in code (spec 9.2 *Sign-in from
+        # the account page*), then opens this app with open=workshop.
+        workshop_form = cdp.eval("(() => { const b = [...document.querySelectorAll('form button')]"
+                                 ".find(b => b.textContent.trim() === 'Workshop & dressing room');"
+                                 " const f = b && b.form; return f ? f.action + '|' +"
+                                 " (f.querySelector('input[name=open]') || {}).value : null; })()")
         ret = urllib.parse.quote(account, safe="")
-        check("one button, Workshop & dressing room, opens this app with open=workshop and return= the account page",
-              workshop == f"{page}?auth={issuer}&open=workshop&return={ret}", workshop)
+        check("one button, Workshop & dressing room: a form making a sign-in code, open=workshop",
+              (workshop_form or "").endswith("/account/signin-code|workshop"), workshop_form)
         check("no second Dressing room button", link("Dressing room") is None and link("Workshop") is None, None)
         # Old links with open=mirror still work (step 4 uses one).
         mirror = f"{page}?auth={issuer}&open=mirror&return={ret}"
@@ -308,15 +313,9 @@ def main():
         collect(1.0)
         shot("02c-portrait-dark", "Overview with the rendered portrait (dark)")
         scheme(False)
-        # 2. Workshop: no world, the sign-in at the backend, Continue as …
-        cdp.call("Page.navigate", {"url": workshop})
-        at = wait(lambda: (href().startswith(issuer + "/authorize") or href().startswith(issuer + "/login")) and href(),
-                  a.timeout)
-        check("the app went to the backend's sign-in by itself", bool(at), href())
-        wait(lambda: "Continue as" in account_page_text(), 20)
-        check("the backend offers Continue as Ada Rider (the web session)",
-              "Continue as Ada Rider" in account_page_text(), account_page_text()[:200])
-        shot("03-continue", "The backend's sign-in: Continue as Ada Rider (one click)", phone_too=False)
+        # 2. Workshop: no world, signed in by the button's one-time code.
+        cdp.call("Page.navigate", {"url": account})
+        wait(lambda: "Signed in as" in account_page_text(), 20)
         # The first frames of the app (the user, 2026-12-01: "whenever the
         # game loads for dressing or workshop, for a quick moment the rider
         # is visible on track"): from the click on, every frame either the
@@ -325,7 +324,8 @@ def main():
         os.makedirs(frames_dir, exist_ok=True)
         metrics(PHONE)
         cdp.call("Page.startScreencast", {"format": "jpeg", "quality": 80, "everyNthFrame": 1})
-        click("button.primary")
+        cdp.eval("[...document.querySelectorAll('form button')]"
+                 ".find(b => b.textContent.trim() === 'Workshop & dressing room').click()")
         samples, saved = [], 0
         seen_events = len(cdp.events)
         end = time.time() + a.timeout

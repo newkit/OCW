@@ -13,6 +13,20 @@
        "Show log". Every script of the page loads with crossorigin="anonymous"
        (spec 10G *Bisecting a phone's crash*): its errors keep their message
        and stack in the log instead of the browser's bare "Script error.". -->
+  <!-- The account page's one-time sign-in code (spec 9.2 *Sign-in from
+       the account page*): #signin=CODE leaves the address bar before
+       anything else runs (never in the history, a bookmark or a log) and
+       waits in this tab's sessionStorage for the app (account.rs), also
+       across the start page's choice of a ride. -->
+  <script>
+    (() => {
+      const m = /(?:^#|&)signin=([^&]*)/.exec(location.hash);
+      if (!m) return;
+      try { sessionStorage.setItem("ocw.account.signin", decodeURIComponent(m[1])); } catch (e) { /* no storage: no sign-in */ }
+      const rest = location.hash.slice(1).split("&").filter((p) => p && !p.startsWith("signin=")).join("&");
+      history.replaceState(null, "", location.pathname + location.search + (rest ? "#" + rest : ""));
+    })();
+  </script>
   <script src="ocw-log.js" crossorigin="anonymous"></script>
   <title>Open Cycling World</title>
   <!-- The logo (artwork/logos/ocw.svg and its PNGs, copied by

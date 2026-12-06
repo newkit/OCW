@@ -25,6 +25,9 @@ pub enum Command {
     SignIn(Option<Provider>),
     /// The device flow (kiosk).
     Code,
+    /// The account page's one-time sign-in code, typed in or handed over
+    /// (spec 9.2).
+    SigninCode(String),
     Link(Provider),
     Unlink(Provider),
     SignOut,
@@ -72,6 +75,10 @@ pub struct WorkerConfig {
     pub client_id: String,
     pub store: TokenStore,
     pub open_url: OpenUrl,
+    /// The account page's one-time sign-in code of this start (spec 9.2:
+    /// `--signin-code`, `ocw://signin?code=`): exchanged before the kept
+    /// sign-in is used, which it replaces.
+    pub signin_code: Option<String>,
 }
 
 impl Worker {
@@ -107,9 +114,17 @@ impl Worker {
             rider_put: None,
             providers_tried: None,
         };
+        let code = cfg.signin_code;
+        if code.is_some() {
+            // Waiting from the first frame: the kept account is not shown.
+            shared.lock().unwrap_or_else(|e| e.into_inner()).info.state = AccountState::Waiting {
+                provider: None,
+                linking: false,
+            };
+        }
         std::thread::Builder::new()
             .name("ocw-account".into())
-            .spawn(move || t.run(&rx))?;
+            .spawn(move || t.run(&rx, code))?;
         Ok(Self {
             tx,
             shared,
@@ -372,10 +387,14 @@ impl Thread {
         }
     }
 
-    fn run(&mut self, rx: &Receiver<Command>) {
+    fn run(&mut self, rx: &Receiver<Command>, code: Option<String>) {
         self.learn_providers();
-        // A stored sign-in: refreshed before it is used.
-        if let Some(s) = self.store.load()
+        // Started from the account page with a one-time code (spec 9.2):
+        // its account, never the kept one.
+        if let Some(code) = code {
+            self.session = self.store.load().filter(|s| s.issuer == self.client.issuer);
+            self.sign_in_with_code(&code);
+        } else if let Some(s) = self.store.load()
             && s.issuer == self.client.issuer
         {
             self.session = Some(s);
@@ -464,6 +483,7 @@ impl Thread {
                 );
                 self.finish(r, "linked");
             }
+            Command::SigninCode(code) => self.sign_in_with_code(&code),
             Command::Code => match self.client.device_start() {
                 Ok(d) => {
                     self.say(format!(
@@ -584,6 +604,48 @@ impl Thread {
                         self.publish(self.signed_in_state(), Some(e.to_string()));
                     }
                 }
+            }
+        }
+    }
+
+    /// The account page's one-time sign-in code (spec 9.2): the new session
+    /// replaces the kept one, which is ended at the backend; a refused code
+    /// ends the kept one too (a start from the account page never goes on
+    /// as another account) and says why.
+    fn sign_in_with_code(&mut self, code: &str) {
+        self.publish(
+            AccountState::Waiting {
+                provider: None,
+                linking: false,
+            },
+            None,
+        );
+        let old = self.session.take();
+        let r = self.client.sign_in_with_code(code);
+        if let Some(o) = &old
+            && r.as_ref()
+                .map_or(true, |s| s.refresh_token != o.refresh_token)
+            && let Err(e) = self.client.revoke(o)
+        {
+            tracing::debug!(%e, "revoking the replaced sign-in failed");
+        }
+        match r {
+            Ok(s) => {
+                if old.as_ref().is_some_and(|o| o.account_id != s.account_id) {
+                    self.say("account: the sign-in code's account replaces the kept one");
+                }
+                self.ws = None;
+                self.rider_put = None;
+                {
+                    let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                    sh.workshop = WorkshopShared::default();
+                    sh.rider = None;
+                }
+                self.finish(Ok(s), "signed in with the code");
+            }
+            Err(e) => {
+                self.say(format!("account: {e}"));
+                self.forget(Some(e.to_string()));
             }
         }
     }

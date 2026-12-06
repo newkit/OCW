@@ -159,6 +159,16 @@ pub struct Args {
     /// setting account.server (default: the public one).
     #[arg(long, value_name = "URL")]
     pub account_server: Option<String>,
+    /// Sign in with a one-time sign-in code made on the account page
+    /// (spec 9.2 *Sign-in from the account page*: *Open in the desktop
+    /// app*; valid 2 minutes, used once). Its account replaces any account
+    /// kept by this app.
+    #[arg(long, value_name = "CODE")]
+    pub signin_code: Option<String>,
+    /// A link handed over by the system: `ocw://signin?code=CODE` (the
+    /// account page's *Open in the desktop app*, as --signin-code).
+    #[arg(value_name = "LINK")]
+    pub link: Option<String>,
     /// Window size as WIDTHxHEIGHT.
     #[arg(long, default_value = "1280x720", value_parser = parse_size)]
     pub window: (u32, u32),
@@ -510,6 +520,37 @@ impl Args {
             audio::Backend::Device
         }
     }
+
+    /// A link the system handed over (the desktop entry's `%u`) that is a
+    /// join link (`ocw://HOST?cert=…`, spec 6.2): taken as `--join`.
+    pub fn adopt_link(&mut self) {
+        if let Some(l) = &self.link
+            && l.starts_with("ocw://")
+            && ocw_auth::client::signin_code_of_link(l).is_none()
+            && self.join.is_none()
+            && self.server.is_none()
+            && self.capture.is_none()
+        {
+            self.join = self.link.take();
+        }
+    }
+
+    /// The account page's one-time sign-in code of this start (spec 9.2):
+    /// `--signin-code CODE`, else an `ocw://signin?code=CODE` link handed
+    /// over by the system. Another link: an error.
+    pub fn signin_code(&self) -> Result<Option<String>, String> {
+        if let Some(c) = self.signin_code.as_deref().filter(|c| !c.trim().is_empty()) {
+            return Ok(Some(c.trim().to_owned()));
+        }
+        match self.link.as_deref() {
+            None => Ok(None),
+            Some(l) => ocw_auth::client::signin_code_of_link(l)
+                .map(Some)
+                .ok_or_else(|| {
+                    format!("not a sign-in link: {l} (expected ocw://signin?code=CODE)")
+                }),
+        }
+    }
 }
 
 fn parse_size(s: &str) -> Result<(u32, u32), String> {
@@ -590,6 +631,7 @@ fn main() -> AppExit {
     }
     let matches = Args::command().get_matches_from(argv);
     let mut args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    args.adopt_link();
     if args.relaunch_test.is_some() || restart::launch_index() > 0 {
         eprintln!(
             "ocw-desktop: process {}, start {}",
@@ -1004,6 +1046,33 @@ mod tests {
 
     /// `--portrait PATH` (spec 9.2.1 P1): the console line, the helmet
     /// only with --portrait-helmet, not with a screenshot run.
+    #[test]
+    fn signin_code_option_and_links() {
+        let code = |argv: &[&str]| {
+            let mut a =
+                Args::parse_from(std::iter::once("ocw-desktop").chain(argv.iter().copied()));
+            a.adopt_link();
+            (a.signin_code(), a.join)
+        };
+        assert_eq!(code(&[]), (Ok(None), None));
+        assert_eq!(
+            code(&["--signin-code", " BCDF-GHJK-LMNP "]),
+            (Ok(Some("BCDF-GHJK-LMNP".into())), None)
+        );
+        assert_eq!(
+            code(&["ocw://signin?code=BCDFGHJKLMNP"]),
+            (Ok(Some("BCDFGHJKLMNP".into())), None)
+        );
+        // A join link handed over by the system joins.
+        let (c, join) = code(&["ocw://ride.example.org:47800?cert=ab"]);
+        assert_eq!(c, Ok(None));
+        assert_eq!(
+            join.as_deref(),
+            Some("ocw://ride.example.org:47800?cert=ab")
+        );
+        assert!(code(&["https://example.org"]).0.is_err());
+    }
+
     #[test]
     fn portrait_option() {
         let a = Args::parse_from(["ocw-desktop", "--portrait", "out dir/p.png"]);

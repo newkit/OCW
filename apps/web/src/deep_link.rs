@@ -632,6 +632,17 @@ mod app_tests {
     const BACK: &str = "https://accounts.example.org/id/account";
 
     fn app(query: &str) -> App {
+        app_with(
+            query,
+            AccountStart {
+                issuer: Some(ISSUER.into()),
+                ..AccountStart::default()
+            },
+        )
+    }
+
+    fn app_with(query: &str, start: AccountStart) -> App {
+        let came_back = start.callback.is_some();
         let (config, warnings) = crate::parse_query(query, false);
         assert!(warnings.is_empty(), "{warnings:?}");
         let open = config.open.expect("open=");
@@ -658,13 +669,9 @@ mod app_tests {
                 crate::voice::WebVoicePlugin,
             ))
             .add_plugins(crate::ui::WebUiPlugin::default())
-            .insert_resource(AccountStart {
-                issuer: Some(ISSUER.into()),
-                callback: None,
-                stored: None,
-            })
+            .insert_resource(start)
             .add_plugins(crate::account::WebAccountPlugin)
-            .insert_resource(DeepLink::new(open, back, false))
+            .insert_resource(DeepLink::new(open, back, came_back))
             .add_plugins(DeepLinkPlugin);
         app
     }
@@ -695,6 +702,176 @@ mod app_tests {
             name: "Bea Climber".into(),
             providers: vec![],
         };
+    }
+
+    fn session(account: &str, name: &str) -> ocw_auth::client::Session {
+        ocw_auth::client::Session {
+            issuer: ISSUER.into(),
+            client_id: ocw_auth::CLIENT_WEB.into(),
+            access_token: format!("token-{account}"),
+            access_expires_at: i64::MAX / 2,
+            refresh_token: Some(format!("refresh-{account}")),
+            account_id: account.into(),
+            name: name.into(),
+            providers: vec!["google".into()],
+        }
+    }
+
+    fn launched_with_ada_kept() -> App {
+        app_with(
+            &format!(
+                "open=workshop&return={}",
+                BACK.replace(':', "%3A").replace('/', "%2F")
+            ),
+            AccountStart {
+                issuer: Some(ISSUER.into()),
+                callback: None,
+                stored: Some(session("acc-ada", "Ada Rider")),
+                code: Some("BCDF-GHJK-LMNP".into()),
+            },
+        )
+    }
+
+    /// The user's report (2026-12-05, spec 9.2 *Sign-in from the account
+    /// page*): the browser app kept Ada's sign-in; launched from the
+    /// account page where Bea is signed in, it went on as Ada. Now the
+    /// launch carries a one-time code: the kept Ada waits – never signed
+    /// in, no workshop of hers, no sign-in page – until the code's
+    /// session arrives, and Bea replaces her.
+    #[test]
+    fn launched_from_bea_s_page_with_a_code_the_kept_ada_never_shows() {
+        let mut app = launched_with_ada_kept();
+        frames(&mut app, 8);
+        let a = app.world().resource::<WebAccount>();
+        assert!(
+            matches!(a.state, AccountState::Waiting { .. }),
+            "{:?}",
+            a.state
+        );
+        assert!(crate::workshop::session(app.world()).is_none(), "no Ada");
+        assert_eq!(phase(&app), Phase::SignIn);
+        assert!(app.world().resource::<WorkshopState>().scene.is_none());
+        // The code's answer: Bea.
+        app.world()
+            .resource::<WebAccount>()
+            .answer_for_test(Ok(session("acc-bea", "Bea Climber")));
+        frames(&mut app, 3);
+        let a = app.world().resource::<WebAccount>();
+        assert_eq!(
+            a.state,
+            AccountState::SignedIn {
+                name: "Bea Climber".into(),
+                providers: vec![ocw_auth::Provider::Google],
+            }
+        );
+        assert_eq!(
+            a.session.as_ref().map(|s| s.account_id.as_str()),
+            Some("acc-bea")
+        );
+        assert_eq!(
+            crate::workshop::session(app.world())
+                .map(|s| s.2)
+                .as_deref(),
+            Some("acc-bea")
+        );
+        assert_eq!(phase(&app), Phase::Loading);
+    }
+
+    /// A refused code (used already, expired): the kept Ada ends too, the
+    /// plain words are shown, and the deep link asks for a sign-in once.
+    #[test]
+    fn a_refused_code_ends_the_kept_sign_in_and_says_why() {
+        let mut app = launched_with_ada_kept();
+        frames(&mut app, 3);
+        app.world().resource::<WebAccount>().answer_for_test(Err((
+            "This sign-in code was used already or has expired. Make a new one on your account page.",
+            true,
+        )));
+        frames(&mut app, 4);
+        let a = app.world().resource::<WebAccount>();
+        assert!(a.session.is_none());
+        assert!(
+            !matches!(a.state, AccountState::SignedIn { .. }),
+            "{:?}",
+            a.state
+        );
+        assert!(crate::workshop::session(app.world()).is_none());
+        assert_eq!(phase(&app), Phase::SignIn);
+        assert_eq!(
+            a.message.as_deref(),
+            Some("sign-in needs the browser"),
+            "the deep link went on to the page's sign-in (natively: no page)"
+        );
+    }
+
+    /// Spec 9.1.1: `account signin password` is the e-mail sign-in in the
+    /// browser too (only google and strava were accepted, 2026-12-06).
+    #[test]
+    fn signin_password_is_the_e_mail_sign_in() {
+        let mut app = app("open=workshop");
+        frames(&mut app, 3);
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue("account signin password");
+        frames(&mut app, 2);
+        let log = app.world().resource::<ConsoleState>().log().join("\n");
+        assert!(log.contains("going to the sign-in"), "{log}");
+        assert_eq!(
+            app.world().resource::<WebAccount>().state,
+            AccountState::Waiting {
+                provider: Some(ocw_auth::Provider::Password),
+                linking: false,
+            }
+        );
+    }
+
+    /// Settings → Account → *Sign in with a code* (a kiosk or another
+    /// device, spec 9.2): the code typed with the keyboard (the row's
+    /// command `account code`), Enter starts the exchange.
+    #[test]
+    fn the_code_typed_in_the_account_menu() {
+        use bevy::input::ButtonState;
+        use bevy::input::keyboard::{Key, KeyboardInput};
+        let mut app = app("open=workshop");
+        frames(&mut app, 3);
+        assert!(!app.world().resource::<WebAccount>().busy);
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue("account code");
+        frames(&mut app, 2);
+        assert!(
+            app.world()
+                .resource::<ocw_ui::code_entry::CodeEntry>()
+                .typing
+        );
+        for (k, t) in [
+            (Key::Character("b".into()), Some("b")),
+            (Key::Character("c".into()), Some("c")),
+            (Key::Enter, None),
+        ] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: KeyCode::KeyA,
+                logical_key: k,
+                state: ButtonState::Pressed,
+                text: t.map(Into::into),
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+            frames(&mut app, 1);
+        }
+        frames(&mut app, 1);
+        let a = app.world().resource::<WebAccount>();
+        assert!(a.busy, "the code's exchange is on its way");
+        assert!(
+            matches!(a.state, AccountState::Waiting { .. }),
+            "{:?}",
+            a.state
+        );
+        assert!(
+            !app.world()
+                .resource::<ocw_ui::code_entry::CodeEntry>()
+                .typing
+        );
     }
 
     /// An account made on the website has no rider yet, and the browser's

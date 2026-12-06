@@ -42,6 +42,7 @@ pub fn routes() -> Router<Arc<AuthService>> {
         .route("/account/callback", get(callback))
         .route("/account/reauth", get(reauth))
         .route("/account/signout", post(sign_out))
+        .route("/account/signin-code", post(signin_code))
         .route("/account/signout-everywhere", post(sign_out_everywhere))
         .route("/account/sessions/end", post(end_row))
         .route("/account/add-provider", post(add_provider))
@@ -510,6 +511,66 @@ async fn act(
     })
     .await
     .unwrap_or_else(internal)
+}
+
+/// `POST /account/signin-code` (spec 9.2 *Sign-in from the account
+/// page*): a one-time sign-in code for this account and the app asked
+/// for (`app` = `web` / `desktop` / `device`; `open` = `workshop` /
+/// `mirror` for the browser app's workshop). The browser app gets it in
+/// its link's fragment (a 303 there); the desktop and other devices get
+/// a page with the code.
+async fn signin_code(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -> Response {
+    use crate::signin_code::AppKind;
+    act(svc, headers, form, |svc, h, form, s, _| {
+        let l = lang(h);
+        let kind = get_field(form, "app")
+            .and_then(AppKind::parse)
+            .unwrap_or(AppKind::Device);
+        let open = get_field(form, "open").filter(|o| matches!(*o, "workshop" | "mirror"));
+        let app = svc.config().ride_app.clone();
+        if kind == AppKind::Web && app.is_none() {
+            return html(
+                StatusCode::NOT_FOUND,
+                account_page::note(
+                    l,
+                    ("Not offered here", "Hier nicht angeboten"),
+                    (
+                        "This server names no browser app.",
+                        "Dieser Server nennt keine Browser-App.",
+                    ),
+                    Some((
+                        &account_url(svc, None),
+                        "Back to my account",
+                        "Zurück zu meinem Konto",
+                    )),
+                ),
+            );
+        }
+        let code = svc.new_signin_code(&s.account, kind, s.auth_time);
+        let back = account_url(svc, None);
+        match kind {
+            AppKind::Web => see_other(&account_page::web_launch(
+                app.as_deref().unwrap_or_default(),
+                open,
+                &back,
+                &code,
+            )),
+            AppKind::Desktop => html(StatusCode::OK, account_page::desktop_code_page(l, &code)),
+            AppKind::Device => {
+                // A phone scans the browser app's link with the code; a
+                // kiosk types the code.
+                let qr = app
+                    .as_deref()
+                    .map(|a| account_page::web_launch(a, None, &back, &code))
+                    .unwrap_or_else(|| crate::signin_code::shown(&code));
+                html(
+                    StatusCode::OK,
+                    account_page::device_code_page(l, &code, &qr),
+                )
+            }
+        }
+    })
+    .await
 }
 
 async fn sign_out(State(svc): Svc, headers: HeaderMap, Form(form): Form<Pairs>) -> Response {

@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 /// The device-code grant type (RFC 8628 §3.4).
 pub const GRANT_DEVICE_CODE: &str = "urn:ietf:params:oauth:grant-type:device_code";
+/// The account page's one-time sign-in code (spec 9.2 *Sign-in from the
+/// account page*): an app exchanges it at `/token` for its own session.
+pub const GRANT_SIGNIN_CODE: &str = "urn:ocw:params:oauth:grant-type:signin-code";
 /// What the apps ask for: an ID token, the profile, a refresh token.
 pub const APP_SCOPE: &str = "openid profile offline_access";
 
@@ -115,7 +118,12 @@ impl Discovery {
             revocation_endpoint: e("/revoke"),
             device_authorization_endpoint: e("/device_authorization"),
             response_types_supported: v(&["code"]),
-            grant_types_supported: v(&["authorization_code", "refresh_token", GRANT_DEVICE_CODE]),
+            grant_types_supported: v(&[
+                "authorization_code",
+                "refresh_token",
+                GRANT_DEVICE_CODE,
+                GRANT_SIGNIN_CODE,
+            ]),
             subject_types_supported: v(&["public"]),
             id_token_signing_alg_values_supported: v(&[crate::jwt::ALG]),
             code_challenge_methods_supported: v(&[crate::pkce::METHOD]),

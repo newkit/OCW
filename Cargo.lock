@@ -6957,6 +6957,7 @@ dependencies = [
  "ocw-sim",
  "ocw-world",
  "openidconnect",
+ "qrcode",
  "rand 0.8.8",
  "rsa",
  "serde",

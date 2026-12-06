@@ -68,6 +68,29 @@ pub struct AccountStart {
     pub callback: Option<(Callback, SavedLogin)>,
     /// The session kept from an earlier visit (no access token).
     pub stored: Option<Session>,
+    /// The account page's one-time sign-in code (spec 9.2 *Sign-in from
+    /// the account page*: `#signin=CODE`, kept by index.html in this tab's
+    /// `sessionStorage`): exchanged at the start; its account replaces
+    /// [`Self::stored`].
+    pub code: Option<String>,
+}
+
+/// `sessionStorage`: the account page's sign-in code until the app takes
+/// it (index.html puts it there from `#signin=`).
+pub const SIGNIN_KEY: &str = "ocw.account.signin";
+
+/// Which kept sign-in a new one replaces and ends (its refresh token
+/// revoked, spec 9.2: the new session replaces any stored account): after
+/// a sign-in code always the kept one (a second sign-in of the same
+/// account would only linger in its session list), after the page's own
+/// sign-in one of another account. Never the new one itself.
+pub fn superseded<'a>(old: Option<&'a Session>, new: &Session, code: bool) -> Option<&'a Session> {
+    let old = old?;
+    old.refresh_token.as_ref()?;
+    if old.refresh_token == new.refresh_token {
+        return None;
+    }
+    (code || old.account_id != new.account_id || old.issuer != new.issuer).then_some(old)
 }
 
 /// The query to start with and the redirect it answers: a redirect of the
@@ -146,7 +169,7 @@ pub struct WebAccount {
     /// Answers of the page's `fetch()` calls, handled next frame.
     events: std::sync::Arc<std::sync::Mutex<Vec<Event>>>,
     /// A token call is on its way.
-    busy: bool,
+    pub(crate) busy: bool,
 }
 
 #[derive(Debug)]
@@ -169,7 +192,24 @@ impl WebAccount {
             state: self.state.clone(),
             message: self.message.clone(),
             providers: self.providers.clone(),
+            code_typing: None,
         }
+    }
+
+    /// The backend's answer as the page's `fetch()` would bring it
+    /// (tests): a session, or a refusal (`sign_out`: the kept one ends).
+    #[cfg(test)]
+    pub(crate) fn answer_for_test(&self, answer: Result<Session, (&str, bool)>) {
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(match answer {
+                Ok(s) => Event::Session(s),
+                Err((m, sign_out)) => Event::Failed {
+                    message: m.into(),
+                    sign_out,
+                },
+            });
     }
 
     fn signed_in_state(&self) -> AccountState {
@@ -219,15 +259,43 @@ impl Plugin for WebAccountPlugin {
             clap::Command::new("account")
                 .about("Sign in at the account server's page (spec 9.1): status, signin, manage, link, unlink, signout")
                 .subcommand(clap::Command::new("status"))
-                .subcommand(clap::Command::new("signin").arg(provider()).arg(
+                .subcommand(clap::Command::new("signin").arg(clap::Arg::new("provider").value_parser(["google", "strava", "password"])).arg(
                     clap::Arg::new("code").long("code").action(clap::ArgAction::SetTrue),
                 ))
                 .subcommand(clap::Command::new("manage").about("Open the account server's account page in a new tab"))
                 .subcommand(clap::Command::new("link").arg(provider().required(true)))
                 .subcommand(clap::Command::new("unlink").arg(provider().required(true)))
                 .subcommand(clap::Command::new("signout"))
-                .subcommand(clap::Command::new("cancel")),
+                .subcommand(clap::Command::new("cancel"))
+                .subcommand(
+                    clap::Command::new("code")
+                        .about("Sign in with the account page's one-time code (spec 9.2); without CODE: type it in Settings → Account")
+                        .arg(clap::Arg::new("CODE")),
+                ),
             |world, m| {
+                // The account page's one-time code (spec 9.2).
+                if let Some(("code", sub)) = m.subcommand() {
+                    if world.resource::<WebAccount>().issuer.is_none() {
+                        return Err("sign-in is not set up on this page (page option auth=URL)".into());
+                    }
+                    return match sub.get_one::<String>("CODE") {
+                        Some(c) => {
+                            let mut a = world.resource_mut::<WebAccount>();
+                            if sign_in_with_code(&mut a, c) {
+                                Ok("signing in with the code …".into())
+                            } else {
+                                Err("a sign-in is already on its way".into())
+                            }
+                        }
+                        None => {
+                            let mut e = world
+                                .get_resource_mut::<ocw_ui::code_entry::CodeEntry>()
+                                .ok_or("no menu to type the code in")?;
+                            e.start();
+                            Ok("type the sign-in code: Enter signs in, Esc cancels".into())
+                        }
+                    };
+                }
                 let p = |m: &clap::ArgMatches| m.get_one::<String>("provider").and_then(|p| Provider::parse(p));
                 let mut a = world.resource_mut::<WebAccount>();
                 if a.issuer.is_none() && !matches!(m.subcommand(), None | Some(("status", _))) {
@@ -290,6 +358,16 @@ fn begin(start: Option<Res<AccountStart>>, mut a: ResMut<WebAccount>) {
         return;
     };
     providers(&mut a);
+    // Launched from the account page with a one-time sign-in code (spec
+    // 9.2): its account, not the kept one – which waits (never refreshed
+    // or shown) and ends when the code's session comes.
+    if let Some(code) = &start.code
+        && start.callback.is_none()
+    {
+        info!("account: launched from the account page with a sign-in code");
+        sign_in_with_code(&mut a, code);
+        return;
+    }
     match &start.callback {
         Some((Callback::Code(code), saved)) => {
             a.state = AccountState::Waiting {
@@ -310,6 +388,28 @@ fn begin(start: Option<Res<AccountStart>>, mut a: ResMut<WebAccount>) {
     }
 }
 
+/// Signs in with a one-time sign-in code of the account page (spec 9.2:
+/// from the launch link, or typed under Settings → Account → *Sign in
+/// with a code*): the app waits for the answer; the code's session
+/// replaces the kept one (revoked); a refused code ends the kept one too
+/// – a launch from the account page never goes on as another account –
+/// and says why. `false`: no accounts server, or a call on its way.
+pub fn sign_in_with_code(a: &mut WebAccount, code: &str) -> bool {
+    if a.issuer.is_none() || a.busy || code.trim().is_empty() {
+        return false;
+    }
+    a.state = AccountState::Waiting {
+        provider: None,
+        linking: false,
+    };
+    a.message = None;
+    // The call takes the kept session along (to end it); from now on
+    // nothing in the app uses it.
+    exchange_signin_code(a, code.trim().to_owned());
+    a.session = None;
+    true
+}
+
 /// Starts the generic sign-in at the page's accounts server (the deep
 /// link's, spec 9.2.1 P6: the server's page, one click with its web
 /// session). `false`: no server, or a token call on its way.
@@ -327,7 +427,11 @@ pub fn start_sign_in(a: &mut WebAccount) -> bool {
 
 /// Handles the answers, refreshes the access token before it expires and
 /// shows the state on the Account page.
-fn update(mut a: ResMut<WebAccount>, menu: Option<ResMut<ocw_ui::menu::AccountMenu>>) {
+fn update(
+    mut a: ResMut<WebAccount>,
+    menu: Option<ResMut<ocw_ui::menu::AccountMenu>>,
+    entry: Option<ResMut<ocw_ui::code_entry::CodeEntry>>,
+) {
     let events: Vec<Event> =
         std::mem::take(&mut *a.events.lock().unwrap_or_else(|e| e.into_inner()));
     for e in events {
@@ -368,8 +472,24 @@ fn update(mut a: ResMut<WebAccount>, menu: Option<ResMut<ocw_ui::menu::AccountMe
     {
         refresh(&mut a);
     }
+    // Settings → Account → *Sign in with a code* (spec 9.2): Enter signs
+    // in with the typed code, Esc drops it.
+    let mut typing = None;
+    if let Some(mut e) = entry {
+        match e.take_end() {
+            Some(ocw_ui::join::FieldEnd::Enter) => {
+                let code = e.text().to_owned();
+                e.cancel();
+                sign_in_with_code(&mut a, &code);
+            }
+            Some(ocw_ui::join::FieldEnd::Escape) => e.cancel(),
+            None => {}
+        }
+        typing = e.shown();
+    }
     if let Some(mut menu) = menu {
-        let info = a.info();
+        let mut info = a.info();
+        info.code_typing = typing;
         if menu.0 != info {
             menu.0 = info;
         }
@@ -390,6 +510,9 @@ mod net {
         a.message = Some("sign-in needs the browser".into());
     }
     pub fn exchange(_: &mut WebAccount, _: String, _: SavedLogin) {}
+    pub fn exchange_signin_code(a: &mut WebAccount, _: String) {
+        a.busy = true;
+    }
     pub fn providers(_: &mut WebAccount) {}
     pub fn refresh(_: &mut WebAccount) {}
     pub fn unlink(_: &mut WebAccount, _: Provider) {}
@@ -478,6 +601,11 @@ mod net {
             .and_then(|l| l.pathname().ok())
             .unwrap_or_else(|| "/".into());
         (format!("{origin}{path}"), path)
+    }
+
+    /// The address's fragment (`#…`), if any.
+    pub fn hash() -> Option<String> {
+        window()?.location().hash().ok().filter(|h| !h.is_empty())
     }
 
     /// Puts `url` into the address bar without loading it.
@@ -697,6 +825,7 @@ mod net {
 
     pub fn exchange(a: &mut WebAccount, code: String, saved: SavedLogin) {
         let events = a.events.clone();
+        let old = a.session.clone();
         a.busy = true;
         wasm_bindgen_futures::spawn_local(async move {
             let form = saved.login.code_form(ocw_auth::CLIENT_WEB, &code);
@@ -733,6 +862,82 @@ mod net {
                     sign_out: false,
                 },
             };
+            if let (Event::Session(s), Some(o)) = (&e, &old)
+                && let Some(gone) = super::superseded(Some(o), s, false)
+            {
+                revoke(gone).await;
+            }
+            events.lock().unwrap_or_else(|e| e.into_inner()).push(e);
+        });
+    }
+
+    /// Ends a kept sign-in at the backend (best effort: offline, its
+    /// refresh token runs out by itself).
+    async fn revoke(s: &Session) {
+        if let Some(rt) = &s.refresh_token {
+            let form = client::revoke_form(&s.client_id, rt);
+            let _ = call("POST", &format!("{}/revoke", s.issuer), Some(&form), None).await;
+        }
+    }
+
+    /// The account page's one-time sign-in code at `/token` (spec 9.2):
+    /// the new session replaces the kept one (revoked); refused, the kept
+    /// one ends too and the server's plain words are shown.
+    pub fn exchange_signin_code(a: &mut WebAccount, code: String) {
+        let Some(issuer) = a.issuer.clone() else {
+            return;
+        };
+        let events = a.events.clone();
+        let old = a.session.clone();
+        a.busy = true;
+        wasm_bindgen_futures::spawn_local(async move {
+            let form = client::signin_code_form(ocw_auth::CLIENT_WEB, &code);
+            let r = call("POST", &format!("{issuer}/token"), Some(&form), None).await;
+            let e = match r {
+                Ok((status, body)) => match client::parse_token_response(status, &body) {
+                    Ok(t) => match Session::from_response(
+                        &t,
+                        now_s(),
+                        &issuer,
+                        ocw_auth::CLIENT_WEB,
+                        None,
+                        None,
+                    ) {
+                        Ok(s) => Event::Session(s),
+                        Err(m) => Event::Failed {
+                            message: m,
+                            sign_out: true,
+                        },
+                    },
+                    Err(client::TokenError::InvalidGrant(m)) => Event::Failed {
+                        message: m,
+                        sign_out: true,
+                    },
+                    Err(e) => Event::Failed {
+                        message: e.to_string(),
+                        sign_out: true,
+                    },
+                },
+                Err(m) => Event::Failed {
+                    message: m,
+                    sign_out: true,
+                },
+            };
+            match &e {
+                Event::Session(s) => {
+                    if let Some(gone) = super::superseded(old.as_ref(), s, true) {
+                        if gone.account_id != s.account_id {
+                            info!("account: the sign-in code's account replaces the kept one");
+                        }
+                        revoke(gone).await;
+                    }
+                }
+                _ => {
+                    if let Some(o) = &old {
+                        revoke(o).await;
+                    }
+                }
+            }
             events.lock().unwrap_or_else(|e| e.into_inner()).push(e);
         });
     }
@@ -872,7 +1077,10 @@ mod net {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use net::{call_json, call_json_if_match, local_get, local_set, random_key};
-use net::{exchange, forget, go, keep, open_tab, providers, refresh, sign_out, unlink};
+use net::{
+    exchange, exchange_signin_code, forget, go, keep, open_tab, providers, refresh, sign_out,
+    unlink,
+};
 
 /// The page start (wasm): the redirect's code, the original query back
 /// into the address bar, the kept session.
@@ -888,12 +1096,32 @@ pub fn start_page(query: &str, page_default: Option<&str>) -> (String, AccountSt
     }
     let issuer = page_issuer(&query, page_default);
     let stored = net::stored_session().filter(|s| Some(&s.issuer) == issuer.as_ref());
+    // The account page's sign-in code (spec 9.2): index.html moved it from
+    // `#signin=` into this tab's storage; a page without that script takes
+    // it from the fragment and clears the address bar itself. Used once.
+    let mut code = net::session_get(SIGNIN_KEY);
+    net::session_remove(SIGNIN_KEY);
+    if let Some((c, rest)) = net::hash().and_then(|h| client::signin_code_of_fragment(&h)) {
+        let rest = if rest.is_empty() {
+            String::new()
+        } else {
+            format!("#{rest}")
+        };
+        net::replace_url(&format!("{url}{query}{rest}"));
+        code.get_or_insert(c);
+    }
+    let code = code.filter(|c| !c.trim().is_empty() && issuer.is_some());
+    if code.is_some() {
+        // This tab's access token may be another account's.
+        net::session_remove(ACCESS_KEY);
+    }
     (
         query,
         AccountStart {
             issuer,
             callback,
             stored,
+            code,
         },
     )
 }
@@ -1036,7 +1264,7 @@ mod tests {
                     .iter()
                     .map(|r| r.label.as_str())
                     .collect::<Vec<_>>(),
-                ["Sign in"]
+                ["Sign in", "Sign in with a code"]
             );
         }
         let page = "https://newkit.github.io/OCW/";

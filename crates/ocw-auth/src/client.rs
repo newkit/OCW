@@ -158,6 +158,48 @@ pub fn refresh_form(client_id: &str, refresh_token: &str) -> String {
     ])
 }
 
+/// The exchange of the account page's one-time sign-in code (spec 9.2
+/// *Sign-in from the account page*) at `/token`: the code as typed (the
+/// backend ignores case, dashes and spaces).
+pub fn signin_code_form(client_id: &str, code: &str) -> String {
+    form(&[
+        ("grant_type", crate::oidc::GRANT_SIGNIN_CODE),
+        ("code", code.trim()),
+        ("client_id", client_id),
+    ])
+}
+
+/// The sign-in code in an `ocw://signin?code=…` link (the desktop's URL
+/// handler; spec 9.2): `None` for any other link.
+pub fn signin_code_of_link(link: &str) -> Option<String> {
+    let rest = link.trim().strip_prefix("ocw://signin")?;
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let query = rest.strip_prefix('?')?;
+    parse_form(query)
+        .into_iter()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// The sign-in code in the browser app's fragment (`#signin=CODE`, spec
+/// 9.2): `(code, the fragment without it)`.
+pub fn signin_code_of_fragment(fragment: &str) -> Option<(String, String)> {
+    let f = fragment.trim_start_matches('#');
+    let mut code = None;
+    let mut rest = Vec::new();
+    for part in f.split('&').filter(|p| !p.is_empty()) {
+        match part.split_once('=') {
+            Some(("signin", v)) if code.is_none() => {
+                code = parse_form(&format!("c={v}")).pop().map(|(_, v)| v)
+            }
+            _ => rest.push(part),
+        }
+    }
+    let code = code.filter(|c| !c.trim().is_empty())?;
+    Some((code, rest.join("&")))
+}
+
 pub fn device_start_form(client_id: &str) -> String {
     form(&[("client_id", client_id), ("scope", crate::oidc::APP_SCOPE)])
 }
@@ -395,6 +437,43 @@ mod tests {
         let code = parse_form(&p.code_form("ocw-desktop", "c0de"));
         assert!(code.contains(&("code_verifier".into(), p.verifier.clone())));
         assert!(!format!("{p:?}").contains(&p.verifier));
+    }
+
+    /// Spec 9.2: the account page's code reaches the desktop as
+    /// `ocw://signin?code=…` and the browser app as `#signin=…`.
+    #[test]
+    fn the_sign_in_code_in_links_and_fragments() {
+        assert_eq!(
+            signin_code_of_link("ocw://signin?code=BCDF-GHJK-LMNP").as_deref(),
+            Some("BCDF-GHJK-LMNP")
+        );
+        assert_eq!(
+            signin_code_of_link("ocw://signin/?x=1&code=bcdf%20ghjk").as_deref(),
+            Some("bcdf ghjk")
+        );
+        for other in [
+            "ocw://signin",
+            "ocw://signin?code=",
+            "ocw://ride?code=X",
+            "https://x/?code=Y",
+            "--world",
+        ] {
+            assert_eq!(signin_code_of_link(other), None, "{other}");
+        }
+        assert_eq!(
+            signin_code_of_fragment("#signin=BCDF-GHJK-LMNP"),
+            Some(("BCDF-GHJK-LMNP".into(), String::new()))
+        );
+        assert_eq!(
+            signin_code_of_fragment("#a=1&signin=BCDF&b=2"),
+            Some(("BCDF".into(), "a=1&b=2".into()))
+        );
+        assert_eq!(signin_code_of_fragment("#a=1"), None);
+        assert_eq!(signin_code_of_fragment(""), None);
+        assert_eq!(signin_code_of_fragment("#signin="), None);
+        let f = parse_form(&signin_code_form("ocw-web", " BCDF-GHJK-LMNP "));
+        assert!(f.contains(&("grant_type".into(), crate::oidc::GRANT_SIGNIN_CODE.into())));
+        assert!(f.contains(&("code".into(), "BCDF-GHJK-LMNP".into())));
     }
 
     #[test]

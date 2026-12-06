@@ -58,6 +58,7 @@ pub mod riders;
 pub mod routes;
 pub mod secrets;
 pub mod service;
+pub mod signin_code;
 pub mod store;
 // Web sessions of the website (9.2 H6).
 pub mod wall;
