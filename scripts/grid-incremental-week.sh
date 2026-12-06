@@ -27,6 +27,10 @@
 #                  tile byte for byte), and the last day's incremental
 #                  version against a full one (grid and pyramid)
 #   table          the week's numbers as a Markdown table (report/week.md)
+#   shot N TILE    a desktop screenshot (drive.sh, X11) of a free ride on
+#                  day N's signed version, started in the middle of TILE
+#                  (e.g. 32N/442/5403, a tile the day rebuilt); archived in
+#                  test-output/ like every drive.sh shot
 #
 # Data: $OCW_S3D_DATA (default ~/src/OCW/data/s3d; git-ignored, test builds
 # only – never published, never copied to kiosks or the deploy server).
@@ -168,6 +172,35 @@ determinism() {
   far "$D/pkg/d$last.ocwpkg" "$V/full-d$last"
   $WB grid-compare "$V/d$last" "$V/full-d$last" --json "$R/determinism-d$last.json" --expect-same
 }
+shot() { # N TILE
+  local n=$1 tile=$2 cfg="$D/shot-config"
+  local e=${tile#*/}; e=${e%%/*}; local nn=${tile##*/}
+  # The grid's local metres: x east of the zone frame's easting0, z south
+  # of its northing0 (grid.json); the middle of the tile.
+  local frame
+  frame=$(python3 -I -c 'import json,sys; z=json.load(open(sys.argv[1]))["zones"][0]; print(int(z["easting0"]), int(z["northing0"]))' "$V/d$n/grid.json")
+  local x=$((e * 1000 + 500 - ${frame% *})) z=$((${frame#* } - nn * 1000 - 500))
+  mkdir -p "$cfg"
+  # A made-up rider with a look of its own (spec: vary the riders).
+  cat > "$cfg/riders.toml" <<'TOML'
+active = "Lina Gravel"
+
+[[rider]]
+name = "Lina Gravel"
+weight_kg = 61.0
+ftp_w = 245
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#FFB300"
+helmet_color = "#ECEFF1"
+kit = "band"
+TOML
+  OCW_CONFIG_DIR=$cfg OCW_PROFILE=release OCW_SIZE=1920x1080 \
+    .claude/skills/run-ocw/drive.sh shot "$R/d$n-ride-$e-$nn.jpg" "${OCW_S3D_SHOT_S:-40}" -- \
+    --world "$V/d$n/root.json" --trust-root "$K/root.pub.json" \
+    --free-ride --start "$x,$z" --bots 0 --power 220 --cmd "time 2026-06-20 17:30" \
+    --cmd "character --body b --hair ponytail --hair-colour #6D4C41 --skin 5"
+}
 table() {
   python3 -I scripts/grid-incremental-table.py "$R" "$DAYS" "$START" "$D/diffs/karlsruhe" | tee "$R/week.md"
 }
@@ -191,8 +224,9 @@ week)
   ;;
 determinism) build; determinism ;;
 table) table ;;
+shot) shot "${2:?usage: $0 shot N TILE}" "${3:?usage: $0 shot N TILE}" ;;
 *)
-  echo "usage: $0 fetch|package N [OUT]|packages|base|day N|week|determinism|table" >&2
+  echo "usage: $0 fetch|package N [OUT]|packages|base|day N|week|determinism|table|shot N TILE" >&2
   exit 2
   ;;
 esac
