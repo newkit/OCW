@@ -11,7 +11,7 @@
 #      the ready-made region and downloads it (`region download`, the
 #      page's Download row) from the files site – the manifest verified by
 #      the trust store, every chunk by its SHA-256 – and shows it kept
-#      (X11 screenshot; the download's page on Wayland);
+#      (Wayland screenshot; the download's page on X11);
 #   3. the kept region on disk: the record says done, every chunk file's
 #      name is its SHA-256;
 #   4. the world ridden from the site with that cache: its tiles come from
@@ -80,13 +80,14 @@ drive=.claude/skills/run-ocw/drive.sh
 cache=$work/cache
 
 echo "== 2. World → Download worlds: $REGION from the files site"
-OCW_CONFIG_DIR=$(look page) $drive shot "$OUT/regions-page-x11.jpg" 20 -- \
+OCW_CONFIG_DIR=$(look page) $drive shot-wayland "$OUT/regions-page-wayland.jpg" 20 -- \
   --no-audio --route hills --world-cache "$cache" --cmd "time 2026-06-20 11:00" \
   --at "2=region select $REGION" --at "3=region download" \
   --at "4=menu regions" --at "4.5=menu down" --at "5=menu down" --at "12=region show"
-grep -E "region|Download|kept|downloading" "$OUT/regions-page-x11.log" \
+grep -E "region|Download|kept|downloading" "$OUT/regions-page-wayland.log" \
   | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-300 | tail -n 12 || true
-OCW_CONFIG_DIR=$(look list) $drive shot-wayland "$OUT/regions-download-page-wayland.jpg" 14 -- \
+# (X11 on a loaded machine draws its first frames slowly: a later shot.)
+OCW_CONFIG_DIR=$(look list) $drive shot "$OUT/regions-download-page-x11.jpg" 35 -- \
   --no-audio --route hills --world-cache "$cache" --cmd "time 2026-09-02 17:30" \
   --at "2=menu region-downloads" --at "3=menu select"
 
