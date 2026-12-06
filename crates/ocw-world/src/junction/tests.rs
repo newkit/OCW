@@ -235,7 +235,14 @@ fn forks_get_a_patch_unless_too_narrow() {
         p.arms.iter().map(|a| a.mouth_m).collect::<Vec<_>>()
     );
     assert!(p.arms.iter().all(|a| a.mouth_m <= FORK_MAX_MOUTH_M));
-    let narrow = fork(3.0);
+    // W2b (spec 4.8.10): a 3° fork gets the plan's surface over both
+    // arms out to where they part (96 m), following their profiles; a 1°
+    // fork, whose arms part only 290 m out, none.
+    let three = fork(3.0);
+    let set = JunctionSet::new(&three);
+    let p = set.patch(&three, 0).expect("a surface");
+    assert!(p.by_plan && p.follows());
+    let narrow = fork(1.0);
     let set = JunctionSet::new(&narrow);
     assert!(set.patch(&narrow, 0).is_none());
 }
@@ -906,8 +913,13 @@ fn mouths_lie_out_for_the_corners_along_the_real_edges() {
 fn two_junctions_on_a_short_edge_share_one_patch() {
     let g = fixtures::offset_t(8.0, 60.0, 90.0, 0.02);
     let js = JunctionSet::new(&g);
-    assert!(!js.patch(&g, 0).is_some_and(Patch::is_cluster));
     assert!(js.cluster_failure(&g, 0).is_some());
+    // J3's cluster is not made; vertex 0 alone has no surface (its arms on
+    // the short edge squeezed), so W2b's plan makes one over both
+    // (spec 4.8.10 W2b), following the roads' profiles.
+    let p = js.patch(&g, 0).expect("W2b's cluster");
+    assert!(p.is_cluster() && p.by_plan && p.follows());
+    assert_eq!(js.patch(&g, 1), Some(p));
     let g = fixtures::offset_t(12.0, 30.0, 240.0, 0.02);
     let js = JunctionSet::new(&g);
     let p = js.patch(&g, 0).expect("a patch").clone();
@@ -1031,7 +1043,9 @@ fn a_painted_crossing_stays_where_osm_has_it() {
     let mut per_edge = vec![Vec::new(); g.edges.len()];
     per_edge[edge].push((s, 0.1));
     let kept = JunctionSet::new(&g).with_crossings(&g, Arc::new(per_edge));
-    assert!(!kept.patch(&g, 0).is_some_and(Patch::is_cluster));
+    // J3's cluster is not made (W2b's plan may still join them where one
+    // would have no surface – a surface before a painted crossing).
+    assert!(!kept.patch(&g, 0).is_some_and(|p| p.is_cluster() && !p.by_plan));
 }
 
 /// The junction shapes and the road-clear checks run while the browser

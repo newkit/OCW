@@ -38,6 +38,21 @@ pub struct ArmPlan {
 pub enum SurfaceKind {
     /// One plane (three unknowns: the vertex height and two slopes).
     Plane,
+    /// A quadratic surface (six unknowns: the vertex height, two slopes
+    /// and three curvatures; spec 4.8.10 W2b): a surface that follows its
+    /// roads – a cluster, or one whose mouths lie beyond 25 m (a narrow
+    /// fork) – bends with them where one plane would tilt it.
+    Quadratic,
+}
+
+impl SurfaceKind {
+    /// The unknowns besides the vertex height.
+    pub fn unknowns(self) -> usize {
+        match self {
+            Self::Plane => 2,
+            Self::Quadratic => 5,
+        }
+    }
 }
 
 /// One junction surface.
@@ -104,7 +119,11 @@ pub fn from_junction_set(g: &RoadGraph, js: &JunctionSet) -> SurfacePlan {
             inner: p.inner.clone(),
             arms,
             through: p.through,
-            kind: SurfaceKind::Plane,
+            kind: if p.follows() {
+                SurfaceKind::Quadratic
+            } else {
+                SurfaceKind::Plane
+            },
         });
     }
     SurfacePlan { junctions }

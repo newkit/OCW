@@ -128,24 +128,27 @@ fn curved_arms_are_covered_along_their_real_centre_lines() {
         assert_eq!(check_surfaces(&g, &what), 1, "{what}");
     }
     // 1° and a wide curve: the side road leaves the main road's
-    // carriageway only partly within the cap – no surface rather than one
-    // that leaves part of it uncovered, reported.
+    // carriageway only beyond W2's 40 m cap; W2b's surface reaches out to
+    // where it has (spec 4.8.10 W2b), following both roads.
     let g = curved_fork(1.0, 120.0);
-    assert_eq!(without(&g).len(), 1);
-    assert!(JunctionSet::new(&g).own_patch(&g, 0).is_none());
+    assert!(without(&g).is_empty(), "{:?}", without(&g));
+    assert_eq!(check_surfaces(&g, "curved fork 1°"), 1);
+    assert!(JunctionSet::new(&g).own_patch(&g, 0).is_some_and(Patch::follows));
 }
 
 #[test]
 fn forks_get_a_surface_where_their_arms_part_and_are_reported_where_not() {
-    // 5 m roads: from 8° the arms part within the 40 m cap.
-    for spread in [8.0, 12.0, 20.0, 40.0] {
+    // 5 m roads: from 8° the arms part within the 40 m cap; W2b: from
+    // 3° within its 120 m (one surface over both, following their
+    // profiles).
+    for spread in [3.0, 5.0, 8.0, 12.0, 20.0, 40.0] {
         let g = fork(spread);
         assert!(without(&g).is_empty(), "fork {spread}°: {:?}", without(&g));
         assert_eq!(check_surfaces(&g, &format!("fork {spread}°")), 1);
     }
     // Narrower, the arms still lie on each other at the cap: no partial
     // surface (an arm left out would be drawn through it), reported.
-    for spread in [1.0, 2.0, 3.0, 5.0] {
+    for spread in [1.0, 2.0] {
         let g = fork(spread);
         assert_eq!(
             without(&g),
@@ -160,10 +163,23 @@ fn forks_get_a_surface_where_their_arms_part_and_are_reported_where_not() {
 fn t_junctions_get_a_surface_from_15_degrees() {
     // Closer (a 5 m side road 5° off either arm of a 7.5 m main road) it
     // still lies on the main road at the cap: reported, no surface.
-    for (mg, sg, angle) in [(0.0, 0.0, 5.0), (0.08, -0.05, 5.0), (0.0, 0.0, 175.0)] {
+    // W2b: from 5° (its mouth 72 m out, the surface following both
+    // roads); at 2° it still lies on the main road at 120 m.
+    for (mg, sg, angle) in [(0.0, 0.0, 2.0), (0.0, 0.0, 178.0)] {
         let g = t_junction_at(mg, sg, angle);
         assert_eq!(without(&g), vec![(0, "its arms lie on each other")]);
     }
+    // A side road 5° off the main road climbing away from it (8 % up, 5 %
+    // down) lies on it 9 m lower where they part: no fork, one road under
+    // the other – no surface pulls them together.
+    let g = t_junction_at(0.08, -0.05, 5.0);
+    assert_eq!(
+        without(&g),
+        vec![(0, "its arms lie on each other at different heights")]
+    );
+    let g = t_junction_at(0.0, 0.0, 5.0);
+    assert!(without(&g).is_empty(), "{:?}", without(&g));
+    assert_eq!(check_surfaces(&g, "T at 5°"), 1);
     for angle in (15..=165).step_by(10) {
         for (mg, sg) in [(0.0, 0.0), (0.08, -0.05), (-0.12, 0.15)] {
             let g = t_junction_at(mg, sg, f64::from(angle));
@@ -504,4 +520,103 @@ fn the_plan_keeps_to_the_solve_s_vertices() {
     // A mask for another graph is ignored.
     let other = JunctionSet::new(&g).with_plan_vertices(&g, Arc::new(vec![false; n + 1]));
     assert!(other.patch(&g, 0).is_some());
+}
+
+/// Spec 4.8.10 W2b (1): a roundabout like the Adlerkreisel in Vaduz – a
+/// ring 13 m wide round an island 4.5 m in radius, its junctions so close
+/// (here twelve roads 30° apart, arcs of 5.8 m) that no junction alone has
+/// room for its surface and no cluster's star outline holds them. Now it
+/// is one surface over the ring and its mouths, the island a hole in it,
+/// stored and read again the same. (Seven roads 40° – 60° apart each get
+/// their own surface.)
+#[test]
+fn a_wide_roundabout_is_one_surface_round_its_island() {
+    let at: Vec<f64> = (0..12).map(|k| 30.0 * f64::from(k)).collect();
+    let g = super::super::fixtures::ring_roundabout(11.0, 13.0, &at);
+    assert!(without(&g).is_empty(), "{:?}", without(&g));
+    let js = JunctionSet::new(&g);
+    let p = js.own_patch(&g, 0).expect("a surface").clone();
+    assert!(
+        p.by_plan && p.is_cluster() && p.follows(),
+        "plan {} members {:?} inner {:?} holes {} arms {:?}",
+        p.by_plan,
+        p.members,
+        p.inner,
+        p.holes.len(),
+        p.arms.iter().map(|a| (a.edge, a.mouth_m)).collect::<Vec<_>>()
+    );
+    assert_eq!(p.members.len(), 12);
+    for v in 1..12 {
+        assert_eq!(js.patch(&g, v), Some(&p), "vertex {v}");
+    }
+    assert_eq!(check_surfaces(&g, "ring"), 1);
+    // The island: a hole of about π · 4.5² = 64 m² (less where its edge
+    // is cut to the arcs' chords).
+    assert_eq!(p.holes.len(), 1, "{:?}", p.holes);
+    let h = &p.holes[0];
+    let a: f64 = (0..h.len())
+        .map(|i| {
+            let (q, r) = (h[i], h[(i + 1) % h.len()]);
+            q[0] * r[1] - r[0] * q[1]
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.0;
+    assert!((40.0..75.0).contains(&a), "island {a:.1} m²");
+    assert!(p.height_at([0.0, 0.0]).is_none(), "the island is no road");
+    // The ring is covered all round, on its centre line and near its edges.
+    for k in 0..72 {
+        let d = (5.0 * f64::from(k)).to_radians();
+        for rr in [5.5, 11.0, 17.0] {
+            let q = [rr * d.cos(), rr * d.sin()];
+            assert!(p.height_at(q).is_some(), "ring not covered at {q:?}");
+        }
+    }
+    // It follows the 3 % slope.
+    let hx = |x: f64| p.height_at([x, 0.0]).unwrap();
+    assert!((hx(16.0) - hx(6.0) - 0.3).abs() < 0.1, "{} {}", hx(6.0), hx(16.0));
+    // Stored with its hole, made again the same.
+    let index = JunctionIndex::of_set(&g, &js, super::super::section::FLAG_PLAN);
+    let mut bytes = Vec::new();
+    write_junctions(&index, &mut bytes);
+    let back = read_junctions(&bytes).unwrap();
+    assert_eq!(back, index);
+    match back.get(0) {
+        Some(StoredRule::Patch(s)) => assert_eq!(s.holes.len(), 1),
+        r => panic!("{r:?}"),
+    }
+    let stored = JunctionSet::with_index(&g, Some(Arc::new(back)));
+    let again = stored.own_patch(&g, 0).expect("the stored surface");
+    assert_eq!(again.holes.len(), 1);
+    assert!(again.height_at([0.0, 0.0]).is_none());
+}
+
+/// W2b (1): three junctions in a row a few metres apart (edges of 6 m and
+/// 9 m between them), side roads leaving on both sides, get surfaces.
+#[test]
+fn junctions_on_short_edges_in_a_row_get_surfaces() {
+    let v = [
+        [0.0, 0.0],
+        [6.0, 0.0],
+        [15.0, 0.0],
+        [-100.0, 0.0],
+        [115.0, 0.0],
+        [-60.0, 80.0],
+        [66.0, -80.0],
+        [45.0, 90.0],
+    ];
+    let g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 3, 0, RoadClass::Secondary, 7.0, |s| (s - 100.0) * 0.02),
+            Road::straight(&v, 0, 1, RoadClass::Secondary, 7.0, |s| s * 0.02),
+            Road::straight(&v, 1, 2, RoadClass::Secondary, 7.0, |s| 0.12 + s * 0.02),
+            Road::straight(&v, 2, 4, RoadClass::Secondary, 7.0, |s| 0.3 + s * 0.02),
+            Road::straight(&v, 0, 5, RoadClass::Residential, 6.0, |s| s * 0.04),
+            Road::straight(&v, 1, 6, RoadClass::Residential, 6.0, |s| 0.12 - s * 0.03),
+            Road::straight(&v, 2, 7, RoadClass::Residential, 6.0, |s| 0.3 + s * 0.05),
+        ],
+    );
+    assert!(without(&g).is_empty(), "{:?}", without(&g));
+    assert!(check_surfaces(&g, "row") >= 1);
 }

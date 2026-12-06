@@ -24,7 +24,8 @@
 //!   junction for its through road and from every side road into the
 //!   junction's surface – the roads' own limits on trunk to residential
 //!   roads, 8 points per 5 m on minor ways (Q3 (c), [`junction_change`]);
-//!   per junction surface its plane: the members, the edges inside and every
+//!   per junction surface its plane (a quadratic surface where it follows
+//!   its roads, W2b): the members, the edges inside and every
 //!   arm's samples up to its mouth on it, the arm's grade leaving the
 //!   mouth matching the plane's slope (C1 within the Q3 limit), the plane
 //!   flat across the through road (the main road is drawn flat across;
@@ -64,7 +65,7 @@ use std::collections::BTreeMap;
 use ocw_world::graph::{PROFILE_STEP_M, RoadClass, RoadGraph};
 
 use crate::profile::limits;
-use crate::surface_plan::SurfacePlan;
+use crate::surface_plan::{SurfaceKind, SurfacePlan};
 
 /// The ledger's name of this stage (4.8.10 B3).
 pub const STAGE: &str = "surface solve (B3)";
@@ -125,6 +126,12 @@ pub const CAP_WEIGHT: f64 = 50.0;
 const MIN_INTERVAL_M: f64 = 1.0;
 /// Plane slopes are solved as `10 m × slope` (metres, like the heights).
 const SLOPE_SCALE: f64 = 10.0;
+/// A quadratic surface's curvatures are solved as `1000 m² × curvature`
+/// (the height it adds 32 m out, in metres).
+const QUAD_SCALE: f64 = 1000.0;
+/// The weight of a quadratic surface's curvatures (scaled): it bends only
+/// as far as its roads ask.
+const QUAD_WEIGHT: f64 = 1.0;
 /// Rows scaled to metres: a change of grade times this.
 const CHANGE_SCALE: f64 = 5.0;
 /// A constraint is reported as violated beyond this (m in the row's units).
@@ -435,7 +442,9 @@ enum Node {
     V(u32),
     /// An edge's interior sample (1 ..= n − 2).
     S(u32, u32),
-    /// A junction surface's slope (x or z), times [`SLOPE_SCALE`].
+    /// A junction surface's slope (0: x, 1: z), times [`SLOPE_SCALE`], or
+    /// a quadratic surface's curvature (2: x², 3: x·z, 4: z²), times
+    /// [`QUAD_SCALE`].
     P(u32, u8),
 }
 
@@ -592,7 +601,8 @@ impl Model<'_> {
         unit([q[0] - o[0], q[1] - o[1]])
     }
 
-    /// Height expression of the plane `j` at `p`: h(v0) + S·(p − p0) / 10.
+    /// Height expression of the plane `j` at `p`: h(v0) + S·(p − p0) / 10
+    /// (a quadratic surface: + (qxx·dx² + qxz·dx·dz + qzz·dz²) / 1000).
     fn plane_at(&self, j: usize, p: [f64; 2], lin: &mut Lin, sign: f64) {
         let jp = &self.plan.junctions[j];
         let p0 = self.g.vertices[jp.vertex as usize];
@@ -603,6 +613,35 @@ impl Model<'_> {
         }
         if dz != 0.0 {
             lin.add(Node::P(j as u32, 1), sign * dz / SLOPE_SCALE);
+        }
+        if jp.kind == SurfaceKind::Quadratic {
+            for (k, c) in [(2u8, dx * dx), (3, dx * dz), (4, dz * dz)] {
+                if c != 0.0 {
+                    lin.add(Node::P(j as u32, k), sign * c / QUAD_SCALE);
+                }
+            }
+        }
+    }
+
+    /// The surface `j`'s slope along the unit direction `t` at `p`, times
+    /// `scale` (a plane's is the same everywhere).
+    fn slope_at(&self, j: usize, p: [f64; 2], t: [f64; 2], scale: f64, lin: &mut Lin) {
+        let jp = &self.plan.junctions[j];
+        lin.add(Node::P(j as u32, 0), scale * t[0] / SLOPE_SCALE);
+        lin.add(Node::P(j as u32, 1), scale * t[1] / SLOPE_SCALE);
+        if jp.kind == SurfaceKind::Quadratic {
+            let p0 = self.g.vertices[jp.vertex as usize];
+            let (dx, dz) = (p[0] - p0[0], p[1] - p0[1]);
+            // ∂h/∂x = (2·qxx·dx + qxz·dz) / Q, ∂h/∂z = (qxz·dx + 2·qzz·dz) / Q.
+            for (k, c) in [
+                (2u8, 2.0 * dx * t[0]),
+                (3, dz * t[0] + dx * t[1]),
+                (4, 2.0 * dz * t[1]),
+            ] {
+                if c != 0.0 {
+                    lin.add(Node::P(j as u32, k), scale * c / QUAD_SCALE);
+                }
+            }
         }
     }
 
@@ -853,6 +892,8 @@ impl Model<'_> {
     fn plane_rows(&self, j: usize, rows: &mut Vec<RowDef>) {
         let jp = &self.plan.junctions[j];
         let owner = Owner::Plane(j as u32);
+        // A quadratic surface's mouths: its cross slope holds there too.
+        let mut mouths: Vec<[f64; 2]> = Vec::new();
         let on_plane = |node: Node, p: [f64; 2], rows: &mut Vec<RowDef>| {
             let mut lin = Lin::default();
             lin.add(node, 1.0);
@@ -904,8 +945,10 @@ impl Model<'_> {
             let mut lin = Lin::default();
             lin.add(self.node(e, i1), CHANGE_SCALE / d)
                 .add(self.node(e, i0), -CHANGE_SCALE / d);
-            lin.add(Node::P(j as u32, 0), -CHANGE_SCALE * t[0] / SLOPE_SCALE);
-            lin.add(Node::P(j as u32, 1), -CHANGE_SCALE * t[1] / SLOPE_SCALE);
+            self.slope_at(j, p0, t, -CHANGE_SCALE, &mut lin);
+            if jp.kind == SurfaceKind::Quadratic {
+                mouths.push(p0);
+            }
             let bnd = CHANGE_SCALE * junction_change(self.g.edges[e].class, d);
             rows.push(RowDef {
                 lin,
@@ -931,6 +974,7 @@ impl Model<'_> {
                 kind: Kind::CrossSlope,
                 owner,
             });
+            self.mouth_cross_rows(j, &mouths, [-t[1], t[0]], rows);
         } else if !jp.arms.is_empty() {
             let wide = (0..jp.arms.len())
                 .max_by(|&x, &y| {
@@ -953,6 +997,7 @@ impl Model<'_> {
                 kind: Kind::CrossSlope,
                 owner,
             });
+            self.mouth_cross_rows(j, &mouths, [-t[1], t[0]], rows);
             for arm in &jp.arms {
                 let e = arm.edge;
                 let r = &self.refs[e];
@@ -973,6 +1018,23 @@ impl Model<'_> {
                     owner,
                 });
             }
+        }
+    }
+
+    /// A quadratic surface's cross slope (across `n`) at its mouths within
+    /// [`CROSS_SLOPE_MAX`] (at its vertex the plane's rows hold it).
+    fn mouth_cross_rows(&self, j: usize, mouths: &[[f64; 2]], n: [f64; 2], rows: &mut Vec<RowDef>) {
+        let c = SLOPE_SCALE * CROSS_SLOPE_MAX;
+        for &p in mouths {
+            let mut lin = Lin::default();
+            self.slope_at(j, p, n, SLOPE_SCALE, &mut lin);
+            rows.push(RowDef {
+                lin,
+                lo: -c,
+                hi: c,
+                kind: Kind::CrossSlope,
+                owner: Owner::Plane(j as u32),
+            });
         }
     }
 
@@ -1324,7 +1386,7 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
     }
     let mut edge_done = vec![false; ne];
     let mut vertex = vec![None; nv];
-    let mut plane: Vec<Option<[f64; 2]>> = vec![None; np];
+    let mut plane: Vec<Option<[f64; 5]>> = vec![None; np];
     let mut interior: Vec<Vec<f64>> = vec![Vec::new(); ne];
     // Ties and targets by edge, ties by vertex.
     let mut ties_of: Vec<Vec<usize>> = vec![Vec::new(); ne];
@@ -1419,7 +1481,7 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
                 let j = j as usize;
                 if plane[j].is_none() && pvar[j] == u32::MAX {
                     pvar[j] = n;
-                    n += 2;
+                    n += m.plan.junctions[j].kind.unknowns() as u32;
                     plist.push(j);
                 }
             }
@@ -1429,7 +1491,7 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
                 let j = j as usize;
                 if plane[j].is_none() && pvar[j] == u32::MAX {
                     pvar[j] = n;
-                    n += 2;
+                    n += m.plan.junctions[j].kind.unknowns() as u32;
                     plist.push(j);
                 }
             }
@@ -1504,6 +1566,20 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
         relevant.dedup();
         for &j in &relevant {
             m.plane_rows(j, &mut rows);
+        }
+        // A quadratic surface bends only as far as its roads ask.
+        for &j in &plist {
+            if m.plan.junctions[j].kind == SurfaceKind::Quadratic {
+                for k in 2..5u8 {
+                    let mut lin = Lin::default();
+                    lin.add(Node::P(j as u32, k), 1.0);
+                    squares.push(SquareDef {
+                        lin,
+                        target: 0.0,
+                        weight: QUAD_WEIGHT,
+                    });
+                }
+            }
         }
         // Vertex data.
         for &v in &vlist {
@@ -1718,14 +1794,18 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
                 }
             }
         }
-        let mut p_values: Vec<(usize, [f64; 2])> = Vec::new();
+        let mut p_values: Vec<(usize, [f64; 5])> = Vec::new();
         for &j in &plist {
             let v0 = m.plan.junctions[j].vertex as usize;
             if newly_v.contains(&v0) {
-                let s = [
-                    (value(Node::P(j as u32, 0)) * 1e6).round() / 1e6,
-                    (value(Node::P(j as u32, 1)) * 1e6).round() / 1e6,
-                ];
+                let mut s = [0.0; 5];
+                for (k, x) in s
+                    .iter_mut()
+                    .enumerate()
+                    .take(m.plan.junctions[j].kind.unknowns())
+                {
+                    *x = (value(Node::P(j as u32, k as u8)) * 1e6).round() / 1e6;
+                }
                 p_values.push((j, s));
             }
         }

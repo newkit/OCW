@@ -521,6 +521,10 @@ pub struct Patch {
     /// Made by the road surface plan (spec 4.8.10 W2, [`plan`]) where the
     /// rules J1 – J9 give the junction no surface.
     pub by_plan: bool,
+    /// Holes in the surface (spec 4.8.10 W2b: a roundabout's central
+    /// island), counter-clockwise loops in the plane; nothing is drawn or
+    /// ridden inside them.
+    pub holes: Vec<Vec<P2>>,
 }
 
 /// An edge inside a cluster patch (J3): its own profile is a node of the
@@ -530,7 +534,11 @@ struct InnerNode {
     points: Vec<P2>,
     cum: Vec<f64>,
     profile: Vec<f64>,
+    /// The edge's length (its profile's span).
     len: f64,
+    /// Where `points` start along the edge (m from its `from` vertex): an
+    /// arm's centre line up to its mouth (W2b) is a piece of its edge.
+    s0: f64,
     half: f64,
     /// Of the through road's class (part of its carriageway).
     main: bool,
@@ -544,6 +552,37 @@ impl InnerNode {
             cum: cumulative(&e.points),
             profile: e.profile.clone(),
             len: e.length_m(),
+            s0: 0.0,
+            half: e.width_m / 2.0,
+            main: false,
+        }
+    }
+
+    /// An arm's centre line from its vertex to its mouth (spec 4.8.10
+    /// W2b): the surfaces that follow their roads' profiles take it as a
+    /// node of their height field.
+    fn arm_line(g: &RoadGraph, a: &Arm) -> Self {
+        let e = &g.edges[a.edge];
+        let len = e.length_m();
+        let cum = cumulative(&e.points);
+        let (s0, s1) = if a.at_from {
+            (0.0, a.mouth_m.min(len))
+        } else {
+            ((len - a.mouth_m).max(0.0), len)
+        };
+        let mut points = vec![frame_at(&e.points, &cum, s0).0];
+        for (k, p) in e.points.iter().enumerate() {
+            if cum[k] > s0 + 1e-6 && cum[k] < s1 - 1e-6 {
+                points.push(*p);
+            }
+        }
+        points.push(frame_at(&e.points, &cum, s1).0);
+        Self {
+            cum: cumulative(&points),
+            points,
+            profile: e.profile.clone(),
+            len,
+            s0,
             half: e.width_m / 2.0,
             main: false,
         }
@@ -567,7 +606,7 @@ impl InnerNode {
                 best = (d, self.cum[k] + t * l2.sqrt());
             }
         }
-        let s = best.1.clamp(0.0, self.len);
+        let s = (self.s0 + best.1).clamp(0.0, self.len);
         let n = self.profile.len();
         let h = if n < 2 {
             self.profile.first().copied().unwrap_or(0.0)
@@ -640,6 +679,14 @@ impl Patch {
     /// run on past way splits (J8).
     pub fn is_cluster(&self) -> bool {
         self.members.len() > self.run_on.len() + 1
+    }
+
+    /// A road surface plan's surface that follows its roads' own profiles
+    /// (spec 4.8.10 W2b: a cluster, or mouths beyond [`MAX_MOUTH_M`]): its
+    /// arms' centre lines are nodes of its height field, and the height
+    /// solve takes it as a quadratic surface.
+    pub fn follows(&self) -> bool {
+        self.by_plan && (self.is_cluster() || self.arms.iter().any(|a| a.mouth_m > MAX_MOUTH_M))
     }
 
     fn n(&self) -> usize {
@@ -1179,10 +1226,19 @@ fn assemble(g: &RoadGraph, site: &Site, arms: Vec<Arm>) -> Result<Patch, &'stati
             }
         }
     }
-    let through = (pairs.len() == 1).then(|| pairs[0]);
+    // The road surface plan's clusters and long forks (spec 4.8.10 W2b)
+    // follow their roads' own profiles: no through road's plane, no
+    // blended plane – each arm's centre line up to its mouth is a node of
+    // the height field (a quadratic surface in the height solve).
+    let follow = site.plan && (site.cluster() || arms.iter().any(|a| a.mouth_m > MAX_MOUTH_M));
+    let through = if follow {
+        None
+    } else {
+        (pairs.len() == 1).then(|| pairs[0])
+    };
     // A blended patch's plane (Q7 (c)); clusters keep their surface.
     let mut arms = arms;
-    if through.is_none() && !site.cluster() {
+    if through.is_none() && !site.cluster() && !follow {
         blend_plane(&mut arms);
     }
     // The height at the vertex: of the first arm's edge there (an arm run
@@ -1216,7 +1272,7 @@ fn assemble(g: &RoadGraph, site: &Site, arms: Vec<Arm>) -> Result<Patch, &'stati
                 .iter()
                 .any(|w| g.vertices[w.0 as usize] == arms[k].origin)
     };
-    let inner_nodes = site
+    let mut inner_nodes: Vec<InnerNode> = site
         .inner
         .iter()
         .map(|&ei| {
@@ -1228,6 +1284,9 @@ fn assemble(g: &RoadGraph, site: &Site, arms: Vec<Arm>) -> Result<Patch, &'stati
             node
         })
         .collect();
+    if follow {
+        inner_nodes.extend(arms.iter().map(|a| InnerNode::arm_line(g, a)));
+    }
     let mut patch = Patch {
         vertex: v as u32,
         centre: at_y(c, vh),
@@ -1248,6 +1307,7 @@ fn assemble(g: &RoadGraph, site: &Site, arms: Vec<Arm>) -> Result<Patch, &'stati
         min: c,
         max: c,
         by_plan: site.plan,
+        holes: Vec::new(),
     };
     // Side arms of a through road (§4.8.8 Q6 (d), J3): their own surface
     // starts where their centre line leaves the main road's carriageway;
@@ -2229,6 +2289,14 @@ fn finish(mut patch: Patch, outline2: Vec<(P2, Option<usize>)>) -> Result<Patch,
     // Star-shaped from the centre: polar angles strictly growing, once
     // round; else (J6) a simple polygon, meshed by `plane_mesh`.
     let star = match star_angles(c, &outline) {
+        // A surface with holes (W2b) is meshed by `plane_mesh`.
+        Ok(_) if !patch.holes.is_empty() => {
+            let pts: Vec<P2> = outline.iter().map(|o| xz(o.p)).collect();
+            if !plane_mesh::simple_ccw(&pts) {
+                return Err("the outline is not star-shaped");
+            }
+            None
+        }
         Ok(angles) => Some(angles),
         Err(e) => {
             let pts: Vec<P2> = outline.iter().map(|o| xz(o.p)).collect();
@@ -2296,7 +2364,13 @@ fn star_angles(c: P2, outline: &[OutlinePoint]) -> Result<Vec<f64>, &'static str
 /// as the star mesh.
 fn plane(patch: &mut Patch) -> Result<(), &'static str> {
     let pts: Vec<P2> = patch.outline.iter().map(|o| xz(o.p)).collect();
-    let mut inner = plane_mesh::inner_points(&pts);
+    // The holes' points first (W2b), then the points inside.
+    let mut inner: Vec<P2> = patch.holes.iter().flatten().copied().collect();
+    inner.extend(
+        plane_mesh::inner_points(&pts)
+            .into_iter()
+            .filter(|&q| plane_mesh::clear_of_holes(&patch.holes, q, 0.3)),
+    );
     // Points along the through road's carriageway edges (every 0.5 m),
     // so that the triangles follow them and the cut there (below) leaves
     // no triangle of a side road's corner reaching onto the main road (the
@@ -2315,6 +2389,7 @@ fn plane(patch: &mut Patch) -> Result<(), &'static str> {
                     );
                     if plane_mesh::inside(&pts, q)
                         && plane_mesh::nearest_piece(&pts, q).0 > 0.1
+                        && plane_mesh::clear_of_holes(&patch.holes, q, 0.1)
                         && inner.iter().all(|w| norm(sub(*w, q)) > 0.2)
                     {
                         inner.push(q);
@@ -2323,8 +2398,8 @@ fn plane(patch: &mut Patch) -> Result<(), &'static str> {
             }
         }
     }
-    let mut tris =
-        plane_mesh::triangulate(&pts, &inner).ok_or("the outline cannot be triangulated")?;
+    let mut tris = plane_mesh::triangulate_with_holes(&pts, &patch.holes, &inner)
+        .ok_or("the outline cannot be triangulated")?;
     let mut verts: Vec<[f64; 3]> = patch.outline.iter().map(|o| o.p).collect();
     for q in &inner {
         verts.push(at_y(*q, patch.surface(*q)));
@@ -2528,7 +2603,16 @@ fn stored_patch(g: &RoadGraph, v: usize, rec: &section::StoredPatch) -> Option<P
         };
         arms.push(make_arm(g, &r, a.mouth_m, Some(a.along)));
     }
-    let patch = assemble(g, &site, arms).ok()?;
+    let mut patch = assemble(g, &site, arms).ok()?;
+    patch.holes = rec
+        .holes
+        .iter()
+        .map(|h| {
+            h.iter()
+                .map(|d| [c[0] + f64::from(d[0]), c[1] + f64::from(d[1])])
+                .collect()
+        })
+        .collect();
     let outline = rec
         .outline
         .iter()
@@ -2906,6 +2990,14 @@ pub struct JunctionSet {
     /// Per edge: a path drawn as a band of a road's side (J7).
     side: Arc<Vec<bool>>,
     rules: Vec<OnceLock<Option<Arc<VertexRule>>>>,
+    /// Per vertex: the rule of J1 – J9 and W2's plan (level 0) …
+    l0: Vec<OnceLock<Option<Arc<VertexRule>>>>,
+    /// … and with W2b's surface at one vertex where level 0 gives none
+    /// (level 1; with the reason where it gives none either).
+    l1: Vec<OnceLock<(Option<Arc<VertexRule>>, Option<&'static str>)>>,
+    /// Per [`plan::PLAN_CLUSTER_EDGE_M`] and first member: W2b's cluster
+    /// surface (level 2) or why it could not be made.
+    plan_clusters: [Vec<OnceLock<Result<Arc<VertexRule>, &'static str>>>; 3],
     /// Per vertex: the mouths of its patch alone (edge, its `from` end
     /// there, mouth m), `None` when it gets none (clusters, J3).
     alone: Vec<OnceLock<Option<Mouths>>>,
@@ -2934,6 +3026,9 @@ impl Clone for JunctionSet {
             degree: self.degree.clone(),
             side: self.side.clone(),
             rules: self.rules.clone(),
+            l0: self.l0.clone(),
+            l1: self.l1.clone(),
+            plan_clusters: self.plan_clusters.clone(),
             alone: self.alone.clone(),
             stored: self.stored.clone(),
             crossings: self.crossings.clone(),
@@ -2957,6 +3052,11 @@ impl JunctionSet {
             degree,
             side: Arc::new(side),
             rules: (0..g.vertices.len()).map(|_| OnceLock::new()).collect(),
+            l0: (0..g.vertices.len()).map(|_| OnceLock::new()).collect(),
+            l1: (0..g.vertices.len()).map(|_| OnceLock::new()).collect(),
+            plan_clusters: std::array::from_fn(|_| {
+                (0..g.vertices.len()).map(|_| OnceLock::new()).collect()
+            }),
             alone: (0..g.vertices.len()).map(|_| OnceLock::new()).collect(),
             stored: None,
             crossings: None,
@@ -3050,6 +3150,21 @@ impl JunctionSet {
                 };
                 return rule.map(Arc::new);
             }
+            // W2b (spec 4.8.10): a cluster of junctions a few metres apart
+            // that one of them left without a surface …
+            if let Some(r) = self.plan_cluster_rule(g, v) {
+                return Some(r);
+            }
+            // … else the rule at the vertex alone.
+            self.l1_rule(g, v)
+        })
+        .clone()
+    }
+
+    /// The rule of J1 – J9 and W2's plan at vertex `v` (level 0).
+    fn l0_rule(&self, g: &RoadGraph, v: usize) -> Option<Arc<VertexRule>> {
+        let slot = self.l0.get(v)?;
+        slot.get_or_init(|| {
             if !self.usable(g, v) {
                 // More arms than J1 – J9 take: the plan's surface (W2).
                 let adj = &self.adjacency[v];
@@ -3067,7 +3182,7 @@ impl JunctionSet {
                     if let Ok(p) = try_cluster(g, &self.adjacency, &members, &inner, self.crossings.as_deref()) {
                         return Some(Arc::new(VertexRule::Patch(p)));
                     }
-                } else if let Some(r) = self.rule_arc(g, first)
+                } else if let Some(r) = self.l0_rule(g, first)
                     && matches!(&*r, VertexRule::Patch(p) if p.members.contains(&(v as u32)))
                 {
                     return Some(r);
@@ -3077,7 +3192,7 @@ impl JunctionSet {
             // junction's patch.
             if adj.len() == 2
                 && let Some(u) = self.run_on_owner(g, v)
-                && let Some(r) = self.rule_arc(g, u)
+                && let Some(r) = self.l0_rule(g, u)
                 && matches!(&*r, VertexRule::Patch(p) if p.members.contains(&(v as u32)))
             {
                 return Some(r);
@@ -3103,6 +3218,282 @@ impl JunctionSet {
             rule.map(Arc::new)
         })
         .clone()
+    }
+
+    /// The rule at vertex `v` alone (level 1): level 0's, else W2b's
+    /// surface at the vertex (spec 4.8.10 W2b: any outline, the mouths out
+    /// to the room the edges' far ends leave), with the reason where it
+    /// has none.
+    fn l1_entry(&self, g: &RoadGraph, v: usize) -> &(Option<Arc<VertexRule>>, Option<&'static str>) {
+        self.l1[v].get_or_init(|| {
+            if let Some(r) = self.l0_rule(g, v) {
+                return (Some(r), None);
+            }
+            let adj = &self.adjacency[v];
+            if !plan::needs_surface(g, adj, v) || !self.plan_allowed(v) {
+                return (None, None);
+            }
+            let room = |ei: usize, at_from: bool| self.room_from_l0(g, ei, at_from);
+            match plan::union_surface(
+                g,
+                &self.adjacency,
+                &[v as u32],
+                &[],
+                &room,
+                self.grid(g),
+                &self.side,
+            ) {
+                Ok(p) => (Some(Arc::new(VertexRule::Patch(p))), None),
+                Err(e) => (None, Some(e)),
+            }
+        })
+    }
+
+    fn l1_rule(&self, g: &RoadGraph, v: usize) -> Option<Arc<VertexRule>> {
+        self.l1_entry(g, v).0.clone()
+    }
+
+    /// Whether the road surface plan may make a surface at `v` (the height
+    /// solve planned one there, [`JunctionSet::with_plan_vertices`]).
+    fn plan_allowed(&self, v: usize) -> bool {
+        self.plan_at.as_ref().is_none_or(|at| at[v])
+    }
+
+    fn grid(&self, g: &RoadGraph) -> &plan::EdgeGrid {
+        self.edge_grid
+            .get_or_init(|| Arc::new(plan::EdgeGrid::new(g)))
+    }
+
+    /// What the end of edge `ei` other than the one `at_from` names takes
+    /// of it (m from that end) by `rule` (a rule of the vertex there):
+    /// its surface's mouth on the edge, its mitre's shift; `None` where it
+    /// has no rule.
+    fn far_take(g: &RoadGraph, ei: usize, far_from: bool, rule: Option<&VertexRule>) -> Option<f64> {
+        match rule? {
+            VertexRule::Patch(p) => {
+                if p.inner.contains(&ei) {
+                    return Some(g.edges[ei].length_m());
+                }
+                p.arms
+                    .iter()
+                    .find(|a| a.edge == ei && a.at_from == far_from)
+                    .map(|a| a.mouth_m)
+            }
+            VertexRule::Mitre(m) => Some(m.shift_m + 0.3),
+        }
+    }
+
+    /// How far out (m) a W2b surface at the `at_from` end of edge `ei`
+    /// may put its mouth, by the far end's level-0 rule: up to what that
+    /// takes less [`plan::PLAN_ROOM_MARGIN_M`]; its share
+    /// ([`MOUTH_SHARE`]) where the far end needs a surface and has none at
+    /// level 0 (it may get one of its own).
+    fn room_from_l0(&self, g: &RoadGraph, ei: usize, at_from: bool) -> f64 {
+        let e = &g.edges[ei];
+        let w = if at_from { e.to.0 } else { e.from.0 } as usize;
+        let len = e.length_m();
+        let rule = self.l0_rule(g, w);
+        self.room_with(g, ei, w, len, rule.as_deref(), !at_from)
+    }
+
+    fn room_with(
+        &self,
+        g: &RoadGraph,
+        ei: usize,
+        w: usize,
+        len: f64,
+        rule: Option<&VertexRule>,
+        far_from: bool,
+    ) -> f64 {
+        let share = MOUTH_SHARE * len;
+        if let Some(t) = Self::far_take(g, ei, far_from, rule) {
+            return (len - t - plan::PLAN_ROOM_MARGIN_M).max(share.min(len - t));
+        }
+        if rule.is_some() || plan::needs_surface(g, &self.adjacency[w], w) {
+            return share;
+        }
+        // No junction there: a dead end, a straight way split, a bridge or
+        // the region border – the strip goes on.
+        if g.boundary_vertices.contains(&VertexId(w as u32))
+            || self.adjacency[w]
+                .iter()
+                .any(|&x| g.edges[x].bridge || g.edges[x].tunnel)
+        {
+            return share;
+        }
+        len - plan::PLAN_ROOM_MARGIN_M - 0.3
+    }
+
+    /// Whether vertex `v` needs a surface and has none at level 1 (W2b's
+    /// clusters start from such junctions).
+    fn failed(&self, g: &RoadGraph, v: usize) -> bool {
+        plan::needs_surface(g, &self.adjacency[v], v)
+            && self.plan_allowed(v)
+            && self.l1_rule(g, v).is_none()
+    }
+
+    /// Whether a W2b cluster may take vertex `v` in: two or more roads,
+    /// not at the region border, no bridge, tunnel or loop at it, the
+    /// height solve planned it.
+    fn cluster_member_ok(&self, g: &RoadGraph, v: usize) -> bool {
+        let adj = &self.adjacency[v];
+        adj.len() >= 2
+            && self.plan_allowed(v)
+            && !g.boundary_vertices.contains(&VertexId(v as u32))
+            && !adj.iter().any(|&e| {
+                let e = &g.edges[e];
+                e.bridge || e.tunnel || e.from == e.to
+            })
+    }
+
+    /// Whether edge `ei` may lie inside a W2b cluster of level `lvl`.
+    fn cluster_edge_ok(&self, g: &RoadGraph, ei: usize, lvl: usize) -> bool {
+        let e = &g.edges[ei];
+        e.from != e.to
+            && !self.side[ei]
+            && !e.bridge
+            && !e.tunnel
+            && e.profile.len() >= 2
+            && e.length_m() <= plan::PLAN_CLUSTER_EDGE_M[lvl]
+    }
+
+    /// The vertices linked to `v` at level `lvl` of W2b's clusters: along
+    /// a short edge where one end is left without a surface ([`Self::failed`]),
+    /// and the other members of its level-1 surface (a cluster of J3 is
+    /// taken whole).
+    fn cluster_links(&self, g: &RoadGraph, v: usize, lvl: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        if !self.cluster_member_ok(g, v) {
+            return out;
+        }
+        let fv = self.failed(g, v);
+        for &ei in &self.adjacency[v] {
+            if !self.cluster_edge_ok(g, ei, lvl) {
+                continue;
+            }
+            let w = g.edges[ei].other(VertexId(v as u32)).0 as usize;
+            if w != v && self.cluster_member_ok(g, w) && (fv || self.failed(g, w)) {
+                out.push(w);
+            }
+        }
+        if let Some(r) = self.l1_rule(g, v)
+            && let VertexRule::Patch(p) = &*r
+        {
+            out.extend(p.members.iter().map(|&m| m as usize).filter(|&m| m != v));
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The W2b cluster of vertex `v` at level `lvl`: the vertices linked to
+    /// it ([`Self::cluster_links`], growing), if one of them is left
+    /// without a surface and they are at most [`plan::PLAN_CLUSTER_MAX`].
+    fn plan_cluster_members(&self, g: &RoadGraph, v: usize, lvl: usize) -> Option<Vec<u32>> {
+        let mut seen = std::collections::BTreeSet::from([v]);
+        let mut stack = vec![v];
+        let mut any_failed = false;
+        while let Some(u) = stack.pop() {
+            any_failed |= self.failed(g, u);
+            for w in self.cluster_links(g, u, lvl) {
+                if seen.insert(w) {
+                    if seen.len() > plan::PLAN_CLUSTER_MAX {
+                        return None;
+                    }
+                    stack.push(w);
+                }
+            }
+        }
+        (any_failed && seen.len() > 1).then(|| seen.into_iter().map(|x| x as u32).collect())
+    }
+
+    /// Whether vertex `x` (not a member) may lie in a W2b cluster of its
+    /// own: then a cluster's arm towards it takes only its share of the
+    /// edge between them.
+    fn near_failure(&self, g: &RoadGraph, x: usize) -> bool {
+        self.failed(g, x) || !self.cluster_links(g, x, 0).is_empty()
+    }
+
+    /// The W2b cluster surface of `members` at level `lvl` (made once, at
+    /// its first member).
+    fn plan_cluster_patch(
+        &self,
+        g: &RoadGraph,
+        members: &[u32],
+        lvl: usize,
+    ) -> Result<Arc<VertexRule>, &'static str> {
+        let first = members[0] as usize;
+        self.plan_clusters[lvl][first]
+            .get_or_init(|| {
+                let is_member = |w: usize| members.binary_search(&(w as u32)).is_ok();
+                let mut inner: Vec<usize> = Vec::new();
+                for &m in members {
+                    for &ei in &self.adjacency[m as usize] {
+                        let e = &g.edges[ei];
+                        let (a, b) = (e.from.0 as usize, e.to.0 as usize);
+                        if is_member(a) && is_member(b) && self.cluster_edge_ok(g, ei, lvl) {
+                            inner.push(ei);
+                        }
+                    }
+                    // The edges inside a level-1 surface taken in.
+                    if let Some(r) = self.l1_rule(g, m as usize)
+                        && let VertexRule::Patch(p) = &*r
+                    {
+                        inner.extend(p.inner.iter().copied());
+                    }
+                }
+                inner.sort_unstable();
+                inner.dedup();
+                let room = |ei: usize, at_from: bool| {
+                    let e = &g.edges[ei];
+                    let w = if at_from { e.to.0 } else { e.from.0 } as usize;
+                    let len = e.length_m();
+                    if is_member(w) {
+                        // Both ends in the cluster (an edge too long to lie
+                        // inside): half each.
+                        return MOUTH_SHARE * len;
+                    }
+                    if self.near_failure(g, w) {
+                        return MOUTH_SHARE * len;
+                    }
+                    let rule = self.l1_rule(g, w);
+                    self.room_with(g, ei, w, len, rule.as_deref(), !at_from)
+                };
+                plan::union_surface(
+                    g,
+                    &self.adjacency,
+                    members,
+                    &inner,
+                    &room,
+                    self.grid(g),
+                    &self.side,
+                )
+                .map(|p| Arc::new(VertexRule::Patch(p)))
+            })
+            .clone()
+    }
+
+    /// W2b's cluster surface over vertex `v`, if one is made: the cluster
+    /// at the first level whose surface can be made.
+    fn plan_cluster_rule(&self, g: &RoadGraph, v: usize) -> Option<Arc<VertexRule>> {
+        for lvl in 0..plan::PLAN_CLUSTER_EDGE_M.len() {
+            let Some(members) = self.plan_cluster_members(g, v, lvl) else {
+                continue;
+            };
+            if let Ok(r) = self.plan_cluster_patch(g, &members, lvl) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    /// Why W2b's clusters gave vertex `v` no surface (the first level's
+    /// reason), if it lies in one.
+    fn plan_cluster_failure(&self, g: &RoadGraph, v: usize) -> Option<&'static str> {
+        (0..plan::PLAN_CLUSTER_EDGE_M.len()).find_map(|lvl| {
+            let members = self.plan_cluster_members(g, v, lvl)?;
+            self.plan_cluster_patch(g, &members, lvl).err()
+        })
     }
 
     /// Whether vertex `v` may get a rule: 2 – [`MAX_ARMS`] edges, not at the
@@ -3515,6 +3906,13 @@ impl JunctionSet {
         }
         if adj.len() == 2 && !plan::needs_surface(g, adj, v) {
             return Some("a straight way split");
+        }
+        // W2b: the cluster's reason, else the surface at the vertex alone's.
+        if let Some(e) = self.plan_cluster_failure(g, v) {
+            return Some(e);
+        }
+        if let Some(e) = self.l1_entry(g, v).1 {
+            return Some(e);
         }
         match self.plan_patch(g, v) {
             Err(e) => Some(e),
@@ -4389,6 +4787,7 @@ impl JunctionSet {
 pub mod alongside;
 pub mod fixtures;
 pub mod plan;
+mod union;
 mod plane_mesh;
 pub mod section;
 mod sides;

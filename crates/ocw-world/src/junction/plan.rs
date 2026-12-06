@@ -151,6 +151,7 @@ pub fn plan_patch(
                 && covers(g, &p)
                 && !covers_another(g, grid, side, &p, v)
                 && !arms_beside(g, &p)
+                && !arms_stacked(g, &p)
             {
                 return Ok(p);
             }
@@ -163,6 +164,8 @@ pub fn plan_patch(
         Err("the surface would cover another road")
     } else if arms_beside(g, &p) {
         Err("its arms run beside each other at different heights")
+    } else if arms_stacked(g, &p) {
+        Err("its arms lie on each other at different heights")
     } else {
         Ok(p)
     }
@@ -205,30 +208,114 @@ pub fn arms_beside(g: &RoadGraph, p: &Patch) -> bool {
                 .collect()
         })
         .collect();
+    // A surface that follows its roads' profiles (W2b) may reach over
+    // such a run: there it counts inside the surface too, where the two
+    // carriageways lie side by side (not on each other), for at least
+    // BESIDE_RUN_WITHIN_M (a fork's arms pass that band in a few metres).
+    let within = p.follows();
     p.arms.iter().enumerate().any(|(i, a)| {
         p.arms.iter().enumerate().any(|(j, b)| {
             if i == j {
                 return false;
             }
             let reach = a.half + b.half + BESIDE_GAP_M;
+            let near = a.half + b.half - BESIDE_OVERLAP_M;
             // Both beyond their mouths (outside the surface), for at least
             // BESIDE_RUN_M of this arm.
-            let other: Vec<&[(P2, f64, f64)]> =
-                lines[j].windows(2).filter(|w| w[0].2 > b.mouth_m).collect();
+            let other: Vec<&[(P2, f64, f64)]> = lines[j]
+                .windows(2)
+                .filter(|w| within || w[0].2 > b.mouth_m)
+                .collect();
             let close = lines[i]
                 .iter()
-                .filter(|x| x.2 > a.mouth_m)
+                .filter(|x| within || x.2 > a.mouth_m)
                 .filter(|&&(q, h, _)| {
+                    if within {
+                        // The nearest piece of the other: side by side
+                        // there, not on each other.
+                        let near_w = other.iter().min_by(|x, y| {
+                            seg_dist(q, x[0].0, x[1].0).total_cmp(&seg_dist(q, y[0].0, y[1].0))
+                        });
+                        return near_w.is_some_and(|w| {
+                            let d = seg_dist(q, w[0].0, w[1].0);
+                            d < reach
+                                && d >= near
+                                && (h - 0.5 * (w[0].1 + w[1].1)).abs() > BESIDE_DH_M
+                        });
+                    }
                     other.iter().any(|w| {
                         seg_dist(q, w[0].0, w[1].0) < reach
                             && (h - 0.5 * (w[0].1 + w[1].1)).abs() > BESIDE_DH_M
                     })
                 })
                 .count();
-            close as f64 * EDGE_STEP_M >= BESIDE_RUN_M
+            let run = if within {
+                BESIDE_RUN_WITHIN_M
+            } else {
+                BESIDE_RUN_M
+            };
+            close as f64 * EDGE_STEP_M >= run
         })
     })
 }
+
+/// Inside a W2b surface two carriageways overlapping by less than this
+/// (m) lie side by side ([`arms_beside`]) …
+const BESIDE_OVERLAP_M: f64 = 0.25;
+/// … and count as a terrace from this run on (m).
+const BESIDE_RUN_WITHIN_M: f64 = 15.0;
+
+/// Whether two arms of a surface that follows its roads (W2b) lie on
+/// each other inside it at heights farther apart than
+/// [`STACKED_DH_M`] + [`STACKED_SLOPE`] × the distance of their centre
+/// lines: two roads one above the other (a hairpin's legs drawn on each
+/// other, a ramp beside the road it leaves), not a fork – one surface
+/// would pull them together.
+pub fn arms_stacked(g: &RoadGraph, p: &Patch) -> bool {
+    if !p.follows() {
+        return false;
+    }
+    let lines: Vec<Vec<(P2, f64)>> = p
+        .arms
+        .iter()
+        .map(|a| {
+            let e = &g.edges[a.edge];
+            let len = super::cumulative(&e.points).last().copied().unwrap_or(0.0);
+            let upto = a.mouth_m.min(len);
+            let line = centre_line(g, a.edge, a.at_from, upto);
+            let n = line.len().saturating_sub(1).max(1);
+            line.into_iter()
+                .enumerate()
+                .map(|(k, (q, _))| {
+                    let m = upto * k as f64 / n as f64;
+                    (q, super::height(e, if a.at_from { m } else { len - m }))
+                })
+                .collect()
+        })
+        .collect();
+    p.arms.iter().enumerate().any(|(i, a)| {
+        p.arms.iter().enumerate().any(|(j, b)| {
+            if i == j || lines[j].len() < 2 {
+                return false;
+            }
+            lines[i].iter().any(|&(q, h)| {
+                let w = lines[j]
+                    .windows(2)
+                    .min_by(|x, y| seg_dist(q, x[0].0, x[1].0).total_cmp(&seg_dist(q, y[0].0, y[1].0)))
+                    .expect("a piece");
+                let d = seg_dist(q, w[0].0, w[1].0);
+                d < a.half + b.half
+                    && (h - 0.5 * (w[0].1 + w[1].1)).abs() > STACKED_DH_M + STACKED_SLOPE * d
+            })
+        })
+    })
+}
+
+/// [`arms_stacked`]: the height two roads on each other may differ by
+/// (m) …
+const STACKED_DH_M: f64 = 1.0;
+/// … and more by this per metre between their centre lines.
+const STACKED_SLOPE: f64 = 0.3;
 
 /// The cell of [`EdgeGrid`] (m).
 const GRID_CELL_M: f64 = 25.0;
@@ -295,11 +382,13 @@ pub fn covers_another(g: &RoadGraph, grid: &EdgeGrid, side: &[bool], p: &Patch, 
         max = [max[0].max(q[0]), max[1].max(q[1])];
     }
     let arms: Vec<usize> = p.arms.iter().map(|a| a.edge).collect();
+    let at = |w: u32| w as usize == v || p.members.contains(&w);
     grid.near(min, max).into_iter().any(|ei| {
         let e = &g.edges[ei];
         if arms.contains(&ei)
-            || e.from.0 as usize == v
-            || e.to.0 as usize == v
+            || p.inner.contains(&ei)
+            || at(e.from.0)
+            || at(e.to.0)
             || side.get(ei).copied().unwrap_or(false)
             || e.bridge
             || e.tunnel
@@ -916,6 +1005,258 @@ pub fn crossings(g: &RoadGraph, layer: impl Fn(usize) -> i8) -> Vec<PlannedCross
             .then(x.edges[0].1.total_cmp(&y.edges[0].1))
     });
     out
+}
+
+// --- W2b: larger clusters, narrow forks, any outline -------------------------
+
+/// The furthest a W2b surface's mouth lies from its arm's vertex (m): a
+/// fork whose arms still lie on each other there keeps no surface.
+pub const W2B_MAX_MOUTH_M: f64 = 120.0;
+/// A W2b cluster has at most this many vertices …
+pub const PLAN_CLUSTER_MAX: usize = 32;
+/// … and its surface at most this many arms (also a W2b surface at one
+/// vertex).
+pub const PLAN_CLUSTER_MAX_ARMS: usize = 24;
+/// Edges at most this long (m) join a junction left without a surface to
+/// its neighbours into one W2b cluster; where the cluster grows beyond
+/// [`PLAN_CLUSTER_MAX`] or its surface cannot be made, the next shorter
+/// (spec 4.8.10 part 6: "up to 40 m instead of 12 m").
+pub const PLAN_CLUSTER_EDGE_M: [f64; 3] = [40.0, 20.0, 12.0];
+/// A W2b mouth lies this far before what the edge's far end takes (m).
+pub const PLAN_ROOM_MARGIN_M: f64 = 0.3;
+/// A W2b mouth row's corners lie at least this far outside every other
+/// road of the surface (m), so the row stays whole on its outline.
+const CLEAR_M: f64 = 0.01;
+
+/// The W2b surface (spec 4.8.10 W2b) over the vertices `members` (one, or
+/// a cluster's) with the edges `inner` inside it: its outline is the
+/// boundary of the union of every arm's carriageway from its vertex to its
+/// mouth, the inner edges' carriageways and a disc round each member
+/// ([`super::union`]) – any simple polygon, with holes (a roundabout's
+/// island). Each arm's mouth lies where its row has cleared every other
+/// arm, inner edge and member disc, at most `cap(edge, at_from)` metres
+/// out (the room its edge's far end leaves, at most [`W2B_MAX_MOUTH_M`]).
+/// Kept only where it covers its arms and inner edges, covers no other
+/// road and no two of its arms run beside each other at different heights
+/// beyond it – as W2's surfaces ([`plan_patch`]).
+pub(super) fn union_surface(
+    g: &RoadGraph,
+    adjacency: &[Vec<usize>],
+    members: &[u32],
+    inner: &[usize],
+    cap: &dyn Fn(usize, bool) -> f64,
+    grid: &EdgeGrid,
+    side: &[bool],
+) -> Result<Patch, &'static str> {
+    use super::union::{Band, DISC_MARGIN_M, union_loops};
+    if members.is_empty() {
+        return Err("no vertex");
+    }
+    let mut c = [0.0, 0.0];
+    for &m in members {
+        c = add(c, g.vertices[m as usize]);
+    }
+    c = mul(c, 1.0 / members.len() as f64);
+    let mut raws: Vec<Raw> = Vec::new();
+    for &m in members {
+        let v = m as usize;
+        for &ei in &adjacency[v] {
+            if inner.contains(&ei) {
+                continue;
+            }
+            raws.push(raw_arm(g, g.vertices[v], v, ei)?);
+        }
+    }
+    if raws.len() < 2 {
+        return Err("a dead end");
+    }
+    if raws.len() > PLAN_CLUSTER_MAX_ARMS {
+        return Err("more arms than a surface takes");
+    }
+    // The member discs: a little wider than their widest road.
+    let discs: Vec<(P2, f64)> = members
+        .iter()
+        .map(|&m| {
+            let half = adjacency[m as usize]
+                .iter()
+                .map(|&e| g.edges[e].width_m / 2.0)
+                .fold(0.5f64, f64::max);
+            (g.vertices[m as usize], half + DISC_MARGIN_M)
+        })
+        .collect();
+    let inner_lines: Vec<(Vec<(P2, P2)>, f64)> = inner
+        .iter()
+        .map(|&ei| {
+            let e = &g.edges[ei];
+            (centre_line(g, ei, true, e.length_m()), e.width_m / 2.0)
+        })
+        .collect();
+    let caps: Vec<f64> = raws
+        .iter()
+        .map(|r| {
+            cap(r.edge, r.at_from)
+                .min(W2B_MAX_MOUTH_M)
+                .min(r.len - 0.3)
+                .max(0.5)
+        })
+        .collect();
+    let mouths = mouths_among(g, &raws, &caps, &inner_lines, &discs);
+    if mouths.iter().any(|m| !m.1) {
+        return Err("its arms lie on each other");
+    }
+    let arms: Vec<_> = raws
+        .iter()
+        .zip(&mouths)
+        .map(|(r, m)| make_arm(g, r, m.0, None))
+        .collect();
+    let mut bands: Vec<Band> = arms
+        .iter()
+        .enumerate()
+        .map(|(i, a)| Band {
+            line: centre_line(g, a.edge, a.at_from, a.mouth_m)
+                .into_iter()
+                .map(|x| x.0)
+                .collect(),
+            half: a.half,
+            mouth: Some(i),
+        })
+        .collect();
+    for &ei in inner {
+        let e = &g.edges[ei];
+        bands.push(Band {
+            line: e.points.clone(),
+            half: e.width_m / 2.0,
+            mouth: None,
+        });
+    }
+    let loops = union_loops(&bands, &discs)?;
+    // The arms in the order of their mouths along the outline.
+    let mut runs: Vec<usize> = Vec::new();
+    for o in &loops.outer {
+        if let Some(m) = o.1
+            && runs.last() != Some(&m)
+        {
+            runs.push(m);
+        }
+    }
+    if runs.len() > 1 && runs.first() == runs.last() {
+        runs.pop();
+    }
+    let mut sorted = runs.clone();
+    sorted.sort_unstable();
+    if sorted != (0..arms.len()).collect::<Vec<_>>() {
+        return Err("a mouth lies on another road");
+    }
+    let mut new_of = vec![0usize; arms.len()];
+    for (k, &old) in runs.iter().enumerate() {
+        new_of[old] = k;
+    }
+    let arms: Vec<_> = runs.iter().map(|&i| arms[i].clone()).collect();
+    let outline: Vec<(P2, Option<usize>)> = loops
+        .outer
+        .iter()
+        .map(|&(q, m)| (quantised(c, q), m.map(|i| new_of[i])))
+        .collect();
+    let site = Site {
+        centre: c,
+        members: members.to_vec(),
+        inner: inner.to_vec(),
+        run_on: Vec::new(),
+        grow: false,
+        free: true,
+        plan: true,
+    };
+    let mut patch = assemble(g, &site, arms)?;
+    patch.holes = loops
+        .holes
+        .iter()
+        .map(|h| h.iter().map(|&q| quantised(c, q)).collect())
+        .collect();
+    let p = finish(patch, outline)?;
+    if !covers(g, &p) || !covers_inner(g, &p) {
+        Err("the surface leaves part of an arm uncovered or more than 1 m off its profile")
+    } else if covers_another(g, grid, side, &p, members[0] as usize) {
+        Err("the surface would cover another road")
+    } else if arms_beside(g, &p) {
+        Err("its arms run beside each other at different heights")
+    } else if arms_stacked(g, &p) {
+        Err("its arms lie on each other at different heights")
+    } else {
+        Ok(p)
+    }
+}
+
+/// Whether patch `p` covers its inner edges' carriageways (every metre, at
+/// the centre and 0.15 m inside both edges): they have no strip.
+fn covers_inner(g: &RoadGraph, p: &Patch) -> bool {
+    p.inner.iter().all(|&ei| {
+        let e = &g.edges[ei];
+        let cum = super::cumulative(&e.points);
+        let len = cum.last().copied().unwrap_or(0.0);
+        let half = e.width_m / 2.0;
+        let steps = len.ceil().max(1.0) as usize;
+        (0..=steps).all(|k| {
+            let (q, fwd) = super::frame_at(&e.points, &cum, len * k as f64 / steps as f64);
+            let across = (half - 0.15).max(0.0);
+            [-1.0, 0.0, 1.0]
+                .iter()
+                .all(|s| p.height_at(add(q, mul(side_pos(fwd), s * across))).is_some())
+        })
+    })
+}
+
+/// Per arm the mouth (m from its vertex) where its row has cleared every
+/// other arm's carriageway (out to that arm's cap), every inner edge's and
+/// every member disc, at least the widest other half width, at most its
+/// cap – and whether it cleared them there.
+fn mouths_among(
+    g: &RoadGraph,
+    raws: &[Raw],
+    caps: &[f64],
+    inner: &[(Vec<(P2, P2)>, f64)],
+    discs: &[(P2, f64)],
+) -> Vec<(f64, bool)> {
+    let n = raws.len();
+    let lines: Vec<Vec<(P2, P2)>> = raws
+        .iter()
+        .zip(caps)
+        .map(|(o, &cap)| centre_line(g, o.edge, o.at_from, cap))
+        .collect();
+    (0..n)
+        .map(|i| {
+            let r = &raws[i];
+            let cap = caps[i];
+            let widest = (0..n)
+                .filter(|&k| k != i)
+                .map(|k| raws[k].half)
+                .fold(1.0f64, f64::max);
+            let mut m = widest.min(cap);
+            let on_other = |m: f64| {
+                let e = &g.edges[r.edge];
+                let (p, fwd) =
+                    super::frame_at(&e.points, &r.cum, if r.at_from { m } else { r.len - m });
+                let side = mul(side_pos(fwd), r.half);
+                let corners: Vec<P2> = (-4..=4)
+                    .map(|k| add(p, mul(side, f64::from(k) / 4.0)))
+                    .collect();
+                // The row stays whole on the union's outline: every corner
+                // clear of the others by a centimetre.
+                corners.iter().any(|&q| {
+                    (0..n)
+                        .filter(|&k| k != i)
+                        .any(|k| line_dist(q, &lines[k]) < raws[k].half + CLEAR_M)
+                        || inner
+                            .iter()
+                            .any(|(line, half)| line_dist(q, line) < half + CLEAR_M)
+                        || discs.iter().any(|(c, rad)| norm(sub(q, *c)) < rad + CLEAR_M)
+                })
+            };
+            while m < cap && on_other(m) {
+                m = (m + EDGE_STEP_M).min(cap);
+            }
+            (m, !on_other(m))
+        })
+        .collect()
 }
 
 #[cfg(test)]
