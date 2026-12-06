@@ -532,6 +532,34 @@ pub struct ChangedObject {
     /// Why it counts ("moved", "tags", "segments", "created", …).
     pub why: String,
     pub shapes: Vec<Shape>,
+    /// It can change a road's height profile (spec 4.3): a road, a
+    /// waterway or water (bridge detection), a bridge, tunnel, layer,
+    /// embankment or cutting, a railway – before or after the change. Only
+    /// such changes touch the through-roads of the dirty-tile rule; every
+    /// change dirties its context.
+    #[serde(default)]
+    pub roads: bool,
+}
+
+/// Tags that can change a road's height profile.
+pub fn touches_roads(t: &SeenTags) -> bool {
+    const KEYS: &[&str] = &[
+        "highway",
+        "waterway",
+        "water",
+        "bridge",
+        "tunnel",
+        "layer",
+        "embankment",
+        "cutting",
+        "railway",
+        "junction",
+        "bridge:structure",
+    ];
+    KEYS.iter().any(|k| t.contains_key(*k))
+        || t.get("natural").is_some_and(|v| v == "water")
+        || t.get("man_made")
+            .is_some_and(|v| matches!(v.as_str(), "bridge" | "embankment" | "dyke"))
 }
 
 /// The changes between two builds: counts and the changed objects with
@@ -639,11 +667,15 @@ fn closed(nodes: &[i64]) -> bool {
 pub fn changed_objects(ids: &ChangedIds, old: &Side, new: &Side) -> (Vec<ChangedObject>, usize) {
     let mut out = Vec::new();
     let mut unseen = 0;
-    let obj = |kind: &str, id: i64, why: &str, shapes: Vec<Shape>| ChangedObject {
+    let obj = |kind: &str, id: i64, why: &str, shapes: Vec<Shape>, roads: bool| ChangedObject {
         kind: kind.into(),
         id,
         why: why.into(),
         shapes,
+        roads,
+    };
+    let roads_of = |a: Option<&SeenTags>, b: Option<&SeenTags>| {
+        a.is_some_and(touches_roads) || b.is_some_and(touches_roads)
     };
     for &id in &ids.nodes {
         let (a, b) = (old.nodes.get(&id), new.nodes.get(&id));
@@ -672,7 +704,13 @@ pub fn changed_objects(ids: &ChangedIds, old: &Side, new: &Side) -> (Vec<Changed
             continue;
         }
         let pts: Vec<(f64, f64)> = a.into_iter().chain(b).copied().collect();
-        out.push(obj("node", id, why, vec![Shape::Points(pts)]));
+        out.push(obj(
+            "node",
+            id,
+            why,
+            vec![Shape::Points(pts)],
+            roads_of(ta, tb),
+        ));
     }
     // Ways: the changed ones and those with a changed node.
     let mut way_ids: BTreeSet<i64> = ids.ways.clone();
@@ -685,6 +723,7 @@ pub fn changed_objects(ids: &ChangedIds, old: &Side, new: &Side) -> (Vec<Changed
     }
     for id in way_ids {
         let (a, b) = (old.ways.get(&id), new.ways.get(&id));
+        let roads = roads_of(a.map(|w| &w.1), b.map(|w| &w.1));
         let la = a.map(|w| old.line(&w.0)).unwrap_or_default();
         let lb = b.map(|w| new.line(&w.0)).unwrap_or_default();
         let whole = |why: &str| {
@@ -699,7 +738,7 @@ pub fn changed_objects(ids: &ChangedIds, old: &Side, new: &Side) -> (Vec<Changed
                     }
                 }
             }
-            obj("way", id, why, shapes)
+            obj("way", id, why, shapes, roads)
         };
         let o = match (a, b) {
             (None, None) => {
@@ -720,6 +759,7 @@ pub fn changed_objects(ids: &ChangedIds, old: &Side, new: &Side) -> (Vec<Changed
                     id,
                     "segments",
                     groups.into_iter().map(Shape::Area).collect(),
+                    roads,
                 )
             }
         };
@@ -745,12 +785,26 @@ pub fn changed_objects(ids: &ChangedIds, old: &Side, new: &Side) -> (Vec<Changed
                 continue;
             }
         };
+        // Only the members added or removed when only the list changed (a
+        // member's own geometry is that member's change).
+        let only: Option<BTreeSet<(u8, i64)>> = match (why, a, b) {
+            ("members", Some(x), Some(y)) => {
+                let sx: BTreeSet<(u8, i64)> = x.0.iter().map(|m| (m.0, m.1)).collect();
+                let sy: BTreeSet<(u8, i64)> = y.0.iter().map(|m| (m.0, m.1)).collect();
+                Some(sx.symmetric_difference(&sy).copied().collect())
+            }
+            _ => None,
+        };
+        let roads = roads_of(a.map(|r| &r.1), b.map(|r| &r.1));
         let mut shapes = Vec::new();
         for (side, r) in [(old, a), (new, b)] {
             let Some((members, tags)) = r else { continue };
             let area = tags.get("type").map(String::as_str) == Some("multipolygon");
             let mut all = Vec::new();
             for (k, mid, _) in members {
+                if only.as_ref().is_some_and(|o| !o.contains(&(*k, *mid))) {
+                    continue;
+                }
                 match k {
                     0 => {
                         if let Some(&p) = side.nodes.get(mid) {
@@ -778,7 +832,7 @@ pub fn changed_objects(ids: &ChangedIds, old: &Side, new: &Side) -> (Vec<Changed
             unseen += 1;
             continue;
         }
-        out.push(obj("relation", id, why, shapes));
+        out.push(obj("relation", id, why, shapes, roads));
     }
     (out, unseen)
 }
@@ -943,6 +997,10 @@ mod tests {
         let (objs, unseen) = changed_objects(&ids, &old, &new);
         assert_eq!(unseen, 0);
         assert_eq!(objs.len(), 2, "{objs:?}");
+        assert!(
+            !objs[0].roads && objs[1].roads,
+            "the road way touches roads"
+        );
         assert_eq!(
             (objs[0].kind.as_str(), objs[0].why.as_str()),
             ("node", "moved")
@@ -996,6 +1054,49 @@ mod tests {
             objects: objs,
         };
         assert_eq!(Changes::parse(&c.to_json()).unwrap(), c);
+    }
+
+    #[test]
+    fn a_relation_whose_member_list_changed_counts_the_changed_members_only() {
+        // A bus line along three road ways; one more way added.
+        let pts = [
+            (1, (48.0, 8.0)),
+            (2, (48.0, 8.1)),
+            (3, (48.0, 8.2)),
+            (4, (48.0, 8.3)),
+        ];
+        let road: &[(&str, &str)] = &[("highway", "secondary")];
+        let ways = [
+            (11, vec![1, 2], road),
+            (12, vec![2, 3], road),
+            (13, vec![3, 4], road),
+        ];
+        let bus: SeenTags = [("type", "route"), ("route", "bus")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let member = |id| (1u8, id, String::new());
+        let mut old = side(&pts, &ways);
+        old.relations
+            .insert(5, (vec![member(11), member(12)], bus.clone()));
+        let mut new = side(&pts, &ways);
+        new.relations
+            .insert(5, (vec![member(11), member(12), member(13)], bus));
+        let ids = ChangedIds {
+            relations: BTreeSet::from([5]),
+            ..Default::default()
+        };
+        let (objs, _) = changed_objects(&ids, &old, &new);
+        assert_eq!(objs.len(), 1);
+        assert_eq!(objs[0].why, "members");
+        assert_eq!(
+            objs[0].shapes,
+            vec![Shape::Line(vec![(48.0, 8.2), (48.0, 8.3)])],
+            "only the added way"
+        );
+        assert!(!objs[0].roads, "a bus line does not move road heights");
+        let water: SeenTags = [("natural".to_string(), "water".to_string())].into();
+        assert!(touches_roads(&water));
     }
 
     #[test]

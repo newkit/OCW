@@ -301,9 +301,12 @@ impl Buckets {
 }
 
 /// The dirty tiles of `changes` with the road graphs before and after
-/// (both in the same metres; either may be missing).
+/// (both in the same metres; either may be missing). `road_changes` are
+/// the changes that can move a road's heights (roads, water, bridges, …;
+/// [`crate::osm_changes::touches_roads`]): only they touch through-roads.
 pub fn dirty_tiles(
     changes: &[Change],
+    road_changes: &[Change],
     graphs: &[&RoadGraph],
     tile_m: f64,
     rule: &DirtyRule,
@@ -319,6 +322,7 @@ pub fn dirty_tiles(
             mark(&mut out.tiles, k, DirtyReason::Near)
         });
     }
+    let prims = self::prims(road_changes);
     if prims.is_empty() {
         return out;
     }
@@ -461,6 +465,7 @@ mod tests {
         // ring's corners too (their nearest corner is 0.5 * sqrt 2 km away).
         let d = dirty_tiles(
             &[Change::Line(vec![[20500.0, 20500.0]])],
+            &[Change::Line(vec![[20500.0, 20500.0]])],
             &[],
             1000.0,
             &rule,
@@ -469,7 +474,13 @@ mod tests {
         assert!(d.tiles.values().all(|&r| r == DirtyReason::Near));
         // Near a tile corner: tiles within 1 km of the point, not more.
         let p = [20100.0, 20100.0];
-        let d = dirty_tiles(&[Change::Line(vec![p])], &[], 1000.0, &rule);
+        let d = dirty_tiles(
+            &[Change::Line(vec![p])],
+            &[Change::Line(vec![p])],
+            &[],
+            1000.0,
+            &rule,
+        );
         for k in d.tiles.keys() {
             let o = k.origin(1000.0);
             let dist = rect_rect_dist(p, p, o, [o[0] + 1000.0, o[1] + 1000.0]);
@@ -489,7 +500,7 @@ mod tests {
         assert_eq!(d.tiles.keys().copied().collect::<BTreeSet<_>>(), want);
         // No changes: nothing dirty.
         assert!(
-            dirty_tiles(&[], &[&graph()], 1000.0, &rule)
+            dirty_tiles(&[], &[], &[&graph()], 1000.0, &rule)
                 .tiles
                 .is_empty()
         );
@@ -502,7 +513,8 @@ mod tests {
             [14800.0, 12800.0],
             [12000.0, 11000.0],
         ]);
-        let d = dirty_tiles(&[a], &[], 1000.0, &DirtyRule::default());
+        let c = [a];
+        let d = dirty_tiles(&c, &c, &[], 1000.0, &DirtyRule::default());
         // Inside: x 10..=14, z 10..=12; with 1 km: x 9..=15, z 9..=13.
         assert!(d.tiles.contains_key(&TileKey { x: 12, z: 11 }));
         assert!(d.tiles.contains_key(&TileKey { x: 9, z: 9 }));
@@ -517,6 +529,7 @@ mod tests {
         let rule = DirtyRule::default();
         // A change right on the main road at x = 1 km.
         let d = dirty_tiles(
+            &[Change::Line(vec![[1000.0, 5500.0]])],
             &[Change::Line(vec![[1000.0, 5500.0]])],
             &[&g],
             1000.0,
@@ -538,6 +551,7 @@ mod tests {
         // A change far from any road: only its context.
         let d = dirty_tiles(
             &[Change::Line(vec![[20500.0, 20500.0]])],
+            &[Change::Line(vec![[20500.0, 20500.0]])],
             &[&g],
             1000.0,
             &rule,
@@ -546,6 +560,7 @@ mod tests {
         // A change 25 m beside the road touches it; 40 m does not.
         let d = dirty_tiles(
             &[Change::Line(vec![[11000.0, 5525.0]])],
+            &[Change::Line(vec![[11000.0, 5525.0]])],
             &[&g],
             1000.0,
             &rule,
@@ -553,11 +568,21 @@ mod tests {
         assert_eq!(d.roads, 1);
         let d = dirty_tiles(
             &[Change::Line(vec![[11000.0, 5540.0]])],
+            &[Change::Line(vec![[11000.0, 5540.0]])],
             &[&g],
             1000.0,
             &rule,
         );
         assert_eq!(d.roads, 0);
+        // A shop on the road (no road tags): only its context.
+        let d = dirty_tiles(
+            &[Change::Line(vec![[1500.0, 5500.0]])],
+            &[],
+            &[&g],
+            1000.0,
+            &rule,
+        );
+        assert_eq!((d.roads, d.tiles.len()), (0, 9));
     }
 
     #[test]
@@ -583,6 +608,7 @@ mod tests {
         // Touch the side road at its north end.
         let d = dirty_tiles(
             &[Change::Line(vec![[6000.0, 2500.0]])],
+            &[Change::Line(vec![[6000.0, 2500.0]])],
             &[&g],
             1000.0,
             &rule,
@@ -607,7 +633,7 @@ mod tests {
         let g = graph();
         let empty = RoadGraph::default();
         let c = [Change::Line(vec![[2000.0, 5500.0], [3000.0, 5500.0]])];
-        let d = dirty_tiles(&c, &[&g, &empty], 1000.0, &DirtyRule::default());
+        let d = dirty_tiles(&c, &c, &[&g, &empty], 1000.0, &DirtyRule::default());
         assert_eq!(d.roads, 1);
         assert!(d.tiles.contains_key(&TileKey { x: 11, z: 5 }));
         assert!(

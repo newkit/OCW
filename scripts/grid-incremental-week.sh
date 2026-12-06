@@ -48,7 +48,7 @@ BBOX=${OCW_S3D_BBOX:-48.64,8.10,48.80,8.33}
 ORIGIN=47.92,7.96
 mkdir -p "$D"
 now() { echo "$EPOCHREALTIME"; }
-since() { python3 -I -c "import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 2))" "$1" "$(now)"; }
+since() { python3 -I -c "import sys; a, b = (float(x.replace(',', '.')) for x in sys.argv[1:3]); print(round(b - a, 2))" "$1" "$(now)"; }
 build() {
   cargo build -q --release -p world-builder
   WB=$PWD/target/release/world-builder
@@ -95,8 +95,13 @@ package() { # N [OUT]
 }
 # The day's package unless it is there already (`packages` builds them
 # ahead, two at a time).
-ensure() { local n=${1#d}; [ -f "$D/pkg/$1.ocwpkg.seconds" ] || package "${n%b}" "$1"; }
-seconds() { cat "$D/pkg/$1.ocwpkg.seconds"; }
+# The stage profiles' totals of a package's log (package, forest, vegetation).
+log_seconds() { awk '/^total /{s+=$2; n++} END {if (n >= 3) print s}' "$D/pkg/$1.ocwpkg.log" 2>/dev/null; }
+ensure() {
+  local n=${1#d}
+  [ -s "$D/pkg/$1.ocwpkg.seconds" ] || [ -n "$(log_seconds "$1")" ] || package "${n%b}" "$1"
+}
+seconds() { if [ -s "$D/pkg/$1.ocwpkg.seconds" ]; then cat "$D/pkg/$1.ocwpkg.seconds"; else log_seconds "$1"; fi; }
 V=$D/grid
 R=$D/report
 K=$D/keys

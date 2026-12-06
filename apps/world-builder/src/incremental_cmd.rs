@@ -85,32 +85,41 @@ pub fn osm_changes(
     Ok(())
 }
 
-/// The changes in the package's metres.
+/// The changes in the package's metres: all of them, and those that can
+/// move a road's heights (`--area` boxes count as both).
 pub fn project_changes(
     changes: &Changes,
     areas: &[(f64, f64, f64, f64)],
     pkg: &WorldPackage,
-) -> Vec<Change> {
+) -> (Vec<Change>, Vec<Change>) {
     let proj = pkg.projection();
     let p = |pts: &[(f64, f64)]| -> Vec<[f64; 2]> {
         pts.iter()
             .map(|&(lat, lon)| proj.project(lat, lon))
             .collect()
     };
-    let mut out = Vec::new();
+    let (mut out, mut roads) = (Vec::new(), Vec::new());
     for o in &changes.objects {
         for s in &o.shapes {
+            let mut add = |c: Change| {
+                if o.roads {
+                    roads.push(c.clone());
+                }
+                out.push(c);
+            };
             match s {
-                Shape::Points(v) => out.extend(v.iter().map(|&q| Change::Line(p(&[q])))),
-                Shape::Line(v) => out.push(Change::Line(p(v))),
-                Shape::Area(v) => out.push(Change::Area(p(v))),
+                Shape::Points(v) => v.iter().for_each(|&q| add(Change::Line(p(&[q])))),
+                Shape::Line(v) => add(Change::Line(p(v))),
+                Shape::Area(v) => add(Change::Area(p(v))),
             }
         }
     }
     for &(s, w, n, e) in areas {
-        out.push(Change::Area(p(&[(s, w), (s, e), (n, e), (n, w)])));
+        let c = Change::Area(p(&[(s, w), (s, e), (n, e), (n, w)]));
+        roads.push(c.clone());
+        out.push(c);
     }
-    out
+    (out, roads)
 }
 
 pub struct UpdateArgs {
@@ -223,7 +232,7 @@ pub fn update(a: &UpdateArgs) -> Result<(), String> {
     let t_read = t0.elapsed().as_secs_f64();
     // The rule.
     let t1 = Instant::now();
-    let shapes = project_changes(&changes, &a.areas, &pkg);
+    let (shapes, road_shapes) = project_changes(&changes, &a.areas, &pkg);
     let tile_m = f64::from(pkg.tile_size_m);
     let dirty: Dirty = if a.all {
         everything(pkg.tiles.keys().copied())
@@ -235,7 +244,13 @@ pub fn update(a: &UpdateArgs) -> Result<(), String> {
         if let Some(g) = &pkg.graph {
             graphs.push(g);
         }
-        dirty_tiles(&shapes, &graphs, tile_m, &DirtyRule::default())
+        dirty_tiles(
+            &shapes,
+            &road_shapes,
+            &graphs,
+            tile_m,
+            &DirtyRule::default(),
+        )
     };
     let dirty_keys: BTreeSet<TileKey> = dirty
         .tiles
