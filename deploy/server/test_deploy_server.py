@@ -66,6 +66,37 @@ def sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
+def make_grid(top: Path, version: str, files: dict, signed: bool = True, created: int = 1) -> Path:
+    """A grid version as world-builder grid / grid-root write it (made-up
+    content): top/VERSION/{root.json, manifests/SHA.json, tiles/…, blocks/…,
+    lod/…}, one block manifest per kind of file; top/latest names it."""
+    v = top / version
+    for rel, b in files.items():
+        (v / rel).parent.mkdir(parents=True, exist_ok=True)
+        (v / rel).write_bytes(b)
+    kinds = {"tiles": [], "blocks": [], "lod": []}
+    for rel, b in sorted(files.items()):
+        kinds[rel.split("/")[0]].append({"name": rel, "path": rel, "size": len(b), "sha256": sha(b)})
+    refs = []
+    (v / "manifests").mkdir(parents=True, exist_ok=True)
+    for i, (kind, entries) in enumerate(sorted(kinds.items())):
+        if not entries:
+            continue
+        body = json.dumps({"format": 1, "square": "32N/%d/5376/64" % (448 + 64 * i), kind: entries},
+                          separators=(",", ":")).encode()
+        h = sha(body)
+        (v / "manifests" / ("%s.json" % h)).write_bytes(body)
+        refs.append({"square": "32N/%d/5376/64" % (448 + 64 * i), "path": "manifests/%s.json" % h,
+                     "size": len(body), "sha256": h, "bytes": sum(e["size"] for e in entries)})
+    root = {"signed": {"format": 1, "version": version, "created_unix_s": created, "source": "made-up test",
+                       "zones": [{"zone": "32N", "blocks": []}], "manifests": refs}}
+    if signed:
+        root.update(key={"kind": "ocw-signing-key", "name": "made-up test key"}, signature="00")
+    (v / "root.json").write_text(json.dumps(root, indent=1) + "\n")
+    (top / "latest").write_text(version + "\n")
+    return v
+
+
 class Tmp(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ocw-deploy-test-"))
@@ -298,6 +329,43 @@ class RenderTests(Tmp):
         noart = ds.caddyfile(self.deploy(art_domain="", files_domain=""))
         self.assertNotIn("www/art", noart)
         self.assertNotIn("www/files", noart)
+
+    def test_caddyfile_grid_headers(self):
+        """Spec 4.7.4 S-3e: the grid's hashed files immutable for a year,
+        latest / versions.json / roots revalidated, CORS (ranges) and CORP
+        for the browser app, the bookkeeping hidden, the JSON compressed."""
+        c = ds.caddyfile(self.deploy())
+        files = c[c.index("files.example.test {"):]
+        files = files[:files.index("\n}\n")]
+        self.assertIn("\tencode zstd gzip", files)  # the JSON manifests (application/json)
+        self.assertIn("not path */latest.json */index.json */SHA256SUMS /worlds/grid/*", files)
+        self.assertIn("@gridmoving path /worlds/grid/latest /worlds/grid/versions.json /worlds/grid/*/root.json",
+                      files)
+        self.assertIn("header @gridmoving Cache-Control \"no-cache\"", files)
+        fixed = files[files.index("\t@gridfixed {"):]
+        self.assertIn("\t\tpath /worlds/grid/*\n\t\tnot path /worlds/grid/latest", fixed)
+        self.assertIn("header @gridfixed Cache-Control \"public, max-age=31536000, immutable\"", files)
+        grid = files[files.index("\theader @grid {"):]
+        grid = grid[:grid.index("\t}")]
+        for h in ("Access-Control-Allow-Origin \"*\"", "Cross-Origin-Resource-Policy cross-origin",
+                  "Access-Control-Expose-Headers \"Content-Range"):
+            self.assertIn(h, grid)
+        self.assertIn("Access-Control-Allow-Headers \"Range, If-Range\"", files)
+        self.assertIn("respond @gridpreflight 204", files)
+        self.assertIn("/worlds/grid/.* /worlds/grid/*/.* /worlds/grid/objects/*", files)
+        self.assertIn("respond @gridhidden 404", files)
+        # The grid's rules come before the file server, the hidden paths first.
+        self.assertLess(files.index("respond @gridhidden 404"), files.index("respond @gridpreflight 204"))
+        self.assertLess(files.index("@gridfixed"), files.index("file_server browse"))
+        self.assertEqual(c.count("{"), c.count("}"))
+
+    @unittest.skipUnless(shutil.which("caddy"), "caddy missing")
+    def test_caddyfile_validates(self):
+        p = self.tmp / "Caddyfile"
+        p.write_text(ds.caddyfile(self.deploy()))
+        r = subprocess.run(["caddy", "adapt", "--adapter", "caddyfile", "--config", str(p)],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_livekit_voice_and_reboot(self):
         out = self.tmp / "kit2"
@@ -965,6 +1033,127 @@ class TransferTests(Tmp):
         (site / "ocw_web_webgl2_bg.wasm").unlink()
         self.assertEqual(self.quiet(ds.cmd_web_deploy, self.d, ns), 2, self.out)
         self.assertIn("ocw_web_webgl2_bg.wasm", self.out)
+
+    def grid_ns(self, path, dry=False, no_latest=False):
+        return argparse.Namespace(dir=str(path), dry_run=dry, no_latest=no_latest)
+
+    def test_publish_grid_dry_run_two_versions_and_rollback(self):
+        """publish-grid (spec 4.7.4 S-3e): --dry-run changes nothing there and
+        lists what would be sent; a version is sent by content (objects/AA/SHA),
+        made of hard links and renamed into place, latest moved last; the
+        second version sends only its changed tile and its new manifest, the
+        unchanged files share one object; rollback-grid moves latest back."""
+        (self.root / "www/files/worlds").mkdir(parents=True)  # as bootstrap.sh makes it
+        src = self.tmp / "grid"
+        one = {"tiles/32N/456/5427.ocwtile": b"T1" * 500, "tiles/32N/457/5427.ocwtile": b"T2" * 500,
+               "blocks/32N/448_5424.ocwblock": b"B1" * 300, "lod/L1/32N/456_5424.ocwlod": b"L1" * 100}
+        v1 = make_grid(src, "2026.12.06", one)
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src, dry=True)), 0, self.out)
+        self.assertIn("version 2026.12.06 (zones 32N): 2 tiles, 1 graph blocks, 1 L1 / L2 tiles", self.out)
+        self.assertIn("[plan] send 7 of 7 file(s)", self.out)
+        self.assertIn("https://files.example.test/worlds/grid/2026.12.06/root.json", self.out)
+        grid = self.root / "www/files/worlds/grid"
+        self.assertFalse(grid.exists(), "a dry run changes nothing there")
+        self.assertFalse([l for l in self.log.read_text().splitlines() if l.startswith("ssh ")])
+        # The real run.
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src)), 0, self.out)
+        self.assertEqual((grid / "latest").read_text(), "2026.12.06\n")
+        for rel, b in one.items():
+            self.assertEqual((grid / "2026.12.06" / rel).read_bytes(), b, rel)
+            self.assertEqual(os.stat(grid / "2026.12.06" / rel).st_ino,
+                             os.stat(grid / "objects" / sha(b)[:2] / sha(b)).st_ino)
+        self.assertEqual((grid / "2026.12.06/root.json").read_bytes(), (v1 / "root.json").read_bytes())
+        self.assertTrue(os.path.islink(grid / "2026.12.06/manifests"))
+        for m in (v1 / "manifests").iterdir():
+            self.assertEqual((grid / "2026.12.06/manifests" / m.name).read_bytes(), m.read_bytes())
+        self.assertFalse((grid / ".incoming/2026.12.06").exists())
+        vs = json.loads((grid / "versions.json").read_text())
+        self.assertEqual(vs["latest"], "2026.12.06")
+        self.assertEqual(vs["versions"][0]["root_sha256"], sha((v1 / "root.json").read_bytes()))
+        self.assertTrue(json.loads((self.root / "state/syncs/grid.json").read_text())["ok"])
+        # Again: nothing sent, still fine (the version is there with the same root).
+        self.log.write_text("")
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src)), 0, self.out)
+        self.assertIn("already there", self.out)
+        # A second version: one tile changed.
+        two = dict(one, **{"tiles/32N/457/5427.ocwtile": b"T2'" * 500})
+        make_grid(src, "2026.12.07", two, created=2)
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src, dry=True)), 0, self.out)
+        self.assertIn("[plan] send 2 of 7 file(s)", self.out)  # the changed tile and its tiles manifest
+        self.log.write_text("")
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src)), 0, self.out)
+        self.assertEqual((grid / "latest").read_text(), "2026.12.07\n")
+        same = "tiles/32N/456/5427.ocwtile"
+        self.assertEqual(os.stat(grid / "2026.12.06" / same).st_ino, os.stat(grid / "2026.12.07" / same).st_ino)
+        objects = [p for p in (grid / "objects").rglob("*") if p.is_file() and not p.name.startswith(".")]
+        self.assertEqual(len(objects), 5)  # 4 files of the first version + the changed tile
+        self.assertEqual([v["path"] for v in json.loads((grid / "versions.json").read_text())["versions"]],
+                         ["2026.12.07/root.json", "2026.12.06/root.json"])
+        # Back to the version before, and forth again by name.
+        self.assertEqual(self.quiet(ds.cmd_rollback_grid, self.d, argparse.Namespace(to=None)), 0, self.out)
+        self.assertEqual((grid / "latest").read_text(), "2026.12.06\n")
+        self.assertEqual(self.quiet(ds.cmd_rollback_grid, self.d, argparse.Namespace(to="2026.12.07")), 0)
+        self.assertEqual((grid / "latest").read_text(), "2026.12.07\n")
+        self.assertNotEqual(self.quiet(ds.cmd_rollback_grid, self.d, argparse.Namespace(to="nope")), 0)
+        self.assertEqual((grid / "latest").read_text(), "2026.12.07\n")
+        # --no-latest: a version published, latest left.
+        make_grid(src, "2026.12.08", dict(two, **{"lod/L1/32N/456_5424.ocwlod": b"L1'" * 100}), created=3)
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src / "2026.12.08", no_latest=True)),
+                         0, self.out)
+        self.assertTrue((grid / "2026.12.08/root.json").is_file())
+        self.assertEqual((grid / "latest").read_text(), "2026.12.07\n")
+        self.assert_port()
+
+    def test_the_catalogue_names_only_published_grid_versions(self):
+        """publish-worlds --packages with a catalogue listing grid versions
+        (spec 4.7.4 S-3e): refused until publish-grid put that root there."""
+        (self.root / "www/files/worlds").mkdir(parents=True)
+        tree = self.tmp / "publish"
+        v = make_grid(tree / "grid", "2026.12.06", {"tiles/32N/456/5427.ocwtile": b"T" * 100})
+        root = (v / "root.json").read_bytes()
+        cat = {"signed": {"format": 1, "generated_unix_s": 1, "worlds": [], "grid": {
+            "latest": "grid/latest", "versions": [{"version": "2026.12.06", "root": {
+                "path": "grid/2026.12.06/root.json", "size": len(root), "sha256": sha(root)}}]}},
+               "key": {"kind": "ocw-signing-key"}, "signature": "00"}
+        (tree / "catalogue.json").write_text(json.dumps(cat))
+        a = argparse.Namespace(dir=str(tree), version=None, no_latest=False, set=None, packages=True)
+        self.assertEqual(self.quiet(ds.cmd_publish_worlds, self.d, a), 2, self.out)
+        self.assertIn("publish-grid pub", self.out)
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(tree / "grid")), 0, self.out)
+        self.assertEqual(self.quiet(ds.cmd_publish_worlds, self.d, a), 0, self.out)
+        self.assertEqual((self.root / "www/files/worlds/catalogue.json").read_text(), json.dumps(cat))
+        self.assert_port()
+
+    def test_publish_grid_refuses_and_heals(self):
+        """Unsigned, a file that does not match its manifest here, a damaged
+        file there (deleted, sent again by the next run), the same version
+        with another root (a version never changes)."""
+        (self.root / "www/files/worlds").mkdir(parents=True)
+        src = self.tmp / "grid"
+        files = {"tiles/32N/456/5427.ocwtile": b"T" * 400, "blocks/32N/448_5424.ocwblock": b"B" * 200}
+        make_grid(src, "v1", files, signed=False)
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src)), 2)
+        self.assertIn("not signed", self.out)
+        v = make_grid(src, "v1", files)
+        (v / "tiles/32N/456/5427.ocwtile").write_bytes(b"X" * 400)
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src)), 2)
+        self.assertIn("do not match their manifest", self.out)
+        self.assertFalse((self.root / "www/files/worlds/grid").exists())
+        (v / "tiles/32N/456/5427.ocwtile").write_bytes(b"T" * 400)
+        grid = self.root / "www/files/worlds/grid"
+        obj = grid / "objects" / sha(b"T" * 400)[:2] / sha(b"T" * 400)
+        os.environ["FAKE_CORRUPT"] = str(obj)
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src)), 1, self.out)
+        os.environ.pop("FAKE_CORRUPT")
+        self.assertFalse(obj.exists(), "a damaged object is deleted there")
+        self.assertFalse((grid / "v1").exists())
+        self.assertFalse((grid / "latest").exists())
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src)), 0, self.out)
+        self.assertEqual((grid / "latest").read_text(), "v1\n")
+        make_grid(src, "v1", dict(files, **{"tiles/32N/456/5427.ocwtile": b"U" * 400}))
+        self.assertEqual(self.quiet(ds.cmd_publish_grid, self.d, self.grid_ns(src)), 1, self.out)
+        self.assertIn("a version never changes", self.out)
+        self.assertEqual((grid / "v1/tiles/32N/456/5427.ocwtile").read_bytes(), b"T" * 400)
 
     def test_deploy_and_rollback(self):
         (self.root / "server/bin").mkdir(parents=True)

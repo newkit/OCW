@@ -51,6 +51,13 @@ coordinator, so both sides check files the same way. Standard library only
           of media/, gallery/ and days/ the plan does not name; each touched
           folder's SHA256SUMS rewritten (media/DAY's emptied folders
           removed); --dry-run lists them and changes nothing
+    ocw_site.py grid-publish ROOT VERSION | grid-latest ROOT VERSION | grid-rollback ROOT [VERSION]
+          the global grid (spec 4.7.4 S-3e, www/files/worlds/grid): the
+          objects and block manifests of .incoming/VERSION/plan.json checked
+          (bad ones deleted), VERSION made of hard links into objects/ and
+          renamed into place; latest moved to VERSION (atomic rename, the
+          move kept in .latest-history); latest back to the version before
+    ocw_site.py grid-versions ROOT          rewrite and print grid/versions.json
     ocw_site.py home-legal ROOT              the home page's legal pages:
           www/home/NAME.tmpl.html → NAME.html with the operator's details
           from config/home.toml (spec 9.2 Q7; missing ones as a visible
@@ -678,6 +685,216 @@ def write_latest(root: Path, area: str, base_url: str = "") -> dict:
     return index
 
 
+# --------------------------------------------------------------------------
+# The global grid on the files site (spec 4.7.4 S-3e): www/files/worlds/grid/
+#
+#   objects/AA/SHA256       every tile, graph block and L1 / L2 file, stored
+#                           once by its SHA-256 (rsync sends only new ones)
+#   manifests/SHA256.json   the block manifests, one folder for all versions
+#                           (their names are their hashes, S-3c deviation 1)
+#   VERSION/root.json       the version's signed root; VERSION/manifests is a
+#                           link to ../manifests, its tiles/, blocks/ and lod/
+#                           are hard links into objects/ (the paths the
+#                           manifests name, so the format is unchanged)
+#   latest                  the newest version's name, moved last (rename)
+#   versions.json           the versions there, newest first
+#   .incoming/VERSION/      plan.json and root.json of a publish in progress
+#   .latest-history         every move of latest ("UNIX VERSION" lines)
+# --------------------------------------------------------------------------
+
+GRID_DIR = "www/files/worlds/grid"
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_GRID_VERSION = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_GRID_PATH = re.compile(r"^(tiles|blocks|lod)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+
+
+def grid_version_ok(v: str) -> bool:
+    """A version is a folder name (ocw_world::grid::root::check_version)."""
+    return bool(_GRID_VERSION.match(v or "")) and v not in (".", "..")
+
+
+def grid_file_ok(rel: str) -> bool:
+    """A file path of a version tree (tiles/, blocks/, lod/; no '..')."""
+    return bool(_GRID_PATH.match(rel or "")) and ".." not in rel.split("/") and len(rel) <= 300
+
+
+def grid_object_name(sha: str) -> str:
+    return "%s/%s" % (sha[:2], sha)
+
+
+def grid_root_info(path: Path) -> dict:
+    """What versions.json says about a root.json (its signed part; the
+    signature is the apps' business: the deploy side checks that it has one)."""
+    raw = path.read_bytes()
+    doc = json.loads(raw.decode("utf-8"))
+    signed = doc.get("signed") if isinstance(doc, dict) else None
+    if not isinstance(signed, dict):
+        raise ValueError("%s: not a root manifest" % path)
+    return {"version": signed.get("version"), "root_sha256": hashlib.sha256(raw).hexdigest(),
+            "root_size": len(raw), "created_unix_s": signed.get("created_unix_s"),
+            "zones": [z.get("zone") for z in signed.get("zones") or [] if isinstance(z, dict)],
+            "manifests": len(signed.get("manifests") or []),
+            "bytes": sum(int(m.get("bytes") or 0) for m in signed.get("manifests") or [] if isinstance(m, dict)),
+            "signed": "signature" in doc and "key" in doc}
+
+
+def grid_latest(grid: Path) -> str | None:
+    try:
+        v = (grid / "latest").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return v if grid_version_ok(v) else None
+
+
+def write_grid_versions(grid: Path) -> dict:
+    """grid/versions.json: every version folder with a root.json, newest
+    first (by its creation time, then name), and which one latest names."""
+    latest = grid_latest(grid)
+    out = []
+    for d in sorted(p for p in grid.iterdir() if p.is_dir() and grid_version_ok(p.name)
+                    and p.name not in ("objects", "manifests")) if grid.is_dir() else []:
+        try:
+            info = grid_root_info(d / "root.json")
+        except (OSError, ValueError):
+            continue
+        info["path"] = "%s/root.json" % d.name
+        info["latest"] = d.name == latest
+        out.append(info)
+    out.sort(key=lambda i: (i.get("created_unix_s") or 0, i["path"]), reverse=True)
+    doc = {"generated_unix": int(time.time()), "latest": latest, "versions": out}
+    grid.mkdir(parents=True, exist_ok=True)
+    _write(grid / "versions.json", json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    return doc
+
+
+def _grid_plan(grid: Path, version: str) -> dict:
+    inc = grid / ".incoming" / version
+    plan = json.loads((inc / "plan.json").read_text(encoding="utf-8"))
+    if plan.get("version") != version or not _HEX64.match(plan.get("root_sha256") or ""):
+        raise ValueError("plan.json is not the plan of version %s" % version)
+    files = plan.get("files")
+    if not isinstance(files, dict) or not all(grid_file_ok(k) and _HEX64.match(str(v)) for k, v in files.items()):
+        raise ValueError("plan.json: a file path or hash is not allowed")
+    mans = plan.get("manifests")
+    if not isinstance(mans, list) or not all(_HEX64.match(str(m)) for m in mans):
+        raise ValueError("plan.json: a block manifest hash is not allowed")
+    return plan
+
+
+def grid_publish(root: Path, version: str) -> int:
+    """Checks the objects and block manifests a version's plan names (every
+    file hashed once; a cache skips unchanged ones; bad ones deleted so the
+    next publish sends them again), then makes grid/VERSION – a temporary
+    folder of hard links renamed into place, so a version appears whole or
+    not at all. A version that is there already with the same root is left
+    as it is; with another root it is refused (a version never changes)."""
+    if not grid_version_ok(version):
+        print("grid-publish: %r is not a world version" % version, file=sys.stderr)
+        return 2
+    grid = root / GRID_DIR
+    inc = grid / ".incoming" / version
+    try:
+        plan = _grid_plan(grid, version)
+    except (OSError, ValueError) as e:
+        print("grid-publish: %s" % e, file=sys.stderr)
+        return 2
+    root_bytes = (inc / "root.json").read_bytes() if (inc / "root.json").is_file() else b""
+    if hashlib.sha256(root_bytes).hexdigest() != plan["root_sha256"]:
+        print("FAILED checksum root.json", file=sys.stderr)
+        return 1
+    objs = {grid_object_name(s): s for s in sorted(set(plan["files"].values()))}
+    mans = {"%s.json" % s: s for s in plan["manifests"]}
+    (grid / "objects").mkdir(parents=True, exist_ok=True)
+    (grid / "manifests").mkdir(parents=True, exist_ok=True)
+    failed = 0
+    for d, sums in ((grid / "objects", objs), (grid / "manifests", mans)):
+        res = verify(d, sums)
+        for n in res["missing"]:
+            print("FAILED missing %s/%s" % (d.name, n))
+        for n in res["bad"]:
+            print("FAILED checksum %s/%s" % (d.name, n))
+            if safe_name(n) and (d / n).is_file():
+                (d / n).unlink()
+        failed += len(res["missing"]) + len(res["bad"])
+        print("%s: ok %d (hashed %d)" % (d.name, len(res["ok"]), res["hashed"]))
+    if failed:
+        return 1
+    dest = grid / version
+    if (dest / "root.json").is_file():
+        if sha256_file(dest / "root.json") == plan["root_sha256"]:
+            print("grid %s: already there (the same root)" % version)
+            shutil.rmtree(inc, ignore_errors=True)
+            write_grid_versions(grid)
+            return 0
+        print("grid-publish: version %s is there with another root – a version never changes: "
+              "sign the new build as a new version" % version, file=sys.stderr)
+        return 1
+    tmp = grid / (".%s.tmp-%d" % (version, os.getpid()))
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    for rel, sha in sorted(plan["files"].items()):
+        p = tmp / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        os.link(grid / "objects" / grid_object_name(sha), p)
+    os.symlink("../manifests", tmp / "manifests")
+    (tmp / "root.json").write_bytes(root_bytes)
+    os.chmod(tmp / "root.json", 0o644)
+    for d, _, _ in os.walk(tmp):
+        os.chmod(d, 0o755)
+    os.rename(tmp, dest)
+    shutil.rmtree(inc, ignore_errors=True)
+    write_grid_versions(grid)
+    print("grid %s: %d file(s) linked, %d block manifest(s)" % (version, len(plan["files"]), len(mans)))
+    return 0
+
+
+def grid_set_latest(root: Path, version: str) -> int:
+    """grid/latest names VERSION (written beside, renamed over: a reader
+    sees the old or the new name, never half a file); the move is
+    appended to .latest-history (the rollback's list)."""
+    grid = root / GRID_DIR
+    if not grid_version_ok(version) or not (grid / version / "root.json").is_file():
+        print("grid-latest: no version %r there (publish-grid first)" % version, file=sys.stderr)
+        return 1
+    old = grid_latest(grid)
+    if old == version:
+        print("grid latest: %s (unchanged)" % version)
+        write_grid_versions(grid)
+        return 0
+    _write(grid / "latest", version + "\n")
+    os.chmod(grid / "latest", 0o644)
+    with open(grid / ".latest-history", "a", encoding="utf-8") as f:
+        f.write("%d %s\n" % (int(time.time()), version))
+    write_grid_versions(grid)
+    print("grid latest: %s → %s" % (old or "(none)", version))
+    return 0
+
+
+def grid_history(grid: Path) -> list:
+    try:
+        lines = (grid / ".latest-history").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    return [p[1] for p in (l.split() for l in lines) if len(p) == 2 and grid_version_ok(p[1])]
+
+
+def grid_rollback(root: Path, version: str | None = None) -> int:
+    """latest back to VERSION, or to the version latest named before the
+    current one (one that is still there)."""
+    grid = root / GRID_DIR
+    cur = grid_latest(grid)
+    if version is None:
+        hist = grid_history(grid)
+        # The entries before the last move to the current version.
+        while hist and hist[-1] == cur:
+            hist.pop()
+        version = next((v for v in reversed(hist) if v != cur and (grid / v / "root.json").is_file()), None)
+        if version is None:
+            print("grid-rollback: no earlier version to go back to", file=sys.stderr)
+            return 1
+    return grid_set_latest(root, version)
+
+
 ART_AREAS = (("days", "Day zips: every screenshot, video, sound, log and the journal of a build day (text masked); "
                       "index.md describes the test-output files"),
              ("videos", "The day videos and the whole diary video (ocw-build-diary.mp4)"),
@@ -1117,6 +1334,18 @@ def main(argv=None) -> int:
         idx = write_latest(Path(rest[0]), rest[1], rest[2] if len(rest) > 2 else "")
         print("%s: %d version(s)%s" % (rest[1], len(idx["sets"]),
                                        (", latest " + idx["sets"][0]["version"]) if idx["sets"] else ""))
+        return 0
+    if cmd == "grid-publish":
+        return grid_publish(Path(rest[0]), rest[1])
+    if cmd == "grid-latest":
+        return grid_set_latest(Path(rest[0]), rest[1])
+    if cmd == "grid-rollback":
+        return grid_rollback(Path(rest[0]), rest[1] if len(rest) > 1 else None)
+    if cmd == "grid-versions":
+        doc = write_grid_versions(Path(rest[0]) / GRID_DIR)
+        for v in doc["versions"]:
+            print("%s%s root %s… %d manifest(s) %s" % (v["path"].split("/")[0], " (latest)" if v["latest"] else "",
+                                                     v["root_sha256"][:12], v["manifests"], _human(v["bytes"])))
         return 0
     if cmd == "home-legal":
         root = Path(rest[0])

@@ -179,6 +179,17 @@ pub fn is_url(spec: &str) -> bool {
     spec.starts_with("https://") || spec.starts_with("http://")
 }
 
+/// The spec of the session's version `version` for a ride on the grid
+/// world `spec` (spec 4.7.4 S-3e): only for a grid on a files site
+/// (`…/grid/latest`, `…/grid/<version>/root.json`) – that version's root
+/// on the same site; `None` for files on this computer and packages.
+pub fn session_version_spec(spec: &str, version: &str) -> Option<String> {
+    if !is_url(spec) {
+        return None;
+    }
+    ocw_worldstore::stream::grid::version_spec(spec, version)
+}
+
 /// Opens the package at `url` on a files site (spec 4.7.4 S-2).
 pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> {
     use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
@@ -187,25 +198,28 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
     let hosts = HostList::builtin().with_extra(&args.world_extra_hosts);
     hosts.check(url)?;
     let root = opts.cache.root().to_path_buf();
-    let o = ocw_worldstore::stream::file::open_http(
-        url,
-        "",
-        ocw_worldstore::stream::file::HttpOpen {
-            trust: opts.trust.clone(),
-            now_unix_s: opts.now_unix_s,
-            cache_dir: root.join(STREAM_DIR),
-            cache_budget: budget_of_gb(args.world_cache_gb as i64),
-            pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
-            http: HttpRangeFetch::new(HttpConfig {
-                hosts,
-                ..HttpConfig::default()
-            }),
-        },
-        OpenParams {
-            far_spacing_m: Some(ocw_render::far_terrain::FAR_SPACING_M),
-            ..OpenParams::default()
-        },
-    )?;
+    let http = ocw_worldstore::stream::file::HttpOpen {
+        trust: opts.trust.clone(),
+        now_unix_s: opts.now_unix_s,
+        cache_dir: root.join(STREAM_DIR),
+        cache_budget: budget_of_gb(args.world_cache_gb as i64),
+        pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
+        http: HttpRangeFetch::new(HttpConfig {
+            hosts,
+            ..HttpConfig::default()
+        }),
+    };
+    let params = OpenParams {
+        far_spacing_m: Some(ocw_render::far_terrain::FAR_SPACING_M),
+        ..OpenParams::default()
+    };
+    // A grid version on the files site (spec 4.7.4 S-3e): `…/grid/latest`
+    // (pinned for this ride) or `…/grid/<version>/root.json`.
+    let o = if ocw_worldstore::stream::grid::is_grid_url(url) {
+        ocw_worldstore::stream::file::open_grid_http(url, http, params, None)?
+    } else {
+        ocw_worldstore::stream::file::open_http(url, "", http, params)?
+    };
     let line = ocw_worldstore::stream::file::describe(&o);
     info!("world package {line}");
     println!("world package {line}");
@@ -1258,6 +1272,22 @@ mod tests {
         // frame that waited for a batch of tiles would take far longer).
         assert!(slowest < 0.25, "slowest frame {slowest:.3} s");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Spec 4.7.4 S-3e: the session's version is followed only for a grid
+    /// on a files site – the same site's version root; a grid on this
+    /// computer and a package keep the note (the rider opens it).
+    #[test]
+    fn the_sessions_grid_version_is_followed_only_from_a_files_site() {
+        assert_eq!(
+            session_version_spec("https://h.invalid:44433/worlds/grid/latest", "2026.12.05")
+                .as_deref(),
+            Some("https://h.invalid:44433/worlds/grid/2026.12.05/root.json")
+        );
+        assert!(session_version_spec("data/grid-test/li/grid/latest", "test-li").is_none());
+        assert!(
+            session_version_spec("https://h.invalid/worlds/pkg/li/14/manifest.json", "x").is_none()
+        );
     }
 
     /// Spec 4.7.4 S-2, at the app layer: the desktop streams Streamtown

@@ -4079,6 +4079,10 @@ impl ClientCore {
     pub fn set_world_grid(&mut self, grid: Option<v1::WorldGridId>) {
         self.world_grid = grid;
     }
+    /// The grid world's version this client rides ([`Self::set_world_grid`]).
+    pub fn world_grid(&self) -> Option<&v1::WorldGridId> {
+        self.world_grid.as_ref()
+    }
     /// The grid world's version the session's server rides (its Welcome).
     pub fn server_grid(&self) -> Option<&v1::WorldGridId> {
         self.server_grid.as_ref()

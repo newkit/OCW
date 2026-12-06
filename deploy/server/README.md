@@ -181,6 +181,8 @@ CloudDNS in the CCP makes the REST key enough.
 | `fonts-sync MACHINE [--dry-run]` | The headings' fonts (spec 3.2.7 *Brand font*) to `www/fonts/`, served at `https://GAME_DOMAIN/fonts/` (Caddy's `handle /fonts/*`: font types, a week's cache, CORS only for the browser preview's origin `https://newkit.github.io`): the open fallback `Oswald-Bold.ttf` from the repo and, where deb has them, the licensed brand font's files from the main checkout's git-ignored `config/fonts/brand/` (`scripts/brand-font.sh build`; never committed, never on GitHub; names printed, never contents); rsync `--delete`, checked there against their `SHA256SUMS`. The route reaches an existing server's Caddyfile with `accounts-setup` (`ocw-caddy-route`) or the bootstrap. |
 | `home-imprint MACHINE [--set KEY=VALUE]... [--from FILE]` | The operator's details for the imprint and the privacy pages into the server's `config/home.toml` (`[imprint]`: `name`, `street`, `postcode_city`, `country`, `managing_directors`, `register_court`, `register_number`, `vat_id`, `email`, `phone`; each value on ssh's stdin, never printed; an empty value removes a key), then the legal pages filled in again; prints the keys still missing. `email` is shown **only as an image**: rendered here with ffmpeg's `drawtext` (DejaVu Sans) into `imprint-contact.png` / `imprint-contact-dark.png` and sent to `www/home/` (refused, nothing set, when ffmpeg or `drawtext` is missing – never a text fallback). `phone=none` leaves the telephone line out. |
 | `publish-worlds MACHINE DIR [--set NAME] [--no-latest]` | The world files of a folder's `SHA256SUMS` (`ocw-world-*.zip`, `*-osm-source.zip`, packages, manifests, routes, `*.latest`, `preview-worlds.json` – a release folder or `target/web-preview-worlds/release/` fetched from marge) to `www/files/worlds/NAME/` (NAME: the version in the zip names, else the folder's name); then `worlds/latest.json`. |
+| `publish-grid MACHINE DIR [--dry-run] [--no-latest]` | A signed version of the global grid (spec 4.7.4 S-3e) to `www/files/worlds/grid/`: checked here, the files not there yet sent by their SHA-256, checked there, the version made as one folder of hard links renamed into place, `latest` moved last. See *The global grid*. |
+| `rollback-grid MACHINE [--to VERSION]` | `worlds/grid/latest` back to the version before (or VERSION). |
 | `status MACHINE` | The kit's services, certificates (days left, per role), whether `/join.json` answers, the current / previous bundle and the world, the last syncs, the newest backup, "reboot required", disks and units. |
 | `backup MACHINE [--fetch DIR]` | Makes a backup now and copies it to deb (`~/ocw-deploy-backups/MACHINE/`, 0700, on disk – never `/tmp`); with `accounts = "on"` also the accounts' age-encrypted backup (refused there while no age public key is set). |
 | `mail-setup MACHINE [--dry-run] [--yes]` | A send-only Postfix on the loopback interface – `mail = "relay"`: through the authenticated SMTP relay (its password from deb's `config/secrets.toml [mail_relay]`, refused while a placeholder); `mail = "send"`: delivering itself with DKIM signing (OpenDKIM; the key made there). The plan first (no secret in it), then – asked – `mail-setup.sh apply` with sudo. Idempotent. See *Outgoing mail*. |
@@ -347,6 +349,51 @@ downloads) are served by Caddy's `file_server` for every file.
 `latest.json` (per area) names the newest version with each file's name,
 size, SHA-256 and URL; `index.json` lists all. The apps do not read it yet –
 how they could switch is spec 11.6 Q5.
+
+### The global grid (`/worlds/grid/`, spec 4.7.4 S-3e)
+
+`publish-grid MACHINE DIR` sends a signed grid version (`world-builder grid`
++ `grid-root --key`; DIR is the version's folder with `root.json`, or the
+grid folder whose `latest` names one) to `www/files/worlds/grid/`:
+
+| Path | What | Cache |
+|---|---|---|
+| `objects/AA/SHA256` | every tile, graph block and L1 / L2 file, once by its SHA-256 (not served) | – |
+| `manifests/SHA256.json` | the block manifests of every version (named by their hash) | a year, immutable |
+| `VERSION/root.json` | the signed root | `no-cache` |
+| `VERSION/manifests` | a link to `../manifests` | |
+| `VERSION/tiles/…`, `blocks/…`, `lod/…` | hard links into `objects/` – the paths the manifests name | a year, immutable |
+| `latest` | the newest version's name (`text/plain`) | `no-cache` |
+| `versions.json` | every version there, newest first, which one is latest | `no-cache` |
+
+Order: every file checked here against its manifest (the root must be
+signed; a file that differs stops the run before anything is sent), the
+new objects and manifests sent (`rsync --ignore-existing`: a file unchanged
+since an earlier version is never sent again), every object of the version
+checked there (a damaged one deleted, sent again by the next run), the
+version made there as a folder of hard links that is renamed into place
+(it appears whole or not at all; a version that is there with another root
+is refused – a version never changes), then `latest` written beside and
+renamed over the old one (its moves in `.latest-history`). `--dry-run`
+prints the plan and how many files and MB would be sent, and changes
+nothing. `rollback-grid MACHINE [--to VERSION]` moves `latest` back to the
+version before (or to VERSION); versions are never deleted by it.
+
+The browser app at `/ride/` is cross-origin isolated: the grid's paths send
+`Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy:
+cross-origin`, expose `Content-Range` and answer the `Range` preflight
+(`OPTIONS`, 204). The JSON (root, manifests, `versions.json`) is compressed
+(the site's `encode zstd gzip`; a full 64 km square's manifest is about
+1.9 MB raw); the tiles and blocks are served as they are, so their byte
+ranges stay ranges of the file. The dot files (`.incoming/`,
+`.latest-history`, the verify caches, rsync's partial folders) and
+`objects/` answer 404.
+
+The catalogue lists the versions: `world-builder catalogue TREE --key KEY`
+adds every signed `TREE/grid/VERSION/root.json` (the same layout) as
+`grid.versions` with `grid.latest`; `publish-worlds MACHINE TREE --packages`
+refuses a catalogue that names a grid version not published yet. So the
+order is `publish-grid` first, then the catalogue.
 
 ## The home page
 

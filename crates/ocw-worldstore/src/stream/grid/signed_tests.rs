@@ -323,3 +323,125 @@ fn grid_sources() {
     assert!(is_grid_url("w/root.json"));
     assert_ne!(pin_name("a"), pin_name("b"));
 }
+
+/// The session's version of a hosted grid (spec 4.7.4 S-3e): the same
+/// site and grid, that version's root, the zone kept; nothing for a
+/// folder that is no grid's, unsigned indexes, packages or bad names.
+#[test]
+fn the_sessions_version_of_a_hosted_grid() {
+    let latest = "https://h.invalid:44433/worlds/grid/latest";
+    assert_eq!(
+        version_spec(latest, "2026.12.05").as_deref(),
+        Some("https://h.invalid:44433/worlds/grid/2026.12.05/root.json")
+    );
+    assert_eq!(
+        version_spec(
+            "https://h.invalid/worlds/grid/2026.12.06/root.json#32N",
+            "2026.12.05"
+        )
+        .as_deref(),
+        Some("https://h.invalid/worlds/grid/2026.12.05/root.json#32N")
+    );
+    assert!(version_spec("https://h.invalid/worlds/x/2026.12.06/root.json", "a").is_none());
+    assert!(version_spec("https://h.invalid/worlds/grid/v/grid.json", "a").is_none());
+    assert!(version_spec(latest, "../etc").is_none());
+    assert!(version_spec(latest, "").is_none());
+    assert!(version_spec("https://h.invalid/worlds/pkg/li/manifest.json", "a").is_none());
+}
+
+/// A hosted grid streams over HTTP (spec 4.7.4 S-3e, the desktop's
+/// `open_url` of a grid): `…/grid/latest` pins the newest version, its
+/// signed root, manifests and blocks checked and its tiles streamed into
+/// the content-addressed disk cache; the session's older version opens
+/// by its root's hash from the same site (another root refused before a
+/// block is read) and fetches only the tile the two versions do not
+/// share; with the site down the last pinned version starts offline; an
+/// untrusted root is refused (never an unsigned grid from the network).
+#[test]
+fn a_hosted_grid_streams_over_http_and_follows_the_sessions_version() {
+    use crate::stream::file::tests::take_n;
+    use crate::stream::file::{HttpOpen, OpenParams, open_grid_http};
+    let tmp = tempfile::tempdir().unwrap();
+    let (rk, key) = keys(41);
+    write_version(tmp.path(), "2026.12.05", Some(&key), false);
+    let (vb, _) = write_version(tmp.path(), "2026.12.06", Some(&key), true);
+    let root_a = sha256(&std::fs::read(tmp.path().join("grid/2026.12.05/root.json")).unwrap());
+    let root_b = sha256(&std::fs::read(vb.join(root::ROOT_FILE)).unwrap());
+    let server = crate::serve::RangeServer::dir(tmp.path(), "127.0.0.1:0").unwrap();
+    let cache = tmp.path().join("cache");
+    let open = |spec: &str, trust: TrustStore, expect| {
+        open_grid_http(
+            spec,
+            HttpOpen {
+                trust,
+                now_unix_s: NOW,
+                cache_dir: cache.join(crate::stream::disk::STREAM_DIR),
+                cache_budget: 1 << 30,
+                pinned: None,
+                http: crate::http::HttpRangeFetch::new(crate::http::HttpConfig::fast(
+                    crate::http::HostList::local_only(),
+                )),
+            },
+            OpenParams::default(),
+            expect,
+        )
+    };
+    let trust = TrustStore::new([rk.public()]);
+    let latest = format!("{}/grid/latest", server.url());
+    // Untrusted: refused.
+    assert!(open(&latest, TrustStore::default(), None).is_err());
+    // The newest version, pinned.
+    let mut b = open(&latest, trust.clone(), None).unwrap();
+    assert!(b.world.trust.is_trusted(), "{}", b.world.trust);
+    assert_eq!(b.world.identity.content_hash, root_b);
+    let gb = b.world.grid.clone().unwrap();
+    assert_eq!(
+        (gb.version.as_str(), gb.root_sha256),
+        ("2026.12.06", Some(root_b))
+    );
+    let all: Vec<(ocw_world::package::TileKey, usize)> =
+        crate::stream::plan::tile_chunks(&b.base.file)
+            .iter()
+            .map(|(k, i)| (*k, *i))
+            .collect();
+    let tiles =
+        |log: &[crate::serve::Logged]| log.iter().filter(|l| l.path.ends_with(".ocwtile")).count();
+    let svc = b.serve();
+    svc.request(&all);
+    for (k, r) in take_n(&svc, all.len()) {
+        assert!(r.is_ok(), "tile {k:?}: {r:?}");
+    }
+    drop(svc);
+    let reads_b = tiles(&server.log());
+    assert!(
+        reads_b >= all.len(),
+        "{reads_b} reads for {} tiles",
+        all.len()
+    );
+    // The session's version A by its root's hash; another root for that
+    // spec is refused.
+    let spec_a = version_spec(&latest, "2026.12.05").unwrap();
+    let e = open(&spec_a, trust.clone(), Some(root_b)).err().unwrap();
+    assert!(e.contains("not the session's world version"), "{e}");
+    let mut a = open(&spec_a, trust.clone(), Some(root_a)).unwrap();
+    assert_eq!(a.world.identity.content_hash, root_a);
+    assert_eq!(a.world.grid.as_ref().unwrap().version, "2026.12.05");
+    let svc = a.serve();
+    svc.request(&all);
+    for (k, r) in take_n(&svc, all.len()) {
+        assert!(r.is_ok(), "tile {k:?}: {r:?}");
+    }
+    drop(svc);
+    // Only the tile rebuilt in B differs: the others came from the
+    // content-addressed cache.
+    let reads_a = tiles(&server.log()) - reads_b;
+    assert!(
+        (1..all.len()).contains(&reads_a),
+        "{reads_a} tile reads for version A ({} tiles)",
+        all.len()
+    );
+    // Offline: the version `latest` pinned last starts from the kept copy.
+    server.set_down(true);
+    let off = open(&latest, trust, None).unwrap();
+    assert_eq!(off.world.identity.content_hash, root_b);
+}

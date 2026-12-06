@@ -73,6 +73,22 @@ tested on the deploy server – binaries come from a build machine.
                                   catalogue DIR --key KEY) to files_domain
                                   /worlds/ – the packages first, checked
                                   there, the catalogue last
+    publish-grid MACHINE DIR [--dry-run] [--no-latest]
+                                  a signed version of the global grid (spec
+                                  4.7.4 S-3e; DIR: a version's folder with its
+                                  root.json, or a grid folder whose `latest`
+                                  names one) to files_domain /worlds/grid/:
+                                  every file checked here first, sent by its
+                                  SHA-256 into grid/objects/ (only files not
+                                  there yet), the block manifests into the
+                                  shared grid/manifests/, checked there, the
+                                  version made there as one folder of hard
+                                  links (renamed into place), grid/latest
+                                  moved last; --dry-run: the plan and what
+                                  would be sent, nothing changed
+    rollback-grid MACHINE [--to VERSION]
+                                  grid/latest back to the version before (or
+                                  VERSION); the versions stay
   the browser app (game_domain /ride/; spec 11.6 *Browser app*)
     web-deploy MACHINE DIR [--id ID] [--dry-run]
                                   an assembled preview site (make web-preview
@@ -474,6 +490,50 @@ def masker(d: Deploy):
 # --------------------------------------------------------------------------
 
 
+# The global grid's files on files_domain /worlds/grid/ (spec 4.7.4 S-3e,
+# publish-grid): what never changes under its name – a version's tiles,
+# blocks, L1 / L2 tiles and the block manifests (named by their hash) – is
+# cached for a year (immutable); latest, versions.json and the roots are
+# revalidated on every read (a moved latest is seen at once; a root is
+# small). The browser app at game_domain /ride/ is cross-origin isolated
+# (COEP require-corp): it reads the tiles with CORS (range requests, the
+# Range header allowed and Content-Range exposed) and CORP cross-origin.
+# The JSON manifests are compressed (zstd / gzip, the site's encode; a
+# 64 km square's manifest is about 1.9 MB raw); the binary files are not,
+# so their ranges stay byte ranges of the file.
+GRID_MOVING = ("/worlds/grid/latest", "/worlds/grid/versions.json", "/worlds/grid/*/root.json")
+GRID_HIDDEN = ("/worlds/grid/.*", "/worlds/grid/*/.*", "/worlds/grid/objects/*", "*/.ocw-verified.json",
+               "*/.rsync-partial/*")
+
+
+def grid_files_route() -> list:
+    return ["\t# The global grid (spec 4.7.4 S-3e, publish-grid): hashed files immutable for a year, latest,",
+            "\t# versions.json and the roots revalidated; CORS and CORP for the browser app at /ride/.",
+            "\t@gridhidden path %s" % " ".join(GRID_HIDDEN),
+            "\trespond @gridhidden 404",
+            "\t@gridpreflight {", "\t\tmethod OPTIONS", "\t\tpath /worlds/grid/*", "\t}",
+            "\theader @gridpreflight {",
+            "\t\tAccess-Control-Allow-Origin \"*\"",
+            "\t\tAccess-Control-Allow-Methods \"GET, HEAD, OPTIONS\"",
+            "\t\tAccess-Control-Allow-Headers \"Range, If-Range\"",
+            "\t\tAccess-Control-Max-Age \"86400\"",
+            "\t}",
+            "\trespond @gridpreflight 204",
+            "\t@grid path /worlds/grid/*",
+            "\theader @grid {",
+            "\t\tAccess-Control-Allow-Origin \"*\"",
+            "\t\tAccess-Control-Expose-Headers \"Content-Range, Content-Length, Accept-Ranges, ETag\"",
+            "\t\tCross-Origin-Resource-Policy cross-origin",
+            "\t\tTiming-Allow-Origin \"*\"",
+            "\t}",
+            "\t@gridmoving path %s" % " ".join(GRID_MOVING),
+            "\theader @gridmoving Cache-Control \"no-cache\"",
+            "\t@gridlatest path /worlds/grid/latest",
+            "\theader @gridlatest Content-Type \"text/plain; charset=utf-8\"",
+            "\t@gridfixed {", "\t\tpath /worlds/grid/*", "\t\tnot path %s" % " ".join(GRID_MOVING), "\t}",
+            "\theader @gridfixed Cache-Control \"public, max-age=31536000, immutable\""]
+
+
 def caddyfile(d: Deploy) -> str:
     root = d.data_root
     log = lambda n: ("\tlog {\n\t\toutput file /var/log/caddy/%s.log {\n\t\t\troll_size 50MiB\n\t\t\troll_keep 5\n"  # noqa: E731
@@ -544,8 +604,9 @@ def caddyfile(d: Deploy) -> str:
                 "\t@pointers path */latest.json */index.json */SHA256SUMS",
                 "\theader @pointers Cache-Control \"no-cache\"",
                 "\t@versioned {", "\t\tpath /releases/* /worlds/*",
-                "\t\tnot path */latest.json */index.json */SHA256SUMS", "\t}",
+                "\t\tnot path */latest.json */index.json */SHA256SUMS /worlds/grid/*", "\t}",
                 "\theader @versioned Cache-Control \"public, max-age=86400\"",
+                *grid_files_route(),
                 "\t# The art project's files (OCW-ART): a day; the indexes, MANIFEST.tsv and the",
                 "\t# growing diary video 5 minutes, revalidated.",
                 "\t@artfiles {", "\t\tpath /art/*",
@@ -3153,8 +3214,25 @@ def cmd_publish_world_packages(d: Deploy, a) -> int:
     if err:
         print(err, file=sys.stderr)
         return 2
+    # The grid versions the catalogue lists must be on the site already
+    # (publish-grid first): it never names a root that is not there.
+    signed = json.loads((src / "catalogue.json").read_text(encoding="utf-8")).get("signed") or {}
+    for v in (signed.get("grid") or {}).get("versions") or []:
+        path, want = str(v.get("root", {}).get("path", "")), str(v.get("root", {}).get("sha256", ""))
+        if not ocw_site.safe_name(path) or not path.startswith("grid/"):
+            print("catalogue.json: not a grid root's path: %r" % path, file=sys.stderr)
+            return 2
+        q = shlex.quote("%s/www/files/worlds/%s" % (d.data_root, path))
+        got = ssh(d, "sha256sum %s 2>/dev/null || true" % q).stdout.split()
+        if not got or got[0] != want:
+            print("catalogue.json lists grid version %s, which is not on %s as listed: publish-grid %s "
+                  "DIR/grid/%s first" % (v.get("version"), d.name, d.name, v.get("version")), file=sys.stderr)
+            return 2
     sums = {n: ocw_site.sha256_file(str(src / n)) for n in names}
-    ok = push_set(d, {n: str(src / n) for n in names}, sums, "www/files/worlds", "world packages")
+    if not names:
+        ok = True
+    else:
+        ok = push_set(d, {n: str(src / n) for n in names}, sums, "www/files/worlds", "world packages")
     if ok:
         # The catalogue last: it never names a file that is not there yet.
         cat = {"catalogue.json": ocw_site.sha256_file(str(src / "catalogue.json"))}
@@ -3190,6 +3268,192 @@ def cmd_publish_worlds(d: Deploy, a) -> int:
     site(d, "record-sync", d.data_root, "worlds", json.dumps({"set": name, "files": len(files), "ok": ok}),
          check=False)
     return 0 if ok else 1
+
+
+# ---- the global grid (spec 4.7.4 S-3e): files_domain /worlds/grid/
+
+GRID_DIR = ocw_site.GRID_DIR
+GRID_MANIFEST = re.compile(r"^manifests/([0-9a-f]{64})\.json$")
+
+
+def grid_version_dir(src: Path) -> Path | None:
+    """DIR itself when it holds a root.json, else the version its `latest`
+    names (a grid folder as world-builder grid-root --latest leaves it)."""
+    if (src / "root.json").is_file():
+        return src
+    try:
+        v = (src / "latest").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return src / v if ocw_site.grid_version_ok(v) and (src / v / "root.json").is_file() else None
+
+
+def grid_plan(vdir: Path):
+    """The plan of a version folder, or an error: the signed root, every
+    block manifest it names (size and SHA-256 as the root says), every
+    file those name (size and SHA-256 as the manifest says) – all checked
+    here before anything is sent. Returns (plan, files {sha: local path},
+    manifests {sha: local path}, error)."""
+    raw = (vdir / "root.json").read_bytes()
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except ValueError as e:
+        return None, None, None, "root.json: %s" % e
+    signed = doc.get("signed") if isinstance(doc, dict) else None
+    if not isinstance(signed, dict):
+        return None, None, None, "root.json is not a root manifest"
+    if "key" not in doc or "signature" not in doc:
+        return None, None, None, ("root.json is not signed: the apps refuse an unsigned grid from the network "
+                                  "(world-builder grid-root DIR --key KEY)")
+    version = str(signed.get("version") or "")
+    if not ocw_site.grid_version_ok(version):
+        return None, None, None, "root.json: %r is not a world version" % version
+    files: dict = {}  # path in the version -> sha
+    local: dict = {}  # sha -> local path
+    sizes: dict = {}
+    mans: dict = {}
+    counts = {"tiles": 0, "blocks": 0, "lod": 0}
+    for ref in signed.get("manifests") or []:
+        path, sha, size = ref.get("path", ""), str(ref.get("sha256", "")), ref.get("size")
+        m = GRID_MANIFEST.match(path)
+        if not m or m.group(1) != sha:
+            return None, None, None, "root.json names a block manifest outside manifests/<sha256>.json: %r" % path
+        mp = vdir / path
+        if not mp.is_file() or mp.stat().st_size != size or ocw_site.sha256_file(mp) != sha:
+            return None, None, None, "%s: missing or not the file the root names" % path
+        mans[sha] = str(mp)
+        try:
+            bm = json.loads(mp.read_text(encoding="utf-8"))
+        except ValueError as e:
+            return None, None, None, "%s: %s" % (path, e)
+        for kind in ("blocks", "tiles", "lod"):
+            for e in bm.get(kind) or []:
+                rel, h, n = e.get("path", ""), str(e.get("sha256", "")), e.get("size")
+                if not ocw_site.grid_file_ok(rel) or not ocw_site._HEX64.match(h) or not isinstance(n, int):
+                    return None, None, None, "%s: not a file of a version: %r" % (path, rel)
+                if files.get(rel, h) != h:
+                    return None, None, None, "%s is listed twice with two hashes" % rel
+                files[rel] = h
+                local[h] = str(vdir / rel)
+                sizes[h] = n
+                counts[kind] += 1
+    plan = {"format": 1, "version": version, "root_sha256": hashlib.sha256(raw).hexdigest(),
+            "created_unix_s": signed.get("created_unix_s"),
+            "zones": [z.get("zone") for z in signed.get("zones") or [] if isinstance(z, dict)],
+            "files": dict(sorted(files.items())), "manifests": sorted(mans), **counts,
+            "bytes": sum(sizes.values())}
+    # Every file here, by its size and hash (a cache skips unchanged ones).
+    missing = sorted(rel for rel, h in files.items()
+                     if not (vdir / rel).is_file() or os.path.getsize(vdir / rel) != sizes[h])
+    if missing:
+        return None, None, None, "%d file(s) the manifests name are missing or of another size here: %s" % (
+            len(missing), " ".join(missing[:5]))
+    bad = local_verify({rel: str(vdir / rel) for rel in files}, files, "grid-" + version)
+    if bad:
+        return None, None, None, "%d file(s) here do not match their manifest: %s" % (len(bad), " ".join(bad[:5]))
+    return plan, local, mans, None
+
+
+def grid_stage(plan: dict, local: dict, mans: dict, vdir: Path) -> Path:
+    """A folder of links laid out as on the server – objects/AA/SHA,
+    manifests/SHA.json, .incoming/VERSION/{plan,root}.json; rsync
+    (--copy-links) sends the files they point at."""
+    stage = Path(tempfile.mkdtemp(prefix="ocw-grid-stage-"))
+    for sha, p in local.items():
+        q = stage / "objects" / ocw_site.grid_object_name(sha)
+        q.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(os.path.abspath(p), q)
+    (stage / "manifests").mkdir()
+    for sha, p in mans.items():
+        os.symlink(os.path.abspath(p), stage / "manifests" / ("%s.json" % sha))
+    inc = stage / ".incoming" / plan["version"]
+    inc.mkdir(parents=True)
+    (inc / "plan.json").write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
+    shutil.copyfile(vdir / "root.json", inc / "root.json")
+    return stage
+
+
+def rsync_listed(d: Deploy, src: str, dest_rel: str, extra=()) -> tuple:
+    """rsync -n -i (changes nothing there): the files it would send."""
+    dest = "%s:%s/%s" % (d.target(), d.data_root, dest_rel.strip("/"))
+    argv = [os.environ.get("OCW_DEPLOY_RSYNC", "rsync"), "-rlt", "-n", "-i", "-e", rsync_e(d)] + list(extra) + [
+        src, dest + "/"]
+    r = subprocess.run(argv, capture_output=True, text=True)
+    sent = [l.split(" ", 1)[1] for l in (r.stdout or "").splitlines() if l[:2] in ("<f", ">f") and " " in l]
+    return r.returncode, sent
+
+
+def cmd_publish_grid(d: Deploy, a) -> int:
+    """A signed grid version to files_domain /worlds/grid/ (spec 4.7.4
+    S-3e): checked here, sent by content (rsync --ignore-existing of the
+    objects named by their SHA-256: a file unchanged since an earlier
+    version is never sent again), checked there, made there as one folder
+    of hard links renamed into place, latest moved last."""
+    usable(d)
+    if not d.files_domain:
+        print("%s has no files_domain: no download area" % d.name, file=sys.stderr)
+        return 2
+    vdir = grid_version_dir(Path(a.dir))
+    if vdir is None:
+        print("%s: no root.json (and no latest naming a version with one) – world-builder grid-root DIR "
+              "--key KEY first" % a.dir, file=sys.stderr)
+        return 2
+    plan, local, mans, err = grid_plan(vdir)
+    if err:
+        print("publish-grid: %s" % err, file=sys.stderr)
+        return 2
+    v = plan["version"]
+    url = "%s/worlds/grid/" % d.https_url(d.files_domain).rstrip("/")
+    print("publish-grid %s: version %s (zones %s): %d tiles, %d graph blocks, %d L1 / L2 tiles in %d block "
+          "manifest(s), %.1f MB; root %s…" % (d.name, v, ", ".join(plan["zones"]) or "-", plan["tiles"],
+                                              plan["blocks"], plan["lod"], len(mans), plan["bytes"] / 1e6,
+                                              plan["root_sha256"][:12]), flush=True)
+    stage = grid_stage(plan, local, mans, vdir)
+    try:
+        sent_args = ["--ignore-existing", "--copy-links", "--exclude=/.incoming"]
+        if a.dry_run:
+            rc, sent = rsync_listed(d, str(stage) + "/", GRID_DIR, sent_args)
+            sizes = {"objects/" + ocw_site.grid_object_name(h): os.path.getsize(p) for h, p in local.items()}
+            sizes.update({"manifests/%s.json" % h: os.path.getsize(p) for h, p in mans.items()})
+            new_bytes = sum(sizes.get(n, 0) for n in sent)
+            print("[plan] send %d of %d file(s), %.1f MB (the others are there already, by their SHA-256)"
+                  % (len(sent), len(sizes), new_bytes / 1e6))
+            print("[plan] check every file of the version there, make grid/%s of hard links (renamed into "
+                  "place), then %s" % (v, "leave grid/latest as it is" if a.no_latest else
+                                       "move grid/latest to %s (atomic; rollback-grid %s goes back)" % (v, d.name)))
+            print("[plan] served at %s%s/root.json and %slatest" % (url, v, url))
+            return 0 if rc == 0 else 1
+        ssh(d, "mkdir -p %s" % " ".join(shlex.quote("%s/%s/%s" % (d.data_root, GRID_DIR, p))
+                                        for p in ("objects", "manifests", ".incoming")))
+        rc = rsync(d, [str(stage) + "/"], GRID_DIR, sent_args)
+        if rc != 0:
+            print("publish-grid: rsync stopped (exit %d); run again to resume" % rc, file=sys.stderr)
+            return 1
+        rc = rsync(d, [str(stage / ".incoming" / v)], "%s/.incoming" % GRID_DIR, ["--copy-links"])
+        if rc != 0:
+            print("publish-grid: the plan was not sent (exit %d)" % rc, file=sys.stderr)
+            return 1
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    r = site(d, "grid-publish", d.data_root, v, check=False)
+    ok = r.returncode == 0
+    if not ok:
+        print("publish-grid: files that did not match were deleted there; run again to send them again",
+              file=sys.stderr)
+    if ok and not a.no_latest:
+        ok = site(d, "grid-latest", d.data_root, v, check=False).returncode == 0
+    site(d, "record-sync", d.data_root, "grid",
+         json.dumps({"version": v, "files": len(local) + len(mans) + 1, "latest": ok and not a.no_latest,
+                     "ok": ok}), check=False)
+    if ok:
+        print("publish-grid: %s at %s%s/root.json%s" % (v, url, v, "" if a.no_latest else
+                                                        " (latest; back: rollback-grid %s)" % d.name))
+    return 0 if ok else 1
+
+
+def cmd_rollback_grid(d: Deploy, a) -> int:
+    usable(d)
+    return site(d, "grid-rollback", d.data_root, *([a.to] if a.to else []), check=False).returncode
 
 
 # ---- operations
@@ -3517,6 +3781,7 @@ COMMANDS = {
     "bootstrap": cmd_bootstrap, "build": cmd_build, "deploy": cmd_deploy, "rollback": cmd_rollback,
     "deploy-world": cmd_deploy_world, "rollback-world": cmd_rollback_world, "set-secret": cmd_set_secret,
     "art-sync": cmd_art_sync, "art-prune": cmd_art_prune, "publish-release": cmd_publish_release, "publish-worlds": cmd_publish_worlds,
+    "publish-grid": cmd_publish_grid, "rollback-grid": cmd_rollback_grid,
     "status": cmd_status, "backup": cmd_backup, "certs": cmd_certs, "session": cmd_session,
     "livekit-keys": cmd_livekit_keys, "mail-setup": cmd_mail_setup, "mail-dns": cmd_mail_dns,
     "mail-test": cmd_mail_test, "mail-inbox": cmd_mail_inbox, "accounts-setup": cmd_accounts_setup, "accounts-deploy": cmd_accounts_deploy,
@@ -3610,6 +3875,12 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--set")
             p.add_argument("--packages", action="store_true",
                            help="a publish tree with its signed catalogue.json (spec 4.7.1 W1)")
+        if name == "publish-grid":
+            p.add_argument("dir", help="a grid version's folder (root.json) or a grid folder with `latest`")
+            p.add_argument("--dry-run", action="store_true", help="the plan and what would be sent; nothing changed")
+            p.add_argument("--no-latest", action="store_true", help="publish the version, leave grid/latest")
+        if name == "rollback-grid":
+            p.add_argument("--to", help="the version latest names afterwards (default: the one before)")
         if name == "backup":
             p.add_argument("--fetch")
         home_args(name, p)
