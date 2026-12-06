@@ -109,6 +109,10 @@ struct Follow {
 enum Then {
     /// The host switched the world: join again on the same connection.
     Follow,
+    /// The session's grid version (spec 4.7.4 S-3e): the server's session
+    /// goes on, so the client joins again on a new connection (a second
+    /// hello on the old one is ignored).
+    Rejoin,
     /// Ride → Join: ride on the probe's server ([`join`]).
     Join,
     /// Ride → Host a ride: ride on the hosted server ([`host`]).
@@ -307,7 +311,11 @@ impl Plugin for RidePlugin {
             // runs (a ground-detail mesh was inserted into a despawned
             // chunk once, 2026-11-27; spec 3.2.1 *World switch and
             // streaming*).
-            .add_systems(PreUpdate, (follow_world_change, finish_switch))
+            .init_resource::<SessionVersionTried>()
+            .add_systems(
+                PreUpdate,
+                (follow_world_change, follow_session_version, finish_switch),
+            )
             .add_systems(Update, refresh_on_menu_open);
         register_commands(app);
         world::register_commands(app);
@@ -502,6 +510,68 @@ fn follow_world_change(world: &mut World) {
             .resource_mut::<ConsoleState>()
             .print(format!("cannot follow the world change: {e}"));
     }
+}
+
+/// The session's grid version this client already tried to load (its
+/// root's SHA-256): a failed load is not tried again on every rejoin.
+#[derive(Resource, Default)]
+pub struct SessionVersionTried(pub Option<Vec<u8>>);
+
+/// Joined a session that rides another version of the same grid world
+/// (spec 4.7.4 S-3e, S-3c deviation 3): a world streamed from a files
+/// site (`…/grid/latest` or `…/grid/<version>/root.json`) loads the
+/// session's version from the same site – its root by the hash the
+/// server named (a tile shared by both versions comes from the cache) –
+/// and joins again on a new connection (the session goes on; a second
+/// hello on the old one is ignored). A world from this computer's
+/// files keeps the note only (the rider opens the session's version).
+fn follow_session_version(world: &mut World) {
+    let Some(client) = world.get_resource::<ClientState>() else {
+        return;
+    };
+    let (Some(ours), Some(theirs)) = (client.0.world_grid(), client.0.server_grid()) else {
+        return;
+    };
+    if ours.root_sha256 == theirs.root_sha256 || theirs.root_sha256.is_empty() {
+        return;
+    }
+    if world.resource::<Pending>().0.is_some()
+        || world.resource::<SessionVersionTried>().0.as_deref() == Some(&theirs.root_sha256)
+    {
+        return;
+    }
+    let theirs = theirs.clone();
+    let args = world.resource::<Args>();
+    let Some(spec) = args
+        .world
+        .as_deref()
+        .and_then(|w| crate::world_stream::session_version_spec(w, &theirs.version))
+    else {
+        return;
+    };
+    let choice = match RideChoice::from_args(args) {
+        RideChoice::World { mode, .. } => RideChoice::World {
+            world: spec.clone(),
+            mode,
+        },
+        _ => return,
+    };
+    world.resource_mut::<SessionVersionTried>().0 = Some(theirs.root_sha256.clone());
+    let follow = Follow {
+        name: format!("world version {}", theirs.version),
+        sha256: theirs.root_sha256.clone(),
+        graph_hash: None,
+        then: Then::Rejoin,
+    };
+    let msg = match start_load(world, choice, Some(follow)) {
+        Ok(_) => format!(
+            "world version: riding the session's version {} from {spec}",
+            theirs.version
+        ),
+        Err(e) => format!("world version: cannot load the session's version: {e}"),
+    };
+    info!("{msg}");
+    world.resource_mut::<ConsoleState>().print(msg);
 }
 
 /// The host's world change waiting for the trust dialog.

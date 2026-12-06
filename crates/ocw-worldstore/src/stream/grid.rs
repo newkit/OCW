@@ -303,6 +303,38 @@ pub fn source_of(spec: &str) -> Option<GridSource> {
     })
 }
 
+/// The spec of the version `version` of the grid that `spec` names – the
+/// same site and grid, that version's `root.json`, the zone kept (spec
+/// 4.7.4 S-3e: a client joining a session on another version of the grid
+/// rides the session's). `None` when `spec` is no hosted grid's version
+/// (`…/grid/latest` or `…/grid/<version>/root.json`) or `version` is not
+/// a version's name.
+pub fn version_spec(spec: &str, version: &str) -> Option<String> {
+    ocw_world::grid::root::check_version(version).ok()?;
+    let src = source_of(spec)?;
+    let grid_dir = match src.kind {
+        IndexKind::Latest => src.dir.clone(),
+        IndexKind::Root => {
+            // `…/grid/<version>/` → `…/grid/`.
+            let d = src.dir.trim_end_matches(['/', '\\']);
+            let (parent, _) = d.rsplit_once(['/', '\\'])?;
+            if !parent.ends_with("grid") {
+                return None;
+            }
+            format!("{parent}/")
+        }
+        IndexKind::Unsigned => return None,
+    };
+    let zone = src
+        .zone
+        .map(|z| format!("{ZONE_SEP}{z}"))
+        .unwrap_or_default();
+    Some(format!(
+        "{grid_dir}{version}/{}{zone}",
+        ocw_world::grid::root::ROOT_FILE
+    ))
+}
+
 /// What a ride pinned when it started (spec 4.7.4 *One world version per
 /// ride*): the version, its root manifest's hash and the checked indexes.
 /// Everything the ride reads afterwards is checked against these – a
@@ -403,6 +435,19 @@ pub async fn open_index<F: RangeFetch, S: super::ChunkStore>(
     params: &IndexParams,
     keep: Option<&S>,
 ) -> Result<GridVersion, String> {
+    open_index_expecting(fetch, spec, params, keep, None).await
+}
+
+/// [`open_index`] for a ride that must have the root manifest whose
+/// SHA-256 is `expect` (the session's version, spec 4.7.4 S-3e): another
+/// root is refused before its signature, manifests or files are used.
+pub async fn open_index_expecting<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    spec: &str,
+    params: &IndexParams,
+    keep: Option<&S>,
+    expect: Option<ocw_world::manifest::Sha256Hash>,
+) -> Result<GridVersion, String> {
     use ocw_world::grid::root;
     let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
     if src.kind == IndexKind::Unsigned {
@@ -474,6 +519,15 @@ pub async fn open_index<F: RangeFetch, S: super::ChunkStore>(
                 .ok_or_else(|| format!("{e} (the kept root manifest is gone or damaged)"))?
         }
     };
+    if let Some(want) = expect
+        && sha256(&root_bytes) != want
+    {
+        return Err(format!(
+            "{root_url}: not the session's world version (its root is {}…, the session rides {}…)",
+            &sha256(&root_bytes).to_string()[..12],
+            &want.to_string()[..12]
+        ));
+    }
     let opened = root::open_root(&root_bytes, &params.trust, params.now_unix_s, params.policy)
         .map_err(|e| format!("{root_url}: {e}"))?;
     let mut manifests = Vec::with_capacity(opened.root.manifests.len());
@@ -568,8 +622,20 @@ pub async fn open_base<F: RangeFetch, S: super::ChunkStore>(
     params: &IndexParams,
     keep: Option<&S>,
 ) -> Result<GridOpened, String> {
+    open_base_expecting(fetch, spec, params, keep, None).await
+}
+
+/// [`open_base`] pinned to the root manifest with the SHA-256 `expect`
+/// ([`open_index_expecting`]).
+pub async fn open_base_expecting<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    spec: &str,
+    params: &IndexParams,
+    keep: Option<&S>,
+    expect: Option<ocw_world::manifest::Sha256Hash>,
+) -> Result<GridOpened, String> {
     let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
-    let version = open_index(fetch, spec, params, keep).await?;
+    let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
     let base_url = version.base_url.clone();
     let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
     let mut blocks = Vec::with_capacity(zone.blocks.len());

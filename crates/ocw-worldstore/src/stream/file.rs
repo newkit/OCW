@@ -120,6 +120,11 @@ pub enum PackageFetch {
     /// A zone of a grid version on this computer (spec 4.7.4 S-3a): its
     /// virtual package file over the tile files.
     Grid(super::grid::GridFetch<LocalFiles>),
+    /// A zone of a grid version on a files site (spec 4.7.4 S-3e): the
+    /// virtual package file over the tile files fetched by range requests
+    /// (through [`MetaHttp`], which keeps the root, `latest` and the block
+    /// manifests for an offline start).
+    GridHttp(super::grid::GridFetch<MetaHttp>),
 }
 
 /// Range reads of local files named by their path (a grid's tile files).
@@ -185,12 +190,69 @@ pub fn kept_meta(dir: &Path, url: &str) -> Option<Vec<u8>> {
     std::fs::read(meta_path(dir, url)).ok()
 }
 
+/// A GET from a files site; the small files (`latest`, the JSON
+/// manifests) are kept in `meta` and read back from there when the site
+/// does not answer (an offline start; checked again like a fetched one).
+async fn http_get(
+    h: &crate::http::HttpRangeFetch,
+    meta: Option<&Path>,
+    url: &str,
+    range: Option<Range<u64>>,
+) -> Result<HttpResponse, String> {
+    let small = range.is_none() && (url.ends_with("/latest") || url.ends_with(".json"));
+    let r = h.get(url, range).await;
+    let (true, Some(dir)) = (small, meta) else {
+        return r;
+    };
+    let path = meta_path(dir, url);
+    match &r {
+        Ok(a) if a.status == 200 => {
+            let tmp = path.with_extension("tmp");
+            if std::fs::create_dir_all(dir).is_ok() && std::fs::write(&tmp, &a.body).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        // Not reachable (no answer, a 5xx, the back-off): the kept copy,
+        // checked like a fetched one.
+        Err(_) if !h.online() || h.last_error().is_some() => {
+            if let Ok(body) = std::fs::read(&path) {
+                return Ok(HttpResponse { status: 200, body });
+            }
+        }
+        _ => {}
+    }
+    r
+}
+
+/// A files site with the folder where its small files are kept
+/// ([`http_get`]): what a grid on a files site reads through (spec 4.7.4
+/// S-3e).
+pub struct MetaHttp {
+    pub http: Box<crate::http::HttpRangeFetch>,
+    pub meta: Option<PathBuf>,
+}
+
+impl RangeFetch for MetaHttp {
+    async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
+        http_get(&self.http, self.meta.as_deref(), url, range).await
+    }
+    fn online(&self) -> bool {
+        self.http.online()
+    }
+    fn reachable(&self) -> bool {
+        self.http.reachable()
+    }
+    fn damaged(&self, url: &str) -> bool {
+        self.http.damaged(url)
+    }
+}
+
 impl PackageFetch {
     /// The file source (tests slow it down).
     pub fn file(&self) -> Option<&FileFetch> {
         match self {
             Self::File(f) => Some(f),
-            Self::Http(..) | Self::Grid(_) => None,
+            Self::Http(..) | Self::Grid(_) | Self::GridHttp(_) => None,
         }
     }
 
@@ -198,6 +260,7 @@ impl PackageFetch {
     pub fn http(&self) -> Option<&crate::http::HttpRangeFetch> {
         match self {
             Self::Http(h, _) => Some(h.as_ref()),
+            Self::GridHttp(g) => Some(g.inner.http.as_ref()),
             Self::File(_) | Self::Grid(_) => None,
         }
     }
@@ -216,51 +279,29 @@ impl RangeFetch for PackageFetch {
         match self {
             Self::File(f) => f.get(url, range).await,
             Self::Grid(g) => g.get(url, range).await,
-            Self::Http(h, meta) => {
-                let small = range.is_none() && (url.ends_with("/latest") || url.ends_with(".json"));
-                let r = h.get(url, range).await;
-                let (true, Some(dir)) = (small, meta) else {
-                    return r;
-                };
-                let path = meta_path(dir, url);
-                match &r {
-                    Ok(a) if a.status == 200 => {
-                        let tmp = path.with_extension("tmp");
-                        if std::fs::create_dir_all(dir).is_ok()
-                            && std::fs::write(&tmp, &a.body).is_ok()
-                        {
-                            let _ = std::fs::rename(&tmp, &path);
-                        }
-                    }
-                    // Not reachable (no answer, a 5xx, the back-off): the
-                    // kept copy, checked like a fetched one.
-                    Err(_) if !h.online() || h.last_error().is_some() => {
-                        if let Ok(body) = std::fs::read(&path) {
-                            return Ok(HttpResponse { status: 200, body });
-                        }
-                    }
-                    _ => {}
-                }
-                r
-            }
+            Self::GridHttp(g) => g.get(url, range).await,
+            Self::Http(h, meta) => http_get(h, meta.as_deref(), url, range).await,
         }
     }
     fn online(&self) -> bool {
         match self {
             Self::File(_) | Self::Grid(_) => true,
             Self::Http(h, _) => h.online(),
+            Self::GridHttp(g) => g.inner.online(),
         }
     }
     fn reachable(&self) -> bool {
         match self {
             Self::File(_) | Self::Grid(_) => true,
             Self::Http(h, _) => h.reachable(),
+            Self::GridHttp(g) => g.inner.reachable(),
         }
     }
     fn damaged(&self, url: &str) -> bool {
         match self {
             Self::File(_) | Self::Grid(_) => false,
             Self::Http(h, _) => h.damaged(url),
+            Self::GridHttp(g) => g.inner.damaged(url),
         }
     }
 }
@@ -1255,6 +1296,132 @@ pub fn open_http(
         driver,
         fetch,
         url: Some(url),
+        open_ms: started.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+/// Opens a zone of a grid version on a files site (spec 4.7.4 S-3e):
+/// `spec` is `…/grid/latest` (the newest version, pinned for this ride),
+/// `…/grid/<version>/root.json` (that version), with an optional `#ZONE`.
+/// The signed root is checked against `opts.trust` (an unsigned or
+/// untrusted root is refused: never an unsigned world from the network),
+/// then the block manifests, then the zone's graph blocks – kept in the
+/// chunk cache with the root and the pin, so the last version ridden
+/// starts offline. The tiles stream through the same driver, disk cache
+/// (content-addressed: a tile unchanged between versions is fetched
+/// once), residency and prefetch as a package from the site; the far
+/// level is built from the tiles already on the device.
+/// `expect_root`: the root manifest's SHA-256 the ride must have (the
+/// session's version, spec 4.7.4 *One world version per ride*): another
+/// root is refused before any block or tile is read.
+pub fn open_grid_http(
+    spec: &str,
+    opts: HttpOpen,
+    params: OpenParams,
+    expect_root: Option<ocw_world::manifest::Sha256Hash>,
+) -> Result<OpenedPackage, String> {
+    let started = std::time::Instant::now();
+    let inner = MetaHttp {
+        http: Box::new(opts.http),
+        meta: Some(opts.cache_dir.join("meta")),
+    };
+    let keep = DiskStore::new(&opts.cache_dir);
+    let index = super::grid::IndexParams {
+        trust: opts.trust.clone(),
+        now_unix_s: opts.now_unix_s,
+        // Never an unsigned or untrusted grid from the network (4.7.1).
+        policy: UnsignedPolicy::Refuse,
+    };
+    let opened = now(super::grid::open_base_expecting(
+        &inner,
+        spec,
+        &index,
+        Some(&keep),
+        expect_root,
+    ))?;
+    let zone = opened.zone.clone();
+    let world_id = opened.world_id();
+    let identity = PackageIdentity {
+        id: format!("grid/{}", zone.zone.to_ascii_lowercase()),
+        version: 0,
+        content_hash: opened
+            .version
+            .root_sha256
+            .unwrap_or(opened.version.index_sha256),
+    };
+    let trust = opened.version.trust.clone();
+    let offline = opened.version.offline;
+    let layout = opened.layout.clone();
+    let manifest = opened.base.manifest.clone();
+    let file_url = opened.base.file_url.clone();
+    let whole_graph = opened.whole_graph;
+    let fetch = Arc::new(PackageFetch::GridHttp(opened.fetch(inner)));
+    let base = opened.base;
+    let config = StreamConfig {
+        world: spec.into(),
+        source: WorldRef::Manifest(format!("{}{MANIFEST_FILE}", opened.base_url)),
+        trust: opts.trust,
+        policy: UnsignedPolicy::Refuse,
+        now_unix_s: opts.now_unix_s,
+        ranges: RangeParams::default(),
+        cache_budget: opts.cache_budget,
+        batch_tiles: 16,
+        keep: None,
+        skip_sections: Vec::new(),
+        log: None,
+        slice_bytes: None,
+    };
+    let driver: StreamDriver<Arc<PackageFetch>, DiskStore> = StreamDriver::new(
+        fetch.clone(),
+        Some(DiskStore::new(&opts.cache_dir)),
+        config,
+        Box::new(move || started.elapsed().as_secs_f64() * 1000.0),
+    )
+    .with_pinned(opts.pinned)
+    .with_known_base(
+        manifest,
+        trust.clone(),
+        layout.entry.clone(),
+        file_url.clone(),
+    );
+    // Its first step opens the chunk cache: the far level reads only the
+    // tiles already on the device (nothing is downloaded for it).
+    let mut driver = driver;
+    now(driver.step(&Mutex::new(StreamShared::default())));
+    let far = match params.far_spacing_m {
+        Some(sp) => Some(far_level(
+            &fetch,
+            driver.cache(),
+            &base,
+            sp,
+            params.far_batch.max(1),
+        )?),
+        None => None,
+    };
+    if !whole_graph {
+        eprintln!(
+            "warning: grid {spec}: its blocks do not cover the whole graph; joined at the cut ends"
+        );
+    }
+    if offline {
+        eprintln!("grid {spec}: the site cannot be reached – riding the version kept here");
+    }
+    Ok(OpenedPackage {
+        world: LoadedWorld {
+            package: light_package(&base.package, far.as_ref()),
+            identity,
+            manifest: None,
+            trust,
+            path: PathBuf::from(spec),
+            manifest_path: None,
+            grid: Some(world_id),
+        },
+        base,
+        far,
+        ortho: None,
+        driver,
+        fetch,
+        url: Some(file_url),
         open_ms: started.elapsed().as_secs_f64() * 1000.0,
     })
 }

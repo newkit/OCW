@@ -190,6 +190,49 @@ impl CatalogueWorld {
     }
 }
 
+/// The global grid's folder under `worlds/` (spec 4.7.4 S-3e).
+pub const GRID_DIR: &str = "grid";
+
+/// A version of the global grid on the files site (spec 4.7.4 S-3e): its
+/// signed root (`grid/<version>/root.json`) by size and SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridVersionRef {
+    pub version: String,
+    pub root: FileRef,
+    #[serde(default)]
+    pub created_unix_s: i64,
+    /// The UTM zones it covers ("32N").
+    #[serde(default)]
+    pub zones: Vec<String>,
+    /// Bytes of the files its block manifests list.
+    #[serde(default)]
+    pub bytes: u64,
+}
+
+/// The global grid on the files site (spec 4.7.4 S-3e): where the apps
+/// find it – `latest` (the newest version's name, moved last when a
+/// version is published) and the versions there, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogueGrid {
+    /// `grid/latest`, relative to the catalogue.
+    pub latest: String,
+    pub versions: Vec<GridVersionRef>,
+}
+
+impl CatalogueGrid {
+    /// The newest version listed.
+    pub fn newest(&self) -> Option<&GridVersionRef> {
+        self.versions
+            .iter()
+            .max_by(|a, b| (a.created_unix_s, &a.version).cmp(&(b.created_unix_s, &b.version)))
+    }
+
+    /// The version named `version`.
+    pub fn version(&self, version: &str) -> Option<&GridVersionRef> {
+        self.versions.iter().find(|v| v.version == version)
+    }
+}
+
 /// The catalogue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Catalogue {
@@ -198,6 +241,9 @@ pub struct Catalogue {
     #[serde(default = "one")]
     pub min_reader: u32,
     pub worlds: Vec<CatalogueWorld>,
+    /// The global grid (spec 4.7.4 S-3e); older apps ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<CatalogueGrid>,
 }
 
 fn one() -> u32 {
@@ -241,7 +287,20 @@ impl Catalogue {
             generated_unix_s,
             min_reader: 1,
             worlds,
+            grid: None,
         }
+    }
+
+    /// The URL a ride on the grid opens (spec 4.7.4 S-3e): `version`'s
+    /// signed root, or the grid's `latest` (pinned when the ride starts);
+    /// `None` when the catalogue lists no grid or not that version.
+    pub fn grid_url(&self, catalogue_url: &str, version: Option<&str>) -> Option<String> {
+        let g = self.grid.as_ref()?;
+        let path = match version {
+            Some(v) => g.version(v)?.root.path.clone(),
+            None => g.latest.clone(),
+        };
+        Some(resolve(catalogue_url, &path))
     }
 
     /// Checks ids, paths and names (spec 4.7.1 *Names*).
@@ -273,6 +332,14 @@ impl Catalogue {
                         return Err(format!("catalogue: {a:?} is not a file name"));
                     }
                 }
+            }
+        }
+        if let Some(g) = &self.grid {
+            check_path(&g.latest)?;
+            for v in &g.versions {
+                ocw_world::grid::root::check_version(&v.version)
+                    .map_err(|e| format!("catalogue: {e}"))?;
+                check_path(&v.root.path)?;
             }
         }
         Ok(())
@@ -473,8 +540,106 @@ pub fn read(bytes: &[u8]) -> Result<LoadedCatalogue, String> {
     Ok(LoadedCatalogue { catalogue, signed })
 }
 
+/// The catalogue entry of a grid version (`world-builder catalogue`, spec
+/// 4.7.4 S-3e): its `root.json` at `path` (relative to the catalogue,
+/// `grid/<version>/root.json`). The root must be signed (the apps refuse
+/// an unsigned grid from the network) and its version must be its
+/// folder's name (what `latest` names). The signature itself is checked
+/// by the apps when they open the root.
+pub fn grid_version_of_root(path: &str, bytes: &[u8]) -> Result<GridVersionRef, String> {
+    check_path(path)?;
+    let text = std::str::from_utf8(bytes).map_err(|_| format!("{path}: not UTF-8"))?;
+    let probe: Probe<'_> = serde_json::from_str(text).map_err(|e| format!("{path}: {e}"))?;
+    if probe.key.is_none() {
+        return Err(format!(
+            "{path}: not signed (world-builder grid-root DIR --key KEY)"
+        ));
+    }
+    let root: ocw_world::grid::root::RootManifest =
+        serde_json::from_str(probe.signed.get()).map_err(|e| format!("{path}: {e}"))?;
+    let folder = path
+        .strip_suffix(&format!("/{}", ocw_world::grid::root::ROOT_FILE))
+        .and_then(|d| d.rsplit('/').next())
+        .unwrap_or_default();
+    if folder != root.version {
+        return Err(format!(
+            "{path}: its version {:?} is not its folder's name",
+            root.version
+        ));
+    }
+    Ok(GridVersionRef {
+        version: root.version.clone(),
+        root: FileRef {
+            path: path.into(),
+            size: bytes.len() as u64,
+            sha256: ocw_world::manifest::sha256(bytes).to_string(),
+        },
+        created_unix_s: root.created_unix_s,
+        zones: root.zones.iter().map(|z| z.zone.clone()).collect(),
+        bytes: root.manifests.iter().map(|m| m.bytes).sum(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    /// Spec 4.7.4 S-3e: the catalogue lists the grid's versions (signed
+    /// roots by size and SHA-256, newest found), the apps find a version's
+    /// root or `latest` from it; an unsigned root, a root in another
+    /// version's folder and bad names are refused; a catalogue with a grid
+    /// round-trips signed, and one without stays as before.
+    #[test]
+    fn the_catalogue_lists_the_grid_versions() {
+        let (_, key) = crate::load::tests::keys();
+        let mut versions = Vec::new();
+        for (v, t) in [("2026.12.05", 100), ("2026.12.06", 200)] {
+            let built = ocw_world::grid::root::build(None, None, v, t).unwrap();
+            let signed = ocw_world::grid::root::to_signed_json(&built.root, &key);
+            let path = format!("{GRID_DIR}/{v}/root.json");
+            let r = grid_version_of_root(&path, signed.as_bytes()).unwrap();
+            assert_eq!(r.version, v);
+            assert_eq!(
+                r.root.sha256,
+                ocw_world::manifest::sha256(signed.as_bytes()).to_string()
+            );
+            assert_eq!(r.created_unix_s, t);
+            versions.push(r);
+            let unsigned = ocw_world::grid::root::to_unsigned_json(&built.root);
+            assert!(grid_version_of_root(&path, unsigned.as_bytes()).is_err());
+            assert!(grid_version_of_root("grid/other/root.json", signed.as_bytes()).is_err());
+        }
+        let mut c = Catalogue::new(300, vec![world("test/valley", 4)]);
+        c.grid = Some(CatalogueGrid {
+            latest: format!("{GRID_DIR}/latest"),
+            versions,
+        });
+        c.check().unwrap();
+        let g = c.grid.as_ref().unwrap();
+        assert_eq!(g.newest().unwrap().version, "2026.12.06");
+        let url = "https://h.invalid:44433/worlds/catalogue.json";
+        assert_eq!(
+            c.grid_url(url, None).as_deref(),
+            Some("https://h.invalid:44433/worlds/grid/latest")
+        );
+        assert_eq!(
+            c.grid_url(url, Some("2026.12.05")).as_deref(),
+            Some("https://h.invalid:44433/worlds/grid/2026.12.05/root.json")
+        );
+        assert!(c.grid_url(url, Some("2026.12.01")).is_none());
+        let loaded = read(c.to_signed_json(&key).as_bytes()).unwrap();
+        assert_eq!(loaded.catalogue, c);
+        // Without a grid: no field written, none read.
+        let plain = Catalogue::new(1, vec![world("test/a", 2)]);
+        assert!(!plain.to_unsigned_json().contains("\"grid\""));
+        assert!(plain.grid_url(url, None).is_none());
+        // Bad names refused.
+        let mut bad = c.clone();
+        bad.grid.as_mut().unwrap().versions[0].root.path = "../grid/x/root.json".into();
+        assert!(bad.check().is_err());
+        let mut bad = c.clone();
+        bad.grid.as_mut().unwrap().versions[0].version = "a/b".into();
+        assert!(bad.check().is_err());
+    }
+
     #[test]
     fn a_published_tree_becomes_a_catalogue_with_the_older_versions() {
         let (_, key) = crate::load::tests::keys();
