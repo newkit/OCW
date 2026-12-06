@@ -37,6 +37,13 @@ coordinator, so both sides check files the same way. Standard library only
           TOP (www/files/art): a plain index.html per folder from its
           SHA256SUMS (name, size, SHA-256), media/DAY/SHA256SUMS split from
           media/SHA256SUMS, and TOP/index.html
+    ocw_site.py art-prune TOP LIST.json [--dry-run]
+          delete from TOP (www/files/art) the withheld files (LIST's
+          "withheld": DAY/name, matched by day and name in every area) and,
+          when LIST has "keep" (the publish plan's names per area), the files
+          of media/, gallery/ and days/ the plan does not name; each touched
+          folder's SHA256SUMS rewritten (media/DAY's emptied folders
+          removed); --dry-run lists them and changes nothing
     ocw_site.py home-legal ROOT              the home page's legal pages:
           www/home/NAME.tmpl.html → NAME.html with the operator's details
           from config/home.toml (spec 9.2 Q7; missing ones as a visible
@@ -603,6 +610,95 @@ def art_index(top: Path, base_url: str = "") -> dict:
     return out
 
 
+ART_PRUNE_AREAS = ("media", "gallery", "days")  # where files not in the plan may be deleted
+_ART_GENERATED = ("index.html", "SHA256SUMS")  # written by art-index / art-sync, never pruned
+
+
+def _withheld_keys(withheld) -> set:
+    """withheld.txt's lines (DAY/name) → {(DAY, name)}; others ignored."""
+    out = set()
+    for line in withheld:
+        line = str(line).split("#", 1)[0].strip()  # a comment after the name too
+        if not line:
+            continue
+        day, _, name = line.rpartition("/")
+        if day and name and safe_name(line):
+            out.add((day.split("/")[-1], name))
+    return out
+
+
+def _art_files(d: Path) -> dict:
+    """The files of an art folder (relative name → size): no dot files or
+    folders (.rsync-partial, the verify cache), no generated indexes."""
+    out = {}
+    for p in d.rglob("*"):
+        rel = p.relative_to(d).as_posix()
+        if any(part.startswith(".") for part in rel.split("/")) or p.name in _ART_GENERATED:
+            continue
+        if p.is_file() and not p.is_symlink():
+            out[rel] = p.stat().st_size
+    return out
+
+
+def art_prune(top: Path, withheld, keep: dict | None = None, dry: bool = False) -> dict:
+    """Deletes from the art folders under TOP every withheld file (matched by
+    its day folder and name, in every area) and – with `keep` ({area: names
+    of the publish plan}) – every file of media/, gallery/ and days/ that the
+    plan does not name (an area the plan leaves empty is never pruned that
+    way). Rewrites each touched folder's SHA256SUMS. Returns {"areas": {area:
+    [(name, size, reason)]}, "found": {(DAY, name)}, "skipped": [areas]}."""
+    keys = _withheld_keys(withheld)
+    res = {"areas": {}, "found": set(), "skipped": []}
+    for area, _ in ART_AREAS:
+        d = top / area
+        if not d.is_dir():
+            continue
+        sp = d / "SHA256SUMS"
+        sums = parse_sums(sp.read_text(encoding="utf-8")) if sp.is_file() else {}
+        files = _art_files(d)
+        plan = None
+        if keep is not None and area in ART_PRUNE_AREAS:
+            plan = set(keep.get(area) or ())
+            if not plan:
+                res["skipped"].append(area)
+                plan = None
+        gone = []
+        for name in sorted(set(files) | set(sums)):
+            parts = name.split("/")
+            hit = [(day, parts[-1]) for day in parts[:-1] if (day, parts[-1]) in keys]
+            if hit:
+                reason = "withheld"
+                res["found"].update(hit)
+            elif plan is not None and name not in plan:
+                reason = "not in plan"
+            else:
+                continue
+            gone.append((name, files.get(name, 0), reason))
+        if not gone:
+            continue
+        res["areas"][area] = gone
+        if dry:
+            continue
+        for name, _, _ in gone:
+            p = d / name
+            if safe_name(name) and p.is_file() and not p.is_symlink():
+                p.unlink()
+            sums.pop(name, None)
+        if sp.is_file():
+            _write(sp, format_sums(sums))
+        # Folders left without a published file (a media day): their index and sums go too.
+        for sub in sorted({(d / n).parent for n, _, _ in gone if "/" in n}, key=lambda p: -len(p.parts)):
+            if sub.is_dir() and not _art_files(sub):
+                for gen in _ART_GENERATED:
+                    if (sub / gen).is_file():
+                        (sub / gen).unlink()
+                try:
+                    sub.rmdir()
+                except OSError:
+                    pass  # dot files left (the verify cache): the folder stays, unlisted
+    return res
+
+
 def record_sync(root: Path, kind: str, info: dict):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", kind):
         raise ValueError("bad sync kind")
@@ -823,6 +919,27 @@ def main(argv=None) -> int:
     if cmd == "art-index":
         res = art_index(Path(rest[0]), rest[1] if len(rest) > 1 else "")
         print("art index: " + ", ".join("%s %d" % (a, n) for a, (n, _) in res.items()))
+        return 0
+    if cmd == "art-prune":
+        top, spec = Path(rest[0]), json.loads(Path(rest[1]).read_text(encoding="utf-8"))
+        dry = "--dry-run" in rest
+        res = art_prune(top, spec.get("withheld") or [], spec.get("keep"), dry=dry)
+        verb = "would delete" if dry else "deleted"
+        n_all = b_all = 0
+        for area, gone in res["areas"].items():
+            for name, size, reason in gone:
+                print("%s %s/%s %s (%s)" % (verb, area, name, _human(size), reason))
+        for area, gone in res["areas"].items():
+            w = sum(1 for g in gone if g[2] == "withheld")
+            b = sum(g[1] for g in gone)
+            n_all, b_all = n_all + len(gone), b_all + b
+            print("art-prune %s: %d file(s), %.1f MB (withheld %d, not in plan %d)"
+                  % (area, len(gone), b / 1e6, w, len(gone) - w))
+        listed = _withheld_keys(spec.get("withheld") or [])
+        print("art-prune: %s %d file(s), %.1f MB; withheld: %d listed, %d found on the server"
+              % (verb, n_all, b_all / 1e6, len(listed), len(res["found"])))
+        for area in res["skipped"]:
+            print("art-prune %s: the plan names no file there, nothing pruned as not in plan" % area)
         return 0
     if cmd == "latest":
         idx = write_latest(Path(rest[0]), rest[1], rest[2] if len(rest) > 2 else "")
