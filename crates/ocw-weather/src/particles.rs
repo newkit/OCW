@@ -9,7 +9,7 @@
 //! drizzle more, snow most – heavy snow is a white-out long before heavy
 //! rain is.
 
-use crate::state::{CLEAR_VISIBILITY_M, MAX_VISIBILITY_M, MIN_VISIBILITY_M, Precip};
+use crate::state::{MAX_VISIBILITY_M, MIN_VISIBILITY_M, Precip};
 
 /// Koschmieder's constant (2 % contrast threshold).
 pub const KOSCHMIEDER: f32 = 3.912;
@@ -133,6 +133,7 @@ impl Particles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::CLEAR_VISIBILITY_M;
 
     #[test]
     fn visibility_falls_with_intensity_and_snow_is_worst() {

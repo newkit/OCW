@@ -40,10 +40,10 @@ shot() { # NAME SYSTEM WHAT ARGS...
 for sys in ${OCW_SYSTEMS:-x11 wayland}; do
   for w in very-clear clear fair cloudy; do
     case $w in
-      very-clear) km="300 km clear air: the Alps on the horizon" ;;
-      clear) km="150 km clear air (the default): the Alps faint in the haze" ;;
-      fair) km="80 km clear air: the Black Forest's hills, the Alps gone" ;;
-      cloudy) km="50 km clear air: the near hills only" ;;
+      very-clear) km="300 km clear air: the Alps clearest on the horizon" ;;
+      clear) km="150 km clear air (the default): the far ranges paler than on very clear" ;;
+      fair) km="80 km clear air: the far ranges hazier" ;;
+      cloudy) km="50 km clear air: grey haze, the far ranges faint" ;;
     esac
     shot "feldberg-south-$w" "$sys" "Feldberg looking south, weather $w, render distance 250 km: $km" \
       "${bf[@]}" --at "0.6=weather $w"
