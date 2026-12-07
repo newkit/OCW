@@ -1,0 +1,318 @@
+//! The workshop app headless (spec 11.4; 14 Phase 4, 4Q *Tests*): it
+//! starts into the workshop and the dressing room, signed out with the
+//! page's storage and signed in with the account's workshop; a purchase
+//! and a kit change reach the storage (signed out) or the account (signed
+//! in) – through the app's console lines and menu, the layer the rider
+//! uses. The browser test (`scripts/test-workshop-web.py`) runs the same
+//! in headless Chromium against the fake issuer.
+
+use bevy::input::touch::TouchInput;
+use bevy::time::TimeUpdateStrategy;
+use ocw_account_api::workshop::{
+    Action, Garage as AccountGarage, WorkshopState as AccountWorkshop,
+};
+use ocw_assets::parts::Part;
+use ocw_client::account::AccountState;
+use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
+use ocw_ui::browser::account::{AccountStart, WebAccount};
+use ocw_ui::browser::storage::{LEDGER_KEY, PageStorage, RIDERS_KEY, WORKSHOP_KEY};
+use ocw_ui::browser::workshop::WebWorkshop;
+use ocw_ui::workshop::WorkshopState;
+
+use super::*;
+
+const ISSUER: &str = "https://accounts.example.org/id";
+
+/// The app without a window or renderer over `storage`.
+fn app_on(storage: &PageStorage, open: Open) -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(20),
+        ))
+        .add_message::<TouchInput>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .insert_resource(AccountStart {
+            issuer: Some(ISSUER.into()),
+            ..AccountStart::default()
+        })
+        .add_plugins(WorkshopAppPlugin {
+            open,
+            storage: storage.clone(),
+        });
+    app
+}
+
+fn frames(app: &mut App, n: usize) {
+    for _ in 0..n {
+        app.update();
+    }
+}
+
+fn run(app: &mut App, line: &str) -> String {
+    let before = app.world().resource::<ConsoleState>().log().len();
+    app.world_mut().resource_mut::<ConsoleState>().queue(line);
+    frames(app, 3);
+    app.world().resource::<ConsoleState>().log()[before..].join("\n")
+}
+
+fn state_of(app: &App) -> serde_json::Value {
+    state(app.world())
+}
+
+/// The cheapest priced part (`kit`: kit item) that fits the active bike.
+fn cheapest(app: &App, kit: bool) -> &'static Part {
+    let rider = ocw_ui::profiles::local_rider(app.world());
+    let ws = app.world().resource::<WorkshopState>();
+    let g = ws.wallet.get(&rider.name).expect("a garage");
+    super::cheapest(g, kit).expect("a priced part")
+}
+
+#[test]
+fn the_query_and_the_page_config() {
+    assert_eq!(parse_query("").0.open, Open::Workshop);
+    assert_eq!(parse_query("?open=mirror").0.open, Open::Mirror);
+    assert_eq!(
+        parse_query("open=dressing-room&auth=off").0.open,
+        Open::Mirror
+    );
+    let (o, w) = parse_query("open=ride");
+    assert_eq!((o.open, w.len()), (Open::Workshop, 1));
+    // config.json's `signin`, as the browser app reads it.
+    assert_eq!(
+        page_signin("").as_deref(),
+        Some(ocw_client::public::PUBLIC_ACCOUNT_SERVER)
+    );
+    assert_eq!(page_signin(r#"{"signin": ""}"#), None);
+    assert_eq!(
+        page_signin(r#"{"signin": "http://127.0.0.1:8480/"}"#).as_deref(),
+        Some("http://127.0.0.1:8480")
+    );
+}
+
+/// The page opens straight into the workshop – no world, no ride – with a
+/// local rider (a made-up name) and the start hearts; `open=mirror` into
+/// the dressing room.
+#[test]
+fn the_app_starts_into_the_workshop_and_the_dressing_room() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Workshop);
+    frames(&mut app, 10);
+    let s = state_of(&app);
+    assert_eq!(s["open"], true, "{s}");
+    assert_eq!(s["view"], "Overview", "{s}");
+    assert!(s["signed_in"].is_null());
+    assert_eq!(s["wallet"]["account"], false);
+    assert_eq!(s["wallet"]["balance"], 1000, "{s}");
+    let name = s["rider"]["name"].as_str().unwrap().to_owned();
+    assert!(ocw_core::name::check(&name).is_ok(), "{name}");
+    assert_eq!(s["menu"]["open"], false);
+    // No ride behind it: nothing of the game's world or server.
+    assert!(ocw_ui::client(app.world()).is_none());
+    assert!(!app.world().contains_resource::<ocw_render::RideView>());
+
+    let mut app = app_on(&storage, Open::Mirror);
+    frames(&mut app, 60);
+    let s = state_of(&app);
+    let view = s["view"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        view.starts_with("Mirror") || view.starts_with("Dress"),
+        "the dressing room: {s}"
+    );
+    // The same rider as before (kept in the page's storage).
+    assert_eq!(s["rider"]["name"], name.as_str());
+}
+
+/// Signed out, a purchase and a kit change are kept in the page's storage:
+/// a reload of the page has them.
+#[test]
+fn signed_out_a_purchase_and_a_kit_change_reach_the_storage() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Workshop);
+    frames(&mut app, 10);
+    let part = cheapest(&app, false);
+    let out = run(&mut app, &format!("workshop.buy {}", part.id));
+    assert!(out.contains("bought"), "{out}");
+    let kit = cheapest(&app, true);
+    let out = run(&mut app, &format!("workshop.buy {}", kit.id));
+    assert!(out.contains("bought"), "{out}");
+    let out = run(&mut app, "kit.design --jersey #C62828 --pattern stripes");
+    assert!(!out.contains("error"), "{out}");
+    let s = state_of(&app);
+    let balance = 1000 - i64::from(part.hearts) - i64::from(kit.hearts);
+    assert_eq!(s["wallet"]["balance"], balance, "{s}");
+    for key in [WORKSHOP_KEY, LEDGER_KEY, RIDERS_KEY] {
+        assert!(storage.0.get(key).is_some(), "{key} kept");
+    }
+    // The page again: the same rider, garage, balance and jersey.
+    let mut again = app_on(&storage, Open::Workshop);
+    frames(&mut again, 10);
+    let t = state_of(&again);
+    assert_eq!(t["rider"]["name"], s["rider"]["name"]);
+    assert_eq!(t["wallet"]["balance"], balance, "{t}");
+    assert_eq!(t["wallet"]["parts"], s["wallet"]["parts"]);
+    assert!(
+        t["wallet"]["kit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == kit.id.as_str()),
+        "{t}"
+    );
+    let look = ocw_ui::profiles::local_rider(again.world()).look();
+    assert_eq!(look.jersey, ocw_core::Rgb(0xC62828));
+}
+
+fn sign_in(app: &mut App, account: &str, name: &str) {
+    let mut a = app.world_mut().resource_mut::<WebAccount>();
+    a.session = Some(ocw_auth::client::Session {
+        issuer: ISSUER.into(),
+        client_id: ocw_auth::CLIENT_WEB.into(),
+        access_token: "token".into(),
+        access_expires_at: i64::MAX / 2,
+        refresh_token: None,
+        account_id: account.into(),
+        name: name.into(),
+        providers: vec!["google".into()],
+    });
+    a.state = AccountState::SignedIn {
+        name: name.into(),
+        providers: vec![ocw_auth::Provider::Google],
+    };
+}
+
+/// The account's workshop as the backend answers it (3600 hearts, the
+/// starter garage).
+fn resync(app: &mut App) {
+    let ws = app.world().resource::<WebWorkshop>().clone();
+    ws.lock().synced_ok(
+        AccountWorkshop {
+            account: "acc-ada".into(),
+            hearts: 3600,
+            garage: AccountGarage::starter("Ada Rider"),
+            ledger: vec![],
+            at: 5,
+        },
+        5,
+    );
+}
+
+/// Signed in, the workshop is the account's: its balance and garage, a
+/// purchase goes to the account as an action (never booked locally), a
+/// kit change goes up with the account's rider; signed out again, the
+/// local rider and wallet are back unchanged.
+#[test]
+fn signed_in_a_purchase_and_a_kit_change_reach_the_account() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Workshop);
+    frames(&mut app, 10);
+    let local = state_of(&app);
+    sign_in(&mut app, "acc-ada", "Ada Rider");
+    frames(&mut app, 3);
+    resync(&mut app);
+    app.world()
+        .resource::<WebWorkshop>()
+        .lock()
+        .rider_arrived(None);
+    frames(&mut app, 10);
+    let s = state_of(&app);
+    assert_eq!(s["signed_in"], "Ada Rider", "{s}");
+    assert_eq!(s["wallet"]["account"], true, "{s}");
+    assert_eq!(s["wallet"]["balance"], 3600, "{s}");
+    // The account had no rider: the page's rider goes up first (natively
+    // the put "fails" and leaves the workshop offline: synced again).
+    for _ in 0..300 {
+        app.update();
+        let ws = app.world().resource::<WebWorkshop>().clone();
+        let mut i = ws.lock();
+        if let Some(mut d) = i.rider_put.take() {
+            // The backend keeps it: the account's rider, revision 1.
+            d.revision = 1;
+            i.rider_came(Some(d), ocw_ui::profiles::Arrival::Saved);
+            break;
+        }
+    }
+    frames(&mut app, 5);
+    resync(&mut app);
+    let part = cheapest(&app, false);
+    let out = run(&mut app, &format!("workshop.buy {}", part.id));
+    let sent = app.world().resource::<WebWorkshop>().lock().sent.clone();
+    assert!(
+        sent.iter()
+            .any(|a| matches!(a, Action::BuyPart { part: p, .. } if *p == part.id)),
+        "{out}: {sent:?}"
+    );
+    // The jersey: the account's rider goes up after its delay.
+    // The stub answered "offline": the backend is back.
+    resync(&mut app);
+    run(&mut app, "kit.design --jersey #2E7D32");
+    let mut put = None;
+    for _ in 0..300 {
+        app.update();
+        if let Some(d) = app
+            .world()
+            .resource::<WebWorkshop>()
+            .lock()
+            .rider_put
+            .take()
+        {
+            put = Some(d);
+            break;
+        }
+    }
+    let put = put.expect("the rider went to the account");
+    // The account had no rider: it took the page's (its name).
+    assert_eq!(put.name, local["rider"]["name"].as_str().unwrap());
+    let rider: ocw_client::riders::Rider = serde_json::from_value(put.rider).unwrap();
+    assert_eq!(rider.look().jersey, ocw_core::Rgb(0x2E7D32));
+    // Nothing of it in the page's local wallet.
+    assert_eq!(state(app.world())["wallet"]["account"], true);
+    // Signed out: the local rider and the local wallet as they were.
+    {
+        let mut a = app.world_mut().resource_mut::<WebAccount>();
+        a.session = None;
+        a.state = AccountState::SignedOut;
+    }
+    frames(&mut app, 10);
+    let t = state_of(&app);
+    assert_eq!(t["rider"]["name"], local["rider"]["name"], "{t}");
+    assert_eq!(t["wallet"]["account"], false);
+    assert_eq!(t["wallet"]["balance"], 1000);
+}
+
+/// The menu (Esc, or the scene left): the workshop app's own pages; the
+/// Riders page and its commands work here (the browser app has none) and
+/// choosing a rider applies at once.
+#[test]
+fn the_menu_has_the_workshop_apps_pages_and_the_riders() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Workshop);
+    frames(&mut app, 10);
+    run(&mut app, "workshop close");
+    frames(&mut app, EMPTY_FRAMES as usize + 5);
+    let s = state_of(&app);
+    assert_eq!(s["menu"]["open"], true, "back to the menu: {s}");
+    assert_eq!(
+        s["menu"]["items"],
+        serde_json::json!(["Workshop", "Dressing room", "Riders", "Settings"])
+    );
+    let first = s["rider"]["name"].as_str().unwrap().to_owned();
+    let out = run(&mut app, "riders.add \"Bea Climber\" --weight 58");
+    assert!(out.contains("added Bea Climber"), "{out}");
+    let out = run(&mut app, "riders.select \"Bea Climber\"");
+    assert!(!out.contains("next start"), "{out}");
+    frames(&mut app, 3);
+    let s = state_of(&app);
+    assert_eq!(s["rider"]["name"], "Bea Climber", "{s}");
+    assert_eq!(s["riders"], serde_json::json!([first, "Bea Climber"]));
+    // Her own garage with the start hearts.
+    run(&mut app, "menu close");
+    run(&mut app, "workshop open");
+    frames(&mut app, 5);
+    assert_eq!(state_of(&app)["wallet"]["balance"], 1000);
+    // Kept for the next visit.
+    let mut again = app_on(&storage, Open::Workshop);
+    frames(&mut again, 5);
+    assert_eq!(state_of(&again)["rider"]["name"], "Bea Climber");
+}

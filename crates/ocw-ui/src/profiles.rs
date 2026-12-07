@@ -312,6 +312,14 @@ pub fn rider_unsent(world: &World) -> bool {
         && ocw_core::name::check(&riding.name).is_ok()
 }
 
+/// The account's rider rides now (signed in, W5b): the local riding rider
+/// is set aside until signed out.
+pub fn account_rider(world: &World) -> bool {
+    world
+        .get_resource::<RiderSync>()
+        .is_some_and(|s| s.local.is_some())
+}
+
 /// Adds [`follow_rider`] (an app with a [`RiderAccount`]).
 pub struct RiderAccountPlugin;
 

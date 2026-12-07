@@ -1,0 +1,14 @@
+{
+  "name": "OCW Workshop",
+  "short_name": "Workshop",
+  "description": "Open Cycling World's workshop and dressing room: your bikes, parts, paint, character and kit.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "background_color": "#1c1f24",
+  "theme_color": "#1c1f24",
+  "icons": [
+    {"src": "ocw-workshop-256.png", "sizes": "256x256", "type": "image/png"},
+    {"src": "ocw-workshop.svg", "sizes": "any", "type": "image/svg+xml"}
+  ]
+}

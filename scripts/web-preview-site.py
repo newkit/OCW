@@ -5,6 +5,7 @@
         [--worlds target/web-preview-worlds/release] [--out target/web-preview-site]
         [--crates crates.json] [--build-id TEXT] [--max-mb 1000]
         [--xr-build target/web-preview-xr]
+        [--workshop-build target/web-preview-workshop]
 
 Inputs:
   --build    the preview build (`scripts/build-web.sh --preview`)
@@ -25,6 +26,11 @@ Inputs:
              page shares the site's worlds (../worlds/), its rides open
              the WebXR module (xr=1), its credits link goes to the site's.
              Skipped with a note when the directory has no WebXR module.
+  --workshop-build optional: the workshop app's preview build (`make
+             workshop-web-preview`: `WEB_APP=workshop scripts/build-web.sh
+             --preview`), published under workshop/ (spec 14 Phase 4, 4Q:
+             served beside the browser app at /workshop/). Its config.json
+             names the public accounts server; no worlds.
 
 Writes OUT/: the build (index.html, the two modules, ocw-voice.js, ocw-gpu.js, the
 logo), worlds/ in the `world-builder publish` layout, config.json (the
@@ -225,6 +231,45 @@ def xr_site(xr_build, found, out, build_id=""):
         json.dump(config, f, indent=2, ensure_ascii=False)
         f.write("\n")
     with open(os.path.join(xr, "credits.html"), "w") as f:
+        f.write('<!doctype html><meta charset="utf-8"><title>Credits</title>'
+                '<meta http-equiv="refresh" content="0; url=../credits.html">'
+                '<a href="../credits.html">Credits</a>\n')
+    return n + 2
+
+
+# The workshop app's files (4Q; `WEB_APP=workshop scripts/build-web.sh`).
+WORKSHOP_FILES = ("index.html", "ocw_workshop.js", "ocw_workshop_bg.wasm", "ocw_workshop_webgl2.js",
+                  "ocw_workshop_webgl2_bg.wasm", "ocw-gpu.js", "ocw-workshop.svg", "ocw-workshop-256.png",
+                  "manifest.webmanifest", "sizes.txt")
+
+
+def workshop_site(build, out, build_id=""):
+    """The workshop app under OUT/workshop/ (spec 14 Phase 4, 4Q): its page,
+    both modules, a config.json with the public accounts server and a
+    credits.html that leads to the site's. Returns the number of files
+    placed (0: no workshop module in `build`, skipped)."""
+    if not os.path.isfile(os.path.join(build, "ocw_workshop_bg.wasm")):
+        print(f"note: {build}/ocw_workshop_bg.wasm missing: no /workshop/ (make workshop-web-preview)")
+        return 0
+    if not built_with_simd(build):
+        sys.exit(f"{build}: not built with WebAssembly SIMD (sizes.txt): rebuild with make workshop-web-preview")
+    dst = os.path.join(out, "workshop")
+    os.makedirs(dst, exist_ok=True)
+    n = 0
+    for f in WORKSHOP_FILES:
+        src = os.path.join(build, f)
+        if os.path.isfile(src):
+            place(src, os.path.join(dst, f))
+            n += 1
+    config = {
+        "channel": "preview",
+        "signin": PUBLIC_SERVER["signin"],
+        "build": (build_id + " · Workshop").strip(" ·"),
+    }
+    with open(os.path.join(dst, "config.json"), "w") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    with open(os.path.join(dst, "credits.html"), "w") as f:
         f.write('<!doctype html><meta charset="utf-8"><title>Credits</title>'
                 '<meta http-equiv="refresh" content="0; url=../credits.html">'
                 '<a href="../credits.html">Credits</a>\n')
@@ -465,6 +510,7 @@ def main():
     p.add_argument("--build-id", default="")
     p.add_argument("--max-mb", type=float, default=1000.0)
     p.add_argument("--xr-build", default=None)
+    p.add_argument("--workshop-build", default=None)
     a = p.parse_args()
     for f in ("index.html", "ocw_web_bg.wasm", "ocw_web_webgl2_bg.wasm"):
         if not os.path.isfile(os.path.join(a.build, f)):
@@ -488,6 +534,7 @@ def main():
         f.write("\n")
     credits(found, crates_table(a.crates) if a.crates else [], a.out)
     xr_files = xr_site(a.xr_build, found, a.out, a.build_id) if a.xr_build else 0
+    workshop_files = workshop_site(a.workshop_build, a.out, a.build_id) if a.workshop_build else 0
     open(os.path.join(a.out, ".nojekyll"), "w").close()
     total, lines = 0, []
     for d, _, files in os.walk(a.out):
@@ -501,7 +548,8 @@ def main():
         f.write("\n".join(sorted(lines[:-1], key=lambda l: l.split()[-1])) + "\n" + lines[-1] + "\n")
     print("\n".join(lines[-1:]))
     print(f"site: {a.out}/ ({len(lines) - 1} files, {len(found)} worlds, {len(config['start'])} rides"
-          + (f"; WebXR at xr/: {xr_files} files" if xr_files else "") + ")")
+          + (f"; WebXR at xr/: {xr_files} files" if xr_files else "")
+          + (f"; the workshop app at workshop/: {workshop_files} files" if workshop_files else "") + ")")
     if total > a.max_mb * 1e6:
         sys.exit(f"the site is {total / 1e6:.0f} MB, over {a.max_mb:.0f} MB (GitHub Pages: 1 GB)")
 

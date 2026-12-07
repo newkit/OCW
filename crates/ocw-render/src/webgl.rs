@@ -162,6 +162,8 @@ pub struct WebGlPlugin;
 
 impl Plugin for WebGlPlugin {
     fn build(&self, app: &mut App) {
+        // An app without some of these materials (the workshop app, 4Q:
+        // no roads, terrain or buildings) skips their systems.
         app.init_resource::<ArrayFallback>()
             .init_resource::<OnWebGl>()
             .add_systems(
@@ -169,10 +171,14 @@ impl Plugin for WebGlPlugin {
                 (
                     detect,
                     (
-                        fill_empty_arrays::<RoadMaterial>,
-                        fill_empty_arrays::<TerrainMaterial>,
-                        fill_empty_arrays::<BuildingMaterial>,
-                        fill_empty_arrays::<GearMaterial>,
+                        fill_empty_arrays::<RoadMaterial>
+                            .run_if(resource_exists::<Assets<RoadMaterial>>),
+                        fill_empty_arrays::<TerrainMaterial>
+                            .run_if(resource_exists::<Assets<TerrainMaterial>>),
+                        fill_empty_arrays::<BuildingMaterial>
+                            .run_if(resource_exists::<Assets<BuildingMaterial>>),
+                        fill_empty_arrays::<GearMaterial>
+                            .run_if(resource_exists::<Assets<GearMaterial>>),
                         abrupt_ranges.after(crate::quality::apply_quality),
                     ),
                 )

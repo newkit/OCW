@@ -6,6 +6,7 @@ exclude = ["vendor"]
 members = [
     "apps/desktop",
     "apps/web",
+    "apps/workshop",
     "apps/bot",
     "apps/spike",
     "apps/world-builder",

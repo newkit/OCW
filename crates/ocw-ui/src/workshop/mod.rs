@@ -240,7 +240,10 @@ impl Plugin for WorkshopPlugin {
         // wallet with its hearts.
         let training = app.world().get_resource::<PlayMode>() == Some(&PlayMode::Training);
         // The app's wallet folder (none: in memory – the browser, tests).
+        // The browser's workshop app: the page's storage (spec 4Q).
+        let store = app.world().get_resource::<wallet::WalletStore>().cloned();
         let (mut wallet, warnings) = match (host(app.world()).wallet_dir)() {
+            _ if store.is_some() => Wallet::load_texts(store.as_ref().expect("checked")),
             Some(dir) if training => Wallet::load(&dir.join(wallet::TRAINING_DIR)),
             Some(dir) => Wallet::load(&dir),
             None => (Wallet::in_memory(), Vec::new()),

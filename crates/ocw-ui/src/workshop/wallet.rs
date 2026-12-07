@@ -1,7 +1,9 @@
 //! The local wallet (spec §14 Phase 4, 4E *Storage – before the
 //! backend*): per rider profile the garage (bikes, the parts on them,
 //! spare parts) in `<data dir>/ocw/workshop.toml` and the hearts in an
-//! append-only ledger, `hearts-ledger.jsonl`. Bevy-free.
+//! append-only ledger, `hearts-ledger.jsonl`. Bevy-free. Without a
+//! folder (the browser's workshop app, spec 14 Phase 4, 4Q) the same two
+//! texts are kept in the page's storage ([`WalletStore`]).
 //!
 //! Rules: every rider starts with the seven starter bikes (one per physics
 //! profile, base parts; a new rider's folding bike on the stand) and 1,000 ♥ (`ocw_core::hearts::START_HEARTS`); parts are
@@ -630,6 +632,8 @@ pub struct Wallet {
     /// Ledger lines not yet appended to the file.
     unsaved: usize,
     dir: Option<PathBuf>,
+    /// The texts' store when there is no folder (the browser, 4Q).
+    texts: Option<KeptTexts>,
     /// The clock (UTC unix seconds) for ledger lines and purchase dates.
     pub now_unix: Option<i64>,
     /// Signed in (spec 14 Phase 4, 4O): the account's workshop. The
@@ -637,6 +641,30 @@ pub struct Wallet {
     /// synced; nothing is booked or saved here – every change is an
     /// action the backend checks ([`Wallet::is_account`]).
     pub account: Option<AccountView>,
+}
+
+/// Where a wallet without a folder keeps its two texts – `workshop.toml`
+/// and the ledger's JSON lines – (spec 14 Phase 4, 4Q: the browser's
+/// `localStorage`; a memory map in the tests).
+pub trait WalletTexts: Send + Sync {
+    /// The garage's TOML and the ledger's lines as kept (`None`: none yet).
+    fn load(&self) -> (Option<String>, Option<String>);
+    /// Keeps both texts (the whole ledger each time).
+    fn save(&self, workshop: &str, ledger: &str) -> Result<(), String>;
+}
+
+/// The app's wallet store: inserted before the workshop's plugin, the
+/// local wallet lives there instead of in a folder (spec 4Q).
+#[derive(bevy::prelude::Resource, Clone)]
+pub struct WalletStore(pub std::sync::Arc<dyn WalletTexts>);
+
+#[derive(Clone)]
+struct KeptTexts(std::sync::Arc<dyn WalletTexts>);
+
+impl std::fmt::Debug for KeptTexts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeptTexts")
+    }
 }
 
 /// The account behind an account wallet.
@@ -778,31 +806,59 @@ impl Wallet {
             ..Default::default()
         };
         let path = dir.join(WORKSHOP_FILE);
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            match toml::from_str::<WorkshopFile>(&text) {
-                Ok(f) => {
-                    for g in f.riders {
-                        w.garages.insert(g.rider.clone(), g);
-                    }
-                }
-                Err(e) => {
-                    warnings.push(format!("{}: {e} (kept as .broken)", path.display()));
-                    let _ = std::fs::rename(&path, path.with_extension("toml.broken"));
-                }
-            }
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && let Err(e) = w.read_workshop(&text)
+        {
+            warnings.push(format!("{}: {e} (kept as .broken)", path.display()));
+            let _ = std::fs::rename(&path, path.with_extension("toml.broken"));
         }
         if let Ok(text) = std::fs::read_to_string(dir.join(LEDGER_FILE)) {
-            for (n, line) in text.lines().enumerate() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                match serde_json::from_str::<Entry>(line) {
-                    Ok(e) => w.ledger.push(e),
-                    Err(e) => warnings.push(format!("{LEDGER_FILE} line {}: {e}", n + 1)),
-                }
-            }
+            w.read_ledger(&text, &mut warnings);
         }
         (w, warnings)
+    }
+
+    /// Loads the wallet from the app's store (the browser's storage, spec
+    /// 4Q); a broken garage text starts a new garage (warned) and is
+    /// replaced at the next save.
+    pub fn load_texts(store: &WalletStore) -> (Self, Vec<String>) {
+        let mut warnings = Vec::new();
+        let mut w = Self {
+            texts: Some(KeptTexts(store.0.clone())),
+            ..Default::default()
+        };
+        let (garage, ledger) = store.0.load();
+        if let Some(text) = garage
+            && let Err(e) = w.read_workshop(&text)
+        {
+            warnings.push(format!(
+                "{WORKSHOP_FILE} (browser storage): {e} (started anew)"
+            ));
+        }
+        if let Some(text) = ledger {
+            w.read_ledger(&text, &mut warnings);
+        }
+        (w, warnings)
+    }
+
+    fn read_workshop(&mut self, text: &str) -> Result<(), String> {
+        let f = toml::from_str::<WorkshopFile>(text).map_err(|e| e.to_string())?;
+        for g in f.riders {
+            self.garages.insert(g.rider.clone(), g);
+        }
+        Ok(())
+    }
+
+    fn read_ledger(&mut self, text: &str, warnings: &mut Vec<String>) {
+        for (n, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Entry>(line) {
+                Ok(e) => self.ledger.push(e),
+                Err(e) => warnings.push(format!("{LEDGER_FILE} line {}: {e}", n + 1)),
+            }
+        }
     }
 
     /// The wallet's clock (UTC unix s): the system's, or the fixed one of
@@ -1427,6 +1483,20 @@ impl Wallet {
         if self.account.is_some() {
             return Ok(());
         }
+        if let Some(KeptTexts(store)) = self.texts.clone() {
+            let file = WorkshopFile {
+                riders: self.garages.values().cloned().collect(),
+            };
+            let text = toml::to_string(&file).map_err(|e| e.to_string())?;
+            let mut ledger = String::new();
+            for e in &self.ledger {
+                ledger.push_str(&serde_json::to_string(e).map_err(|e| e.to_string())?);
+                ledger.push('\n');
+            }
+            store.save(&text, &ledger)?;
+            self.unsaved = 0;
+            return Ok(());
+        }
         let Some(dir) = self.dir.clone() else {
             return Ok(());
         };
@@ -1842,6 +1912,45 @@ mod tests {
             w.get("Ann").unwrap().bike("gravel").unwrap().paint(),
             Some(Rgb(0x43A047))
         );
+    }
+
+    /// The browser's workshop app keeps the wallet's two texts in the
+    /// page's storage (spec 14 Phase 4, 4Q): a purchase survives a reload.
+    #[test]
+    fn the_wallet_survives_a_reload_in_a_text_store() {
+        #[derive(Default)]
+        struct Mem(std::sync::Mutex<(Option<String>, Option<String>)>);
+        impl WalletTexts for Mem {
+            fn load(&self) -> (Option<String>, Option<String>) {
+                self.0.lock().unwrap().clone()
+            }
+            fn save(&self, workshop: &str, ledger: &str) -> Result<(), String> {
+                *self.0.lock().unwrap() = (Some(workshop.into()), Some(ledger.into()));
+                Ok(())
+            }
+        }
+        let mem = std::sync::Arc::new(Mem::default());
+        let store = WalletStore(mem.clone());
+        let (mut w, warn) = Wallet::load_texts(&store);
+        assert!(warn.is_empty());
+        w.now_unix = Some(1_794_000_000);
+        w.garage("Ada", ProfileId::Road);
+        let p = road_part(Slot::Tyres);
+        w.buy(cat(), "Ada", "road", &p.id).unwrap();
+        w.save().unwrap();
+        let (back, warn) = Wallet::load_texts(&store);
+        assert!(warn.is_empty(), "{warn:?}");
+        assert_eq!(back.balance("Ada"), 1_000 - i64::from(p.hearts));
+        assert_eq!(back.get("Ada"), w.get("Ada"));
+        // Saving twice keeps one line per booking (the whole ledger).
+        w.save().unwrap();
+        let lines = mem.0.lock().unwrap().1.clone().unwrap();
+        assert_eq!(lines.lines().count(), 2, "{lines}");
+        // A broken garage text: a new garage, warned.
+        mem.0.lock().unwrap().0 = Some("rider = [[[".into());
+        let (fresh, warn) = Wallet::load_texts(&store);
+        assert_eq!(warn.len(), 1);
+        assert!(fresh.get("Ada").is_none());
     }
 
     #[test]

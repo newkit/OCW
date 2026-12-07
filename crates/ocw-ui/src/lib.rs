@@ -38,6 +38,9 @@ pub mod air;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_icon;
 pub mod bindings;
+// The browser apps' page glue: sign-in, the account's workshop, storage
+// (spec 14 Phase 4, 4Q).
+pub mod browser;
 pub mod calendar;
 pub mod character;
 pub mod code_entry;
@@ -70,6 +73,7 @@ pub mod quality;
 pub mod region_select;
 // World → Regions (spec 4.7.4 R-2): the page, the downloads, `region …`.
 pub mod regions;
+pub mod rider_commands;
 pub mod riders_page;
 pub mod settings;
 // The start cover: nothing of a scene before it is ready (3.2 *Start*).

@@ -485,7 +485,19 @@ fn read_request(conn: &mut TcpStream) -> std::io::Result<Request> {
 
 fn serve(s: &Shared, mut conn: TcpStream) -> std::io::Result<()> {
     let req = read_request(&mut conn)?;
-    let r = route(s, &req);
+    // A browser page on another loopback port calls it with `fetch()`
+    // (the browser apps' tests, spec 14 Phase 4, 4Q): CORS for the page's
+    // origin, the preflight answered.
+    let r = if req.method == "OPTIONS" {
+        Response {
+            status: 204,
+            kind: "text/plain",
+            body: String::new(),
+            location: None,
+        }
+    } else {
+        route(s, &req)
+    };
     let reason = match r.status {
         200 => "OK",
         204 => "No Content",
@@ -505,6 +517,14 @@ fn serve(s: &Shared, mut conn: TcpStream) -> std::io::Result<()> {
     if let Some(l) = &r.location {
         head.push_str(&format!("Location: {l}\r\n"));
     }
+    if let Some(origin) = req
+        .header("origin")
+        .filter(|o| o.starts_with("http://127.0.0.1:") || o.starts_with("http://localhost:"))
+    {
+        head.push_str(&format!(
+            "Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: authorization, content-type, idempotency-key, if-match\r\nAccess-Control-Expose-Headers: etag\r\n"
+        ));
+    }
     head.push_str("\r\n");
     conn.write_all(head.as_bytes())?;
     conn.write_all(r.body.as_bytes())?;
@@ -519,6 +539,25 @@ fn route(s: &Shared, req: &Request) -> Response {
             json(200, serde_json::to_string(&d).unwrap_or_default())
         }
         ("GET", "/jwks") => json(200, serde_json::to_string(&s.jwks()).unwrap_or_default()),
+        // The tests' view of the accounts (never in a real service): who,
+        // the balance, the garage and the rider.
+        ("GET", "/test/accounts") => {
+            let st = s.lock();
+            let list: Vec<_> = st
+                .accounts
+                .iter()
+                .map(|a| {
+                    serde_json::json!({
+                        "id": a.id,
+                        "name": a.name,
+                        "hearts": a.hearts,
+                        "garage": a.garage,
+                        "rider": a.rider,
+                    })
+                })
+                .collect();
+            json(200, serde_json::Value::from(list).to_string())
+        }
         ("GET", "/authorize") => authorize(s, req),
         ("POST", "/token") => token(s, req),
         ("POST", "/revoke") => {
