@@ -412,7 +412,7 @@ fn a_narrow_fork_s_surface_bends_with_its_roads() {
 /// street, whichever costs less – and nothing is left short.
 #[test]
 fn a_bridge_3_m_over_a_street_gets_its_clearance() {
-    use crate::clearance::{CLEARANCE_M, of_crossings, shortfalls};
+    use crate::clearance::{CLEARANCE_M, by_class, of_crossings, shortfalls};
     use ocw_world::junction::fixtures::{Road, graph};
     use ocw_world::junction::plan::crossings;
     // A secondary road at 3 m: approach, a 60 m bridge, approach; a
@@ -437,14 +437,15 @@ fn a_bridge_3_m_over_a_street_gets_its_clearance() {
     g.edges[1].bridge = true;
     let cs = crossings(&g, |_| 0);
     assert_eq!(cs.len(), 1);
-    let rows = of_crossings(&g, &cs);
+    let headroom = by_class(&g);
+    let rows = of_crossings(&g, &cs, &headroom);
     assert_eq!(rows.len(), 1);
     let need = rows[0].min_m;
     assert!(need > CLEARANCE_M + 1.0, "the deck's depth too: {need}");
     // Without the row the deck stays 3 m over the street: reported.
     let mut before = g.clone();
     solve_default(&mut before);
-    let short = shortfalls(&before, &cs);
+    let short = shortfalls(&before, &cs, &headroom);
     assert_eq!(short.len(), 1, "{short:?}");
     assert!(short[0].short_m() > 3.0, "{short:?}");
     // With it the clearance holds.
@@ -463,7 +464,7 @@ fn a_bridge_3_m_over_a_street_gets_its_clearance() {
     let up = g.edges[1].height_at(30.0).unwrap();
     let low = g.edges[3].height_at(300.0).unwrap();
     assert!(up - low >= need - 0.011, "{up} over {low}, needs {need}");
-    assert!(shortfalls(&g, &cs).is_empty());
+    assert!(shortfalls(&g, &cs, &headroom).is_empty());
     // The deck stays straight and the approaches within their grade.
     let lim = crate::profile::limits(RoadClass::Secondary).0 + GRADE_ALLOWANCE;
     for e in 0..3 {
@@ -471,4 +472,71 @@ fn a_bridge_3_m_over_a_street_gets_its_clearance() {
             assert!(gr.abs() <= lim + 1e-3, "edge {e}: grade {gr}");
         }
     }
+}
+
+/// Q8 (c): a cycleway under a road on the level ground keeps 2.5 m of
+/// headroom, not a lorry's 4.5 m – the solve digs it (and lifts the road)
+/// by about 2 m less than with 4.5 m for every way, and the finding is
+/// measured against the same 2.5 m.
+#[test]
+fn a_cycleway_under_a_road_digs_for_its_own_headroom() {
+    use crate::clearance::{CLEARANCE_M, PATH_CLEARANCE_M, by_class, of_crossings, shortfalls};
+    use ocw_world::junction::fixtures::{Road, graph};
+    use ocw_world::junction::plan::crossings;
+    // A secondary road on the ground with a 20 m bridge in the middle; a
+    // cycleway on the ground crossing under the bridge.
+    let v = [
+        [-300.0, 0.0],
+        [-10.0, 0.0],
+        [10.0, 0.0],
+        [300.0, 0.0],
+        [0.0, -300.0],
+        [0.0, 300.0],
+    ];
+    let base = graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, RoadClass::Secondary, 7.0, |_| 0.0),
+            Road::straight(&v, 1, 2, RoadClass::Secondary, 7.0, |_| 0.0),
+            Road::straight(&v, 2, 3, RoadClass::Secondary, 7.0, |_| 0.0),
+            Road::straight(&v, 4, 5, RoadClass::Cycleway, 2.5, |_| 0.0),
+        ],
+    );
+    let mut base = base;
+    base.edges[1].bridge = true;
+    let cs = crossings(&base, |_| 0);
+    assert_eq!(cs.len(), 1);
+    let solve = |headroom: &[f64]| {
+        let mut g = base.clone();
+        let rows = of_crossings(&g, &cs, headroom);
+        let plan = crate::surface_plan::of_graph(&g);
+        let st = surface_solve(
+            &mut g,
+            &Inputs {
+                plan: Some(&plan),
+                clearances: &rows,
+                ..Default::default()
+            },
+            &Options::default(),
+        );
+        assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+        let sep = g.edges[1].height_at(10.0).unwrap() - g.edges[3].height_at(300.0).unwrap();
+        (g, rows[0].min_m, sep)
+    };
+    let headroom = by_class(&base);
+    assert_eq!(headroom[3], PATH_CLEARANCE_M);
+    let (g, need, sep) = solve(&headroom);
+    let d = crate::clearance::structure_depth_m(&base, 1);
+    assert!((need - (PATH_CLEARANCE_M + d)).abs() < 1e-9);
+    assert!(sep >= need - 0.011, "{sep} < {need}");
+    assert!(sep < need + 0.3, "no more than it needs: {sep} for {need}");
+    assert!(shortfalls(&g, &cs, &headroom).is_empty());
+    // With 4.5 m for every way (W2b (4)) the two part 2 m further.
+    let all = vec![CLEARANCE_M; base.edges.len()];
+    let (g_all, _, sep_all) = solve(&all);
+    assert!(sep_all - sep > 1.9, "{sep_all} vs {sep}");
+    // Measured with the cycleway's own headroom the old build is fine,
+    // and this one is short against 4.5 m.
+    assert!(shortfalls(&g_all, &cs, &headroom).is_empty());
+    assert_eq!(shortfalls(&g, &cs, &all).len(), 1);
 }
