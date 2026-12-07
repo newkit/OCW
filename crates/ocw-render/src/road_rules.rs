@@ -1240,6 +1240,7 @@ fn on_cores<T: Sync, R: Send>(items: &[T], workers: usize, f: impl Fn(&T) -> R +
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn around(k: TileKey) -> impl Iterator<Item = TileKey> {
     (-1..=1).flat_map(move |dz| {
         (-1..=1).map(move |dx| TileKey {
