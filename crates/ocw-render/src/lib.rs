@@ -68,6 +68,7 @@ pub mod road_corners;
 pub mod road_holes;
 pub mod road_material;
 pub mod road_mesh;
+pub mod road_rules;
 pub mod road_style;
 pub mod safe_area;
 pub mod season;

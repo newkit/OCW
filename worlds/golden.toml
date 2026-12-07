@@ -273,3 +273,94 @@ radius_m = 400.0
 class = "water_vs_land"
 max_count = 0
 note = "I10; the lake within its shore"
+
+# --- the road rules R1 – R10 (4.8.10 part 6, decided 2026-12-07 from four
+# pictures; W2c (0) counts them: every case red until W2c's steps) --------
+
+[[case]]
+name = "Punta de La Carretera: the side street ends 0.29 m off the lower road"
+world = "tenerife"
+lat = 28.41490
+lon = -16.54828
+radius_m = 40.0
+class = "end_step"
+max = 0.02
+since = "W2c"
+note = "picture (1), R1 / R2; W2c (0) on the published package: 0.29 m step 3 m from the place, and its strip on the lower road (road_overlap 27 m²); scene w2c-punta-*"
+
+[[case]]
+name = "Punta de La Carretera: no road on another"
+world = "tenerife"
+lat = 28.41490
+lon = -16.54828
+radius_m = 40.0
+class = "road_overlap"
+max_count = 0
+since = "W2c"
+note = "picture (1), R3"
+
+[[case]]
+name = "Ada-Landstrasse at 6.00 E: continuous across the UTM-zone border"
+world = "grid-west"
+lat = 47.4994
+lon = 6.0
+radius_m = 60.0
+class = "zone_border_gap"
+max_count = 0
+since = "W2c"
+note = "picture (2), R4; `quality --name grid-west --across east.ocwpkg` (scripts/w2c-measure.sh grid); W2c (0): the packages meet at the border with a 0.04 m step – the 10 m gap of the picture is in the streamed grid cut, W2c (6)"
+
+[[case]]
+name = "Landstrasse split, Balzers: no strip on another"
+world = "liechtenstein"
+x = -3348.6
+z = 9616.2
+radius_m = 40.0
+class = "road_overlap"
+max_count = 0
+since = "W2c"
+note = "picture (3), R3; W2c (0): 10 places, the largest 246 m²; scene w2c-landstrasse-split-*"
+
+[[case]]
+name = "Landstrasse split, Balzers: no line across another road"
+world = "liechtenstein"
+x = -3348.6
+z = 9616.2
+radius_m = 40.0
+class = "marking_on_foreign_road"
+max_count = 0
+since = "W2c"
+note = "picture (3), R5; W2c (0): 16 places, the longest 77 m"
+
+[[case]]
+name = "Landstrasse split, Balzers: no sidewalk on the road"
+world = "liechtenstein"
+x = -3348.6
+z = 9616.2
+radius_m = 40.0
+class = "sidewalk_on_road"
+max_count = 0
+since = "W2c"
+note = "picture (3), R7; W2c (0): 5 places, the largest 124 m²"
+
+[[case]]
+name = "Adlerkreisel: the island closed by a kerb"
+world = "liechtenstein"
+x = -2484.2
+z = 2061.0
+radius_m = 40.0
+class = "island_open"
+max_count = 0
+since = "W2c"
+note = "picture (4), R7; W2c (0): 30 m of the island's edge without a kerb; scene w2c-adlerkreisel-*"
+
+[[case]]
+name = "Adlerkreisel: a clean outline"
+world = "liechtenstein"
+x = -2484.2
+z = 2061.0
+radius_m = 40.0
+class = "outline_spike"
+max_count = 0
+since = "W2c"
+note = "picture (4), R8; W2c (0): 5 corners turning up to 100°"

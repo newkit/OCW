@@ -374,3 +374,37 @@ fn records_carry_place_tile_ways_and_stage() {
     assert!(c.failure.is_some());
     assert!(c.summary().contains("vertex_height_mismatch"));
 }
+
+/// The road rules' classes (spec 4.8.10 W2c (0)): safety classes of I16,
+/// I18 – I23, reported but pending until W2c's gates (step 7) – a default
+/// build does not fail on them, a strict one does.
+#[test]
+fn the_road_rules_are_pending_safety_classes() {
+    for (key, inv, name) in [
+        ("road.overlap", "I18", "road_overlap"),
+        ("junction.mouth_step", "I19", "mouth_step"),
+        ("road.end_step", "I19", "end_step"),
+        ("kerb.on_road", "I20", "kerb_on_road"),
+        ("sidewalk.on_road", "I20", "sidewalk_on_road"),
+        ("island.open", "I20", "island_open"),
+        ("surface.outline.spike", "I21", "outline_spike"),
+        ("surface.outline.notch", "I21", "outline_notch"),
+        ("marking.on_foreign_road", "I22", "marking_on_foreign_road"),
+        ("crossing.cut", "I22", "crossing_cut"),
+        ("occupancy.barrier_on_road", "I23", "barrier_on_road"),
+        (
+            "occupancy.barrier_on_sidewalk",
+            "I23",
+            "barrier_on_sidewalk",
+        ),
+        ("road.holes.zone_border", "I16", "zone_border_gap"),
+    ] {
+        let c = classify(key).unwrap_or_else(|| panic!("{key}"));
+        assert_eq!((c.invariant, c.name), (inv, name), "{key}");
+        assert_eq!(c.severity, Severity::Safety);
+        assert_eq!(c.gate, Gate::Pending("W2c"), "{key}");
+        assert!(!fails(&c, Mode::Fail), "{key}");
+        assert!(fails(&c, Mode::Strict), "{key}");
+        assert_eq!(class_by_name(name).unwrap().name, name);
+    }
+}

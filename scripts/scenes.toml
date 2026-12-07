@@ -10533,3 +10533,70 @@ kit = "band"
 at = ["0.5=time pause", "0.5=time 2026-09-20 11:00", "3.5=teleport 10.49"]
 video = 8
 warmup = 4
+
+# --- 4.8.10 W2c (0): the four places of the road rules R1 – R10 (the
+# pictures of 2026-12-07), before W2c (scripts/w2c-scenes.sh) -------------
+
+[[scene]]
+name = "w2c-punta-rider"
+description = "W2c (rider height): Tenerife, Punta de La Carretera (start of Puerto de la Cruz – Teide) – the 15 % side street rising out of the lower road and ending 0.29 m off it (R1, R2)"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2766.5,-13890.3", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 11:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair afro --hair-colour #3E2723 --skin 9", "0.7=kit.design --pattern stripes --jersey #FFB300 --second #1565C0 --shorts #1565C0 --socks #FFB300 --helmet #1565C0", "1=camera.orbit 30 5 10"]
+shot = 9
+
+[[scene]]
+name = "w2c-punta-top"
+description = "W2c (from above): Tenerife, Punta de La Carretera – the side street's strip lying on the lower road"
+world = "tenerife"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2766.5,-13890.3", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 11:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair bob --hair-colour #F5F5F5 --skin 1", "0.7=kit.design --pattern plain --jersey #2E7D32 --second #FFFFFF --shorts #1E1E22 --helmet #FFFFFF", "1=camera.orbit 200 60 35"]
+shot = 9
+
+[[scene]]
+name = "w2c-ada-border-rider"
+description = "W2c (rider height): the made-up grid test world, Ada-Landstrasse at the UTM-zone border at 6.00 E (west package) – where the road must go on without a gap (R4)"
+world = "grid-west"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "4920.0,-20.3", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair ponytail --hair-colour #6D4C41 --skin 4", "0.7=kit.design --pattern sash --jersey #6A1B9A --second #FFEB3B --shorts #263238 --socks #FFEB3B --helmet #6A1B9A", "1=camera.orbit 270 6 12"]
+shot = 9
+
+[[scene]]
+name = "w2c-ada-border-top"
+description = "W2c (from above): Ada-Landstrasse at 6.00 E – the end of the west zone's package"
+world = "grid-west"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "4920.0,-20.3", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair short --hair-colour #212121 --skin 6", "0.7=kit.design --pattern stripes --jersey #00897B --second #FFFFFF --shorts #00897B --helmet #FFFFFF", "1=camera.orbit 200 50 40"]
+shot = 9
+
+[[scene]]
+name = "w2c-landstrasse-split-rider"
+description = "W2c (rider height): Balzers, the Landstrasse split – one-way carriageways lying on each other, lines across the other road, sidewalk on the road (R3, R5, R7)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3348.6,9616.2", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair bun --hair-colour #A1887F --skin 5 --glasses 1", "0.7=kit.design --pattern chevrons --jersey #D84315 --second #263238 --shorts #263238 --socks #D84315 --helmet #263238", "1=camera.orbit 160 6 9"]
+shot = 9
+
+[[scene]]
+name = "w2c-landstrasse-split-top"
+description = "W2c (from above): Balzers, the Landstrasse split – the strips of the carriageways on each other"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3348.6,9616.2", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair long --hair-colour #FFCC80 --skin 3", "0.7=kit.design --pattern gradient --jersey #039BE5 --second #E1F5FE --shorts #1E1E22 --helmet #039BE5", "1=camera.orbit 200 60 40"]
+shot = 9
+
+[[scene]]
+name = "w2c-adlerkreisel-rider"
+description = "W2c (rider height): Vaduz, the Adlerkreisel – its island without a kerb, corners of the outline (R7, R8)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2484.2,2061.0", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #5D4037 --skin 7", "0.7=kit.design --pattern band --jersey #C62828 --second #FFFFFF --shorts #FFFFFF --socks #C62828 --helmet #C62828", "1=camera.orbit 160 6 9"]
+shot = 9
+
+[[scene]]
+name = "w2c-adlerkreisel-top"
+description = "W2c (from above): Vaduz, the Adlerkreisel – ring, island and arms"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2484.2,2061.0", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair long --hair-colour #000000 --skin 8", "0.7=kit.design --pattern plain --jersey #FDD835 --second #263238 --shorts #263238 --helmet #FDD835", "1=camera.orbit 200 70 50"]
+shot = 9

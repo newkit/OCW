@@ -264,6 +264,10 @@ pub struct QualityArgs {
     pub objects: bool,
     /// Skip the measure of holes (I14; a quick look only).
     pub no_holes: bool,
+    /// Skip the road rules' detectors (I18 – I23; report only until W2c).
+    pub no_road_rules: bool,
+    /// The packages of the neighbouring UTM zones (R4).
+    pub across: Vec<PathBuf>,
 }
 
 /// The world's name for the golden set: the package's file stem.
@@ -315,6 +319,12 @@ pub fn run(a: QualityArgs) {
     }
     if !a.no_holes {
         crate::holes_cmd::check(&pkg, &mut r);
+    }
+    if !a.no_road_rules {
+        let across: Vec<WorldPackage> = a.across.iter().map(|p| crate::read_package(p)).collect();
+        let across: Vec<&WorldPackage> = across.iter().collect();
+        let rep = crate::road_rules_cmd::measure(&pkg, None, &across);
+        crate::road_rules_cmd::add_findings(&pkg, &rep, &mut r);
     }
     let records = findings::records(&pkg, &r);
     let level = findings::quality_level(&pkg, &r);
