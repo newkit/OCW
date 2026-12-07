@@ -1031,6 +1031,10 @@ const DISC_MIN_M: f64 = 0.4;
 /// Junctions at most this far apart (m) lie in one W2b cluster wherever
 /// it is made (an arm this short has no room for its mouth).
 pub const PLAN_LINK_M: f64 = 10.0;
+/// Way splits at most this far along their road (m) from a junction left
+/// without a surface lie in its W2b cluster (a narrow fork's arms often
+/// run on through several before they part).
+pub const PLAN_SPLIT_REACH_M: f64 = 60.0;
 /// A dead end at most this far from a W2b cluster's junction (m) lies
 /// inside its surface.
 pub const PLAN_STUB_M: f64 = 12.0;

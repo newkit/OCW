@@ -254,6 +254,14 @@ pub fn small_roundabout() -> RoadGraph {
 /// 8 m and residential 5 m in turn, edges 0 .. n), the ring's arcs
 /// between them (edges n .. 2n).
 pub fn ring_roundabout(r: f64, w: f64, at_deg: &[f64]) -> RoadGraph {
+    ring_roundabout_pieces(r, w, at_deg, 0.0)
+}
+
+/// [`ring_roundabout`] with every sixth road (0, 6, …) split into
+/// pieces `piece_m` long by way splits (none for 0): the road's first
+/// piece keeps its edge index, the further pieces come after the arcs
+/// (edges 2n ..), the way split vertices after the far ends (2n ..).
+pub fn ring_roundabout_pieces(r: f64, w: f64, at_deg: &[f64], piece_m: f64) -> RoadGraph {
     let n = at_deg.len();
     let at = |deg: f64| [r * deg.to_radians().cos(), r * deg.to_radians().sin()];
     let mut v: Vec<[f64; 2]> = at_deg.iter().map(|&d| at(d)).collect();
@@ -295,8 +303,43 @@ pub fn ring_roundabout(r: f64, w: f64, at_deg: &[f64]) -> RoadGraph {
             height: Box::new(move |s| 0.03 * r * (a0r + s / r).cos()),
         });
     }
+    if piece_m > 0.0 {
+        for k in (0..n).step_by(6) {
+            let (a, b) = (v[k], v[k + n]);
+            let len = super::len(b[0] - a[0], b[1] - a[1]);
+            let d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+            let h0 = 0.03 * v[k][0];
+            let dir = at_deg[k].to_radians().cos();
+            let pieces = (len / piece_m).ceil() as usize;
+            let mut prev = k as u32;
+            for i in 1..=pieces {
+                let at = (i as f64 * piece_m).min(len);
+                let to = if i == pieces {
+                    (k + n) as u32
+                } else {
+                    v.push([a[0] + d[0] * at, a[1] + d[1] * at]);
+                    (v.len() - 1) as u32
+                };
+                let from_m = (i - 1) as f64 * piece_m;
+                let road = Road {
+                    from: prev,
+                    to,
+                    points: vec![v[prev as usize], v[to as usize]],
+                    class: roads[k].class,
+                    width_m: roads[k].width_m,
+                    height: Box::new(move |s| h0 + 0.03 * dir * (from_m + s)),
+                };
+                if i == 1 {
+                    roads[k] = road;
+                } else {
+                    roads.push(road);
+                }
+                prev = to;
+            }
+        }
+    }
     let mut g = graph(&v, roads);
-    for e in &mut g.edges[n..] {
+    for e in &mut g.edges[n..2 * n] {
         e.oneway = Oneway::Forward;
     }
     g

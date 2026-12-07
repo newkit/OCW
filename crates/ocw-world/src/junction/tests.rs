@@ -1127,3 +1127,140 @@ fn two_leaning_mouths_share_the_edge_between_them() {
     assert!(wa > 0.0 && wb > 0.0);
     assert!(wa + wb <= room + 1e-9, "{wa} + {wb} > {room}");
 }
+
+/// Spec 4.8.10 W2b (7), Andorra's fold: a path between two main roads,
+/// running close along each for 35 m after leaving it (its rows there get
+/// the extra rows of 4.8.8 Q7 at both ends), with a bend between. The rows
+/// stay in order along the path (before: the second end paired its last
+/// row with the first end's extra rows and drew the chord between them –
+/// the strip zigzagged between two lines, 396 m² of folded carriageway on
+/// a cycleway in Andorra).
+#[test]
+fn a_path_between_two_main_roads_keeps_its_rows_in_order() {
+    let v = [
+        [0.0, 0.0],
+        [-120.0, 0.0],
+        [120.0, 0.0],
+        [100.0, 80.0],
+        [-20.0, 80.0],
+        [220.0, 80.0],
+    ];
+    let main = |a, b, h0: f64| {
+        fixtures::Road::straight(&v, a, b, RoadClass::Secondary, 7.5, move |s| h0 + s * 0.01)
+    };
+    let path = vec![
+        [0.0, 0.0],
+        [5.0, 5.5],
+        [40.0, 5.5],
+        [60.0, 74.5],
+        [95.0, 74.5],
+        [100.0, 80.0],
+    ];
+    let mut rung = fixtures::Road::straight(&v, 0, 3, RoadClass::Cycleway, 2.5, |s| s * 0.01);
+    rung.points = path.clone();
+    let roads = vec![
+        main(1, 0, -1.2),
+        main(0, 2, 0.0),
+        main(4, 3, 0.4),
+        main(3, 5, 1.6),
+        rung,
+    ];
+    let g = fixtures::graph(&v, roads);
+    let set = JunctionSet::new(&g);
+    let strips = fixtures::strips(&g);
+    let (ei, s) = strips.iter().find(|(ei, _)| *ei == 4).expect("the path");
+    let sh = set
+        .shape_strip(&g, *ei, &s.points, s.width_m / 2.0)
+        .expect("shaped at both ends");
+    // The case: the path is a side arm of a through road at both ends, and
+    // its rows near each get the extra rows (0.5 m apart).
+    for v in [0, 3] {
+        let p = set.patch(&g, v).expect("a surface at each end");
+        let side = p.arms.iter().position(|a| a.edge == 4).expect("its arm");
+        assert!(p.through.is_some_and(|t| !t.contains(&side)), "at {v}");
+    }
+    let dense = sh
+        .points
+        .windows(2)
+        .filter(|w| (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]) < 0.6)
+        .count();
+    assert!(dense > 40, "{dense} extra rows");
+    // Every row on the path, the rows close together along it.
+    let off = |q: &[f32; 3]| {
+        let q = [f64::from(q[0]), f64::from(q[2])];
+        path.windows(2)
+            .map(|w| {
+                let d = sub(w[1], w[0]);
+                let t = (dot(sub(q, w[0]), d) / dot(d, d)).clamp(0.0, 1.0);
+                norm(sub(q, add(w[0], mul(d, t))))
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    for q in &sh.points {
+        assert!(off(q) < 0.05, "a row {:.1} m off the path at {q:?}", off(q));
+    }
+    let gaps: Vec<f32> = sh
+        .points
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]))
+        .collect();
+    assert!(gaps.iter().all(|d| *d < 6.0), "rows apart: {gaps:?}");
+    let along: f32 = gaps.iter().sum();
+    assert!(
+        along < 158.0,
+        "the rows go back and forth: {along:.0} m drawn"
+    );
+}
+
+/// Spec 4.8.10 W2b (7): a road that bends just past the generated rows
+/// beyond its mouth (Andorra, a primary road between two junction
+/// surfaces: a point of its own 0.02 m past the last generated row, its
+/// row mitred by a bend, folded 11.7 m² of carriageway). The strip keeps
+/// no point of its own that close: every row lies ahead of the one before
+/// on both sides.
+#[test]
+fn a_bend_just_past_the_generated_rows_draws_no_fold() {
+    let past_end = |g: &RoadGraph| {
+        let set = JunctionSet::new(g);
+        let p = set.patch(g, 0).expect("a surface").clone();
+        let side = p
+            .arms
+            .iter()
+            .position(|a| a.edge == 2)
+            .expect("the side arm");
+        let steps = set.past_steps(g, &p, side);
+        assert!(steps.len() >= 2, "generated rows past the mouth: {steps:?}");
+        *steps.last().unwrap()
+    };
+    let straight = fixtures::t_junction_bent(0.08, 0.20, 0.0, 30.0);
+    let at = past_end(&straight) + 0.02;
+    for bend in [-50.0, -30.0, 30.0, 50.0] {
+        let g = fixtures::t_junction_bent(0.08, 0.20, bend, at);
+        assert!(
+            (past_end(&g) + 0.02 - at).abs() < 0.01,
+            "the bend moved the rows ({bend}°)"
+        );
+        let set = JunctionSet::new(&g);
+        let strips = fixtures::strips(&g);
+        let s = &strips[2].1;
+        let sh = set
+            .shape_strip(&g, 2, &s.points, s.width_m / 2.0)
+            .expect("shaped");
+        for (i, w) in sh.rows.windows(2).enumerate() {
+            let d = [
+                sh.points[i + 1][0] - sh.points[i][0],
+                sh.points[i + 1][2] - sh.points[i][2],
+            ];
+            for k in 0..2 {
+                let c = [w[1][k][0] - w[0][k][0], w[1][k][2] - w[0][k][2]];
+                assert!(
+                    c[0] * d[0] + c[1] * d[1] > -1e-4,
+                    "{bend}°: row {} corner {k} behind the row before: {:?} after {:?}",
+                    i + 1,
+                    w[1],
+                    w[0]
+                );
+            }
+        }
+    }
+}

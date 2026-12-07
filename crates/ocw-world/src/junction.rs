@@ -1588,6 +1588,9 @@ pub const SIDE_LIFT_MAX_M: f64 = 0.15;
 /// (m, J5): the mouth row and the next row square to the strip there would
 /// cross where the road bends.
 pub const MOUTH_CLEAR_M: f64 = 1.0;
+/// … and none within this distance of the rows generated past a mouth
+/// (m; W2b (7)).
+pub const PAST_CLEAR_M: f64 = 0.5;
 
 /// An outline point as the package stores it (section `JNCT`): its offset
 /// from the vertex in `f32`. The computed outline is rounded the same way,
@@ -3400,9 +3403,14 @@ impl JunctionSet {
             // Any junction a few metres on likewise: its arm there has no
             // room for a mouth. (Both ways: the cluster is the same from
             // any of its members.)
+            // (A way split only up to [`plan::PLAN_SPLIT_REACH_M`] along
+            // its road from a junction left without a surface: a road of
+            // short edges would chain its splits on and on – the
+            // Adlerkreisel's cluster grew past 32 vertices that way and
+            // fell back to 20 m edges, too short for its splitter islands.)
             let split = |x: usize| {
                 let ax = self.adjacency[x].len();
-                (ax == 2 && !plan::needs_surface(g, &self.adjacency[x], x))
+                (self.is_way_split(g, x) && self.split_near_failure(g, x, lvl))
                     || (ax == 1 && g.edges[ei].length_m() <= plan::PLAN_STUB_M)
             };
             if w != v
@@ -3411,7 +3419,9 @@ impl JunctionSet {
                     || split(v)
                     || split(w)
                     || self.failed(g, w)
-                    || g.edges[ei].length_m() <= plan::PLAN_LINK_M)
+                    || (g.edges[ei].length_m() <= plan::PLAN_LINK_M
+                        && self.adjacency[v].len() >= 3
+                        && self.adjacency[w].len() >= 3))
             {
                 out.push(w);
             }
@@ -3424,6 +3434,40 @@ impl JunctionSet {
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// Whether vertex `x` is a way split (two roads, no surface needed).
+    fn is_way_split(&self, g: &RoadGraph, x: usize) -> bool {
+        self.adjacency[x].len() == 2 && !plan::needs_surface(g, &self.adjacency[x], x)
+    }
+
+    /// Whether way split `x` lies within [`plan::PLAN_SPLIT_REACH_M`] of
+    /// a junction left without a surface, along its road (through other
+    /// way splits, on edges a level-`lvl` cluster may take in).
+    fn split_near_failure(&self, g: &RoadGraph, x: usize, lvl: usize) -> bool {
+        self.adjacency[x].iter().any(|&first| {
+            let (mut at, mut e, mut walked) = (x, first, 0.0);
+            loop {
+                if !self.cluster_edge_ok(g, e, lvl) {
+                    return false;
+                }
+                walked += g.edges[e].length_m();
+                if walked > plan::PLAN_SPLIT_REACH_M {
+                    return false;
+                }
+                let next = g.edges[e].other(VertexId(at as u32)).0 as usize;
+                if self.failed(g, next) {
+                    return true;
+                }
+                if next == x || !self.is_way_split(g, next) {
+                    return false;
+                }
+                let Some(&on) = self.adjacency[next].iter().find(|&&o| o != e) else {
+                    return false;
+                };
+                (at, e) = (next, on);
+            }
+        })
     }
 
     /// The W2b cluster of vertex `v` at level `lvl`: the vertices linked to
@@ -4550,9 +4594,17 @@ impl JunctionSet {
             if si <= lo + 1e-6 || si >= hi - 1e-6 {
                 continue;
             }
+            // (Nor a point of its own just past the generated rows: where
+            // the road bends there, its mitred row crosses the last one –
+            // a fold, 4.8.10 W2b (7). The strip's two end points stay.)
+            let clear = if i > 0 && i + 1 < n {
+                PAST_CLEAR_M
+            } else {
+                1e-6
+            };
             if replaced
                 .iter()
-                .any(|&(a, b)| si >= a - 1e-6 && si <= b + 1e-6)
+                .any(|&(a, b)| si >= a - clear && si <= b + clear)
             {
                 continue;
             }
@@ -4648,8 +4700,13 @@ impl JunctionSet {
                 }
             }
             items.extend(extra);
+            // In order again before the other end looks at neighbours: an
+            // unsorted list paired this end's last row with the other
+            // end's first extra point and filled the chord between them –
+            // a strip zigzagging between two lines, folded (Andorra's
+            // fold, 4.8.10 W2b (7)).
+            items.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        items.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut points: Vec<[f32; 3]> = items.iter().map(|it| it.1).collect();
         let mut rows: Vec<[[f32; 3]; 2]> = items
             .iter()

@@ -603,6 +603,35 @@ fn a_wide_roundabout_is_one_surface_round_its_island() {
     assert!(again.height_at([0.0, 0.0]).is_none());
 }
 
+/// W2b (1), the Adlerkreisel: a wide roundabout two of whose roads are
+/// split into pieces of 7 m by way splits (as OSM ways often are) stays
+/// one surface. The cluster takes in the way splits up to 60 m along the
+/// road, not the whole road (before: it chained along every split, grew
+/// past 32 vertices at every level and the ring was left without a
+/// surface; in Vaduz the cluster fell back to 20 m edges, too short for
+/// the splitter islands).
+#[test]
+fn a_roundabout_with_split_roads_is_one_surface() {
+    let at: Vec<f64> = (0..12).map(|k| 30.0 * f64::from(k)).collect();
+    let g = super::super::fixtures::ring_roundabout_pieces(11.0, 13.0, &at, 7.0);
+    assert!(g.edges.len() >= 24 + 2 * 12, "{} edges", g.edges.len());
+    assert!(without(&g).is_empty(), "{:?}", without(&g));
+    let js = JunctionSet::new(&g);
+    let p = js.own_patch(&g, 0).expect("a surface").clone();
+    assert!(p.by_plan && p.is_cluster(), "members {:?}", p.members);
+    for v in 1..12 {
+        assert_eq!(js.patch(&g, v), Some(&p), "vertex {v}");
+    }
+    // The ring, and the way splits within 60 m along the two split roads
+    // (and the next one, where the arm starts).
+    assert!(
+        (12..=12 + 2 * 9).contains(&p.members.len()),
+        "members {:?}",
+        p.members
+    );
+    assert_eq!(p.holes.len(), 1);
+}
+
 /// W2b (1): three junctions in a row a few metres apart (edges of 6 m and
 /// 9 m between them), side roads leaving on both sides, get surfaces.
 #[test]
