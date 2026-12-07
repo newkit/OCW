@@ -74,7 +74,6 @@ z = 2061.0
 radius_m = 40.0
 class = "junction_without_surface"
 max_count = 0
-since = "W2b"
 note = "4.8.8; scene junction-adlerkreisel-*"
 
 [[case]]
@@ -199,7 +198,6 @@ z = 11512.0
 radius_m = 40.0
 class = "road_hole"
 max_count = 0
-since = "W2b"
 note = "W2 plan-only test package: about 90 m² of holes and 522 m² folded carriageway on a service road (Q7 (7))"
 
 [[case]]

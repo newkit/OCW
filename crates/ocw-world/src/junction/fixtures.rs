@@ -284,6 +284,104 @@ pub fn small_roundabout() -> RoadGraph {
     g
 }
 
+/// A wide roundabout like the Adlerkreisel in Vaduz (spec 4.8.10 W2b): a
+/// one-way ring of radius `r` and width `w` (primary) round (0, 0) on a
+/// 3 % slope (rising to +x), a road leaving it at each angle of `at_deg`
+/// (ascending; vertices 0 .. n on the ring, n .. 2n the far ends; primary
+/// 8 m and residential 5 m in turn, edges 0 .. n), the ring's arcs
+/// between them (edges n .. 2n).
+pub fn ring_roundabout(r: f64, w: f64, at_deg: &[f64]) -> RoadGraph {
+    ring_roundabout_pieces(r, w, at_deg, 0.0)
+}
+
+/// [`ring_roundabout`] with every sixth road (0, 6, …) split into
+/// pieces `piece_m` long by way splits (none for 0): the road's first
+/// piece keeps its edge index, the further pieces come after the arcs
+/// (edges 2n ..), the way split vertices after the far ends (2n ..).
+pub fn ring_roundabout_pieces(r: f64, w: f64, at_deg: &[f64], piece_m: f64) -> RoadGraph {
+    let n = at_deg.len();
+    let at = |deg: f64| [r * deg.to_radians().cos(), r * deg.to_radians().sin()];
+    let mut v: Vec<[f64; 2]> = at_deg.iter().map(|&d| at(d)).collect();
+    for &d in at_deg {
+        let a = d.to_radians();
+        v.push([100.0 * a.cos(), 100.0 * a.sin()]);
+    }
+    let mut roads: Vec<Road> = (0..n)
+        .map(|k| {
+            let (class, width) = if k % 2 == 0 {
+                (RoadClass::Primary, 8.0)
+            } else {
+                (RoadClass::Residential, 5.0)
+            };
+            let h0 = 0.03 * v[k][0];
+            let dir = at_deg[k].to_radians().cos();
+            Road::straight(&v, k as u32, (k + n) as u32, class, width, move |s| {
+                h0 + 0.03 * dir * s
+            })
+        })
+        .collect();
+    for k in 0..n {
+        let (a0, mut a1) = (at_deg[k], at_deg[(k + 1) % n]);
+        if a1 <= a0 {
+            a1 += 360.0;
+        }
+        let steps = ((a1 - a0) / 5.0).ceil().max(1.0) as usize;
+        let points = (0..=steps)
+            .map(|i| at(a0 + (a1 - a0) * i as f64 / steps as f64))
+            .collect();
+        let a0r = a0.to_radians();
+        roads.push(Road {
+            from: k as u32,
+            to: ((k + 1) % n) as u32,
+            points,
+            class: RoadClass::Primary,
+            width_m: w,
+            // The slope's height where the arc is `s` metres on.
+            height: Box::new(move |s| 0.03 * r * (a0r + s / r).cos()),
+        });
+    }
+    if piece_m > 0.0 {
+        for k in (0..n).step_by(6) {
+            let (a, b) = (v[k], v[k + n]);
+            let len = super::len(b[0] - a[0], b[1] - a[1]);
+            let d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+            let h0 = 0.03 * v[k][0];
+            let dir = at_deg[k].to_radians().cos();
+            let pieces = (len / piece_m).ceil() as usize;
+            let mut prev = k as u32;
+            for i in 1..=pieces {
+                let at = (i as f64 * piece_m).min(len);
+                let to = if i == pieces {
+                    (k + n) as u32
+                } else {
+                    v.push([a[0] + d[0] * at, a[1] + d[1] * at]);
+                    (v.len() - 1) as u32
+                };
+                let from_m = (i - 1) as f64 * piece_m;
+                let road = Road {
+                    from: prev,
+                    to,
+                    points: vec![v[prev as usize], v[to as usize]],
+                    class: roads[k].class,
+                    width_m: roads[k].width_m,
+                    height: Box::new(move |s| h0 + 0.03 * dir * (from_m + s)),
+                };
+                if i == 1 {
+                    roads[k] = road;
+                } else {
+                    roads.push(road);
+                }
+                prev = to;
+            }
+        }
+    }
+    let mut g = graph(&v, roads);
+    for e in &mut g.edges[n..2 * n] {
+        e.oneway = Oneway::Forward;
+    }
+    g
+}
+
 /// An equal crossing of four residential roads at (0, 0), each climbing or
 /// falling at its own grade away from the vertex.
 pub fn crossing(grades: [f64; 4]) -> RoadGraph {

@@ -352,6 +352,60 @@ fn a_part_keeps_one_height_per_vertex_after_the_context_copy() {
     assert_eq!(*g.edges[2].profile.last().unwrap(), far_before);
 }
 
+/// Spec 4.8.10 W2b (3): a narrow fork's surface reaches out to where its
+/// arms part (3°, 5 m roads: some 100 m), both arms going over a crest on
+/// it (8 % up, the top 40 m out, 8 % down at 80 m). One plane over the
+/// surface holds them only by flattening the crest (the roads moved by
+/// metres or its rows given up); the quadratic surface bends with them.
+#[test]
+fn a_narrow_fork_s_surface_bends_with_its_roads() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let h = 1.5f64.to_radians();
+    let v = [
+        [0.0, 0.0],
+        [-100.0, 0.0],
+        [150.0 * h.cos(), -150.0 * h.sin()],
+        [150.0 * h.cos(), 150.0 * h.sin()],
+    ];
+    let crest = |s: f64| 0.08 * s - 0.001 * s * s;
+    let base = graph(
+        &v,
+        vec![
+            Road::straight(&v, 1, 0, RoadClass::Residential, 5.0, |s| {
+                (s - 100.0) * 0.08
+            }),
+            Road::straight(&v, 0, 2, RoadClass::Residential, 5.0, crest),
+            Road::straight(&v, 0, 3, RoadClass::Residential, 5.0, crest),
+        ],
+    );
+    let plan = crate::surface_plan::of_graph(&base);
+    assert_eq!(plan.junctions.len(), 1);
+    assert_eq!(plan.junctions[0].kind, SurfaceKind::Quadratic);
+    let solve = |plan: &SurfacePlan| {
+        let mut g = base.clone();
+        let st = surface_solve(
+            &mut g,
+            &Inputs {
+                plan: Some(plan),
+                ..Default::default()
+            },
+            &Options::default(),
+        );
+        assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+        st
+    };
+    let quad = solve(&plan);
+    let mut flat = plan.clone();
+    flat.junctions[0].kind = SurfaceKind::Plane;
+    let plane = solve(&flat);
+    eprintln!("quadratic: {}\nplane: {}", quad.summary(), plane.summary());
+    // The quadratic surface keeps the roads near their own profiles and
+    // breaks no limit; the plane moves them by metres.
+    assert!(quad.moved_max_m < 0.3, "{}", quad.summary());
+    assert!(quad.violated.is_empty(), "{:?}", quad.violated);
+    assert!(plane.moved_max_m > 1.0, "{}", plane.summary());
+}
+
 /// A bridge whose deck lies 3 m over a street it crosses (I8, spec 4.8.10
 /// W2b (4)): the solve keeps the street the clearance (4.5 m) under the
 /// deck's structure – raising the deck and its approaches or lowering the

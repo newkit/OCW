@@ -201,6 +201,72 @@ pub(super) fn inner_points(p: &[P2]) -> Vec<P2> {
     out
 }
 
+/// Whether `q` lies outside every hole and at least `clear` from their
+/// outlines (spec 4.8.10 W2b).
+pub(super) fn clear_of_holes(holes: &[Vec<P2>], q: P2, clear: f64) -> bool {
+    holes
+        .iter()
+        .all(|h| !inside(h, q) && nearest_piece(h, q).0 >= clear)
+}
+
+/// [`triangulate`] of an outline with holes (W2b): `extra` starts with the
+/// holes' points, loop after loop; no triangle inside a hole.
+pub(super) fn triangulate_with_holes(
+    p: &[P2],
+    holes: &[Vec<P2>],
+    extra: &[P2],
+) -> Option<Vec<[u32; 3]>> {
+    if holes.is_empty() {
+        return triangulate(p, extra);
+    }
+    let n = p.len();
+    let mut cdt: ConstrainedDelaunayTriangulation<Point2<f64>> =
+        ConstrainedDelaunayTriangulation::new();
+    let mut handles = Vec::with_capacity(n + extra.len());
+    for q in p.iter().chain(extra) {
+        let h = cdt.insert(Point2::new(q[0], q[1])).ok()?;
+        if h.index() != handles.len() {
+            return None;
+        }
+        handles.push(h);
+    }
+    let mut loops: Vec<(usize, usize)> = vec![(0, n)];
+    let mut at = n;
+    for h in holes {
+        if at + h.len() > handles.len() || h.len() < 3 {
+            return None;
+        }
+        loops.push((at, h.len()));
+        at += h.len();
+    }
+    for (start, len) in loops {
+        for k in 0..len {
+            let (a, b) = (handles[start + k], handles[start + (k + 1) % len]);
+            if !cdt.can_add_constraint(a, b) {
+                return None;
+            }
+            cdt.add_constraint(a, b);
+        }
+    }
+    let mut out = Vec::new();
+    for f in cdt.inner_faces() {
+        let v = f.vertices();
+        let pos: Vec<P2> = v
+            .iter()
+            .map(|h| {
+                let q = h.position();
+                [q.x, q.y]
+            })
+            .collect();
+        let c = mul(add(add(pos[0], pos[1]), pos[2]), 1.0 / 3.0);
+        if !inside(p, c) || holes.iter().any(|h| inside(h, c)) {
+            continue;
+        }
+        out.push(v.map(|h| h.fix().index() as u32));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The triangles of the outline `p` (its points first, then `extra`), by
 /// index into `p` followed by `extra`; `None` where the triangulation
 /// cannot hold the outline.

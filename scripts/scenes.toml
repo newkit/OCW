@@ -10418,6 +10418,57 @@ args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-547
 at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair long --hair-colour #D8B46A --skin 1", "0.7=kit.design --pattern gradient --jersey #00897B --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE --helmet #00897B", "1=camera.orbit 160 6 9"]
 shot = 9
 
+# 4.8.10 W2b part A: larger clusters, narrow forks, quadratic surfaces –
+# before (W2's test builds) and after (W2b's), the same look in both;
+# scripts/w2b-scenes.sh. The Adlerkreisel uses the w2-adlerkreisel-* scenes.
+[[scene]]
+name = "w2b-li-fork-rider"
+description = "W2b (rider height): Liechtenstein, a narrow fork of secondary roads (12°) – one surface out to where the roads part (before: two strips through each other)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3022.0,2980.4", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 15:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair bun --hair-colour #8D5524 --skin 6", "0.7=kit.design --pattern gradient --jersey #FF7043 --second #263238 --shorts #263238 --socks #FF7043 --helmet #263238", "1=camera.orbit 150 6 10"]
+shot = 9
+
+[[scene]]
+name = "w2b-li-fork-top"
+description = "W2b (from above): Liechtenstein, a narrow fork of secondary roads (12°) – one surface out to where the roads part"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3022.0,2980.4", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 15:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair short --hair-colour #DCC08A --skin 2", "0.7=kit.design --pattern plain --jersey #5E35B1 --second #FFFFFF --shorts #1E1E22 --helmet #FFFFFF", "1=camera.orbit 200 75 45"]
+shot = 9
+
+[[scene]]
+name = "w2b-ad-fork-rider"
+description = "W2b (rider height): Andorra, a primary road's narrow fork (7°) on the climb – one surface following both roads (before: none)"
+world = "andorra"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-8726.5,7550.6", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-09-12 11:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair long --hair-colour #4E342E --skin 7 --glasses 1", "0.7=kit.design --pattern sash --jersey #00ACC1 --second #FDD835 --shorts #1E1E22 --socks #FDD835 --helmet #00ACC1", "1=camera.orbit 170 6 10"]
+shot = 9
+
+[[scene]]
+name = "w2b-ad-fork-top"
+description = "W2b (from above): Andorra, a primary road's narrow fork (7°) – one surface following both roads"
+world = "andorra"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-8726.5,7550.6", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-09-12 11:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #111111 --skin 8", "0.7=kit.design --pattern stripes --jersey #C0CA33 --second #263238 --shorts #263238 --helmet #C0CA33", "1=camera.orbit 200 75 55"]
+shot = 9
+
+[[scene]]
+name = "w2b-ad-fold-rider"
+description = "W2b (rider height): Andorra, the cycleway between two junction surfaces near (-10322, 11512) whose strip W2 drew zigzagging between two lines (396 m² of folded carriageway; with a service road beside, 522 m²)"
+world = "andorra"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-10196.9,11496.0", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-09-12 16:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair ponytail --hair-colour #B71C1C --skin 3", "0.7=kit.design --pattern chevrons --jersey #FFFFFF --second #D81B60 --shorts #D81B60 --socks #FFFFFF --helmet #D81B60", "1=camera.orbit 40 7 12"]
+shot = 9
+
+[[scene]]
+name = "w2b-ad-fold-top"
+description = "W2b (from above): Andorra, the cycleway between two junction surfaces near (-10322, 11512) whose strip W2 drew zigzagging between two lines (396 m² of folded carriageway; with a service road beside, 522 m²)"
+world = "andorra"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-10196.9,11496.0", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-09-12 16:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair short --hair-colour #9E9E9E --skin 5", "0.7=kit.design --pattern band --jersey #2E7D32 --second #FFEB3B --shorts #1E1E22 --helmet #FFEB3B", "1=camera.orbit 200 75 60"]
+shot = 9
+
 # --- The global grid (spec 4.7.4 S-3a): test builds on marge only -----------
 # `scripts/grid-test-world.sh madeup` / `liechtenstein` write the grid files
 # into data/grid-test/ (never published); without them these scenes fail.

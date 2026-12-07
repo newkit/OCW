@@ -45,6 +45,11 @@
 //!     it): plan u8 (bit 0: the road surface plan made this surface where
 //!     J1 – J9 gave the junction none – an outline that need only be a
 //!     simple polygon, meshed by constrained triangulation)
+//!   patch and cluster patch, after that (W2b, spec 4.8.10; written only
+//!     where the surface has holes, older readers skip it): the marker
+//!     u8 `H`, hole count u8,
+//!     per hole: point count u16, per point dx, dz f32 (from the patch's
+//!     centre, counter-clockwise) – a roundabout's central island
 //! ```
 //!
 //! Flags bit 1 (W2): made with the road surface plan – every junction that
@@ -96,6 +101,8 @@ pub const FLAG_SETTLED: u8 = 1;
 /// junction that needs a surface has one; a vertex without a record needs
 /// none (a straight way split) or the plan check listed it.
 pub const FLAG_PLAN: u8 = 2;
+/// The marker before a patch record's holes (W2b).
+const HOLES_MARK: u8 = b'H';
 
 /// One arm of a stored patch.
 #[derive(Debug, Clone, PartialEq)]
@@ -128,6 +135,9 @@ pub struct StoredPatch {
     /// Made by the road surface plan (spec 4.8.10 W2) where J1 – J9 gave
     /// the junction none (the record's trailing `plan` byte).
     pub by_plan: bool,
+    /// Holes in the surface (W2b: a roundabout's central island), each a
+    /// loop of offsets from the patch's centre (counter-clockwise).
+    pub holes: Vec<Vec<[f32; 2]>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -191,6 +201,15 @@ impl JunctionIndex {
                             })
                             .collect(),
                         by_plan: p.by_plan,
+                        holes: p
+                            .holes
+                            .iter()
+                            .map(|h| {
+                                h.iter()
+                                    .map(|q| [(q[0] - c[0]) as f32, (q[1] - c[1]) as f32])
+                                    .collect()
+                            })
+                            .collect(),
                     })
                 }
             };
@@ -503,6 +522,18 @@ pub fn write_junctions(i: &JunctionIndex, b: &mut Vec<u8>) {
                 }
                 // W2's field (older readers skip it): bit 0 the plan made it.
                 r.push(u8::from(p.by_plan));
+                // W2b's (older readers skip it): the holes.
+                if !p.holes.is_empty() {
+                    r.push(HOLES_MARK);
+                    r.push(p.holes.len() as u8);
+                    for h in &p.holes {
+                        r.extend((h.len() as u16).to_le_bytes());
+                        for q in h {
+                            r.extend(q[0].to_le_bytes());
+                            r.extend(q[1].to_le_bytes());
+                        }
+                    }
+                }
             }
         }
         b.extend((r.len() as u16).to_le_bytes());
@@ -572,6 +603,24 @@ pub fn read_junctions(payload: &[u8]) -> Result<JunctionIndex, String> {
                 }
                 // W2 (spec 4.8.10): the trailing `plan` byte, where written.
                 let by_plan = q.u8().is_ok_and(|b| b & 1 != 0);
+                // W2b: the holes, where written (after their marker; bytes
+                // of a newer builder that do not read as holes are skipped).
+                let holes = (|| -> Result<Vec<Vec<[f32; 2]>>, String> {
+                    if q.u8()? != HOLES_MARK {
+                        return Err(String::new());
+                    }
+                    let mut holes = Vec::new();
+                    for _ in 0..q.u8()? {
+                        let k = u16::from_le_bytes(q.arr()?) as usize;
+                        let mut h = Vec::with_capacity(k);
+                        for _ in 0..k {
+                            h.push([q.f32()?, q.f32()?]);
+                        }
+                        holes.push(h);
+                    }
+                    Ok(holes)
+                })()
+                .unwrap_or_default();
                 StoredRule::Patch(StoredPatch {
                     arms,
                     outline,
@@ -579,6 +628,7 @@ pub fn read_junctions(payload: &[u8]) -> Result<JunctionIndex, String> {
                     inner,
                     run_on,
                     by_plan,
+                    holes,
                 })
             }
             // A kind from a newer builder: no surface here.
