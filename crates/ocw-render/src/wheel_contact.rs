@@ -581,8 +581,9 @@ fn tyres_touch_the_road_on_the_fitted_route_file() {
 /// the hairpin (a corner of ~3 m radius) and at a T whose side road climbs
 /// from the vertex printed only. The road surface plan's surfaces (spec
 /// 4.8.10 W2: a T junction at 10°) are held to the same bounds; a fork of
-/// 3° (no surface: its arms lie on each other, their heights W3's) and the
-/// turn back at a T of 170° (the U-turn loop) are printed only.
+/// 3° (W2b's following surface), one of 1° (no surface: its arms lie on
+/// each other, their heights W3's) and the turn back at a T of 170° (the
+/// U-turn loop) are printed only (the path on the drawn surface asserted).
 #[test]
 fn tyres_touch_the_junction_surfaces() {
     use ocw_world::junction::fixtures;
@@ -608,14 +609,15 @@ fn tyres_touch_the_junction_surfaces() {
         // The road surface plan's surfaces (spec 4.8.10 W2): junctions
         // J1 – J9 left without one.
         ("plan: T at 10°", fixtures::t_junction_at(0.04, 0.06, 10.0)),
-        // Printed only: a fork of 3° whose arms lie on each other at
-        // different grades (3 % and 5 %: 0.25 m apart in height where the
-        // carriageways cover each other) – no surface, their heights the
-        // joint solve's (W3, I5 / I6); and
+        // Printed only: a fork of 3° (W2b: one surface following both
+        // roads out to where they part, 3 % and 5 %), a fork of 1° whose
+        // arms lie on each other at different grades all the way – no
+        // surface, their heights the joint solve's (W3, I5 / I6); and
         // the turn back into a side road at 170°, which rides the path's
         // U-turn loop over the plan's surface (17 mm on the centre line,
         // like the hairpin's corner beside it).
-        ("no surface: fork 3°", fixtures::fork(3.0)),
+        ("plan, W2b: fork 3°", fixtures::fork(3.0)),
+        ("no surface: fork 1°", fixtures::fork(1.0)),
         (
             "plan, turn back: T at 170°",
             fixtures::t_junction_at(-0.05, 0.05, 170.0),
