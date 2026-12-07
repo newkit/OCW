@@ -32,6 +32,7 @@ mod patch_cmd;
 mod plants_cmd;
 mod quality_cmd;
 mod recipe_cmd;
+mod road_rules_cmd;
 mod traffic_counts_cmd;
 
 use std::path::PathBuf;
@@ -986,6 +987,38 @@ enum Cmd {
         /// quick look only – a build always measures them).
         #[arg(long)]
         no_holes: bool,
+        /// Skip the road rules' detectors (R1 – R10, I18 – I23; report
+        /// only until W2c's gates).
+        #[arg(long)]
+        no_road_rules: bool,
+        /// The package(s) of the neighbouring UTM zone(s): roads followed
+        /// across the zone border (R4, `road.holes.zone_border`).
+        #[arg(long)]
+        across: Vec<PathBuf>,
+    },
+    /// The road rules R1 – R10 measured on a package as both apps draw it
+    /// (spec 4.8.10 part 6, invariants I18 – I23 and I14 across UTM-zone
+    /// borders; W2c (0) "count first"): every tile meshed by the
+    /// renderer's own road and junction meshing with each triangle's owner,
+    /// probed for roads on roads, steps at mouths and ends, kerbs and
+    /// sidewalks on roads, open islands, outline spikes and notches,
+    /// markings on other roads, cut crossings and barriers on roads. Prints
+    /// the counts per class and the largest places. Report only (exits 0).
+    RoadRules {
+        #[arg(long)]
+        world: PathBuf,
+        /// Only these tiles (`x,z;x,z…`).
+        #[arg(long)]
+        tiles: Option<String>,
+        /// The package(s) of the neighbouring UTM zone(s) (R4).
+        #[arg(long)]
+        across: Vec<PathBuf>,
+        /// Write every place as CSV.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// Print this many of the largest places per class.
+        #[arg(long, default_value_t = 5)]
+        top: usize,
     },
     /// The holes in a package's road surface as both apps draw it (spec
     /// 4.8.10 W2b (6), I14): every tile meshed by the renderer's own road
@@ -4911,6 +4944,8 @@ fn main() {
             plants,
             objects,
             no_holes,
+            no_road_rules,
+            across,
         } => quality_cmd::run(quality_cmd::QualityArgs {
             world,
             out,
@@ -4922,7 +4957,16 @@ fn main() {
             plants,
             objects,
             no_holes,
+            no_road_rules,
+            across,
         }),
+        Cmd::RoadRules {
+            world,
+            tiles,
+            across,
+            csv,
+            top,
+        } => road_rules_cmd::run(&world, tiles.as_deref(), &across, csv.as_ref(), top),
         Cmd::Holes {
             world,
             tiles,

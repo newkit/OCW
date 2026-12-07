@@ -3,10 +3,10 @@
 //!
 //! - **Classes.** Every lint check ([`crate::lint`]) belongs to an
 //!   invariant of 4.8.10 part 7 ([`classify`]): a **safety** class (I1,
-//!   I2, I4, I5, I9 buried, I10 – I12, I14, I16, I17) fails the build at
+//!   I2, I4, I5, I9 buried, I10 – I12, I14, I16 – I23) fails the build at
 //!   its first finding, a **quality** class (I3, I6 – I9 floating, I13,
 //!   I15) is documented and counted against the world's quality level.
-//!   Until the stage that owns a safety class is built (W4, W5) the class
+//!   Until the stage that owns a safety class is built (W2c, W4, W5) the class
 //!   is *pending* ([`Gate::Pending`]): measured and reported as a safety
 //!   finding, failing only with `--strict` – today's pipeline cannot hold
 //!   it, and no world is built with it (Q1 (a)). I4 and I14 fail since W2
@@ -77,7 +77,7 @@ pub enum Gate {
 /// What a lint check is (spec 4.8.10 part 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Class {
-    /// The invariant (`I1` … `I17`).
+    /// The invariant (`I1` … `I23`).
     pub invariant: &'static str,
     /// The class name (one per invariant and kind of finding).
     pub name: &'static str,
@@ -126,6 +126,9 @@ const fn quality(
 const HEIGHTS: &str = "road heights (surface_solve, B3)";
 const OUTLINES: &str = "junction outlines (ocw_world::junction)";
 const TERRAIN: &str = "terrain (GraphTerrain, settle, smooth-terrain)";
+const STRIPS: &str = "road strips and junction surfaces (separate pieces, W2c (2))";
+const DRESS: &str = "kerbs and sidewalks (per road piece, W2c (3))";
+const MARKINGS: &str = "markings and crossings (per road piece, W2c (4))";
 
 /// The class of a lint check key, `None` for keys that are no finding
 /// (counts, lengths, a cause's breakdown of a parent key that is the
@@ -220,6 +223,45 @@ pub fn classify(key: &str) -> Option<Class> {
         _ if k.starts_with("seam.") => {
             safety("I16", "tile_seam", "m", "package tiles", Pending("W5"))
         }
+        // The road rules R1 – R10 (4.8.10 part 6; W2c (0) counts them,
+        // W2c (7) makes them gates).
+        "road.holes.zone_border" => safety(
+            "I16",
+            "zone_border_gap",
+            "m",
+            "UTM-zone borders (package cut)",
+            Pending("W2c"),
+        ),
+        "road.overlap" => safety("I18", "road_overlap", "m²", STRIPS, Pending("W2c")),
+        "junction.mouth_step" => safety("I19", "mouth_step", "m", HEIGHTS, Pending("W2c")),
+        "road.end_step" => safety("I19", "end_step", "m", HEIGHTS, Pending("W2c")),
+        "kerb.on_road" => safety("I20", "kerb_on_road", "m²", DRESS, Pending("W2c")),
+        "sidewalk.on_road" => safety("I20", "sidewalk_on_road", "m²", DRESS, Pending("W2c")),
+        "island.open" => safety("I20", "island_open", "m", DRESS, Pending("W2c")),
+        "surface.outline.spike" => safety("I21", "outline_spike", "°", OUTLINES, Pending("W2c")),
+        "surface.outline.notch" => safety("I21", "outline_notch", "m", OUTLINES, Pending("W2c")),
+        "marking.on_foreign_road" => safety(
+            "I22",
+            "marking_on_foreign_road",
+            "m",
+            MARKINGS,
+            Pending("W2c"),
+        ),
+        "crossing.cut" => safety("I22", "crossing_cut", "m²", MARKINGS, Pending("W2c")),
+        "occupancy.barrier_on_road" => safety(
+            "I23",
+            "barrier_on_road",
+            "m",
+            "placement (barriers: occupancy)",
+            Pending("W2c"),
+        ),
+        "occupancy.barrier_on_sidewalk" => safety(
+            "I23",
+            "barrier_on_sidewalk",
+            "m",
+            "placement (barriers: occupancy)",
+            Pending("W2c"),
+        ),
         _ => return None,
     })
 }
@@ -655,7 +697,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 32] = [
+const KEYS: [&str; 45] = [
     "plants.on_road",
     "occupancy.on_road.lamp",
     "occupancy.building_on_road",
@@ -688,6 +730,19 @@ const KEYS: [&str; 32] = [
     "road.vertical.kink.crease",
     "plan.surface_overlap",
     "crossing.clearance",
+    "road.holes.zone_border",
+    "road.overlap",
+    "junction.mouth_step",
+    "road.end_step",
+    "kerb.on_road",
+    "sidewalk.on_road",
+    "island.open",
+    "surface.outline.spike",
+    "surface.outline.notch",
+    "marking.on_foreign_road",
+    "crossing.cut",
+    "occupancy.barrier_on_road",
+    "occupancy.barrier_on_sidewalk",
 ];
 
 /// The class of a class name.

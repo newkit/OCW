@@ -554,6 +554,45 @@ pub fn road_meshes_bands(
     bands: &[Option<&[[f32; 2]]>],
     ctx: &RoadContext<'_>,
 ) -> RoadMeshes {
+    meshes_owned(strips, rows, bands, ctx, None)
+}
+
+/// No strip: a triangle of the fans and corners between strips
+/// ([`road_meshes_owned`]).
+pub const NO_STRIP: u32 = u32::MAX;
+
+/// [`road_meshes_bands`] with the strip each triangle comes from: per
+/// triangle of `roads` and of `overlays` the index of its strip in
+/// `strips`, [`NO_STRIP`] for the joint fans and sidewalk corners between
+/// strips (spec 4.8.10 W2c (0): the road rules' detectors,
+/// `crate::road_rules`).
+pub fn road_meshes_owned(
+    strips: &[RoadStrip],
+    rows: &[Option<&Rows>],
+    bands: &[Option<&[[f32; 2]]>],
+    ctx: &RoadContext<'_>,
+) -> (RoadMeshes, [Vec<u32>; 2]) {
+    let mut owners = [Vec::new(), Vec::new()];
+    let m = meshes_owned(strips, rows, bands, ctx, Some(&mut owners));
+    (m, owners)
+}
+
+/// Records `who` for the triangles added since the last call.
+fn own(out: &RoadMeshes, owners: &mut Option<&mut [Vec<u32>; 2]>, who: u32) {
+    if let Some(o) = owners.as_deref_mut() {
+        for (k, m) in [&out.roads, &out.overlays].into_iter().enumerate() {
+            o[k].resize(m.indices.len() / 3, who);
+        }
+    }
+}
+
+fn meshes_owned(
+    strips: &[RoadStrip],
+    rows: &[Option<&Rows>],
+    bands: &[Option<&[[f32; 2]]>],
+    ctx: &RoadContext<'_>,
+    mut owners: Option<&mut [Vec<u32>; 2]>,
+) -> RoadMeshes {
     let mut out = RoadMeshes::default();
     let shaped = |i: usize| rows.get(i).copied().flatten().is_some();
     let mut corners = crate::road_corners::corners(strips);
@@ -583,11 +622,13 @@ pub fn road_meshes_bands(
             );
         }
         crossing_overlays(&mut out.overlays, s, ctx, r);
+        own(&out, &mut owners, i as u32);
     }
     joint_fans(&mut out.roads, &ends);
     for c in &corners {
         crate::road_corners::corner_mesh(&mut out.roads, c, strips, ctx);
     }
+    own(&out, &mut owners, NO_STRIP);
     out
 }
 

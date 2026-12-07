@@ -1,0 +1,1584 @@
+//! The road rules' detectors (spec 4.8.10 part 6, R1 – R10; part 7, I18 –
+//! I23; stage W2c (0) "count first"): what both apps draw of the roads,
+//! measured against the rules decided on 2026-12-07 from four pictures.
+//!
+//! Each tile is meshed as the renderer meshes it (`junction_mesh::
+//! shape_tile`, the strips by [`crate::road_mesh::road_meshes_owned`], each
+//! junction surface by `patch_mesh`) – but with every triangle tagged with
+//! **who** drew it ([`Who`]: a road edge's strips, a junction surface, a
+//! loose strip, the fans and corners between strips) and **what** it is
+//! (carriageway, kerb, sidewalk, crossing overlay). The detectors then probe
+//! that tagged surface from above:
+//!
+//! - **I18 `road.overlap`** (R3, R6): a strip's carriageway sample lying on
+//!   another road's drawn carriageway (another edge's strip, or a junction
+//!   surface the strip is not an arm of) within [`ON_DY_M`]; the same road
+//!   going on at a joint of two strips is not counted. Area (m²).
+//! - **I19 `junction.mouth_step`, `road.end_step`** (R1, R2): at each end
+//!   of a strip the drawn height just past its end row (the junction
+//!   surface or road it meets, within [`STEP_REACH_M`]) against its own
+//!   surface carried on along its grade; above [`STEP_MIN_M`] a step (m).
+//! - **I20 `kerb.on_road`, `sidewalk.on_road`, `island.open`** (R7): kerb
+//!   and sidewalk triangles over another piece's carriageway (m²); the edge
+//!   of every island (a junction surface's hole) without a kerb along it
+//!   (m of open edge).
+//! - **I21 `surface.outline.spike`, `.notch`** (R8): a junction surface's
+//!   outline corner (off its mouth lines) turning more than [`SPIKE_DEG`];
+//!   an outline between two arms' mouths shorter than [`NOTCH_M`].
+//! - **I22 `marking.on_foreign_road`, `crossing.cut`** (R5, R9): a strip's
+//!   painted lines (centre and edge lines) lying on another road's surface
+//!   (m); a crossing whose painted area is not on its own strip's surface
+//!   or is covered by another piece (more than [`CUT_SHARE`]; m²).
+//! - **I23 `occupancy.barrier_on_road`, `.barrier_on_sidewalk`** (R10): a
+//!   fence, wall, hedge or guard rail (section `OBST`) over a drawn
+//!   carriageway or sidewalk (m).
+//! - **I16 / I14 across a UTM-zone border `road.holes.zone_border`** (R4):
+//!   a road that ends in one package and goes on in its neighbour of the
+//!   other zone ([`zone_border`]): the gap between the two drawn ends (m),
+//!   or the step where they meet.
+//!
+//! Report only in W2c (0): `world-builder road-rules` and `quality` list
+//! them as pending safety classes; step (7) makes them gates.
+
+use std::collections::{BTreeSet, HashMap};
+
+use bevy::math::{Vec2, Vec3, Vec3Swizzles};
+use ocw_world::obstacles::ObstacleKind;
+use ocw_world::package::{RoadStrip, TileKey};
+use ocw_world::road_dress::CentreLine;
+use ocw_world::{RoadSurface, WorldPackage};
+
+use crate::junction_mesh::{Owner, PackageJunctions};
+use crate::package::MeshArrays;
+use crate::road_holes::tri_at;
+use crate::road_mesh::{Kind, NO_STRIP, RoadContext, Rows, decode_b};
+
+/// Samples this far apart (m).
+pub const STEP_M: f32 = 0.25;
+/// Samples keep this far inside a carriageway's edges (m).
+pub const EDGE_MARGIN_M: f32 = 0.2;
+/// A piece lies on another's surface within this height (m).
+pub const ON_DY_M: f32 = 1.0;
+/// A step at a strip's end above this is a finding (m; I19: 2 cm).
+pub const STEP_MIN_M: f32 = 0.02;
+/// The surface a strip's end meets lies within this height of it (m;
+/// farther: a road passing over or under).
+pub const STEP_REACH_M: f32 = 3.0;
+/// Overlaps, kerbs and sidewalks on a road, cut crossings: places up to
+/// this area are not counted (m²; four samples).
+pub const AREA_MIN_M2: f32 = 0.25;
+/// Lines (markings, barriers, open island edges): places up to this length
+/// are not counted (m).
+pub const LENGTH_MIN_M: f32 = 1.0;
+/// Samples nearer than this make one place (m).
+pub const SPOT_M: f32 = 3.0;
+/// An outline corner off the mouth lines turning more than this is a spike
+/// (°; R8: the kerb corners are rounded, J5 – J9's radii).
+pub const SPIKE_DEG: f32 = 60.0;
+/// The outline between two arms' mouths shorter than this is a notch (m).
+pub const NOTCH_M: f32 = 1.0;
+/// A crossing with more than this share of its painted area off its own
+/// surface or covered is cut.
+pub const CUT_SHARE: f32 = 0.1;
+/// A barrier stands on a drawn piece within this height of its foot (m).
+pub const BARRIER_DY_M: f32 = 1.5;
+/// How far past a road's end in one zone the other zone's road is looked
+/// for (m).
+pub const ZONE_REACH_M: f32 = 30.0;
+/// Strip ends nearer than this are joined (m).
+const JOINT_M: f32 = 0.05;
+/// Grid cell of the index (m).
+const CELL_M: f32 = 2.0;
+
+/// Who drew a triangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Who {
+    /// The strips of a road graph edge.
+    Edge(u32),
+    /// The junction surface of a vertex (a cluster's first member).
+    Patch(u32),
+    /// A strip matched to no edge: (tile x, tile z, strip).
+    Loose(i32, i32, u32),
+    /// The fans and sidewalk corners between strips.
+    Joint,
+}
+
+impl Who {
+    /// The graph edge, if it is one.
+    pub fn edge(self) -> Option<usize> {
+        match self {
+            Who::Edge(e) => Some(e as usize),
+            _ => None,
+        }
+    }
+
+    fn is_road(self) -> bool {
+        matches!(self, Who::Edge(_) | Who::Loose(..))
+    }
+}
+
+/// One drawn triangle with who drew it and what it is.
+#[derive(Debug, Clone, Copy)]
+pub struct Tri {
+    pub v: [Vec3; 3],
+    pub who: Who,
+    /// [`Kind`] as `u8`.
+    pub kind: u8,
+}
+
+/// The drawn road triangles of a tile, by grid cell, with their owners.
+#[derive(Default)]
+pub struct Tagged {
+    tris: Vec<Tri>,
+    cells: HashMap<(i32, i32), Vec<u32>>,
+    /// The arm edges of each junction surface drawn here.
+    pub arms: HashMap<u32, Vec<usize>>,
+}
+
+fn cell(v: f32) -> i32 {
+    (v / CELL_M).floor() as i32
+}
+
+impl Tagged {
+    pub fn len(&self) -> usize {
+        self.tris.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tris.is_empty()
+    }
+
+    /// Adds every triangle of `m`, the `i`-th drawn by `who(i)`.
+    pub fn add(&mut self, m: &MeshArrays, who: impl Fn(usize) -> Who) {
+        for (ti, t) in m.indices.as_chunks::<3>().0.iter().enumerate() {
+            let v = [0, 1, 2].map(|k| Vec3::from(m.positions[t[k] as usize]));
+            let kind = m
+                .uvs_b
+                .get(t[0] as usize)
+                .map_or(Kind::Surface as u8, |b| decode_b(b[0]).1);
+            let i = self.tris.len() as u32;
+            self.tris.push(Tri {
+                v,
+                who: who(ti),
+                kind,
+            });
+            let (lo, hi) = (v[0].min(v[1]).min(v[2]), v[0].max(v[1]).max(v[2]));
+            for cx in cell(lo.x)..=cell(hi.x) {
+                for cz in cell(lo.z)..=cell(hi.z) {
+                    self.cells.entry((cx, cz)).or_default().push(i);
+                }
+            }
+        }
+    }
+
+    /// Every up-facing (drawn) triangle over `p`: `f(triangle, its height
+    /// there)`.
+    pub fn each_at(&self, p: Vec2, mut f: impl FnMut(&Tri, f32)) {
+        let Some(c) = self.cells.get(&(cell(p.x), cell(p.y))) else {
+            return;
+        };
+        for &i in c {
+            let t = &self.tris[i as usize];
+            if let Some((h, true)) = tri_at(&t.v, p) {
+                f(t, h);
+            }
+        }
+    }
+
+    /// The triangles of kind `kind`.
+    pub fn of_kind(&self, kind: Kind) -> impl Iterator<Item = &Tri> {
+        self.tris.iter().filter(move |t| t.kind == kind as u8)
+    }
+}
+
+/// A tile and its neighbours, probed as one.
+pub struct Near<'a>(pub Vec<&'a Tagged>);
+
+impl Near<'_> {
+    pub fn each_at(&self, p: Vec2, mut f: impl FnMut(&Tri, f32)) {
+        for t in &self.0 {
+            t.each_at(p, &mut f);
+        }
+    }
+
+    /// Whether `v` is an arm edge of junction surface `p`.
+    pub fn is_arm(&self, p: u32, e: Option<usize>) -> bool {
+        let Some(e) = e else { return false };
+        self.0
+            .iter()
+            .any(|t| t.arms.get(&p).is_some_and(|a| a.contains(&e)))
+    }
+
+    /// The drawn carriageway height of `who` at `p` nearest to `y` within
+    /// `tol`.
+    pub fn height_of(&self, who: Who, p: Vec2, y: f32, tol: f32) -> Option<f32> {
+        let mut best: Option<f32> = None;
+        self.each_at(p, |t, h| {
+            if t.who == who
+                && t.kind == Kind::Surface as u8
+                && (h - y).abs() <= tol
+                && best.is_none_or(|b| (h - y).abs() < (b - y).abs())
+            {
+                best = Some(h);
+            }
+        });
+        best
+    }
+}
+
+/// A strip as drawn (shaped for its junctions).
+#[derive(Debug, Clone)]
+pub struct DrawnStrip {
+    pub who: Who,
+    pub strip: RoadStrip,
+    /// Its carriageway edges per point [left, right], where shaped.
+    pub rows: Option<Vec<[[f32; 3]; 2]>>,
+}
+
+/// A junction surface's outline as drawn.
+#[derive(Debug, Clone)]
+pub struct Outline {
+    pub vertex: u32,
+    /// (x, z) and the arm whose mouth line it lies on.
+    pub points: Vec<([f64; 2], Option<usize>)>,
+    /// The islands (holes), (x, z) loops.
+    pub holes: Vec<Vec<[f64; 2]>>,
+    /// The surface's height at its centre (m).
+    pub y: f64,
+}
+
+/// A tile's roads as drawn, tagged.
+#[derive(Default)]
+pub struct TileRoads {
+    pub strips: Vec<DrawnStrip>,
+    /// The junction surfaces this tile draws.
+    pub outlines: Vec<Outline>,
+    pub index: Tagged,
+}
+
+/// Meshes tile `key` of `pkg` as the renderer does, tagged
+/// ([`TileRoads`]).
+pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKey) -> TileRoads {
+    let mut out = TileRoads::default();
+    let Some(tile) = pkg.tiles.get(&key) else {
+        return out;
+    };
+    let style = crate::road_style::style_for(pkg.time_zone.as_deref());
+    let ground = |x: f32, z: f32| {
+        pkg.surface_height(f64::from(x), f64::from(z))
+            .map(|h| h as f32)
+    };
+    let near = crate::bridges::bridges_near(pkg, key);
+    let deck = |p: [f32; 3]| crate::bridges::on_deck(&near, p);
+    let ctx = RoadContext {
+        colours: None,
+        ground: &ground,
+        deck: &deck,
+        style,
+    };
+    let loose = |i: usize| Who::Loose(key.x, key.z, i as u32);
+    match (pj, pkg.graph.as_ref()) {
+        (Some(pj), Some(g)) => {
+            let t = crate::junction_mesh::shape_tile(
+                g,
+                pj,
+                key,
+                f64::from(pkg.tile_size_m),
+                &tile.roads,
+                style,
+            );
+            let rows: Vec<Option<&Rows>> = t.rows.iter().map(|r| r.as_deref()).collect();
+            let bands: Vec<Option<&[[f32; 2]]>> = t.bands.iter().map(|b| b.as_deref()).collect();
+            let (m, own) = crate::road_mesh::road_meshes_owned(&t.strips, &rows, &bands, &ctx);
+            let who: Vec<Who> = t
+                .owners
+                .iter()
+                .enumerate()
+                .map(|(i, o)| match *o {
+                    Owner::Edge(e) => Who::Edge(e as u32),
+                    Owner::Patch(v) => Who::Patch(v),
+                    Owner::Strip(_) => loose(i),
+                })
+                .collect();
+            for (k, mesh) in [&m.roads, &m.overlays].into_iter().enumerate() {
+                let o = &own[k];
+                out.index.add(mesh, |ti| match o.get(ti).copied() {
+                    Some(NO_STRIP) | None => Who::Joint,
+                    Some(s) => who.get(s as usize).copied().unwrap_or(Who::Joint),
+                });
+            }
+            for (p, looks) in &t.patches {
+                let mut pm = MeshArrays::default();
+                crate::junction_mesh::patch_mesh(&mut pm, p, looks, &ctx);
+                out.index.add(&pm, |_| Who::Patch(p.vertex));
+                out.index
+                    .arms
+                    .insert(p.vertex, p.arms.iter().map(|a| a.edge).collect());
+                out.outlines.push(Outline {
+                    vertex: p.vertex,
+                    points: p
+                        .outline
+                        .iter()
+                        .map(|o| ([o.p[0], o.p[2]], o.mouth))
+                        .collect(),
+                    holes: p.holes.clone(),
+                    y: p.centre[1],
+                });
+            }
+            out.strips = t
+                .strips
+                .into_iter()
+                .zip(t.rows)
+                .zip(who)
+                .map(|((strip, rows), who)| DrawnStrip { who, strip, rows })
+                .collect();
+        }
+        _ => {
+            let (m, own) = crate::road_mesh::road_meshes_owned(&tile.roads, &[], &[], &ctx);
+            for (k, mesh) in [&m.roads, &m.overlays].into_iter().enumerate() {
+                let o = &own[k];
+                out.index.add(mesh, |ti| match o.get(ti).copied() {
+                    Some(NO_STRIP) | None => Who::Joint,
+                    Some(s) => loose(s as usize),
+                });
+            }
+            out.strips = tile
+                .roads
+                .iter()
+                .enumerate()
+                .map(|(i, s)| DrawnStrip {
+                    who: loose(i),
+                    strip: s.clone(),
+                    rows: None,
+                })
+                .collect();
+        }
+    }
+    out
+}
+
+/// One place where a rule is broken.
+#[derive(Debug, Clone)]
+pub struct RuleFinding {
+    /// The lint key (`road.overlap`, …).
+    pub key: &'static str,
+    /// Package metres (x, height, z) of its first sample.
+    pub at: [f64; 3],
+    /// How bad, in the class's unit (m², m, °).
+    pub value: f32,
+    /// Samples in the place.
+    pub samples: usize,
+    pub tile: TileKey,
+    pub who: Who,
+    /// The other piece (the road it lies on, the surface it meets).
+    pub other: Option<Who>,
+    pub note: String,
+}
+
+/// Every key the detectors report, in the order of part 7.
+pub const KEYS: [&str; 13] = [
+    "road.overlap",
+    "junction.mouth_step",
+    "road.end_step",
+    "kerb.on_road",
+    "sidewalk.on_road",
+    "island.open",
+    "surface.outline.spike",
+    "surface.outline.notch",
+    "marking.on_foreign_road",
+    "crossing.cut",
+    "occupancy.barrier_on_road",
+    "occupancy.barrier_on_sidewalk",
+    "road.holes.zone_border",
+];
+
+/// One sample of a detector: where, who, the other piece.
+#[derive(Debug, Clone, Copy)]
+struct Hit {
+    at: Vec3,
+    who: Who,
+    other: Option<Who>,
+}
+
+/// Hits near each other as places: (first hit, count), the largest first.
+fn group(hits: &[Hit]) -> Vec<(Hit, usize)> {
+    // Chained: a hit joins every place with a hit of the same piece within
+    // SPOT_M (a long overlap or a barrier is one place).
+    let mut parent: Vec<usize> = (0..hits.len()).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    let g = |v: f32| (v / SPOT_M).floor() as i32;
+    for (i, h) in hits.iter().enumerate() {
+        let (cx, cz) = (g(h.at.x), g(h.at.z));
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                for &j in grid.get(&(cx + dx, cz + dz)).into_iter().flatten() {
+                    if hits[j].who == h.who && hits[j].at.xz().distance(h.at.xz()) < SPOT_M {
+                        let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                        if a != b {
+                            parent[a.max(b)] = a.min(b);
+                        }
+                    }
+                }
+            }
+        }
+        grid.entry((cx, cz)).or_default().push(i);
+    }
+    let mut by_root: HashMap<usize, usize> = HashMap::new();
+    let mut out: Vec<(Hit, usize)> = Vec::new();
+    for i in 0..hits.len() {
+        let r = root(&mut parent, i);
+        match by_root.get(&r) {
+            Some(&k) => out[k].1 += 1,
+            None => {
+                by_root.insert(r, out.len());
+                out.push((hits[r], 1));
+            }
+        }
+    }
+    out.sort_by_key(|o| std::cmp::Reverse(o.1));
+    out
+}
+
+/// The 2-strip joints of a neighbourhood (the same road going on from one
+/// strip to the next): per pair of pieces their joint points.
+#[derive(Default)]
+pub struct Joints(HashMap<(Who, Who), Vec<Vec2>>);
+
+impl Joints {
+    pub fn new<'a>(strips: impl Iterator<Item = &'a DrawnStrip>) -> Self {
+        let mut ends: HashMap<(i64, i64), Vec<(Who, Vec2)>> = HashMap::new();
+        let q = |v: f32| (v / JOINT_M).round() as i64;
+        for s in strips {
+            let p = &s.strip.points;
+            if p.len() < 2 {
+                continue;
+            }
+            for e in [p[0], p[p.len() - 1]] {
+                let v = Vec2::new(e[0], e[2]);
+                ends.entry((q(v.x), q(v.y))).or_default().push((s.who, v));
+            }
+        }
+        let mut out: HashMap<(Who, Who), Vec<Vec2>> = HashMap::new();
+        for v in ends.values() {
+            let whos: BTreeSet<Who> = v.iter().map(|e| e.0).collect();
+            if v.len() == 2 && whos.len() == 2 {
+                let (a, b) = (v[0].0.min(v[1].0), v[0].0.max(v[1].0));
+                out.entry((a, b)).or_default().push(v[0].1);
+            }
+        }
+        Self(out)
+    }
+
+    /// Whether `a` and `b` are the same road going on at a joint within
+    /// `r` of `p`.
+    pub fn going_on(&self, a: Who, b: Who, p: Vec2, r: f32) -> bool {
+        self.0
+            .get(&(a.min(b), a.max(b)))
+            .is_some_and(|js| js.iter().any(|j| j.distance(p) <= r))
+    }
+}
+
+/// The carriageway point of `s` at segment `i`, fraction `t`, `u` m right
+/// of its centre (on its rows where shaped), with the centre's height.
+fn strip_point(s: &DrawnStrip, i: usize, t: f32, u: f32) -> (Vec2, f32) {
+    let p = &s.strip.points;
+    let (a, b) = (Vec3::from(p[i]), Vec3::from(p[i + 1]));
+    let c = a.lerp(b, t);
+    let half = s.strip.width_m / 2.0;
+    if let Some(r) = s.rows.as_ref().filter(|r| r.len() == p.len()) {
+        let l = Vec3::from(r[i][0]).lerp(Vec3::from(r[i + 1][0]), t);
+        let rr = Vec3::from(r[i][1]).lerp(Vec3::from(r[i + 1][1]), t);
+        let w = ((u + half) / (2.0 * half)).clamp(0.0, 1.0);
+        let q = l.lerp(rr, w);
+        return (q.xz(), q.y);
+    }
+    let d = (b - a).xz().normalize_or_zero();
+    let right = Vec2::new(-d.y, d.x);
+    (c.xz() + right * u, c.y)
+}
+
+/// Samples on `s`'s carriageway every [`STEP_M`] along and across, inside
+/// its edges and ends: `f(point with the strip's drawn height, along from
+/// the strip's start, across)`.
+fn carriageway_samples(s: &DrawnStrip, mut f: impl FnMut(Vec3, f32, f32)) {
+    let p = &s.strip.points;
+    if p.len() < 2 {
+        return;
+    }
+    let half = s.strip.width_m / 2.0 - EDGE_MARGIN_M;
+    if half <= 0.0 {
+        return;
+    }
+    let lift = crate::ROAD_SURFACE_LIFT_M;
+    let across = (2.0 * half / STEP_M).ceil().max(1.0) as i32;
+    let mut along0 = 0.0;
+    for i in 0..p.len() - 1 {
+        let len = Vec3::from(p[i]).xz().distance(Vec3::from(p[i + 1]).xz());
+        if len < 1e-4 {
+            continue;
+        }
+        let steps = (len / STEP_M).ceil().max(1.0) as i32;
+        let t0 = if i == 0 { 0.05 / len } else { 0.0 };
+        let t1 = if i == p.len() - 2 {
+            1.0 - 0.05 / len
+        } else {
+            1.0
+        };
+        for k in 0..=steps {
+            let t = t0 + (t1 - t0) * k as f32 / steps as f32;
+            for j in 0..=across {
+                let u = -half + 2.0 * half * j as f32 / across as f32;
+                let (q, y) = strip_point(s, i, t, u);
+                f(Vec3::new(q.x, y + lift, q.y), along0 + t * len, u);
+            }
+        }
+        along0 += len;
+    }
+}
+
+/// The detectors' context: the tile's own roads, its neighbourhood, which
+/// points belong to the tile.
+pub struct Ctx<'a> {
+    pub own: &'a TileRoads,
+    pub near: Near<'a>,
+    pub joints: &'a Joints,
+    pub keep: &'a dyn Fn(Vec3) -> bool,
+    pub key: TileKey,
+}
+
+impl Ctx<'_> {
+    fn finding(
+        &self,
+        key: &'static str,
+        h: Hit,
+        n: usize,
+        value: f32,
+        note: String,
+    ) -> RuleFinding {
+        RuleFinding {
+            key,
+            at: [f64::from(h.at.x), f64::from(h.at.y), f64::from(h.at.z)],
+            value,
+            samples: n,
+            tile: self.key,
+            who: h.who,
+            other: h.other,
+            note,
+        }
+    }
+
+    /// Whether a sample of `me` at `p` may count against piece `other`:
+    /// another road, or a junction surface `me` is not an arm of; not the
+    /// same road going on at a joint.
+    fn foreign(&self, me: Who, other: Who, p: Vec2, reach: f32) -> bool {
+        if other == me || other == Who::Joint {
+            return false;
+        }
+        match other {
+            Who::Patch(v) => !self.near.is_arm(v, me.edge()),
+            _ => !self.joints.going_on(me, other, p, reach),
+        }
+    }
+}
+
+/// I18: strips lying on other roads' surfaces.
+pub fn overlaps(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
+    let mut hits = Vec::new();
+    for s in &c.own.strips {
+        let me = s.who;
+        let reach = s.strip.width_m * 2.0;
+        carriageway_samples(s, |q, _, _| {
+            if !(c.keep)(q) {
+                return;
+            }
+            let mut other = None;
+            c.near.each_at(q.xz(), |t, h| {
+                if other.is_some()
+                    || t.kind != Kind::Surface as u8
+                    || (h - q.y).abs() > ON_DY_M
+                    // Each overlap between two strips once (from the
+                    // lower `Who`); a junction surface has no samples.
+                    || (t.who.is_road() && t.who < me)
+                {
+                    return;
+                }
+                if c.foreign(me, t.who, q.xz(), reach) {
+                    other = Some(t.who);
+                }
+            });
+            if other.is_some() {
+                hits.push(Hit {
+                    at: q,
+                    who: me,
+                    other,
+                });
+            }
+        });
+    }
+    for (h, n) in group(&hits) {
+        let area = n as f32 * STEP_M * STEP_M;
+        if area > AREA_MIN_M2 {
+            out.push(c.finding(
+                "road.overlap",
+                h,
+                n,
+                area,
+                format!("{:?} on {:?}", h.who, h.other.unwrap_or(Who::Joint)),
+            ));
+        }
+    }
+}
+
+/// I19: steps where a strip's end meets another surface.
+pub fn end_steps(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
+    let lift = crate::ROAD_SURFACE_LIFT_M;
+    for s in &c.own.strips {
+        let p = &s.strip.points;
+        let n = p.len();
+        if n < 2 {
+            continue;
+        }
+        let half = s.strip.width_m / 2.0 - 0.3;
+        if half <= 0.0 {
+            continue;
+        }
+        for end in 0..2 {
+            let (i, t, e, inner) = if end == 0 {
+                (0, 0.0, Vec3::from(p[0]), Vec3::from(p[1]))
+            } else {
+                (n - 2, 1.0, Vec3::from(p[n - 1]), Vec3::from(p[n - 2]))
+            };
+            if !(c.keep)(e) {
+                continue;
+            }
+            let out_dir = (e - inner).xz().normalize_or_zero();
+            if out_dir == Vec2::ZERO {
+                continue;
+            }
+            let k = (2.0 * half / 0.5).ceil().max(1.0) as i32;
+            let mut worst: Option<(f32, Who, Vec3)> = None;
+            for j in 0..=k {
+                let u = -half + 2.0 * half * j as f32 / k as f32;
+                let (q, y) = strip_point(s, i, t, u);
+                let y = y + lift;
+                let (Some(h1), Some(h2)) = (
+                    c.near.height_of(s.who, q - out_dir * 0.1, y, ON_DY_M),
+                    c.near.height_of(s.who, q - out_dir * 0.6, y, ON_DY_M),
+                ) else {
+                    continue;
+                };
+                let want = h1 + (h1 - h2) / 0.5 * 0.2;
+                let at = q + out_dir * 0.1;
+                let mut best: Option<(f32, Who)> = None;
+                c.near.each_at(at, |tri, h| {
+                    if tri.kind != Kind::Surface as u8 || tri.who == s.who {
+                        return;
+                    }
+                    let d = (h - want).abs();
+                    if d <= STEP_REACH_M && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, tri.who));
+                    }
+                });
+                if let Some((d, who)) = best
+                    && worst.is_none_or(|w| d > w.0)
+                {
+                    worst = Some((d, who, Vec3::new(at.x, want, at.y)));
+                }
+            }
+            if let Some((d, other, at)) = worst
+                && d > STEP_MIN_M
+            {
+                let key = if matches!(other, Who::Patch(_)) {
+                    "junction.mouth_step"
+                } else {
+                    "road.end_step"
+                };
+                out.push(c.finding(
+                    key,
+                    Hit {
+                        at,
+                        who: s.who,
+                        other: Some(other),
+                    },
+                    1,
+                    d,
+                    format!("{:?} ends {d:.2} m off {other:?}", s.who),
+                ));
+            }
+        }
+    }
+}
+
+/// Points on a triangle's footprint every [`STEP_M`] (and its centroid).
+fn tri_samples(t: &[Vec3; 3], mut f: impl FnMut(Vec2, f32)) {
+    // Barycentric, as dense as the longest edge needs (kerbs are long and
+    // thin, some of them upright).
+    let longest = [(0, 1), (1, 2), (2, 0)]
+        .iter()
+        .map(|&(a, b)| t[a].distance(t[b]))
+        .fold(0.0f32, f32::max);
+    let n = (longest / STEP_M).ceil().clamp(1.0, 400.0) as i32;
+    for i in 0..=n {
+        for j in 0..=n - i {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let q = t[0] + (t[1] - t[0]) * u + (t[2] - t[0]) * v;
+            f(q.xz(), q.y);
+        }
+    }
+}
+
+/// I20: kerbs and sidewalks over another piece's carriageway, and islands
+/// without a closed kerb.
+pub fn kerbs(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
+    for (kind, key) in [
+        (Kind::Kerb, "kerb.on_road"),
+        (Kind::Sidewalk, "sidewalk.on_road"),
+    ] {
+        let mut hits = Vec::new();
+        let mut seen: std::collections::HashSet<(i32, i32)> = Default::default();
+        for t in c.own.index.of_kind(kind) {
+            tri_samples(&t.v, |p, y| {
+                let q = Vec3::new(p.x, y, p.y);
+                if !(c.keep)(q) {
+                    return;
+                }
+                let mut other = None;
+                c.near.each_at(p, |r, h| {
+                    if other.is_none()
+                        && r.kind == Kind::Surface as u8
+                        && (h - y).abs() <= ON_DY_M
+                        && c.foreign(t.who, r.who, p, 8.0)
+                        && t.who != Who::Joint
+                    {
+                        other = Some(r.who);
+                    }
+                });
+                // One sample per grid point (triangles of one kerb share
+                // their edges).
+                let g = ((p.x / STEP_M).round() as i32, (p.y / STEP_M).round() as i32);
+                if other.is_some() && seen.insert(g) {
+                    hits.push(Hit {
+                        at: q,
+                        who: t.who,
+                        other,
+                    });
+                }
+            });
+        }
+        for (h, n) in group(&hits) {
+            let area = n as f32 * STEP_M * STEP_M;
+            if area > AREA_MIN_M2 {
+                out.push(c.finding(
+                    key,
+                    h,
+                    n,
+                    area,
+                    format!("{:?} over {:?}", h.who, h.other.unwrap_or(Who::Joint)),
+                ));
+            }
+        }
+    }
+    // Islands: a kerb along every edge.
+    for o in &c.own.outlines {
+        for hole in &o.holes {
+            let (open, first, total) = open_edge(&c.near, hole, o.y as f32);
+            if open > LENGTH_MIN_M
+                && let Some(at) = first
+            {
+                out.push(c.finding(
+                    "island.open",
+                    Hit {
+                        at,
+                        who: Who::Patch(o.vertex),
+                        other: None,
+                    },
+                    1,
+                    open,
+                    format!("{open:.1} of {total:.1} m of the island's edge without a kerb"),
+                ));
+            }
+        }
+    }
+}
+
+/// How much of a closed loop has no kerb along it (m), its first open
+/// point and the loop's length.
+pub fn open_edge(near: &Near<'_>, hole: &[[f64; 2]], y: f32) -> (f32, Option<Vec3>, f32) {
+    let n = hole.len();
+    let (mut open, mut first, mut total) = (0.0f32, None, 0.0f32);
+    if n < 3 {
+        return (0.0, None, 0.0);
+    }
+    for i in 0..n {
+        let a = Vec2::new(hole[i][0] as f32, hole[i][1] as f32);
+        let b = Vec2::new(hole[(i + 1) % n][0] as f32, hole[(i + 1) % n][1] as f32);
+        let len = a.distance(b);
+        if len < 1e-3 {
+            continue;
+        }
+        total += len;
+        let d = (b - a) / len;
+        let nrm = Vec2::new(-d.y, d.x);
+        let steps = (len / 0.5).ceil() as i32;
+        for k in 0..steps {
+            let p = a + d * (len * (k as f32 + 0.5) / steps as f32);
+            let mut kerb = false;
+            for off in [0.0, 0.15, -0.15, 0.3, -0.3] {
+                near.each_at(p + nrm * off, |t, h| {
+                    if t.kind == Kind::Kerb as u8 && (h - y).abs() <= STEP_REACH_M {
+                        kerb = true;
+                    }
+                });
+            }
+            if !kerb {
+                open += len / steps as f32;
+                if first.is_none() {
+                    first = Some(Vec3::new(p.x, y, p.y));
+                }
+            }
+        }
+    }
+    (open, first, total)
+}
+
+/// Outline points with their size (turn in °, length in m).
+pub type Faults = Vec<(usize, f32)>;
+
+/// An outline's spikes and notches: (point index, turn in degrees) and
+/// (point index, length between the two arms' mouths in m).
+pub fn outline_faults(points: &[([f64; 2], Option<usize>)]) -> (Faults, Faults) {
+    let n = points.len();
+    let (mut spikes, mut notches) = (Vec::new(), Vec::new());
+    if n < 3 {
+        return (spikes, notches);
+    }
+    let p = |i: usize| Vec2::new(points[i % n].0[0] as f32, points[i % n].0[1] as f32);
+    // The previous and next points at least 1 cm away.
+    let step = |i: usize, dir: isize| -> Option<usize> {
+        for k in 1..n {
+            let j = (i as isize + dir * k as isize).rem_euclid(n as isize) as usize;
+            if p(j).distance(p(i)) > 0.01 {
+                return Some(j);
+            }
+        }
+        None
+    };
+    for (i, pt) in points.iter().enumerate() {
+        if pt.1.is_some() {
+            continue;
+        }
+        let (Some(a), Some(c)) = (step(i, -1), step(i, 1)) else {
+            continue;
+        };
+        let (u, v) = (p(i) - p(a), p(c) - p(i));
+        let turn = u.angle_to(v).to_degrees().abs();
+        if turn > SPIKE_DEG {
+            spikes.push((i, turn));
+        }
+    }
+    // Between two arms' mouths: from the last point on one arm's mouth to
+    // the first on the next arm's.
+    for i in 0..n {
+        let (Some(a), next) = (points[i].1, points[(i + 1) % n].1) else {
+            continue;
+        };
+        if next == Some(a) {
+            continue;
+        }
+        let mut len = 0.0f32;
+        let mut j = i;
+        loop {
+            let k = (j + 1) % n;
+            len += p(j).distance(p(k));
+            if points[k].1.is_some() || k == i {
+                if points[k].1.is_some_and(|b| b != a) && len < NOTCH_M {
+                    notches.push((i, len));
+                }
+                break;
+            }
+            j = k;
+        }
+    }
+    (spikes, notches)
+}
+
+/// I21: the junction surfaces' outlines.
+pub fn outlines(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
+    for o in &c.own.outlines {
+        let (spikes, notches) = outline_faults(&o.points);
+        let at = |i: usize| {
+            let q = o.points[i].0;
+            Vec3::new(q[0] as f32, o.y as f32, q[1] as f32)
+        };
+        let who = Who::Patch(o.vertex);
+        let hit = |i| Hit {
+            at: at(i),
+            who,
+            other: None,
+        };
+        for (i, turn) in spikes {
+            out.push(c.finding(
+                "surface.outline.spike",
+                hit(i),
+                1,
+                turn,
+                format!("outline corner turning {turn:.0}° off the mouths"),
+            ));
+        }
+        for (i, len) in notches {
+            out.push(c.finding(
+                "surface.outline.notch",
+                hit(i),
+                1,
+                len,
+                format!("{len:.2} m of outline between two arms"),
+            ));
+        }
+    }
+}
+
+/// Where a strip paints lines across (m from its centre; R5).
+pub fn line_offsets(s: &RoadStrip) -> Vec<f32> {
+    let mut v = Vec::new();
+    if !matches!(s.surface, RoadSurface::Asphalt | RoadSurface::WornAsphalt) {
+        return v;
+    }
+    let half = s.width_m / 2.0;
+    if s.dress.centre != CentreLine::None {
+        v.push(0.0);
+    }
+    if s.dress.edge_lines && half > 1.0 {
+        v.extend([-(half - 0.3), half - 0.3]);
+    }
+    v
+}
+
+/// I22: lines on another road; crossings cut.
+pub fn markings(
+    c: &Ctx<'_>,
+    style: &ocw_world::road_dress::MarkingStyle,
+    out: &mut Vec<RuleFinding>,
+) {
+    let lift = crate::ROAD_SURFACE_LIFT_M;
+    let mut hits = Vec::new();
+    for s in &c.own.strips {
+        let p = &s.strip.points;
+        if p.len() < 2 {
+            continue;
+        }
+        let reach = s.strip.width_m * 2.0;
+        for u in line_offsets(&s.strip) {
+            for i in 0..p.len() - 1 {
+                let len = Vec3::from(p[i]).xz().distance(Vec3::from(p[i + 1]).xz());
+                let steps = (len / STEP_M).ceil() as i32;
+                for k in 0..steps {
+                    let t = (k as f32 + 0.5) / steps as f32;
+                    let (q, y) = strip_point(s, i, t, u);
+                    let y = y + lift;
+                    let at = Vec3::new(q.x, y, q.y);
+                    if !(c.keep)(at) {
+                        continue;
+                    }
+                    let mut other = None;
+                    c.near.each_at(q, |r, h| {
+                        if other.is_none()
+                            && r.kind == Kind::Surface as u8
+                            && (h - y).abs() <= ON_DY_M
+                            && c.foreign(s.who, r.who, q, reach)
+                        {
+                            other = Some(r.who);
+                        }
+                    });
+                    if other.is_some() {
+                        hits.push(Hit {
+                            at,
+                            who: s.who,
+                            other,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    for (h, n) in group(&hits) {
+        let len = n as f32 * STEP_M;
+        if len > LENGTH_MIN_M {
+            out.push(c.finding(
+                "marking.on_foreign_road",
+                h,
+                n,
+                len,
+                format!(
+                    "lines of {:?} on {:?}",
+                    h.who,
+                    h.other.unwrap_or(Who::Joint)
+                ),
+            ));
+        }
+    }
+    // Crossings.
+    for s in &c.own.strips {
+        if s.strip.dress.crossings.is_empty()
+            || !matches!(
+                s.strip.surface,
+                RoadSurface::Asphalt | RoadSurface::WornAsphalt
+            )
+        {
+            continue;
+        }
+        let p = &s.strip.points;
+        let mut cum = vec![0.0f32; p.len()];
+        for i in 1..p.len() {
+            cum[i] = cum[i - 1] + Vec3::from(p[i]).xz().distance(Vec3::from(p[i - 1]).xz());
+        }
+        let half = s.strip.width_m / 2.0 - EDGE_MARGIN_M;
+        if half <= 0.0 || p.len() < 2 {
+            continue;
+        }
+        for cr in &s.strip.dress.crossings {
+            let len = style.crossing_length_m(cr.kind);
+            let (a0, a1) = (cr.along_m - len / 2.0, cr.along_m + len / 2.0);
+            let (mut all, mut bad) = (0usize, 0usize);
+            let mut first = None;
+            let steps = ((a1 - a0) / STEP_M).ceil().max(1.0) as i32;
+            let across = (2.0 * half / STEP_M).ceil().max(1.0) as i32;
+            for k in 0..=steps {
+                let a = a0 + (a1 - a0) * k as f32 / steps as f32;
+                // Past the strip's ends: on the line through its end
+                // segment (the overlay is drawn there too).
+                let i = cum.partition_point(|&x| x <= a).clamp(1, p.len() - 1) - 1;
+                let seg = (cum[i + 1] - cum[i]).max(1e-6);
+                let t = (a - cum[i]) / seg;
+                for j in 0..=across {
+                    let u = -half + 2.0 * half * j as f32 / across as f32;
+                    let (q, y) = strip_point(s, i, t, u);
+                    let y = y + lift;
+                    let at = Vec3::new(q.x, y, q.y);
+                    all += 1;
+                    let own = c.near.height_of(s.who, q, y, 0.3);
+                    let mut covered = false;
+                    if let Some(h0) = own {
+                        c.near.each_at(q, |r, h| {
+                            if r.who != s.who
+                                && r.kind == Kind::Surface as u8
+                                && h > h0 + STEP_MIN_M
+                                && h < h0 + ON_DY_M
+                            {
+                                covered = true;
+                            }
+                        });
+                    }
+                    if own.is_none() || covered {
+                        bad += 1;
+                        first.get_or_insert(at);
+                    }
+                }
+            }
+            if let Some(at) = first
+                && (c.keep)(Vec3::from(cr_point(s, &cum, cr.along_m)))
+                && all > 0
+                && bad as f32 > CUT_SHARE * all as f32
+            {
+                let area = bad as f32 * STEP_M * STEP_M;
+                out.push(c.finding(
+                    "crossing.cut",
+                    Hit {
+                        at,
+                        who: s.who,
+                        other: None,
+                    },
+                    bad,
+                    area,
+                    format!(
+                        "{:?} crossing: {:.0} % of it off its strip or covered",
+                        cr.kind,
+                        100.0 * bad as f32 / all as f32
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+fn cr_point(s: &DrawnStrip, cum: &[f32], a: f32) -> [f32; 3] {
+    let p = &s.strip.points;
+    let i = cum.partition_point(|&x| x <= a).clamp(1, p.len() - 1) - 1;
+    let t = ((a - cum[i]) / (cum[i + 1] - cum[i]).max(1e-6)).clamp(0.0, 1.0);
+    Vec3::from(p[i]).lerp(Vec3::from(p[i + 1]), t).to_array()
+}
+
+/// The line obstacles R10 keeps off the roads.
+pub fn is_barrier(k: ObstacleKind) -> bool {
+    matches!(
+        k,
+        ObstacleKind::Fence | ObstacleKind::Wall | ObstacleKind::Hedge | ObstacleKind::GuardRail
+    )
+}
+
+/// I23: barriers over a carriageway or sidewalk. `lines`: the tile's line
+/// obstacles; `ground`: the drawn ground's height.
+pub fn barriers(
+    c: &Ctx<'_>,
+    lines: &[ocw_world::obstacles::LineObstacle],
+    ground: &dyn Fn(f32, f32) -> Option<f32>,
+    out: &mut Vec<RuleFinding>,
+) {
+    let mut hits: [Vec<Hit>; 2] = [Vec::new(), Vec::new()];
+    for (li, l) in lines.iter().enumerate() {
+        if !is_barrier(l.kind) {
+            continue;
+        }
+        let who = Who::Loose(c.key.x, c.key.z, li as u32);
+        for w in l.points.windows(2) {
+            let (a, b) = (Vec2::from(w[0]), Vec2::from(w[1]));
+            let len = a.distance(b);
+            let steps = (len / STEP_M).ceil() as i32;
+            for k in 0..steps {
+                let p = a.lerp(b, (k as f32 + 0.5) / steps.max(1) as f32);
+                let Some(y) = ground(p.x, p.y) else { continue };
+                let q = Vec3::new(p.x, y, p.y);
+                if !(c.keep)(q) {
+                    continue;
+                }
+                let (mut road, mut walk) = (None, None);
+                c.near.each_at(p, |t, h| {
+                    if (h - y).abs() > BARRIER_DY_M {
+                        return;
+                    }
+                    if t.kind == Kind::Surface as u8 {
+                        road.get_or_insert(t.who);
+                    } else if t.kind == Kind::Sidewalk as u8 {
+                        walk.get_or_insert(t.who);
+                    }
+                });
+                if road.is_some() {
+                    hits[0].push(Hit {
+                        at: q,
+                        who,
+                        other: road,
+                    });
+                } else if walk.is_some() {
+                    hits[1].push(Hit {
+                        at: q,
+                        who,
+                        other: walk,
+                    });
+                }
+            }
+        }
+    }
+    for (k, key) in [
+        (0, "occupancy.barrier_on_road"),
+        (1, "occupancy.barrier_on_sidewalk"),
+    ] {
+        for (h, n) in group(&hits[k]) {
+            let len = n as f32 * STEP_M;
+            if len > LENGTH_MIN_M {
+                let kind = match h.who {
+                    Who::Loose(_, _, i) => lines[i as usize].kind.label(),
+                    _ => "barrier",
+                };
+                out.push(c.finding(
+                    key,
+                    h,
+                    n,
+                    len,
+                    format!(
+                        "{len:.1} m of {kind} over {:?}",
+                        h.other.unwrap_or(Who::Joint)
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// The road rules measured on a package ([`measure_package`]).
+#[derive(Debug, Default)]
+pub struct RuleReport {
+    pub tiles: usize,
+    /// Km of strips probed.
+    pub km: f64,
+    pub findings: Vec<RuleFinding>,
+}
+
+impl RuleReport {
+    /// Findings and their summed size per key, in [`KEYS`] order.
+    pub fn counts(&self) -> Vec<(&'static str, usize, f64)> {
+        KEYS.iter()
+            .map(|k| {
+                let f = self.findings.iter().filter(|f| f.key == *k);
+                let (n, s) = f.fold((0, 0.0), |(n, s), f| (n + 1, s + f64::from(f.value)));
+                (*k, n, s)
+            })
+            .collect()
+    }
+}
+
+/// Runs `f` on every item on up to `workers` threads, results in order.
+#[cfg(not(target_arch = "wasm32"))]
+fn on_cores<T: Sync, R: Send>(items: &[T], workers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if items.len() < 2 || workers < 2 {
+        return items.iter().map(f).collect();
+    }
+    let chunk = items.len().div_ceil(workers);
+    std::thread::scope(|s| {
+        let hs: Vec<_> = items
+            .chunks(chunk)
+            .map(|c| s.spawn(|| c.iter().map(&f).collect::<Vec<R>>()))
+            .collect();
+        hs.into_iter()
+            .flat_map(|h| h.join().expect("road rules worker"))
+            .collect()
+    })
+}
+
+fn around(k: TileKey) -> impl Iterator<Item = TileKey> {
+    (-1..=1).flat_map(move |dz| {
+        (-1..=1).map(move |dx| TileKey {
+            x: k.x + dx,
+            z: k.z + dz,
+        })
+    })
+}
+
+/// Measures the road rules on `pkg` as both apps draw it (all tiles, or
+/// `tiles`); with `across`, the packages of the neighbouring UTM zones
+/// ([`zone_border`]). Rows of tiles are meshed and probed on all cores; the
+/// result does not depend on their number.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn measure_package(
+    pkg: &WorldPackage,
+    tiles: Option<&BTreeSet<TileKey>>,
+    across: &[&WorldPackage],
+) -> RuleReport {
+    use std::collections::BTreeMap;
+
+    let size = f64::from(pkg.tile_size_m);
+    let pj = PackageJunctions::new(pkg);
+    let style = crate::road_style::style_for(pkg.time_zone.as_deref());
+    let ground = |x: f32, z: f32| {
+        pkg.surface_height(f64::from(x), f64::from(z))
+            .map(|h| h as f32)
+    };
+    let mut rows: BTreeMap<i32, Vec<TileKey>> = BTreeMap::new();
+    for k in pkg.tiles.keys() {
+        if tiles.is_none_or(|t| t.contains(k)) {
+            rows.entry(k.z).or_default().push(*k);
+        }
+    }
+    for keys in rows.values_mut() {
+        keys.sort_by_key(|k| k.x);
+    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let mut out = RuleReport::default();
+    let mut meshed: HashMap<TileKey, TileRoads> = HashMap::new();
+    for (&z, keys) in &rows {
+        meshed.retain(|k, _| k.z >= z - 1);
+        let mut need: Vec<TileKey> = keys
+            .iter()
+            .flat_map(|k| around(*k))
+            .filter(|k| !meshed.contains_key(k) && pkg.tiles.contains_key(k))
+            .collect();
+        need.sort_by_key(|k| (k.z, k.x));
+        need.dedup();
+        for (k, m) in on_cores(&need, workers, |k| (*k, tile_roads(pkg, pj.as_ref(), *k))) {
+            meshed.insert(k, m);
+        }
+        let probe = |k: &TileKey| -> (f64, Vec<RuleFinding>) {
+            let Some(own) = meshed.get(k) else {
+                return (0.0, Vec::new());
+            };
+            let hood: Vec<&TileRoads> = around(*k).filter_map(|n| meshed.get(&n)).collect();
+            let joints = Joints::new(hood.iter().flat_map(|t| t.strips.iter()));
+            let o = k.origin(size);
+            let keep = |q: Vec3| {
+                let (x, z) = (f64::from(q.x) - o[0], f64::from(q.z) - o[1]);
+                (0.0..size).contains(&x) && (0.0..size).contains(&z)
+            };
+            let c = Ctx {
+                own,
+                near: Near(hood.iter().map(|t| &t.index).collect()),
+                joints: &joints,
+                keep: &keep,
+                key: *k,
+            };
+            let mut f = Vec::new();
+            overlaps(&c, &mut f);
+            end_steps(&c, &mut f);
+            kerbs(&c, &mut f);
+            outlines(&c, &mut f);
+            markings(&c, style, &mut f);
+            if let Some(t) = pkg.obstacles.as_ref().and_then(|o| o.tiles.get(k)) {
+                barriers(&c, &t.lines, &ground, &mut f);
+            }
+            let km = own
+                .strips
+                .iter()
+                .map(|s| {
+                    s.strip
+                        .points
+                        .windows(2)
+                        .map(|w| f64::from(Vec3::from(w[0]).distance(Vec3::from(w[1]))))
+                        .sum::<f64>()
+                })
+                .sum::<f64>()
+                / 1000.0;
+            (km, f)
+        };
+        for (km, f) in on_cores(keys, workers, probe) {
+            out.km += km;
+            out.findings.extend(f);
+        }
+        out.tiles += keys.len();
+    }
+    for b in across {
+        out.findings.extend(zone_border(pkg, b, tiles));
+    }
+    out
+}
+
+/// R4 across a UTM-zone border: every strip of `a` that ends where `a`
+/// draws nothing more of it (a dead end in `a`) is followed up to
+/// [`ZONE_REACH_M`] on into `b` (its points converted into `b`'s frame
+/// through latitude / longitude); where `b` draws a road there, the gap
+/// between the two (m) – or, where they meet, the step – is a
+/// `road.holes.zone_border` finding of `a`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn zone_border(
+    a: &WorldPackage,
+    b: &WorldPackage,
+    tiles: Option<&BTreeSet<TileKey>>,
+) -> Vec<RuleFinding> {
+    let (pa, pb) = (a.projection(), b.projection());
+    let (sa, sb) = (f64::from(a.tile_size_m), f64::from(b.tile_size_m));
+    let ja = PackageJunctions::new(a);
+    let jb = PackageJunctions::new(b);
+    let lift = crate::ROAD_SURFACE_LIFT_M;
+    let mut out = Vec::new();
+    let mut a_tiles: HashMap<TileKey, TileRoads> = HashMap::new();
+    let mut b_tiles: HashMap<TileKey, TileRoads> = HashMap::new();
+    let to_b = |p: Vec2| -> Vec2 {
+        let (lat, lon) = pa.unproject([f64::from(p.x), f64::from(p.y)]);
+        let q = pb.project(lat, lon);
+        Vec2::new(q[0] as f32, q[1] as f32)
+    };
+    // The tiles of `a` whose roads come within reach of `b`'s tiles.
+    let mut keys: Vec<TileKey> = a
+        .tiles
+        .keys()
+        .filter(|k| tiles.is_none_or(|t| t.contains(k)))
+        .filter(|k| {
+            let o = k.origin(sa);
+            let corners = [
+                [o[0], o[1]],
+                [o[0] + sa, o[1]],
+                [o[0], o[1] + sa],
+                [o[0] + sa, o[1] + sa],
+                [o[0] + sa / 2.0, o[1] + sa / 2.0],
+            ];
+            corners.iter().any(|c| {
+                let q = to_b(Vec2::new(c[0] as f32, c[1] as f32));
+                around(TileKey::containing([f64::from(q.x), f64::from(q.y)], sb))
+                    .any(|n| b.tiles.contains_key(&n))
+            })
+        })
+        .copied()
+        .collect();
+    keys.sort_by_key(|k| (k.z, k.x));
+    for k in keys {
+        for n in around(k) {
+            if a.tiles.contains_key(&n) && !a_tiles.contains_key(&n) {
+                a_tiles.insert(n, tile_roads(a, ja.as_ref(), n));
+            }
+        }
+        let near_a = Near(
+            around(k)
+                .filter_map(|n| a_tiles.get(&n))
+                .map(|t| &t.index)
+                .collect(),
+        );
+        let Some(own) = a_tiles.get(&k) else { continue };
+        let o = k.origin(sa);
+        let in_tile = |q: Vec3| {
+            let (x, z) = (f64::from(q.x) - o[0], f64::from(q.z) - o[1]);
+            (0.0..sa).contains(&x) && (0.0..sa).contains(&z)
+        };
+        let mut found = Vec::new();
+        for s in &own.strips {
+            let p = &s.strip.points;
+            let n = p.len();
+            if n < 2 {
+                continue;
+            }
+            for end in 0..2 {
+                let (e, inner) = if end == 0 {
+                    (Vec3::from(p[0]), Vec3::from(p[1]))
+                } else {
+                    (Vec3::from(p[n - 1]), Vec3::from(p[n - 2]))
+                };
+                if !in_tile(e) {
+                    continue;
+                }
+                let dir = (e - inner).xz().normalize_or_zero();
+                let y = e.y + lift;
+                // Goes on in `a` (another strip, a junction surface, the
+                // same road in the next tile)?
+                let mut goes_on = false;
+                near_a.each_at(e.xz() + dir * 0.3, |t, h| {
+                    if t.kind == Kind::Surface as u8 && (h - y).abs() <= STEP_REACH_M {
+                        goes_on = true;
+                    }
+                });
+                if goes_on {
+                    continue;
+                }
+                // Followed on into `b`.
+                let steps = (ZONE_REACH_M / STEP_M) as i32;
+                let mut hit: Option<(f32, f32)> = None;
+                for i in 0..=steps {
+                    let d = i as f32 * STEP_M;
+                    let q = to_b(e.xz() + dir * (d - 0.1));
+                    let tk = TileKey::containing([f64::from(q.x), f64::from(q.y)], sb);
+                    if !b.tiles.contains_key(&tk) {
+                        continue;
+                    }
+                    for nk in around(tk) {
+                        if b.tiles.contains_key(&nk) && !b_tiles.contains_key(&nk) {
+                            b_tiles.insert(nk, tile_roads(b, jb.as_ref(), nk));
+                        }
+                    }
+                    let near_b = Near(
+                        around(tk)
+                            .filter_map(|n| b_tiles.get(&n))
+                            .map(|t| &t.index)
+                            .collect(),
+                    );
+                    let mut best: Option<f32> = None;
+                    near_b.each_at(q, |t, h| {
+                        if t.kind == Kind::Surface as u8
+                            && (h - y).abs() <= STEP_REACH_M
+                            && best.is_none_or(|b| (h - y).abs() < (b - y).abs())
+                        {
+                            best = Some(h);
+                        }
+                    });
+                    if let Some(h) = best {
+                        hit = Some((d, h));
+                        break;
+                    }
+                }
+                let Some((gap, h)) = hit else { continue };
+                let step = (h - y).abs();
+                if gap > STEP_M || step > STEP_MIN_M {
+                    let at = Vec3::new(e.x, y, e.z);
+                    found.push(RuleFinding {
+                        key: "road.holes.zone_border",
+                        at: [f64::from(at.x), f64::from(at.y), f64::from(at.z)],
+                        value: gap,
+                        samples: 1,
+                        tile: k,
+                        who: s.who,
+                        other: None,
+                        note: format!(
+                            "the road stops {gap:.2} m short of its other zone's ({:.1} m² open), {step:.2} m step there",
+                            gap * s.strip.width_m
+                        ),
+                    });
+                }
+            }
+        }
+        out.extend(found);
+        a_tiles.retain(|t, _| t.z >= k.z - 1);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Picture (4): an island whose edge has a kerb on three sides only.
+    #[test]
+    fn an_island_with_a_side_without_kerb_is_open() {
+        let mut m = MeshArrays::default();
+        let code = crate::road_mesh::code_b(0, Kind::Kerb, 0);
+        let band = |m: &mut MeshArrays, a: Vec2, b: Vec2| {
+            let d = (b - a).normalize();
+            let n = Vec2::new(-d.y, d.x) * 0.1;
+            let base = m.positions.len() as u32;
+            for q in [a - n, a + n, b + n, b - n] {
+                m.positions.push([q.x, 0.1, q.y]);
+                m.uvs_b.push([code, 0.0]);
+            }
+            // Both windings: one of them faces up.
+            m.indices
+                .extend([0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|i| base + i));
+        };
+        let sq = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(10.0, 10.0),
+            Vec2::new(0.0, 10.0),
+        ];
+        for k in 0..3 {
+            band(&mut m, sq[k], sq[k + 1]);
+        }
+        let mut t = Tagged::default();
+        t.add(&m, |_| Who::Patch(1));
+        let hole: Vec<[f64; 2]> = sq
+            .iter()
+            .map(|p| [f64::from(p.x), f64::from(p.y)])
+            .collect();
+        let (open, first, total) = open_edge(&Near(vec![&t]), &hole, 0.0);
+        assert!((total - 40.0).abs() < 1e-3, "{total}");
+        assert!((open - 10.0).abs() < 0.6, "{open}");
+        assert!(first.is_some_and(|p| p.x < 0.5 && p.z > 0.0), "{first:?}");
+        // Closed all round: none open.
+        band(&mut m, sq[3], sq[0]);
+        let mut t = Tagged::default();
+        t.add(&m, |_| Who::Patch(1));
+        let (open, _, _) = open_edge(&Near(vec![&t]), &hole, 0.0);
+        assert!(open < 0.6, "{open}");
+    }
+
+    #[test]
+    fn outline_spikes_and_notches() {
+        // A square 10 m (its corners on mouth lines) with a spike out of
+        // its top side and two arms whose mouths are 0.5 m apart on the
+        // right.
+        let pts: Vec<([f64; 2], Option<usize>)> = vec![
+            ([0.0, 0.0], Some(0)),
+            ([4.0, 0.0], Some(0)),
+            ([10.0, 0.0], Some(1)),
+            ([10.0, 4.0], Some(1)),
+            ([10.0, 4.5], Some(2)),
+            ([10.0, 10.0], Some(2)),
+            ([5.5, 10.0], None),
+            ([5.0, 14.0], None),
+            ([4.5, 10.0], None),
+            ([0.0, 10.0], Some(3)),
+        ];
+        let (spikes, notches) = outline_faults(&pts);
+        assert!(spikes.iter().any(|s| s.0 == 7 && s.1 > 150.0), "{spikes:?}");
+        assert_eq!(notches.len(), 1, "{notches:?}");
+        assert_eq!(notches[0].0, 3);
+        assert!((notches[0].1 - 0.5).abs() < 1e-4);
+        // A rounded outline: no spike, no notch.
+        let round: Vec<([f64; 2], Option<usize>)> = (0..36)
+            .map(|k| {
+                let a = f64::from(k) * 10f64.to_radians();
+                ([10.0 * a.cos(), 10.0 * a.sin()], None)
+            })
+            .collect();
+        let (s, n) = outline_faults(&round);
+        assert!(s.is_empty() && n.is_empty());
+    }
+}

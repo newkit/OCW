@@ -51,6 +51,9 @@ WORLDS = {
     # A local test package (not released): the Rhine at Karlsruhe, built
     # on marge for a photo-match scene.
     "rhine-karlsruhe": "data/rhine-karlsruhe/rhine-karlsruhe.ocwpkg",
+    # The made-up grid test world's west package (scripts/grid-test-world.sh
+    # madeup; test data, never published).
+    "grid-west": "data/grid-test/west.ocwpkg",
 }
 DEFAULT_WORLD = "liechtenstein"
 SCENE_KEYS = {
