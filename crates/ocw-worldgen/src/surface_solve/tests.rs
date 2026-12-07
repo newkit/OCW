@@ -96,6 +96,57 @@ fn t_junction_side_road_leaves_the_main_road_smoothly() {
     assert!((end - 18.0).abs() < 1.0, "{end}");
 }
 
+/// R1 / R2 (spec 4.8.10 part 6, W2c (1)) at a junction without a surface:
+/// a 15 % side street joining a level road (Punta de La Carretera, where
+/// it ended 0.29 m off) lies on the road's surface up to where it leaves
+/// its carriageway – level there, however steep its first metres get.
+#[test]
+fn a_side_street_meets_a_junction_without_a_surface_level() {
+    let mut g = fixtures::t_junction(RoadClass::Secondary, 0.0, 0.15);
+    // No surface plan: the vertex keeps its strips (W2b's leftovers).
+    let st = surface_solve(&mut g, &Inputs::default(), &Options::default());
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    assert!(
+        !st.violated.contains_key("on_road"),
+        "the hard rows hold: {}",
+        st.summary()
+    );
+    let main = g.edges[1].profile[0];
+    // The side road (5 m samples) where it leaves the 7.5 m road: 3.75 m.
+    let side = &g.edges[2];
+    let at_edge = side.height_at(3.5).unwrap();
+    assert!(
+        (at_edge - main).abs() < 0.01,
+        "side road {at_edge} vs the road {main} at its edge"
+    );
+    // Without the rows it stood 0.5 m above the road there.
+    let free = fixtures::t_junction(RoadClass::Secondary, 0.0, 0.15);
+    let before = free.edges[2].height_at(3.5).unwrap() - free.edges[1].profile[0];
+    assert!(before > 0.4, "{before}");
+}
+
+/// R2: a connector between two roads 3 m apart in height over 14 m
+/// becomes a steep ramp (its grade limit relaxed and listed), never a
+/// step – its ends are the vertices of the roads it joins.
+#[test]
+fn a_too_steep_connector_is_a_steep_ramp_not_a_step() {
+    let mut g = fixtures::short_link(14.0, 3.0, 90.0);
+    let st = solve_default(&mut g);
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    assert!(crate::findings::vertex_heights(&g, None).is_empty());
+    let link = &g.edges[4];
+    let (h0, h1) = (link.profile[0], *link.profile.last().unwrap());
+    let main0 = g.edges[1].profile[0];
+    let main1 = *g.edges[2].profile.last().unwrap();
+    assert!((h0 - main0).abs() < 0.005 && (h1 - main1).abs() < 0.005);
+    assert!(h1 - h0 > 2.0, "the ramp climbs: {h0} → {h1}");
+    assert!(
+        st.relaxed.iter().any(|r| r.kind == "grade"),
+        "the grade limit gave way and is listed: {:?}",
+        st.relaxed
+    );
+}
+
 #[test]
 fn crossing_without_a_through_road_is_one_plane() {
     let mut g = fixtures::crossing([0.02, -0.05, 0.08, 0.01]);

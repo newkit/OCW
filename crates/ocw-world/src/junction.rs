@@ -379,6 +379,22 @@ impl Arm {
         self.h + self.grade * along + self.cross * self.across(p)
     }
 
+    /// The strip's surface carried on from its mouth row: the row's
+    /// heights across (its lean, linear between its two corners) and the
+    /// arm's grade along (R1, W2c (1)).
+    fn row_extension(&self, p: P2) -> f64 {
+        let (r0, r1) = (xz(self.row[0]), xz(self.row[1]));
+        let d = sub(r1, r0);
+        let l2 = dot(d, d);
+        let lam = if l2 > 1e-12 {
+            dot(sub(p, r0), d) / l2
+        } else {
+            0.5
+        };
+        let base = self.row[0][1] + (self.row[1][1] - self.row[0][1]) * lam;
+        base + self.grade * dot(sub(p, mul(add(r0, r1), 0.5)), self.t)
+    }
+
     /// How far `p` lies to the right of the arm's centre line in its
     /// mouth's frame (m).
     fn across(&self, p: P2) -> f64 {
@@ -701,6 +717,73 @@ impl Patch {
     /// line there or from its mouth): the corners slope from the main
     /// road's edge to the side roads, C1 at the edge and at the mouths.
     pub fn field(&self, p: P2) -> f64 {
+        self.mouth_band(p, self.field_raw(p))
+    }
+
+    /// How far in from arm `arm`'s mouth line the patch takes the arm's
+    /// own surface (m, [`MOUTH_BAND_M`]; 0: no band – a blended side arm,
+    /// whose mouth row lies on the main road's surface, J2).
+    pub fn band_m(&self, arm: usize) -> f64 {
+        let a = &self.arms[arm];
+        if a.blend_m > 0.0 {
+            return 0.0;
+        }
+        let mut d = MOUTH_BAND_M.min(0.4 * a.mouth_m);
+        if a.has_corner() {
+            d = d.min(0.5 * (a.mouth_m - a.edge_m));
+        }
+        d.max(0.0)
+    }
+
+    /// R1 across the whole width (spec 4.8.10 part 6, I19, W2c (1)): near
+    /// each mouth `h` gives way to the arm's own surface carried on into
+    /// the patch – its mouth row's heights (with its lean) and its grade
+    /// – fading out over [`Patch::band_m`] (a smoothstep, so the surface
+    /// leaves the band with its own slope): the patch meets every mouth
+    /// row at every point from kerb to kerb, level and with the strip's
+    /// grade, and no corner of a mouth row stands above or below it. Never
+    /// on a through road's carriageway for a side arm (Q7: the main road
+    /// keeps its surface).
+    pub fn mouth_band(&self, p: P2, h: f64) -> f64 {
+        let (mut sw, mut sh) = (0.0, 0.0);
+        for (i, a) in self.arms.iter().enumerate() {
+            let d = self.band_m(i);
+            if d <= 1e-3 {
+                continue;
+            }
+            let inside = -dot(sub(p, a.centre), a.t);
+            if !(-1e-6..d).contains(&inside) {
+                continue;
+            }
+            let off = a.across(p).abs() - a.half;
+            if off >= d {
+                continue;
+            }
+            let x = (inside.max(0.0) / d).clamp(0.0, 1.0);
+            let y = (off.max(0.0) / d).clamp(0.0, 1.0);
+            let mut w = (1.0 - x * x * (3.0 - 2.0 * x)) * (1.0 - y * y * (3.0 - 2.0 * y));
+            if let Some(t) = self.through
+                && !t.contains(&i)
+            {
+                w *= (self.main_excess(p) / d).clamp(0.0, 1.0);
+            }
+            if w <= 0.0 {
+                continue;
+            }
+            sw += w;
+            sh += w * a.row_extension(p);
+        }
+        if sw <= 0.0 {
+            return h;
+        }
+        if sw > 1.0 {
+            return sh / sw;
+        }
+        (1.0 - sw) * h + sh
+    }
+
+    /// [`Patch::field`] without the mouths' bands.
+    fn field_raw(&self, p: P2) -> f64 {
         let Some([a, b]) = self.through else {
             return self.blended(p);
         };
@@ -826,7 +909,7 @@ impl Patch {
     /// sides' lift ([`Patch::field`] near the outline smoothed along it,
     /// J5).
     pub fn surface(&self, p: P2) -> f64 {
-        self.field(p) + self.lift_at(p)
+        self.mouth_band(p, self.field_raw(p) + self.lift_at(p))
     }
 
     /// The sides' lift at `p`: between the two outline points of its
@@ -1409,13 +1492,36 @@ fn assemble(g: &RoadGraph, site: &Site, arms: Vec<Arm>) -> Result<Patch, &'stati
             // road: between them the strip rose above it; lowering only
             // the mouth row left a step to the patch's surface).
             let above = (0..2).any(|k| on[k].is_some_and(|m| patch.arms[i].row[k][1] > m + 0.005));
-            if !above {
+            // R1 across the whole width (spec 4.8.10 part 6, W2c (1)): nor
+            // below it – a mouth row with a corner on the main road's
+            // carriageway under its surface (a side road leaving at a
+            // narrow angle, leaning down across its mouth: Liechtenstein's
+            // vertex 4597, 0.37 m) touched the main road with one edge
+            // and dived under it with the other; it starts on the main
+            // road too.
+            // The same where a corner lies at the main road's edge, within
+            // MOUTH_TOUCH_M of it (no room for a corner there: vertex 3088,
+            // a corner 3 cm off the edge 0.28 m above it).
+            let below = (0..2).any(|k| {
+                let q = xz(patch.arms[i].row[k]);
+                let e = patch.main_excess(q);
+                let m = if e <= 0.0 { on[k] } else { on[k].or(patch.main_own(q)) };
+                e <= MOUTH_TOUCH_M && m.is_some_and(|m| (patch.arms[i].row[k][1] - m).abs() > 0.005)
+            });
+            if !above && !below {
                 continue;
             }
             let row: [[f64; 3]; 2] = std::array::from_fn(|k| {
                 let q = xz(patch.arms[i].row[k]);
                 let own = shepard([&patch.arms[a], &patch.arms[b]].into_iter(), q);
-                at_y(q, on[k].map_or(own, |m| m.min(own)))
+                let m = on[k].map_or(own, |m| m.min(own));
+                // Below the main road on its carriageway: up onto it.
+                let m = if patch.main_excess(q) <= 0.0 {
+                    on[k].unwrap_or(m)
+                } else {
+                    m
+                };
+                at_y(q, m)
             });
             let mid = lerp3(row[0], row[1], 0.5);
             let dh = (mid[1] - patch.arms[i].h).abs();
@@ -1493,6 +1599,14 @@ fn blend_plane(arms: &mut [Arm]) {
         a.lean(cross);
     }
 }
+
+/// A side arm's mouth row corner this close to the through road's
+/// carriageway (m) lies on its surface (R1, W2c (1)).
+pub const MOUTH_TOUCH_M: f64 = 0.3;
+
+/// A patch takes each arm's own surface this far in from its mouth line,
+/// at most (m; R1, W2c (1): [`Patch::mouth_band`]).
+pub const MOUTH_BAND_M: f64 = 1.5;
 
 /// The steepest cross slope a blended patch's arm takes inside it.
 pub const MAX_CROSS: f64 = 0.12;
@@ -2374,6 +2488,29 @@ fn plane(patch: &mut Patch) -> Result<(), &'static str> {
             .into_iter()
             .filter(|&q| plane_mesh::clear_of_holes(&patch.holes, q, 0.3)),
     );
+    // Points across each mouth's band (R1, W2c (1)): the surface takes
+    // the arm's own heights there, so the triangles follow it.
+    for (i, arm) in patch.arms.iter().enumerate() {
+        let d = patch.band_m(i);
+        if d <= 0.05 {
+            continue;
+        }
+        let r = side_pos(arm.t);
+        let n = ((2.0 * arm.half) / 1.0).ceil().max(1.0) as usize;
+        for depth in [0.4 * d, d] {
+            for s in 0..=n {
+                let u = -arm.half + 2.0 * arm.half * s as f64 / n as f64;
+                let q = add(add(arm.centre, mul(arm.t, -depth)), mul(r, u));
+                if plane_mesh::inside(&pts, q)
+                    && plane_mesh::nearest_piece(&pts, q).0 > 0.1
+                    && plane_mesh::clear_of_holes(&patch.holes, q, 0.1)
+                    && inner.iter().all(|w| norm(sub(*w, q)) > 0.2)
+                {
+                    inner.push(q);
+                }
+            }
+        }
+    }
     // Points along the through road's carriageway edges (every 0.5 m),
     // so that the triangles follow them and the cut there (below) leaves
     // no triangle of a side road's corner reaching onto the main road (the
@@ -2662,7 +2799,7 @@ fn mesh(patch: &mut Patch) {
                 let lift = patch.lift.get(k).map_or(0.0, |&l| {
                     patch.lift_on(l, (1.0 - r) * norm(sub(xz(o.p), c)), p2)
                 });
-                verts.push(at_y(p2, patch.field(p2) + lift));
+                verts.push(at_y(p2, patch.mouth_band(p2, patch.field_raw(p2) + lift)));
             }
         }
     }
@@ -4436,6 +4573,153 @@ pub fn mitred_right(pts: &[[f32; 3]], i: usize) -> ([f32; 2], f32) {
     ([-b[1], b[0]], mitre)
 }
 
+/// A strip end at a junction without a surface is followed this far at
+/// most (m; R1, W2c (1)) …
+pub const CONFORM_MAX_M: f64 = 15.0;
+/// … its rows there lie this far apart at most (m) …
+pub const CONFORM_ROW_M: f32 = 0.5;
+/// … and past the last row on the higher road its edges turn back to
+/// its own heights over this length (m).
+pub const CONFORM_TURN_M: f32 = 3.0;
+
+/// How far from the vertex a strip may lie on the roads `over` (m).
+fn conform_reach(g: &RoadGraph, over: &[usize]) -> f64 {
+    let w = over
+        .iter()
+        .map(|&o| g.edges[o].width_m)
+        .fold(0.0, f64::max);
+    (2.0 * w + 2.0).min(CONFORM_MAX_M)
+}
+
+/// The height of the roads `over` at `p` where it lies on one of their
+/// carriageways (flat across, as their strips are drawn): the first in
+/// the list that holds it.
+fn over_height(g: &RoadGraph, over: &[usize], p: P2) -> Option<f64> {
+    for &o in over {
+        let e = &g.edges[o];
+        let cum = cumulative(&e.points);
+        let mut best = (f64::INFINITY, 0.0);
+        for (k, w) in e.points.windows(2).enumerate() {
+            let ab = sub(w[1], w[0]);
+            let l2 = dot(ab, ab);
+            if l2 <= 1e-12 {
+                continue;
+            }
+            let t = (dot(sub(p, w[0]), ab) / l2).clamp(0.0, 1.0);
+            let d = norm(sub(add(w[0], mul(ab, t)), p));
+            if d < best.0 {
+                best = (d, cum[k] + t * l2.sqrt());
+            }
+        }
+        if best.0 <= 0.5 * e.width_m + 0.05 {
+            return Some(height(e, best.1));
+        }
+    }
+    None
+}
+
+/// R1 across the whole width at a junction without a surface (spec
+/// 4.8.10 part 6, I19, W2c (1)): the strip's end at the vertex at `c`
+/// takes the surface of the higher roads `over` at every row corner that
+/// lies on their carriageways (rows every [`CONFORM_ROW_M`] there), so
+/// its end row meets them level from kerb to kerb with their cross slope
+/// and grade instead of standing flat across them; past the last such
+/// corner each edge turns back to the strip's own heights over
+/// [`CONFORM_TURN_M`] (a smoothstep: no kink). The height solve makes the
+/// strip's own profile meet the higher road where it leaves it
+/// (`surface_solve`'s `on_road` rows), so on a solved package the turn is
+/// small.
+fn conform_end(g: &RoadGraph, sh: &mut Shaped, c: P2, over: &[usize]) {
+    let n = sh.points.len();
+    if n < 2 || sh.rows.len() != n {
+        return;
+    }
+    let reach = conform_reach(g, over);
+    let dist = |q: [f32; 3]| len(f64::from(q[0]) - c[0], f64::from(q[2]) - c[1]);
+    // The end at the vertex: work from it.
+    let at_start = dist(sh.points[0]) <= dist(sh.points[n - 1]);
+    if !at_start {
+        sh.points.reverse();
+        sh.rows.reverse();
+        for r in &mut sh.rows {
+            r.swap(0, 1);
+        }
+    }
+    if dist(sh.points[0]) > reach {
+        if !at_start {
+            sh.points.reverse();
+            sh.rows.reverse();
+            for r in &mut sh.rows {
+                r.swap(0, 1);
+            }
+        }
+        return;
+    }
+    // Rows every CONFORM_ROW_M within the reach (and the turn after it).
+    let limit = reach + f64::from(CONFORM_TURN_M);
+    let mut pts: Vec<[f32; 3]> = vec![sh.points[0]];
+    let mut rows: Vec<[[f32; 3]; 2]> = vec![sh.rows[0]];
+    for i in 1..n {
+        let (a, b) = (sh.points[i - 1], sh.points[i]);
+        if dist(a) <= limit {
+            let l = len32(b[0] - a[0], b[2] - a[2]);
+            let k = (l / CONFORM_ROW_M).floor() as usize;
+            for j in 1..k {
+                let t = j as f32 / k as f32;
+                let lerp = |x: [f32; 3], y: [f32; 3]| -> [f32; 3] {
+                    std::array::from_fn(|q| x[q] + (y[q] - x[q]) * t)
+                };
+                pts.push(lerp(a, b));
+                rows.push([
+                    lerp(sh.rows[i - 1][0], sh.rows[i][0]),
+                    lerp(sh.rows[i - 1][1], sh.rows[i][1]),
+                ]);
+            }
+        }
+        pts.push(b);
+        rows.push(sh.rows[i]);
+    }
+    // Each edge: on the higher road from the end on, then the turn.
+    for k in 0..2 {
+        let mut last: Option<(f32, f32)> = None; // (walked, offset)
+        let mut walked = 0.0f32;
+        let mut on = true;
+        for i in 0..rows.len() {
+            if i > 0 {
+                let (a, b) = (rows[i - 1][k], rows[i][k]);
+                walked += len32(b[0] - a[0], b[2] - a[2]);
+            }
+            let q = rows[i][k];
+            if on && dist(q) <= reach {
+                if let Some(h) = over_height(g, over, [f64::from(q[0]), f64::from(q[2])]) {
+                    last = Some((walked, h as f32 - q[1]));
+                    rows[i][k][1] = h as f32;
+                    continue;
+                }
+            }
+            on = false;
+            let Some((w0, off)) = last else { break };
+            let x = ((walked - w0) / CONFORM_TURN_M).clamp(0.0, 1.0);
+            if x >= 1.0 {
+                break;
+            }
+            rows[i][k][1] += off * (1.0 - x * x * (3.0 - 2.0 * x));
+        }
+    }
+    for (p, r) in pts.iter_mut().zip(&rows) {
+        p[1] = 0.5 * (r[0][1] + r[1][1]);
+    }
+    sh.points = pts;
+    sh.rows = rows;
+    if !at_start {
+        sh.points.reverse();
+        sh.rows.reverse();
+        for r in &mut sh.rows {
+            r.swap(0, 1);
+        }
+    }
+}
+
 /// Rows of plain points: flat across, square to the bisector and mitred
 /// ([`mitred_right`], as `road_mesh` draws an unshaped strip).
 fn plain_row(pts: &[[f32; 3]], i: usize, half: f32) -> [[f32; 3]; 2] {
@@ -4478,23 +4762,86 @@ impl JunctionSet {
             pts.iter()
                 .any(|q| len(f64::from(q[0]) - c[0], f64::from(q[2]) - c[1]) <= reach)
         };
-        if !near(0, e.from) && !near(1, e.to) {
+        // Ends at a junction without a surface (R1, W2c (1)): the strip
+        // takes the higher road's surface where it lies on it.
+        let plain: Vec<(VertexId, Vec<usize>)> = [e.from, e.to]
+            .into_iter()
+            .enumerate()
+            .filter(|&(k, _)| ends[k].is_none())
+            .filter_map(|(_, v)| {
+                let over = self.over_roads(g, ei, v.0 as usize);
+                (!over.is_empty()).then_some((v, over))
+            })
+            .filter(|(v, over)| {
+                let c = g.vertices[v.0 as usize];
+                let reach = conform_reach(g, over);
+                pts.iter()
+                    .any(|q| len(f64::from(q[0]) - c[0], f64::from(q[2]) - c[1]) <= reach)
+            })
+            .collect();
+        if !near(0, e.from) && !near(1, e.to) && plain.is_empty() {
             return None;
         }
-        if !strip_reversed(e, pts) {
-            return self.shape_forward(g, ei, pts, half);
+        let shaped = if !strip_reversed(e, pts) {
+            self.shape_forward(g, ei, pts, half)
+        } else {
+            // A strip against its edge: shaped along the edge, then turned
+            // back.
+            let rev: Vec<[f32; 3]> = pts.iter().rev().copied().collect();
+            self.shape_forward(g, ei, &rev, half).map(|mut sh| {
+                sh.points.reverse();
+                sh.rows.reverse();
+                for r in &mut sh.rows {
+                    r.swap(0, 1);
+                }
+                sh.cut_m.swap(0, 1);
+                sh.junction_end.swap(0, 1);
+                sh
+            })
+        };
+        if plain.is_empty() {
+            return shaped;
         }
-        // A strip against its edge: shaped along the edge, then turned back.
-        let rev: Vec<[f32; 3]> = pts.iter().rev().copied().collect();
-        let mut sh = self.shape_forward(g, ei, &rev, half)?;
-        sh.points.reverse();
-        sh.rows.reverse();
-        for r in &mut sh.rows {
-            r.swap(0, 1);
+        let mut sh = shaped.unwrap_or_else(|| Shaped {
+            points: pts.to_vec(),
+            rows: (0..pts.len()).map(|i| plain_row(pts, i, half)).collect(),
+            cut_m: [0.0; 2],
+            junction_end: [false; 2],
+        });
+        for (v, over) in &plain {
+            conform_end(g, &mut sh, g.vertices[v.0 as usize], over);
         }
-        sh.cut_m.swap(0, 1);
-        sh.junction_end.swap(0, 1);
         Some(sh)
+    }
+
+    /// The roads at vertex `v` that edge `ei`'s strip end lies on where the
+    /// vertex has no junction surface and no mitre (R1, W2c (1)): every
+    /// other road there of a higher class (of the same class: a lower
+    /// edge index), on the ground; empty where `v` has a rule.
+    pub fn over_roads(&self, g: &RoadGraph, ei: usize, v: usize) -> Vec<usize> {
+        let adj = self.edges_at(v);
+        if adj.len() < 2 || self.rule(g, v).is_some() {
+            return Vec::new();
+        }
+        let me = &g.edges[ei];
+        if me.from == me.to {
+            return Vec::new();
+        }
+        let mut out: Vec<usize> = adj
+            .iter()
+            .copied()
+            .filter(|&o| {
+                let x = &g.edges[o];
+                o != ei
+                    && x.from != x.to
+                    && x.points.len() >= 2
+                    && !x.profile.is_empty()
+                    && (x.class < me.class || (x.class == me.class && o < ei))
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     fn shape_forward(

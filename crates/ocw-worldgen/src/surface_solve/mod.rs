@@ -110,6 +110,11 @@ pub const GRADE_ALLOWANCE: f64 = 0.01;
 const GRADE_MARGIN: f64 = 0.005;
 /// A blended junction surface's cross slope (part 6 (4)).
 pub const CROSS_SLOPE_MAX: f64 = 0.08;
+/// A side road at a junction without a surface is followed this far at
+/// most onto the through road's carriageway (m; R1, W2c (1)) …
+pub const MAX_ON_ROAD_M: f64 = 15.0;
+/// … in steps this long (m).
+pub const ON_ROAD_STEP_M: f64 = 0.25;
 /// Minor ways' change of grade at a junction: 8 points per 5 m (Q3 (c)).
 pub const MINOR_CHANGE_PER_M: f64 = 0.08 / 5.0;
 /// The smoothness weight of the deviation (relative to the class weight).
@@ -432,6 +437,31 @@ fn samples_of(points: &[[f64; 2]], n: usize) -> Samples {
     Samples { arcs, pos, len }
 }
 
+/// The distance of `p` from a polyline and the arc length of the point
+/// on it nearest to `p`.
+fn project_arc(points: &[[f64; 2]], p: [f64; 2]) -> (f64, f64) {
+    let mut best = (f64::INFINITY, 0.0);
+    let mut walked = 0.0;
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let ab = [b[0] - a[0], b[1] - a[1]];
+        let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+        let l = l2.sqrt();
+        let t = if l2 > 1e-12 {
+            (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let q = [a[0] + ab[0] * t, a[1] + ab[1] * t];
+        let d = seg_len(p, q);
+        if d < best.0 - 1e-12 {
+            best = (d, walked + t * l);
+        }
+        walked += l;
+    }
+    best
+}
+
 fn unit(v: [f64; 2]) -> [f64; 2] {
     let l = (v[0] * v[0] + v[1] * v[1]).sqrt();
     if l > 1e-12 {
@@ -496,6 +526,7 @@ enum Kind {
     Tie,
     Clearance,
     ZeroLength,
+    OnRoad,
 }
 
 impl Kind {
@@ -510,6 +541,7 @@ impl Kind {
             Kind::Tie => "tie",
             Kind::Clearance => "clearance",
             Kind::ZeroLength => "zero_length",
+            Kind::OnRoad => "on_road",
         }
     }
 }
@@ -898,6 +930,87 @@ impl Model<'_> {
                 lo: -bnd,
                 hi: bnd,
                 kind: Kind::Junction,
+                owner,
+            });
+            self.on_road_rows(v, [a, b], s, rows);
+        }
+    }
+
+    /// R1 (spec 4.8.10 part 6, I19, W2c (1)) at a junction without a
+    /// surface: side road `s` lies on the through road's surface (drawn
+    /// flat across) up to where its centre line leaves the through road's
+    /// carriageway – its samples there and its height at that point (as
+    /// the edge interpolates it) equal the through road's – a hard row, so
+    /// the side road meets it level however steep that makes its first
+    /// metres (R2: its grade limit gives way, listed).
+    fn on_road_rows(&self, v: usize, main: [usize; 2], s: usize, rows: &mut Vec<RowDef>) {
+        let es = &self.g.edges[s];
+        if es.bridge || es.tunnel {
+            return;
+        }
+        let half = main
+            .iter()
+            .map(|&e| 0.5 * self.g.edges[e].width_m)
+            .fold(0.0, f64::max);
+        if half < 0.5 {
+            return;
+        }
+        let from = es.from.0 as usize == v;
+        let len = self.samples[s].len;
+        let pts: Vec<[f64; 2]> = if from {
+            es.points.clone()
+        } else {
+            es.points.iter().rev().copied().collect()
+        };
+        // The through road's surface at `p`: its nearer edge's height at
+        // the point square to `p` (on the carriageway, within `half`).
+        let on_main = |p: [f64; 2]| -> Option<(usize, f64)> {
+            let mut best: Option<(f64, usize, f64)> = None;
+            for &e in &main {
+                let (d, arc) = project_arc(&self.g.edges[e].points, p);
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, e, arc));
+                }
+            }
+            let (d, e, arc) = best?;
+            (d <= half).then_some((e, arc))
+        };
+        let reach = (0.45 * len).min(MAX_ON_ROAD_M);
+        let mut cross: Option<f64> = None;
+        let mut d = ON_ROAD_STEP_M;
+        while d <= reach {
+            if on_main(point_along(&pts, d)).is_none() {
+                cross = Some(d);
+                break;
+            }
+            d += ON_ROAD_STEP_M;
+        }
+        let Some(cross) = cross else {
+            return;
+        };
+        let owner = Owner::Vertex(v as u32);
+        let arc_of = |d: f64| if from { d } else { len - d };
+        // The samples on the carriageway, then the point where it leaves.
+        let mut at: Vec<f64> = (1..self.n(s).saturating_sub(1))
+            .map(|i| self.dist(s, from, i))
+            .filter(|&x| x < cross - 1e-6)
+            .collect();
+        at.push((cross - ON_ROAD_STEP_M).max(ON_ROAD_STEP_M));
+        at.sort_by(f64::total_cmp);
+        at.dedup_by(|x, y| (*x - *y).abs() < 1e-6);
+        for x in at {
+            let p = point_along(&pts, x);
+            let Some((e, arc)) = on_main(p) else {
+                continue;
+            };
+            let mut lin = Lin::default();
+            self.height_lin(s, arc_of(x), &mut lin, 1.0);
+            self.height_lin(e, arc, &mut lin, -1.0);
+            rows.push(RowDef {
+                lin,
+                lo: 0.0,
+                hi: 0.0,
+                kind: Kind::OnRoad,
                 owner,
             });
         }

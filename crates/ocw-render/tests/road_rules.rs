@@ -286,3 +286,82 @@ fn every_key_is_a_findings_class() {
         assert!(r.counts().iter().any(|c| c.0 == k));
     }
 }
+
+/// A fixture graph (`ocw_world::junction::fixtures`) moved 500 m into the
+/// tile, its strips as the world builder writes them, in one package with
+/// its road graph; `no_surface`: its junctions stored without a surface
+/// (section `JNCT` with no rule – the vertices W2b leaves without one,
+/// Tenerife's published package).
+fn graph_package(mut g: ocw_world::graph::RoadGraph, no_surface: bool) -> WorldPackage {
+    use std::sync::Arc;
+    for v in &mut g.vertices {
+        v[0] += 500.0;
+        v[1] += 500.0;
+    }
+    for e in &mut g.edges {
+        for p in &mut e.points {
+            p[0] += 500.0;
+            p[1] += 500.0;
+        }
+    }
+    let roads = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect();
+    let mut pkg = package((47.0, 9.0), roads);
+    if no_surface {
+        let index = ocw_world::junction::section::JunctionIndex {
+            flags: 0,
+            fingerprint: g.fingerprint(),
+            vertex_count: g.vertices.len() as u32,
+            rules: Vec::new(),
+        };
+        pkg.junctions = Some(Arc::new(ocw_world::junction::section::JunctionData {
+            index: Some(Arc::new(index)),
+            strip_edges: None,
+            mini_roundabouts: None,
+        }));
+    }
+    pkg.graph = Some(Arc::new(g));
+    pkg
+}
+
+/// W2c (1), R1 / I19 at the layer the rider sees (Punta de La Carretera,
+/// picture (1)): a 15 % side street ends on a road climbing 6 % at a
+/// junction without a surface. Before, its end row lay flat across the
+/// other road at the vertex's height – level at its centre only, the
+/// other road rising 6 % along the row under it – and its steep strip
+/// stood up out of the other road's surface; now every row of it on the
+/// other road takes that road's height (and so its slope along the row)
+/// at both edges, and it turns back to its own heights past it.
+#[test]
+fn a_side_street_meets_the_road_level_across_its_whole_width() {
+    use ocw_world::junction::fixtures::t_junction;
+    let pkg = graph_package(t_junction(RoadClass::Secondary, 0.06, 0.15), true);
+    let r = measure_package(&pkg, None, &[]);
+    assert_eq!(count(&r, "road.end_step"), 0, "{:?}", r.findings);
+    assert_eq!(count(&r, "junction.mouth_step"), 0, "{:?}", r.findings);
+    // The same with a junction surface: its mouths meet the strips level.
+    let pkg = graph_package(t_junction(RoadClass::Secondary, 0.06, 0.15), false);
+    let r = measure_package(&pkg, None, &[]);
+    assert_eq!(count(&r, "junction.mouth_step"), 0, "{:?}", r.findings);
+    assert_eq!(count(&r, "road.end_step"), 0, "{:?}", r.findings);
+}
+
+/// R1 for a side road leaving at a slant from a road 8 % steep: its end
+/// row lies askew on the road and takes its slope along the whole row,
+/// with a junction surface and without one.
+#[test]
+fn a_slanting_side_road_takes_the_slope_of_the_road_it_joins() {
+    use ocw_world::junction::fixtures::t_junction_at;
+    for no_surface in [true, false] {
+        let pkg = graph_package(t_junction_at(0.08, 0.10, 50.0), no_surface);
+        let r = measure_package(&pkg, None, &[]);
+        assert_eq!(
+            count(&r, "road.end_step") + count(&r, "junction.mouth_step"),
+            0,
+            "{no_surface}: {:?}",
+            r.findings
+        );
+    }
+}

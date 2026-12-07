@@ -62,6 +62,138 @@ fn place(f: &RuleFinding) -> Place {
     }
 }
 
+/// What a step finding's strip end is (I19, W2c (1)): the junction rule
+/// of the edge's end nearest to the place – a junction surface's arm
+/// (side or through, blended, leaning), a mitre, or no surface (why) –
+/// and the distance to its vertex.
+pub fn end_kind(
+    g: &ocw_world::graph::RoadGraph,
+    pj: &ocw_render::junction_mesh::PackageJunctions,
+    f: &RuleFinding,
+) -> Option<String> {
+    use ocw_world::junction::EndRule;
+    if !matches!(f.key, "road.end_step" | "junction.mouth_step") {
+        return None;
+    }
+    let ei = f.who.edge()?;
+    let e = g.edges.get(ei)?;
+    let at = [f.at[0], f.at[2]];
+    let d = |v: ocw_world::graph::VertexId| {
+        let p = g.vertices[v.0 as usize];
+        ((p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2)).sqrt()
+    };
+    let (k, v, dist) = if d(e.from) <= d(e.to) {
+        (0, e.from, d(e.from))
+    } else {
+        (1, e.to, d(e.to))
+    };
+    let other = match f.other {
+        Some(Who::Edge(o)) => {
+            let o = &g.edges[o as usize];
+            if o.from == v || o.to == v {
+                "other at the vertex"
+            } else {
+                "other elsewhere"
+            }
+        }
+        Some(Who::Patch(_)) => "a surface",
+        _ => "other",
+    };
+    let rule = match pj.set.ends(g, ei)[k] {
+        Some(EndRule::Patch(p, i)) => {
+            let a = &p.arms[i];
+            let side = p.through.is_some_and(|t| !t.contains(&i));
+            let h = |q: [f64; 2]| p.height_at(q).unwrap_or_else(|| p.field(q));
+            let c = a.centre;
+            let inn = |k: f64| [c[0] - a.t[0] * k, c[1] - a.t[1] * k];
+            let slope = (h(inn(0.3)) - h(inn(0.8))) / 0.5;
+            let off: Vec<String> = a
+                .row
+                .iter()
+                .map(|r| {
+                    let q = [r[0] - a.t[0] * 0.05, r[2] - a.t[1] * 0.05];
+                    format!("{:+.3}", r[1] - h(q))
+                })
+                .collect();
+            let rule = format!(
+                "patch slope {:.1} % vs {:.1} % (arm), cross {:.1} %, warp {:.1}, row off {}",
+                slope * 100.0,
+                a.grade * 100.0,
+                a.cross * 100.0,
+                pj.set.warp_len(g, p, i),
+                off.join("/")
+            );
+            if std::env::var("OCW_W2C_DUMP").is_ok_and(|x| x == format!("{}", p.vertex)) {
+                eprintln!(
+                    "patch {} through {:?} star {} centre {:?}",
+                    p.vertex,
+                    p.through,
+                    p.is_star(),
+                    p.centre
+                );
+                for (j, a) in p.arms.iter().enumerate() {
+                    eprintln!(
+                        "  arm {j} edge {} mouth {:.2} edge_m {:.2} half {:.2} blend {:.2} cross {:.3} grade {:.3} h {:.3} row {:?} t {:?} band {:.2}",
+                        a.edge, a.mouth_m, a.edge_m, a.half, a.blend_m, a.cross, a.grade, a.h, a.row, a.t, p.band_m(j)
+                    );
+                    for k in 0..2 {
+                        let q = [a.row[k][0], a.row[k][2]];
+                        eprintln!(
+                            "    corner {k}: main_excess {:.2} main_own {:?} field {:.3}",
+                            p.main_excess(q),
+                            p.main_own(q),
+                            p.field(q)
+                        );
+                    }
+                }
+                let a = &p.arms[i];
+                let r = ocw_world::junction::side_pos(a.t);
+                for inset in [0.05, 0.3, 0.6, 1.0, 1.5] {
+                    let mut line = format!("  inset {inset}:");
+                    for s in 0..=8 {
+                        let u = -a.half + 2.0 * a.half * f64::from(s) / 8.0;
+                        let q = [
+                            a.centre[0] - a.t[0] * inset + r[0] * u,
+                            a.centre[1] - a.t[1] * inset + r[1] * u,
+                        ];
+                        line.push_str(&format!(
+                            " {:.3}/{:.3}",
+                            p.height_at(q).unwrap_or(f64::NAN),
+                            p.field(q)
+                        ));
+                    }
+                    eprintln!("{line}");
+                }
+            }
+            return Some(format!("end: arm {rule}, {dist:.1} m"));
+            #[allow(unreachable_code)]
+            format!(
+                "arm ({}{}{}, grade {:.0} %)",
+                if p.through.is_none() {
+                    "no through road"
+                } else if side {
+                    "side"
+                } else {
+                    "through"
+                },
+                if a.blend_m > 0.0 { ", blended" } else { "" },
+                if a.cross != 0.0 { ", leaning" } else { "" },
+                a.grade * 100.0
+            )
+        }
+        Some(EndRule::Mitre(..)) => "mitre".into(),
+        Some(EndRule::Inside(_)) => "inside".into(),
+        None => format!(
+            "no surface: {} ({} roads)",
+            pj.set
+                .fallback_reason(g, v.0 as usize)
+                .unwrap_or("a plain end"),
+            pj.set.edges_at(v.0 as usize).len()
+        ),
+    };
+    Some(format!("end: {rule}, {other}, {dist:.1} m from the vertex"))
+}
+
 /// The note of a finding: its own, the other piece's OSM way, the tile.
 fn note(pkg: &WorldPackage, f: &RuleFinding) -> String {
     let other = f.other.map(|o| osm(pkg, o)).filter(|w| *w != 0);
@@ -109,7 +241,18 @@ pub fn run(
     });
     let others: Vec<WorldPackage> = across.iter().map(|p| crate::read_package(p)).collect();
     let others: Vec<&WorldPackage> = others.iter().collect();
-    let rep = measure(&pkg, tiles.as_ref(), &others);
+    dump_edge(&pkg);
+    let mut rep = measure(&pkg, tiles.as_ref(), &others);
+    if let (Some(g), Some(pj)) = (
+        pkg.graph.as_deref(),
+        ocw_render::junction_mesh::PackageJunctions::new(&pkg),
+    ) {
+        for f in &mut rep.findings {
+            if let Some(k) = end_kind(g, &pj, f) {
+                f.note = format!("{}; {k}", f.note);
+            }
+        }
+    }
     let proj = pkg.projection();
     for key in ocw_render::road_rules::KEYS {
         let mut f: Vec<&RuleFinding> = rep.findings.iter().filter(|f| f.key == key).collect();
@@ -242,4 +385,14 @@ mod tests {
         assert!(c.failure.is_some());
         assert!(summary(&rep, 1.0).contains("road.overlap: 1 (3.5 m²)"));
     }
+}
+
+/// Debug (W2c (1)): edge `OCW_W2C_EDGE`'s profile next to its points.
+pub fn dump_edge(pkg: &WorldPackage) {
+    let Some(g) = pkg.graph.as_deref() else { return };
+    let Ok(e) = std::env::var("OCW_W2C_EDGE") else { return };
+    let Ok(e) = e.parse::<usize>() else { return };
+    let e = &g.edges[e];
+    eprintln!("edge points {:?}", &e.points[..e.points.len().min(4)]);
+    eprintln!("edge profile {:?}", &e.profile[..e.profile.len().min(4)]);
 }

@@ -17,7 +17,8 @@
 //! - **I19 `junction.mouth_step`, `road.end_step`** (R1, R2): at each end
 //!   of a strip the drawn height just past its end row (the junction
 //!   surface or road it meets, within [`STEP_REACH_M`]) against its own
-//!   surface carried on along its grade; above [`STEP_MIN_M`] a step (m).
+//!   surface carried on along its grade, the probes [`STEP_PROBE_M`] on
+//!   each side of the row; above [`STEP_MIN_M`] a step (m).
 //! - **I20 `kerb.on_road`, `sidewalk.on_road`, `island.open`** (R7): kerb
 //!   and sidewalk triangles over another piece's carriageway (m²); the edge
 //!   of every island (a junction surface's hole) without a kerb along it
@@ -61,6 +62,12 @@ pub const EDGE_MARGIN_M: f32 = 0.2;
 pub const ON_DY_M: f32 = 1.0;
 /// A step at a strip's end above this is a finding (m; I19: 2 cm).
 pub const STEP_MIN_M: f32 = 0.02;
+/// I19's probes straddle the joining line this far on each side (m): the
+/// strip's own surface carried on across it against the surface it meets
+/// – a jump in height there, not a change of grade (W2c (1): with 0.1 m a
+/// sharp change of grade at the line, as on the inside of a bend just
+/// past a mouth, read as a step of 2 – 5 cm).
+pub const STEP_PROBE_M: f32 = 0.02;
 /// The surface a strip's end meets lies within this height of it (m;
 /// farther: a road passing over or under).
 pub const STEP_REACH_M: f32 = 3.0;
@@ -669,13 +676,13 @@ pub fn end_steps(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
                 let (q, y) = strip_point(s, i, t, u);
                 let y = y + lift;
                 let (Some(h1), Some(h2)) = (
-                    c.near.height_of(s.who, q - out_dir * 0.1, y, ON_DY_M),
-                    c.near.height_of(s.who, q - out_dir * 0.6, y, ON_DY_M),
+                    c.near.height_of(s.who, q - out_dir * STEP_PROBE_M, y, ON_DY_M),
+                    c.near.height_of(s.who, q - out_dir * (STEP_PROBE_M + 0.5), y, ON_DY_M),
                 ) else {
                     continue;
                 };
-                let want = h1 + (h1 - h2) / 0.5 * 0.2;
-                let at = q + out_dir * 0.1;
+                let want = h1 + (h1 - h2) / 0.5 * (2.0 * STEP_PROBE_M);
+                let at = q + out_dir * STEP_PROBE_M;
                 let mut best: Option<(f32, Who)> = None;
                 c.near.each_at(at, |tri, h| {
                     if tri.kind != Kind::Surface as u8 || tri.who == s.who {
@@ -686,6 +693,15 @@ pub fn end_steps(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
                         best = Some((d, tri.who));
                     }
                 });
+                if std::env::var("OCW_W2C_EDGE").is_ok_and(|x| Who::Edge(x.parse().unwrap_or(u32::MAX)) == s.who) {
+                    let mut all = Vec::new();
+                    c.near.each_at(at, |tri, h| all.push((tri.who, tri.kind, h)));
+                    if j == 0 {
+                        eprintln!("points {:?}", &p[..p.len().min(5)]);
+                        eprintln!("rows {:?}", s.rows.as_ref().map(|r| r[..r.len().min(5)].to_vec()));
+                    }
+                    eprintln!("end {end} u {u:.2} q {q:?} y {y:.3} h1 {h1:.3} h2 {h2:.3} want {want:.3} best {best:?} all {all:?}");
+                }
                 if let Some((d, who)) = best
                     && worst.is_none_or(|w| d > w.0)
                 {
