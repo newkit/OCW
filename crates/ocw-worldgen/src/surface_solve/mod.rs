@@ -110,6 +110,14 @@ pub const GRADE_ALLOWANCE: f64 = 0.01;
 const GRADE_MARGIN: f64 = 0.005;
 /// A blended junction surface's cross slope (part 6 (4)).
 pub const CROSS_SLOPE_MAX: f64 = 0.08;
+/// A connecting road (both ends at junctions) is at most this long (m;
+/// R2, W2c (1)) …
+pub const CONNECTOR_MAX_M: f64 = 100.0;
+/// … and its grade and curvature limits (and its change of grade into a
+/// junction without a surface) weigh this much of the others':
+/// it becomes a steep ramp before the roads it joins leave their own
+/// profiles (listed as relaxed, never a step).
+pub const CONNECTOR_YIELD: f64 = 1e-4;
 /// A side road at a junction without a surface is followed this far at
 /// most onto the through road's carriageway (m; R1, W2c (1)) …
 pub const MAX_ON_ROAD_M: f64 = 15.0;
@@ -578,6 +586,9 @@ struct Model<'a> {
     /// Per edge and end: main (through) at that end, side arm at that end.
     main_at: Vec<[bool; 2]>,
     side_at: Vec<[bool; 2]>,
+    /// Connecting roads (R2): both ends at a junction of three or more
+    /// roads, at most [`CONNECTOR_MAX_M`] long.
+    connector: Vec<bool>,
     decks_of: BTreeMap<usize, Vec<(f64, f64)>>,
     ties: &'a [Tie],
     targets: &'a [Target],
@@ -930,7 +941,12 @@ impl Model<'_> {
                 lo: -bnd,
                 hi: bnd,
                 kind: Kind::Junction,
-                owner,
+                // A connecting road's own (R2: it yields).
+                owner: if self.connector[s] {
+                    Owner::Edge(s as u32)
+                } else {
+                    owner
+                },
             });
             self.on_road_rows(v, [a, b], s, rows);
         }
@@ -1358,6 +1374,7 @@ pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) 
         through: vec![None; nv],
         main_at: vec![[false; 2]; g.edges.len()],
         side_at: vec![[false; 2]; g.edges.len()],
+        connector: vec![false; g.edges.len()],
         decks_of,
         ties: inputs.ties,
         targets: inputs.targets,
@@ -1406,6 +1423,18 @@ pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) 
     }
     model.main_at = main_at;
     model.side_at = side_at;
+    model.connector = g
+        .edges
+        .iter()
+        .map(|e| {
+            e.from != e.to
+                && !e.bridge
+                && !e.tunnel
+                && e.length_m() <= CONNECTOR_MAX_M
+                && model.adj[e.from.0 as usize].len() >= 3
+                && model.adj[e.to.0 as usize].len() >= 3
+        })
+        .collect();
     let mut stats = Stats {
         samples: model.refs.iter().map(Vec::len).sum(),
         junction_surfaces: plan.junctions.len(),
@@ -1831,6 +1860,15 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
                 Kind::Grade | Kind::Curvature | Kind::Junction | Kind::CrossSlope | Kind::Clearance
             );
             let w = match r.owner {
+                // R2 (W2c (1)): a connecting road's grade and curvature are
+                // goals that give way – it takes the whole height between
+                // the roads it joins (a steep ramp) before they move.
+                Owner::Edge(e)
+                    if m.connector[e as usize]
+                        && matches!(r.kind, Kind::Grade | Kind::Curvature | Kind::Junction) =>
+                {
+                    class_weight(g.edges[e as usize].class) * CONNECTOR_YIELD
+                }
                 Owner::Edge(e) => class_weight(g.edges[e as usize].class),
                 Owner::Vertex(v) => m.weight_v[v as usize].max(1.0),
                 Owner::Plane(j) => {

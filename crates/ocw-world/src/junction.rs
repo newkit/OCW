@@ -4592,9 +4592,10 @@ fn conform_reach(g: &RoadGraph, over: &[usize]) -> f64 {
 }
 
 /// The height of the roads `over` at `p` where it lies on one of their
-/// carriageways (flat across, as their strips are drawn): the first in
-/// the list that holds it.
+/// carriageways (flat across, as their strips are drawn): the nearest one
+/// that holds it (a point past one road's end lies on the next one).
 fn over_height(g: &RoadGraph, over: &[usize], p: P2) -> Option<f64> {
+    let mut found: Option<(f64, f64)> = None;
     for &o in over {
         let e = &g.edges[o];
         let cum = cumulative(&e.points);
@@ -4605,17 +4606,24 @@ fn over_height(g: &RoadGraph, over: &[usize], p: P2) -> Option<f64> {
             if l2 <= 1e-12 {
                 continue;
             }
-            let t = (dot(sub(p, w[0]), ab) / l2).clamp(0.0, 1.0);
+            let raw = dot(sub(p, w[0]), ab) / l2;
+            // Past the road's ends: not on it (the next road there is).
+            let l = l2.sqrt();
+            if (k == 0 && raw * l < -0.05) || (k + 2 == e.points.len() && (raw - 1.0) * l > 0.05)
+            {
+                continue;
+            }
+            let t = raw.clamp(0.0, 1.0);
             let d = norm(sub(add(w[0], mul(ab, t)), p));
             if d < best.0 {
-                best = (d, cum[k] + t * l2.sqrt());
+                best = (d, cum[k] + t * l);
             }
         }
-        if best.0 <= 0.5 * e.width_m + 0.05 {
-            return Some(height(e, best.1));
+        if best.0 <= 0.5 * e.width_m + 0.05 && found.is_none_or(|f| best.0 < f.0) {
+            found = Some((best.0, height(e, best.1)));
         }
     }
-    None
+    found.map(|f| f.1)
 }
 
 /// R1 across the whole width at a junction without a surface (spec
@@ -4679,6 +4687,13 @@ fn conform_end(g: &RoadGraph, sh: &mut Shaped, c: P2, over: &[usize]) {
         pts.push(b);
         rows.push(sh.rows[i]);
     }
+    // Never past the strip's middle: its other end has its own rule (a
+    // junction surface's mouth row, a mitre) or its own turn.
+    let total: f32 = pts
+        .windows(2)
+        .map(|w| len32(w[1][0] - w[0][0], w[1][2] - w[0][2]))
+        .sum();
+    let half_way = 0.5 * total;
     // Each edge: on the higher road from the end on, then the turn.
     for k in 0..2 {
         let mut last: Option<(f32, f32)> = None; // (walked, offset)
@@ -4688,6 +4703,9 @@ fn conform_end(g: &RoadGraph, sh: &mut Shaped, c: P2, over: &[usize]) {
             if i > 0 {
                 let (a, b) = (rows[i - 1][k], rows[i][k]);
                 walked += len32(b[0] - a[0], b[2] - a[2]);
+            }
+            if walked > half_way {
+                break;
             }
             let q = rows[i][k];
             if on && dist(q) <= reach {
@@ -4699,7 +4717,8 @@ fn conform_end(g: &RoadGraph, sh: &mut Shaped, c: P2, over: &[usize]) {
             }
             on = false;
             let Some((w0, off)) = last else { break };
-            let x = ((walked - w0) / CONFORM_TURN_M).clamp(0.0, 1.0);
+            let turn = CONFORM_TURN_M.min(half_way - w0).max(1e-3);
+            let x = ((walked - w0) / turn).clamp(0.0, 1.0);
             if x >= 1.0 {
                 break;
             }

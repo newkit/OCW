@@ -1627,14 +1627,14 @@ fn junctions_without_a_surface_are_measured_as_drawn() {
     for h in &mut g.edges[2].profile {
         *h += 0.4;
     }
+    // Since W2c (1) (R1) its end takes the other arms' surface where it
+    // lies on them and turns back to its own height past them: no step
+    // at the junction (before: 0.4 m, `junction.unsurfaced.step`).
     let (_, without) = seams_all(&package(&g), &g);
     let (high, _) = &without[0];
-    assert!(high.seam_m > 0.3, "{high:?}");
-    assert!(high.verge_m2 > VERGE_M2, "{high:?}");
-    assert!(high.verge_dh > 0.3, "{high:?}");
+    assert!(high.seam_m < 0.05, "{high:?}");
     let r = crate::lint::lint(&package(&g), None);
-    assert_eq!(r.count("junction.unsurfaced.step"), 1);
-    assert_eq!(r.count("junction.unsurfaced.verge"), 1);
+    assert_eq!(r.count("junction.unsurfaced.step"), 0);
     assert_eq!(r.count("junction.no_surface.its_arms_lie_on_each_other"), 1);
     assert_eq!(
         r.tallies

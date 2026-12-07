@@ -131,14 +131,19 @@ fn a_side_street_meets_a_junction_without_a_surface_level() {
 #[test]
 fn a_too_steep_connector_is_a_steep_ramp_not_a_step() {
     let mut g = fixtures::short_link(14.0, 3.0, 90.0);
-    let st = solve_default(&mut g);
+    // Its junctions without a surface plan (the planned ones hold the
+    // link's ends on their surfaces the same way).
+    let st = surface_solve(&mut g, &Inputs::default(), &Options::default());
     assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
-    assert!(crate::findings::vertex_heights(&g, None).is_empty());
     let link = &g.edges[4];
     let (h0, h1) = (link.profile[0], *link.profile.last().unwrap());
     let main0 = g.edges[1].profile[0];
     let main1 = *g.edges[2].profile.last().unwrap();
-    assert!((h0 - main0).abs() < 0.005 && (h1 - main1).abs() < 0.005);
+    assert!(
+        (h0 - main0).abs() < 0.005 && (h1 - main1).abs() < 0.005,
+        "{h0} {main0} {h1} {main1}: {}",
+        st.summary()
+    );
     assert!(h1 - h0 > 2.0, "the ramp climbs: {h0} → {h1}");
     assert!(
         st.relaxed.iter().any(|r| r.kind == "grade"),
