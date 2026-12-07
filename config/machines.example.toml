@@ -59,7 +59,7 @@ connect_timeout_s = 10
 #                VR (a headset), deploy (a deploy server: hosts the public
 #                game server, the art site and the downloads; never builds,
 #                tests or gets cleaned – see the last entry below and
-#                deploy/server/README.md)
+#                ocw-server's deploy/server/README.md)
 # host           host name or IP address
 # port           SSH port (optional, defaults.port)
 # user           SSH user (ideally a dedicated account)
@@ -150,16 +150,16 @@ priority = "low"
 # jobs = 6
 notes = "Needs Remote Login enabled, Xcode Command Line Tools and rustup."
 
-# A deploy server (role "deploy", spec 11.6, deploy/server/README.md): a
+# A deploy server (role "deploy", spec 11.6, ocw-server's deploy/server/README.md): a
 # plain Debian 13 machine that hosts the public game server (ocw-server as a
 # systemd service, with its voice server), the OCW-ART site (gallery, full
 # videos, day zips, pictures) and the downloads (app releases, world
 # packages). Nothing is built or tested there: scripts/remote.sh refuses
 # `run` and `sync`, the dashboard shows only its health, the janitor and
 # remote-gc.sh never touch it. Set it up with
-#     scripts/deploy-server.sh check MACHINE      # every field present?
-#     scripts/deploy-server.sh trust-host MACHINE # its host key
-#     scripts/deploy-server.sh bootstrap MACHINE  # plan, ask, apply
+#     ../ocw-server/scripts/deploy-server.sh check MACHINE      # every field present?
+#     ../ocw-server/scripts/deploy-server.sh trust-host MACHINE # its host key
+#     ../ocw-server/scripts/deploy-server.sh bootstrap MACHINE  # plan, ask, apply
 # Until the real values are in, keep `enabled = false` (or a placeholder
 # host such as *.example.org): nothing then tries to reach it.
 [[machine]]
@@ -179,10 +179,10 @@ port = 2222
 # 2222 → 22. Given, the bootstrap never moves sshd and keeps it (and the
 # firewall, fail2ban) on this port. Default: `port` (sshd is moved there).
 # ssh_listen_port = 22
-# The deploy account scripts/deploy-server.sh logs in as (created by the
+# The deploy account ../ocw-server/scripts/deploy-server.sh logs in as (created by the
 # bootstrap; may restart the kit's services, nothing else). Not root.
 user = "ocw"
-# Private key under config/ssh/ (or absolute); `scripts/deploy-server.sh
+# Private key under config/ssh/ (or absolute); `../ocw-server/scripts/deploy-server.sh
 # pubkey MACHINE` prints its public half to authorize on the server.
 identity_file = "ocw_deploy_ed25519"
 shell = "bash"
@@ -217,7 +217,7 @@ acme_email = "admin@example.org"
 # the HTTP challenge on port 80 – and TLS-ALPN on 443 when public_https_port
 # is 443) or "dns-netcup" (DNS challenge through netcup's DNS API with acme.sh;
 # no inbound port at all, port 80 stays closed; the API key goes to the
-# server with `scripts/deploy-server.sh set-secret MACHINE --from-config`
+# server with `../ocw-server/scripts/deploy-server.sh set-secret MACHINE --from-config`
 # from config/secrets.toml [netcup], then `certs MACHINE --staging`, `certs
 # MACHINE`). Default "http".
 # acme_challenge = "dns-netcup"
@@ -239,11 +239,11 @@ server_args = "--bots 10 --echo-bot"
 # spaces allowed (letters, digits, spaces, . , ( ) -). Written once into
 # DATA_ROOT/config/server.env (OCW_ROUTE) by the bootstrap. Default: none.
 # route = "Puerto de la Cruz - Teide"
-# The build machine that builds the server binary (scripts/deploy-server.sh
+# The build machine that builds the server binary (../ocw-server/scripts/deploy-server.sh
 # build). Default "marge".
 build_machine = "marge"
 # Outgoing mail (spec 9.2 H4): "off", "relay" or "send" – a send-only Postfix
-# on the loopback interface, set up by `scripts/deploy-server.sh mail-setup
+# on the loopback interface, set up by `../ocw-server/scripts/deploy-server.sh mail-setup
 # MACHINE`; nothing receives mail. "relay": every mail goes through an
 # authenticated SMTP relay (the From domain's own mail service, which signs
 # it; for a server without a dedicated address and reverse DNS). "send":
@@ -278,7 +278,7 @@ build_machine = "marge"
 # copies new messages of one IMAP mailbox (replies to OCW mails, bounces) every
 # 5 minutes into DATA_ROOT/mail/inbox (a Maildir, 0700) and records bounces in
 # DATA_ROOT/mail/bounces.jsonl; the mailbox is only read (nothing deleted or
-# flagged there). Read it with `scripts/deploy-server.sh mail-inbox MACHINE`.
+# flagged there). Read it with `../ocw-server/scripts/deploy-server.sh mail-inbox MACHINE`.
 # "off" or "on". Default "off".
 # mail_imap = "on"
 # The IMAP server (implicit TLS on imap_port). A host name. Default: relay_host.
@@ -302,7 +302,7 @@ build_machine = "marge"
 # config/secrets.toml [netcup]). Default: mail_domain's last two labels.
 # dns_zone = "example.org"
 # The accounts service (spec 9.2 H2): "on" sets it up with
-# `scripts/deploy-server.sh accounts-setup MACHINE` – PostgreSQL 17 on its Unix
+# `../ocw-server/scripts/deploy-server.sh accounts-setup MACHINE` – PostgreSQL 17 on its Unix
 # socket only (peer authentication, no password), the ocw-accounts unit at
 # https://GAME_DOMAIN[:public_https_port]/id (Caddy's /id route), its daily
 # encrypted backup. "off" or "on". Default "off".
@@ -316,4 +316,4 @@ build_machine = "marge"
 # (`age-keygen`; the private key stays with you, offline). Default: none –
 # the backup job refuses to run until it is set (then run accounts-setup).
 # backup_age_recipient = "age1qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8gf2tvdw0s3jn54khce"
-notes = "Deploy server: never builds or tests (deploy/server/README.md)."
+notes = "Deploy server: never builds or tests (ocw-server's deploy/server/README.md)."

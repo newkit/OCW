@@ -34,6 +34,14 @@ worktree uses the branch and it holds no file under `test-output/` or
 `data/` (output that may never have been fetched: such a checkout stays and
 the plan says so).
 
+Other trees: `scripts/remote.sh` also builds other repositories next to
+this one (`OCW_REMOTE_TREE`, the private hosting repository `ocw-server`),
+into the sibling of the machine's repo_path named like the tree
+(`~/src/ocw-server`, its branches `ocw-server-<branch>`). Their checkouts
+follow the same rules with that repository's branches (`other_trees`):
+only when its checkout is next to this one here; without it nothing of
+that tree is touched.
+
 Besides: `target.ocw-gc.*` / `target.ocw-janitor.*` (and `<checkout>.ocw-gc.*`)
 left by a failed deletion, older than 1 h (`stray_h`); the browser profiles
 our web tests leave in the temp directory (`ocw-chromium-*`), older than
@@ -793,6 +801,34 @@ def parse_results(text: str) -> dict:
 
 def base_name(repo_path: str) -> str:
     return re.split(r"[\\/]", repo_path.rstrip("\\/"))[-1]
+
+
+# The other trees remote.sh builds (OCW_REMOTE_TREE): names of sibling
+# repositories of the main checkout.
+OTHER_TREES = ("ocw-server",)
+
+
+def other_trees(main_repo: Path, names=OTHER_TREES) -> list:
+    """(name, local checkout) of the other trees whose git checkout is next
+    to the main one here (their branches decide; none → not cleaned)."""
+    return [(n, main_repo.parent / n) for n in names if (main_repo.parent / n / ".git").exists()]
+
+
+def tree_path(repo_path: str, name: str) -> str:
+    """The machine's checkout of tree `name`: the sibling of repo_path (as
+    scripts/remote.sh puts it)."""
+    head = repo_path.rstrip("\\/")
+    sep = "\\" if "\\" in head else "/"
+    cut = max(head.rfind("/"), head.rfind("\\"))
+    return (head[:cut] + sep if cut >= 0 else "") + name
+
+
+def tree_machine(m, name: str):
+    """A copy of machine `m` whose repo_path is tree `name`'s checkout."""
+    import copy
+    v = copy.copy(m)
+    v.repo_path = tree_path(m.repo_path, name)
+    return v
 
 
 # --------------------------------------------------------------------------

@@ -481,9 +481,9 @@ mod tests {
     use std::time::Duration;
 
     use clap::Parser as _;
-    use ocw_accounts::fake::{DevBackend, TestBrowser};
     use ocw_client::account::AccountState;
     use ocw_render::console::ConsoleCorePlugin;
+    use ocw_test_issuer::{TestBrowser, TestIssuer};
 
     use super::*;
 
@@ -610,11 +610,10 @@ mod tests {
     }
 
     /// End to end: the desktop's Account page and console against the
-    /// backend and the fake Google, in-process (spec §9.1 tests).
+    /// fake sign-in issuer, in-process (spec §9.1 tests).
     #[test]
     fn signs_in_from_the_console_and_shows_it_on_the_page() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let dev = rt.block_on(DevBackend::start("127.0.0.1:0", None)).unwrap();
+        let dev = TestIssuer::start().unwrap();
         let dir = std::env::temp_dir().join(format!("ocw-account-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut a = app(Some(dev.issuer.clone()), dir.join("account.json"));
@@ -667,11 +666,7 @@ mod tests {
         );
         let token = access_token(a.world()).expect("a token for the hello");
         assert_eq!(
-            dev.service
-                .verifier()
-                .verify(&token, flow::now_s())
-                .unwrap()
-                .name,
+            dev.verifier().verify(&token, flow::now_s()).unwrap().name,
             "Ada Rider"
         );
         // Kept in the file (the tests' store), private.
@@ -703,8 +698,7 @@ mod tests {
     /// were accepted).
     #[test]
     fn signin_takes_every_way_of_the_spec() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let dev = rt.block_on(DevBackend::start("127.0.0.1:0", None)).unwrap();
+        let dev = TestIssuer::start().unwrap();
         let dir = std::env::temp_dir().join(format!("ocw-account-pw-{}", std::process::id()));
         let mut a = app(Some(dev.issuer.clone()), dir.join("account.json"));
         let said = run(&mut a, "account signin password");
@@ -750,9 +744,8 @@ mod tests {
     /// is refused in plain words, the kept sign-in ended too.
     #[test]
     fn a_sign_in_code_replaces_the_kept_account() {
-        use ocw_accounts::signin_code::AppKind;
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let dev = rt.block_on(DevBackend::start("127.0.0.1:0", None)).unwrap();
+        use ocw_test_issuer::AppKind;
+        let dev = TestIssuer::start().unwrap();
         let dir = std::env::temp_dir().join(format!("ocw-account-code-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let file = dir.join("account.json");
@@ -778,17 +771,19 @@ mod tests {
         drop(a);
         let ada = store::TokenStore::File(file.clone()).load().unwrap();
         // Bea has an account (her own sign-in elsewhere).
-        dev.google
-            .set_user("g-bea", "Bea Climber", "bea.climber@example.org");
+        dev.set_user(
+            ocw_auth::Provider::Google,
+            "g-bea",
+            "Bea Climber",
+            Some("bea.climber@example.org"),
+        );
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let bea = flow::AuthClient::new(&dev.issuer, ocw_auth::CLIENT_DESKTOP)
             .sign_in(None, None, &test_browser, &cancel, Duration::from_secs(20))
             .unwrap();
         assert_eq!(bea.name, "Bea Climber");
         // Started with Bea's code: Bea, never Ada.
-        let code =
-            dev.service
-                .new_signin_code(&bea.account_id, AppKind::Desktop, dev.service.now());
+        let code = dev.new_signin_code(&bea.account_id, AppKind::Desktop);
         let mut b = app_with_args(&dev.issuer, file.clone(), &["--signin-code", &code]);
         assert!(matches!(
             b.world()
@@ -807,11 +802,7 @@ mod tests {
         let kept = store::TokenStore::File(file.clone()).load().unwrap();
         assert_eq!(kept.account_id, bea.account_id);
         let token = access_token(b.world()).expect("Bea's token for the hello");
-        let claims = dev
-            .service
-            .verifier()
-            .verify(&token, flow::now_s())
-            .unwrap();
+        let claims = dev.verifier().verify(&token, flow::now_s()).unwrap();
         assert_eq!(claims.name, "Bea Climber");
         // Ada's kept sign-in was ended at the server.
         assert!(matches!(
@@ -820,9 +811,7 @@ mod tests {
         ));
         drop(b);
         // The system's link: Ada's code, Bea kept → Ada.
-        let code =
-            dev.service
-                .new_signin_code(&ada.account_id, AppKind::Desktop, dev.service.now());
+        let code = dev.new_signin_code(&ada.account_id, AppKind::Desktop);
         let link = format!("ocw://signin?code={code}");
         let mut c = app_with_args(&dev.issuer, file.clone(), &[&link]);
         wait(&mut c, &signed_in("Ada Rider"), "Bea Climber");
@@ -840,15 +829,11 @@ mod tests {
         assert!(store::TokenStore::File(file.clone()).load().is_none());
         // Typed in (a kiosk's Settings -> Account, here the console): a
         // device code works in the desktop app too.
-        let code = dev
-            .service
-            .new_signin_code(&bea.account_id, AppKind::Device, dev.service.now());
+        let code = dev.new_signin_code(&bea.account_id, AppKind::Device);
         assert!(run(&mut d, &format!("account code {code}")).contains("signing in"));
         wait(&mut d, &signed_in("Bea Climber"), "Ada Rider");
         // A browser's code is not the desktop's.
-        let code = dev
-            .service
-            .new_signin_code(&ada.account_id, AppKind::Web, dev.service.now());
+        let code = dev.new_signin_code(&ada.account_id, AppKind::Web);
         run(&mut d, &format!("account code {code}"));
         wait(&mut d, &|s| *s == AccountState::SignedOut, "Ada Rider");
         assert!(

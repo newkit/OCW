@@ -60,7 +60,7 @@ fn manifests(dir: &Path) -> Vec<String> {
 
 /// The global grid's versions in the tree (spec 4.7.4 S-3e): every signed
 /// `grid/<version>/root.json` – the same layout as the files site's
-/// `worlds/grid/` (`deploy-server.sh publish-grid` sends each version
+/// `worlds/grid/` (the deploy kit's `publish-grid` sends each version
 /// there, the catalogue goes after it) – and `grid/latest`. Unsigned roots
 /// are left out with a warning.
 fn grid_versions(dir: &Path) -> Option<ocw_worldstore::catalogue::CatalogueGrid> {

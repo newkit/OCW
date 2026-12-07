@@ -1,0 +1,29 @@
+[package]
+name = "ocw-test-issuer"
+description = "Open Cycling World test support: a small fake sign-in issuer (OIDC-shaped, in-process, loopback only) with the account API the apps call, for the apps' tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Test support only (a dev-dependency of the apps; spec 11.4: no network
+# beyond the loopback). It speaks the interfaces the apps rely on (spec 9.1,
+# 9.2: discovery, the authorization code with PKCE, refresh, the device
+# flow, one-time sign-in codes, revocation, userinfo, the account API, the
+# workshop, rides and rider endpoints) with fake identities and simple
+# rules – never the hosted accounts service's (developed in a separate
+# private repository). Plain std threads, no async runtime.
+[dependencies]
+ocw-auth.workspace = true
+ocw-account-api.workspace = true
+ocw-assets.workspace = true
+ocw-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true

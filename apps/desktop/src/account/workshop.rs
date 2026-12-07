@@ -290,22 +290,19 @@ mod tests {
         }
     }
 
-    /// Q20 (a) end to end against the backend: a ride ridden while the
-    /// backend does not answer stays queued – also over a restart – and
+    /// Q20 (a) end to end against an accounts server (the fake sign-in
+    /// issuer): a ride ridden while the backend does not answer stays queued – also over a restart – and
     /// the workshop is read-only; once the backend answers the queue goes
     /// up and the ride is credited once, a repeat changes nothing.
     #[test]
     fn a_ride_queued_offline_is_credited_once_when_online() {
         use std::sync::atomic::AtomicBool;
         use std::time::Duration;
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let dev = rt
-            .block_on(ocw_accounts::fake::DevBackend::start("127.0.0.1:0", None))
-            .unwrap();
+        let dev = ocw_test_issuer::TestIssuer::start().unwrap();
         fn browser(url: &str) -> Result<(), String> {
             let url = url.to_owned();
             std::thread::spawn(move || {
-                let _ = ocw_accounts::fake::TestBrowser::new().open(&url);
+                let _ = ocw_test_issuer::TestBrowser::new().open(&url);
             });
             Ok(())
         }
@@ -360,23 +357,13 @@ mod tests {
             "{a:?}"
         );
         assert!(a.hearts > 0 && w.queue.is_empty() && w.online);
-        let sum_after = dev
-            .service
-            .workshop_store()
-            .ledger_sum(&s.account_id)
-            .unwrap();
+        let sum_after = dev.hearts(&s.account_id).unwrap();
         assert_eq!(sum_after, start + i64::from(a.hearts));
         // The same ride again (a lost answer): booked once.
         w.queue_ride(sum);
         let r = w.upload(&c, &s);
         assert!(r.answers.iter().all(|a| a.repeated), "{r:?}");
-        assert_eq!(
-            dev.service
-                .workshop_store()
-                .ledger_sum(&s.account_id)
-                .unwrap(),
-            sum_after
-        );
+        assert_eq!(dev.hearts(&s.account_id).unwrap(), sum_after);
         let (w, _) = WorkshopSync::open(Some(&d), &s.account_id);
         assert!(w.queue.is_empty(), "the file is empty too");
         let _ = std::fs::remove_dir_all(&d);
