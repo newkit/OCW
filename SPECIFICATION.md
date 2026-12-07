@@ -4,7 +4,7 @@
 
 Project Description and Technical Architecture
 
-Version 8.66 – December 2026
+Version 8.67 – December 2026
 
 | Version | Change |
 |---|---|
