@@ -316,3 +316,42 @@ fn the_menu_has_the_workshop_apps_pages_and_the_riders() {
     frames(&mut again, 5);
     assert_eq!(state_of(&again)["rider"]["name"], "Bea Climber");
 }
+
+/// Go Ride! hangs on the workshop room's exit door in the 3D scene (not in
+/// the top left corner, where the account page's back button is), and a
+/// tap on it asks the page to open the ride app in this tab – the app has
+/// no ride of its own (4Q; the user, 2026-12-07).
+#[test]
+fn go_ride_is_on_the_door_and_opens_the_ride_app() {
+    use ocw_ui::workshop::PageNavigation;
+    use ocw_ui::workshop::input::Act;
+    use ocw_ui::workshop::model::go_ride_point;
+
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Workshop);
+    frames(&mut app, 200);
+    let size = bevy::math::Vec2::new(1280.0, 720.0);
+    let at = {
+        let ws = app.world().resource::<WorkshopState>();
+        let scene = ws.scene.as_ref().expect("the workshop is open");
+        assert!(scene.shows_go_ride(), "the workshop app has a Go Ride");
+        let layout = ocw_assets::workshop::layout(scene.bikes.len());
+        let at = go_ride_point(&scene.pose(&layout), &layout, size).expect("the door is in view");
+        // Not the overlay slot of the back button (top left corner).
+        assert!(at.x > 250.0 || at.y > 150.0, "not in the corner: {at:?}");
+        at
+    };
+    assert_eq!(app.world().resource::<PageNavigation>().0, None);
+    app.world_mut()
+        .resource_mut::<WorkshopState>()
+        .queued
+        .push(Act::Activate(at));
+    frames(&mut app, 3);
+    assert_eq!(
+        app.world().resource::<PageNavigation>().0.as_deref(),
+        Some("../"),
+        "a tap on the door asks for the ride app"
+    );
+    // The scene stays (the page is leaving): no empty menu flash.
+    assert!(state_of(&app)["open"] == true);
+}

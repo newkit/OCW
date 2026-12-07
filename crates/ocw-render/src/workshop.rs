@@ -196,6 +196,8 @@ pub struct WorkshopView {
     /// "Go Ride! 🚴🏻"'): leaves the workshop into the ride;
     /// `Some(focused)` while shown.
     pub go_ride: Option<bool>,
+    /// Where the sign is on the window (logical px; the tests click it).
+    pub go_ride_at: Option<Vec2>,
     /// The rider's look's frame colour (bikes without paint).
     pub frame: Rgb,
     /// The rider in the changing corner (W4).
@@ -263,6 +265,7 @@ impl Default for WorkshopView {
             to_workshop: None,
             to_dressing: None,
             go_ride: None,
+            go_ride_at: None,
             frame: ocw_core::RiderLook::default().frame,
             rider: None,
             mirror: true,
@@ -652,6 +655,14 @@ pub const TO_DRESSING: &str = "Dressing room ›";
 /// light skin tone is drawn from the bundled emoji font
 /// (`crate::font::EMOJI_FONT`).
 pub const GO_RIDE: &str = "Go Ride! 🚴🏻";
+/// Where the door's "Go Ride! 🚴🏻" sign hangs (world): on the room's
+/// roller-shutter door, in its upper part (the user, 2026-12-07: the ride
+/// button belongs on the exit door of the room).
+pub fn go_ride_sign(layout: &ocw_assets::workshop::Layout) -> Vec3 {
+    let (c, size) = layout.shutter;
+    Vec3::new(c.x, c.y + size.y * 0.15, c.z)
+}
+
 /// The garage door's roller-shutter grey, its slats a little lighter.
 const DOOR_GREY: Color = Color::srgba(0.30, 0.33, 0.36, 0.95);
 const DOOR_SLAT: Color = Color::srgba(0.46, 0.49, 0.52, 0.9);
@@ -1678,6 +1689,21 @@ fn draw_ui(
     let on_window = |p: Vec3| view_to_window(&view, size, p);
     let project = |p: Vec3| on_window(p).map(|at| window_to_ui(at, offset, k));
     let layout = ocw_assets::workshop::layout(view.bikes.len());
+    // The door's "Go Ride!" sign hangs on the roller-shutter door in the
+    // 3D room (the user, 2026-12-07): placed from this frame's camera,
+    // hidden while the door is out of the picture.
+    for (mut n, _, ride) in nodes.p6().iter_mut() {
+        if !ride {
+            continue;
+        }
+        match (view.go_ride, project(go_ride_sign(&layout))) {
+            (Some(_), Some(at)) => {
+                n.left = px(at.x - 100.0);
+                n.top = px(at.y - 28.0);
+            }
+            _ => n.display = Display::None,
+        }
+    }
     let width = ui_size.x / k;
     // Name cards only in the room views (not at the stand or the picker).
     let rooms = view.picker.is_none() && view.hotspots.is_empty() && view.rider.is_none();

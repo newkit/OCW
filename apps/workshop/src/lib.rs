@@ -167,7 +167,7 @@ impl Plugin for WorkshopAppPlugin {
                 }
             },
         )
-        .add_systems(Update, (page_console, back_to_the_menu))
+        .add_systems(Update, (page_console, back_to_the_menu, open_page))
         .add_systems(Last, publish);
     }
 }
@@ -188,6 +188,19 @@ fn page_console(mut console: ResMut<ConsoleState>) {
     for line in std::mem::take(&mut *PAGE_CONSOLE.lock().unwrap_or_else(|e| e.into_inner())) {
         console.queue(line);
     }
+}
+
+/// Opens the page the app asked for (the door's "Go Ride!": the ride app,
+/// in this tab) – once; the browser's own navigation does the rest.
+fn open_page(mut navigation: ResMut<ocw_ui::workshop::PageNavigation>) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(url) = navigation.0.take()
+        && let Some(w) = web_sys::window()
+    {
+        let _ = w.location().assign(&url);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = &mut navigation; // tests read the request
 }
 
 /// Frames with neither the scene nor the menu open before the menu opens
@@ -246,6 +259,8 @@ pub fn state(world: &World) -> serde_json::Value {
             "label": h.label,
             "at": h.screen.map(|p| [p.x, p.y]),
         })).collect::<Vec<_>>()),
+        // The door's "Go Ride!" on the window (logical px), if shown.
+        "go_ride": view.and_then(|v| v.go_ride_at).map(|p| [p.x, p.y]),
         "rider": serde_json::to_value(&rider).unwrap_or_default(),
         "riders": world.get_resource::<RiderProfiles>().map(|p| {
             p.riders.riders.iter().map(|r| r.name.clone()).collect::<Vec<_>>()

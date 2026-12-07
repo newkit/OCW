@@ -217,6 +217,21 @@ def main():
                 and offers.get("kit") in (t["wallet"].get("kit") or [])
                 and (t.get("rider") or {}).get("jersey") == s["rider"].get("jersey"))
         check(f"{gpu}: signed out, kept over a reload", same, f"{t.get('rider', {}).get('name')} {t.get('wallet')}")
+        # Go Ride! hangs on the room's exit door (the user, 2026-12-07), not
+        # in the top left corner where the account page's back button is; a
+        # real click on it opens the ride app (`../`) in this tab.
+        console(pg, "workshop station 0", 3000)
+        g = wait(pg, lambda t: t.get("go_ride"), 20)
+        at = g.get("go_ride")
+        check(f"{gpu}: Go Ride! is on the door, not in the corner", bool(at) and (at[0] > 250 or at[1] > 150), at)
+        if at:
+            shot(pg, gpu, "go-ride-door", "The room's exit door with the Go Ride! sign on it (the account page's back button stays at the top left)")
+            box = pg.locator("canvas").first.bounding_box()
+            before = pg.url
+            pg.mouse.click(box["x"] + at[0], box["y"] + at[1])
+            pg.wait_for_timeout(3000)
+            check(f"{gpu}: a click on the door opens the ride app", pg.url != before and "gpu=" not in pg.url,
+                  f"{before} -> {pg.url}")
         check(f"{gpu}: signed out, no page errors", not errors, errors[:5])
         ctx.close()
 

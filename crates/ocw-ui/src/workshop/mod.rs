@@ -67,6 +67,12 @@ use model::{Ctx, Out, Workshop};
 use ocw_account_api::workshop::Action;
 use wallet::{AccountView, Garage, Wallet};
 
+/// A page the app asks the browser to open in the same tab (the workshop
+/// app's "Go Ride!": the ride app, spec 4Q); the browser side takes it and
+/// calls `location.assign`, tests read it.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct PageNavigation(pub Option<String>);
+
 pub struct WorkshopPlugin;
 
 /// The workshop's state in the app.
@@ -228,6 +234,7 @@ pub fn keeps_damage(capture: bool, no_hearts: bool) -> bool {
 
 impl Plugin for WorkshopPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<PageNavigation>();
         if !app.is_plugin_added::<WorkshopCorePlugin>() {
             app.add_plugins(WorkshopCorePlugin);
         }
@@ -1983,7 +1990,9 @@ fn workshop_input(
     mut console: ResMut<ConsoleState>,
     mut state: ResMut<WorkshopState>,
     mut ride_now: ResMut<RideNow>,
+    (host, mut navigation): (Option<Res<WorkshopHost>>, ResMut<PageNavigation>),
 ) {
+    let ride_url = host.and_then(|h| h.ride_url);
     let dt = time.delta_secs();
     let now = time.elapsed_secs_f64();
     let touch_events: Vec<TouchInput> = touches.read().cloned().collect();
@@ -2151,6 +2160,14 @@ fn workshop_input(
     for o in out {
         match o {
             Out::Line(l) => console.queue(l),
+            // The workshop app has no ride of its own (4Q): "Go Ride!" on
+            // the door asks the page to open the ride app, the scene
+            // stays until the page is gone.
+            Out::Leave { apply, then } if then.as_deref() == Some(GO_RIDE_THEN) && ride_url.is_some() => {
+                navigation.0 = ride_url.map(str::to_owned);
+                info!("go ride: the page opens {ride_url:?}");
+                break;
+            }
             Out::Leave { apply, then } => {
                 st.scene = None;
                 ride_now.release_steering = true;
@@ -2524,8 +2541,9 @@ fn write_view(
         // The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05): where
         // "Dressing room ›" shows, with a ride behind the scene.
         go_ride: scene
-            .shows_go_ride()
-            .then_some(scene.go_ride_focus && keys_or_pad),
+            .go_ride_spot(&ctx)
+            .map(|_| scene.go_ride_focus && keys_or_pad),
+        go_ride_at: scene.go_ride_spot(&ctx),
         frame: rider.look().frame,
         helmet_on_hook: rider_show
             .as_ref()

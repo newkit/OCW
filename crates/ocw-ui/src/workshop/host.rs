@@ -48,6 +48,10 @@ pub struct WorkshopHost {
     /// Customising needs an account (the browser, Phase 10 Q5): signed
     /// out, the workshop, the character and the garage are locked.
     pub requires_account: bool,
+    /// The workshop app has no ride of its own: "Go Ride!" on the door
+    /// opens this page (relative to the app's page) instead of riding
+    /// (spec 4Q); `None`: leave into the app's own ride.
+    pub ride_url: Option<&'static str>,
     /// Where the local wallet lives (`<data dir>/ocw`), `None`: in memory.
     pub wallet_dir: fn() -> Option<PathBuf>,
     /// When the ride session started (game time, s); a new session counts
@@ -75,6 +79,7 @@ impl Default for WorkshopHost {
             capture: false,
             no_hearts: false,
             requires_account: false,
+            ride_url: None,
             wallet_dir: no_dir,
             session_start: |_| 0.0,
             signed_in: |_| false,

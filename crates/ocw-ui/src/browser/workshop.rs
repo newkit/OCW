@@ -301,6 +301,10 @@ pub fn host_for(local: bool, requires_account: bool) -> WorkshopHost {
         capture: false,
         no_hearts: false,
         requires_account,
+        // The workshop app (no account needed) has no ride of its own:
+        // "Go Ride!" on the door opens the ride app, `/ride/` from the
+        // workshop's `/ride/workshop/` (spec 4Q).
+        ride_url: (!requires_account).then_some("../"),
         session_start: |_| 0.0,
         signed_in,
         workshop_update: |w, seen| {
