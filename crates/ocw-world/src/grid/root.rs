@@ -15,9 +15,10 @@
 //!   (content-addressed: `manifests/<sha256>.json`).
 //! - Which files list which content is the block manifest's business
 //!   alone: a tile entry lists the tile file's parts (`record`, `sections`,
-//!   `ortho`) and a block entry the block file; where a tile's own details
-//!   live (Q11 – the tile file only, or the graph block too) changes the
-//!   files and their parts, not this format.
+//!   `ortho` and, since Q11 (a), `stream` – the record with the tile's own
+//!   details, the range the stream fetches, with its SHA-256) and a block
+//!   entry the block file; the tiles' details living only in the tile
+//!   files (Q11 (a)) changed the files and their parts, not this format.
 //! - The root replaces S-3a's `grid.json` and S-3b's `lod.json` for a
 //!   signed version: [`OpenedRoot::index`] gives both back from the checked
 //!   manifests, so everything that reads a grid or a pyramid reads a

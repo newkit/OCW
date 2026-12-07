@@ -269,3 +269,130 @@ fn potholes_are_painted_not_cut() {
     let m = road_meshes(std::slice::from_ref(&s), &c);
     assert_no_holes("pothole road", std::slice::from_ref(&s), &[&m.roads]);
 }
+
+/// The build's measure of holes (spec 4.8.10 W2b (6), I14) measures a
+/// hole's area exactly where the hole lies on the sample grid: a 2 m × 2 m
+/// square cut out of a 6.4 m wide, 10 m long road is 64 samples, 4.00 m²,
+/// one place; the same road whole has none.
+#[test]
+fn a_cut_out_square_is_measured_exactly() {
+    let s = strip(
+        vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        6.4,
+        RoadClass::Residential,
+    );
+    // Up-facing rectangles (x0, z0, x1, z1) as the renderer winds them.
+    let mesh = |rects: &[[f32; 4]]| {
+        let mut m = MeshArrays::default();
+        for r in rects {
+            let base = m.positions.len() as u32;
+            m.positions.extend([
+                [r[0], 0.0, r[1]],
+                [r[0], 0.0, r[3]],
+                [r[2], 0.0, r[1]],
+                [r[2], 0.0, r[3]],
+            ]);
+            m.indices
+                .extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+        }
+        m
+    };
+    let whole = mesh(&[[-1.0, -4.0, 11.0, 4.0]]);
+    let mut index = SurfaceIndex::new();
+    index.add(&whole);
+    let (n, holes) = probe_strips(std::slice::from_ref(&s), &index, &|_| true);
+    assert!(n > 1000, "{n} samples");
+    assert!(holes.is_empty(), "the whole road has holes: {holes:?}");
+    // The hole: x 4.1 … 6.1, z −1.1 … 0.9 (between the grid's samples).
+    let cut = mesh(&[
+        [-1.0, -4.0, 4.1, 4.0],
+        [6.1, -4.0, 11.0, 4.0],
+        [4.1, -4.0, 6.1, -1.1],
+        [4.1, 0.9, 6.1, 4.0],
+    ]);
+    let mut index = SurfaceIndex::new();
+    index.add(&cut);
+    let (_, holes) = probe_strips(std::slice::from_ref(&s), &index, &|_| true);
+    let sp = spots(&holes);
+    assert_eq!(holes.len(), 64, "{holes:?}");
+    assert_eq!(sp.len(), 1, "{sp:?}");
+    assert!((sp[0].area_m2() - 4.0).abs() < 1e-6, "{}", sp[0].area_m2());
+    assert!(
+        sp[0].area_m2() > ocw_render::road_holes::TOLERANCE_M2,
+        "a place of the build's findings"
+    );
+}
+
+/// The package measure (`measure_package`): a package of two tiles with a
+/// road across their border, meshed as the renderer meshes them, has no
+/// hole and counts the road's length once; limiting the tiles limits the
+/// measure.
+#[test]
+fn a_package_road_across_two_tiles_has_no_hole() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use ocw_render::road_holes::measure_package;
+    use ocw_world::WorldPackage;
+    use ocw_world::package::Tile;
+
+    let n = 11u32;
+    let tile = |x: i32, roads: Vec<RoadStrip>| {
+        let key = TileKey { x, z: 0 };
+        (
+            key,
+            Tile {
+                key,
+                heights: vec![-0.2; (n * n) as usize],
+                roads,
+            },
+        )
+    };
+    let west = strip(
+        (0..=6)
+            .map(|k| [700.0 + 50.0 * k as f32, 0.0, 400.0])
+            .collect(),
+        6.0,
+        RoadClass::Secondary,
+    );
+    let east = strip(
+        (0..=6)
+            .map(|k| [1000.0 + 50.0 * k as f32, 0.0, 400.0])
+            .collect(),
+        6.0,
+        RoadClass::Secondary,
+    );
+    let pkg = WorldPackage {
+        name: "Hole-free test land".into(),
+        origin: (47.0, 9.0),
+        tile_size_m: TILE as f32,
+        samples: n,
+        tiles: BTreeMap::from([tile(0, vec![west]), tile(1, vec![east])]),
+        graph: None,
+        landuse: None,
+        buildings: None,
+        bridges: None,
+        routes: Vec::new(),
+        region: None,
+        time_zone: None,
+        look: Default::default(),
+        obstacles: None,
+        places: None,
+        junctions: None,
+        traffic: None,
+        aero: None,
+        projection: None,
+    };
+    let all = measure_package(&pkg, None);
+    assert_eq!(all.tiles, 2);
+    assert!((all.km - 0.6).abs() < 1e-3, "{} km", all.km);
+    assert!(all.samples > 50_000, "{} samples", all.samples);
+    assert!(
+        all.places.is_empty() && all.found.is_empty(),
+        "{:?}",
+        &all.places[..all.places.len().min(5)]
+    );
+    assert_eq!(all.findings().count(), 0);
+    let one = measure_package(&pkg, Some(&BTreeSet::from([TileKey { x: 1, z: 0 }])));
+    assert_eq!(one.tiles, 1);
+    assert!((one.km - 0.3).abs() < 1e-3, "{} km", one.km);
+}

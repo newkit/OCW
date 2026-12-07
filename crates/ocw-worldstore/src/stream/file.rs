@@ -1019,6 +1019,7 @@ pub fn load_grid(g: &GridSpec, opts: &LoadOptions) -> Result<LoadedWorld, LoadEr
     let (mut world, opened) = grid_base(g, opts)?;
     let err = |p: &Path, e: String| LoadError::Package(p.to_path_buf(), e);
     let mut tiles = Vec::with_capacity(opened.zone.tiles.len());
+    let mut base = opened.base.package;
     for t in &opened.zone.tiles {
         let path = PathBuf::from(format!("{}{}", opened.base_url, t.path));
         let bytes = std::fs::read(&path).map_err(|e| LoadError::Io(path.clone(), e.to_string()))?;
@@ -1028,10 +1029,28 @@ pub fn load_grid(g: &GridSpec, opts: &LoadOptions) -> Result<LoadedWorld, LoadEr
                 VerifyError::HashMismatch(t.path.clone()),
             ));
         }
-        let (_, one) = ocw_world::grid::files::read_tile(&bytes).map_err(|e| err(&path, e))?;
-        tiles.extend(one.tiles.into_values());
+        if !base.carries_tile_details() {
+            let (_, one) = ocw_world::grid::files::read_tile(&bytes).map_err(|e| err(&path, e))?;
+            tiles.extend(one.tiles.into_values());
+            continue;
+        }
+        // Spec 4.7.4 Q11 (a): the tile's details from its own file (the
+        // stream's chunk: the record and the sections).
+        let Some(p) = t.stream else {
+            return Err(err(&path, "no stream part in the index".into()));
+        };
+        let chunk = bytes
+            .get(p.offset as usize..(p.offset + p.size) as usize)
+            .ok_or_else(|| err(&path, "tile file truncated".into()))?;
+        if ocw_world::manifest::sha256(chunk) != p.sha256 {
+            return Err(LoadError::Verify(
+                path,
+                VerifyError::HashMismatch(t.path.clone()),
+            ));
+        }
+        tiles.push(base.arrive_tile(chunk).map_err(|e| err(&path, e))?);
     }
-    world.package = opened.base.package.package(tiles);
+    world.package = base.package(tiles);
     Ok(world)
 }
 
@@ -1446,14 +1465,26 @@ fn far_level(
         .filter(|&i| cache.is_none_or(|c| c.contains(&base.file.chunks[i])))
         .collect();
     let mut tiles: BTreeMap<TileKey, Tile> = BTreeMap::new();
+    // A grid zone whose tiles carry their details (spec 4.7.4 Q11 (a)):
+    // what the far meshes read of them is gathered from the same chunks.
+    let mut far_src = base
+        .package
+        .carries_tile_details()
+        .then(|| base.package.clone());
     if let Some(cache) = cache {
         for &i in &indices {
             if let Some(b) = now(cache.get(&base.file.chunks[i])) {
                 let t = base.package.read_coarse_tile(&b, stride)?;
+                if let Some(f) = far_src.as_mut() {
+                    f.add_far_details(&b)?;
+                }
                 tiles.insert(t.key, t);
             }
         }
-        return Ok(base.package.far_package(tiles, samples));
+        return Ok(far_src
+            .as_ref()
+            .unwrap_or(&base.package)
+            .far_package(tiles, samples));
     }
     for part in indices.chunks(batch) {
         let (loaded, _) = now(load_chunks(
@@ -1469,10 +1500,16 @@ fn far_level(
         .map_err(|e| e.to_string())?;
         for c in loaded {
             let t = base.package.read_coarse_tile(&c.bytes, stride)?;
+            if let Some(f) = far_src.as_mut() {
+                f.add_far_details(&c.bytes)?;
+            }
             tiles.insert(t.key, t);
         }
     }
-    Ok(base.package.far_package(tiles, samples))
+    Ok(far_src
+        .as_ref()
+        .unwrap_or(&base.package)
+        .far_package(tiles, samples))
 }
 
 /// What [`LoadedWorld::package`] holds for a streamed package: the road
@@ -2558,6 +2595,51 @@ pub(crate) mod tests {
             }],
             boundary_vertices: Default::default(),
         }));
+        // The tiles' own details (spec 4.7.4 Q11 (a): only in the tile
+        // files): land use and a house in every tile.
+        let mut lu = BTreeMap::new();
+        let mut houses = BTreeMap::new();
+        for (i, k) in pkg.tiles.keys().enumerate() {
+            let (x0, z0) = (k.x as f32 * 1000.0, k.z as f32 * 1000.0);
+            lu.insert(
+                *k,
+                ocw_world::landuse::LandUseTile {
+                    classes: (0..16)
+                        .map(|c| {
+                            if (c + i) % 3 == 0 {
+                                ocw_world::landuse::LandClass::Forest
+                            } else {
+                                ocw_world::landuse::LandClass::Meadow
+                            }
+                        })
+                        .collect(),
+                    water: Vec::new(),
+                },
+            );
+            houses.insert(
+                *k,
+                vec![ocw_world::buildings::Building {
+                    kind: ocw_world::buildings::BuildingKind::House,
+                    outline: vec![
+                        [x0 + 300.0, z0 + 300.0],
+                        [x0 + 312.0, z0 + 300.0],
+                        [x0 + 312.0, z0 + 310.0],
+                        [x0 + 300.0, z0 + 310.0],
+                    ],
+                    holes: vec![],
+                    base_y: 399.0,
+                    eave_y: 406.0 + i as f32,
+                    roof: ocw_world::buildings::Roof::Flat,
+                    tags: Default::default(),
+                    parts: Default::default(),
+                }],
+            );
+        }
+        pkg.landuse = Some(ocw_world::landuse::LandUse {
+            cells: 4,
+            tiles: lu,
+        });
+        pkg.buildings = Some(houses);
         WorldPackage::from_bytes(&pkg.to_bytes()).unwrap()
     }
 
@@ -2580,6 +2662,15 @@ pub(crate) mod tests {
         assert_eq!(o.world.package.graph, pkg.graph);
         assert_eq!(o.base.package.base().projection, pkg.projection);
         assert_eq!(o.far.as_ref().unwrap().tiles.len(), pkg.tiles.len());
+        // Spec 4.7.4 Q11 (a): the blocks hold no tile details; the far
+        // level has every tile's land use from the tiles' own chunks.
+        assert!(o.base.package.carries_tile_details());
+        assert!(o.base.package.base().buildings.is_none());
+        assert!(o.base.package.land_use().is_none());
+        assert_eq!(
+            o.far.as_ref().unwrap().landuse.as_ref().unwrap().tiles,
+            pkg.landuse.as_ref().unwrap().tiles
+        );
         let svc = o.serve();
         let mut r = ResidentTiles::new(
             o.base.package.clone(),
@@ -2600,6 +2691,44 @@ pub(crate) mod tests {
         assert_eq!(got.tiles.len(), 9);
         for (k, t) in &got.tiles {
             assert_eq!(*t, pkg.tiles[k], "tile {k:?}");
+            // Each tile's details came with it (spec 4.7.4 Q11 (a)).
+            assert_eq!(
+                got.buildings.as_ref().unwrap()[k],
+                pkg.buildings.as_ref().unwrap()[k],
+                "tile {k:?}"
+            );
+            assert_eq!(
+                got.landuse.as_ref().unwrap().tiles[k],
+                pkg.landuse.as_ref().unwrap().tiles[k],
+                "tile {k:?}"
+            );
+        }
+        // Only the resident tiles' details are kept; they go with them.
+        assert_eq!(r.streamed().land_use().unwrap().len(), 9);
+        let gone: Vec<TileKey> = got.tiles.keys().copied().collect();
+        let later = r.update_ahead([3500.0, 1500.0], &[]);
+        assert_eq!(later.len(), 3, "the column x = 3 comes, x = 0 and 1 go");
+        svc.request(&later);
+        for (k, b) in take_n(&svc, later.len()) {
+            r.arrive(k, &b.unwrap()).unwrap();
+        }
+        let moved = r.take_package().unwrap();
+        for k in gone.iter().filter(|k| !moved.tiles.contains_key(k)) {
+            assert!(
+                !r.streamed()
+                    .base()
+                    .buildings
+                    .as_ref()
+                    .unwrap()
+                    .contains_key(k),
+                "the details of {k:?} went with it"
+            );
+        }
+        for k in moved.tiles.keys() {
+            assert_eq!(
+                moved.buildings.as_ref().unwrap()[k],
+                pkg.buildings.as_ref().unwrap()[k]
+            );
         }
         // The browser's way (any RangeFetch, here the files): the same
         // base, and its virtual file serves the same tile bytes.
@@ -2676,6 +2805,85 @@ pub(crate) mod tests {
         let (_, r) = take_n(&svc, 1).remove(0);
         assert!(r.is_err());
         assert!(crate::load_world(spec, &opts(tmp.path())).is_err());
+    }
+
+    /// Spec 4.7.4 Q11: a grid version cut before (its `OCWBLK01` blocks
+    /// carry the tiles' details, its index lists no stream parts) still
+    /// streams – the details from its blocks as before, the tile chunks
+    /// the records alone – and loads whole byte for byte.
+    #[test]
+    fn an_older_grid_with_details_in_its_blocks_still_streams() {
+        use ocw_world::grid::cut::cut_package_with_details;
+        use ocw_world::grid::files::{block_entry, write_block};
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, pkg, mut zone) = write_grid(tmp.path());
+        let fat = cut_package_with_details(&pkg).unwrap();
+        zone.blocks.clear();
+        for p in &fat {
+            let bytes = write_block(p).unwrap();
+            zone.blocks.push(block_entry(p, &bytes));
+            std::fs::write(root.join(p.block.path()), bytes).unwrap();
+        }
+        for t in &mut zone.tiles {
+            t.stream = None;
+        }
+        let index = ocw_world::grid::files::GridIndex {
+            format: ocw_world::grid::files::INDEX_FORMAT,
+            version: "before-q11".into(),
+            source: pkg.name.clone(),
+            zones: vec![zone.clone()],
+        };
+        std::fs::write(
+            root.join(ocw_world::grid::files::INDEX_FILE),
+            index.to_json(),
+        )
+        .unwrap();
+        let spec = root.to_str().unwrap();
+        let mut o = open_package(spec, &opts(tmp.path()), OpenParams::default()).unwrap();
+        assert!(!o.base.package.carries_tile_details());
+        assert_eq!(
+            o.base.package.base().buildings,
+            pkg.buildings,
+            "the details from the blocks"
+        );
+        let t = &zone.tiles[0];
+        let key = ocw_world::grid::GridTile::parse(&t.name)
+            .unwrap()
+            .key_in(&zone.frame().unwrap())
+            .unwrap();
+        let c = o
+            .base
+            .file
+            .chunks
+            .iter()
+            .find(|c| c.name == format!("tile {},{}", key.x, key.z))
+            .unwrap();
+        assert_eq!(c.size, t.record.size, "the record alone");
+        let svc = o.serve();
+        let mut r = ResidentTiles::new(
+            o.base.package.clone(),
+            &o.base.file,
+            Residency {
+                fetch_radius: 1,
+                keep_radius: 1,
+                budget_bytes: u64::MAX,
+            },
+        );
+        let want = r.update_ahead([1900.0, 1500.0], &[]);
+        svc.request(&want);
+        for (k, b) in take_n(&svc, want.len()) {
+            r.arrive(k, &b.unwrap()).unwrap();
+        }
+        let got = r.take_package().unwrap();
+        for (k, t) in &got.tiles {
+            assert_eq!(*t, pkg.tiles[k]);
+            assert_eq!(
+                got.buildings.as_ref().unwrap()[k],
+                pkg.buildings.as_ref().unwrap()[k]
+            );
+        }
+        let w = crate::load_world(spec, &opts(tmp.path())).unwrap();
+        assert_eq!(w.package.to_bytes(), pkg.to_bytes());
     }
 
     /// A damaged tile is refused (its hash), the base is checked too.
