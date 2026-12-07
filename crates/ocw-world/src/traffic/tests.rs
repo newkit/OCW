@@ -323,6 +323,58 @@ fn vehicle_access() {
     );
 }
 
+/// `maxheight` in metres, feet and inches; words and nonsense untagged
+/// (spec 4.8.10 Q8 (c)).
+#[test]
+fn maxheight_parses_metres_and_feet() {
+    use crate::traffic::parse_maxheight as p;
+    let near = |v: &str, m: f32| {
+        let got = p(v).unwrap_or_else(|| panic!("{v} unparsed"));
+        assert!((got - m).abs() < 0.005, "{v}: {got} != {m}");
+    };
+    near("3.8", 3.8);
+    near("3.8 m", 3.8);
+    near("3.8m", 3.8);
+    near("2,5 m", 2.5);
+    near(" 4 ", 4.0);
+    near("12'6\"", 3.81);
+    near("12' 6\"", 3.81);
+    near("12'", 3.6576);
+    near("12 ft", 3.6576);
+    near("12 ft 6 in", 3.81);
+    near("7'0\"", 2.1336);
+    for bad in [
+        "default",
+        "none",
+        "below_default",
+        "unsigned",
+        "",
+        "3.8 t",
+        "-3",
+        "0",
+        "0.2",
+        "120",
+        "12'13\"",
+        "abc m",
+        "3.8;4.0",
+    ] {
+        assert_eq!(p(bad), None, "{bad}");
+    }
+    // The rules read it the same way.
+    assert!(
+        (rules(RoadClass::Tertiary, &[("maxheight", "11'6\"")])
+            .maxheight_m
+            .unwrap()
+            - 3.505)
+            .abs()
+            < 0.005
+    );
+    assert_eq!(
+        rules(RoadClass::Tertiary, &[("maxheight", "none")]).maxheight_m,
+        None
+    );
+}
+
 #[test]
 fn parking_both_sides_and_schemes() {
     // parking:both.

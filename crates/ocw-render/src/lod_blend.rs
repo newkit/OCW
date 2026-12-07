@@ -41,9 +41,9 @@ pub struct LodBlend {
     pub off: bool,
     /// `far.l1-range KM`: L1's reach set by hand (tests and comparisons).
     pub l1_override_m: Option<f64>,
-    /// `far.weather-fog clear`: the weather's clear-air visibility (40 km)
-    /// is not applied, only a real haze, mist or rain (spec 4.7.4 Q13,
-    /// open; comparisons and the far view's scenes).
+    /// `far.weather-fog clear`: the weather's clear air (40 – 400 km, spec
+    /// 4.7.4 Q13 (b)) is not applied, only a real haze, mist or rain
+    /// (comparisons and the far view's scenes).
     pub clear_air: bool,
 }
 
@@ -339,7 +339,7 @@ fn register_weather_fog(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         clap::Command::new("far.weather-fog")
-            .about("The weather's fog over the far view (spec 4.7.4 Q13, open): on (default: clear air ends at 40 km) or clear (clear air is not applied, only a real haze, mist or rain – the far view to the render distance)")
+            .about("The weather's fog over the far view (spec 4.7.4 Q13 (b)): on (default: the weather's clear air, e.g. clear 150 km, very clear 300 km) or clear (clear air is not applied, only a real haze, mist or rain – the far view to the render distance)")
             .arg(clap::Arg::new("state").value_parser(["on", "clear"])),
         |world, m| {
             let mut b = world.get_resource_or_insert_with(LodBlend::default);
@@ -349,9 +349,9 @@ fn register_weather_fog(app: &mut App) {
             Ok(format!(
                 "weather fog over the far view: {}",
                 if b.clear_air {
-                    "clear (the clear air's 40 km not applied)"
+                    "clear (the weather's clear air not applied)"
                 } else {
-                    "on (clear air ends at 40 km)"
+                    "on (the weather's clear air applies)"
                 }
             ))
         },

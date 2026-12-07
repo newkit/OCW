@@ -6,10 +6,14 @@
 use crate::state::{CloudType, Precip, WeatherState};
 
 /// Name and one-line description of every preset, in menu order.
-pub const PRESETS: [(&str, &str); 17] = [
-    ("clear", "clear sky, light wind"),
-    ("fair", "fair-weather cumulus, sun between the clouds"),
-    ("cloudy", "broken cumulus, sun now and then"),
+pub const PRESETS: [(&str, &str); 18] = [
+    ("clear", "clear sky, light wind, 150 km clear air"),
+    ("very-clear", "very clear after rain or with föhn, 300 km"),
+    (
+        "fair",
+        "fair-weather cumulus, sun between the clouds, 80 km",
+    ),
+    ("cloudy", "broken cumulus, sun now and then, 50 km"),
     ("overcast", "a closed grey layer, flat light, no shadows"),
     ("fog", "dense fog (visibility 80 m), still air"),
     ("mist", "mist and low cloud (visibility 600 m)"),
@@ -63,8 +67,23 @@ pub fn preset(name: &str) -> Option<WeatherState> {
     };
     Some(match name {
         "clear" => d,
+        // Washed air after a front or dry foehn air (spec 4.7.4 Q13 (b)).
+        "very-clear" => WeatherState {
+            cloud_cover: 0.02,
+            cloud_type: CloudType::Cirrus,
+            cloud_base_m: 7000.0,
+            fog_visibility_m: 300_000.0,
+            wind_mps: 4.0,
+            gust_mps: 8.0,
+            wind_from_deg: 200.0,
+            temperature_c: 16.0,
+            humidity: 0.35,
+            pressure_hpa: 1016.0,
+            ..d
+        },
         "fair" => WeatherState {
             cloud_cover: 0.3,
+            fog_visibility_m: 80_000.0,
             cloud_base_m: 1400.0,
             wind_mps: 3.0,
             gust_mps: 6.0,
@@ -74,6 +93,7 @@ pub fn preset(name: &str) -> Option<WeatherState> {
         },
         "cloudy" => WeatherState {
             cloud_cover: 0.65,
+            fog_visibility_m: 50_000.0,
             cloud_base_m: 1200.0,
             wind_mps: 4.0,
             gust_mps: 8.0,
@@ -254,6 +274,39 @@ mod tests {
         assert!(preset("tornado").is_none());
         assert_eq!(title("heavy-rain"), "Heavy rain");
         assert_eq!(title("clear"), "Clear");
+    }
+
+    /// Spec 4.7.4 Q13 (b): how far the clear-air presets see – the default
+    /// and *clear* 150 km, *very clear* 300 km, *fair* 80 km, *cloudy*
+    /// 50 km; within the 400 km bound, and haze, mist, rain and snow
+    /// shorter as before.
+    #[test]
+    fn clear_air_reaches_by_the_preset() {
+        use crate::state::{MAX_VISIBILITY_M, is_clear_air};
+        let km = |n: &str| preset(n).unwrap().fog_visibility_m / 1000.0;
+        assert_eq!(WeatherState::default().fog_visibility_m, 150_000.0);
+        assert_eq!(km("clear"), 150.0);
+        assert_eq!(km("very-clear"), 300.0);
+        assert_eq!(km("fair"), 80.0);
+        assert_eq!(km("cloudy"), 50.0);
+        assert_eq!(km("overcast"), 20.0, "unchanged");
+        assert_eq!(km("mist"), 0.6);
+        assert!(preset("very-clear").unwrap().visibility_m() > 299_000.0);
+        assert!(preset("rain").unwrap().visibility_m() < 12_000.0);
+        assert!(preset("heavy-snow").unwrap().visibility_m() < 500.0);
+        for (name, _) in PRESETS {
+            let w = preset(name).unwrap();
+            assert!(w.fog_visibility_m <= MAX_VISIBILITY_M, "{name}");
+            // Clear air only where nothing falls and no haze hangs.
+            if is_clear_air(w.fog_visibility_m) {
+                assert!(w.precip == Precip::None, "{name}");
+            }
+        }
+        assert_eq!(title("very-clear"), "Very clear");
+        assert_eq!(
+            preset("very-clear").unwrap().condition(),
+            crate::Condition::Clear
+        );
     }
 
     /// Decision Q9: the extremes are there, uncapped.

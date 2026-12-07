@@ -663,6 +663,55 @@ mod tests {
         assert!((s.strike.thunder_delay_s() - 2.0).abs() < 1e-3);
     }
 
+    /// Spec 4.7.4 Q13 (b) at the layer the rider sees it: World → Weather →
+    /// *Very clear* in the menu is a `weather` line; the line goes to the
+    /// server, the server's weather comes back into the frame's view, and
+    /// with a 250 km render distance the fog then ends at the render
+    /// distance (300 km clear air) – on joining (the default, 150 km) and
+    /// after *Cloudy* (50 km) the weather's clear air ends it.
+    #[test]
+    fn a_weather_from_the_menu_sets_how_far_the_fog_lets_one_see() {
+        use crate::menu::pages::{Activate, Page};
+        use ocw_render::far_terrain::{fog_reach, package_fog_to, weather_falloff};
+        let mut client = ClientCore::new(Route::test_loop(), "Ada Rider", RiderProfile::default());
+        let mut server = SteppedServer::new(Route::test_loop(), 0, 0.0);
+        server.send(&client.hello());
+        let mut t = 0.0;
+        pump(&mut client, &mut server, 0.2, &mut t);
+        let reach_km = |client: &mut ClientCore, t: f64| {
+            let mut view = ocw_render::RideView::new(Route::test_loop());
+            view.weather = weather_view(client, t);
+            let vis = ocw_render::weather::fog_visibility(&view, None);
+            fog_reach(&weather_falloff(
+                package_fog_to(None, 250_000.0),
+                vis,
+                false,
+            )) / 1000.0
+        };
+        let joined = reach_km(&mut client, t);
+        assert!((140.0..160.0).contains(&joined), "{joined}");
+        for (label, lo, hi) in [("Very clear", 249.0, 251.0), ("Cloudy", 45.0, 55.0)] {
+            let menu = crate::menu::weather::WeatherState {
+                now: weather_view(&mut client, t).map(|w| w.state),
+                may_change: client.may_change_weather(),
+                control: "you".into(),
+                ..Default::default()
+            };
+            let rows = crate::menu::weather::rows(Page::WeatherPresets, &menu);
+            let row = rows.iter().find(|r| r.label == label).expect(label);
+            let Some(Activate::Command(line)) = &row.confirm else {
+                panic!("{label}: {:?}", row.confirm)
+            };
+            let args: Vec<&str> = line.split_whitespace().skip(1).collect();
+            let (_, bytes) = run(&mut client, &args, t).unwrap();
+            server.send(&bytes.expect("a request"));
+            // The menu's transition (1 min) and a little more.
+            pump(&mut client, &mut server, 70.0, &mut t);
+            let km = reach_km(&mut client, t);
+            assert!((lo..=hi).contains(&km), "{label}: {km} km");
+        }
+    }
+
     fn pump(client: &mut ClientCore, server: &mut SteppedServer, secs: f64, t: &mut f64) {
         let steps = (secs * 50.0) as usize;
         for _ in 0..steps.max(1) {

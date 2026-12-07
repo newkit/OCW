@@ -833,11 +833,13 @@ fn lint_plan(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut LintRe
             },
         );
     }
-    // The clearance the height solve could not meet (I8; W2b (4)).
+    // The clearance the height solve could not meet (I8; W2b (4)), with
+    // the lower way's headroom from the package's traffic rules (Q8 (c)).
     r.tallies
         .entry("crossing.clearance".to_string())
         .or_default();
-    for s in crate::clearance::shortfalls(g, &cs) {
+    let headroom = crate::clearance::of_package(g, pkg.traffic.as_deref());
+    for s in crate::clearance::shortfalls(g, &cs, &headroom) {
         let (eu, el) = (&g.edges[s.upper], &g.edges[s.lower]);
         let lower_at = s.lower_m;
         r.add_at(
@@ -854,7 +856,7 @@ fn lint_plan(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut LintRe
                     el.osm_way,
                     s.separation_m,
                     s.required_m,
-                    crate::clearance::CLEARANCE_M
+                    s.headroom_m
                 ),
             ),
             Place::Edge {

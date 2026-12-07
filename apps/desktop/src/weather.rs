@@ -64,15 +64,16 @@ mod tests {
         };
         m.apply_with(Action::Click(3), world_rows);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::Weather)));
-        // Presets: a grid of 17 and Back.
+        // Presets: a grid of 18 and Back.
         m.apply_with(Action::Click(2), world_rows);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::WeatherPresets)));
-        assert_eq!(m.item_count(), 18);
+        assert_eq!(m.item_count(), 19);
         assert_eq!(m.grid_columns(), Some(GRID_COLUMNS));
+        m.apply_with(Action::Right, world_rows);
         m.apply_with(Action::Right, world_rows);
         m.apply_with(Action::Down, world_rows);
         m.apply_with(Action::Down, world_rows);
-        assert_eq!(m.focus(), 11, "two rows down, one right: hail");
+        assert_eq!(m.focus(), 12, "two rows down, two right: hail");
         assert_eq!(
             m.apply_with(Action::Confirm, world_rows),
             Effect::Command("weather hail in 60".into())
@@ -80,16 +81,16 @@ mod tests {
         // Down from the last row wraps to the top, Up from the top to the
         // last row, in the same column.
         m.apply_with(Action::Down, world_rows);
-        assert_eq!(m.focus(), 16);
+        assert_eq!(m.focus(), 17);
         m.apply_with(Action::Down, world_rows);
-        assert_eq!(m.focus(), 1);
+        assert_eq!(m.focus(), 2);
         m.apply_with(Action::Up, world_rows);
-        assert_eq!(m.focus(), 16);
+        assert_eq!(m.focus(), 17);
         m.apply_with(Action::Left, world_rows);
         m.apply_with(Action::Left, world_rows);
-        assert_eq!(m.focus(), 14);
+        assert_eq!(m.focus(), 15);
         // Back is the last cell.
-        m.apply_with(Action::Click(17), world_rows);
+        m.apply_with(Action::Click(18), world_rows);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::Weather)));
         // Custom → Wind and temperature.
         m.apply_with(Action::Click(3), world_rows);
@@ -101,7 +102,7 @@ mod tests {
         // The ‹ arrow of row 4 (fog), clicked or tapped.
         assert_eq!(
             m.apply_with(Action::Step(4, -1), world_rows),
-            Effect::Command("weather fog=20000 in 60".into())
+            Effect::Command("weather fog=80000 in 60".into())
         );
         assert_eq!(m.focus(), 4);
         m.apply_with(Action::Click(5), world_rows);

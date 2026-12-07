@@ -925,14 +925,15 @@ mod tests {
         let v = view(&app);
         assert_eq!(v.title, "Weather presets");
         let grid = v.grid.expect("a grid");
-        assert_eq!((grid.columns, grid.cells.len()), (5, 18));
+        assert_eq!((grid.columns, grid.cells.len()), (5, 19));
         assert!(grid.cells[0].marked, "clear now");
         assert!(v.hint.starts_with("Arrows move"));
-        // → ↓ ↓: hail (row 3, column 2); Enter: in 1 min.
+        // → → ↓ ↓: hail (row 3, column 3); Enter: in 1 min.
+        tap(&mut app, KeyCode::ArrowRight);
         tap(&mut app, KeyCode::ArrowRight);
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::ArrowDown);
-        assert_eq!(view(&app).focused, 11);
+        assert_eq!(view(&app).focused, 12);
         assert!(
             view(&app).status.starts_with("Hail:"),
             "{}",
@@ -1136,10 +1137,10 @@ mod tests {
         press(&mut app, GamepadButton::South);
         assert_eq!(view(&app).title, "Weather presets");
         press(&mut app, GamepadButton::DPadLeft);
-        assert_eq!(view(&app).focused, 17);
+        assert_eq!(view(&app).focused, 18);
         press(&mut app, GamepadButton::DPadLeft);
         press(&mut app, GamepadButton::DPadUp);
-        assert_eq!(view(&app).focused, 11);
+        assert_eq!(view(&app).focused, 12);
         // B: back.
         press(&mut app, GamepadButton::East);
         assert_eq!(view(&app).title, "Weather machine");
@@ -1185,7 +1186,7 @@ mod tests {
             // Presets: tap / click a cell.
             push(&mut app, MenuPointerEvent::Click(2));
             assert!(view(&app).grid.is_some());
-            push(&mut app, MenuPointerEvent::Click(4));
+            push(&mut app, MenuPointerEvent::Click(5));
             frames(&mut app, 6);
             assert_eq!(
                 server_weather(&app),
@@ -1193,7 +1194,7 @@ mod tests {
             );
             // Back: the grid's Back cell (touch has no Esc), or a right click.
             if touch {
-                push(&mut app, MenuPointerEvent::Click(17));
+                push(&mut app, MenuPointerEvent::Click(18));
             } else {
                 push(&mut app, MenuPointerEvent::Back);
             }

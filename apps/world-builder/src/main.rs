@@ -1875,17 +1875,33 @@ fn prepared_graph(
             .iter()
             .map(|&(edge, arc, height)| ss::Target { edge, arc, height })
             .collect();
-        // The clearance at grade-separated crossings (I8, 4.5 m; W2b (4)):
-        // separated by bridge, tunnel or the extracts' OSM layers.
+        // The clearance at grade-separated crossings (I8; W2b (4), Q8 (c)):
+        // separated by bridge, tunnel or the extracts' OSM layers; the
+        // lower way's `maxheight`, else 4.5 / 3.0 / 2.5 m by its class.
         let clearances = stage("crossings: clearance rows", || {
             let cs = ocw_worldgen::plan_check::plan_crossings(&graph);
-            ocw_worldgen::clearance::of_crossings(&graph, &cs)
+            let headroom = ocw_worldgen::clearance::of_osm(&graph, osm);
+            ocw_worldgen::clearance::of_crossings(&graph, &cs, &headroom)
         });
         if log {
+            let by = |lo: f64, hi: f64| {
+                clearances
+                    .iter()
+                    .filter(|c| {
+                        let h =
+                            c.min_m - ocw_worldgen::clearance::structure_depth_m(&graph, c.upper.0);
+                        h > lo && h <= hi
+                    })
+                    .count()
+            };
             println!(
-                "crossings: {} grade-separated with a clearance of {} m and the upper structure",
+                "crossings: {} grade-separated with the lower way's headroom and the upper structure \
+                 (headroom up to 2.5 m: {}, 2.5 – 3.0 m: {}, 3.0 – 4.5 m: {}, over 4.5 m: {})",
                 clearances.len(),
-                ocw_worldgen::clearance::CLEARANCE_M
+                by(0.0, 2.5 + 1e-9),
+                by(2.5 + 1e-9, 3.0 + 1e-9),
+                by(3.0 + 1e-9, 4.5 + 1e-9),
+                by(4.5 + 1e-9, f64::INFINITY),
             );
         }
         let st = stage(ss::STAGE, || {
