@@ -10455,17 +10455,17 @@ shot = 9
 
 [[scene]]
 name = "w2b-ad-fold-rider"
-description = "W2b (rider height): Andorra, the service road between two junction surfaces at (-10322, 11512) where W2 drew 522 m² of folded carriageway"
+description = "W2b (rider height): Andorra, the cycleway between two junction surfaces near (-10322, 11512) whose strip W2 drew zigzagging between two lines (396 m² of folded carriageway; with a service road beside, 522 m²)"
 world = "andorra"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-10322.0,11512.0", "--bots", "0", "--power", "0"]
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-10196.9,11496.0", "--bots", "0", "--power", "0"]
 at = ["0.5=time pause", "0.5=time 2026-09-12 16:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair ponytail --hair-colour #B71C1C --skin 3", "0.7=kit.design --pattern chevrons --jersey #FFFFFF --second #D81B60 --shorts #D81B60 --socks #FFFFFF --helmet #D81B60", "1=camera.orbit 40 7 12"]
 shot = 9
 
 [[scene]]
 name = "w2b-ad-fold-top"
-description = "W2b (from above): Andorra, the service road between two junction surfaces at (-10322, 11512) where W2 drew 522 m² of folded carriageway"
+description = "W2b (from above): Andorra, the cycleway between two junction surfaces near (-10322, 11512) whose strip W2 drew zigzagging between two lines (396 m² of folded carriageway; with a service road beside, 522 m²)"
 world = "andorra"
-args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-10322.0,11512.0", "--bots", "0", "--power", "0"]
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-10196.9,11496.0", "--bots", "0", "--power", "0"]
 at = ["0.5=time pause", "0.5=time 2026-09-12 16:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair short --hair-colour #9E9E9E --skin 5", "0.7=kit.design --pattern band --jersey #2E7D32 --second #FFEB3B --shorts #1E1E22 --helmet #FFEB3B", "1=camera.orbit 200 75 60"]
 shot = 9
 
