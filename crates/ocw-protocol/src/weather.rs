@@ -540,6 +540,17 @@ mod tests {
             let p = preset(name).unwrap();
             assert_eq!(weather_from_wire(&weather_to_wire(&p)), p, "{name}");
         }
+        // Spec 4.7.4 Q13 (b): an older peer's clear air (40 km) arrives as
+        // 40 km; the far clear air (300 km) passes, beyond 400 km is bound.
+        let old = WeatherState {
+            fog_visibility_m: 40_000.0,
+            ..Default::default()
+        };
+        assert_eq!(weather_from_wire(&weather_to_wire(&old)), old);
+        let mut wire = weather_to_wire(&preset("very-clear").unwrap());
+        assert_eq!(weather_from_wire(&wire).fog_visibility_m, 300_000.0);
+        wire.fog_visibility_m = 2.0e6;
+        assert_eq!(weather_from_wire(&wire).fog_visibility_m, 400_000.0);
         // Real weather (S7): its mode and state through the wire.
         let mut real = SessionWeather::new(1);
         real.set_real(0.0, preset("rain").unwrap(), 0.0, true);

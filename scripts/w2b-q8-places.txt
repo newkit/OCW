@@ -1,0 +1,7 @@
+# Spec 4.8.10 Q8 (c): underpasses before (W2b (4): 4.5 m for every way) and
+# after (the lower way's headroom), for scripts/w2b-b-pictures.sh with
+# OCW_W2B_PLACE_LIST. name area start(x,z) yaw dist height jersey second helmet [character options]
+q8-cycleway-tunnel liechtenstein -2215.3,7384.6 110 30 4 #2E7D32 #FFCA28 #212121 --age 30s --shape slim --hair short --glasses 1
+q8-cycleway-tunnel-low liechtenstein -2215.3,7384.6 20 14 1.2 #2E7D32 #FFCA28 #212121 --age 30s --shape slim --hair short --glasses 1
+q8-track-under-primary liechtenstein -4072.7,-5616.2 110 35 5 #C62828 #ECEFF1 #1565C0 --age 50s --beard full --hair long --hair-colour brown
+q8-bf-path-under-tertiary bf-north-buehl 12744.1,-85691.7 110 30 4 #6A1B9A #FFB74D #FAFAFA --age 40s --shape normal --hair side-part --glasses 2 --moustache classic

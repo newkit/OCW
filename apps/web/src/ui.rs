@@ -1584,6 +1584,7 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         assert_eq!(view(&app).title, "Weather presets");
         tap(&mut app, KeyCode::ArrowRight);
+        tap(&mut app, KeyCode::ArrowRight);
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::Enter);

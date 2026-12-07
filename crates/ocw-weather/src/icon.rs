@@ -55,7 +55,13 @@ pub struct Icon {
     /// Fog: 0 none, 1 mist, 2 dense.
     pub fog: u8,
     pub wind: bool,
+    /// A far view in very clear air (spec 4.7.4 Q13 (b): mountains on the
+    /// horizon under the sun).
+    pub far: bool,
 }
+
+/// From this clear air on (m) an icon shows the far mountains.
+const FAR_ICON_M: f32 = 250_000.0;
 
 impl Icon {
     /// The icon of a weather.
@@ -103,6 +109,7 @@ impl Icon {
             _ => Sun::None,
         };
         Self {
+            far: cloud == Cloud::None && fog == 0 && w.fog_visibility_m >= FAR_ICON_M,
             sun,
             cloud,
             fall,
@@ -127,6 +134,8 @@ const HAIL: Rgb = [0.86, 0.91, 0.96];
 const BOLT: Rgb = [1.0, 0.86, 0.18];
 const FOG: Rgb = [0.74, 0.77, 0.81];
 const WIND: Rgb = [0.78, 0.86, 0.92];
+const MOUNTAIN: Rgb = [0.42, 0.55, 0.72];
+const SNOWCAP: Rgb = [0.95, 0.97, 1.0];
 
 /// A shape as a signed distance (in icon units, 0–1; negative inside).
 enum Shape {
@@ -258,6 +267,8 @@ fn layers(icon: Icon) -> Vec<Layer> {
     let falls = icon.fall != Fall::None || icon.bolt;
     // The sun first (clouds cover it).
     match (icon.sun, icon.cloud) {
+        // Above the far mountains: higher and smaller.
+        (Sun::Full, _) if icon.far => sun(&mut l, [0.5, 0.36], 0.15),
         (Sun::Full, Cloud::Small) => sun(&mut l, [0.4, 0.38], 0.15),
         (Sun::Full, _) => sun(&mut l, [0.5, 0.5], 0.19),
         (Sun::Behind, _) => sun(&mut l, [0.34, 0.32], 0.13),
@@ -326,6 +337,28 @@ fn layers(icon: Icon) -> Vec<Layer> {
                 l.push(outlined(Shape::Circle([*x, y + dy], 0.04), HAIL, 0.012));
             }
         }
+    }
+    if icon.far {
+        // A blue range with two snow-capped peaks on the horizon.
+        l.push(outlined(
+            Shape::Polygon(vec![
+                [0.06, 0.9],
+                [0.3, 0.64],
+                [0.42, 0.74],
+                [0.62, 0.56],
+                [0.94, 0.9],
+            ]),
+            MOUNTAIN,
+            0.016,
+        ));
+        l.push(layer(
+            Shape::Polygon(vec![[0.62, 0.56], [0.555, 0.62], [0.69, 0.625]]),
+            SNOWCAP,
+        ));
+        l.push(layer(
+            Shape::Polygon(vec![[0.3, 0.64], [0.255, 0.69], [0.345, 0.69]]),
+            SNOWCAP,
+        ));
     }
     if icon.bolt {
         l.push(outlined(
@@ -501,6 +534,14 @@ mod tests {
         assert_eq!(icon("hail").fall, Fall::Hail);
         assert_eq!(icon("fair").cloud, Cloud::Small);
         assert_eq!(icon("cloudy").sun, Sun::Behind);
+        // Very clear air: the sun over far mountains (spec 4.7.4 Q13 (b));
+        // a plain clear day without them.
+        assert!(icon("very-clear").far && !icon("clear").far);
+        assert_eq!(icon("very-clear").sun, Sun::Full);
+        let far = rgba(icon("very-clear"), s);
+        assert!(yellow(pixel(&far, s, 0.5, 0.36)), "the sun above");
+        let m = pixel(&far, s, 0.62, 0.8);
+        assert!(m[3] > 200 && m[2] > m[0], "the blue range below: {m:?}");
         // A custom weather gets an icon too.
         let mut w = preset("clear").unwrap();
         w.precip = Precip::Snow;

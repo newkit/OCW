@@ -139,7 +139,7 @@ impl Default for WeatherState {
             cloud_base_m: 1500.0,
             precip: Precip::None,
             precip_mm_h: 0.0,
-            fog_visibility_m: 40_000.0,
+            fog_visibility_m: CLEAR_VISIBILITY_M,
             wind_mps: 2.0,
             gust_mps: 4.0,
             wind_from_deg: 250.0,
@@ -167,8 +167,34 @@ pub fn mix_angle(a: f32, b: f32, t: f32) -> f32 {
     (a + d * t).rem_euclid(360.0)
 }
 
-/// Visibility in clear air: the default and the upper bound (m).
-pub const CLEAR_VISIBILITY_M: f32 = 40_000.0;
+/// Visibility in clear air: the default weather's and the *clear*
+/// preset's (m; spec 4.7.4 Q13 (b): 150 km, was 40 km).
+pub const CLEAR_VISIBILITY_M: f32 = 150_000.0;
+/// The upper bound every weather is clamped to (m; 4.7.4 Q13 (b): 400 km,
+/// the render distance's reach; was 40 km).
+pub const MAX_VISIBILITY_M: f32 = 400_000.0;
+/// The clear air's range in the seeded simulation (m; 4.7.4 Q13 (b)): it
+/// drifts between them with the humidity. Shorter is haze, mist or what
+/// falls; the *very clear* preset's 300 km is beyond the drift.
+pub const CLEAR_AIR_DRIFT_M: (f32, f32) = (40_000.0, 250_000.0);
+/// How much the clear air's visibility changes per unit of relative
+/// humidity in the simulation (ln per 1.0): 0.1 more humidity, about 45 %
+/// less far.
+const CLEAR_AIR_PER_HUMIDITY: f32 = 6.0;
+
+/// Whether `vis_m` (a fog visibility) is clear air – at least the drift's
+/// lower end – not haze, mist or fog (the scenes' `far.weather-fog clear`
+/// leaves it out).
+pub fn is_clear_air(vis_m: f32) -> bool {
+    vis_m >= 0.99 * CLEAR_AIR_DRIFT_M.0
+}
+
+/// The clear air's visibility after the humidity moved by `dh` (0–1): drier
+/// air sees farther, moister less (log-linear), kept in
+/// [`CLEAR_AIR_DRIFT_M`]. `vis_m` is the weather's clear air before.
+pub fn drift_clear_air(vis_m: f32, dh: f32) -> f32 {
+    (vis_m * (-CLEAR_AIR_PER_HUMIDITY * dh).exp()).clamp(CLEAR_AIR_DRIFT_M.0, CLEAR_AIR_DRIFT_M.1)
+}
 /// The densest fog accepted (m).
 pub const MIN_VISIBILITY_M: f32 = 10.0;
 
@@ -235,7 +261,7 @@ impl WeatherState {
             precip: self.precip,
             precip_mm_h: fin(self.precip_mm_h, 0.0).clamp(0.0, 400.0),
             fog_visibility_m: fin(self.fog_visibility_m, d.fog_visibility_m)
-                .clamp(MIN_VISIBILITY_M, CLEAR_VISIBILITY_M),
+                .clamp(MIN_VISIBILITY_M, MAX_VISIBILITY_M),
             wind_mps: wind,
             gust_mps: fin(self.gust_mps, wind).clamp(wind, 120.0),
             wind_from_deg: fin(self.wind_from_deg, d.wind_from_deg).rem_euclid(360.0),
@@ -449,6 +475,33 @@ mod tests {
         assert_eq!(bad.humidity, 0.0);
         assert_eq!(bad.fog_visibility_m, MIN_VISIBILITY_M);
         assert_eq!(bad.wind_from_deg, 270.0);
+    }
+
+    /// Spec 4.7.4 Q13 (b): the bound is 400 km (was 40 km); a weather saved
+    /// or sent before, with the old 40 km clear air, keeps its 40 km.
+    #[test]
+    fn visibility_is_bound_at_400_km_and_old_weathers_keep_theirs() {
+        let far = WeatherState {
+            fog_visibility_m: 1.0e6,
+            ..Default::default()
+        };
+        assert_eq!(far.clamped().fog_visibility_m, MAX_VISIBILITY_M);
+        assert_eq!(MAX_VISIBILITY_M, 400_000.0);
+        let very = preset("very-clear").unwrap();
+        assert_eq!(very.clamped(), very, "300 km is within the bound");
+        let old = WeatherState {
+            fog_visibility_m: 40_000.0,
+            ..Default::default()
+        };
+        assert_eq!(old.clamped(), old, "an older clear air stays 40 km");
+        assert!(is_clear_air(40_000.0) && is_clear_air(400_000.0));
+        assert!(!is_clear_air(20_000.0) && !is_clear_air(600.0));
+        // The drift: drier sees farther, within 40 – 250 km.
+        assert!(drift_clear_air(150_000.0, -0.1) > 150_000.0);
+        assert!(drift_clear_air(150_000.0, 0.1) < 150_000.0);
+        assert_eq!(drift_clear_air(150_000.0, -1.0), CLEAR_AIR_DRIFT_M.1);
+        assert_eq!(drift_clear_air(50_000.0, 0.3), CLEAR_AIR_DRIFT_M.0);
+        assert_eq!(drift_clear_air(300_000.0, 0.0), CLEAR_AIR_DRIFT_M.1);
     }
 
     #[test]

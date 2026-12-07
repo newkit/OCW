@@ -9,7 +9,7 @@
 //! drizzle more, snow most – heavy snow is a white-out long before heavy
 //! rain is.
 
-use crate::state::{CLEAR_VISIBILITY_M, MIN_VISIBILITY_M, Precip};
+use crate::state::{MAX_VISIBILITY_M, MIN_VISIBILITY_M, Precip};
 
 /// Koschmieder's constant (2 % contrast threshold).
 pub const KOSCHMIEDER: f32 = 3.912;
@@ -35,7 +35,7 @@ pub fn extinction_per_km(p: Precip, mm_h: f32) -> f32 {
 pub fn visibility_m(fog_m: f32, p: Precip, mm_h: f32) -> f32 {
     let fog = KOSCHMIEDER / (fog_m.max(MIN_VISIBILITY_M) / 1000.0);
     let sigma = fog + extinction_per_km(p, mm_h);
-    (KOSCHMIEDER / sigma * 1000.0).clamp(MIN_VISIBILITY_M, CLEAR_VISIBILITY_M)
+    (KOSCHMIEDER / sigma * 1000.0).clamp(MIN_VISIBILITY_M, MAX_VISIBILITY_M)
 }
 
 /// Terminal fall speed (m/s): raindrops grow with the intensity (≈ 4 m/s
@@ -133,11 +133,14 @@ impl Particles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::CLEAR_VISIBILITY_M;
 
     #[test]
     fn visibility_falls_with_intensity_and_snow_is_worst() {
         let clear = visibility_m(CLEAR_VISIBILITY_M, Precip::None, 0.0);
-        assert_eq!(clear, CLEAR_VISIBILITY_M);
+        assert!((clear / CLEAR_VISIBILITY_M - 1.0).abs() < 1e-4, "{clear}");
+        // The bound (spec 4.7.4 Q13 (b)): 400 km.
+        assert_eq!(visibility_m(1.0e7, Precip::None, 0.0), MAX_VISIBILITY_M);
         let light = visibility_m(CLEAR_VISIBILITY_M, Precip::Rain, 1.0);
         let heavy = visibility_m(CLEAR_VISIBILITY_M, Precip::Rain, 25.0);
         let burst = visibility_m(CLEAR_VISIBILITY_M, Precip::Rain, 100.0);

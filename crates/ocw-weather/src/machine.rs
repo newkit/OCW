@@ -9,7 +9,9 @@
 
 use crate::lightning::unit;
 use crate::presets::{PRESETS, preset};
-use crate::state::{CLEAR_VISIBILITY_M, CloudType, Precip, WeatherState, compass};
+use crate::state::{
+    CLEAR_VISIBILITY_M, CloudType, MAX_VISIBILITY_M, Precip, WeatherState, compass, is_clear_air,
+};
 
 /// The transition times the menu offers (s): at once, 1, 5 and 15 minutes.
 pub const TRANSITIONS_S: [f64; 4] = [0.0, 60.0, 300.0, 900.0];
@@ -67,8 +69,9 @@ pub mod range {
     pub const TEMPERATURE_C: (f32, f32) = (-40.0, 50.0);
     /// Precipitation (mm/h, water equivalent).
     pub const PRECIP_MM_H: (f32, f32) = (0.1, 400.0);
-    /// Fog visibility (m); the top is clear air.
-    pub const FOG_M: (f32, f32) = (10.0, super::CLEAR_VISIBILITY_M);
+    /// Fog visibility (m); the top is the clearest air (spec 4.7.4 Q13 (b):
+    /// 400 km).
+    pub const FOG_M: (f32, f32) = (10.0, super::MAX_VISIBILITY_M);
 }
 
 /// The precipitation steps of the editor (mm/h).
@@ -76,8 +79,9 @@ const INTENSITY_MM_H: [f32; 20] = [
     0.1, 0.2, 0.3, 0.5, 1.0, 2.0, 4.0, 6.0, 8.0, 12.0, 15.0, 20.0, 30.0, 50.0, 75.0, 100.0, 150.0,
     200.0, 300.0, 400.0,
 ];
-/// The fog steps of the editor (m); the last is clear air.
-const FOG_M: [f32; 16] = [
+/// The fog steps of the editor (m); from 40 km on clear air, up to the
+/// bound (spec 4.7.4 Q13 (b)).
+const FOG_M: [f32; 20] = [
     10.0,
     20.0,
     30.0,
@@ -93,7 +97,11 @@ const FOG_M: [f32; 16] = [
     8000.0,
     12_000.0,
     20_000.0,
+    40_000.0,
+    80_000.0,
     CLEAR_VISIBILITY_M,
+    300_000.0,
+    MAX_VISIBILITY_M,
 ];
 
 /// What falls when the editor turns precipitation on (mm/h): a typical
@@ -189,8 +197,8 @@ impl Field {
                 }
             }
             Self::Fog => {
-                if w.fog_visibility_m >= CLEAR_VISIBILITY_M - 1.0 {
-                    "none".into()
+                if is_clear_air(w.fog_visibility_m) {
+                    format!("none, {} clear air", distance_label(w.fog_visibility_m))
                 } else {
                     format!("{} visibility", distance_label(w.fog_visibility_m))
                 }
@@ -544,7 +552,16 @@ mod tests {
         }
         assert_eq!(w.fog_visibility_m, 10.0);
         assert_eq!(Field::Fog.value(&w), "10 m visibility");
-        assert_eq!(Field::Fog.value(&clear), "none");
+        assert_eq!(Field::Fog.value(&clear), "none, 150 km clear air");
+        // Up to the bound (spec 4.7.4 Q13 (b)), from clear air on.
+        let mut up = clear;
+        for _ in 0..30 {
+            up = Field::Fog.step(&up, 1);
+        }
+        assert_eq!(up.fog_visibility_m, MAX_VISIBILITY_M);
+        assert_eq!(Field::Fog.value(&up), "none, 400 km clear air");
+        assert_eq!(Field::Fog.step(&clear, 1).fog_visibility_m, 300_000.0);
+        assert_eq!(Field::Fog.step(&clear, -1).fog_visibility_m, 80_000.0);
         // Clouds in tenths.
         let w = Field::Clouds.step(&clear, 1);
         assert!((w.cloud_cover - 0.1).abs() < 1e-6, "{}", w.cloud_cover);
