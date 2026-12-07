@@ -1433,8 +1433,14 @@ pub struct Swatches {
 impl Swatches {
     /// The row of `field` with the colour of `look` selected.
     pub fn new(field: Field, look: &ocw_core::RiderLook) -> Self {
-        let colours = field.swatch_colours();
+        let mut colours = field.swatch_colours();
         let now = field.kit_colour(look).flatten();
+        // A colour set by `kit.design` (or kept from before) that is not
+        // on the palette gets a swatch of its own, selected: else the row
+        // showed the standard colour (the designer's pink) as the jersey's.
+        if now.is_some() && !colours.contains(&now) {
+            colours.push(now);
+        }
         let swatch = colours.iter().position(|c| *c == now).unwrap_or(0);
         Self {
             field,

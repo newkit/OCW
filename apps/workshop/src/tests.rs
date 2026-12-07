@@ -316,3 +316,49 @@ fn the_menu_has_the_workshop_apps_pages_and_the_riders() {
     frames(&mut again, 5);
     assert_eq!(state_of(&again)["rider"]["name"], "Bea Climber");
 }
+
+/// The jersey designer and the mirror draw the colour `kit.design --jersey`
+/// set, not the designer's default pink (#FF1472).
+#[test]
+fn the_designer_and_the_mirror_draw_the_jersey_colour_set() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Mirror);
+    frames(&mut app, 60);
+    let drawn = |app: &App| {
+        app.world()
+            .resource::<ocw_render::workshop::WorkshopView>()
+            .rider
+            .as_ref()
+            .map(|r| r.look.jersey)
+    };
+    let out = run(&mut app, "kit.design --jersey #1565C0 --pattern stripes");
+    assert!(!out.contains("error"), "{out}");
+    frames(&mut app, 10);
+    assert_eq!(drawn(&app), Some(ocw_core::Rgb(0x1565C0)), "the mirror");
+    run(&mut app, "workshop.dress torso jersey-designs");
+    frames(&mut app, 10);
+    assert_eq!(drawn(&app), Some(ocw_core::Rgb(0x1565C0)), "the designs");
+    run(&mut app, "workshop.dress torso jersey");
+    frames(&mut app, 10);
+    assert_eq!(drawn(&app), Some(ocw_core::Rgb(0x1565C0)), "the designer");
+}
+
+/// The jersey designs' colour row names and selects the colour `kit.design`
+/// set when it is not on the palette (it showed the standard #FF1472).
+#[test]
+fn the_colour_row_shows_a_custom_jersey_colour() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Mirror);
+    frames(&mut app, 60);
+    run(&mut app, "kit.design --jersey #1565C0 --pattern stripes");
+    run(&mut app, "workshop.dress torso jersey-designs");
+    frames(&mut app, 10);
+    let view = app.world().resource::<ocw_render::workshop::WorkshopView>();
+    let s = view
+        .picker
+        .as_ref()
+        .and_then(|p| p.swatches.as_ref())
+        .expect("a swatch row");
+    assert!(s.label.contains("#1565C0"), "{}", s.label);
+    assert_eq!(s.colours[s.selected], ocw_core::Rgb(0x1565C0));
+}
