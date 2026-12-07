@@ -317,8 +317,8 @@ fn the_menu_has_the_workshop_apps_pages_and_the_riders() {
     assert_eq!(state_of(&again)["rider"]["name"], "Bea Climber");
 }
 
-/// Go Ride! hangs on the workshop room's exit door in the 3D scene (not in
-/// the top left corner, where the account page's back button is), and a
+/// Go Ride! hangs on the workshop room's exit door in the 3D scene (where
+/// the door is in the picture, else at the left edge; never in the top left corner, where the account page's back button is), and a
 /// tap on it asks the page to open the ride app in this tab – the app has
 /// no ride of its own (4Q; the user, 2026-12-07).
 #[test]
@@ -336,7 +336,7 @@ fn go_ride_is_on_the_door_and_opens_the_ride_app() {
         let scene = ws.scene.as_ref().expect("the workshop is open");
         assert!(scene.shows_go_ride(), "the workshop app has a Go Ride");
         let layout = ocw_assets::workshop::layout(scene.bikes.len());
-        let at = go_ride_point(&scene.pose(&layout), &layout, size).expect("the door is in view");
+        let at = go_ride_point(&scene.pose(&layout), &layout, size);
         // Not the overlay slot of the back button (top left corner).
         assert!(at.x > 250.0 || at.y > 150.0, "not in the corner: {at:?}");
         at

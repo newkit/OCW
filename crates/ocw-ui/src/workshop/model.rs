@@ -305,21 +305,29 @@ pub const GO_RIDE_THEN: &str = "menu close";
 
 /// Where the garage door's "Go Ride! 🚴🏻" sign is on the window (logical
 /// px, its middle): on the room's roller-shutter door in the 3D scene
-/// (`ocw_render::workshop::go_ride_sign`), seen from `pose`; `None` while
-/// the door is out of the picture (the user, 2026-12-07: 'I want the ride
-/// button to be on the exit door of the workshop room' – it shared the
-/// top left corner with the account page's "back" button before).
-pub fn go_ride_point(pose: &camera::Pose, layout: &Layout, size: Vec2) -> Option<Vec2> {
+/// (`ocw_render::workshop::go_ride_sign`) where the door is in the
+/// picture (the user, 2026-12-07: 'I want the ride button to be on the
+/// exit door of the workshop room' – it shared the top left corner with
+/// the account page's "back" button before). The door is in the front
+/// wall, behind most of the room's views: there the sign hangs at the
+/// window's left edge ([`ocw_render::workshop::go_ride_dock`]), never in
+/// the top left corner.
+pub fn go_ride_point(pose: &camera::Pose, layout: &Layout, size: Vec2) -> Vec2 {
+    door_point(pose, layout, size).unwrap_or_else(|| ocw_render::workshop::go_ride_dock(size))
+}
+
+/// The door's sign on the window, if the door is in the picture.
+pub fn door_point(pose: &camera::Pose, layout: &Layout, size: Vec2) -> Option<Vec2> {
     let p = ocw_render::workshop::go_ride_sign(layout);
     pose.to_screen(size, p)
         .filter(|a| a.x >= 0.0 && a.y >= 0.0 && a.x <= size.x && a.y <= size.y)
 }
 
-/// Whether `at` (logical px) is on the door's "Go Ride! 🚴🏻" sign (a tap
-/// the sign's own click missed, as for "Dressing room ›").
+/// Whether `at` (logical px) is on the "Go Ride! 🚴🏻" sign (a tap the
+/// sign's own click missed, as for "Dressing room ›").
 pub fn go_ride_hit(pose: &camera::Pose, layout: &Layout, size: Vec2, at: Vec2) -> bool {
-    go_ride_point(pose, layout, size)
-        .is_some_and(|p| (at.x - p.x).abs() <= 110.0 && (at.y - p.y).abs() <= 28.0)
+    let p = go_ride_point(pose, layout, size);
+    (at.x - p.x).abs() <= 110.0 && (at.y - p.y).abs() <= 28.0
 }
 
 /// Where the dressing room's "‹ Workshop" is on the window (logical px):
@@ -855,10 +863,8 @@ impl Workshop {
     /// Where the door's "Go Ride! 🚴🏻" sign is on the window now: `None`
     /// where it does not show or the door is out of the picture.
     pub fn go_ride_spot(&self, ctx: &Ctx) -> Option<Vec2> {
-        if !self.shows_go_ride() {
-            return None;
-        }
-        go_ride_point(&self.pose(ctx.layout), ctx.layout, ctx.size)
+        self.shows_go_ride()
+            .then(|| go_ride_point(&self.pose(ctx.layout), ctx.layout, ctx.size))
     }
 
     /// The edge buttons' points appended to `points` (their indices):
@@ -4106,12 +4112,24 @@ pub(crate) mod tests {
         assert!(!w.shows_go_ride(), "not during the fly-in");
         world.settle(&mut w);
         assert!(w.shows_go_ride(), "in the room's overview");
+        // Looking at the door, the sign is on it.
+        {
+            let size = Vec2::new(1920.0, 1080.0);
+            let door = ocw_render::workshop::go_ride_sign(&world.layout);
+            let look = camera::Pose::new(Vec3::new(door.x, 1.6, 1.5), door);
+            let at = go_ride_point(&look, &world.layout, size);
+            assert!(
+                (at - size / 2.0).length() < 200.0,
+                "on the door, near the middle: {at:?}"
+            );
+            assert_eq!(Some(at), door_point(&look, &world.layout, size));
+        }
         // On the door (the user, 2026-12-07), not in the top left corner
         // where the account page's "back" button is.
         {
             let size = Vec2::new(1920.0, 1080.0);
             let pose = w.pose(&world.layout);
-            let at = go_ride_point(&pose, &world.layout, size).expect("the door is in view");
+            let at = go_ride_point(&pose, &world.layout, size);
             assert!(
                 at.x > 300.0 || at.y > 200.0,
                 "not in the top left corner: {at:?}"
@@ -4147,7 +4165,7 @@ pub(crate) mod tests {
         world.settle(&mut w);
         let size = Vec2::new(1920.0, 1080.0);
         let pose = w.pose(&world.layout);
-        let at = go_ride_point(&pose, &world.layout, size).expect("the door is in the picture");
+        let at = go_ride_point(&pose, &world.layout, size);
         assert!(go_ride_hit(&pose, &world.layout, size, at));
         assert!(!go_ride_hit(&pose, &world.layout, size, size / 2.0));
         assert_eq!(

@@ -663,6 +663,14 @@ pub fn go_ride_sign(layout: &ocw_assets::workshop::Layout) -> Vec3 {
     Vec3::new(c.x, c.y + size.y * 0.15, c.z)
 }
 
+/// Where the sign hangs when the door is not in the picture (logical px,
+/// its middle): at the left edge, a quarter down – clear of the top left
+/// corner (the account page's back button), the hearts and the edge
+/// buttons.
+pub fn go_ride_dock(size: Vec2) -> Vec2 {
+    Vec2::new(size.x * 0.02 + 110.0, size.y * 0.28)
+}
+
 /// The garage door's roller-shutter grey, its slats a little lighter.
 const DOOR_GREY: Color = Color::srgba(0.30, 0.33, 0.36, 0.95);
 const DOOR_SLAT: Color = Color::srgba(0.46, 0.49, 0.52, 0.9);
@@ -1696,12 +1704,13 @@ fn draw_ui(
         if !ride {
             continue;
         }
-        match (view.go_ride, project(go_ride_sign(&layout))) {
-            (Some(_), Some(at)) => {
-                n.left = px(at.x - 100.0);
-                n.top = px(at.y - 28.0);
-            }
-            _ => n.display = Display::None,
+        if view.go_ride.is_some() {
+            let at = on_window(go_ride_sign(&layout)).unwrap_or_else(|| go_ride_dock(size));
+            let at = window_to_ui(at, offset, k);
+            n.left = px(at.x - 100.0);
+            n.top = px(at.y - 28.0);
+        } else {
+            n.display = Display::None;
         }
     }
     let width = ui_size.x / k;
