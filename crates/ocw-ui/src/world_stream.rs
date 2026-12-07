@@ -31,6 +31,42 @@ pub fn feel_tiles(feel: Option<&ocw_world::road_feel::RoadFeelMap>, pkg: &WorldP
     }
 }
 
+/// Makes the ride's obstacles and leaf map take the resident tiles'
+/// details ([`detail_tiles`]) when `on` – the base of a grid zone whose
+/// tiles carry them (spec 4.7.4 Q11 (a),
+/// `StreamedPackage::carries_tile_details`).
+pub fn stream_tile_details(net: Option<&ocw_world::RoadNetwork>, on: bool) {
+    let Some(net) = net.filter(|_| on) else {
+        return;
+    };
+    if let Some(o) = net.obstacles() {
+        o.set_streamed_details(true);
+    }
+    if let Some(l) = net.leaves() {
+        l.set_streamed_tiles(true);
+    }
+}
+
+/// The resident tiles' details for the ride (spec 4.7.4 Q11 (a): a grid
+/// zone whose graph blocks hold no tile details – the buildings, railings,
+/// `OBST` obstacles and the leaves on the roads come with the tiles): the
+/// network's obstacles and leaf map get the tiles of `pkg` and drop those
+/// that went. Nothing for a package (its base has them all).
+pub fn detail_tiles(net: Option<&ocw_world::RoadNetwork>, pkg: &WorldPackage) {
+    let Some(net) = net else {
+        return;
+    };
+    let (placed, dropped) = net
+        .obstacles()
+        .map_or((0, 0), |o| o.sync_streamed_details(pkg));
+    let (mapped, gone) = net.leaves().map_or((0, 0), |l| l.sync_streamed(pkg));
+    if placed + dropped + mapped + gone > 0 {
+        debug!(
+            "world details: obstacles of {placed} tiles placed, {dropped} dropped; leaves of {mapped} tiles mapped, {gone} dropped"
+        );
+    }
+}
+
 /// Drops every streamed pole (the own rider is back on the road).
 pub fn drop_lamp_tiles(obstacles: Option<&ocw_world::obstacles::WorldObstacles>) {
     if let Some(o) = obstacles

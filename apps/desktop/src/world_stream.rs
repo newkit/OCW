@@ -379,6 +379,7 @@ pub fn start(
     info!("{line}");
     println!("{line}");
     ocw_ui::world_stream::feel_tiles(parts.road_feel.as_deref(), &pkg);
+    ocw_ui::world_stream::detail_tiles(parts.net.as_deref(), &pkg);
     if let Some(g) = &parts.ground {
         g.add_package_tiles(&pkg);
     }
@@ -923,6 +924,7 @@ pub fn stream_world(world: &mut World) {
             if let Some(g) = &s.ground {
                 g.add_package_tiles(&pkg);
             }
+            ocw_ui::world_stream::detail_tiles(s.net.as_deref(), &pkg);
             let pkg = Arc::new(pkg);
             s.lamp_pkg = Some(pkg.clone());
             ocw_ui::world_stream::publish(
@@ -1131,6 +1133,188 @@ mod tests {
         let (stream, first) = start(&mut opened, [-50_000.0, 500.0], &[], parts).unwrap();
         assert!(stream.resident.is_empty());
         assert!(first.tiles.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Spec 4.7.4 Q11 (a), at the app layer: the desktop rides a grid zone
+    /// whose graph blocks hold no tile details – the houses come with their
+    /// tiles through `start` and the `stream_world` system into the ride's
+    /// obstacles (the same solids as the whole package's) and go with them.
+    #[test]
+    fn a_grid_zones_houses_come_with_their_tiles() {
+        use ocw_world::buildings::{Building, BuildingKind, Roof};
+        use ocw_world::geo::{Projection, UtmFrame, UtmZone};
+        use ocw_world::obstacles::{ObstacleKind, WorldObstacles};
+        let dir = std::env::temp_dir().join(format!(
+            "ocw-stream-grid-details-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let mut full = package();
+        full.set_projection(Projection::Utm(UtmFrame {
+            zone: UtmZone::new(32, false).unwrap(),
+            easting0: 766_000.0,
+            northing0: 5_232_000.0,
+        }));
+        // A house 200 m beside the road in every tile.
+        let mut houses = BTreeMap::new();
+        for k in full.tiles.keys() {
+            let (x0, z0) = (k.x as f32 * 1000.0, k.z as f32 * 1000.0);
+            houses.insert(
+                *k,
+                vec![Building {
+                    kind: BuildingKind::House,
+                    outline: vec![
+                        [x0 + 400.0, z0 + 300.0],
+                        [x0 + 412.0, z0 + 300.0],
+                        [x0 + 412.0, z0 + 310.0],
+                        [x0 + 400.0, z0 + 310.0],
+                    ],
+                    holes: vec![],
+                    base_y: 290.0,
+                    eave_y: 297.0,
+                    roof: Roof::Flat,
+                    tags: Default::default(),
+                    parts: Default::default(),
+                }],
+            );
+        }
+        full.buildings = Some(houses);
+        let full = WorldPackage::from_bytes(&full.to_bytes()).unwrap();
+        let (zone, files) = ocw_world::grid::files::grid_files(&full).unwrap();
+        let root = dir.join("grid");
+        for (path, bytes) in &files {
+            let p = root.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+        let index = ocw_world::grid::files::GridIndex {
+            format: ocw_world::grid::files::INDEX_FORMAT,
+            version: "test".into(),
+            source: full.name.clone(),
+            zones: vec![zone],
+        };
+        std::fs::write(
+            root.join(ocw_world::grid::files::INDEX_FILE),
+            index.to_json(),
+        )
+        .unwrap();
+        let opts = ocw_worldstore::LoadOptions::new(
+            Default::default(),
+            ocw_worldstore::WorldCache::new(dir.join("cache")),
+        );
+        let mut opened = ocw_worldstore::stream::file::open_package(
+            root.to_str().unwrap(),
+            &opts,
+            OpenParams::default(),
+        )
+        .unwrap();
+        assert!(opened.base.package.carries_tile_details());
+        assert!(opened.base.package.base().buildings.is_none());
+        let obstacles = crate::ride::setup::streamed_obstacles(&opened);
+        let net = Arc::new(
+            RoadNetwork::new(full.graph.clone().unwrap()).with_obstacles(Some(obstacles.clone())),
+        );
+        let parts = RideParts {
+            route_points: Vec::new(),
+            net: Some(net.clone()),
+            road_feel: None,
+            ground: None,
+            obstacles: Some(obstacles.clone()),
+            woods: None,
+        };
+        let whole = WorldObstacles::from_package(&full).unwrap();
+        let houses_in = |o: &WorldObstacles, k: TileKey| {
+            o.tile_index(k).map_or(0, |i| {
+                i.solids()
+                    .iter()
+                    .filter(|s| s.kind == ObstacleKind::Building)
+                    .count()
+            })
+        };
+        let (stream, first) = start(&mut opened, [100.0, 500.0], &[], parts).unwrap();
+        assert!(!first.tiles.is_empty());
+        for k in first.tiles.keys() {
+            assert!(houses_in(&obstacles, *k) > 0, "{k:?}");
+            assert_eq!(houses_in(&obstacles, *k), houses_in(&whole, *k), "{k:?}");
+        }
+        let far = TileKey { x: 12, z: 0 };
+        assert!(!first.tiles.contains_key(&far));
+        assert_eq!(houses_in(&obstacles, far), 0, "not there yet");
+        // Ride east to x = 12 km through the app's own system.
+        let mut set = ocw_world::WorldSet::new("local/streamtown-grid", first);
+        set.set_tile_keys(0, stream.resident.all_keys().collect::<Vec<_>>());
+        let route = ocw_world::Route::from_points(
+            "long-road",
+            "Long Road",
+            vec![[100.0, 300.0, 500.0], [15_900.0, 300.0, 500.0]],
+            false,
+            6.0,
+        )
+        .unwrap();
+        let mut view = RideView::new(route);
+        view.riders.push(ocw_render::RiderView {
+            id: ocw_core::RiderId(1),
+            name: "Bea Climber".into(),
+            state: ocw_sim::RiderState {
+                speed: 12.0,
+                ..Default::default()
+            },
+            power_w: 230.0,
+            cadence_rpm: None,
+            heart_rate_bpm: None,
+            is_local: true,
+            bike: Default::default(),
+            look: None,
+            parts: Vec::new(),
+            crash: None,
+            wobble: 0.0,
+            damage: None,
+            cue: Default::default(),
+            signs: Default::default(),
+        });
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(view)
+            .insert_resource(PackageWorld {
+                set: Arc::new(set),
+                loader: None,
+            })
+            .insert_resource(stream)
+            .add_systems(Update, stream_world);
+        app.world_mut().resource_mut::<DesktopStream>().intervals_s = [0.0, 0.0, 0.0];
+        let mut d = 0.0;
+        for i in 0..1600 {
+            if d < 11_900.0 {
+                d += 25.0;
+            }
+            app.world_mut().resource_mut::<RideView>().riders[0]
+                .state
+                .distance = d;
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let s = app.world().resource::<DesktopStream>();
+            if d >= 11_900.0
+                && i > 600
+                && s.resident.is_resident(far)
+                && houses_in(&obstacles, far) > 0
+            {
+                break;
+            }
+        }
+        let s = app.world().resource::<DesktopStream>();
+        assert!(s.failed.is_empty());
+        assert!(s.resident.is_resident(far));
+        assert_eq!(houses_in(&obstacles, far), houses_in(&whole, far));
+        let start_tile = TileKey { x: 0, z: 0 };
+        assert!(!s.resident.is_resident(start_tile));
+        assert_eq!(
+            houses_in(&obstacles, start_tile),
+            0,
+            "the houses went with their tile"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

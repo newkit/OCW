@@ -498,11 +498,41 @@ pub fn read_cut(bytes: &[u8]) -> Result<CutInfo, String> {
 #[derive(Debug, Clone)]
 pub struct BlockPart {
     pub block: GridBlock,
-    /// The tiles of the block with their per-tile parts, the block's graph
-    /// and its share of the package-wide parts. Written without its tiles
-    /// ([`super::files::write_block`]); the tiles go to their own files.
+    /// The block's graph and its share of the package-wide parts – the
+    /// road network, junction rules, places, routes, traffic, tunnels and
+    /// the package constants; no tiles and nothing of a single tile (spec
+    /// 4.7.4 Q11 (a): a tile's details live only in its tile file).
+    /// With `details` (S-3a's transition, [`cut_package_with_details`]):
+    /// also the block's tiles with their per-tile parts.
     pub package: WorldPackage,
     pub info: CutInfo,
+    /// The package's tiles in the block.
+    pub tiles: u32,
+    /// The block carries its tiles' details (`OCWBLK01`, before Q11).
+    pub details: bool,
+}
+
+/// `p` without anything of a single tile: no tiles, land use, buildings,
+/// bridges, roof colours, seasons, forest, vegetation, water lines,
+/// obstacles or strip edges (spec 4.7.4 Q11 (a): a graph block keeps the
+/// road network and the area's facts; the tiles carry their details).
+pub fn without_tile_details(p: &mut WorldPackage) {
+    p.tiles.clear();
+    p.landuse = None;
+    p.buildings = None;
+    p.bridges = None;
+    p.look.roofs = None;
+    p.look.seasons = None;
+    p.look.ortho = None;
+    p.look.forest = None;
+    p.look.vegetation = None;
+    p.look.water_lines = None;
+    p.obstacles = None;
+    if let Some(j) = p.junctions.as_mut()
+        && j.strip_edges.is_some()
+    {
+        Arc::make_mut(j).strip_edges = None;
+    }
 }
 
 /// The UTM frame of a package on the grid, or why it is not.
@@ -522,9 +552,21 @@ pub fn grid_frame(pkg: &WorldPackage) -> Result<UtmFrame, String> {
     }
 }
 
-/// `pkg` cut on the grid: one part per graph block (spec 4.7.4 S-3a).
-/// Needs a UTM package whose origin lies on the kilometre lines.
+/// `pkg` cut on the grid: one part per graph block (spec 4.7.4 S-3a),
+/// the blocks without the tiles' details (Q11 (a)). Needs a UTM package
+/// whose origin lies on the kilometre lines.
 pub fn cut_package(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
+    cut_package_as(pkg, false)
+}
+
+/// [`cut_package`] as before spec 4.7.4 Q11: every block also carries the
+/// per-tile parts of its tiles (`OCWBLK01`) – for comparisons (`grid
+/// --measure`'s *before*) and for the tests of older grids.
+pub fn cut_package_with_details(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
+    cut_package_as(pkg, true)
+}
+
+fn cut_package_as(pkg: &WorldPackage, details: bool) -> Result<Vec<BlockPart>, String> {
     let frame = grid_frame(pkg)?;
     let empty = RoadGraph::default();
     let g = pkg.graph.as_deref().unwrap_or(&empty);
@@ -722,10 +764,15 @@ pub fn cut_package(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
             });
         // The orthophotos go with each tile ([`super::files`]).
         p.look.ortho = None;
+        if !details {
+            without_tile_details(&mut p);
+        }
         out.push(BlockPart {
             block,
             package: p,
             info,
+            tiles: keep.len() as u32,
+            details,
         });
     }
     Ok(out)

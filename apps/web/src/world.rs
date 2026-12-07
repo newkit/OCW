@@ -666,6 +666,11 @@ fn on_base(stream: &mut WorldStream, base: StreamBase) -> Result<(), String> {
         &stream.options,
         &stream.session.name,
     )?;
+    // A grid zone whose tiles carry their details (spec 4.7.4 Q11 (a)):
+    // the obstacles and leaves come with the tiles (`detail_tiles`).
+    if let Course::FreeRide { net, .. } | Course::RouteRide { net, .. } = &ride.course {
+        stream_tile_details(Some(net), base.package.carries_tile_details());
+    }
     // The grid world's version the ride pinned (spec 4.7.4 S-3c): compared
     // with a shared session server's.
     let grid = stream.shared.lock().expect("not poisoned").grid.clone();
@@ -838,6 +843,7 @@ pub fn stream_world(world: &mut World) {
             if let Some(g) = &stream.ground {
                 g.add_package_tiles(&pkg);
             }
+            detail_tiles(stream.net.as_deref(), &pkg);
             let pkg = Arc::new(pkg);
             stream.lamp_pkg = Some(pkg.clone());
             publish(
@@ -895,7 +901,9 @@ fn publish(
     ocw_ui::world_stream::publish(world, 0, pkg, feel, woods);
 }
 
-pub use ocw_ui::world_stream::{LAMP_RING, drop_lamp_tiles, feel_tiles, lamp_tiles};
+pub use ocw_ui::world_stream::{
+    LAMP_RING, detail_tiles, drop_lamp_tiles, feel_tiles, lamp_tiles, stream_tile_details,
+};
 
 /// Starts the ride: the session on the package's road graph, the world
 /// for the renderer, the scene rebuilt.
@@ -933,6 +941,7 @@ fn start_ride(world: &mut World, stream: &mut WorldStream, ride: WorldRide, now:
         Course::FreeRide { net, .. } | Course::RouteRide { net, .. } => net.obstacles().cloned(),
         Course::Route(_) => None,
     };
+    detail_tiles(stream.net.as_deref(), &pkg);
     stream.woods = match &ride.course {
         Course::FreeRide { net, .. } | Course::RouteRide { net, .. } => net.woods().cloned(),
         Course::Route(_) => None,
@@ -1272,6 +1281,81 @@ pub(crate) mod tests {
         near.sort();
         assert_eq!(held, near);
         same(&near);
+    }
+
+    /// Spec 4.7.4 Q11 (a): in the browser a grid zone's houses and
+    /// obstacles come with its tiles – exactly the desktop's for the same
+    /// tiles – and go with them; the collision cache sees them.
+    #[test]
+    fn the_streamed_tiles_bring_their_houses() {
+        use ocw_sim::collide::{ObstacleKind, WorldCache};
+        use ocw_world::obstacles::WorldObstacles;
+        let mut full = package();
+        let mut houses = std::collections::BTreeMap::new();
+        for k in full.tiles.keys() {
+            let (x0, z0) = (k.x as f32 * 1000.0, k.z as f32 * 1000.0);
+            houses.insert(
+                *k,
+                vec![ocw_world::buildings::Building {
+                    kind: ocw_world::buildings::BuildingKind::House,
+                    outline: vec![
+                        [x0 + 400.0, z0 + 300.0],
+                        [x0 + 412.0, z0 + 300.0],
+                        [x0 + 412.0, z0 + 310.0],
+                        [x0 + 400.0, z0 + 310.0],
+                    ],
+                    holes: vec![],
+                    base_y: 445.0,
+                    eave_y: 452.0,
+                    roof: ocw_world::buildings::Roof::Flat,
+                    tags: Default::default(),
+                    parts: Default::default(),
+                }],
+            );
+        }
+        full.buildings = Some(houses);
+        // The grid zone's base: no details (they are in the tiles).
+        let mut base = with_tiles(&full, &[]);
+        base.buildings = None;
+        let ride = world_ride(&base, None, &options(), "Ada").unwrap();
+        let obst = net_obstacles(&ride);
+        let net = match &ride.course {
+            Course::FreeRide { net, .. } | Course::RouteRide { net, .. } => net.clone(),
+            Course::Route(_) => unreachable!(),
+        };
+        let k = |x, z| TileKey { x, z };
+        // Off (a package's base has them all): nothing taken from tiles.
+        detail_tiles(Some(&net), &with_tiles(&full, &[k(0, 0)]));
+        assert!(obst.tile_index(k(0, 0)).is_none());
+        stream_tile_details(Some(&net), true);
+        let mut cache = WorldCache::new(Some(obst.clone()));
+        let houses = |cache: &mut WorldCache, tick| {
+            let mut out = Vec::new();
+            cache.solids_near([0.0, 0.0], [999.0, 999.0], tick, &mut out);
+            out.iter()
+                .filter(|s| s.kind == ObstacleKind::Building)
+                .count()
+        };
+        assert_eq!(houses(&mut cache, 1), 0);
+        let same = |keys: &[TileKey]| {
+            let desktop = WorldObstacles::from_package(&with_tiles(&full, keys)).unwrap();
+            for key in keys {
+                assert_eq!(
+                    format!("{:?}", obst.tile_index(*key).map(|i| i.solids().len())),
+                    format!("{:?}", desktop.tile_index(*key).map(|i| i.solids().len())),
+                    "{key:?}"
+                );
+            }
+        };
+        let first = [k(0, 0), k(1, 0)];
+        detail_tiles(Some(&net), &with_tiles(&full, &first));
+        same(&first);
+        assert!(houses(&mut cache, 2) > 0);
+        let later = [k(2, 0), k(3, 0)];
+        detail_tiles(Some(&net), &with_tiles(&full, &later));
+        same(&later);
+        assert!(obst.tile_index(k(0, 0)).is_none(), "gone with its tile");
+        assert_eq!(houses(&mut cache, 3), 0);
     }
 
     /// A cached index of a tile is built again when its streamed poles

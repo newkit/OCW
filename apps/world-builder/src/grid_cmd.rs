@@ -247,6 +247,32 @@ pub fn measure(world: &Path) -> Result<(), String> {
         total as f64 / 1e6,
         total as f64 / whole.len().max(1) as f64
     );
+    // A package on the grid: its block files with and without the tiles'
+    // details (spec 4.7.4 Q11 (a); before: S-3a's transition).
+    if matches!(proj, Projection::Utm(u) if ocw_world::grid::on_grid(&u)) {
+        use ocw_world::grid::cut::{cut_package, cut_package_with_details};
+        use ocw_world::grid::files::write_block;
+        let size = |parts: Vec<ocw_world::grid::cut::BlockPart>| -> Result<BTreeMap<String, usize>, String> {
+            parts
+                .iter()
+                .map(|p| Ok((p.block.name(), write_block(p)?.len())))
+                .collect()
+        };
+        let after = size(cut_package(&pkg)?)?;
+        let before = size(cut_package_with_details(&pkg)?)?;
+        for (name, a) in &after {
+            println!(
+                "  block file {name}: {:.2} MB without the tiles' details (Q11 (a)), {:.2} MB with them (before)",
+                *a as f64 / 1e6,
+                before.get(name).copied().unwrap_or(0) as f64 / 1e6
+            );
+        }
+        println!(
+            "  block files together {:.1} MB, before Q11 {:.1} MB",
+            after.values().sum::<usize>() as f64 / 1e6,
+            before.values().sum::<usize>() as f64 / 1e6
+        );
+    }
     Ok(())
 }
 

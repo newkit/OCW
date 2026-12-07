@@ -3,7 +3,9 @@
 //! joined into the base ([`ocw_world::grid::assemble`]), and its tiles are
 //! the chunks of a **virtual package file** – the tile records one after
 //! the other, each served from its `.ocwtile` by a range read and checked
-//! against the SHA-256 in the version index – so the driver, the tile
+//! against the SHA-256 in the version index (since spec 4.7.4 Q11 (a) the
+//! record with the tile's own details after it, the index's `stream`
+//! part, when the zone's blocks hold none) – so the driver, the tile
 //! residency, the prefetch rules and the chunk cache work on the grid's
 //! tiles as they do on a package's (S-1, S-2). Pure: the files come
 //! through any [`RangeFetch`] (local files on the desktop, HTTP later).
@@ -72,11 +74,15 @@ pub struct GridLayout {
 
 impl GridLayout {
     /// `file_name`: the virtual file's name; `index_sha`: the SHA-256 of
-    /// the version index (the file's identity).
+    /// the version index (the file's identity); `details_in_tiles`: each
+    /// chunk is the tile's record with its sections (the index's `stream`
+    /// part, spec 4.7.4 Q11 (a)), else the record alone (blocks of S-3a's
+    /// transition carry the details).
     pub fn new(
         zone: &ZoneEntry,
         file_name: &str,
         index_sha: ocw_world::manifest::Sha256Hash,
+        details_in_tiles: bool,
     ) -> Result<Self, String> {
         let keys = zone.tile_keys()?;
         let mut chunks = Vec::with_capacity(keys.len());
@@ -84,17 +90,23 @@ impl GridLayout {
         let mut ortho = BTreeMap::new();
         let mut at = 0u64;
         for (k, t) in keys {
+            let part = if details_in_tiles {
+                t.stream
+                    .ok_or_else(|| format!("tile {}: no stream part in the index", t.name))?
+            } else {
+                t.record
+            };
             chunks.push(Chunk {
                 name: format!("tile {},{}", k.x, k.z),
                 offset: at,
-                size: t.record.size,
-                sha256: t.record.sha256,
+                size: part.size,
+                sha256: part.sha256,
             });
-            segments.push((at..at + t.record.size, t.path.clone(), t.record.offset));
+            segments.push((at..at + part.size, t.path.clone(), part.offset));
             if let Some(o) = t.ortho {
                 ortho.insert(k, (t.path.clone(), o.range(), o.sha256));
             }
-            at += t.record.size;
+            at += part.size;
         }
         Ok(Self {
             entry: FileEntry {
@@ -663,7 +675,12 @@ pub async fn open_base_expecting<F: RangeFetch, S: super::ChunkStore>(
     }
     let a = ocw_world::grid::assemble::assemble(&zone, &blocks)?;
     let file_name = format!("grid-{}.ocwgrid", zone.zone.to_ascii_lowercase());
-    let layout = std::sync::Arc::new(GridLayout::new(&zone, &file_name, version.index_sha256)?);
+    let layout = std::sync::Arc::new(GridLayout::new(
+        &zone,
+        &file_name,
+        version.index_sha256,
+        a.details_in_tiles,
+    )?);
     let manifest = layout.manifest(&zone, &version.version)?;
     Ok(GridOpened {
         base: super::driver::StreamBase {

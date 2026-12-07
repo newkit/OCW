@@ -25,6 +25,7 @@ mod areas_index_cmd;
 mod catalogue_cmd;
 mod dist;
 mod grid_cmd;
+mod holes_cmd;
 mod incremental_cmd;
 mod lod_cmd;
 mod patch_cmd;
@@ -885,6 +886,29 @@ enum Cmd {
         #[arg(long)]
         expect_same: bool,
     },
+    /// What a rider's first ride on a grid version downloads near a
+    /// point (spec 4.7.4 Q11): the graph blocks within `--block-reach` of
+    /// it (a corner of four blocks by default: the nearest block corner
+    /// to the zone's middle), all the zone's blocks (what the apps fetch
+    /// today), and the tiles within `--radius` of its tile (their
+    /// streamed parts: record and details).
+    GridFirstRide {
+        dir: PathBuf,
+        /// The point: easting,northing in km of the zone (default: the
+        /// block corner nearest the middle of the zone's tiles).
+        #[arg(long)]
+        at: Option<String>,
+        /// The tiles' ring around the point's tile (the apps' fetch ring).
+        #[arg(long, default_value_t = 3)]
+        radius: i32,
+        /// Blocks whose square comes this close to the point (km).
+        #[arg(long, default_value_t = 2.0)]
+        block_reach: f64,
+        #[arg(long)]
+        zone: Option<String>,
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
     /// No plant on a road (the world-building rule of 2026-11-28): every
     /// plant the package draws (tree grid, mapped trees and tree rows,
     /// plantation rows, field stands) against the drawn road surfaces
@@ -958,6 +982,28 @@ enum Cmd {
         /// would add (4.8.10 Q6 (b)).
         #[arg(long)]
         objects: bool,
+        /// Skip the measure of holes in the drawn road surface (I14; a
+        /// quick look only – a build always measures them).
+        #[arg(long)]
+        no_holes: bool,
+    },
+    /// The holes in a package's road surface as both apps draw it (spec
+    /// 4.8.10 W2b (6), I14): every tile meshed by the renderer's own road
+    /// and junction meshing and probed on a 0.25 m grid; prints the places
+    /// (area, place, road) and the summary. Exits 1 if a place is larger
+    /// than 0.25 m² (not with `--invariants report`).
+    Holes {
+        #[arg(long)]
+        world: PathBuf,
+        /// Only these tiles (`x,z;x,z…`).
+        #[arg(long)]
+        tiles: Option<String>,
+        /// Write every place as CSV.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// Print this many of the largest places.
+        #[arg(long, default_value_t = 30)]
+        top: usize,
     },
     /// Build a route along the road graph (preferring main roads) and write
     /// it with its elevation and the surrounding terrain (ocw-route file).
@@ -4850,6 +4896,7 @@ fn main() {
             name,
             plants,
             objects,
+            no_holes,
         } => quality_cmd::run(quality_cmd::QualityArgs {
             world,
             out,
@@ -4860,7 +4907,14 @@ fn main() {
             name,
             plants,
             objects,
+            no_holes,
         }),
+        Cmd::Holes {
+            world,
+            tiles,
+            csv,
+            top,
+        } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
         Cmd::DemImport {
             crs,
             cell,
@@ -5404,6 +5458,26 @@ fn main() {
             expect_same,
         } => {
             if let Err(e) = incremental_cmd::compare(&a, &b, json.as_deref(), expect_same) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        Cmd::GridFirstRide {
+            dir,
+            at,
+            radius,
+            block_reach,
+            zone,
+            json,
+        } => {
+            if let Err(e) = incremental_cmd::first_ride(
+                &dir,
+                at.as_deref(),
+                radius,
+                block_reach,
+                zone.as_deref(),
+                json.as_deref(),
+            ) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }
