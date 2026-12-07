@@ -354,6 +354,7 @@ fn go_ride_is_on_the_door_and_opens_the_ride_app() {
     );
     // The scene stays (the page is leaving): no empty menu flash.
     assert!(state_of(&app)["open"] == true);
+}
 
 /// The jersey designer and the mirror draw the colour `kit.design --jersey`
 /// set, not the designer's default pink (#FF1472).
