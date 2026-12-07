@@ -40,6 +40,7 @@ pub fn host_of(args: Option<&Args>) -> WorkshopHost {
         capture: args.is_some_and(|a| a.capture.is_some()),
         no_hearts: args.is_some_and(|a| a.no_hearts),
         requires_account: false,
+        ride_url: None,
         wallet_dir,
         session_start: |w| w.get_resource::<SessionStart>().map_or(0.0, |s| s.0),
         signed_in: |w| w.get_resource::<Account>().is_some_and(Account::signed_in),

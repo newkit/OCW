@@ -3166,6 +3166,10 @@ pub struct JunctionSet {
     /// anywhere): the vertices the joint height solve took as planned
     /// surfaces ([`JunctionSet::with_plan_vertices`]).
     plan_at: Option<Arc<Vec<bool>>>,
+    /// Per edge and end: the strip's end conformed to the road it lies on
+    /// at a junction without a surface (R1, W2c (1)), for the ridden
+    /// height ([`JunctionSet::drawn_height`]); made at its first use.
+    conformed: Vec<[OnceLock<Option<Arc<Shaped>>>; 2]>,
 }
 
 impl Clone for JunctionSet {
@@ -3183,6 +3187,7 @@ impl Clone for JunctionSet {
             crossings: self.crossings.clone(),
             edge_grid: self.edge_grid.clone(),
             plan_at: self.plan_at.clone(),
+            conformed: self.conformed.clone(),
         }
     }
 }
@@ -3211,6 +3216,9 @@ impl JunctionSet {
             crossings: None,
             edge_grid: OnceLock::new(),
             plan_at: None,
+            conformed: (0..g.edges.len())
+                .map(|_| [OnceLock::new(), OnceLock::new()])
+                .collect(),
         }
     }
 
@@ -4380,6 +4388,12 @@ impl JunctionSet {
             if !which[k] {
                 continue;
             }
+            if end.is_none() {
+                if let Some(h) = self.conformed_height(g, ei, k, p) {
+                    return Some(h);
+                }
+                continue;
+            }
             if let Some(EndRule::Inside(patch)) = end {
                 return patch.height_at(p).or_else(|| Some(patch.field(p)));
             }
@@ -4409,6 +4423,70 @@ impl JunctionSet {
                 let mid0 = lerp3(r0[0], r0[1], 0.5);
                 let mid1 = lerp3(r1[0], r1[1], 0.5);
                 return Some(mid0[1] + (mid1[1] - mid0[1]) * w);
+            }
+        }
+        None
+    }
+
+    /// Edge `ei`'s strip at its end `k` (0 `from`, 1 `to`) conformed to
+    /// the roads it lies on there (R1, W2c (1)), as [`Self::shape_strip`]
+    /// draws it from the edge's own points; `None` where that end has a
+    /// rule or lies on no other road.
+    fn conformed_end(&self, g: &RoadGraph, ei: usize, k: usize) -> Option<Arc<Shaped>> {
+        let cell = self.conformed.get(ei)?.get(k)?;
+        cell.get_or_init(|| {
+            let e = &g.edges[ei];
+            let v = if k == 0 { e.from } else { e.to };
+            if self.ends(g, ei)[k].is_some() || e.points.len() < 2 {
+                return None;
+            }
+            let over = self.over_roads(g, ei, v.0 as usize);
+            if over.is_empty() {
+                return None;
+            }
+            // The strip's points as the package samples them.
+            let pts: Vec<[f32; 3]> = sample_along(&e.points)
+                .into_iter()
+                .map(|(q, s)| [q[0] as f32, height(e, s) as f32, q[1] as f32])
+                .collect();
+            let half = (0.5 * e.width_m) as f32;
+            let mut sh = Shaped {
+                rows: (0..pts.len()).map(|i| plain_row(&pts, i, half)).collect(),
+                points: pts,
+                cut_m: [0.0; 2],
+                junction_end: [false; 2],
+            };
+            conform_end(g, &mut sh, g.vertices[v.0 as usize], &over);
+            Some(Arc::new(sh))
+        })
+        .clone()
+    }
+
+    /// The drawn height at `p` on edge `ei`'s strip end `k` where it is
+    /// conformed to the road it lies on (R1, W2c (1)): the ridden height is
+    /// the drawn one there too.
+    fn conformed_height(&self, g: &RoadGraph, ei: usize, k: usize, p: P2) -> Option<f64> {
+        let e = &g.edges[ei];
+        let v = if k == 0 { e.from } else { e.to };
+        let c = g.vertices[v.0 as usize];
+        // Cheap first: only near the vertex.
+        let near = CONFORM_MAX_M + f64::from(CONFORM_TURN_M) + e.width_m;
+        if len(p[0] - c[0], p[1] - c[1]) > near {
+            return None;
+        }
+        let sh = self.conformed_end(g, ei, k)?;
+        let f = |q: [f32; 3]| [f64::from(q[0]), f64::from(q[1]), f64::from(q[2])];
+        for w in sh.rows.windows(2) {
+            let (r0, r1) = ([f(w[0][0]), f(w[0][1])], [f(w[1][0]), f(w[1][1])]);
+            if len(r0[0][0] - c[0], r0[0][2] - c[1]) > near
+                && len(r1[0][0] - c[0], r1[0][2] - c[1]) > near
+            {
+                continue;
+            }
+            for tri in [[r0[0], r0[1], r1[0]], [r0[1], r1[1], r1[0]]] {
+                if let Some(h) = tri_height(tri, p, 1e-6) {
+                    return Some(h);
+                }
             }
         }
         None
@@ -4584,7 +4662,7 @@ pub const CONFORM_MAX_M: f64 = 15.0;
 pub const CONFORM_ROW_M: f32 = 0.5;
 /// … and past the last row on the higher road its edges turn back to
 /// its own heights over this length (m).
-pub const CONFORM_TURN_M: f32 = 3.0;
+pub const CONFORM_TURN_M: f32 = 5.0;
 
 /// How far from the vertex a strip may lie on the roads `over` (m).
 fn conform_reach(g: &RoadGraph, over: &[usize]) -> f64 {
@@ -4837,10 +4915,12 @@ impl JunctionSet {
     /// The roads at vertex `v` that edge `ei`'s strip end lies on where the
     /// vertex has no junction surface and no mitre (R1, W2c (1)): every
     /// other road there of a higher class (of the same class: a lower
-    /// edge index), on the ground; empty where `v` has a rule.
+    /// edge index), on the ground; empty where `v` has a rule or fewer than
+    /// three roads meet (a bend or way split: the next road beside it, as at
+    /// a hairpin, is no road it lies on).
     pub fn over_roads(&self, g: &RoadGraph, ei: usize, v: usize) -> Vec<usize> {
         let adj = self.edges_at(v);
-        if adj.len() < 2 || self.rule(g, v).is_some() {
+        if adj.len() < 3 || self.rule(g, v).is_some() {
             return Vec::new();
         }
         let me = &g.edges[ei];
