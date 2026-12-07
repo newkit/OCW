@@ -42,13 +42,35 @@ toml.workspace = true
 # trainer's power in the photographer's ride tests).
 ocw-devices.workspace = true
 
+# The browser apps' page glue (`browser`, spec 14 Phase 4, 4Q): sign-in's
+# flows and the account workshop's ride summaries (the FIT activity).
+ocw-auth.workspace = true
+ocw-fit.workspace = true
+
 # The app icon (`app_icon`, native only): window icon, desktop entry.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 winit.workspace = true
 dirs.workspace = true
 
+# In the browser only (`browser`): `fetch()`, `localStorage`,
+# `sessionStorage`, the address bar and the page's random source;
+# wasm-bindgen pinned like ocw-web's (the CLI must match Cargo.lock).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Location",
+    "Storage",
+    "Crypto",
+    "History",
+    "Headers",
+    "Request",
+    "RequestInit",
+    "Response",
+] }
+
 [dev-dependencies]
-ocw-fit.workspace = true
 ocw-server.workspace = true
 
 [lints]

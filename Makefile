@@ -91,7 +91,7 @@ VIDEO ?= /tmp/ocw.mp4
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
-.PHONY: help test-portrait test-web-start test-web-trust test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
+.PHONY: help workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-portrait test-web-start test-web-trust test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
 	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado \
@@ -298,10 +298,12 @@ test-wasm: ## Check that the core crates (and the server lib) build for wasm32-u
 	$(CARGO) check $(WASM_CRATES) --target wasm32-unknown-unknown
 	$(CARGO) check -p ocw-server --lib --target wasm32-unknown-unknown
 
-test-web-build: ## Build the browser app for wasm32, the WebGPU, the WebGL 2 and the WebXR build (spec §14 Phase 10, B7; Phase 14 14I; CI: part of check)
+test-web-build: ## Build the browser app for wasm32, the WebGPU, the WebGL 2 and the WebXR build (spec §14 Phase 10, B7; Phase 14 14I; CI: part of check), and the workshop app's WebGPU and WebGL 2 builds (spec 14 Phase 4, 4Q)
 	$(CARGO) build -p ocw-web --target wasm32-unknown-unknown --features webgpu
 	$(CARGO) build -p ocw-web --target wasm32-unknown-unknown --features webgl2
 	$(CARGO) build -p ocw-web --target wasm32-unknown-unknown --features webgl2,webxr
+	$(CARGO) build -p ocw-workshop --target wasm32-unknown-unknown --features webgpu
+	$(CARGO) build -p ocw-workshop --target wasm32-unknown-unknown --features webgl2
 
 deps-web: ## The browser app's tools: wasm-bindgen-cli matching Cargo.lock (cargo install, no sudo)
 	@if [ "$$(wasm-bindgen --version 2>/dev/null)" = "wasm-bindgen $(WASM_BINDGEN_VERSION)" ]; then \
@@ -313,6 +315,19 @@ web: ## Build the browser app into target/web/ (the `web-release` profile; WEB_P
 
 web-xr: ## The browser app with its WebXR build too (spec §14 Phase 14, 14I W1): target/web/ with ocw_web_webxr.js (WebGL 2 + feature webxr, the page's ?xr=1)
 	WEB_GPU="webgpu webgl2 webxr" scripts/build-web.sh
+
+WORKSHOP_PORT ?= 8081
+workshop-web: ## The workshop app (spec 14 Phase 4, 4Q: the workshop and dressing room on their own) into target/web-workshop/: its WebGPU and WebGL 2 builds, page and logo; sizes in sizes.txt (the `web-release` profile; WEB_PROFILE=dev for a debug build)
+	WEB_APP=workshop scripts/build-web.sh
+
+workshop-web-serve: ## Serve target/web-workshop/ on http://$(WEB_BIND):$(WORKSHOP_PORT)/ (WORKSHOP_PORT, WEB_BIND); fails without a build (make workshop-web)
+	scripts/web-serve.py --port $(WORKSHOP_PORT) --bind $(WEB_BIND) --dir target/web-workshop
+
+workshop-web-preview: ## The workshop app's public build into target/web-preview-workshop/ (fat LTO, wasm-opt -Oz); make web-preview-site publishes it under workshop/
+	WEB_APP=workshop scripts/build-web.sh --preview
+
+test-workshop-web: workshop-web ## Headless Chromium (muted) on the workshop app, WebGPU and WebGL 2: starts into the workshop, the garage, the dressing room and the jersey designer; signed out a purchase and a kit change kept over a reload, signed in at the fake issuer (crates/ocw-test-issuer, loopback) a purchase and a kit change reaching the account; varied riders and bikes; screenshots into test-output/workshop-web/
+	scripts/test-workshop-web.py --out test-output/workshop-web
 
 web-serve: ## Serve target/web/ (and its worlds/, with range requests) on http://$(WEB_BIND):$(WEB_PORT)/ (COOP/COEP headers; WEB_PORT, WEB_BIND=0.0.0.0 for the LAN); fails without a build
 	scripts/web-serve.py --port $(WEB_PORT) --bind $(WEB_BIND)
@@ -344,8 +359,8 @@ web-preview: ## The public preview's build into target/web-preview/ (spec §14 P
 web-preview-xr: ## The WebXR preview build into target/web-preview-xr/ (spec §14 Phase 14, 14I Q6 (a): published at /xr/ by web-preview-site): WebGL 2 + feature webxr, the preview's trust and size options
 	WEB_GPU=webxr WEB_OUT=target/web-preview-xr scripts/build-web.sh --preview
 
-web-preview-site: ## Assemble the preview's site into target/web-preview-site/ (config.json, credits.html, the signed worlds of target/web-preview-worlds/release/ or a downloaded web-preview-worlds release; PREVIEW_WORLDS); with target/web-preview-xr/ (make web-preview-xr) the WebXR build under xr/
-	scripts/web-preview-site.py --worlds $(PREVIEW_WORLDS) $(if $(wildcard target/web-preview-xr/ocw_web_webxr_bg.wasm),--xr-build target/web-preview-xr)
+web-preview-site: ## Assemble the preview's site into target/web-preview-site/ (config.json, credits.html, the signed worlds of target/web-preview-worlds/release/ or a downloaded web-preview-worlds release; PREVIEW_WORLDS); with target/web-preview-xr/ (make web-preview-xr) the WebXR build under xr/; with target/web-preview-workshop/ (make workshop-web-preview) the workshop app under workshop/
+	scripts/web-preview-site.py --worlds $(PREVIEW_WORLDS) $(if $(wildcard target/web-preview-xr/ocw_web_webxr_bg.wasm),--xr-build target/web-preview-xr) $(if $(wildcard target/web-preview-workshop/ocw_workshop_bg.wasm),--workshop-build target/web-preview-workshop)
 
 web-preview-worlds: ## On marge only (the preview's keys): sign the preview's worlds, publish them and upload them to the pre-release web-preview-worlds
 	scripts/publish-preview-worlds.sh --upload

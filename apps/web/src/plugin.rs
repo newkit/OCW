@@ -182,6 +182,7 @@ impl Plugin for WebSessionPlugin {
         // for anonymous riders (Phase 10 Q5).
         .add_plugins(crate::workshop::WebWorkshopPlugin {
             local: self.config.remote.is_none(),
+            local_wallet: false,
         })
         .configure_sets(Update, ViewUpdated.in_set(ocw_ui::RideViewSet));
         // The start cover (3.2 *Start*): the loading screen stays and the

@@ -1,0 +1,392 @@
+//! OCW Workshop – the workshop and the dressing room in the browser on
+//! their own (spec 14 Phase 4, 4Q): the page opens straight into the
+//! workshop scene (the bike on the stand: frames, parts, wheels, paint; the
+//! garage on the wall; the wallet) or the dressing room (`?open=mirror`:
+//! the character, the kit and the jersey designer), with the rider
+//! profiles, settings and sign-in in the menu. No world, game server,
+//! simulation, devices, sky or weather: only the rider and bike models and
+//! the workshop's room, so the download is smaller than the browser app's.
+//!
+//! One client (4Q, 4O part 3): everything here is the shared `ocw-ui`
+//! (the workshop, the character editor, the riders' commands, the menu,
+//! the settings) and its browser glue `ocw_ui::browser` (sign-in, the
+//! account's workshop, the page's storage) – this crate only puts them
+//! together:
+//!
+//! - **Signed in:** the account's garage, wallet and owned parts and its
+//!   rider, over the same public account interface as the browser app;
+//!   purchases are actions the account checks.
+//! - **Signed out:** the rider profiles and a local wallet (1,000 ♥ to
+//!   start, the game's prices) in the page's `localStorage`
+//!   ([`ocw_ui::browser::storage`]); a reload keeps them.
+//! - **The menu** (Esc, or leaving the scene): Workshop, Dressing room,
+//!   Riders, Settings (Account, Controls, Display) – the shared menu with
+//!   the workshop app's own pages
+//!   (`ocw_client::menu::model::WORKSHOP_TOP_ITEMS`).
+//!
+//! The page (`web/index.html`) loads the WebGPU or the WebGL 2 module like
+//! the browser app's; `window.ocw.console(line)` runs a console line and
+//! `window.ocw.state()` returns the app's state as JSON (the browser test).
+
+use bevy::prelude::*;
+use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
+use ocw_ui::browser::account::{AccountStart, WebAccountPlugin};
+use ocw_ui::browser::storage::PageStorage;
+use ocw_ui::browser::workshop::WebWorkshopPlugin;
+use ocw_ui::menu::{MenuHooks, MenuState, WorkshopAppMenu};
+use ocw_ui::profiles::RiderProfiles;
+use ocw_ui::settings::UserSettings;
+use ocw_ui::workshop::WorkshopState;
+use ocw_ui::{Platform, UiPlatform};
+
+/// The page's title and the app's name.
+pub const TITLE: &str = "OCW Workshop";
+
+/// The canvas the page gives the app (`web/index.html`).
+pub const CANVAS_ID: &str = "ocw-workshop-canvas";
+
+/// The `localStorage` key of the settings: the browser app's, so both
+/// apps on one site share them.
+pub const SETTINGS_KEY: &str = "ocw-settings";
+
+/// Which scene the page opens (`open=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Open {
+    /// The workshop: the stand, the wall of bikes, the bench.
+    #[default]
+    Workshop,
+    /// The dressing room: the mirror, the character and the kit.
+    Mirror,
+}
+
+impl Open {
+    /// The console lines that open the scene.
+    pub fn commands(self) -> &'static [&'static str] {
+        match self {
+            Self::Workshop => &["workshop.ride_window off", "workshop open"],
+            Self::Mirror => &["workshop.ride_window off", "workshop.dress character"],
+        }
+    }
+}
+
+/// The page's options (its query).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageOptions {
+    pub open: Open,
+}
+
+/// Reads the page's query: `open=workshop|mirror|dressing-room`; the
+/// accounts server's `auth=` is read by the sign-in
+/// ([`ocw_ui::browser::account::page_issuer`]). Unknown values are
+/// reported, never fatal.
+pub fn parse_query(query: &str) -> (PageOptions, Vec<String>) {
+    let mut o = PageOptions::default();
+    let mut warnings = Vec::new();
+    for (k, v) in query
+        .trim_start_matches('?')
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+    {
+        if k == "open" {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "workshop" | "garage" => o.open = Open::Workshop,
+                "mirror" | "dressing-room" | "dressing" => o.open = Open::Mirror,
+                other => warnings.push(format!("open={other}: unknown (workshop or mirror)")),
+            }
+        }
+    }
+    (o, warnings)
+}
+
+/// The accounts server the page names in its `config.json` (`signin`): as
+/// the browser app's page configuration – no file or no key: the public
+/// server; an empty value: none (sign-in off).
+pub fn page_signin(config_json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(config_json).unwrap_or_default();
+    match v.get("signin").and_then(|s| s.as_str()) {
+        None => Some(ocw_client::public::PUBLIC_ACCOUNT_SERVER.to_owned()),
+        Some(s) => Some(s.trim().trim_end_matches('/').to_owned()).filter(|s| !s.is_empty()),
+    }
+}
+
+/// The app's shared parts, without a window or a renderer (the page adds
+/// those; the headless tests run this alone with `MinimalPlugins`).
+pub struct WorkshopAppPlugin {
+    pub open: Open,
+    /// Where the rider profiles, the local wallet and the settings are
+    /// kept: the page's `localStorage` (tests: a memory map).
+    pub storage: PageStorage,
+}
+
+impl Plugin for WorkshopAppPlugin {
+    fn build(&self, app: &mut App) {
+        if !app.world().contains_resource::<ConsoleState>() {
+            app.add_plugins(ConsoleCorePlugin);
+        }
+        // The browser's menu, with the workshop app's own pages; the rider
+        // profiles there (the Riders page) and their commands apply at once
+        // (no ride to wait for).
+        app.insert_resource(UiPlatform(Platform::Browser))
+            .insert_resource(WorkshopAppMenu)
+            .insert_resource(ocw_ui::rider_commands::RidersApplyNow)
+            .insert_resource(MenuHooks {
+                riders: |world| world.get_resource::<RiderProfiles>().map(|r| &r.riders),
+                ..MenuHooks::default()
+            })
+            .insert_resource(self.storage.clone());
+        if !app.world().contains_resource::<UserSettings>() {
+            let store = Box::new(self.storage.text(SETTINGS_KEY));
+            let (settings, warnings) = UserSettings::load(Some(store));
+            for w in warnings {
+                warn!("settings: {w}");
+            }
+            app.insert_resource(settings);
+        }
+        if !app.world().contains_resource::<AccountStart>() {
+            app.insert_resource(AccountStart::default());
+        }
+        app.add_plugins(ocw_ui::settings::SettingsPlugin)
+            // The workshop with the browser's account and, signed out, the
+            // page's storage (4Q); first, so the riders are there.
+            .add_plugins(WebWorkshopPlugin {
+                local: true,
+                local_wallet: true,
+            })
+            .add_plugins(ocw_ui::rider_commands::RiderCommandsPlugin)
+            .add_plugins(ocw_ui::menu::MenuPlugin)
+            .add_plugins(WebAccountPlugin);
+        let open = self.open;
+        app.add_systems(
+            Startup,
+            move |settings: Res<UserSettings>, mut console: ResMut<ConsoleState>| {
+                for line in settings.startup_commands(Platform::Browser) {
+                    console.queue(line);
+                }
+                for line in open.commands() {
+                    console.queue(*line);
+                }
+            },
+        )
+        .add_systems(Update, (page_console, back_to_the_menu))
+        .add_systems(Last, publish);
+    }
+}
+
+/// Console lines from the page (`window.ocw.console(line)`), until a
+/// frame runs them.
+static PAGE_CONSOLE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Queues a console line from the page.
+pub fn queue_console(line: &str) {
+    PAGE_CONSOLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(line.to_owned());
+}
+
+fn page_console(mut console: ResMut<ConsoleState>) {
+    for line in std::mem::take(&mut *PAGE_CONSOLE.lock().unwrap_or_else(|e| e.into_inner())) {
+        console.queue(line);
+    }
+}
+
+/// Frames with neither the scene nor the menu open before the menu opens
+/// (the app has nothing else to show; "Go Ride!" and Back leave the scene).
+pub const EMPTY_FRAMES: u32 = 20;
+
+/// Opens the menu when the scene closed and nothing is shown.
+fn back_to_the_menu(
+    mut frames: Local<u32>,
+    workshop: Option<Res<WorkshopState>>,
+    menu: Option<Res<MenuState>>,
+    mut console: ResMut<ConsoleState>,
+) {
+    let shown =
+        workshop.is_some_and(|w| w.scene.is_some()) || menu.is_some_and(|m| m.menu.is_open());
+    if shown {
+        *frames = 0;
+        return;
+    }
+    *frames += 1;
+    if *frames == EMPTY_FRAMES {
+        console.queue("menu open");
+    }
+}
+
+/// The app's state as `window.ocw.state()` returns it.
+static STATE_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The last published state (JSON).
+pub fn state_json() -> String {
+    STATE_JSON.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The app's state: the scene (open, which view, the dressing room's tab,
+/// the hotspots on the window), the rider and its look, the wallet
+/// (balance, account or local, the bikes, the worn kit), the account, the
+/// menu and the console's last lines – for the browser test and the page.
+pub fn state(world: &World) -> serde_json::Value {
+    let rider = ocw_ui::profiles::local_rider(world);
+    let ws = world.get_resource::<WorkshopState>();
+    let garage = ws.and_then(|s| s.wallet.get(&rider.name));
+    let view = world.get_resource::<ocw_render::workshop::WorkshopView>();
+    let menu = world.get_resource::<MenuState>();
+    let account = world.get_resource::<ocw_ui::browser::account::WebAccount>();
+    serde_json::json!({
+        "app": TITLE,
+        "open": ws.is_some_and(|s| s.scene.is_some()),
+        "view": ws.and_then(|s| s.scene.as_ref()).map(|s| format!("{:?}", s.view())),
+        "connecting": ws.is_some_and(|s| s.connecting),
+        "tabs": view.and_then(|v| v.tabs.as_ref()).map(|t| serde_json::json!({
+            "section": t.sections.get(t.section),
+            "slot": t.slots.get(t.slot),
+            "open": t.open,
+        })),
+        "hotspots": view.map(|v| v.hotspots.iter().map(|h| serde_json::json!({
+            "label": h.label,
+            "at": h.screen.map(|p| [p.x, p.y]),
+        })).collect::<Vec<_>>()),
+        "rider": serde_json::to_value(&rider).unwrap_or_default(),
+        "riders": world.get_resource::<RiderProfiles>().map(|p| {
+            p.riders.riders.iter().map(|r| r.name.clone()).collect::<Vec<_>>()
+        }),
+        "wallet": ws.map(|s| serde_json::json!({
+            "balance": s.wallet.balance(&rider.name),
+            "account": s.wallet.is_account(),
+            "active_bike": garage.map(|g| g.active.clone()),
+            "bikes": garage.map(|g| g.bikes.iter().map(|b| b.id.clone()).collect::<Vec<_>>()),
+            "kit": garage.map(|g| g.kit_ids()),
+            "parts": garage.map(|g| g.part_ids(g.active_bike())),
+        })),
+        // The cheapest priced part and kit item the active bike can take
+        // (the tests buy them).
+        "offers": garage.map(|g| serde_json::json!({
+            "part": cheapest(g, false).map(|p| &p.id),
+            "kit": cheapest(g, true).map(|p| &p.id),
+        })),
+        "signed_in": account.and_then(|a| match &a.state {
+            ocw_client::account::AccountState::SignedIn { name, .. } => Some(name.clone()),
+            _ => None,
+        }),
+        "issuer": account.and_then(|a| a.issuer.clone()),
+        "menu": menu.map(|m| serde_json::json!({
+            "open": m.menu.is_open(),
+            "items": m.menu.labels(),
+        })),
+        "log": world.get_resource::<ConsoleState>().map(|c| {
+            c.log().iter().rev().take(30).rev().cloned().collect::<Vec<_>>()
+        }),
+    })
+}
+
+/// The cheapest priced part (`kit`: kit item) on sale that fits `g`'s
+/// active bike – no frame, no item that covers others, none owned.
+pub fn cheapest(
+    g: &ocw_ui::workshop::wallet::Garage,
+    kit: bool,
+) -> Option<&'static ocw_assets::parts::Part> {
+    let bike = g.active_bike();
+    let owned: Vec<String> = if kit { g.kit_ids() } else { g.part_ids(bike) };
+    ocw_assets::shipped::catalogue()
+        .parts
+        .iter()
+        .filter(|p| p.hearts > 0 && p.slot.is_kit() == kit && p.covers.is_empty())
+        .filter(|p| p.slot != ocw_assets::parts::Slot::Frame)
+        .filter(|p| !owned.contains(&p.id))
+        .filter(|p| ocw_ui::workshop::wallet::fits(p, bike))
+        .min_by_key(|p| (p.hearts, p.id.clone()))
+}
+
+fn publish(world: &mut World) {
+    let s = state(world).to_string();
+    *STATE_JSON.lock().unwrap_or_else(|e| e.into_inner()) = s;
+}
+
+/// The page's app: Bevy on the page's canvas with the workshop's drawing
+/// (the room, the riders' and bikes' models and materials, the menu, the
+/// fonts) and [`WorkshopAppPlugin`] – none of the world's renderers.
+pub fn app(options: PageOptions, start: AccountStart) -> App {
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: TITLE.into(),
+                    canvas: Some(format!("#{CANVAS_ID}")),
+                    fit_canvas_to_parent: true,
+                    prevent_default_event_handling: true,
+                    ..default()
+                }),
+                ..default()
+            })
+            // Everything the app loads is embedded: no `.meta` requests.
+            .set(AssetPlugin {
+                meta_check: bevy::asset::AssetMetaCheck::Never,
+                ..default()
+            }),
+    )
+    .insert_resource(ClearColor(Color::srgb(0.11, 0.12, 0.14)))
+    .add_plugins((
+        ConsoleCorePlugin,
+        ocw_render::font::UiFontPlugin,
+        ocw_render::hud_fit::HudFitPlugin,
+        ocw_render::safe_area::SafeAreaPlugin,
+        ocw_render::access::AccessPlugin,
+        ocw_render::webgl::WebGlPlugin,
+        ocw_render::gear::GearMaterialPlugin,
+        ocw_render::workshop::WorkshopPlugin,
+        ocw_render::menu::MenuPlugin,
+    ))
+    // The menu's camera while the scene is closed (the scene has its own).
+    .add_systems(Startup, |mut commands: Commands| {
+        commands.spawn(Camera2d);
+    })
+    .add_systems(Startup, || {
+        info!("{TITLE} {} starting", env!("CARGO_PKG_VERSION"))
+    })
+    .insert_resource(start)
+    .add_plugins(WorkshopAppPlugin {
+        open: options.open,
+        storage: PageStorage::local(),
+    });
+    app
+}
+
+/// The entry point the wasm-bindgen glue calls when the module is loaded.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start() {
+    let query = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .unwrap_or_default();
+    // The page's configuration (index.html puts config.json there).
+    let config = web_sys::window()
+        .and_then(|w| js_sys::Reflect::get(&w, &"ocwConfig".into()).ok())
+        .and_then(|v| v.as_string())
+        .unwrap_or_default();
+    let signin = page_signin(&config);
+    let (query, account_start) = ocw_ui::browser::account::start_page(&query, signin.as_deref());
+    let (options, warnings) = parse_query(&query);
+    let mut app = app(options, account_start);
+    for w in warnings {
+        warn!("page options: {w}");
+    }
+    app.run();
+}
+
+/// `window.ocw.console(line)`: runs a console command.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = console)]
+pub fn page_console_line(line: &str) {
+    queue_console(line);
+}
+
+/// `window.ocw.state()`: the app's state as JSON ([`state`]).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = state)]
+pub fn page_state() -> String {
+    state_json()
+}
+
+#[cfg(test)]
+mod tests;

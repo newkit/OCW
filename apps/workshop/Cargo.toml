@@ -1,0 +1,46 @@
+[package]
+name = "ocw-workshop"
+description = "Open Cycling World's workshop and dressing room in the browser (spec 14 Phase 4, 4Q): the bike on the stand, the garage, the character and the kit, no world or ride"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib: the .wasm for wasm-bindgen (`make workshop-web`); rlib: the
+# native tests.
+crate-type = ["cdylib", "rlib"]
+
+# A small app of its own (4Q): the shared workshop, character and riders
+# pages (`ocw-ui`) with the browser's sign-in and storage
+# (`ocw_ui::browser`), the workshop's drawing (`ocw-render`) – no world,
+# game server, simulation, devices, sky or weather of its own.
+[dependencies]
+ocw-core.workspace = true
+ocw-client.workspace = true
+ocw-render.workspace = true
+ocw-ui.workspace = true
+ocw-assets.workspace = true
+bevy.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# Sign-in against the fake accounts server (spec 11.4: no network).
+ocw-account-api.workspace = true
+ocw-auth.workspace = true
+
+# The browser's GPU API, as in ocw-web (spec 14 Phase 10 B7): one of them
+# per wasm32 build (`make workshop-web` builds both), none natively.
+[features]
+webgpu = ["bevy/webgpu"]
+webgl2 = ["bevy/webgl2"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy = { workspace = true, features = ["web"] }
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Location"] }
+
+[lints]
+workspace = true

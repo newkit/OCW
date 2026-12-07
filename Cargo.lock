@@ -6903,6 +6903,7 @@ dependencies = [
  "ocw-account-api",
  "ocw-assets",
  "ocw-audio",
+ "ocw-auth",
  "ocw-client",
  "ocw-core",
  "ocw-devices",
@@ -6919,6 +6920,9 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "web-time",
  "winit",
 ]
@@ -6991,6 +6995,24 @@ name = "ocw-winres"
 version = "0.2.9"
 dependencies = [
  "png 0.18.1",
+]
+
+[[package]]
+name = "ocw-workshop"
+version = "0.2.9"
+dependencies = [
+ "bevy",
+ "js-sys",
+ "ocw-account-api",
+ "ocw-assets",
+ "ocw-auth",
+ "ocw-client",
+ "ocw-core",
+ "ocw-render",
+ "ocw-ui",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

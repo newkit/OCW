@@ -294,6 +294,16 @@ fn settings(world: &World) -> &Settings {
         .map_or_else(|| DEFAULT.get_or_init(Settings::default), |s| &s.settings)
 }
 
+/// The browser's workshop app (spec 14 Phase 4, 4Q): the menu's own top
+/// and Settings pages ([`ocw_client::menu::model::WORKSHOP_TOP_ITEMS`]),
+/// and the rider profiles' pages, which the browser app leaves out.
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct WorkshopAppMenu;
+
+fn workshop_app(world: &World) -> bool {
+    world.contains_resource::<WorkshopAppMenu>()
+}
+
 fn platform(world: &World) -> Platform {
     world
         .get_resource::<UiPlatform>()
@@ -319,6 +329,22 @@ pub fn for_platform(rows: Vec<Row>, platform: Platform) -> Vec<Row> {
     rows.into_iter()
         .filter(|r| row_setting(r).is_none_or(|k| applies(k, platform)))
         .filter(|r| !matches!(r.confirm, Some(sub::Activate::Open(p)) if !p.on(platform)))
+        .collect()
+}
+
+/// [`for_platform`] for the app: the workshop app keeps the rider
+/// profiles' pages (its `riders.*` commands, 4Q).
+fn for_app(world: &World, rows: Vec<Row>) -> Vec<Row> {
+    let platform = platform(world);
+    if !workshop_app(world) {
+        return for_platform(rows, platform);
+    }
+    rows.into_iter()
+        .filter(|r| row_setting(r).is_none_or(|k| applies(k, platform)))
+        .filter(|r| {
+            !matches!(r.confirm, Some(sub::Activate::Open(p))
+                if !p.on(platform) && !matches!(p, sub::Page::Riders | sub::Page::Rider(_)))
+        })
         .collect()
 }
 
@@ -477,7 +503,7 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
                 .map_or_else(|_| "-".into(), |v| v.to_string()),
         );
     }
-    for_platform(rows, platform(world))
+    for_app(world, rows)
 }
 
 /// The photographer's rows while the own photos are off (`off`): the
@@ -581,6 +607,13 @@ fn menu_input(world: &mut World) {
         if state.menu.platform() != platform && !state.menu.is_open() {
             state.menu = Menu::for_platform(platform);
         }
+    }
+    let workshop = workshop_app(world);
+    if world.resource::<MenuState>().menu.workshop_app() != workshop {
+        world
+            .resource_mut::<MenuState>()
+            .menu
+            .set_workshop_app(workshop);
     }
     let mode = world
         .get_resource::<MenuRideMode>()

@@ -26,6 +26,12 @@
 #   WEB_GPU=webgpu scripts/build-web.sh    only one of the builds (webgpu,
 #                                          webgl2, webxr; default: webgpu
 #                                          and webgl2)
+#   WEB_APP=workshop scripts/build-web.sh  the workshop app (spec 14 Phase 4,
+#                                          4Q; `make workshop-web`) into
+#                                          target/web-workshop/ (with --preview:
+#                                          target/web-preview-workshop/):
+#                                          ocw_workshop[_webgl2]_bg.wasm, its
+#                                          index.html, ocw-gpu.js, the logo
 #   WEB_OUT=DIR, WEB_WASM_OPT="-O3"        another output directory, other
 #                                          wasm-opt passes (default: -Oz for
 #                                          the preview, -Os otherwise; off:
@@ -52,6 +58,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
+# Which app (4Q): the browser app (ocw-web) or the workshop app.
+app=${WEB_APP:-web}
+case $app in
+  web) crate=ocw-web; base=ocw_web; suffix= ;;
+  workshop) crate=ocw-workshop; base=ocw_workshop; suffix=-workshop ;;
+  *) echo "WEB_APP: unknown $app (web, workshop)" >&2; exit 2 ;;
+esac
+
 preview=0
 case ${1:-} in
   --preview) preview=1 ;;
@@ -60,14 +74,17 @@ case ${1:-} in
 esac
 if [ $preview = 1 ]; then
   profile=${WEB_PROFILE:-web-preview-release}
-  out=${WEB_OUT:-target/web-preview}
+  out=${WEB_OUT:-target/web-preview$suffix}
+  # The preview's trust roots are the browser app's (the workshop app
+  # loads no worlds).
   features=,preview
+  [ "$app" = workshop ] && features=
   opt_default=-Oz
 else
   profile=${WEB_PROFILE:-web-release}
   # The old name of the profile (before v3.37).
   [ "$profile" = web ] && profile=web-release
-  out=${WEB_OUT:-target/web}
+  out=${WEB_OUT:-target/web$suffix}
   features=
   opt_default=-Os
 fi
@@ -104,7 +121,7 @@ fi
 t0=$(date +%s)
 dir=$profile
 [ "$profile" = dev ] && dir=debug
-wasm=target/wasm32-unknown-unknown/$dir/ocw_web.wasm
+wasm=target/wasm32-unknown-unknown/$dir/$base.wasm
 
 # A fresh build, but the published worlds (`make web-worlds`) stay.
 mkdir -p "$out"
@@ -117,16 +134,17 @@ names=()
 declare -A before=()
 for gpu in $gpus; do
   case $gpu in
-    webgpu) name=ocw_web ;;
-    webgl2) name=ocw_web_webgl2 ;;
-    webxr) name=ocw_web_webxr ;;
+    webgpu) name=$base ;;
+    webgl2) name=${base}_webgl2 ;;
+    webxr) [ "$app" = web ] || { echo "WEB_GPU=webxr: only the browser app" >&2; exit 1; }
+      name=ocw_web_webxr ;;
     *) echo "WEB_GPU: unknown $gpu (webgpu, webgl2, webxr)" >&2; exit 1 ;;
   esac
   # The WebXR build is WebGL 2 with the session's eyes (14I W1).
   feat=$gpu
   [ "$gpu" = webxr ] && feat=webgl2,webxr
   t1=$(date +%s)
-  cargo build -p ocw-web --target wasm32-unknown-unknown --profile "$profile" --features "$feat$features"
+  cargo build -p "$crate" --target wasm32-unknown-unknown --profile "$profile" --features "$feat$features"
   # Q10 (a): the module uses SIMD (else a stray RUSTFLAGS / config dropped it).
   if [ "$profile" != dev ]; then
     python3 -I scripts/wasm_features.py "$wasm" --require simd128 >/dev/null
@@ -146,6 +164,18 @@ for gpu in $gpus; do
   echo "$gpu: $(( $(date +%s) - t1 )) s"
   names+=("$name")
 done
+if [ "$app" = workshop ]; then
+  # The workshop app's page (4Q): its index.html and manifest, the browser
+  # app's GPU choice, its own logo; no voice, worlds or XR.
+  cp apps/workshop/web/index.html apps/workshop/web/manifest.webmanifest apps/web/web/ocw-gpu.js \
+    artwork/logos/ocw-workshop.svg "$out/"
+  [ -f artwork/logos/ocw-workshop-256.png ] && cp artwork/logos/ocw-workshop-256.png "$out/"
+  if [ $preview = 1 ]; then
+    printf '{\n  "channel": "preview",\n  "signin": ""\n}\n' > "$out/config.json"
+  else
+    printf '{\n  "channel": "dev"\n}\n' > "$out/config.json"
+  fi
+else
 cp apps/web/web/index.html apps/web/web/ocw-voice.js apps/web/web/ocw-gpu.js apps/web/web/ocw-log.js apps/web/web/ocw-xr.js apps/web/web/ocw-net-worker.js artwork/logos/ocw.svg "$out/"
 # Add to Home Screen (spec 3.2.3): the web app manifest and its icons (the
 # Apple touch icon is ocw-256.png).
@@ -168,6 +198,7 @@ else
   # page rides on, voice says "unavailable".
   scripts/fetch-livekit-client.sh "$out" ||
     echo "warning: livekit-client not fetched: voice is unavailable in this build" >&2
+fi
 fi
 
 # Sizes (spec §14 Phase 10, 10C: ≤ 30 MB compressed).
@@ -197,6 +228,8 @@ print(len(brotli.compress(open(sys.argv[1], "rb").read(), quality=11)))' "$bin" 
 } | tee "$out/sizes.txt"
 if [ $preview = 1 ]; then
   echo "built $out/ (the site: make web-preview-site)"
+elif [ "$app" = workshop ]; then
+  echo "built $out/ (serve it: make workshop-web-serve)"
 else
   echo "built $out/ (serve it: make web-serve)"
 fi

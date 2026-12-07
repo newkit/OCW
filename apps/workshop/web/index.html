@@ -1,0 +1,92 @@
+<!doctype html>
+<!--
+  OCW Workshop (spec 14 Phase 4, 4Q): the workshop and the dressing room
+  in the browser on their own – no world, no riding. The same GPU choice
+  as the browser app (ocw-gpu.js: WebGPU, else the WebGL 2 build; ?gpu=webgl2
+  or ?gpu=webgpu choose), the page configuration from config.json
+  (window.ocwConfig: `signin`, the accounts server; an empty value: none),
+  the account page's sign-in code (#signin=CODE) kept in this tab for the
+  app. Page options: open=workshop | mirror (the dressing room), auth=URL
+  (another accounts server; auth=off: none).
+
+  window.ocw.console(line) runs a console line, window.ocw.state() returns
+  the app's state as JSON (the browser test, scripts/test-workshop-web.py).
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>OCW Workshop</title>
+  <link rel="icon" type="image/svg+xml" href="ocw-workshop.svg">
+  <link rel="apple-touch-icon" href="ocw-workshop-256.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#1c1f24">
+  <script>
+    // The account page's one-time sign-in code (spec 9.2): out of the
+    // address bar into this tab's storage before anything else runs.
+    (function () {
+      var m = /(?:^#|&)signin=([^&]+)/.exec(location.hash);
+      if (!m) return;
+      try { sessionStorage.setItem("ocw.account.signin", decodeURIComponent(m[1])); } catch (e) { /* private mode */ }
+      history.replaceState(null, "", location.pathname + location.search);
+    })();
+  </script>
+  <style>
+    html, body { margin: 0; height: 100%; background: #1c1f24; color: #e8eaed; overflow: hidden;
+      font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+    #ocw-status { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; gap: 14px; text-align: center; padding: 24px; }
+    #ocw-status[hidden] { display: none; }
+    #ocw-status img { width: 96px; height: 96px; }
+    #ocw-status.error { color: #ffb4a8; }
+    #ocw-status a { color: #8ab4f8; }
+  </style>
+  <script src="ocw-gpu.js" crossorigin="anonymous"></script>
+</head>
+<body>
+  <canvas id="ocw-workshop-canvas" tabindex="0"></canvas>
+  <div id="ocw-status"><img src="ocw-workshop.svg" alt=""><div id="ocw-status-text">Opening the workshop …</div></div>
+  <script type="module">
+    const box = document.getElementById("ocw-status");
+    const text = document.getElementById("ocw-status-text");
+    const fail = (msg) => { text.textContent = msg; box.className = "error"; box.hidden = false; console.error(msg); };
+    async function loadConfig() {
+      try {
+        const r = await fetch("config.json", {cache: "no-cache"});
+        return r.ok ? await r.text() : "";
+      } catch (e) { return ""; }
+    }
+    window.ocwConfig = await loadConfig();
+    const hasWebgl2 = () => {
+      try { return !!document.createElement("canvas").getContext("webgl2"); } catch (e) { return false; }
+    };
+    const storage = (() => { try { return window.localStorage; } catch (e) { return null; } })();
+    const gpu = await ocwGpuChoice.choose({
+      query: new URLSearchParams(location.search), facts: ocwGpuChoice.facts(navigator, window),
+      gpu: navigator.gpu, webgl2: hasWebgl2, storage,
+    });
+    window.ocwGpu = gpu;
+    console.log(`ocw-workshop: GPU API ${gpu.api || "none"} (${gpu.reason})`);
+    if (!gpu.api) {
+      fail("This browser can draw neither WebGPU nor WebGL 2 (" + gpu.reason + "). The workshop needs Chrome / Edge 113+, Safari 26 or Firefox 141+.");
+    } else {
+      const js = gpu.api === "webgl2" ? "./ocw_workshop_webgl2.js" : "./ocw_workshop.js";
+      try {
+        const ocw = await import(js);
+        window.ocw = ocw;
+        const t0 = performance.now();
+        // Bevy's event loop throws a control-flow exception once it runs.
+        await ocw.default({module_or_path: new URL(js.replace(/\.js$/, "_bg.wasm"), location.href)}).catch((e) => {
+          if (!String(e).includes("Using exceptions for control flow")) throw e;
+        });
+        console.log(`ocw-workshop: module started in ${(performance.now() - t0).toFixed(0)} ms`);
+        box.hidden = true;
+        document.getElementById("ocw-workshop-canvas").focus();
+      } catch (e) {
+        fail("Start failed: " + e);
+      }
+    }
+  </script>
+</body>
+</html>

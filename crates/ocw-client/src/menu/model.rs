@@ -463,6 +463,37 @@ const SETTINGS_ITEMS: &[Item] = &[
     item("Display", ItemKind::Open(Page::Sub(sub::Page::Display))),
     BACK,
 ];
+/// The workshop app's top page (spec 14 Phase 4, 4Q): no ride, no world –
+/// the workshop, the dressing room, the rider profiles and the settings.
+pub const WORKSHOP_TOP_ITEMS: &[Item] = &[
+    item(
+        "Workshop",
+        ItemKind::Command {
+            line: "workshop open",
+            close: true,
+        },
+    ),
+    item(
+        "Dressing room",
+        ItemKind::Command {
+            line: "workshop.dress character",
+            close: true,
+        },
+    ),
+    item("Riders", ItemKind::Open(Page::Sub(sub::Page::Riders))),
+    item("Settings", ItemKind::Open(Page::Settings)),
+];
+/// The workshop app's Settings page (4Q): the account, the controls and
+/// the display; no trainer, audio or voice.
+pub const WORKSHOP_SETTINGS_ITEMS: &[Item] = &[
+    item("Account", ItemKind::Open(Page::Sub(sub::Page::Account))),
+    item(
+        "Controls, input mapping",
+        ItemKind::Open(Page::Sub(sub::Page::Controls)),
+    ),
+    item("Display", ItemKind::Open(Page::Sub(sub::Page::Display))),
+    BACK,
+];
 /// The browser's downloads (spec §14 Phase 10, B6; art project §2.1:
 /// timestamped names, the ISO time in the HUD).
 const CAPTURE_ITEMS: &[Item] = &[
@@ -794,6 +825,10 @@ pub struct Menu {
     /// 3.2.2): lists longer than that are paged earlier. `None`: the
     /// ten-foot rule's [`MAX_ITEMS`].
     room: Option<usize>,
+    /// The browser's workshop app (spec 14 Phase 4, 4Q): no ride – its
+    /// top page and Settings page have only what the app has
+    /// ([`WORKSHOP_TOP_ITEMS`], [`WORKSHOP_SETTINGS_ITEMS`]).
+    workshop_app: bool,
 }
 
 impl Menu {
@@ -900,11 +935,25 @@ impl Menu {
         self.pending.as_deref()
     }
 
+    /// The workshop app's menu (spec 14 Phase 4, 4Q): its own top and
+    /// Settings pages.
+    pub fn set_workshop_app(&mut self, on: bool) {
+        self.workshop_app = on;
+    }
+
+    pub fn workshop_app(&self) -> bool {
+        self.workshop_app
+    }
+
     /// The items of the current fixed page this platform shows.
     pub fn items(&self) -> Vec<Item> {
         self.page().map_or_else(Vec::new, |p| {
-            p.def()
-                .items
+            let items = match p {
+                Page::Top if self.workshop_app => WORKSHOP_TOP_ITEMS,
+                Page::Settings if self.workshop_app => WORKSHOP_SETTINGS_ITEMS,
+                _ => p.def().items,
+            };
+            items
                 .iter()
                 .filter(|i| self.platform.shows(i) && i.when.shows(self.ride))
                 .copied()
@@ -1639,6 +1688,31 @@ mod tests {
 
     fn labels(m: &Menu) -> Vec<&'static str> {
         m.items().iter().map(|i| i.label).collect()
+    }
+
+    /// The workshop app's menu (spec 14 Phase 4, 4Q): its top page has
+    /// the workshop, the dressing room, the riders and the settings – no
+    /// ride, world or navi; its Settings no trainer or audio.
+    #[test]
+    fn the_workshop_app_has_its_own_top_and_settings_pages() {
+        let mut m = Menu::for_platform(Platform::Browser);
+        m.set_workshop_app(true);
+        m.apply(Action::Open);
+        assert_eq!(
+            labels(&m),
+            ["Workshop", "Dressing room", "Riders", "Settings"]
+        );
+        assert_eq!(
+            m.apply(Action::Confirm),
+            Effect::Command("workshop open".into())
+        );
+        m.apply(Action::Open);
+        m.apply(Action::Click(3));
+        assert_eq!(m.page(), Some(Page::Settings));
+        assert_eq!(
+            labels(&m),
+            ["Account", "Controls, input mapping", "Display", "Back"]
+        );
     }
 
     #[test]

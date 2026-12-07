@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""The workshop app in headless Chromium (spec 14 Phase 4, 4Q *Tests*;
+spec 11.4): `make test-workshop-web` (after `make workshop-web`).
+
+For each GPU build (WebGPU, then WebGL 2: `?gpu=…`) it opens the page
+twice, muted and on loopback only:
+
+- **signed out** (`auth=off`, a fresh browser profile): the page opens
+  straight into the workshop with a made-up local rider; a second rider
+  with another bike and look is added and chosen, the frame painted; the
+  workshop, the garage wall, the dressing room and the jersey designer
+  are photographed; a part and a kit item are bought and the jersey
+  redesigned – then the page is loaded again and must show the same
+  rider, balance, parts, kit and jersey (the browser's storage);
+- **signed in** at the fake accounts server (`crates/ocw-test-issuer`,
+  started here with `cargo run -p ocw-test-issuer --example serve`;
+  `auth=<issuer>`): `account signin google` goes through the issuer's
+  redirect back to the page, which signs in as the made-up "Ada Rider";
+  the wallet is the account's (its hearts), a purchase and a kit change
+  reach the account (the issuer's `/test/accounts`: balance, garage,
+  rider) and nothing of it lands in the page's local wallet.
+
+Screenshots (one picture per file) and the summary go to OUT/ with
+`index.md` rows; the riders and bikes differ between the shots.
+
+Needs Playwright (`make deps-webkit` makes its venv) and the pinned
+Chromium (scripts/web_browser.py). Exits 0 when every check passed.
+"""
+
+import argparse
+import datetime
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
+GPUS = ("webgpu", "webgl2")
+# The looks per GPU build: made-up names, other bikes, bodies and colours
+# (CLAUDE.md: vary the riders between shots).
+LOOKS = {
+    "webgpu": {
+        "rider": "Cleo Sprinter", "bike": "tt", "kit": "chevrons", "body": "b", "face": "round",
+        "paint": "#F9A825", "jersey": "#1565C0",
+    },
+    "webgl2": {
+        "rider": "Dana Rouleur", "bike": "road", "kit": "sash", "body": "a", "face": "square",
+        "paint": "#2E7D32", "jersey": "#AD1457",
+    },
+}
+
+
+def in_venv():
+    try:
+        import playwright  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, file))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def start_issuer(log):
+    """The fake accounts server on loopback; returns (process, issuer URL)."""
+    env = dict(os.environ, OCW_AUDIO="off")
+    p = subprocess.Popen(["cargo", "run", "-q", "-p", "ocw-test-issuer", "--example", "serve"],
+                         cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, env=env)
+    line = p.stdout.readline().strip()
+    if not line.startswith("http://127.0.0.1:"):
+        p.kill()
+        raise RuntimeError(f"the fake issuer did not start: {line!r}")
+    return p, line
+
+
+def account(issuer):
+    """The fake issuer's one account (a fresh issuer per session), {} before
+    the sign-in."""
+    with urllib.request.urlopen(issuer + "/test/accounts", timeout=10) as r:
+        found = json.loads(r.read())
+    return found[0] if len(found) == 1 else {}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--dir", default="target/web-workshop")
+    p.add_argument("--out", default="test-output/workshop-web")
+    p.add_argument("--gpus", default=",".join(GPUS))
+    p.add_argument("--size", default="1280x800")
+    p.add_argument("--no-signin", action="store_true", help="skip the signed-in session (no fake issuer)")
+    p.add_argument("--python", default=None)
+    a = p.parse_args()
+    if not in_venv():
+        py = a.python or os.path.join(VENV, "bin", "python")
+        if not os.path.exists(py):
+            print("test-workshop-web: no Playwright here – run `make deps-webkit` first", file=sys.stderr)
+            sys.exit(2)
+        sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]]))
+    from playwright.sync_api import sync_playwright
+    from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
+
+    ws = load("web_serve", "web-serve.py")
+    missing = ws.missing_build(a.dir, ["ocw-gpu.js", "ocw_workshop_bg.wasm", "ocw_workshop_webgl2_bg.wasm"])
+    if missing:
+        sys.exit(missing)
+    os.makedirs(a.out, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    base = os.path.join(a.out, "workshop-web-" + stamp)
+    httpd = ws.server(a.dir, stats={})
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    root = f"http://127.0.0.1:{httpd.server_address[1]}/"
+    w, h = (int(v) for v in a.size.split("x"))
+    checks, lines, shots, rows = [], [], [], []
+    summary = {"ok": False, "root": root}
+    issuer_log = open(base + "-issuer.log", "w")
+
+    def check(name, ok, detail=""):
+        checks.append({"check": name, "ok": bool(ok), "detail": str(detail)[:700]})
+        print(f"{'ok  ' if ok else 'FAIL'} {name}: {str(detail)[:220]}", flush=True)
+
+    def session(browser, gpu, label, query, ctx=None):
+        own = ctx is None
+        if own:
+            ctx = browser.new_context(viewport={"width": w, "height": h})
+        pg = ctx.new_page()
+        errors = []
+        pg.on("console", lambda m: lines.append(f"[{gpu} {label}] {m.type}: {m.text}"))
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        return ctx, pg, errors, own
+
+    def state(pg):
+        try:
+            return json.loads(pg.evaluate("() => window.ocw && window.ocw.state ? window.ocw.state() : '{}'") or "{}")
+        except Exception:  # noqa: BLE001  (navigating)
+            return {}
+
+    def wait(pg, pred, seconds=60):
+        end = time.time() + seconds
+        s = {}
+        while time.time() < end:
+            s = state(pg)
+            try:
+                if s and pred(s):
+                    return s
+            except (KeyError, TypeError):
+                pass
+            pg.wait_for_timeout(250)
+        return s
+
+    def console(pg, line, settle=600):
+        pg.evaluate("(l) => window.ocw.console(l)", line)
+        pg.wait_for_timeout(settle)
+        return state(pg)
+
+    def shot(pg, gpu, what, caption):
+        f = f"{base}-{gpu}-{what}.jpg"
+        pg.screenshot(path=f, type="jpeg", quality=88)
+        shots.append(f)
+        rows.append((os.path.basename(f), f"{caption} ({'WebGPU' if gpu == 'webgpu' else 'WebGL 2'})"))
+
+    def signed_out(browser, gpu):
+        look = LOOKS[gpu]
+        ctx, pg, errors, _ = session(browser, gpu, "signed out", "")
+        pg.goto(f"{root}?gpu={gpu}&auth=off")
+        s = wait(pg, lambda s: s.get("open") and s.get("view"))
+        check(f"{gpu}: opens straight into the workshop", s.get("open") and s.get("view") == "Overview",
+              {k: s.get(k) for k in ("view", "rider", "wallet")})
+        first = (s.get("rider") or {}).get("name")
+        check(f"{gpu}: a made-up local rider, the start hearts", first and s["wallet"]["balance"] == 1000
+              and not s["wallet"]["account"], f"{first}: {s.get('wallet')}")
+        # Another rider with another bike and look (riders apply at once here).
+        console(pg, f'riders.add "{look["rider"]}" --bike {look["bike"]} --kit {look["kit"]}')
+        s = console(pg, f'riders.select "{look["rider"]}"', 1500)
+        check(f"{gpu}: a second rider chosen at once", (s.get("rider") or {}).get("name") == look["rider"],
+              s.get("riders"))
+        console(pg, f"character --body {look['body']} --face {look['face']}")
+        console(pg, f"workshop.paint {look['paint']}", 1500)
+        console(pg, "workshop close", 1500)
+        console(pg, "menu close", 300)
+        console(pg, "workshop open", 2000)
+        console(pg, "workshop station 1", 2500)
+        shot(pg, gpu, "workshop", f"The workshop app opened into the workshop: {look['rider']}'s {look['bike']} bike on the stand, painted {look['paint']}")
+        console(pg, "workshop station 2", 2500)
+        shot(pg, gpu, "garage", f"The garage wall with {look['rider']}'s bikes")
+        # A part and a kit item, and the jersey.
+        s = state(pg)
+        offers = s.get("offers") or {}
+        bal0 = s["wallet"]["balance"]
+        out = console(pg, f"workshop.buy {offers.get('part')}", 1200)
+        out = console(pg, f"workshop.buy {offers.get('kit')}", 1200)
+        console(pg, f"kit.design --jersey {look['jersey']} --pattern {look['kit']}", 1200)
+        s = state(pg)
+        bought = (offers.get("part") in (s["wallet"].get("parts") or [])
+                  and offers.get("kit") in (s["wallet"].get("kit") or []))
+        check(f"{gpu}: signed out, a part and a kit item bought", bought and s["wallet"]["balance"] < bal0,
+              f"{offers} → {s['wallet']} log {out.get('log', [])[-4:]}")
+        console(pg, "workshop.dress character", 3000)
+        shot(pg, gpu, "dressing-room", f"The dressing room: {look['rider']} at the mirror, body {look['body']}, face {look['face']}")
+        console(pg, "workshop.dress torso jersey-designs", 3000)
+        shot(pg, gpu, "jersey-designer", f"The jersey designer: {look['kit']} in {look['jersey']}")
+        # The page again: everything kept in the browser's storage.
+        pg.reload()
+        t = wait(pg, lambda t: t.get("open") and t.get("wallet"))
+        same = ((t.get("rider") or {}).get("name") == look["rider"]
+                and t["wallet"]["balance"] == s["wallet"]["balance"]
+                and offers.get("part") in (t["wallet"].get("parts") or [])
+                and offers.get("kit") in (t["wallet"].get("kit") or [])
+                and (t.get("rider") or {}).get("jersey") == s["rider"].get("jersey"))
+        check(f"{gpu}: signed out, kept over a reload", same, f"{t.get('rider', {}).get('name')} {t.get('wallet')}")
+        check(f"{gpu}: signed out, no page errors", not errors, errors[:5])
+        ctx.close()
+
+    def signed_in(browser, gpu):
+        # A fresh fake issuer per session: a new account each time.
+        issuer, issuer_url = start_issuer(issuer_log)
+        try:
+            signed_in_at(browser, gpu, issuer_url)
+        finally:
+            issuer.stdin.close()
+            try:
+                issuer.wait(10)
+            except subprocess.TimeoutExpired:
+                issuer.kill()
+
+    def signed_in_at(browser, gpu, issuer_url):
+        look = LOOKS[gpu]
+        ctx, pg, errors, _ = session(browser, gpu, "signed in", "")
+        pg.goto(f"{root}?gpu={gpu}&auth={issuer_url}")
+        wait(pg, lambda s: s.get("open"))
+        pg.evaluate("() => window.ocw.console('account signin google')")
+        # The redirect to the issuer and back (the page loads again).
+        s = wait(pg, lambda s: s.get("signed_in") and s["wallet"]["account"] and not s.get("connecting"), 90)
+        check(f"{gpu}: signed in at the fake issuer", s.get("signed_in") == "Ada Rider" and s["wallet"]["account"],
+              f"{s.get('signed_in')} {s.get('wallet')}")
+        acc = account(issuer_url)
+        check(f"{gpu}: the account's hearts", acc and s["wallet"]["balance"] == acc.get("hearts"),
+              f"page {s['wallet']['balance']}, account {acc.get('hearts')}")
+        offers = s.get("offers") or {}
+        console(pg, f"workshop.buy {offers.get('part')}", 300)
+        s2 = wait(pg, lambda t: offers.get("part") in (t["wallet"].get("parts") or []) and not t.get("connecting"), 30)
+        console(pg, f"workshop.paint {look['paint']}", 1500)
+        console(pg, "workshop station 3", 2500)
+        shot(pg, gpu, "signed-in-stand", f"Signed in as the made-up Ada Rider: the account's bike on the stand after a purchase")
+        console(pg, f"kit.design --jersey {look['jersey']} --pattern stripes", 300)
+        # The account's rider goes up after a short delay.
+        end = time.time() + 30
+        acc2 = {}
+        while time.time() < end:
+            acc2 = account(issuer_url)
+            rider = acc2.get("rider") or {}
+            if offers.get("part") in json.dumps(acc2.get("garage")) and look["jersey"].lower() in json.dumps(rider).lower():
+                break
+            pg.wait_for_timeout(500)
+        check(f"{gpu}: signed in, the purchase reached the account",
+              offers.get("part") in json.dumps(acc2.get("garage")) and acc2.get("hearts", 0) < acc.get("hearts", 0),
+              f"hearts {acc.get('hearts')} → {acc2.get('hearts')}; page {s2.get('wallet')}")
+        check(f"{gpu}: signed in, the jersey reached the account",
+              look["jersey"].lower() in json.dumps(acc2.get("rider") or {}).lower(), str(acc2.get("rider"))[:300])
+        local = pg.evaluate("() => localStorage.getItem('ocw-workshop') || ''")
+        check(f"{gpu}: signed in, nothing booked in the page's local wallet",
+              offers.get("part") not in local, f"{len(local)} bytes")
+        console(pg, "workshop.dress character", 3000)
+        shot(pg, gpu, "signed-in-mirror", "Signed in: the account's rider at the mirror with the new jersey")
+        check(f"{gpu}: signed in, no page errors", not errors, errors[:5])
+        ctx.close()
+
+    web_browser = load("web_browser", "web_browser.py")
+    exe = web_browser.find()
+    try:
+        with sync_playwright() as pw:
+            for gpu in [g.strip() for g in a.gpus.split(",") if g.strip()]:
+                if gpu == "webgpu":
+                    args = ["--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPUService", "--use-angle=vulkan"]
+                else:
+                    args = ["--disable-features=WebGPU,WebGPUService", "--disable-blink-features=WebGPU",
+                            "--enable-features=Vulkan", "--use-angle=vulkan"]
+                args += ["--ignore-gpu-blocklist", "--no-proxy-server", "--password-store=basic",
+                         "--use-fake-device-for-media-stream"]
+                browser = mute_browser(pw.chromium.launch(executable_path=exe, args=[*args, *MUTE_FLAGS]))
+                summary.setdefault("browser", browser.version)
+                for name, fn in (("signed out", signed_out), ("signed in", signed_in)):
+                    if name == "signed in" and a.no_signin:
+                        continue
+                    try:
+                        fn(browser, gpu)
+                    except Exception as e:  # noqa: BLE001
+                        check(f"{gpu} {name}: the run finished", False, repr(e))
+                browser.close()
+    finally:
+        httpd.shutdown()
+    summary["ok"] = bool(checks) and all(c["ok"] for c in checks)
+    summary["checks"] = checks
+    summary["screenshots"] = shots
+    with open(base + ".log", "w") as f:
+        f.write("\n".join(lines) + "\n\n--- summary ---\n" + json.dumps(summary, indent=2) + "\n")
+    with open(base + ".json", "w") as f:
+        json.dump(summary, f, indent=2)
+    index = os.path.join(a.out, "index.md")
+    new = not os.path.exists(index)
+    with open(index, "a") as f:
+        if new:
+            f.write("# The workshop app in the browser (spec 14 Phase 4, 4Q)\n\n| Picture | What it shows |\n|---|---|\n")
+        for pic, what in rows:
+            f.write(f"| [{pic}]({pic}) | {what}; scripts/test-workshop-web.py, {stamp} |\n")
+    failed = [c for c in checks if not c["ok"]]
+    print(f"{len(checks) - len(failed)} of {len(checks)} checks passed; log: {base}.log")
+    sys.exit(0 if summary["ok"] else 1)
+
+
+if __name__ == "__main__":
+    main()
