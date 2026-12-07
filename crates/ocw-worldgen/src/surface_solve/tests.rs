@@ -405,3 +405,70 @@ fn a_narrow_fork_s_surface_bends_with_its_roads() {
     assert!(quad.violated.is_empty(), "{:?}", quad.violated);
     assert!(plane.moved_max_m > 1.0, "{}", plane.summary());
 }
+
+/// A bridge whose deck lies 3 m over a street it crosses (I8, spec 4.8.10
+/// W2b (4)): the solve keeps the street the clearance (4.5 m) under the
+/// deck's structure – raising the deck and its approaches or lowering the
+/// street, whichever costs less – and nothing is left short.
+#[test]
+fn a_bridge_3_m_over_a_street_gets_its_clearance() {
+    use crate::clearance::{CLEARANCE_M, of_crossings, shortfalls};
+    use ocw_world::junction::fixtures::{Road, graph};
+    use ocw_world::junction::plan::crossings;
+    // A secondary road at 3 m: approach, a 60 m bridge, approach; a
+    // residential street at 0 m crossing under the bridge's middle.
+    let v = [
+        [-300.0, 0.0],
+        [-30.0, 0.0],
+        [30.0, 0.0],
+        [300.0, 0.0],
+        [0.0, -300.0],
+        [0.0, 300.0],
+    ];
+    let mut g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, RoadClass::Secondary, 7.0, |_| 3.0),
+            Road::straight(&v, 1, 2, RoadClass::Secondary, 7.0, |_| 3.0),
+            Road::straight(&v, 2, 3, RoadClass::Secondary, 7.0, |_| 3.0),
+            Road::straight(&v, 4, 5, RoadClass::Residential, 5.0, |_| 0.0),
+        ],
+    );
+    g.edges[1].bridge = true;
+    let cs = crossings(&g, |_| 0);
+    assert_eq!(cs.len(), 1);
+    let rows = of_crossings(&g, &cs);
+    assert_eq!(rows.len(), 1);
+    let need = rows[0].min_m;
+    assert!(need > CLEARANCE_M + 1.0, "the deck's depth too: {need}");
+    // Without the row the deck stays 3 m over the street: reported.
+    let mut before = g.clone();
+    solve_default(&mut before);
+    let short = shortfalls(&before, &cs);
+    assert_eq!(short.len(), 1, "{short:?}");
+    assert!(short[0].short_m() > 3.0, "{short:?}");
+    // With it the clearance holds.
+    let plan = crate::surface_plan::of_graph(&g);
+    let st = surface_solve(
+        &mut g,
+        &Inputs {
+            plan: Some(&plan),
+            clearances: &rows,
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    assert!(!st.violated.contains_key("clearance"), "{}", st.summary());
+    let up = g.edges[1].height_at(30.0).unwrap();
+    let low = g.edges[3].height_at(300.0).unwrap();
+    assert!(up - low >= need - 0.011, "{up} over {low}, needs {need}");
+    assert!(shortfalls(&g, &cs).is_empty());
+    // The deck stays straight and the approaches within their grade.
+    let lim = crate::profile::limits(RoadClass::Secondary).0 + GRADE_ALLOWANCE;
+    for e in 0..3 {
+        for gr in grades(&g.edges[e]) {
+            assert!(gr.abs() <= lim + 1e-3, "edge {e}: grade {gr}");
+        }
+    }
+}

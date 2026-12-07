@@ -1,6 +1,6 @@
 [package]
 name = "ocw-server"
-description = "Open Cycling World game server (modular monolith) and in-process local server"
+description = "Open Cycling World game server: the game library (the in-process local server, QUIC) and the plain headless server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -59,11 +59,6 @@ tokio ={ workspace = true, features = ["rt-multi-thread", "net", "io-util", "sig
 # Real weather from the providers (spec §14 Phase 9, S7; `realweather::http`):
 # HTTPS with rustls on the server, never in the clients or the wasm build.
 ureq.workspace = true
-# The ride credits' wire type (spec 14 Phase 4, 4O Q19).
-ocw-account-api.workspace = true
-# The accounts backend (spec §9.1), run by the binary (`--auth-config`,
-# `--auth-dev`); only with the `backend` feature (the apps leave it out).
-ocw-accounts = { workspace = true, optional = true }
 # The bundled voice server (spec §7.1.1, `voice::launcher`): fresh API keys
 # from the OS random source, its log and pid file under the data dir.
 getrandom.workspace = true
@@ -96,11 +91,6 @@ ocw-winres.workspace = true
 ed25519-dalek.workspace = true
 # Temporary world packages in tests (MIT OR Apache-2.0).
 tempfile = "3"
-
-[features]
-default = ["backend"]
-# The accounts backend in the `ocw-server` binary (sign-in, spec §9.1).
-backend = ["dep:ocw-accounts"]
 
 [lints]
 workspace = true

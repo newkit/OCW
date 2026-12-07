@@ -1,6 +1,7 @@
 //! Sign-in for Open Cycling World (spec §9.1), the parts every side shares.
 //!
-//! Our accounts backend (`services/accounts`) is the only token issuer for
+//! Our accounts backend (developed in the private hosting repository; spec
+//! 10 *The hosting is private*) is the only token issuer for
 //! the apps. It brokers the sign-in with Google (OpenID Connect) and
 //! Strava (OAuth 2) and issues its own tokens through endpoints shaped
 //! like an OpenID Connect provider, so Keycloak or Authentik can replace

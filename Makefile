@@ -91,9 +91,9 @@ VIDEO ?= /tmp/ocw.mp4
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
-.PHONY: help test-web-account-launch test-web-workshop-mouse test-portrait test-deploy-server test-deploy-server-container test-accounts test-web-account test-email-signin test-web-account-workshop test-web-start test-web-trust test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
+.PHONY: help test-portrait test-web-start test-web-trust test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
-	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-grid-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
+	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado \
 	test-perf test-perf-scripts perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
@@ -282,7 +282,6 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	$(CARGO) test --workspace
 	$(CARGO) test -p ocw-web --features webxr --lib webxr
 	scripts/test-world-patches.sh
-	scripts/test-deploy-server.sh
 
 fmt: ## Format all code
 	$(CARGO) fmt --all
@@ -292,14 +291,6 @@ fmt-check: ## Check formatting
 
 clippy: ## Lint; warnings are errors (as in CI)
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
-
-test-deploy-server: ## The deploy server kit and the deploy role (spec 11.6): unit tests without a server (fake ssh/rsync check the SSH port), shellcheck when installed
-	scripts/test-deploy-server.sh
-
-test-deploy-server-container: ## The deploy server's bootstrap in a Debian 13 container with systemd (podman; run on leela: plan, apply, SSH port switch, idempotence, caddy validate; the accounts kit: PostgreSQL socket only, peer, backup -> restore)
-	deploy/server/test-container.sh service
-	deploy/server/test-container.sh socket
-	deploy/server/test-container.sh accounts $(wildcard target/release/ocw-server)
 
 lint: fmt-check clippy ## fmt-check + clippy
 
@@ -368,28 +359,6 @@ test-web: web ## Headless Chromium on WebGPU: load the web app, ride, screenshot
 
 test-web-echo: web ## The echo test page (spec 7.1.14) in headless Chromium with a fake microphone (a test file: speech-like bursts, one clipped): the microphone opens with the page, level in dBFS, peak hold, clip and speaking lamps, waveform, the threshold, record and play back, the server test without a server and with a simulated Echo bot (round trip), desktop and iPhone portrait; into test-output/web-echo/
 	scripts/test-web-echo.py --out test-output/web-echo
-
-test-web-account: web ## Headless Chromium: sign in with the fake Google through the redirect, link Strava, sign out (ocw-server --auth-dev, spec §9.1); screenshots into test-output/web/
-	$(CARGO) build -p ocw-server
-	scripts/test-web-account.py --out test-output/web
-
-test-email-signin: web ## Headless Chromium (Playwright): the e-mail sign-in from every place a rider signs in – the account page (sign-up, the mailed link, sign-in), the password reset, the desktop's generic Sign in, the browser app's Settings → Account, the kiosk's code – on ocw-server --auth-dev with Google and e-mail as the public server (spec 9.1.1, 9.2 H5); screenshots into test-output/email-signin/
-	$(CARGO) build -p ocw-server
-	scripts/test-email-signin.py --out test-output/email-signin --web target/web
-
-test-web-account-launch: web ## Headless Chromium: the account page signs the web app in with a one-time sign-in code (spec 9.2 Sign-in from the account page): Ada on the page → Ride in the browser → Ada; Ada out, Bea in → the app with Ada kept shows Bea, Ada's sign-in revoked; a used code refused; the Workshop as Bea; a kiosk code typed in Settings → Account (ocw-server --auth-dev); screenshots into test-output/account-launch/
-	$(CARGO) build -p ocw-server
-	scripts/test-web-account-launch.py --out test-output/account-launch
-
-test-web-account-workshop: web ## Headless Chromium: the account page's Workshop / Dressing room into the web app signed in (the one-time sign-in code), a jersey change, Back to my account, the change in GET /account/rider; the portrait drawn, rendered by ocw-portrait (lavapipe) and rendered again after the change; two tabs saving at once (412, the merge, the one-line note) (spec 9.2.1 P1-P6, ocw-server --auth-dev); then the dressing room in WebKit as an iPhone (390 x 844 at 3, WebGL 2; make deps-webkit): every body region tapped (no panic, no WebGL error), the markers on the turned rider's bones, ‹ Workshop / Esc / a tap beside → the room (spec 4C); screenshots into test-output/account-workshop/ and test-output/dressing-webkit/
-	$(CARGO) build -p ocw-server
-	$(CARGO) build --release -p ocw-portrait
-	scripts/test-web-account-workshop.py --out test-output/account-workshop
-	scripts/test-web-dressing-webkit.py --out test-output/dressing-webkit
-
-test-web-workshop-mouse: web ## Headless Chromium at 1280 x 720 with a mouse, signed in (ocw-server --auth-dev): the account's workshop shows every starter bike from its first frame and keeps them, a click on Dressing room › (its middle and its left part, at the stand and in the overview) lands in the dressing room, the garage door's Go Ride! at the top left, Up reaches it, its click rides (spec 4C, 4E, 4O); screenshots into test-output/workshop-mouse/
-	$(CARGO) build -p ocw-server
-	scripts/test-web-workshop-mouse.py --out test-output/workshop-mouse
 
 test-web-xr: web-xr ## Headless Chromium with the Immersive Web Emulation Runtime (iwer, Quest 1 profile): Enter VR, a stereo frame of the test route, head tracking, the copy into a framebuffer, exit (14I W1); eyes and the emulated view into test-output/web-xr/
 	scripts/test-web-xr.py --out test-output/web-xr
@@ -477,16 +446,11 @@ test-bridge: web web-worlds ## The sensor bridge end to end (spec 14 Phase 10, 1
 
 test-stream-http: ## The streamed world over HTTP end to end (spec 4.7.4 S-2, 4.7.1 W1; on marge: the preview-signed worlds and key): a local files site with a signed catalogue, Keep for offline of a region, a ride online with the network cut mid-ride, the region ridden offline to its edge; screenshots (X11, Wayland), a video and logs into test-output/DAY/stream-http/
 	scripts/test-stream-http.sh
-test-grid-http: ## The global grid hosted on a files site end to end (spec 4.7.4 S-3e; on marge): a signed Liechtenstein test grid published with deploy-server.sh publish-grid to a local stand-in (dry run, two versions, rollback), served with the kit's Caddy rules (headers checked), streamed by the desktop (X11, Wayland, a video) and the browser; into test-output/DAY/grid-http/
-	scripts/test-grid-http.sh
 test-regions-http: ## World → Download worlds over HTTP end to end (spec 4.7.4 R-2 on S-2; on marge: the preview-signed worlds and key): a local files site, the Regions page downloads a ready-made region from it, the kept chunks checked on disk, the world then ridden with its tiles from the kept region; screenshots (X11, Wayland) and logs into test-output/DAY/regions-http/
 	scripts/test-regions-http.sh
 
 test-portrait: ## The rider's portrait (spec 9.2.1 P1): three seeded looks rendered by ocw-portrait on lavapipe, each three times (the same pixels), against the golden images (≤ 2 % of the pixels off by > 8 levels); times and peak memory and the worker's hand-over against a fake accounts service (UPDATE=1: new golden images; marge, leela)
 	CARGO="$(CARGO)" scripts/test-portrait.sh
-
-test-accounts: ## The accounts backend with its workshop and hearts against a throw-away PostgreSQL 17 (spec 14 Phase 4, 4O; pinned portable binaries in ~/.cache/ocw, nothing installed; Linux x86_64: marge, leela)
-	CARGO="$(CARGO)" scripts/test-accounts.sh
 
 test-web-audio: web ## Headless Chromium: the game sound locked until a click (autoplay rule), then the mixer's chunks scheduled through Web Audio with sound in them; a volume kept over a reload; screenshots into test-output/web/
 	scripts/test-web-audio.py --out test-output/web --part audio

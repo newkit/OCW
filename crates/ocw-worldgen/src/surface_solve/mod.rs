@@ -227,6 +227,20 @@ pub struct Deck {
     pub to_m: f64,
 }
 
+/// A grade-separated crossing (I8; [`crate::clearance`]): edge `upper`
+/// passes over edge `lower` (each `(edge, arc)` at the crossing) with its
+/// surface at least `min_m` above the lower road's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clearance {
+    pub upper: (usize, f64),
+    pub lower: (usize, f64),
+    pub min_m: f64,
+}
+
+/// A clearance row asks this much more than its crossing needs (m), so
+/// the solve's tolerance never leaves it short.
+pub const CLEARANCE_MARGIN_M: f64 = 0.02;
+
 /// What the solve takes besides the graph and its reference profiles.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Inputs<'a> {
@@ -234,6 +248,8 @@ pub struct Inputs<'a> {
     pub decks: &'a [Deck],
     pub ties: &'a [Tie],
     pub targets: &'a [Target],
+    /// The clearances at grade-separated crossings (spec 4.8.10 W2b (4)).
+    pub clearances: &'a [Clearance],
 }
 
 /// The solve's options.
@@ -478,6 +494,7 @@ enum Kind {
     Plane,
     CrossSlope,
     Tie,
+    Clearance,
     ZeroLength,
 }
 
@@ -491,6 +508,7 @@ impl Kind {
             Kind::Plane => "on_surface",
             Kind::CrossSlope => "cross_slope",
             Kind::Tie => "tie",
+            Kind::Clearance => "clearance",
             Kind::ZeroLength => "zero_length",
         }
     }
@@ -531,6 +549,7 @@ struct Model<'a> {
     decks_of: BTreeMap<usize, Vec<(f64, f64)>>,
     ties: &'a [Tie],
     targets: &'a [Target],
+    clearances: &'a [Clearance],
 }
 
 impl Model<'_> {
@@ -1229,6 +1248,7 @@ pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) 
         decks_of,
         ties: inputs.ties,
         targets: inputs.targets,
+        clearances: inputs.clearances,
     };
     let through: Vec<Option<[usize; 2]>> = (0..nv)
         .map(|v| {
@@ -1401,6 +1421,13 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
     for (k, t) in m.targets.iter().enumerate() {
         if t.edge < ne {
             targets_of[t.edge].push(k);
+        }
+    }
+    let mut clearances_of: Vec<Vec<usize>> = vec![Vec::new(); ne];
+    for (k, c) in m.clearances.iter().enumerate() {
+        if c.upper.0 < ne && c.lower.0 < ne {
+            clearances_of[c.upper.0].push(k);
+            clearances_of[c.lower.0].push(k);
         }
     }
     // Planes touching each edge.
@@ -1626,6 +1653,37 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
                 });
             }
         }
+        // Clearances at grade-separated crossings (once each; elastic, by
+        // the heavier road's weight: where fixed heights leave no room the
+        // shortfall is listed, never infeasible).
+        let mut clear_list: Vec<usize> = Vec::new();
+        for &e in &free {
+            clear_list.extend_from_slice(&clearances_of[e]);
+        }
+        clear_list.sort_unstable();
+        clear_list.dedup();
+        for k in clear_list {
+            let c = m.clearances[k];
+            let mut lin = Lin::default();
+            m.height_lin(c.upper.0, c.upper.1, &mut lin, 1.0);
+            m.height_lin(c.lower.0, c.lower.1, &mut lin, -1.0);
+            let heavier = if class_weight(g.edges[c.upper.0].class)
+                >= class_weight(g.edges[c.lower.0].class)
+            {
+                c.upper.0
+            } else {
+                c.lower.0
+            };
+            // 2 cm over what it needs: the ADMM ends within about 1 cm of
+            // a row's bound (Liechtenstein: one crossing 1.1 cm short).
+            rows.push(RowDef {
+                lin,
+                lo: c.min_m + CLEARANCE_MARGIN_M,
+                hi: f64::INFINITY,
+                kind: Kind::Clearance,
+                owner: Owner::Edge(heavier as u32),
+            });
+        }
         // The caps (an extra unknown per capped free height).
         let mut caps: Vec<(u32, f64)> = Vec::new();
         for &v in &vlist {
@@ -1657,7 +1715,7 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
         for r in &rows {
             let soft = matches!(
                 r.kind,
-                Kind::Grade | Kind::Curvature | Kind::Junction | Kind::CrossSlope
+                Kind::Grade | Kind::Curvature | Kind::Junction | Kind::CrossSlope | Kind::Clearance
             );
             let w = match r.owner {
                 Owner::Edge(e) => class_weight(g.edges[e as usize].class),

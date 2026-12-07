@@ -90,7 +90,7 @@ pub fn resolve_account_or_default(setting: &str) -> Option<String> {
 }
 
 /// An accounts server's URL: `https://`, or `http://` on the loopback
-/// address (the development backend, `ocw-server --auth-dev`); no query.
+/// address (a development issuer, e.g. `ocw-test-issuer`); no query.
 pub fn valid_account_url(s: &str) -> bool {
     let loopback = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
         .iter()

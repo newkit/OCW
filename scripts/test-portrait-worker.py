@@ -4,7 +4,7 @@ service on the loopback interface: `ocw-portrait serve` asks
 GET /internal/portrait/next with its token (a wrong token is refused with
 401 first), renders the one job (a seeded made-up rider), PUTs the three
 PNGs to /internal/portrait/{job}; the fake checks the token, the hash and
-the PNGs' sizes. The real service's side is in services/accounts' tests.
+the PNGs' sizes. The real service's side is tested in the private hosting repository.
 
     scripts/test-portrait-worker.py [--bin target/release/ocw-portrait] [--out DIR]
 """
