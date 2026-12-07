@@ -77,14 +77,14 @@ health; the janitor and `remote-gc.sh` leave it out). Its fields (SSH `port`,
 `bootstrap_user` / `bootstrap_port`, `data_root`, the domains, …) are
 documented in the last entry of `machines.example.toml`; keep `enabled =
 false` until host, user and key are real. Set it up and use it with
-`scripts/deploy-server.sh` – `deploy/server/README.md` says what the user
+`../ocw-server/scripts/deploy-server.sh` – `ocw-server's deploy/server/README.md` says what the user
 provides and what each command does:
 
 ```bash
-scripts/deploy-server.sh pubkey deploy        # the public key to authorize on the server
-scripts/deploy-server.sh check deploy         # the entry's fields (names only, never values)
-scripts/deploy-server.sh trust-host deploy    # record its host key in ssh/known_hosts
-scripts/deploy-server.sh bootstrap deploy     # plan, ask, apply with sudo
+../ocw-server/scripts/deploy-server.sh pubkey deploy        # the public key to authorize on the server
+../ocw-server/scripts/deploy-server.sh check deploy         # the entry's fields (names only, never values)
+../ocw-server/scripts/deploy-server.sh trust-host deploy    # record its host key in ssh/known_hosts
+../ocw-server/scripts/deploy-server.sh bootstrap deploy     # plan, ask, apply with sudo
 ```
 
 ## Test app on a machine's screen (kiosk)

@@ -3,7 +3,8 @@
 
 A machine of config/machines.toml with the role "deploy" (roles =
 ["deploy"]) hosts the public services – the game server, the art site, the
-world and release downloads (deploy/server/README.md). It is never a build
+world and release downloads (the deploy kit in the private repository
+ocw-server, deploy/server/README.md there). It is never a build
 machine:
 
 - scripts/remote.sh refuses `run` and `sync` there (exit 3, also for

@@ -102,9 +102,8 @@ win32job.workspace = true
 ocw-winres.workspace = true
 
 [dev-dependencies]
-# The sign-in end to end against the backend and its fake providers.
-ocw-accounts.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+# The sign-in end to end against a fake sign-in issuer (spec 11.4).
+ocw-test-issuer.workspace = true
 
 [features]
 # Voice chat with the LiveKit Rust SDK (spec §7). Off by default; on Linux

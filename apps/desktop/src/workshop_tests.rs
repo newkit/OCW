@@ -1189,16 +1189,13 @@ fn the_bike_stand_tiles_with_every_device() {
 /// workshop is read-only (Q20 (a)).
 #[test]
 fn signed_in_the_workshop_is_the_accounts() {
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let dev = rt
-        .block_on(ocw_accounts::fake::DevBackend::start("127.0.0.1:0", None))
-        .unwrap();
+    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
     let dir = std::env::temp_dir().join(format!("ocw-ws-account-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     fn browser(url: &str) -> Result<(), String> {
         let url = url.to_owned();
         std::thread::spawn(move || {
-            let _ = ocw_accounts::fake::TestBrowser::new().open(&url);
+            let _ = ocw_test_issuer::TestBrowser::new().open(&url);
         });
         Ok(())
     }

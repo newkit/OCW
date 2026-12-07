@@ -24,13 +24,17 @@
 #   scripts/remote.sh MACHINE slots          print its effective build slots
 #   scripts/remote.sh MACHINE priority       print the build priority a run
 #                                            gets there and its prefix
+#   scripts/remote.sh MACHINE checkout       print the checkout a run there
+#                                            uses (branch, OCW_REMOTE_DIR,
+#                                            OCW_REMOTE_TREE applied; no ssh)
 #
-# Deploy servers (role "deploy" in machines.toml, spec 11.6,
-# deploy/server/README.md) never build or test: `run` and `sync` are
+# Deploy servers (role "deploy" in machines.toml, spec 11.6; the deploy kit
+# is in the private repository, ../ocw-server) never build or test: `run` and `sync` are
 # refused there (exit 3, also with OCW_REMOTE_DEPLOY=1), `enabled` says so
 # (exit 3), `slots` prints 0; `ssh`, `field`, `fetch` and `put` work, with
 # paths relative to its `data_root` (default /srv/ocw) instead of a
-# checkout. scripts/deploy-server.sh is how anything gets there.
+# checkout. The deploy kit (ocw-server's scripts/deploy-server.sh) is how
+# anything gets there.
 #
 # Machines are enabled/disabled for building and their build slots set in
 # the build dashboard (v2.66, spec §11.2): config/build-machines.toml
@@ -61,8 +65,24 @@
 # start time, the remote shell's PID, its state (waiting for a build slot,
 # running in slot N) and since when, and the machine's slot count. The run removes it when it ends; markers whose PID is gone
 # (killed runs) are ignored by the dashboard and swept by the next run.
+#
+# Another checkout (the private hosting repository, newkit/ocw-server, its
+# CLAUDE.md): OCW_REMOTE_TREE=DIR syncs and builds DIR instead of this tree,
+# with this checkout's machine config, slots and priorities – on the
+# machine into the sibling of repo_path named like DIR (~/src/ocw-server,
+# D:\src\ocw-server; a branch other than main: NAME-BRANCH, as for OCW).
+# Its runs are logged in DIR's own test-output/build-log/ (git-ignored),
+# never in OCW's (the art project shows only their count; spec 11.6).
+#   OCW_REMOTE_TREE=/home/claude/src/ocw-server scripts/remote.sh marge run 'cargo test --workspace'
 set -euo pipefail
-cd "$(dirname "$0")/.."
+ocw_root=$(cd "$(dirname "$0")/.." && pwd)
+other_tree=""
+if [ -n "${OCW_REMOTE_TREE:-}" ]; then
+  other_tree=$(cd "$OCW_REMOTE_TREE" 2>/dev/null && pwd) || { echo "remote.sh: OCW_REMOTE_TREE=$OCW_REMOTE_TREE is not a directory" >&2; exit 1; }
+  cd "$other_tree"
+else
+  cd "$ocw_root"
+fi
 snap_dir=""
 trap 'if [ -n "$snap_dir" ]; then rm -rf "$snap_dir"; fi' EXIT
 
@@ -71,9 +91,9 @@ action=${1:?usage: remote.sh MACHINE sync|run|ssh|fetch|put|field|enabled|slots|
 
 # config/ is git-ignored, so another worktree uses the main checkout's copy.
 # OCW_REMOTE_CONFIG names another config directory (scripts/test-remote.sh).
-config_dir=${OCW_REMOTE_CONFIG:-config}
+config_dir=${OCW_REMOTE_CONFIG:-$ocw_root/config}
 if [ ! -f "$config_dir/machines.toml" ] && [ -z "${OCW_REMOTE_CONFIG:-}" ]; then
-  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+  common=$(git -C "$ocw_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
   [ -n "$common" ] && config_dir="$(dirname "$common")/config"
 fi
 conf=$config_dir/machines.toml
@@ -117,7 +137,7 @@ if printf '%s' "$(field roles)" | grep -qiE '(^|[^A-Za-z_])deploy([^A-Za-z_]|$)'
 # On a deploy server always (no build, no test, no checkout there).
 refuse_disabled() {
   if [ "$deploy_role" = 1 ]; then
-    echo "remote.sh: $machine is a deploy server (role deploy): it never builds or tests – use scripts/deploy-server.sh" >&2
+    echo "remote.sh: $machine is a deploy server (role deploy): it never builds or tests – use the deploy kit (ocw-server/scripts/deploy-server.sh)" >&2
     exit 3
   fi
   [ "$build_enabled" = false ] || return 0
@@ -133,6 +153,11 @@ refuse_disabled() {
 
 host=$(field host); user=$(field user); port=$(field port)
 key=$(field identity_file); ssh_dir=$(field ssh_dir); repo=$(field repo_path)
+if [ -n "$other_tree" ] && [ -n "$repo" ]; then
+  # The sibling of repo_path named like the other tree.
+  sep=/; case "$repo" in *\\*) sep='\' ;; esac
+  repo="${repo%[/\\]*}$sep$(basename "$other_tree")"
+fi
 main_repo=$repo
 timeout_s=$(field connect_timeout_s); os=$(field os)
 [ -n "$host" ] || { echo "machine '$machine' not found in $conf" >&2; exit 1; }
@@ -961,7 +986,7 @@ run_windows() {
 # filtered) and the run's output in HHMMSS-MACHINE.log. Host, user and key
 # paths are replaced by the machine name before the files are kept.
 # OCW_BUILD_LOG=0 turns it off.
-log_root="$(dirname "$config_dir")/test-output/build-log"
+log_root="${other_tree:-$(dirname "$config_dir")}/test-output/build-log"
 log_start() {
   [ "${OCW_BUILD_LOG:-1}" = 0 ] && return 0
   log_t0=$(date +%s.%N)
@@ -983,13 +1008,13 @@ log_end() {
     sed -i -e "s|$user@$host|$machine|g" -e "s|$host|$machine|g" -e "s|$key|<key>|g" "$log_file" 2>/dev/null || true
   fi
   # Cargo's own numbers from the output: {"cargo_s":…,…} without braces.
-  extra=$(python3 scripts/build_profile.py cargo-log "$log_file" 2>/dev/null | sed -n 's/^{\(.*\)}$/,\1/p' || true)
+  extra=$(python3 "$ocw_root/scripts/build_profile.py" cargo-log "$log_file" 2>/dev/null | sed -n 's/^{\(.*\)}$/,\1/p' || true)
   # commit: the build id of the tree that ran (short commit, -dirty with
   # uncommitted changes), for the art journal's check results (§2.7).
   printf '{"start":%s,"seconds":%s,"machine":%s,"os":%s,"checkout":%s,"branch":%s,"commit":%s,"command":%s,"exit":%s,"log":%s,"sync_s":%s%s}\n' \
     "$(json_str "$log_iso")" "$secs" "$(json_str "$machine")" "$(json_str "$os")" \
     "$(json_str "$(basename "$PWD")")" "$(json_str "$branch")" \
-    "$(json_str "${build_id:-$(scripts/build-id.sh 2>/dev/null)}")" "$(json_str "$(short_cmd "$@")")" \
+    "$(json_str "${build_id:-$("$ocw_root/scripts/build-id.sh" "$PWD" 2>/dev/null)}")" "$(json_str "$(short_cmd "$@")")" \
     "$rc" "$(json_str "$(basename "$log_file")")" "${sync_s:-null}" "$extra" >>"$log_dir/runs.jsonl"
 }
 
@@ -1015,6 +1040,7 @@ case "$action" in
     fi
     echo "$machine is enabled for building" ;;
   slots) echo "$slots" ;;
+  checkout) echo "$repo" ;;
   priority)
     # The build priority a `run` applies here, and how (see prio_wrap).
     prio_check
@@ -1030,7 +1056,7 @@ case "$action" in
     status=0
     # The remote copy has no .git: pass the commit for the build id
     # (apps/desktop/build.rs, scripts/build-id.sh).
-    build_id=$(scripts/build-id.sh)
+    build_id=$("$ocw_root/scripts/build-id.sh" "$PWD")
     if [ "$os" = windows ]; then
       # The slot-time handshake on Windows is opt-in (OCW_WIN_HANDSHAKE=1):
       # in its first real runs (2026-11-13) the remote side stayed in

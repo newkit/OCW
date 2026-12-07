@@ -12,13 +12,10 @@
 //! for every origin (`Access-Control-Allow-Origin: *`, no credentials) and
 //! never cached (the hashes change at renewal and restart).
 //!
-//! **The status page (spec 11.5 *Status page*):** with a [`StatusBoard`]
-//! the endpoint also answers `GET /` from a browser (no `Upgrade` header:
-//! a WebSocket to `/` still goes to the voice server) with a small HTML
-//! page, `GET /stats.json` with the public statistics
-//! ([`crate::public_stats`]: counts and the names riders ride under, no
-//! addresses or positions) and the page's files under [`ASSET_PREFIX`]. LiveKit's own paths (`/rtc…`, `/twirp/…`) and
-//! everything else are passed on as before.
+//! **More answers ([`ExtraRoutes`]):** a server may answer more requests
+//! on the same port before they are passed on – the hosted server's status
+//! page and statistics (spec 11.5 *Status page*) plug in this way. `/join.json`
+//! is always answered here first.
 //!
 //! Passing on: the request head is read (up to [`MAX_HEAD`] bytes), then
 //! the connection is joined to a new one to the upstream. A request that
@@ -35,22 +32,6 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// The path of the join info.
 pub const PATH: &str = "/join.json";
-
-/// The public statistics (spec 11.5 *Status page*).
-pub const STATS_PATH: &str = "/stats.json";
-
-/// The status page's own files (a prefix LiveKit does not use).
-pub const ASSET_PREFIX: &str = "/_ocw/";
-
-/// The status page's template (`{{…}}` filled in per request).
-const PAGE: &str = include_str!("status_page.html");
-
-/// The logo (the page's icon).
-const ICON_SVG: &[u8] = include_bytes!("../../../../artwork/logos/ocw.svg");
-
-/// The status page's policy: only its own inline style and script, and
-/// requests to this origin.
-const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// The longest request head read before answering or passing on.
 pub const MAX_HEAD: usize = 16 * 1024;
@@ -128,100 +109,6 @@ impl JoinBoard {
     }
 }
 
-/// What the status page names (set at the start and at a world switch).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PageInfo {
-    /// The desktop app's join link (`ocw://IPV4?cert=…&world=…`).
-    pub desktop_link: String,
-    /// The region's name (`Liechtenstein`).
-    pub world_name: String,
-    pub world_version: Option<u64>,
-    /// The route ridden (none: a free ride).
-    pub route: Option<String>,
-    /// The server's version.
-    pub version: String,
-}
-
-#[derive(Default)]
-struct Status {
-    page: PageInfo,
-    stats: String,
-}
-
-/// The status page's data and the public statistics, shared with the
-/// endpoint's thread (spec 11.5 *Status page*).
-#[derive(Clone, Default)]
-pub struct StatusBoard(Arc<RwLock<Status>>);
-
-impl StatusBoard {
-    /// What the page names.
-    pub fn set_page(&self, page: PageInfo) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).page = page;
-    }
-
-    /// Publishes the statistics (later `/stats.json` requests get them).
-    /// `<`, `>` and `&` (only ever inside strings: riders' names) are
-    /// sent as `\u` escapes, so no name reads as markup anywhere.
-    pub fn set_stats(&self, report: &crate::public_stats::StatsReport) {
-        let text = serde_json::to_string_pretty(report)
-            .unwrap_or_default()
-            .replace('<', "\\u003c")
-            .replace('>', "\\u003e")
-            .replace('&', "\\u0026")
-            + "\n";
-        self.0.write().unwrap_or_else(|e| e.into_inner()).stats = text;
-    }
-
-    /// The published statistics (empty before the first
-    /// [`Self::set_stats`]).
-    pub fn stats_text(&self) -> String {
-        self.0
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .stats
-            .clone()
-    }
-
-    /// The page, filled in.
-    pub fn page_html(&self) -> String {
-        let page = self
-            .0
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .page
-            .clone();
-        let or = |s: &str, none: &str| html(if s.is_empty() { none } else { s });
-        let route = match &page.route {
-            Some(r) => format!("the route {}", html(r)),
-            None => "free ride on every road of the world".to_owned(),
-        };
-        let version = page
-            .world_version
-            .map_or_else(|| "–".to_owned(), |v| v.to_string());
-        PAGE.replace("{{LINK}}", &or(&page.desktop_link, "(not ready yet)"))
-            .replace("{{WORLD_NAME}}", &or(&page.world_name, "a test route"))
-            .replace("{{WORLD_VERSION}}", &version)
-            .replace("{{ROUTE}}", &route)
-            .replace("{{VERSION}}", &or(&page.version, "–"))
-    }
-}
-
-/// `text` for HTML (text and attribute values).
-fn html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// What to do with a request head.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Route {
@@ -231,13 +118,21 @@ pub enum Route {
     Pass(Vec<u8>),
 }
 
+/// More requests a server answers on the join port (before they would be
+/// passed on): `method`, the `path` without query, the whole `head`.
+/// `None`: not one of its requests. Answers are built with [`response`]
+/// and [`response_with`].
+pub trait ExtraRoutes: Send + Sync {
+    fn answer(&self, method: &str, path: &str, head: &str) -> Option<Vec<u8>>;
+}
+
 /// Decides what to do with a complete request head (`head` ends with the
-/// blank line); `status`: the status page's data, when it is served;
+/// blank line); `extra`: more answers of this server ([`ExtraRoutes`]);
 /// `upstream`: whether there is one to pass on to.
 pub fn route(
     head: &[u8],
     board: &JoinBoard,
-    status: Option<&StatusBoard>,
+    extra: Option<&dyn ExtraRoutes>,
     upstream: bool,
 ) -> Route {
     let text = String::from_utf8_lossy(head);
@@ -270,8 +165,8 @@ pub fn route(
             ),
         });
     }
-    if let Some(status) = status
-        && let Some(answer) = status_route(method, path, &text, status)
+    if let Some(extra) = extra
+        && let Some(answer) = extra.answer(method, path, &text)
     {
         return Route::Answer(answer);
     }
@@ -287,69 +182,8 @@ pub fn route(
     Route::Pass(close_unless_upgrade(head))
 }
 
-/// The status page's answers (`None`: not one of its requests).
-fn status_route(method: &str, path: &str, head: &str, status: &StatusBoard) -> Option<Vec<u8>> {
-    let read = matches!(method, "GET" | "HEAD");
-    let refuse = || {
-        response(
-            405,
-            "Method Not Allowed",
-            "text/plain",
-            b"GET only\n",
-            method,
-        )
-    };
-    if path == STATS_PATH {
-        return Some(match method {
-            "GET" | "HEAD" => {
-                let body = status.stats_text();
-                if body.is_empty() {
-                    response(
-                        503,
-                        "Service Unavailable",
-                        "text/plain",
-                        b"not ready\n",
-                        method,
-                    )
-                } else {
-                    response(200, "OK", "application/json", body.as_bytes(), method)
-                }
-            }
-            "OPTIONS" => response(204, "No Content", "text/plain", b"", method),
-            _ => refuse(),
-        });
-    }
-    if let Some(file) = path.strip_prefix(ASSET_PREFIX) {
-        return Some(match (read, file) {
-            (true, "icon.svg") => response_with(
-                (200, "OK"),
-                "image/svg+xml",
-                ICON_SVG,
-                method,
-                "Cache-Control: public, max-age=86400\r\n",
-            ),
-            (true, _) => response(404, "Not Found", "text/plain", b"not found\n", method),
-            (false, _) => refuse(),
-        });
-    }
-    // A browser opening the address: the page. A WebSocket to `/` (an
-    // upgrade) and other methods go on to the voice server.
-    if path == "/" && read && !has_upgrade(head) {
-        return Some(response_with(
-            (200, "OK"),
-            "text/html",
-            status.page_html().as_bytes(),
-            method,
-            &format!(
-                "Cache-Control: no-store\r\nContent-Security-Policy: {PAGE_CSP}\r\nReferrer-Policy: no-referrer\r\n"
-            ),
-        ));
-    }
-    None
-}
-
 /// Whether a request head asks for an upgrade (a WebSocket).
-fn has_upgrade(head: &str) -> bool {
+pub fn has_upgrade(head: &str) -> bool {
     head.lines()
         .skip(1)
         .any(|l| l.to_ascii_lowercase().starts_with("upgrade:"))
@@ -357,7 +191,7 @@ fn has_upgrade(head: &str) -> bool {
 
 /// An HTTP/1.1 response with the CORS headers, never cached, closing the
 /// connection.
-fn response(code: u16, reason: &str, kind: &str, body: &[u8], method: &str) -> Vec<u8> {
+pub fn response(code: u16, reason: &str, kind: &str, body: &[u8], method: &str) -> Vec<u8> {
     response_with(
         (code, reason),
         kind,
@@ -369,7 +203,7 @@ fn response(code: u16, reason: &str, kind: &str, body: &[u8], method: &str) -> V
 
 /// [`response`] with its own caching and more headers (`extra`, each
 /// line ending with `\r\n`).
-fn response_with(
+pub fn response_with(
     (code, reason): (u16, &str),
     kind: &str,
     body: &[u8],
@@ -443,13 +277,13 @@ impl JoinFront {
         Self::spawn_with(addr, upstream, board, None)
     }
 
-    /// [`Self::spawn`] with the status page (`status`; spec 11.5 *Status
-    /// page*).
+    /// [`Self::spawn`] with more answers of this server (`extra`, e.g.
+    /// a hosted server's status page).
     pub fn spawn_with(
         addr: SocketAddr,
         upstream: Option<SocketAddr>,
         board: JoinBoard,
-        status: Option<StatusBoard>,
+        extra: Option<Arc<dyn ExtraRoutes>>,
     ) -> Result<Self, String> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -469,9 +303,9 @@ impl JoinFront {
                             continue;
                         };
                         let board = board.clone();
-                        let status = status.clone();
+                        let extra = extra.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = serve(conn, upstream, &board, status.as_ref()).await {
+                            if let Err(e) = serve(conn, upstream, &board, extra.as_deref()).await {
                                 tracing::debug!(%e, "join info connection");
                             }
                         });
@@ -492,7 +326,7 @@ async fn serve(
     mut conn: TcpStream,
     upstream: Option<SocketAddr>,
     board: &JoinBoard,
-    status: Option<&StatusBoard>,
+    extra: Option<&dyn ExtraRoutes>,
 ) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(2048);
     let end = tokio::time::timeout(HEAD_TIMEOUT, async {
@@ -516,7 +350,7 @@ async fn serve(
     let Some(end) = end else {
         return Ok(());
     };
-    match route(&buf[..end], board, status, upstream.is_some()) {
+    match route(&buf[..end], board, extra, upstream.is_some()) {
         Route::Answer(bytes) => {
             conn.write_all(&bytes).await?;
             conn.shutdown().await
@@ -706,269 +540,36 @@ mod tests {
         );
     }
 
-    fn status() -> StatusBoard {
-        let s = StatusBoard::default();
-        s.set_page(PageInfo {
-            desktop_link: format!(
-                "ocw://203.0.113.7?cert={}&world=liechtenstein@10",
-                "dd".repeat(32)
-            ),
-            world_name: "Liechtenstein".into(),
-            world_version: Some(10),
-            route: None,
-            version: "0.2.6".into(),
-        });
-        s
-    }
-
-    fn answer(head: &[u8], status: &StatusBoard) -> Option<String> {
+    /// More answers of a server ([`ExtraRoutes`]) come before passing
+    /// on; `/join.json` stays the endpoint's own.
+    #[test]
+    fn extra_routes_answer_before_passing_on() {
+        struct Hello;
+        impl ExtraRoutes for Hello {
+            fn answer(&self, method: &str, path: &str, _head: &str) -> Option<Vec<u8>> {
+                (path == "/" || path == PATH)
+                    .then(|| response(200, "OK", "text/plain", b"hello\n", method))
+            }
+        }
         let board = JoinBoard::default();
         board.set(&info());
-        match route(head, &board, Some(status), true) {
-            Route::Answer(r) => Some(String::from_utf8_lossy(&r).into_owned()),
-            Route::Pass(_) => None,
-        }
-    }
-
-    /// A browser's `GET /` gets the page; a WebSocket to `/` and every
-    /// LiveKit path go on to the voice server (spec 11.5 *Status page*).
-    #[test]
-    fn the_root_is_the_page_for_browsers_and_livekit_keeps_its_paths() {
-        let s = status();
-        let page = answer(
-            b"GET / HTTP/1.1\r\nHost: ride.example.org\r\nAccept: text/html\r\n\r\n",
-            &s,
-        )
-        .expect("the page");
-        assert!(page.starts_with("HTTP/1.1 200 OK\r\n"), "{page}");
-        assert!(page.contains("Content-Type: text/html; charset=utf-8\r\n"));
-        assert!(page.contains("Content-Security-Policy: default-src 'none';"));
-        assert!(page.contains("Ride now in your browser"));
-        assert!(page.contains("https://ocw.newk.it:44433/ride/?together=1"));
-        assert!(page.contains(&format!(
-            "ocw://203.0.113.7?cert={}&amp;world=liechtenstein@10",
-            "dd".repeat(32)
-        )));
-        assert!(page.contains("<dd>Liechtenstein</dd>") && page.contains("<dd>10</dd>"));
-        assert!(!page.contains("{{"), "every placeholder is filled");
-        // With a query too; HEAD: no body.
-        assert!(answer(b"GET /?x=1 HTTP/1.1\r\n\r\n", &s).is_some());
-        let head = answer(b"HEAD / HTTP/1.1\r\n\r\n", &s).unwrap();
-        assert!(head.ends_with("\r\n\r\n"));
-        // A WebSocket upgrade to `/` (any case) and LiveKit's paths pass.
-        for req in [
-            &b"GET / HTTP/1.1\r\nConnection: Upgrade\r\nupgrade: websocket\r\n\r\n"[..],
-            b"GET /rtc?access_token=x HTTP/1.1\r\nUpgrade: websocket\r\n\r\n",
-            b"GET /rtc/v1?access_token=x HTTP/1.1\r\nUpgrade: websocket\r\n\r\n",
-            b"GET /rtc/validate?access_token=x HTTP/1.1\r\n\r\n",
-            b"GET /rtc/v1/validate?access_token=x HTTP/1.1\r\n\r\n",
-            b"POST /twirp/livekit.RoomService/ListRooms HTTP/1.1\r\n\r\n",
-            b"POST / HTTP/1.1\r\n\r\n",
-            b"GET /favicon.ico HTTP/1.1\r\n\r\n",
-            b"GET /index.html HTTP/1.1\r\n\r\n",
-        ] {
-            assert_eq!(answer(req, &s), None, "{}", String::from_utf8_lossy(req));
-        }
-        // Without the status page `/` goes on as before.
-        let board = JoinBoard::default();
+        let extra: &dyn ExtraRoutes = &Hello;
+        let Route::Answer(r) = route(b"GET / HTTP/1.1\r\n\r\n", &board, Some(extra), true) else {
+            panic!()
+        };
+        assert!(String::from_utf8(r).unwrap().ends_with("hello\n"));
+        assert_eq!(
+            route(
+                b"GET /join.json HTTP/1.1\r\n\r\n",
+                &board,
+                Some(extra),
+                true
+            ),
+            route(b"GET /join.json HTTP/1.1\r\n\r\n", &board, None, true)
+        );
         assert!(matches!(
-            route(b"GET / HTTP/1.1\r\n\r\n", &board, None, true),
+            route(b"GET /rtc HTTP/1.1\r\n\r\n", &board, Some(extra), true),
             Route::Pass(_)
         ));
-    }
-
-    #[test]
-    fn join_json_stays_as_it_was_with_the_status_page() {
-        let s = status();
-        let board = JoinBoard::default();
-        board.set(&info());
-        let with = route(b"GET /join.json HTTP/1.1\r\n\r\n", &board, Some(&s), true);
-        let without = route(b"GET /join.json HTTP/1.1\r\n\r\n", &board, None, true);
-        assert_eq!(with, without);
-    }
-
-    #[test]
-    fn stats_json_is_counts_with_cors_and_without_cache() {
-        let s = status();
-        let r = answer(b"GET /stats.json HTTP/1.1\r\n\r\n", &s).unwrap();
-        assert!(
-            r.starts_with("HTTP/1.1 503"),
-            "not ready before the first set"
-        );
-        let mut stats = crate::public_stats::PublicStats::new(1_795_694_400);
-        let mut o = crate::public_stats::Observation::default();
-        o.add(false, 8.0);
-        o.add(true, 0.0);
-        stats.observe(1_795_694_400, 1.0, &o);
-        s.set_stats(&stats.report(
-            1_795_694_410,
-            "0.2.6",
-            &crate::public_stats::WorldNote::default(),
-        ));
-        let r = answer(b"GET /stats.json?t=5 HTTP/1.1\r\n\r\n", &s).unwrap();
-        assert!(r.starts_with("HTTP/1.1 200 OK\r\n"), "{r}");
-        assert!(r.contains("Content-Type: application/json; charset=utf-8\r\n"));
-        assert!(r.contains("Access-Control-Allow-Origin: *\r\n"));
-        assert!(r.contains("Cache-Control: no-store\r\n"));
-        let body = &r[r.find("\r\n\r\n").unwrap() + 4..];
-        let v: serde_json::Value = serde_json::from_str(body).unwrap();
-        assert_eq!(
-            (v["riders"]["humans"].as_u64(), v["riders"]["bots"].as_u64()),
-            (Some(1), Some(1))
-        );
-        assert_eq!(v["uptime_s"], 10);
-        let r = answer(b"OPTIONS /stats.json HTTP/1.1\r\n\r\n", &s).unwrap();
-        assert!(r.starts_with("HTTP/1.1 204"));
-        let r = answer(b"PUT /stats.json HTTP/1.1\r\n\r\n", &s).unwrap();
-        assert!(r.starts_with("HTTP/1.1 405"));
-    }
-
-    /// The riders on the road by name (11.5 Q1 (b)): a hostile name is
-    /// sent as text that no browser reads as markup, and the page puts
-    /// names in only as text, with a cap and "+N more".
-    #[test]
-    fn named_riders_are_served_as_text_and_the_page_sets_them_as_text() {
-        let s = status();
-        let mut stats = crate::public_stats::PublicStats::new(1_795_694_400);
-        let mut o = crate::public_stats::Observation::default();
-        o.add_named(1, "Ada Rider", false, false, 8.0);
-        o.add_named(2, "<script>alert(1)</script> & co", false, false, 8.0);
-        o.add_named(1 << 63 | 3, "Echo", true, true, 0.0);
-        stats.observe(1_795_694_400, 1.0, &o);
-        s.set_stats(&stats.report(
-            1_795_694_460,
-            "0.2.6",
-            &crate::public_stats::WorldNote::default(),
-        ));
-        let r = answer(b"GET /stats.json HTTP/1.1\r\n\r\n", &s).unwrap();
-        assert!(r.contains("Content-Type: application/json; charset=utf-8\r\n"));
-        assert!(r.contains("X-Content-Type-Options: nosniff\r\n"));
-        let body = &r[r.find("\r\n\r\n").unwrap() + 4..];
-        assert!(
-            !body.contains('<') && !body.contains('>') && !body.contains('&'),
-            "{body}"
-        );
-        let v: serde_json::Value = serde_json::from_str(body).unwrap();
-        let online = v["riders"]["online"].as_array().unwrap();
-        let names: Vec<&str> = online.iter().map(|o| o["name"].as_str().unwrap()).collect();
-        assert_eq!(
-            names,
-            ["<script>alert(1)</script> & co", "Ada Rider", "Echo"]
-        );
-        assert_eq!(
-            (online[2]["bot"].as_bool(), online[2]["echo"].as_bool()),
-            (Some(true), Some(true))
-        );
-        assert_eq!(online[1]["riding_s"], 60);
-        assert_eq!(v["riders"]["more"], 0);
-        // The page: names only through textContent, never as HTML.
-        let page = s.page_html();
-        for bad in [
-            "innerHTML",
-            "outerHTML",
-            "insertAdjacentHTML",
-            "document.write",
-        ] {
-            assert!(!page.contains(bad), "{bad}");
-        }
-        assert!(page.contains("String(o.name)") && page.contains("e.textContent = text"));
-        assert!(page.contains("var CAP = 50;") && page.contains("\" more\""));
-        assert!(page.contains("id=\"names\""));
-        // The privacy note says what is shown.
-        assert!(page.contains("The names riders ride under are shown here while they ride"));
-        assert!(page.contains("no IP addresses") && page.contains("no positions"));
-        assert!(!page.contains("counts only"));
-    }
-
-    /// The eight tiles fill whole rows: 4 a row on desktop, 2 on a phone
-    /// (not 5 + 3 from `auto-fill`).
-    #[test]
-    fn the_stat_tiles_fill_whole_rows() {
-        let page = status().page_html();
-        let tiles = page.matches("<div class=\"stat\">").count();
-        assert_eq!(tiles, 8);
-        assert!(!page.contains("auto-fill"));
-        assert!(
-            page.contains(
-                ".grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));"
-            )
-        );
-        assert!(page.contains(".grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }"));
-        assert_eq!(tiles % 4, 0);
-    }
-
-    #[test]
-    fn the_page_files_are_under_their_own_prefix() {
-        let s = status();
-        let r = answer(b"GET /_ocw/icon.svg HTTP/1.1\r\n\r\n", &s).unwrap();
-        assert!(r.starts_with("HTTP/1.1 200 OK\r\n"), "{r}");
-        assert!(r.contains("Content-Type: image/svg+xml\r\n"));
-        assert!(r.contains("Cache-Control: public, max-age=86400\r\n"));
-        assert!(!r.contains("no-store"));
-        assert!(r.contains("<svg"));
-        let r = answer(b"GET /_ocw/../join.json HTTP/1.1\r\n\r\n", &s).unwrap();
-        assert!(r.starts_with("HTTP/1.1 404"));
-        let r = answer(b"POST /_ocw/icon.svg HTTP/1.1\r\n\r\n", &s).unwrap();
-        assert!(r.starts_with("HTTP/1.1 405"));
-    }
-
-    #[test]
-    fn page_values_are_escaped() {
-        let s = StatusBoard::default();
-        s.set_page(PageInfo {
-            world_name: "<script>alert(1)</script>".into(),
-            route: Some("A & B".into()),
-            ..Default::default()
-        });
-        let page = s.page_html();
-        assert!(!page.contains("<script>alert"));
-        assert!(page.contains("&lt;script&gt;") && page.contains("the route A &amp; B"));
-        assert!(page.contains("(not ready yet)"));
-    }
-
-    /// Over real sockets: the page from the endpoint, a WebSocket to `/`
-    /// passed on.
-    #[test]
-    fn serves_the_page_and_passes_a_websocket_to_the_root_over_tcp() {
-        use std::io::{Read, Write};
-        let up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let up_addr = up.local_addr().unwrap();
-        let echo = std::thread::spawn(move || {
-            let (mut s, _) = up.accept().unwrap();
-            let mut got = [0u8; 4096];
-            let mut n = 0;
-            while !got[..n].ends_with(b"\r\n\r\n") {
-                n += s.read(&mut got[n..]).unwrap();
-            }
-            s.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
-                .unwrap();
-            String::from_utf8_lossy(&got[..n]).into_owned()
-        });
-        let front = JoinFront::spawn_with(
-            "127.0.0.1:0".parse().unwrap(),
-            Some(up_addr),
-            JoinBoard::default(),
-            Some(status()),
-        )
-        .unwrap();
-        let mut c = std::net::TcpStream::connect(front.local_addr()).unwrap();
-        c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-        let mut text = String::new();
-        c.read_to_string(&mut text).unwrap();
-        assert!(text.starts_with("HTTP/1.1 200") && text.contains("</html>"));
-        let mut ws = std::net::TcpStream::connect(front.local_addr()).unwrap();
-        ws.write_all(b"GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n")
-            .unwrap();
-        let mut reply = [0u8; 64];
-        let mut n = 0;
-        while !reply[..n].ends_with(b"\r\n\r\n") {
-            n += ws.read(&mut reply[n..]).unwrap();
-        }
-        assert!(reply.starts_with(b"HTTP/1.1 101"));
-        assert!(
-            echo.join()
-                .unwrap()
-                .starts_with("GET / HTTP/1.1\r\nUpgrade: websocket")
-        );
     }
 }

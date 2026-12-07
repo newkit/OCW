@@ -10,12 +10,11 @@
 // The headphones per viewer (spec §7.1.7 Q17).
 pub mod compact;
 pub mod headphones;
-// The signed ride credits of a certified server (spec 14 Phase 4, 4O Q19).
+// The plain headless server's options and game loop (`ocw-server`), with
+// the hooks a hosted server plugs its extras into (sign-in, credits,
+// parts, status page; spec 11.5); native only.
 #[cfg(not(target_arch = "wasm32"))]
-pub mod credits;
-// The parts signed-in riders own, from the accounts backend (4O W5d).
-#[cfg(not(target_arch = "wasm32"))]
-pub mod ownership;
+pub mod cli;
 // What a hosting runs beside its game server: the router's port mappings
 // and the bundled voice server (spec §7.1.6 V2; native only).
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,11 +39,9 @@ pub mod net;
 // UPnP-IGD port mapping on the router while hosting (spec §7.1.7 Q4).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod portmap;
-pub mod public_stats;
-// The access token check against a separate accounts backend's JWKS
-// (`--auth-issuer`, `--auth-jwks-url`; spec 9.1.1, 9.2 H3).
-#[cfg(not(target_arch = "wasm32"))]
-pub mod remote_auth;
+// What the game loop counts per tick for a server's observers (riders,
+// speeds, rides; names only, spec 11.5 *Status page*).
+pub mod observe;
 pub mod stats;
 // Snapshot timing at a client (interval, jitter, age; spec §14 Phase 10 B3).
 pub mod timing;
@@ -1292,7 +1289,7 @@ impl GameServer {
     /// riders and their speeds, people and bots apart, the rides started
     /// and the riders in voice, and each rider on the road by the name it
     /// rides under (11.5 Q1 (b)) – no accounts, addresses or positions.
-    pub fn public_observation(&self) -> public_stats::Observation {
+    pub fn public_observation(&self) -> observe::Observation {
         let client_bots: Vec<RiderId> = self
             .bot_conns
             .iter()
@@ -1304,7 +1301,7 @@ impl GameServer {
         // Echo riders are private test tools (spec 7 *Echo bot*): not on
         // the public page.
         let echoes: Vec<RiderId> = self.session.echoes().into_iter().map(|(e, _)| e).collect();
-        let mut o = public_stats::Observation {
+        let mut o = observe::Observation {
             rides_humans: self.ride_starts.0,
             rides_bots: self.ride_starts.1,
             voice: self.statuses.values().filter(|s| s.in_voice).count() as u32,
@@ -5572,15 +5569,10 @@ mod tests {
             &hello_as(PROTOCOL_VERSION, None, "<script>alert(1)</script>"),
         );
         let o = server.public_observation();
-        let mut stats = public_stats::PublicStats::new(1_795_694_400);
-        stats.observe(1_795_694_400, ocw_core::SIM_DT, &o);
-        let report = stats.report(1_795_694_400, "test", &public_stats::WorldNote::default());
-        let named: Vec<(&str, bool)> = report
-            .riders
-            .online
-            .iter()
-            .map(|r| (r.name.as_str(), r.bot))
-            .collect();
+        let mut named: Vec<(&str, bool)> =
+            o.riders.iter().map(|r| (r.name.as_str(), r.bot)).collect();
+        // People first, then by name (as a status page lists them).
+        named.sort_by_key(|(n, bot)| (*bot, n.to_string()));
         let eve_name = snapshot_name(&server, server.riders[&eve].0);
         assert!(eve_name.starts_with("Rider "), "{eve_name}");
         assert_eq!(
@@ -5591,11 +5583,11 @@ mod tests {
                 ("Bot 1", true),
                 ("Bot 2", true),
             ],
-            "{report:?}"
+            "{o:?}"
         );
-        let json = serde_json::to_string(&report).unwrap();
+        let text = format!("{o:?}");
         for gone in ["Bea", "<script>", "127.0.0.1"] {
-            assert!(!json.contains(gone), "{json}");
+            assert!(!text.contains(gone), "{text}");
         }
     }
 

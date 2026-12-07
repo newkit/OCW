@@ -3,7 +3,8 @@
 # project's owner, NOT open – its files are private until its author allows
 # redistribution. They live on deb in the git-ignored config/fonts/
 # (gobold/: the licensed originals; brand/: the served files made from
-# them) and travel only by this script and `deploy-server.sh fonts-sync`.
+# them) and travel only by this script and the deploy kit's `fonts-sync`
+# (private repository, spec 10).
 # Never commit, upload (GitHub: no commits, Actions artifacts or Pages),
 # print or embed them; the test `no_private_font_is_tracked` guards git.
 #
