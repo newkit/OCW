@@ -185,6 +185,12 @@ pub fn classify(key: &str) -> Option<Class> {
             "",
             "road graph (crossings without layer / bridge / tunnel)",
         ),
+        "crossing.clearance" => quality(
+            "I8",
+            "crossing_clearance",
+            "m",
+            "road heights at grade-separated crossings (surface_solve, B3)",
+        ),
         "road.crossing_step_untagged" => quality(
             "I8",
             "crossing_untagged",
@@ -649,7 +655,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 31] = [
+const KEYS: [&str; 32] = [
     "plants.on_road",
     "occupancy.on_road.lamp",
     "occupancy.building_on_road",
@@ -681,6 +687,7 @@ const KEYS: [&str; 31] = [
     "water.lake_not_level",
     "road.vertical.kink.crease",
     "plan.surface_overlap",
+    "crossing.clearance",
 ];
 
 /// The class of a class name.

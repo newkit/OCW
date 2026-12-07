@@ -833,6 +833,37 @@ fn lint_plan(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut LintRe
             },
         );
     }
+    // The clearance the height solve could not meet (I8; W2b (4)).
+    r.tallies
+        .entry("crossing.clearance".to_string())
+        .or_default();
+    for s in crate::clearance::shortfalls(g, &cs) {
+        let (eu, el) = (&g.edges[s.upper], &g.edges[s.lower]);
+        let lower_at = s.lower_m;
+        r.add_at(
+            "crossing.clearance",
+            s.short_m(),
+            case(
+                s.at,
+                s.short_m(),
+                el.osm_way,
+                format!(
+                    "w{} {:?} over w{}: {:.2} m apart, {:.2} m needed ({} m headroom and the structure)",
+                    eu.osm_way,
+                    s.how,
+                    el.osm_way,
+                    s.separation_m,
+                    s.required_m,
+                    crate::clearance::CLEARANCE_M
+                ),
+            ),
+            Place::Edge {
+                edge: s.lower as u32,
+                from_m: (lower_at - 2.5).max(0.0),
+                to_m: lower_at + 2.5,
+            },
+        );
+    }
 }
 
 /// Barriers on a carriageway (section `OBST`, spec §14 Phase 12 12H, Q7):

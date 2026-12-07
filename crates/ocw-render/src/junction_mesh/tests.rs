@@ -134,6 +134,22 @@ fn junction_surfaces_meet_the_strips_without_steps_or_overlaps() {
             "plan: T at 170°",
             fixtures::t_junction_at(-0.05, 0.05, 170.0),
         ),
+        // A short link between two junctions (spec 4.8.10 W2b (5): Black
+        // Forest north vertex 52644's 0.19 m seam): its strip meets both
+        // patches' mouth rows, also where the far one lies on the near
+        // junction's main road.
+        (
+            "short link 13 m at 45°",
+            fixtures::short_link(13.0, 0.3, 45.0),
+        ),
+        (
+            "short link 14 m at 45°",
+            fixtures::short_link(14.0, 0.5, 45.0),
+        ),
+        (
+            "short link 12.5 m at 60°",
+            fixtures::short_link(12.5, 0.4, 60.0),
+        ),
     ] {
         let p = parts(&g);
         assert!(

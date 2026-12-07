@@ -181,6 +181,43 @@ pub fn t_junction_at(main_grade: f64, side_grade: f64, angle_deg: f64) -> RoadGr
     )
 }
 
+/// A short link between two through roads (spec 4.8.10 W2b (5), the
+/// dual carriageway's link in Liechtenstein, Black Forest north's vertex
+/// 52644): two roads along x (secondary, 5 m), one level through vertex 0
+/// at the origin, one 1.5 % up towards +x through vertex 1 (`rise` higher
+/// there), joined by a residential link (5 m, edge 4) `len` long at
+/// `angle_deg` to them, climbing the `rise` – longer than a cluster's
+/// edge (J3), its mouths so far out that neither end has room for a side
+/// arm's blend.
+pub fn short_link(len: f64, rise: f64, angle_deg: f64) -> RoadGraph {
+    let (s, c) = angle_deg.to_radians().sin_cos();
+    let (x1, z1) = (len * c, len * s);
+    let v = [
+        [0.0, 0.0],
+        [x1, z1],
+        [-100.0, 0.0],
+        [100.0, 0.0],
+        [x1 - 100.0, z1],
+        [x1 + 100.0, z1],
+    ];
+    graph(
+        &v,
+        vec![
+            Road::straight(&v, 2, 0, RoadClass::Secondary, 5.0, |_| 0.0),
+            Road::straight(&v, 0, 3, RoadClass::Secondary, 5.0, |_| 0.0),
+            Road::straight(&v, 4, 1, RoadClass::Secondary, 5.0, move |s| {
+                rise + (s - 100.0) * 0.015
+            }),
+            Road::straight(&v, 1, 5, RoadClass::Secondary, 5.0, move |s| {
+                rise + s * 0.015
+            }),
+            Road::straight(&v, 0, 1, RoadClass::Residential, 5.0, move |s| {
+                rise * s / len
+            }),
+        ],
+    )
+}
+
 /// A side road meeting a dual carriageway (J3 clusters): two carriageways
 /// along x (secondary, 5 m, climbing 3 % towards +x) 7 m apart (a 2 m
 /// median), at z = 0 (vertex 0) and z = 7 (vertex 1), joined by a 7 m edge

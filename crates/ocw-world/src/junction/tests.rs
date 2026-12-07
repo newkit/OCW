@@ -1109,3 +1109,82 @@ fn two_leaning_mouths_share_the_edge_between_them() {
     assert!(wa > 0.0 && wb > 0.0);
     assert!(wa + wb <= room + 1e-9, "{wa} + {wb} > {room}");
 }
+
+/// A short link between two junctions (spec 4.8.10 W2b (5), Black Forest
+/// north's vertex 52644: a 10.7 m track between two T junctions, a 0.16 m
+/// step): the link's strip starts at the mouth row of the patch at either
+/// end and ends at the other's – also where the far mouth row lies within
+/// reach of the near junction's main road, which used to lower it under
+/// that road (Q7's rule for side roads crossing the main road).
+#[test]
+fn a_short_link_meets_both_mouth_rows() {
+    let mut lowered_before = 0;
+    let mut cases = 0;
+    for len in [13.0, 14.0, 16.0] {
+        for ang in [25.0, 30.0, 35.0, 45.0, 60.0] {
+            for rise in [0.3, 0.6] {
+                let g = fixtures::short_link(len, rise, ang);
+                let js = JunctionSet::new(&g);
+                let (Some(p0), Some(p1)) = (js.patch(&g, 0), js.patch(&g, 1)) else {
+                    continue;
+                };
+                if p0.members.len() > 1 {
+                    continue;
+                }
+                let strips = fixtures::strips(&g);
+                let (_, s) = strips.iter().find(|(e, _)| *e == 4).expect("the link");
+                let Some(sh) = js.shape_strip(&g, 4, &s.points, s.width_m / 2.0) else {
+                    continue;
+                };
+                if sh.rows.len() < 2 {
+                    continue;
+                }
+                cases += 1;
+                let row = |p: &Patch| {
+                    let a = p.arms.iter().find(|a| a.edge == 4).expect("the link's arm");
+                    a.row.map(|q| q.map(|x| x as f32))
+                };
+                // The strip runs from vertex 0 to vertex 1.
+                for (k, (drawn, mouth)) in
+                    [(sh.rows[0], row(p0)), (sh.rows[sh.rows.len() - 1], row(p1))]
+                        .into_iter()
+                        .enumerate()
+                {
+                    for c in 0..2 {
+                        let d = (drawn[c][1] - mouth[c][1]).abs();
+                        assert!(
+                            d < 1e-3,
+                            "{len} m at {ang}°, rise {rise}: the strip's end {k} corner {c} at {:.3}, the patch's mouth row at {:.3}",
+                            drawn[c][1],
+                            mouth[c][1]
+                        );
+                    }
+                }
+                // Whether the far mouth row lies on the near main road (the
+                // case that lowered it).
+                let on = p0
+                    .main_road_height(
+                        &g,
+                        xz(row(p1)[0].map(f64::from)),
+                        MAIN_REACH_M,
+                        SIDE_MARGIN_M,
+                    )
+                    .is_some()
+                    || p0
+                        .main_road_height(
+                            &g,
+                            xz(row(p1)[1].map(f64::from)),
+                            MAIN_REACH_M,
+                            SIDE_MARGIN_M,
+                        )
+                        .is_some();
+                lowered_before += usize::from(on);
+            }
+        }
+    }
+    assert!(cases >= 10, "{cases} links measured");
+    assert!(
+        lowered_before > 0,
+        "some far mouth rows lie on the near main road"
+    );
+}

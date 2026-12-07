@@ -4237,18 +4237,47 @@ impl JunctionSet {
             let mut k = keep.iter();
             rows.retain(|_| *k.next().expect("same length"));
         }
+        // Each end's rows – its mouth row (the patch's) and its blend's rows
+        // past it – as edge metres: the other end's Q7 rules below leave
+        // them where they are. On a short edge between two junctions (Black
+        // Forest north's vertex 52644: 10.7 m, mouths 4.8 m from each) the
+        // far patch's mouth row lies within reach of this end's main road;
+        // lowering it under that road left a step of 0.16 m to the far
+        // patch, lowering its blend a crease of 0.1 m (spec 4.8.10 W2b (5)).
+        let own_rows: Vec<Option<(f64, f64, f64)>> = ends
+            .iter()
+            .map(|end| match end {
+                Some(EndRule::Patch(p, ai)) => {
+                    let a = &p.arms[*ai];
+                    let past = self.past_m(g, p, *ai).max(0.0);
+                    let (m0, m1) = (a.s_edge(a.mouth_m), a.s_edge(a.mouth_m + past));
+                    Some((m0, m0.min(m1), m0.max(m1)))
+                }
+                _ => None,
+            })
+            .collect();
+        // The row at edge metres `s`: end `k`'s own mouth row (`Some(true)`,
+        // it always stays), one of the other end's rows (`Some(false)`: it
+        // stays unless it lies on end `k`'s main carriageway itself – then
+        // Q7 comes first) or neither.
+        let row_of = |k: usize, s: f64| -> Option<bool> {
+            own_rows.iter().enumerate().find_map(|(j, r)| match r {
+                Some((m, _, _)) if j == k => ((s - m).abs() < 1e-6).then_some(true),
+                Some((_, lo, hi)) if j != k => (s >= lo - 1e-6 && s <= hi + 1e-6).then_some(false),
+                _ => None,
+            })
+        };
         // §4.8.8 Q7: a side road's strip never stands above (or on) the
         // main road's carriageway where it crosses it past its mouth (a
         // narrow side road whose mouth lies on the main road): there it
         // lies under the main road's surface, which is drawn.
-        for end in &ends {
+        for (k_end, end) in ends.iter().enumerate() {
             let Some(EndRule::Patch(p, ai)) = end else {
                 continue;
             };
             if !p.through.is_some_and(|t| !t.contains(ai)) {
                 continue;
             }
-            let mouth = p.arms[*ai].s_edge(p.arms[*ai].mouth_m);
             let main_at = |q: &[f32; 3]| {
                 p.main_road_height(
                     g,
@@ -4258,6 +4287,15 @@ impl JunctionSet {
                 )
             };
             let on = |q: &[f32; 3]| main_at(q).is_some();
+            let on_itself = |q: &[f32; 3]| {
+                p.main_road_height(g, [f64::from(q[0]), f64::from(q[2])], MAIN_REACH_M, 0.0)
+                    .is_some()
+            };
+            let fixed_for = |s: f64, row: &[[f32; 3]; 2]| match row_of(k_end, s) {
+                Some(true) => true,
+                Some(false) => !row.iter().any(on_itself),
+                None => false,
+            };
             let under = |q: &mut [f32; 3]| {
                 let x = [f64::from(q[0]), f64::from(q[2])];
                 if let Some(m) = main_at(q).or_else(|| p.main_own(x)) {
@@ -4270,7 +4308,7 @@ impl JunctionSet {
             // A row with a corner on the carriageway lies under it whole (a
             // row across its edge would rise above it between its corners).
             for (i, it) in items.iter().enumerate() {
-                if (it.0 - mouth).abs() < 1e-6 || !rows[i].iter().any(on) {
+                if fixed_for(it.0, &rows[i]) || !rows[i].iter().any(on) {
                     continue;
                 }
                 rows[i].iter_mut().for_each(under);
@@ -4284,7 +4322,6 @@ impl JunctionSet {
             // it. Such rows go down until the triangles lie under it; the
             // mouth row stays (the patch's), the row after it goes down by
             // as much more as its share there asks.
-            let s_mouth = mouth;
             let room = |s: f64| {
                 let m = if p.arms[*ai].at_from { s } else { len - s };
                 m <= p.arms[*ai].mouth_m + MAIN_REACH_M
@@ -4296,8 +4333,8 @@ impl JunctionSet {
                         continue;
                     }
                     let fixed = [
-                        (items[i].0 - s_mouth).abs() < 1e-6,
-                        (items[i + 1].0 - s_mouth).abs() < 1e-6,
+                        fixed_for(items[i].0, &rows[i]),
+                        fixed_for(items[i + 1].0, &rows[i + 1]),
                     ];
                     let [l0, r0] = rows[i];
                     let [l1, r1] = rows[i + 1];
