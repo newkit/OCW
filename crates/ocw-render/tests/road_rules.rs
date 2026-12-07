@@ -365,3 +365,93 @@ fn a_slanting_side_road_takes_the_slope_of_the_road_it_joins() {
         );
     }
 }
+
+/// I24 (R11): ground narrower than 1 m between two drawn roads is a
+/// sliver – two loose strips side by side 0.6 m apart; 1.5 m apart (a
+/// verge of its own) and a plain road are none.
+#[test]
+fn ground_under_1_m_between_two_roads_is_a_sliver() {
+    let side_by_side = |gap: f32| {
+        let mut b = main_road();
+        for p in &mut b.points {
+            p[2] += 7.0 + gap;
+        }
+        measure_package(&package((47.0, 9.0), vec![main_road(), b]), None, &[])
+    };
+    let r = side_by_side(0.6);
+    assert_eq!(count(&r, "road.sliver"), 1, "{:?}", r.counts());
+    // About 400 m × 0.6 m.
+    let area = worst(&r, "road.sliver");
+    assert!((200.0..280.0).contains(&area), "{area}");
+    let r = side_by_side(1.5);
+    assert_eq!(count(&r, "road.sliver"), 0, "{:?}", r.findings);
+    let r = measure_package(&package((47.0, 9.0), vec![main_road()]), None, &[]);
+    assert_eq!(count(&r, "road.sliver"), 0, "{:?}", r.findings);
+}
+
+/// W2c (2), R3 / R11 at the layer the rider sees: a side street ending on
+/// a road at a junction without a surface (the end conformed to it, W2c
+/// (1)) is cut back to the road's edge – no strip on the other road, no
+/// ground along the joining line, no step – square and at a slant.
+#[test]
+fn a_side_street_ends_on_the_edge_of_the_road_it_meets() {
+    use ocw_world::junction::fixtures::{t_junction, t_junction_at};
+    for (name, g) in [
+        ("square", t_junction(RoadClass::Secondary, 0.06, 0.15)),
+        ("slant", t_junction_at(0.08, 0.10, 50.0)),
+        ("slant back", t_junction_at(0.0, 0.05, 125.0)),
+    ] {
+        let r = measure_package(&graph_package(g, true), None, &[]);
+        for key in ["road.overlap", "road.end_step", "junction.mouth_step"] {
+            assert_eq!(count(&r, key), 0, "{name} {key}: {:?}", r.findings);
+        }
+        // Only the acute corner's own wedge (the corner without its kerb
+        // radius, W2c (3)): under a square metre, no sliver along the
+        // joining line.
+        let wedge: f32 = r
+            .findings
+            .iter()
+            .filter(|f| f.key == "road.sliver")
+            .map(|f| f.value)
+            .sum();
+        assert!(wedge < 1.0, "{name}: {:?}", r.findings);
+    }
+}
+
+/// Two roads side by side (one-way carriageways, a slip road beside its
+/// road): a secondary road 7 m wide along x and a one-way road 3.5 m wide
+/// beside it, `gap` m between their edges (negative: lying on each other),
+/// `dh` m higher, each its own edge (no vertex in common).
+fn side_by_side(gap: f64, dh: f64) -> WorldPackage {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let z = 3.5 + gap + 1.75;
+    let v = [[-100.0, 0.0], [100.0, 0.0], [-100.0, z], [100.0, z]];
+    let g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, RoadClass::Secondary, 7.0, |s| s * 0.02),
+            Road::straight(&v, 2, 3, RoadClass::Tertiary, 3.5, move |s| s * 0.02 + dh),
+        ],
+    );
+    graph_package(g, true)
+}
+
+/// W2c (2), R3 / R11 at the drawn meshes: roads side by side at one
+/// height become one surface – a 0.6 m gap closed, a road lying 1 m on
+/// the other cut back to its edge (the lower road's edge on the higher
+/// road's: one shared line); at different heights (0.5 m) they stay
+/// apart, the ground between them is left for W4b's bank.
+#[test]
+fn roads_side_by_side_become_one_surface() {
+    for gap in [0.6, 0.0, -1.0] {
+        let r = measure_package(&side_by_side(gap, 0.0), None, &[]);
+        assert_eq!(count(&r, "road.sliver"), 0, "{gap}: {:?}", r.findings);
+        assert_eq!(count(&r, "road.overlap"), 0, "{gap}: {:?}", r.findings);
+    }
+    // 1.5 m apart: a verge of its own, left.
+    let r = measure_package(&side_by_side(1.5, 0.0), None, &[]);
+    assert_eq!(count(&r, "road.sliver"), 0, "{:?}", r.findings);
+    // At different heights: not paved together.
+    let r = measure_package(&side_by_side(0.6, 0.5), None, &[]);
+    assert_eq!(count(&r, "road.sliver"), 1, "{:?}", r.findings);
+}

@@ -16,9 +16,10 @@
 # Each: `world-builder road-rules` (counts, largest places, CSV) and
 # `world-builder quality --golden worlds/golden.toml --invariants report`.
 # Usage: scripts/w2c-measure.sh [li|ad|bf|tf|grid]...   (default: all)
+# OCW_W2C_OUT: the output folder (W2c (2): data/w2c2-test/ with its test builds).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-OUT=$PWD/data/w2c-test
+OUT=${OCW_W2C_OUT:-$PWD/data/w2c-test}
 mkdir -p "$OUT"
 cargo build -q --release -p world-builder
 WB=target/release/world-builder

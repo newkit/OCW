@@ -144,6 +144,68 @@ pub fn end_kind(
     Some(format!("end: {rule}, {other}, {dist:.1} m from the vertex"))
 }
 
+/// What an overlap or sliver lies between (W2c (2)): the two edges'
+/// shared vertex and its rule (a surface, a mitre, none and why) with the
+/// angle between them there, or two roads that do not meet (side by
+/// side, crossing); a strip on a surface it is no arm of.
+pub fn pair_kind(
+    g: &ocw_world::graph::RoadGraph,
+    pj: &ocw_render::junction_mesh::PackageJunctions,
+    f: &RuleFinding,
+) -> Option<String> {
+    use ocw_world::junction::VertexRule;
+    if !matches!(f.key, "road.overlap" | "road.sliver") {
+        return None;
+    }
+    let (Some(a), other) = (f.who.edge(), f.other) else {
+        return None;
+    };
+    let b = match other {
+        Some(Who::Patch(_)) => return Some("pair: on a surface".into()),
+        Some(Who::Edge(b)) => b as usize,
+        _ => return Some("pair: other".into()),
+    };
+    let (ea, eb) = (g.edges.get(a)?, g.edges.get(b)?);
+    let shared = [ea.from, ea.to]
+        .into_iter()
+        .find(|v| *v == eb.from || *v == eb.to);
+    let Some(v) = shared else {
+        let layer = if ea.bridge || eb.bridge || ea.tunnel || eb.tunnel {
+            ", a bridge or tunnel"
+        } else {
+            ""
+        };
+        return Some(format!("pair: apart{layer}"));
+    };
+    // The directions out of the shared vertex.
+    let out = |e: &ocw_world::graph::Edge| {
+        let p = &e.points;
+        let (q0, q1) = if e.from == v {
+            (p[0], p[1.min(p.len() - 1)])
+        } else {
+            (p[p.len() - 1], p[p.len().saturating_sub(2)])
+        };
+        (q1[1] - q0[1]).atan2(q1[0] - q0[0])
+    };
+    let mut ang = (out(ea) - out(eb)).abs().to_degrees();
+    if ang > 180.0 {
+        ang = 360.0 - ang;
+    }
+    let vi = v.0 as usize;
+    let rule = match pj.set.rule(g, vi) {
+        Some(VertexRule::Patch(_)) => "surface".to_string(),
+        Some(VertexRule::Mitre(_)) => "mitre".to_string(),
+        None => format!(
+            "none: {}",
+            pj.set.fallback_reason(g, vi).unwrap_or("a plain end")
+        ),
+    };
+    Some(format!(
+        "pair: at a vertex ({} roads, {rule}), {ang:.0}° apart",
+        pj.set.edges_at(vi).len()
+    ))
+}
+
 /// The note of a finding: its own, the other piece's OSM way, the tile.
 fn note(pkg: &WorldPackage, f: &RuleFinding) -> String {
     let other = f.other.map(|o| osm(pkg, o)).filter(|w| *w != 0);
@@ -199,6 +261,31 @@ pub fn run(
         for f in &mut rep.findings {
             if let Some(k) = end_kind(g, &pj, f) {
                 f.note = format!("{}; {k}", f.note);
+            }
+            if let Some(k) = pair_kind(g, &pj, f) {
+                f.note = format!("{}; {k}", f.note);
+            }
+        }
+        // The overlaps and slivers by what they lie between.
+        for key in ["road.overlap", "road.sliver"] {
+            let mut by: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
+            for f in rep.findings.iter().filter(|f| f.key == key) {
+                let k = pair_kind(g, &pj, f).unwrap_or_else(|| "pair: other".into());
+                // Coarse: the rule and the angle in 15° steps.
+                let k = match k.rfind(", ") {
+                    Some(i) if k.ends_with("° apart") => {
+                        let deg: f64 = k[i + 2..k.len() - "° apart".len()].parse().unwrap_or(0.0);
+                        let b = (deg / 15.0).floor() * 15.0;
+                        format!("{} {b:.0}–{:.0}°", &k[..i], b + 15.0)
+                    }
+                    _ => k,
+                };
+                let e = by.entry(k).or_default();
+                e.0 += 1;
+                e.1 += f64::from(f.value);
+            }
+            for (k, (n, a)) in by {
+                println!("  {key} by {k}: {n} ({a:.1})");
             }
         }
     }

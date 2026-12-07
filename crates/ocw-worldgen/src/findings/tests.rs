@@ -398,6 +398,7 @@ fn the_road_rules_are_pending_safety_classes() {
             "barrier_on_sidewalk",
         ),
         ("road.holes.zone_border", "I16", "zone_border_gap"),
+        ("road.sliver", "I24", "road_sliver"),
     ] {
         let c = classify(key).unwrap_or_else(|| panic!("{key}"));
         assert_eq!((c.invariant, c.name), (inv, name), "{key}");

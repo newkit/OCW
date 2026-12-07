@@ -270,6 +270,14 @@ fn crossing(u: f32, du: f32, t: f32, dt: f32, half: f32, kind: u32, h: u32) -> v
     }
 }
 
+// A painted island's hatching (spec 4.8.10 R11, W2c (2);
+// junction_mesh::painted_islands): stripes 0.15 m wide every 0.6 m at 45°,
+// (u, t) the offset in the plane.
+fn hatch(u: f32, du: f32, t: f32, dt: f32) -> f32 {
+    let w = (u + t) * 0.70710678;
+    return dash_cov(w, max(max(du, dt), 1e-3), 0.15, 0.45);
+}
+
 // Integer hash (ocw_world::road_dress::hash2) and its unit value.
 fn hash2(a: i32, b: i32) -> u32 {
     var h = bitcast<u32>(a) * 0x8da6b343u + bitcast<u32>(b) * 0xd8163841u + 0x9e3779b9u;
@@ -1040,7 +1048,12 @@ fn fragment(
     }
     var alpha = pbr_input.material.base_color.a;
     if kind == 5u {
-        let c = crossing(u, du, v, dv, half, lines & 3u, (lines >> 2u) & 3u);
+        var c = vec2<f32>(0.0);
+        if (lines & 16u) != 0u {
+            c = vec2<f32>(hatch(u, du, v, dv), 0.0);
+        } else {
+            c = crossing(u, du, v, dv, half, lines & 3u, (lines >> 2u) & 3u);
+        }
         albedo = select(look.line_colour.rgb, look.crossing_colour.rgb, c.y > c.x);
         alpha = max(c.x, c.y) * 0.92;
         rough = 0.55;

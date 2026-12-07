@@ -103,6 +103,9 @@ pub const FLAG_SETTLED: u8 = 1;
 pub const FLAG_PLAN: u8 = 2;
 /// The marker before a patch record's holes (W2b).
 const HOLES_MARK: u8 = b'H';
+/// The marker before a patch record's painted islands (W2c (2)), after
+/// its holes.
+const PAINTED_MARK: u8 = b'P';
 
 /// One arm of a stored patch.
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +141,9 @@ pub struct StoredPatch {
     /// Holes in the surface (W2b: a roundabout's central island), each a
     /// loop of offsets from the patch's centre (counter-clockwise).
     pub holes: Vec<Vec<[f32; 2]>>,
+    /// Painted islands (spec 4.8.10 R11, W2c (2)): islands narrower than a
+    /// metre, paved over (loops of offsets from the patch's centre).
+    pub painted: Vec<Vec<[f32; 2]>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -203,6 +209,15 @@ impl JunctionIndex {
                         by_plan: p.by_plan,
                         holes: p
                             .holes
+                            .iter()
+                            .map(|h| {
+                                h.iter()
+                                    .map(|q| [(q[0] - c[0]) as f32, (q[1] - c[1]) as f32])
+                                    .collect()
+                            })
+                            .collect(),
+                        painted: p
+                            .painted
                             .iter()
                             .map(|h| {
                                 h.iter()
@@ -522,17 +537,25 @@ pub fn write_junctions(i: &JunctionIndex, b: &mut Vec<u8>) {
                 }
                 // W2's field (older readers skip it): bit 0 the plan made it.
                 r.push(u8::from(p.by_plan));
-                // W2b's (older readers skip it): the holes.
-                if !p.holes.is_empty() {
-                    r.push(HOLES_MARK);
-                    r.push(p.holes.len() as u8);
-                    for h in &p.holes {
+                // W2b's (older readers skip it): the holes; W2c (2)'s
+                // after them (written with the holes' block, empty or
+                // not): the painted islands.
+                let loops = |r: &mut Vec<u8>, mark: u8, l: &[Vec<[f32; 2]>]| {
+                    r.push(mark);
+                    r.push(l.len() as u8);
+                    for h in l {
                         r.extend((h.len() as u16).to_le_bytes());
                         for q in h {
                             r.extend(q[0].to_le_bytes());
                             r.extend(q[1].to_le_bytes());
                         }
                     }
+                };
+                if !p.holes.is_empty() || !p.painted.is_empty() {
+                    loops(&mut r, HOLES_MARK, &p.holes);
+                }
+                if !p.painted.is_empty() {
+                    loops(&mut r, PAINTED_MARK, &p.painted);
                 }
             }
         }
@@ -605,8 +628,8 @@ pub fn read_junctions(payload: &[u8]) -> Result<JunctionIndex, String> {
                 let by_plan = q.u8().is_ok_and(|b| b & 1 != 0);
                 // W2b: the holes, where written (after their marker; bytes
                 // of a newer builder that do not read as holes are skipped).
-                let holes = (|| -> Result<Vec<Vec<[f32; 2]>>, String> {
-                    if q.u8()? != HOLES_MARK {
+                let mut loops = |mark: u8| -> Result<Vec<Vec<[f32; 2]>>, String> {
+                    if q.u8()? != mark {
                         return Err(String::new());
                     }
                     let mut holes = Vec::new();
@@ -619,8 +642,10 @@ pub fn read_junctions(payload: &[u8]) -> Result<JunctionIndex, String> {
                         holes.push(h);
                     }
                     Ok(holes)
-                })()
-                .unwrap_or_default();
+                };
+                let holes = loops(HOLES_MARK).unwrap_or_default();
+                // W2c (2): the painted islands, after the holes.
+                let painted = loops(PAINTED_MARK).unwrap_or_default();
                 StoredRule::Patch(StoredPatch {
                     arms,
                     outline,
@@ -629,6 +654,7 @@ pub fn read_junctions(payload: &[u8]) -> Result<JunctionIndex, String> {
                     run_on,
                     by_plan,
                     holes,
+                    painted,
                 })
             }
             // A kind from a newer builder: no surface here.

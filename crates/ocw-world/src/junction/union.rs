@@ -27,6 +27,9 @@ use super::{P2, add, cross, dot, mul, norm, sub, unit};
 
 /// A hole of the union smaller than this (m²) is paved over.
 pub const HOLE_MIN_M2: f64 = 4.0;
+/// A hole narrower than this (m; twice the largest circle inside it) is
+/// paved over and drawn as a painted island (spec 4.8.10 R11, W2c (2)).
+pub const ISLAND_MIN_WIDTH_M: f64 = 1.0;
 /// The side pieces of a band are at most this long (m).
 const SIDE_STEP_M: f64 = 1.5;
 /// The mouth rows are cut into pieces at most this long (m).
@@ -52,6 +55,50 @@ pub struct Band {
 pub struct Loops {
     pub outer: Vec<(P2, Option<usize>)>,
     pub holes: Vec<Vec<P2>>,
+    /// Holes narrower than [`ISLAND_MIN_WIDTH_M`]: paved over, drawn as
+    /// painted islands (counter-clockwise, as the holes).
+    pub painted: Vec<Vec<P2>>,
+}
+
+/// The width of a closed loop: twice the radius of the largest circle
+/// inside it (m), found on a grid of 2 cm – 5 cm.
+pub fn loop_width(p: &[P2]) -> f64 {
+    let n = p.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let perimeter: f64 = (0..n).map(|k| norm(sub(p[(k + 1) % n], p[k]))).sum();
+    // The largest circle's radius is at most 2 A / P: a loop clearly wide
+    // enough is not searched.
+    let bound = 2.0 * signed_area(p).abs() / perimeter.max(1e-9);
+    if bound >= 4.0 * ISLAND_MIN_WIDTH_M {
+        return 2.0 * bound;
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for q in p {
+        lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+        hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+    }
+    let area = (hi[0] - lo[0]) * (hi[1] - lo[1]);
+    let step = (area / 250_000.0).sqrt().clamp(0.02, 0.05);
+    let poly = Poly::new(p.to_vec(), vec![None; n]);
+    let mut best = 0.0f64;
+    let mut y = lo[1] + 0.5 * step;
+    while y < hi[1] {
+        let mut x = lo[0] + 0.5 * step;
+        while x < hi[0] {
+            let q = [x, y];
+            if poly.contains(q) == Some(true) {
+                let d = (0..n)
+                    .map(|k| super::seg_dist(q, p[k], p[(k + 1) % n]))
+                    .fold(f64::INFINITY, f64::min);
+                best = best.max(d);
+            }
+            x += step;
+        }
+        y += step;
+    }
+    2.0 * best
 }
 
 /// A closed polygon with a tag per piece (piece k runs from point k to
@@ -451,6 +498,7 @@ pub fn union_loops(bands: &[Band], discs: &[(P2, f64)]) -> Result<Loops, &'stati
     }
     let mut outer: Option<Vec<(P2, Option<usize>)>> = None;
     let mut holes = Vec::new();
+    let mut painted = Vec::new();
     for lp in loops {
         let pts: Vec<P2> = lp.iter().map(|x| x.0).collect();
         let a = signed_area(&pts);
@@ -469,7 +517,12 @@ pub fn union_loops(bands: &[Band], discs: &[(P2, f64)]) -> Result<Loops, &'stati
                 .map(|x| x.0)
                 .collect();
             h.reverse();
-            holes.push(h);
+            // Narrower than a metre: paved over, a painted island (R11).
+            if loop_width(&h) < ISLAND_MIN_WIDTH_M {
+                painted.push(h);
+            } else {
+                holes.push(h);
+            }
         }
     }
     let outer = outer.ok_or("the union has no outline")?;
@@ -486,9 +539,15 @@ pub fn union_loops(bands: &[Band], discs: &[(P2, f64)]) -> Result<Loops, &'stati
             .total_cmp(&b[0][0])
             .then(a[0][1].total_cmp(&b[0][1]))
     });
+    painted.sort_by(|a: &Vec<P2>, b: &Vec<P2>| {
+        a[0][0]
+            .total_cmp(&b[0][0])
+            .then(a[0][1].total_cmp(&b[0][1]))
+    });
     Ok(Loops {
         outer: simplify(pts),
         holes,
+        painted,
     })
 }
 
@@ -616,6 +675,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Two carriageways 20 m long side by side, joined at both ends by a
+    /// road across: the island between them (`gap` wide).
+    fn two_carriageways(gap: f64) -> Loops {
+        let z = 5.0 + gap;
+        let bands = vec![
+            Band {
+                line: vec![[0.0, 0.0], [20.0, 0.0]],
+                half: 2.5,
+                mouth: None,
+            },
+            Band {
+                line: vec![[0.0, z], [20.0, z]],
+                half: 2.5,
+                mouth: None,
+            },
+            Band {
+                line: vec![[0.0, -10.0], [0.0, z + 10.0]],
+                half: 2.5,
+                mouth: Some(0),
+            },
+            Band {
+                line: vec![[20.0, -10.0], [20.0, z + 10.0]],
+                half: 2.5,
+                mouth: Some(1),
+            },
+        ];
+        union_loops(&bands, &[]).expect("union")
+    }
+
+    /// R11 (W2c (2)): a mapped island narrower than a metre (0.8 m between
+    /// two carriageways) is paved over and becomes a painted island; one
+    /// of 3 m stays an island (a hole with its kerb, R6 / R7).
+    #[test]
+    fn an_island_under_1_m_is_painted() {
+        let l = two_carriageways(0.8);
+        assert!(l.holes.is_empty(), "{:?}", l.holes);
+        assert_eq!(l.painted.len(), 1);
+        let w = loop_width(&l.painted[0]);
+        assert!((0.7..0.9).contains(&w), "{w}");
+        assert!(super::super::plane_mesh::simple_ccw(&l.painted[0]));
+        let l = two_carriageways(3.0);
+        assert_eq!(l.holes.len(), 1);
+        assert!(l.painted.is_empty());
+        assert!((loop_width(&l.holes[0]) - 3.0).abs() < 0.1);
     }
 
     #[test]

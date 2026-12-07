@@ -33,6 +33,8 @@
 //! - **I23 `occupancy.barrier_on_road`, `.barrier_on_sidewalk`** (R10): a
 //!   fence, wall, hedge or guard rail (section `OBST`) over a drawn
 //!   carriageway or sidewalk (m).
+//! - **I24 `road.sliver`** (R11, W2c (2); [`sliver`]): ground narrower
+//!   than 1 m between drawn road surfaces at one height (m²).
 //! - **I16 / I14 across a UTM-zone border `road.holes.zone_border`** (R4):
 //!   a road that ends in one package and goes on in its neighbour of the
 //!   other zone ([`zone_border`]): the gap between the two drawn ends (m),
@@ -53,6 +55,9 @@ use crate::junction_mesh::{Owner, PackageJunctions};
 use crate::package::MeshArrays;
 use crate::road_holes::tri_at;
 use crate::road_mesh::{Kind, NO_STRIP, RoadContext, Rows, decode_b};
+
+pub mod sliver;
+pub use sliver::{SLIVER_M, slivers};
 
 /// Samples this far apart (m).
 pub const STEP_M: f32 = 0.25;
@@ -192,6 +197,23 @@ impl Tagged {
         }
     }
 
+    /// Every triangle whose grid cells meet the box `lo` – `hi`, once.
+    pub fn tris_in(&self, lo: Vec2, hi: Vec2, mut f: impl FnMut(&Tri)) {
+        let mut ids: Vec<u32> = Vec::new();
+        for cx in cell(lo.x)..=cell(hi.x) {
+            for cz in cell(lo.y)..=cell(hi.y) {
+                if let Some(c) = self.cells.get(&(cx, cz)) {
+                    ids.extend_from_slice(c);
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        for i in ids {
+            f(&self.tris[i as usize]);
+        }
+    }
+
     /// The triangles of kind `kind`.
     pub fn of_kind(&self, kind: Kind) -> impl Iterator<Item = &Tri> {
         self.tris.iter().filter(move |t| t.kind == kind as u8)
@@ -205,6 +227,13 @@ impl Near<'_> {
     pub fn each_at(&self, p: Vec2, mut f: impl FnMut(&Tri, f32)) {
         for t in &self.0 {
             t.each_at(p, &mut f);
+        }
+    }
+
+    /// [`Tagged::tris_in`] over every tile.
+    pub fn tris_in(&self, lo: Vec2, hi: Vec2, mut f: impl FnMut(&Tri)) {
+        for t in &self.0 {
+            t.tris_in(lo, hi, &mut f);
         }
     }
 
@@ -383,7 +412,7 @@ pub struct RuleFinding {
 }
 
 /// Every key the detectors report, in the order of part 7.
-pub const KEYS: [&str; 13] = [
+pub const KEYS: [&str; 14] = [
     "road.overlap",
     "junction.mouth_step",
     "road.end_step",
@@ -397,11 +426,12 @@ pub const KEYS: [&str; 13] = [
     "occupancy.barrier_on_road",
     "occupancy.barrier_on_sidewalk",
     "road.holes.zone_border",
+    "road.sliver",
 ];
 
 /// One sample of a detector: where, who, the other piece.
 #[derive(Debug, Clone, Copy)]
-struct Hit {
+pub(crate) struct Hit {
     at: Vec3,
     who: Who,
     other: Option<Who>,
@@ -1326,6 +1356,7 @@ pub fn measure_package(
             kerbs(&c, &mut f);
             outlines(&c, &mut f);
             markings(&c, style, &mut f);
+            slivers(&c, Vec2::new(o[0] as f32, o[1] as f32), size as f32, &mut f);
             if let Some(t) = pkg.obstacles.as_ref().and_then(|o| o.tiles.get(k)) {
                 barriers(&c, &t.lines, &ground, &mut f);
             }

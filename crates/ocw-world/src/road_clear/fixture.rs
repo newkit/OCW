@@ -172,6 +172,7 @@ pub fn world() -> WorldPackage {
                 run_on: Vec::new(),
                 by_plan: false,
                 holes: Vec::new(),
+                painted: Vec::new(),
             }),
         )],
     };

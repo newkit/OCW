@@ -1197,6 +1197,11 @@ pub(super) fn union_surface(
         .iter()
         .map(|h| h.iter().map(|&q| quantised(c, q)).collect())
         .collect();
+    patch.painted = loops
+        .painted
+        .iter()
+        .map(|h| h.iter().map(|&q| quantised(c, q)).collect())
+        .collect();
     let p = finish(patch, outline)?;
     if !covers(g, &p) || !covers_inner(g, &p) {
         Err("the surface leaves part of an arm uncovered or more than 1 m off its profile")

@@ -410,7 +410,93 @@ pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
     for (p, c) in &t.discs {
         mini_disc(&mut out.overlays, p, *c, ctx);
     }
+    for (p, _) in &t.patches {
+        painted_islands(&mut out.overlays, p, ctx);
+    }
     out
+}
+
+/// The overlay code of a painted island's hatching (spec 4.8.10 R11, W2c
+/// (2)): bit 4 of an overlay's lines code (`road.wesl`: diagonal stripes
+/// in the plane, uv the offset from the patch's centre).
+pub const HATCH_CODE: f32 = 16.0;
+/// A painted island's edge line is this wide (m).
+pub const ISLAND_LINE_M: f64 = 0.12;
+
+/// Pushes triangle `t` (indices into `m`) facing up (as the road strips:
+/// a negative cross product in (x, z)).
+fn push_up(m: &mut MeshArrays, t: [u32; 3]) {
+    let p = |i: u32| m.positions[i as usize];
+    let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+    let cross = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+    if cross < 0.0 {
+        m.indices.extend(t);
+    } else {
+        m.indices.extend([t[0], t[2], t[1]]);
+    }
+}
+
+/// A patch's painted islands (spec 4.8.10 R11, W2c (2)): islands narrower
+/// than a metre are paved over (`Patch::painted`) and drawn as an overlay
+/// on the surface – a solid edge line along their outline and diagonal
+/// hatching inside, no kerb and no fill.
+pub fn painted_islands(m: &mut MeshArrays, p: &Patch, ctx: &RoadContext<'_>) {
+    if p.painted.is_empty() {
+        return;
+    }
+    let lift = crate::ROAD_SURFACE_LIFT_M + crate::road_mesh::OVERLAY_LIFT_M;
+    let colour = ctx.style.line_colour;
+    let c = [p.centre[0], p.centre[2]];
+    let at = |q: [f64; 2]| {
+        let h = p.height_at(q).unwrap_or_else(|| p.field(q));
+        Vec3::new(q[0] as f32, h as f32 + lift, q[1] as f32)
+    };
+    for t in p.painted_triangles() {
+        let base = m.positions.len() as u32;
+        for q in t {
+            vertex(
+                m,
+                at(q),
+                colour,
+                1.0,
+                [(q[0] - c[0]) as f32, (q[1] - c[1]) as f32],
+                [code_b(0, Kind::Crossing, 0), HATCH_CODE],
+            );
+        }
+        push_up(m, [base, base + 1, base + 2]);
+    }
+    // The edge line: solid paint (a disc's code at its centre, radius 1).
+    for l in &p.painted {
+        let n = l.len();
+        for k in 0..n {
+            let (a, b) = (l[k], l[(k + 1) % n]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+            if len < 1e-4 {
+                continue;
+            }
+            // Counter-clockwise: the island lies on the left.
+            let inward = [-d[1] / len * ISLAND_LINE_M, d[0] / len * ISLAND_LINE_M];
+            let base = m.positions.len() as u32;
+            for q in [
+                a,
+                b,
+                [b[0] + inward[0], b[1] + inward[1]],
+                [a[0] + inward[0], a[1] + inward[1]],
+            ] {
+                vertex(
+                    m,
+                    at(q),
+                    colour,
+                    1.0,
+                    [0.0, 0.0],
+                    [code_b(0, Kind::Crossing, 0), MINI_DISC_CODE],
+                );
+            }
+            push_up(m, [base, base + 1, base + 2]);
+            push_up(m, [base, base + 2, base + 3]);
+        }
+    }
 }
 
 /// A mini-roundabout's disc (J3, OSM `highway=mini_roundabout`): an

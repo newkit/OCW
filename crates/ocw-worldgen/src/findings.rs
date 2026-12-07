@@ -233,6 +233,7 @@ pub fn classify(key: &str) -> Option<Class> {
             Pending("W2c"),
         ),
         "road.overlap" => safety("I18", "road_overlap", "m²", STRIPS, Pending("W2c")),
+        "road.sliver" => safety("I24", "road_sliver", "m²", STRIPS, Pending("W2c")),
         "junction.mouth_step" => safety("I19", "mouth_step", "m", HEIGHTS, Pending("W2c")),
         "road.end_step" => safety("I19", "end_step", "m", HEIGHTS, Pending("W2c")),
         "kerb.on_road" => safety("I20", "kerb_on_road", "m²", DRESS, Pending("W2c")),
@@ -697,7 +698,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 45] = [
+const KEYS: [&str; 46] = [
     "plants.on_road",
     "occupancy.on_road.lamp",
     "occupancy.building_on_road",
@@ -743,6 +744,7 @@ const KEYS: [&str; 45] = [
     "crossing.cut",
     "occupancy.barrier_on_road",
     "occupancy.barrier_on_sidewalk",
+    "road.sliver",
 ];
 
 /// The class of a class name.
