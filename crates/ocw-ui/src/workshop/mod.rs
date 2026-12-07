@@ -2163,7 +2163,7 @@ fn workshop_input(
             // The workshop app has no ride of its own (4Q): "Go Ride!" on
             // the door asks the page to open the ride app, the scene
             // stays until the page is gone.
-            Out::Leave { apply, then } if then.as_deref() == Some(GO_RIDE_THEN) && ride_url.is_some() => {
+            Out::Leave { apply, then } if then.as_deref() == Some(model::GO_RIDE_THEN) && ride_url.is_some() => {
                 navigation.0 = ride_url.map(str::to_owned);
                 info!("go ride: the page opens {ride_url:?}");
                 break;
