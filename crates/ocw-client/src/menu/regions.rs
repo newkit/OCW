@@ -287,6 +287,7 @@ pub fn request(index: &AreaIndex, sel: &Selection) -> Option<RegionRequest> {
             .collect(),
         estimate: set.bytes,
         far_points: far_points(index, sel),
+        far_km: None,
     })
 }
 

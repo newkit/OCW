@@ -355,6 +355,10 @@ pub struct TerrainLook {
     /// The seasonal ground colours (linear;
     /// [`crate::season::palette_uniform`]).
     pub season_colours: [Vec4; 12],
+    /// The switch to the far level (spec 4.7.4 Q12, [`crate::lod_blend`];
+    /// a start below 0: off): xy the geomorph's band, zw the band the
+    /// tile fades out over where the far level is under it.
+    pub lod: Vec4,
 }
 
 impl Default for TerrainLook {
@@ -371,6 +375,7 @@ impl Default for TerrainLook {
             weather: Vec4::ZERO,
             season: [Vec4::ZERO; 10],
             season_colours: crate::season::palette_uniform(),
+            lod: Vec4::splat(-1.0),
         }
     }
 }
@@ -462,6 +467,16 @@ impl GroundExtension {
 }
 
 impl MaterialExtension for GroundExtension {
+    /// The geomorph and the Earth's curvature (spec 4.7.4 Q12).
+    fn vertex_shader() -> ShaderRef {
+        crate::switches::shader_or_default(
+            crate::switches::plain_arrays(),
+            ShaderRef::Path(
+                AssetPath::from_path_buf(embedded_path!("ground.wesl")).with_source("embedded"),
+            ),
+        )
+    }
+
     fn fragment_shader() -> ShaderRef {
         // The bisect switch (10G): Bevy's standard shader.
         crate::switches::shader_or_default(

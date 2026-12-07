@@ -6,8 +6,13 @@
 //! - **L1** – 4 × 4 km on the 4 km lines of a UTM zone, a 100 m grid of
 //!   41 × 41 heights; drawn from 3 km to 30 km ([`L1_RANGE_M`]).
 //! - **L2** – 16 × 16 km on the 16 km lines (the graph blocks' squares), a
-//!   400 m grid of 41 × 41 heights; drawn from 30 km to the far plane
+//!   400 m grid of 41 × 41 heights; drawn from L1's reach to 120 km
 //!   ([`L2_RANGE_M`]).
+//! - **L3** – 64 × 64 km on the 64 km lines (the block manifests'
+//!   squares), a 1.6 km grid of 41 × 41 heights; drawn from 120 km out to
+//!   the render distance, at most 400 km ([`L3_RANGE_M`]; spec 4.7.4 Q12).
+//!
+//! How far each level reaches follows the render distance ([`Reach`]).
 //!
 //! Each tile carries what the renderer's far terrain reads to colour a
 //! vertex (`ocw-render::far_terrain`), so it draws the same far ground the
@@ -31,8 +36,11 @@
 //!
 //! Pure: no files, threads or clocks (spec 3.5).
 
+pub mod blend;
 pub mod build;
 pub mod index;
+
+pub use blend::Reach;
 #[cfg(test)]
 mod tests;
 
@@ -53,8 +61,19 @@ pub const RASTER: usize = SUB * N;
 pub const RASTER_OFF: usize = 2;
 /// L1 is drawn from the near tiles out to this distance (m).
 pub const L1_RANGE_M: f64 = 30_000.0;
-/// L2 is drawn out to this distance (m): the far plane.
+/// L2 is drawn out to this distance (m); L3 beyond.
 pub const L2_RANGE_M: f64 = 120_000.0;
+/// L3 is drawn out to this distance at most (m): the render distance's
+/// *unlimited*, the data's reach (spec 4.7.4 Q12).
+pub const L3_RANGE_M: f64 = 400_000.0;
+/// L1 reaches about this share of the render distance (Q12) …
+pub const L1_SHARE: f64 = 0.25;
+/// … at least this far beyond the level-0 ring (m) …
+pub const L1_BEYOND_LEVEL0_M: f64 = 1_000.0;
+/// The share of each finer level's reach over which it blends into the
+/// next coarser one (Q12: geomorphing and the colour cross-fade over the
+/// last ~15 %).
+pub const BLEND_SHARE: f64 = 0.15;
 /// No data in a raster plane (class, density, broadleaf).
 pub const NO_DATA: u8 = 255;
 
@@ -63,6 +82,7 @@ pub const NO_DATA: u8 = 255;
 pub enum Level {
     L1,
     L2,
+    L3,
 }
 
 impl Level {
@@ -71,6 +91,37 @@ impl Level {
         match self {
             Level::L1 => 4,
             Level::L2 => 16,
+            Level::L3 => 64,
+        }
+    }
+
+    /// The levels, finest first.
+    pub const ALL: [Level; 3] = [Level::L1, Level::L2, Level::L3];
+
+    /// The next finer level (L1: none – the level-0 tiles).
+    pub fn finer(self) -> Option<Level> {
+        match self {
+            Level::L1 => None,
+            Level::L2 => Some(Level::L1),
+            Level::L3 => Some(Level::L2),
+        }
+    }
+
+    /// The next coarser level (L3: none).
+    pub fn coarser(self) -> Option<Level> {
+        match self {
+            Level::L1 => Some(Level::L2),
+            Level::L2 => Some(Level::L3),
+            Level::L3 => None,
+        }
+    }
+
+    /// 0, 1, 2.
+    pub fn index(self) -> usize {
+        match self {
+            Level::L1 => 0,
+            Level::L2 => 1,
+            Level::L3 => 2,
         }
     }
 
@@ -96,6 +147,7 @@ impl Level {
         match self {
             Level::L1 => 40.0,
             Level::L2 => 150.0,
+            Level::L3 => 400.0,
         }
     }
 
@@ -103,6 +155,7 @@ impl Level {
         match self {
             Level::L1 => "L1",
             Level::L2 => "L2",
+            Level::L3 => "L3",
         }
     }
 
@@ -110,15 +163,17 @@ impl Level {
         match s {
             "L1" => Some(Level::L1),
             "L2" => Some(Level::L2),
+            "L3" => Some(Level::L3),
             _ => None,
         }
     }
 
-    /// The range it is drawn to (m).
+    /// The most it is drawn to (m; [`Reach`] for a render distance).
     pub fn range_m(self) -> f64 {
         match self {
             Level::L1 => L1_RANGE_M,
             Level::L2 => L2_RANGE_M,
+            Level::L3 => L3_RANGE_M,
         }
     }
 }
@@ -212,11 +267,13 @@ impl LodName {
         )
     }
 
-    /// The L2 tile an L1 tile lies in (itself for L2).
+    /// The tile of the next coarser level it lies in (an L1's L2, an L2's
+    /// L3; itself for L3).
     pub fn parent(&self) -> Self {
-        let k = Level::L2.size_km();
+        let level = self.level.coarser().unwrap_or(self.level);
+        let k = level.size_km();
         Self {
-            level: Level::L2,
+            level,
             zone: self.zone,
             e_km: self.e_km.div_euclid(k) * k,
             n_km: self.n_km.div_euclid(k) * k,
@@ -253,11 +310,13 @@ impl LodName {
         }
     }
 
-    /// The L1 tile of an L2's sub-square `(sx, sk)`.
+    /// The finer tile of a sub-square `(sx, sk)`: an L2's L1 tile, an
+    /// L3's L2 tile (an L1's: its own square, see [`LodName::grid_tile`]).
     pub fn child(&self, sx: usize, sk: usize) -> LodName {
-        let step = Level::L1.size_km();
+        let level = self.level.finer().unwrap_or(self.level);
+        let step = self.level.size_km() / 4;
         LodName {
-            level: Level::L1,
+            level,
             zone: self.zone,
             e_km: self.e_km + sx as i32 * step,
             n_km: self.n_km + self.level.size_km() - (sk as i32 + 1) * step,

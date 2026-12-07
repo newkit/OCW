@@ -6,15 +6,25 @@
 // so far away only the stands' larger patches are left.
 //
 // Vertex data (`far_terrain::far_tile_arrays`): uv.x = the trees' cover
-// (0 – 1), uv.y = the alpine share (0 – 1).
+// (0 – 1), uv.y = the alpine share (0 – 1); uv_b.x = the offset to the next
+// coarser level's surface (the geomorph, spec 4.7.4 Q12).
+//
+// The levels meet without a line (Q12, `lod_blend`): the vertex moves to
+// the coarser surface over the last 15 % of its level's reach, the pixels
+// cross-fade over the same band (a far square under the level-0 tiles fades
+// in where they fade out, one beyond its reach fades out where the next
+// level fades in), and the Earth's curvature lowers every vertex.
 
 import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    mesh_functions,
+    view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_view_bindings::view,
 };
 import ocw_render::terrain_shadow;
+import ocw_render::lod_blend;
 
 struct FarLook {
     // x: crown contrast, y: stand contrast, z: stone contrast, w: the
@@ -23,6 +33,11 @@ struct FarLook {
     // xyz: the direction to the sun (the key light); w: the share of the
     // backlit canopy on open ground.
     sun: vec4<f32>,
+    // The level's blend (Q12; a start below 0: off): xy the geomorph's band,
+    // zw the band it fades in over (the finer level's).
+    lod: vec4<f32>,
+    // xy: the band it fades out over (its own, where the coarser level is).
+    lod_out: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -50,11 +65,43 @@ fn detail(p: vec2<f32>, size: f32, footprint: f32) -> f32 {
     return mix(0.5, vnoise(p / size), keep);
 }
 
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+@if(VERTEX_NORMALS)
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    var wp = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+@if(VERTEX_UVS_B) {
+    wp.y = wp.y + lod_blend::morph(lod_blend::ground_distance(wp.xyz), far.lod.xy) * vertex.uv_b.x;
+}
+    wp = lod_blend::curved(wp);
+    out.world_position = wp;
+    out.position = position_world_to_clip(wp.xyz);
+@if(VERTEX_UVS_A)
+    out.uv = vertex.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = vertex.uv_b;
+@if(VERTEX_COLORS)
+    out.color = vertex.color;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = vertex_in.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(vertex_in.instance_index, world_from_local[3]);
+    return out;
+}
+
 @fragment
 fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+    // The cross-fade with the finer and the coarser level (Q12).
+    let gd = lod_blend::ground_distance(in.world_position.xyz);
+    if !lod_blend::keep(lod_blend::noise(in.position.xy), gd, far.lod.zw, far.lod_out.xy) {
+        discard;
+    }
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let wp = in.world_position.xyz;
     let footprint = length(fwidth(wp.xz));

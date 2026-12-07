@@ -65,10 +65,24 @@ pub struct RegionRequest {
     /// knows the exact one.
     pub estimate: u64,
     /// Points of the area (lat, lon): the far view's pyramid tiles around
-    /// them are kept too (spec 4.7.4 S-3b: L1 within 30 km, L2 within
-    /// 120 km), when a world has a `lod.json`. Empty: none.
+    /// them are kept too (spec 4.7.4 S-3b), when a world has a `lod.json`.
+    /// Empty: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub far_points: Vec<(f64, f64)>,
+    /// How far around them (km): the render distance's upper limit when
+    /// the download was asked for (spec 4.7.4 Q12: the data follow the
+    /// setting – L1 to about a quarter of it, at most 30 km, L2 to 120 km,
+    /// L3 beyond to at most 400 km). `None`: 120 km (a request from before
+    /// Q12: L1 30 km, L2 120 km).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far_km: Option<f64>,
+}
+
+impl RegionRequest {
+    /// The radii (m) of L1, L2 and L3 kept around the far points.
+    pub fn far_radii(&self) -> [f64; 3] {
+        ocw_world::lod::index::fetch_radii(Some(self.far_km.unwrap_or(120.0) * 1000.0))
+    }
 }
 
 /// A far-view file's chunk name in a plan: this prefix and its path in
@@ -104,22 +118,20 @@ pub trait RegionSource {
 }
 
 /// The far view's files a region keeps of `world` (see
-/// [`RegionRequest::far_points`]).
+/// [`RegionRequest::far_points`]): each level within `radii` (m: L1, L2,
+/// L3; [`RegionRequest::far_radii`]).
 pub fn plan_far_view(
     world: &str,
     index: &ocw_world::lod::index::LodIndex,
     points: &[(f64, f64)],
+    radii: [f64; 3],
 ) -> PackagePlan {
     PackagePlan {
         world: world.into(),
         id: format!("far-view/{}", index.version),
         version: 0,
         chunks: index
-            .for_region(
-                points,
-                ocw_world::lod::L1_RANGE_M,
-                ocw_world::lod::L2_RANGE_M,
-            )
+            .for_region(points, radii)
             .into_iter()
             .map(|e| PlannedChunk {
                 name: format!("{FAR_PREFIX}{}", e.path),
@@ -568,7 +580,7 @@ impl<Src: RegionSource, St: RegionStore> Engine<Src, St> {
                 if !req.far_points.is_empty()
                     && let Some(ix) = self.source.far_view(world)
                 {
-                    plan.push(plan_far_view(world, &ix, &req.far_points));
+                    plan.push(plan_far_view(world, &ix, &req.far_points, req.far_radii()));
                 }
             }
             let r = &mut self.record.regions[at];

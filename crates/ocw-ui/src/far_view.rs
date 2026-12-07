@@ -72,6 +72,9 @@ pub struct FarViewLoader {
     /// Kept files by SHA-256 (a region kept for offline rides): read
     /// before the network.
     local: Option<Local>,
+    /// The levels' radii from the render distance's upper limit (spec
+    /// 4.7.4 Q12; `None`: the plan's default, 400 km).
+    radii: Option<[f64; 3]>,
     /// How a signed root is checked (spec 4.7.4 S-3c) and whether an
     /// unsigned `lod.json` may load (with a warning).
     params: ocw_worldstore::stream::grid::IndexParams,
@@ -106,6 +109,7 @@ impl FarViewLoader {
             status: "far view: waiting for its index".into(),
             attributions: Vec::new(),
             local: None,
+            radii: None,
             params: ocw_worldstore::stream::grid::IndexParams {
                 trust: Default::default(),
                 now_unix_s: 0,
@@ -142,7 +146,23 @@ impl FarViewLoader {
             ix.source,
             if self.signed { ", signed" } else { "" }
         );
-        self.plan = Some(FarViewPlan::new(ix, base));
+        let mut plan = FarViewPlan::new(ix, base);
+        if let Some(r) = self.radii {
+            plan.set_radii(r);
+        }
+        self.plan = Some(plan);
+    }
+
+    /// The far view's data out to the render distance's upper limit
+    /// `view_m` (m, `None`: unlimited = 400 km; spec 4.7.4 Q12).
+    pub fn set_reach(&mut self, view_m: Option<f64>) {
+        let r = ocw_world::lod::index::fetch_radii(view_m);
+        if self.radii != Some(r) {
+            self.radii = Some(r);
+            if let Some(p) = self.plan.as_mut() {
+                p.set_radii(r);
+            }
+        }
     }
 
     fn failed(&mut self, e: String) {
@@ -342,17 +362,27 @@ impl FarViewLoader {
     }
 }
 
+/// How far the far view's data are fetched (m; `None`: unlimited = 400
+/// km): the render distance's upper limit (spec 4.7.4 Q12;
+/// `crate::view_distance::apply` keeps it).
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
+pub struct FarFetchReach(pub Option<f64>);
+
 /// Drives the loader every frame (added by [`plugin`]).
 pub fn drive_far_view(
     loader: Option<ResMut<FarViewLoader>>,
     world: Option<Res<PackageWorld>>,
     view: Option<Res<ocw_render::RideView>>,
     far_view: Option<ResMut<FarView>>,
+    reach: Option<Res<FarFetchReach>>,
     mut commands: Commands,
 ) {
     let Some(mut loader) = loader else {
         return;
     };
+    if let Some(r) = reach.as_deref() {
+        loader.set_reach(r.0);
+    }
     let Some(mut far_view) = far_view else {
         commands.insert_resource(FarView::default());
         return;

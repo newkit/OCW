@@ -90,6 +90,28 @@ impl StreamRadius {
     }
 }
 
+/// The most the ring around a flying camera grows with its height (spec
+/// 4.7.4 Q12: with the render distance – 7 × 7 tiles below 100 km, 13 × 13
+/// from there; `ocw_ui::view_distance::apply`,
+/// [`crate::flight_world::flight_radius_max`]).
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlightRadiusMax(pub i32);
+
+impl Default for FlightRadiusMax {
+    fn default() -> Self {
+        Self(crate::flight_world::MAX_FLIGHT_RADIUS)
+    }
+}
+
+impl FlightRadiusMax {
+    /// The flying ring of `focus` within this most.
+    pub fn cap(&self, focus: &mut crate::flight_world::StreamFocus, riding: bool) {
+        if !riding {
+            focus.radius = focus.radius.min(self.0.max(STREAM_RADIUS));
+        }
+    }
+}
+
 /// How far from a riding rider the near tiles beyond the rider's own may
 /// lie (m; `None`: the whole ring of [`StreamRadius`]): a phone in the
 /// saver or minimal memory mode meshes only the neighbour tiles whose
@@ -281,9 +303,20 @@ impl Plugin for PackagePlugin {
                     .chain()
                     .run_if(resource_exists::<PackageWorld>),
             )
-            .add_systems(Update, crate::far_terrain::package_view)
+            .add_systems(
+                Update,
+                (
+                    crate::far_terrain::package_view,
+                    crate::lod_blend::update_lod_blend,
+                    crate::lod_blend::sync_far_variants,
+                    crate::lod_blend::sync_terrain_lod,
+                )
+                    .chain()
+                    .after(crate::far_view::far_view_visibility),
+            )
             .add_systems(Update, crate::flight_world::show_details);
         crate::far_terrain::register_commands(app);
+        crate::lod_blend::plugin(app);
         crate::far_view::plugin(app);
         crate::ground_detail::register(app);
     }
@@ -811,6 +844,17 @@ pub fn terrain_arrays_kept(pkg: &WorldPackage, tile: &Tile, keep: Keep) -> MeshA
             let t = ((slope - 0.6) / 0.4).clamp(0.0, 1.0);
             m.colors
                 .push(std::array::from_fn(|c| grass[c] + (rock[c] - grass[c]) * t));
+        }
+    }
+    // The geomorph (spec 4.7.4 Q12): each vertex's offset to the far grid's
+    // surface (every `far_stride`-th sample, the cells split like the
+    // meshes), which the vertex moves to over the last 15 % of the ring's
+    // reach.
+    let stride = crate::far_terrain::far_stride(pkg);
+    for k in 0..n {
+        for i in 0..n {
+            let d = ocw_world::lod::blend::coarse_delta(&|i, k| h(i, k), n - 1, stride, i, k);
+            m.uvs_b.push([d, 0.0]);
         }
     }
     for k in 0..n - 1 {
@@ -2130,7 +2174,7 @@ fn load_neighbours(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // a Bevy system
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
 fn stream_tiles(
     mut commands: Commands,
     world: Res<PackageWorld>,
@@ -2142,7 +2186,11 @@ fn stream_tiles(
     mut seasons: Option<ResMut<crate::season::SeasonCache>>,
     radius: Option<Res<StreamRadius>>,
     pace: Option<Res<TileBuildPace>>,
-    (thinning, reach): (Option<Res<PlantThinning>>, Option<Res<NearTileReach>>),
+    (thinning, reach, flight_max): (
+        Option<Res<PlantThinning>>,
+        Option<Res<NearTileReach>>,
+        Option<Res<FlightRadiusMax>>,
+    ),
 ) {
     let pace = pace.as_deref().copied().unwrap_or_default();
     let thinning = thinning.as_deref().copied().unwrap_or_default().0;
@@ -2155,6 +2203,12 @@ fn stream_tiles(
     if let Some(r) = radius.as_deref() {
         r.cap(&mut focus, riding);
     }
+    // The flying ring within the render distance's (Q12).
+    flight_max
+        .as_deref()
+        .copied()
+        .unwrap_or_default()
+        .cap(&mut focus, riding);
     // A phone's reach (10G): only the neighbour tiles near the rider.
     let reach = reach.and_then(|r| r.0).filter(|_| riding);
     // The road ahead, a margin farther for the tiles already meshed.

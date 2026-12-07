@@ -1,4 +1,5 @@
-//! The far view from the global grid's L1 / L2 pyramid (spec 4.7.4 S-3b):
+//! The far view from the global grid's L1 / L2 / L3 pyramid (spec 4.7.4
+//! S-3b; L3 and the blended switches: Q12):
 //! the land around the rider out to the far plane, drawn from the
 //! pyramid's tiles ([`ocw_world::lod`]) whatever of the level-0 tiles is on
 //! the device.
@@ -24,6 +25,17 @@
 //!   member built with the local rule keeps its own far terrain, and the
 //!   pyramid leaves out the cells whose centre lies on one of its far
 //!   tiles.
+//!
+//! - **Blended switches (Q12):** the render distance sets each level's
+//!   reach ([`crate::lod_blend::LodBlend`]); a square of a level is drawn
+//!   while any of it lies within its reach, fading out over the last 15 %
+//!   of it where the coarser level is built under it, and fading in over
+//!   the finer level's band where that one is built over it – per pixel
+//!   and round by distance (`lod_blend.wesl`), with the vertices morphing
+//!   to the coarser surface over the same band. So a square is hidden only
+//!   where the finer level wholly covers it (nearer than its band) or the
+//!   coarser one does (beyond its own reach). `far.blend off` keeps the
+//!   hard switches by whole squares of before.
 //!
 //! The app fills [`FarView`] with the tiles around the rider (the loader in
 //! `ocw_ui::far_view`); `far.view on|off` compares with today's far
@@ -114,7 +126,7 @@ impl FarView {
         let mut zones: Vec<UtmZone> = self.tiles.keys().map(|n| n.zone).collect();
         zones.sort_by_key(|z| (z.number, z.south));
         zones.dedup();
-        for level in [Level::L1, Level::L2] {
+        for level in Level::ALL {
             for &zone in &zones {
                 let (e, n) = zone.forward(lat, lon);
                 let name = LodName::containing(level, zone, e, n);
@@ -314,6 +326,11 @@ pub fn lod_sub_arrays(
         let r = name.rect_m();
         name.zone.inverse((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
     };
+    // The geomorph to the next coarser level (Q12): its vertices are every
+    // 4th of this tile's.
+    let whole = |i: usize, k: usize| t.height(i, k);
+    let morph =
+        |i: usize, k: usize| ocw_world::lod::blend::coarse_delta(&whole, N - 1, 4, i0 + i, k0 + k);
     far_grid_arrays(
         &FarGrid {
             m: step + 1,
@@ -324,6 +341,7 @@ pub fn lod_sub_arrays(
             region: ocw_world::flora::FloraRegion::at(lat, lon),
             skirt: sub_skirt(t, sx, sk),
             keep: &keep,
+            morph: (name.level != Level::L3).then_some(&morph),
         },
         look,
     )
@@ -337,7 +355,7 @@ pub fn sub_skirt(t: &LodTile, sx: usize, sk: usize) -> f32 {
     t.name.level.skirt_m()
         + match t.name.level {
             Level::L1 => ocw_world::lod::build::l1_rise(t, sx, sk),
-            Level::L2 => f32::from(t.skirts[sk * 4 + sx]),
+            Level::L2 | Level::L3 => t.skirts.get(sk * 4 + sx).copied().map_or(0.0, f32::from),
         }
 }
 
@@ -354,7 +372,96 @@ pub fn sub_visible(
     match name.level {
         Level::L1 => l1_active(name) && !level0(&name.grid_tile(sx, sk)),
         Level::L2 => !l1_active(&name.child(sx, sk)),
+        Level::L3 => false,
     }
+}
+
+/// The square of sub-square `(sx, sk)` of `name` in home metres (min x,
+/// min z, max x, max z).
+pub fn sub_rect(name: &LodName, sx: usize, sk: usize, to_home: &ToHome) -> [f64; 4] {
+    let [w, _, _, top] = name.rect_m();
+    let q = name.level.size_m() / 4.0;
+    let (e0, e1) = (w + sx as f64 * q, w + (sx + 1) as f64 * q);
+    let (n0, n1) = (top - (sk + 1) as f64 * q, top - sk as f64 * q);
+    let a = to_home.apply(name.zone, e0, n0);
+    let b = to_home.apply(name.zone, e1, n1);
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+    ]
+}
+
+/// The nearest and the farthest horizontal distance (m) from `(x, z)` to
+/// the box `r` (min x, min z, max x, max z).
+pub fn rect_span(r: [f64; 4], x: f64, z: f64) -> (f64, f64) {
+    let near = (r[0] - x)
+        .max(x - r[2])
+        .max(0.0)
+        .hypot((r[1] - z).max(z - r[3]).max(0.0));
+    let far = (x - r[0])
+        .abs()
+        .max((x - r[2]).abs())
+        .hypot((z - r[1]).abs().max((z - r[3]).abs()));
+    (near, far)
+}
+
+/// What a far view's sub-square draws with the blended switches (spec
+/// 4.7.4 Q12): `finer` – the finer level is there over it (level-0 tile
+/// loaded, child tile built), `coarser` – the coarser level is built under
+/// it (and drawn at this render distance); `near` / `far` its distances.
+pub fn blended_sub(
+    level: Level,
+    reach: &ocw_world::lod::Reach,
+    finer: bool,
+    coarser: bool,
+    near: f64,
+    far: f64,
+) -> ocw_world::lod::blend::SubState {
+    use ocw_world::lod::Reach;
+    let finer_end = match level {
+        Level::L1 => reach.level0_m,
+        Level::L2 => reach.l1_m,
+        Level::L3 => reach.l2_m,
+    };
+    let own = reach.of(level);
+    // L3 only while the render distance reaches beyond L2.
+    if level == Level::L3 && reach.l3_m <= 0.0 {
+        return Default::default();
+    }
+    ocw_world::lod::blend::sub_state(
+        finer,
+        coarser && own > 0.0,
+        near,
+        far,
+        Reach::band(finer_end),
+        Reach::band(own),
+    )
+}
+
+/// Whether a far view's sub-square is drawn and with which material (spec
+/// 4.7.4 Q12): `finer` – the finer level is there over it, `parent_built`
+/// – its coarser tile has meshes (L3 counts only while the render distance
+/// reaches beyond L2); `near` / `far` its distances from the eye.
+pub fn blended_variant(
+    level: Level,
+    reach: &ocw_world::lod::Reach,
+    finer: bool,
+    parent_built: bool,
+    near: f64,
+    far: f64,
+) -> (bool, crate::lod_blend::FarVariant) {
+    let coarser = level != Level::L3 && parent_built && (level != Level::L2 || reach.l3_m > 0.0);
+    let st = blended_sub(level, reach, finer, coarser, near, far);
+    (
+        st.visible,
+        crate::lod_blend::FarVariant {
+            kind: crate::lod_blend::FarKind::of(level),
+            inner: st.inner,
+            outer: st.outer,
+        },
+    )
 }
 
 /// One drawn sub-square.
@@ -393,6 +500,7 @@ pub struct FarViewMeshes {
     /// The last frame's counts (`far.view`).
     pub shown_l1: usize,
     pub shown_l2: usize,
+    pub shown_l3: usize,
     pub under_level0: usize,
 }
 
@@ -406,10 +514,15 @@ impl FarViewMeshes {
         )
     }
 
-    /// Tiles with meshes, by level.
+    /// Tiles with meshes, by level (L1, L2 and L3 together).
     pub fn built(&self) -> (usize, usize) {
         let l1 = self.built.keys().filter(|n| n.level == Level::L1).count();
         (l1, self.built.len() - l1)
+    }
+
+    /// L3 tiles with meshes.
+    pub fn built_l3(&self) -> usize {
+        self.built.keys().filter(|n| n.level == Level::L3).count()
     }
 
     fn despawn_all(&mut self, commands: &mut Commands) {
@@ -736,31 +849,45 @@ fn build_meshes(
         .collect()
 }
 
-/// Hysteresis of the L1 range (m): a tile turns on inside the range minus
-/// this, off beyond the range plus it.
+/// Hysteresis of the L1 range (m) with `far.blend off`: a tile turns on
+/// inside the range minus this, off beyond the range plus it.
 pub const L1_HYSTERESIS_M: f64 = 1000.0;
 
-/// Shows the sub-squares of each level by the camera's distance (see the
-/// module docs).
+/// Shows the sub-squares of each level by the camera's distance and hands
+/// each its blend material (see the module docs), and tells the level-0
+/// tiles which of them an L1 square lies under.
+#[allow(clippy::too_many_arguments)] // a Bevy system
 pub(crate) fn far_view_visibility(
     far_view: Option<Res<FarView>>,
     mut fv: ResMut<FarViewMeshes>,
     world: Res<PackageWorld>,
     streamer: Res<TileStreamer>,
     cameras: Query<&GlobalTransform, With<FollowCamera>>,
-    mut vis: Query<&mut Visibility, With<FarViewSub>>,
+    mut vis: Query<(&mut Visibility, &mut MeshMaterial3d<FarMaterial>), With<FarViewSub>>,
+    blend: Option<Res<crate::lod_blend::LodBlend>>,
+    mut variants: Option<ResMut<crate::lod_blend::FarVariants>>,
+    mut far_materials: Option<ResMut<Assets<FarMaterial>>>,
+    mut coarse: Option<ResMut<crate::lod_blend::CoarseUnder>>,
 ) {
+    use crate::lod_blend::{FarKind, FarVariant};
     let Some(fvr) = far_view.as_deref().filter(|f| f.active()) else {
+        if let Some(c) = coarse.as_deref_mut()
+            && !c.pyramid.is_empty()
+        {
+            c.pyramid.clear();
+        }
         return;
     };
     let Some(eye) = cameras.iter().next().map(|g| g.translation()) else {
         return;
     };
+    let blend = blend.as_deref().copied().unwrap_or_default();
+    let reach = blend.reach;
     let (ex, ez) = (f64::from(eye.x), f64::from(eye.z));
-    let range = fvr.l1_range_m;
     // The level-0 tiles drawn, of the members on the grid.
     let set = &world.set;
     let replaced = fvr.replaced(set);
+    let to_home = ToHome::new(set.home().projection);
     let grid_members: Vec<(usize, ocw_world::geo::UtmFrame)> = set
         .members()
         .iter()
@@ -771,57 +898,125 @@ pub(crate) fn far_view_visibility(
             _ => None,
         })
         .collect();
-    let level0 = |t: &ocw_world::grid::GridTile| {
-        grid_members.iter().any(|(i, u)| {
+    let level0_id = |t: &ocw_world::grid::GridTile| {
+        grid_members.iter().find_map(|(i, u)| {
             t.key_in(u)
-                .is_some_and(|k| streamer.loaded.contains_key(&(*i, k)))
+                .map(|k| (*i, k))
+                .filter(|id| streamer.loaded.contains_key(id))
         })
     };
-    // L1 tiles with meshes in range (with hysteresis), or under a drawn
-    // level-0 tile (a short `far.l1-range`): never an L2 square under the
-    // near tiles.
+    let level0 = |t: &ocw_world::grid::GridTile| level0_id(t).is_some();
+    let built = |n: &LodName| fv.built.get(n).is_some_and(|b| !b.subs.is_empty());
     let mut active = HashSet::new();
-    for (n, b) in &fv.built {
-        if n.level != Level::L1 {
-            continue;
+    let mut pyramid = HashSet::new();
+    let (mut l1, mut l2, mut l3, mut under) = (0, 0, 0, 0);
+    let mut changes: Vec<(Entity, bool, FarVariant)> = Vec::new();
+    if blend.off {
+        // The hard switches of before: L1 tiles with meshes in range (with
+        // hysteresis), or under a drawn level-0 tile; L2 squares where
+        // their L1 tile is not drawn; L3 squares where their L2 tile is
+        // not built or lies beyond L2's reach.
+        let range = reach.l1_m;
+        for (n, b) in &fv.built {
+            if n.level != Level::L1 {
+                continue;
+            }
+            let (d, _) = rect_span(b.rect, ex, ez);
+            let was = fv.active_l1.contains(n);
+            let near = b.subs.iter().any(|s| level0(&n.grid_tile(s.sq.0, s.sq.1)));
+            if near || d < range - L1_HYSTERESIS_M || (was && d < range + L1_HYSTERESIS_M) {
+                active.insert(*n);
+            }
         }
-        let r = b.rect;
-        let d = (r[0] - ex)
-            .max(ex - r[2])
-            .max(0.0)
-            .hypot((r[1] - ez).max(ez - r[3]).max(0.0));
-        let was = fv.active_l1.contains(n);
-        let near = b.subs.iter().any(|s| level0(&n.grid_tile(s.sq.0, s.sq.1)));
-        if near || d < range - L1_HYSTERESIS_M || (was && d < range + L1_HYSTERESIS_M) {
-            active.insert(*n);
+        let l1_active = |n: &LodName| active.contains(n);
+        let l2_active = |n: &LodName| {
+            built(n)
+                && (reach.l3_m <= 0.0
+                    || fv
+                        .built
+                        .get(n)
+                        .is_some_and(|b| rect_span(b.rect, ex, ez).0 < reach.l2_m))
+        };
+        for (n, b) in &fv.built {
+            for s in &b.subs {
+                let show = match n.level {
+                    Level::L3 => reach.l3_m > 0.0 && !l2_active(&n.child(s.sq.0, s.sq.1)),
+                    Level::L2 => l2_active(n) && !l1_active(&n.child(s.sq.0, s.sq.1)),
+                    Level::L1 => sub_visible(n, s.sq.0, s.sq.1, &l1_active, &level0),
+                };
+                if n.level == Level::L1 {
+                    under += usize::from(active.contains(n) && !show);
+                }
+                let v = FarVariant {
+                    kind: FarKind::of(n.level),
+                    inner: false,
+                    outer: false,
+                };
+                changes.push((s.entity, show, v));
+            }
+        }
+    } else {
+        for (n, b) in &fv.built {
+            let parent_built = n.level != Level::L3 && built(&n.parent());
+            for s in &b.subs {
+                let (sx, sk) = s.sq;
+                let finer = match n.level {
+                    Level::L1 => level0(&n.grid_tile(sx, sk)),
+                    _ => built(&n.child(sx, sk)),
+                };
+                let (near, far) = rect_span(sub_rect(n, sx, sk, &to_home), ex, ez);
+                let (visible, v) = blended_variant(n.level, &reach, finer, parent_built, near, far);
+                if n.level == Level::L1 {
+                    if let Some(id) = level0_id(&n.grid_tile(sx, sk)) {
+                        pyramid.insert(id);
+                    }
+                    if visible {
+                        active.insert(*n);
+                    }
+                    under += usize::from(finer && !visible);
+                }
+                changes.push((s.entity, visible, v));
+            }
         }
     }
-    let l1_active = |n: &LodName| active.contains(n);
-    let (mut l1, mut l2, mut under) = (0, 0, 0);
-    for (n, b) in &fv.built {
-        for s in &b.subs {
-            let show = sub_visible(n, s.sq.0, s.sq.1, &l1_active, &level0);
-            if n.level == Level::L1 {
-                l1 += usize::from(show);
-                under += usize::from(active.contains(n) && !show);
-            } else {
-                l2 += usize::from(show);
-            }
-            if let Ok(mut v) = vis.get_mut(s.entity) {
-                let want = if show {
-                    Visibility::Visible
-                } else {
-                    Visibility::Hidden
-                };
-                if *v != want {
-                    *v = want;
-                }
+    for (e, show, v) in changes {
+        let Ok((mut vis, mut mat)) = vis.get_mut(e) else {
+            continue;
+        };
+        let want = if show {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != want {
+            *vis = want;
+        }
+        if !show {
+            continue;
+        }
+        match v.kind {
+            FarKind::L1 => l1 += 1,
+            FarKind::L2 => l2 += 1,
+            _ => l3 += 1,
+        }
+        if let (Some(variants), Some(assets)) =
+            (variants.as_deref_mut(), far_materials.as_deref_mut())
+        {
+            let h = variants.get(assets, v, &blend);
+            if mat.0 != h {
+                mat.0 = h;
             }
         }
+    }
+    if let Some(c) = coarse.as_deref_mut()
+        && c.pyramid != pyramid
+    {
+        c.pyramid = pyramid;
     }
     fv.active_l1 = active;
     fv.shown_l1 = l1;
     fv.shown_l2 = l2;
+    fv.shown_l3 = l3;
     fv.under_level0 = under;
 }
 
@@ -840,27 +1035,44 @@ pub fn register_commands(app: &mut App) {
             }
             let (off, n, range) = (f.off, f.len(), f.l1_range_m);
             let l1n = f.names().filter(|x| x.level == Level::L1).count();
+            let l3n = f.names().filter(|x| x.level == Level::L3).count();
             let fv = world.get_resource::<FarViewMeshes>();
-            let (b1, b2) = fv.map_or((0, 0), |v| v.built());
-            let (s1, s2, u) = fv.map_or((0, 0, 0), |v| (v.shown_l1, v.shown_l2, v.under_level0));
+            let (b1, b23) = fv.map_or((0, 0), |v| v.built());
+            let b3 = fv.map_or(0, |v| v.built_l3());
+            let (s1, s2, s3, u) = fv.map_or((0, 0, 0, 0), |v| {
+                (v.shown_l1, v.shown_l2, v.shown_l3, v.under_level0)
+            });
+            let reach = world
+                .get_resource::<crate::lod_blend::LodBlend>()
+                .map(|b| b.reach);
+            let (r1, r2, r3) = reach.map_or((range, 0.0, 0.0), |r| (r.l1_m, r.l2_m, r.l3_m));
             Ok(format!(
-                "far view {}: {l1n} L1 and {} L2 tiles loaded ({b1} / {b2} with meshes); drawn {s1} L1 and {s2} L2 sub-squares, {u} L1 sub-squares under level-0 tiles; L1 to {:.1} km",
+                "far view {}: {l1n} L1, {} L2 and {l3n} L3 tiles loaded ({b1} / {} / {b3} with meshes); drawn {s1} L1, {s2} L2 and {s3} L3 sub-squares, {u} L1 sub-squares under level-0 tiles; L1 to {:.1} km, L2 to {:.1} km, L3 to {:.0} km",
                 if off { "off" } else { "on" },
-                n - l1n,
-                range / 1000.0
+                n - l1n - l3n,
+                b23 - b3,
+                r1 / 1000.0,
+                r2 / 1000.0,
+                r3 / 1000.0
             ))
         },
     ));
     app.console_command(ConsoleCommand::new(
         Permission::User,
         clap::Command::new("far.l1-range")
-            .about("Where the far view's L1 tiles give way to L2 (km, default 30; a short range shows the level switch near the camera)")
+            .about("Where the far view's L1 tiles give way to L2 (km; default: a quarter of the render distance, at most 30; a short range shows the level switch near the camera; 0: back to the render distance's)")
             .arg(clap::Arg::new("km").value_parser(clap::value_parser!(f64)).required(true)),
         |world, m| {
             let mut f = world.get_resource_or_insert_with(FarView::default);
-            let km = m.get_one::<f64>("km").copied().unwrap_or(30.0).clamp(1.0, 120.0);
-            f.l1_range_m = km * 1000.0;
-            Ok(format!("far view: L1 to {km:.1} km"))
+            let km = m.get_one::<f64>("km").copied().unwrap_or(0.0).clamp(0.0, 120.0);
+            f.l1_range_m = if km > 0.0 { km * 1000.0 } else { ocw_world::lod::L1_RANGE_M };
+            let mut b = world.get_resource_or_insert_with(crate::lod_blend::LodBlend::default);
+            b.l1_override_m = (km > 0.0).then_some(km * 1000.0);
+            Ok(if km > 0.0 {
+                format!("far view: L1 to {km:.1} km")
+            } else {
+                "far view: L1 follows the render distance".into()
+            })
         },
     ));
 }

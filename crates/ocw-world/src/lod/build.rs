@@ -1,6 +1,7 @@
 //! Building the pyramid's tiles (spec 4.7.4 S-3b): L1 from whatever covers
 //! its points – the level-0 tiles of a package first, a DEM with a land
-//! cover outside the built areas – and L2 from 16 L1 tiles.
+//! cover outside the built areas – L2 from 16 L1 tiles and L3 from 16 L2
+//! tiles (spec 4.7.4 Q12, [`build_coarse`]).
 //!
 //! The sources are [`GroundSource`]s tried in order per point, so an L1 at
 //! the edge of a built area takes the built tiles where they are and the
@@ -163,28 +164,45 @@ fn has_sea(t: &LodTile) -> bool {
     })
 }
 
-/// An L2 tile from the L1 tiles of its square (and the ring around it for
-/// the raster's border), `fallback` where no L1 covers a point (the DEM
-/// beyond the built areas). Heights are the L1 vertices on the 400 m lines
-/// (so the level-0 samples there); a raster point (100 m) takes the most
-/// common class of the 4 × 4 L1 points (25 m) in it, the mean density and
-/// broadleaf share; a vertex's satellite colour is the mean of the L1
-/// vertices around it.
+/// An L2 tile from the L1 tiles of its square (see [`build_coarse`]).
 pub fn build_l2(
     name: LodName,
     l1: &dyn Fn(&LodName) -> Option<Arc<LodTile>>,
     fallback: &[&dyn GroundSource],
 ) -> LodTile {
     assert_eq!(name.level, super::Level::L2);
+    build_coarse(name, l1, fallback)
+}
+
+/// A coarse tile – an L2 from its 16 L1 tiles, an L3 (spec 4.7.4 Q12)
+/// from its 16 L2 tiles – and the ring of finer tiles around it for the
+/// raster's border, `fallback` where no finer tile covers a point (the DEM
+/// beyond the built areas). Heights are the finer vertices on the coarse
+/// lines (so an L2 has the level-0 samples on its 400 m lines, an L3 the
+/// L2's on its 1.6 km lines); a raster point takes the most common class
+/// of the 4 × 4 finer points in it, the mean density and broadleaf share;
+/// a vertex's satellite colour is the mean of the finer vertices around
+/// it; the skirts how far the finer edge falls below the coarse one.
+pub fn build_coarse(
+    name: LodName,
+    finer: &dyn Fn(&LodName) -> Option<Arc<LodTile>>,
+    fallback: &[&dyn GroundSource],
+) -> LodTile {
+    let fl = name
+        .level
+        .finer()
+        .expect("a coarse level (L2, L3) has a finer one");
+    let l1 = finer;
+    let (size_k, fine_k) = (name.level.size_km(), fl.size_km());
     let mut t = LodTile::empty(name);
     let cache: RefCell<HashMap<LodName, Option<Arc<LodTile>>>> = RefCell::new(HashMap::new());
     let get = |dx: i32, dk: i32| -> Option<Arc<LodTile>> {
-        // L1 tile (dx east, dk south of the L2's north-west L1).
+        // The finer tile dx east, dk south of the north-west one.
         let nm = LodName {
-            level: super::Level::L1,
+            level: fl,
             zone: name.zone,
-            e_km: name.e_km + 4 * dx,
-            n_km: name.n_km + 12 - 4 * dk,
+            e_km: name.e_km + fine_k * dx,
+            n_km: name.n_km + size_k - fine_k - fine_k * dk,
         };
         cache
             .borrow_mut()
@@ -347,8 +365,8 @@ pub fn build_l2(
             }
         }
         let (e, n) = (
-            name.rect_m()[0] + f64::from(gx) * super::Level::L1.spacing_m(),
-            name.rect_m()[3] - f64::from(gz) * super::Level::L1.spacing_m(),
+            name.rect_m()[0] + f64::from(gx) * fl.spacing_m(),
+            name.rect_m()[3] - f64::from(gz) * fl.spacing_m(),
         );
         fallback.iter().find_map(|f| f.height(z, e, n))
     };

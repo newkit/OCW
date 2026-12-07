@@ -1,9 +1,10 @@
-//! `world-builder lod` (spec 4.7.4 S-3b): the far view's L1 / L2 pyramid of
-//! a version – L1 (4 km, 100 m grid) from the level-0 tiles of the given
-//! worlds (packages, UTM or local rule, or grid folders), L2 (16 km, 400 m)
-//! from 16 L1 tiles, and around them, out to `--l1-km` / `--l2-km` from the
-//! built area (and any `--around` point), from a DEM (SRTM `.hgt`) and ESA
-//! WorldCover alone. Writes `lod/L1|L2/<zone>/<e>_<n>.ocwlod` and
+//! `world-builder lod` (spec 4.7.4 S-3b, Q12): the far view's L1 / L2 / L3
+//! pyramid of a version – L1 (4 km, 100 m grid) from the level-0 tiles of
+//! the given worlds (packages, UTM or local rule, or grid folders), L2 (16
+//! km, 400 m) from 16 L1 tiles, L3 (64 km, 1.6 km) from 16 L2 tiles, and
+//! around them, out to `--l1-km` / `--l2-km` / `--l3-km` from the built
+//! area (and any `--around` point), from a DEM (SRTM `.hgt`) and ESA
+//! WorldCover alone. Writes `lod/L1|L2|L3/<zone>/<e>_<n>.ocwlod` and
 //! `lod.json` into `--out`; prints the counts, sizes, time and peak memory.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -14,7 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ocw_world::WorldPackage;
 use ocw_world::geo::UtmZone;
-use ocw_world::lod::build::{GroundSource, PackageGround, build_l2, build_tile, l1_of_package};
+use ocw_world::lod::build::{
+    GroundSource, PackageGround, build_coarse, build_l2, build_tile, l1_of_package,
+};
 use ocw_world::lod::index::{
     LOD_INDEX_FILE, LOD_INDEX_FORMAT, LodEntry, LodIndex, licence_level0, licence_srtm,
     licence_worldcover,
@@ -32,6 +35,8 @@ pub struct LodArgs {
     pub zone: Option<String>,
     pub l1_km: f64,
     pub l2_km: f64,
+    /// L3 out to this distance (km; 0: none; spec 4.7.4 Q12).
+    pub l3_km: f64,
     pub version: String,
     pub out: PathBuf,
     pub threads: usize,
@@ -185,6 +190,7 @@ pub fn run(a: &LodArgs) -> Result<(), String> {
     let half = Level::L1.size_m() / 2.0 * std::f64::consts::SQRT_2;
     let mut l1: BTreeSet<LodName> = built.clone();
     let mut l2: BTreeSet<LodName> = BTreeSet::new();
+    let mut l3: BTreeSet<LodName> = BTreeSet::new();
     if dem.is_some() || !covers.is_empty() {
         for &(e, n) in &centres {
             l1.extend(tiles_within(Level::L1, zone, e, n, a.l1_km * 1000.0 + half));
@@ -192,10 +198,15 @@ pub fn run(a: &LodArgs) -> Result<(), String> {
     }
     for &(e, n) in &centres {
         l2.extend(tiles_within(Level::L2, zone, e, n, a.l2_km * 1000.0 + half));
+        if a.l3_km > 0.0 {
+            l3.extend(tiles_within(Level::L3, zone, e, n, a.l3_km * 1000.0 + half));
+        }
     }
     if dem.is_none() && covers.is_empty() {
-        // Without a DEM only the L2 squares over the built L1s.
+        // Without a DEM only the L2 squares over the built L1s, the L3
+        // squares over those.
         l2.retain(|t| built.iter().any(|b| b.parent() == *t));
+        l3.retain(|t| l2.iter().any(|b| b.parent() == *t));
     }
     // An incremental build: only the dirty L1 tiles, the L2 tiles above
     // them and what the previous version does not have; the rest is kept.
@@ -219,6 +230,15 @@ pub fn run(a: &LodArgs) -> Result<(), String> {
         for n in all2 {
             if parents.contains(&n) || !p.entries.contains_key(&n) {
                 l2.insert(n);
+            } else {
+                kept.push(n);
+            }
+        }
+        let parents: BTreeSet<LodName> = l2.iter().map(LodName::parent).collect();
+        let all3 = std::mem::take(&mut l3);
+        for n in all3 {
+            if parents.contains(&n) || !p.entries.contains_key(&n) {
+                l3.insert(n);
             } else {
                 kept.push(n);
             }
@@ -307,11 +327,53 @@ pub fn run(a: &LodArgs) -> Result<(), String> {
     });
     let l2_tiles = done.into_inner().unwrap();
     let t_l2 = t2.elapsed().as_secs_f64();
+    // L3 from the L2 tiles, the DEM between (spec 4.7.4 Q12).
+    let t3 = std::time::Instant::now();
+    let kept_l2: BTreeSet<LodName> = kept
+        .iter()
+        .copied()
+        .filter(|n| n.level == Level::L2)
+        .collect();
+    let l2_map: HashMap<LodName, Arc<LodTile>> = l2_tiles
+        .into_iter()
+        .map(|t| (t.name, Arc::new(t)))
+        .collect();
+    let mut l3_list: Vec<LodName> = l3.into_iter().collect();
+    l3_list.sort_by_key(|n| (std::cmp::Reverse(n.n_km), n.e_km));
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<LodTile>> = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                let demg = dem.as_ref().map(|d| DemGround::new(d, &covers));
+                let fallback: Vec<&dyn GroundSource> =
+                    demg.iter().map(|d| d as &dyn GroundSource).collect();
+                let get = |n: &LodName| {
+                    l2_map.get(n).cloned().or_else(|| {
+                        prev.as_ref()
+                            .filter(|_| kept_l2.contains(n))
+                            .and_then(|p| p.tile(n))
+                    })
+                };
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(name) = l3_list.get(i) else { break };
+                    let t = build_coarse(*name, &get, &fallback);
+                    if t.has_data() {
+                        done.lock().unwrap().push(t);
+                    }
+                }
+            });
+        }
+    });
+    let l3_tiles = done.into_inner().unwrap();
+    let t_l3 = t3.elapsed().as_secs_f64();
     // Write.
     let mut entries = Vec::new();
     let mut sizes: BTreeMap<(Level, &'static str), (usize, u64)> = BTreeMap::new();
     let mut all: Vec<&LodTile> = l1_tiles.values().map(|t| t.as_ref()).collect();
-    all.extend(l2_tiles.iter());
+    all.extend(l2_map.values().map(|t| t.as_ref()));
+    all.extend(l3_tiles.iter());
     all.sort_by_key(|t| t.name);
     for t in all {
         let bytes = t.encode();
@@ -348,9 +410,10 @@ pub fn run(a: &LodArgs) -> Result<(), String> {
         }
         entries.sort_by_key(|e| LodName::parse(&e.name));
         println!(
-            "  incremental: {} L1 and {} L2 tiles built again, {} kept from {}",
+            "  incremental: {} L1, {} L2 and {} L3 tiles built again, {} kept from {}",
             l1_tiles.len(),
-            l2_tiles.len(),
+            l2_map.len(),
+            l3_tiles.len(),
             kept.len(),
             p.dir.display()
         );
@@ -415,15 +478,17 @@ pub fn run(a: &LodArgs) -> Result<(), String> {
     );
     let total: u64 = sizes.values().map(|v| v.1).sum();
     println!(
-        "wrote {} L1 and {} L2 tiles ({:.1} MB) and {} into {}: L1 in {:.1} s ({} threads), L2 in {:.1} s, all {:.1} s, peak memory {}",
+        "wrote {} L1, {} L2 and {} L3 tiles ({:.1} MB) and {} into {}: L1 in {:.1} s ({} threads), L2 in {:.1} s, L3 in {:.1} s, all {:.1} s, peak memory {}",
         l1_tiles.len(),
-        l2_tiles.len(),
+        l2_map.len(),
+        l3_tiles.len(),
         total as f64 / 1e6,
         LOD_INDEX_FILE,
         a.out.display(),
         t_l1,
         threads,
         t_l2,
+        t_l3,
         t0.elapsed().as_secs_f64(),
         peak_mb().map_or("?".into(), |m| format!("{m:.0} MB"))
     );

@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::build::{GroundSource, PackageGround, build_l2, build_tile, l1_of_package};
+use super::build::{
+    GroundSource, PackageGround, build_coarse, build_l2, build_tile, l1_of_package,
+};
 use super::index::{LodEntry, LodIndex, licence_srtm};
 use super::*;
 use crate::forest::{ForestCover, ForestTile};
@@ -162,6 +164,20 @@ fn names_squares_and_ranges() {
     let l2 = t.parent();
     assert_eq!(l2.child(0, 0), l1(448, 5436));
     assert_eq!(l2.child(3, 3), l1(460, 5424));
+    // L3 (spec 4.7.4 Q12): 64 km on the 64 km lines, the L2 tiles its
+    // sub-squares, a 1.6 km grid.
+    let l3 = l2.parent();
+    assert_eq!(l3.name(), "L3/32N/448/5376");
+    assert_eq!(LodName::parse("L3/32N/448/5376"), Some(l3));
+    assert_eq!(LodName::parse("L3/32N/464/5376"), None);
+    assert_eq!(l3.path(), "lod/L3/32N/448_5376.ocwlod");
+    assert_eq!(l3.parent(), l3);
+    assert_eq!(l3.child(0, 3).name(), "L2/32N/448/5376");
+    assert_eq!(l3.child(3, 0).name(), "L2/32N/496/5424");
+    assert_eq!(Level::L3.spacing_m(), 1_600.0);
+    assert_eq!(Level::L3.finer(), Some(Level::L2));
+    assert_eq!(Level::L1.finer(), None);
+    assert_eq!(Level::L3.coarser(), None);
     // Vertices and raster: rows run south, the raster has 2 cells beyond.
     assert_eq!(t.vertex_en(0, 0), (456_000.0, 5_428_000.0));
     assert_eq!(t.vertex_en(40, 40), (460_000.0, 5_424_000.0));
@@ -415,6 +431,58 @@ fn an_l2_tile_from_its_l1_tiles() {
     assert!(t.encode().len() < 20_000, "{}", t.encode().len());
 }
 
+/// L3 (spec 4.7.4 Q12) from its 16 L2 tiles and the DEM between, like
+/// L2 from L1: its heights the L2's on the 1.6 km lines, its classes from
+/// the L2 points, its skirts how far the L2 edge falls below its own; the
+/// file round trip is exact.
+#[test]
+fn an_l3_tile_from_its_l2_tiles() {
+    let pkg = package();
+    let src = PackageGround::new(&pkg);
+    let mut l1s = std::collections::HashMap::new();
+    for n in l1_of_package(&pkg, z32()) {
+        l1s.insert(n, Arc::new(build_tile(n, &[&src])));
+    }
+    let get1 = |n: &LodName| l1s.get(n).cloned();
+    let l2_name = l1(448, 5344).parent();
+    let l2 = Arc::new(build_l2(l2_name, &get1, &[&FakeDem]));
+    let name = l2_name.parent();
+    assert_eq!(name.level, Level::L3);
+    let get2 = |n: &LodName| (*n == l2_name).then(|| l2.clone());
+    let t = build_coarse(name, &get2, &[&FakeDem]);
+    assert!(t.sources.level0 && t.sources.dem);
+    let r = l2_name.rect_m();
+    for k in 0..N {
+        for i in 0..N {
+            let (e, n) = name.vertex_en(i, k);
+            let inside = (r[0]..=r[2]).contains(&e) && (r[1]..=r[3]).contains(&n);
+            let want = if inside {
+                let (li, lk) = (
+                    ((e - r[0]) / 400.0).round() as usize,
+                    ((r[3] - n) / 400.0).round() as usize,
+                );
+                l2.height(li, lk)
+            } else {
+                300.0
+            };
+            assert_eq!(t.height(i, k).to_bits(), want.to_bits(), "{i},{k}");
+        }
+    }
+    // A raster point (400 m) over the L2 tile takes its classes.
+    let (c, rr) = (RASTER_OFF + 4 * 3 + 1, RASTER_OFF + 4 * 15 + 1);
+    let (e, n) = name.raster_en(c, rr);
+    assert_eq!(l2_name.distance_m(e, n), 0.0, "{e} {n}");
+    assert_ne!(t.ground(c, rr).class, NO_DATA);
+    let back = LodTile::decode(&t.encode()).unwrap();
+    assert_eq!(back.name, t.name);
+    assert_eq!(
+        back.heights.iter().map(|h| h.to_bits()).collect::<Vec<_>>(),
+        t.heights.iter().map(|h| h.to_bits()).collect::<Vec<_>>()
+    );
+    assert_eq!(back.classes, t.classes);
+    assert_eq!(back.skirts, t.skirts);
+}
+
 #[test]
 fn a_local_rule_package_is_resampled_onto_the_grid() {
     let mut pkg = package();
@@ -496,7 +564,16 @@ fn the_index_lists_the_far_view_around_a_point_and_a_region() {
     let back = LodIndex::from_json(&ix.to_json()).unwrap();
     assert_eq!(back, ix);
     let (lat, lon) = z32().inverse(458_000.0, 5_360_000.0);
-    let around = ix.around(lat, lon, 30_000.0, 120_000.0);
+    let around = ix.around(lat, lon, [30_000.0, 120_000.0, 0.0]);
+    // A short render distance asks for less (spec 4.7.4 Q12).
+    let short = ix.around(lat, lon, index::fetch_radii(Some(20_000.0)));
+    assert!(
+        short.len() < around.len() / 2,
+        "{} {}",
+        short.len(),
+        around.len()
+    );
+    assert!(ix.around(lat, lon, [0.0; 3]).is_empty());
     let first_l1 = around
         .iter()
         .position(|t| t.name.starts_with("L1/"))
@@ -513,7 +590,7 @@ fn the_index_lists_the_far_view_around_a_point_and_a_region() {
     // A region: two points 8 km apart share most of their far view, each
     // tile once.
     let (lat2, lon2) = z32().inverse(466_000.0, 5_360_000.0);
-    let region = ix.for_region(&[(lat, lon), (lat2, lon2)], 30_000.0, 120_000.0);
+    let region = ix.for_region(&[(lat, lon), (lat2, lon2)], [30_000.0, 120_000.0, 0.0]);
     let mut names: Vec<_> = region.iter().map(|t| &t.name).collect();
     let all = names.len();
     names.dedup();
@@ -533,5 +610,224 @@ fn entry(n: &LodName) -> LodEntry {
         sha256: sha256(n.name().as_bytes()),
         from: "dem".into(),
         sea: false,
+    }
+}
+
+mod blend_tests {
+    use super::super::blend::*;
+    use super::super::{BLEND_SHARE, L1_RANGE_M, L2_RANGE_M, L3_RANGE_M, Level};
+
+    /// The curvature against its formula: d² / 2R less 13 % (spec 4.7.4
+    /// Q12's numbers: 60 km about 250 m, 120 km about 1 km, 150 km about
+    /// 1.5 km).
+    #[test]
+    fn the_curvature_follows_the_formula() {
+        for d in [0.0, 1_000.0, 60_000.0, 120_000.0, 150_000.0, 400_000.0] {
+            let want = d * d / (2.0 * 6_371_000.0) * 0.87;
+            assert!((curvature_drop(d) - want).abs() < 1e-6, "{d}");
+        }
+        assert!((curvature_drop(60_000.0) - 246.0).abs() < 1.0);
+        assert!((curvature_drop(120_000.0) - 983.0).abs() < 1.0);
+        assert!((curvature_drop(150_000.0) - 1_536.0).abs() < 1.0);
+        // Near the rider: nothing to see (7 cm at 1 km).
+        assert!(curvature_drop(1_000.0) < 0.07);
+    }
+
+    /// The reaches follow the render distance (the controller moves them
+    /// all): monotone, L1 about a quarter (at most where it is built), L2
+    /// to 120 km, L3 beyond; the bands never overlap.
+    #[test]
+    fn the_reaches_follow_the_render_distance() {
+        let r = Reach::new(Some(120_000.0), 2_000.0);
+        assert_eq!((r.l1_m, r.l2_m, r.l3_m), (30_000.0, 120_000.0, 0.0));
+        let r = Reach::new(None, 2_000.0);
+        assert_eq!(r.view_m, L3_RANGE_M);
+        assert_eq!(
+            (r.l1_m, r.l2_m, r.l3_m),
+            (L1_RANGE_M, L2_RANGE_M, L3_RANGE_M)
+        );
+        let r = Reach::new(Some(60_000.0), 2_000.0);
+        assert_eq!((r.l1_m, r.l2_m, r.l3_m), (15_000.0, 60_000.0, 0.0));
+        let r = Reach::new(Some(250_000.0), 2_000.0);
+        assert_eq!(r.l3_m, 250_000.0);
+        let mut last = Reach::new(Some(1_000.0), 2_000.0);
+        for km in (1..=420).step_by(3) {
+            for level0 in [1_000.0, 2_000.0, 4_000.0, 6_000.0] {
+                let r = Reach::new(Some(km as f64 * 1000.0), level0);
+                // Each band starts beyond the finer level's reach.
+                assert!(Reach::band(r.l1_m).0 > r.level0_m, "{km} {level0}");
+                assert!(Reach::band(r.l2_m).0 > r.l1_m, "{km} {level0}");
+                if r.l3_m > 0.0 {
+                    assert!(Reach::band(r.l3_m).0 > r.l2_m, "{km} {level0}");
+                }
+                assert!(r.l1_m <= L1_RANGE_M.max(level0 / (1.0 - BLEND_SHARE) + 500.0));
+            }
+            let r = Reach::new(Some(km as f64 * 1000.0), 2_000.0);
+            assert!(r.view_m >= last.view_m && r.l1_m >= last.l1_m && r.l2_m >= last.l2_m);
+            assert!(r.l3_m >= last.l3_m || last.l3_m == 0.0);
+            last = r;
+        }
+        assert_eq!(Reach::new(Some(1e9), 2_000.0).view_m, L3_RANGE_M);
+        assert_eq!(Reach::fetch(Some(30_000.0)).of(Level::L3), 0.0);
+    }
+
+    /// Geomorphing: a vertex on the coarse lines does not move; between them
+    /// it moves onto the coarse triangle; the morph is 0 before the band and
+    /// 1 at its end, continuous between (no step at the switch).
+    #[test]
+    fn the_geomorph_lands_on_the_coarse_surface() {
+        let h = |i: usize, k: usize| ((i * 7 + k * 13) % 11) as f32 * 3.5 + (i as f32).sin();
+        let last = 40;
+        for k in 0..=last {
+            for i in 0..=last {
+                let d = coarse_delta(&h, last, 4, i, k);
+                if i % 4 == 0 && k % 4 == 0 {
+                    assert_eq!(d, 0.0, "{i},{k}");
+                }
+                // The morphed vertex lies in the plane of its coarse
+                // triangle.
+                let (i0, k0) = ((i / 4).min(9) * 4, (k / 4).min(9) * 4);
+                let (tx, tz) = ((i - i0) as f32 / 4.0, (k - k0) as f32 / 4.0);
+                let y = h(i, k) + d;
+                let want = if tx + tz <= 1.0 {
+                    h(i0, k0) + tx * (h(i0 + 4, k0) - h(i0, k0)) + tz * (h(i0, k0 + 4) - h(i0, k0))
+                } else {
+                    h(i0 + 4, k0 + 4)
+                        + (1.0 - tx) * (h(i0, k0 + 4) - h(i0 + 4, k0 + 4))
+                        + (1.0 - tz) * (h(i0 + 4, k0) - h(i0 + 4, k0 + 4))
+                };
+                assert!((y - want).abs() < 1e-3, "{i},{k}: {y} {want}");
+            }
+        }
+        let band = Reach::band(3_000.0);
+        assert_eq!(morph(band.0 - 1.0, band), 0.0);
+        assert_eq!(morph(band.1 + 1.0, band), 1.0);
+        let mut prev = 0.0;
+        for j in 0..=1000 {
+            let d = band.0 - 10.0 + j as f64 * (band.1 - band.0 + 20.0) / 1000.0;
+            let m = morph(d, band);
+            assert!((m - prev).abs() < 0.01, "continuous at {d}");
+            assert!(m >= prev);
+            prev = m;
+        }
+    }
+
+    /// A tiny random generator (no dependency).
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// No step and no hole at any switch (spec 4.7.4 Q12): over random
+    /// render distances and random sets of what is loaded at each level, at
+    /// every point every pixel is drawn exactly once – by one level, or in
+    /// a band by either of its two – wherever any level has data there.
+    #[test]
+    fn every_pixel_is_drawn_exactly_once_at_every_switch() {
+        let mut rng = Lcg(7);
+        for _ in 0..400 {
+            let view = 1_000.0 + rng.next() * 420_000.0;
+            let level0 = 500.0 + rng.next() * 5_500.0;
+            let r = Reach::new(Some(view), level0);
+            // What has data at the point, per level (level-0, L1, L2, L3;
+            // L3 is not drawn while the view ends within L2). A finer far
+            // tile only where its coarser one has come, as the loader
+            // fetches them; level-0 tiles anywhere.
+            let mut have: [bool; 4] = std::array::from_fn(|_| rng.next() < 0.7);
+            if r.l3_m == 0.0 {
+                have[3] = false;
+            }
+            if !have[2] {
+                have[1] = false;
+            }
+            let reaches = [r.level0_m, r.l1_m, r.l2_m, r.l3_m.max(r.l2_m)];
+            for _ in 0..40 {
+                let d = rng.next() * r.view_m * 1.2;
+                // The squares the point lies in, from `near` to `far` of the
+                // eye.
+                let sizes = [1_000.0, 4_000.0, 16_000.0, 64_000.0];
+                let span: [(f64, f64); 4] = std::array::from_fn(|l| {
+                    let a = rng.next() * sizes[l] * 1.4;
+                    ((d - a).max(0.0), d + sizes[l] * 1.4 - a)
+                });
+                let mut states = [SubState::default(); 4];
+                for l in 0..4 {
+                    if !have[l] {
+                        continue;
+                    }
+                    // The finer level is there over the square (built), the
+                    // coarser one under it.
+                    let finer = l > 0 && have[l - 1];
+                    let coarser = l < 3 && have[l + 1];
+                    let inner = if l == 0 {
+                        (0.0, 0.0)
+                    } else {
+                        Reach::band(reaches[l - 1])
+                    };
+                    states[l] = sub_state(
+                        finer,
+                        coarser,
+                        span[l].0,
+                        span[l].1,
+                        inner,
+                        Reach::band(reaches[l]),
+                    );
+                }
+                let bands = |l: usize| {
+                    let s = states[l];
+                    (
+                        (s.inner && l > 0).then(|| Reach::band(reaches[l - 1])),
+                        s.outer.then(|| Reach::band(reaches[l])),
+                    )
+                };
+                let drawn: Vec<usize> = (0..4).filter(|&l| have[l] && states[l].visible).collect();
+                let sum: f64 = drawn
+                    .iter()
+                    .map(|&l| {
+                        let (i, o) = bands(l);
+                        weight(d, i, o)
+                    })
+                    .sum();
+                if !have.iter().any(|&h| h) {
+                    continue;
+                }
+                // A level-0 tile where L1 has not come lies over the coarser
+                // levels (as before Q12): drawn, maybe twice.
+                if have[0] && !have[1] {
+                    assert!(sum >= 1.0 - 1e-9, "{have:?} {d}");
+                    continue;
+                }
+                // No level with data reaches the point: L2 missing and L3
+                // not drawn.
+                if !have[2] && !have[3] && d > reaches[1] {
+                    continue;
+                }
+                assert!(
+                    (sum - 1.0).abs() < 1e-9,
+                    "view {view:.0} level0 {level0:.0} d {d:.0} have {have:?} states {states:?}: {sum}"
+                );
+                // Pixel by pixel: exactly one level keeps each noise value.
+                for q in 0..64 {
+                    let n = (q as f64 + 0.5) / 64.0;
+                    let count = drawn
+                        .iter()
+                        .filter(|&&l| {
+                            let (i, o) = bands(l);
+                            keep(n, d, i, o)
+                        })
+                        .count();
+                    assert_eq!(
+                        count, 1,
+                        "view {view:.0} d {d:.0} n {n} {have:?} {states:?}"
+                    );
+                }
+            }
+        }
     }
 }

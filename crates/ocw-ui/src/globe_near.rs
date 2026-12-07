@@ -190,6 +190,8 @@ pub fn near_view(
                         .iter()
                         .all(|((sx, sk), _)| l1.contains(&n.child(*sx, *sk)))
             }
+            // The globe's near view takes L1 and L2 only.
+            Level::L3 => false,
         };
         if show {
             if n.level == Level::L1 {

@@ -1,13 +1,16 @@
-//! Which far-view tiles to fetch and keep (spec 4.7.4 S-3b): the pyramid's
-//! L1 tiles within 30 km and its L2 tiles within 120 km of the rider, from
+//! Which far-view tiles to fetch and keep (spec 4.7.4 S-3b, Q12): the
+//! pyramid's L1, L2 and L3 tiles around the rider out to the render
+//! distance's upper limit (at most 400 km: L1 to about a quarter of it,
+//! at most 30 km, L2 to 120 km, L3 beyond; `ocw_world::lod::Reach`), from
 //! the version's `lod.json`; the files are checked against their SHA-256
 //! before they are used. Pure (the apps fetch: files and HTTP on the
 //! desktop, `fetch` in the browser).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use ocw_world::lod::index::fetch_radii;
 use ocw_world::lod::index::{LodEntry, LodIndex};
-use ocw_world::lod::{L1_RANGE_M, L2_RANGE_M, LodName, LodTile};
+use ocw_world::lod::{Level, LodName, LodTile};
 
 /// The far view of one index.
 #[derive(Debug)]
@@ -15,8 +18,8 @@ pub struct FarViewPlan {
     pub index: LodIndex,
     /// The index's URL or folder (paths are relative to it).
     pub base: String,
-    l1_m: f64,
-    l2_m: f64,
+    /// How far each level is fetched (m: L1, L2, L3).
+    radii: [f64; 3],
     /// Where the wanted set was worked out last (lat, lon).
     at: Option<(f64, f64)>,
     wanted: Vec<LodName>,
@@ -42,21 +45,43 @@ pub struct FarViewStep {
 }
 
 impl FarViewPlan {
+    /// The plan for the render distance's unlimited (400 km).
     pub fn new(index: LodIndex, base: impl Into<String>) -> Self {
-        Self::with_ranges(index, base, L1_RANGE_M, L2_RANGE_M)
+        Self::with_radii(index, base, fetch_radii(None))
     }
 
+    /// L1 to `l1_m`, L2 to `l2_m`, no L3 (the globe's near view).
     pub fn with_ranges(index: LodIndex, base: impl Into<String>, l1_m: f64, l2_m: f64) -> Self {
+        Self::with_radii(index, base, [l1_m, l2_m, 0.0])
+    }
+
+    /// Each level to its radius (m: L1, L2, L3).
+    pub fn with_radii(index: LodIndex, base: impl Into<String>, radii: [f64; 3]) -> Self {
         Self {
             index,
             base: base.into(),
-            l1_m,
-            l2_m,
+            radii,
             at: None,
             wanted: Vec::new(),
             have: HashSet::new(),
             pending: HashSet::new(),
             failed: HashMap::new(),
+        }
+    }
+
+    /// How far each level is fetched (m: L1, L2, L3).
+    pub fn radii(&self) -> [f64; 3] {
+        self.radii
+    }
+
+    /// The render distance's upper limit changed (spec 4.7.4 Q12: the data
+    /// follow the setting): the levels' radii; the wanted set is worked out
+    /// again at the next update (and what lies beyond the new radii and
+    /// their margins is dropped).
+    pub fn set_radii(&mut self, radii: [f64; 3]) {
+        if radii != self.radii {
+            self.radii = radii;
+            self.at = None;
         }
     }
 
@@ -74,16 +99,25 @@ impl FarViewPlan {
             .is_none_or(|(a, b)| approx_m((a, b), (lat, lon)) > REPLAN_M);
         if moved {
             self.at = Some((lat, lon));
-            // Keep a margin before dropping (no flicker at the edge).
+            // Keep a margin before dropping (no flicker at the edge): a
+            // tile of each level.
+            let keep_radii: [f64; 3] = std::array::from_fn(|i| {
+                let r = self.radii[i];
+                if r > 0.0 {
+                    r + Level::ALL[i].size_m()
+                } else {
+                    0.0
+                }
+            });
             let keep: BTreeSet<String> = self
                 .index
-                .around(lat, lon, self.l1_m + 4000.0, self.l2_m + 16_000.0)
+                .around(lat, lon, keep_radii)
                 .into_iter()
                 .map(|e| e.name.clone())
                 .collect();
             self.wanted = self
                 .index
-                .around(lat, lon, self.l1_m, self.l2_m)
+                .around(lat, lon, self.radii)
                 .into_iter()
                 .filter_map(|e| LodName::parse(&e.name))
                 .collect();
@@ -217,7 +251,11 @@ mod tests {
         let (e, n) = zone.forward(47.87, 8.0);
         let mut files = HashMap::new();
         let mut tiles = Vec::new();
-        for (level, r) in [(Level::L1, 40_000.0), (Level::L2, 140_000.0)] {
+        for (level, r) in [
+            (Level::L1, 40_000.0),
+            (Level::L2, 140_000.0),
+            (Level::L3, 420_000.0),
+        ] {
             for name in ocw_world::lod::tiles_within(level, zone, e, n, r) {
                 let mut t = LodTile::empty(name);
                 t.sources = Sources {
@@ -267,17 +305,49 @@ mod tests {
         // 50 km east: tiles behind go, new ones come.
         let step = plan.update(47.87, 8.67, 1000);
         assert!(!step.evict.is_empty() && !step.fetch.is_empty());
-        assert!(
-            step.evict
-                .iter()
-                .all(|n| n.level == Level::L1 || n.level == Level::L2)
-        );
+        assert!(step.evict.iter().all(|n| n.level != Level::L3));
         // Moving a few metres does not replan.
         for (n, _) in &step.fetch {
             plan.fetch_failed(*n);
         }
         let again = plan.update(47.8701, 8.6701, 1000);
         assert!(again.evict.is_empty());
+    }
+
+    /// The data follow the render distance's upper limit (spec 4.7.4 Q12):
+    /// 400 km asks for L3 tiles, 60 km for none and fewer L1 tiles; when
+    /// the limit comes down, what lies beyond is dropped.
+    #[test]
+    fn the_plan_reaches_as_far_as_the_setting() {
+        let (index, files) = index_and_files();
+        let mut plan = FarViewPlan::new(index, "");
+        assert_eq!(plan.radii(), [30_000.0, 120_000.0, 400_000.0]);
+        let fill = |plan: &mut FarViewPlan| loop {
+            let step = plan.update(47.87, 8.0, 10_000);
+            if step.fetch.is_empty() {
+                break step;
+            }
+            for (name, path) in step.fetch {
+                plan.arrived(name, &files[&path]).unwrap();
+            }
+        };
+        fill(&mut plan);
+        let (wanted_far, ..) = plan.counts();
+        let l3 = plan.wanted.iter().filter(|n| n.level == Level::L3).count();
+        assert!(l3 >= 100, "L3 to 400 km: {l3}");
+        plan.set_radii(fetch_radii(Some(60_000.0)));
+        assert_eq!(plan.radii(), [15_000.0, 60_000.0, 0.0]);
+        let step = plan.update(47.87, 8.0, 10_000);
+        assert!(step.fetch.is_empty(), "nothing new to fetch");
+        assert!(step.evict.iter().any(|n| n.level == Level::L3));
+        assert!(step.evict.iter().any(|n| n.level == Level::L1));
+        let (wanted_near, have, ..) = plan.counts();
+        assert_eq!(have, wanted_near);
+        assert!(wanted_near * 3 < wanted_far, "{wanted_near} {wanted_far}");
+        // Back up: the far tiles are fetched again.
+        plan.set_radii(fetch_radii(None));
+        let step = plan.update(47.87, 8.0, 10_000);
+        assert!(step.fetch.iter().any(|(n, _)| n.level == Level::L3));
     }
 
     #[test]

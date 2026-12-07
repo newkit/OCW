@@ -543,6 +543,7 @@ mod tests {
             worlds: [("test/mini".to_string(), vec![(0, 0)])].into(),
             estimate: 1,
             far_points: Vec::new(),
+            far_km: None,
         }));
         for _ in 0..1000 {
             if e.step(u64::MAX).is_none() {

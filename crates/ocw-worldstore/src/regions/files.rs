@@ -306,6 +306,7 @@ mod tests {
             worlds: [("test/mini".to_string(), tiles)].into(),
             estimate: 1000,
             far_points: Vec::new(),
+            far_km: None,
         }
     }
 

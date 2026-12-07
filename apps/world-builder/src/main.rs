@@ -765,11 +765,12 @@ enum Cmd {
         #[arg(long)]
         latest: bool,
     },
-    /// The far view's L1 / L2 pyramid (spec 4.7.4 S-3b): L1 (4 km, 100 m
-    /// grid) from the worlds' level-0 tiles, L2 (16 km, 400 m) from 16 L1
-    /// tiles, and around the built area – out to --l1-km / --l2-km – from
-    /// the DEM (SRTM .hgt folder) and ESA WorldCover (folder of its
-    /// 3° GeoTIFF tiles); writes lod/… and lod.json into --out.
+    /// The far view's L1 / L2 / L3 pyramid (spec 4.7.4 S-3b, Q12): L1 (4
+    /// km, 100 m grid) from the worlds' level-0 tiles, L2 (16 km, 400 m)
+    /// from 16 L1 tiles, L3 (64 km, 1.6 km) from 16 L2 tiles, and around
+    /// the built area – out to --l1-km / --l2-km / --l3-km – from the DEM
+    /// (SRTM .hgt folder) and ESA WorldCover (folder of its 3° GeoTIFF
+    /// tiles); writes lod/… and lod.json into --out.
     Lod {
         /// Packages or grid folders (repeatable; none: --around only).
         #[arg(long)]
@@ -790,6 +791,10 @@ enum Cmd {
         l1_km: f64,
         #[arg(long, default_value_t = 120.0)]
         l2_km: f64,
+        /// L3 out to this distance (km; 0: none). The render distance's
+        /// unlimited is 400 km (spec 4.7.4 Q12).
+        #[arg(long, default_value_t = 400.0)]
+        l3_km: f64,
         #[arg(long, default_value = "test")]
         version: String,
         #[arg(long)]
@@ -5380,6 +5385,7 @@ fn main() {
             zone,
             l1_km,
             l2_km,
+            l3_km,
             version,
             out,
             threads,
@@ -5404,6 +5410,7 @@ fn main() {
                 zone,
                 l1_km,
                 l2_km,
+                l3_km,
                 version,
                 out,
                 threads,

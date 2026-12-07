@@ -29,6 +29,7 @@ fn request(id: &str, tiles: &[(i32, i32)]) -> RegionRequest {
         worlds: [(WORLD.to_string(), tiles.to_vec())].into(),
         estimate: 5_000,
         far_points: Vec::new(),
+        far_km: None,
     }
 }
 
@@ -289,7 +290,7 @@ fn a_region_keeps_the_far_view_around_its_area() {
     e.handle(Command::Download(req));
     run(&mut e);
     assert_eq!(state(&e, "li"), Some(State::Done));
-    let far = ix.for_region(&[(47.05, 9.5), (47.25, 9.6)], 30_000.0, 120_000.0);
+    let far = ix.for_region(&[(47.05, 9.5), (47.25, 9.6)], [30_000.0, 120_000.0, 0.0]);
     assert!(
         far.iter().any(|t| t.name.starts_with("L1/"))
             && far.iter().any(|t| t.name.starts_with("L2/"))
@@ -328,4 +329,20 @@ fn a_region_keeps_the_far_view_around_its_area() {
             .keys()
             .any(|k| far.iter().any(|t| t.sha256.to_string() == *k))
     );
+}
+
+/// A region keeps the far view as far as the render distance's upper
+/// limit reaches (spec 4.7.4 Q12); a request from before keeps L1 30 km
+/// and L2 120 km.
+#[test]
+fn a_region_keeps_the_far_view_as_far_as_the_render_distance() {
+    let mut req = request("li", &[(0, 0)]);
+    assert_eq!(req.far_radii(), [30_000.0, 120_000.0, 0.0]);
+    let json = serde_json::to_string(&req).unwrap();
+    assert!(!json.contains("far_km"), "{json}");
+    req.far_km = Some(400.0);
+    assert_eq!(req.far_radii(), [30_000.0, 120_000.0, 400_000.0]);
+    req.far_km = Some(20.0);
+    let r = req.far_radii();
+    assert!(r[0] < 30_000.0 && r[1] == 20_000.0 && r[2] == 0.0, "{r:?}");
 }
