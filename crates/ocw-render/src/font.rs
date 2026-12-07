@@ -526,12 +526,17 @@ mod tests {
             && out.status.success()
             && !out.stdout.is_empty()
         {
-            return out
+            let listed: Vec<String> = out
                 .stdout
                 .split(|&b| b == 0)
                 .filter(|s| !s.is_empty())
                 .map(|s| String::from_utf8_lossy(s).into_owned())
                 .collect();
+            // A stale repository under a synced tree (a build machine's old
+            // `.git`) lists other files: trust git only if it lists this one.
+            if listed.iter().any(|f| f == "crates/ocw-render/src/font.rs") {
+                return listed;
+            }
         }
         let mut found = Vec::new();
         let mut todo = vec![std::path::PathBuf::new()];
