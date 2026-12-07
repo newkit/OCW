@@ -370,7 +370,11 @@ mod tests {
         });
         let f = stream_focus(&guided).unwrap();
         assert_eq!(f.centre, [500.0, 200.0]);
-        assert_eq!(f.radius, STREAM_RADIUS + 1);
+        assert_eq!(
+            f.radius,
+            STREAM_RADIUS + 2,
+            "1,000 m up: one tile per 500 m"
+        );
         assert!((f.ahead.unwrap()[0] - 650.0).abs() < 1e-9);
         assert_eq!(neighbour_reach_m(&guided), 500.0);
     }
