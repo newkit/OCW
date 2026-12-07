@@ -1505,7 +1505,11 @@ fn assemble(g: &RoadGraph, site: &Site, arms: Vec<Arm>) -> Result<Patch, &'stati
             let below = (0..2).any(|k| {
                 let q = xz(patch.arms[i].row[k]);
                 let e = patch.main_excess(q);
-                let m = if e <= 0.0 { on[k] } else { on[k].or(patch.main_own(q)) };
+                let m = if e <= 0.0 {
+                    on[k]
+                } else {
+                    on[k].or(patch.main_own(q))
+                };
                 e <= MOUTH_TOUCH_M && m.is_some_and(|m| (patch.arms[i].row[k][1] - m).abs() > 0.005)
             });
             if !above && !below {
@@ -4584,10 +4588,7 @@ pub const CONFORM_TURN_M: f32 = 3.0;
 
 /// How far from the vertex a strip may lie on the roads `over` (m).
 fn conform_reach(g: &RoadGraph, over: &[usize]) -> f64 {
-    let w = over
-        .iter()
-        .map(|&o| g.edges[o].width_m)
-        .fold(0.0, f64::max);
+    let w = over.iter().map(|&o| g.edges[o].width_m).fold(0.0, f64::max);
     (2.0 * w + 2.0).min(CONFORM_MAX_M)
 }
 
@@ -4609,8 +4610,7 @@ fn over_height(g: &RoadGraph, over: &[usize], p: P2) -> Option<f64> {
             let raw = dot(sub(p, w[0]), ab) / l2;
             // Past the road's ends: not on it (the next road there is).
             let l = l2.sqrt();
-            if (k == 0 && raw * l < -0.05) || (k + 2 == e.points.len() && (raw - 1.0) * l > 0.05)
-            {
+            if (k == 0 && raw * l < -0.05) || (k + 2 == e.points.len() && (raw - 1.0) * l > 0.05) {
                 continue;
             }
             let t = raw.clamp(0.0, 1.0);
@@ -4708,12 +4708,13 @@ fn conform_end(g: &RoadGraph, sh: &mut Shaped, c: P2, over: &[usize]) {
                 break;
             }
             let q = rows[i][k];
-            if on && dist(q) <= reach {
-                if let Some(h) = over_height(g, over, [f64::from(q[0]), f64::from(q[2])]) {
-                    last = Some((walked, h as f32 - q[1]));
-                    rows[i][k][1] = h as f32;
-                    continue;
-                }
+            if on
+                && dist(q) <= reach
+                && let Some(h) = over_height(g, over, [f64::from(q[0]), f64::from(q[2])])
+            {
+                last = Some((walked, h as f32 - q[1]));
+                rows[i][k][1] = h as f32;
+                continue;
             }
             on = false;
             let Some((w0, off)) = last else { break };

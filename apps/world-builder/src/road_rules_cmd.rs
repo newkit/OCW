@@ -103,72 +103,21 @@ pub fn end_kind(
         Some(EndRule::Patch(p, i)) => {
             let a = &p.arms[i];
             let side = p.through.is_some_and(|t| !t.contains(&i));
+            // The drawn surface 5 cm inside each mouth corner against
+            // the row (a corner standing above or below the surface).
             let h = |q: [f64; 2]| p.height_at(q).unwrap_or_else(|| p.field(q));
-            let c = a.centre;
-            let inn = |k: f64| [c[0] - a.t[0] * k, c[1] - a.t[1] * k];
-            let slope = (h(inn(0.3)) - h(inn(0.8))) / 0.5;
             let off: Vec<String> = a
                 .row
                 .iter()
                 .map(|r| {
-                    let q = [r[0] - a.t[0] * 0.05, r[2] - a.t[1] * 0.05];
-                    format!("{:+.3}", r[1] - h(q))
+                    format!(
+                        "{:+.2}",
+                        r[1] - h([r[0] - a.t[0] * 0.05, r[2] - a.t[1] * 0.05])
+                    )
                 })
                 .collect();
-            let rule = format!(
-                "patch slope {:.1} % vs {:.1} % (arm), cross {:.1} %, warp {:.1}, row off {}",
-                slope * 100.0,
-                a.grade * 100.0,
-                a.cross * 100.0,
-                pj.set.warp_len(g, p, i),
-                off.join("/")
-            );
-            if std::env::var("OCW_W2C_DUMP").is_ok_and(|x| x == format!("{}", p.vertex)) {
-                eprintln!(
-                    "patch {} through {:?} star {} centre {:?}",
-                    p.vertex,
-                    p.through,
-                    p.is_star(),
-                    p.centre
-                );
-                for (j, a) in p.arms.iter().enumerate() {
-                    eprintln!(
-                        "  arm {j} edge {} mouth {:.2} edge_m {:.2} half {:.2} blend {:.2} cross {:.3} grade {:.3} h {:.3} row {:?} t {:?} band {:.2}",
-                        a.edge, a.mouth_m, a.edge_m, a.half, a.blend_m, a.cross, a.grade, a.h, a.row, a.t, p.band_m(j)
-                    );
-                    for k in 0..2 {
-                        let q = [a.row[k][0], a.row[k][2]];
-                        eprintln!(
-                            "    corner {k}: main_excess {:.2} main_own {:?} field {:.3}",
-                            p.main_excess(q),
-                            p.main_own(q),
-                            p.field(q)
-                        );
-                    }
-                }
-                let a = &p.arms[i];
-                let r = ocw_world::junction::side_pos(a.t);
-                for inset in [0.05, 0.3, 0.6, 1.0, 1.5] {
-                    let mut line = format!("  inset {inset}:");
-                    for s in 0..=8 {
-                        let u = -a.half + 2.0 * a.half * f64::from(s) / 8.0;
-                        let q = [
-                            a.centre[0] - a.t[0] * inset + r[0] * u,
-                            a.centre[1] - a.t[1] * inset + r[1] * u,
-                        ];
-                        line.push_str(&format!(
-                            " {:.3}/{:.3}",
-                            p.height_at(q).unwrap_or(f64::NAN),
-                            p.field(q)
-                        ));
-                    }
-                    eprintln!("{line}");
-                }
-            }
-            return Some(format!("end: arm {rule}, {dist:.1} m"));
-            #[allow(unreachable_code)]
             format!(
-                "arm ({}{}{}, grade {:.0} %)",
+                "arm ({}{}{}, grade {:.0} %, corners {} m)",
                 if p.through.is_none() {
                     "no through road"
                 } else if side {
@@ -178,7 +127,8 @@ pub fn end_kind(
                 },
                 if a.blend_m > 0.0 { ", blended" } else { "" },
                 if a.cross != 0.0 { ", leaning" } else { "" },
-                a.grade * 100.0
+                a.grade * 100.0,
+                off.join(" / ")
             )
         }
         Some(EndRule::Mitre(..)) => "mitre".into(),
@@ -241,7 +191,6 @@ pub fn run(
     });
     let others: Vec<WorldPackage> = across.iter().map(|p| crate::read_package(p)).collect();
     let others: Vec<&WorldPackage> = others.iter().collect();
-    dump_edge(&pkg);
     let mut rep = measure(&pkg, tiles.as_ref(), &others);
     if let (Some(g), Some(pj)) = (
         pkg.graph.as_deref(),
@@ -385,14 +334,4 @@ mod tests {
         assert!(c.failure.is_some());
         assert!(summary(&rep, 1.0).contains("road.overlap: 1 (3.5 m²)"));
     }
-}
-
-/// Debug (W2c (1)): edge `OCW_W2C_EDGE`'s profile next to its points.
-pub fn dump_edge(pkg: &WorldPackage) {
-    let Some(g) = pkg.graph.as_deref() else { return };
-    let Ok(e) = std::env::var("OCW_W2C_EDGE") else { return };
-    let Ok(e) = e.parse::<usize>() else { return };
-    let e = &g.edges[e];
-    eprintln!("edge points {:?}", &e.points[..e.points.len().min(4)]);
-    eprintln!("edge profile {:?}", &e.profile[..e.profile.len().min(4)]);
 }

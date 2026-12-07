@@ -676,8 +676,10 @@ pub fn end_steps(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
                 let (q, y) = strip_point(s, i, t, u);
                 let y = y + lift;
                 let (Some(h1), Some(h2)) = (
-                    c.near.height_of(s.who, q - out_dir * STEP_PROBE_M, y, ON_DY_M),
-                    c.near.height_of(s.who, q - out_dir * (STEP_PROBE_M + 0.5), y, ON_DY_M),
+                    c.near
+                        .height_of(s.who, q - out_dir * STEP_PROBE_M, y, ON_DY_M),
+                    c.near
+                        .height_of(s.who, q - out_dir * (STEP_PROBE_M + 0.5), y, ON_DY_M),
                 ) else {
                     continue;
                 };
@@ -693,15 +695,6 @@ pub fn end_steps(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
                         best = Some((d, tri.who));
                     }
                 });
-                if std::env::var("OCW_W2C_EDGE").is_ok_and(|x| Who::Edge(x.parse().unwrap_or(u32::MAX)) == s.who) {
-                    let mut all = Vec::new();
-                    c.near.each_at(at, |tri, h| all.push((tri.who, tri.kind, h)));
-                    if j == 0 {
-                        eprintln!("points {:?}", &p[..p.len().min(5)]);
-                        eprintln!("rows {:?}", s.rows.as_ref().map(|r| r[..r.len().min(5)].to_vec()));
-                    }
-                    eprintln!("end {end} u {u:.2} q {q:?} y {y:.3} h1 {h1:.3} h2 {h2:.3} want {want:.3} best {best:?} all {all:?}");
-                }
                 if let Some((d, who)) = best
                     && worst.is_none_or(|w| d > w.0)
                 {
