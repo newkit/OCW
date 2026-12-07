@@ -738,6 +738,49 @@ fn measure(value: Option<&str>, units: &[(&str, f64)]) -> Option<f32> {
         .filter(|n| *n > 0.0 && *n < 1000.0)
 }
 
+/// An OSM `maxheight` in metres (spec 4.8.10 Q8 (c)): "3.8", "3.8 m",
+/// "3,8 m", feet and inches as `12'6"`, `12'`, `12 ft`, `12 ft 6 in`;
+/// `default`, `none`, `below_default`, `unsigned`, other words and values
+/// outside 0.5 – 50 m are `None` (untagged).
+pub fn parse_maxheight(value: &str) -> Option<f32> {
+    let v = value.trim();
+    let num = |s: &str| -> Option<f64> {
+        let s = s.trim();
+        if s.is_empty()
+            || !s
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+        {
+            return None;
+        }
+        s.replace(',', ".").parse::<f64>().ok()
+    };
+    let metres = if let Some(m) = v.strip_suffix('m') {
+        num(m)?
+    } else if v.contains('\'') || v.contains("ft") {
+        // Feet and inches: 12'6", 12' 6", 12', 12 ft, 12 ft 6 in.
+        let s = v
+            .replace("ft", "'")
+            .replace("in", "\"")
+            .replace('′', "'")
+            .replace('″', "\"");
+        let (feet, rest) = s.split_once('\'')?;
+        let rest = rest.trim();
+        let inches = match rest.strip_suffix('"') {
+            Some(i) => num(i)?,
+            None if rest.is_empty() => 0.0,
+            None => num(rest)?,
+        };
+        if inches >= 12.0 {
+            return None;
+        }
+        (num(feet)? * 12.0 + inches) * 0.0254
+    } else {
+        num(v)?
+    };
+    (0.5..=50.0).contains(&metres).then_some(metres as f32)
+}
+
 /// The flag bits of a stored edge.
 mod flags {
     pub const ONEWAY_FWD: u16 = 1;
@@ -971,7 +1014,7 @@ impl EdgeRules {
             tag("maxweight"),
             &[("kg", 0.001), ("st", 0.907), ("t", 1.0)],
         );
-        let maxheight_m = measure(tag("maxheight"), &[("m", 1.0)]);
+        let maxheight_m = tag("maxheight").and_then(parse_maxheight);
         let ot = tag("overtaking").map(str::trim) == Some("no");
         let parking = if cx.reversed {
             [
