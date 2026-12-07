@@ -173,7 +173,11 @@ pub fn coarse_delta(
     k: usize,
 ) -> f32 {
     let own = h(i, k);
-    if ratio <= 1 || last < ratio || !own.is_finite() || (i % ratio == 0 && k % ratio == 0) {
+    if ratio <= 1
+        || last < ratio
+        || !own.is_finite()
+        || (i.is_multiple_of(ratio) && k.is_multiple_of(ratio))
+    {
         return 0.0;
     }
     let cells = last / ratio;
