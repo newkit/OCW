@@ -36,7 +36,7 @@ weather auto [SEED]          the weather simulation (fronts, showers) from now
 weather fixed                stop the simulation: keep the weather it is heading to
 weather FIELD=VALUE... [in T] change fields: clouds=0-1 type=cumulus|stratus|cirrus|cb
                              base=M rain|drizzle|snow|sleet|hail=MM_H precip=none
-                             fog=VISIBILITY_M wind=M_S gust=M_S dir=DEG|SW temp=C
+                             fog=M (10-400000) wind=M_S gust=M_S dir=DEG|SW temp=C
                              humidity=0-1 pressure=HPA lightning=PER_MIN
                              ground: wet=0-1 puddles=0-1 snowcover=0-1
 weather strike [DIST_M [BEARING]] a lightning strike now (test)
@@ -498,6 +498,36 @@ mod tests {
         );
         assert!(parse(&["physics", "maybe"]).is_err());
         assert!(USAGE.contains("weather physics"));
+    }
+
+    /// Spec 4.7.4 Q13 (b): `weather very-clear` is a preset; `fog=` takes
+    /// the clear air up to 400 km, and an older line's 40 km stays 40 km.
+    #[test]
+    fn very_clear_and_far_clear_air_from_the_console() {
+        let WeatherCommand::Preset { name, state, .. } = parse(&["very-clear"]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(name, "very-clear");
+        assert_eq!(state.fog_visibility_m, 300_000.0);
+        let WeatherCommand::Set { fields, .. } = parse(&["fog=250000"]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            apply(&fields, WeatherState::default())
+                .clamped()
+                .fog_visibility_m,
+            250_000.0
+        );
+        let WeatherCommand::Set { fields, .. } = parse(&["fog=40000"]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            apply(&fields, WeatherState::default())
+                .clamped()
+                .fog_visibility_m,
+            40_000.0
+        );
+        assert!(list().contains("very-clear"));
     }
 
     #[test]

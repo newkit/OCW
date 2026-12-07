@@ -631,6 +631,21 @@ pub fn package_fog_to(edge: Option<f64>, view_m: f32) -> FogFalloff {
     }
 }
 
+/// The weather's fog over the distance fog `falloff` (spec §14 Phase 9,
+/// S4): the weather's visibility `vis` when it is shorter than the distance
+/// fog's reach, else the distance fog. Since 4.7.4 Q13 (b) a clear day's air
+/// reaches 40 – 400 km (*clear* 150 km, *very clear* 300 km), so with a long
+/// render distance the weather decides how far one sees, with a short one the
+/// render distance. `clear_air_off` (`far.weather-fog clear`, scenes and
+/// comparisons) leaves the clear air out – only a real haze, mist, rain or
+/// snow fogs the view.
+pub fn weather_falloff(falloff: FogFalloff, vis: Option<f32>, clear_air_off: bool) -> FogFalloff {
+    match vis.filter(|v| !(clear_air_off && ocw_weather::state::is_clear_air(*v))) {
+        Some(vis) if vis < 0.9 * fog_reach(&falloff) => FogFalloff::from_visibility(vis),
+        _ => falloff,
+    }
+}
+
 /// The far tiles of the world set, built off the main thread.
 #[derive(Resource, Default)]
 pub(crate) struct FarTerrain {
@@ -1231,19 +1246,14 @@ pub(crate) fn package_view(
             crate::world::fog().falloff,
         )
     };
-    // The weather's fog (spec §14 Phase 9, S4): its visibility when it is
-    // shorter than the distance fog's reach.
-    // `far.weather-fog clear` (spec 4.7.4 Q13, open; comparisons): clear
-    // air's 40 km is not applied, only a real haze, mist or rain.
+    // The weather's fog (spec §14 Phase 9, S4; 4.7.4 Q13 (b)).
     let clear_air = blend.as_deref().is_some_and(|b| b.clear_air);
-    let falloff = match view
-        .as_deref()
-        .and_then(|v| crate::weather::fog_visibility(v, clouds.as_deref()))
-        .filter(|vis| !(clear_air && *vis >= 0.99 * ocw_weather::state::CLEAR_VISIBILITY_M))
-    {
-        Some(vis) if vis < 0.9 * fog_reach(&falloff) => FogFalloff::from_visibility(vis),
-        _ => falloff,
-    };
+    let falloff = weather_falloff(
+        falloff,
+        view.as_deref()
+            .and_then(|v| crate::weather::fog_visibility(v, clouds.as_deref())),
+        clear_air,
+    );
     // The quality preset's view distance (spec §14 Phase 10 B7; High:
     // none), or the render distance that replaces it (10G).
     let (far_m, falloff) = match quality.as_deref() {
@@ -1316,6 +1326,41 @@ mod tests {
 
     use super::*;
     use crate::camera::CameraObstacles;
+
+    /// Spec 4.7.4 Q13 (b): with a 250 km render distance the weather's clear
+    /// air decides how far the fog lets one see – *very clear* (300 km) the
+    /// render distance, *clear* 150 km, *fair* 80 km, *cloudy* 50 km; with a
+    /// 30 km render distance the render distance; `far.weather-fog clear`
+    /// leaves the clear air out but not a haze.
+    #[test]
+    fn the_weather_fog_by_the_clear_air() {
+        use ocw_weather::presets::preset;
+        let far = package_fog_to(None, 250_000.0);
+        let reach = |name: &str, off: bool, f: &FogFalloff| {
+            let v = preset(name).unwrap().visibility_m();
+            fog_reach(&weather_falloff(f.clone(), Some(v), off))
+        };
+        assert_eq!(reach("very-clear", false, &far), 250_000.0);
+        let km = |n: &str| reach(n, false, &far) / 1000.0;
+        // Exponential fog of the visibility: its reach (3 / density) is
+        // the visibility (5 % contrast left there).
+        let (clear, fair, cloudy) = (km("clear"), km("fair"), km("cloudy"));
+        let near = |got: f32, vis: f32| (got / vis - 1.0).abs() < 0.05;
+        assert!(near(clear, 150.0), "{clear}");
+        assert!(near(fair, 80.0), "{fair}");
+        assert!(near(cloudy, 50.0), "{cloudy}");
+        assert!(clear > 1.8 * cloudy);
+        assert!(km("rain") < 15.0);
+        // A short render distance: its own fog.
+        let short = package_fog_to(None, 30_000.0);
+        assert_eq!(reach("clear", false, &short), 30_000.0);
+        // The scenes' switch: clear air out, haze in.
+        assert_eq!(reach("cloudy", true, &far), 250_000.0);
+        assert!(reach("overcast", true, &far) < 30_000.0);
+        // Before Q13: 40 km on every clear day.
+        let old = fog_reach(&weather_falloff(far.clone(), Some(40_000.0), false));
+        assert!(old < 50_000.0, "{old}");
+    }
 
     /// The far tiles' cut-off (10G): the distance to a tile's box, 0
     /// inside it; a 1 km tile 5 km away is beyond a 3 km view, one that

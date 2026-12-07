@@ -16,7 +16,7 @@
 use crate::ground::Ground;
 use crate::lightning::{self, Strike, unit};
 use crate::presets::{nearest, preset};
-use crate::state::{Precip, WeatherState, smooth};
+use crate::state::{Precip, WeatherState, drift_clear_air, is_clear_air, smooth};
 
 /// How the weather is chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +296,14 @@ impl SessionWeather {
         w.gust_mps = (w.gust_mps * (0.7 + 0.6 * r(4))).max(w.wind_mps);
         w.wind_from_deg = (w.wind_from_deg + (r(5) - 0.5) * 60.0).rem_euclid(360.0);
         w.precip_mm_h *= 0.6 + 0.9 * r(6);
+        // The air's moisture varies, and with it how far a clear day sees
+        // (spec 4.7.4 Q13 (b)): the clear air drifts between 40 and 250 km;
+        // haze, mist, fog and what falls keep the preset's.
+        let dh = (r(9) - 0.5) * 0.3;
+        w.humidity = (w.humidity + dh).clamp(0.05, 1.0);
+        if !w.precipitating() && is_clear_air(w.fog_visibility_m) {
+            w.fog_visibility_m = drift_clear_air(w.fog_visibility_m, dh);
+        }
         let transition = 120.0 + 240.0 * f64::from(r(7));
         self.change(t, w.clamped(), transition);
         self.next_change_t = t + 480.0 + 1020.0 * f64::from(r(8));
@@ -315,6 +323,13 @@ impl SessionWeather {
 /// The chain: what may follow a preset, with weights.
 fn next_of(p: &str) -> &'static [(&'static str, f32)] {
     match p {
+        // A drifted clear air near the *very clear* preset's.
+        "very-clear" => &[
+            ("clear", 0.35),
+            ("fair", 0.4),
+            ("windy", 0.1),
+            ("very-clear", 0.15),
+        ],
         "clear" => &[
             ("fair", 0.5),
             ("cloudy", 0.2),
@@ -534,6 +549,54 @@ mod tests {
         let mut w = cold.clone();
         w.set(t, preset("clear").unwrap(), 0.0, true);
         assert_eq!(w.mode(), Mode::Fixed, "a set stops the simulation");
+    }
+
+    /// Spec 4.7.4 Q13 (b): over a seeded year the simulation's clear air
+    /// drifts between 40 and 250 km with the humidity – drier days see
+    /// farther – and uses the range; haze, mist and what falls stay short.
+    #[test]
+    fn the_clear_air_drifts_between_40_and_250_km_over_a_year() {
+        use crate::state::CLEAR_AIR_DRIFT_M;
+        for seed in [1, 2026] {
+            let mut w = SessionWeather::new(7);
+            w.simulate(0.0, seed);
+            let (mut lo, mut hi) = (f32::MAX, 0.0f32);
+            let (mut clear, mut dry, mut moist) = (0, Vec::new(), Vec::new());
+            // A year of steps (8 – 25 minutes each): about 31,000.
+            let mut t = 0.0;
+            while t < 365.0 * 86_400.0 {
+                w.simulation_step(t);
+                t = w.next_change_t;
+                let s = *w.target();
+                assert_eq!(s, s.clamped());
+                if s.precipitating() || !is_clear_air(s.fog_visibility_m) {
+                    assert!(s.fog_visibility_m <= 20_000.0 || s.precipitating(), "{s:?}");
+                    continue;
+                }
+                clear += 1;
+                let v = s.fog_visibility_m;
+                assert!(
+                    (CLEAR_AIR_DRIFT_M.0..=CLEAR_AIR_DRIFT_M.1).contains(&v),
+                    "{v}"
+                );
+                lo = lo.min(v);
+                hi = hi.max(v);
+                if s.humidity < 0.45 {
+                    dry.push(v);
+                } else if s.humidity > 0.65 {
+                    moist.push(v);
+                }
+            }
+            assert!(clear > 5_000, "{clear} clear-air steps");
+            assert!(lo < 45_000.0 && hi > 245_000.0, "{lo} – {hi}");
+            let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+            assert!(
+                mean(&dry) > 1.5 * mean(&moist),
+                "dry {} moist {}",
+                mean(&dry),
+                mean(&moist)
+            );
+        }
     }
 
     /// Real weather (S7): its own mode, eased like a set, the same target

@@ -2,7 +2,7 @@
 //! S5 / S7), Bevy-free and shared by the desktop and browser apps: what
 //! the menu knows of the session weather ([`WeatherState`], filled every
 //! frame from the client by `ocw_ui::weather`), the rows of World →
-//! Weather (mode, real weather, the 17 presets as a grid with icons, the
+//! Weather (mode, real weather, the 18 presets as a grid with icons, the
 //! custom editor, the transition, random weather), the status line and
 //! the preset grid. Every row is a console line (`weather …`,
 //! `weather.transition`, `weather.real`, …); the server decides who may
@@ -19,7 +19,7 @@ use ocw_weather::real::feed::RealInfo;
 
 use super::pages::{Activate, Page, Row};
 
-/// Columns of the preset grid (17 presets and Back in four rows).
+/// Columns of the preset grid (18 presets and Back in four rows).
 pub const GRID_COLUMNS: usize = 5;
 
 /// The text of World → Weather.
@@ -473,7 +473,7 @@ fn real_status(w: &WeatherState, focus: usize) -> String {
     }
 }
 
-/// The preset grid: 17 presets with their icons and Back.
+/// The preset grid: 18 presets with their icons and Back.
 pub fn grid(w: &WeatherState) -> MenuGrid {
     let current = w.current_preset();
     MenuGrid {
@@ -720,25 +720,31 @@ mod tests {
     fn presets_apply_with_the_transition() {
         let mut w = state("clear", true);
         let r = rows(Page::WeatherPresets, &w);
-        assert_eq!(r.len(), 17);
-        assert_eq!(r[10].label, "Thunderstorm");
+        assert_eq!(r.len(), 18);
+        assert_eq!(r[1].label, "Very clear");
+        assert_eq!(r[11].label, "Thunderstorm");
         assert_eq!(
-            r[10].confirm,
+            r[11].confirm,
             Some(Activate::Command("weather thunderstorm in 60".into()))
         );
         w.machine.transition_s = 0.0;
         assert_eq!(
-            rows(Page::WeatherPresets, &w)[4].confirm,
+            rows(Page::WeatherPresets, &w)[5].confirm,
             Some(Activate::Command("weather fog".into()))
         );
         // The grid: icons, the current one marked, Back last.
         let g = grid(&w);
-        assert_eq!((g.columns, g.cells.len()), (GRID_COLUMNS, 18));
+        assert_eq!((g.columns, g.cells.len()), (GRID_COLUMNS, 19));
         assert!(g.cells[0].marked && g.cells.iter().filter(|c| c.marked).count() == 1);
-        assert!(g.cells[..17].iter().all(|c| c.icon.is_some()));
-        assert_eq!(g.cells[17].label, "Back");
-        assert!(status(Page::WeatherPresets, &w, 10).starts_with("Thunderstorm: cloudburst"));
-        assert!(status(Page::WeatherPresets, &w, 10).ends_with("Enter: instant"));
+        assert!(g.cells[..18].iter().all(|c| c.icon.is_some()));
+        assert_eq!(g.cells[18].label, "Back");
+        assert!(status(Page::WeatherPresets, &w, 11).starts_with("Thunderstorm: cloudburst"));
+        assert!(status(Page::WeatherPresets, &w, 11).ends_with("Enter: instant"));
+        assert!(
+            status(Page::WeatherPresets, &w, 1).starts_with("Very clear: very clear"),
+            "{}",
+            status(Page::WeatherPresets, &w, 1)
+        );
         // Not the rider's: dimmed.
         let host = state("clear", false);
         assert!(
@@ -762,7 +768,7 @@ mod tests {
                 "Cloud type:  < cumulus >",
                 "Precipitation:  < none >",
                 "Intensity:  < - >",
-                "Fog:  < none >",
+                "Fog:  < none, 50 km clear air >",
                 "Wind, temperature:  4 m/s WSW, 16 °C",
             ]
         );

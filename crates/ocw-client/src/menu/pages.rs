@@ -71,7 +71,7 @@ pub enum Page {
     /// World → Weather: the weather machine (spec §14 Phase 9, S5; rows
     /// from `weather`): mode, presets, custom, transition, random weather.
     Weather,
-    /// Weather → Presets: the 17 presets as a grid with icons.
+    /// Weather → Presets: the 18 presets as a grid with icons.
     WeatherPresets,
     /// Weather → Custom: the sky (clouds, precipitation, fog).
     WeatherCustom,

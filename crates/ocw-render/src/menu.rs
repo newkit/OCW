@@ -2377,9 +2377,9 @@ mod tests {
     }
 
     /// A grid page (the weather presets): its height counts the rows of
-    /// cells, and 17 presets and Back fit a 16:9 and a 4:3 window.
+    /// cells, and 18 presets and Back fit a 16:9 and a 4:3 window.
     #[test]
-    fn a_grid_of_eighteen_cells_fits() {
+    fn a_grid_of_nineteen_cells_fits() {
         let cells: Vec<GridCell> = ocw_weather::presets::PRESETS
             .iter()
             .map(|p| GridCell {
@@ -2855,7 +2855,7 @@ mod tests {
         }
         app.update();
         app.update();
-        assert_eq!(count(&mut app), (18, 17));
+        assert_eq!(count(&mut app), (19, 18));
         assert_eq!(
             app.world_mut()
                 .query::<&Marked>()
