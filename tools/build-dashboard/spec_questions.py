@@ -28,6 +28,8 @@ import threading
 from pathlib import Path
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
+# A fenced code block ("```toml" …): its "# comment" lines are not headings.
+_FENCE = re.compile(r"^\s*(```|~~~)")
 _PHASE = re.compile(r"^Phase\s+(\d+)\s*[–-]\s*(.*)$")
 _SECTION = re.compile(r"^(\d+[A-Z]|\d+(?:\.\d+)+|\d+(?=\.\s)|[A-Z]\.\d+)\b")
 # "- **Q1 – Title: decided (…):** text" (the label may end with "?" or ":"
@@ -136,8 +138,12 @@ def parse_questions(text: str) -> list:
     out = []
     phase = phase_title = None
     section = heading = None
+    fence = False
     for no, line in enumerate(text.splitlines(), 1):
-        h = _HEADING.match(line)
+        if _FENCE.match(line):
+            fence = not fence
+            continue
+        h = None if fence else _HEADING.match(line)
         if h:
             level, title = len(h.group(1)), plain(h.group(2))
             pm = _PHASE.match(title)
@@ -181,8 +187,12 @@ def blocked_work(text: str, questions: list) -> list:
     out = []
     phase = None
     in_ms = False
+    fence = False
     for no, line in enumerate(text.splitlines(), 1):
-        h = _HEADING.match(line)
+        if _FENCE.match(line):
+            fence = not fence
+            continue
+        h = None if fence else _HEADING.match(line)
         if h:
             title = plain(h.group(2))
             pm = _PHASE.match(title)
