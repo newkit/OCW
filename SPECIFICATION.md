@@ -4,10 +4,11 @@
 
 Project Description and Technical Architecture
 
-Version 8.84 – December 2026
+Version 8.85 – December 2026
 
 | Version | Change |
 |---|---|
+| 8.85 | **Buildings on slopes: the ground floor follows the wall facing the nearest road, the storeys count from it with the base below, the entrance shares follow the region** (decision from the chat, 2026-12-08; 4.8.11 Q1 (a), Q2 (a), Q3 (a)): a house on a slope gets taller on its low side by its base; Tenerife and Andorra more roller shutters, the Black Forest more wooden garage doors, through the regional house styles. 4.8.11 can be built. |
 | 8.84 | **Twin zebra crossings become one in a place** (decision from the chat, 2026-12-08; 4.8.10 W2c (2b) stage (4)): two crossings of one footway, or within 6 m, on touching carriageways of one place are painted as one zebra across the merged outline, square to the road; twin-zebra count as a regression check (Tenerife about 200, Liechtenstein 27), Tenerife 44664 / 51655 as the golden case. The split at Tenerife vertex 14490 (a two-way road into two one-ways, no surface in the published package) gets no interim fix: 2b's places cover it, revisited after 2b. |
 | 8.83 | **Painted cycle paths: bike pictograms, centre and edge lines, shared-path symbols, elephant feet and coloured surfaces (at crossings and on some urban stretches) – only on about half of the paths and varied in style, colour and wear by region and per path** (decided 2026-12-08; spec 4.8.12; built after W2c (2b) and the buildings on slopes). |
 | 8.82 | **Buildings on slopes: the ground floor starts at the entrance side's ground with a base (plinth) below it downhill, no window under 0.3 m above the ground, a world check for buried windows and doors; ground floors varied (door, door + garage, door + roller shutter) and bases in regional materials matched to the wall** (decided 2026-12-08; spec 4.8.11, (a) + (c) + (d); not built yet; Q1 – Q3 open). |
@@ -4690,9 +4691,9 @@ Order: W1 first and alone (it measures the others); W2 and W3 may overlap (diffe
 
 **Open questions:**
 
-- **Q1 (open) – Which wall sets the ground-floor level?** The ground floor starts at the ground in front of one wall; on a slope that choice decides whether the base shows downhill or uphill. Options: (a) the wall facing the nearest road (the entrance side; on a road below the house the base shows on the far side and the garage sits at the road); (b) always the highest ground under the footprint (no wall ever has ground above the ground floor, but the door may face away from the road); (c) the mean ground (some burying uphill remains, caught by the window guard). Proposal: (a).
-- **Q2 (open) – Height: count the storeys from the ground floor or keep the roof where it is?** OSM `height` / `building:levels` say how tall a building is. Options: (a) the storeys count from the ground floor, the base comes on top – the building rises a little on the downhill side and keeps its storey count; (b) the roof stays where it is today (from the lowest ground), so the storeys above a raised ground floor get lower (down to the 2.2 m minimum, then one storey fewer). Proposal: (a).
-- **Q3 (open) – Entrance shares by region?** The shares of door / garage / roller shutter could follow the region: more roller shutters in Tenerife and Andorra, more wooden garage doors in the Black Forest. Options: (a) per region through the regional house styles (4.6), with the table above as the default; (b) the same shares everywhere. Proposal: (a).
+- **Q1 – Which wall sets the ground-floor level: decided (2026-12-08): (a) – the wall facing the nearest road.** The ground floor starts at the ground in front of one wall; on a slope that choice decides whether the base shows downhill or uphill. Options: (a) the wall facing the nearest road (the entrance side; on a road below the house the base shows on the far side and the garage sits at the road); (b) always the highest ground under the footprint (no wall ever has ground above the ground floor, but the door may face away from the road); (c) the mean ground (some burying uphill remains, caught by the window guard). Proposal: (a).
+- **Q2 – Height: count the storeys from the ground floor or keep the roof where it is: decided (2026-12-08): (a) – the storeys count from the ground floor, the base comes below.** OSM `height` / `building:levels` say how tall a building is. Options: (a) the storeys count from the ground floor, the base comes on top – the building rises a little on the downhill side and keeps its storey count; (b) the roof stays where it is today (from the lowest ground), so the storeys above a raised ground floor get lower (down to the 2.2 m minimum, then one storey fewer). Proposal: (a).
+- **Q3 – Entrance shares by region: decided (2026-12-08): (a) – per region.** The shares of door / garage / roller shutter could follow the region: more roller shutters in Tenerife and Andorra, more wooden garage doors in the Black Forest. Options: (a) per region through the regional house styles (4.6), with the table above as the default; (b) the same shares everywhere. Proposal: (a).
 
 #### 4.8.12 Painted cycle paths: pictograms, lines and coloured surfaces, only on some and varied (decided 2026-12-08, v8.83; not built yet)
 
@@ -10866,7 +10867,7 @@ kiosk runs `2dc1892` (the same code without this appendix).
 
 <!-- open-questions:begin (generated by tools/build-dashboard/spec_questions.py overview; do not edit by hand) -->
 
-18 open questions (of 337), each with what it is about, the options and the proposal; answered in the build dashboard or in the conversation, and decided where it stands. Refresh with `python3 tools/build-dashboard/spec_questions.py overview --write SPECIFICATION.md`.
+15 open questions (of 337), each with what it is about, the options and the proposal; answered in the build dashboard or in the conversation, and decided where it stands. Refresh with `python3 tools/build-dashboard/spec_questions.py overview --write SPECIFICATION.md`.
 
 
 **4.7.1 On-the-fly world downloads from the files site (planning, 2026-11-29, v7.40)**
@@ -10889,12 +10890,6 @@ kiosk runs `2dc1892` (the same code without this appendix).
 **4.8.10 A better world build (planning, 2026-12-05, v8.21)**
 
 - **4.8.10 Q10 – Long stretches of roads side by side over 250 m:** the grouping (W2c (2b-1)) finds places that are one long stretch of two carriageways touching along their whole length, for example 563 m, 690 m or 1050 m across in the Black Forest, 739 m on Tenerife, 925 m in Liechtenstein (Black Forest north 35 of 43053 places, Tenerife 19 of 29208, Liechtenstein 12 of 3271, Andorra 11 of 1814). The limit of 250 m cuts a place at a through road's mouth, but such a stretch has no junction to cut at, so it stays whole and is flagged as over the limit. The options: (a) cut it every 250 m at a full-width mouth row square to the roads, as W2c (2b-2)'s hand-over to the strips does at the ends; (b) let places made only of side-by-side runs (no junction surface, at most 8 arms) grow to 1500 m; (c) keep them whole and flagged, the outline and the solve handle any length. Proposal: (a), so every place stays within 250 m and one solve is never longer than that.
-
-**4.8.11 Buildings on slopes: ground floor, base and entrances (decided 2026-12-08, v8.82; not built yet)**
-
-- **4.8.11 Q1 – Which wall sets the ground-floor level:** The ground floor starts at the ground in front of one wall; on a slope that choice decides whether the base shows downhill or uphill. Options: (a) the wall facing the nearest road (the entrance side; on a road below the house the base shows on the far side and the garage sits at the road); (b) always the highest ground under the footprint (no wall ever has ground above the ground floor, but the door may face away from the road); (c) the mean ground (some burying uphill remains, caught by the window guard). Proposal: (a).
-- **4.8.11 Q2 – Height: count the storeys from the ground floor or keep the roof where it is:** OSM height / building:levels say how tall a building is. Options: (a) the storeys count from the ground floor, the base comes on top – the building rises a little on the downhill side and keeps its storey count; (b) the roof stays where it is today (from the lowest ground), so the storeys above a raised ground floor get lower (down to the 2.2 m minimum, then one storey fewer). Proposal: (a).
-- **4.8.11 Q3 – Entrance shares by region:** The shares of door / garage / roller shutter could follow the region: more roller shutters in Tenerife and Andorra, more wooden garage doors in the Black Forest. Options: (a) per region through the regional house styles (4.6), with the table above as the default; (b) the same shares everywhere. Proposal: (a).
 
 **9.2 Home page and accounts on ocw.newk.it (planning, 2026-11-30, v7.55)**
 
