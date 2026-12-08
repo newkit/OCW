@@ -4,10 +4,11 @@
 
 Project Description and Technical Architecture
 
-Version 8.81 – December 2026
+Version 8.82 – December 2026
 
 | Version | Change |
 |---|---|
+| 8.82 | **Buildings on slopes: the ground floor starts at the entrance side's ground with a base (plinth) below it downhill, no window under 0.3 m above the ground, a world check for buried windows and doors; ground floors varied (door, door + garage, door + roller shutter) and bases in regional materials matched to the wall** (decided 2026-12-08; spec 4.8.11, (a) + (c) + (d); not built yet; Q1 – Q3 open). |
 | 8.81 | **Places grouped and listed (report only): `world-builder road-places` finds the places of a world's roads – 3271 in Liechtenstein, 29208 in Tenerife, the Landstrasse split one place with Patch 6331 and its fourteen edges – in 0.1 – 2 s on all cores** (spec 4.8.10 W2c (2b-1)). `ocw_worldgen::road_places`: places made of runs of edges (never chained along the road network), limits cut at a through road's mouth, the reasons for pairs kept apart; first version chained everything and took 7 h on Tenerife. New Q10 (long stretches of roads side by side over 250 m). Appendix C regenerated. |
 | 8.80 | **Windows installer: unsigned now and signed later through SignPath's open-source plan; update check once a day with a click to install; offered on GitHub, the files site, the account page and the README (winget once signed); x64 only; uninstall keeps rides and settings and deletes downloaded worlds by default, with a checkbox per kind of data; no firewall rules; the brand font follows the bundle switch** (decisions from the build dashboard, 2026-12-08; spec 11.7 Q2, Q4, Q6, Q7, Q8, Q10, Q11; Q1 installer technology and Q3 what gets installed stay open). |
 | 8.79 | **One outline per place planned: places grouped in the world build (roads touching within 1 m and 0.3 m in height, or sharing a vertex), one merged and smoothed outline, one height field; lane lines end where lanes meet; at most 24 arms or 250 m per place; older packages change only when rebuilt** (plan accepted, 2026-12-07; spec 4.8.10 W2c (2b), four stages). |
@@ -4661,6 +4662,35 @@ Order: W1 first and alone (it measures the others); W2 and W3 may overlap (diffe
 - **Q10 (open) – Long stretches of roads side by side over 250 m:** the grouping (W2c (2b-1)) finds places that are one long stretch of two carriageways touching along their whole length, for example 563 m, 690 m or 1050 m across in the Black Forest, 739 m on Tenerife, 925 m in Liechtenstein (Black Forest north 35 of 43053 places, Tenerife 19 of 29208, Liechtenstein 12 of 3271, Andorra 11 of 1814). The limit of 250 m cuts a place at a through road's mouth, but such a stretch has no junction to cut at, so it stays whole and is flagged as over the limit. The options: (a) cut it every 250 m at a full-width mouth row square to the roads, as W2c (2b-2)'s hand-over to the strips does at the ends; (b) let places made only of side-by-side runs (no junction surface, at most 8 arms) grow to 1500 m; (c) keep them whole and flagged, the outline and the solve handle any length. Proposal: (a), so every place stays within 250 m and one solve is never longer than that.
 
 ---
+
+#### 4.8.11 Buildings on slopes: ground floor, base and entrances (decided 2026-12-08, v8.82; not built yet)
+
+**The problem.** Windows are sometimes half buried in the terrain – not how buildings are in the real world. Today the walls start 0.5 m below the **lowest** ground under the footprint (`base_y`, `ocw_worldgen::buildings`; 4.6) and the storeys with their window rows are stacked from there (`ground_y` = `base_y` + 0.5 m, `ocw-render::house_style`). The building site is levelled to the footprint's mean ground by at most 1.5 m (4.8.5); on steeper sites the ground in front of the uphill wall stands up to the full height difference above the ground floor (a 10 % slope under a 20 m deep building: 2 m, the whole ground floor buried there). Real buildings on a slope have the ground floor at the street or uphill level and show a base or a basement storey downhill; their windows are never in the ground.
+
+**Decided (2026-12-08): (a) + (c) + (d), with varied entrances and bases.**
+
+- **(a) The ground floor from the entrance side, a base below it.** The ground floor starts at the ground in front of the **entrance wall** (Q1) and the storeys stack from there. Downhill, the wall below the ground floor is a **base** (plinth) in its own material; where a storey or more shows (≥ 2.5 m), it is an exposed basement storey with small, wide basement windows and, on some houses, a garage door or a roller shutter at that lower level (garage below, entrance above, as on real hillside houses). The door goes on the entrance wall at its ground (never on a wall whose ground is above or far below the ground floor).
+- **(c) Window guard.** No window whose sill is less than 0.3 m above the ground in front of it at that point of the wall (bumpy ground under one wall); the bay stays plain wall.
+- **(d) World check.** The world build counts windows and doors below ground per world (`building.window_buried`, `building.door_buried`: a window or door whose opening is more than 0.1 m under the drawn ground), shown in the build dashboard's world-quality panel (4.8.10 W1); the target is zero after (a) and (c).
+- **Varied ground floors**, picked per building by a seed from its stable id (the same on every build and machine) and weighted by what the building is:
+
+  | Ground floor | Where | Share (proposal, Q3) |
+  |---|---|---|
+  | Door only | the default for houses and flats | ~50 % |
+  | Door + garage door (swing or sectional; wood or painted metal) | detached and semi-detached houses with a road within 15 m of the entrance wall | ~25 % |
+  | Door + roller shutter (garage or shop front) | houses on a street, ground floors of town buildings; `building=retail` / `commercial` nearly always | ~25 % |
+  | Garage door only | `building=garage` / `garages` | always (as today) |
+
+  A garage door needs about 3 m of wall and ground level in front of it, else the building gets a door only; doors and garages face the road, never a hillside.
+- **Varied bases, made appealing.** Every building on falling ground gets a base; some on flat ground get a low one too (0.3 – 0.6 m), as many real houses have. Its material comes from the regional house style (4.6): grey or warm natural stone (Black Forest, Alps), rough render in a darker shade of the wall, exposed concrete, dark basalt or painted plinths (Tenerife, Andorra), painted bands in deep green, ochre or anthracite. Its colour is always matched to the wall (darker or complementary), never one grey for all, with a thin ledge line between base and wall.
+- **Not now: (b) levelling the ground around buildings** in the world build (a pad with cut and fill and retaining walls). It changes the terrain near roads and plants and needs a rebuild; it can follow later for small differences in towns once (a) shows what is left.
+- **Drawing only.** (a) and (c) change the drawing (`ocw-render::house_style`, `houses`) and need no world rebuild; (d) is a check in the world build and in `world-builder check`. Tests: a building on a slope has its ground floor at the entrance ground and no window or door under the ground (in the generated mesh, where the rider sees it); the shares per world are stable per building; garages only face a road; the base colour follows the wall; WebGL 2 the same. Before / after pictures of a hillside street in every world.
+
+**Open questions:**
+
+- **Q1 (open) – Which wall sets the ground-floor level?** The ground floor starts at the ground in front of one wall; on a slope that choice decides whether the base shows downhill or uphill. Options: (a) the wall facing the nearest road (the entrance side; on a road below the house the base shows on the far side and the garage sits at the road); (b) always the highest ground under the footprint (no wall ever has ground above the ground floor, but the door may face away from the road); (c) the mean ground (some burying uphill remains, caught by the window guard). Proposal: (a).
+- **Q2 (open) – Height: count the storeys from the ground floor or keep the roof where it is?** OSM `height` / `building:levels` say how tall a building is. Options: (a) the storeys count from the ground floor, the base comes on top – the building rises a little on the downhill side and keeps its storey count; (b) the roof stays where it is today (from the lowest ground), so the storeys above a raised ground floor get lower (down to the 2.2 m minimum, then one storey fewer). Proposal: (a).
+- **Q3 (open) – Entrance shares by region?** The shares of door / garage / roller shutter could follow the region: more roller shutters in Tenerife and Andorra, more wooden garage doors in the Black Forest. Options: (a) per region through the regional house styles (4.6), with the table above as the default; (b) the same shares everywhere. Proposal: (a).
 
 ## 5. Bicycle Physics and Training Simulation
 
@@ -10808,7 +10838,7 @@ kiosk runs `2dc1892` (the same code without this appendix).
 
 <!-- open-questions:begin (generated by tools/build-dashboard/spec_questions.py overview; do not edit by hand) -->
 
-15 open questions (of 334), each with what it is about, the options and the proposal; answered in the build dashboard or in the conversation, and decided where it stands. Refresh with `python3 tools/build-dashboard/spec_questions.py overview --write SPECIFICATION.md`.
+18 open questions (of 337), each with what it is about, the options and the proposal; answered in the build dashboard or in the conversation, and decided where it stands. Refresh with `python3 tools/build-dashboard/spec_questions.py overview --write SPECIFICATION.md`.
 
 
 **4.7.1 On-the-fly world downloads from the files site (planning, 2026-11-29, v7.40)**
@@ -10831,6 +10861,12 @@ kiosk runs `2dc1892` (the same code without this appendix).
 **4.8.10 A better world build (planning, 2026-12-05, v8.21)**
 
 - **4.8.10 Q10 – Long stretches of roads side by side over 250 m:** the grouping (W2c (2b-1)) finds places that are one long stretch of two carriageways touching along their whole length, for example 563 m, 690 m or 1050 m across in the Black Forest, 739 m on Tenerife, 925 m in Liechtenstein (Black Forest north 35 of 43053 places, Tenerife 19 of 29208, Liechtenstein 12 of 3271, Andorra 11 of 1814). The limit of 250 m cuts a place at a through road's mouth, but such a stretch has no junction to cut at, so it stays whole and is flagged as over the limit. The options: (a) cut it every 250 m at a full-width mouth row square to the roads, as W2c (2b-2)'s hand-over to the strips does at the ends; (b) let places made only of side-by-side runs (no junction surface, at most 8 arms) grow to 1500 m; (c) keep them whole and flagged, the outline and the solve handle any length. Proposal: (a), so every place stays within 250 m and one solve is never longer than that.
+
+**4.8.11 Buildings on slopes: ground floor, base and entrances (decided 2026-12-08, v8.82; not built yet)**
+
+- **4.8.11 Q1 – Which wall sets the ground-floor level:** The ground floor starts at the ground in front of one wall; on a slope that choice decides whether the base shows downhill or uphill. Options: (a) the wall facing the nearest road (the entrance side; on a road below the house the base shows on the far side and the garage sits at the road); (b) always the highest ground under the footprint (no wall ever has ground above the ground floor, but the door may face away from the road); (c) the mean ground (some burying uphill remains, caught by the window guard). Proposal: (a).
+- **4.8.11 Q2 – Height: count the storeys from the ground floor or keep the roof where it is:** OSM height / building:levels say how tall a building is. Options: (a) the storeys count from the ground floor, the base comes on top – the building rises a little on the downhill side and keeps its storey count; (b) the roof stays where it is today (from the lowest ground), so the storeys above a raised ground floor get lower (down to the 2.2 m minimum, then one storey fewer). Proposal: (a).
+- **4.8.11 Q3 – Entrance shares by region:** The shares of door / garage / roller shutter could follow the region: more roller shutters in Tenerife and Andorra, more wooden garage doors in the Black Forest. Options: (a) per region through the regional house styles (4.6), with the table above as the default; (b) the same shares everywhere. Proposal: (a).
 
 **9.2 Home page and accounts on ocw.newk.it (planning, 2026-11-30, v7.55)**
 
