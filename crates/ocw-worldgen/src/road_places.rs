@@ -656,9 +656,8 @@ impl Env<'_> {
         cands.sort_by(|&a, &b| {
             let ca = self.cx.g.edges[self.runs[a - self.base].edge].class;
             let cb = self.cx.g.edges[self.runs[b - self.base].edge].class;
-            ca.cmp(&cb).then(
-                norm(sub(self.run_mid(a), c)).total_cmp(&norm(sub(self.run_mid(b), c))),
-            )
+            ca.cmp(&cb)
+                .then(norm(sub(self.run_mid(a), c)).total_cmp(&norm(sub(self.run_mid(b), c))))
         });
         for &e in cands.iter().take(CUT_TRIES) {
             let mut parts: Vec<BTreeSet<usize>> = Vec::new();
@@ -686,7 +685,10 @@ impl Env<'_> {
             let best = (0..parts.len())
                 .max_by_key(|&i| {
                     (
-                        self.links[&e].iter().filter(|m| parts[i].contains(m)).count(),
+                        self.links[&e]
+                            .iter()
+                            .filter(|m| parts[i].contains(m))
+                            .count(),
                         std::cmp::Reverse(i),
                     )
                 })

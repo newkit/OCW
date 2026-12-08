@@ -1,10 +1,10 @@
 //! Places of carriageways (spec 4.8.10 W2c (2b-1)).
 
+use super::*;
+use ocw_world::graph::RoadClass;
 use ocw_world::junction::JunctionSet;
 use ocw_world::junction::fixtures::{Road, graph};
 use ocw_world::junction::plan::SurfacePlan;
-use super::*;
-use ocw_world::graph::RoadClass;
 
 fn road(v: &[[f64; 2]], a: u32, b: u32, class: RoadClass, w: f64, h: f64) -> Road {
     Road::straight(v, a, b, class, w, move |_| h)

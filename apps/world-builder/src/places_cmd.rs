@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use ocw_world::junction::JunctionSet;
-use ocw_worldgen::road_places::{Place, Places, Why, group};
 use ocw_world::junction::plan::SurfacePlan;
+use ocw_worldgen::road_places::{Place, Places, Why, group};
 
 /// The sorted percentile `q` (0..1) of `v`.
 fn pct(v: &[f64], q: f64) -> f64 {
@@ -131,7 +131,13 @@ pub fn run(world: &Path, csv: Option<&PathBuf>, top: usize, max_minutes: f64, at
         println!("  {}", describe(&pkg, &p.places[i]));
     }
     println!("kept apart (first {top} per reason):");
-    for why in [Why::Height, Why::Layer, Why::Bridge, Why::Tunnel, Why::Limit] {
+    for why in [
+        Why::Height,
+        Why::Layer,
+        Why::Bridge,
+        Why::Tunnel,
+        Why::Limit,
+    ] {
         for a in p.apart.iter().filter(|a| a.why == why).take(top) {
             let b = a.b.map_or("-".to_string(), |b| b.to_string());
             println!(
@@ -149,7 +155,10 @@ pub fn run(world: &Path, csv: Option<&PathBuf>, top: usize, max_minutes: f64, at
             eprintln!("{}: {e}", path.display());
             std::process::exit(2);
         });
-        let _ = writeln!(f, "place,x,z,arms,extent_m,edges,surfaces,inner,cut,oversize");
+        let _ = writeln!(
+            f,
+            "place,x,z,arms,extent_m,edges,surfaces,inner,cut,oversize"
+        );
         for (i, pl) in p.places.iter().enumerate() {
             let _ = writeln!(
                 f,
@@ -180,7 +189,10 @@ pub fn run(world: &Path, csv: Option<&PathBuf>, top: usize, max_minutes: f64, at
         }
     }
     if let Some(at) = at {
-        let xz: Vec<f64> = at.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        let xz: Vec<f64> = at
+            .split(',')
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
         if xz.len() == 2 {
             println!("places within 60 m of ({}, {}):", xz[0], xz[1]);
             for pl in &p.places {
@@ -189,7 +201,11 @@ pub fn run(world: &Path, csv: Option<&PathBuf>, top: usize, max_minutes: f64, at
                     continue;
                 }
                 println!("  {}", describe(&pkg, pl));
-                let verts: Vec<u32> = pl.surfaces.iter().map(|&i| plan.surfaces[i as usize].vertex).collect();
+                let verts: Vec<u32> = pl
+                    .surfaces
+                    .iter()
+                    .map(|&i| plan.surfaces[i as usize].vertex)
+                    .collect();
                 println!("    patches at vertices {verts:?}");
                 for m in &pl.members {
                     println!(
