@@ -4,10 +4,11 @@
 
 Project Description and Technical Architecture
 
-Version 8.82 – December 2026
+Version 8.83 – December 2026
 
 | Version | Change |
 |---|---|
+| 8.83 | **Painted cycle paths: bike pictograms, centre and edge lines, shared-path symbols, elephant feet and coloured surfaces (at crossings and on some urban stretches) – only on about half of the paths and varied in style, colour and wear by region and per path** (decided 2026-12-08; spec 4.8.12; built after W2c (2b) and the buildings on slopes). |
 | 8.82 | **Buildings on slopes: the ground floor starts at the entrance side's ground with a base (plinth) below it downhill, no window under 0.3 m above the ground, a world check for buried windows and doors; ground floors varied (door, door + garage, door + roller shutter) and bases in regional materials matched to the wall** (decided 2026-12-08; spec 4.8.11, (a) + (c) + (d); not built yet; Q1 – Q3 open). |
 | 8.81 | **Places grouped and listed (report only): `world-builder road-places` finds the places of a world's roads – 3271 in Liechtenstein, 29208 in Tenerife, the Landstrasse split one place with Patch 6331 and its fourteen edges – in 0.1 – 2 s on all cores** (spec 4.8.10 W2c (2b-1)). `ocw_worldgen::road_places`: places made of runs of edges (never chained along the road network), limits cut at a through road's mouth, the reasons for pairs kept apart; first version chained everything and took 7 h on Tenerife. New Q10 (long stretches of roads side by side over 250 m). Appendix C regenerated. |
 | 8.80 | **Windows installer: unsigned now and signed later through SignPath's open-source plan; update check once a day with a click to install; offered on GitHub, the files site, the account page and the README (winget once signed); x64 only; uninstall keeps rides and settings and deletes downloaded worlds by default, with a checkbox per kind of data; no firewall rules; the brand font follows the bundle switch** (decisions from the build dashboard, 2026-12-08; spec 11.7 Q2, Q4, Q6, Q7, Q8, Q10, Q11; Q1 installer technology and Q3 what gets installed stay open). |
@@ -4691,6 +4692,32 @@ Order: W1 first and alone (it measures the others); W2 and W3 may overlap (diffe
 - **Q1 (open) – Which wall sets the ground-floor level?** The ground floor starts at the ground in front of one wall; on a slope that choice decides whether the base shows downhill or uphill. Options: (a) the wall facing the nearest road (the entrance side; on a road below the house the base shows on the far side and the garage sits at the road); (b) always the highest ground under the footprint (no wall ever has ground above the ground floor, but the door may face away from the road); (c) the mean ground (some burying uphill remains, caught by the window guard). Proposal: (a).
 - **Q2 (open) – Height: count the storeys from the ground floor or keep the roof where it is?** OSM `height` / `building:levels` say how tall a building is. Options: (a) the storeys count from the ground floor, the base comes on top – the building rises a little on the downhill side and keeps its storey count; (b) the roof stays where it is today (from the lowest ground), so the storeys above a raised ground floor get lower (down to the 2.2 m minimum, then one storey fewer). Proposal: (a).
 - **Q3 (open) – Entrance shares by region?** The shares of door / garage / roller shutter could follow the region: more roller shutters in Tenerife and Andorra, more wooden garage doors in the Black Forest. Options: (a) per region through the regional house styles (4.6), with the table above as the default; (b) the same shares everywhere. Proposal: (a).
+
+#### 4.8.12 Painted cycle paths: pictograms, lines and coloured surfaces, only on some and varied (decided 2026-12-08, v8.83; not built yet)
+
+**Today.** Cycle lanes on roads have their lines by region (4.4 / Phase 8 T5, `assets/road-styles.toml`: exclusive solid lines in Germany, yellow dashed lanes in Switzerland / Liechtenstein); separate cycle paths (`highway=cycleway`, shared foot / cycle paths) carry no paint at all, and there are no pictograms anywhere. Real cycle paths are partly painted: little bikes, lines, coloured stretches – but far from all of them.
+
+**Decided (2026-12-08):**
+
+- **The markings:**
+
+  | Marking | Look | Where it fits |
+  |---|---|---|
+  | Bike pictogram (white or regional colour; with or without an arrow) | the classic symbol on the asphalt | path starts, after junctions, every 50 – 150 m on some paths |
+  | Centre line (dashed) | divides the two directions | two-way paths of at least 2.5 m |
+  | Edge lines | thin solid lines | some paths along roads |
+  | Shared-path symbol (bike and pedestrian side by side, or a dividing line) | – | `foot=designated` + `bicycle=designated` paths |
+  | Coloured surface (red / terracotta, green, blue) | the width tinted | conflict zones (crossings of junctions, driveways) and whole stretches of some urban paths |
+  | Elephant feet (square blocks) | along a cycle crossing | cycle paths crossing a road, mainly in Germany |
+  | Arrows, "STOP" / "SLOW" text | – | rare, before junctions |
+
+- **Only some paths, varied (Q1 (a)).** A seed from the path's stable id picks its treatment, the same on every build and machine: about **50 % no paint at all**, **25 % pictograms only** (at the start, after junctions, sometimes at intervals), **25 % fully marked** (lines and pictograms, sometimes a coloured stretch). Conflict zones get a coloured surface or elephant feet more often (about 60 %). Painted cycle lanes on roads get pictograms at intervals on the same shares.
+- **Coloured surfaces (Q2 (a) and (b)):** at crossings and conflict zones, **and** as whole coloured stretches on some urban paths (paths in towns – with a sidewalk or buildings near – on the "fully marked" share).
+- **Varied style, consistent along a path:** paint colour (white; yellow in Switzerland / Liechtenstein), pictogram size (1.0 – 1.6 m), 2 – 3 bike designs with or without an arrow, spacing, and wear from the road wear model (some faded or partly worn paint, never all fresh).
+- **Regional defaults** through the road styles: Germany white pictograms, red at crossings, elephant feet; Switzerland / Liechtenstein yellow pictograms and lines; Spain / Canary Islands white pictograms, green or blue at crossings; Andorra sparse, white.
+- **How:** the pictograms and symbols are overlay ribbons like the zebras (one small atlas of 3 – 4 symbols, made in code or from a CC0 source with its licence entry); the lines and coloured surfaces go into the road shader's marking code; the same in WebGPU and WebGL 2. Nothing is painted across another member's lanes inside a junction place – the markings near junctions follow the merged outlines of W2c (2b) (4.8.10).
+- **When (Q3 (a)):** after the junction work W2c (2b) and the buildings on slopes (4.8.11).
+- **Tests:** the shares per world and stable per path; the regional styles; no symbol on a junction surface across lane lines; the coloured stretches only in towns; the shader's coverage for the new codes (no shimmer far away); before / after pictures of cycle paths in every world.
 
 ## 5. Bicycle Physics and Training Simulation
 
