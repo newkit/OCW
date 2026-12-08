@@ -26,6 +26,7 @@ mod catalogue_cmd;
 mod dist;
 mod grid_cmd;
 mod holes_cmd;
+mod places_cmd;
 mod incremental_cmd;
 mod lod_cmd;
 mod patch_cmd;
@@ -1037,6 +1038,26 @@ enum Cmd {
         /// Print this many of the largest places.
         #[arg(long, default_value_t = 30)]
         top: usize,
+    },
+    /// The grouping of a package's carriageways into places (spec 4.8.10
+    /// W2c (2b-1)), report only: number of places, sizes, the largest, the
+    /// pairs kept apart with the reason, the places cut at the limits.
+    #[command(name = "road-places")]
+    RoadPlaces {
+        #[arg(long)]
+        world: PathBuf,
+        /// Write every place and every pair kept apart as CSV.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// Print this many of the largest places / pairs per reason.
+        #[arg(long, default_value_t = 10)]
+        top: usize,
+        /// Fail if the plan and the grouping take longer (minutes).
+        #[arg(long, default_value_t = 5.0)]
+        max_minutes: f64,
+        /// List the places within 60 m of this point (`x,z`).
+        #[arg(long)]
+        at: Option<String>,
     },
     /// Build a route along the road graph (preferring main roads) and write
     /// it with its elevation and the surrounding terrain (ocw-route file).
@@ -4989,6 +5010,13 @@ fn main() {
             csv,
             top,
         } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
+        Cmd::RoadPlaces {
+            world,
+            csv,
+            top,
+            max_minutes,
+            at,
+        } => places_cmd::run(&world, csv.as_ref(), top, max_minutes, at.as_deref()),
         Cmd::DemImport {
             crs,
             cell,

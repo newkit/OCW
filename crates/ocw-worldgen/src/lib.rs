@@ -73,6 +73,7 @@ pub mod places;
 pub mod plan_check;
 pub mod profile;
 pub mod projection;
+pub mod road_places;
 pub mod route;
 pub mod shore;
 pub mod spatial;
