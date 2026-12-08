@@ -84,6 +84,16 @@ class ParseTest(unittest.TestCase):
         self.assertIn("BikeChange message", q["text"])
         self.assertNotIn("`", q["text"])
 
+    def test_code_block_comments_are_not_headings(self):
+        # 11.7's questions were listed under "skip_version" (2026-12-08):
+        # a "# comment" in a ```toml block above them was read as a heading.
+        text = ("### 11.7 Windows installer\n\n```toml\n# skip_version = \"\"\n```\n\n"
+                "- **Q2 (open) – Code signing?** Options: (a) none. Proposal: (a).\n")
+        q = sq.parse_questions(text)
+        self.assertEqual(len(q), 1)
+        self.assertEqual(q[0]["heading"], "11.7 Windows installer")
+        self.assertEqual(q[0]["section"], "11.7")
+
     def test_status_from_the_bold_label(self):
         st = {k: (v["status"], v["status_note"]) for k, v in self.by.items()}
         self.assertEqual(st["Phase 4 Q1"], ("open", ""))
