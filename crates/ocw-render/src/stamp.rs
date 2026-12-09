@@ -194,11 +194,11 @@ pub struct ShotSink(pub std::sync::Arc<ShotFn>);
 /// for the photo preview ("Saved to OCW/2026-11-18", "Downloaded OCW-….jpg").
 pub type ShotFn = dyn Fn(&str, Vec<u8>) -> String + Send + Sync;
 
-/// The desktop's folder for screenshots and loose photos (spec §2.8.1,
-/// v4.82: the day's folder of the activities folder, setting
-/// `activities.folder`): `screenshot` without a path saves there, the
-/// ride photographer too (outside a Strava recording); `label` names it in
-/// the preview's caption ("Activities/OCW/2026-11-18").
+/// The desktop's folder for screenshots, loose photos and videos (spec
+/// 3.2.4a: `media/` of the ride's folder in the OCW folder's activities):
+/// `screenshot` without a path saves there, the ride photographer too
+/// (outside a Strava recording); `label` names it in the preview's
+/// caption ("OCW/Activities/2026-12-09_10-05_Loop/media").
 #[derive(Resource, Debug, Clone, PartialEq, Eq)]
 pub struct PhotoFolder {
     pub dir: PathBuf,

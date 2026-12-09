@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 
-use icu_normalizer::ComposingNormalizer;
+use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 use unicode_segmentation::UnicodeSegmentation;
@@ -82,6 +82,18 @@ impl std::error::Error for NameError {}
 /// Unicode NFC.
 pub fn nfc(s: &str) -> String {
     ComposingNormalizer::new_nfc().normalize(s).into_owned()
+}
+
+/// Unicode NFD (canonical decomposition: `é` → `e` + U+0301), for file
+/// names that keep only plain letters (spec 3.2.4a *File names*).
+pub fn nfd(s: &str) -> String {
+    DecomposingNormalizer::new_nfd().normalize(s).into_owned()
+}
+
+/// Whether `c` is a combining mark (general category M: the accents NFD
+/// splits off).
+pub fn is_mark(c: char) -> bool {
+    GeneralCategoryGroup::Mark.contains(CodePointMapData::<GeneralCategory>::new().get(c))
 }
 
 /// Spaces trimmed and runs of whitespace collapsed to one space.

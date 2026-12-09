@@ -1,9 +1,9 @@
 //! One local config file, `ocw.toml`, and its secrets, `secrets.toml`
 //! (spec 3.2.4). Bevy-free except the [`ConfigFiles`] resource.
 //!
-//! - **`ocw.toml`** in the platform's config folder (Linux
-//!   `~/.config/ocw/`, Windows `%APPDATA%\ocw\`, macOS `~/Library/Application
-//!   Support/ocw/`; `OCW_CONFIG_DIR` overrides it, `--settings-file PATH`
+//! - **`ocw.toml`** in `config/` of the OCW folder (spec 3.2.4a:
+//!   `~/OCW/config/`; before the move there the platform's config folder,
+//!   `~/.config/ocw/`; `OCW_CONFIG_DIR` overrides it, `--settings-file PATH`
 //!   names another file) holds every local setting in sections:
 //!   `[settings]` (the settings registry, its groups as `[settings.audio]`,
 //!   …), `[riders]` (the local riders, the one *Ride locally* rides),
@@ -35,10 +35,10 @@
 //!   once, never a value changed, comments kept). A test fails when a key
 //!   has no example.
 //!
-//! The workshop's garage and hearts ledger (`<data dir>/ocw/workshop.toml`,
-//! `hearts-ledger.jsonl`) are game data, not settings, and stay in the data
-//! folder; so do the trusted world keys (`trusted-keys.json`, managed by
-//! `ocw-worldstore`).
+//! The workshop's garage and hearts ledger (`Profiles/workshop.toml`,
+//! `hearts-ledger.jsonl`) are game data, not settings, and stay in
+//! `Profiles/`; the trusted world keys (`trusted-keys.json`, managed by
+//! `ocw-worldstore`) are in `config/` beside this file.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -70,7 +70,7 @@ pub const SECRET_KEYS: &[&str] = &[
 
 /// The sections of `ocw.toml`.
 pub const SECTIONS: &[&str] = &[
-    "settings", "riders", "devices", "servers", "start", "strava",
+    "settings", "riders", "devices", "servers", "start", "strava", "files",
 ];
 
 /// The sections of `secrets.toml` (each needs its examples, checked by
@@ -81,10 +81,10 @@ pub const SECRET_SECTIONS: &[&str] = &["strava", "strava_token", "account", "ant
 /// The first lines of a new `ocw.toml`.
 const CONFIG_HEADER: &str = "\
 # Open Cycling World: the local settings of this computer (spec 3.2.4).
-#   Linux    ~/.config/ocw/ocw.toml
-#   Windows  %APPDATA%\\ocw\\ocw.toml
-#   macOS    ~/Library/Application Support/ocw/ocw.toml
-# (OCW_CONFIG_DIR names another folder, --settings-file another file.)
+#   Linux, macOS  ~/OCW/config/ocw.toml
+#   Windows       %USERPROFILE%\\OCW\\config\\ocw.toml
+# (in the OCW folder, spec 3.2.4a: Settings -> Account -> Folders moves it;
+# OCW_HOME or OCW_CONFIG_DIR name another folder, --settings-file another file.)
 # The app edits this file itself: a section it saves replaces only that
 # section, your comments and the other sections stay. Edit it by hand while
 # the app is closed. Secrets (Strava, sign-in, the ANT+ key) are in
@@ -94,9 +94,8 @@ const CONFIG_HEADER: &str = "\
 const SECRETS_HEADER: &str = "\
 # Open Cycling World: secrets (spec 3.2.4). Readable only by you (mode 0600);
 # never share this file or put it in a repository.
-#   Linux    ~/.config/ocw/secrets.toml
-#   Windows  %APPDATA%\\ocw\\secrets.toml
-#   macOS    ~/Library/Application Support/ocw/secrets.toml
+#   Linux, macOS  ~/OCW/config/secrets.toml
+#   Windows       %USERPROFILE%\\OCW\\config\\secrets.toml
 # The app edits this file itself (Strava, sign-in, Devices -> ANT+) and keeps
 # your comments. At the end: every key as a commented-out example with a
 # made-up placeholder value.
@@ -106,13 +105,11 @@ const SECRETS_HEADER: &str = "\
 /// tokens while the game saves settings).
 static WRITE: Mutex<()> = Mutex::new(());
 
-/// The app's config folder: `OCW_CONFIG_DIR`, else the platform's config
-/// directory + `ocw`.
+/// The app's config folder: `config/` of the OCW folder (spec 3.2.4a;
+/// `OCW_CONFIG_DIR` overrides it; before the move to `~/OCW` the old
+/// config folder, `~/.config/ocw/`).
 pub fn config_dir() -> Option<PathBuf> {
-    match std::env::var_os("OCW_CONFIG_DIR") {
-        Some(d) => Some(PathBuf::from(d)),
-        None => Some(dirs::config_dir()?.join("ocw")),
-    }
+    Some(ocw_worldstore::home::UserDirs::resolve()?.config)
 }
 
 /// Where the local config lives: `ocw.toml` and `secrets.toml`.
@@ -899,6 +896,15 @@ pub fn load_start_choice(files: &ConfigFiles) -> Option<ocw_client::menu::start:
     ocw_client::menu::start::Choice::parse(t.get("choice")?.as_str()?)
 }
 
+/// `[files] migrate` (spec 3.2.4a): `never` when the rider declined the
+/// move into the OCW folder.
+pub fn save_files_migrate(files: &ConfigFiles, value: &str) -> Result<(), String> {
+    let slot = files.section("files");
+    let mut t = section_table(slot.clone())?;
+    t.insert("migrate".into(), toml::Value::String(value.into()));
+    slot.write(&toml::to_string(&t).expect("a table"))
+}
+
 /// Saves the start choice.
 pub fn save_start_choice(
     files: &ConfigFiles,
@@ -1375,7 +1381,7 @@ mod tests {
         }
         let secrets = std::fs::read_to_string(&files.secrets).unwrap();
         assert!(
-            secrets.contains("%APPDATA%\\ocw\\secrets.toml"),
+            secrets.contains("%USERPROFILE%\\OCW\\config\\secrets.toml"),
             "{secrets}"
         );
         assert!(

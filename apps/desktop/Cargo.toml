@@ -104,6 +104,8 @@ ocw-winres.workspace = true
 [dev-dependencies]
 # The sign-in end to end against a fake sign-in issuer (spec 11.4).
 ocw-test-issuer.workspace = true
+# Temporary home folders for the OCW folder's tests (spec 3.2.4a; MIT OR Apache-2.0).
+tempfile = "3"
 
 [features]
 # Voice chat with the LiveKit Rust SDK (spec §7). Off by default; on Linux

@@ -22,6 +22,7 @@ pub mod calendar;
 pub mod character;
 pub mod controls;
 pub mod devices;
+pub mod files;
 pub mod heart_rate;
 pub mod history;
 pub mod join;

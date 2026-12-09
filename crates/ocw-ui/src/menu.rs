@@ -187,6 +187,7 @@ impl Plugin for MenuPlugin {
                                 "riders",
                                 "camera",
                                 "echo-test",
+                                "folders",
                             ])
                             .default_value("toggle"),
                     )
@@ -259,6 +260,8 @@ impl Plugin for MenuPlugin {
                         )),
                         // The echo test page (spec 7.1.14; Shift+E, scenes).
                         Some("echo-test") => Action::OpenSub(sub::Page::EchoTest),
+                        // Settings → Account → Folders (desktop; spec 3.2.4a).
+                        Some("folders") => Action::OpenSub(sub::Page::Folders),
                         _ if open => Action::Close,
                         _ => Action::Open,
                     };

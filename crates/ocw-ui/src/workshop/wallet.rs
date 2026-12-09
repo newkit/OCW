@@ -740,14 +740,11 @@ pub fn shown(hearts: i64) -> String {
 }
 pub const LEDGER_FILE: &str = "hearts-ledger.jsonl";
 
-/// `<data dir>/ocw` (`OCW_DATA_DIR` overrides it), where the wallet lives
-/// (the desktop; the browser keeps no local wallet).
+/// `~/OCW/Profiles` (spec 3.2.4a; `OCW_DATA_DIR` overrides it), where the
+/// wallet lives (the desktop; the browser keeps no local wallet).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn default_dir() -> Option<PathBuf> {
-    match std::env::var_os("OCW_DATA_DIR") {
-        Some(d) => Some(PathBuf::from(d)),
-        None => Some(dirs::data_dir()?.join("ocw")),
-    }
+    Some(ocw_worldstore::home::UserDirs::resolve()?.profiles)
 }
 
 impl Wallet {

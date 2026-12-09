@@ -546,9 +546,11 @@ fn show_qr(
 }
 
 /// The browser's reports (spec 14 Phase 14, 14I W4: the headset run's
-/// frame times and device facts): `<data dir>/ocw/reports/<kind>.jsonl`.
+/// frame times and device facts): `<data dir>/ocw/reports/<kind>.jsonl` –
+/// diagnostics, so in the system's data folder, not in `~/OCW` (spec
+/// 3.2.4a); `OCW_DATA_DIR` overrides `<data dir>/ocw`.
 pub fn reports_dir() -> Option<std::path::PathBuf> {
-    crate::ride::data_dir().map(|d| d.join("reports"))
+    crate::ride::system_data_dir().map(|d| d.join("reports"))
 }
 
 /// One kept report: a JSON line with when it came (Unix ms) and what.

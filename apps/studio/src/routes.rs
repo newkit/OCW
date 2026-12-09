@@ -90,12 +90,14 @@ impl Default for PlannerSettings {
 }
 
 impl PlannerSettings {
+    /// `~/OCW/Studio/planner.json` (spec 3.2.4a; `OCW_CONFIG_DIR`
+    /// overrides it with its `studio/`).
     pub fn path() -> Option<PathBuf> {
-        let base = match std::env::var_os("OCW_CONFIG_DIR") {
-            Some(d) => PathBuf::from(d),
-            None => dirs::config_dir()?.join("ocw"),
-        };
-        Some(base.join("studio").join("planner.json"))
+        Some(
+            ocw_worldstore::home::UserDirs::resolve()?
+                .studio
+                .join("planner.json"),
+        )
     }
 
     pub fn load(path: Option<&Path>) -> Self {
@@ -235,13 +237,11 @@ impl LocalRider {
     }
 }
 
-/// The game's config folder (`OCW_CONFIG_DIR`, else the platform's config
-/// folder + `ocw`), where its riders are.
+/// The game's config folder (`~/OCW/config`, spec 3.2.4a – the same
+/// resolver as the game; `OCW_CONFIG_DIR` overrides it), where its riders
+/// are.
 pub fn game_config_dir() -> Option<PathBuf> {
-    match std::env::var_os("OCW_CONFIG_DIR") {
-        Some(d) => Some(PathBuf::from(d)),
-        None => Some(dirs::config_dir()?.join("ocw")),
-    }
+    Some(ocw_worldstore::home::UserDirs::resolve()?.config)
 }
 
 /// The expected riding time of the route's profile at `power_w` for
@@ -1803,6 +1803,32 @@ mod tests {
     use super::*;
     use ocw_edit::MemoryStore;
     use ocw_world::plan::test_grid;
+
+    /// OCW Studio finds the same OCW folder as the game and the server
+    /// (spec 3.2.4a): one resolver – its settings and autosaves in
+    /// `Studio/`, the game's riders in `config/`, routes in `Routes/`.
+    #[test]
+    fn the_studio_uses_the_games_ocw_folder() {
+        let d = ocw_worldstore::home::UserDirs::resolve();
+        assert_eq!(game_config_dir(), d.as_ref().map(|d| d.config.clone()));
+        assert_eq!(
+            PlannerSettings::path(),
+            d.as_ref().map(|d| d.studio.join("planner.json"))
+        );
+        assert_eq!(
+            crate::edit::autosave_dir(),
+            d.as_ref().map(|d| d.autosave.clone())
+        );
+        assert_eq!(
+            crate::edit::data_routes_dir(),
+            d.as_ref().map(|d| d.routes.clone())
+        );
+        // In the layout: below Studio/ of the folder.
+        let t = std::env::temp_dir().join("ocw-studio-home");
+        let at = ocw_worldstore::home::UserDirs::at(&t, ocw_worldstore::home::Source::Env);
+        assert_eq!(at.studio, t.join("Studio"));
+        assert_eq!(at.autosave, t.join("Studio/autosave"));
+    }
 
     /// A studio with the test grid as its package's road graph (no
     /// package file: saving needs one).

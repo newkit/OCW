@@ -206,11 +206,11 @@ pub fn rows(info: &AccountInfo, desktop: bool) -> Vec<Row> {
             right: None,
             confirm: Some(Activate::Open(Page::Riders)),
         });
-        // The activities folder: everything OCW saves (spec §2.8.1; the
+        // The OCW folder: everything OCW saves (spec 3.2.4a; the
         // Settings page is full).
         out.push(Row {
             label: "Folders".into(),
-            value: Some("~/Activities/OCW".into()),
+            value: Some("OCW folder".into()),
             left: None,
             right: None,
             confirm: Some(Activate::Open(Page::Folders)),

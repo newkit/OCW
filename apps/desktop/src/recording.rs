@@ -30,13 +30,10 @@ use crate::connection::ClientState;
 
 pub use ocw_client::recording::*;
 
-/// `<data dir>/ocw/rides`; `OCW_DATA_DIR` overrides `<data dir>/ocw`.
+/// The ride records: `~/OCW/Profiles/rides` (spec 3.2.4a; `OCW_DATA_DIR`
+/// overrides `Profiles`).
 pub fn default_rides_dir() -> Option<PathBuf> {
-    let dir = match std::env::var_os("OCW_DATA_DIR") {
-        Some(d) => PathBuf::from(d),
-        None => dirs::data_dir()?.join("ocw"),
-    };
-    Some(dir.join("rides"))
+    Some(ocw_worldstore::home::UserDirs::resolve()?.rides())
 }
 
 /// Writes `<dir>/<stem>.fit` and its `.toml` sidecar; returns the FIT path.

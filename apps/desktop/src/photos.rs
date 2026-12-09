@@ -1,14 +1,14 @@
-//! The desktop's photos (spec §2.11; §2.8.1 *Where an S recording is
-//! written*, v4.82: one folder for everything): the ride photographer's
-//! photos and the screenshots go to the **activities folder**
-//! `~/Activities/OCW` (setting `activities.folder`, [`crate::activities`]):
-//! while a Strava recording runs into that recording's own folder
-//! (`<date> <place>/OCW <date> <time> <place> photo N.jpg`), else into the
-//! day's folder (`YYYY-MM-DD/`, the [`PhotoFolder`] resource) as
-//! `OCW-<ride>-photo-N.jpg` (`<ride>`: the ride's FIT file stem, its UTC
-//! start) – with EXIF time and GPS position, no time stamp drawn in the
-//! picture (§2.8.1 Q4). The ride keeps its reference: the sidecar
-//! `<data dir>/ocw/rides/<ride>/photos/photo-N.toml` (time, position,
+//! The desktop's photos (spec §2.11; 3.2.4a: the OCW folder): the ride
+//! photographer's photos and the screenshots go to the **activities**
+//! `~/OCW/Activities` ([`crate::activities`]): while a Strava recording
+//! runs into that recording's own folder
+//! (`<name>/media/<name>_photo-N.jpg`, `<name>` =
+//! `YYYY-MM-DD_HH-MM_<route>`), else into the session's `media/` (the
+//! [`PhotoFolder`] resource) as `OCW-<ride>-photo-N.jpg` (`<ride>`: the
+//! ride's FIT file stem, its UTC start) – with EXIF time and GPS position,
+//! no time stamp drawn in the picture (§2.8.1 Q4). The ride keeps its
+//! reference: the sidecar
+//! `~/OCW/Profiles/rides/<ride>/photos/photo-N.toml` (time, position,
 //! view, the score and its parts, the camera pose, the photo's `path`), so
 //! the training history and the Strava recordings find the photos – also
 //! those saved before v4.83 in `~/Pictures/OCW` (never moved) and, for
@@ -237,8 +237,8 @@ fn ride_id(world: &World) -> String {
     crate::recording::file_stem(start)
 }
 
-/// Where photo `n` of `ride` goes: in the day's folder of the activities
-/// folder (`OCW-<ride>-photo-N.jpg`, a free name), else (no home folder) beside
+/// Where photo `n` of `ride` goes: in the session's `media/` of the
+/// activities (`OCW-<ride>-photo-N.jpg`, a free name), else (no home folder) beside
 /// its sidecar in the rides folder as before (`photo-N.jpg`); the caption
 /// says where.
 pub fn photo_target(
@@ -260,8 +260,8 @@ pub fn photo_target(
 }
 
 /// Where the next photo goes while a Strava recording runs: into the
-/// recording's own folder (counted), with the caption ("Saved to
-/// Activities/OCW/2026-11-18 Puerto de la Cruz").
+/// recording's own `media/` (counted), with the caption ("Saved to
+/// OCW/Activities/2026-11-18_10-05_Puerto-Teide").
 pub fn recording_target(world: &mut World) -> Option<(PathBuf, String)> {
     let mut s = world.get_resource_mut::<crate::strava::recording::StravaRec>()?;
     let d = s.1.as_mut()?;
@@ -277,8 +277,8 @@ fn save_photo(world: &mut World, t: &Taken, image: Image) -> Option<String> {
     let ride = ride_id(world);
     let folder = world.get_resource::<PhotoFolder>().cloned();
     // While a Strava recording runs its photos go into its own folder in
-    // the activities folder (spec §2.8.1 *Where an S recording is
-    // written*) – only there; else into the day's folder there.
+    // the activities (spec 3.2.4a) – only there; else into the session's
+    // media/.
     let recording = recording_target(world);
     let Some((path, mut went)) =
         recording.or_else(|| photo_target(folder.as_ref(), rides.as_deref(), &ride, t.n))

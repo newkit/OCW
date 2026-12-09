@@ -607,19 +607,20 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("photographer others {}"),
     },
-    // The one folder for everything OCW saves for the user (spec §2.8.1
-    // *Where an S recording is written*, v4.80 / v4.82): each Strava
-    // (S … S) recording in its own subfolder (ISO date and place) with its
-    // FIT file and photos, screenshots and other photos in a folder per
-    // day; the browser chooses a folder instead (`activities.folder
-    // choose`). It replaces `photos.folder` (v4.74 – v4.82).
+    // The one folder for everything OCW saves for the user (spec 3.2.4a,
+    // v9.04): Activities (a folder per ride with its FIT and media/),
+    // Routes, Workouts, Profiles, Studio, config. It replaces
+    // `activities.folder` (v4.85 – v9.03). The app finds the folder before
+    // it reads this file through the pointer file `location` in the
+    // system's config folder (or `OCW_HOME`); a value here that names
+    // another folder asks whether to move the data there.
     SettingDef {
-        key: "activities.folder",
+        key: "files.home",
         kind: Kind::Text,
         default: "default",
-        description: "The folder for everything OCW saves for you: default = ~/Activities/OCW, or a path (~/ for the home folder); each Strava recording (S) gets a subfolder with its FIT file and photos, screenshots and other photos a folder per day",
+        description: "The OCW folder, where everything OCW saves for you is (Activities, Routes, Workouts, Profiles, Studio, config): default = ~/OCW (Windows %USERPROFILE%\\OCW), or a path (~/ for the home folder); changing it asks whether to move your data there",
         scope: Scope::Live,
-        apply: Apply::Command("activities.folder \"{}\""),
+        apply: Apply::Command("files.home \"{}\""),
     },
     // Strava (spec 2.8.1 Q6, v5.05): only the Strava recordings (S … S)
     // go to Strava, never whole rides; on: they are uploaded automatically
@@ -1392,9 +1393,8 @@ const NOT_IN_BROWSER: &[&str] = &[
     "pad.fullscreen",
     "keys.restart",
     "pad.restart",
-    // The browser chooses its activities folder through the File System
-    // Access API (`activities.folder choose`), not by path.
-    "activities.folder",
+    // The browser has no folders (spec 3.2.4a): page storage and downloads.
+    "files.home",
     // Hosting needs the desktop app (browsers cannot open a port).
     "host.upnp",
     "host.voice",
@@ -1585,6 +1585,9 @@ pub const RETIRED: &[&str] = &[
     "keys.power_down",
     "pad.power_up",
     "pad.power_down",
+    // The activities folder (v4.85 – v9.03), replaced by the OCW folder
+    // `files.home` (spec 3.2.4a): its folder is moved at the first start.
+    "activities.folder",
 ];
 
 /// Saved values that were the default before it changed: read as not set,
