@@ -110,6 +110,43 @@ pub struct Site {
     pub low: f32,
     pub high: f32,
     pub mean: f32,
+    /// The drawn ground in front of the door, read like the world check
+    /// reads it ([`ground_in_front`]; [`Site::read_door`]): the door's
+    /// threshold and the ground floor stand on this one reading, so a door
+    /// never sits under the drawn ground. `None`: not read (the wall
+    /// samples serve).
+    pub door: Option<DoorGround>,
+}
+
+/// Whether the door's ground is read from the drawn ground (spec 4.8.11
+/// (d), `Site::read_door`); the environment variable
+/// `OCW_HOUSE_DOOR_READ=0` reads only the wall's samples, as before (for
+/// before / after pictures).
+pub fn door_read_on() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("OCW_HOUSE_DOOR_READ").map_or(true, |v| v != "0" && v != "off")
+    });
+    *ON
+}
+
+/// The drawn ground in front of a door (spec 4.8.11 (d)): the door on
+/// outer wall `wall`, bay `bay`, and the highest drawn ground across it
+/// [`FRONT_M`] in front of the wall.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DoorGround {
+    pub wall: usize,
+    pub bay: u32,
+    pub ground: f32,
+}
+
+/// Where a door goes: outer wall `wall`, bay `bay`, from `a` to `b` metres
+/// along the wall.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DoorSpot {
+    pub wall: usize,
+    pub bay: u32,
+    pub a: f32,
+    pub b: f32,
 }
 
 fn outward(a: Vec2, c: Vec2) -> Vec2 {
@@ -238,7 +275,33 @@ impl Site {
             low,
             high,
             mean,
+            door: None,
         })
+    }
+
+    /// Reads the drawn ground in front of the door at `spot` of `outline`
+    /// the way the world check reads it ([`ground_in_front`]) – the one
+    /// reading the ground floor, the door's threshold and the check share.
+    pub fn read_door(
+        &mut self,
+        outline: &[[f32; 2]],
+        spot: DoorSpot,
+        ground: &dyn Fn(f32, f32) -> Option<f32>,
+    ) {
+        self.door =
+            ground_in_front(outline, spot.wall, spot.a, spot.b, ground).map(|g| DoorGround {
+                wall: spot.wall,
+                bay: spot.bay,
+                ground: g,
+            });
+    }
+
+    /// The drawn ground read in front of the door in bay `bay` of outer
+    /// wall `wall`, if [`Site::read_door`] read that door.
+    pub fn door_ground(&self, wall: usize, bay: u32) -> Option<f32> {
+        self.door
+            .filter(|d| d.wall == wall && d.bay == bay)
+            .map(|d| d.ground)
     }
 
     pub fn wall(&self, ring: usize, wall: usize) -> Option<&WallGround> {
@@ -352,13 +415,18 @@ pub fn plan_wall(
         let k = u32::from(d.bay).min(count - 1);
         let c = (k as f32 + 0.5) * bay_w;
         let half = s.door_width_m / scale / 2.0;
-        if let Some((lo, hi)) = g.span(c - half, c + half)
-            // Half the check's tolerance: the check samples the drawn
-            // ground itself, the plan the wall's samples between.
-            && hi <= h.ground_y + BURIED_M / 2.0
-            && lo >= h.ground_y - f.raise - DOOR_DROP_M
-        {
-            plan.door = k + 1;
+        if let Some((lo, hi)) = g.span(c - half, c + half) {
+            // The drawn ground in front of the door as the check reads it
+            // (`Site::read_door`), else the wall's samples with half the
+            // check's tolerance. What the reading lifts the floor above the
+            // samples (a crest between them) the steps take on top of
+            // their usual drop.
+            let top = hi.max(site.and_then(|st| st.door_ground(wall, k)).unwrap_or(hi));
+            if top <= h.ground_y + BURIED_M / 2.0
+                && lo >= h.ground_y - f.raise - DOOR_DROP_M - (top - hi)
+            {
+                plan.door = k + 1;
+            }
         }
     }
     let garage = f
@@ -553,18 +621,34 @@ pub fn ground_at_opening(
     o: &Opening,
     ground: &dyn Fn(f32, f32) -> Option<f32>,
 ) -> Option<f32> {
+    ground_in_front(ring, o.wall, o.a, o.b, ground)
+}
+
+/// The highest drawn ground from `from` to `to` metres along wall `wall`
+/// of `ring`, [`FRONT_M`] in front of it (every 0.5 m and the ends): the
+/// world check's reading of an opening, and the door's (spec 4.8.11).
+pub fn ground_in_front(
+    ring: &[[f32; 2]],
+    wall: usize,
+    from: f32,
+    to: f32,
+    ground: &dyn Fn(f32, f32) -> Option<f32>,
+) -> Option<f32> {
     let n = ring.len();
-    let (a, c) = (Vec2::from(ring[o.wall]), Vec2::from(ring[(o.wall + 1) % n]));
+    if wall >= n {
+        return None;
+    }
+    let (a, c) = (Vec2::from(ring[wall]), Vec2::from(ring[(wall + 1) % n]));
     let len = a.distance(c);
     if len < 1e-3 {
         return None;
     }
     let dir = (c - a) / len;
     let out = outward(a, c) * FRONT_M;
-    let k = ((o.b - o.a) / 0.5).ceil().max(1.0) as usize;
+    let k = ((to - from) / 0.5).ceil().max(1.0) as usize;
     let mut hi: Option<f32> = None;
     for j in 0..=k {
-        let s = (o.a + (o.b - o.a) * j as f32 / k as f32).clamp(0.0, len);
+        let s = (from + (to - from) * j as f32 / k as f32).clamp(0.0, len);
         let p = a + dir * s + out;
         if let Some(h) = ground(p.x, p.y) {
             hi = Some(hi.map_or(h, |v: f32| v.max(h)));
@@ -793,6 +877,44 @@ mod tests {
         // The ground in front of the south wall is the low one.
         let south = s.wall(0, 2).unwrap();
         assert!((south.at(6.0).unwrap() - (100.0 - 0.86)).abs() < 1e-3);
+    }
+
+    /// The door's ground is read the way the check reads an opening: the
+    /// highest drawn ground across it, also a peak between the wall's
+    /// samples; only for the door it was read for.
+    #[test]
+    fn the_door_reading_is_the_checks_reading() {
+        let road = |_: [f32; 2]| None;
+        // A spike 0.4 m high at x = 3.1, between the samples 2.75 and 3.25.
+        let spike = |x: f32, _z: f32| Some(100.0 + (0.4 - 4.0 * (x - 3.1).abs()).max(0.0));
+        let src = SiteSource {
+            ground: &spike,
+            road: &road,
+        };
+        let outline = [[0.0, 0.0], [12.0, 0.0], [12.0, 8.0], [0.0, 8.0]];
+        let mut s = Site::measure(&outline, &[], &src).unwrap();
+        let (_, hi) = s.wall(0, 0).unwrap().span(2.6, 3.6).unwrap();
+        assert!(hi < 100.25, "the samples miss the spike: {hi}");
+        let spot = DoorSpot {
+            wall: 0,
+            bay: 1,
+            a: 2.6,
+            b: 3.6,
+        };
+        s.read_door(&outline, spot, &spike);
+        let o = Opening {
+            kind: OpeningKind::Door,
+            ring: 0,
+            wall: 0,
+            a: 2.6,
+            b: 3.6,
+            bottom: 0.0,
+        };
+        let check = ground_at_opening(&outline, &o, &spike).unwrap();
+        assert_eq!(s.door_ground(0, 1), Some(check));
+        assert!((check - 100.4).abs() < 1e-3, "{check}");
+        assert_eq!(s.door_ground(0, 2), None);
+        assert_eq!(s.door_ground(1, 1), None);
     }
 
     #[test]

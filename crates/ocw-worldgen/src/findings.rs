@@ -222,8 +222,8 @@ pub fn classify(key: &str) -> Option<Class> {
         "object.foot_off_ground" => quality("I15", "object_foot", "m", "placement"),
         // Buildings on slopes (spec 4.8.11 (d)): windows and doors of the
         // drawn houses under the drawn ground; the target is zero. A buried
-        // window fails the build (none left in any world since the window
-        // guard (c)); doors are measured as quality.
+        // window or door fails the build (none left in any world since the
+        // window guard (c) and the door's shared ground reading).
         "building.window_buried" => safety(
             "I15",
             "window_buried",
@@ -231,11 +231,12 @@ pub fn classify(key: &str) -> Option<Class> {
             "house drawing (ocw-render house_site)",
             Fail,
         ),
-        "building.door_buried" => quality(
+        "building.door_buried" => safety(
             "I15",
             "door_buried",
             "m",
             "house drawing (ocw-render house_site)",
+            Fail,
         ),
         _ if k.starts_with("seam.") => {
             safety("I16", "tile_seam", "m", "package tiles", Pending("W5"))

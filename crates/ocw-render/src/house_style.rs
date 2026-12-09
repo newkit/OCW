@@ -1003,7 +1003,7 @@ pub fn resolve_sited(
     } else {
         field(&chain, |p| p.window.as_ref()).copied().flatten()
     };
-    let wstyle = window.and_then(|w| styles.windows.get(usize::from(w)));
+    let wstyle = window_style(b, styles, style);
     let sited = site.filter(|_| !canopy && t.building_use != Some(BuildingUse::Chimney));
     let entry = sited.map(|s| entrance(b, s, wstyle, seed));
     let old_ground = b.base_y + SINK_M;
@@ -1293,26 +1293,76 @@ struct Entry {
 /// (else the longest wall), the door's bay on it by the building's seed,
 /// the ground in front of the door. A part's door stays only where its
 /// ground is the building's floor (`house_site::plan_wall` checks it).
-fn entrance(b: &Building, s: &Site, style: Option<&WindowStyle>, seed: u64) -> Entry {
-    let (wall, road_m) = match s.road_wall() {
+/// Where the door of `b` on its site goes (spec 4.8.11 Q1 (a)): on the
+/// wall facing the nearest road (else the longest wall), in the bay the
+/// seed picks. The same spot [`resolve_sited`] gives the door, so
+/// `Site::read_door` can read the drawn ground in front of it first.
+pub fn door_spot(
+    b: &Building,
+    s: &Site,
+    style: Option<&WindowStyle>,
+    seed: u64,
+) -> Option<crate::house_site::DoorSpot> {
+    let wall = entrance_wall(b, s).0?;
+    let g = s.wall(0, wall)?;
+    let st = style?;
+    let (count, scale) = crate::houses::bays(g.len, st.bay_m);
+    if count == 0 {
+        return None;
+    }
+    let k = ((chance(seed, 20) * count as f32) as u32).min(count - 1);
+    let c = (k as f32 + 0.5) * g.len / count as f32;
+    let half = st.door_width_m / scale / 2.0;
+    Some(crate::house_site::DoorSpot {
+        wall,
+        bay: k,
+        a: c - half,
+        b: c + half,
+    })
+}
+
+/// The window style of `b` drawn in regional style `style` (none
+/// for canopies), as [`resolve_sited`] picks it.
+pub fn window_style<'a>(
+    b: &Building,
+    styles: &'a BuildingStyles,
+    style: usize,
+) -> Option<&'a WindowStyle> {
+    if b.tags.building_use == Some(BuildingUse::Canopy) {
+        return None;
+    }
+    let chain = styles.chain(style, b.kind, b.tags.building_use);
+    field(&chain, |p| p.window.as_ref())
+        .copied()
+        .flatten()
+        .and_then(|w| styles.windows.get(usize::from(w)))
+}
+
+/// The entrance wall and the distance to its road.
+fn entrance_wall(b: &Building, s: &Site) -> (Option<usize>, Option<f32>) {
+    match s.road_wall() {
         Some((w, d)) => (Some(w), Some(d)),
         None => (crate::houses::door_wall(&b.outline), None),
-    };
+    }
+}
+
+fn entrance(b: &Building, s: &Site, style: Option<&WindowStyle>, seed: u64) -> Entry {
+    let (wall, road_m) = entrance_wall(b, s);
     let ground = wall.and_then(|w| s.wall(0, w));
     let mut door = None;
     let mut floor = None;
-    if let (Some(w), Some(g), Some(st)) = (wall, ground, style) {
-        let (count, scale) = crate::houses::bays(g.len, st.bay_m);
-        if count > 0 {
-            let k = ((chance(seed, 20) * count as f32) as u32).min(count - 1);
-            let c = (k as f32 + 0.5) * g.len / count as f32;
-            let half = st.door_width_m / scale / 2.0;
-            floor = g.span(c - half, c + half).map(|(_, hi)| hi);
-            door = Some(DoorAt {
-                wall: w as u16,
-                bay: k as u16,
-            });
-        }
+    if let (Some(spot), Some(g)) = (door_spot(b, s, style, seed), ground) {
+        // The highest ground in front of the door: the wall's samples and
+        // the drawn ground read as the world check reads it (one reading
+        // for the threshold and the check, spec 4.8.11 (d)).
+        floor = g.span(spot.a, spot.b).map(|(_, hi)| {
+            s.door_ground(spot.wall, spot.bay)
+                .map_or(hi, |read| hi.max(read))
+        });
+        door = Some(DoorAt {
+            wall: spot.wall as u16,
+            bay: spot.bay as u16,
+        });
     }
     let floor = floor
         .or_else(|| ground.and_then(|g| g.span(g.len / 2.0 - 0.6, g.len / 2.0 + 0.6).map(|v| v.1)))

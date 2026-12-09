@@ -2267,10 +2267,11 @@ pub fn house_specs_sited(
         let elevation = f64::from(b.base_y + crate::house_style::SINK_M);
         let style = styles.select(tz, ll, elevation);
         let measured = roofs.get(i).copied().flatten();
-        let site = src.and_then(|s| Site::measure(&b.outline, &b.holes, s));
+        let seed = crate::house_style::seed_of(b);
+        let site = src.and_then(|s| measure_site(b, s, styles, style, seed));
         let spec = crate::house_style::resolve_sited(
             b,
-            crate::house_style::seed_of(b),
+            seed,
             measured,
             styles,
             style,
@@ -2294,7 +2295,7 @@ pub fn house_specs_sited(
                 let m = measured.filter(|_| outline_area(&p.outline) >= 0.3 * area);
                 let ps = given
                     .and(src)
-                    .and_then(|s| Site::measure(&p.outline, &p.holes, s));
+                    .and_then(|s| measure_site(p, s, styles, style, spec.seed));
                 let h = crate::house_style::resolve_sited(
                     p,
                     spec.seed,
@@ -2315,6 +2316,28 @@ pub fn house_specs_sited(
         out.part_sites.push(part_sites);
     }
     out
+}
+
+/// The site of `b` (spec 4.8.11): the ground round it measured, and the
+/// drawn ground in front of its door read the way the world check reads it
+/// (`Site::read_door`), so the ground floor and the door's threshold stand
+/// on the ground the rider sees.
+pub fn measure_site(
+    b: &Building,
+    src: &crate::house_site::SiteSource,
+    styles: &crate::house_style::BuildingStyles,
+    style: usize,
+    seed: u64,
+) -> Option<Site> {
+    let mut site = Site::measure(&b.outline, &b.holes, src)?;
+    if !crate::house_site::door_read_on() {
+        return Some(site);
+    }
+    let window = crate::house_style::window_style(b, styles, style);
+    if let Some(spot) = crate::house_style::door_spot(b, &site, window, seed) {
+        site.read_door(&b.outline, spot, src.ground);
+    }
+    Some(site)
 }
 
 /// Parts drawn on top of an outline they do not cover sit this far inside
@@ -3625,6 +3648,118 @@ mod tests {
             );
             let c = count_buried(&b.outline, &b.holes, &old, &windows(), None, &ground);
             assert!(c.window_buried > 0, "{c:?}");
+        }
+    }
+
+    /// Regression (spec 4.8.11 (d), Black Forest north, 48.74672,8.34349):
+    /// a narrow crest of the drawn ground ran past the door between two of
+    /// the wall's samples (0.49 m apart), so the threshold stood at the
+    /// samples' 208.58 m and the door 0.21 m under the drawn ground at its
+    /// edge (208.80 m). The building's outline and the ground in front of
+    /// its door as measured there. The door's ground is now read the way the
+    /// check reads it: the door stays, and the mesh shows it on the ground.
+    #[test]
+    fn a_door_on_a_narrow_crest_of_the_ground_is_not_buried() {
+        let (p0, p1) = (
+            Vec2::new(28573.771, -91935.63),
+            Vec2::new(28578.523, -91925.53),
+        );
+        let d = (p1 - p0).normalize();
+        let o = Vec2::new(d.y, -d.x);
+        let outline = vec![
+            p0.to_array(),
+            p1.to_array(),
+            [28568.842, -91920.98],
+            [28564.09, -91931.08],
+        ];
+        let b = Building {
+            kind: BuildingKind::Other,
+            outline,
+            holes: vec![],
+            base_y: 205.5,
+            eave_y: 222.0,
+            roof: Roof::Flat,
+            tags: BuildingTags::default(),
+            parts: Default::default(),
+        };
+        let style = style_id("blackforest");
+        let styles = &crate::house_style::STYLES;
+        let local = |x: f32, z: f32| {
+            let p = Vec2::new(x, z) - p0;
+            (p.dot(d), p.dot(o))
+        };
+        // Where the door goes on this site (wall 0, facing the road).
+        let flat = |_: f32, _: f32| Some(208.0);
+        let road = move |p: [f32; 2]| {
+            let (s, t) = local(p[0], p[1]);
+            Some(((p0 + d * s + o * 10.0).to_array(), (t - 10.0).abs() - 3.0))
+        };
+        let probe = SiteSource {
+            ground: &flat,
+            road: &road,
+        };
+        let seed = crate::house_style::seed_of(&b);
+        let window = crate::house_style::window_style(&b, styles, style);
+        let spot = {
+            let site = Site::measure(&b.outline, &b.holes, &probe).unwrap();
+            crate::house_style::door_spot(&b, &site, window, seed).expect("a door spot")
+        };
+        assert_eq!(spot.wall, 0);
+        // The ground as measured: falling 0.84 m per m away from the wall,
+        // a crest at the door's edge 0.6 m out, running diagonally (1.25 m
+        // per m up to it along the wall, 0.77 m per m down after it).
+        let crest = spot.a;
+        let ground = move |x: f32, z: f32| {
+            let (s, t) = local(x, z);
+            let u = s - (crest - (t - crate::house_site::FRONT_M) / 3.0);
+            let ridge = if u < 0.0 { 1.25 * u } else { -0.77 * u };
+            Some(208.8 - 0.84 * (t - crate::house_site::FRONT_M) + ridge)
+        };
+        let src = SiteSource {
+            ground: &ground,
+            road: &road,
+        };
+        // Before: the wall's samples alone bury the door.
+        let old_site = Site::measure(&b.outline, &b.holes, &src).unwrap();
+        let old = sited(&b, &old_site, style);
+        let c = count_buried(
+            &b.outline,
+            &b.holes,
+            &old,
+            &windows(),
+            Some(&old_site),
+            &ground,
+        );
+        assert_eq!(c.door_buried, 1, "the bug reproduced: {c:?}");
+        // Now: one reading for the threshold and the check.
+        let site = measure_site(&b, &src, styles, style, seed).unwrap();
+        assert!(site.door.is_some());
+        let h = sited(&b, &site, style);
+        assert_eq!(h.footing.door.map(|d| usize::from(d.wall)), Some(0));
+        let c = count_buried(&b.outline, &b.holes, &h, &windows(), Some(&site), &ground);
+        assert_eq!(
+            (c.window_buried, c.door_buried, c.doors),
+            (0, 0, 1),
+            "{c:?}"
+        );
+        // Where the rider sees it: the mesh's door stands on the ground.
+        let mut m = MeshArrays::default();
+        house_arrays_sited(
+            &b,
+            &h,
+            Some(&site),
+            Lod::Near,
+            &windows(),
+            &mut m,
+            Vec3::ZERO,
+        );
+        let shown = shown_openings(&m, &h, &ground);
+        assert!(shown.iter().any(|s| s.0 == "door"), "{shown:?}");
+        for (kind, bottom, g) in &shown {
+            assert!(
+                *bottom >= g - crate::house_site::BURIED_M,
+                "{kind} at {bottom} under {g}"
+            );
         }
     }
 

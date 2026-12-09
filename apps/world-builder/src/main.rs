@@ -1040,7 +1040,8 @@ enum Cmd {
     /// Buildings on slopes (spec 4.8.11 (d)): the windows and doors of the
     /// houses as both apps draw them, and those under the drawn ground
     /// (`building.window_buried`, `building.door_buried`; the target is
-    /// zero). `--legacy` also counts the drawing before 4.8.11.
+    /// zero; either fails the build). `--legacy` also counts the drawing
+    /// before 4.8.11.
     #[command(name = "buildings-check")]
     BuildingsCheck {
         #[arg(long)]
@@ -5411,7 +5412,7 @@ fn main() {
                     b.len()
                 );
                 // Windows and doors under the drawn ground (4.8.11 (d)):
-                // a buried window fails the check.
+                // a buried window or door fails the check.
                 buildings_cmd::enforce(&buildings_cmd::measure(&pkg, true));
             } else {
                 println!("buildings: none");

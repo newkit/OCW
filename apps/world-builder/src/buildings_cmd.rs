@@ -2,9 +2,9 @@
 //! and door of the houses as both apps draw them (`ocw_render::house_site`:
 //! the ground floor at the entrance side, the base below, the window guard)
 //! against the drawn ground. An opening more than 0.1 m under the ground
-//! counts as `building.window_buried` (safety, fails the build) /
-//! `building.door_buried` (quality; I15; the target is zero), shown in the
-//! build dashboard's World quality panel. `world-builder buildings-check --world PKG` prints the
+//! counts as `building.window_buried` / `building.door_buried` (safety,
+//! I15: either fails the build, like `plants-check` refuses a plant on a
+//! road), shown in the build dashboard's World quality panel. `world-builder buildings-check --world PKG` prints the
 //! counts, also for the drawing before 4.8.11 (`--legacy`).
 
 use std::path::Path;
@@ -60,14 +60,23 @@ pub fn add_findings(c: &BuriedCount, r: &mut LintReport) {
     }
 }
 
-/// Refuses a package with a buried window (spec 4.8.11 (d); the class
-/// `building.window_buried` fails the build): exits with 1.
+/// Why a package is refused (spec 4.8.11 (d): the classes
+/// `building.window_buried` and `building.door_buried` fail the build),
+/// `None`: nothing buried.
+pub fn refusal(c: &BuriedCount) -> Option<String> {
+    (c.window_buried > 0 || c.door_buried > 0).then(|| {
+        format!(
+            "{} windows and {} doors under the drawn ground (spec 4.8.11 (d); `world-builder buildings-check` lists them)",
+            c.window_buried, c.door_buried
+        )
+    })
+}
+
+/// Refuses a package with a buried window or door (spec 4.8.11 (d)):
+/// exits with 1.
 pub fn enforce(c: &BuriedCount) {
-    if c.window_buried > 0 {
-        eprintln!(
-            "error: {} windows under the drawn ground (spec 4.8.11 (d); `world-builder buildings-check` lists them)",
-            c.window_buried
-        );
+    if let Some(why) = refusal(c) {
+        eprintln!("error: {why}");
         std::process::exit(1);
     }
 }
@@ -98,4 +107,32 @@ pub fn run(world: &Path, legacy: bool, top: usize) {
         print(&old);
     }
     enforce(&c);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A buried door refuses the package like a buried window (spec 4.8.11
+    /// (d)); nothing buried passes.
+    #[test]
+    fn a_buried_door_or_window_fails_the_build() {
+        let clean = BuriedCount {
+            buildings: 3,
+            windows: 20,
+            doors: 3,
+            ..Default::default()
+        };
+        assert_eq!(refusal(&clean), None);
+        let door = BuriedCount {
+            door_buried: 1,
+            ..clean.clone()
+        };
+        assert!(refusal(&door).unwrap().contains("1 doors"));
+        let window = BuriedCount {
+            window_buried: 2,
+            ..clean
+        };
+        assert!(refusal(&window).unwrap().contains("2 windows"));
+    }
 }
