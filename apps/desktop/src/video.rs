@@ -743,13 +743,23 @@ fn pull_audio(time: Res<Time>, mut rec: ResMut<VideoRecorder>) {
 }
 
 /// The REC indicator and the message in the HUD.
-fn show_in_hud(time: Res<Time>, rec: Res<VideoRecorder>, view: Option<ResMut<RideView>>) {
+fn show_in_hud(
+    time: Res<Time>,
+    rec: Res<VideoRecorder>,
+    view: Option<ResMut<RideView>>,
+    notice: Option<ResMut<crate::ride_file::RideNotice>>,
+) {
     let Some(mut view) = view else {
         return;
     };
     let now = time.elapsed_secs_f64();
     let recording = rec.elapsed_s(now);
-    let message = rec.message(now).map(str::to_string);
+    // The video's message, else the ride's notice (spec 3.2.4a: a short
+    // ride not saved, a ride recovered after a crash).
+    let message = rec
+        .message(now)
+        .map(str::to_string)
+        .or_else(|| notice.and_then(|mut n| n.message(now).map(str::to_string)));
     if view.recording_s != recording {
         view.recording_s = recording;
     }
@@ -1083,6 +1093,26 @@ mod tests {
         assert_eq!(view.recording_s, None);
         assert_eq!(view.app_message.as_deref(), Some("Video saved: v.mp4"));
         advance(&mut app, MESSAGE_S);
+        assert_eq!(app.world().resource::<RideView>().app_message, None);
+    }
+
+    /// The ride's notices (spec 3.2.4a) show in the same line, for their
+    /// time from the frame they first show.
+    #[test]
+    fn hud_shows_the_ride_notice() {
+        let mut app = hud_app();
+        app.init_resource::<crate::ride_file::RideNotice>();
+        advance(&mut app, 30.0);
+        crate::ride_file::notify(
+            app.world_mut(),
+            "Short ride – not saved (under 5 min and 1 km).",
+        );
+        advance(&mut app, 0.5);
+        assert_eq!(
+            app.world().resource::<RideView>().app_message.as_deref(),
+            Some("Short ride – not saved (under 5 min and 1 km).")
+        );
+        advance(&mut app, crate::ride_file::NOTICE_S);
         assert_eq!(app.world().resource::<RideView>().app_message, None);
     }
 }

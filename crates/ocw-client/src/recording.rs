@@ -5,7 +5,9 @@
 //! desktop (`<data dir>/ocw/rides/`), a download in the browser – with the
 //! virtual GPS track when the route lies on real roads, and a FIT
 //! `device_info` for each sensor in use (ANT+ sensors: spec 14 Phase 17
-//! A6).
+//! A6). On the desktop the file is written while the ride goes on
+//! ([`StreamedFit`], flushed every minute) and a ride under both limits of
+//! [`KeepRule`] is not kept (spec 3.2.4a).
 
 use ocw_devices::{SensorInfo, SensorSource};
 use ocw_fit::{Activity, DeviceInfo, Marker, MarkerKind, Record, SourceType};
@@ -15,8 +17,6 @@ use crate::client::ClientCore;
 
 /// Seconds between two records.
 pub const RECORD_INTERVAL_S: f64 = 1.0;
-/// Rides shorter than this are not saved automatically on exit.
-pub const MIN_AUTO_SAVE_S: f64 = 60.0;
 /// A distance jump faster than this (m/s) is a teleport, not riding.
 const MAX_PLAUSIBLE_SPEED_MPS: f64 = 50.0;
 
@@ -171,6 +171,11 @@ impl RideRecorder {
         if self.start_unix_s.is_some() {
             self.laps.push(game_s - self.start_game_s);
         }
+    }
+
+    /// The route's (or world's) name the ride is recorded on.
+    pub fn route_name(&self) -> &str {
+        &self.route_name
     }
 
     /// The ride's start (UTC Unix s), from its first record on.
@@ -384,6 +389,148 @@ pub fn observe_client(rec: &mut RideRecorder, client: &ClientCore, game_s: f64, 
 /// browser's download; the desktop's files are named by the stem alone).
 pub fn download_name(start_unix_s: i64) -> String {
     format!("ocw-ride-{}.fit", file_stem(start_unix_s))
+}
+
+// ---------------------------------------------------------------------------
+// The ride's FIT file on disk from the start (spec 3.2.4a *Every ride writes
+// a FIT file, to disk from the start*): the pure part – what to write and
+// when, which rides are kept, the notices. The desktop writes the file.
+
+/// Seconds between two flushes of the ride's `.fit.part` (a crash or a
+/// power cut loses at most the last minute). Counted in game time, which
+/// runs with the wall clock while riding (tests step it).
+pub const FLUSH_INTERVAL_S: f64 = 60.0;
+
+/// The `ocw_fit::FitStream` of a ride being recorded, with its flush
+/// clock.
+pub struct StreamedFit {
+    stream: ocw_fit::FitStream,
+    last_flush_s: f64,
+}
+
+impl StreamedFit {
+    /// The stream of `rec`'s ride once it has its first record, at game
+    /// time `game_s`; with the bytes to write at once (the head and the
+    /// records so far), so the file exists from the start.
+    pub fn start(rec: &RideRecorder, game_s: f64) -> Option<(Self, Vec<u8>)> {
+        let start = rec.start_unix_s()?;
+        let mut stream = ocw_fit::FitStream::new(start, "Open Cycling World", software_version());
+        stream.append(rec.records(), rec.markers());
+        let bytes = stream.take_unflushed();
+        Some((
+            Self {
+                stream,
+                last_flush_s: game_s,
+            },
+            bytes,
+        ))
+    }
+
+    /// Takes `rec`'s new records and markers; when a flush is due
+    /// ([`FLUSH_INTERVAL_S`] since the last), the bytes to append to the
+    /// file (maybe none: the file is touched anyway, so it shows it is
+    /// alive).
+    pub fn feed(&mut self, rec: &RideRecorder, game_s: f64) -> Option<Vec<u8>> {
+        self.stream.append(rec.records(), rec.markers());
+        if game_s - self.last_flush_s < FLUSH_INTERVAL_S - 1e-9 {
+            return None;
+        }
+        self.last_flush_s = game_s;
+        Some(self.stream.take_unflushed())
+    }
+
+    /// Records in the stream (written or waiting for the next flush).
+    pub fn records(&self) -> usize {
+        self.stream.records_written()
+    }
+
+    /// Bytes waiting for the next flush.
+    pub fn unflushed(&self) -> usize {
+        self.stream.unflushed_len()
+    }
+
+    /// The end of the file for `ride` (the same ride, finished).
+    pub fn finish(self, ride: &FinishedRide) -> ocw_fit::Finish {
+        self.stream.finish(&ride.activity)
+    }
+}
+
+/// Which rides are kept (spec 3.2.4a *Short rides*): a ride under both
+/// limits is not – settings `activities.min_duration` (minutes) and
+/// `activities.min_distance` (metres); 0 keeps every ride.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KeepRule {
+    pub min_duration_s: f64,
+    pub min_distance_m: f64,
+}
+
+impl Default for KeepRule {
+    fn default() -> Self {
+        Self {
+            min_duration_s: 300.0,
+            min_distance_m: 1000.0,
+        }
+    }
+}
+
+impl KeepRule {
+    /// Keeps every ride (`ride.save`: the rider asked for it).
+    pub const ALL: Self = Self {
+        min_duration_s: 0.0,
+        min_distance_m: 0.0,
+    };
+
+    /// The rule of the settings.
+    pub fn from_settings(s: &crate::settings::Settings) -> Self {
+        let int = |key: &str| match s.get(key) {
+            Ok(crate::settings::Value::Int(i)) => Some(i.max(0) as f64),
+            _ => None,
+        };
+        let d = Self::default();
+        Self {
+            min_duration_s: int("activities.min_duration").map_or(d.min_duration_s, |m| m * 60.0),
+            min_distance_m: int("activities.min_distance").unwrap_or(d.min_distance_m),
+        }
+    }
+
+    /// Whether a ride of `duration_s` and `distance_m` is kept: unless it
+    /// is under both limits.
+    pub fn keeps(&self, duration_s: f64, distance_m: f64) -> bool {
+        !(duration_s < self.min_duration_s && distance_m < self.min_distance_m)
+    }
+
+    /// The note for a ride not kept: "Short ride – not saved (under 5 min
+    /// and 1 km)."
+    pub fn short_note(&self) -> String {
+        let min = self.min_duration_s / 60.0;
+        let km = self.min_distance_m / 1000.0;
+        let distance = if self.min_distance_m >= 1000.0 {
+            format!("{} km", trim(km))
+        } else {
+            format!("{} m", trim(self.min_distance_m))
+        };
+        format!(
+            "Short ride – not saved (under {} min and {distance}).",
+            trim(min)
+        )
+    }
+}
+
+/// `5`, `1.5` – no trailing zeros.
+fn trim(x: f64) -> String {
+    let s = format!("{x:.1}");
+    s.strip_suffix(".0").map_or(s.clone(), str::to_string)
+}
+
+/// The notice for a ride closed after a crash: "Recovered an unfinished
+/// ride from 2026-12-09 10:05 (42 min)." – its start in local time
+/// (`offset_s` from UTC), its length in whole minutes.
+pub fn recovered_note(start_unix_s: i64, offset_s: i32, duration_s: f64) -> String {
+    let (y, mo, d, h, mi, _) = ocw_core::timestamp::civil(start_unix_s + i64::from(offset_s));
+    format!(
+        "Recovered an unfinished ride from {y:04}-{mo:02}-{d:02} {h:02}:{mi:02} ({} min).",
+        (duration_s / 60.0).round().max(0.0) as i64
+    )
 }
 
 #[cfg(test)]
@@ -672,6 +819,110 @@ mod tests {
         assert_eq!(
             download_name(1_762_862_400),
             "ocw-ride-2025-11-11_12-00-00.fit"
+        );
+    }
+
+    // --- The streamed FIT file (spec 3.2.4a) ---
+
+    fn ride_sample(t: f64) -> Sample {
+        Sample {
+            game_s: t,
+            distance: 8.0 * t,
+            speed: 8.0,
+            power_w: 200.0,
+            cadence_rpm: Some(90.0),
+            heart_rate_bpm: Some(128.0),
+            ..Sample::default()
+        }
+    }
+
+    /// The file is flushed every 60 s of game time: the head at the
+    /// start, then one piece a minute; the pieces and the finish make a
+    /// valid FIT file of the whole ride.
+    #[test]
+    fn the_fit_file_is_flushed_every_minute_and_finishes_valid() {
+        let route = Route::test_loop();
+        let mut rec = RideRecorder::new("Loop");
+        let mut file: Vec<u8> = Vec::new();
+        let mut stream: Option<StreamedFit> = None;
+        let mut flushes = Vec::new();
+        // 0.5 s frames for 200 s.
+        for i in 0..=400 {
+            let t = 100.0 + f64::from(i) * 0.5;
+            rec.observe(&route, None, ride_sample(t), 1_796_810_700);
+            match &mut stream {
+                None => {
+                    let (s, head) = StreamedFit::start(&rec, t).unwrap();
+                    assert!(head.len() > 14, "head and first record at once");
+                    file.extend(head);
+                    stream = Some(s);
+                }
+                Some(s) => {
+                    if let Some(bytes) = s.feed(&rec, t) {
+                        flushes.push(t);
+                        file.extend(bytes);
+                    }
+                }
+            }
+        }
+        assert_eq!(flushes, vec![160.0, 220.0, 280.0], "every 60 s");
+        let s = stream.unwrap();
+        assert!(s.unflushed() > 0, "the last 20 s wait for the end");
+        // What a crash now would leave: the ride up to the last flush.
+        let p = ocw_fit::close_partial(&file).unwrap();
+        assert_eq!(p.activity.records.len(), 181);
+        let ride = rec.finish().unwrap();
+        let f = s.finish(&ride);
+        file.extend(f.append);
+        file[..14].copy_from_slice(&f.header);
+        assert_eq!(ocw_fit::crc16(0, &file), 0);
+        let back = ocw_fit::decode(&file).unwrap();
+        assert_eq!(back.records.len(), ride.activity.records.len());
+        assert_eq!(back.records.len(), 201);
+    }
+
+    #[test]
+    fn short_rides_are_those_under_both_limits() {
+        let r = KeepRule::default();
+        assert!(!r.keeps(299.0, 999.0), "under both: not kept");
+        assert!(r.keeps(300.0, 10.0), "long enough");
+        assert!(r.keeps(20.0, 1000.0), "far enough");
+        assert!(KeepRule::ALL.keeps(0.0, 0.0), "0 keeps every ride");
+        let only_time = KeepRule {
+            min_duration_s: 300.0,
+            min_distance_m: 0.0,
+        };
+        assert!(only_time.keeps(10.0, 0.0), "0 m: nothing is under it");
+        assert_eq!(
+            r.short_note(),
+            "Short ride – not saved (under 5 min and 1 km)."
+        );
+        assert_eq!(
+            KeepRule {
+                min_duration_s: 90.0,
+                min_distance_m: 500.0
+            }
+            .short_note(),
+            "Short ride – not saved (under 1.5 min and 500 m)."
+        );
+    }
+
+    #[test]
+    fn the_rule_comes_from_the_settings() {
+        let mut s = crate::settings::Settings::default();
+        assert_eq!(KeepRule::from_settings(&s), KeepRule::default());
+        s.set("activities.min_duration", "0").unwrap();
+        s.set("activities.min_distance", "2500").unwrap();
+        let r = KeepRule::from_settings(&s);
+        assert_eq!((r.min_duration_s, r.min_distance_m), (0.0, 2500.0));
+        assert!(r.keeps(1.0, 0.0), "0 min keeps every ride");
+    }
+
+    #[test]
+    fn the_recovered_notice() {
+        assert_eq!(
+            recovered_note(1_796_810_700, 3600, 42.0 * 60.0 + 10.0),
+            "Recovered an unfinished ride from 2026-12-09 11:05 (42 min)."
         );
     }
 }

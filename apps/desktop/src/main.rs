@@ -35,6 +35,7 @@ mod photo_wall;
 mod photos;
 mod reconnect;
 mod recording;
+mod ride_file;
 // World → Regions' downloader (spec 4.7.4 R-2).
 mod regions;
 mod restart;

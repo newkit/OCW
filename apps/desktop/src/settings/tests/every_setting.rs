@@ -132,7 +132,6 @@ fn every_setting_survives_a_restart_and_reaches_its_consumer() {
                     "bots" => Value::Int(i64::from(args.bots)),
                     "fullscreen" => Value::Bool(args.fullscreen),
                     "random_start" => Value::Bool(args.random_start.unwrap_or(true)),
-                    "record" => Value::Bool(args.record.unwrap_or(true)),
                     "vr" => Value::Bool(args.vr),
                     other => panic!("{}: the option {other} has no row here", d.key),
                 };

@@ -47,7 +47,7 @@ use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permissio
 
 use crate::Args;
 use crate::connection::{self, ClientState, FreeRideSetup};
-use crate::recording::{MIN_AUTO_SAVE_S, Recording, RideRecorder};
+use crate::recording::{Ended, Recording, RideRecorder};
 use choice::{RideChoice, SwitchArgs, WorldMode};
 use pages::Catalog;
 use setup::RideSetup;
@@ -772,14 +772,16 @@ impl Args {
     }
 }
 
-/// Saves the ride so far like on exit (rides under a minute are dropped).
-fn save_ride(world: &mut World) {
+/// Saves the ride so far like on exit (a ride under 5 min and 1 km is not
+/// kept, with the note on the screen: spec 3.2.4a).
+pub(crate) fn save_ride(world: &mut World) {
     if !world.get_resource::<Recording>().is_some_and(|r| r.enabled) {
         return;
     }
     // The FIT file and the training history (spec §14 Phase 7).
-    match crate::recording::save_now(world, MIN_AUTO_SAVE_S) {
-        Ok(Some(path)) => {
+    let rule = crate::recording::keep_rule(world);
+    match crate::recording::save_now(world, rule) {
+        Ok(Ended::Saved(path)) => {
             info!(path = %path.display(), "ride saved");
             if let Some(s) = world.get_resource::<crate::strava::Strava>() {
                 s.ride_saved();
@@ -791,7 +793,8 @@ fn save_ride(world: &mut World) {
             // notice at the end of a ride; a running Strava recording's
             // stop said where it goes.
         }
-        Ok(None) => info!("ride too short, not saved"),
+        Ok(Ended::Short(note)) => crate::ride_file::notify(world, &note),
+        Ok(Ended::Nothing) => info!("nothing recorded"),
         Err(e) => error!("cannot save ride: {e}"),
     }
 }
@@ -1142,7 +1145,8 @@ mod tests {
         {
             let mut rec = app.world_mut().resource_mut::<Recording>();
             let track = Route::test_loop();
-            for t in 0..70 {
+            // 130 s at 8 m/s: over 1 km, kept (spec 3.2.4a).
+            for t in 0..130 {
                 rec.recorder.observe(
                     &track,
                     None,
@@ -1200,7 +1204,8 @@ mod tests {
         {
             let mut rec = app.world_mut().resource_mut::<Recording>();
             let track = Route::test_loop();
-            for t in 0..70 {
+            // 130 s at 8 m/s: over 1 km, kept (spec 3.2.4a).
+            for t in 0..130 {
                 rec.recorder.observe(
                     &track,
                     None,
