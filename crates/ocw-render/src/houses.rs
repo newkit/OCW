@@ -2520,10 +2520,7 @@ mod tests {
             "{name} near: roof {:.2} m2 of {want:.2} m2",
             got[0]
         );
-        for (lod, g, inset) in [
-            ("mid", got[1], MID_INSET_M),
-            ("far", got[2], FAR_INSET_M),
-        ] {
+        for (lod, g, inset) in [("mid", got[1], MID_INSET_M), ("far", got[2], FAR_INSET_M)] {
             let expect = want - f64::from(inset) * perimeter;
             assert!(
                 (g - expect).abs() <= want * 0.015,
