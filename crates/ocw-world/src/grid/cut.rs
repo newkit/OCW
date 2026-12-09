@@ -702,6 +702,13 @@ fn cut_package_as(pkg: &WorldPackage, details: bool) -> Result<Vec<BlockPart>, S
                             .filter(|(v, _)| vertex_block(*v) == Some(block))
                             .cloned()
                             .collect(),
+                        // A place goes with the block of its centre.
+                        places: i
+                            .places
+                            .iter()
+                            .filter(|pl| at(pl.centre) == block)
+                            .cloned()
+                            .collect(),
                     })
                 }),
                 strip_edges: j.strip_edges.as_ref().map(|s| StripEdges {

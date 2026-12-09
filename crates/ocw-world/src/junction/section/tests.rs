@@ -74,7 +74,7 @@ fn newer_layouts_kinds_and_fields_are_skipped() {
     let mut bytes = Vec::new();
     write_junctions(&index, &mut bytes);
     let mut newer = bytes.clone();
-    newer[0] = 6;
+    newer[0] = 7;
     assert!(
         read_junctions(&newer)
             .unwrap_err()

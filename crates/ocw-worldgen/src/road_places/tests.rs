@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use ocw_world::graph::RoadClass;
 use ocw_world::junction::JunctionSet;
 use ocw_world::junction::fixtures::{Road, graph};
+use ocw_world::junction::place::{PlaceSurface, StoredPlace};
 use ocw_world::junction::plan::SurfacePlan;
 
 fn road(v: &[[f64; 2]], a: u32, b: u32, class: RoadClass, w: f64, h: f64) -> Road {
@@ -497,7 +498,8 @@ fn a_split_keeps_its_gore() {
 /// machine with `OCW_GOLDEN_TENERIFE=path/to/tenerife.ocwpkg cargo test
 /// -p ocw-worldgen --release golden_tenerife -- --ignored`): the knot 2359
 /// is one place with 8 arms and two kerbed holes (the island and the gore),
-/// the split at vertex 14490 one place of three arms.
+/// the split at vertex 14490 one place of three arms; both stored (JNCT
+/// layout 6) and solved as one field (W2c (2b-3)), ridden as drawn.
 #[test]
 #[ignore = "needs the Tenerife package"]
 fn golden_tenerife_knot_and_split() {
@@ -551,4 +553,391 @@ fn golden_tenerife_knot_and_split() {
     );
     assert_eq!(split.arms, 3);
     assert_eq!(o.outer.len(), 1);
+    let split_o = o;
+    // W2c (2b-3): both stored and solved as one field each.
+    let knot_o = outline(&g, &plan.surfaces, knot, &no_dress);
+    let mut recs = Vec::new();
+    for (name, pl, o) in [("knot", knot, &knot_o), ("split", split, &split_o)] {
+        let (rec, st) = solve(&g, &js, &plan.surfaces, pl, o);
+        let mut d = st.to_today.clone();
+        d.sort_by(f32::total_cmp);
+        eprintln!(
+            "{name} solved: {:?}, {} points ({} hard, {} data, {} free), {} triangles, {} steps, hard off {:.5} m, grade off {:.4}, against today median {:.3} max {:.3} m",
+            st.failed,
+            st.points,
+            st.hard,
+            st.data,
+            st.free,
+            st.triangles,
+            st.iterations,
+            st.hard_dev_m,
+            st.slope_dev,
+            d.get(d.len() / 2).copied().unwrap_or(0.0),
+            d.last().copied().unwrap_or(0.0),
+        );
+        assert_eq!(st.failed, None, "{name}");
+        assert!(rec.solved());
+        assert!(st.hard_dev_m < 1e-3, "{name}: {st:?}");
+        assert!(st.slope_dev < 0.05, "{name}: grade off by {}", st.slope_dev);
+        assert_eq!(rec.mouths.len(), o.mouths.len());
+        assert_eq!(rec.holes.len(), o.holes.len());
+        recs.push(rec);
+    }
+    assert_eq!(recs[0].arms, 8);
+    assert_eq!(recs[0].holes.len(), 2);
+    assert_eq!(recs[1].arms, 3);
+    // Stored: the record round-trips and is ridden as drawn.
+    let mut index = match pkg.junctions.as_ref().and_then(|j| j.index_for(&g)) {
+        Some(i) => (*i).clone(),
+        None => ocw_world::junction::section::JunctionIndex::of_set(&g, &js, 0),
+    };
+    index.places = recs.clone();
+    let mut b = Vec::new();
+    ocw_world::junction::section::write_junctions(&index, &mut b);
+    let back = ocw_world::junction::section::read_junctions(&b).unwrap();
+    assert_eq!(back.places, recs);
+    let stored = JunctionSet::with_index(&g, Some(std::sync::Arc::new(back)));
+    for (pi, rec) in recs.iter().enumerate() {
+        let surf = PlaceSurface::of(rec).unwrap();
+        let mesh = stored.place_surface(&g, pi).expect("drawn");
+        for (i, m) in rec.members.iter().enumerate() {
+            let e = m.edge as usize;
+            let ed = &g.edges[e];
+            let cum = {
+                let mut c = vec![0.0];
+                for w in ed.points.windows(2) {
+                    c.push(c.last().unwrap() + norm(sub(w[1], w[0])));
+                }
+                c
+            };
+            let mut s = f64::from(m.s0);
+            while s <= f64::from(m.s1) {
+                let q = ocw_world::junction::frame_at(&ed.points, &cum, s).0;
+                if let Some(drawn) =
+                    surf.height_on(rec, i, s, q, || stored.strip_height(&g, e, s, q))
+                {
+                    // Ridden as drawn (W2c (2b-4)): the drawn mesh's
+                    // triangles; the hand-over's smoothstep within 1 cm (pieces of 0.5 m:
+                    // about a twelfth of the step over it).
+                    let ridden = stored.place_height(&g, e, s, q).expect("ridden");
+                    if place_on_is(&stored, &g, e, s, q, pi) {
+                        assert_eq!(Some(ridden), mesh.height_at(q), "edge {e} at {s}");
+                    }
+                    assert!((ridden - drawn).abs() < 1e-2, "edge {e} at {s}");
+                }
+                s += 0.5;
+            }
+        }
+    }
+}
+
+// --- W2c (2b-3): the record and the one-field solve ---------------------------
+
+/// A T junction without a surface whose roads climb: the through road 4 %
+/// (12.4 m at the junction), the side road 8 % up from it.
+fn sloped_t() -> RoadGraph {
+    let v = [[-60.0, 0.0], [0.0, 0.0], [60.0, 0.0], [0.0, 60.0]];
+    graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, RoadClass::Secondary, 6.5, |d| 10.0 + 0.04 * d),
+            Road::straight(&v, 1, 2, RoadClass::Secondary, 6.5, |d| 12.4 + 0.04 * d),
+            Road::straight(&v, 1, 3, RoadClass::Residential, 5.0, |d| 12.4 + 0.08 * d),
+        ],
+    )
+}
+
+type Solved = (RoadGraph, JunctionSet, Place, StoredPlace, SolveStats);
+
+fn solved_t() -> Solved {
+    let g = sloped_t();
+    let js = JunctionSet::new(&g);
+    let p = group(&g, &[], |_| 0);
+    assert_eq!(p.places.len(), 1);
+    let pl = p.places[0].clone();
+    let o = outline(&g, &[], &pl, &no_dress);
+    let (rec, st) = solve(&g, &js, &[], &pl, &o);
+    (g, js, pl, rec, st)
+}
+
+/// The point `s` metres along a straight edge.
+fn along(g: &RoadGraph, e: usize, s: f64) -> P2 {
+    let ed = &g.edges[e];
+    let t = s / ed.length_m();
+    [
+        ed.points[0][0] + (ed.points[1][0] - ed.points[0][0]) * t,
+        ed.points[0][1] + (ed.points[1][1] - ed.points[0][1]) * t,
+    ]
+}
+
+/// The mouth rows are hard: every point of a row has its strip's height,
+/// the surface holds it; the solve succeeds and stores every point.
+#[test]
+fn the_solve_holds_the_mouth_rows() {
+    let (g, js, _, rec, st) = solved_t();
+    assert_eq!(st.failed, None, "{st:?}");
+    assert!(rec.solved());
+    assert_eq!(rec.heights.len(), rec.point_count());
+    assert_eq!(rec.mouths.len(), 3);
+    assert!(st.hard >= 3 * 3, "every row cut every 3 m: {st:?}");
+    assert!(st.hard_dev_m < 1e-3, "to the millimetre: {st:?}");
+    let surf = PlaceSurface::of(&rec).unwrap();
+    // The middle of each row, 1 cm inside: the strip's height there.
+    for m in &rec.mouths {
+        let (a, b) = (rec.at(m.row[0]), rec.at(m.row[1]));
+        let out = [f64::from(m.out[0]), f64::from(m.out[1])];
+        let q = [
+            (a[0] + b[0]) / 2.0 - 0.01 * out[0],
+            (a[1] + b[1]) / 2.0 - 0.01 * out[1],
+        ];
+        let e = m.edges[0] as usize;
+        let ed = &g.edges[e];
+        let s = dot2(sub(q, ed.points[0]), sub(ed.points[1], ed.points[0])) / ed.length_m();
+        let want = js.strip_height(&g, e, s, q);
+        let got = surf.height_at(q).expect("on the surface");
+        assert!((got - want).abs() < 2e-3, "row of {e}: {got} vs {want}");
+    }
+}
+
+/// The arms run on in their own slope over the hand-over, and the field
+/// follows its roads: the through road's centre line keeps its profile,
+/// the side road its own off the through road's carriageway and the
+/// through road's height on it (R1).
+#[test]
+fn the_arms_match_in_slope_and_the_field_follows_its_roads() {
+    let (g, _, pl, rec, st) = solved_t();
+    assert!(st.slope_dev < 0.005, "{st:?}");
+    let surf = PlaceSurface::of(&rec).unwrap();
+    for (i, m) in pl.members.iter().enumerate() {
+        let e = m.edge as usize;
+        let ed = &g.edges[e];
+        let (s0, s1) = (f64::from(rec.members[i].s0), f64::from(rec.members[i].s1));
+        let mut s = s0 + 0.05;
+        while s < s1 - 0.05 {
+            let h = surf.height_at(along(&g, e, s)).expect("on the surface");
+            let profile = ed.height_at(s).unwrap();
+            if ed.class == RoadClass::Secondary {
+                let q = along(&g, e, s);
+                let tri: Vec<[[f64; 3]; 3]> = surf
+                    .triangles
+                    .iter()
+                    .map(|t| t.map(|i| surf.vertices[i as usize]))
+                    .filter(|t| {
+                        let c = |a: [f64; 3], b: [f64; 3]| {
+                            (b[0] - a[0]) * (q[1] - a[2]) - (b[2] - a[2]) * (q[0] - a[0])
+                        };
+                        let (x, y, z) = (c(t[0], t[1]), c(t[1], t[2]), c(t[2], t[0]));
+                        (x >= 0.0 && y >= 0.0 && z >= 0.0) || (x <= 0.0 && y <= 0.0 && z <= 0.0)
+                    })
+                    .collect();
+                assert!(
+                    (h - profile).abs() < 0.01,
+                    "edge {e} at {s}: {h} vs {profile}; triangles {tri:?}"
+                );
+            } else if s > 6.0 {
+                assert!(
+                    (h - profile).abs() < 0.02,
+                    "edge {e} at {s}: {h} vs {profile}"
+                );
+            }
+            s += 0.5;
+        }
+    }
+    // 2 m up the side road, on the through road's carriageway: the
+    // through road's height (12.4 m), not the side road's 12.56 m.
+    let h = surf.height_at([0.0, 2.0]).unwrap();
+    assert!((h - 12.4).abs() < 0.01, "{h}");
+}
+
+/// The hand-over is continuous: at its mouth row a strip and the place
+/// have one height, and over the hand-over the ridden height has no step.
+#[test]
+fn the_hand_over_is_continuous() {
+    let (g, js, _, rec, _) = solved_t();
+    let surf = PlaceSurface::of(&rec).unwrap();
+    for (i, m) in rec.members.iter().enumerate() {
+        let e = m.edge as usize;
+        for (open, s_end, dir) in [
+            (m.open[0], f64::from(m.s0), 1.0),
+            (m.open[1], f64::from(m.s1), -1.0),
+        ] {
+            if !open {
+                continue;
+            }
+            let ride = |s: f64| {
+                let q = along(&g, e, s);
+                surf.height_on(&rec, i, s, q, || js.strip_height(&g, e, s, q))
+                    .unwrap()
+            };
+            let strip = js.strip_height(&g, e, s_end, along(&g, e, s_end));
+            assert!((ride(s_end) - strip).abs() < 1e-6, "edge {e} at its row");
+            let mut last = ride(s_end);
+            for k in 1..=300 {
+                let s = s_end + dir * 0.01 * k as f64;
+                let h = ride(s);
+                assert!(
+                    (h - last).abs() < 0.08 * 0.01 + 1e-3,
+                    "edge {e} at {s}: {last} -> {h}"
+                );
+                last = h;
+            }
+        }
+    }
+}
+
+/// The record as the package stores it: it round-trips, and the ridden
+/// height of the stored place (the junction set's lookup) is the drawn one.
+#[test]
+fn the_stored_place_is_ridden_as_drawn() {
+    use ocw_world::junction::section::{JunctionIndex, read_junctions, write_junctions};
+    let (g, js, _, rec, _) = solved_t();
+    let mut index = JunctionIndex::of_set(&g, &js, 0);
+    index.places = vec![rec.clone()];
+    let mut b = Vec::new();
+    write_junctions(&index, &mut b);
+    let back = read_junctions(&b).unwrap();
+    assert_eq!(back, index);
+    let stored = JunctionSet::with_index(&g, Some(std::sync::Arc::new(back)));
+    let surf = PlaceSurface::of(&rec).unwrap();
+    let mut n = 0;
+    for (i, m) in rec.members.iter().enumerate() {
+        let e = m.edge as usize;
+        let mut s = f64::from(m.s0);
+        while s <= f64::from(m.s1) {
+            let c = along(&g, e, s);
+            let q = [c[0] + 0.3, c[1] - 0.2];
+            // The design at q's own station (the 0.3 m off the line moves
+            // it along the road).
+            let ed = &g.edges[e];
+            let (sq, _) = ocw_world::junction::placed::station(
+                ed,
+                &ocw_world::junction::cumulative_lengths(&ed.points),
+                q,
+            );
+            if let Some(drawn) =
+                surf.height_on(&rec, i, sq, q, || stored.strip_height(&g, e, sq, q))
+            {
+                // Ridden as drawn (W2c (2b-4)): the drawn mesh's
+                // triangles; the hand-over's smoothstep within 1 cm (pieces of 0.5 m:
+                // about a twelfth of the step over it).
+                let ridden = stored.place_height(&g, e, s, q).expect("ridden");
+                let mesh = stored.place_surface(&g, 0).expect("drawn");
+                assert_eq!(Some(ridden), mesh.height_at(q), "edge {e} at {s}");
+                assert!(
+                    (ridden - drawn).abs() < 1e-2,
+                    "edge {e} at {s}: {ridden} vs {drawn}, member {i} {m:?}, members {:?}",
+                    rec.members
+                );
+                n += 1;
+            }
+            s += 0.37;
+        }
+    }
+    assert!(n > 50, "{n}");
+}
+
+/// Whether the place the junction set rides at `q` on edge `e` is `pi`.
+fn place_on_is(js: &JunctionSet, g: &RoadGraph, e: usize, s: f64, q: P2, pi: usize) -> bool {
+    js.place_runs(g, e)
+        .iter()
+        .filter(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6)
+        .count()
+        <= 1
+        && js.place_runs(g, e).iter().any(|r| r.place == pi)
+        && js
+            .place_surface(g, pi)
+            .is_some_and(|m| m.height_at(q).is_some())
+}
+
+// --- W2c (2b-4): the solved T drawn -----------------------------------------------
+
+/// The solved T as the renderer draws it: the ridden height is the drawn
+/// mesh's at every point of the place, the mesh has no crack, every strip
+/// ends on its mouth row at the place's height there (no gap, no
+/// overlap), and the junction's own surface rules are off for the ends
+/// inside it.
+#[test]
+fn the_solved_t_is_drawn_as_ridden_and_its_strips_end_at_the_mouths() {
+    use ocw_world::junction::section::{JunctionIndex, read_junctions, write_junctions};
+    let (g, js, _, rec, _) = solved_t();
+    let mut index = JunctionIndex::of_set(&g, &js, 0);
+    index.places = vec![rec.clone()];
+    let mut b = Vec::new();
+    write_junctions(&index, &mut b);
+    let stored =
+        JunctionSet::with_index(&g, Some(std::sync::Arc::new(read_junctions(&b).unwrap())));
+    let mesh = stored.place_surface(&g, 0).expect("drawn");
+    // No crack: every inner edge between two triangles.
+    let mut edges: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+    for t in &mesh.triangles {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    assert!(edges.values().all(|&c| c <= 2));
+    // Ridden = drawn on every member's band.
+    let mut n = 0;
+    for m in &rec.members {
+        let e = m.edge as usize;
+        let mut s = f64::from(m.s0);
+        while s <= f64::from(m.s1) {
+            let c = along(&g, e, s);
+            for off in [-1.5, 0.0, 1.1] {
+                let ed = &g.edges[e];
+                let d = sub(ed.points[1], ed.points[0]);
+                let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                let q = [c[0] - d[1] / l * off, c[1] + d[0] / l * off];
+                if let Some(h) = stored.place_height(&g, e, s, q) {
+                    assert_eq!(Some(h), mesh.height_at(q), "edge {e} at {s}");
+                    n += 1;
+                }
+            }
+            s += 0.29;
+        }
+    }
+    assert!(n > 100, "{n}");
+    // The strips end on the mouth rows.
+    for (ei, strip) in ocw_world::junction::fixtures::strips(&g) {
+        assert!(stored.end_in_place(&g, ei, 0) || stored.end_in_place(&g, ei, 1));
+        let pieces = stored
+            .shape_strip_pieces(&g, ei, &strip.points, strip.width_m / 2.0)
+            .expect("cut");
+        assert_eq!(pieces.len(), 1, "edge {ei}");
+        let p = &pieces[0];
+        let run = stored.place_runs(&g, ei)[0];
+        let ed = &g.edges[ei];
+        let cum = ocw_world::junction::cumulative_lengths(&ed.points);
+        let end = if p.junction_end[0] {
+            p.rows[0]
+        } else {
+            p.rows[p.rows.len() - 1]
+        };
+        let mouth = rec
+            .mouths
+            .iter()
+            .find(|m| m.edges.contains(&(ei as u32)))
+            .expect("a mouth");
+        let (m0, m1) = (rec.at(mouth.row[0]), rec.at(mouth.row[1]));
+        for c in end {
+            let q = [f64::from(c[0]), f64::from(c[2])];
+            // On the row's line …
+            let ab = sub(m1, m0);
+            let cr = (ab[0] * (q[1] - m0[1]) - ab[1] * (q[0] - m0[0])).abs()
+                / (ab[0] * ab[0] + ab[1] * ab[1]).sqrt();
+            assert!(cr < 1e-3, "edge {ei}: {cr} off the row");
+            // … at the place's height there.
+            let h = mesh.height_at(q).expect("on the place");
+            assert!(
+                (f64::from(c[1]) - h).abs() < 2e-3,
+                "edge {ei}: {} vs {h}",
+                c[1]
+            );
+        }
+        // Nothing of the strip inside the run.
+        for q in &p.points {
+            let (s, _) =
+                ocw_world::junction::placed::station(ed, &cum, [f64::from(q[0]), f64::from(q[2])]);
+            assert!(s <= run.s0 + 1e-3 || s >= run.s1 - 1e-3, "edge {ei} at {s}");
+        }
+    }
 }

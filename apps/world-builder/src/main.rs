@@ -1092,6 +1092,10 @@ enum Cmd {
         /// Write the places listed by `--at` with their outlines as JSON.
         #[arg(long)]
         json: Option<PathBuf>,
+        /// Store the places with their solved surfaces in the package's
+        /// JNCT (layout 6, spec 4.8.10 W2c (2b-3)) and write it here.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Build a route along the road graph (preferring main roads) and write
     /// it with its elevation and the surrounding terrain (ocw-route file).
@@ -2842,10 +2846,23 @@ fn package(args: PackageArgs) {
     }
     // The junction rules and outlines and the strips' edges (sections
     // JNCT, RDGE, spec §4.8.8 J2), settled when cleaned.
-    if let Some(j) = stage("junction sections (JNCT, RDGE)", || {
+    if let Some(mut j) = stage("junction sections (JNCT, RDGE)", || {
         ocw_worldgen::junctions::junction_data(&pkg, clean)
     }) {
         area_report.push(junction_summary(&j));
+        // The places with their solved surfaces (spec 4.8.10 W2c (2b-3)),
+        // stored in JNCT (layout 6).
+        if let Some(index) = j.index.clone() {
+            let (places, lines) = stage("places (JNCT layout 6)", || {
+                ocw_worldgen::road_places::places_of(&pkg, index.clone())
+            });
+            area_report.extend(lines);
+            if !places.is_empty() {
+                let mut i = (*index).clone();
+                i.places = places;
+                j.index = Some(std::sync::Arc::new(i));
+            }
+        }
         pkg.junctions = Some(std::sync::Arc::new(j));
     }
     // An official build stops on a patch target that is gone, before the
@@ -5052,6 +5069,7 @@ fn main() {
             max_minutes,
             at,
             json,
+            out,
         } => places_cmd::run(
             &world,
             csv.as_ref(),
@@ -5059,6 +5077,7 @@ fn main() {
             max_minutes,
             at.as_deref(),
             json.as_ref(),
+            out.as_ref(),
         ),
         Cmd::DemImport {
             crs,

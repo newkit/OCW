@@ -676,7 +676,8 @@ impl RidePath {
     }
 
     /// The drawn junction surface at `p` (x, z) for path distance `d`
-    /// (spec §4.8.8): in a rounded corner the patch of its vertex, on an
+    /// (spec §4.8.8): a stored place's surface (4.8.10 W2c (2b-3)), in a
+    /// rounded corner the patch of its vertex, on an
     /// edge the patch or a side road's blend; `None` where the road's own
     /// profile applies.
     fn junction_height_at(&self, d: f64, p: [f64; 2]) -> Option<f64> {
@@ -685,18 +686,23 @@ impl RidePath {
             return None;
         };
         let (g, js) = (self.net.graph(), self.net.junctions());
-        if d - st.start_m < st.fillet_len
-            && let Some(v) = self.start_vertex(st)
-            && let Some(h) = js.patch_height(g, v, p)
-        {
-            return Some(h);
-        }
         let along = (d - st.start_m - st.fillet_len).max(0.0) + st.trim_start;
         let s = if st.forward() {
             from_m + along
         } else {
             from_m - along
         };
+        // A stored place's surface first (spec 4.8.10 W2c (2b-3)): the
+        // one field the place is drawn with.
+        if let Some(h) = js.place_height(g, edge, s, p) {
+            return Some(h);
+        }
+        if d - st.start_m < st.fillet_len
+            && let Some(v) = self.start_vertex(st)
+            && let Some(h) = js.patch_height(g, v, p)
+        {
+            return Some(h);
+        }
         js.drawn_height(g, edge, s, p)
     }
 

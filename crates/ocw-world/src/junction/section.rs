@@ -9,7 +9,8 @@
 //! mouths, the outline points):
 //!
 //! ```text
-//! layout version: u8 (5 since J9: clusters no star-shaped outline holds
+//! layout version: u8 (6 since W2c (2b-3): layout 5 followed by the
+//!   places, `super::place`, written only when there are places; 5 since J9: clusters no star-shaped outline holds
 //!   drawn as one simple polygon, mouths out to the room a far end without
 //!   a junction surface leaves; 4 since J8: a junction's arm runs on past a plain
 //!   way split that squeezed it, the mouths lie out for their corners'
@@ -94,6 +95,10 @@ pub const STRIP_EDGES_TAG: &[u8; 4] = b"RDGE";
 /// change the drawn surface (a layout 1 section was made for J2's) and
 /// clusters (kinds 2 and 3).
 const JUNCTIONS_VERSION: u8 = 5;
+/// 6 (W2c (2b-3), spec 4.8.10): layout 5 and the places after the rules
+/// ([`super::place`]); written only when there are places, so a package
+/// without them stays layout 5 for older readers.
+const JUNCTIONS_VERSION_PLACES: u8 = 6;
 const STRIP_EDGES_VERSION: u8 = 1;
 /// `JNCT` flag: profiles reconciled, terrain settled (J2).
 pub const FLAG_SETTLED: u8 = 1;
@@ -162,6 +167,8 @@ pub struct JunctionIndex {
     pub vertex_count: u32,
     /// By growing vertex.
     pub rules: Vec<(u32, StoredRule)>,
+    /// The places (spec 4.8.10 W2c (2b-3); layout 6, empty in layout 5).
+    pub places: Vec<super::place::StoredPlace>,
 }
 
 impl JunctionIndex {
@@ -235,6 +242,7 @@ impl JunctionIndex {
             fingerprint: g.fingerprint(),
             vertex_count: g.vertices.len() as u32,
             rules,
+            places: Vec::new(),
         }
     }
 
@@ -492,7 +500,11 @@ pub fn strip_edges_of(pkg: &crate::package::WorldPackage, g: &RoadGraph) -> Stri
 }
 
 pub fn write_junctions(i: &JunctionIndex, b: &mut Vec<u8>) {
-    b.push(JUNCTIONS_VERSION);
+    b.push(if i.places.is_empty() {
+        JUNCTIONS_VERSION
+    } else {
+        JUNCTIONS_VERSION_PLACES
+    });
     b.push(i.flags);
     b.extend(i.fingerprint.to_le_bytes());
     b.extend(i.vertex_count.to_le_bytes());
@@ -562,12 +574,15 @@ pub fn write_junctions(i: &JunctionIndex, b: &mut Vec<u8>) {
         b.extend((r.len() as u16).to_le_bytes());
         b.extend(r);
     }
+    if !i.places.is_empty() {
+        super::place::write_places(&i.places, b);
+    }
 }
 
 pub fn read_junctions(payload: &[u8]) -> Result<JunctionIndex, String> {
     let mut r = Bytes::new(payload);
     let version = r.u8()?;
-    if version != JUNCTIONS_VERSION {
+    if version != JUNCTIONS_VERSION && version != JUNCTIONS_VERSION_PLACES {
         return Err(format!("junctions layout {version} not supported"));
     }
     let flags = r.u8()?;
@@ -663,12 +678,18 @@ pub fn read_junctions(payload: &[u8]) -> Result<JunctionIndex, String> {
         // Fields of newer builders after these are skipped.
         rules.push((v, rule));
     }
+    let places = if version == JUNCTIONS_VERSION_PLACES {
+        super::place::read_places(&mut r)?
+    } else {
+        Vec::new()
+    };
     r.finish("junctions section")?;
     Ok(JunctionIndex {
         flags,
         fingerprint,
         vertex_count,
         rules,
+        places,
     })
 }
 

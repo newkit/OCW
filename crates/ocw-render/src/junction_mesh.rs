@@ -53,6 +53,11 @@ pub struct PackageJunctions {
     pub mini_roundabouts: Vec<u32>,
     /// The paths along a road, by place (J7): drawn as a band of its side.
     pub bands: ocw_world::junction::alongside::SideBands,
+    /// The stored places (spec 4.8.10 W2c (2b-4)) by the tile that draws
+    /// them (their centre's) …
+    place_home: HashMap<TileKey, Vec<u32>>,
+    /// … and by every tile their outline reaches (the terrain under them).
+    place_tiles: HashMap<TileKey, Vec<u32>>,
 }
 
 impl PackageJunctions {
@@ -69,8 +74,53 @@ impl PackageJunctions {
                 .mini_roundabouts_for(g)
                 .map(|m| m.vertices.clone())
                 .unwrap_or_default();
+            pj.index_places(f64::from(pkg.tile_size_m));
         }
         Some(pj)
+    }
+
+    /// The tiles of the stored places (W2c (2b-4)).
+    pub(crate) fn index_places(&mut self, size: f64) {
+        self.place_home.clear();
+        self.place_tiles.clear();
+        for (i, p) in self.set.stored_places().iter().enumerate() {
+            self.place_home
+                .entry(TileKey::containing(p.centre, size))
+                .or_default()
+                .push(i as u32);
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for q in p.outer.iter().flat_map(|r| &r.pts) {
+                let a = p.at(*q);
+                lo = [lo[0].min(a[0]), lo[1].min(a[1])];
+                hi = [hi[0].max(a[0]), hi[1].max(a[1])];
+            }
+            if !lo[0].is_finite() {
+                continue;
+            }
+            let (k0, k1) = (TileKey::containing(lo, size), TileKey::containing(hi, size));
+            for x in k0.x..=k1.x {
+                for z in k0.z..=k1.z {
+                    self.place_tiles
+                        .entry(TileKey { x, z })
+                        .or_default()
+                        .push(i as u32);
+                }
+            }
+        }
+    }
+
+    /// The drawn places whose surface may reach into tile `key`.
+    pub fn place_surfaces_near(
+        &self,
+        g: &RoadGraph,
+        key: TileKey,
+    ) -> Vec<Arc<ocw_world::junction::place::PlaceSurface>> {
+        self.place_tiles
+            .get(&key)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|&i| self.set.place_surface(g, i as usize))
+            .collect()
     }
 
     /// The junctions of a road graph in tiles of `size` metres.
@@ -84,6 +134,8 @@ impl PackageJunctions {
             settled: false,
             mini_roundabouts: Vec::new(),
             bands,
+            place_home: HashMap::new(),
+            place_tiles: HashMap::new(),
         }
     }
 
@@ -193,6 +245,12 @@ pub struct ShapedTile<'a> {
     pub patches: Vec<(&'a Patch, Vec<ArmLook>)>,
     /// The mini-roundabouts on them (J3): the patch and the disc's centre.
     pub discs: Vec<(&'a Patch, [f64; 2])>,
+    /// The graph (the places' members).
+    pub graph: Option<&'a RoadGraph>,
+    /// The places drawn in this tile (spec 4.8.10 W2c (2b-4)) …
+    pub places: Vec<crate::place_mesh::PlaceDraw<'a>>,
+    /// … and the crossings of this tile's strips that lie on a place.
+    pub crossings: Vec<crate::place_mesh::PlaceCrossing>,
 }
 
 /// A mini-roundabout's painted disc (J3): its radius, from the narrowest
@@ -257,7 +315,7 @@ fn move_crossings(
 
 /// The tile's strips shaped for their junctions, and the patches it draws.
 pub fn shape_tile<'a>(
-    g: &RoadGraph,
+    g: &'a RoadGraph,
     pj: &'a PackageJunctions,
     key: TileKey,
     size: f64,
@@ -273,7 +331,11 @@ pub fn shape_tile<'a>(
         owners: Vec::with_capacity(strips.len()),
         patches: Vec::new(),
         discs: Vec::new(),
+        graph: Some(g),
+        places: Vec::new(),
+        crossings: Vec::new(),
     };
+    let placed = pj.set.has_places();
     // The look of each edge from its strip here (the patches' arms).
     let mut looks: HashMap<usize, ArmLook> = HashMap::new();
     for (i, (s, ei)) in strips.iter().zip(&matched).enumerate() {
@@ -295,6 +357,34 @@ pub fn shape_tile<'a>(
             dress: s.dress.clone(),
             condition: s.condition,
         });
+        if placed {
+            // A package with places (W2c (2b-4)): the strip in the pieces
+            // outside the places' runs, its crossings with the piece they
+            // lie on (or on the place).
+            match pj.set.shape_strip_pieces(g, ei, &s.points, s.width_m / 2.0) {
+                None => {
+                    out.bands
+                        .push(strip_bands(g, pj, &s.points, s.width_m / 2.0));
+                    out.strips.push(s.clone());
+                    out.rows.push(None);
+                    out.owners.push(Owner::Edge(ei));
+                }
+                Some(pieces) => {
+                    let parts = split_crossings(g, pj, ei, s, &pieces);
+                    out.crossings.extend(parts.on_places);
+                    for (sh, crossings) in pieces.into_iter().zip(parts.per_piece) {
+                        if sh.points.len() < 2 {
+                            continue;
+                        }
+                        let mut t = s.clone();
+                        t.dress.crossings = crossings;
+                        push_shaped(&mut out, g, pj, t, sh, style);
+                        out.owners.push(Owner::Edge(ei));
+                    }
+                }
+            }
+            continue;
+        }
         match pj.set.shape_strip(g, ei, &s.points, s.width_m / 2.0) {
             None => {
                 out.bands
@@ -303,23 +393,7 @@ pub fn shape_tile<'a>(
                 out.rows.push(None);
             }
             Some(sh) if sh.points.len() < 2 => continue,
-            Some(sh) => {
-                let mut t = s.clone();
-                t.points = sh.points;
-                t.dress.start_m += sh.cut_m[0];
-                // At a junction surface: no junction zone (the verge at its
-                // own width, as the corner's at the mouth; §4.8.8 Rule, J5).
-                for (k, end) in sh.junction_end.iter().enumerate() {
-                    if *end {
-                        t.dress.junction_m[k] = 0.0;
-                    }
-                }
-                move_crossings(&mut t, sh.cut_m[0], sh.junction_end, style);
-                out.bands
-                    .push(strip_bands(g, pj, &t.points, t.width_m / 2.0));
-                out.strips.push(t);
-                out.rows.push(Some(sh.rows));
-            }
+            Some(sh) => push_shaped(&mut out, g, pj, s.clone(), sh, style),
         }
         out.owners.push(Owner::Edge(ei));
     }
@@ -332,6 +406,10 @@ pub fn shape_tile<'a>(
                 continue;
             }
             if let Some(p) = pj.set.own_patch(g, v) {
+                // Taken in by a drawn place (W2c (2b-4)): the place draws it.
+                if placed && pj.set.patch_place(g, p.vertex).is_some() {
+                    continue;
+                }
                 for &m in &p.members {
                     if pj.mini_roundabouts.binary_search(&m).is_ok() {
                         out.discs.push((p, g.vertices[m as usize]));
@@ -371,6 +449,149 @@ pub fn shape_tile<'a>(
         }
     }
     out.patches.sort_by_key(|(p, _)| p.vertex);
+    // The places whose centre lies in this tile, whole (W2c (2b-4)).
+    if placed {
+        let recs = pj.set.stored_places();
+        for &i in pj.place_home.get(&key).map_or(&[][..], Vec::as_slice) {
+            let i = i as usize;
+            let Some(surface) = pj.set.place_shown(g, i) else {
+                continue;
+            };
+            let rec = &recs[i];
+            let looks = rec
+                .members
+                .iter()
+                .map(|m| {
+                    looks
+                        .get(&(m.edge as usize))
+                        .cloned()
+                        .unwrap_or_else(|| crate::place_mesh::class_look(g, m.edge as usize))
+                })
+                .collect();
+            out.places.push(crate::place_mesh::PlaceDraw {
+                index: i,
+                rec,
+                surface,
+                looks,
+            });
+        }
+    }
+    out
+}
+
+/// A shaped strip (or a piece of one) into the tile.
+fn push_shaped(
+    out: &mut ShapedTile<'_>,
+    g: &RoadGraph,
+    pj: &PackageJunctions,
+    mut t: RoadStrip,
+    sh: ocw_world::junction::Shaped,
+    style: &ocw_world::road_dress::MarkingStyle,
+) {
+    t.points = sh.points;
+    t.dress.start_m += sh.cut_m[0];
+    // At a junction surface: no junction zone (the verge at its
+    // own width, as the corner's at the mouth; §4.8.8 Rule, J5).
+    for (k, end) in sh.junction_end.iter().enumerate() {
+        if *end {
+            t.dress.junction_m[k] = 0.0;
+        }
+    }
+    move_crossings(&mut t, sh.cut_m[0], sh.junction_end, style);
+    out.bands
+        .push(strip_bands(g, pj, &t.points, t.width_m / 2.0));
+    out.strips.push(t);
+    out.rows.push(Some(sh.rows));
+}
+
+/// A strip's crossings split over its pieces (W2c (2b-4)).
+struct SplitCrossings {
+    per_piece: Vec<Vec<ocw_world::road_dress::Crossing>>,
+    on_places: Vec<crate::place_mesh::PlaceCrossing>,
+}
+
+/// Each crossing of strip `s` (edge `ei`) to the piece it lies on; one in
+/// a place's run: a zebra onto the place's surface, any other kind to the
+/// nearest piece's end (its mouth row: stop and give-way lines at the
+/// mouth, §4.8.8).
+fn split_crossings(
+    g: &RoadGraph,
+    pj: &PackageJunctions,
+    ei: usize,
+    s: &RoadStrip,
+    pieces: &[ocw_world::junction::Shaped],
+) -> SplitCrossings {
+    let mut out = SplitCrossings {
+        per_piece: vec![Vec::new(); pieces.len()],
+        on_places: Vec::new(),
+    };
+    if s.dress.crossings.is_empty() {
+        return out;
+    }
+    let len3 = |p: &[[f32; 3]]| -> f32 {
+        p.windows(2)
+            .map(|w| (Vec3::from(w[1]) - Vec3::from(w[0])).length())
+            .sum()
+    };
+    let ranges: Vec<(f32, f32)> = pieces
+        .iter()
+        .map(|p| (p.cut_m[0], p.cut_m[0] + len3(&p.points)))
+        .collect();
+    let pts: Vec<Vec3> = s.points.iter().map(|q| Vec3::from(*q)).collect();
+    let mut cum = vec![0.0f32; pts.len()];
+    for i in 1..pts.len() {
+        cum[i] = cum[i - 1] + (pts[i] - pts[i - 1]).length();
+    }
+    let e = &g.edges[ei];
+    let ecum = ocw_world::junction::cumulative_lengths(&e.points);
+    let runs = pj.set.place_runs(g, ei);
+    for c in &s.dress.crossings {
+        if let Some(k) = ranges
+            .iter()
+            .position(|r| c.along_m >= r.0 - 0.01 && c.along_m <= r.1 + 0.01)
+        {
+            out.per_piece[k].push(*c);
+            continue;
+        }
+        // Where it lies.
+        let k = cum
+            .partition_point(|&x| x <= c.along_m)
+            .clamp(1, pts.len().max(2) - 1);
+        if pts.len() < 2 {
+            continue;
+        }
+        let l = (cum[k] - cum[k - 1]).max(1e-6);
+        let t = ((c.along_m - cum[k - 1]) / l).clamp(0.0, 1.0);
+        let q = pts[k - 1].lerp(pts[k], t);
+        let dir = (pts[k] - pts[k - 1]).with_y(0.0).normalize_or_zero();
+        let at = [f64::from(q.x), f64::from(q.z)];
+        let (se, _) = ocw_world::junction::placed::station(e, &ecum, at);
+        let run = runs.iter().find(|r| se >= r.s0 - 0.01 && se <= r.s1 + 0.01);
+        if let (Some(r), ocw_world::road_dress::CrossingKind::Zebra) = (run, c.kind)
+            && let Some(surface) = pj.set.place_surface(g, r.place)
+        {
+            out.on_places.push(crate::place_mesh::PlaceCrossing {
+                place: r.place,
+                surface,
+                edge: ei,
+                class: e.class,
+                at,
+                dir: [f64::from(dir.x), f64::from(dir.z)],
+                half: f64::from(s.width_m) / 2.0,
+                kind: c.kind,
+                side: c.half,
+                merged: 1,
+            });
+            continue;
+        }
+        // The nearest piece's end.
+        if let Some(k) = (0..ranges.len()).min_by(|&a, &b| {
+            let d = |r: (f32, f32)| (c.along_m - r.0).abs().min((c.along_m - r.1).abs());
+            d(ranges[a]).total_cmp(&d(ranges[b]))
+        }) {
+            out.per_piece[k].push(*c);
+        }
+    }
     out
 }
 
@@ -413,6 +634,19 @@ pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
     for (p, _) in &t.patches {
         painted_islands(&mut out.overlays, p, ctx);
     }
+    // The places (spec 4.8.10 W2c (2b-4)).
+    if let Some(g) = t.graph {
+        for d in &t.places {
+            crate::place_mesh::place_mesh(&mut out.roads, g, d, ctx);
+            crate::place_mesh::place_outline(&mut out.roads, g, d, ctx);
+            crate::place_mesh::place_markings(&mut out.overlays, g, d, ctx);
+            crate::place_mesh::place_painted(&mut out.overlays, d, ctx);
+        }
+    }
+    if !t.crossings.is_empty() {
+        let merged = crate::place_mesh::merge_twin_zebras(t.crossings.clone());
+        crate::place_mesh::place_crossings(&mut out.overlays, &merged, ctx);
+    }
     out
 }
 
@@ -425,7 +659,7 @@ pub const ISLAND_LINE_M: f64 = 0.12;
 
 /// Pushes triangle `t` (indices into `m`) facing up (as the road strips:
 /// a negative cross product in (x, z)).
-fn push_up(m: &mut MeshArrays, t: [u32; 3]) {
+pub(crate) fn push_up(m: &mut MeshArrays, t: [u32; 3]) {
     let p = |i: u32| m.positions[i as usize];
     let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
     let cross = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
@@ -548,7 +782,14 @@ fn v3(p: [f64; 3]) -> Vec3 {
 }
 
 /// Pushes one road vertex (the road mesh format, `road_mesh`).
-fn vertex(m: &mut MeshArrays, p: Vec3, colour: [f32; 3], half: f32, uv: [f32; 2], b: [f32; 2]) {
+pub(crate) fn vertex(
+    m: &mut MeshArrays,
+    p: Vec3,
+    colour: [f32; 3],
+    half: f32,
+    uv: [f32; 2],
+    b: [f32; 2],
+) {
     m.positions.push(p.to_array());
     m.normals.push([0.0, 1.0, 0.0]);
     m.colors.push([colour[0], colour[1], colour[2], half]);

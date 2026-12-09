@@ -1687,14 +1687,22 @@ pub fn drawn_terrain(
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
 ) -> MeshArrays {
     let mut terrain = terrain_arrays_kept(pkg, tile, keep);
+    let grid = crate::junction_mesh::TerrainGrid {
+        origin: key.origin(f64::from(pkg.tile_size_m)),
+        spacing: pkg.spacing_m(),
+        n: pkg.samples as usize,
+    };
     if let (Some(pj), Some(g)) = (junctions.filter(|pj| !pj.settled), pkg.graph.as_ref()) {
         let patches = crate::junction_mesh::patches_near(g, pj, key);
-        let grid = crate::junction_mesh::TerrainGrid {
-            origin: key.origin(f64::from(pkg.tile_size_m)),
-            spacing: pkg.spacing_m(),
-            n: pkg.samples as usize,
-        };
         crate::junction_mesh::lower_terrain(&mut terrain, g, &patches, grid);
+    }
+    // Under the drawn places (W2c (2b-4)): their field, not settled in the
+    // package.
+    if let (Some(pj), Some(g)) = (junctions, pkg.graph.as_ref())
+        && pj.set.has_places()
+    {
+        let places = pj.place_surfaces_near(g, key);
+        crate::place_mesh::lower_terrain_places(&mut terrain, &places, grid);
     }
     terrain
 }
