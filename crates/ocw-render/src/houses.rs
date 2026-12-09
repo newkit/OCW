@@ -2500,10 +2500,34 @@ mod tests {
 
     fn assert_roof_covers(name: &str, b: &Building) {
         let want = footprint(b);
-        for (lod, got) in ["near", "mid", "far"].iter().zip(drawn_roof_area(b)) {
+        let perimeter: f64 = std::iter::once(&b.outline)
+            .chain(b.holes.iter())
+            .map(|r| {
+                (0..r.len())
+                    .map(|i| {
+                        let (p, q) = (r[i], r[(i + 1) % r.len()]);
+                        f64::from(((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt())
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        let got = drawn_roof_area(b);
+        // Near: the footprint itself. Mid and far sit inside it by their
+        // inset (spec 4.8): the footprint minus inset x perimeter, within
+        // 1.5 % of the footprint for the corners.
+        assert!(
+            (got[0] - want).abs() <= want * 0.001,
+            "{name} near: roof {:.2} m2 of {want:.2} m2",
+            got[0]
+        );
+        for (lod, g, inset) in [
+            ("mid", got[1], MID_INSET_M),
+            ("far", got[2], FAR_INSET_M),
+        ] {
+            let expect = want - f64::from(inset) * perimeter;
             assert!(
-                (got - want).abs() <= want * 0.001,
-                "{name} {lod}: roof {got:.2} m2 of {want:.2} m2"
+                (g - expect).abs() <= want * 0.015,
+                "{name} {lod}: roof {g:.2} m2, expected {expect:.2} m2 of {want:.2} m2"
             );
         }
     }
