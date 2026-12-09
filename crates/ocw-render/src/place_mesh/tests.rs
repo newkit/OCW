@@ -548,10 +548,12 @@ fn places_of_a_package() {
     );
     eprintln!("hand-over worst (off, point, place, edge, s, drawn, design): {worst_at:?}");
     eprintln!(
-        "hand-over samples over 2 cm: {}, over 10 cm: {} in {} places",
+        "hand-over samples over 2 cm: {}, over 10 cm: {} in {} places, over 30 cm: {}, over 1 m: {}",
         dev.iter().filter(|d| **d > 0.02).count(),
         dev.iter().filter(|d| **d > 0.1).count(),
-        bad_places.len()
+        bad_places.len(),
+        dev.iter().filter(|d| **d > 0.3).count(),
+        dev.iter().filter(|d| **d > 1.0).count(),
     );
     {
         let (_, q, i, _, _, _, _) = worst_at;
@@ -665,4 +667,59 @@ fn places_of_a_package() {
         "tiles: {tiles} shaped in {:.1} s, {cut} more strip pieces, {on_places} crossings on places ({zebras} zebras), {twins} twin zebras painted as one",
         t1.elapsed().as_secs_f64()
     );
+}
+
+/// A zebra on a place lies on its surface everywhere (regression: the
+/// 2b-4 twin zebras looked broken – the overlay was a grid of 8 columns
+/// across the road, flat between them, and where two carriageways' cross
+/// slopes meet inside a column the surface poked through its bars). Drawn
+/// through `place_crossings` on a place whose field rises and falls by a
+/// few centimetres between its points.
+#[test]
+fn zebra_lies_on_a_bumpy_place() {
+    let g = t_graph();
+    let mut rec = t_place(&g);
+    let bump = |q: [f64; 2]| 0.06 * (q[0] * 1.7).sin() * (q[1] * 1.1).cos();
+    rec.heights = rec
+        .points()
+        .iter()
+        .map(|&q| (field(q) + bump(q)) as f32)
+        .collect();
+    let surface = Arc::new(PlaceSurface::of(&rec).expect("meshes"));
+    let style = MarkingStyle::default();
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let cx = ctx(&style, &ground);
+    let c = PlaceCrossing {
+        place: 0,
+        surface: surface.clone(),
+        edge: 1,
+        class: RoadClass::Secondary,
+        at: [C[0] + 8.0, C[1]],
+        dir: [1.0, 0.0],
+        half: 3.75,
+        kind: CrossingKind::Zebra,
+        side: Half::Both,
+        merged: 2,
+    };
+    let mut m = MeshArrays::default();
+    place_crossings(&mut m, std::slice::from_ref(&c), &cx);
+    assert!(!m.indices.is_empty());
+    let lift = crate::ROAD_SURFACE_LIFT_M + OVERLAY_LIFT_M;
+    let len = f64::from(style.crossing_length_m(CrossingKind::Zebra));
+    let (mut n, mut worst) = (0, 0.0f64);
+    let mut u = -c.half + 0.05;
+    while u < c.half {
+        let mut t = -len / 2.0;
+        while t <= len / 2.0 {
+            let q = [c.at[0] + t, c.at[1] + u];
+            if let (Some(z), Some(h)) = (mesh_height(&m, q, lift), surface.height_at(q)) {
+                worst = worst.max((z - h).abs());
+                n += 1;
+            }
+            t += 0.07;
+        }
+        u += 0.07;
+    }
+    assert!(n > 500, "{n} samples on the zebra");
+    assert!(worst < 1e-3, "the zebra leaves the surface by {worst} m");
 }

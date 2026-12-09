@@ -35,6 +35,11 @@ pub const TOUCH_M: f64 = 1.0;
 /// Touching bands without a shared vertex join up to this height
 /// difference (m).
 pub const HEIGHT_M: f64 = 0.3;
+/// Two roads sharing a junction vertex touch beyond the vertex's disc while
+/// they differ by at most [`HEIGHT_M`] plus this per metre beyond it …
+pub const SHARED_GRADE: f64 = 0.04;
+/// … and never by more than this (m).
+pub const SHARED_MAX_M: f64 = 1.0;
 /// A run belongs to a place this far beyond its touching samples (m).
 pub const RUN_MARGIN_M: f64 = 2.0;
 /// Touching samples further apart than this (m) are two runs.
@@ -168,6 +173,9 @@ struct Sampled {
     /// (partner, s on this edge, s on the partner edge or 0).
     touches: Vec<(Partner, f64, f64)>,
     apart: Vec<(u32, u32, Apart)>,
+    /// (s on this edge, partner edge) where their bands touch but differ
+    /// by more than [`HEIGHT_M`].
+    steep: Vec<(f64, usize)>,
 }
 
 struct Ctx<'a> {
@@ -357,6 +365,34 @@ pub fn group(
         }
         any
     };
+    // Per edge: the surfaces it is an arm or an inner edge of.
+    let mut surf_of: Vec<Vec<u32>> = vec![Vec::new(); ne];
+    for (i, sf) in surfaces.iter().enumerate() {
+        for e in sf
+            .arms
+            .iter()
+            .map(|x| x.edge)
+            .chain(sf.inner.iter().copied())
+        {
+            if e < ne && !surf_of[e].contains(&(i as u32)) {
+                surf_of[e].push(i as u32);
+            }
+        }
+    }
+    // A point within `reach` of surface `i` (inside its outline or near it).
+    let on_surface = |i: usize, p: P2, reach: f64| {
+        let o = &surfaces[i].outline;
+        !o.is_empty()
+            && (inside(o, p)
+                || (0..o.len()).any(|j| seg_dist(p, o[j], o[(j + 1) % o.len()]).0 <= reach))
+    };
+    // The shared vertices of degree 3 or more of two edges.
+    let shared_hubs = |a: usize, b: usize| -> [Option<usize>; 2] {
+        let (ea, eb) = (&g.edges[a], &g.edges[b]);
+        [ea.from, ea.to].map(|v| {
+            ((v == eb.from || v == eb.to) && deg[v.0 as usize] >= 3).then_some(v.0 as usize)
+        })
+    };
 
     // Samples against neighbours, on all cores.
     let edges: Vec<usize> = (0..ne).filter(|&e| usable[e]).collect();
@@ -406,14 +442,35 @@ pub fn group(
                 let differ =
                     layer(a) != layer(bu) || ea.bridge != eb.bridge || ea.tunnel != eb.tunnel;
                 let special = special_a || eb.bridge || eb.tunnel || layer(bu) != 0;
-                if sh.is_some() {
-                    // A shared vertex joins them; the bands' touching
-                    // counts only if they are of one kind.
-                    if special && differ {
-                        continue;
-                    }
-                } else {
-                    let reason = if ea.bridge || eb.bridge {
+                // A shared vertex joins them at the junction (Q1 (b)): where
+                // their bands meet round the vertex (its disc) or on a
+                // junction surface they both belong to (the surface holds
+                // their height there). Further along, two roads leaving
+                // one junction side by side touch only while their heights
+                // stay together: within HEIGHT_M, plus SHARED_GRADE per
+                // metre beyond the disc (two profiles that part slowly,
+                // as a gyratory's carriageways round its gore), never more
+                // than SHARED_MAX_M (W2c cliff fix: a road climbing away
+                // beside another was one place with it all along, 4.5 m
+                // apart in height within half a metre).
+                let disc = half(a) + half(bu) + TOUCH_M;
+                let hub_d = shared_hubs(a, bu)
+                    .into_iter()
+                    .flatten()
+                    .map(|v| norm(sub(p, g.vertices[v])))
+                    .fold(f64::INFINITY, f64::min);
+                let on_shared_surface = sh == Some(true)
+                    && surf_of[a]
+                        .iter()
+                        .any(|si| surf_of[bu].contains(si) && on_surface(*si as usize, p, half(a)));
+                let at_junction = sh == Some(true) && (hub_d <= disc || on_shared_surface);
+                if sh == Some(true) && special && differ {
+                    continue; // joined at the vertex only, not along
+                }
+                if !at_junction {
+                    let reason = if sh == Some(true) {
+                        None // of one kind (checked above)
+                    } else if ea.bridge || eb.bridge {
                         Some(Why::Bridge)
                     } else if ea.tunnel || eb.tunnel {
                         Some(Why::Tunnel)
@@ -422,9 +479,17 @@ pub fn group(
                     } else {
                         None
                     };
+                    let allow = if sh == Some(true) {
+                        (HEIGHT_M + SHARED_GRADE * (hub_d - disc)).min(SHARED_MAX_M)
+                    } else {
+                        HEIGHT_M
+                    };
                     let dh = (cx.height(a, s) - cx.height(bu, sb)).abs();
-                    let why = reason.or((dh > HEIGHT_M).then_some(Why::Height));
+                    let why = reason.or((dh > allow).then_some(Why::Height));
                     if let Some(why) = why {
+                        if why == Why::Height {
+                            out.steep.push((s, bu));
+                        }
                         out.apart.push((
                             pair.0,
                             pair.1,
@@ -473,7 +538,9 @@ pub fn group(
     let mut touches: Vec<Vec<(Partner, f64, f64)>> = vec![Vec::new(); ne];
     let mut apart_map: BTreeMap<(u32, u32), Apart> = BTreeMap::new();
     let mut linked: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut steep: Vec<Vec<(f64, usize)>> = vec![Vec::new(); ne];
     for (&a, s) in edges.iter().zip(sampled) {
+        steep[a] = s.steep;
         for &(p, _, _) in &s.touches {
             if let Partner::Edge(b) = p {
                 linked.insert((a.min(b) as u32, a.max(b) as u32));
@@ -623,6 +690,16 @@ pub fn group(
             if runs[w[1]].smin - runs[w[0]].smax > STRETCH_GAP_M {
                 continue;
             }
+            // Not across a stretch where the edge touches another band
+            // more than HEIGHT_M above or below it (the strip between would
+            // be in the place, on top of that band).
+            let e = runs[w[0]].edge;
+            if steep[e]
+                .iter()
+                .any(|&(s, _)| s > runs[w[0]].smax && s < runs[w[1]].smin)
+            {
+                continue;
+            }
             let (na, nb) = (base + w[0], base + w[1]);
             let (Some(&ca), Some(&cb)) = (comp_of.get(&na), comp_of.get(&nb)) else {
                 continue;
@@ -672,6 +749,7 @@ pub fn group(
         ns,
         base,
         long_mouth: &long_mouth,
+        steep: &steep,
     };
     let done: Vec<(Vec<Place>, Vec<Apart>)> =
         par::map(&comps, par::threads(), |c| env.settle(c.clone()));
@@ -700,6 +778,9 @@ struct Env<'a> {
     ns: usize,
     base: usize,
     long_mouth: &'a HashMap<(usize, bool), (f64, f64)>,
+    /// Per edge: where it touches another band more than [`HEIGHT_M`]
+    /// above or below it (s, the other edge).
+    steep: &'a [Vec<(f64, usize)>],
 }
 
 impl Env<'_> {
@@ -832,8 +913,16 @@ impl Env<'_> {
             rs.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut merged: Vec<(f64, f64, bool)> = Vec::new();
             for (a, b, inner) in rs {
+                // R-b, but never across a stretch where the edge touches
+                // another member's band more than HEIGHT_M above or below
+                // it (the strip between would be in the place on top of it).
+                let steep_between = |lo: f64, hi: f64| {
+                    self.steep[e]
+                        .iter()
+                        .any(|&(s, o)| s > lo && s < hi && edges_in.contains(&o))
+                };
                 match merged.last_mut() {
-                    Some(m) if a - m.1 <= STRETCH_GAP_M => {
+                    Some(m) if a - m.1 <= STRETCH_GAP_M && !steep_between(m.1, a) => {
                         m.1 = m.1.max(b);
                         m.2 = true; // the strip between is in the place
                     }
@@ -875,10 +964,25 @@ impl Env<'_> {
                     smin = l - short;
                     long_mouths += 1;
                 }
+                // The run's margin stops where the edge touches another
+                // member's band at another height (no mouth on top of it).
+                let steep_in_place = |s: f64| {
+                    self.steep[e]
+                        .iter()
+                        .filter(|&&(_, o)| edges_in.contains(&o))
+                        .map(|&(x, _)| x)
+                        .filter(move |&x| x > s.min(smin) - 1e-9 && x < s.max(smax) + 1e-9)
+                };
+                let s0 = steep_in_place(smin - RUN_MARGIN_M)
+                    .filter(|&x| x < smin)
+                    .fold((smin - RUN_MARGIN_M).max(0.0), f64::max);
+                let s1 = steep_in_place(smax + RUN_MARGIN_M)
+                    .filter(|&x| x > smax)
+                    .fold((smax + RUN_MARGIN_M).min(l), f64::min);
                 members.push(Member {
                     edge: e as u32,
-                    s0: (smin - RUN_MARGIN_M).max(0.0),
-                    s1: (smax + RUN_MARGIN_M).min(l),
+                    s0,
+                    s1,
                     inner: whole && smin <= 1.0 && smax >= l - 1.0,
                     open: [open[0], open[1]],
                 });

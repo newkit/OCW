@@ -941,3 +941,220 @@ fn the_solved_t_is_drawn_as_ridden_and_its_strips_end_at_the_mouths() {
         }
     }
 }
+
+/// The cliffs of a package's stored places (spec 4.8.10 W2c (2b), Q1 (b);
+/// run on a build machine: `OCW_PLACES_PKG=path cargo test -p
+/// ocw-worldgen --release --lib cliffs_of_a_package -- --ignored
+/// --nocapture`, `OCW_PLACES_SHOW=7599,…` prints those places too): the
+/// places whose solved surface has a step over the 0.3 m rule, the worst
+/// first, with their members where the step is.
+#[test]
+#[ignore = "needs a world package with places"]
+fn cliffs_of_a_package() {
+    use ocw_world::junction::placed::station;
+    use ocw_world::junction::{cumulative_lengths, frame_at};
+    let Ok(path) = std::env::var("OCW_PLACES_PKG") else {
+        return;
+    };
+    let pkg = ocw_world::WorldPackage::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let g = pkg.graph.clone().unwrap();
+    let js = JunctionSet::with_index(&g, pkg.junctions.as_ref().and_then(|j| j.index_for(&g)));
+    let recs = js.stored_places();
+    let adj = g.adjacency();
+    let mut worst: Vec<(f64, usize, ocw_world::junction::place::Step, usize)> = Vec::new();
+    for (i, r) in recs.iter().enumerate() {
+        let Some(f) = PlaceSurface::of(r) else {
+            continue;
+        };
+        let st = f.steps();
+        if let Some(s) = st.first() {
+            worst.push((s.excess(), i, *s, st.len()));
+        }
+    }
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let over = |x: f64| worst.iter().filter(|w| w.2.dh > x).count();
+    eprintln!(
+        "cliffs: {} places stored, {} with a step over the rule ({} steps); rise over 0.5 m {}, 1 m {}, 2 m {}",
+        recs.len(),
+        worst.len(),
+        worst.iter().map(|w| w.3).sum::<usize>(),
+        over(0.5),
+        over(1.0),
+        over(2.0)
+    );
+    let show: Vec<usize> = std::env::var("OCW_PLACES_SHOW")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .filter(|&i| i < recs.len())
+        .collect();
+    // `OCW_PLACES_NEAR=x,z;x,z`: the places within 40 m of those points
+    // (the same places in another build, whose indices differ).
+    let mut show = show;
+    for q in std::env::var("OCW_PLACES_NEAR")
+        .unwrap_or_default()
+        .split(';')
+    {
+        let v: Vec<f64> = q.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if v.len() == 2 {
+            show.extend(
+                (0..recs.len())
+                    .filter(|&i| (recs[i].centre[0] - v[0]).hypot(recs[i].centre[1] - v[1]) < 40.0),
+            );
+        }
+    }
+    let top: Vec<usize> = worst.iter().take(25).map(|w| w.1).collect();
+    for i in show.iter().chain(&top) {
+        let r = &recs[*i];
+        let f = PlaceSurface::of(r);
+        let st = f.as_ref().map(|f| f.steps()).unwrap_or_default();
+        eprintln!(
+            "place {i} at ({:.1}, {:.1}): {} steps, worst {:?}; {} members, surfaces {:?}, arms {}",
+            r.centre[0],
+            r.centre[1],
+            st.len(),
+            st.first(),
+            r.members.len(),
+            r.surfaces,
+            r.arms
+        );
+        let at = st.first().map(|s| s.at);
+        for m in &r.members {
+            let e = &g.edges[m.edge as usize];
+            let cum = cumulative_lengths(&e.points);
+            let (h0, h1) = (
+                e.height_at(f64::from(m.s0)).unwrap_or(0.0),
+                e.height_at(f64::from(m.s1)).unwrap_or(0.0),
+            );
+            let near = at.map(|q| {
+                let (s, d) = station(e, &cum, q);
+                (s, d, e.height_at(s).unwrap_or(0.0))
+            });
+            eprintln!(
+                "  edge {} {:?} w {:.1} v {}(deg {}) -> {}(deg {}) run {:.1}..{:.1} open {:?} inner {} h {:.2}..{:.2} bridge {} tunnel {} at the step (s, d, h) {:?}",
+                m.edge,
+                e.class,
+                e.width_m,
+                e.from.0,
+                adj[e.from.0 as usize].len(),
+                e.to.0,
+                adj[e.to.0 as usize].len(),
+                m.s0,
+                m.s1,
+                m.open,
+                m.inner,
+                h0,
+                h1,
+                e.bridge,
+                e.tunnel,
+                near
+            );
+        }
+        // Per pair: where their bands come closest and the rise there.
+        for (x, a) in r.members.iter().enumerate() {
+            for b in &r.members[x + 1..] {
+                let (ea, eb) = (&g.edges[a.edge as usize], &g.edges[b.edge as usize]);
+                let (ca, cb) = (
+                    cumulative_lengths(&ea.points),
+                    cumulative_lengths(&eb.points),
+                );
+                let shared = [ea.from, ea.to]
+                    .iter()
+                    .any(|v| *v == eb.from || *v == eb.to);
+                let mut best = (f64::MAX, 0.0, 0.0, 0.0);
+                let mut worst_dh = (0.0f64, 0.0, 0.0);
+                let mut s = f64::from(a.s0);
+                while s <= f64::from(a.s1) {
+                    let (p, _) = frame_at(&ea.points, &ca, s);
+                    let (sb, d) = station(eb, &cb, p);
+                    let gap = d.abs() - (ea.width_m + eb.width_m) / 2.0;
+                    let dh = ea.height_at(s).unwrap_or(0.0) - eb.height_at(sb).unwrap_or(0.0);
+                    if gap < best.0 {
+                        best = (gap, s, sb, dh);
+                    }
+                    if gap <= TOUCH_M && dh.abs() > worst_dh.0.abs() {
+                        worst_dh = (dh, s, sb);
+                    }
+                    s += 1.0;
+                }
+                if best.0 <= TOUCH_M {
+                    eprintln!(
+                        "    {} – {}: shared vertex {shared}, closest gap {:.2} m at s {:.1} / {:.1} rise {:.2}; touching rise up to {:.2} at s {:.1} / {:.1}",
+                        a.edge,
+                        b.edge,
+                        best.0,
+                        best.1,
+                        best.2,
+                        best.3,
+                        worst_dh.0,
+                        worst_dh.1,
+                        worst_dh.2
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Regression (Tenerife place 7599, the W2c cliff fix): a trunk road
+/// falling 3.6 % and a tertiary road climbing 1.4 % leave one junction
+/// side by side, their bands touching for 100 m. The shared vertex joined
+/// them along the whole touching run, so the place held both roads 4.5 m
+/// apart in height within half a metre and its solved surface had a cliff
+/// the rider rode. A shared vertex joins them only round the vertex;
+/// further along they touch only while within 0.3 m (Q1 (b)), so the place
+/// ends where they part in height and its surface has no step.
+#[test]
+fn roads_leaving_a_junction_side_by_side_at_other_heights_part() {
+    let v = [[0.0, 0.0], [100.0, 0.0], [100.0, 7.5], [-100.0, 0.0]];
+    let g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, RoadClass::Trunk, 7.5, |s| -0.036 * s),
+            Road::straight(&v, 0, 2, RoadClass::Tertiary, 6.0, |s| 0.014 * s),
+            Road::straight(&v, 3, 0, RoadClass::Trunk, 7.5, |_| 0.0),
+        ],
+    );
+    let surfs = surfaces(&g);
+    let js = JunctionSet::new(&g);
+    let p = group(&g, &surfs, |_| 0);
+    let has = |pl: &Place, e: u32| pl.members.iter().any(|m| m.edge == e);
+    let both: Vec<&Place> = p
+        .places
+        .iter()
+        .filter(|pl| has(pl, 0) && has(pl, 1))
+        .collect();
+    assert_eq!(both.len(), 1, "{:?}", p.places);
+    let pl = both[0];
+    // Within 0.3 m (+ the run's margin) of each other up to s = 6 m; the
+    // junction's own surface reaches a bit further.
+    for m in pl.members.iter().filter(|m| m.edge <= 1) {
+        assert!(m.s1 < 30.0, "edge {} in the place up to {} m", m.edge, m.s1);
+        assert!(!m.inner, "edge {} inner", m.edge);
+    }
+    let o = outline(&g, &surfs, pl, &no_dress);
+    let (rec, st) = solve(&g, &js, &surfs, pl, &o);
+    assert!(st.failed.is_none(), "{:?}", st.failed);
+    assert_eq!(st.steps, 0, "a cliff on the place: {:?}", st.worst_step);
+    assert!(PlaceSurface::of(&rec).unwrap().steps().is_empty());
+}
+
+/// The place check counts cliffs: a surface 4.5 m up on one side of a
+/// mesh edge half a metre long is a step over the rule; a 30 % road over a
+/// 4 m mesh edge is none.
+#[test]
+fn a_cliff_is_a_step() {
+    use ocw_world::junction::place::{STEP_M, Step};
+    let cliff = Step {
+        at: [0.0, 0.0],
+        dh: 4.5,
+        len: 0.5,
+    };
+    assert!(cliff.excess() > STEP_M);
+    let road = Step {
+        at: [0.0, 0.0],
+        dh: 1.2,
+        len: 4.0,
+    };
+    assert!(road.excess() <= STEP_M);
+}

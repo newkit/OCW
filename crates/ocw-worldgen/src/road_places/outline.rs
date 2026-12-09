@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 
 use ocw_world::graph::RoadGraph;
 use ocw_world::junction::corner_radius;
+use ocw_world::junction::place::{STEP_GRADE, STEP_M};
 use ocw_world::junction::plan::PlannedSurface;
 
 use super::{P2, Place, norm, sub};
@@ -838,7 +839,22 @@ fn hub_fillets(
         let mut r = corner_radius(ei.class.max(ej.class));
         // The tangent points' distance from the vertex along each arm.
         let along = |d: P2, r: f64| dot(sub(add(corner, mul(d, r / half_phi.tan())), c), d);
-        let fits = |r: f64| along(di, r) <= x.len - 1.0 && along(dj, r) <= y.len - 1.0;
+        // The arms' heights where the fillet's tangent points lie: a
+        // fillet joins the carriageways' surfaces there, so they may differ
+        // by no more than a step allows over the distance between them
+        // (W2c cliff fix: a fillet reaching 18 m along a road climbing 4 m
+        // beside another made a cliff between the two).
+        let h_at = |arm: &HubArm, e: &ocw_world::graph::Edge, t: f64| {
+            let s = if arm.from { t } else { arm.len - t };
+            e.height_at(s.clamp(0.0, arm.len)).unwrap_or(0.0)
+        };
+        let level = |r: f64| {
+            let (ti, tj) = (along(di, r), along(dj, r));
+            // Between the carriageways' edges there.
+            let gap = (norm(sub(add(c, mul(di, ti)), add(c, mul(dj, tj)))) - hi - hj).max(0.0);
+            (h_at(x, ei, ti) - h_at(y, ej, tj)).abs() <= STEP_M + STEP_GRADE * gap
+        };
+        let fits = |r: f64| along(di, r) <= x.len - 1.0 && along(dj, r) <= y.len - 1.0 && level(r);
         for _ in 0..20 {
             if fits(r) {
                 break;

@@ -1,0 +1,5 @@
+# Knot issue 1: the split at vertex 14490, the cameras of test-output/w2c-places/tenerife-2359/issues/render_issues.sh
+split14490-top -20238.2 65.5 24612.5 0 -89 -20262 24655 1
+split14490-top-oblique -20238.2 62.0 24640.0 0 -50 -20262 24655 1
+split14490-eye-west -20220.0 38.0 24609.5 270 -7 -20262 24655 1
+split14490-eye-north -20249.0 35.8 24631.5 30 -6 -20262 24655 1

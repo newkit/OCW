@@ -521,9 +521,6 @@ impl Band {
     }
 }
 
-/// A point of a marking ribbon's grid: where, and its (across, along).
-type GridPoint = (Vec3, [f32; 2]);
-
 /// Every member's lane lines on the place (Q3 (a)): along its own lane,
 /// as on its strip (the same code, uv and dashes), ending where they meet
 /// another member's lane – a line inside a higher road's carriageway is
@@ -670,7 +667,11 @@ pub fn place_markings(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx:
 
 /// The crossings on places (zebras merged first, [`merge_twin_zebras`]):
 /// overlays on the place's surface square to the road, as a strip's
-/// (`road_mesh::crossing_overlays`).
+/// (`road_mesh::crossing_overlays`). The overlay is the place's own drawn
+/// triangles cut to the crossing's rectangle, so it lies on the surface
+/// exactly (a grid sampled across the road left the surface poking
+/// through its bars where two carriageways' cross slopes meet – the twin
+/// zebras of 2b-4 looked broken).
 pub fn place_crossings(m: &mut MeshArrays, cs: &[PlaceCrossing], ctx: &RoadContext<'_>) {
     let lift = crate::ROAD_SURFACE_LIFT_M + OVERLAY_LIFT_M;
     for c in cs {
@@ -680,58 +681,95 @@ pub fn place_crossings(m: &mut MeshArrays, cs: &[PlaceCrossing], ctx: &RoadConte
         } else {
             ctx.style.line_colour
         };
-        let r = [-c.dir[1], c.dir[0]];
-        let steps = ((len + 2.0 * f64::from(OVERLAY_MARGIN_M)) / 0.5)
-            .ceil()
-            .max(1.0) as usize;
-        let cols = 8usize;
-        let mut grid: Vec<Vec<Option<GridPoint>>> = Vec::new();
-        for j in 0..=steps {
-            let t = -f64::from(OVERLAY_MARGIN_M)
-                + (len + 2.0 * f64::from(OVERLAY_MARGIN_M)) * j as f64 / steps as f64;
-            let off = t - len / 2.0;
-            grid.push(
-                (0..=cols)
-                    .map(|i| {
-                        let u = -c.half + 2.0 * c.half * i as f64 / cols as f64;
-                        let q = [
-                            c.at[0] + c.dir[0] * off + r[0] * u,
-                            c.at[1] + c.dir[1] * off + r[1] * u,
-                        ];
-                        c.surface.height_at(q).map(|h| {
-                            (
-                                Vec3::new(q[0] as f32, h as f32 + lift, q[1] as f32),
-                                [u as f32, t as f32],
-                            )
-                        })
-                    })
-                    .collect(),
-            );
-        }
         let code = [
             code_b(0, Kind::Crossing, 0),
             f32::from(c.kind as u8 + 4 * c.side as u8),
         ];
-        for j in 0..steps {
-            for i in 0..cols {
-                let quad = [
-                    grid[j][i],
-                    grid[j][i + 1],
-                    grid[j + 1][i],
-                    grid[j + 1][i + 1],
+        for poly in crossing_pieces(c, len) {
+            let base = m.positions.len() as u32;
+            for [u, off, h] in &poly {
+                let q = [
+                    c.at[0] + c.dir[0] * off - c.dir[1] * u,
+                    c.at[1] + c.dir[1] * off + c.dir[0] * u,
                 ];
-                let Some(ps) = quad.into_iter().collect::<Option<Vec<_>>>() else {
-                    continue;
-                };
-                let base = m.positions.len() as u32;
-                for (p, uv) in ps {
-                    vertex(m, p, colour, c.half as f32, uv, code);
-                }
-                push_up(m, [base, base + 1, base + 2]);
-                push_up(m, [base + 1, base + 3, base + 2]);
+                vertex(
+                    m,
+                    Vec3::new(q[0] as f32, *h as f32 + lift, q[1] as f32),
+                    colour,
+                    c.half as f32,
+                    [*u as f32, (off + len / 2.0) as f32],
+                    code,
+                );
+            }
+            for k in 1..poly.len() as u32 - 1 {
+                push_up(m, [base, base + k, base + k + 1]);
             }
         }
     }
+}
+
+/// The place's drawn triangles under a crossing of length `len`, cut to
+/// its rectangle (± its half across, its length + the overlay margin
+/// along): convex polygons of (across, along from the middle, height),
+/// the heights the surface's own (linear on each triangle).
+pub fn crossing_pieces(c: &PlaceCrossing, len: f64) -> Vec<Vec<[f64; 3]>> {
+    let along = len / 2.0 + f64::from(OVERLAY_MARGIN_M);
+    let r = [-c.dir[1], c.dir[0]];
+    let local = |v: [f64; 3]| {
+        let d = [v[0] - c.at[0], v[2] - c.at[1]];
+        [
+            d[0] * r[0] + d[1] * r[1],
+            d[0] * c.dir[0] + d[1] * c.dir[1],
+            v[1],
+        ]
+    };
+    // (axis, sign, limit): keep sign · p[axis] ≤ limit.
+    let planes = [
+        (0usize, 1.0, c.half),
+        (0, -1.0, c.half),
+        (1, 1.0, along),
+        (1, -1.0, along),
+    ];
+    let mut out = Vec::new();
+    for t in &c.surface.triangles {
+        let mut poly: Vec<[f64; 3]> = t
+            .iter()
+            .map(|&i| local(c.surface.vertices[i as usize]))
+            .collect();
+        if poly.iter().all(|p| p[0] > c.half)
+            || poly.iter().all(|p| p[0] < -c.half)
+            || poly.iter().all(|p| p[1] > along)
+            || poly.iter().all(|p| p[1] < -along)
+        {
+            continue;
+        }
+        for &(ax, sg, lim) in &planes {
+            let inside = |p: &[f64; 3]| sg * p[ax] <= lim;
+            let mut next = Vec::with_capacity(poly.len() + 2);
+            for k in 0..poly.len() {
+                let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+                if inside(&a) {
+                    next.push(a);
+                }
+                if inside(&a) != inside(&b) {
+                    let f = (lim - sg * a[ax]) / (sg * (b[ax] - a[ax]));
+                    next.push([
+                        a[0] + (b[0] - a[0]) * f,
+                        a[1] + (b[1] - a[1]) * f,
+                        a[2] + (b[2] - a[2]) * f,
+                    ]);
+                }
+            }
+            poly = next;
+            if poly.len() < 3 {
+                break;
+            }
+        }
+        if poly.len() >= 3 {
+            out.push(poly);
+        }
+    }
+    out
 }
 
 /// Lowers the terrain under the drawn places to [`TERRAIN_UNDER_M`] under

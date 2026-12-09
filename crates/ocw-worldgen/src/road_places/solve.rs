@@ -29,7 +29,8 @@ use std::collections::HashMap;
 use ocw_world::graph::{RoadClass, RoadGraph};
 use ocw_world::junction::place::{
     HAND_OVER_M, PLACE_CUT, PLACE_OVERSIZE, PLACE_SOLVED, PLACE_STRETCH_CUT, PieceTag, PlaceMember,
-    PlaceMouth, PlaceRing, PlaceSide, PlaceSurface, StoredPlace, cm, quantize_heights,
+    PlaceMouth, PlaceRing, PlaceSide, PlaceSurface, STEP_M, Step, StoredPlace, cm,
+    quantize_heights,
 };
 use ocw_world::junction::plan::PlannedSurface;
 use ocw_world::junction::{JunctionSet, frame_at, side_pos};
@@ -93,6 +94,10 @@ pub struct SolveStats {
     /// |surface − today's ridden height| every metre along the members'
     /// centre lines (m; the drawn junction surfaces and profiles of today).
     pub to_today: Vec<f32>,
+    /// Cliffs on the solved surface (mesh edges over the 0.3 m rule,
+    /// `PlaceSurface::steps`): how many, the worst rise (m) and where.
+    pub steps: usize,
+    pub worst_step: Option<Step>,
 }
 
 /// The class weight of a road: 4⁹ for a trunk road … 1 for a path – where
@@ -735,6 +740,9 @@ pub fn solve(
             st.slope_dev = st.slope_dev.max(dev);
         }
     }
+    let steps = surf.steps();
+    st.steps = steps.len();
+    st.worst_step = steps.first().copied();
     for (i, m) in place.members.iter().enumerate() {
         let (lp, cum) = &lines[i];
         if lp.len() < 2 {
@@ -872,6 +880,20 @@ pub fn solve_summary(r: &[(StoredPlace, SolveStats)], secs: f64) -> Vec<String> 
         .collect();
     d.sort_by(f64::total_cmp);
     let over = d.iter().filter(|&&v| v > 0.02).count();
+    let cliffs: Vec<&(StoredPlace, SolveStats)> = r.iter().filter(|x| x.1.steps > 0).collect();
+    let worst = cliffs
+        .iter()
+        .filter_map(|x| x.1.worst_step.map(|s| (s, x.0.centre)))
+        .max_by(|a, b| a.0.excess().total_cmp(&b.0.excess()));
+    out.push(format!(
+        "  cliffs (steps over the {STEP_M} m rule, 4.8.10 W2c (2b) Q1 (b)): {} places, {} mesh edges{}",
+        cliffs.len(),
+        cliffs.iter().map(|x| x.1.steps).sum::<usize>(),
+        worst.map_or(String::new(), |(s, c)| format!(
+            "; worst {:.2} m over {:.2} m at ({:.1}, {:.1}) in the place at ({:.1}, {:.1})",
+            s.dh, s.len, s.at[0], s.at[1], c[0], c[1]
+        )),
+    ));
     out.push(format!(
         "  the surface against today's ridden height (members' centre lines, every metre, {} samples): median {:.3} m, p90 {:.3}, p99 {:.3}, max {:.3}; {over} over 2 cm",
         d.len(),
