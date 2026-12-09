@@ -218,7 +218,7 @@ impl Plugin for WebXrPlugin {
             app.add_plugins(ocw_render::vr::VrPlugin);
         }
         app.init_resource::<WebXr>()
-            .init_resource::<crate::XrCanvasScale>()
+            .init_resource::<crate::XrCanvas>()
             .add_systems(First, take_inbox)
             .add_systems(Update, (vr_session, xr_canvas, xr_quality).chain())
             .add_systems(
@@ -386,30 +386,27 @@ fn vr_session(
 }
 
 /// 14I W3: during the session the canvas has the layer framebuffer's
-/// pixels (`crate::XrCanvasScale`; the emulator's canvas is the layer, so
-/// there nothing changes); the flat view's scale again after it.
+/// pixels (`crate::XrCanvas`, applied by `crate::cap_pixel_ratio`; the
+/// emulator's canvas is the layer, so there nothing changes) – within the
+/// GPU's largest texture; the page's canvas again after it.
 fn xr_canvas(
     xr: Res<WebXr>,
-    window: Query<&Window, With<PrimaryWindow>>,
-    mut scale: ResMut<crate::XrCanvasScale>,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
+    mut canvas: ResMut<crate::XrCanvas>,
 ) {
-    let want = match (&xr.frame, window.single()) {
-        (Some(f), Ok(w)) if xr.state.in_session() => {
-            crate::xr_canvas_scale(w.resolution.width(), f.framebuffer[0])
-        }
+    let max_px = device.map_or(XR_CANVAS_MAX_PX, |d| d.limits().max_texture_dimension_2d);
+    let want = match &xr.frame {
+        Some(f) if xr.state.in_session() => crate::xr_canvas_size(f.framebuffer, max_px),
         _ => None,
     };
-    let near = |a: Option<f32>, b: Option<f32>| match (a, b) {
-        (Some(a), Some(b)) => (a - b).abs() <= 0.01 * b,
-        (a, b) => a == b,
-    };
-    if !near(scale.0, want) {
-        if let Some(s) = want {
-            info!("xr: the canvas at {s:.2} px per CSS px (the layer's framebuffer)");
-        }
-        scale.0 = want;
+    if canvas.target != want {
+        canvas.target = want;
     }
 }
+
+/// The canvas's largest side when the GPU's limit is not known (WebGL 2
+/// guarantees 2048; every headset browser measured gives 4096 or more).
+const XR_CANVAS_MAX_PX: u32 = 4096;
 
 /// 14I W3: in a session on a Quest 1 `auto` quality is the `quest1`
 /// level; after the session the flat view's level again. Also keeps what
@@ -1168,6 +1165,50 @@ mod tests {
             "{}",
             page_json()
         );
+
+        // The Quest 3's canvas (2026-12-09: "the canvas at 2.62 px per CSS
+        // px", then 6.89, then 8.00, and the canvas never grew): a second
+        // session with the headset's 3360 × 1760 framebuffer, the page's
+        // window system on. The canvas takes the framebuffer's pixels at
+        // once and keeps them and one scale frame after frame; after the
+        // session the page's 1280 × 720 come back.
+        app.add_systems(PostUpdate, crate::cap_pixel_ratio);
+        let quest3 = {
+            let mut f = frame(2);
+            f[2] = 3360.0;
+            f[3] = 1760.0;
+            f
+        };
+        page_event("supported", "true");
+        page_event("enter", "");
+        page_event("started", "local-floor");
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            page_frame(&quest3);
+            app.update();
+            let mut w = app
+                .world_mut()
+                .query_filtered::<&Window, With<PrimaryWindow>>();
+            let w = w.single(app.world()).unwrap();
+            seen.push((
+                w.resolution.physical_size(),
+                w.resolution.scale_factor_override(),
+            ));
+        }
+        assert!(
+            seen.iter()
+                .all(|s| *s == (UVec2::new(3360, 1760), Some(2.625))),
+            "{seen:?}"
+        );
+        page_event("ended", "");
+        app.update();
+        app.update();
+        let mut w = app
+            .world_mut()
+            .query_filtered::<&Window, With<PrimaryWindow>>();
+        let w = w.single(app.world()).unwrap();
+        assert_eq!(w.resolution.physical_size(), UVec2::new(1280, 720));
+        assert_eq!(w.resolution.scale_factor_override(), None);
     }
 
     /// W3: the page's layer options before the session: a Quest 1 with

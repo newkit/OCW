@@ -32,7 +32,9 @@
 // before the frame (window.ocw.xrPads); the app maps them like the desktop
 // VR mode's Touch controllers. The layer's render scale and foveation come
 // from the app's quality level for this headset (window.ocw.xrLayer: the
-// `quest1` level on a Quest 1, 14I W3); ?xrscale= / ?xrfoveation= win.
+// `quest1` level on a Quest 1, 14I W3; the `standalone` level on the other
+// standalone headsets, with 72 Hz asked for); ?xrscale= / ?xrfoveation= /
+// ?xrrate= win.
 //
 // The reference space (14I Q8 (a)): local-floor, so the real floor is the
 // road; `local` when the browser has no floor (the app puts the head at the
@@ -70,8 +72,8 @@
 //
 // A silent black view is never left (14I, 2026-12-09): the session checks
 // itself – no XR frame within NO_FRAME_MS, the copy failing with GL errors
-// in COPY_FAILS probes in a row, or the picture all black through the first
-// BLACK_MS – and then ends with the reason: in the console (the page log,
+// in COPY_FAILS probes in a row while the picture is black, or the picture
+// all black through the first BLACK_MS – and then ends with the reason: in the console (the page log,
 // ?log=1, "Show log"), in the beacon to the desktop, and on the page as a
 // note once the headset is off (state().health has the numbers).
 //
@@ -346,9 +348,24 @@
         if (st.session === session && st.frames === 0) fail(`no frame from the headset in ${NO_FRAME_MS / 1000} s`);
       }, NO_FRAME_MS);
       st.shots.next = FIRST_SHOT_MS;
+      // The frame rate the level asks for (the standalone levels: 72 Hz,
+      // the cheapest the Quests offer; the Quest 3 offers 72 / 80 / 90 /
+      // 120); ?xrrate= wins. Only a rate the headset lists.
+      const rate = Number(query.get("xrrate")) || level.frame_rate || 0;
+      const rates = session.supportedFrameRates ? Array.from(session.supportedFrameRates) : [];
+      let rateAsked = null;
+      if (rate && session.updateTargetFrameRate && rates.includes(rate) && session.frameRate !== rate) {
+        try {
+          await session.updateTargetFrameRate(rate);
+          rateAsked = rate;
+        } catch (e) {
+          console.warn("ocw-xr: updateTargetFrameRate(" + rate + "): " + e);
+        }
+      }
       // The facts W4 logs in the headset (spec 14A, W0's open points).
       const exts = gl.getSupportedExtensions() || [];
       st.device = {
+        rateAsked,
         userAgent: root.navigator.userAgent,
         nativeScale: root.XRWebGLLayer.getNativeFramebufferScaleFactor ? root.XRWebGLLayer.getNativeFramebufferScaleFactor(session) : null,
         framebuffer: [layer.framebufferWidth, layer.framebufferHeight],
@@ -402,6 +419,13 @@
     st.space = null;
     giveBackFrames();
     event("ended", "");
+    // The app sized the canvas to the layer during the session (its style
+    // in px) and puts the page's size back; then the page's own layout
+    // (width and height 100 %) again, so the canvas follows the window.
+    setTimeout(() => {
+      const c = doc.getElementById("ocw-canvas");
+      if (c && !st.session) { c.style.width = "100%"; c.style.height = "100%"; }
+    }, 1500);
     const {button} = ui();
     button.textContent = "Enter VR";
     button.hidden = false;
@@ -468,12 +492,14 @@
     const probing = st.frames % PROBE_FRAMES === 0;
     let before = 0;
     for (let i = 0; probing && i < 8; i++) { const e = st.gl.getError(); if (!e) break; before = before || e; }
-    try { copy(layer); } catch (e) {
+    const appMs = performance.now() - w0;
+    let steps = null;
+    try { steps = copy(layer, probing); } catch (e) {
       if (!st.error) st.error = "copy: " + e;
       console.error("ocw-xr: the copy failed: " + e);
       fail("the copy into the headset failed: " + e);
     }
-    if (probing && st.session) check(before);
+    if (probing && st.session) check(before, steps, appMs);
     if (st.shots.now || t - st.t0 >= st.shots.next) {
       st.shots.now = false;
       st.shots.next = t - st.t0 + SHOT_MS;
@@ -556,8 +582,24 @@
 
   // The canvas (both eyes) into the layer's framebuffer, scaled: drawn
   // (see the top), or with ?xrdraw=blit blitted straight as before.
-  function copy(layer) {
+  function copy(layer, probing) {
     const gl = st.gl;
+    // On probe frames the GL error of each step and, after an error, the
+    // completeness of the framebuffers involved: where an error comes from
+    // (the canvas, our texture, the layer's framebuffer).
+    const steps = probing ? {} : null;
+    const mark = (name, fb) => {
+      if (!steps) return;
+      const e = gl.getError();
+      if (!e) return;
+      steps[name] = "0x" + e.toString(16);
+      try {
+        const target = name === "blit" ? gl.READ_FRAMEBUFFER : gl.DRAW_FRAMEBUFFER;
+        const status = gl.checkFramebufferStatus(target);
+        if (status !== gl.FRAMEBUFFER_COMPLETE) steps[name + "Status"] = "0x" + status.toString(16);
+      } catch (x) { /* only the numbers */ }
+      gl.getError();
+    };
     let dst = layer.framebuffer;
     const w = layer.framebufferWidth, h = layer.framebufferHeight;
     const mode = query.get("xrcopy");
@@ -584,12 +626,14 @@
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dst);
         gl.blitFramebuffer(0, 0, sw, sh, 0, 0, fw, fh, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+        mark("blitLayer");
       } else {
         const k = drawKit(gl, sw, sh);
         // 1. The canvas at its own size into our texture.
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, k.fb);
         gl.blitFramebuffer(0, 0, sw, sh, 0, 0, sw, sh, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        mark("blit");
         // 2. A full-screen triangle samples it into the layer.
         gl.bindFramebuffer(gl.FRAMEBUFFER, dst);
         gl.viewport(0, 0, fw, fh);
@@ -599,11 +643,15 @@
         gl.bindTexture(gl.TEXTURE_2D, k.tex);
         gl.bindSampler(0, null);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+        mark("draw");
+        // The test's stand-in for the Quest 3's errors in a lit picture.
+        if (steps && query.get("xrfault") === "draw" && !steps.draw) steps.draw = "0x506";
       }
     } finally {
       restoreState(gl, saved);
     }
     st.copies++;
+    return steps;
   }
 
   // The GL state the copy changes, kept for wgpu (its vertex array is
@@ -758,13 +806,14 @@
   }
 
   // The self-check of a probe frame (every PROBE_FRAMES; see the top): the
-  // copy's GL errors (those before it were drained: `before`) and how much
-  // of the picture that reached the target is lit – the test's
-  // framebuffer, else the canvas (the layer's opaque framebuffer is not
-  // read).
-  function check(before) {
+  // copy's GL errors by step (those before it were drained: `before`) and
+  // how much of the picture is lit – the test's framebuffer, else our own
+  // texture the canvas was copied into (inside the frame callback; the
+  // layer's opaque framebuffer is never read).
+  function check(before, steps, appMs) {
     const gl = st.gl, h = st.health;
-    const err = gl.getError();
+    const failed = steps ? Object.keys(steps).filter((k) => !k.endsWith("Status")) : [];
+    const err = failed.length ? parseInt(steps[failed[0]], 16) : gl.getError();
     if (before && !h.warnedBefore) {
       h.warnedBefore = true;
       console.warn(`ocw-xr: GL error 0x${before.toString(16)} before the copy (the app's, not the copy's)`);
@@ -772,7 +821,13 @@
     if (err) {
       h.glErrors++;
       h.glErrorRun++;
-      if (!h.lastGlError) console.error(`ocw-xr: the copy into the headset's framebuffer failed: GL error 0x${err.toString(16)} (${st.copy})`);
+      const where = steps ? JSON.stringify(steps) : "";
+      if (h.glErrors <= 3 || where !== h.lastSteps) {
+        console.error(`ocw-xr: GL error 0x${err.toString(16)} in the copy (${st.copy}) ${where} – frame ${st.frames}, ` +
+          `the app's part ${Math.round(appMs || 0)} ms, canvas ${gl.drawingBufferWidth}×${gl.drawingBufferHeight}, ` +
+          `layer ${st.layer ? st.layer.framebufferWidth + "×" + st.layer.framebufferHeight : "-"}`);
+      }
+      h.lastSteps = where;
       h.lastGlError = "0x" + err.toString(16);
       if (!st.error) st.error = `copy: GL error ${h.lastGlError}`;
     } else {
@@ -781,14 +836,17 @@
     let lit = null;
     try {
       const f = st.testFbo && (st.copy === "fbo" || st.copy === "msaa") ? st.testFbo : null;
-      const px = f ? pixels(f.fb, f.w, f.h, 16, 8) : pixels(null, gl.drawingBufferWidth, gl.drawingBufferHeight, 16, 8);
+      const k = st.draw && st.draw.tex && st.draw.w > 0 ? st.draw : null;
+      const px = f ? pixels(f.fb, f.w, f.h, 16, 8)
+        : k ? pixels(k.fb, k.w, k.h, 16, 8)
+        : pixels(null, gl.drawingBufferWidth, gl.drawingBufferHeight, 16, 8);
       let n = 0;
       for (let i = 0; i < px.length; i += 4) if (Math.max(px[i], px[i + 1], px[i + 2]) > LIT_LEVEL) n++;
       lit = n / (px.length / 4);
     } catch (e) {
       lit = null;
     }
-    gl.getError();
+    for (let i = 0; i < 8 && gl.getError(); i++) { /* the readback's own, never counted */ }
     h.checks++;
     h.lit = lit;
     if (lit === 0) h.black++;
@@ -799,7 +857,10 @@
       h.picture = picture;
     }
     const since = performance.now() - st.t0;
-    if (h.glErrorRun >= COPY_FAILS) {
+    // GL errors end the session only while the picture is black (a Quest 3
+    // on 2026-12-09 was stopped with its picture 98 % lit: the errors came
+    // in frames the app took seconds for); otherwise they are logged.
+    if (h.glErrorRun >= COPY_FAILS && !(lit > 0)) {
       fail(`the picture could not be copied into the headset's framebuffer (GL error ${h.lastGlError})`);
     } else if (!h.judged && since > BLACK_MS && h.checks >= BLACK_SAMPLES) {
       h.judged = true;

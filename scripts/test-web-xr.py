@@ -602,6 +602,29 @@ def main():
                 and note.startswith("VR stopped") and run.xr().get("state") == "ended" \
                 and any("ocw-xr: VR stopped" in t for t in lines)
 
+        # 5c. GL errors in the copy while the picture is lit (the Quest 3 of
+        # 2026-12-09 was stopped with its picture 98 % lit): logged with
+        # their step, the session goes on.
+        if a.copy == "msaa":
+            run.ticking = False
+            cdp.call("Page.navigate", {"url": url + "&xrfault=draw"})
+            run.until(lambda: run.ticking, 120)
+            run.until(lambda: run.page_xr().get("state") == "offered", 30)
+            run.wait(2.0)
+            run.click("ocw-xr-enter")
+            run.until(lambda: run.page_xr().get("frames", 0) > 5, 30)
+            run.wait(12.0)
+            page = run.page_xr()
+            health = page.get("health") or {}
+            s["lit_errors"] = {"state": page.get("state"), "failed": page.get("failed"), "health": health,
+                               "frames": page.get("frames")}
+            s["shots"]["lit_errors"] = run.shot(base + "-lit-errors.jpg")
+            checks["gl_errors_in_a_lit_picture_do_not_stop_vr"] = page.get("state") == "running" \
+                and not page.get("failed") and health.get("glErrors", 0) >= 3 and health.get("picture") == "ok" \
+                and any("GL error 0x506 in the copy" in t and '"draw":"0x506"' in t for t in lines)
+            run.click("ocw-xr-enter")
+            run.until(lambda: run.page_xr().get("state") == "ended", 30)
+
         # 6. Without the emulator.
         cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
         run.ticking = False
