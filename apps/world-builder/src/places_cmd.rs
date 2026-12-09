@@ -1,8 +1,11 @@
-//! `world-builder road-places` (spec 4.8.10 W2c (2b-1), (2b-2)): the
+//! `world-builder road-places` (spec 4.8.10 W2c (2b-1) – (2b-3)): the
 //! grouping of a package's carriageways into places
-//! (`ocw_worldgen::road_places`) and each place's outline, report only –
-//! the numbers that tell whether the grouping merges what it should and
-//! whether the outlines are clean, before they are stored and solved. The
+//! (`ocw_worldgen::road_places`), each place's outline and its solved
+//! surface – the numbers that tell whether the grouping merges what it
+//! should, whether the outlines are clean and how the one field lies
+//! against today's surfaces; `--out NEW` stores the places in the
+//! package's `JNCT` (layout 6) and checks the stored ridden height against
+//! the drawn one. The
 //! package's OSM `layer` is not stored: layers count as equal (bridges and
 //! tunnels are known).
 
@@ -13,7 +16,8 @@ use std::time::Instant;
 use ocw_world::junction::JunctionSet;
 use ocw_world::junction::plan::SurfacePlan;
 use ocw_worldgen::road_places::{
-    Place, PlaceOutline, Places, SideDress, Tag, Why, group, outline_all,
+    Place, PlaceOutline, Places, SolveStats, Tag, Why, edge_dress, group, outline_all, solve_all,
+    solve_summary,
 };
 
 /// The sorted percentile `q` (0..1) of `v`.
@@ -142,37 +146,6 @@ pub fn outline_summary(o: &[PlaceOutline], secs: f64) -> Vec<String> {
     out
 }
 
-/// Every edge's dress from the package's strips (the first strip of each
-/// edge; the class default where it has none).
-fn edge_dress(pkg: &ocw_world::WorldPackage, g: &ocw_world::graph::RoadGraph) -> Vec<SideDress> {
-    let mut d: Vec<Option<SideDress>> = vec![None; g.edges.len()];
-    for (key, strips) in ocw_worldgen::package::road_strips(g, f64::from(pkg.tile_size_m)) {
-        let Some(tile) = pkg.tiles.get(&key) else {
-            continue;
-        };
-        for (road, (ei, _)) in tile.roads.iter().zip(strips) {
-            if d[ei].is_none() {
-                d[ei] = Some(SideDress {
-                    sidewalk_m: road.dress.sidewalk_m,
-                    kerb_m: road.dress.kerb_m,
-                });
-            }
-        }
-    }
-    d.into_iter()
-        .enumerate()
-        .map(|(e, x)| {
-            x.unwrap_or_else(|| {
-                let r = ocw_world::RoadDress::of_class(g.edges[e].class, g.edges[e].width_m as f32);
-                SideDress {
-                    sidewalk_m: r.sidewalk_m,
-                    kerb_m: r.kerb_m,
-                }
-            })
-        })
-        .collect()
-}
-
 fn ring_json(r: &ocw_worldgen::road_places::Ring) -> serde_json::Value {
     let tags: Vec<serde_json::Value> = r
         .tags
@@ -239,8 +212,9 @@ pub fn run(
     max_minutes: f64,
     at: Option<&str>,
     json: Option<&PathBuf>,
+    out: Option<&PathBuf>,
 ) {
-    let pkg = crate::read_package(world);
+    let mut pkg = crate::read_package(world);
     let Some(g) = pkg.graph.clone() else {
         eprintln!("{}: no road graph", world.display());
         std::process::exit(1);
@@ -269,6 +243,12 @@ pub fn run(
     let outlines = outline_all(&g, &plan.surfaces, &p.places, &|e| dress[e]);
     let t_outline = t.elapsed().as_secs_f64();
     for l in outline_summary(&outlines, t_outline) {
+        println!("{l}");
+    }
+    let t = Instant::now();
+    let solved = solve_all(&g, &js, &plan.surfaces, &p.places, &outlines);
+    let t_solve = t.elapsed().as_secs_f64();
+    for l in solve_summary(&solved, t_solve) {
         println!("{l}");
     }
     let mut order: Vec<usize> = (0..p.places.len()).collect();
@@ -355,12 +335,14 @@ pub fn run(
         if xz.len() == 2 {
             println!("places within 60 m of ({}, {}):", xz[0], xz[1]);
             let mut dumped = Vec::new();
-            for (pl, o) in p.places.iter().zip(&outlines) {
+            for (i, (pl, o)) in p.places.iter().zip(&outlines).enumerate() {
                 let d = ((pl.centre[0] - xz[0]).powi(2) + (pl.centre[1] - xz[1]).powi(2)).sqrt();
                 if d > 60.0 {
                     continue;
                 }
-                dumped.push(place_json(&g, &plan, pl, o));
+                let mut v = place_json(&g, &plan, pl, o);
+                v["surface"] = surface_json(&g, &js, &solved[i].0, &solved[i].1);
+                dumped.push(v);
                 println!("  {}", describe(&pkg, pl));
                 println!(
                     "    outline: {} piece(s), {:.0} m², {} holes ({}), {} painted, {} mouths, sharp {}, kinks {}, lost mouths {}, joined {}, fillets {}, cell {:.2} m",
@@ -405,6 +387,9 @@ pub fn run(
             }
         }
     }
+    if let Some(path) = out {
+        store(world, &mut pkg, &g, &js, solved, path);
+    }
     let total = (t_plan + secs + t_outline) / 60.0;
     if total > max_minutes {
         eprintln!(
@@ -412,4 +397,217 @@ pub fn run(
         );
         std::process::exit(1);
     }
+}
+
+/// A solved place's surface for plots: its points (x, height, z), its
+/// triangles and the solve's measures.
+fn surface_json(
+    g: &ocw_world::graph::RoadGraph,
+    js: &JunctionSet,
+    rec: &ocw_world::junction::place::StoredPlace,
+    st: &SolveStats,
+) -> serde_json::Value {
+    let surf = ocw_world::junction::place::PlaceSurface::of(rec);
+    // Per member every 0.5 m: s, the place's ridden / drawn height, today's
+    // ridden height (junction surfaces and profile), the profile.
+    let profiles: Vec<serde_json::Value> = rec
+        .members
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let e = m.edge as usize;
+            let ed = &g.edges[e];
+            let mut cum = vec![0.0];
+            for w in ed.points.windows(2) {
+                let l = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+                cum.push(cum.last().copied().unwrap_or(0.0) + l);
+            }
+            let mut rows = Vec::new();
+            let (s0, s1) = (f64::from(m.s0), f64::from(m.s1));
+            let n = ((s1 - s0) / 0.5).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let s = s0 + (s1 - s0) * k as f64 / n as f64;
+                if ed.points.len() < 2 {
+                    break;
+                }
+                let p = ocw_world::junction::frame_at(&ed.points, &cum, s).0;
+                let field = surf
+                    .as_ref()
+                    .and_then(|x| x.height_on(rec, i, s, p, || js.strip_height(g, e, s, p)));
+                let profile = ed.height_at(s);
+                let today = js.drawn_height(g, e, s, p).or(profile);
+                // What lies under the point: the members whose band holds
+                // it (edge, its strip's height there) and the junction
+                // surfaces (vertex, height).
+                let mut under: Vec<serde_json::Value> = Vec::new();
+                for (j, mj) in rec.members.iter().enumerate() {
+                    let ej = mj.edge as usize;
+                    let pts = &g.edges[ej].points;
+                    let mut acc = 0.0;
+                    let mut best = (f64::INFINITY, 0.0);
+                    for w in pts.windows(2) {
+                        let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                        let l = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-12);
+                        let t = (((p[0] - w[0][0]) * d[0] + (p[1] - w[0][1]) * d[1]) / (l * l))
+                            .clamp(0.0, 1.0);
+                        let q = [w[0][0] + d[0] * t, w[0][1] + d[1] * t];
+                        let dist = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+                        if dist < best.0 {
+                            best = (dist, acc + t * l);
+                        }
+                        acc += l;
+                    }
+                    let sj = best.1;
+                    if j != i
+                        && best.0 <= g.edges[ej].width_m / 2.0 + 0.1
+                        && sj >= f64::from(mj.s0) - 0.05
+                        && sj <= f64::from(mj.s1) + 0.05
+                    {
+                        under.push(serde_json::json!([
+                            mj.edge,
+                            js.strip_height(g, ej, sj, p),
+                            format!("{:?}", g.edges[ej].class)
+                        ]));
+                    }
+                }
+                for &v in &rec.surfaces {
+                    if let Some(h) = js.patch_height(g, v as usize, p) {
+                        under.push(serde_json::json!([format!("v{v}"), h]));
+                    }
+                }
+                let own = js.strip_height(g, e, s, p);
+                rows.push(serde_json::json!([s, field, today, profile, own, under]));
+            }
+            serde_json::json!({"edge": m.edge, "open": m.open, "inner": m.inner, "rows": rows})
+        })
+        .collect();
+    serde_json::json!({
+        "profiles": profiles,
+        "failed": st.failed,
+        "vertices": surf.as_ref().map(|s| s.vertices.clone()).unwrap_or_default(),
+        "triangles": surf.as_ref().map(|s| s.triangles.clone()).unwrap_or_default(),
+        "hard": st.hard, "data": st.data, "free": st.free, "iterations": st.iterations,
+        "hard_dev_m": st.hard_dev_m, "slope_dev": st.slope_dev,
+        "to_today_max": st.to_today.iter().copied().fold(0.0f32, f32::max),
+        "mouths": rec.mouths.iter().map(|m| serde_json::json!({"edges": m.edges, "row": [rec.at(m.row[0]), rec.at(m.row[1])]})).collect::<Vec<_>>(),
+    })
+}
+
+/// `--out`: the places stored in the package's `JNCT` (layout 6), the
+/// package written and read back, and the ridden height of the stored
+/// places (`JunctionSet::place_height`, as the simulation asks) compared
+/// with the surface of the record as read (as the renderer will draw it).
+fn store(
+    world: &Path,
+    pkg: &mut ocw_world::WorldPackage,
+    g: &ocw_world::graph::RoadGraph,
+    js: &JunctionSet,
+    solved: Vec<(ocw_world::junction::place::StoredPlace, SolveStats)>,
+    path: &Path,
+) {
+    use ocw_world::junction::section::{FLAG_PLAN, JunctionData, JunctionIndex};
+    let t = Instant::now();
+    let old = pkg.junctions.as_ref().and_then(|j| j.index_for(g));
+    let mut index = match &old {
+        Some(i) => (**i).clone(),
+        None => JunctionIndex::of_set(g, js, FLAG_PLAN),
+    };
+    let size = |i: &JunctionIndex| {
+        let mut b = Vec::new();
+        ocw_world::junction::section::write_junctions(i, &mut b);
+        b.len()
+    };
+    let jnct_before = size(&index);
+    index.places = solved.into_iter().map(|x| x.0).collect();
+    let jnct_after = size(&index);
+    let data = match pkg.junctions.as_ref() {
+        Some(j) => JunctionData {
+            index: Some(std::sync::Arc::new(index)),
+            ..(**j).clone()
+        },
+        None => JunctionData {
+            index: Some(std::sync::Arc::new(index)),
+            ..Default::default()
+        },
+    };
+    pkg.junctions = Some(std::sync::Arc::new(data));
+    let bytes = pkg.to_bytes();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(path, &bytes).unwrap_or_else(|e| {
+        eprintln!("{}: {e}", path.display());
+        std::process::exit(2);
+    });
+    println!(
+        "stored: JNCT {:.2} MB -> {:.2} MB (layout 6), package {:.1} MB, written to {} in {:.1} s",
+        jnct_before as f64 / 1e6,
+        jnct_after as f64 / 1e6,
+        bytes.len() as f64 / 1e6,
+        path.display(),
+        t.elapsed().as_secs_f64()
+    );
+    let _ = world;
+    // Read back: the ridden height (the simulation's lookup on the stored
+    // record) against the drawn one (the mesh of the record as read).
+    let t = Instant::now();
+    let back = ocw_world::WorldPackage::from_bytes(&bytes).unwrap_or_else(|e| {
+        eprintln!("read back: {e}");
+        std::process::exit(2);
+    });
+    let Some(index) = back.junctions.as_ref().and_then(|j| j.index_for(g)) else {
+        eprintln!("read back: no JNCT for the graph");
+        std::process::exit(2);
+    };
+    let js2 = JunctionSet::with_index(g, Some(index.clone()));
+    let (mut n, mut worst, mut missing, mut unsolved) = (0usize, 0.0f64, 0usize, 0usize);
+    // Where the runs of two places overlap, the deeper one is ridden and
+    // drawn (`Places::place_on`): those points are counted apart.
+    let lookup = ocw_world::junction::place::Places::new(g, &index.places);
+    let mut other = 0usize;
+    for (pi, pl) in index.places.iter().enumerate() {
+        let Some(surf) = ocw_world::junction::place::PlaceSurface::of(pl) else {
+            unsolved += 1;
+            continue;
+        };
+        for (i, m) in pl.members.iter().enumerate() {
+            let e = m.edge as usize;
+            let ed = &g.edges[e];
+            if ed.points.len() < 2 {
+                continue;
+            }
+            let mut cum = vec![0.0];
+            for w in ed.points.windows(2) {
+                let l = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+                cum.push(cum.last().copied().unwrap_or(0.0) + l);
+            }
+            let (s0, s1) = (f64::from(m.s0), f64::from(m.s1));
+            let k = (s1 - s0).ceil().max(1.0) as usize;
+            for j in 0..=k {
+                let s = s0 + (s1 - s0) * j as f64 / k as f64;
+                let p = ocw_world::junction::frame_at(&ed.points, &cum, s).0;
+                let Some(drawn) = surf.height_on(pl, i, s, p, || js2.strip_height(g, e, s, p))
+                else {
+                    continue;
+                };
+                if lookup
+                    .place_on(&index.places, e, s, p)
+                    .is_some_and(|(o, _)| o != pi)
+                {
+                    other += 1;
+                    continue;
+                }
+                n += 1;
+                match js2.place_height(g, e, s, p) {
+                    Some(ridden) => worst = worst.max((ridden - drawn).abs()),
+                    None => missing += 1,
+                }
+            }
+        }
+    }
+    println!(
+        "read back: {} places ({unsolved} without a surface), ridden against drawn at {n} points: largest difference {worst:.6} m, {missing} without a ridden height; {other} points of runs that overlap another place's (ridden and drawn on that one); {:.1} s",
+        index.places.len(),
+        t.elapsed().as_secs_f64()
+    );
 }

@@ -3191,6 +3191,10 @@ pub struct JunctionSet {
     /// Per edge: the higher roads its edges snap to where they run side
     /// by side (R3 / R11, W2c (2), [`beside`]); made at its first use.
     beside: Vec<OnceLock<Option<Arc<beside::Partners>>>>,
+    /// The stored places' lookups (spec 4.8.10 W2c (2b-3)): the ridden
+    /// height on a place's surface ([`JunctionSet::place_height`]); made at
+    /// its first use.
+    places: OnceLock<Arc<place::Places>>,
 }
 
 impl Clone for JunctionSet {
@@ -3210,6 +3214,7 @@ impl Clone for JunctionSet {
             plan_at: self.plan_at.clone(),
             conformed: self.conformed.clone(),
             beside: self.beside.clone(),
+            places: self.places.clone(),
         }
     }
 }
@@ -3242,6 +3247,7 @@ impl JunctionSet {
                 .map(|_| [OnceLock::new(), OnceLock::new()])
                 .collect(),
             beside: (0..g.edges.len()).map(|_| OnceLock::new()).collect(),
+            places: OnceLock::new(),
         }
     }
 
@@ -3292,6 +3298,36 @@ impl JunctionSet {
     /// its own (J7, [`alongside`]): it takes no part in the junctions.
     pub fn side_paths(&self) -> &[bool] {
         &self.side
+    }
+
+    /// The height of a stored place's solved surface (spec 4.8.10 W2c
+    /// (2b-3)) on edge `ei`, `s` metres from its `from` vertex, at `p`
+    /// (x, z): the one field the renderer draws and the rider rides,
+    /// blended from the strip (its profile and lean) over the first
+    /// [`place::HAND_OVER_M`] inside a mouth row. `None` where no solved
+    /// place holds the point (the strip and the junction surfaces apply).
+    pub fn place_height(&self, g: &RoadGraph, ei: usize, s: f64, p: P2) -> Option<f64> {
+        let index = self.stored.as_ref()?;
+        if index.places.is_empty() || ei >= g.edges.len() {
+            return None;
+        }
+        let places = self
+            .places
+            .get_or_init(|| Arc::new(place::Places::new(g, &index.places)));
+        places.height_on(&index.places, ei, s, p, || self.strip_height(g, ei, s, p))
+    }
+
+    /// The strip's own height at `p` beside `s` metres along edge `ei`: its
+    /// profile tilted by its lean.
+    pub fn strip_height(&self, g: &RoadGraph, ei: usize, s: f64, p: P2) -> f64 {
+        let e = &g.edges[ei];
+        let h = e.height_at(s).unwrap_or(0.0);
+        if e.points.len() < 2 {
+            return h;
+        }
+        let cum = cumulative(&e.points);
+        let (c, fwd) = frame_at(&e.points, &cum, s);
+        h + self.lean_at(g, ei, s) * dot(sub(p, c), side_pos(fwd))
     }
 
     /// Whether the rules come from a stored index.
@@ -5614,6 +5650,7 @@ impl JunctionSet {
 pub mod alongside;
 pub mod beside;
 pub mod fixtures;
+pub mod place;
 pub mod plan;
 mod plane_mesh;
 pub mod section;

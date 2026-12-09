@@ -58,6 +58,10 @@ const CORNER_SPAN_M: f64 = 1.0;
 pub const KINK_DEG: f64 = 10.0;
 /// Two mouths closer than this along the outline (m) are one mouth row.
 pub const MOUTH_JOIN_M: f64 = 1.0;
+/// A hub's arms run on this far past their fillets' tangent points before
+/// their mouth rows (m; 1 m in 2b-2: the outline then left the row through
+/// the fillet's arc, a kink – more than [`CORNER_SPAN_M`] + the closing).
+const FILLET_RUN_ON_M: f64 = 2.0;
 /// An outline piece is the side of the nearest band within this (m) …
 const SIDE_NEAR_M: f64 = 0.25;
 
@@ -788,7 +792,7 @@ struct HubArm {
 /// corner radius of the smaller road (J5 – J9's table), as a polygon (the
 /// corner, the tangent points and the arc between them). Narrow corners
 /// (a split's gore) and nearly straight ones get none. The arms' runs
-/// (`spans`) reach 1 m past the tangent points, so their mouth rows lie
+/// (`spans`) reach [`FILLET_RUN_ON_M`] past the tangent points, so their mouth rows lie
 /// beyond the fillet; the radius shrinks only where an edge is too short.
 fn hub_fillets(
     g: &RoadGraph,
@@ -866,7 +870,7 @@ fn hub_fillets(
         out.push(poly);
         // The runs reach past the tangent points.
         for (arm, d) in [(x, di), (y, dj)] {
-            let reach = (along(d, r) + 1.0).min(arm.len);
+            let reach = (along(d, r) + FILLET_RUN_ON_M).min(arm.len);
             let sp = &mut spans[arm.member];
             if arm.from {
                 sp[1] = sp[1].max(reach);

@@ -2,9 +2,9 @@
 //! place is a connected group of road bands (centre line ± half width)
 //! that come within [`TOUCH_M`] of each other and either share a vertex or
 //! differ by at most [`HEIGHT_M`] in height where they touch, plus every
-//! junction surface they touch. Build-only and report-only: nothing in the
-//! build uses it yet (the outline, the solve and the drawing come with
-//! 2b-2 … 2b-4).
+//! junction surface they touch. Build-only: the world build stores every
+//! place with its outline and its solved surface in `JNCT` (2b-3,
+//! [`places_of`]); the drawing comes with 2b-4.
 //!
 //! - A place is made of **runs**, not whole edges: an edge's samples that
 //!   touch something, cut where two of them are more than [`RUN_GAP_M`]
@@ -989,9 +989,75 @@ fn centroid(p: &[P2]) -> P2 {
 }
 
 mod outline;
+mod solve;
 mod stretch;
 
 pub use outline::{Mouth, OutlineChecks, PlaceOutline, Ring, SideDress, Tag, outline, outline_all};
+pub use solve::{SolveStats, solve, solve_all, solve_summary};
+
+/// Every edge's dress from the package's strips (the first strip of each
+/// edge; the class default where it has none).
+pub fn edge_dress(pkg: &ocw_world::WorldPackage, g: &RoadGraph) -> Vec<SideDress> {
+    let mut d: Vec<Option<SideDress>> = vec![None; g.edges.len()];
+    for (key, strips) in crate::package::road_strips(g, f64::from(pkg.tile_size_m)) {
+        let Some(tile) = pkg.tiles.get(&key) else {
+            continue;
+        };
+        for (road, (ei, _)) in tile.roads.iter().zip(strips) {
+            if d[ei].is_none() {
+                d[ei] = Some(SideDress {
+                    sidewalk_m: road.dress.sidewalk_m,
+                    kerb_m: road.dress.kerb_m,
+                });
+            }
+        }
+    }
+    d.into_iter()
+        .enumerate()
+        .map(|(e, x)| {
+            x.unwrap_or_else(|| {
+                let r = ocw_world::RoadDress::of_class(g.edges[e].class, g.edges[e].width_m as f32);
+                SideDress {
+                    sidewalk_m: r.sidewalk_m,
+                    kerb_m: r.kerb_m,
+                }
+            })
+        })
+        .collect()
+}
+
+/// The places of a package (spec 4.8.10 W2c (2b-3)) for its junction
+/// rules `index` (section `JNCT`, made for its graph): the plan's
+/// surfaces, the grouping, the outlines and the solved surfaces – the
+/// records to store in `index.places` – with the report's lines.
+pub fn places_of(
+    pkg: &ocw_world::WorldPackage,
+    index: std::sync::Arc<ocw_world::junction::section::JunctionIndex>,
+) -> (Vec<ocw_world::junction::place::StoredPlace>, Vec<String>) {
+    let Some(g) = pkg.graph.as_ref() else {
+        return (Vec::new(), Vec::new());
+    };
+    let t = std::time::Instant::now();
+    let js = ocw_world::junction::JunctionSet::with_index(g, Some(index));
+    let plan = ocw_world::junction::plan::SurfacePlan::of(g, &js);
+    let t_plan = t.elapsed().as_secs_f64();
+    let t = std::time::Instant::now();
+    let p = group(g, &plan.surfaces, |_| 0);
+    let t_group = t.elapsed().as_secs_f64();
+    let t = std::time::Instant::now();
+    let dress = edge_dress(pkg, g);
+    let outlines = outline_all(g, &plan.surfaces, &p.places, &|e| dress[e]);
+    let t_outline = t.elapsed().as_secs_f64();
+    let t = std::time::Instant::now();
+    let solved = solve_all(g, &js, &plan.surfaces, &p.places, &outlines);
+    let t_solve = t.elapsed().as_secs_f64();
+    let mut lines = vec![format!(
+        "places (4.8.10 W2c (2b-3)): {} places; plan {t_plan:.1} s, grouping {t_group:.1} s, outlines {t_outline:.1} s",
+        p.places.len()
+    )];
+    lines.extend(solve_summary(&solved, t_solve));
+    (solved.into_iter().map(|x| x.0).collect(), lines)
+}
 
 #[cfg(test)]
 mod tests;

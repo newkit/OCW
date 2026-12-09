@@ -175,6 +175,7 @@ pub fn world() -> WorldPackage {
                 painted: Vec::new(),
             }),
         )],
+        places: Vec::new(),
     };
     let lu = |_: usize| crate::landuse::LandClass::Forest;
     let landuse = crate::landuse::LandUse {
