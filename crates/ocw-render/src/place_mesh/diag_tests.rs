@@ -100,9 +100,8 @@ fn tri_height(t: &[[f32; 3]; 3], p: [f64; 2]) -> Option<f64> {
     let l1 = ((c[1] - a[1]) * (p[0] - c[0]) + (a[0] - c[0]) * (p[1] - c[1])) / d;
     let l2 = 1.0 - l0 - l1;
     let e = -1e-6;
-    (l0 >= e && l1 >= e && l2 >= e).then(|| {
-        l0 * f64::from(t[0][1]) + l1 * f64::from(t[1][1]) + l2 * f64::from(t[2][1])
-    })
+    (l0 >= e && l1 >= e && l2 >= e)
+        .then(|| l0 * f64::from(t[0][1]) + l1 * f64::from(t[1][1]) + l2 * f64::from(t[2][1]))
 }
 
 /// The tiles drawn so far.
@@ -190,8 +189,9 @@ fn place_diag_dump() {
         .and_then(|x| x.parse().ok())
         .unwrap_or(30.0);
     let (lo, hi) = ([c[0] - r, c[1] - r], [c[0] + r, c[1] + r]);
-    let in_box =
-        |x: f64, z: f64| x >= lo[0] - 5.0 && x <= hi[0] + 5.0 && z >= lo[1] - 5.0 && z <= hi[1] + 5.0;
+    let in_box = |x: f64, z: f64| {
+        x >= lo[0] - 5.0 && x <= hi[0] + 5.0 && z >= lo[1] - 5.0 && z <= hi[1] + 5.0
+    };
     let size = f64::from(pkg.tile_size_m);
     let recs = pj.set.stored_places();
     let mut places = Vec::new();
@@ -281,10 +281,7 @@ fn place_diag_dump() {
         })
         .collect();
     // The tiles over the box.
-    let (k0, k1) = (
-        TileKey::containing(lo, size),
-        TileKey::containing(hi, size),
-    );
+    let (k0, k1) = (TileKey::containing(lo, size), TileKey::containing(hi, size));
     let style = crate::road_style::style_for(pkg.time_zone.as_deref());
     let mut strips = Vec::new();
     let mut road_tris = Vec::new();
@@ -307,7 +304,11 @@ fn place_diag_dump() {
             // The strips as shaped (pieces, rows).
             let shaped = shape_tile(&g, &pj, key, size, &tile.roads, style);
             for (si, s) in shaped.strips.iter().enumerate() {
-                if !s.points.iter().any(|q| in_box(f64::from(q[0]), f64::from(q[2]))) {
+                if !s
+                    .points
+                    .iter()
+                    .any(|q| in_box(f64::from(q[0]), f64::from(q[2])))
+                {
                     continue;
                 }
                 let owner = match shaped.owners.get(si) {
@@ -332,10 +333,7 @@ fn place_diag_dump() {
             };
             for t in d.roads.indices.chunks(3) {
                 let tri = [0, 1, 2].map(|k| d.roads.positions[t[k] as usize]);
-                if !tri
-                    .iter()
-                    .any(|q| in_box(f64::from(q[0]), f64::from(q[2])))
-                {
+                if !tri.iter().any(|q| in_box(f64::from(q[0]), f64::from(q[2]))) {
                     continue;
                 }
                 let kind = decode_b(d.roads.uvs_b[t[0] as usize][0]).1;
@@ -593,7 +591,10 @@ fn place_diag_count() {
                 continue;
             }
             let runs_a = pj.set.place_runs(&g, m.edge as usize);
-            for (k, s_m, dir) in [(0usize, f64::from(m.s0), -1.0f64), (1, f64::from(m.s1), 1.0)] {
+            for (k, s_m, dir) in [
+                (0usize, f64::from(m.s0), -1.0f64),
+                (1, f64::from(m.s1), 1.0),
+            ] {
                 if !m.open[k] {
                     continue;
                 }
@@ -623,7 +624,11 @@ fn place_diag_count() {
                         let overlap = d.abs() < 0.5 * (ea.width_m + eb.width_m) - 0.05;
                         let dh = (ea.height_at(s).unwrap_or(0.0) - eb.height_at(sb).unwrap_or(0.0))
                             .abs();
-                        if overlap && !inside_b && dh > 0.3 && sb > 0.01 && sb < eb.length_m() - 0.01
+                        if overlap
+                            && !inside_b
+                            && dh > 0.3
+                            && sb > 0.01
+                            && sb < eb.length_m() - 0.01
                         {
                             metres += 1.0;
                             if t < 0.5 {
