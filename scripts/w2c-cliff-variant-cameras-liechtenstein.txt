@@ -1,0 +1,7 @@
+# place view x y z yaw pitch start_x start_z rider (W2c rule variants: the spot where strict / cap05 / cap10 differ)
+lA top -2543.9 569.0 -7387.1 0 -89 -2537.8 -7383.1 1
+lA eye -2543.9 521.2 -7371.1 0 -6 -2537.8 -7383.1 1
+lB top -2424.9 599.3 -2116.3 0 -89 -2402.6 -2098.9 2
+lB eye -2424.9 465.9 -2100.3 0 -6 -2402.6 -2098.9 2
+lC top -4563.6 531.4 9556.6 0 -89 -4551.4 9546.2 3
+lC eye -4563.6 483.6 9572.6 0 -6 -4551.4 9546.2 3

@@ -40,6 +40,34 @@ pub const HEIGHT_M: f64 = 0.3;
 pub const SHARED_GRADE: f64 = 0.04;
 /// … and never by more than this (m).
 pub const SHARED_MAX_M: f64 = 1.0;
+
+/// The shared-vertex allowance's grade and cap for this build: the
+/// defaults above, or `OCW_W2C_SHARED_GRADE` / `OCW_W2C_SHARED_MAX_M`
+/// (m per m, m) for rule-variant test builds (strict 0.3 m: grade 0,
+/// cap 0.3). Read once per process.
+pub fn shared_allowance() -> (f64, f64) {
+    static A: std::sync::OnceLock<(f64, f64)> = std::sync::OnceLock::new();
+    *A.get_or_init(|| {
+        let var = |k: &str, d: f64| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(d)
+        };
+        let a = (
+            var("OCW_W2C_SHARED_GRADE", SHARED_GRADE),
+            var("OCW_W2C_SHARED_MAX_M", SHARED_MAX_M).max(HEIGHT_M),
+        );
+        if a != (SHARED_GRADE, SHARED_MAX_M) {
+            eprintln!(
+                "road places: shared-vertex allowance {HEIGHT_M} m + {} m/m, at most {} m (rule variant)",
+                a.0, a.1
+            );
+        }
+        a
+    })
+}
 /// A run belongs to a place this far beyond its touching samples (m).
 pub const RUN_MARGIN_M: f64 = 2.0;
 /// Touching samples further apart than this (m) are two runs.
@@ -158,6 +186,11 @@ pub struct Places {
     pub long_mouths: usize,
     /// Places made by cutting long side-by-side stretches (Q10 (a)).
     pub stretch_cuts: usize,
+    /// Touching samples of two roads sharing a junction vertex that join
+    /// only by the growing allowance beyond the vertex's disc (their
+    /// heights differ by more than [`HEIGHT_M`]); per pair the largest
+    /// difference (`why` is `Height`). A report measure only.
+    pub held: Vec<Apart>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -176,6 +209,9 @@ struct Sampled {
     /// (s on this edge, partner edge) where their bands touch but differ
     /// by more than [`HEIGHT_M`].
     steep: Vec<(f64, usize)>,
+    /// Touches held only by the shared-vertex allowance (see
+    /// [`Places::held`]).
+    held: Vec<(u32, u32, Apart)>,
 }
 
 struct Ctx<'a> {
@@ -480,7 +516,8 @@ pub fn group(
                         None
                     };
                     let allow = if sh == Some(true) {
-                        (HEIGHT_M + SHARED_GRADE * (hub_d - disc)).min(SHARED_MAX_M)
+                        let (grade, max) = shared_allowance();
+                        (HEIGHT_M + grade * (hub_d - disc)).min(max)
                     } else {
                         HEIGHT_M
                     };
@@ -502,6 +539,19 @@ pub fn group(
                             },
                         ));
                         continue;
+                    }
+                    if dh > HEIGHT_M {
+                        out.held.push((
+                            pair.0,
+                            pair.1,
+                            Apart {
+                                a: pair.0,
+                                b: Some(pair.1),
+                                why: Why::Height,
+                                at: p,
+                                dh,
+                            },
+                        ));
                     }
                 }
                 out.touches.push((Partner::Edge(bu), s, sb));
@@ -539,8 +589,15 @@ pub fn group(
     let mut apart_map: BTreeMap<(u32, u32), Apart> = BTreeMap::new();
     let mut linked: BTreeSet<(u32, u32)> = BTreeSet::new();
     let mut steep: Vec<Vec<(f64, usize)>> = vec![Vec::new(); ne];
+    let mut held_map: BTreeMap<(u32, u32), Apart> = BTreeMap::new();
     for (&a, s) in edges.iter().zip(sampled) {
         steep[a] = s.steep;
+        for (x, y, ap) in s.held {
+            let e = held_map.entry((x, y)).or_insert(ap.clone());
+            if ap.dh > e.dh {
+                *e = ap;
+            }
+        }
         for &(p, _, _) in &s.touches {
             if let Partner::Edge(b) = p {
                 linked.insert((a.min(b) as u32, a.max(b) as u32));
@@ -759,6 +816,7 @@ pub fn group(
         apart_list.extend(a);
     }
     out.apart = apart_list;
+    out.held = held_map.into_values().collect();
     out.long_mouths = out.places.iter().map(|p| p.long_mouths).sum();
     out.stretch_cuts = out.places.iter().filter(|p| p.stretch_cut).count();
     out.places.sort_by(|a, b| {

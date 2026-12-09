@@ -205,6 +205,7 @@ fn place_json(
 }
 
 /// `world-builder road-places`.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     world: &Path,
     csv: Option<&PathBuf>,
@@ -213,6 +214,7 @@ pub fn run(
     at: Option<&str>,
     json: Option<&PathBuf>,
     out: Option<&PathBuf>,
+    places_jsonl: Option<&PathBuf>,
 ) {
     let mut pkg = crate::read_package(world);
     let Some(g) = pkg.graph.clone() else {
@@ -250,6 +252,16 @@ pub fn run(
     let t_solve = t.elapsed().as_secs_f64();
     for l in solve_summary(&solved, t_solve) {
         println!("{l}");
+    }
+    let held_max = p.held.iter().map(|h| h.dh).fold(0.0, f64::max);
+    println!(
+        "  held by the shared-vertex allowance (over {} m): {} pairs, {} over 0.5 m, largest {held_max:.2} m",
+        ocw_worldgen::road_places::HEIGHT_M,
+        p.held.len(),
+        p.held.iter().filter(|h| h.dh > 0.5).count()
+    );
+    if let Some(path) = places_jsonl {
+        write_places_jsonl(path, &pkg, &g, &plan, &p, &outlines, &solved);
     }
     let mut order: Vec<usize> = (0..p.places.len()).collect();
     order.sort_by(|&a, &b| {
@@ -396,6 +408,81 @@ pub fn run(
             "{total:.1} min for the plan, the grouping and the outlines: over {max_minutes} min"
         );
         std::process::exit(1);
+    }
+}
+
+/// The height of edge `e`'s profile at the point of its centre line nearest
+/// to `p` (m) and that point's distance (m).
+fn edge_height_near(g: &ocw_world::graph::RoadGraph, e: u32, p: [f64; 2]) -> Option<(f64, f64)> {
+    let ed = g.edges.get(e as usize)?;
+    let mut best: Option<(f64, f64)> = None; // (distance, s)
+    let mut acc = 0.0;
+    for w in ed.points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let l2 = d[0] * d[0] + d[1] * d[1];
+        let l = l2.sqrt();
+        let t = if l2 > 0.0 {
+            (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let q = [a[0] + d[0] * t, a[1] + d[1] * t];
+        let dist = (p[0] - q[0]).hypot(p[1] - q[1]);
+        if best.is_none_or(|b| dist < b.0) {
+            best = Some((dist, acc + t * l));
+        }
+        acc += l;
+    }
+    let (dist, s) = best?;
+    Some((ed.height_at(s)?, dist))
+}
+
+/// One JSON line per place, for comparing builds (rule variants).
+fn write_places_jsonl(
+    path: &Path,
+    pkg: &ocw_world::WorldPackage,
+    g: &ocw_world::graph::RoadGraph,
+    plan: &SurfacePlan,
+    p: &Places,
+    outlines: &[PlaceOutline],
+    solved: &[(ocw_world::junction::place::StoredPlace, SolveStats)],
+) {
+    let proj = pkg.projection();
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap_or_else(|e| {
+        eprintln!("{}: {e}", path.display());
+        std::process::exit(2);
+    }));
+    for (i, ((pl, o), (_, st))) in p.places.iter().zip(outlines).zip(solved).enumerate() {
+        let (lat, lon) = proj.unproject(pl.centre);
+        let mut edges: Vec<u32> = pl.members.iter().map(|m| m.edge).collect();
+        edges.sort_unstable();
+        let has = |e: u32| edges.binary_search(&e).is_ok();
+        let held = p
+            .held
+            .iter()
+            .filter(|h| has(h.a) && h.b.is_some_and(has))
+            .max_by(|a, b| a.dh.total_cmp(&b.dh));
+        let line = serde_json::json!({
+            "i": i, "centre": pl.centre, "lat": lat, "lon": lon, "arms": pl.arms,
+            "extent": pl.extent_m, "cut": pl.cut,
+            "members": pl.members.iter().map(|m| serde_json::json!([m.edge, (m.s0 * 10.0).round() / 10.0, (m.s1 * 10.0).round() / 10.0])).collect::<Vec<_>>(),
+            "classes": pl.members.iter().map(|m| format!("{:?}", g.edges[m.edge as usize].class)).collect::<Vec<_>>(),
+            "vertices": pl.surfaces.iter().map(|&s| plan.surfaces[s as usize].vertex).collect::<Vec<_>>(),
+            "area": (o.area_m2 * 10.0).round() / 10.0, "pieces": o.outer.len(), "holes": o.holes.len(),
+            "mouths": o.mouths.len(),
+            "steps": st.steps, "failed": st.failed,
+            "worst_step": st.worst_step.map(|s| serde_json::json!({"at": s.at, "dh": s.dh, "len": s.len,
+                "h": pl.members.iter().filter_map(|m| edge_height_near(g, m.edge, s.at))
+                    .min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)})),
+            "held": held.map(|h| serde_json::json!({"a": h.a, "b": h.b, "at": h.at, "dh": h.dh,
+                "h_a": edge_height_near(g, h.a, h.at).map(|x| x.0),
+                "h_b": h.b.and_then(|b| edge_height_near(g, b, h.at)).map(|x| x.0)})),
+            // The members' heights nearest the centre (m): for cameras.
+            "h_centre": pl.members.iter().filter_map(|m| edge_height_near(g, m.edge, pl.centre))
+                .min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0),
+        });
+        let _ = writeln!(f, "{line}");
     }
 }
 

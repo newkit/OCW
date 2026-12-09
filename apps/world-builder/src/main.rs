@@ -1081,6 +1081,11 @@ enum Cmd {
         /// JNCT (layout 6, spec 4.8.10 W2c (2b-3)) and write it here.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Write one JSON line per place (members, arms, outline, cliffs,
+        /// the largest height difference the shared-vertex allowance holds
+        /// together) for comparing builds.
+        #[arg(long)]
+        places_jsonl: Option<PathBuf>,
     },
     /// Build a route along the road graph (preferring main roads) and write
     /// it with its elevation and the surrounding terrain (ocw-route file).
@@ -5055,6 +5060,7 @@ fn main() {
             at,
             json,
             out,
+            places_jsonl,
         } => places_cmd::run(
             &world,
             csv.as_ref(),
@@ -5063,6 +5069,7 @@ fn main() {
             at.as_deref(),
             json.as_ref(),
             out.as_ref(),
+            places_jsonl.as_ref(),
         ),
         Cmd::DemImport {
             crs,

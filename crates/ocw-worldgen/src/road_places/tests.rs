@@ -1158,3 +1158,37 @@ fn a_cliff_is_a_step() {
     };
     assert!(road.excess() <= STEP_M);
 }
+
+/// The rule-variant switch (`OCW_W2C_SHARED_GRADE` / `_MAX_M`) leaves the
+/// default build alone: without the variables the allowance is the
+/// constants', and every pair the allowance holds differs by more than
+/// HEIGHT_M and at most SHARED_MAX_M.
+#[test]
+fn shared_allowance_defaults_without_the_variables() {
+    if std::env::var_os("OCW_W2C_SHARED_GRADE").is_some()
+        || std::env::var_os("OCW_W2C_SHARED_MAX_M").is_some()
+    {
+        return;
+    }
+    assert_eq!(shared_allowance(), (SHARED_GRADE, SHARED_MAX_M));
+    // Two roads parting in height beside each other from one junction: the
+    // allowance holds some samples beyond 0.3 m, none beyond its cap.
+    let v = [[0.0, 0.0], [100.0, 0.0], [100.0, 7.5], [-100.0, 0.0]];
+    let g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, RoadClass::Trunk, 7.5, |s| -0.02 * s),
+            Road::straight(&v, 0, 2, RoadClass::Tertiary, 6.0, |s| 0.015 * s),
+            Road::straight(&v, 3, 0, RoadClass::Trunk, 7.5, |_| 0.0),
+        ],
+    );
+    let p = group(&g, &surfaces(&g), |_| 0);
+    assert!(
+        !p.held.is_empty(),
+        "nothing held by the allowance: {:?}",
+        p.apart
+    );
+    for h in &p.held {
+        assert!(h.dh > HEIGHT_M && h.dh <= SHARED_MAX_M + 1e-9, "{h:?}");
+    }
+}
