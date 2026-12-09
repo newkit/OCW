@@ -25,13 +25,10 @@ use crate::event::{GhostKey, GhostOutcome};
 
 const MAGIC: &str = "ocw-ghost 1";
 
-/// `<data dir>/ocw/ghosts`; `OCW_DATA_DIR` overrides `<data dir>/ocw`.
+/// `~/OCW/Profiles/ghosts` (spec 3.2.4a; `OCW_DATA_DIR` overrides
+/// `Profiles`).
 pub fn default_dir() -> Option<PathBuf> {
-    let dir = match std::env::var_os("OCW_DATA_DIR") {
-        Some(d) => PathBuf::from(d),
-        None => dirs::data_dir()?.join("ocw"),
-    };
-    Some(dir.join("ghosts"))
+    Some(ocw_worldstore::home::UserDirs::resolve()?.ghosts())
 }
 
 /// The ghost file format.

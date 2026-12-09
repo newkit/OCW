@@ -102,15 +102,15 @@ pub fn handle(world: &mut World, out: Outcome, now: f64) -> Result<String, Strin
             if let Some(mut rec) = world.get_resource_mut::<Recording>() {
                 rec.recorder.mark_lap(now);
             }
-            // Its own folder in the activities folder, named by the date
-            // and the place it starts at.
+            // Its own folder in the activities folder, named by the date,
+            // the time and the route (spec 3.2.4a).
             let dir = world
                 .get_resource::<crate::activities::ActivitiesFolder>()
                 .cloned()
                 .map(|root| {
                     let unix_s = crate::recording::unix_now();
-                    let (place, offset) = crate::activities::place_and_offset(world, unix_s);
-                    crate::activities::RecordingDir::create(&root, unix_s, offset, &place)
+                    let (route, offset) = crate::activities::route_and_offset(world, unix_s);
+                    crate::activities::RecordingDir::create(&root, unix_s, offset, route.as_deref())
                 });
             let mut out = "Strava recording started".to_string();
             let dir = match dir {
@@ -289,8 +289,8 @@ mod tests {
             virtual_s: Vec::new(),
         });
         w.insert_resource(ActivitiesFolder {
-            dir: base.join("home/Activities/OCW"),
-            label: "Activities/OCW".into(),
+            dir: base.join("home/OCW/Activities"),
+            label: "OCW/Activities".into(),
         });
         w.insert_resource(StravaRec(StravaRecording::new(false, "Loop"), None));
         (w, base)
@@ -320,7 +320,8 @@ mod tests {
     /// there, the history finding it); S stops: the FIT file is written
     /// there too, the internal record keeps its path, the notice names the
     /// folder. The end of a ride stops and writes a running one; a second
-    /// recording that day gets ` 2`; a too-short one leaves no folder.
+    /// recording in the same minute gets `_2`; a too-short one leaves no
+    /// folder.
     #[test]
     fn a_recording_is_written_to_its_folder_on_stop_and_at_ride_end() {
         let (mut w, base) = world("stop");
@@ -330,17 +331,13 @@ mod tests {
         assert!(said.contains("writing to"), "{said}");
         let rec = w.resource::<StravaRec>().1.clone().expect("its folder");
         assert!(rec.dir.is_dir() && rec.dir.starts_with(&root));
-        // No route, world or places here: "Ride"; the world's local date.
-        assert!(
-            rec.target.folder.ends_with(" Ride"),
-            "{}",
-            rec.target.folder
-        );
-        assert!(rec.label.starts_with("Activities/OCW/20"), "{}", rec.label);
-        // A photo while it runs.
+        // No ride here: free ride; the world's local date and time.
+        assert!(rec.name.ends_with("_freeride"), "{}", rec.name);
+        assert!(rec.label.starts_with("OCW/Activities/20"), "{}", rec.label);
+        // A photo while it runs: in its media/.
         let (photo, went) = crate::photos::recording_target(&mut w).unwrap();
-        assert_eq!(photo.parent(), Some(rec.dir.as_path()));
-        assert!(photo.to_string_lossy().ends_with(" Ride photo 1.jpg"));
+        assert_eq!(photo.parent(), Some(rec.dir.join("media").as_path()));
+        assert!(photo.to_string_lossy().ends_with("_freeride_photo-1.jpg"));
         assert_eq!(went, format!("Saved to {}", rec.label));
         let time = ocw_render::media::MediaTime {
             unix_s: 1_794_992_710,
@@ -370,13 +367,14 @@ mod tests {
         assert_eq!(found[0].1, photo, "the history and the sync find it there");
         assert_eq!(
             crate::photos::ride_photo_folder(&rides, "ride-1"),
-            Some(rec.dir.clone())
+            Some(rec.dir.join("media"))
         );
         // S stops.
         feed(&mut w, 1_794_992_700, 30);
         let out = w.resource_mut::<StravaRec>().0.stop(30.0);
         let said = handle(&mut w, out, 30.0).unwrap();
-        let fit = rec.dir.join(rec.target.fit_name());
+        let fit = rec.fit_path();
+        assert_eq!(fit, rec.dir.join(format!("{}.fit", rec.name)));
         assert!(said.contains(&fit.display().to_string()), "{said}");
         assert!(fit.is_file());
         let notice = w
@@ -405,31 +403,36 @@ mod tests {
             crate::recording::load_meta(&internal).unwrap().folder,
             Some(fit.to_string_lossy().into_owned())
         );
-        // In the folder: the FIT file and the photo, each once.
-        let mut names: Vec<String> = std::fs::read_dir(&rec.dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        assert_eq!(names.len(), 2, "{names:?}");
-        assert!(names.iter().any(|n| n.ends_with(" Ride.fit")), "{names:?}");
-        assert!(
-            names.iter().any(|n| n.ends_with(" Ride photo 1.jpg")),
-            "{names:?}"
+        // In the folder: the FIT file and media/ with the photo, each once.
+        let list = |d: &std::path::Path| -> Vec<String> {
+            let mut n: Vec<String> = std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            n.sort();
+            n
+        };
+        assert_eq!(
+            list(&rec.dir),
+            [format!("{}.fit", rec.name), "media".to_string()]
+        );
+        assert_eq!(
+            list(&rec.dir.join("media")),
+            [format!("{}_photo-1.jpg", rec.name)]
         );
         // A second recording that day, ended by the end of the ride.
         let out = w.resource_mut::<StravaRec>().0.start(40.0);
         handle(&mut w, out, 40.0).unwrap();
         let second = w.resource::<StravaRec>().1.clone().unwrap();
-        assert_eq!(second.target.folder, format!("{} 2", rec.target.folder));
+        assert_ne!(second.name, rec.name);
+        if second.name[..16] == rec.name[..16] {
+            assert_eq!(second.name, format!("{}_2", rec.name), "the same minute");
+        }
         feed(&mut w, 1_794_992_800, 10);
         crate::recording::save_now(&mut w, 1e9).unwrap();
         assert!(!w.resource::<StravaRec>().0.is_recording());
-        assert!(
-            second.dir.join(second.target.fit_name()).is_file(),
-            "written at the ride's end"
-        );
+        assert!(second.fit_path().is_file(), "written at the ride's end");
         // Too short: no folder left.
         let out = w.resource_mut::<StravaRec>().0.start(60.0);
         handle(&mut w, out, 60.0).unwrap();

@@ -40,9 +40,9 @@ fn ftp_of(world: &World) -> f64 {
     ftp_w(world.resource::<Args>(), profile)
 }
 
-/// `<data dir>/ocw/workouts`: the user's workout files.
+/// `~/OCW/Workouts`: the user's workout files (spec 3.2.4a).
 pub fn workouts_dir() -> Option<std::path::PathBuf> {
-    crate::ride::data_dir().map(|d| d.join("workouts"))
+    Some(ocw_worldstore::home::UserDirs::resolve()?.workouts)
 }
 
 /// The workouts the menu offers: the files in `dir` (`.toml`, `.erg`,

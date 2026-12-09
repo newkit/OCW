@@ -391,7 +391,10 @@ mod tests {
             ocw_render::ground_detail::GroundDetailCommandPlugin,
             // `quality` (display.quality).
             ocw_ui::quality::QualityPlugin,
-            // `activities.folder` (the Strava recordings' folder).
+            // `files.home` (the OCW folder, spec 3.2.4a).
+            crate::home::HomePlugin {
+                home: Some(crate::home::Home::under(&dir.join("home"))),
+            },
             crate::activities::ActivitiesPlugin,
         ))
         .insert_resource(file_settings(Settings::default(), files.clone()))

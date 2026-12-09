@@ -1209,7 +1209,7 @@ fn register_builtin_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         User,
         Command::new("screenshot")
-            .about("Save a screenshot of the window (in a headset session: the left eye): JPEG with its time in EXIF (a .png path: PNG), by default OCW-<time>.jpg in the day's folder of the activities folder (Activities/OCW/YYYY-MM-DD, setting activities.folder); in the browser into the chosen activities folder or a download; previewed in the HUD")
+            .about("Save a screenshot of the window (in a headset session: the left eye): JPEG with its time in EXIF (a .png path: PNG), by default OCW-<time>.jpg in media/ of the ride's folder in the OCW folder (OCW/Activities/YYYY-MM-DD_HH-MM_<route>/media); in the browser into the chosen activities folder or a download; previewed in the HUD")
             .arg(Arg::new("path")),
         |world, m| {
             use crate::photo_preview::{Caption, PhotoShot};

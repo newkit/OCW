@@ -22,6 +22,7 @@ mod connection;
 mod devices;
 mod ghost;
 mod god;
+mod home;
 mod icon;
 mod input;
 #[cfg(test)]
@@ -861,10 +862,12 @@ fn main() -> AppExit {
             monitor::MonitorPlugin,
             icon::IconPlugin,
         ))
+        // The OCW folder (spec 3.2.4a): `files.home`, the moves.
+        .add_plugins(home::HomePlugin { home: None })
         .add_plugins((
             recording::RecordingPlugin::default(),
             strava::StravaPlugin::default(),
-            // Where the Strava recordings go (spec §2.8.1).
+            // The activities' folders (spec 3.2.4a).
             activities::ActivitiesPlugin,
             // The ride photographer's photos (spec §2.11).
             photos::PhotosPlugin,

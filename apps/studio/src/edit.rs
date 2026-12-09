@@ -34,25 +34,21 @@ use crate::build::{BuildJob, Sources};
 use crate::flight::StudioFlight;
 use crate::patch::StudioPackage;
 
-/// `<data dir>/ocw/studio/autosave` (`OCW_DATA_DIR` overrides
-/// `<data dir>/ocw`, as in the game).
+/// `~/OCW/Studio/autosave` (spec 3.2.4a; `OCW_DATA_DIR` overrides it
+/// with its `studio/autosave`, as in the game).
 pub fn autosave_dir() -> Option<PathBuf> {
-    Some(ocw_data_dir()?.join("studio").join("autosave"))
+    Some(user_dirs()?.autosave)
 }
 
-/// `<data dir>/ocw/routes`: where *Save route* goes when the package
-/// folder is not writable; the game lists the routes there too (spec 16H
-/// Q19).
+/// `~/OCW/Routes`: where *Save route* goes when the package folder is not
+/// writable; the game lists the routes there too (spec 16H Q19, 3.2.4a).
 pub fn data_routes_dir() -> Option<PathBuf> {
-    Some(ocw_data_dir()?.join("routes"))
+    Some(user_dirs()?.routes)
 }
 
-/// `<data dir>/ocw` (`OCW_DATA_DIR` overrides it, as in the game).
-fn ocw_data_dir() -> Option<PathBuf> {
-    match std::env::var_os("OCW_DATA_DIR") {
-        Some(d) => Some(PathBuf::from(d)),
-        None => Some(dirs::data_dir()?.join("ocw")),
-    }
+/// The OCW folder's places, found as the game finds them (spec 3.2.4a).
+pub fn user_dirs() -> Option<ocw_worldstore::home::UserDirs> {
+    ocw_worldstore::home::UserDirs::resolve()
 }
 
 /// An autosave an earlier session left for the open world.

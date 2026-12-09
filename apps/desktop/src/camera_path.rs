@@ -94,14 +94,16 @@ fn path_command() -> Command {
 }
 
 /// The file of `camera.path save / load NAME`: a bare name (no directory)
-/// in `<data dir>/ocw/camera-paths/` with `.campath` added when it has no
-/// extension; a path as given.
+/// in `~/OCW/Profiles/camera-paths/` (spec 3.2.4a) with `.campath` added
+/// when it has no extension; a path as given.
 pub fn path_file(name: &str) -> Option<PathBuf> {
     let p = PathBuf::from(name);
     if p.components().count() > 1 || p.is_absolute() {
         return Some(p);
     }
-    let mut file = crate::ride::data_dir()?.join("camera-paths").join(&p);
+    let mut file = ocw_worldstore::home::UserDirs::resolve()?
+        .camera_paths()
+        .join(&p);
     if file.extension().is_none() {
         file.set_extension("campath");
     }
@@ -110,7 +112,7 @@ pub fn path_file(name: &str) -> Option<PathBuf> {
 
 /// The names of the saved camera paths (`camera.path load NAME`).
 fn saved_paths() -> Vec<String> {
-    let Some(dir) = crate::ride::data_dir().map(|d| d.join("camera-paths")) else {
+    let Some(dir) = ocw_worldstore::home::UserDirs::resolve().map(|d| d.camera_paths()) else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(dir) else {

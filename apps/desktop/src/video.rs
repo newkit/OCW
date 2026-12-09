@@ -70,6 +70,7 @@ impl Plugin for VideoPlugin {
             .add_systems(
                 Update,
                 (
+                    follow_media,
                     video_key.run_if(ocw_render::menu::ride_input),
                     pull_audio,
                     show_in_hud,
@@ -123,8 +124,12 @@ impl Plugin for VideoPlugin {
 #[derive(Resource, Default)]
 pub struct VideoRecorder {
     active: Option<Active>,
-    /// Directory for videos (tests); default: [`default_video_dir`].
+    /// Directory for videos (`--video-dir`, tests); default: the ride's
+    /// `media/` ([`Self::media`]), else [`default_video_dir`].
     pub dir: Option<PathBuf>,
+    /// The session's `media/` in the OCW folder's activities (spec
+    /// 3.2.4a), kept by [`follow_media`].
+    pub media: Option<PathBuf>,
     /// A message for the HUD and the game time until which it is shown.
     message: Option<(String, f64)>,
 }
@@ -249,6 +254,7 @@ impl VideoRecorder {
         let dir = self
             .dir
             .clone()
+            .or_else(|| self.media.clone())
             .or_else(default_video_dir)
             .ok_or("no directory for videos")?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -540,6 +546,18 @@ pub fn hidden_beside(path: &Path, ext: &str) -> PathBuf {
     path.with_file_name(format!(".{stem}.{ext}"))
 }
 
+/// Videos go to the session's `media/` (spec 3.2.4a), as the photos.
+fn follow_media(
+    folder: Option<Res<ocw_render::stamp::PhotoFolder>>,
+    mut rec: ResMut<VideoRecorder>,
+) {
+    let dir = folder.map(|f| f.dir.clone());
+    if rec.media != dir {
+        rec.media = dir;
+    }
+}
+
+/// Without an OCW folder: the system's Videos folder + `OCW`.
 pub fn default_video_dir() -> Option<PathBuf> {
     dirs::video_dir()
         .map(|d| d.join("OCW"))

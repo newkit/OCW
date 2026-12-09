@@ -21,6 +21,8 @@ serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 dirs.workspace = true
+# The old ocw.toml read for the move to ~/OCW (spec 3.2.4a).
+toml.workspace = true
 getrandom.workspace = true
 # Downloads over HTTP(S) (MIT OR Apache-2.0; rustls, no OpenSSL).
 ureq.workspace = true

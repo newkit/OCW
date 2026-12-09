@@ -174,14 +174,20 @@ pub fn insert_setup(world: &mut World, setup: RideSetup) {
     world.insert_resource(current);
 }
 
-/// `<data dir>/ocw` (`OCW_DATA_DIR` overrides), as for the rides.
-pub fn data_dir() -> Option<PathBuf> {
-    crate::recording::default_rides_dir().and_then(|d| d.parent().map(Path::to_path_buf))
+/// The system's data folder for what is not the user's (spec 3.2.4a: the
+/// host's certificate, diagnostic reports): `<data dir>/ocw`;
+/// `OCW_DATA_DIR` overrides it.
+pub fn system_data_dir() -> Option<PathBuf> {
+    match std::env::var_os(ocw_worldstore::home::ENV_DATA) {
+        Some(d) => Some(PathBuf::from(d)),
+        None => Some(dirs::data_dir()?.join("ocw")),
+    }
 }
 
-/// Where imported routes are saved: `<data dir>/ocw/routes`.
+/// Where imported routes are saved: `~/OCW/Routes` (spec 3.2.4a;
+/// `OCW_DATA_DIR` overrides it with its `routes`).
 pub fn routes_dir() -> Option<PathBuf> {
-    data_dir().map(|d| d.join("routes"))
+    Some(ocw_worldstore::home::UserDirs::resolve()?.routes)
 }
 
 /// Directories searched for world package files: next to the app (the
@@ -206,9 +212,10 @@ fn world_dirs(args: &Args) -> Vec<PathBuf> {
     dirs
 }
 
-/// GPX files offered for import: `<data dir>/ocw/gpx` and Downloads.
+/// GPX files offered for import: `~/OCW/Routes` (spec 3.2.4a) and
+/// Downloads.
 fn gpx_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = data_dir().map(|d| d.join("gpx")).into_iter().collect();
+    let mut dirs: Vec<PathBuf> = routes_dir().into_iter().collect();
     dirs.extend(dirs::download_dir());
     dirs
 }
