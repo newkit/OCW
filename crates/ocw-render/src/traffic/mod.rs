@@ -88,6 +88,108 @@ impl VehicleView {
     }
 }
 
+/// How a vehicle's body sits on the road under it (the car-on-a-slope fix):
+/// pitched from the road heights under its axles, rolled from those under
+/// its left and right wheels, and set so the wheels' contacts lie on the
+/// surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyTilt {
+    /// Nose up (rad, about +X in the model's frame).
+    pub pitch: f32,
+    /// Right side up (rad, about +Z).
+    pub roll: f32,
+    /// The surface height under the middle between the axles (NaN: level
+    /// on the view's own height).
+    pub mid_y: f32,
+}
+
+impl BodyTilt {
+    pub const LEVEL: BodyTilt = BodyTilt {
+        pitch: 0.0,
+        roll: 0.0,
+        mid_y: f32::NAN,
+    };
+}
+
+/// The most a body tilts (rad): steeper readings are a tunnel, a bridge or
+/// a seam in the data, not a slope.
+const MAX_PITCH: f32 = 0.45;
+const MAX_ROLL: f32 = 0.14;
+
+/// The tilt of a vehicle at `pos` (local metres) heading `heading`, with
+/// its front axle `df` metres ahead of the view's point, its rear axle `dr`
+/// metres behind it (`dr` < `df`, both signed along the heading) and
+/// `half_track` the wheels' half distance. `surface` is the road surface
+/// height at local (x, z), as [`crate::Ground`]; a reading far from the
+/// vehicle's own height (a tunnel roof, a bridge deck over it) is not the
+/// road under it and gives a level body on `pos`'s own height.
+pub fn body_tilt(
+    pos: [f64; 3],
+    heading: [f64; 2],
+    df: f32,
+    dr: f32,
+    half_track: f32,
+    surface: &dyn Fn(f64, f64) -> Option<f64>,
+) -> BodyTilt {
+    let right = [-heading[1], heading[0]];
+    let sample = |along: f32, side: f32| -> Option<f32> {
+        let (a, s) = (f64::from(along), f64::from(side));
+        let h = surface(
+            pos[0] + heading[0] * a + right[0] * s,
+            pos[2] + heading[1] * a + right[1] * s,
+        )?;
+        let reach = f64::from(along.abs().max(side.abs()));
+        // Plausible: within a grade of 30 % over the reach, plus a margin.
+        ((h - pos[1]).abs() <= 0.3 + 0.3 * reach).then_some(h as f32)
+    };
+    let level = BodyTilt {
+        pitch: 0.0,
+        roll: 0.0,
+        mid_y: pos[1] as f32,
+    };
+    let (Some(hf), Some(hr)) = (sample(df, 0.0), sample(dr, 0.0)) else {
+        return level;
+    };
+    let mid = 0.5 * (df + dr);
+    let span = (df - dr).max(0.1);
+    let pitch = ((hf - hr) / span).atan().clamp(-MAX_PITCH, MAX_PITCH);
+    // The sides at the middle between the axles.
+    let roll = match (sample(mid, half_track), sample(mid, -half_track)) {
+        (Some(r), Some(l)) => ((r - l) / (2.0 * half_track).max(0.1))
+            .atan()
+            .clamp(-MAX_ROLL, MAX_ROLL),
+        _ => 0.0,
+    };
+    BodyTilt {
+        pitch,
+        roll,
+        mid_y: 0.5 * (hf + hr),
+    }
+}
+
+/// The root transform of a body whose model has the middle between its
+/// axles at model z `axle_mid_z` and the middle of its length at
+/// `centre_z`, on the view's point `pos`, tilted by `tilt`: the point
+/// between the axles on the ground stays on the surface.
+pub fn tilted_root(
+    pos: [f64; 3],
+    yaw: f32,
+    centre_z: f32,
+    axle_mid_z: f32,
+    tilt: BodyTilt,
+) -> Transform {
+    let mut p = to_vec3(pos);
+    if !tilt.mid_y.is_nan() {
+        p.y = tilt.mid_y;
+    }
+    let yaw_q = Quat::from_rotation_y(yaw);
+    // The point between the axles on the ground, in the world.
+    let mid = p + yaw_q * Vec3::new(0.0, 0.0, axle_mid_z - centre_z);
+    let rot = yaw_q * Quat::from_rotation_x(tilt.pitch) * Quat::from_rotation_z(tilt.roll);
+    let p = mid - rot * Vec3::new(0.0, 0.0, axle_mid_z);
+    Transform::from_translation(p).with_rotation(rot)
+}
+
 /// Length, width and height of a class's debug box (m; the T6 models'
 /// typical sizes).
 pub fn class_size(class: VehicleClass) -> Vec3 {
@@ -210,6 +312,7 @@ fn draw_boxes(
     view: Res<RideView>,
     debug: Res<TrafficDebug>,
     mut ents: ResMut<BoxEntities>,
+    ground: Option<Res<crate::Ground>>,
     meshes: Option<ResMut<Assets<Mesh>>>,
     materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut boxes: Query<&mut Transform, With<VehicleBox>>,
@@ -261,9 +364,21 @@ fn draw_boxes(
         .clone();
     for v in shown {
         let size = class_size(v.class);
+        // The wheels at about 0.15 and 0.85 of the box's length.
+        let tilt = ground.as_ref().map_or(BodyTilt::LEVEL, |g| {
+            body_tilt(
+                v.pos,
+                v.heading,
+                0.35 * size.z,
+                -0.35 * size.z,
+                0.4 * size.x,
+                &*g.0,
+            )
+        });
+        let base = tilted_root(v.pos, v.yaw(), 0.0, 0.0, tilt);
         let t = Transform {
-            translation: to_vec3(v.pos) + Vec3::Y * size.y / 2.0,
-            rotation: Quat::from_rotation_y(v.yaw()),
+            translation: base.translation + base.rotation * (Vec3::Y * size.y / 2.0),
+            rotation: base.rotation,
             scale: size,
         };
         let e = *ents.boxes.entry(v.id).or_insert_with(|| {
@@ -340,6 +455,96 @@ mod tests {
         assert!(v([0.0, -1.0]).yaw().abs() < 1e-6);
         let r = Quat::from_rotation_y(v([1.0, 0.0]).yaw()) * Vec3::NEG_Z;
         assert!((r - Vec3::X).length() < 1e-5, "{r}");
+    }
+
+    /// A road climbing `grade` (rise per metre) along +Z-minus, i.e. height
+    /// = base - grade * z, with an optional crest or dip.
+    fn road(grade: f64, bump: f64) -> impl Fn(f64, f64) -> Option<f64> {
+        move |_x, z| Some(-grade * z + bump * (-(z / 6.0).powi(2)).exp())
+    }
+
+    /// The four wheels' contact points of a 2.7 m wheelbase car: world y
+    /// error against the road.
+    fn wheel_errors(grade: f64, bump: f64, yaw_heading: [f64; 2]) -> Vec<f32> {
+        let f = road(grade, bump);
+        let pos = [3.0, f(3.0, 0.0).unwrap(), 0.0];
+        let (df, dr, half) = (1.35_f32, -1.35_f32, 0.8_f32);
+        let tilt = body_tilt(pos, yaw_heading, df, dr, half, &f);
+        // Model: axles at z = -1.35 / 1.35 about the centre (centre_z 0).
+        let tf = tilted_root(
+            pos,
+            VehicleView {
+                heading: yaw_heading,
+                ..test_view()
+            }
+            .yaw(),
+            0.0,
+            0.0,
+            tilt,
+        );
+        let mut out = Vec::new();
+        for z in [-1.35_f32, 1.35] {
+            for x in [-0.8_f32, 0.8] {
+                let w = tf.transform_point(Vec3::new(x, 0.0, z));
+                let h = f(f64::from(w.x), f64::from(w.z)).unwrap() as f32;
+                out.push(w.y - h);
+            }
+        }
+        out
+    }
+
+    fn test_view() -> VehicleView {
+        VehicleView {
+            id: 1,
+            class: VehicleClass::Car,
+            look: 0,
+            pos: [0.0; 3],
+            heading: [0.0, -1.0],
+            lateral: 0.0,
+            lane: 0,
+            speed: 0.0,
+            braking: false,
+            indicator: Indicator::Off,
+            line: 0,
+            doors: false,
+            parked: false,
+        }
+    }
+
+    #[test]
+    fn a_car_on_a_grade_has_all_wheels_on_the_road() {
+        // 10 % uphill (heading -Z, height rises with -z) and downhill.
+        for (grade, heading) in [
+            (0.10, [0.0, -1.0]),
+            (0.10, [0.0, 1.0]),
+            (-0.10, [0.0, -1.0]),
+        ] {
+            let e = wheel_errors(grade, 0.0, heading);
+            assert!(
+                e.iter().all(|e| e.abs() < 0.03),
+                "{grade} {heading:?}: {e:?}"
+            );
+        }
+        // Level stays level.
+        let e = wheel_errors(0.0, 0.0, [0.0, -1.0]);
+        assert!(e.iter().all(|e| e.abs() < 1e-4), "{e:?}");
+    }
+
+    #[test]
+    fn a_car_over_a_crest_and_a_dip_keeps_its_axles_on_the_road() {
+        // The axles rule: both axles touch; the body between may float or
+        // sink a little (the surface is not straight between them).
+        for bump in [0.6, -0.6] {
+            let e = wheel_errors(0.05, bump, [0.0, -1.0]);
+            assert!(e.iter().all(|e| e.abs() < 0.12), "{bump}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn a_tunnel_roof_is_not_the_road() {
+        let f = |_x: f64, _z: f64| Some(9.0);
+        let t = body_tilt([0.0, 0.0, 0.0], [0.0, -1.0], 1.35, -1.35, 0.8, &f);
+        assert_eq!((t.pitch, t.roll, t.mid_y), (0.0, 0.0, 0.0));
     }
 
     #[test]
