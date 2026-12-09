@@ -10697,7 +10697,7 @@ description = "Vehicles on a steep Andorran climb (the Ordino - Arcalis route, b
 world = true
 args = ["--world", "{world}", "--route-file", "{world_dir}/../andorra/ordino-arcalis.route", "--free-ride", "--bots", "0", "--power", "300"]
 riders = "active = \"Dot Gradient\"\n[[rider]]\nname = \"Dot Gradient\"\nweight_kg = 63.0\nheight_cm = 168.0\nbike = \"road\"\nframe_color = \"#C62828\"\njersey_color = \"#FB8C00\"\nhelmet_color = \"#212121\"\nkit = \"band\"\n"
-at = ["0.3=set --temp traffic.road busy", "0.5=time pause", "0.5=time 2026-07-15 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "1.5=teleport 6", "2.5=camera.orbit 90 8 12"]
-warmup = 6
-shot = 14
+at = ["0.3=set --temp traffic.road busy", "0.5=time pause", "0.5=time 2026-07-15 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "1.5=teleport 6", "2.5=camera.orbit 90 4 20"]
+warmup = 5
+video = 16
 pick = false
