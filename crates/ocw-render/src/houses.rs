@@ -2473,6 +2473,7 @@ mod tests {
         let specs = TileSpecs {
             specs: vec![flat],
             parts: vec![vec![]],
+            ..TileSpecs::default()
         };
         let m = tile_houses(std::slice::from_ref(b), &specs, [0.0, 0.0], 250.0);
         let up = |mesh: &MeshArrays| -> f64 {

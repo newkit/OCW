@@ -1108,6 +1108,7 @@ mod tests {
 
     /// Courtyard buildings of Tenerife (tile (-16, 21) #70: 14 points, 2
     /// holes; tile (19, -23) #658: 10 points, 2 holes) whose bridges fail.
+    #[allow(clippy::type_complexity)]
     fn courtyard_fixtures() -> Vec<(String, Vec<[f32; 2]>, Vec<Vec<[f32; 2]>>)> {
         let v: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/roof-courtyards.json"))
