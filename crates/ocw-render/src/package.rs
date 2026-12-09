@@ -1676,6 +1676,64 @@ pub fn building_footprints(
     )
 }
 
+/// The terrain mesh of a tile as drawn: J1 packages have it lowered under
+/// the junction surfaces at load; a J2 package has it settled (section
+/// `JNCT`, spec §4.8.8).
+pub fn drawn_terrain(
+    pkg: &WorldPackage,
+    key: TileKey,
+    tile: &Tile,
+    keep: Keep,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+) -> MeshArrays {
+    let mut terrain = terrain_arrays_kept(pkg, tile, keep);
+    if let (Some(pj), Some(g)) = (junctions.filter(|pj| !pj.settled), pkg.graph.as_ref()) {
+        let patches = crate::junction_mesh::patches_near(g, pj, key);
+        let grid = crate::junction_mesh::TerrainGrid {
+            origin: key.origin(f64::from(pkg.tile_size_m)),
+            spacing: pkg.spacing_m(),
+            n: pkg.samples as usize,
+        };
+        crate::junction_mesh::lower_terrain(&mut terrain, g, &patches, grid);
+    }
+    terrain
+}
+
+/// Whether buildings are drawn on their sites (spec 4.8.11); the
+/// environment variable `OCW_HOUSE_SITES=0` draws them as before (for
+/// before / after pictures).
+pub fn house_sites_on() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("OCW_HOUSE_SITES").map_or(true, |v| v != "0" && v != "off")
+    });
+    *ON
+}
+
+/// The looks of a tile's buildings on their sites (spec 4.8.11): the
+/// ground as drawn (`ground`) and the nearest roads of the tile's road
+/// space.
+pub fn tile_house_specs(
+    pkg: &WorldPackage,
+    key: TileKey,
+    buildings: &[Building],
+    roofs: &[Option<ocw_world::look::RoofColour>],
+    look: &crate::house_style::HouseLook,
+    ground: &TileGround,
+) -> crate::houses::TileSpecs {
+    let space = ocw_world::road_clear::RoadSpace::for_tile(pkg, key);
+    let height = |x: f32, z: f32| ground.height(f64::from(x), f64::from(z)).map(|h| h as f32);
+    let road = |p: [f32; 2]| {
+        space
+            .nearest([f64::from(p[0]), f64::from(p[1])])
+            .map(|(c, d)| ([c[0] as f32, c[1] as f32], d as f32))
+    };
+    let src = crate::house_site::SiteSource {
+        ground: &height,
+        road: &road,
+    };
+    crate::houses::house_specs_sited(pkg, buildings, roofs, look, Some(&src))
+}
+
 pub fn build_tile_meshes(pkg: &WorldPackage, key: TileKey) -> Option<TileMeshes> {
     build_tile_meshes_kept(pkg, key, None)
 }
@@ -1740,16 +1798,6 @@ pub fn build_tile_meshes_with(
         }
         None => (None, Vec::new()),
     };
-    // Houses (spec §14 Phase 8 T4): the style of each, then its meshes in
-    // three levels of detail.
-    let specs = kept
-        .as_deref()
-        .map(|b| crate::houses::house_specs(pkg, b, &roofs, &look.house))
-        .unwrap_or_default();
-    let houses = kept.as_deref().map_or_else(Default::default, |b| {
-        let o = key.origin(f64::from(pkg.tile_size_m));
-        crate::houses::tile_houses(b, &specs, [o[0] as f32, o[1] as f32], pkg.tile_size_m)
-    });
     let satellite = SatelliteMap::of_tile(pkg, key, &look.season_weights);
     let near = crate::bridges::bridges_near(pkg, key);
     let size = f64::from(pkg.tile_size_m);
@@ -1767,25 +1815,31 @@ pub fn build_tile_meshes_with(
                 .collect()
         })
         .unwrap_or_default();
-    let solid = kept
-        .as_deref()
-        .map_or_else(SolidFootprints::default, |b| building_footprints(b, &specs));
     let roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
-    let mut terrain = terrain_arrays_kept(pkg, tile, keep);
-    // J1 packages: the terrain lowered under the junction surfaces at load;
-    // a J2 package has it settled (section `JNCT`, spec §4.8.8).
-    if let (Some(pj), Some(g)) = (junctions.filter(|pj| !pj.settled), pkg.graph.as_ref()) {
-        let patches = crate::junction_mesh::patches_near(g, pj, key);
-        let grid = crate::junction_mesh::TerrainGrid {
-            origin: key.origin(f64::from(pkg.tile_size_m)),
-            spacing: pkg.spacing_m(),
-            n: pkg.samples as usize,
-        };
-        crate::junction_mesh::lower_terrain(&mut terrain, g, &patches, grid);
-    }
+    let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
     // The plants, the fields' stands, the lamps and the obstacles stand
     // on the ground as drawn (spec §4.6.1).
     let ground = TileGround::new(pkg, key, Some(&terrain));
+    // Houses (spec §14 Phase 8 T4): the style of each on its site (the
+    // drawn ground and the nearest road, spec 4.8.11), then its meshes in
+    // three levels of detail.
+    let specs = kept
+        .as_deref()
+        .map(|b| {
+            if house_sites_on() {
+                tile_house_specs(pkg, key, b, &roofs, &look.house, &ground)
+            } else {
+                crate::houses::house_specs(pkg, b, &roofs, &look.house)
+            }
+        })
+        .unwrap_or_default();
+    let houses = kept.as_deref().map_or_else(Default::default, |b| {
+        let o = key.origin(f64::from(pkg.tile_size_m));
+        crate::houses::tile_houses(b, &specs, [o[0] as f32, o[1] as f32], pkg.tile_size_m)
+    });
+    let solid = kept
+        .as_deref()
+        .map_or_else(SolidFootprints::default, |b| building_footprints(b, &specs));
     let mut plants =
         crate::vegetation::tile_plants(pkg, key, &classed, keep, look.season.as_deref(), &ground);
     plants.crowns.shrink_to_fit();
@@ -3745,7 +3799,10 @@ mod tests {
         // The building is camera-solid, the forest is not.
         assert_eq!(m.solid.len(), 1);
         let roof = m.solid.top_at(16.0, 74.0).expect("solid building");
-        assert_eq!(roof, 10.5, "ridge height");
+        // The ridge 10 m above the ground floor, which stands at the
+        // ground in front of the wall facing the road (spec 4.8.11 Q1 (a),
+        // Q2 (a)): a little above the footprint's mean on this slope.
+        assert!((10.5..11.0).contains(&roof), "ridge height {roof}");
         let (tree, _) = sites[0];
         assert_eq!(m.solid.top_at(f64::from(tree.x), f64::from(tree.z)), None);
         // Textured terrain: white vertices with texture coordinates.

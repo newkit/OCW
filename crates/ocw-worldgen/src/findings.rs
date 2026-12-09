@@ -220,6 +220,23 @@ pub fn classify(key: &str) -> Option<Class> {
         _ if k.starts_with("side.") => quality("I13", "junction_side", "", "junction sides"),
         "road.holes" => safety("I14", "road_hole", "m²", "road strips", Fail),
         "object.foot_off_ground" => quality("I15", "object_foot", "m", "placement"),
+        // Buildings on slopes (spec 4.8.11 (d)): windows and doors of the
+        // drawn houses under the drawn ground; the target is zero. A buried
+        // window fails the build (none left in any world since the window
+        // guard (c)); doors are measured as quality.
+        "building.window_buried" => safety(
+            "I15",
+            "window_buried",
+            "m",
+            "house drawing (ocw-render house_site)",
+            Fail,
+        ),
+        "building.door_buried" => quality(
+            "I15",
+            "door_buried",
+            "m",
+            "house drawing (ocw-render house_site)",
+        ),
         _ if k.starts_with("seam.") => {
             safety("I16", "tile_seam", "m", "package tiles", Pending("W5"))
         }
@@ -698,7 +715,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 46] = [
+const KEYS: [&str; 48] = [
     "plants.on_road",
     "occupancy.on_road.lamp",
     "occupancy.building_on_road",
@@ -724,6 +741,8 @@ const KEYS: [&str; 46] = [
     "side.gap",
     "road.holes",
     "object.foot_off_ground",
+    "building.window_buried",
+    "building.door_buried",
     "seam.terrain",
     "lamp.foot.in_carriageway",
     "water.missing",
