@@ -597,8 +597,9 @@ fn golden_tenerife_knot_and_split() {
     let back = ocw_world::junction::section::read_junctions(&b).unwrap();
     assert_eq!(back.places, recs);
     let stored = JunctionSet::with_index(&g, Some(std::sync::Arc::new(back)));
-    for rec in &recs {
+    for (pi, rec) in recs.iter().enumerate() {
         let surf = PlaceSurface::of(rec).unwrap();
+        let mesh = stored.place_surface(&g, pi).expect("drawn");
         for (i, m) in rec.members.iter().enumerate() {
             let e = m.edge as usize;
             let ed = &g.edges[e];
@@ -615,8 +616,14 @@ fn golden_tenerife_knot_and_split() {
                 if let Some(drawn) =
                     surf.height_on(rec, i, s, q, || stored.strip_height(&g, e, s, q))
                 {
+                    // Ridden as drawn (W2c (2b-4)): the drawn mesh's
+                    // triangles; the hand-over's smoothstep within 1 cm (pieces of 0.5 m:
+                    // about a twelfth of the step over it).
                     let ridden = stored.place_height(&g, e, s, q).expect("ridden");
-                    assert!((ridden - drawn).abs() < 1e-9, "edge {e} at {s}");
+                    if place_on_is(&stored, &g, e, s, q, pi) {
+                        assert_eq!(Some(ridden), mesh.height_at(q), "edge {e} at {s}");
+                    }
+                    assert!((ridden - drawn).abs() < 1e-2, "edge {e} at {s}");
                 }
                 s += 0.5;
             }
@@ -799,14 +806,138 @@ fn the_stored_place_is_ridden_as_drawn() {
         while s <= f64::from(m.s1) {
             let c = along(&g, e, s);
             let q = [c[0] + 0.3, c[1] - 0.2];
-            if let Some(drawn) = surf.height_on(&rec, i, s, q, || stored.strip_height(&g, e, s, q))
+            // The design at q's own station (the 0.3 m off the line moves
+            // it along the road).
+            let ed = &g.edges[e];
+            let (sq, _) = ocw_world::junction::placed::station(
+                ed,
+                &ocw_world::junction::cumulative_lengths(&ed.points),
+                q,
+            );
+            if let Some(drawn) =
+                surf.height_on(&rec, i, sq, q, || stored.strip_height(&g, e, sq, q))
             {
+                // Ridden as drawn (W2c (2b-4)): the drawn mesh's
+                // triangles; the hand-over's smoothstep within 1 cm (pieces of 0.5 m:
+                // about a twelfth of the step over it).
                 let ridden = stored.place_height(&g, e, s, q).expect("ridden");
-                assert!((ridden - drawn).abs() < 1e-9, "edge {e} at {s}");
+                let mesh = stored.place_surface(&g, 0).expect("drawn");
+                assert_eq!(Some(ridden), mesh.height_at(q), "edge {e} at {s}");
+                assert!(
+                    (ridden - drawn).abs() < 1e-2,
+                    "edge {e} at {s}: {ridden} vs {drawn}, member {i} {m:?}, members {:?}",
+                    rec.members
+                );
                 n += 1;
             }
             s += 0.37;
         }
     }
     assert!(n > 50, "{n}");
+}
+
+/// Whether the place the junction set rides at `q` on edge `e` is `pi`.
+fn place_on_is(js: &JunctionSet, g: &RoadGraph, e: usize, s: f64, q: P2, pi: usize) -> bool {
+    js.place_runs(g, e)
+        .iter()
+        .filter(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6)
+        .count()
+        <= 1
+        && js.place_runs(g, e).iter().any(|r| r.place == pi)
+        && js
+            .place_surface(g, pi)
+            .is_some_and(|m| m.height_at(q).is_some())
+}
+
+// --- W2c (2b-4): the solved T drawn -----------------------------------------------
+
+/// The solved T as the renderer draws it: the ridden height is the drawn
+/// mesh's at every point of the place, the mesh has no crack, every strip
+/// ends on its mouth row at the place's height there (no gap, no
+/// overlap), and the junction's own surface rules are off for the ends
+/// inside it.
+#[test]
+fn the_solved_t_is_drawn_as_ridden_and_its_strips_end_at_the_mouths() {
+    use ocw_world::junction::section::{JunctionIndex, read_junctions, write_junctions};
+    let (g, js, _, rec, _) = solved_t();
+    let mut index = JunctionIndex::of_set(&g, &js, 0);
+    index.places = vec![rec.clone()];
+    let mut b = Vec::new();
+    write_junctions(&index, &mut b);
+    let stored =
+        JunctionSet::with_index(&g, Some(std::sync::Arc::new(read_junctions(&b).unwrap())));
+    let mesh = stored.place_surface(&g, 0).expect("drawn");
+    // No crack: every inner edge between two triangles.
+    let mut edges: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+    for t in &mesh.triangles {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    assert!(edges.values().all(|&c| c <= 2));
+    // Ridden = drawn on every member's band.
+    let mut n = 0;
+    for m in &rec.members {
+        let e = m.edge as usize;
+        let mut s = f64::from(m.s0);
+        while s <= f64::from(m.s1) {
+            let c = along(&g, e, s);
+            for off in [-1.5, 0.0, 1.1] {
+                let ed = &g.edges[e];
+                let d = sub(ed.points[1], ed.points[0]);
+                let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                let q = [c[0] - d[1] / l * off, c[1] + d[0] / l * off];
+                if let Some(h) = stored.place_height(&g, e, s, q) {
+                    assert_eq!(Some(h), mesh.height_at(q), "edge {e} at {s}");
+                    n += 1;
+                }
+            }
+            s += 0.29;
+        }
+    }
+    assert!(n > 100, "{n}");
+    // The strips end on the mouth rows.
+    for (ei, strip) in ocw_world::junction::fixtures::strips(&g) {
+        assert!(stored.end_in_place(&g, ei, 0) || stored.end_in_place(&g, ei, 1));
+        let pieces = stored
+            .shape_strip_pieces(&g, ei, &strip.points, strip.width_m / 2.0)
+            .expect("cut");
+        assert_eq!(pieces.len(), 1, "edge {ei}");
+        let p = &pieces[0];
+        let run = stored.place_runs(&g, ei)[0];
+        let ed = &g.edges[ei];
+        let cum = ocw_world::junction::cumulative_lengths(&ed.points);
+        let end = if p.junction_end[0] {
+            p.rows[0]
+        } else {
+            p.rows[p.rows.len() - 1]
+        };
+        let mouth = rec
+            .mouths
+            .iter()
+            .find(|m| m.edges.contains(&(ei as u32)))
+            .expect("a mouth");
+        let (m0, m1) = (rec.at(mouth.row[0]), rec.at(mouth.row[1]));
+        for c in end {
+            let q = [f64::from(c[0]), f64::from(c[2])];
+            // On the row's line …
+            let ab = sub(m1, m0);
+            let cr = (ab[0] * (q[1] - m0[1]) - ab[1] * (q[0] - m0[0])).abs()
+                / (ab[0] * ab[0] + ab[1] * ab[1]).sqrt();
+            assert!(cr < 1e-3, "edge {ei}: {cr} off the row");
+            // … at the place's height there.
+            let h = mesh.height_at(q).expect("on the place");
+            assert!(
+                (f64::from(c[1]) - h).abs() < 2e-3,
+                "edge {ei}: {} vs {h}",
+                c[1]
+            );
+        }
+        // Nothing of the strip inside the run.
+        for q in &p.points {
+            let (s, _) =
+                ocw_world::junction::placed::station(ed, &cum, [f64::from(q[0]), f64::from(q[2])]);
+            assert!(s <= run.s0 + 1e-3 || s >= run.s1 - 1e-3, "edge {ei} at {s}");
+        }
+    }
 }

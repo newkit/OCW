@@ -227,13 +227,18 @@ fn the_ridden_height_is_the_drawn_one() {
     write_junctions(&index, &mut b);
     let js = JunctionSet::with_index(&g, Some(Arc::new(read_junctions(&b).unwrap())));
     let surf = PlaceSurface::of(&p).unwrap();
+    // The drawn surface (W2c (2b-4)): the ridden height to the bit; the
+    // hand-over's smoothstep drawn in pieces (here a 0.1 m step: within 2 cm).
+    let drawn_surf = js.place_surface(&g, 0).unwrap();
     for s in [40.0, 40.4, 41.0, 45.0, 50.0, 58.7, 60.0] {
         let q = [s - 50.0, 1.0];
         let ridden = js.place_height(&g, 0, s, q).unwrap();
-        let drawn = surf
+        let drawn = drawn_surf.height_at(q).unwrap();
+        assert!((ridden - drawn).abs() < 1e-12, "{s}");
+        let design = surf
             .height_on(&p, 0, s, q, || js.strip_height(&g, 0, s, q))
             .unwrap();
-        assert!((ridden - drawn).abs() < 1e-12, "{s}");
+        assert!((ridden - design).abs() < 0.02, "{s}: {ridden} vs {design}");
     }
     assert!((js.place_height(&g, 0, 50.0, [0.0, 1.0]).unwrap() - f(0.0, 1.0)).abs() < 1e-4);
     assert!((js.place_height(&g, 0, 40.0, [-10.0, 0.0]).unwrap() - 21.6).abs() < 1e-4);
@@ -273,4 +278,266 @@ fn whole_centimetres_and_millimetres_are_stored_compactly() {
     let s = PlaceSurface::of(&p).unwrap();
     let h = s.height_at([-30.0, 1.0]).unwrap();
     assert!((h - f(-30.0, 1.0)).abs() < 1e-3, "{h}");
+}
+
+// --- W2c (2b-4): the places drawn -------------------------------------------------
+
+/// A straight primary road from x = −50 to 50 climbing 4 % with a place
+/// 0.1 m above it over x −10 … 10 (its mouth rows at s = 40 and 60), the
+/// junction set with it stored.
+fn placed_road() -> (crate::graph::RoadGraph, StoredPlace, JunctionSet) {
+    let v = [[-50.0, 0.0], [50.0, 0.0]];
+    let g = graph(
+        &v,
+        vec![Road::straight(&v, 0, 1, RoadClass::Primary, 6.0, |d| {
+            20.0 + 0.04 * d
+        })],
+    );
+    let f = |x: f64, z: f64| 20.0 + 0.04 * (x + 50.0) + 0.1 + 0.01 * z;
+    let mut p = rect_place(0, -10.0, 10.0, 3.0, f);
+    p.members[0].s0 = 40.0;
+    p.members[0].s1 = 60.0;
+    let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
+    index.places = vec![p.clone()];
+    let mut b = Vec::new();
+    write_junctions(&index, &mut b);
+    let js = JunctionSet::with_index(&g, Some(Arc::new(read_junctions(&b).unwrap())));
+    (g, p, js)
+}
+
+/// The surface the renderer draws is the one the rider rides, at every
+/// point of the place (W2c (2b-4)): the junction set's lookup is the drawn
+/// triangles; over the hand-over they draw the smoothstep (pieces of at
+/// about 0.5 m; within a fifth of the place's step over it, here 0.1 m),
+/// and the field elsewhere exactly.
+#[test]
+fn the_drawn_place_is_ridden_everywhere() {
+    let (g, p, js) = placed_road();
+    let drawn = js.place_surface(&g, 0).unwrap();
+    let field = PlaceSurface::of(&p).unwrap();
+    assert!(
+        drawn.triangles.len() > field.triangles.len(),
+        "the hand-over cut finer"
+    );
+    let (mut n, mut worst) = (0, 0.0f64);
+    let mut x = -9.99;
+    while x < 10.0 {
+        let mut z = -2.95;
+        while z < 3.0 {
+            let (q, s) = ([x, z], x + 50.0);
+            if let Some(ridden) = js.place_height(&g, 0, s, q) {
+                let d = drawn.height_at(q).unwrap();
+                assert!((ridden - d).abs() < 1e-12, "{q:?}");
+                let design = field
+                    .height_on(&p, 0, s, q, || js.strip_height(&g, 0, s, q))
+                    .unwrap();
+                worst = worst.max((d - design).abs());
+                if (s - 40.0).min(60.0 - s) > HAND_OVER_M + 1.0 {
+                    assert!((d - field.height_at(q).unwrap()).abs() < 1e-9, "{q:?}");
+                }
+                n += 1;
+            }
+            z += 0.37;
+        }
+        x += 0.23;
+    }
+    assert!(n > 1000, "{n}");
+    assert!(worst < 0.02, "drawn against the smoothstep: {worst} m");
+    // At the mouth rows the strip's height (no step), past them none.
+    for z in [-3.0, -1.5, 0.0, 2.9] {
+        let h = drawn.height_at([-10.0, z]).unwrap();
+        assert!(
+            (h - js.strip_height(&g, 0, 40.0, [-10.0, z])).abs() < 1e-9,
+            "{z}"
+        );
+    }
+    assert!(js.place_height(&g, 0, 39.0, [-11.0, 0.0]).is_none());
+}
+
+/// The drawn mesh has no crack: every inner edge is shared by two
+/// triangles (no T-junction where the hand-over is cut finer), the rim is
+/// the outline and the holes' rims, and the hole stays a hole.
+#[test]
+fn the_drawn_place_has_no_crack_and_its_holes_stay_holes() {
+    let (g, p, js) = placed_road();
+    let drawn = js.place_surface(&g, 0).unwrap();
+    let mut edges: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+    for t in &drawn.triangles {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    assert!(
+        edges.values().all(|&c| c <= 2),
+        "an edge of three triangles"
+    );
+    let rim: f64 = edges
+        .iter()
+        .filter(|(_, c)| **c == 1)
+        .map(|((a, b), _)| {
+            let (p0, p1) = (drawn.vertices[*a as usize], drawn.vertices[*b as usize]);
+            ((p1[0] - p0[0]).powi(2) + (p1[2] - p0[2]).powi(2)).sqrt()
+        })
+        .sum();
+    // The outline 20 × 6 m and the hole 1.2 × 0.4 m.
+    assert!((rim - (52.0 + 3.2)).abs() < 1e-6, "rim {rim}");
+    // Area: the rectangle less the hole.
+    let area: f64 = drawn
+        .triangles
+        .iter()
+        .map(|t| {
+            let q = t.map(|i| drawn.vertices[i as usize]);
+            0.5 * ((q[1][0] - q[0][0]) * (q[2][2] - q[0][2])
+                - (q[2][0] - q[0][0]) * (q[1][2] - q[0][2]))
+                .abs()
+        })
+        .sum();
+    assert!((area - (120.0 - 0.48)).abs() < 1e-6, "{area}");
+    assert!(
+        drawn.height_at([0.0, -0.4]).is_none(),
+        "the hole is drawn as a hole"
+    );
+    assert!(js.place_height(&g, 0, 50.0, [0.0, -0.4]).is_none());
+    let _ = p;
+}
+
+/// The strips end at the mouth rows (W2c (2b-4)): the road's strip is cut
+/// into the pieces outside the place's run, each ending on the place's
+/// mouth row with its corners at the height the place has there – no gap
+/// and no overlap at the hand-over.
+#[test]
+fn the_strips_end_on_the_mouth_rows() {
+    let (g, _, js) = placed_road();
+    let (_, strip) = crate::junction::fixtures::strips(&g).remove(0);
+    let pieces = js
+        .shape_strip_pieces(&g, 0, &strip.points, strip.width_m / 2.0)
+        .expect("cut");
+    assert_eq!(pieces.len(), 2);
+    let drawn = js.place_surface(&g, 0).unwrap();
+    let (a, b) = (&pieces[0], &pieces[1]);
+    assert!(a.points.iter().all(|q| q[0] <= -10.0 + 1e-4));
+    assert!(b.points.iter().all(|q| q[0] >= 10.0 - 1e-4));
+    assert_eq!(a.junction_end, [false, true]);
+    assert_eq!(b.junction_end, [true, false]);
+    for (row, x) in [(a.rows[a.rows.len() - 1], -10.0f32), (b.rows[0], 10.0)] {
+        for c in row {
+            assert!((c[0] - x).abs() < 1e-4, "on the row: {c:?}");
+            assert!((c[2].abs() - 3.0).abs() < 1e-4, "the row's corner: {c:?}");
+            let h = drawn.height_at([f64::from(c[0]), f64::from(c[2])]).unwrap();
+            assert!((f64::from(c[1]) - h).abs() < 1e-4, "{c:?}: {h}");
+        }
+    }
+    // The second piece's dress starts where it starts along the strip.
+    let want = 60.0 * (1.0f32 + 0.04 * 0.04).sqrt();
+    assert!((b.cut_m[0] - want).abs() < 0.01, "{}", b.cut_m[0]);
+    // Ridden outside: the strip's own height.
+    assert_eq!(js.drawn_height(&g, 0, 30.0, [-20.0, 1.0]), None);
+}
+
+/// Packages without places are shaped and ridden as before: no end lies
+/// in a place, and the pieces are the shaped strip.
+#[test]
+fn packages_without_places_are_drawn_as_before() {
+    for g in [
+        t_junction(RoadClass::Secondary, 0.04, 0.08),
+        crate::junction::fixtures::crossing([0.02, -0.03, 0.05, 0.0]),
+        crate::junction::fixtures::split(30.0, 6.0, 5.0, 0.03),
+        crate::junction::fixtures::dual_carriageway_t(),
+    ] {
+        for js in [
+            JunctionSet::new(&g),
+            JunctionSet::with_index(
+                &g,
+                Some(Arc::new(JunctionIndex::of_set(
+                    &g,
+                    &JunctionSet::new(&g),
+                    0,
+                ))),
+            ),
+        ] {
+            assert!(!js.has_places());
+            for (ei, s) in crate::junction::fixtures::strips(&g) {
+                for k in 0..2 {
+                    assert!(!js.end_in_place(&g, ei, k));
+                }
+                let half = s.width_m / 2.0;
+                assert_eq!(
+                    js.shape_strip_pieces(&g, ei, &s.points, half),
+                    js.shape_strip(&g, ei, &s.points, half).map(|x| vec![x]),
+                    "edge {ei}"
+                );
+            }
+        }
+    }
+}
+
+/// A ring that touches itself (a point twice: the 29 Tenerife places
+/// that did not mesh in W2c (2b-3)) is meshed as the loops it makes.
+#[test]
+fn a_ring_touching_itself_meshes_as_its_loops() {
+    let pts: Vec<[f32; 2]> = vec![
+        [0.0, 0.0],
+        [4.0, -2.0],
+        [4.0, 2.0],
+        [0.0, 0.0],
+        [-4.0, 2.0],
+        [-4.0, -2.0],
+    ];
+    let mut p = StoredPlace {
+        flags: PLACE_SOLVED,
+        centre: [100.0, 50.0],
+        outer: vec![PlaceRing {
+            tags: vec![PieceTag::Fillet; pts.len()],
+            pts,
+        }],
+        ..Default::default()
+    };
+    p.heights = vec![7.0; p.point_count()];
+    let tris = mesh(&p).expect("meshed as two loops");
+    assert_eq!(tris.len(), 2);
+    let s = PlaceSurface::of(&p).unwrap();
+    assert!((s.height_at([103.0, 50.0]).unwrap() - 7.0).abs() < 1e-9);
+    assert!((s.height_at([97.0, 50.0]).unwrap() - 7.0).abs() < 1e-9);
+    assert!(s.height_at([100.0, 51.5]).is_none());
+}
+
+/// Two places whose runs overlap on the road between them (s 56 … 60): each
+/// point of the overlap is drawn by the place it lies deeper in – the one
+/// the rider rides there ([`Places::place_on`]) – and by that one only.
+#[test]
+fn where_two_places_overlap_the_deeper_one_is_drawn() {
+    let v = [[-50.0, 0.0], [50.0, 0.0]];
+    let g = graph(
+        &v,
+        vec![Road::straight(&v, 0, 1, RoadClass::Primary, 6.0, |d| {
+            20.0 + 0.04 * d
+        })],
+    );
+    let fa = |x: f64, z: f64| 20.0 + 0.04 * (x + 50.0) + 0.1 + 0.01 * z;
+    let fb = |x: f64, z: f64| 20.0 + 0.04 * (x + 50.0) + 0.3 - 0.01 * z;
+    let mut a = rect_place(0, -10.0, 10.0, 3.0, fa);
+    (a.members[0].s0, a.members[0].s1) = (40.0, 60.0);
+    let mut b = rect_place(0, 6.0, 26.0, 3.0, fb);
+    (b.members[0].s0, b.members[0].s1) = (56.0, 76.0);
+    let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
+    index.places = vec![a, b];
+    let mut bytes = Vec::new();
+    write_junctions(&index, &mut bytes);
+    let js = JunctionSet::with_index(&g, Some(Arc::new(read_junctions(&bytes).unwrap())));
+    let (sa, sb) = (
+        js.place_shown(&g, 0).unwrap(),
+        js.place_shown(&g, 1).unwrap(),
+    );
+    for (s, deeper) in [(56.5, 0), (57.2, 0), (58.8, 1), (59.5, 1)] {
+        for z in [-2.5, 0.0, 2.5] {
+            let q = [s - 50.0, z];
+            let (ha, hb) = (sa.height_at(q), sb.height_at(q));
+            assert_eq!(ha.is_some(), deeper == 0, "{q:?}");
+            assert_eq!(hb.is_some(), deeper == 1, "{q:?}");
+            let ridden = js.place_height(&g, 0, s, q).unwrap();
+            assert!((ridden - ha.or(hb).unwrap()).abs() < 1e-12, "{q:?}");
+        }
+    }
+    // Away from the overlap each place is drawn whole.
+    assert!(sa.height_at([-5.0, 1.0]).is_some() && sb.height_at([20.0, 1.0]).is_some());
 }

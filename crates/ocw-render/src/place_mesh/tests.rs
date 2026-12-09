@@ -1,0 +1,668 @@
+//! The places drawn (spec 4.8.10 W2c (2b-4)): at the layer the rider sees
+//! them – the tile's road meshes as the renderer builds them.
+
+use super::*;
+use crate::junction_mesh::{PackageJunctions, shape_tile, shaped_meshes};
+use crate::road_mesh::{RoadContext, decode_b};
+use ocw_world::TileKey;
+use ocw_world::junction::JunctionSet;
+use ocw_world::junction::fixtures::{Road, graph};
+use ocw_world::junction::place::{PLACE_SOLVED, PlaceMember, PlaceMouth, PlaceSide};
+use ocw_world::junction::section::{JunctionIndex, read_junctions, write_junctions};
+use ocw_world::road_dress::MarkingStyle;
+
+const SIZE: f64 = 1000.0;
+const C: [f64; 2] = [500.0, 500.0];
+
+/// A T in the middle of tile (0, 0): a secondary road along x climbing
+/// 3 % (two edges, split at the T), a residential road to +z climbing 5 %.
+fn t_graph() -> RoadGraph {
+    let v = [
+        C,
+        [C[0] - 120.0, C[1]],
+        [C[0] + 120.0, C[1]],
+        [C[0], C[1] + 120.0],
+    ];
+    graph(
+        &v,
+        vec![
+            Road::straight(&v, 1, 0, RoadClass::Secondary, 7.5, |s| (s - 120.0) * 0.03),
+            Road::straight(&v, 0, 2, RoadClass::Secondary, 7.5, |s| s * 0.03),
+            Road::straight(&v, 0, 3, RoadClass::Tertiary, 6.0, |s| s * 0.05),
+        ],
+    )
+}
+
+/// The field of the T's place: 2 cm above the main road.
+fn field(q: [f64; 2]) -> f64 {
+    0.03 * (q[0] - C[0]) + 0.02
+}
+
+fn seg_d(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1]))
+        .clamp(0.0, 1.0);
+    ((a[0] + ab[0] * t - p[0]).powi(2) + (a[1] + ab[1] * t - p[1]).powi(2)).sqrt()
+}
+
+fn inside(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
+    let mut c = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a[1] > q[1]) != (b[1] > q[1])
+            && q[0] < a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        {
+            c = !c;
+        }
+    }
+    c
+}
+
+/// The T's outline (package metres, counter-clockwise) and its pieces.
+fn t_outline() -> (Vec<[f64; 2]>, Vec<PieceTag>) {
+    let p = |x: f64, z: f64| [C[0] + x, C[1] + z];
+    (
+        vec![
+            p(-20.0, -3.75),
+            p(20.0, -3.75),
+            p(20.0, 3.75),
+            p(3.0, 3.75),
+            p(3.0, 15.0),
+            p(-3.0, 15.0),
+            p(-3.0, 3.75),
+            p(-20.0, 3.75),
+        ],
+        vec![
+            PieceTag::Side(0),
+            PieceTag::Mouth(1),
+            PieceTag::Side(1),
+            PieceTag::Side(2),
+            PieceTag::Mouth(2),
+            PieceTag::Side(3),
+            PieceTag::Fillet,
+            PieceTag::Mouth(0),
+        ],
+    )
+}
+
+/// The T's place: its three members from the T out to their mouth rows
+/// (20, 20 and 15 m), its junction surface taken in, a grid of inner
+/// points, the field 2 cm above the main road.
+fn t_place(g: &RoadGraph) -> StoredPlace {
+    let centre = [C[0], C[1] + 3.0];
+    let off = |q: [f64; 2]| [(q[0] - centre[0]) as f32, (q[1] - centre[1]) as f32];
+    let (ring, tags) = t_outline();
+    let patch = JunctionSet::new(g)
+        .own_patch(g, 0)
+        .expect("the T's surface")
+        .vertex;
+    let side = |edge, left| PlaceSide {
+        edge,
+        left,
+        sidewalk_m: 2.0,
+        kerb_m: 0.12,
+    };
+    let mut p = StoredPlace {
+        flags: PLACE_SOLVED,
+        centre,
+        arms: 3,
+        members: vec![
+            PlaceMember {
+                edge: 0,
+                s0: 100.0,
+                s1: 120.0,
+                inner: false,
+                open: [true, false],
+            },
+            PlaceMember {
+                edge: 1,
+                s0: 0.0,
+                s1: 20.0,
+                inner: false,
+                open: [false, true],
+            },
+            PlaceMember {
+                edge: 2,
+                s0: 0.0,
+                s1: 15.0,
+                inner: false,
+                open: [false, true],
+            },
+        ],
+        surfaces: vec![patch],
+        mouths: vec![
+            PlaceMouth {
+                edges: vec![0],
+                row: [off(ring[7]), off(ring[0])],
+                out: [-1.0, 0.0],
+            },
+            PlaceMouth {
+                edges: vec![1],
+                row: [off(ring[1]), off(ring[2])],
+                out: [1.0, 0.0],
+            },
+            PlaceMouth {
+                edges: vec![2],
+                row: [off(ring[4]), off(ring[5])],
+                out: [0.0, 1.0],
+            },
+        ],
+        sides: vec![side(0, false), side(1, true), side(2, false), side(2, true)],
+        outer: vec![PlaceRing {
+            pts: ring.iter().map(|&q| off(q)).collect(),
+            tags,
+        }],
+        ..Default::default()
+    };
+    let mut x = -19.0;
+    while x < 20.0 {
+        let mut z = -3.5;
+        while z < 15.0 {
+            let q = [C[0] + x, C[1] + z];
+            let clear =
+                (0..ring.len()).all(|k| seg_d(q, ring[k], ring[(k + 1) % ring.len()]) > 0.3);
+            if inside(&ring, q) && clear {
+                p.inner.push(off(q));
+            }
+            z += 1.5;
+        }
+        x += 1.5;
+    }
+    p.heights = p.points().iter().map(|&q| field(q) as f32).collect();
+    p
+}
+
+/// The T's junctions with its place stored (JNCT layout 6).
+fn t_junctions(g: &RoadGraph) -> PackageJunctions {
+    let mut index = JunctionIndex::of_set(g, &JunctionSet::new(g), 0);
+    index.places = vec![t_place(g)];
+    let mut b = Vec::new();
+    write_junctions(&index, &mut b);
+    let mut pj = PackageJunctions::of_graph(g, SIZE);
+    pj.set = JunctionSet::with_index(g, Some(Arc::new(read_junctions(&b).unwrap())));
+    pj.index_places(SIZE);
+    pj
+}
+
+fn ctx<'a>(
+    style: &'a MarkingStyle,
+    ground: &'a dyn Fn(f32, f32) -> Option<f32>,
+) -> RoadContext<'a> {
+    RoadContext {
+        colours: None,
+        ground,
+        deck: &|_| false,
+        style,
+    }
+}
+
+/// The drawn height of mesh `m` at `q` (its triangles, less the lift).
+fn mesh_height(m: &MeshArrays, q: [f64; 2], lift: f32) -> Option<f64> {
+    for t in m.indices.chunks(3) {
+        let p = [0, 1, 2].map(|k| m.positions[t[k] as usize]);
+        let (a, b, c) = (p[0], p[1], p[2]);
+        let d = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+        if d.abs() < 1e-9 {
+            continue;
+        }
+        let (qx, qz) = (q[0] as f32, q[1] as f32);
+        let w1 = ((qx - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (qz - a[2])) / d;
+        let w2 = ((b[0] - a[0]) * (qz - a[2]) - (qx - a[0]) * (b[2] - a[2])) / d;
+        let w0 = 1.0 - w1 - w2;
+        if w0 >= -1e-5 && w1 >= -1e-5 && w2 >= -1e-5 {
+            return Some(f64::from(w0 * a[1] + w1 * b[1] + w2 * c[1] - lift));
+        }
+    }
+    None
+}
+
+/// The place's surface as the tile draws it is the one the rider rides:
+/// at every point of the T the drawn triangles' height is the junction
+/// set's ridden height; the junction surface it takes in is not drawn.
+#[test]
+fn a_place_is_drawn_as_it_is_ridden() {
+    let g = t_graph();
+    let pj = t_junctions(&g);
+    let strips: Vec<_> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|x| x.1)
+        .collect();
+    let style = MarkingStyle::default();
+    let key = TileKey { x: 0, z: 0 };
+    let t = shape_tile(&g, &pj, key, SIZE, &strips, &style);
+    assert!(
+        t.patches.is_empty(),
+        "the taken-in junction surface is not drawn"
+    );
+    assert_eq!(t.places.len(), 1);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let c = ctx(&style, &ground);
+    let mut m = MeshArrays::default();
+    place_mesh(&mut m, &g, &t.places[0], &c);
+    let (ring, _) = t_outline();
+    let mut n = 0;
+    let mut x = -19.9;
+    while x < 20.0 {
+        let mut z = -3.7;
+        while z < 15.0 {
+            let q = [C[0] + x, C[1] + z];
+            if inside(&ring, q) {
+                let (e, s) = if z > 3.75 {
+                    (2, z)
+                } else if x < 0.0 {
+                    (0, x + 120.0)
+                } else {
+                    (1, x)
+                };
+                let ridden = pj.set.place_height(&g, e, s, q).expect("ridden");
+                let drawn = mesh_height(&m, q, crate::ROAD_SURFACE_LIFT_M).expect("drawn");
+                assert!((ridden - drawn).abs() < 1e-4, "{q:?}: {ridden} vs {drawn}");
+                n += 1;
+            }
+            z += 0.41;
+        }
+        x += 0.53;
+    }
+    assert!(n > 500, "{n}");
+}
+
+/// The strips meet the place at its mouth rows: each ends on its row, at
+/// the place's drawn height there – no gap, no overlap; nothing of a
+/// strip lies inside the place.
+#[test]
+fn the_strips_meet_the_place_at_its_mouth_rows() {
+    let g = t_graph();
+    let pj = t_junctions(&g);
+    let strips: Vec<_> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|x| x.1)
+        .collect();
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let c = ctx(&style, &ground);
+    let mut m = MeshArrays::default();
+    place_mesh(&mut m, &g, &t.places[0], &c);
+    let (ring, _) = t_outline();
+    let rows = [(ring[7], ring[0]), (ring[1], ring[2]), (ring[4], ring[5])];
+    let mut met = 0;
+    for (s, r) in t.strips.iter().zip(&t.rows) {
+        let r = r.as_ref().expect("shaped");
+        for p in &s.points {
+            let q = [f64::from(p[0]), f64::from(p[2])];
+            let deep = inside(&ring, q)
+                && (0..ring.len()).all(|k| seg_d(q, ring[k], ring[(k + 1) % ring.len()]) > 1e-3);
+            assert!(!deep, "a strip point inside the place: {q:?}");
+        }
+        for end in [r[0], r[r.len() - 1]] {
+            let on = rows.iter().any(|(a, b)| {
+                end.iter()
+                    .all(|c| seg_d([f64::from(c[0]), f64::from(c[2])], *a, *b) < 1e-3)
+            });
+            if !on {
+                continue;
+            }
+            met += 1;
+            for corner in end {
+                let q = [f64::from(corner[0]), f64::from(corner[2])];
+                let h = mesh_height(&m, q, crate::ROAD_SURFACE_LIFT_M).expect("on the place");
+                assert!(
+                    (f64::from(corner[1]) - h).abs() < 1e-4,
+                    "{q:?}: {} vs {h}",
+                    corner[1]
+                );
+            }
+        }
+    }
+    assert_eq!(met, 3, "every strip ends on its mouth row");
+}
+
+/// The lane lines end where they meet another member's lane (Q3 (a)): the
+/// side road's lines stop at the main road's edge, the main road's edge
+/// line breaks where the side road leaves and runs on on the other side,
+/// its centre line runs through.
+#[test]
+fn the_lane_lines_end_where_they_meet_another_lane() {
+    let g = t_graph();
+    let pj = t_junctions(&g);
+    let strips: Vec<_> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|x| x.1)
+        .collect();
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let c = ctx(&style, &ground);
+    let mut m = MeshArrays::default();
+    place_markings(&mut m, &g, &t.places[0], &c);
+    assert!(!m.positions.is_empty());
+    let mut side_road = 0;
+    let (mut gap_edge, mut far_edge, mut through_centre) = (false, false, false);
+    for (p, (uv, b)) in m.positions.iter().zip(m.uvs.iter().zip(&m.uvs_b)) {
+        let (x, z) = (f64::from(p[0]) - C[0], f64::from(p[2]) - C[1]);
+        let (_, kind, extra) = decode_b(b[0]);
+        assert_eq!(kind, Kind::Crossing as u8);
+        assert!(extra & LANE_LINES_EXTRA != 0);
+        let code = MarkCode::decode(b[1] as u32, extra & 1023);
+        // The side road's ribbon (6 m wide): beyond the main road's edge.
+        if z > 3.8 || (x.abs() <= 3.0 + 1e-3 && z > 3.74 && uv[0].abs() <= 3.0) {
+            if z > 3.8 {
+                side_road += 1;
+            }
+            continue;
+        }
+        assert!((-3.75 - 1e-3..=3.75 + 1e-3).contains(&z), "{x}, {z}");
+        if x.abs() < 1.5 && z > 0.0 && !code.edge_lines {
+            gap_edge = true;
+        }
+        if x.abs() > 6.0 && z > 0.0 && code.edge_lines {
+            far_edge = true;
+        }
+        if x.abs() < 0.6 && code.centre != CentreLine::None {
+            through_centre = true;
+        }
+    }
+    assert!(side_road > 0);
+    assert!(gap_edge, "the edge line breaks where the side road leaves");
+    assert!(far_edge, "and runs on beyond it");
+    assert!(through_centre, "the centre line runs through");
+}
+
+/// Twin zebras (v8.84): two zebras of one footway on the touching
+/// carriageways of a place become one across both, square to the higher
+/// road; a third farther off and one of another place stay.
+#[test]
+fn twin_zebras_become_one() {
+    let g = t_graph();
+    let pj = t_junctions(&g);
+    let surface = pj.set.place_surface(&g, 0).unwrap();
+    let z = |edge: usize, class, at: [f64; 2], place| PlaceCrossing {
+        place,
+        surface: surface.clone(),
+        edge,
+        class,
+        at,
+        dir: [1.0, 0.0],
+        half: 3.0,
+        kind: CrossingKind::Zebra,
+        side: Half::Both,
+        merged: 1,
+    };
+    let out = merge_twin_zebras(vec![
+        z(5, RoadClass::Residential, [100.0, 5.5], 0),
+        z(4, RoadClass::Secondary, [100.5, 0.0], 0),
+        z(6, RoadClass::Secondary, [100.0, 20.0], 0),
+        z(7, RoadClass::Secondary, [100.0, 4.0], 1),
+    ]);
+    assert_eq!(out.len(), 3);
+    let m = out.iter().find(|c| c.merged == 2).expect("merged");
+    assert_eq!(m.edge, 4, "square to the higher road");
+    // Across both: z from −3 to 8.5, halfway along.
+    assert!((m.half - 5.75).abs() < 1e-9, "{}", m.half);
+    assert!((m.at[1] - 2.75).abs() < 1e-9);
+    assert!((m.at[0] - 100.25).abs() < 1e-9);
+}
+
+/// Old packages: no place, no crossing on one, nothing drawn differently.
+#[test]
+fn packages_without_places_draw_no_places() {
+    let g = t_graph();
+    let pj = PackageJunctions::of_graph(&g, SIZE);
+    assert!(!pj.set.has_places());
+    let strips: Vec<_> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|x| x.1)
+        .collect();
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    assert!(t.places.is_empty() && t.crossings.is_empty());
+    assert_eq!(t.patches.len(), 1, "the junction surface as before");
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let before = shaped_meshes(&t, &ctx(&style, &ground));
+    // The same as the junction surfaces alone.
+    assert!(!before.roads.positions.is_empty());
+}
+
+/// The places of a package as drawn (spec 4.8.10 W2c (2b-4); run on a
+/// build machine: `OCW_PLACES_PKG=path cargo test -p ocw-render --release
+/// --lib places_of_a_package -- --ignored --nocapture`, with
+/// `OCW_PLACES_TILES=1` every tile shaped for the crossings): how many are
+/// drawn and how many fall back, the hand-over drawn against its
+/// smoothstep, the triangles, the junction surfaces taken in, the twin
+/// zebras.
+#[test]
+#[ignore = "needs a world package"]
+fn places_of_a_package() {
+    use ocw_world::junction::place::{PlaceSurface, mesh};
+    let Ok(path) = std::env::var("OCW_PLACES_PKG") else {
+        return;
+    };
+    let pkg = ocw_world::WorldPackage::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let g = pkg.graph.clone().unwrap();
+    let pj = PackageJunctions::new(&pkg).unwrap();
+    let recs = pj.set.stored_places();
+    let solved = recs.iter().filter(|r| r.solved()).count();
+    let unsolved_meshing = recs
+        .iter()
+        .filter(|r| !r.solved() && mesh(r).is_some())
+        .count();
+    let t0 = std::time::Instant::now();
+    let (mut drawn, mut tri_field, mut tri_drawn) = (0usize, 0usize, 0usize);
+    let mut fallback: Vec<usize> = Vec::new();
+    for (i, r) in recs.iter().enumerate() {
+        if !r.solved() {
+            continue;
+        }
+        match pj.set.place_surface(&g, i) {
+            Some(d) => {
+                drawn += 1;
+                tri_drawn += d.triangles.len();
+                tri_field += PlaceSurface::of(r).map_or(0, |f| f.triangles.len());
+            }
+            None => fallback.push(i),
+        }
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    eprintln!(
+        "places: {} stored, {solved} solved, {} not solved ({unsolved_meshing} of them mesh now), {drawn} drawn, {} solved but not meshed (fallback) {:?}; surfaces made in {secs:.1} s; triangles {tri_field} field -> {tri_drawn} drawn",
+        recs.len(),
+        recs.len() - solved,
+        fallback.len(),
+        &fallback[..fallback.len().min(10)],
+    );
+    // The hand-over: drawn against its smoothstep, along the members' open
+    // ends (centre and ± half the half width, every 0.1 m).
+    let mut dev: Vec<f64> = Vec::new();
+    let mut ridden_off = 0.0f64;
+    let mut bad_places = std::collections::BTreeSet::new();
+    let mut worst_at = (0.0f64, [0.0f64; 2], 0usize, 0u32, 0.0f64, 0.0f64, 0.0f64);
+    for (i, r) in recs.iter().enumerate() {
+        let (Some(d), Some(f)) = (pj.set.place_surface(&g, i), PlaceSurface::of(r)) else {
+            continue;
+        };
+        for (mi, m) in r.members.iter().enumerate() {
+            let e = &g.edges[m.edge as usize];
+            if e.points.len() < 2 {
+                continue;
+            }
+            let cum = ocw_world::junction::cumulative_lengths(&e.points);
+            let (s0, s1) = (f64::from(m.s0), f64::from(m.s1));
+            let blend = ocw_world::junction::place::HAND_OVER_M.min((s1 - s0) / 2.0);
+            for (k, a, dir) in [(0, s0, 1.0), (1, s1, -1.0)] {
+                if !m.open[k] {
+                    continue;
+                }
+                let mut t = 0.0;
+                while t <= blend {
+                    let s = a + dir * t;
+                    let (c, fw) = ocw_world::junction::frame_at(&e.points, &cum, s);
+                    for off in [-0.25, 0.0, 0.25] {
+                        let u = off * e.width_m;
+                        let q = [c[0] - fw[1] * u, c[1] + fw[0] * u];
+                        let (Some(dh), Some(want)) = (
+                            d.height_at(q),
+                            f.height_on(r, mi, s, q, || {
+                                pj.set.strip_height(&g, m.edge as usize, s, q)
+                            }),
+                        ) else {
+                            continue;
+                        };
+                        dev.push((dh - want).abs());
+                        if (dh - want).abs() > 0.1 {
+                            bad_places.insert(i);
+                        }
+                        if (dh - want).abs() > worst_at.0 {
+                            worst_at = ((dh - want).abs(), q, i, m.edge, s, dh, want);
+                        }
+                        if let Some(rh) = pj.set.place_height(&g, m.edge as usize, s, q)
+                            && pj
+                                .set
+                                .place_runs(&g, m.edge as usize)
+                                .iter()
+                                .filter(|x| s >= x.s0 && s <= x.s1)
+                                .count()
+                                == 1
+                        {
+                            ridden_off = ridden_off.max((rh - dh).abs());
+                        }
+                    }
+                    t += 0.1;
+                }
+            }
+        }
+    }
+    dev.sort_by(f64::total_cmp);
+    let q = |p: f64| {
+        dev.get(((dev.len() as f64 - 1.0) * p) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    eprintln!(
+        "hand-over: {} samples, drawn against the smoothstep median {:.4} mm, p99 {:.3} mm, max {:.2} mm; ridden against drawn max {:.6} mm",
+        dev.len(),
+        1e3 * q(0.5),
+        1e3 * q(0.99),
+        1e3 * q(1.0),
+        1e3 * ridden_off
+    );
+    eprintln!("hand-over worst (off, point, place, edge, s, drawn, design): {worst_at:?}");
+    eprintln!(
+        "hand-over samples over 2 cm: {}, over 10 cm: {} in {} places",
+        dev.iter().filter(|d| **d > 0.02).count(),
+        dev.iter().filter(|d| **d > 0.1).count(),
+        bad_places.len()
+    );
+    {
+        let (_, q, i, _, _, _, _) = worst_at;
+        let r = &recs[i];
+        let f = PlaceSurface::of(r).unwrap();
+        eprintln!("  field there {:?}", f.height_at(q));
+        eprintln!(
+            "  mouths {:?}",
+            r.mouths.iter().map(|m| m.edges.clone()).collect::<Vec<_>>()
+        );
+        for (mi, m) in r.members.iter().enumerate() {
+            let e = &g.edges[m.edge as usize];
+            let cum = ocw_world::junction::cumulative_lengths(&e.points);
+            let (s, d) = ocw_world::junction::placed::station(e, &cum, q);
+            eprintln!(
+                "  member {mi} {m:?} width {} station s {s:.2} d {d:.2} strip {:.3} design {:?}",
+                e.width_m,
+                pj.set.strip_height(&g, m.edge as usize, s, q),
+                f.height_on(r, mi, s, q, || pj.set.strip_height(
+                    &g,
+                    m.edge as usize,
+                    s,
+                    q
+                ))
+            );
+        }
+    }
+    // Overlapping runs of two places: the triangles a deeper place holds.
+    let (mut sharing, mut dropped) = (0usize, 0usize);
+    for i in 0..recs.len() {
+        let (Some(d), Some(s)) = (pj.set.place_surface(&g, i), pj.set.place_shown(&g, i)) else {
+            continue;
+        };
+        if s.triangles.len() < d.triangles.len() {
+            sharing += 1;
+            dropped += d.triangles.len() - s.triangles.len();
+        }
+    }
+    eprintln!("overlapping runs: {sharing} places give {dropped} triangles to a deeper place");
+    let taken = (0..g.vertices.len())
+        .filter_map(|v| pj.set.own_patch(&g, v))
+        .filter(|p| pj.set.patch_place(&g, p.vertex).is_some())
+        .count();
+    eprintln!("junction surfaces taken in by drawn places (not drawn): {taken}");
+    // The golden places: the knot 2359 and the split at vertex 14490.
+    for (name, pick) in [
+        (
+            "knot",
+            Box::new(|r: &StoredPlace| {
+                r.members.iter().any(|m| m.edge == 10517)
+                    && r.members.iter().any(|m| m.edge == 44662)
+            }) as Box<dyn Fn(&StoredPlace) -> bool>,
+        ),
+        (
+            "split 14490",
+            Box::new(|r: &StoredPlace| {
+                r.members
+                    .iter()
+                    .filter(|m| {
+                        let e = &g.edges[m.edge as usize];
+                        e.from.0 == 14490 || e.to.0 == 14490
+                    })
+                    .count()
+                    >= 3
+            }),
+        ),
+    ] {
+        if let Some(i) = recs.iter().position(pick) {
+            let r = &recs[i];
+            let d = pj.set.place_surface(&g, i);
+            eprintln!(
+                "{name}: place {i} at ({:.1}, {:.1}), {} members, {} mouths, {} holes, {} painted, drawn {}, {} triangles",
+                r.centre[0],
+                r.centre[1],
+                r.members.len(),
+                r.mouths.len(),
+                r.holes.len(),
+                r.painted.len(),
+                d.is_some(),
+                d.map_or(0, |d| d.triangles.len())
+            );
+        }
+    }
+    if std::env::var("OCW_PLACES_TILES").is_err() {
+        return;
+    }
+    let style = MarkingStyle::default();
+    let (mut cut, mut on_places, mut zebras, mut twins, mut tiles) = (0, 0, 0, 0, 0);
+    let t1 = std::time::Instant::now();
+    for (key, tile) in &pkg.tiles {
+        let t = shape_tile(
+            &g,
+            &pj,
+            *key,
+            f64::from(pkg.tile_size_m),
+            &tile.roads,
+            &style,
+        );
+        tiles += 1;
+        cut += t.strips.len().saturating_sub(tile.roads.len());
+        on_places += t.crossings.len();
+        zebras += t
+            .crossings
+            .iter()
+            .filter(|c| c.kind == CrossingKind::Zebra)
+            .count();
+        let merged = merge_twin_zebras(t.crossings.clone());
+        twins += merged.iter().filter(|c| c.merged > 1).count();
+    }
+    eprintln!(
+        "tiles: {tiles} shaped in {:.1} s, {cut} more strip pieces, {on_places} crossings on places ({zebras} zebras), {twins} twin zebras painted as one",
+        t1.elapsed().as_secs_f64()
+    );
+}
