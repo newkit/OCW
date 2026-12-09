@@ -1081,6 +1081,16 @@ mod tests {
     fn app(name: &str) -> (App, PathBuf) {
         let rides = std::env::temp_dir().join(format!("ocw-ride-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&rides);
+        let app = app_with(&rides, None);
+        (app, rides)
+    }
+
+    /// [`app`] recording into `rides`; with `activities` the activities'
+    /// plugin too, on that folder (a scratch OCW folder's).
+    fn app_with(
+        rides: &std::path::Path,
+        activities: Option<crate::activities::ActivitiesFolder>,
+    ) -> App {
         let args = Args::parse_from([
             "ocw-desktop",
             "--bots",
@@ -1106,14 +1116,17 @@ mod tests {
             },
             crate::devices::DevicesPlugin,
             crate::recording::RecordingPlugin {
-                dir: Some(rides.clone()),
+                dir: Some(rides.to_path_buf()),
             },
-            crate::menu::MenuPlugin,
-            RidePlugin,
         ));
+        if let Some(a) = activities {
+            app.insert_resource(a)
+                .add_plugins(crate::activities::ActivitiesPlugin);
+        }
+        app.add_plugins((crate::menu::MenuPlugin, RidePlugin));
         app.world_mut().resource_mut::<ConsoleState>().permission = Permission::Dev;
         app.update();
-        (app, rides)
+        app
     }
 
     fn run(app: &mut App, line: &str) -> String {
@@ -2485,5 +2498,153 @@ mod tests {
             "{labels:?}"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+    /// Spec 3.2.4a end to end through the desktop's glue, in a scratch OCW
+    /// folder: a ride written from its start and flushed, a crash; the
+    /// restart recovers it into `Activities/<name>/<name>.fit` with the
+    /// notice and the history entry; a ride that ends normally keeps
+    /// `<name>.fit` with its photo in `media/`; a short ride is deleted
+    /// with the note.
+    #[test]
+    fn rides_are_kept_recovered_or_left_out_in_the_ocw_folder() {
+        use crate::ride_file::{RideFile, RideNotice};
+        let home = std::env::temp_dir().join(format!("ocw-home-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let dirs = ocw_worldstore::home::UserDirs::at(&home, ocw_worldstore::home::Source::Env);
+        let acts = dirs.activities.clone();
+        let start = |rides: &std::path::Path| {
+            let mut app = app_with(
+                rides,
+                Some(crate::activities::ActivitiesFolder {
+                    dir: acts.clone(),
+                    label: "OCW/Activities".into(),
+                }),
+            );
+            assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+            app.update();
+            app
+        };
+        // Rides `secs` s at `speed` m/s from now on, as the recording
+        // systems do (the samples, the file followed every 0.5 s).
+        let ride = |app: &mut App, secs: u32, speed: f64| {
+            let w = app.world_mut();
+            let base = crate::recording::game_now(w) + 1.0;
+            let unix = crate::recording::unix_now();
+            let track = Route::test_loop();
+            for i in 0..=secs * 2 {
+                let t = f64::from(i) * 0.5;
+                w.resource_mut::<Recording>().recorder.observe(
+                    &track,
+                    None,
+                    crate::recording::Sample {
+                        game_s: base + t,
+                        distance: speed * t,
+                        speed,
+                        power_w: 200.0,
+                        ..Default::default()
+                    },
+                    unix,
+                );
+                crate::recording::follow_file_at(w, base + t);
+            }
+            w.resource::<RideFile>().target().cloned().expect("a file")
+        };
+        let said = |app: &mut App| {
+            let mut out: Vec<String> = Vec::new();
+            let mut n = app.world_mut().resource_mut::<RideNotice>();
+            let mut t = 1.0e6;
+            while let Some(m) = n.message(t) {
+                if out.last().map(String::as_str) != Some(m) {
+                    out.push(m.to_string());
+                }
+                t += 1.0;
+            }
+            out
+        };
+        let in_history = |app: &App, rel: &str| {
+            app.world()
+                .resource::<ocw_ui::history::TrainingHistory>()
+                .history
+                .rides
+                .iter()
+                .any(|r| r.fit.as_deref() == Some(rel))
+        };
+
+        // 1. A ride of 6 min, flushed every minute, then the crash.
+        let mut app = start(&dirs.rides());
+        let crashed = ride(&mut app, 6 * 60 + 10, 8.0);
+        assert!(crashed.own_folder && crashed.folder.parent() == Some(acts.as_path()));
+        assert!(crashed.part().is_file() && !crashed.fit().exists());
+        drop(app);
+        std::fs::File::options()
+            .write(true)
+            .open(crashed.part())
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(900))
+            .unwrap();
+
+        // 2. The restart recovers it: the file, the notice, the history.
+        let mut app = start(&dirs.rides());
+        assert!(crashed.fit().is_file() && !crashed.part().exists());
+        let bytes = std::fs::read(crashed.fit()).unwrap();
+        assert_eq!(ocw_fit::crc16(0, &bytes), 0, "a complete FIT file");
+        let notes = said(&mut app);
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.starts_with("Recovered an unfinished ride from")
+                    && n.ends_with("(6 min).")),
+            "{notes:?}"
+        );
+        let s = &crashed.stem;
+        assert!(in_history(&app, &format!("{s}/{s}.fit")));
+
+        // 3. A ride that ends normally, with a photo: `<name>.fit` and its
+        // `media/`.
+        let kept = ride(&mut app, 150, 8.0);
+        assert_ne!(kept.folder, crashed.folder, "a folder of its own");
+        let photos = app
+            .world()
+            .resource::<ocw_render::stamp::PhotoFolder>()
+            .clone();
+        assert_eq!(photos.dir, kept.folder.join("media"), "the ride's media/");
+        let (photo, _) =
+            crate::photos::photo_target(Some(&photos), Some(&dirs.rides()), "ride", 1).unwrap();
+        std::fs::write(&photo, b"jpg").unwrap();
+        save_ride(app.world_mut());
+        let s = &kept.stem;
+        let mut listing: Vec<String> = std::fs::read_dir(&kept.folder)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        listing.sort();
+        assert_eq!(
+            listing,
+            vec![format!("{s}.fit"), format!("{s}.toml"), "media".to_string()]
+        );
+        assert!(photo.is_file());
+        assert!(in_history(&app, &format!("{s}/{s}.fit")));
+
+        // 4. A short ride: deleted, with the note.
+        let short = ride(&mut app, 20, 5.0);
+        assert_ne!(short.folder, kept.folder);
+        assert!(short.part().is_file());
+        save_ride(app.world_mut());
+        assert!(!short.folder.exists());
+        assert!(
+            said(&mut app)
+                .iter()
+                .any(|n| n == "Short ride – not saved (under 5 min and 1 km)."),
+        );
+        let n = app
+            .world()
+            .resource::<ocw_ui::history::TrainingHistory>()
+            .history
+            .rides
+            .len();
+        assert_eq!(n, 2, "the recovered and the kept ride");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -184,6 +184,8 @@ pub const OLD_DATA: &[(&str, &str)] = &[
     ("workshop.toml", "Profiles/workshop.toml"),
     ("hearts-ledger.jsonl", "Profiles/hearts-ledger.jsonl"),
     ("training", "Profiles/training"),
+    // The training history (`<rider>.json`), next to the ride records.
+    ("history", "Profiles/history"),
     ("routes", "Routes"),
     ("workouts", "Workouts"),
     ("studio", "Studio"),
@@ -878,6 +880,7 @@ mod tests {
             ".local/share/ocw/workshop.toml",
             ".local/share/ocw/hearts-ledger.jsonl",
             ".local/share/ocw/training/workshop.toml",
+            ".local/share/ocw/history/Ada Rider.json",
             ".local/share/ocw/routes/my.gpx",
             ".local/share/ocw/workouts/w.zwo",
             ".local/share/ocw/studio/autosave/w.json",
@@ -923,6 +926,10 @@ mod tests {
                 "OCW/Profiles/hearts-ledger.jsonl",
             ),
             (
+                ".local/share/ocw/history/Ada Rider.json",
+                "OCW/Profiles/history/Ada Rider.json",
+            ),
+            (
                 ".local/share/ocw/rides/2026-11-18_10-05-00.fit",
                 "OCW/Profiles/rides/2026-11-18_10-05-00.fit",
             ),
@@ -959,6 +966,15 @@ mod tests {
         let d = UserDirs::resolve_with(&sys, &no_env).unwrap();
         assert_eq!(d.source, Source::Default);
         assert!(d.rides().join("2026-11-18_10-05-00.fit").is_file());
+        // The training history next to the ride records (the desktop
+        // reads it from `rides/../history`).
+        assert!(
+            d.rides()
+                .parent()
+                .unwrap()
+                .join("history/Ada Rider.json")
+                .is_file()
+        );
         assert!(d.trusted_keys.is_file());
         assert!(h.join(".local/share/ocw/worlds/x.ocwpkg").is_file());
         assert!(h.join(".config/ocw/keys/world.key").is_file());

@@ -397,7 +397,10 @@ pub struct ActivitiesPlugin;
 
 impl Plugin for ActivitiesPlugin {
     fn build(&self, app: &mut App) {
-        if let Some(f) = activities_folder() {
+        // A folder set before (tests: a scratch OCW folder) stays.
+        if !app.world().contains_resource::<ActivitiesFolder>()
+            && let Some(f) = activities_folder()
+        {
             app.insert_resource(f);
         }
         session_folder(app.world_mut());

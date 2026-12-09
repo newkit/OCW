@@ -11,9 +11,12 @@
 //! notice "Recovered an unfinished ride from 2026-12-09 10:05 (42 min).";
 //! a recovered short ride follows the same rule.
 //!
-//! Where the file goes is one function, [`ride_target`]: the rides folder
-//! for now (`<data dir>/ocw/rides/<start>.fit`); the one folder for the
-//! user's data (`~/OCW/Activities/<name>/<name>.fit`) plugs in there.
+//! Where the file goes: the ride's own folder in the activities
+//! ([`activity_target`]: `~/OCW/Activities/<name>/<name>.fit`, `<name>` =
+//! `YYYY-MM-DD_HH-MM_<route or freeride>`, the session's folder whose
+//! `media/` holds the ride's photos and videos – chosen by
+//! `crate::recording`); without an activities folder the rides folder as
+//! before ([`ride_target`]: `<rides>/<start>.fit`).
 
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
@@ -52,13 +55,27 @@ impl RideTarget {
     }
 }
 
-/// Where the ride started at `start_unix_s` (UTC) on `route` is written,
-/// under `rides` (the rides folder): `<rides>/<start>.fit`, with `-2`,
-/// `-3`, … when a finished or unfinished ride has the name already. The
-/// one place that names the file – the user's folder `~/OCW` (spec 3.2.4a:
-/// `Activities/YYYY-MM-DD_HH-MM_<route>/`, its own folder) plugs in here.
-pub fn ride_target(rides: &Path, start_unix_s: i64, route: &str) -> RideTarget {
-    let _ = route;
+/// The ride's own folder `name` in the activities `root` (spec 3.2.4a):
+/// `<root>/<name>/<name>.fit`, removed with a short ride unless it holds
+/// media.
+pub fn activity_target(root: &Path, name: &str) -> RideTarget {
+    RideTarget {
+        folder: root.join(name),
+        stem: name.to_string(),
+        own_folder: true,
+    }
+}
+
+/// Whether `target`'s ride file (finished or not) is there already.
+pub fn taken(target: &RideTarget) -> bool {
+    target.fit().exists() || target.part().exists()
+}
+
+/// Without an activities folder: the ride started at `start_unix_s` (UTC)
+/// is written under `rides` (the rides folder) as `<rides>/<start>.fit`,
+/// with `-2`, `-3`, … when a finished or unfinished ride has the name
+/// already.
+pub fn ride_target(rides: &Path, start_unix_s: i64) -> RideTarget {
     let base = file_stem(start_unix_s);
     let taken = |stem: &str| {
         rides.join(format!("{stem}.fit")).exists()
@@ -103,10 +120,17 @@ fn append(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 impl RideFile {
+    /// Whether the next [`RideFile::follow`] makes the file (and needs its
+    /// target).
+    pub fn wants_target(&self) -> bool {
+        self.open.is_none() && !self.failed
+    }
+
     /// One frame of the recording: the file is made at the ride's first
     /// record and fed afterwards (flushed every [`FLUSH_INTERVAL_S`] of
-    /// `game_s`). `rides`: the rides folder.
-    pub fn follow(&mut self, rec: &RideRecorder, rides: Option<&Path>, game_s: f64) {
+    /// `game_s`). `target`: where it goes (read when it is made; `None`:
+    /// nowhere, the ride is written at its end).
+    pub fn follow(&mut self, rec: &RideRecorder, target: Option<RideTarget>, game_s: f64) {
         if rec.records().is_empty() {
             return;
         }
@@ -119,11 +143,11 @@ impl RideFile {
                 }
             }
             None if !self.failed => {
-                let Some(rides) = rides else {
+                let Some(target) = target else {
                     self.failed = true;
                     return;
                 };
-                match open(rec, rides, game_s) {
+                match open(rec, target, game_s) {
                     Ok(o) => {
                         info!(path = %o.target.part().display(), "ride recording to disk");
                         self.open = Some(o);
@@ -163,9 +187,8 @@ impl RideFile {
     }
 }
 
-fn open(rec: &RideRecorder, rides: &Path, game_s: f64) -> Result<OpenFit, String> {
-    let start = rec.start_unix_s().ok_or("no start")?;
-    let target = ride_target(rides, start, rec.route_name());
+fn open(rec: &RideRecorder, target: RideTarget, game_s: f64) -> Result<OpenFit, String> {
+    rec.start_unix_s().ok_or("no start")?;
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     std::fs::create_dir_all(&target.folder).map_err(|e| err(&target.folder, e))?;
     // The sidecar first: a recovered ride keeps its route's name.
@@ -278,12 +301,13 @@ pub enum Recovered {
     Unreadable(PathBuf, String),
 }
 
-/// Closes the rides a crash left unfinished under `rides` (spec 3.2.4a
-/// *After a crash*); files touched within [`RECOVER_AFTER_S`] of `now`
-/// are left (another app may be writing them).
-pub fn recover(rides: &Path, rule: KeepRule, now: SystemTime) -> Vec<Recovered> {
+/// Closes the rides a crash left unfinished under `root` (the activities
+/// or the rides folder; spec 3.2.4a *After a crash*); files touched
+/// within [`RECOVER_AFTER_S`] of `now` are left (another app may be
+/// writing them). A ride in a folder of `root` is that folder's own.
+pub fn recover(root: &Path, rule: KeepRule, now: SystemTime) -> Vec<Recovered> {
     let mut out = Vec::new();
-    for part in unfinished(rides) {
+    for part in unfinished(root) {
         let fresh = std::fs::metadata(&part)
             .and_then(|m| m.modified())
             .ok()
@@ -299,7 +323,7 @@ pub fn recover(rides: &Path, rule: KeepRule, now: SystemTime) -> Vec<Recovered> 
         let target = RideTarget {
             folder: part.parent().map(Path::to_path_buf).unwrap_or_default(),
             stem: name.trim_end_matches(".fit.part").to_string(),
-            own_folder: part.parent() != Some(rides),
+            own_folder: part.parent() != Some(root),
         };
         let bytes = match std::fs::read(&part) {
             Ok(b) => b,
@@ -423,16 +447,20 @@ mod tests {
         }
     }
 
+    /// The test rides' activity folder (UTC start 2026-12-09 10:05).
+    const NAME: &str = "2026-12-09_10-05_Loop";
+
     /// Rides `secs` seconds in 0.5 s frames at `speed`, following the
-    /// file as the app does.
-    fn ride(rides: &Path, secs: u32, speed: f64) -> (RideRecorder, RideFile) {
+    /// file as the app does, into its own folder in the activities `root`.
+    fn ride(root: &Path, secs: u32, speed: f64) -> (RideRecorder, RideFile) {
         let route = Route::test_loop();
         let mut rec = RideRecorder::new("Loop");
         let mut file = RideFile::default();
         for i in 0..=secs * 2 {
             let t = f64::from(i) * 0.5;
             rec.observe(&route, None, sample(t, speed), 1_796_810_700);
-            file.follow(&rec, Some(rides), t);
+            let target = file.wants_target().then(|| activity_target(root, NAME));
+            file.follow(&rec, target, t);
         }
         (rec, file)
     }
@@ -448,7 +476,11 @@ mod tests {
         let dir = temp_dir("grow");
         let (rec, file) = ride(&dir, 1, 8.0);
         let target = file.target().unwrap().clone();
-        assert_eq!(target.stem, "2026-12-09_10-05-00");
+        assert_eq!(target.stem, NAME);
+        assert_eq!(
+            target.part(),
+            dir.join(NAME).join(format!("{NAME}.fit.part"))
+        );
         let part = target.part();
         let head = std::fs::metadata(&part).unwrap().len();
         assert!(head > 14, "the head and the first record at once");
@@ -493,9 +525,26 @@ mod tests {
         assert_eq!(back.records, whole.records);
         assert_eq!(back.records.len(), 151);
         assert_eq!(crate::recording::load_meta(&fit).unwrap().route, "Loop");
-        // The next ride gets its own name.
-        let next = ride_target(&dir, ride.activity.start_unix_s, "Loop");
-        assert_eq!(next.stem, "2026-12-09_10-05-00-2");
+        // Its folder is taken now (the next ride gets another).
+        assert!(taken(&activity_target(&dir, NAME)));
+        assert!(!taken(&activity_target(&dir, "2026-12-09_10-05_Loop_2")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Without an activities folder the ride goes to the rides folder as
+    /// before, `-2` when the name is taken.
+    #[test]
+    fn without_activities_the_rides_folder_takes_the_file() {
+        let dir = temp_dir("rides");
+        let first = ride_target(&dir, 1_796_810_700);
+        assert_eq!(first.stem, "2026-12-09_10-05-00");
+        assert!(!first.own_folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(first.fit(), b"fit").unwrap();
+        assert_eq!(
+            ride_target(&dir, 1_796_810_700).stem,
+            "2026-12-09_10-05-00-2"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -506,7 +555,8 @@ mod tests {
         let target = file.target().unwrap().clone();
         file.discard();
         assert!(!target.part().exists() && !target.sidecar().exists());
-        assert!(dir.is_dir(), "the shared rides folder stays");
+        assert!(!dir.join(NAME).exists(), "its own folder goes");
+        assert!(dir.is_dir(), "the activities folder stays");
         // A ride's own folder: removed when empty, kept with a photo.
         for media in [false, true] {
             let own = dir.join(format!("own-{media}"));
@@ -590,6 +640,7 @@ mod tests {
         assert_eq!(out, vec![Recovered::Short(target.part())]);
         assert!(!target.part().exists() && !target.fit().exists());
         assert!(!target.sidecar().exists());
+        assert!(!target.folder.exists(), "its folder went with it");
         // 0 keeps all: the same ride is kept.
         let (_, file) = ride(&dir, 130, 5.0);
         let target = file.target().unwrap().clone();

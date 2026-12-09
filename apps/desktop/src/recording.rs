@@ -1,10 +1,12 @@
 //! Ride recording and FIT export (spec §2.8): the local rider's state is
 //! sampled once per second; every ride records (spec 3.2.4a) and is
-//! written to disk from its start as a FIT activity in
-//! `<data dir>/ocw/rides/` (`crate::ride_file`: `<start>.fit.part`, flushed
-//! every minute, finished and renamed when the ride ends – app exit, a
-//! switch, `ride.save`), with the virtual GPS track when the route lies on
-//! real roads. A ride under 5 min and 1 km (settings
+//! written to disk from its start as a FIT activity in its own folder of
+//! the activities, `~/OCW/Activities/<name>/<name>.fit` (`<name>` =
+//! `YYYY-MM-DD_HH-MM_<route or freeride>`: the session's folder, whose
+//! `media/` has the ride's photos and videos; `crate::ride_file`:
+//! `<name>.fit.part`, flushed every minute, finished and renamed when the
+//! ride ends – app exit, a switch, `ride.save`), with the virtual GPS track
+//! when the route lies on real roads. A ride under 5 min and 1 km (settings
 //! `activities.min_duration`, `activities.min_distance`) is not kept;
 //! rides a crash left unfinished are closed at the next start.
 //!
@@ -12,10 +14,12 @@
 //! only feeds it from [`ClientState`] and saves on exit.
 //!
 //! Each saved ride also goes into the rider's **training history** (spec
-//! §14 Phase 7, `ocw_ui::history`): `<data dir>/ocw/history/<rider>.json`,
+//! §14 Phase 7, `ocw_ui::history`): `~/OCW/Profiles/history/<rider>.json`,
 //! with the world, the hearts it earned, the damage at the end and the
-//! workout ([`save_now`]); `history.import` adds older FIT files of the
-//! rides folder, `history.export N` copies a ride's FIT file to the
+//! workout ([`save_now`]); an entry's FIT file is `<name>/<name>.fit` in
+//! the activities, or – rides before v9.06 – a bare name in the ride
+//! records `Profiles/rides/` ([`fit_path`]); `history.import` adds FIT
+//! files of both that are in no history, `history.export N` copies a ride's FIT file to the
 //! downloads folder, `history.delete N` deletes its FIT file and sidecar
 //! (its Strava recordings and photos stay; spec 14 Phase 7, 7A)
 //! ([`HistoryHooks`]).
@@ -35,7 +39,7 @@ use crate::connection::ClientState;
 
 pub use ocw_client::recording::*;
 
-use crate::ride_file::{RideFile, RideNotice};
+use crate::ride_file::{RideFile, RideNotice, RideTarget};
 
 /// The ride records: `~/OCW/Profiles/rides` (spec 3.2.4a; `OCW_DATA_DIR`
 /// overrides `Profiles`).
@@ -82,6 +86,97 @@ pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A history entry's FIT file (`RideEntry::fit`): `<folder>/<file>.fit`
+/// in the `activities` (rides since v9.06), or a bare file name in the
+/// ride records `rides` (older rides, also after the first start's move,
+/// which moves both folders whole). Anything else – a path out of them –
+/// is refused.
+pub fn fit_path(
+    rides: Option<&Path>,
+    activities: Option<&Path>,
+    name: &str,
+) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let parts: Vec<&std::ffi::OsStr> = Path::new(name)
+        .components()
+        .map(|c| match c {
+            Component::Normal(p) => Some(p),
+            _ => None,
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| format!("not a ride file: {name}"))?;
+    match parts.as_slice() {
+        [file] => Ok(rides.ok_or("no rides folder")?.join(file)),
+        [folder, file] => Ok(activities
+            .ok_or("no activities folder")?
+            .join(folder)
+            .join(file)),
+        _ => Err(format!("not a ride file: {name}")),
+    }
+}
+
+/// The history's reference of the FIT file `fit` (see [`fit_path`]):
+/// `<folder>/<file>` below `activities` (always with `/`), else its name.
+pub fn fit_ref(fit: &Path, activities: Option<&Path>) -> Option<String> {
+    if let Some(rel) = activities.and_then(|a| fit.strip_prefix(a).ok())
+        && rel.components().count() == 2
+    {
+        let parts: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        return Some(parts.join("/"));
+    }
+    fit.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+/// The history entry's id of a ride started at `start_unix_s` kept in
+/// `fit`: the UTC start's stem (`2026-12-09_10-05-00`, the name its
+/// photos' records in `rides/<id>/photos/` use) for a ride in its own
+/// folder; the file's stem in the rides folder (`…-2` for a second ride
+/// in the same second).
+pub fn ride_id(fit: &Path, activities: Option<&Path>, start_unix_s: i64) -> String {
+    if activities.is_some_and(|a| fit.starts_with(a)) {
+        return file_stem(start_unix_s);
+    }
+    fit.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// `id`, or `id-2`, `id-3`, … when the history has another ride (another
+/// FIT file `fit`) under it – two rides started in the same second.
+fn free_id(world: &World, id: String, fit: Option<&str>) -> String {
+    let Some(h) = world.get_resource::<ocw_ui::history::TrainingHistory>() else {
+        return id;
+    };
+    let other = |c: &str| {
+        h.history
+            .rides
+            .iter()
+            .any(|r| r.id == c && r.fit.as_deref() != fit)
+    };
+    let mut out = id.clone();
+    let mut n = 1;
+    while other(&out) {
+        n += 1;
+        out = format!("{id}-{n}");
+    }
+    out
+}
+
+/// The ride records' folder and the activities (spec 3.2.4a).
+pub fn ride_dirs(world: &World) -> (Option<PathBuf>, Option<PathBuf>) {
+    (
+        world
+            .get_resource::<Recording>()
+            .and_then(|r| r.dir.clone()),
+        world
+            .get_resource::<crate::activities::ActivitiesFolder>()
+            .map(|a| a.dir.clone()),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -142,7 +237,10 @@ impl Plugin for RecordingPlugin {
             marked: Some(crate::strava::manual::marked),
             delete: Some(delete_files),
         })
-        .add_systems(Update, ((mark_laps, record).chain(), recover_once))
+        .add_systems(
+            Update,
+            ((mark_laps, record, follow_file).chain(), recover_once),
+        )
         .add_systems(Last, save_on_exit);
         register_commands(app);
     }
@@ -154,7 +252,6 @@ fn record(
     workouts: Option<Res<crate::workout::Workouts>>,
     mut rec: ResMut<Recording>,
     strava: Option<ResMut<crate::strava::recording::StravaRec>>,
-    file: Option<ResMut<RideFile>>,
 ) {
     // The Strava recording (spec §2.8.1): the same samples, its own FIT.
     if let Some(mut s) = strava
@@ -183,11 +280,6 @@ fn record(
         rec.workout = None;
         rec.virtual_s.clear();
     }
-    // On disk from the start, flushed every minute (spec 3.2.4a).
-    if let Some(mut file) = file {
-        let rec = &*rec;
-        file.follow(&rec.recorder, rec.dir.as_deref(), time.elapsed_secs_f64());
-    }
     let n = rec.recorder.records().len();
     let v = client.0.virtual_power();
     while rec.virtual_s.len() < n {
@@ -198,6 +290,61 @@ fn record(
     {
         rec.workout = Some(name);
     }
+}
+
+/// The ride's FIT file on disk from the start, flushed every minute
+/// (spec 3.2.4a).
+fn follow_file(world: &mut World) {
+    let now = game_now(world);
+    follow_file_at(world, now);
+}
+
+/// [`follow_file`] at game time `game_s`.
+pub fn follow_file_at(world: &mut World, game_s: f64) {
+    let Some(rec) = world.get_resource::<Recording>() else {
+        return;
+    };
+    let start = rec.recorder.start_unix_s();
+    if !rec.enabled || !world.contains_resource::<RideFile>() {
+        return;
+    }
+    let target = match start {
+        Some(s) if world.resource::<RideFile>().wants_target() => ride_target_in(world, s),
+        _ => None,
+    };
+    world.resource_scope(|world, mut file: Mut<RideFile>| {
+        let rec = world.resource::<Recording>();
+        file.follow(&rec.recorder, target, game_s);
+    });
+}
+
+/// Where the ride started at `start_unix_s` is written (spec 3.2.4a):
+/// the session's folder in the activities when it is this ride's and
+/// holds no ride yet – its photos and videos are in its `media/` –, else
+/// a new session's folder (`YYYY-MM-DD_HH-MM_<route or freeride>`, a
+/// free name), which then takes the media too. Without an activities
+/// folder the rides folder as before.
+pub fn ride_target_in(world: &mut World, start_unix_s: i64) -> Option<RideTarget> {
+    use crate::activities::{ActivitiesFolder, SessionFolder};
+    use crate::ride_file::{activity_target, taken};
+    let Some(root) = world.get_resource::<ActivitiesFolder>().cloned() else {
+        let rides = world.get_resource::<Recording>()?.dir.clone()?;
+        return Some(crate::ride_file::ride_target(&rides, start_unix_s));
+    };
+    // The route as the session's folder names it (`None`: free ride).
+    let (route, offset) = crate::activities::route_and_offset(world, start_unix_s);
+    if let Some(t) = world
+        .get_resource::<SessionFolder>()
+        .filter(|s| s.route == route)
+        .map(|s| activity_target(&root.dir, &s.name))
+        .filter(|t| !taken(t))
+    {
+        return Some(t);
+    }
+    let session = SessionFolder::new(&root, start_unix_s, offset, route.as_deref());
+    let target = activity_target(&root.dir, &session.name);
+    world.insert_resource(session);
+    Some(target)
 }
 
 /// The rider riding now (their history).
@@ -298,6 +445,14 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
     rec.workout = None;
     let virtual_s = std::mem::take(&mut rec.virtual_s);
     let dir = rec.dir.clone();
+    // The next ride (and its media) gets a session folder of its own.
+    if world
+        .get_resource::<RideFile>()
+        .and_then(RideFile::target)
+        .is_some_and(|t| t.own_folder)
+    {
+        world.remove_resource::<crate::activities::SessionFolder>();
+    }
     let (Some(ride), true) = (ride, keep) else {
         if let Some(mut f) = world.get_resource_mut::<RideFile>() {
             f.discard();
@@ -316,15 +471,16 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
         None => save_ride(&dir.ok_or("no data directory for rides")?, &ride)?,
     };
     queue_account_ride(world, &ride, &virtual_s, &path);
-    let id = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let (_, activities) = ride_dirs(world);
     let entry = RideEntry::from_activity(
         &ride.activity,
         RideContext {
-            id,
-            fit: path.file_name().map(|s| s.to_string_lossy().into_owned()),
+            id: free_id(
+                world,
+                ride_id(&path, activities.as_deref(), ride.activity.start_unix_s),
+                fit_ref(&path, activities.as_deref()).as_deref(),
+            ),
+            fit: fit_ref(&path, activities.as_deref()),
             ..ctx
         },
     );
@@ -343,18 +499,19 @@ fn recover_once(world: &mut World, mut done: Local<bool>) {
     recover_unfinished(world);
 }
 
-/// Closes the rides a crash left unfinished in the rides folder: kept
-/// ones into the training history, with the notice "Recovered an
-/// unfinished ride from … (N min)."; short ones deleted.
+/// Closes the rides a crash left unfinished in the activities (and in the
+/// rides folder, where they go without one): kept ones into the training
+/// history, with the notice "Recovered an unfinished ride from … (N
+/// min)."; short ones deleted.
 pub fn recover_unfinished(world: &mut World) {
-    let Some(dir) = world
-        .get_resource::<Recording>()
-        .and_then(|r| r.dir.clone())
-    else {
-        return;
-    };
+    let (rides, activities) = ride_dirs(world);
     let rule = keep_rule(world);
-    for r in crate::ride_file::recover(&dir, rule, std::time::SystemTime::now()) {
+    let now = std::time::SystemTime::now();
+    let mut found = Vec::new();
+    for root in activities.iter().chain(rides.iter()) {
+        found.extend(crate::ride_file::recover(root, rule, now));
+    }
+    for r in found {
         match r {
             crate::ride_file::Recovered::Kept {
                 fit,
@@ -368,15 +525,13 @@ pub fn recover_unfinished(world: &mut World) {
                 let entry = RideEntry::from_activity(
                     &activity,
                     RideContext {
-                        id: fit
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
+                        id: free_id(
+                            world,
+                            ride_id(&fit, activities.as_deref(), activity.start_unix_s),
+                            fit_ref(&fit, activities.as_deref()).as_deref(),
+                        ),
                         route,
-                        fit: fit
-                            .strip_prefix(&dir)
-                            .ok()
-                            .map(|p| p.to_string_lossy().into_owned()),
+                        fit: fit_ref(&fit, activities.as_deref()),
                         ..RideContext::default()
                     },
                 );
@@ -443,12 +598,33 @@ fn queue_account_ride(world: &World, ride: &FinishedRide, virtual_s: &[bool], fi
     }
 }
 
-/// The ids of every rider's history (an imported FIT file is in none).
-fn ids_in_histories(world: &World) -> std::collections::BTreeSet<String> {
-    let mut ids: std::collections::BTreeSet<String> = world
-        .get_resource::<ocw_ui::history::TrainingHistory>()
-        .map(|h| h.history.rides.iter().map(|r| r.id.clone()).collect())
-        .unwrap_or_default();
+/// The rides of every rider's history (an imported FIT file is in none):
+/// their ids and their FIT files' references.
+#[derive(Default)]
+struct Known {
+    ids: std::collections::BTreeSet<String>,
+    fits: std::collections::BTreeSet<String>,
+}
+
+impl Known {
+    fn add<'a>(&mut self, rides: impl IntoIterator<Item = &'a RideEntry>) {
+        for r in rides {
+            self.ids.insert(r.id.clone());
+            self.fits.extend(r.fit.clone());
+        }
+    }
+
+    /// Whether the FIT file `f` is a ride of a history.
+    fn has(&self, f: &FitFile) -> bool {
+        self.fits.contains(&f.rel) || (!f.rel.contains('/') && self.ids.contains(&f.stem))
+    }
+}
+
+fn known_rides(world: &World) -> Known {
+    let mut known = Known::default();
+    if let Some(h) = world.get_resource::<ocw_ui::history::TrainingHistory>() {
+        known.add(&h.history.rides);
+    }
     if let Some(dir) = history_dir(world)
         && let Ok(files) = std::fs::read_dir(dir)
     {
@@ -456,31 +632,71 @@ fn ids_in_histories(world: &World) -> std::collections::BTreeSet<String> {
             if let Ok(text) = std::fs::read_to_string(f.path())
                 && let Ok(h) = ocw_client::history::History::parse(&text)
             {
-                ids.extend(h.rides.into_iter().map(|r| r.id));
+                known.add(&h.rides);
             }
         }
     }
-    ids
+    known
 }
 
-/// The FIT files of the rides folder (stem, path), oldest first.
-fn fit_files(world: &World) -> Vec<(String, PathBuf)> {
-    let Some(dir) = world
-        .get_resource::<Recording>()
-        .and_then(|r| r.dir.clone())
-    else {
-        return Vec::new();
+/// A ride's FIT file found on disk.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FitFile {
+    /// Its file name without `.fit`.
+    pub stem: String,
+    /// As the history names it ([`fit_ref`]).
+    pub rel: String,
+    pub path: PathBuf,
+}
+
+/// The rides' FIT files (oldest first): those of the ride records `rides`
+/// (rides before v9.06) and the ride files in the `activities`' folders –
+/// a FIT file with its sidecar `<name>.toml` beside it (a Strava
+/// recording's copy has none).
+pub fn fit_files_in(rides: Option<&Path>, activities: Option<&Path>) -> Vec<FitFile> {
+    let fits = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "fit"))
+            .collect()
     };
-    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+    let file = |p: PathBuf| {
+        Some(FitFile {
+            stem: p.file_stem()?.to_string_lossy().into_owned(),
+            rel: fit_ref(&p, activities)?,
+            path: p,
+        })
+    };
+    let mut out: Vec<FitFile> = rides
+        .map(fits)
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "fit"))
-        .filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), p)))
+        .filter_map(file)
         .collect();
+    if let Some(a) = activities {
+        for e in std::fs::read_dir(a).into_iter().flatten().flatten() {
+            let dir = e.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            out.extend(
+                fits(&dir)
+                    .into_iter()
+                    .filter(|p| p.with_extension("toml").is_file())
+                    .filter_map(file),
+            );
+        }
+    }
     out.sort();
     out
+}
+
+fn fit_files(world: &World) -> Vec<FitFile> {
+    let (rides, activities) = ride_dirs(world);
+    fit_files_in(rides.as_deref(), activities.as_deref())
 }
 
 /// The Strava recordings (start, end: UTC Unix s) in `rides/strava/`.
@@ -605,12 +821,7 @@ struct Backfilled(std::collections::BTreeSet<String>);
 /// Phase 7, 7A) get them from their FIT files, once each, and the
 /// history is saved when one changed.
 fn backfill_laps_and_tracks(world: &mut World) {
-    let Some(dir) = world
-        .get_resource::<Recording>()
-        .and_then(|r| r.dir.clone())
-    else {
-        return;
-    };
+    let (rides, activities) = ride_dirs(world);
     let tried = world
         .get_resource_or_insert_with(Backfilled::default)
         .0
@@ -631,8 +842,9 @@ fn backfill_laps_and_tracks(world: &mut World) {
     }
     let mut found = Vec::new();
     for (id, name) in &todo {
-        if let Some(a) = std::fs::read(dir.join(name))
+        if let Some(a) = fit_path(rides.as_deref(), activities.as_deref(), name)
             .ok()
+            .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| ocw_fit::decode(&b).ok())
         {
             let (laps, track) = (
@@ -668,12 +880,9 @@ fn backfill_laps_and_tracks(world: &mut World) {
 fn refresh_history(world: &mut World) {
     backfill_laps_and_tracks(world);
     let files = fit_files(world);
-    let ids = ids_in_histories(world);
-    let importable = files.iter().filter(|(s, _)| !ids.contains(s)).count();
-    let names: std::collections::BTreeSet<String> = files
-        .iter()
-        .filter_map(|(_, p)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .collect();
+    let known = known_rides(world);
+    let importable = files.iter().filter(|f| !known.has(f)).count();
+    let names: std::collections::BTreeSet<String> = files.into_iter().map(|f| f.rel).collect();
     let photos = rides_photos(world);
     // The Strava upload's way (API or browser) and each ride's Strava
     // recordings (spec §2.8.1 *Simple upload*).
@@ -709,29 +918,37 @@ fn refresh_history(world: &mut World) {
 /// `history.import`: the rides folder's FIT files in no history yet go
 /// into the riding rider's (marked imported: no hearts, damage or world).
 fn import_rides(world: &mut World) -> Result<String, String> {
-    let ids = ids_in_histories(world);
+    let mut known = known_rides(world);
     let mut added = 0;
     let mut failed = Vec::new();
-    for (stem, path) in fit_files(world) {
-        if ids.contains(&stem) {
+    let (_, activities) = ride_dirs(world);
+    for f in fit_files(world) {
+        if known.has(&f) {
             continue;
         }
+        let FitFile { stem, rel, path } = f;
         let read = std::fs::read(&path)
             .map_err(|e| e.to_string())
             .and_then(|b| ocw_fit::decode(&b).map_err(|e| e.to_string()));
         match read {
             Ok(a) => {
+                let id = ride_id(&path, activities.as_deref(), a.start_unix_s);
+                // A ride of a history under another file (the same start).
+                if known.ids.contains(&id) {
+                    continue;
+                }
                 let route = load_meta(&path).map(|m| m.route).unwrap_or_default();
                 let entry = RideEntry::from_activity(
                     &a,
                     RideContext {
-                        id: stem.clone(),
+                        id,
                         route,
-                        fit: path.file_name().map(|s| s.to_string_lossy().into_owned()),
+                        fit: Some(rel),
                         imported: true,
                         ..RideContext::default()
                     },
                 );
+                known.add([&entry]);
                 if let Some(mut h) = world.get_resource_mut::<ocw_ui::history::TrainingHistory>() {
                     h.history.add(entry);
                 }
@@ -760,19 +977,21 @@ fn import_rides(world: &mut World) -> Result<String, String> {
 /// `history.export N [--to DIR]`: copies the ride's FIT file (to the
 /// downloads folder by default) as `ocw-ride-<start>.fit`.
 fn export_fit(world: &mut World, ride: &RideEntry, to: Option<&str>) -> Result<String, String> {
-    let dir = world
-        .get_resource::<Recording>()
-        .and_then(|r| r.dir.clone())
-        .ok_or("no rides folder")?;
+    let (rides, activities) = ride_dirs(world);
     let name = ride
         .fit
         .as_ref()
         .ok_or("this ride's FIT file is not kept")?;
-    let from = dir.join(name);
+    let from = fit_path(rides.as_deref(), activities.as_deref(), name)?;
     let target = match to {
         Some(t) => PathBuf::from(t),
         None => dirs::download_dir()
-            .or_else(|| dir.parent().map(Path::to_path_buf))
+            .or_else(|| {
+                rides
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf)
+            })
             .ok_or("no downloads folder (use --to DIR)")?,
     };
     std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
@@ -781,29 +1000,29 @@ fn export_fit(world: &mut World, ride: &RideEntry, to: Option<&str>) -> Result<S
     Ok(format!("exported to {}", out.display()))
 }
 
-/// `history.delete N`: the ride's FIT file and its sidecar in the rides
-/// folder (spec 14 Phase 7, 7A). Its Strava recordings (`rides/strava/`,
-/// the activities folder) and photos stay: a recording waiting for
+/// `history.delete N`: the ride's FIT file and its sidecar – in its
+/// folder of the activities, or in the rides folder for older rides
+/// (spec 14 Phase 7, 7A). Its Strava recordings (`rides/strava/`, their
+/// folders in the activities) and photos stay: a recording waiting for
 /// Strava is still uploaded by the sync, which reads the folder.
 fn delete_files(world: &mut World, ride: &RideEntry) -> Result<String, String> {
-    let dir = world
-        .get_resource::<Recording>()
-        .and_then(|r| r.dir.clone())
-        .ok_or("no rides folder")?;
-    delete_ride_files(&dir, ride)
+    let (rides, activities) = ride_dirs(world);
+    delete_ride_files(rides.as_deref(), activities.as_deref(), ride)
 }
 
-/// Deletes `ride`'s FIT file and sidecar in `dir` (one already gone is
-/// fine); what was done.
-pub fn delete_ride_files(dir: &Path, ride: &RideEntry) -> Result<String, String> {
+/// Deletes `ride`'s FIT file and sidecar ([`fit_path`]; one already gone
+/// is fine) and its own folder when nothing else is left in it; what was
+/// done.
+pub fn delete_ride_files(
+    rides: Option<&Path>,
+    activities: Option<&Path>,
+    ride: &RideEntry,
+) -> Result<String, String> {
     let Some(name) = ride.fit.as_deref() else {
         return Ok("it kept no FIT file".into());
     };
-    // Only a file of the rides folder itself (the name comes from a file).
-    if Path::new(name).file_name().and_then(|n| n.to_str()) != Some(name) {
-        return Err(format!("not a ride file: {name}"));
-    }
-    let fit = dir.join(name);
+    // Only a ride file of the two folders (the name comes from a file).
+    let fit = fit_path(rides, activities, name)?;
     let gone = |r: std::io::Result<()>, p: &Path| match r {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -812,6 +1031,12 @@ pub fn delete_ride_files(dir: &Path, ride: &RideEntry) -> Result<String, String>
     let deleted = gone(std::fs::remove_file(&fit), &fit)?;
     let meta = fit.with_extension("toml");
     gone(std::fs::remove_file(&meta), &meta)?;
+    // Its own folder, when empty now (photos and videos keep it).
+    if name.contains('/')
+        && let Some(folder) = fit.parent()
+    {
+        let _ = std::fs::remove_dir(folder);
+    }
     Ok(if deleted {
         format!("{name} deleted")
     } else {
@@ -1105,18 +1330,18 @@ mod tests {
             fit: Some(name.clone()),
             ..RideEntry::default()
         };
-        let out = delete_ride_files(&dir, &entry).unwrap();
+        let out = delete_ride_files(Some(&dir), None, &entry).unwrap();
         assert!(out.contains("deleted"), "{out}");
         assert!(!path.exists() && !path.with_extension("toml").exists());
         assert!(other.exists() && strava.join("rec.fit").exists());
         assert!(
-            delete_ride_files(&dir, &entry)
+            delete_ride_files(Some(&dir), None, &entry)
                 .unwrap()
                 .contains("gone already")
         );
         let none = RideEntry::default();
         assert!(
-            delete_ride_files(&dir, &none)
+            delete_ride_files(Some(&dir), None, &none)
                 .unwrap()
                 .contains("no FIT file")
         );
@@ -1124,32 +1349,53 @@ mod tests {
             fit: Some("../history/Ada Rider.json".into()),
             ..RideEntry::default()
         };
-        assert!(delete_ride_files(&dir, &outside).is_err());
+        assert!(delete_ride_files(Some(&dir), None, &outside).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 
     // --- Every ride records, on disk from the start (spec 3.2.4a) ---
 
-    /// The app's recording as the plugin sets it up, without a window.
-    fn glue(dir: &Path) -> World {
-        let mut w = World::new();
-        w.insert_resource(Recording {
+    /// A scratch OCW folder's ride records and activities.
+    fn home(dir: &Path) -> (PathBuf, crate::activities::ActivitiesFolder) {
+        let d = ocw_worldstore::home::UserDirs::at(dir, ocw_worldstore::home::Source::Env);
+        (
+            d.rides(),
+            crate::activities::ActivitiesFolder {
+                dir: d.activities,
+                label: "OCW/Activities".into(),
+            },
+        )
+    }
+
+    fn recording(rides: &Path) -> Recording {
+        Recording {
             recorder: RideRecorder::new("Loop"),
-            dir: Some(dir.to_path_buf()),
+            dir: Some(rides.to_path_buf()),
             enabled: true,
             hearts_start: None,
             workout: None,
             virtual_s: Vec::new(),
-        });
+        }
+    }
+
+    /// The app's recording as the plugins set it up, without a window, in
+    /// the scratch OCW folder `dir`.
+    fn glue(dir: &Path) -> World {
+        let (rides, acts) = home(dir);
+        let mut w = World::new();
+        w.insert_resource(recording(&rides));
+        w.insert_resource(acts);
         w.init_resource::<RideFile>();
         w.init_resource::<RideNotice>();
         w.init_resource::<ocw_ui::history::TrainingHistory>();
         w.insert_resource(ocw_render::console::ConsoleState::default());
+        crate::activities::session_folder(&mut w);
         w
     }
 
     /// Rides `secs` s at `speed` m/s in 0.5 s frames, recording and
-    /// following the file as the `record` system does.
+    /// following the file and the session's folder as the app's systems
+    /// do.
     fn ride_in(w: &mut World, secs: u32, speed: f64) {
         let route = Route::test_loop();
         for i in 0..=secs * 2 {
@@ -1161,24 +1407,33 @@ mod tests {
                 power_w: 200.0,
                 ..Sample::default()
             };
-            w.resource_scope(|w, mut rec: Mut<Recording>| {
-                rec.recorder.observe(&route, None, s, 1_796_810_700);
-                let dir = rec.dir.clone();
-                w.resource_mut::<RideFile>()
-                    .follow(&rec.recorder, dir.as_deref(), t);
-            });
+            w.resource_mut::<Recording>()
+                .recorder
+                .observe(&route, None, s, 1_796_810_700);
+            follow_file_at(w, t);
+            crate::activities::session_folder(w);
         }
     }
 
+    /// The files below `dir` (relative, with `/`), sorted.
     fn files(dir: &Path) -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(dir)
+        let mut v: Vec<String> = ocw_worldstore::home::tree_steps(dir, dir)
             .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .map(|(p, _)| {
+                p.strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
             .collect();
         v.sort();
         v
+    }
+
+    fn acts(w: &World) -> PathBuf {
+        w.resource::<crate::activities::ActivitiesFolder>()
+            .dir
+            .clone()
     }
 
     fn notices(w: &mut World) -> Vec<String> {
@@ -1194,22 +1449,94 @@ mod tests {
         out
     }
 
+    /// The history's references: a ride in its own folder of the
+    /// activities, an older one by its bare name in the rides folder;
+    /// nothing outside the two.
+    #[test]
+    fn history_entries_name_their_fit_file_in_either_folder() {
+        let rides = Path::new("/h/OCW/Profiles/rides");
+        let acts = Path::new("/h/OCW/Activities");
+        let new = acts.join("2026-12-09_10-05_Loop/2026-12-09_10-05_Loop.fit");
+        let rel = fit_ref(&new, Some(acts)).unwrap();
+        assert_eq!(rel, "2026-12-09_10-05_Loop/2026-12-09_10-05_Loop.fit");
+        assert_eq!(fit_path(Some(rides), Some(acts), &rel).unwrap(), new);
+        assert_eq!(
+            ride_id(&new, Some(acts), 1_796_810_700),
+            "2026-12-09_10-05-00"
+        );
+        let old = rides.join("2026-11-18_10-05-00-2.fit");
+        assert_eq!(
+            fit_ref(&old, Some(acts)).unwrap(),
+            "2026-11-18_10-05-00-2.fit"
+        );
+        assert_eq!(
+            fit_path(Some(rides), Some(acts), "2026-11-18_10-05-00-2.fit").unwrap(),
+            old
+        );
+        assert_eq!(ride_id(&old, Some(acts), 0), "2026-11-18_10-05-00-2");
+        for bad in [
+            "../history/Ada Rider.json",
+            "a/../../b.fit",
+            "/etc/passwd",
+            "a/b/c.fit",
+            "",
+        ] {
+            assert!(fit_path(Some(rides), Some(acts), bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Deleting a ride kept in its own folder: the FIT file and sidecar
+    /// go, the folder too when nothing else is in it – its photos keep it.
+    #[test]
+    fn deleting_a_ride_in_its_folder_keeps_its_media() {
+        let dir = temp_dir("delete-own");
+        let (rides, a) = home(&dir);
+        for media in [false, true] {
+            let name = format!("2026-12-09_10-05_Loop-{media}");
+            let folder = a.dir.join(&name);
+            std::fs::create_dir_all(folder.join("media")).unwrap();
+            std::fs::write(folder.join(format!("{name}.fit")), b"fit").unwrap();
+            std::fs::write(folder.join(format!("{name}.toml")), b"route = 'Loop'").unwrap();
+            if media {
+                std::fs::write(folder.join("media/p.jpg"), b"jpg").unwrap();
+            } else {
+                std::fs::remove_dir(folder.join("media")).unwrap();
+            }
+            let entry = RideEntry {
+                fit: Some(format!("{name}/{name}.fit")),
+                ..RideEntry::default()
+            };
+            let out = delete_ride_files(Some(&rides), Some(&a.dir), &entry).unwrap();
+            assert!(out.contains("deleted"), "{out}");
+            assert_eq!(folder.exists(), media);
+            if media {
+                assert_eq!(files(&folder), vec!["media/p.jpg".to_string()]);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A ride switch (the app's end of a ride) with a short ride: its
-    /// file goes, the note shows on the screen and in the console, the
-    /// history (and so Strava and the account) get nothing.
+    /// file and its folder go, the note shows on the screen and in the
+    /// console, the history (and so Strava and the account) get nothing.
     #[test]
     fn a_short_ride_ends_with_the_note_and_no_file() {
         let dir = temp_dir("glue-short");
         let mut w = glue(&dir);
         ride_in(&mut w, 120, 5.0);
+        let t = w.resource::<RideFile>().target().unwrap().clone();
+        assert!(t.own_folder && t.folder.starts_with(acts(&w)));
         assert_eq!(
-            files(&dir).len(),
-            2,
-            "the .fit.part and its sidecar from the start"
+            files(&acts(&w)),
+            vec![
+                format!("{}/{}.fit.part", t.stem, t.stem),
+                format!("{}/{}.toml", t.stem, t.stem)
+            ],
+            "the .fit.part and its sidecar from the start, in the ride's folder"
         );
-        assert!(files(&dir).iter().any(|f| f.ends_with(".fit.part")));
         crate::ride::save_ride(&mut w);
-        assert!(files(&dir).is_empty(), "{:?}", files(&dir));
+        assert!(files(&acts(&w)).is_empty(), "{:?}", files(&acts(&w)));
+        assert!(!t.folder.exists(), "its folder went too");
         assert_eq!(
             notices(&mut w),
             vec!["Short ride – not saved (under 5 min and 1 km).".to_string()]
@@ -1230,22 +1557,29 @@ mod tests {
     }
 
     /// Either limit over keeps the ride: the file written since the
-    /// start is finished, the history has it.
+    /// start is finished in `Activities/<name>/<name>.fit`, the history
+    /// has it by that path.
     #[test]
     fn a_ride_over_either_limit_is_kept() {
         for (secs, speed) in [(310, 1.0), (60, 20.0)] {
             let dir = temp_dir(&format!("glue-kept-{secs}"));
             let mut w = glue(&dir);
+            let session = w
+                .resource::<crate::activities::SessionFolder>()
+                .name
+                .clone();
             ride_in(&mut w, secs, speed);
             crate::ride::save_ride(&mut w);
             assert_eq!(
-                files(&dir),
+                files(&acts(&w)),
                 vec![
-                    "2026-12-09_10-05-00.fit".to_string(),
-                    "2026-12-09_10-05-00.toml".to_string()
-                ]
+                    format!("{session}/{session}.fit"),
+                    format!("{session}/{session}.toml")
+                ],
+                "the session's folder takes the ride"
             );
-            let bytes = std::fs::read(dir.join("2026-12-09_10-05-00.fit")).unwrap();
+            let fit = acts(&w).join(&session).join(format!("{session}.fit"));
+            let bytes = std::fs::read(&fit).unwrap();
             assert_eq!(ocw_fit::crc16(0, &bytes), 0);
             assert_eq!(
                 ocw_fit::decode(&bytes).unwrap().records.len(),
@@ -1253,14 +1587,18 @@ mod tests {
             );
             let h = &w.resource::<ocw_ui::history::TrainingHistory>().history;
             assert_eq!(h.rides.len(), 1);
-            assert_eq!(h.rides[0].fit.as_deref(), Some("2026-12-09_10-05-00.fit"));
+            let rel = format!("{session}/{session}.fit");
+            assert_eq!(h.rides[0].fit.as_deref(), Some(rel.as_str()));
+            assert_eq!(h.rides[0].id, "2026-12-09_10-05-00");
             assert!(notices(&mut w).is_empty());
+            // The next ride's media go to a new session's folder.
+            assert!(!w.contains_resource::<crate::activities::SessionFolder>());
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
     /// `ride.save` keeps any ride (the rider asked for it), and 0 in the
-    /// settings keeps every ride at its end.
+    /// settings keeps every ride at its end; each ride its own folder.
     #[test]
     fn asked_for_or_zero_limits_keep_a_short_ride() {
         let dir = temp_dir("glue-zero");
@@ -1274,51 +1612,88 @@ mod tests {
             .set("activities.min_duration", "0")
             .unwrap();
         w.insert_resource(settings);
+        crate::activities::session_folder(&mut w);
         ride_in(&mut w, 20, 5.0);
         crate::ride::save_ride(&mut w);
-        assert_eq!(
-            files(&dir).iter().filter(|f| f.ends_with(".fit")).count(),
-            2
-        );
+        let fits: Vec<String> = files(&acts(&w))
+            .into_iter()
+            .filter(|f| f.ends_with(".fit"))
+            .collect();
+        assert_eq!(fits.len(), 2, "{fits:?}");
+        assert_ne!(fits[0].split('/').next(), fits[1].split('/').next());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// At the start a ride a crash left behind is closed, goes into the
-    /// history, and the notice says so.
+    /// A ride's photos go to its folder's `media/` (the session's folder,
+    /// the same as its FIT file's); a short ride keeps the folder with
+    /// only its `media/`, a short ride without photos leaves no folder.
+    #[test]
+    fn a_short_ride_keeps_its_folder_only_for_its_media() {
+        for photo in [true, false] {
+            let dir = temp_dir(&format!("glue-media-{photo}"));
+            let mut w = glue(&dir);
+            ride_in(&mut w, 30, 5.0);
+            let target = w.resource::<RideFile>().target().unwrap().clone();
+            if photo {
+                // The photographer's way (`photos::photo_target`).
+                let folder = w.resource::<ocw_render::stamp::PhotoFolder>().clone();
+                let (path, said) =
+                    crate::photos::photo_target(Some(&folder), None, "2026-12-09_10-05-00", 1)
+                        .unwrap();
+                assert_eq!(path.parent(), Some(target.folder.join("media").as_path()));
+                assert!(said.contains(&target.stem), "{said}");
+                std::fs::write(&path, b"jpg").unwrap();
+            }
+            crate::ride::save_ride(&mut w);
+            assert_eq!(target.folder.exists(), photo);
+            let left = files(&acts(&w));
+            if photo {
+                assert_eq!(left.len(), 1, "{left:?}");
+                assert!(
+                    left[0].starts_with(&format!("{}/media/", target.stem)),
+                    "{left:?}"
+                );
+            } else {
+                assert!(left.is_empty(), "{left:?}");
+            }
+            assert_eq!(
+                notices(&mut w),
+                vec!["Short ride – not saved (under 5 min and 1 km).".to_string()]
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// At the start a ride a crash left behind in its folder of the
+    /// activities is closed there, goes into the history, and the notice
+    /// says so.
     #[test]
     fn the_start_recovers_a_crashed_ride_with_the_notice() {
         let dir = temp_dir("glue-crash");
         let mut w = glue(&dir);
         ride_in(&mut w, 6 * 60 + 10, 8.0);
-        let part = w.resource::<RideFile>().target().unwrap().part();
+        let target = w.resource::<RideFile>().target().unwrap().clone();
         // The crash: the app is gone, its file as last flushed.
         drop(w);
         std::fs::File::options()
             .write(true)
-            .open(&part)
+            .open(target.part())
             .unwrap()
             .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(900))
             .unwrap();
+        let (rides, a) = home(&dir);
         let mut app = App::new();
-        app.insert_resource(Recording {
-            recorder: RideRecorder::new("Loop"),
-            dir: Some(dir.clone()),
-            enabled: true,
-            hearts_start: None,
-            workout: None,
-            virtual_s: Vec::new(),
-        })
-        .init_resource::<RideNotice>()
-        .init_resource::<ocw_ui::history::TrainingHistory>()
-        .add_systems(Update, recover_once);
+        app.insert_resource(recording(&rides))
+            .insert_resource(a.clone())
+            .init_resource::<RideNotice>()
+            .init_resource::<ocw_ui::history::TrainingHistory>()
+            .add_systems(Update, recover_once);
         app.update();
         app.update();
+        let s = &target.stem;
         assert_eq!(
-            files(&dir),
-            vec![
-                "2026-12-09_10-05-00.fit".to_string(),
-                "2026-12-09_10-05-00.toml".to_string()
-            ]
+            files(&a.dir),
+            vec![format!("{s}/{s}.fit"), format!("{s}/{s}.toml")]
         );
         let offset = ocw_render::media::local_offset_s(1_796_810_700);
         assert_eq!(
@@ -1331,6 +1706,53 @@ mod tests {
             .history;
         assert_eq!(h.rides.len(), 1, "recovered once");
         assert_eq!(h.rides[0].route, "Loop");
+        assert_eq!(
+            h.rides[0].fit.as_deref(),
+            Some(format!("{s}/{s}.fit").as_str())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `history.import` finds the ride files in the activities' folders
+    /// (with their sidecars; a Strava recording's copy has none) and the
+    /// older ones in the rides folder, once each.
+    #[test]
+    fn import_finds_rides_in_both_folders() {
+        let dir = temp_dir("import");
+        let (rides, a) = home(&dir);
+        let mut w = glue(&dir);
+        ride_in(&mut w, 60, 20.0);
+        crate::ride::save_ride(&mut w);
+        // An older ride in the rides folder and a Strava recording's copy.
+        let mut rec = RideRecorder::new("Hills");
+        for i in 0..400 {
+            rec.observe(
+                &Route::test_loop(),
+                None,
+                sample(f64::from(i), f64::from(i) * 8.0),
+                1_700_000_000,
+            );
+        }
+        let old = save_ride(&rides, &rec.finish().unwrap()).unwrap();
+        let s_copy = a.dir.join("2026-12-09_11-00_Loop");
+        std::fs::create_dir_all(&s_copy).unwrap();
+        std::fs::copy(&old, s_copy.join("2026-12-09_11-00_Loop.fit")).unwrap();
+        let found: Vec<String> = fit_files_in(Some(&rides), Some(&a.dir))
+            .into_iter()
+            .map(|f| f.rel)
+            .collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        // Forget the history: both come back once.
+        w.insert_resource(ocw_ui::history::TrainingHistory::default());
+        let out = import_rides(&mut w).unwrap();
+        assert!(out.starts_with("2 rides imported"), "{out}");
+        let h = &w.resource::<ocw_ui::history::TrainingHistory>().history;
+        let mut fits: Vec<String> = h.rides.iter().filter_map(|r| r.fit.clone()).collect();
+        fits.sort();
+        let mut want = found.clone();
+        want.sort();
+        assert_eq!(fits, want);
+        assert!(import_rides(&mut w).unwrap().starts_with("0 rides"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
