@@ -239,6 +239,73 @@ impl Default for TrafficDebug {
     }
 }
 
+/// The dev switch `traffic.demo on` (route rides): a fixed set of cars, a
+/// van, a bus and a lorry standing in both lanes around the local rider,
+/// for pictures of how they sit on a grade (the car-slope fix).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrafficDemo(pub bool);
+
+/// The demo vehicles around the local rider on the route, in their lanes:
+/// the right lane drives the route's way, the left lane against it.
+pub fn demo_vehicles(view: &RideView, ground: Option<&crate::Ground>) -> Vec<VehicleView> {
+    let Some(rider) = view.riders.iter().find(|r| r.is_local) else {
+        return Vec::new();
+    };
+    let d0 = rider.state.distance;
+    // (class, metres ahead of the rider, right lane?)
+    let set = [
+        (VehicleClass::Car, -5.0, true),
+        (VehicleClass::Bus, 11.0, true),
+        (VehicleClass::Van, -3.0, false),
+        (VehicleClass::Lorry, 15.0, false),
+    ];
+    set.iter()
+        .enumerate()
+        .map(|(i, &(class, ahead, right))| {
+            let p = view.route.sample((d0 + ahead).max(0.0));
+            let lateral = if right { 1.8 } else { -1.8 };
+            let mut pos = p.offset_position(lateral);
+            if let Some(h) = ground.and_then(|g| (g.0)(pos[0], pos[2])) {
+                pos[1] = h;
+            }
+            let dir = if right {
+                p.direction
+            } else {
+                [-p.direction[0], -p.direction[1]]
+            };
+            VehicleView {
+                id: 900_001 + i as u32,
+                class,
+                look: 7 + 11 * i as u32,
+                pos,
+                heading: dir,
+                lateral,
+                lane: u8::from(!right),
+                speed: 0.0,
+                braking: false,
+                indicator: Indicator::Off,
+                line: 0,
+                doors: false,
+                parked: false,
+            }
+        })
+        .collect()
+}
+
+fn demo_command(world: &mut World, m: &clap::ArgMatches) -> Result<String, String> {
+    if let Some(v) = m.get_one::<String>("on") {
+        world.insert_resource(TrafficDemo(v == "on"));
+    }
+    Ok(format!(
+        "traffic demo: {}",
+        if world.get_resource::<TrafficDemo>().is_some_and(|d| d.0) {
+            "on"
+        } else {
+            "off"
+        }
+    ))
+}
+
 /// Draws [`RideView::vehicles`] as boxes while [`TrafficDebug::boxes`],
 /// else with their models ([`models::VehicleModelsPlugin`]).
 pub struct TrafficDebugPlugin;
@@ -258,6 +325,18 @@ impl Plugin for TrafficDebugPlugin {
                             .help("on | off (without: what it is)"),
                     ),
                 boxes_command,
+            ))
+            .init_resource::<TrafficDemo>()
+            .console_command(ConsoleCommand::new(
+                Permission::User,
+                clap::Command::new("traffic.demo")
+                    .about("Dev: a car, a van, a bus and a lorry in both lanes around the rider on a route ride, for pictures of vehicles on slopes")
+                    .arg(
+                        clap::Arg::new("on")
+                            .value_parser(["on", "off"])
+                            .help("on | off"),
+                    ),
+                demo_command,
             ));
     }
 }

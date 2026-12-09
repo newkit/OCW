@@ -993,6 +993,7 @@ struct Scene<'w> {
     time: Res<'w, Time>,
     quality: Option<Res<'w, crate::quality::RenderQuality>>,
     ground: Option<Res<'w, crate::Ground>>,
+    demo: Option<Res<'w, super::TrafficDemo>>,
     light: Option<Res<'w, crate::weather::SceneLight>>,
     fx: Option<Res<'w, crate::weather::WeatherFx>>,
 }
@@ -1027,6 +1028,7 @@ fn sync_vehicles(
         time,
         quality,
         ground,
+        demo,
         light,
         fx,
     } = scene_in;
@@ -1040,7 +1042,17 @@ fn sync_vehicles(
     let all: Vec<VehicleView> = if debug.boxes {
         Vec::new()
     } else {
-        view.vehicles.iter().chain(&view.parked).copied().collect()
+        let demo = if demo.is_some_and(|d| d.0) {
+            super::demo_vehicles(&view, ground.as_deref())
+        } else {
+            Vec::new()
+        };
+        view.vehicles
+            .iter()
+            .chain(&view.parked)
+            .chain(&demo)
+            .copied()
+            .collect()
     };
     let moving = if debug.boxes { 0 } else { view.vehicles.len() };
     let list: &[VehicleView] = &all;
