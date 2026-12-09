@@ -3,12 +3,12 @@
 **Cross-Platform Indoor Cycling Simulation**
 
 Project Description and Technical Architecture
-
+Version 9.02 – December 2026
 
 | Version | Change |
 |---|---|
-| 9.01 | **The Windows installer installs the game; OCW Studio (ticked) and the game server (not ticked) are optional features** (spec 11.7 Q3 (b), 2026-12-09) |
 | 9.02 | **Building roofs have no holes: ear clipping keeps its loop bound, a constrained Delaunay fallback covers what it misses, `world-builder roofs-check` reports the rest** (decision from the chat, 2026-12-08; 4.8.5): `ocw_world::buildings::triangulate` took its loop bound anew each round, so outlines of 36 points and more stopped 4 – 7 points early (Tenerife: 1,523 of 181,582 buildings and parts with a roof area off by more than 1 %); with the bound taken once 40 courtyard buildings and light wells (failed bridges, some with overlapping triangles) were left. Now the triangles' area is compared with the footprint (outline minus holes), and where it is off by more than 1 % the footprint is triangulated again with spade's constrained Delaunay (same indexing, counter-clockwise, repeated points mapped to the first; the better result wins). `world-builder roofs-check` (also printed by `check`, `verify` and `publish`, report only) lists what is still off; tests: n-gons 3 – 200, the two Tenerife courtyard fixtures, the drawn roof area at near / mid / far. |
+| 9.01 | **The Windows installer installs the game; OCW Studio (ticked) and the game server (not ticked) are optional features** (spec 11.7 Q3 (b), 2026-12-09) |
 | 9.00 | **Places are drawn as they are ridden: every solved place is one mesh with the heights the rider rides, the strips end on its mouth rows, its lines run along their own lanes, twin zebras are painted as one and its kerbs come from its tagged outline** (built, 2026-12-09; 4.8.10 W2c (2b-4)): the hand-over is drawn into the place (its triangles cut into pieces of 0.5 m where strip and field differ by more than 5 mm), so the drawn and the ridden height are one lookup; where the runs of two places overlap the deeper one is drawn; a package without places draws as before. Tenerife test build: 29,135 of 29,150 places drawn (the 15 that do not mesh fall back to today's drawing; self-touching rings now mesh as their loops, down from 29), ridden against drawn 0.000 mm at 4.05 million points, 6.6 → 9.7 million triangles, 27,711 of 27,726 junction surfaces taken in, 506 twin zebras painted as one. |
 | 8.99 | **The Windows installer is an MSI built with the WiX Toolset** (the WiX version, its maintenance fee for commercial users, per-user vs per-machine and German still to settle when built) (spec 11.7 Q1 (a), 2026-12-09) |
 | 8.98 | **A device that switches account keeps the previous account's local data; a *Sign out* button syncs first and asks "Do you want to delete the local profile data?" (default No), warning about unsynced data with *Retry sync*** (spec 9.2 Q10, 2026-12-09) |
