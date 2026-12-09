@@ -24,8 +24,12 @@ On the test route (no bots, 150 W, noon, clear) it checks:
      it stays connecting);
   2. a click on it starts the session: two eye cameras side by side with
      the views' projections and poses, the app stepped from the XR frames,
-     the canvas copied into a framebuffer of our own (`xrcopy=fbo`, the
-     headset's opaque framebuffer stands in) – `-xr-view.jpg` (the emulated
+     the canvas copied into a framebuffer of our own standing in for the
+     headset's opaque framebuffer (`xrcopy=msaa`: multisampled, RGB and
+     larger than the canvas, as a headset's may be; `--copy fbo` the plain
+     RGBA one of before) – the copy DRAWS into it, the picture read back
+     from it is not black, and the page's self-check saw a lit picture
+     without GL errors (the black headset of 2026-12-09) – `-xr-view.jpg` (the emulated
      view: both eyes), `-xr-left.jpg`, `-xr-right.jpg`, `-xr-copy.png` (the
      copy read back);
   3. head tracking: the headset turned 40° left and tilted 25° down – the
@@ -49,6 +53,11 @@ On the test route (no bots, 150 W, noon, clear) it checks:
      queued over the bridge;
   5. visible-blurred and back; exit: the flat view again, the window's
      frames run on – `-after.jpg`;
+  5b. the old straight blit (`xrdraw=blit`) into the headset-like
+     framebuffer is refused by WebGL – the black headset with the ride's
+     sound – and the page no longer leaves it silent: the session ends by
+     itself with the reason, on the page (`-blit-stopped.jpg`) and in the
+     log;
   6. without the emulator the page says why there is no VR and shows no
      button – `-unsupported.jpg`.
 
@@ -296,6 +305,8 @@ def main():
     p.add_argument("--eye-height", type=float, default=1.45,
                    help="the emulated head above the floor (m; a rider on the saddle)")
     p.add_argument("--query", default="bots=0&power=150&start=1.2")
+    p.add_argument("--copy", default="msaa", choices=("msaa", "fbo"),
+                   help="the stand-in for the headset's framebuffer (msaa: multisampled RGB, larger than the canvas)")
     p.add_argument("--bridge-code", default=None,
                    help="a pairing code typed into the page's panel (default: one for 192.168.0.250, where"
                         " no desktop app answers)")
@@ -315,7 +326,7 @@ def main():
     httpd = tw.web_serve().server(a.dir, stats={})
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     root = f"http://127.0.0.1:{httpd.server_address[1]}/"
-    url = f"{root}?xr=1&xrcopy=fbo&{a.query}"
+    url = f"{root}?xr=1&xrcopy={a.copy}&{a.query}"
     w, h = (int(v) for v in a.size.split("x"))
     profile = tempfile.mkdtemp(prefix="ocw-chromium-")
     # WebGL 2 through ANGLE on Vulkan (the GPU); no WebGPU needed.
@@ -378,7 +389,7 @@ def main():
         checks["running"] = bool(running) and x.get("state") == "running"
         checks["two_eyes_side_by_side"] = side_by_side
         checks["eyes_an_ipd_apart"] = ipd is not None and abs(ipd - 0.063) < 0.005
-        checks["copy_into_framebuffer"] = run.page_xr().get("copy") == "fbo" and run.page_xr().get("copies", 0) > 10
+        checks["copy_into_framebuffer"] = run.page_xr().get("copy") == a.copy and run.page_xr().get("copies", 0) > 10
         run.wait(3.0)
         s["shots"]["view"] = run.shot(base + "-xr-view.jpg")
         s["shots"]["left"] = run.shot(base + "-xr-left.jpg", {"x": 0, "y": 0, "width": w // 2, "height": h})
@@ -388,6 +399,14 @@ def main():
             s["shots"]["copy"] = write_png(base + "-xr-copy.png", rw, rh, ahead)
             s["copy_picture"] = picture_stats(ahead, rw, rh)
         checks["copy_has_a_picture"] = bool(ahead) and s.get("copy_picture", {}).get("colours", 0) > 20
+        # The page's own check of the headset's picture (the black headset
+        # of 2026-12-09): lit, no GL error in the copy, not stopped.
+        page = run.page_xr()
+        health = page.get("health") or {}
+        s["health"] = {"health": health, "failed": page.get("failed"), "draw": page.get("draw"),
+                       "error": page.get("error")}
+        checks["self_check_sees_a_picture"] = health.get("picture") == "ok" and (health.get("lit") or 0) > 0.2 \
+            and health.get("glErrors") == 0 and not page.get("failed") and page.get("draw") == "draw"
 
         # 3. Head tracking.
         yaw0 = (eyes[0]["yaw_deg"] if eyes else None)
@@ -555,6 +574,33 @@ def main():
         # The flat view's level again (W3).
         s["after"]["quality"] = [t for t in lines if "xr: quality" in t]
         checks["flat_level_after_the_session"] = any("xr: quality low" in t and "flat view" in t for t in lines)
+
+        # 5b. The old straight blit into the headset-like framebuffer:
+        # refused by WebGL, so nothing reaches the headset – the session
+        # ends by itself with the reason instead of staying black.
+        if a.copy == "msaa":
+            run.ticking = False
+            cdp.call("Page.navigate", {"url": url + "&xrdraw=blit"})
+            run.until(lambda: run.ticking, 120)
+            run.until(lambda: run.page_xr().get("state") == "offered", 30)
+            run.wait(2.0)
+            run.click("ocw-xr-enter")
+            started = run.until(lambda: run.page_xr().get("frames", 0) > 5, 30)
+            stopped = run.until(lambda: run.page_xr().get("state") == "ended", 30)
+            run.wait(1.5)
+            page = run.page_xr()
+            note = run.js("(() => { const n = document.getElementById('ocw-xr-note');"
+                          " return n && !n.hidden ? n.textContent : ''; })()") or ""
+            s["blit"] = {"started": bool(started), "stopped": bool(stopped), "failed": page.get("failed"),
+                         "health": page.get("health"), "note": note,
+                         "log_offered": run.js("!!document.getElementById('ocw-log-offer')"),
+                         "app": run.xr().get("state")}
+            s["shots"]["blit_stopped"] = run.shot(base + "-blit-stopped.jpg")
+            checks["old_blit_is_refused_and_says_so"] = bool(started) and bool(stopped) \
+                and "could not be copied" in (page.get("failed") or "") \
+                and (page.get("health") or {}).get("glErrors", 0) >= 3 \
+                and note.startswith("VR stopped") and run.xr().get("state") == "ended" \
+                and any("ocw-xr: VR stopped" in t for t in lines)
 
         # 6. Without the emulator.
         cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})

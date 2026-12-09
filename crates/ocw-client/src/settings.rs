@@ -893,7 +893,7 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("traffic live_road {}"),
     },
-    // Every ride records (spec 3.2.4a, v9.05: the switch `ride.record` is
+    // Every ride records (spec 3.2.4a, v9.07: the switch `ride.record` is
     // gone); a ride under both limits is not kept – 0 keeps every ride.
     SettingDef {
         key: "activities.min_duration",
@@ -1603,7 +1603,7 @@ impl SettingDef {
 /// power ±10 W on Page Up / Page Down (removed in v5.18, spec 3.2.2: the
 /// keyboard's power is on ↑ / ↓ only, Page Down chooses the junction's
 /// exit to the right); the switch *record this ride* `ride.record`
-/// (removed in v9.05, spec 3.2.4a: every ride records).
+/// (removed in v9.07, spec 3.2.4a: every ride records).
 pub const RETIRED: &[&str] = &[
     "keys.power_up",
     "keys.power_down",

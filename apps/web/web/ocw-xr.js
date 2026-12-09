@@ -49,11 +49,31 @@
 // poses were handed to the app (window.ocw.xrFrame). Bevy then draws both
 // eyes side by side into the canvas (WebGL 2 through wgpu), and this file
 // copies the canvas into the layer's framebuffer (an opaque framebuffer
-// that wgpu cannot draw into) with blitFramebuffer on the same context –
-// the canvas's parts are the layer's viewports, so one scaled copy puts each
-// eye in place. When the layer's framebuffer is null (the emulator: the
-// canvas is the layer) there is nothing to copy; `?xrcopy=fbo` copies into
-// a framebuffer of our own instead, to test the copy (readback()).
+// that wgpu cannot draw into) on the same context – the canvas's parts are
+// the layer's viewports, so one scaled copy puts each eye in place. When the
+// layer's framebuffer is null (the emulator: the canvas is the layer) there
+// is nothing to copy; `?xrcopy=fbo` copies into a framebuffer of our own
+// instead, to test the copy (readback()), and `?xrcopy=msaa` into one like
+// a headset's: multisampled, RGB, larger than the canvas.
+//
+// The copy DRAWS into the layer (the black headset of 2026-12-09, 14I):
+// the canvas is first copied at its own size into a texture of ours (a blit
+// between two single-sampled RGBA framebuffers of one size – always
+// allowed), then a full-screen triangle samples it into the layer's
+// framebuffer. Until then the canvas was blitted straight into the layer,
+// and blitFramebuffer is refused (INVALID_OPERATION, nothing drawn: a black
+// headset with the ride's sound) when the destination is multisampled or
+// of another format – which a headset's opaque framebuffer may be (the
+// browser may use multisampled-render-to-texture and an RGB buffer for
+// alpha: false); drawing into it is what every WebXR engine does.
+// `?xrdraw=blit` brings the old straight blit back (tests, comparisons).
+//
+// A silent black view is never left (14I, 2026-12-09): the session checks
+// itself – no XR frame within NO_FRAME_MS, the copy failing with GL errors
+// in COPY_FAILS probes in a row, or the picture all black through the first
+// BLACK_MS – and then ends with the reason: in the console (the page log,
+// ?log=1, "Show log"), in the beacon to the desktop, and on the page as a
+// note once the headset is off (state().health has the numbers).
 //
 // The Immersive Web Emulation Runtime (iwer, the test's emulator) calls
 // window.requestAnimationFrame for its own device frames; the test gives it
@@ -80,7 +100,18 @@
     beacon: {sent: 0, last: "", error: "", timer: null}, pairTimer: null,
     level: null, pads: 0,
     shots: {sent: 0, error: "", bytes: 0, next: 0, now: false, last: null},
+    // The copy's GL objects (the canvas's texture, the triangle's program)
+    // and the session's self-check (see the top).
+    draw: null, failed: "",
+    health: {checks: 0, black: 0, lit: null, glErrors: 0, glErrorRun: 0, lastGlError: "", picture: ""},
   };
+  // The self-check: the first XR frame must come within NO_FRAME_MS of the
+  // session's start; COPY_FAILS probes in a row with a GL error in the copy
+  // end it; the picture is sampled every PROBE_FRAMES frames, and if every
+  // sample of the first BLACK_MS (at least BLACK_SAMPLES) is black the
+  // session ends. A pixel counts as lit above LIT_LEVEL (of 255).
+  const NO_FRAME_MS = 6000, COPY_FAILS = 3, PROBE_FRAMES = 20, BLACK_MS = 8000, BLACK_SAMPLES = 5,
+    LIT_LEVEL = 8;
   // How often the beacon reports during a session (ms).
   const BEACON_MS = 10000;
   // The left-eye pictures over the bridge: the first after FIRST_SHOT_MS,
@@ -279,9 +310,12 @@
     event("enter", "");
     const {button} = ui();
     button.disabled = true;
+    st.failed = "";
+    note("", false);
+    let session = null;
     try {
       // First, while the click's user activation lasts.
-      const session = await root.navigator.xr.requestSession("immersive-vr", {optionalFeatures: ["local-floor"]});
+      session = await root.navigator.xr.requestSession("immersive-vr", {optionalFeatures: ["local-floor"]});
       const canvas = doc.getElementById("ocw-canvas");
       const gl = canvas.getContext("webgl2");
       if (!gl) throw new Error("the app's canvas has no WebGL 2 context");
@@ -305,6 +339,12 @@
         space = await session.requestReferenceSpace("local");
       }
       Object.assign(st, {session, gl, layer, space, spaceType: type, t0: performance.now(), frames: 0, copies: 0, workMs: [], error: ""});
+      st.health = {checks: 0, black: 0, lit: null, glErrors: 0, glErrorRun: 0, lastGlError: "", picture: ""};
+      // No frame at all: the session ends with the reason (never a black
+      // headset that only plays the sound).
+      setTimeout(() => {
+        if (st.session === session && st.frames === 0) fail(`no frame from the headset in ${NO_FRAME_MS / 1000} s`);
+      }, NO_FRAME_MS);
       st.shots.next = FIRST_SHOT_MS;
       // The facts W4 logs in the headset (spec 14A, W0's open points).
       const exts = gl.getSupportedExtensions() || [];
@@ -336,9 +376,13 @@
       return true;
     } catch (e) {
       st.error = String(e);
-      console.warn("ocw-xr: entering VR failed: " + e);
+      console.error("ocw-xr: entering VR failed: " + e);
       event("failed", String(e));
+      // A session that was granted but could not be set up shows nothing:
+      // end it, or the headset stays black.
+      if (session && st.session !== session) session.end().catch(() => {});
       note("Entering VR failed: " + e, true);
+      offerLog("entering VR failed: " + e);
       return false;
     } finally {
       button.disabled = false;
@@ -362,6 +406,26 @@
     button.textContent = "Enter VR";
     button.hidden = false;
     console.log(`ocw-xr: session ended after ${st.frames} frames; the flat view again`);
+    if (st.failed) {
+      note("VR stopped: " + st.failed + ". The page log (Show log) has the details.", true);
+      offerLog("VR stopped: " + st.failed);
+    }
+  }
+
+  // The session cannot show the ride: say why everywhere and end it, so the
+  // headset goes back to the browser with the message instead of staying
+  // black (14I, 2026-12-09).
+  function fail(why) {
+    if (st.failed || !st.session) return;
+    st.failed = why;
+    st.error = st.error || why;
+    console.error("ocw-xr: VR stopped: " + why + " " + JSON.stringify(st.health));
+    try { report("failed: " + why); } catch (e) { /* the bridge may be off */ }
+    exit();
+  }
+
+  function offerLog(why) {
+    try { if (root.ocwLog && root.ocwLog.offer) root.ocwLog.offer(why); } catch (e) { /* no page log */ }
   }
 
   // One XR frame: the poses to the app, the app's waiting frame callbacks
@@ -400,7 +464,16 @@
         if (!String(e).includes("Using exceptions for control flow")) { st.error = String(e); console.error("ocw-xr: " + e); }
       }
     }
-    copy(layer);
+    // Every PROBE_FRAMES frames the self-check (GL errors drained first).
+    const probing = st.frames % PROBE_FRAMES === 0;
+    let before = 0;
+    for (let i = 0; probing && i < 8; i++) { const e = st.gl.getError(); if (!e) break; before = before || e; }
+    try { copy(layer); } catch (e) {
+      if (!st.error) st.error = "copy: " + e;
+      console.error("ocw-xr: the copy failed: " + e);
+      fail("the copy into the headset failed: " + e);
+    }
+    if (probing && st.session) check(before);
     if (st.shots.now || t - st.t0 >= st.shots.next) {
       st.shots.now = false;
       st.shots.next = t - st.t0 + SHOT_MS;
@@ -481,76 +554,257 @@
     return l ? {w: l.w, h: l.h, quality: l.quality, bytes: st.shots.bytes, jpeg_base64: l.jpeg_base64} : null;
   }
 
-  // The canvas (both eyes) into the layer's framebuffer, scaled.
+  // The canvas (both eyes) into the layer's framebuffer, scaled: drawn
+  // (see the top), or with ?xrdraw=blit blitted straight as before.
   function copy(layer) {
     const gl = st.gl;
     let dst = layer.framebuffer;
     const w = layer.framebufferWidth, h = layer.framebufferHeight;
+    const mode = query.get("xrcopy");
     if (!dst) {
-      if (query.get("xrcopy") !== "fbo") { st.copy = "direct"; return; }
-      dst = testFbo(w, h);
-      st.copy = "fbo";
+      if (mode !== "fbo" && mode !== "msaa") { st.copy = "direct"; return; }
+      dst = testFbo(w, h, mode === "msaa").fb;
+      st.copy = mode;
     } else {
       st.copy = "layer";
     }
-    const scissor = gl.isEnabled(gl.SCISSOR_TEST);
-    if (scissor) gl.disable(gl.SCISSOR_TEST);
+    const own = st.testFbo && dst === st.testFbo.fb;
+    const fw = own ? st.testFbo.w : w, fh = own ? st.testFbo.h : h;
+    const sw = gl.drawingBufferWidth, sh = gl.drawingBufferHeight;
+    const saved = saveState(gl);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.STENCIL_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.RASTERIZER_DISCARD);
     gl.colorMask(true, true, true, true);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dst);
-    gl.blitFramebuffer(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (scissor) gl.enable(gl.SCISSOR_TEST);
-    const err = gl.getError();
-    if (err && !st.error) st.error = `copy: GL error 0x${err.toString(16)}`;
+    try {
+      if (query.get("xrdraw") === "blit") {
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dst);
+        gl.blitFramebuffer(0, 0, sw, sh, 0, 0, fw, fh, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+      } else {
+        const k = drawKit(gl, sw, sh);
+        // 1. The canvas at its own size into our texture.
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, k.fb);
+        gl.blitFramebuffer(0, 0, sw, sh, 0, 0, sw, sh, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        // 2. A full-screen triangle samples it into the layer.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, dst);
+        gl.viewport(0, 0, fw, fh);
+        gl.useProgram(k.program);
+        gl.bindVertexArray(k.vao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, k.tex);
+        gl.bindSampler(0, null);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+    } finally {
+      restoreState(gl, saved);
+    }
     st.copies++;
   }
 
-  // A framebuffer of our own standing in for the headset's (xrcopy=fbo).
-  function testFbo(w, h) {
+  // The GL state the copy changes, kept for wgpu (its vertex array is
+  // bound once for good; the rest it sets per pass, but nothing is left
+  // changed behind its back).
+  function saveState(gl) {
+    const caps = [gl.SCISSOR_TEST, gl.BLEND, gl.DEPTH_TEST, gl.STENCIL_TEST, gl.CULL_FACE, gl.RASTERIZER_DISCARD];
+    const active = gl.getParameter(gl.ACTIVE_TEXTURE);
+    gl.activeTexture(gl.TEXTURE0);
+    return {
+      caps: caps.map((c) => [c, gl.isEnabled(c)]),
+      read: gl.getParameter(gl.READ_FRAMEBUFFER_BINDING), draw: gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),
+      program: gl.getParameter(gl.CURRENT_PROGRAM), vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
+      active, tex: gl.getParameter(gl.TEXTURE_BINDING_2D),
+      sampler: gl.getParameter(gl.SAMPLER_BINDING), viewport: gl.getParameter(gl.VIEWPORT),
+      mask: gl.getParameter(gl.COLOR_WRITEMASK), rb: gl.getParameter(gl.RENDERBUFFER_BINDING),
+    };
+  }
+
+  function restoreState(gl, s) {
+    for (const [c, on] of s.caps) { if (on) gl.enable(c); else gl.disable(c); }
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.read);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, s.draw);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, s.rb);
+    gl.useProgram(s.program);
+    gl.bindVertexArray(s.vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, s.tex);
+    gl.bindSampler(0, s.sampler);
+    gl.activeTexture(s.active);
+    gl.viewport(s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3]);
+    gl.colorMask(s.mask[0], s.mask[1], s.mask[2], s.mask[3]);
+  }
+
+  // The copy's texture (the canvas's size), its framebuffer and the
+  // full-screen triangle's program (no vertex buffers: gl_VertexID).
+  function drawKit(gl, w, h) {
+    let k = st.draw;
+    if (!k || k.gl !== gl) {
+      const shader = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error("copy shader: " + gl.getShaderInfoLog(sh));
+        return sh;
+      };
+      const program = gl.createProgram();
+      gl.attachShader(program, shader(gl.VERTEX_SHADER, "#version 300 es\nout vec2 uv;\nvoid main() {\n" +
+        "  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n" +
+        "  uv = p;\n  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n}\n"));
+      gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "#version 300 es\nprecision mediump float;\n" +
+        "in vec2 uv;\nuniform sampler2D picture;\nout vec4 colour;\n" +
+        "void main() { colour = vec4(texture(picture, uv).rgb, 1.0); }\n"));
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error("copy program: " + gl.getProgramInfoLog(program));
+      k = st.draw = {gl, program, vao: gl.createVertexArray(), tex: null, fb: gl.createFramebuffer(), w: 0, h: 0};
+    }
+    if (k.w !== w || k.h !== h) {
+      if (k.tex) gl.deleteTexture(k.tex);
+      k.tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, k.tex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, Math.max(1, w), Math.max(1, h));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, k.fb);
+      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, k.tex, 0);
+      k.w = w; k.h = h;
+    }
+    return k;
+  }
+
+  // A framebuffer of our own standing in for the headset's: xrcopy=fbo an
+  // RGBA8 one of the layer's size; xrcopy=msaa one like a headset's opaque
+  // framebuffer may be – multisampled, RGB (alpha: false) and larger than
+  // the canvas (a straight blitFramebuffer into it is refused).
+  function testFbo(w, h, msaa) {
     const gl = st.gl;
-    if (st.testFbo && st.testFbo.w === w && st.testFbo.h === h) return st.testFbo.fb;
-    const fb = gl.createFramebuffer();
+    if (msaa) { w = Math.round(w * 1.25); h = Math.round(h * 1.25); }
+    const f = st.testFbo;
+    if (f && f.w === w && f.h === h && f.msaa === !!msaa) return f;
+    const rbBefore = gl.getParameter(gl.RENDERBUFFER_BINDING);
+    const fbBefore = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const target = (format, samples) => {
+      const fb = gl.createFramebuffer();
+      const rb = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+      if (samples) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h);
+      else gl.renderbufferStorage(gl.RENDERBUFFER, format, w, h);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+      return {fb, rb};
+    };
+    const samples = msaa ? Math.min(4, gl.getParameter(gl.MAX_SAMPLES) || 4) : 0;
+    const main = target(msaa ? gl.RGB8 : gl.RGBA8, samples);
+    // The multisampled one is read through a resolved copy of its format.
+    const resolve = msaa ? target(gl.RGB8, 0) : null;
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fbBefore);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, rbBefore);
+    st.testFbo = {fb: main.fb, rb: main.rb, w, h, msaa: !!msaa, samples, resolve};
+    return st.testFbo;
+  }
+
+  // Pixels of a framebuffer (null: the canvas) of sw × sh, scaled to w × h
+  // (RGBA, rows bottom-up). A multisampled test framebuffer is resolved
+  // first.
+  function pixels(src, sw, sh, w, h) {
+    const gl = st.gl;
+    const saved = saveState(gl);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.RASTERIZER_DISCARD);
+    gl.colorMask(true, true, true, true);
+    const f = st.testFbo;
+    const small = gl.createFramebuffer();
     const rb = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-    st.testFbo = {fb, rb, w, h};
-    return fb;
+    try {
+      if (f && src === f.fb && f.resolve) {
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, f.fb);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, f.resolve.fb);
+        gl.blitFramebuffer(0, 0, f.w, f.h, 0, 0, f.w, f.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        src = f.resolve.fb;
+      }
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small);
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, src);
+      gl.blitFramebuffer(0, 0, sw, sh, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, small);
+      const px = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    } finally {
+      restoreState(gl, saved);
+      gl.deleteFramebuffer(small);
+      gl.deleteRenderbuffer(rb);
+    }
   }
 
   // The test framebuffer's picture, scaled to `width` px wide: {w, h,
   // rgba: base64}, rows bottom-up (OpenGL's order).
   function readback(width) {
-    const gl = st.gl, f = st.testFbo;
-    if (!gl || !f) return null;
+    const f = st.testFbo;
+    if (!st.gl || !f) return null;
     const w = Math.max(16, Math.min(width || 640, f.w));
     const h = Math.max(8, Math.round(w * f.h / f.w));
-    const small = gl.createFramebuffer();
-    const rb = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, small);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, f.fb);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small);
-    const scissor = gl.isEnabled(gl.SCISSOR_TEST);
-    if (scissor) gl.disable(gl.SCISSOR_TEST);
-    gl.blitFramebuffer(0, 0, f.w, f.h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, small);
-    const px = new Uint8Array(w * h * 4);
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-    gl.deleteFramebuffer(small);
-    gl.deleteRenderbuffer(rb);
-    if (scissor) gl.enable(gl.SCISSOR_TEST);
+    const px = pixels(f.fb, f.w, f.h, w, h);
     let s = "";
     for (let i = 0; i < px.length; i += 0x8000) s += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
     return {w, h, rgba: root.btoa(s)};
+  }
+
+  // The self-check of a probe frame (every PROBE_FRAMES; see the top): the
+  // copy's GL errors (those before it were drained: `before`) and how much
+  // of the picture that reached the target is lit – the test's
+  // framebuffer, else the canvas (the layer's opaque framebuffer is not
+  // read).
+  function check(before) {
+    const gl = st.gl, h = st.health;
+    const err = gl.getError();
+    if (before && !h.warnedBefore) {
+      h.warnedBefore = true;
+      console.warn(`ocw-xr: GL error 0x${before.toString(16)} before the copy (the app's, not the copy's)`);
+    }
+    if (err) {
+      h.glErrors++;
+      h.glErrorRun++;
+      if (!h.lastGlError) console.error(`ocw-xr: the copy into the headset's framebuffer failed: GL error 0x${err.toString(16)} (${st.copy})`);
+      h.lastGlError = "0x" + err.toString(16);
+      if (!st.error) st.error = `copy: GL error ${h.lastGlError}`;
+    } else {
+      h.glErrorRun = 0;
+    }
+    let lit = null;
+    try {
+      const f = st.testFbo && (st.copy === "fbo" || st.copy === "msaa") ? st.testFbo : null;
+      const px = f ? pixels(f.fb, f.w, f.h, 16, 8) : pixels(null, gl.drawingBufferWidth, gl.drawingBufferHeight, 16, 8);
+      let n = 0;
+      for (let i = 0; i < px.length; i += 4) if (Math.max(px[i], px[i + 1], px[i + 2]) > LIT_LEVEL) n++;
+      lit = n / (px.length / 4);
+    } catch (e) {
+      lit = null;
+    }
+    gl.getError();
+    h.checks++;
+    h.lit = lit;
+    if (lit === 0) h.black++;
+    const picture = lit === null ? "" : lit > 0 ? "ok" : "black";
+    if (picture !== h.picture) {
+      console.log(`ocw-xr: the headset's picture: ${picture || "not read"}${lit ? ` (${Math.round(lit * 100)} % lit)` : ""}` +
+        ` after ${st.frames} frames (${st.copy}, ${query.get("xrdraw") === "blit" ? "blit" : "draw"})`);
+      h.picture = picture;
+    }
+    const since = performance.now() - st.t0;
+    if (h.glErrorRun >= COPY_FAILS) {
+      fail(`the picture could not be copied into the headset's framebuffer (GL error ${h.lastGlError})`);
+    } else if (!h.judged && since > BLACK_MS && h.checks >= BLACK_SAMPLES) {
+      h.judged = true;
+      if (h.black === h.checks) fail(`the headset's picture stayed black for ${Math.round(since / 1000)} s (${h.checks} samples)`);
+    }
   }
 
   function state() {
@@ -565,6 +819,8 @@
       level: st.level, pads: st.pads,
       canvas: (() => { const c = doc.getElementById("ocw-canvas"); return c ? [c.width, c.height] : null; })(),
       shots: {sent: st.shots.sent, error: st.shots.error, bytes: st.shots.bytes},
+      health: Object.assign({}, st.health), failed: st.failed,
+      draw: query.get("xrdraw") === "blit" ? "blit" : "draw",
     };
   }
 

@@ -17,7 +17,7 @@
 //! §14 Phase 7, `ocw_ui::history`): `~/OCW/Profiles/history/<rider>.json`,
 //! with the world, the hearts it earned, the damage at the end and the
 //! workout ([`save_now`]); an entry's FIT file is `<name>/<name>.fit` in
-//! the activities, or – rides before v9.06 – a bare name in the ride
+//! the activities, or – rides before v9.07 – a bare name in the ride
 //! records `Profiles/rides/` ([`fit_path`]); `history.import` adds FIT
 //! files of both that are in no history, `history.export N` copies a ride's FIT file to the
 //! downloads folder, `history.delete N` deletes its FIT file and sidecar
@@ -89,7 +89,7 @@ pub(crate) fn unix_now() -> i64 {
 }
 
 /// A history entry's FIT file (`RideEntry::fit`): `<folder>/<file>.fit`
-/// in the `activities` (rides since v9.06), or a bare file name in the
+/// in the `activities` (rides since v9.07), or a bare file name in the
 /// ride records `rides` (older rides, also after the first start's move,
 /// which moves both folders whole). Anything else – a path out of them –
 /// is refused.
@@ -650,7 +650,7 @@ pub struct FitFile {
 }
 
 /// The rides' FIT files (oldest first): those of the ride records `rides`
-/// (rides before v9.06) and the ride files in the `activities`' folders –
+/// (rides before v9.07) and the ride files in the `activities`' folders –
 /// a FIT file with its sidecar `<name>.toml` beside it (a Strava
 /// recording's copy has none).
 pub fn fit_files_in(rides: Option<&Path>, activities: Option<&Path>) -> Vec<FitFile> {
