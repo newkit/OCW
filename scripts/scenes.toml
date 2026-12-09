@@ -10686,3 +10686,18 @@ jersey_color = "#283593"
 helmet_color = "#212121"
 kit = "stripes"
 """
+
+# --- Vehicles on slopes (bug 2026-12-09: cars with a wheel pair in the air) --
+# Render with the Andorra package that has the traffic data:
+#   scripts/render-scenes.sh --remote marge --world data/traffic-build/andorra.ocwpkg --only 'car-slope-*'
+
+[[scene]]
+name = "car-slope-side"
+description = "Vehicles on a steep Andorran climb (the Ordino - Arcalis route, busy traffic), seen from the side from a low orbit: cars, vans and buses driving uphill and downhill must have all four wheels on the road, none in the air; a rider on a red road bike in a band kit"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/../andorra/ordino-arcalis.route", "--free-ride", "--bots", "0", "--power", "300"]
+riders = "active = \"Dot Gradient\"\n[[rider]]\nname = \"Dot Gradient\"\nweight_kg = 63.0\nheight_cm = 168.0\nbike = \"road\"\nframe_color = \"#C62828\"\njersey_color = \"#FB8C00\"\nhelmet_color = \"#212121\"\nkit = \"band\"\n"
+at = ["0.3=set --temp traffic.road busy", "0.5=time pause", "0.5=time 2026-07-15 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "1.5=teleport 6", "2.5=camera.orbit 90 8 12"]
+warmup = 6
+shot = 14
+pick = false
