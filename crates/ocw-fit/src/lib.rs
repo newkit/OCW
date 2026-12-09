@@ -18,9 +18,11 @@
 mod ascent;
 mod course;
 mod decode;
+mod stream;
 pub use ascent::{ASCENT_HYSTERESIS_M, ASCENT_JUMP_GRADE, ASCENT_JUMP_SLACK_M, Ascent};
 pub use course::{Course, CoursePoint, encode_course};
 pub use decode::{DecodeError, decode};
+pub use stream::{Finish, FitStream, Partial, close_partial};
 
 /// Seconds between the Unix epoch and the FIT epoch (1989-12-31 00:00 UTC).
 pub const FIT_EPOCH_OFFSET_S: i64 = 631_065_600;
@@ -406,8 +408,9 @@ type Layout = (u16, Vec<(u8, u8, u8)>);
 
 /// Builds the message stream: definitions are written when the layout of
 /// local message type 0 changes (consecutive records share one).
-struct Writer {
-    data: Vec<u8>,
+#[derive(Default)]
+pub(crate) struct Writer {
+    pub(crate) data: Vec<u8>,
     current: Option<Layout>,
 }
 
@@ -434,19 +437,9 @@ impl Writer {
     }
 }
 
-/// Encodes `activity` as a complete FIT file.
-pub fn encode(activity: &Activity) -> Vec<u8> {
-    let start = fit_time(activity.start_unix_s);
-    let summary = Summary::of(&activity.records);
-    let ts_of = |r: &Record| {
-        start.saturating_add(r.elapsed_s.max(0.0).round().min(f64::from(u32::MAX)) as u32)
-    };
-    let end = activity.records.last().map_or(start, ts_of);
-    let first_pos = activity.records.iter().find_map(|r| r.position);
-    let mut w = Writer {
-        data: Vec::new(),
-        current: None,
-    };
+/// The messages before the records: `file_id` and the recorder's
+/// `device_info` (device index 0).
+pub(crate) fn write_head(w: &mut Writer, start: u32, product_name: &str, software_version: u16) {
     let name_len = 32;
     w.message(
         MESG_FILE_ID,
@@ -456,7 +449,7 @@ pub fn encode(activity: &Activity) -> Vec<u8> {
             (2, Value::U16(Some(0))),
             (3, Value::U32z(1)),
             (4, Value::U32(Some(start))),
-            (8, Value::Str(activity.product_name.clone(), name_len)),
+            (8, Value::Str(product_name.to_string(), name_len)),
         ],
     );
     w.message(
@@ -466,12 +459,17 @@ pub fn encode(activity: &Activity) -> Vec<u8> {
             (0, Value::U8(Some(0))), // device_index: creator
             (2, Value::U16(Some(MANUFACTURER_DEVELOPMENT))),
             (4, Value::U16(Some(0))),
-            (5, Value::U16(Some(activity.software_version))),
-            (27, Value::Str(activity.product_name.clone(), name_len)),
+            (5, Value::U16(Some(software_version))),
+            (27, Value::Str(product_name.to_string(), name_len)),
         ],
     );
-    // The sensors (spec 14 Phase 17 A6), as head units write them.
-    for (i, d) in activity.devices.iter().enumerate() {
+}
+
+/// The sensors (spec 14 Phase 17 A6), as head units write them: one
+/// `device_info` each, device index 1, 2, ….
+pub(crate) fn write_devices(w: &mut Writer, start: u32, devices: &[DeviceInfo]) {
+    let name_len = 32;
+    for (i, d) in devices.iter().enumerate() {
         let index = u8::try_from(i + 1).unwrap_or(u8::MAX - 1);
         w.message(
             MESG_DEVICE_INFO,
@@ -502,59 +500,74 @@ pub fn encode(activity: &Activity) -> Vec<u8> {
             ],
         );
     }
-    let event = |w: &mut Writer, ts: u32, event: u8, event_type: u8| {
-        w.message(
-            MESG_EVENT,
-            &[
-                (253, Value::U32(Some(ts))),
-                (0, Value::Enum(Some(event))),
-                (1, Value::Enum(Some(event_type))),
-            ],
-        );
+}
+
+/// A timer `event` at `ts`.
+fn write_event(w: &mut Writer, ts: u32, event: u8, event_type: u8) {
+    w.message(
+        MESG_EVENT,
+        &[
+            (253, Value::U32(Some(ts))),
+            (0, Value::Enum(Some(event))),
+            (1, Value::Enum(Some(event_type))),
+        ],
+    );
+}
+
+/// The timer's start event (after the head).
+pub(crate) fn write_timer_start(w: &mut Writer, start: u32) {
+    write_event(w, start, EVENT_TIMER, EVENT_TYPE_START);
+}
+
+/// The FIT time of `elapsed_s` after `start`.
+fn ts_at(start: u32, elapsed_s: f64) -> u32 {
+    start.saturating_add(elapsed_s.max(0.0).round().min(f64::from(u32::MAX)) as u32)
+}
+
+/// A marker's `event` message.
+pub(crate) fn write_marker(w: &mut Writer, start: u32, m: Marker) {
+    w.message(
+        MESG_EVENT,
+        &[
+            (253, Value::U32(Some(ts_at(start, m.elapsed_s)))),
+            (0, Value::Enum(Some(EVENT_USER_MARKER))),
+            (1, Value::Enum(Some(EVENT_TYPE_MARKER))),
+            (3, Value::U32(Some(m.kind as u32))),
+        ],
+    );
+}
+
+/// One `record` message.
+pub(crate) fn write_record(w: &mut Writer, start: u32, r: &Record) {
+    let (lat, lon) = match r.position {
+        Some((lat, lon)) => (Some(semicircles(lat)), Some(semicircles(lon))),
+        None => (None, None),
     };
-    event(&mut w, start, EVENT_TIMER, EVENT_TYPE_START);
-    let mut markers: Vec<Marker> = activity.markers.clone();
-    markers.sort_by(|a, b| a.elapsed_s.total_cmp(&b.elapsed_s));
-    let mut markers = markers.into_iter().peekable();
-    let marker = |w: &mut Writer, m: Marker| {
-        let ts = start.saturating_add(m.elapsed_s.max(0.0).round().min(f64::from(u32::MAX)) as u32);
-        w.message(
-            MESG_EVENT,
-            &[
-                (253, Value::U32(Some(ts))),
-                (0, Value::Enum(Some(EVENT_USER_MARKER))),
-                (1, Value::Enum(Some(EVENT_TYPE_MARKER))),
-                (3, Value::U32(Some(m.kind as u32))),
-            ],
-        );
-    };
-    for r in &activity.records {
-        while let Some(m) = markers.next_if(|m| m.elapsed_s <= r.elapsed_s) {
-            marker(&mut w, m);
-        }
-        let (lat, lon) = match r.position {
-            Some((lat, lon)) => (Some(semicircles(lat)), Some(semicircles(lon))),
-            None => (None, None),
-        };
-        w.message(
-            MESG_RECORD,
-            &[
-                (253, Value::U32(Some(ts_of(r)))),
-                (0, Value::S32(lat)),
-                (1, Value::S32(lon)),
-                (2, u16_of(r.altitude_m, 5.0, 500.0)),
-                (3, u8_of(r.heart_rate_bpm)),
-                (4, u8_of(r.cadence_rpm)),
-                (5, u32_of(Some(r.distance_m), 100.0)),
-                (6, u16_of(Some(r.speed_mps), 1000.0, 0.0)),
-                (7, u16_of(r.power_w, 1.0, 0.0)),
-            ],
-        );
-    }
-    for m in markers {
-        marker(&mut w, m);
-    }
-    event(&mut w, end, EVENT_TIMER, EVENT_TYPE_STOP_ALL);
+    w.message(
+        MESG_RECORD,
+        &[
+            (253, Value::U32(Some(ts_at(start, r.elapsed_s)))),
+            (0, Value::S32(lat)),
+            (1, Value::S32(lon)),
+            (2, u16_of(r.altitude_m, 5.0, 500.0)),
+            (3, u8_of(r.heart_rate_bpm)),
+            (4, u8_of(r.cadence_rpm)),
+            (5, u32_of(Some(r.distance_m), 100.0)),
+            (6, u16_of(Some(r.speed_mps), 1000.0, 0.0)),
+            (7, u16_of(r.power_w, 1.0, 0.0)),
+        ],
+    );
+}
+
+/// The messages after the records: the timer's stop, the laps, the
+/// session and the activity, summed over `activity`'s records.
+pub(crate) fn write_tail(w: &mut Writer, activity: &Activity) {
+    let start = fit_time(activity.start_unix_s);
+    let summary = Summary::of(&activity.records);
+    let ts_of = |r: &Record| ts_at(start, r.elapsed_s);
+    let end = activity.records.last().map_or(start, ts_of);
+    let first_pos = activity.records.iter().find_map(|r| r.position);
+    write_event(w, end, EVENT_TIMER, EVENT_TYPE_STOP_ALL);
 
     let s = &summary;
     let time_ms = Some(s.elapsed_s);
@@ -642,15 +655,49 @@ pub fn encode(activity: &Activity) -> Vec<u8> {
             (4, Value::Enum(Some(EVENT_TYPE_STOP))),
         ],
     );
+}
+
+/// The 14-byte file header for `data_len` bytes of messages, with its CRC.
+pub(crate) fn header(data_len: u32) -> [u8; 14] {
+    let mut out = [0u8; 14];
+    out[0] = 14;
+    out[1] = PROTOCOL_VERSION;
+    out[2..4].copy_from_slice(&PROFILE_VERSION.to_le_bytes());
+    out[4..8].copy_from_slice(&data_len.to_le_bytes());
+    out[8..12].copy_from_slice(b".FIT");
+    let crc = crc16(0, &out[..12]);
+    out[12..14].copy_from_slice(&crc.to_le_bytes());
+    out
+}
+
+/// Encodes `activity` as a complete FIT file.
+pub fn encode(activity: &Activity) -> Vec<u8> {
+    let start = fit_time(activity.start_unix_s);
+    let mut w = Writer::default();
+    write_head(
+        &mut w,
+        start,
+        &activity.product_name,
+        activity.software_version,
+    );
+    write_devices(&mut w, start, &activity.devices);
+    write_timer_start(&mut w, start);
+    let mut markers: Vec<Marker> = activity.markers.clone();
+    markers.sort_by(|a, b| a.elapsed_s.total_cmp(&b.elapsed_s));
+    let mut markers = markers.into_iter().peekable();
+    for r in &activity.records {
+        while let Some(m) = markers.next_if(|m| m.elapsed_s <= r.elapsed_s) {
+            write_marker(&mut w, start, m);
+        }
+        write_record(&mut w, start, r);
+    }
+    for m in markers {
+        write_marker(&mut w, start, m);
+    }
+    write_tail(&mut w, activity);
 
     let mut out = Vec::with_capacity(w.data.len() + 16);
-    out.push(14);
-    out.push(PROTOCOL_VERSION);
-    out.extend_from_slice(&PROFILE_VERSION.to_le_bytes());
-    out.extend_from_slice(&(w.data.len() as u32).to_le_bytes());
-    out.extend_from_slice(b".FIT");
-    let header_crc = crc16(0, &out);
-    out.extend_from_slice(&header_crc.to_le_bytes());
+    out.extend_from_slice(&header(w.data.len() as u32));
     out.extend_from_slice(&w.data);
     let file_crc = crc16(0, &out);
     out.extend_from_slice(&file_crc.to_le_bytes());

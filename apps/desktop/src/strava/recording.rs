@@ -430,7 +430,14 @@ mod tests {
             assert_eq!(second.name, format!("{}_2", rec.name), "the same minute");
         }
         feed(&mut w, 1_794_992_800, 10);
-        crate::recording::save_now(&mut w, 1e9).unwrap();
+        crate::recording::save_now(
+            &mut w,
+            ocw_client::recording::KeepRule {
+                min_duration_s: 1e9,
+                min_distance_m: 1e9,
+            },
+        )
+        .unwrap();
         assert!(!w.resource::<StravaRec>().0.is_recording());
         assert!(second.fit_path().is_file(), "written at the ride's end");
         // Too short: no folder left.

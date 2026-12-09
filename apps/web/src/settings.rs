@@ -6,7 +6,7 @@
 //! as `settings.toml`) instead of a file. Every setting the browser has
 //! takes effect (`ocw_client::settings::applies`): the live ones through
 //! their console lines at the start and on every change, the ones read at
-//! the start (`ride.bots`, `trainer.virtual_power`, `ride.record`,
+//! the start (`ride.bots`, `trainer.virtual_power`,
 //! `controls.autodrive`) where the page's query does not give them
 //! ([`apply_to_config`]).
 
@@ -135,7 +135,6 @@ pub fn apply_to_config(settings: &WebSettings, config: &mut SessionConfig, query
     {
         config.power_w = w as f64;
     }
-    config.record = settings.on("ride.record");
     config.autodrive = settings.on("controls.autodrive");
 }
 
@@ -268,12 +267,12 @@ mod tests {
         assert!(c.record && c.autodrive);
         ws.settings.set("ride.bots", "2").unwrap();
         ws.settings.set("trainer.virtual_power", "150").unwrap();
-        ws.settings.set("ride.record", "off").unwrap();
         ws.settings.set("controls.autodrive", "off").unwrap();
         let mut c = SessionConfig::default();
         apply_to_config(&ws, &mut c, &query_keys("?route=loop"));
         assert_eq!((c.bots, c.power_w), (2, 150.0));
-        assert!(!c.record && !c.autodrive);
+        // Every ride records (spec 3.2.4a: no `ride.record` any more).
+        assert!(c.record && !c.autodrive);
         // The query wins.
         let mut c = SessionConfig {
             bots: 7,
@@ -346,7 +345,6 @@ mod tests {
         let value = |k: &str| wanted.iter().find(|(d, _)| d.key == k).unwrap().1.clone();
         assert_eq!(Value::Int(i64::from(c.bots)), value("ride.bots"));
         assert_eq!(Value::Int(c.power_w as i64), value("trainer.virtual_power"));
-        assert_eq!(Value::Bool(c.record), value("ride.record"));
         assert_eq!(Value::Bool(c.autodrive), value("controls.autodrive"));
     }
 }

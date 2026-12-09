@@ -1,7 +1,12 @@
 //! Ride recording and FIT export (spec §2.8): the local rider's state is
-//! sampled once per second; when the ride ends (app exit or `ride.save`) it
-//! is written as a FIT activity to `<data dir>/ocw/rides/`, with the virtual
-//! GPS track when the route lies on real roads.
+//! sampled once per second; every ride records (spec 3.2.4a) and is
+//! written to disk from its start as a FIT activity in
+//! `<data dir>/ocw/rides/` (`crate::ride_file`: `<start>.fit.part`, flushed
+//! every minute, finished and renamed when the ride ends – app exit, a
+//! switch, `ride.save`), with the virtual GPS track when the route lies on
+//! real roads. A ride under 5 min and 1 km (settings
+//! `activities.min_duration`, `activities.min_distance`) is not kept;
+//! rides a crash left unfinished are closed at the next start.
 //!
 //! [`RideRecorder`] is engine-independent and unit-tested; the plugin below
 //! only feeds it from [`ClientState`] and saves on exit.
@@ -29,6 +34,8 @@ use crate::Args;
 use crate::connection::ClientState;
 
 pub use ocw_client::recording::*;
+
+use crate::ride_file::{RideFile, RideNotice};
 
 /// The ride records: `~/OCW/Profiles/rides` (spec 3.2.4a; `OCW_DATA_DIR`
 /// overrides `Profiles`).
@@ -101,22 +108,6 @@ pub struct Recording {
     pub virtual_s: Vec<bool>,
 }
 
-impl Recording {
-    /// Ends the ride and saves it; `Ok(None)` if there was nothing to save
-    /// (the app saves with [`save_now`], which adds the training history).
-    #[cfg(test)]
-    pub fn save(&mut self, min_duration_s: f64) -> Result<Option<PathBuf>, String> {
-        if self.recorder.duration_s() < min_duration_s {
-            return Ok(None);
-        }
-        let Some(ride) = self.recorder.finish() else {
-            return Ok(None);
-        };
-        let dir = self.dir.as_deref().ok_or("no data directory for rides")?;
-        save_ride(dir, &ride).map(Some)
-    }
-}
-
 impl Plugin for RecordingPlugin {
     fn build(&self, app: &mut App) {
         let args = app.world().resource::<Args>().clone();
@@ -138,6 +129,8 @@ impl Plugin for RecordingPlugin {
             workout: None,
             virtual_s: Vec::new(),
         })
+        .init_resource::<RideFile>()
+        .init_resource::<RideNotice>()
         .insert_resource(HistoryHooks {
             store: history_store,
             rider: riding_name,
@@ -149,7 +142,7 @@ impl Plugin for RecordingPlugin {
             marked: Some(crate::strava::manual::marked),
             delete: Some(delete_files),
         })
-        .add_systems(Update, (mark_laps, record).chain())
+        .add_systems(Update, ((mark_laps, record).chain(), recover_once))
         .add_systems(Last, save_on_exit);
         register_commands(app);
     }
@@ -161,6 +154,7 @@ fn record(
     workouts: Option<Res<crate::workout::Workouts>>,
     mut rec: ResMut<Recording>,
     strava: Option<ResMut<crate::strava::recording::StravaRec>>,
+    file: Option<ResMut<RideFile>>,
 ) {
     // The Strava recording (spec §2.8.1): the same samples, its own FIT.
     if let Some(mut s) = strava
@@ -188,6 +182,11 @@ fn record(
         rec.hearts_start = Some(client.0.server_hearts());
         rec.workout = None;
         rec.virtual_s.clear();
+    }
+    // On disk from the start, flushed every minute (spec 3.2.4a).
+    if let Some(mut file) = file {
+        let rec = &*rec;
+        file.follow(&rec.recorder, rec.dir.as_deref(), time.elapsed_secs_f64());
     }
     let n = rec.recorder.records().len();
     let v = client.0.virtual_power();
@@ -259,9 +258,29 @@ fn ride_context(world: &World, hearts_start: Option<u32>, workout: Option<String
     }
 }
 
-/// Ends the ride and saves it (when it is at least `min_duration_s`
-/// long) as a FIT file and into the rider's training history.
-pub fn save_now(world: &mut World, min_duration_s: f64) -> Result<Option<PathBuf>, String> {
+/// How a ride ended ([`save_now`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// Kept: its FIT file.
+    Saved(PathBuf),
+    /// Under both limits of the [`KeepRule`]: not kept; the note to say.
+    Short(String),
+    /// Nothing recorded.
+    Nothing,
+}
+
+/// The short-ride rule of the settings (spec 3.2.4a).
+pub fn keep_rule(world: &World) -> KeepRule {
+    world
+        .get_resource::<crate::settings::UserSettings>()
+        .map_or_else(KeepRule::default, |s| KeepRule::from_settings(&s.settings))
+}
+
+/// Ends the ride: kept by `rule`, its FIT file is finished (the file
+/// written since the start, or written now) and the ride goes into the
+/// rider's training history and to the account; a short ride's file is
+/// deleted (spec 3.2.4a).
+pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
     // The ride ends: a Strava recording in it ends and is saved too (spec
     // §2.8.1), the photographer starts counting again (spec §2.11).
     crate::strava::recording::stop(world);
@@ -269,21 +288,33 @@ pub fn save_now(world: &mut World, min_duration_s: f64) -> Result<Option<PathBuf
         p.new_ride();
     }
     let Some(rec) = world.get_resource::<Recording>() else {
-        return Ok(None);
+        return Ok(Ended::Nothing);
     };
-    if rec.recorder.duration_s() < min_duration_s {
-        return Ok(None);
-    }
+    let keep = rule.keeps(rec.recorder.duration_s(), rec.recorder.distance_m());
     let ctx = ride_context(world, rec.hearts_start, rec.workout.clone());
     let mut rec = world.resource_mut::<Recording>();
-    let Some(ride) = rec.recorder.finish() else {
-        return Ok(None);
-    };
+    let ride = rec.recorder.finish();
     rec.hearts_start = None;
     rec.workout = None;
     let virtual_s = std::mem::take(&mut rec.virtual_s);
-    let dir = rec.dir.clone().ok_or("no data directory for rides")?;
-    let path = save_ride(&dir, &ride)?;
+    let dir = rec.dir.clone();
+    let (Some(ride), true) = (ride, keep) else {
+        if let Some(mut f) = world.get_resource_mut::<RideFile>() {
+            f.discard();
+        }
+        return Ok(if keep {
+            Ended::Nothing
+        } else {
+            Ended::Short(rule.short_note())
+        });
+    };
+    let written = world
+        .get_resource_mut::<RideFile>()
+        .and_then(|mut f| f.finish(&ride));
+    let path = match written {
+        Some(r) => r?,
+        None => save_ride(&dir.ok_or("no data directory for rides")?, &ride)?,
+    };
     queue_account_ride(world, &ride, &virtual_s, &path);
     let id = path
         .file_stem()
@@ -300,7 +331,67 @@ pub fn save_now(world: &mut World, min_duration_s: f64) -> Result<Option<PathBuf
     if let Err(e) = ocw_ui::history::add_ride(world, entry, None) {
         warn!("training history: {e}");
     }
-    Ok(Some(path))
+    Ok(Ended::Saved(path))
+}
+
+/// At the start (the first frame, once the rider's history is loaded):
+/// the rides a crash left unfinished are closed (spec 3.2.4a).
+fn recover_once(world: &mut World, mut done: Local<bool>) {
+    if std::mem::replace(&mut *done, true) {
+        return;
+    }
+    recover_unfinished(world);
+}
+
+/// Closes the rides a crash left unfinished in the rides folder: kept
+/// ones into the training history, with the notice "Recovered an
+/// unfinished ride from … (N min)."; short ones deleted.
+pub fn recover_unfinished(world: &mut World) {
+    let Some(dir) = world
+        .get_resource::<Recording>()
+        .and_then(|r| r.dir.clone())
+    else {
+        return;
+    };
+    let rule = keep_rule(world);
+    for r in crate::ride_file::recover(&dir, rule, std::time::SystemTime::now()) {
+        match r {
+            crate::ride_file::Recovered::Kept {
+                fit,
+                activity,
+                route,
+            } => {
+                let duration = activity.records.last().map_or(0.0, |r| r.elapsed_s);
+                let offset = ocw_render::media::local_offset_s(activity.start_unix_s);
+                let note = recovered_note(activity.start_unix_s, offset, duration);
+                crate::ride_file::notify(world, &note);
+                let entry = RideEntry::from_activity(
+                    &activity,
+                    RideContext {
+                        id: fit
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        route,
+                        fit: fit
+                            .strip_prefix(&dir)
+                            .ok()
+                            .map(|p| p.to_string_lossy().into_owned()),
+                        ..RideContext::default()
+                    },
+                );
+                if let Err(e) = ocw_ui::history::add_ride(world, entry, None) {
+                    warn!("training history: {e}");
+                }
+            }
+            crate::ride_file::Recovered::Short(p) => {
+                info!(path = %p.display(), "unfinished short ride deleted");
+            }
+            crate::ride_file::Recovered::Unreadable(p, e) => {
+                warn!(path = %p.display(), "unfinished ride not readable: {e}");
+            }
+        }
+    }
 }
 
 /// Signed in (spec 14 Phase 4, 4O Q19 / Q20): the ride's summary goes to
@@ -755,16 +846,20 @@ fn save_on_exit(mut exit: MessageReader<AppExit>, rec: Res<Recording>, mut comma
     if exit.read().next().is_none() || !rec.enabled {
         return;
     }
-    commands.queue(|world: &mut World| match save_now(world, MIN_AUTO_SAVE_S) {
-        Ok(Some(path)) => {
-            info!(path = %path.display(), "ride saved");
-            // Uploaded on the next start if the app exits first.
-            if let Some(s) = world.get_resource::<crate::strava::Strava>() {
-                s.ride_saved();
+    commands.queue(|world: &mut World| {
+        let rule = keep_rule(world);
+        match save_now(world, rule) {
+            Ok(Ended::Saved(path)) => {
+                info!(path = %path.display(), "ride saved");
+                // Uploaded on the next start if the app exits first.
+                if let Some(s) = world.get_resource::<crate::strava::Strava>() {
+                    s.ride_saved();
+                }
             }
+            Ok(Ended::Short(note)) => info!("{note}"),
+            Ok(Ended::Nothing) => info!("nothing recorded"),
+            Err(e) => error!("cannot save ride: {e}"),
         }
-        Ok(None) => info!("ride too short, not saved"),
-        Err(e) => error!("cannot save ride: {e}"),
     });
 }
 
@@ -774,9 +869,10 @@ fn register_commands(app: &mut App) {
         Command::new("ride.save")
             .about("End the ride, save it as a FIT file for the training history (a running Strava recording stops and is saved; whole rides never go to Strava); a new recording starts"),
         |world, _| {
-            let saved = save_now(world, 0.0)?;
+            // Asked for: kept whatever its length.
+            let saved = save_now(world, KeepRule::ALL)?;
             match saved {
-                Some(path) => {
+                Ended::Saved(path) => {
                     info!(path = %path.display(), "ride saved");
                     // Whole rides never go to Strava (spec 2.8.1 Q6): the
                     // Strava recording's stop has said where it goes.
@@ -785,7 +881,8 @@ fn register_commands(app: &mut App) {
                     }
                     Ok(format!("ride saved to {}", path.display()))
                 }
-                None => Err("nothing recorded yet".into()),
+                Ended::Short(note) => Ok(note),
+                Ended::Nothing => Err("nothing recorded yet".into()),
             }
         },
     ))
@@ -822,11 +919,16 @@ fn register_commands(app: &mut App) {
         |world, _| {
             let rec = world.resource::<Recording>();
             if !rec.enabled {
-                return Ok("recording off (--record true turns it on)".into());
+                return Ok("recording off (a scripted test run; --record true turns it on)".into());
             }
             let r = &rec.recorder;
+            let file = world
+                .get_resource::<RideFile>()
+                .and_then(|f| f.target())
+                .map(|t| format!("; writing {}", t.part().display()))
+                .unwrap_or_default();
             Ok(format!(
-                "recording: {} records, {:.0} s, {:.2} km{}; rides go to {}",
+                "recording: {} records, {:.0} s, {:.2} km{}; rides go to {}{file}",
                 r.records().len(),
                 r.duration_s(),
                 r.distance_m() / 1000.0,
@@ -1026,29 +1128,209 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[test]
-    fn short_rides_are_not_auto_saved() {
-        let dir = temp_dir("short");
+    // --- Every ride records, on disk from the start (spec 3.2.4a) ---
+
+    /// The app's recording as the plugin sets it up, without a window.
+    fn glue(dir: &Path) -> World {
+        let mut w = World::new();
+        w.insert_resource(Recording {
+            recorder: RideRecorder::new("Loop"),
+            dir: Some(dir.to_path_buf()),
+            enabled: true,
+            hearts_start: None,
+            workout: None,
+            virtual_s: Vec::new(),
+        });
+        w.init_resource::<RideFile>();
+        w.init_resource::<RideNotice>();
+        w.init_resource::<ocw_ui::history::TrainingHistory>();
+        w.insert_resource(ocw_render::console::ConsoleState::default());
+        w
+    }
+
+    /// Rides `secs` s at `speed` m/s in 0.5 s frames, recording and
+    /// following the file as the `record` system does.
+    fn ride_in(w: &mut World, secs: u32, speed: f64) {
         let route = Route::test_loop();
-        let mut rec = Recording {
+        for i in 0..=secs * 2 {
+            let t = f64::from(i) * 0.5;
+            let s = Sample {
+                game_s: t,
+                distance: speed * t,
+                speed,
+                power_w: 200.0,
+                ..Sample::default()
+            };
+            w.resource_scope(|w, mut rec: Mut<Recording>| {
+                rec.recorder.observe(&route, None, s, 1_796_810_700);
+                let dir = rec.dir.clone();
+                w.resource_mut::<RideFile>()
+                    .follow(&rec.recorder, dir.as_deref(), t);
+            });
+        }
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn notices(w: &mut World) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut t = 0.0;
+        let mut n = w.resource_mut::<RideNotice>();
+        while let Some(m) = n.message(t) {
+            if out.last() != Some(&m.to_string()) {
+                out.push(m.to_string());
+            }
+            t += 1.0;
+        }
+        out
+    }
+
+    /// A ride switch (the app's end of a ride) with a short ride: its
+    /// file goes, the note shows on the screen and in the console, the
+    /// history (and so Strava and the account) get nothing.
+    #[test]
+    fn a_short_ride_ends_with_the_note_and_no_file() {
+        let dir = temp_dir("glue-short");
+        let mut w = glue(&dir);
+        ride_in(&mut w, 120, 5.0);
+        assert_eq!(
+            files(&dir).len(),
+            2,
+            "the .fit.part and its sidecar from the start"
+        );
+        assert!(files(&dir).iter().any(|f| f.ends_with(".fit.part")));
+        crate::ride::save_ride(&mut w);
+        assert!(files(&dir).is_empty(), "{:?}", files(&dir));
+        assert_eq!(
+            notices(&mut w),
+            vec!["Short ride – not saved (under 5 min and 1 km).".to_string()]
+        );
+        assert!(
+            w.resource::<ocw_render::console::ConsoleState>()
+                .log()
+                .iter()
+                .any(|l| l.contains("Short ride – not saved"))
+        );
+        assert!(
+            w.resource::<ocw_ui::history::TrainingHistory>()
+                .history
+                .rides
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Either limit over keeps the ride: the file written since the
+    /// start is finished, the history has it.
+    #[test]
+    fn a_ride_over_either_limit_is_kept() {
+        for (secs, speed) in [(310, 1.0), (60, 20.0)] {
+            let dir = temp_dir(&format!("glue-kept-{secs}"));
+            let mut w = glue(&dir);
+            ride_in(&mut w, secs, speed);
+            crate::ride::save_ride(&mut w);
+            assert_eq!(
+                files(&dir),
+                vec![
+                    "2026-12-09_10-05-00.fit".to_string(),
+                    "2026-12-09_10-05-00.toml".to_string()
+                ]
+            );
+            let bytes = std::fs::read(dir.join("2026-12-09_10-05-00.fit")).unwrap();
+            assert_eq!(ocw_fit::crc16(0, &bytes), 0);
+            assert_eq!(
+                ocw_fit::decode(&bytes).unwrap().records.len(),
+                secs as usize + 1
+            );
+            let h = &w.resource::<ocw_ui::history::TrainingHistory>().history;
+            assert_eq!(h.rides.len(), 1);
+            assert_eq!(h.rides[0].fit.as_deref(), Some("2026-12-09_10-05-00.fit"));
+            assert!(notices(&mut w).is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// `ride.save` keeps any ride (the rider asked for it), and 0 in the
+    /// settings keeps every ride at its end.
+    #[test]
+    fn asked_for_or_zero_limits_keep_a_short_ride() {
+        let dir = temp_dir("glue-zero");
+        let mut w = glue(&dir);
+        ride_in(&mut w, 20, 5.0);
+        let out = save_now(&mut w, KeepRule::ALL).unwrap();
+        assert!(matches!(out, Ended::Saved(_)), "{out:?}");
+        let mut settings = crate::settings::UserSettings::default();
+        settings
+            .settings
+            .set("activities.min_duration", "0")
+            .unwrap();
+        w.insert_resource(settings);
+        ride_in(&mut w, 20, 5.0);
+        crate::ride::save_ride(&mut w);
+        assert_eq!(
+            files(&dir).iter().filter(|f| f.ends_with(".fit")).count(),
+            2
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// At the start a ride a crash left behind is closed, goes into the
+    /// history, and the notice says so.
+    #[test]
+    fn the_start_recovers_a_crashed_ride_with_the_notice() {
+        let dir = temp_dir("glue-crash");
+        let mut w = glue(&dir);
+        ride_in(&mut w, 6 * 60 + 10, 8.0);
+        let part = w.resource::<RideFile>().target().unwrap().part();
+        // The crash: the app is gone, its file as last flushed.
+        drop(w);
+        std::fs::File::options()
+            .write(true)
+            .open(&part)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(900))
+            .unwrap();
+        let mut app = App::new();
+        app.insert_resource(Recording {
             recorder: RideRecorder::new("Loop"),
             dir: Some(dir.clone()),
             enabled: true,
             hearts_start: None,
             workout: None,
             virtual_s: Vec::new(),
-        };
-        for i in 0..10 {
-            rec.recorder.observe(
-                &route,
-                route.geo_projection(),
-                sample(f64::from(i), f64::from(i) * 8.0),
-                0,
-            );
-        }
-        assert_eq!(rec.save(MIN_AUTO_SAVE_S), Ok(None));
-        let path = rec.save(0.0).unwrap().unwrap();
-        assert!(path.exists());
+        })
+        .init_resource::<RideNotice>()
+        .init_resource::<ocw_ui::history::TrainingHistory>()
+        .add_systems(Update, recover_once);
+        app.update();
+        app.update();
+        assert_eq!(
+            files(&dir),
+            vec![
+                "2026-12-09_10-05-00.fit".to_string(),
+                "2026-12-09_10-05-00.toml".to_string()
+            ]
+        );
+        let offset = ocw_render::media::local_offset_s(1_796_810_700);
+        assert_eq!(
+            notices(app.world_mut()),
+            vec![recovered_note(1_796_810_700, offset, 360.0)]
+        );
+        let h = &app
+            .world()
+            .resource::<ocw_ui::history::TrainingHistory>()
+            .history;
+        assert_eq!(h.rides.len(), 1, "recovered once");
+        assert_eq!(h.rides[0].route, "Loop");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

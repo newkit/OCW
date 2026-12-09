@@ -893,13 +893,31 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::Command("traffic live_road {}"),
     },
+    // Every ride records (spec 3.2.4a, v9.05: the switch `ride.record` is
+    // gone); a ride under both limits is not kept – 0 keeps every ride.
     SettingDef {
-        key: "ride.record",
-        kind: Kind::Bool,
-        default: "on",
-        description: "Record rides and save them as FIT files",
-        scope: Scope::NextStart,
-        apply: Apply::Arg("record"),
+        key: "activities.min_duration",
+        kind: Kind::Int {
+            min: 0,
+            max: 120,
+            step: 1,
+        },
+        default: "5",
+        description: "Short rides are not saved: a ride shorter than this many minutes and than activities.min_distance is deleted at its end; minutes, 0 keeps every ride",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: "activities.min_distance",
+        kind: Kind::Int {
+            min: 0,
+            max: 100_000,
+            step: 500,
+        },
+        default: "1000",
+        description: "Short rides are not saved: a ride shorter than this many metres and than activities.min_duration is deleted at its end; metres (1000 = 1 km), 0 keeps every ride",
+        scope: Scope::Live,
+        apply: Apply::App,
     },
     // Audio (spec §3.3): volumes in percent, master × bus.
     SettingDef {
@@ -1395,6 +1413,11 @@ const NOT_IN_BROWSER: &[&str] = &[
     "pad.restart",
     // The browser has no folders (spec 3.2.4a): page storage and downloads.
     "files.home",
+    // The browser keeps a ride when asked (Download this ride): it ends
+    // no ride by itself, so there is no short ride to leave out (spec
+    // 3.2.4a).
+    "activities.min_duration",
+    "activities.min_distance",
     // Hosting needs the desktop app (browsers cannot open a port).
     "host.upnp",
     "host.voice",
@@ -1579,7 +1602,8 @@ impl SettingDef {
 /// without them (no warning) and saved without them: the keyboard's
 /// power ±10 W on Page Up / Page Down (removed in v5.18, spec 3.2.2: the
 /// keyboard's power is on ↑ / ↓ only, Page Down chooses the junction's
-/// exit to the right).
+/// exit to the right); the switch *record this ride* `ride.record`
+/// (removed in v9.05, spec 3.2.4a: every ride records).
 pub const RETIRED: &[&str] = &[
     "keys.power_up",
     "keys.power_down",
@@ -1588,6 +1612,7 @@ pub const RETIRED: &[&str] = &[
     // The activities folder (v4.85 – v9.03), replaced by the OCW folder
     // `files.home` (spec 3.2.4a): its folder is moved at the first start.
     "activities.folder",
+    "ride.record",
 ];
 
 /// Saved values that were the default before it changed: read as not set,

@@ -62,7 +62,7 @@ pub struct SessionConfig {
     pub remote: Option<RemoteOptions>,
     /// FTP for workouts (W; page option `ftp`, B4).
     pub ftp_w: f64,
-    /// Record the ride for the FIT download (setting `ride.record`, B6).
+    /// Record the ride for the FIT download (every ride, spec 3.2.4a; B6).
     pub record: bool,
     /// Autodrive at the start (setting `controls.autodrive`, B6).
     pub autodrive: bool,

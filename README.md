@@ -3261,7 +3261,8 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `photographer.enabled` | on / off (on): the ride photographer (spec §2.11) – up to 5 photos of nice views per ride by a person or a drone, with a flash; Settings → Display → Graphics (console `photographer`) | at once |
 | `ride.bots` | 0 to 50 (10): test riders (`--bots`) | next start |
 | `ride.random_start` | on / off (on): random start point (`--random-start`) | next start |
-| `ride.record` | on / off (on): save rides as FIT (`--record`) | next start |
+| `activities.min_duration` | 0 to 120 (5): minutes; a ride shorter than this and than `activities.min_distance` is not saved – its FIT file, written to disk from the start, is deleted at the end ("Short ride – not saved (under 5 min and 1 km)."); 0 keeps every ride (spec 3.2.4a; every ride records, the old `ride.record` is gone) | at once |
+| `activities.min_distance` | 0 to 100000 (1000): metres; see `activities.min_duration` – a ride under both limits is not saved; 0 keeps every ride | at once |
 | `ride.collisions` | on / off (on): rider collisions – soft bumps and crashes (group rides soft bumps only; in a shared ride the host decides, `ocw-server --collisions`); Settings → Controls | at once |
 | `ride.chaotic_bots` | on / off (off): bots that sometimes make mistakes (late reactions, wheel touches) that can cause crashes; Settings → Controls → Bots and riding aids | at once |
 | `ride.proximity_cue` | on / off (off): a soft bell and a HUD arrow pointing at someone within 1 m beside or 2 m in front or behind (an aid; it never steers); Settings → Controls → Bots and riding aids | at once |
