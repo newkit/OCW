@@ -1,0 +1,7 @@
+# name x y z yaw pitch start_x start_z rider (W2c diagnosis of place 2528: close-ups of the three defects)
+mouth-top -1023.5 1013.0 3382.2 0 -89 -1031.8 3381.7 0
+mouth-eye -1035.0 1005.6 3385.5 78 -8 -1031.8 3381.7 1
+wedge-oblique -1031.0 1009.5 3396.0 25 -22 -1031.8 3381.7 2
+wedge-eye -1027.5 1005.4 3392.0 15 -6 -1031.8 3381.7 0
+lamp-top -1042.2 1020.0 3378.0 0 -89 -1031.8 3381.7 1
+lamp-eye -1056.0 1003.0 3382.5 75 2 -1031.8 3381.7 2
