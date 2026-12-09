@@ -717,6 +717,16 @@ keeps them as JSON lines in `~/.local/share/ocw/reports/xr.jsonl`
 files*) and prints a line per report in its console
 (`bridge: xr report – … fps …`). Without a bridge nothing is sent.
 
+**If the headset stays black** (or VR stops by itself): the page checks
+the picture it hands to the headset, and when none gets there it ends
+the session after a few seconds and says why on the page ("VR stopped:
+…"), with a *Show log* button. That page log has every line of the
+session – *Copy*, *Share* or *Download* it and send it to us. You can
+also open the page with the log panel from the start:
+`ocw.newk.it:44433/ride/xr/?log=1` (the panel stays open in that tab until you hide it) (or tap the version stamp in
+the bottom right corner five times). With the desktop paired, the
+reason also arrives in its `xr.jsonl`.
+
 #### Sound and voice in the browser
 
 Browsers start sound only after a click or key press (the autoplay rule).
