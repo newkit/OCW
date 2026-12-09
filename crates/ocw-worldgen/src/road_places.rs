@@ -1164,4 +1164,6 @@ pub fn places_of(
 }
 
 #[cfg(test)]
+mod cliff_osm;
+#[cfg(test)]
 mod tests;
