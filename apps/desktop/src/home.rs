@@ -268,36 +268,54 @@ pub fn plan_to(sys: &System, from: &UserDirs, to: &Path) -> Plan {
 }
 
 /// The ride records' sidecars (`*.toml` below `rides`) with the paths of
-/// moved files and folders replaced (plain and TOML-escaped, a whole path
-/// or a folder followed by a separator). Returns the files changed.
+/// moved files and folders replaced: every string value that is one of
+/// the old paths or lies below one (compared as paths, so `/` and `\`
+/// both count on Windows) gets the first matching pair's new path. The
+/// files are read and written as TOML (Windows paths are literal strings
+/// there). Returns the files changed.
 pub fn rewrite_sidecars(rides: &Path, pairs: &[(PathBuf, PathBuf)]) -> usize {
-    let mut changed = 0;
-    let forms = |p: &Path| {
-        let s = p.to_string_lossy().into_owned();
-        let escaped = s.replace('\\', "\\\\");
-        if escaped == s {
-            vec![s]
-        } else {
-            vec![s, escaped]
+    fn moved(s: &str, pairs: &[(PathBuf, PathBuf)]) -> Option<String> {
+        let p = Path::new(s);
+        pairs.iter().find_map(|(old, new)| {
+            let rest = p.strip_prefix(old).ok()?;
+            let to = if rest.as_os_str().is_empty() {
+                new.clone()
+            } else {
+                new.join(rest)
+            };
+            Some(to.to_string_lossy().into_owned())
+        })
+    }
+    fn walk(v: &mut toml::Value, pairs: &[(PathBuf, PathBuf)]) -> bool {
+        match v {
+            toml::Value::String(s) => match moved(s, pairs) {
+                Some(n) if n != *s => {
+                    *s = n;
+                    true
+                }
+                _ => false,
+            },
+            toml::Value::Array(a) => a.iter_mut().fold(false, |c, v| walk(v, pairs) | c),
+            toml::Value::Table(t) => t.iter_mut().fold(false, |c, (_, v)| walk(v, pairs) | c),
+            _ => false,
         }
-    };
+    }
+    let mut changed = 0;
     for (file, _) in h::tree_steps(rides, rides) {
         if file.extension().is_none_or(|e| e != "toml") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        let Some(mut value) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .map(toml::Value::Table)
+        else {
             continue;
         };
-        let mut out = text.clone();
-        for (old, new) in pairs {
-            for (o, n) in forms(old).into_iter().zip(forms(new)) {
-                out = out.replace(&format!("\"{o}\""), &format!("\"{n}\""));
-                for sep in ["/", "\\\\", "\\"] {
-                    out = out.replace(&format!("\"{o}{sep}"), &format!("\"{n}{sep}"));
-                }
-            }
-        }
-        if out != text && std::fs::write(&file, out).is_ok() {
+        if walk(&mut value, pairs)
+            && let Ok(text) = toml::to_string_pretty(&value)
+            && std::fs::write(&file, text).is_ok()
+        {
             changed += 1;
         }
     }

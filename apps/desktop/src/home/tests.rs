@@ -17,6 +17,13 @@ fn put(p: &Path, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
+/// A sidecar's string `key` (read as TOML: Windows paths are literal
+/// strings there).
+fn field(toml_text: &str, key: &str) -> String {
+    let t: toml::Table = toml_text.parse().unwrap();
+    t[key].as_str().unwrap().to_string()
+}
+
 /// A home folder with data in every old place (made-up rides and names).
 pub(crate) fn old_home(h: &Path) {
     put(
@@ -122,10 +129,14 @@ fn the_first_start_moves_every_old_place() {
     let side = std::fs::read_to_string(ocw.join("Profiles/rides/strava/2026-11-18_09-05-00.toml"))
         .unwrap();
     let fit = a.join(n1).join(format!("{n1}.fit"));
-    assert!(side.contains(&*fit.to_string_lossy()), "{side}");
+    assert_eq!(Path::new(&field(&side, "folder")), fit, "{side}");
     let side =
         std::fs::read_to_string(ocw.join("Profiles/rides/ride-1/photos/photo-1.toml")).unwrap();
-    assert!(side.contains(&format!("{n1}_photo-1.jpg")), "{side}");
+    assert_eq!(
+        Path::new(&field(&side, "path")),
+        a.join(n1).join(format!("media/{n1}_photo-1.jpg")),
+        "{side}"
+    );
     // From now on: ~/OCW (no pointer: the default).
     let again = Home::under(h);
     assert_eq!(again.dirs.source, Source::Default);
@@ -199,7 +210,7 @@ fn the_folder_setting_moves_the_data() {
     );
     let side = std::fs::read_to_string(to.join("Profiles/rides/strava/a.toml")).unwrap();
     assert!(
-        side.contains("Data drive/My OCW/Activities/2026-12-09_10-05_Loop/"),
+        Path::new(&field(&side, "folder")).starts_with(to.join("Activities/2026-12-09_10-05_Loop")),
         "{side}"
     );
     // Back to the default.
