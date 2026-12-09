@@ -1040,8 +1040,9 @@ enum Cmd {
         top: usize,
     },
     /// The grouping of a package's carriageways into places (spec 4.8.10
-    /// W2c (2b-1)), report only: number of places, sizes, the largest, the
-    /// pairs kept apart with the reason, the places cut at the limits.
+    /// W2c (2b-1)) and their outlines (2b-2), report only: number of
+    /// places, sizes, the largest, the pairs kept apart with the reason,
+    /// the places cut at the limits, the outlines' holes, mouths and checks.
     #[command(name = "road-places")]
     RoadPlaces {
         #[arg(long)]
@@ -1058,6 +1059,9 @@ enum Cmd {
         /// List the places within 60 m of this point (`x,z`).
         #[arg(long)]
         at: Option<String>,
+        /// Write the places listed by `--at` with their outlines as JSON.
+        #[arg(long)]
+        json: Option<PathBuf>,
     },
     /// Build a route along the road graph (preferring main roads) and write
     /// it with its elevation and the surrounding terrain (ocw-route file).
@@ -5016,7 +5020,15 @@ fn main() {
             top,
             max_minutes,
             at,
-        } => places_cmd::run(&world, csv.as_ref(), top, max_minutes, at.as_deref()),
+            json,
+        } => places_cmd::run(
+            &world,
+            csv.as_ref(),
+            top,
+            max_minutes,
+            at.as_deref(),
+            json.as_ref(),
+        ),
         Cmd::DemImport {
             crs,
             cell,
