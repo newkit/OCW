@@ -2097,6 +2097,103 @@ mod tests {
         }
     }
 
+    /// The drawn up-facing roof area (m2) of one flat-roofed building at
+    /// near, mid and far (no parapet, no overhang).
+    fn drawn_roof_area(b: &Building) -> [f64; 3] {
+        let flat = HouseSpec {
+            parapet: 0.0,
+            overhang: 0.0,
+            ..spec(RoofShape::Flat, 0.0)
+        };
+        let specs = TileSpecs {
+            specs: vec![flat],
+            parts: vec![vec![]],
+        };
+        let m = tile_houses(std::slice::from_ref(b), &specs, [0.0, 0.0], 250.0);
+        let up = |mesh: &MeshArrays| -> f64 {
+            mesh.indices
+                .chunks(3)
+                .filter(|t| t.iter().all(|&i| mesh.normals[i as usize][1] > 0.5))
+                .map(|t| {
+                    let [a, b, c] = [0, 1, 2].map(|k| mesh.positions[t[k] as usize]);
+                    f64::from(((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])).abs())
+                        / 2.0
+                })
+                .sum()
+        };
+        [
+            m.near.iter().map(|p| up(&p.mesh)).sum(),
+            m.mid.as_ref().map_or(0.0, |p| up(&p.mesh)),
+            m.far.as_ref().map_or(0.0, |p| up(&p.mesh)),
+        ]
+    }
+
+    fn footprint(b: &Building) -> f64 {
+        ocw_world::buildings::footprint_area(&b.outline, &b.holes)
+    }
+
+    fn assert_roof_covers(name: &str, b: &Building) {
+        let want = footprint(b);
+        for (lod, got) in ["near", "mid", "far"].iter().zip(drawn_roof_area(b)) {
+            assert!(
+                (got - want).abs() <= want * 0.001,
+                "{name} {lod}: roof {got:.2} m2 of {want:.2} m2"
+            );
+        }
+    }
+
+    #[test]
+    fn flat_roofs_of_many_points_have_no_holes_at_any_distance() {
+        // Roofs with 36 points and more lost their last ears (the loop bound
+        // shrank with the polygon).
+        for n in [40usize, 55, 80] {
+            let outline = (0..n)
+                .map(|i| {
+                    let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                    [14.0 * a.cos() + 3.0 * (3.0 * a).cos(), 9.0 * a.sin()]
+                })
+                .collect();
+            let b = Building {
+                outline,
+                ..building(Roof::Flat)
+            };
+            assert_roof_covers(&format!("{n} points"), &b);
+        }
+    }
+
+    #[test]
+    fn courtyard_roofs_of_tenerife_have_no_holes_at_any_distance() {
+        let v: serde_json::Value = serde_json::from_str(include_str!(
+            "../../ocw-world/tests/fixtures/roof-courtyards.json"
+        ))
+        .expect("fixture json");
+        let ring = |r: &serde_json::Value| -> Vec<[f32; 2]> {
+            r.as_array()
+                .expect("ring")
+                .iter()
+                .map(|p| {
+                    [
+                        p[0].as_f64().expect("x") as f32,
+                        p[1].as_f64().expect("z") as f32,
+                    ]
+                })
+                .collect()
+        };
+        for (name, d) in v.as_object().expect("object") {
+            let b = Building {
+                outline: ring(&d["outline"]),
+                holes: d["holes"]
+                    .as_array()
+                    .expect("holes")
+                    .iter()
+                    .map(ring)
+                    .collect(),
+                ..building(Roof::Flat)
+            };
+            assert_roof_covers(name, &b);
+        }
+    }
+
     fn windows() -> Vec<WindowStyle> {
         crate::house_style::STYLES.windows.clone()
     }

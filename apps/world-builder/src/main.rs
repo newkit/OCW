@@ -34,6 +34,7 @@ mod plants_cmd;
 mod quality_cmd;
 mod recipe_cmd;
 mod road_rules_cmd;
+mod roofs_cmd;
 mod traffic_counts_cmd;
 
 use std::path::PathBuf;
@@ -929,6 +930,20 @@ enum Cmd {
         /// Also report street lamps and buildings on the road surfaces.
         #[arg(long)]
         others: bool,
+    },
+    /// Roofs (spec 4.8): triangulates every building and part like the
+    /// renderer and reports those whose roof area is off by more than 1 %
+    /// of the footprint (report only; `check`, `verify` and `publish`
+    /// print the same line).
+    RoofsCheck {
+        #[arg(long)]
+        world: PathBuf,
+        /// List this many cases.
+        #[arg(long, default_value_t = 25)]
+        list: usize,
+        /// Print the rings of one building (`TILE_X,TILE_Z,INDEX`) instead.
+        #[arg(long)]
+        dump: Option<String>,
     },
     /// World lint (spec §4.8.1): steps and kinks in roads, floating and
     /// buried roads, junction steps, near-miss ends, rivers flowing uphill,
@@ -5464,6 +5479,7 @@ fn main() {
                 std::process::exit(1);
             }
             plants_cmd::enforce(&world);
+            roofs_cmd::report(&world);
         }
         Cmd::Lod {
             world,
@@ -5628,6 +5644,7 @@ fn main() {
             }
             plants_cmd::run(&world, list, report_only)
         }
+        Cmd::RoofsCheck { world, list, dump } => roofs_cmd::run(&world, list, dump.as_deref()),
         Cmd::Package {
             src,
             name,
@@ -5714,6 +5731,7 @@ fn main() {
         } => {
             dist::verify(&package, trust_root, !no_dev_root, allow_unsigned);
             plants_cmd::enforce(&package);
+            roofs_cmd::report(&package);
         }
         Cmd::Catalogue {
             dir,
@@ -5731,6 +5749,7 @@ fn main() {
         Cmd::Serve { dir, bind } => catalogue_cmd::serve(&dir, &bind),
         Cmd::Publish { package, out } => {
             plants_cmd::enforce(&package);
+            roofs_cmd::report(&package);
             dist::publish(&package, &out)
         }
         Cmd::Diff { old, new } => dist::diff(&old, &new),

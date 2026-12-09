@@ -568,12 +568,154 @@ fn segments_cross(p1: [f64; 2], p2: [f64; 2], q1: [f64; 2], q2: [f64; 2]) -> boo
         && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
 }
 
-/// Triangulates a polygon with holes by ear clipping (holes are first
-/// bridged into the outer ring). Vertex indices refer to the outer ring
-/// followed by the holes in order. Triangles wind like the outer ring
-/// (counter-clockwise in (x, z)). Rings may wind either way; degenerate
-/// input yields fewer triangles, never a panic.
+/// Largest relative error of the triangles' area against the footprint's
+/// (outline minus holes) that [`triangulate`] accepts from ear clipping;
+/// above it the constrained Delaunay fallback runs (spec 4.8 roofs).
+pub const ROOF_AREA_TOLERANCE: f64 = 0.01;
+
+/// Area of the footprint: the outline minus its holes (m2).
+pub fn footprint_area(outer: &[[f32; 2]], holes: &[Vec<[f32; 2]>]) -> f64 {
+    let h: f64 = holes.iter().map(|h| signed_area(h).abs() / 2.0).sum();
+    (signed_area(outer).abs() / 2.0 - h).max(0.0)
+}
+
+/// Relative error of the triangles' total area against the footprint's
+/// (`0.0` when the footprint is empty and so are the triangles). Indices
+/// refer to the outer ring followed by the holes, as from [`triangulate`].
+pub fn roof_area_error(outer: &[[f32; 2]], holes: &[Vec<[f32; 2]>], tris: &[[u32; 3]]) -> f64 {
+    let target = footprint_area(outer, holes);
+    let pts: Vec<[f64; 2]> = outer
+        .iter()
+        .chain(holes.iter().flatten())
+        .map(|p| p.map(f64::from))
+        .collect();
+    let got: f64 = tris
+        .iter()
+        .map(|t| {
+            let g = |i: u32| pts.get(i as usize).copied();
+            match (g(t[0]), g(t[1]), g(t[2])) {
+                (Some(a), Some(b), Some(c)) => cross(a, b, c).abs() / 2.0,
+                _ => 0.0,
+            }
+        })
+        .sum();
+    if target <= 0.0 {
+        return if got > 0.0 { f64::INFINITY } else { 0.0 };
+    }
+    (got - target).abs() / target
+}
+
+/// Triangulates a polygon with holes: ear clipping with the holes bridged
+/// into the outer ring, and where its triangles do not cover the footprint
+/// (area off by more than [`ROOF_AREA_TOLERANCE`]: failed bridges,
+/// overlaps) a constrained Delaunay triangulation (spade) instead, if that
+/// fits better. Vertex indices refer to the outer ring followed by the
+/// holes in order. Triangles wind like the outer ring (counter-clockwise
+/// in (x, z)). Rings may wind either way; degenerate input yields fewer
+/// triangles, never a panic.
 pub fn triangulate(outer: &[[f32; 2]], holes: &[Vec<[f32; 2]>]) -> Vec<[u32; 3]> {
+    triangulate_checked(outer, holes).0
+}
+
+/// [`triangulate`] and whether the fallback made the result.
+pub fn triangulate_checked(outer: &[[f32; 2]], holes: &[Vec<[f32; 2]>]) -> (Vec<[u32; 3]>, bool) {
+    let clipped = ear_clip(outer, holes);
+    let err = roof_area_error(outer, holes, &clipped);
+    if err <= ROOF_AREA_TOLERANCE {
+        return (clipped, false);
+    }
+    match delaunay(outer, holes) {
+        Some(d) if roof_area_error(outer, holes, &d) < err => (d, true),
+        _ => (clipped, false),
+    }
+}
+
+/// Whether `p` lies inside the ring (even-odd rule).
+fn inside_ring(ring: &[[f32; 2]], p: [f64; 2]) -> bool {
+    let n = ring.len();
+    let mut inside = false;
+    for i in 0..n {
+        let (a, b) = (ring[i].map(f64::from), ring[(i + 1) % n].map(f64::from));
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Constrained Delaunay triangulation (spade) of the footprint: the
+/// triangles inside the outline and outside the holes, same indexing as
+/// [`ear_clip`] (a repeated point maps to its first index). `None` if the
+/// input cannot be inserted.
+fn delaunay(outer: &[[f32; 2]], holes: &[Vec<[f32; 2]>]) -> Option<Vec<[u32; 3]>> {
+    use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
+    if outer.len() < 3 {
+        return None;
+    }
+    let mut cdt: ConstrainedDelaunayTriangulation<Point2<f64>> =
+        ConstrainedDelaunayTriangulation::new();
+    // Original index of each vertex handle, and the handle of each point.
+    let mut orig: Vec<u32> = Vec::new();
+    let mut handle = Vec::new();
+    let mut rings: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0usize;
+    let all: Vec<&[[f32; 2]]> = std::iter::once(outer)
+        .chain(holes.iter().map(|h| h.as_slice()))
+        .collect();
+    for r in &all {
+        rings.push((at, r.len()));
+        for p in r.iter() {
+            if !p[0].is_finite() || !p[1].is_finite() {
+                return None;
+            }
+            let h = cdt
+                .insert(Point2::new(f64::from(p[0]), f64::from(p[1])))
+                .ok()?;
+            if h.index() == orig.len() {
+                orig.push(at as u32);
+            }
+            handle.push(h);
+            at += 1;
+        }
+    }
+    for &(start, len) in &rings {
+        if len < 3 {
+            continue;
+        }
+        for k in 0..len {
+            let (a, b) = (handle[start + k], handle[start + (k + 1) % len]);
+            if a != b && cdt.can_add_constraint(a, b) {
+                cdt.add_constraint(a, b);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for f in cdt.inner_faces() {
+        let v = f.vertices();
+        let q = v.map(|h| {
+            let p = h.position();
+            [p.x, p.y]
+        });
+        let c = [
+            (q[0][0] + q[1][0] + q[2][0]) / 3.0,
+            (q[0][1] + q[1][1] + q[2][1]) / 3.0,
+        ];
+        if !inside_ring(outer, c) || holes.iter().any(|h| h.len() >= 3 && inside_ring(h, c)) {
+            continue;
+        }
+        let mut t = v.map(|h| orig[h.fix().index()]);
+        if cross(q[0], q[1], q[2]) < 0.0 {
+            t.swap(1, 2);
+        }
+        out.push(t);
+    }
+    Some(out)
+}
+
+/// Ear clipping with bridged holes (see [`triangulate`]).
+pub fn ear_clip(outer: &[[f32; 2]], holes: &[Vec<[f32; 2]>]) -> Vec<[u32; 3]> {
     let mut pts: Vec<[f64; 2]> = outer.iter().map(|p| p.map(f64::from)).collect();
     let mut poly: Vec<u32> = (0..outer.len() as u32).collect();
     if signed_area(outer) < 0.0 {
@@ -648,7 +790,10 @@ pub fn triangulate(outer: &[[f32; 2]], holes: &[Vec<[f32; 2]>]) -> Vec<[u32; 3]>
     // Ear clipping.
     let mut tris = Vec::new();
     let mut guard = 0;
-    while poly.len() > 3 && guard < poly.len() * poly.len() + 16 {
+    // Fixed once: the polygon shrinks with every ear, a bound taken anew each
+    // round stopped polygons of 36 points and more early.
+    let bound = poly.len() * poly.len() + 16;
+    while poly.len() > 3 && guard < bound {
         guard += 1;
         let n = poly.len();
         let mut clipped = false;
@@ -940,6 +1085,120 @@ mod tests {
             .chain(holes.iter().flatten())
             .map(|p| p.map(f64::from))
             .collect()
+    }
+
+    #[test]
+    fn regular_polygons_of_any_size_give_n_minus_two_triangles() {
+        // The ear-clipping loop bound used to shrink with the polygon: from
+        // 36 points on the last ears were missing (roof holes).
+        for n in 3..=200usize {
+            let ring: Vec<[f32; 2]> = (0..n)
+                .map(|i| {
+                    let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                    [20.0 * a.cos(), 20.0 * a.sin()]
+                })
+                .collect();
+            let tris = triangulate(&ring, &[]);
+            assert_eq!(tris.len(), n - 2, "{n}-gon");
+            assert!(roof_area_error(&ring, &[], &tris) < 1e-4, "{n}-gon area");
+            let (_, fell_back) = triangulate_checked(&ring, &[]);
+            assert!(!fell_back, "{n}-gon needs no fallback");
+        }
+    }
+
+    /// Courtyard buildings of Tenerife (tile (-16, 21) #70: 14 points, 2
+    /// holes; tile (19, -23) #658: 10 points, 2 holes) whose bridges fail.
+    fn courtyard_fixtures() -> Vec<(String, Vec<[f32; 2]>, Vec<Vec<[f32; 2]>>)> {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/roof-courtyards.json"))
+                .expect("fixture json");
+        let ring = |r: &serde_json::Value| -> Vec<[f32; 2]> {
+            r.as_array()
+                .expect("ring")
+                .iter()
+                .map(|p| {
+                    [
+                        p[0].as_f64().expect("x") as f32,
+                        p[1].as_f64().expect("z") as f32,
+                    ]
+                })
+                .collect()
+        };
+        v.as_object()
+            .expect("object")
+            .iter()
+            .map(|(k, b)| {
+                let holes = b["holes"]
+                    .as_array()
+                    .expect("holes")
+                    .iter()
+                    .map(ring)
+                    .collect();
+                (k.clone(), ring(&b["outline"]), holes)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn courtyard_buildings_of_tenerife_are_fully_covered() {
+        let f = courtyard_fixtures();
+        assert_eq!(f.len(), 2);
+        for (name, outer, holes) in f {
+            let (tris, _) = triangulate_checked(&outer, &holes);
+            let err = roof_area_error(&outer, &holes, &tris);
+            assert!(err < 1e-3, "{name}: area off by {:.2} %", err * 100.0);
+            // No triangle inside a hole or outside the outline.
+            let all = all_points(&outer, &holes);
+            for t in &tris {
+                let c = t.map(|i| all[i as usize]);
+                let m = [
+                    (c[0][0] + c[1][0] + c[2][0]) / 3.0,
+                    (c[0][1] + c[1][1] + c[2][1]) / 3.0,
+                ];
+                assert!(inside_ring(&outer, m), "{name}: triangle outside");
+                assert!(
+                    !holes.iter().any(|h| inside_ring(h, m)),
+                    "{name}: triangle in a hole"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn delaunay_fallback_covers_what_ear_clipping_misses() {
+        // A block with two light wells whose rightmost points sit so that
+        // bridging fails: whatever ear clipping does, the result covers the
+        // footprint, and the fallback alone does too.
+        let outer = vec![[0.0, 0.0], [30.0, 0.0], [30.0, 20.0], [0.0, 20.0]];
+        let holes = vec![
+            vec![[5.0, 5.0], [5.0, 8.0], [8.0, 8.0], [8.0, 5.0]],
+            vec![[15.0, 5.0], [15.0, 15.0], [25.0, 15.0], [25.0, 5.0]],
+        ];
+        let d = delaunay(&outer, &holes).expect("fallback triangulates");
+        assert!(roof_area_error(&outer, &holes, &d) < 1e-9);
+        let all = all_points(&outer, &holes);
+        assert!(d.iter().all(|t| cross(
+            all[t[0] as usize],
+            all[t[1] as usize],
+            all[t[2] as usize]
+        ) > 0.0));
+        let t = triangulate(&outer, &holes);
+        assert!(roof_area_error(&outer, &holes, &t) <= ROOF_AREA_TOLERANCE);
+    }
+
+    #[test]
+    fn delaunay_fallback_survives_repeated_and_degenerate_points() {
+        let outer = vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let d = delaunay(&outer, &[]).expect("repeated point");
+        assert!(roof_area_error(&outer, &[], &d) < 1e-9);
+        assert!(delaunay(&[[f32::NAN, 0.0], [1.0, 0.0], [0.0, 1.0]], &[]).is_none());
+        assert!(triangulate(&[[0.0, 0.0], [1.0, 1.0]], &[]).is_empty());
     }
 
     #[test]
