@@ -49,6 +49,19 @@ const STEP_M: f64 = 1.0;
 const CELL_M: f64 = 16.0;
 /// How many through-road runs a cut tries.
 const CUT_TRIES: usize = 40;
+/// Runs of one edge in one place that leave it and come back within this
+/// (m) are one stretch (rule R-b, after the Tenerife knot 2359).
+pub const STRETCH_GAP_M: f64 = 25.0;
+/// A surface's mouth further out than this (m) is a long mouth: where its
+/// arm runs side by side with another band it is brought back to where the
+/// bands stop touching (+ [`RUN_MARGIN_M`] for the run), but not closer than
+/// this (Q-c (b); a plain mouth – the corner radius past the widest road –
+/// is shorter).
+pub const LONG_MOUTH_M: f64 = 12.0;
+/// Long side-by-side stretches are cut into pieces at most this long along
+/// the roads (m; Q10 (a)), so the box's diagonal stays within
+/// [`MAX_EXTENT_M`] with the roads' widths.
+pub const STRETCH_CUT_M: f64 = 230.0;
 
 fn sub(a: P2, b: P2) -> P2 {
     [a[0] - b[0], a[1] - b[1]]
@@ -106,6 +119,9 @@ pub struct Member {
     pub s1: f64,
     /// Touching others along its whole length.
     pub inner: bool,
+    /// The run's ends at `s0` / `s1` are arms' mouths (the road leaves the
+    /// place there): the hand-over rows of the outline (W2c (2b-2)).
+    pub open: [bool; 2],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,12 +137,22 @@ pub struct Place {
     pub cut: bool,
     /// Still over the limit (could not be cut).
     pub oversize: bool,
+    /// Made by cutting a long side-by-side stretch (Q10 (a)).
+    pub stretch_cut: bool,
+    /// Arms whose mouth row was brought back to where their side-by-side
+    /// bands stop touching (Q-c (b)).
+    pub long_mouths: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Places {
     pub places: Vec<Place>,
     pub apart: Vec<Apart>,
+    /// Surface mouths brought back to where their side-by-side bands stop
+    /// touching (Q-c (b)).
+    pub long_mouths: usize,
+    /// Places made by cutting long side-by-side stretches (Q10 (a)).
+    pub stretch_cuts: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -175,6 +201,26 @@ fn inside(poly: &[P2], p: P2) -> bool {
         j = i;
     }
     c
+}
+
+/// How far (m from the arm's vertex) an edge's band touches other bands
+/// without a gap of more than [`RUN_GAP_M`], starting at the vertex: where a
+/// long mouth's side-by-side carriageways part (Q-c (b)).
+fn side_by_side(touches: &[(Partner, f64, f64)], at_from: bool, l: f64) -> f64 {
+    let mut d: Vec<f64> = touches
+        .iter()
+        .filter(|t| matches!(t.0, Partner::Edge(_)))
+        .map(|t| if at_from { t.1 } else { l - t.1 })
+        .collect();
+    d.sort_by(f64::total_cmp);
+    let mut end = 0.0;
+    for x in d {
+        if x - end > RUN_GAP_M {
+            break;
+        }
+        end = x;
+    }
+    end
 }
 
 fn cell(v: f64) -> i64 {
@@ -439,25 +485,46 @@ pub fn group(
             e.dh = e.dh.min(ap.dh);
         }
     }
+    // R-a: a surface's arm touches it along its whole mouth (and an inner
+    // edge along its whole length), so an arm touching all along is no arm.
+    // Q-c (b): a long mouth on an arm running side by side with another
+    // band ends where the bands stop touching.
+    // Long mouths: (edge, at its start) -> (the surface's mouth, the
+    // brought-back one); applied to open ends only, in `assemble`, so the
+    // grouping still links the whole mouth.
+    let mut long_mouth: HashMap<(usize, bool), (f64, f64)> = HashMap::new();
+    let dense = |from: f64, to: f64, out: &mut Vec<(Partner, f64, f64)>, i: usize| {
+        let mut s = from;
+        while s < to {
+            out.push((Partner::Surf(i), s, 0.0));
+            s += STEP_M;
+        }
+        out.push((Partner::Surf(i), to, 0.0));
+    };
     for (i, s) in surfaces.iter().enumerate() {
         for a in &s.arms {
             if !usable[a.edge] {
                 continue;
             }
             let l = cx.len(a.edge);
+            let mouth = a.mouth_m.min(l);
+            if mouth > LONG_MOUTH_M {
+                let along = side_by_side(&touches[a.edge], a.at_from, l);
+                let to = along.max(LONG_MOUTH_M - RUN_MARGIN_M);
+                if to < mouth {
+                    long_mouth.insert((a.edge, a.at_from), (mouth, to));
+                }
+            }
             let (s0, s1) = if a.at_from {
-                (0.0, a.mouth_m.min(l))
+                (0.0, mouth)
             } else {
-                ((l - a.mouth_m).max(0.0), l)
+                ((l - mouth).max(0.0), l)
             };
-            touches[a.edge].extend([(Partner::Surf(i), s0, 0.0), (Partner::Surf(i), s1, 0.0)]);
+            dense(s0, s1, &mut touches[a.edge], i);
         }
         for &e in &s.inner {
             if usable[e] {
-                touches[e].extend([
-                    (Partner::Surf(i), 0.0, 0.0),
-                    (Partner::Surf(i), cx.len(e), 0.0),
-                ]);
+                dense(0.0, cx.len(e), &mut touches[e], i);
             }
         }
     }
@@ -542,33 +609,58 @@ pub fn group(
             }
         }
     }
+    // R-b: runs of one edge that leave and come back within
+    // STRETCH_GAP_M are one stretch. Inside one component `assemble` merges
+    // them; across two components they join only for a pair of roads that
+    // touch each other on both sides and part for a few metres between
+    // (two carriageways bulging apart) – a road, or two, leaving one place
+    // for another nearby (a short road between two junctions, the one-ways
+    // of a split running on into a junction) stays in both.
+    let comp_of = components_of(&link_set);
+    let mut back: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
+    for rs in &edge_runs {
+        for w in rs.windows(2) {
+            if runs[w[1]].smin - runs[w[0]].smax > STRETCH_GAP_M {
+                continue;
+            }
+            let (na, nb) = (base + w[0], base + w[1]);
+            let (Some(&ca), Some(&cb)) = (comp_of.get(&na), comp_of.get(&nb)) else {
+                continue;
+            };
+            if ca != cb {
+                let pair = if ca < cb { (na, nb) } else { (nb, na) };
+                back.entry((ca.min(cb), ca.max(cb))).or_default().push(pair);
+            }
+        }
+    }
+    let linked_runs = |a: usize, b: usize| link_set.contains(&(a.min(b), a.max(b)));
+    let mut joins: Vec<(usize, usize)> = Vec::new();
+    for pairs in back.values() {
+        let bulge = pairs.iter().enumerate().any(|(i, p)| {
+            pairs[i + 1..]
+                .iter()
+                .any(|q| linked_runs(p.0, q.0) && linked_runs(p.1, q.1))
+        });
+        if bulge {
+            joins.extend(pairs.iter().copied());
+        }
+    }
+    link_set.extend(joins);
     let mut links: Links = HashMap::new();
     for &(a, b) in &link_set {
         links.entry(a).or_default().push(b);
         links.entry(b).or_default().push(a);
     }
-    let mut seen: HashSet<usize> = HashSet::new();
-    let mut comps: Vec<BTreeSet<usize>> = Vec::new();
-    let mut starts: Vec<usize> = links.keys().copied().collect();
-    starts.sort_unstable();
-    for start in starts {
-        if seen.contains(&start) {
-            continue;
-        }
-        let mut comp = BTreeSet::new();
-        let mut stack = vec![start];
-        while let Some(n) = stack.pop() {
-            if !comp.insert(n) {
-                continue;
-            }
-            seen.insert(n);
-            stack.extend(links[&n].iter().copied().filter(|m| !comp.contains(m)));
-        }
-        // A place has at least two real members (runs or surfaces).
-        if comp.iter().filter(|&&n| n < ns || n >= base).count() >= 2 {
-            comps.push(comp);
-        }
+    let comp_of = components_of(&link_set);
+    let mut by_comp: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (&n, &c) in &comp_of {
+        by_comp.entry(c).or_default().insert(n);
     }
+    // A place has at least two real members (runs or surfaces).
+    let comps: Vec<BTreeSet<usize>> = by_comp
+        .into_values()
+        .filter(|comp| comp.iter().filter(|&&n| n < ns || n >= base).count() >= 2)
+        .collect();
 
     let env = Env {
         cx: &cx,
@@ -579,6 +671,7 @@ pub fn group(
         links: &links,
         ns,
         base,
+        long_mouth: &long_mouth,
     };
     let done: Vec<(Vec<Place>, Vec<Apart>)> =
         par::map(&comps, par::threads(), |c| env.settle(c.clone()));
@@ -588,6 +681,8 @@ pub fn group(
         apart_list.extend(a);
     }
     out.apart = apart_list;
+    out.long_mouths = out.places.iter().map(|p| p.long_mouths).sum();
+    out.stretch_cuts = out.places.iter().filter(|p| p.stretch_cut).count();
     out.places.sort_by(|a, b| {
         (a.members.first().map(|m| m.edge), a.surfaces.first())
             .cmp(&(b.members.first().map(|m| m.edge), b.surfaces.first()))
@@ -604,6 +699,7 @@ struct Env<'a> {
     links: &'a Links,
     ns: usize,
     base: usize,
+    long_mouth: &'a HashMap<(usize, bool), (f64, f64)>,
 }
 
 impl Env<'_> {
@@ -633,6 +729,18 @@ impl Env<'_> {
                     }
                 }
                 None => {
+                    // Q10 (a): a long side-by-side stretch has no through
+                    // road to cut at: cut it every STRETCH_CUT_M at most.
+                    if place.extent_m > MAX_EXTENT_M
+                        && let Some((mut parts, cuts)) = self.cut_stretch(&place)
+                    {
+                        if let Some(first) = parts.first_mut() {
+                            first.long_mouths = place.long_mouths;
+                        }
+                        places.extend(parts);
+                        apart.extend(cuts);
+                        continue;
+                    }
                     let mut p = place;
                     p.oversize = true;
                     places.push(p);
@@ -699,73 +807,119 @@ impl Env<'_> {
         None
     }
 
+    /// The place of a set of nodes: the runs of each edge merged where they
+    /// come back within [`STRETCH_GAP_M`] (R-b: one stretch, the strip
+    /// between them in the place), arms only at the stretches' open ends.
     fn assemble(&self, set: &BTreeSet<usize>, cut: bool) -> Place {
         let cx = self.cx;
-        let mut members = Vec::new();
         let mut surf = Vec::new();
+        let mut by_edge: BTreeMap<usize, Vec<(f64, f64, bool)>> = BTreeMap::new();
+        for &n in set {
+            if n < self.ns {
+                surf.push(n as u32);
+            } else if n >= self.base {
+                let r = &self.runs[n - self.base];
+                by_edge
+                    .entry(r.edge)
+                    .or_default()
+                    .push((r.smin, r.smax, r.inner));
+            }
+        }
+        let edges_in: HashSet<usize> = by_edge.keys().copied().collect();
+        let mut members = Vec::new();
+        let mut long_mouths = 0;
+        for (e, mut rs) in by_edge {
+            rs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut merged: Vec<(f64, f64, bool)> = Vec::new();
+            for (a, b, inner) in rs {
+                match merged.last_mut() {
+                    Some(m) if a - m.1 <= STRETCH_GAP_M => {
+                        m.1 = m.1.max(b);
+                        m.2 = true; // the strip between is in the place
+                    }
+                    _ => merged.push((a, b, inner)),
+                }
+            }
+            let l = cx.len(e);
+            let ed = &cx.g.edges[e];
+            for (mut smin, mut smax, whole) in merged {
+                let covered = [smin <= STEP_M / 2.0, smax >= l - STEP_M / 2.0];
+                let open = [ed.from.0 as usize, ed.to.0 as usize]
+                    .iter()
+                    .zip(covered)
+                    .map(|(&v, c)| {
+                        !c || (self.deg[v] == 2
+                            && self.adj[v]
+                                .iter()
+                                .any(|&o| o != e && !edges_in.contains(&o)))
+                    })
+                    .collect::<Vec<_>>();
+                // Q-c (b): an arm leaving the place through a long mouth
+                // where its carriageways run side by side hands over where
+                // the bands stop touching (+ the run's margin), not at the
+                // surface's mouth.
+                let at_mouth = |end: f64, mouth: f64| (end - mouth).abs() <= STEP_M + 0.01;
+                if open[1]
+                    && covered[0]
+                    && let Some(&(full, short)) = self.long_mouth.get(&(e, true))
+                    && at_mouth(smax, full)
+                {
+                    smax = short;
+                    long_mouths += 1;
+                }
+                if open[0]
+                    && covered[1]
+                    && let Some(&(full, short)) = self.long_mouth.get(&(e, false))
+                    && at_mouth(smin, l - full)
+                {
+                    smin = l - short;
+                    long_mouths += 1;
+                }
+                members.push(Member {
+                    edge: e as u32,
+                    s0: (smin - RUN_MARGIN_M).max(0.0),
+                    s1: (smax + RUN_MARGIN_M).min(l),
+                    inner: whole && smin <= 1.0 && smax >= l - 1.0,
+                    open: [open[0], open[1]],
+                });
+            }
+        }
+        let mut p = self.place_of(members, surf, cut);
+        p.long_mouths = long_mouths;
+        p
+    }
+
+    /// A place of `members` and `surfaces`: its arms (the open ends), box
+    /// and centre.
+    pub(crate) fn place_of(
+        &self,
+        mut members: Vec<Member>,
+        surfaces: Vec<u32>,
+        cut: bool,
+    ) -> Place {
+        let cx = self.cx;
         let mut lo = [f64::MAX; 2];
         let mut hi = [f64::MIN; 2];
         let mut grow = |p: P2| {
             lo = [lo[0].min(p[0]), lo[1].min(p[1])];
             hi = [hi[0].max(p[0]), hi[1].max(p[1])];
         };
-        let edges_in: HashSet<usize> = set
-            .iter()
-            .filter(|&&n| n >= self.base)
-            .map(|&n| self.runs[n - self.base].edge)
-            .collect();
+        for &s in &surfaces {
+            for p in &self.surfaces[s as usize].outline {
+                grow(*p);
+            }
+        }
         let mut arms = 0;
-        for &n in set {
-            if n < self.ns {
-                surf.push(n as u32);
-                for p in &self.surfaces[n].outline {
-                    grow(*p);
-                }
-                continue;
-            }
-            if n < self.base {
-                continue;
-            }
-            let r = &self.runs[n - self.base];
-            let e = r.edge;
-            let l = cx.len(e);
-            let (s0, s1) = (
-                (r.smin - RUN_MARGIN_M).max(0.0),
-                (r.smax + RUN_MARGIN_M).min(l),
-            );
-            let ed = &cx.g.edges[e];
-            if !r.inner {
-                for (covered, v) in [
-                    (r.smin <= 0.01, ed.from.0 as usize),
-                    (r.smax >= l - 0.01, ed.to.0 as usize),
-                ] {
-                    let exits = if !covered {
-                        true
-                    } else if self.deg[v] == 2 {
-                        self.adj[v]
-                            .iter()
-                            .any(|&o| o != e && !edges_in.contains(&o))
-                    } else {
-                        false
-                    };
-                    if exits {
-                        arms += 1;
-                    }
-                }
-            }
-            grow(cx.pos(e, s0));
-            grow(cx.pos(e, s1));
-            for (k, p) in ed.points.iter().enumerate() {
-                if cx.cum[e][k] > s0 && cx.cum[e][k] < s1 {
+        for m in &members {
+            let e = m.edge as usize;
+            arms += m.open.iter().filter(|&&o| o).count();
+            grow(cx.pos(e, m.s0));
+            grow(cx.pos(e, m.s1));
+            for (k, p) in cx.g.edges[e].points.iter().enumerate() {
+                if cx.cum[e][k] > m.s0 && cx.cum[e][k] < m.s1 {
                     grow(*p);
                 }
             }
-            members.push(Member {
-                edge: e as u32,
-                s0,
-                s1,
-                inner: r.inner,
-            });
         }
         let extent = if lo[0] > hi[0] {
             0.0
@@ -776,14 +930,51 @@ impl Env<'_> {
         members.sort_by(|a, b| a.edge.cmp(&b.edge).then(a.s0.total_cmp(&b.s0)));
         Place {
             members,
-            surfaces: surf,
+            surfaces,
             arms,
             extent_m: extent,
             centre,
             cut,
             oversize: false,
+            stretch_cut: false,
+            long_mouths: 0,
         }
     }
+}
+
+/// The connected components of the links: node -> component number (the
+/// smallest node of the component).
+fn components_of(link_set: &BTreeSet<(usize, usize)>) -> BTreeMap<usize, usize> {
+    let mut parent: BTreeMap<usize, usize> = BTreeMap::new();
+    fn root(p: &mut BTreeMap<usize, usize>, x: usize) -> usize {
+        let mut r = x;
+        while let Some(&q) = p.get(&r) {
+            if q == r {
+                break;
+            }
+            r = q;
+        }
+        let mut y = x;
+        while y != r {
+            let q = p[&y];
+            p.insert(y, r);
+            y = q;
+        }
+        r
+    }
+    for &(a, b) in link_set {
+        parent.entry(a).or_insert(a);
+        parent.entry(b).or_insert(b);
+        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+        if ra != rb {
+            parent.insert(ra.max(rb), ra.min(rb));
+        }
+    }
+    let nodes: Vec<usize> = parent.keys().copied().collect();
+    nodes
+        .into_iter()
+        .map(|n| (n, root(&mut parent, n)))
+        .collect()
 }
 
 fn centroid(p: &[P2]) -> P2 {
@@ -796,6 +987,11 @@ fn centroid(p: &[P2]) -> P2 {
         p.iter().map(|q| q[1]).sum::<f64>() / n,
     ]
 }
+
+mod outline;
+mod stretch;
+
+pub use outline::{Mouth, OutlineChecks, PlaceOutline, Ring, SideDress, Tag, outline, outline_all};
 
 #[cfg(test)]
 mod tests;

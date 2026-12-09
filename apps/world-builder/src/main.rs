@@ -22,6 +22,7 @@
 //! ```
 
 mod areas_index_cmd;
+mod buildings_cmd;
 mod catalogue_cmd;
 mod dist;
 mod grid_cmd;
@@ -1036,6 +1037,20 @@ enum Cmd {
         #[arg(long, default_value_t = 5)]
         top: usize,
     },
+    /// Buildings on slopes (spec 4.8.11 (d)): the windows and doors of the
+    /// houses as both apps draw them, and those under the drawn ground
+    /// (`building.window_buried`, `building.door_buried`; the target is
+    /// zero). `--legacy` also counts the drawing before 4.8.11.
+    #[command(name = "buildings-check")]
+    BuildingsCheck {
+        #[arg(long)]
+        world: PathBuf,
+        #[arg(long)]
+        legacy: bool,
+        /// Print this many of the worst places.
+        #[arg(long, default_value_t = 20)]
+        top: usize,
+    },
     /// The holes in a package's road surface as both apps draw it (spec
     /// 4.8.10 W2b (6), I14): every tile meshed by the renderer's own road
     /// and junction meshing and probed on a 0.25 m grid; prints the places
@@ -1055,8 +1070,9 @@ enum Cmd {
         top: usize,
     },
     /// The grouping of a package's carriageways into places (spec 4.8.10
-    /// W2c (2b-1)), report only: number of places, sizes, the largest, the
-    /// pairs kept apart with the reason, the places cut at the limits.
+    /// W2c (2b-1)) and their outlines (2b-2), report only: number of
+    /// places, sizes, the largest, the pairs kept apart with the reason,
+    /// the places cut at the limits, the outlines' holes, mouths and checks.
     #[command(name = "road-places")]
     RoadPlaces {
         #[arg(long)]
@@ -1073,6 +1089,9 @@ enum Cmd {
         /// List the places within 60 m of this point (`x,z`).
         #[arg(long)]
         at: Option<String>,
+        /// Write the places listed by `--at` with their outlines as JSON.
+        #[arg(long)]
+        json: Option<PathBuf>,
     },
     /// Build a route along the road graph (preferring main roads) and write
     /// it with its elevation and the surrounding terrain (ocw-route file).
@@ -5025,13 +5044,22 @@ fn main() {
             csv,
             top,
         } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
+        Cmd::BuildingsCheck { world, legacy, top } => buildings_cmd::run(&world, legacy, top),
         Cmd::RoadPlaces {
             world,
             csv,
             top,
             max_minutes,
             at,
-        } => places_cmd::run(&world, csv.as_ref(), top, max_minutes, at.as_deref()),
+            json,
+        } => places_cmd::run(
+            &world,
+            csv.as_ref(),
+            top,
+            max_minutes,
+            at.as_deref(),
+            json.as_ref(),
+        ),
         Cmd::DemImport {
             crs,
             cell,
@@ -5363,6 +5391,9 @@ fn main() {
                     all.len(),
                     b.len()
                 );
+                // Windows and doors under the drawn ground (4.8.11 (d)):
+                // a buried window fails the check.
+                buildings_cmd::enforce(&buildings_cmd::measure(&pkg, true));
             } else {
                 println!("buildings: none");
             }

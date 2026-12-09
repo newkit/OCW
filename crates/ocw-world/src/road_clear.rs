@@ -679,6 +679,23 @@ impl RoadSpace {
         worst
     }
 
+    /// The nearest road to (x, z) whose surface lies within
+    /// [`MAX_REACH_M`]: the nearest point of its centre line and the
+    /// distance to its surface's edge (negative: on it). The entrance side
+    /// of a building faces it (spec 4.8.11 Q1 (a)).
+    pub fn nearest(&self, p: [f64; 2]) -> Option<([f64; 2], f64)> {
+        let mut best: Option<([f64; 2], f64)> = None;
+        for &i in self.items(p) {
+            let s = &self.segs[i as usize];
+            let (d, _, c) = seg_dist(p, s.a, s.b);
+            let edge = d - s.half;
+            if edge < MAX_REACH_M && best.is_none_or(|b| edge < b.1) {
+                best = Some((c, edge));
+            }
+        }
+        best
+    }
+
     /// Whether a plant of `shape` may stand at `foot`.
     pub fn clear(&self, foot: [f64; 3], shape: &PlantShape) -> bool {
         self.conflict(foot, shape).is_none()
