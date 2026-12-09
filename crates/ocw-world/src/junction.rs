@@ -265,6 +265,17 @@ fn sample_along(points: &[P2]) -> Vec<(P2, f64)> {
     out
 }
 
+/// [`cumulative`] for the renderer: the horizontal lengths along points.
+pub fn cumulative_lengths(points: &[P2]) -> Vec<f64> {
+    cumulative(points)
+}
+
+/// The strip's along coordinate at `s` (`RoadDress::start_m`'s frame:
+/// dashes and wear run on across a place, spec 4.8.10 W2c (2b-4)).
+pub fn strip_along(e: &Edge, s: f64) -> f64 {
+    along_at(e, s)
+}
+
 /// The strip's along coordinate (3D arc length of the drawn points from
 /// the edge's start, `RoadDress::start_m`) at `s`.
 fn along_at(e: &Edge, s: f64) -> f64 {
@@ -3314,7 +3325,14 @@ impl JunctionSet {
         let places = self
             .places
             .get_or_init(|| Arc::new(place::Places::new(g, &index.places)));
-        places.height_on(&index.places, ei, s, p, || self.strip_height(g, ei, s, p))
+        let (i, _) = places.place_on(&index.places, ei, s, p)?;
+        // The drawn surface (W2c (2b-4)): the same triangles the renderer
+        // draws; on its rim (rounding) the field blended from the strip.
+        self.place_surface(g, i)
+            .and_then(|d| d.height_at(p))
+            .or_else(|| {
+                places.height_on(&index.places, ei, s, p, || self.strip_height(g, ei, s, p))
+            })
     }
 
     /// The strip's own height at `p` beside `s` metres along edge `ei`: its
@@ -4447,6 +4465,15 @@ impl JunctionSet {
             if !which[k] {
                 continue;
             }
+            // An end inside a drawn place (W2c (2b-4)): the place's surface
+            // within its runs ([`Self::place_height`]), the strip as drawn
+            // outside them.
+            if self.end_in_place(g, ei, k) {
+                if let Some(h) = self.placed_end_height(g, ei, k, s, p) {
+                    return Some(h);
+                }
+                continue;
+            }
             if end.is_none() {
                 if let Some(h) = self.conformed_height(g, ei, k, p) {
                     return Some(h);
@@ -4496,7 +4523,7 @@ impl JunctionSet {
         cell.get_or_init(|| {
             let e = &g.edges[ei];
             let v = if k == 0 { e.from } else { e.to };
-            if self.ends(g, ei)[k].is_some() || e.points.len() < 2 {
+            if self.ends(g, ei)[k].is_some() || e.points.len() < 2 || self.end_in_place(g, ei, k) {
                 return None;
             }
             let over = self.over_roads(g, ei, v.0 as usize);
@@ -4563,7 +4590,12 @@ impl JunctionSet {
     /// The drawn surface of the patch at vertex `v` at `p`, if `p` lies in
     /// it (rounded path corners through a junction).
     pub fn patch_height(&self, g: &RoadGraph, v: usize, p: P2) -> Option<f64> {
-        self.patch(g, v)?.height_at(p)
+        let patch = self.patch(g, v)?;
+        // A surface taken in by a drawn place: the place's (W2c (2b-4)).
+        if let Some(i) = self.patch_place(g, patch.vertex) {
+            return self.place_surface(g, i)?.height_at(p);
+        }
+        patch.height_at(p)
     }
 
     /// Where a patch and a side road's blend lie below the arm's own profile
@@ -5063,8 +5095,10 @@ impl JunctionSet {
         }
         // Far from both ends' junctions (straight-line distance, never more
         // than along the road): nothing to do. Most pieces of long roads.
+        // (An end inside a drawn place has no rule: the place draws it,
+        // W2c (2b-4).)
         let e = &g.edges[ei];
-        let ends = self.ends(g, ei);
+        let ends = self.shape_ends(g, ei);
         let near = |k: usize, v: VertexId| -> bool {
             let reach = match ends[k] {
                 Some(EndRule::Patch(p, i)) => p.arms[i].mouth_m + self.past_m(g, p, i) + 1.0,
@@ -5081,7 +5115,7 @@ impl JunctionSet {
         let plain: Vec<(VertexId, Vec<usize>)> = [e.from, e.to]
             .into_iter()
             .enumerate()
-            .filter(|&(k, _)| ends[k].is_none())
+            .filter(|&(k, _)| ends[k].is_none() && !self.end_in_place(g, ei, k))
             .filter_map(|(_, v)| {
                 let over = self.over_roads(g, ei, v.0 as usize);
                 (!over.is_empty()).then_some((v, over))
@@ -5094,9 +5128,11 @@ impl JunctionSet {
             })
             .collect();
         // Roads side by side (R3 / R11, W2c (2)): the edges snap to the
-        // higher road's edge line.
+        // higher road's edge line – a fallback where no drawn place holds
+        // them (W2c (2b-4)).
         let cum_e = cumulative(&e.points);
-        let partners = self.partners(g, ei).filter(|p| {
+        let in_place = self.has_places() && !self.place_runs(g, ei).is_empty();
+        let partners = self.partners(g, ei).filter(|_| !in_place).filter(|p| {
             let (a, b) = (
                 project(e, &cum_e, pts[0]),
                 project(e, &cum_e, pts[pts.len() - 1]),
@@ -5220,7 +5256,7 @@ impl JunctionSet {
         pts: &[[f32; 3]],
         half: f32,
     ) -> Option<Shaped> {
-        let ends = self.ends(g, ei);
+        let ends = self.shape_ends(g, ei);
         if ends.iter().all(Option::is_none) {
             return None;
         }
@@ -5651,6 +5687,7 @@ pub mod alongside;
 pub mod beside;
 pub mod fixtures;
 pub mod place;
+pub mod placed;
 pub mod plan;
 mod plane_mesh;
 pub mod section;

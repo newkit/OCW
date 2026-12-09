@@ -211,51 +211,112 @@ impl StoredPlace {
     }
 }
 
+/// A ring's points (by index into `pts`) split where it touches itself –
+/// the same point (within 0.1 mm) twice, as a closed outline pinched at a
+/// point has it – into loops that do not (spec 4.8.10 W2c (2b-4): such
+/// rings did not mesh, 29 of Tenerife's places). Loops of fewer than three
+/// points or no area (a spike out and back) are left out.
+fn unpinch(pts: &[P2], ring: Vec<usize>) -> Vec<Vec<usize>> {
+    let key = |q: P2| ((q[0] * 1e4).round() as i64, (q[1] * 1e4).round() as i64);
+    let mut todo = vec![ring];
+    let mut out = Vec::new();
+    while let Some(r) = todo.pop() {
+        let mut seen: std::collections::HashMap<(i64, i64), usize> =
+            std::collections::HashMap::with_capacity(r.len());
+        let mut cut = None;
+        for (j, &i) in r.iter().enumerate() {
+            if let Some(&k) = seen.get(&key(pts[i])) {
+                cut = Some((k, j));
+                break;
+            }
+            seen.insert(key(pts[i]), j);
+        }
+        match cut {
+            Some((a, b)) => {
+                todo.push(r[a..b].to_vec());
+                todo.push(r[b..].iter().chain(&r[..a]).copied().collect());
+            }
+            None => {
+                let area: f64 = (0..r.len())
+                    .map(|k| {
+                        let (p, q) = (pts[r[k]], pts[r[(k + 1) % r.len()]]);
+                        p[0] * q[1] - q[0] * p[1]
+                    })
+                    .sum();
+                if r.len() >= 3 && area.abs() > 1e-6 {
+                    out.push(r);
+                }
+            }
+        }
+    }
+    // The order of the loops as they lie along the ring (deterministic).
+    out.sort_by_key(|l| l.iter().copied().min());
+    out
+}
+
 /// The triangles of a place's points (by index into
 /// [`StoredPlace::points`]): each outer ring with the holes and inner
-/// points inside it, by constrained triangulation; `None` where a ring
-/// cannot be held.
+/// points inside it, by constrained triangulation; a ring that touches
+/// itself is meshed as the loops it makes ([`unpinch`]); `None` where a
+/// ring cannot be held.
 pub fn mesh(p: &StoredPlace) -> Option<Vec<[u32; 3]>> {
     let pts = p.points();
     let mut at = 0usize;
-    let mut outer: Vec<(usize, Vec<P2>)> = Vec::new();
+    let mut outer: Vec<Vec<usize>> = Vec::new();
     for r in &p.outer {
-        outer.push((at, pts[at..at + r.pts.len()].to_vec()));
+        if r.pts.len() < 3 {
+            return None;
+        }
+        outer.extend(unpinch(&pts, (at..at + r.pts.len()).collect()));
         at += r.pts.len();
     }
-    let mut holes: Vec<(usize, Vec<P2>)> = Vec::new();
+    let mut holes: Vec<Vec<usize>> = Vec::new();
     for r in &p.holes {
-        holes.push((at, pts[at..at + r.pts.len()].to_vec()));
+        holes.extend(unpinch(&pts, (at..at + r.pts.len()).collect()));
         at += r.pts.len();
     }
     let inner_at = at;
     let mut tris = Vec::new();
-    for (start, ring) in &outer {
-        if ring.len() < 3 {
-            return None;
-        }
-        let mine: Vec<&(usize, Vec<P2>)> = holes
-            .iter()
-            .filter(|h| !h.1.is_empty() && inside(ring, h.1[0]))
-            .collect();
+    for ring_idx in &outer {
+        let ring: Vec<P2> = ring_idx.iter().map(|&i| pts[i]).collect();
+        let mine: Vec<&Vec<usize>> = holes.iter().filter(|h| inside(&ring, pts[h[0]])).collect();
         // Local index → global.
-        let mut map: Vec<u32> = (*start..start + ring.len()).map(|k| k as u32).collect();
+        let mut map: Vec<u32> = ring_idx.iter().map(|&k| k as u32).collect();
         let mut extra: Vec<P2> = Vec::new();
         for h in &mine {
-            extra.extend(&h.1);
-            map.extend((h.0..h.0 + h.1.len()).map(|k| k as u32));
+            extra.extend(h.iter().map(|&i| pts[i]));
+            map.extend(h.iter().map(|&k| k as u32));
         }
-        let hole_loops: Vec<Vec<P2>> = mine.iter().map(|h| h.1.clone()).collect();
+        let hole_loops: Vec<Vec<P2>> = mine
+            .iter()
+            .map(|h| h.iter().map(|&i| pts[i]).collect())
+            .collect();
         for (k, q) in pts[inner_at..].iter().enumerate() {
-            if inside(ring, *q) && !hole_loops.iter().any(|h| inside(h, *q)) {
+            if inside(&ring, *q) && !hole_loops.iter().any(|h| inside(h, *q)) {
                 extra.push(*q);
                 map.push((inner_at + k) as u32);
             }
         }
-        let t = triangulate_with_holes(ring, &hole_loops, &extra)?;
+        let t = triangulate_with_holes(&ring, &hole_loops, &extra)?;
         tris.extend(t.into_iter().map(|t| t.map(|i| map[i as usize])));
     }
     (!tris.is_empty()).then_some(tris)
+}
+
+/// The triangles of a place's painted islands (package metres; spec
+/// 4.8.10 W2c (2b-4): hatched on its surface).
+pub fn painted_triangles(p: &StoredPlace) -> Vec<[P2; 3]> {
+    let mut out = Vec::new();
+    for r in &p.painted {
+        let ring: Vec<P2> = r.pts.iter().map(|&q| p.at(q)).collect();
+        if ring.len() < 3 {
+            continue;
+        }
+        if let Some(t) = super::plane_mesh::triangulate(&ring, &[]) {
+            out.extend(t.into_iter().map(|t| t.map(|i| ring[i as usize])));
+        }
+    }
+    out
 }
 
 /// A place's solved surface: its mesh with the heights, and lookups.
@@ -358,6 +419,280 @@ impl PlaceSurface {
     }
 }
 
+/// The triangles near a hand-over zone are cut into pieces of about this
+/// (m): their edges into pieces at most this long, points this far apart
+/// inside.
+pub const HAND_OVER_PIECE_M: f64 = 0.5;
+/// An edge is cut into at most this many pieces.
+const HAND_OVER_SPLIT_MAX: usize = 64;
+/// A triangle this close to a hand-over zone (m) is cut.
+const HAND_OVER_MARGIN_M: f64 = 0.5;
+
+fn seg_dist(p: P2, a: P2, b: P2) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if l2 <= 1e-18 {
+        0.0
+    } else {
+        (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2).clamp(0.0, 1.0)
+    };
+    let q = [a[0] + ab[0] * t - p[0], a[1] + ab[1] * t - p[1]];
+    (q[0] * q[0] + q[1] * q[1]).sqrt()
+}
+
+fn segs_cross(a: P2, b: P2, c: P2, d: P2) -> bool {
+    let o = |p: P2, q: P2, r: P2| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    let (d1, d2) = (o(a, b, c), o(a, b, d));
+    let (d3, d4) = (o(c, d, a), o(c, d, b));
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
+}
+
+/// Whether the polygons `a` and `b` (closed loops) come within `margin`.
+fn polys_near(a: &[P2], b: &[P2], margin: f64) -> bool {
+    if a.iter().any(|&q| inside(b, q)) || b.iter().any(|&q| inside(a, q)) {
+        return true;
+    }
+    let (na, nb) = (a.len(), b.len());
+    for i in 0..na {
+        let (p, q) = (a[i], a[(i + 1) % na]);
+        for j in 0..nb {
+            let (r, t) = (b[j], b[(j + 1) % nb]);
+            if segs_cross(p, q, r, t)
+                || seg_dist(p, r, t) <= margin
+                || seg_dist(q, r, t) <= margin
+                || seg_dist(r, p, q) <= margin
+                || seg_dist(t, p, q) <= margin
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+impl PlaceSurface {
+    /// The surface with only the triangles `keep` takes (by their corners
+    /// in (x, z)); the points stay.
+    pub fn keeping(&self, keep: impl Fn([P2; 3]) -> bool) -> Self {
+        let tris: Vec<[u32; 3]> = self
+            .triangles
+            .iter()
+            .copied()
+            .filter(|t| {
+                keep(t.map(|i| {
+                    let v = self.vertices[i as usize];
+                    [v[0], v[2]]
+                }))
+            })
+            .collect();
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for v in &self.vertices {
+            lo = [lo[0].min(v[0]), lo[1].min(v[2])];
+            hi = [hi[0].max(v[0]), hi[1].max(v[2])];
+        }
+        let index = CellIndex::of(&self.vertices, &tris, lo, hi);
+        Self {
+            vertices: self.vertices.clone(),
+            triangles: tris,
+            index,
+        }
+    }
+
+    /// The surface as drawn and ridden (spec 4.8.10 W2c (2b-4)): the
+    /// solved field with the hand-over blended in – every vertex at
+    /// `height(point, field height)` (the strip blended into the field
+    /// over the first [`HAND_OVER_M`] inside a mouth row, the field
+    /// elsewhere), and the triangles that come near a hand-over zone
+    /// (`zones`: quads, one per open member end) cut into pieces of about
+    /// [`HAND_OVER_PIECE_M`] – each edge into pieces of at most that, the
+    /// triangle meshed again with points that far apart inside – so the
+    /// smoothstep is drawn, not a straight line across. The original
+    /// points keep their indices (first); a triangle next to a cut one is
+    /// split at the cut edge's points (a fan from its centroid), so the
+    /// mesh has no T-junction and no crack. Without zones: the field as it
+    /// is.
+    pub fn refined(&self, zones: &[[P2; 4]], height: impl Fn(P2, f64) -> f64) -> Self {
+        if zones.is_empty() {
+            return self.clone();
+        }
+        let xz = |v: [f64; 3]| [v[0], v[2]];
+        let flagged: Vec<bool> = self
+            .triangles
+            .iter()
+            .map(|t| {
+                let poly = t.map(|i| xz(self.vertices[i as usize]));
+                zones
+                    .iter()
+                    .any(|z| polys_near(&poly, z, HAND_OVER_MARGIN_M))
+            })
+            .collect();
+        // Field heights first (linear on each triangle), the hand-over
+        // applied to every vertex at the end.
+        let mut verts: Vec<[f64; 3]> = self.vertices.clone();
+        let mut edge_pts: std::collections::HashMap<(u32, u32), Vec<u32>> =
+            std::collections::HashMap::new();
+        let lerp = |a: [f64; 3], b: [f64; 3], t: f64| -> [f64; 3] {
+            std::array::from_fn(|q| a[q] + (b[q] - a[q]) * t)
+        };
+        // The points along edge (a, b), from a to b, ends included.
+        let mut along = |verts: &mut Vec<[f64; 3]>, a: u32, b: u32| -> Vec<u32> {
+            let (lo, hi) = (a.min(b), a.max(b));
+            let pts = edge_pts.entry((lo, hi)).or_insert_with(|| {
+                let (pa, pb) = (verts[lo as usize], verts[hi as usize]);
+                let l = ((pb[0] - pa[0]).powi(2) + (pb[2] - pa[2]).powi(2)).sqrt();
+                let k = ((l / HAND_OVER_PIECE_M).ceil() as usize).clamp(1, HAND_OVER_SPLIT_MAX);
+                let mut v = vec![lo];
+                for q in 1..k {
+                    v.push(verts.len() as u32);
+                    verts.push(lerp(pa, pb, q as f64 / k as f64));
+                }
+                v.push(hi);
+                v
+            });
+            if a == lo {
+                pts.clone()
+            } else {
+                pts.iter().rev().copied().collect()
+            }
+        };
+        let mut tris: Vec<[u32; 3]> = Vec::with_capacity(self.triangles.len());
+        let mut later: Vec<[u32; 3]> = Vec::new();
+        for (t, f) in self.triangles.iter().zip(&flagged) {
+            if !f {
+                later.push(*t);
+                continue;
+            }
+            let [a, b, c] = *t;
+            let mut ring: Vec<u32> = Vec::new();
+            for (x, y) in [(a, b), (b, c), (c, a)] {
+                let p = along(&mut verts, x, y);
+                ring.extend(&p[..p.len() - 1]);
+            }
+            let corners = t.map(|i| self.vertices[i as usize]);
+            let poly: Vec<P2> = ring.iter().map(|&i| xz(verts[i as usize])).collect();
+            // Points inside, a piece apart and clear of the edges.
+            let tri2 = corners.map(xz);
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for q in tri2 {
+                lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+                hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+            }
+            let step = HAND_OVER_PIECE_M;
+            let mut inner: Vec<[f64; 3]> = Vec::new();
+            let mut x = (lo[0] / step).floor() * step + 0.5 * step;
+            while x < hi[0] {
+                let mut z = (lo[1] / step).floor() * step + 0.5 * step;
+                while z < hi[1] {
+                    let q = [x, z];
+                    let clear =
+                        (0..3).all(|k| seg_dist(q, tri2[k], tri2[(k + 1) % 3]) >= 0.3 * step);
+                    if clear && inside(&tri2, q) {
+                        // The field there (linear on the triangle).
+                        let tri3 = [corners[0], corners[1], corners[2]];
+                        if let Some(h) = super::tri_height(tri3, q, 1e-9) {
+                            inner.push([q[0], h, q[1]]);
+                        }
+                    }
+                    z += step;
+                }
+                x += step;
+            }
+            let extra: Vec<P2> = inner.iter().map(|v| xz(*v)).collect();
+            match super::plane_mesh::triangulate(&poly, &extra) {
+                Some(sub) => {
+                    let base = verts.len() as u32;
+                    verts.extend(&inner);
+                    let n = ring.len() as u32;
+                    let at = |i: u32| {
+                        if i < n {
+                            poly[i as usize]
+                        } else {
+                            extra[(i - n) as usize]
+                        }
+                    };
+                    for st in sub {
+                        // (Slivers the triangulation leaves outside an edge
+                        // whose cut points are not exactly in line: none.)
+                        let q = st.map(at);
+                        let area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1])
+                            - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
+                        if area.abs() < 1e-8 {
+                            continue;
+                        }
+                        tris.push(st.map(|i| {
+                            if i < n {
+                                ring[i as usize]
+                            } else {
+                                base + i - n
+                            }
+                        }));
+                    }
+                }
+                None => {
+                    // (Should not happen: the fan from its centroid.)
+                    verts.push(std::array::from_fn(|q| {
+                        (corners[0][q] + corners[1][q] + corners[2][q]) / 3.0
+                    }));
+                    let centre = (verts.len() - 1) as u32;
+                    for q in 0..ring.len() {
+                        tris.push([centre, ring[q], ring[(q + 1) % ring.len()]]);
+                    }
+                }
+            }
+        }
+        // The triangles beside cut ones: split at the cut edge's points.
+        for t in later {
+            let sides = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+            let cut: Vec<Option<Vec<u32>>> = sides
+                .iter()
+                .map(|&(a, b)| {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    edge_pts.get(&(lo, hi)).filter(|p| p.len() > 2).map(|p| {
+                        if a == lo {
+                            p.clone()
+                        } else {
+                            p.iter().rev().copied().collect()
+                        }
+                    })
+                })
+                .collect();
+            if cut.iter().all(Option::is_none) {
+                tris.push(t);
+                continue;
+            }
+            let mut ring: Vec<u32> = Vec::new();
+            for (k2, &(a, _)) in sides.iter().enumerate() {
+                match &cut[k2] {
+                    Some(p) => ring.extend(&p[..p.len() - 1]),
+                    None => ring.push(a),
+                }
+            }
+            let c3 = t.map(|i| verts[i as usize]);
+            verts.push(std::array::from_fn(|q| {
+                (c3[0][q] + c3[1][q] + c3[2][q]) / 3.0
+            }));
+            let centre = (verts.len() - 1) as u32;
+            for q in 0..ring.len() {
+                tris.push([centre, ring[q], ring[(q + 1) % ring.len()]]);
+            }
+        }
+        for v in &mut verts {
+            v[1] = height([v[0], v[2]], v[1]);
+        }
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for v in &verts {
+            lo = [lo[0].min(v[0]), lo[1].min(v[2])];
+            hi = [hi[0].max(v[0]), hi[1].max(v[2])];
+        }
+        let index = CellIndex::of(&verts, &tris, lo, hi);
+        Self {
+            vertices: verts,
+            triangles: tris,
+            index,
+        }
+    }
+}
+
 /// How much of the place's surface (0 at the mouth row, 1 past the
 /// hand-over) a point `t` (0 – 1 of the hand-over) inside a mouth takes:
 /// smooth at both ends, so the height and its slope run on.
@@ -372,13 +707,18 @@ pub fn hand_over_weight(t: f64) -> f64 {
 #[derive(Debug, Default)]
 pub struct Places {
     surfaces: Vec<OnceLock<Option<PlaceSurface>>>,
+    /// The surfaces as drawn and ridden ([`PlaceSurface::refined`]).
+    drawn: Vec<OnceLock<Option<std::sync::Arc<PlaceSurface>>>>,
     /// Per edge: (place, member).
     by_edge: Vec<Vec<(u32, u32)>>,
+    /// The solved places' junction surfaces (JNCT patch vertex → place).
+    by_surface: std::collections::HashMap<u32, u32>,
 }
 
 impl Places {
     pub fn new(g: &RoadGraph, places: &[StoredPlace]) -> Self {
         let mut by_edge = vec![Vec::new(); g.edges.len()];
+        let mut by_surface = std::collections::HashMap::new();
         for (i, p) in places.iter().enumerate() {
             if !p.solved() {
                 continue;
@@ -388,11 +728,44 @@ impl Places {
                     v.push((i as u32, k as u32));
                 }
             }
+            for &v in &p.surfaces {
+                by_surface.entry(v).or_insert(i as u32);
+            }
         }
         Self {
             surfaces: (0..places.len()).map(|_| OnceLock::new()).collect(),
+            drawn: (0..places.len()).map(|_| OnceLock::new()).collect(),
             by_edge,
+            by_surface,
         }
+    }
+
+    /// The places (and members) edge `ei` is a member of (solved places).
+    pub fn on_edge(&self, ei: usize) -> &[(u32, u32)] {
+        self.by_edge.get(ei).map_or(&[], Vec::as_slice)
+    }
+
+    /// The solved place that takes in the junction surface of the JNCT
+    /// patch at vertex `v`.
+    pub fn of_surface(&self, v: u32) -> Option<usize> {
+        self.by_surface.get(&v).map(|&i| i as usize)
+    }
+
+    /// Place `i`'s surface as drawn and ridden: `make` turns the solved
+    /// field into it ([`PlaceSurface::refined`]), at its first use.
+    pub fn drawn(
+        &self,
+        places: &[StoredPlace],
+        i: usize,
+        make: impl FnOnce(&PlaceSurface) -> PlaceSurface,
+    ) -> Option<&std::sync::Arc<PlaceSurface>> {
+        self.drawn
+            .get(i)?
+            .get_or_init(|| {
+                self.surface(places, i)
+                    .map(|f| std::sync::Arc::new(make(f)))
+            })
+            .as_ref()
     }
 
     /// The surface of place `i`.

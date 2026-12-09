@@ -1049,7 +1049,13 @@ fn fragment(
     var alpha = pbr_input.material.base_color.a;
     if kind == 5u {
         var c = vec2<f32>(0.0);
-        if (lines & 16u) != 0u {
+        if (extra & 1024u) != 0u {
+            // A member's lane lines on a place's surface (spec 4.8.10 W2c
+            // (2b-4), place_mesh::place_markings): the carriageway's own
+            // markings, uv as on its strip, nothing but the paint.
+            c = markings(u, du, v, dv, half, lines, extra & 1023u);
+            c = vec2<f32>(max(c.x, c.y), 0.0);
+        } else if (lines & 16u) != 0u {
             c = vec2<f32>(hatch(u, du, v, dv), 0.0);
         } else {
             c = crossing(u, du, v, dv, half, lines & 3u, (lines >> 2u) & 3u);

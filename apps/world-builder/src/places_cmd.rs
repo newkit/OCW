@@ -565,8 +565,16 @@ fn store(
     // drawn (`Places::place_on`): those points are counted apart.
     let lookup = ocw_world::junction::place::Places::new(g, &index.places);
     let mut other = 0usize;
+    // The drawn surface (W2c (2b-4)) against the hand-over's design (the
+    // field blended into the strip by the smoothstep).
+    let mut design: Vec<f64> = Vec::new();
+    let mut design_worst = (0.0f64, [0.0f64; 2], 0usize);
     for (pi, pl) in index.places.iter().enumerate() {
         let Some(surf) = ocw_world::junction::place::PlaceSurface::of(pl) else {
+            unsolved += 1;
+            continue;
+        };
+        let Some(shown) = js2.place_shown(g, pi) else {
             unsolved += 1;
             continue;
         };
@@ -586,7 +594,7 @@ fn store(
             for j in 0..=k {
                 let s = s0 + (s1 - s0) * j as f64 / k as f64;
                 let p = ocw_world::junction::frame_at(&ed.points, &cum, s).0;
-                let Some(drawn) = surf.height_on(pl, i, s, p, || js2.strip_height(g, e, s, p))
+                let Some(want) = surf.height_on(pl, i, s, p, || js2.strip_height(g, e, s, p))
                 else {
                     continue;
                 };
@@ -596,6 +604,14 @@ fn store(
                 {
                     other += 1;
                     continue;
+                }
+                let Some(drawn) = shown.height_at(p) else {
+                    continue;
+                };
+                let off = (drawn - want).abs();
+                design.push(off);
+                if off > design_worst.0 {
+                    design_worst = (off, p, pi);
                 }
                 n += 1;
                 match js2.place_height(g, e, s, p) {
@@ -609,5 +625,23 @@ fn store(
         "read back: {} places ({unsolved} without a surface), ridden against drawn at {n} points: largest difference {worst:.6} m, {missing} without a ridden height; {other} points of runs that overlap another place's (ridden and drawn on that one); {:.1} s",
         index.places.len(),
         t.elapsed().as_secs_f64()
+    );
+    design.sort_by(f64::total_cmp);
+    let q = |f: f64| {
+        design
+            .get(((design.len() as f64 - 1.0) * f) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    println!(
+        "drawn against the hand-over's design: median {:.4} m, p99 {:.4}, p999 {:.4}, max {:.3} at ({:.1}, {:.1}) in place {}; {} over 2 cm",
+        q(0.5),
+        q(0.99),
+        q(0.999),
+        design_worst.0,
+        design_worst.1[0],
+        design_worst.1[1],
+        design_worst.2,
+        design.iter().filter(|d| **d > 0.02).count()
     );
 }
