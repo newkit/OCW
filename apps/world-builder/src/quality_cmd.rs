@@ -134,6 +134,8 @@ pub fn finish_build(pkg: &WorldPackage, out: &Path) {
     let mut r = ocw_worldgen::lint::lint_all(pkg, None);
     // Holes in the road surface as both apps draw it (I14, W2b (6)).
     crate::holes_cmd::check(pkg, &mut r);
+    // Windows and doors under the drawn ground (4.8.11 (d)).
+    crate::buildings_cmd::check(pkg, &mut r);
     let c = findings::check_report("package", pkg, &r, mode());
     let records = findings::records(pkg, &r);
     let level = findings::quality_level(pkg, &r);
@@ -320,6 +322,8 @@ pub fn run(a: QualityArgs) {
     if !a.no_holes {
         crate::holes_cmd::check(&pkg, &mut r);
     }
+    // Windows and doors under the drawn ground (4.8.11 (d)).
+    crate::buildings_cmd::check(&pkg, &mut r);
     if !a.no_road_rules {
         let across: Vec<WorldPackage> = a.across.iter().map(|p| crate::read_package(p)).collect();
         let across: Vec<&WorldPackage> = across.iter().collect();

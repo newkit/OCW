@@ -98,6 +98,14 @@ fn every_check_has_its_class() {
     );
     assert_eq!(classify("side.corner").unwrap().invariant, "I13");
     assert_eq!(classify("seam.terrain").unwrap().invariant, "I16");
+    // Buildings on slopes (spec 4.8.11 (d)): a buried window fails the
+    // build, a buried door is quality.
+    let w = classify("building.window_buried").unwrap();
+    assert_eq!((w.severity, w.gate), (Severity::Safety, Gate::Fail));
+    assert_eq!(
+        classify("building.door_buried").unwrap().severity,
+        Severity::Quality
+    );
     // The parents of a cause breakdown and plain counts are no finding.
     for k in [
         "road.vertical.kink",

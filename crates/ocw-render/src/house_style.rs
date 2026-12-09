@@ -21,6 +21,8 @@ use ocw_world::buildings::{
 use ocw_world::look::RoofColour;
 use serde::Deserialize;
 
+use crate::house_site::{BASEMENT_M, GARAGE_ROAD_M, SHUTTER_ROAD_M, Site};
+
 /// The shipped style file.
 pub const STYLES_TOML: &str = include_str!("../../../assets/building-styles.toml");
 /// Window styles the shader holds (window code 15 is the roof windows'
@@ -194,6 +196,11 @@ struct PresetFile {
     chimney: Option<f32>,
     dormers: Option<BTreeMap<String, f32>>,
     balconies: Option<BTreeMap<String, f32>>,
+    entrances: Option<BTreeMap<String, f32>>,
+    garage_doors: Option<BTreeMap<String, f32>>,
+    bases: Option<BTreeMap<String, f32>>,
+    base_colours: Option<Vec<String>>,
+    plinth: Option<f32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -264,6 +271,102 @@ pub struct Preset {
     pub dormers: Option<Mix<Dormer>>,
     /// A balcony on the gable or the long side, with its probability.
     pub balconies: Option<Mix<BalconySide>>,
+    /// The ground floor's entrance (spec 4.8.11, Q3 (a)): door only, door
+    /// and garage door, door and roller shutter, weights.
+    pub entrances: Option<Mix<GroundFloor>>,
+    /// The garage doors' material (wood: swing doors, metal: sectional).
+    pub garage_doors: Option<Mix<GarageMaterial>>,
+    /// The base's (plinth's) material, weights.
+    pub bases: Option<Mix<BaseKind>>,
+    /// Painted bases' colours (sRGB).
+    pub base_colours: Option<Vec<[f32; 3]>>,
+    /// Probability of a low plinth (a raised ground floor with steps) on
+    /// flat ground.
+    pub plinth: Option<f32>,
+}
+
+/// The ground floor's entrance (spec 4.8.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+pub enum GroundFloor {
+    #[default]
+    Door,
+    /// Door and garage door.
+    Garage,
+    /// Door and roller shutter (a garage or a shop front).
+    Shutter,
+}
+
+impl GroundFloor {
+    pub const ALL: [GroundFloor; 3] =
+        [GroundFloor::Door, GroundFloor::Garage, GroundFloor::Shutter];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            GroundFloor::Door => "door",
+            GroundFloor::Garage => "garage",
+            GroundFloor::Shutter => "shutter",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|d| d.name() == s)
+    }
+}
+
+/// A garage door's material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GarageMaterial {
+    Wood,
+    Metal,
+}
+
+impl GarageMaterial {
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s {
+            "wood" => Some(GarageMaterial::Wood),
+            "metal" => Some(GarageMaterial::Metal),
+            _ => None,
+        }
+    }
+}
+
+/// The material of a building's base (plinth; spec 4.8.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BaseKind {
+    /// Natural stone, grey or warm (Black Forest, Alps).
+    Stone,
+    /// Rough render in a darker shade of the wall.
+    Render,
+    /// Exposed concrete.
+    Concrete,
+    /// Dark basalt (Tenerife).
+    Basalt,
+    /// A painted band (deep green, ochre, anthracite, …).
+    Painted,
+}
+
+impl BaseKind {
+    pub const ALL: [BaseKind; 5] = [
+        BaseKind::Stone,
+        BaseKind::Render,
+        BaseKind::Concrete,
+        BaseKind::Basalt,
+        BaseKind::Painted,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BaseKind::Stone => "stone",
+            BaseKind::Render => "render",
+            BaseKind::Concrete => "concrete",
+            BaseKind::Basalt => "basalt",
+            BaseKind::Painted => "painted",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|d| d.name() == s)
+    }
 }
 
 /// What lights a storey in the roof (spec §14 Phase 8 T4, v3.26): near,
@@ -526,6 +629,35 @@ impl BuildingStyles {
                                 &mut errors,
                             )
                         }),
+                        entrances: p.entrances.as_ref().map(|m| {
+                            mix(
+                                m,
+                                &format!("{what} entrances"),
+                                GroundFloor::from_name,
+                                &mut errors,
+                            )
+                        }),
+                        garage_doors: p.garage_doors.as_ref().map(|m| {
+                            mix(
+                                m,
+                                &format!("{what} garage_doors"),
+                                GarageMaterial::from_name,
+                                &mut errors,
+                            )
+                        }),
+                        bases: p.bases.as_ref().map(|m| {
+                            mix(
+                                m,
+                                &format!("{what} bases"),
+                                BaseKind::from_name,
+                                &mut errors,
+                            )
+                        }),
+                        base_colours: p
+                            .base_colours
+                            .as_ref()
+                            .map(|v| colours(v, &format!("{what} base_colours"), &mut errors)),
+                        plinth: p.plinth,
                     },
                 );
             }
@@ -709,6 +841,79 @@ pub struct HouseSpec {
     /// The building's seed: its door, lit windows, chimney and dormers (a
     /// part has its building's).
     pub seed: u64,
+    /// The ground floor on its site (spec 4.8.11): base, door, garage;
+    /// default (no base): drawn as before, without the site.
+    pub footing: Footing,
+}
+
+/// How a building stands on its site (spec 4.8.11): the base below the
+/// ground floor, the door on the wall facing the road, a garage door or a
+/// roller shutter. Default: no site known (the walls drawn as one from
+/// `wall_bottom`, the door on the longest wall).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Footing {
+    /// The base (plinth) from the wall's foot up to the ground floor;
+    /// `None`: drawn without a site.
+    pub base: Option<Base>,
+    /// The door: on this outer wall, in this bay.
+    pub door: Option<DoorAt>,
+    pub garage: Option<GarageDoor>,
+    /// The ground floor above the ground in front of the door (steps).
+    pub raise: f32,
+    pub entrance: GroundFloor,
+}
+
+/// The base of a building (spec 4.8.11): its material and colour, matched
+/// to the wall, and the thin ledge line between base and wall.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Base {
+    pub kind: BaseKind,
+    pub surface: Surface,
+    /// Linear RGB.
+    pub ledge: [f32; 3],
+}
+
+/// The door's place: outer wall `wall`, bay `bay` (from the wall's first
+/// point).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoorAt {
+    pub wall: u16,
+    pub bay: u16,
+}
+
+/// The kind of a garage door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GarageKind {
+    /// Two wooden wings.
+    Swing,
+    /// Horizontal panels.
+    Sectional,
+    /// A roller shutter (garage or shop front).
+    Roller,
+}
+
+/// A garage door or roller shutter in an outer wall.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GarageDoor {
+    pub wall: u16,
+    /// Its centre, metres along the wall from its first point.
+    pub at_m: f32,
+    pub width_m: f32,
+    pub height_m: f32,
+    /// Its threshold (the ground in front of it).
+    pub bottom: f32,
+    pub kind: GarageKind,
+    pub surface: Surface,
+}
+
+/// A part's footing (spec 4.8.11): the parts of a building share its
+/// ground floor, and their heights count from it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Given {
+    pub ground_y: f32,
+    pub mean: f32,
+    pub high: f32,
+    pub raise: f32,
 }
 
 impl HouseSpec {
@@ -769,11 +974,58 @@ pub fn resolve_seeded(
     style: usize,
     look: &HouseLook,
 ) -> HouseSpec {
+    resolve_sited(b, seed, measured_roof, styles, style, look, None, None)
+}
+
+/// [`resolve_seeded`] on a measured site (spec 4.8.11): the ground floor at
+/// the ground in front of the door on the wall facing the nearest road (Q1
+/// (a)), the storeys counted from it and the base below (Q2 (a)), the
+/// entrance by the regional style (Q3 (a)). `given`: a part's footing (its
+/// building's ground floor).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_sited(
+    b: &Building,
+    seed: u64,
+    measured_roof: Option<RoofColour>,
+    styles: &BuildingStyles,
+    style: usize,
+    look: &HouseLook,
+    site: Option<&Site>,
+    given: Option<Given>,
+) -> HouseSpec {
     let t = &b.tags;
     let chain = styles.chain(style, b.kind, t.building_use);
     let r = |k: u64| chance(seed, k);
     let canopy = t.building_use == Some(BuildingUse::Canopy);
-    let ground_y = b.base_y + SINK_M;
+    let lived_in = lived_in(b, canopy);
+    let window = if canopy {
+        None
+    } else {
+        field(&chain, |p| p.window.as_ref()).copied().flatten()
+    };
+    let wstyle = window.and_then(|w| styles.windows.get(usize::from(w)));
+    let sited = site.filter(|_| !canopy && t.building_use != Some(BuildingUse::Chimney));
+    let entry = sited.map(|s| entrance(b, s, wstyle, seed));
+    let old_ground = b.base_y + SINK_M;
+    let raise = match (entry.as_ref(), given) {
+        (_, Some(g)) => g.raise,
+        (Some(_), None) if lived_in && b.kind != BuildingKind::Commercial => {
+            let p = field(&chain, |p| p.plinth.as_ref()).copied().unwrap_or(0.0);
+            if r(30) < p { 0.3 + 0.3 * r(31) } else { 0.0 }
+        }
+        _ => 0.0,
+    };
+    let (ground_y, eave_base, foot) = match (sited, entry.as_ref()) {
+        (Some(s), Some(e)) => {
+            let ground_y = given.map_or(e.floor + raise, |g| g.ground_y);
+            let (mean, high) = given.map_or((s.mean, s.high), |g| (g.mean, g.high));
+            let eave = (ground_y + (b.eave_y - mean))
+                .max(high + 2.0)
+                .max(ground_y + MIN_EAVE_M);
+            (ground_y, eave, b.base_y.min(s.low - SINK_M))
+        }
+        _ => (old_ground, b.eave_y, b.base_y),
+    };
     // Roof shape and height.
     let rect = matches!(b.roof, Roof::Gabled { .. }) && b.outline.len() == 4;
     let bldg_h = match b.roof {
@@ -814,12 +1066,12 @@ pub fn resolve_seeded(
         shape = RoofShape::Flat;
     }
     // The eaves come down for the big farm roofs (untagged heights only).
-    let mut eave_y = b.eave_y;
+    let mut eave_y = eave_base;
     if shape.is_pitched() && !tagged_h {
         let drop = field(&chain, |p| p.eave_drop_m.as_ref())
             .copied()
             .unwrap_or(0.0)
-            .min(b.eave_y - ground_y - MIN_EAVE_M)
+            .min(eave_base - ground_y - MIN_EAVE_M)
             .max(0.0);
         eave_y -= drop;
         roof_h += drop;
@@ -829,9 +1081,9 @@ pub fn resolve_seeded(
         // A slab: the roof's own thickness.
         eave_y - 0.35
     } else if min_h > 0.0 {
-        (b.base_y + SINK_M + min_h).min(eave_y - 0.5)
+        (ground_y + min_h).min(eave_y - 0.5)
     } else {
-        b.base_y
+        foot
     };
     // Walls.
     let natural = |l: Layer| look.natural(l);
@@ -920,11 +1172,6 @@ pub fn resolve_seeded(
         .unwrap_or_else(|| ((wall_h / 3.0).round() as u8).max(1))
         .max(1);
     let storey_h = (wall_h / f32::from(levels)).clamp(2.2, 6.0);
-    let window = if canopy {
-        None
-    } else {
-        field(&chain, |p| p.window.as_ref()).copied().flatten()
-    };
     let chimney = shape.is_pitched()
         && !canopy
         && r(8)
@@ -951,21 +1198,6 @@ pub fn resolve_seeded(
     // v3.26): `roof:levels` says whether the roof has a storey (the kind
     // then from the style, roof windows without one); untagged, the
     // style's chance.
-    let lived_in = matches!(
-        b.kind,
-        BuildingKind::House | BuildingKind::Farm | BuildingKind::Apartments | BuildingKind::Other
-    ) && !matches!(
-        t.building_use,
-        Some(
-            BuildingUse::Barn
-                | BuildingUse::Garage
-                | BuildingUse::Shed
-                | BuildingUse::Greenhouse
-                | BuildingUse::Canopy
-                | BuildingUse::Church
-                | BuildingUse::Chapel
-        )
-    ) && !canopy;
     let chance_of = |m: &Mix<Dormer>| m.iter().map(|(_, w)| w).sum::<f32>().min(1.0);
     let dormer_mix = field(&chain, |p| p.dormers.as_ref());
     let dormers = if !shape.is_pitched() || !lived_in {
@@ -1005,7 +1237,313 @@ pub fn resolve_seeded(
         dormers,
         balcony,
         seed,
+        footing: match (sited, entry) {
+            (Some(s), Some(e)) => footing(
+                b,
+                s,
+                &e,
+                &FootingInput {
+                    chain: &chain,
+                    seed,
+                    wall,
+                    ground_y,
+                    eave_y,
+                    raise,
+                    part: given.is_some(),
+                    style: wstyle,
+                    natural: &natural,
+                },
+            ),
+            _ => Footing::default(),
+        },
     }
+}
+
+/// Whether people live in a building (dormers, balconies, plinths).
+fn lived_in(b: &Building, canopy: bool) -> bool {
+    matches!(
+        b.kind,
+        BuildingKind::House | BuildingKind::Farm | BuildingKind::Apartments | BuildingKind::Other
+    ) && !matches!(
+        b.tags.building_use,
+        Some(
+            BuildingUse::Barn
+                | BuildingUse::Garage
+                | BuildingUse::Shed
+                | BuildingUse::Greenhouse
+                | BuildingUse::Canopy
+                | BuildingUse::Church
+                | BuildingUse::Chapel
+        )
+    ) && !canopy
+}
+
+/// The entrance side of a building on its site.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Entry {
+    /// The entrance wall (outer) and its road's distance.
+    wall: Option<usize>,
+    road_m: Option<f32>,
+    door: Option<DoorAt>,
+    /// The ground in front of the door (or of the entrance wall's middle).
+    floor: f32,
+}
+
+/// The entrance (spec 4.8.11 Q1 (a)): the wall facing the nearest road
+/// (else the longest wall), the door's bay on it by the building's seed,
+/// the ground in front of the door. A part's door stays only where its
+/// ground is the building's floor (`house_site::plan_wall` checks it).
+fn entrance(b: &Building, s: &Site, style: Option<&WindowStyle>, seed: u64) -> Entry {
+    let (wall, road_m) = match s.road_wall() {
+        Some((w, d)) => (Some(w), Some(d)),
+        None => (crate::houses::door_wall(&b.outline), None),
+    };
+    let ground = wall.and_then(|w| s.wall(0, w));
+    let mut door = None;
+    let mut floor = None;
+    if let (Some(w), Some(g), Some(st)) = (wall, ground, style) {
+        let (count, scale) = crate::houses::bays(g.len, st.bay_m);
+        if count > 0 {
+            let k = ((chance(seed, 20) * count as f32) as u32).min(count - 1);
+            let c = (k as f32 + 0.5) * g.len / count as f32;
+            let half = st.door_width_m / scale / 2.0;
+            floor = g.span(c - half, c + half).map(|(_, hi)| hi);
+            door = Some(DoorAt {
+                wall: w as u16,
+                bay: k as u16,
+            });
+        }
+    }
+    let floor = floor
+        .or_else(|| ground.and_then(|g| g.span(g.len / 2.0 - 0.6, g.len / 2.0 + 0.6).map(|v| v.1)))
+        .unwrap_or(s.mean);
+    Entry {
+        wall,
+        road_m,
+        door,
+        floor,
+    }
+}
+
+/// What [`footing`] needs of the resolved building.
+struct FootingInput<'a> {
+    chain: &'a [&'a Preset],
+    seed: u64,
+    wall: Surface,
+    ground_y: f32,
+    eave_y: f32,
+    raise: f32,
+    part: bool,
+    style: Option<&'a WindowStyle>,
+    natural: &'a dyn Fn(Layer) -> [f32; 3],
+}
+
+/// Relative luminance of a linear colour.
+pub fn luminance(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+fn scale3(c: [f32; 3], k: f32) -> [f32; 3] {
+    c.map(|v| (v * k).clamp(0.0, 1.0))
+}
+
+fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// A base colour matched to the wall (spec 4.8.11): a little of the wall's
+/// hue, and always darker than the wall (at most 75 % of its luminance).
+pub fn match_base(base: [f32; 3], wall: [f32; 3]) -> [f32; 3] {
+    let lw = luminance(wall).max(1e-4);
+    let hue = wall.map(|v| (v / lw).clamp(0.0, 3.0));
+    let tinted = [0, 1, 2].map(|i| base[i] * (0.85 + 0.15 * hue[i]));
+    let lb = luminance(tinted).max(1e-4);
+    let cap = 0.75 * lw;
+    if lb > cap {
+        scale3(tinted, cap / lb)
+    } else {
+        tinted
+    }
+}
+
+/// Garage door and roller shutter colours (sRGB) by kind.
+const SHUTTER_COLOURS: [[f32; 3]; 4] = [
+    [0.82, 0.83, 0.82],
+    [0.62, 0.64, 0.65],
+    [0.27, 0.29, 0.31],
+    [0.9, 0.89, 0.85],
+];
+const WOOD_DOOR_COLOURS: [[f32; 3]; 4] = [
+    [0.42, 0.29, 0.19],
+    [0.55, 0.38, 0.24],
+    [0.35, 0.24, 0.16],
+    [0.30, 0.36, 0.27],
+];
+const METAL_DOOR_COLOURS: [[f32; 3]; 5] = [
+    [0.9, 0.9, 0.88],
+    [0.58, 0.6, 0.62],
+    [0.25, 0.27, 0.29],
+    [0.36, 0.43, 0.34],
+    [0.47, 0.25, 0.2],
+];
+
+/// The base, the entrance and the garage door of a building on its site.
+fn footing(b: &Building, s: &Site, e: &Entry, f: &FootingInput) -> Footing {
+    let r = |k: u64| chance(f.seed, k);
+    let natural = f.natural;
+    // The base: material by region, colour matched to the wall.
+    let kind = field(f.chain, |p| p.bases.as_ref())
+        .and_then(|m| pick(m, r(33)))
+        .unwrap_or(BaseKind::Render);
+    let shade = 0.8 + 0.25 * r(34);
+    let (layer, raw) = match kind {
+        BaseKind::Stone => (Layer::Stone, scale3(natural(Layer::Stone), shade)),
+        BaseKind::Render => (Layer::Plaster, scale3(f.wall.colour, 0.5 + 0.15 * r(34))),
+        BaseKind::Concrete => (
+            Layer::Concrete,
+            scale3(natural(Layer::Concrete), 0.85 * shade),
+        ),
+        BaseKind::Basalt => (Layer::Stone, scale3(linear([0.24, 0.23, 0.22]), shade)),
+        BaseKind::Painted => (
+            Layer::Plaster,
+            field(f.chain, |p| p.base_colours.as_ref())
+                .and_then(|v| pick_colour(v, r(35)))
+                .map(linear)
+                .unwrap_or_else(|| scale3(f.wall.colour, 0.45)),
+        ),
+    };
+    let colour = match_base(raw, f.wall.colour);
+    let base = Base {
+        kind,
+        surface: Surface { layer, colour },
+        ledge: lerp3(colour, f.wall.colour, 0.55),
+    };
+    let mut out = Footing {
+        base: Some(base),
+        door: e.door,
+        garage: None,
+        raise: f.raise,
+        entrance: GroundFloor::Door,
+    };
+    if f.part {
+        return out;
+    }
+    // The entrance by region (Q3 (a)), weighted by what the building is.
+    let t = &b.tags;
+    let area = crate::houses::outline_area(&b.outline);
+    let road = e.road_m.unwrap_or(f32::INFINITY);
+    let use_ok = !matches!(
+        t.building_use,
+        Some(
+            BuildingUse::Garage
+                | BuildingUse::Shed
+                | BuildingUse::Barn
+                | BuildingUse::Greenhouse
+                | BuildingUse::Church
+                | BuildingUse::Chapel
+                | BuildingUse::Hut
+        )
+    );
+    let house =
+        matches!(b.kind, BuildingKind::House) || (b.kind == BuildingKind::Other && area <= 220.0);
+    let garage_ok = use_ok && house && road <= GARAGE_ROAD_M;
+    let shutter_ok = use_ok
+        && matches!(
+            b.kind,
+            BuildingKind::House
+                | BuildingKind::Other
+                | BuildingKind::Apartments
+                | BuildingKind::Commercial
+        )
+        && road <= SHUTTER_ROAD_M;
+    let default_mix = [
+        (GroundFloor::Door, 0.5),
+        (GroundFloor::Garage, 0.25),
+        (GroundFloor::Shutter, 0.25),
+    ];
+    let mix: Vec<(GroundFloor, f32)> = field(f.chain, |p| p.entrances.as_ref())
+        .map_or(default_mix.to_vec(), Clone::clone)
+        .into_iter()
+        .filter(|(g, _)| match g {
+            GroundFloor::Door => true,
+            GroundFloor::Garage => garage_ok,
+            GroundFloor::Shutter => shutter_ok,
+        })
+        .collect();
+    let want = pick(&mix, r(36)).unwrap_or(GroundFloor::Door);
+    if want == GroundFloor::Door {
+        return out;
+    }
+    let (Some(w), Some(st)) = (e.wall, f.style) else {
+        return out;
+    };
+    let Some(g) = s.wall(0, w) else {
+        return out;
+    };
+    let (kind, layer, colours): (GarageKind, Layer, &[[f32; 3]]) = match want {
+        GroundFloor::Shutter => (GarageKind::Roller, Layer::Metal, &SHUTTER_COLOURS),
+        _ => match field(f.chain, |p| p.garage_doors.as_ref()).and_then(|m| pick(m, r(37))) {
+            Some(GarageMaterial::Wood) => (GarageKind::Swing, Layer::Timber, &WOOD_DOOR_COLOURS),
+            _ => (GarageKind::Sectional, Layer::Metal, &METAL_DOOR_COLOURS),
+        },
+    };
+    let colour = linear(colours[((r(38) * colours.len() as f32) as usize).min(colours.len() - 1)]);
+    let (width, height) = match kind {
+        GarageKind::Swing => (2.4, 2.1),
+        GarageKind::Sectional => (2.5, 2.15),
+        GarageKind::Roller => (2.4, 2.2),
+    };
+    let (count, scale) = crate::houses::bays(g.len, st.bay_m);
+    if count < 2 {
+        return out;
+    }
+    let bay_w = g.len / count as f32;
+    let door_c = e.door.map(|d| {
+        (
+            (f32::from(d.bay) + 0.5) * bay_w,
+            st.door_width_m / scale / 2.0,
+        )
+    });
+    let start = ((r(39) * count as f32) as u32).min(count - 1);
+    let floor = f.ground_y - f.raise;
+    for j in 0..count {
+        let k = (start + j) % count;
+        if e.door.is_some_and(|d| u32::from(d.bay) == k) {
+            continue;
+        }
+        let c = (k as f32 + 0.5) * bay_w;
+        if c - width / 2.0 < 0.3 || c + width / 2.0 > g.len - 0.3 {
+            continue;
+        }
+        if let Some((dc, hw)) = door_c
+            && (c - dc).abs() < width / 2.0 + hw + 0.3
+        {
+            continue;
+        }
+        let Some((lo, hi)) = g.span(c - width / 2.0 - 0.3, c + width / 2.0 + 0.3) else {
+            continue;
+        };
+        if hi - lo > 0.4 {
+            continue; // not level in front of it
+        }
+        let entrance_level = hi <= floor + 0.15 && hi >= floor - 0.6;
+        let basement = f.ground_y - hi >= BASEMENT_M && hi + height <= f.ground_y - 0.3;
+        if !(entrance_level || basement) || hi + height > f.eave_y - 0.3 {
+            continue;
+        }
+        out.garage = Some(GarageDoor {
+            wall: w as u16,
+            at_m: c,
+            width_m: width,
+            height_m: height,
+            bottom: hi,
+            kind,
+            surface: Surface { layer, colour },
+        });
+        out.entrance = want;
+        return out;
+    }
+    out
 }
 
 #[cfg(test)]

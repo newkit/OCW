@@ -10600,3 +10600,89 @@ world = true
 args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2484.2,2061.0", "--bots", "0", "--power", "0"]
 at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair long --hair-colour #000000 --skin 8", "0.7=kit.design --pattern plain --jersey #FDD835 --second #263238 --shorts #263238 --helmet #FDD835", "1=camera.orbit 200 70 50"]
 shot = 9
+
+# --- Buildings on slopes (spec 4.8.11): before / after with OCW_HOUSE_SITES=0 --
+
+[[scene]]
+name = "slope-tf-puerto-a"
+description = "Buildings on slopes (spec 4.8.11): a hillside street in Puerto de la Cruz, Tenerife – ground floors at the street, bases below, garage doors and roller shutters"
+world = "tenerife"
+args = ["--world", "{world}", "--free-ride", "--start", "-3128,-13770", "--bots", "2", "--power", "120"]
+at = ["0.5=time pause", "0.5=time 2026-11-13 15:00", "2.5=camera.orbit 20 14 26"]
+shot = 9
+riders = """
+active = "Lia Breeze"
+
+[[rider]]
+name = "Lia Breeze"
+weight_kg = 58.0
+ftp_w = 210
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#F2F2EE"
+kit = "band"
+"""
+
+[[scene]]
+name = "slope-tf-puerto-b"
+description = "Buildings on slopes (spec 4.8.11): the same street in Puerto de la Cruz from the other side"
+world = "tenerife"
+args = ["--world", "{world}", "--free-ride", "--start", "-3128,-13770", "--bots", "2", "--power", "120"]
+at = ["0.5=time pause", "0.5=time 2026-11-13 15:00", "2.5=camera.orbit 200 14 26"]
+shot = 9
+riders = """
+active = "Lia Breeze"
+
+[[rider]]
+name = "Lia Breeze"
+weight_kg = 58.0
+ftp_w = 210
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#F2F2EE"
+kit = "band"
+"""
+
+[[scene]]
+name = "slope-bf-murg-a"
+description = "Buildings on slopes (spec 4.8.11): a hillside street in the Murg valley, Black Forest north – stone bases downhill, wooden garage doors"
+world = "blackforest-north"
+args = ["--world", "{world}", "--free-ride", "--start", "29708,-89180", "--bots", "2", "--power", "120"]
+at = ["0.5=time pause", "0.5=time 2026-06-13 15:00", "2.5=camera.orbit 20 14 26"]
+shot = 9
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 84.0
+ftp_w = 270
+bike = "gravel"
+frame_color = "#D84315"
+jersey_color = "#283593"
+helmet_color = "#212121"
+kit = "stripes"
+"""
+
+[[scene]]
+name = "slope-bf-murg-b"
+description = "Buildings on slopes (spec 4.8.11): the same street in the Murg valley from the other side"
+world = "blackforest-north"
+args = ["--world", "{world}", "--free-ride", "--start", "29708,-89180", "--bots", "2", "--power", "120"]
+at = ["0.5=time pause", "0.5=time 2026-06-13 15:00", "2.5=camera.orbit 200 14 26"]
+shot = 9
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 84.0
+ftp_w = 270
+bike = "gravel"
+frame_color = "#D84315"
+jersey_color = "#283593"
+helmet_color = "#212121"
+kit = "stripes"
+"""

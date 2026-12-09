@@ -22,6 +22,7 @@
 //! ```
 
 mod areas_index_cmd;
+mod buildings_cmd;
 mod catalogue_cmd;
 mod dist;
 mod grid_cmd;
@@ -1019,6 +1020,20 @@ enum Cmd {
         csv: Option<PathBuf>,
         /// Print this many of the largest places per class.
         #[arg(long, default_value_t = 5)]
+        top: usize,
+    },
+    /// Buildings on slopes (spec 4.8.11 (d)): the windows and doors of the
+    /// houses as both apps draw them, and those under the drawn ground
+    /// (`building.window_buried`, `building.door_buried`; the target is
+    /// zero). `--legacy` also counts the drawing before 4.8.11.
+    #[command(name = "buildings-check")]
+    BuildingsCheck {
+        #[arg(long)]
+        world: PathBuf,
+        #[arg(long)]
+        legacy: bool,
+        /// Print this many of the worst places.
+        #[arg(long, default_value_t = 20)]
         top: usize,
     },
     /// The holes in a package's road surface as both apps draw it (spec
@@ -5010,6 +5025,7 @@ fn main() {
             csv,
             top,
         } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
+        Cmd::BuildingsCheck { world, legacy, top } => buildings_cmd::run(&world, legacy, top),
         Cmd::RoadPlaces {
             world,
             csv,
@@ -5348,6 +5364,9 @@ fn main() {
                     all.len(),
                     b.len()
                 );
+                // Windows and doors under the drawn ground (4.8.11 (d)):
+                // a buried window fails the check.
+                buildings_cmd::enforce(&buildings_cmd::measure(&pkg, true));
             } else {
                 println!("buildings: none");
             }
