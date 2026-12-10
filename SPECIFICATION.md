@@ -3,10 +3,11 @@
 **Cross-Platform Indoor Cycling Simulation**
 
 Project Description and Technical Architecture
-Version 9.09 – December 2026
+Version 9.11 – December 2026
 
 | Version | Change |
 |---|---|
+| 9.11 | **Atmospheric fog recorded as a feature of its own: distant landscape fades into blue with distance and the haze glows warmer towards the sun** (4.6.4): Bevy's atmospheric distance fog, visibility from the weather, haze colours from time of day and weather, the same haze on the far terrain, on desktop, browser and VR. Being built on the branch `atmospheric-fog`; merged only after the user has reviewed the before / after pictures. |
 | 9.09 | **Fixed: vehicles on slopes stand on all wheels – every vehicle (cars, vans, buses, lorries, motorbikes, parked cars, the box fallback) pitches and rolls with the road, its wheels on top of the road surface** (reported by the user 2026-12-10, approved the same day): the terrain gives only the slope, the height comes from the road profile plus the 2 cm road lift, the wheel bottoms come from the wheel meshes; dev command `traffic.demo`, scenes `car-slope-*`, regression test `vehicles_on_a_slope_have_all_wheels_on_the_road` (`ocw-render::traffic`) |
 | 9.08 | **Buildings standing in the road: the road is narrowed only beside the house, down to at least 1 m of carriageway, with its kerb and sidewalk dropped there; where 1 m is not enough the house is cut back; canopies are counted and raised over the road only where OSM shows they are really there (fuel stations, supermarket entrances)** (decision from the chat, 2026-12-10; new 4.8.13): measured on Tenerife 13.6 %, Andorra 21 %, Liechtenstein 5.5 %, Black Forest about 3.5 % of the buildings on a drawn road surface, mostly roads at a default width; the next step counts what the 1 m rule solves and the canopies by kind |
 | 9.07 | **Every ride's FIT file on disk from the start: `<name>.fit.part` flushed every 60 s, finished (data size, CRC) and renamed at the end, closed after a crash with the notice "Recovered an unfinished ride from … (N min)."; rides under 5 min and 1 km not kept ("Short ride – not saved …"), settings `activities.min_duration` / `activities.min_distance`; the switch `ride.record` removed** (3.2.4a *Built*, stage 2: `ocw_fit::FitStream` / `close_partial`, `ocw_client::recording::StreamedFit` / `KeepRule`, `apps/desktop/src/ride_file.rs`); **joined with stage 1 (v9.06): the ride's file is `~/OCW/Activities/<name>/<name>.fit` in the session's folder with its `media/`, recovered there, the history naming it `<name>/<name>.fit`; a short ride keeps its folder only for its media; the first start also moves the training history** (3.2.4a *Joined*) |
@@ -2956,6 +2957,18 @@ Pictures (before: main's build on the J9 packages; after: this build on the new 
 **Tests (11.4; each fails without its fix):** `ocw-sky` – `season::tests::high_pastures_turn_brown_in_autumn_and_dry_summers` (Envalira brown on 8 October, green in July; Las Cañadas dry in August; the shader ramp matches); `ocw-render` – `season::tests::dormant_alpine_grass_is_russet_and_darker` (Andorra in October and December, Liechtenstein's Alps, the Feldberg, Las Cañadas: hue 8 – 35°, red over green above 1.3, under 60 % of the old brightness over the tan; the valley unchanged; July green), `uniforms` (the tree line and the ramp in the terrain uniform), `region_look::tests::the_satellite_does_not_pull_russet_grass_back_to_beige`, `ground_detail::tests::alpine_tufts_and_stalks_are_russet_when_dormant`, `package::tests::bare_high_ground_is_turf_and_stone_not_sand` (russet is not sand), `far_terrain::tests::far_forests_look_dark_looking_into_a_low_sun` (at most 45 % into a 0.5 – 6° sun, unchanged at noon, across the sun, away from it and on open ground; no reflectance), `sky::tests::far_land_at_sunset_is_darker_and_bluer_than_the_sky` (the fully fogged far land at most 55 % of the horizon's brightness and bluer, −1 – 8°, both skies; a half-fogged forest darker than before and under half the sky's brightness; day, night, Medium, mist, rain, overcast and `sky.haze 0` unchanged; the aerial perspective 12 km at a low sun, 32 km otherwise).
 
 Pictures (before: main's build; after: this build; the same packages and views, renderer only): `test-output/scenes/landscape-before/` and `landscape-after/` (`test-output/index.md`).
+
+#### 4.6.4 Atmospheric fog
+
+*Status: being built on the branch `atmospheric-fog`; merged into `main` only after the user has reviewed the before / after pictures (desktop, VR and browser).*
+
+What the rider sees: the distant landscape fades into blue with distance, and the haze glows warmer towards the sun. It is the distance fog of Bevy's *atmospheric fog* example (`FogFalloff::Atmospheric`, built with `from_visibility_colors`: the light a distant thing loses and the haze's light in front of it each have their own colour per channel; `directional_light_color` and `directional_light_exponent` give the glow around the sun).
+
+- **How far one sees** comes from the weather as before (clear 150 km, rain and snow a few kilometres, fog some hundred metres), and never farther than the terrain or the render distance reaches.
+- **The haze's colour** follows the time of day and the weather: blue at noon, orange at sunrise and sunset, grey in rain and snow, dark at night.
+- **No edge in the distance:** the far terrain uses the same haze as the near world.
+- **All platforms:** desktop, browser (WebGPU and WebGL 2) and VR. Where Bevy's atmosphere draws the sky (it adds its own haze over the land), the fog is weakened so the view is not hazed twice.
+- **Switch:** `sky.atmospheric-fog on|off` in the console (comparisons: before and after from the same build and camera).
 
 ### 4.7 Data Packages
 
