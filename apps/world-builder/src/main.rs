@@ -37,6 +37,7 @@ mod quality_cmd;
 mod recipe_cmd;
 mod road_rules_cmd;
 mod roofs_cmd;
+mod touch_pairs_cmd;
 mod traffic_counts_cmd;
 
 use std::path::PathBuf;
@@ -1088,6 +1089,34 @@ enum Cmd {
         /// List this many of the steps left and the steepest ramps.
         #[arg(long, default_value_t = 10)]
         list: usize,
+    },
+    /// Touching roads, connected in OSM or only touching (spec 4.8.10 W2c,
+    /// a measurement for the junction-heights rule): every pair of touching
+    /// bands as (A) connected, (B) only touching and level already, (C)
+    /// levelled only by the junction heights, (D) kept apart – with the
+    /// metres, places, road classes, gaps, OSM widths and the mapped
+    /// separators between them; `--out-dir` writes example sketches (SVG)
+    /// and their cameras.
+    #[command(name = "touch-pairs")]
+    TouchPairs {
+        /// The package built with the junction heights.
+        #[arg(long)]
+        world: PathBuf,
+        /// The same sources built without them (`OCW_JUNCTION_HEIGHTS=off`).
+        #[arg(long)]
+        before: PathBuf,
+        /// The OSM extracts (ways' tags, separators, walls).
+        #[arg(long)]
+        pbf: Vec<PathBuf>,
+        /// A short name for the examples (e.g. `t` for Tenerife).
+        #[arg(long, default_value = "x")]
+        name: String,
+        /// Examples per class.
+        #[arg(long, default_value_t = 2)]
+        examples: usize,
+        /// Write the sketches, the cameras and a CSV of every pair here.
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
     },
     /// The grouping of a package's carriageways into places (spec 4.8.10
     /// W2c (2b-1)) and their outlines (2b-2), report only: number of
@@ -5152,6 +5181,14 @@ fn main() {
             pbf,
             list,
         } => junction_steps_cmd::run(&world, before.as_ref(), &pbf, list),
+        Cmd::TouchPairs {
+            world,
+            before,
+            pbf,
+            name,
+            examples,
+            out_dir,
+        } => touch_pairs_cmd::run(&world, &before, &pbf, &name, examples, out_dir.as_ref()),
         Cmd::RoadPlaces {
             world,
             csv,

@@ -83,6 +83,7 @@ pub mod surface_plan;
 pub mod surface_solve;
 pub mod svg;
 pub mod terrain_smooth;
+pub mod touch_pairs;
 pub mod traffic;
 pub mod traffic_counts;
 pub mod tunnels;
