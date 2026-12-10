@@ -14,12 +14,12 @@ use crate::junction::fixtures::{self, Road};
 use crate::obstacles::{ObstacleKind, Obstacles, PointObstacle, TileObstacles};
 use crate::package::Tile;
 
-const KEY: TileKey = TileKey { x: 0, z: 0 };
+pub(super) const KEY: TileKey = TileKey { x: 0, z: 0 };
 /// The fixtures lie round (0, 0); the worlds here move them into the
 /// middle of tile (0, 0).
-const MID: f64 = 500.0;
+pub(super) const MID: f64 = 500.0;
 
-fn moved(mut g: RoadGraph) -> RoadGraph {
+pub(super) fn moved(mut g: RoadGraph) -> RoadGraph {
     for v in &mut g.vertices {
         *v = [v[0] + MID, v[1] + MID];
     }
@@ -32,7 +32,7 @@ fn moved(mut g: RoadGraph) -> RoadGraph {
 }
 
 /// A package of one 1 km tile holding `g`'s strips, all lit.
-fn world(g: RoadGraph) -> WorldPackage {
+pub(super) fn world(g: RoadGraph) -> WorldPackage {
     let roads = fixtures::strips(&g)
         .into_iter()
         .map(|(_, mut s)| {
@@ -94,6 +94,7 @@ fn outcome(pkg: &WorldPackage) -> Outcome {
                 [f64::from(l.foot[0]), f64::from(l.foot[2])],
                 f64::from(l.foot[1]),
                 POLE_R_M,
+                l.level,
             )
             .is_some()
     };
@@ -431,7 +432,12 @@ fn the_roads_of_the_next_tile_count() {
     for l in &w {
         assert!(
             whole
-                .road_at([f64::from(l.foot[0]), f64::from(l.foot[2])], 0.0, POLE_R_M)
+                .road_at(
+                    [f64::from(l.foot[0]), f64::from(l.foot[2])],
+                    0.0,
+                    POLE_R_M,
+                    l.level
+                )
                 .is_none(),
             "{l:?}"
         );

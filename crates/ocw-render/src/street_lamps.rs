@@ -348,6 +348,7 @@ mod tests {
             toward: [-1.0, 0.0],
             height_m: 6.0,
             arm_m: 1.5,
+            level: ocw_world::lamps::Level::GROUND,
         };
         let plain = lamp_arrays(&[(lamp(10.0), 499.5)]);
         let t = lamp_arrays_from(&files, &[(lamp(10.0), 499.5), (lamp(40.0), 499.5)]);
@@ -394,6 +395,7 @@ mod tests {
             toward: [-1.0, 0.0],
             height_m: 6.0,
             arm_m: 1.5,
+            level: ocw_world::lamps::Level::GROUND,
         };
         let t = lamp_arrays(&[(lamp, 499.5)]);
         assert_eq!(t.poles.positions.len(), 48, "pole and arm");
@@ -442,6 +444,7 @@ mod tests {
                     toward: [1.0, 0.0],
                     height_m: h,
                     arm_m: arm,
+                    level: ocw_world::lamps::Level::GROUND,
                 };
                 let t = lamp_arrays(&[(lamp, 0.0)]);
                 let b = |a: &MeshArrays| {

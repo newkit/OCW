@@ -572,6 +572,20 @@ enum Cmd {
         #[arg(long, value_name = "KEY")]
         sign_key: Option<PathBuf>,
     },
+    /// The roads' OSM `layer` (section `RLYR`, spec 4.6 *Street lamps*,
+    /// v9.10: what the lamp check's levels go by besides bridges and
+    /// tunnels) for an existing package, read from its extract(s); a full
+    /// build stores them by itself.
+    RoadLayers {
+        #[arg(long)]
+        world: PathBuf,
+        /// Write the package with the section here.
+        #[arg(long)]
+        out: PathBuf,
+        /// The OSM extract(s) the package was built from.
+        #[arg(long, required = true)]
+        pbf: Vec<PathBuf>,
+    },
     /// A light smoothing of the terrain off the roads (spec §4.8.8 Q7 (d),
     /// v5.52) for an existing package: every grid vertex towards the
     /// Gaussian mean of its neighbours within the radius, by at most the
@@ -2866,6 +2880,12 @@ fn package(args: PackageArgs) {
         }
         pkg.junctions = Some(std::sync::Arc::new(j));
     }
+    // The roads' OSM layers (section RLYR): the lamp check's levels (spec
+    // 4.6 *Street lamps*, v9.10).
+    pkg.look.road_layers = pkg
+        .graph
+        .as_deref()
+        .and_then(ocw_worldgen::plan_check::kept_road_layers);
     // An official build stops on a patch target that is gone, before the
     // package is written (16H Q7 (a)).
     if strict_patch && let Some(msg) = patch_cmd::strict_failure(&patching.report) {
@@ -4134,6 +4154,39 @@ fn smooth_terrain(
     });
 }
 
+/// `world-builder road-layers` (spec 4.6 *Street lamps*, v9.10).
+fn road_layers(world: &std::path::Path, out: &std::path::Path, pbf: &[PathBuf]) {
+    let mut pkg = stage("read package", || read_package(world));
+    let layers = stage("read OSM layers", || {
+        ocw_worldgen::plan_check::read_layers_all(pbf).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1);
+        })
+    });
+    let r = pkg
+        .graph
+        .as_deref()
+        .map(|g| ocw_worldgen::plan_check::road_layers_for(g, &layers))
+        .unwrap_or_default();
+    println!(
+        "road layers: {} edges with an OSM layer other than 0 ({} layered ways in the extracts)",
+        r.edges.len(),
+        layers.len()
+    );
+    pkg.look.road_layers = (!r.is_empty()).then_some(r);
+    let bytes = stage("serialise", || pkg.to_bytes());
+    if let Some(dir) = out.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(out, &bytes).unwrap_or_else(|e| {
+        eprintln!("{}: {e}", out.display());
+        std::process::exit(1);
+    });
+    if out != world {
+        dist::carry_manifest(world, out);
+    }
+}
+
 /// `world-builder tunnels` (spec 4.3, 4.8.1 `tunnel.*`).
 fn tunnels(
     world: &std::path::Path,
@@ -5298,6 +5351,7 @@ fn main() {
             let out = if in_place { Some(world.clone()) } else { out };
             tunnels(&world, out, &pbf, report_only, key.as_ref());
         }
+        Cmd::RoadLayers { world, out, pbf } => road_layers(&world, &out, &pbf),
         Cmd::SmoothTerrain {
             world,
             out,
