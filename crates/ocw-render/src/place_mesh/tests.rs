@@ -587,11 +587,12 @@ fn a_mouth_row_in_line_with_a_way_split_meets_its_strip() {
     );
     let strip_h = f64::from(end[0][1] + end[1][1]) / 2.0;
     assert!((strip_h - 0.3).abs() < 0.01, "{strip_h}");
-    // All across the row, just inside the place: the strip's height.
+    // All across the row and 2 cm inside the place: the strip's height
+    // (the hand-over then falls along 0.5 m pieces toward the field).
     let mut worst: f64 = 0.0;
     let mut z = -2.4;
     while z <= 2.4 + 1e-9 {
-        for inset in [0.0, 0.02, 0.1] {
+        for inset in [0.0, 0.02] {
             let q = p(x0 + inset, z);
             let h = mesh_height(&m, q, crate::ROAD_SURFACE_LIFT_M).expect("drawn");
             worst = worst.max((h - strip_h).abs());
@@ -599,7 +600,7 @@ fn a_mouth_row_in_line_with_a_way_split_meets_its_strip() {
         z += 0.1;
     }
     assert!(
-        worst < 0.03,
+        worst < 0.02,
         "the drawn place leaves the strip's end row by {worst:.3} m"
     );
 }
