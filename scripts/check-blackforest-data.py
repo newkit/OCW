@@ -87,7 +87,7 @@ def main():
               f"{len(outside)} void outside Baden-Wuerttemberg (SRTM fills: {srtm_ok}), "
               f"{len(inside)} void inside Baden-Wuerttemberg")
         if inside:
-            print("  voids inside BW:", " ".join(f"{e}_{n}" for e, n in inside[:60]))
+            print("  voids inside BW:", " ".join(f"{e}_{n}" for e, n in inside))
         if b == inner and inside:
             ok = False
     # 3. LoD2

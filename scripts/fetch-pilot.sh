@@ -198,7 +198,16 @@ PY
       local name tmp
       name=$(basename "$1")
       tmp=$(mktemp -d)
-      unzip -q -o "$1" '*.xyz' '*.csv' -d "$tmp"
+      unzip -q -o "$1" '*.xyz' '*.csv' -d "$tmp" || true
+      if ! ls "$tmp"/*/*.xyz > /dev/null 2>&1; then
+        # A 2 km zip with metadata only (no points: the Rhine's border
+        # strip, e.g. 447_5432): nothing to import, a void the SRTM fills.
+        echo "no points in $1 (void, SRTM fills)" >&2
+        touch "$out/dgm1/.$name.done"
+        [ -n "${OCW_KEEP_RAW:-}" ] || rm -f "$1"
+        rm -rf "$tmp"
+        return
+      fi
       if "$WB" dem-import --crs utm32 --cell 2 --out "$out/dgm1" "$tmp"/*/*.xyz > /dev/null; then
         cat "$tmp"/*/*.csv | grep -v '^Kachelname' > "$out/dgm1/meta/$name.csv" || true
         touch "$out/dgm1/.$name.done"
