@@ -263,6 +263,9 @@ pub struct Inputs<'a> {
     pub targets: &'a [Target],
     /// The clearances at grade-separated crossings (spec 4.8.10 W2b (4)).
     pub clearances: &'a [Clearance],
+    /// Touching roads held at one height (W2c junction heights,
+    /// [`crate::junction_heights`]).
+    pub levels: &'a [crate::junction_heights::Level],
 }
 
 /// The solve's options.
@@ -533,6 +536,7 @@ enum Kind {
     CrossSlope,
     Tie,
     Clearance,
+    Level,
     ZeroLength,
     OnRoad,
 }
@@ -548,6 +552,7 @@ impl Kind {
             Kind::CrossSlope => "cross_slope",
             Kind::Tie => "tie",
             Kind::Clearance => "clearance",
+            Kind::Level => "level",
             Kind::ZeroLength => "zero_length",
             Kind::OnRoad => "on_road",
         }
@@ -593,6 +598,7 @@ struct Model<'a> {
     ties: &'a [Tie],
     targets: &'a [Target],
     clearances: &'a [Clearance],
+    levels: &'a [crate::junction_heights::Level],
 }
 
 impl Model<'_> {
@@ -1379,6 +1385,7 @@ pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) 
         ties: inputs.ties,
         targets: inputs.targets,
         clearances: inputs.clearances,
+        levels: inputs.levels,
     };
     let through: Vec<Option<[usize; 2]>> = (0..nv)
         .map(|v| {
@@ -1570,6 +1577,13 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
         if c.upper.0 < ne && c.lower.0 < ne {
             clearances_of[c.upper.0].push(k);
             clearances_of[c.lower.0].push(k);
+        }
+    }
+    let mut levels_of: Vec<Vec<usize>> = vec![Vec::new(); ne];
+    for (k, l) in m.levels.iter().enumerate() {
+        if l.a.0 < ne && l.b.0 < ne {
+            levels_of[l.a.0].push(k);
+            levels_of[l.b.0].push(k);
         }
     }
     // Planes touching each edge.
@@ -1826,6 +1840,36 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
                 owner: Owner::Edge(heavier as u32),
             });
         }
+        // Touching roads at one height (W2c junction heights; once each;
+        // elastic, by the heavier road's weight: the minor road's own
+        // grade gives way first – it takes the ramp – and where fixed
+        // heights leave no room the step is listed, never infeasible).
+        let mut level_list: Vec<usize> = Vec::new();
+        for &e in &free {
+            level_list.extend_from_slice(&levels_of[e]);
+        }
+        level_list.sort_unstable();
+        level_list.dedup();
+        for k in level_list {
+            let l = m.levels[k];
+            let mut lin = Lin::default();
+            m.height_lin(l.a.0, l.a.1, &mut lin, 1.0);
+            m.height_lin(l.b.0, l.b.1, &mut lin, -1.0);
+            let heavier =
+                if class_weight(g.edges[l.a.0].class) >= class_weight(g.edges[l.b.0].class) {
+                    l.a.0
+                } else {
+                    l.b.0
+                };
+            let tol = crate::junction_heights::LEVEL_TOL_M;
+            rows.push(RowDef {
+                lin,
+                lo: -tol,
+                hi: tol,
+                kind: Kind::Level,
+                owner: Owner::Edge(heavier as u32),
+            });
+        }
         // The caps (an extra unknown per capped free height).
         let mut caps: Vec<(u32, f64)> = Vec::new();
         for &v in &vlist {
@@ -1857,7 +1901,12 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
         for r in &rows {
             let soft = matches!(
                 r.kind,
-                Kind::Grade | Kind::Curvature | Kind::Junction | Kind::CrossSlope | Kind::Clearance
+                Kind::Grade
+                    | Kind::Curvature
+                    | Kind::Junction
+                    | Kind::CrossSlope
+                    | Kind::Clearance
+                    | Kind::Level
             );
             let w = match r.owner {
                 // R2 (W2c (1)): a connecting road's grade and curvature are

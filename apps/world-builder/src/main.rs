@@ -28,6 +28,7 @@ mod dist;
 mod grid_cmd;
 mod holes_cmd;
 mod incremental_cmd;
+mod junction_steps_cmd;
 mod lod_cmd;
 mod patch_cmd;
 mod places_cmd;
@@ -1070,6 +1071,24 @@ enum Cmd {
         #[arg(long, default_value_t = 30)]
         top: usize,
     },
+    /// The steps between touching roads of a package (spec 4.8.10 W2c,
+    /// junction heights): the pairs by what the build does with them, and
+    /// with `--before` (a build with `OCW_JUNCTION_HEIGHTS=off`) the steps
+    /// fixed, those left, and the ramps' length and added grade.
+    #[command(name = "junction-steps")]
+    JunctionSteps {
+        #[arg(long)]
+        world: PathBuf,
+        /// The same sources built without the levelling.
+        #[arg(long)]
+        before: Option<PathBuf>,
+        /// The OSM extracts (the ways' layers, the walls between roads).
+        #[arg(long)]
+        pbf: Vec<PathBuf>,
+        /// List this many of the steps left and the steepest ramps.
+        #[arg(long, default_value_t = 10)]
+        list: usize,
+    },
     /// The grouping of a package's carriageways into places (spec 4.8.10
     /// W2c (2b-1)) and their outlines (2b-2), report only: number of
     /// places, sizes, the largest, the pairs kept apart with the reason,
@@ -1606,6 +1625,25 @@ fn read_osm(pbfs: &[PathBuf], near: &Region) -> OsmData {
             })
             .collect(),
     ));
+    // The OSM walls, embankments and cliffs that keep touching roads at
+    // their heights (W2c junction heights).
+    if ocw_worldgen::junction_heights::enabled() {
+        let walls = stage("read PBF walls", || {
+            let mut all = Vec::new();
+            for p in pbfs {
+                match ocw_worldgen::junction_heights::read_walls(p, load_box(near)) {
+                    Ok(w) => all.extend(w),
+                    Err(e) => eprintln!("{}: {e}", p.display()),
+                }
+            }
+            all
+        });
+        println!(
+            "osm: {} walls, embankments and cliffs near the region",
+            walls.len()
+        );
+        ocw_worldgen::junction_heights::keep_walls(walls);
+    }
     println!(
         "osm: {} of {all} highway ways near the region from {} extract(s), {:.1} s",
         osm.ways.len(),
@@ -1964,6 +2002,50 @@ fn prepared_graph(
                 by(4.5 + 1e-9, f64::INFINITY),
             );
         }
+        // Touching roads at one height (W2c junction heights): the rows of
+        // the pairs to level, from the roads' own profiles.
+        let levels = if ocw_worldgen::junction_heights::enabled() {
+            stage("junction heights: touching roads", || {
+                use ocw_worldgen::junction_heights as jh;
+                let layers: std::collections::HashMap<i64, i8> = osm
+                    .ways
+                    .iter()
+                    .filter_map(|w| {
+                        let l = w.tag("layer")?.trim().parse::<i8>().ok()?;
+                        (l != 0).then_some((w.id, l))
+                    })
+                    .collect();
+                let walls = jh::kept_walls(|la, lo| proj.project(la, lo));
+                let pairs = jh::pairs(
+                    &graph,
+                    |e| layers.get(&graph.edges[e].osm_way).copied().unwrap_or(0),
+                    &walls,
+                );
+                let levels = jh::levels(&pairs);
+                if log {
+                    let c = jh::counts(&pairs);
+                    println!(
+                        "junction heights: {} touching pairs, {} with a step over {} m before the solve ({}); {} levelled by {} rows ({} OSM wall lines)",
+                        c.pairs,
+                        c.steps,
+                        jh::STEP_M,
+                        c.by.iter()
+                            .map(|(k, n)| format!("{k} {n}"))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        pairs
+                            .iter()
+                            .filter(|p| p.verdict() == jh::Verdict::Level)
+                            .count(),
+                        levels.len(),
+                        walls.len()
+                    );
+                }
+                levels
+            })
+        } else {
+            Vec::new()
+        };
         let st = stage(ss::STAGE, || {
             ss::surface_solve(
                 &mut graph,
@@ -1973,6 +2055,7 @@ fn prepared_graph(
                     ties: &ties,
                     targets: &targets,
                     clearances: &clearances,
+                    levels: &levels,
                 },
                 &ss::Options::default(),
             )
@@ -5063,6 +5146,12 @@ fn main() {
             top,
         } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
         Cmd::BuildingsCheck { world, legacy, top } => buildings_cmd::run(&world, legacy, top),
+        Cmd::JunctionSteps {
+            world,
+            before,
+            pbf,
+            list,
+        } => junction_steps_cmd::run(&world, before.as_ref(), &pbf, list),
         Cmd::RoadPlaces {
             world,
             csv,

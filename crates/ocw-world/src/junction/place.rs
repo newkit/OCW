@@ -693,6 +693,59 @@ impl PlaceSurface {
     }
 }
 
+/// A step on a place's surface (spec 4.8.10 W2c (2b), Q1 (b)): two roads
+/// join a place only where they differ by at most this (m) …
+pub const STEP_M: f64 = 0.3;
+/// … so a mesh edge rising more than [`STEP_M`] above this grade over its
+/// length (steeper than any road's grade and cross slope together) is a
+/// cliff the grouping let through.
+pub const STEP_GRADE: f64 = 0.35;
+
+/// A cliff on a solved surface: a mesh edge whose rise exceeds
+/// [`STEP_M`] + [`STEP_GRADE`] × its length.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Step {
+    /// The edge's middle (x, z).
+    pub at: P2,
+    /// Its rise (m) and length (m).
+    pub dh: f64,
+    pub len: f64,
+}
+
+impl Step {
+    /// How far the rise exceeds what the grade allows (m).
+    pub fn excess(&self) -> f64 {
+        self.dh - STEP_GRADE * self.len
+    }
+}
+
+impl PlaceSurface {
+    /// The surface's cliffs, steepest first (one per mesh edge).
+    pub fn steps(&self) -> Vec<Step> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for t in &self.triangles {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                if !seen.insert((a.min(b), a.max(b))) {
+                    continue;
+                }
+                let (p, q) = (self.vertices[a as usize], self.vertices[b as usize]);
+                let st = Step {
+                    at: [(p[0] + q[0]) / 2.0, (p[2] + q[2]) / 2.0],
+                    dh: (p[1] - q[1]).abs(),
+                    len: (p[0] - q[0]).hypot(p[2] - q[2]),
+                };
+                if st.excess() > STEP_M {
+                    out.push(st);
+                }
+            }
+        }
+        out.sort_by(|a, b| b.excess().total_cmp(&a.excess()));
+        out
+    }
+}
+
 /// How much of the place's surface (0 at the mouth row, 1 past the
 /// hand-over) a point `t` (0 – 1 of the hand-over) inside a mouth takes:
 /// smooth at both ends, so the height and its slope run on.

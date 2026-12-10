@@ -782,4 +782,6 @@ pub fn class_look(g: &RoadGraph, edge: usize) -> ArmLook {
 }
 
 #[cfg(test)]
+mod diag_tests;
+#[cfg(test)]
 mod tests;
