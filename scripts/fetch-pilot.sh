@@ -12,16 +12,24 @@
 #       Liechtenstein, bare earth) around the country: swissalti3d/.
 #     - SRTM tile N47E009 (the Austrian side, fallback).
 #   blackforest              the Black Forest (Schwarzwald), into data/blackforest/
-#     - OpenStreetMap extracts of the Regierungsbezirke Freiburg and
-#       Karlsruhe (Baden-Württemberg) from Geofabrik, same day: the three
-#       Black Forest packages (south, middle, north; spec §4.7) are cut out
-#       of both with `world-builder package --bbox` (build-blackforest.sh).
+#     - OpenStreetMap extracts of the Regierungsbezirke Freiburg, Karlsruhe
+#       and Stuttgart (Baden-Württemberg; Stuttgart only for the sliver of
+#       Böblingen / Heilbronn inside the Karlsruhe box) from Geofabrik, same
+#       day (Q6 (b) of spec 4.7.3: renew the whole set with OCW_FETCH_FRESH=1;
+#       the script warns when the dated file names differ): the Black Forest
+#       packages (spec §4.7) and the Karlsruhe grid (4.7.3, 4.7.4) are cut
+#       out of them.
 #     - LGL DGM1 (1 m digital terrain model of Baden-Württemberg, XYZ in
-#       2 km zips) for the three package boxes, imported to 2 m GeoTIFFs
-#       (dgm1/) with `world-builder dem-import`; the zips are deleted after
-#       the import unless OCW_KEEP_RAW=1.
-#     - SRTM tiles N47E007, N47E008, N48E007, N48E008 (fallback: France,
-#       Switzerland, gaps).
+#       2 km zips) for the three package boxes and the Karlsruhe box
+#       (BF_BOXES; tiles already imported are kept), imported to 2 m
+#       GeoTIFFs (dgm1/) with `world-builder dem-import`; the zips are
+#       deleted after the import unless OCW_KEEP_RAW=1.
+#     - LGL LoD2 3D building models (CityGML, 2 km zips, Datenlizenz
+#       Deutschland) for the Karlsruhe box, kept as downloaded in lod2/
+#       (listed in lod2/files.txt): fetched only; their import into the
+#       builder is stage K4b of spec 4.7.3.
+#     - SRTM tiles N47E007, N47E008, N48E007, N48E008, N49E007, N49E008
+#       (fallback: France, Switzerland, gaps).
 #   tenerife                 Tenerife (Canary Islands, Spain), into data/tenerife/
 #     - OpenStreetMap extract of the Canary Islands from Geofabrik
 #       (africa/canary-islands: Geofabrik files the islands under Africa).
@@ -60,6 +68,7 @@ region=${1:-liechtenstein}
 geofabrik=https://download.geofabrik.de
 skadi=https://s3.amazonaws.com/elevation-tiles-prod/skadi
 lgl=https://opengeodata.lgl-bw.de/data/dgm
+lgl_lod2=https://opengeodata.lgl-bw.de/data/lod2
 stac=https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissalti3d/items
 ign=https://api-coverages.idee.es/collections/EL.ElevationGridCoverage_4083_5_C/coverage
 ign_pb=https://api-coverages.idee.es/collections/EL.ElevationGridCoverage_25830_5_PB/coverage
@@ -67,6 +76,11 @@ ign_pb=https://api-coverages.idee.es/collections/EL.ElevationGridCoverage_25830_
 # scripts/build-blackforest.sh), each with a 0.04° margin for the context
 # roads, the margin tiles and the feathering into SRTM.
 BF_BOXES=(47.68,7.58,48.16,8.34 48.08,7.66,48.49,8.44 48.41,7.81,48.84,8.49)
+# The Black Forest north -> Karlsruhe box (spec 4.7.3, decided 2026-12-05:
+# 48.45-49.30 N, 7.85-8.90 E, Baden-Wuerttemberg only) with the same margin;
+# also the box of the LoD2 download.
+KA_BOX=48.41,7.81,49.34,8.94
+BF_BOXES+=("$KA_BOX")
 # Liechtenstein's .poly box with the same margin.
 LI_BOX=47.00,9.42,47.31,9.69
 # Tenerife's package box (scripts/build-tenerife.sh) with the same margin.
@@ -84,8 +98,9 @@ case "$region" in
   blackforest)
     out=data/blackforest
     osm=("europe/germany/baden-wuerttemberg/freiburg-regbez:freiburg-regbez"
-         "europe/germany/baden-wuerttemberg/karlsruhe-regbez:karlsruhe-regbez")
-    hgt=(N47E007 N47E008 N48E007 N48E008)
+         "europe/germany/baden-wuerttemberg/karlsruhe-regbez:karlsruhe-regbez"
+         "europe/germany/baden-wuerttemberg/stuttgart-regbez:stuttgart-regbez")
+    hgt=(N47E007 N47E008 N48E007 N48E008 N49E007 N49E008)
     title="Black Forest"
     ;;
   tenerife)
@@ -110,6 +125,7 @@ fetch() { # url file [force]
   mv "$out/$2.part" "$out/$2"
 }
 rows=""
+dates=""
 for o in "${osm[@]}"; do
   path=${o%%:*}; file=${o##*:}
   fetch "$geofabrik/$path-latest.osm.pbf" "$file.osm.pbf" "${OCW_FETCH_FRESH:-}"
@@ -117,9 +133,13 @@ for o in "${osm[@]}"; do
   # Geofabrik's dated file name behind -latest (the OSM data's day).
   dated=$(curl -fsSIL "$geofabrik/$path-latest.osm.pbf" | tr -d '\r' |
           awk 'tolower($1)=="location:"{print $2}' | tail -1)
+  dates+="$(sed -E 's/.*-([0-9]{6})\.osm\.pbf$/\1/' <<<"${dated##*/}") "
   rows+="| $file.osm.pbf | $geofabrik/$path-latest.osm.pbf (${dated##*/}, downloaded $(date -u -r "$out/$file.osm.pbf" +%F)) | ODbL 1.0, © OpenStreetMap contributors |"$'\n'
   rows+="| $file.poly | $geofabrik/$path.poly (extract boundary) | ODbL 1.0, © OpenStreetMap contributors |"$'\n'
 done
+if [ "$(printf '%s\n' $dates | sort -u | wc -l)" -gt 1 ]; then
+  echo "WARNING: the OSM extracts are from different days ($dates): renew all with OCW_FETCH_FRESH=1 (spec 4.7.3 Q6)" >&2
+fi
 for t in "${hgt[@]}"; do
   fetch "$skadi/${t:0:3}/$t.hgt.gz" "$t.hgt.gz"
   [ -s "$out/$t.hgt" ] || gunzip -k "$out/$t.hgt.gz"
@@ -196,6 +216,21 @@ PY
     missing=$(find "$out/dgm1-zip" -name '*.404' | wc -l)
     years=$(cut -d';' -f2 "$out/dgm1/metadata.csv" | cut -c1-4 | sort | uniq -c | awk '{printf "%s: %s, ", $2, $1}')
     rows+="| dgm1/ ($tifs GeoTIFFs, 1 km, 2 m from 1 m; $missing of $(wc -l < "$out/dgm1-tiles.txt") 2 km tiles outside Baden-Württemberg) | LGL DGM1 (Digitales Geländemodell 1 m, airborne laser scanning), $lgl/dgm1_32_E_N_2_bw.zip; capture years ${years%, } (dgm1/metadata.csv) | Datenlizenz Deutschland – Namensnennung – Version 2.0 (www.govdata.de/dl-de/by-2-0): \"Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0\"; averaged to 2 m and adapted to the roads (modified) |"$'\n'
+    # LGL LoD2 3D building models (CityGML 1.0, 1 km .gml files in 2 km zips
+    # on the DGM1 lattice) over the Karlsruhe box: fetched and kept as
+    # downloaded, listed with their sizes; not imported yet (K4b).
+    mkdir -p "$out/lod2"
+    $WB dem-tiles --crs utm32 --bbox "$KA_BOX" --size 2000 --phase 1000,0 > "$out/lod2-tiles.txt"
+    echo "LoD2: $(wc -l < "$out/lod2-tiles.txt") tiles of 2 km"
+    sed 's/.*/LoD2_32_&_2_bw.zip/' "$out/lod2-tiles.txt" |
+      xargs -P 4 -I{} sh -c 'f="$1/{}"; [ -s "$f" ] || [ -e "$f.404" ] || {
+        code=$(curl -s --retry 3 -o "$f.part" -w "%{http_code}" "$2/{}")
+        if [ "$code" = 200 ]; then mv "$f.part" "$f"; else rm -f "$f.part"; touch "$f.404"; fi; }' _ "$out/lod2" "$lgl_lod2"
+    (cd "$out/lod2" && find . -name '*.zip' -printf '%f %s\n' | sort) > "$out/lod2/files.txt"
+    lod2_n=$(wc -l < "$out/lod2/files.txt")
+    lod2_mb=$(awk '{s+=$2} END {printf "%d", s/1e6}' "$out/lod2/files.txt")
+    lod2_404=$(find "$out/lod2" -name '*.404' | wc -l)
+    rows+="| lod2/ ($lod2_n zips of 2 km, $lod2_mb MB; $lod2_404 of $(wc -l < "$out/lod2-tiles.txt") 2 km tiles outside Baden-Württemberg; kept as downloaded, not imported yet) | LGL 3D-Gebäudemodelle LoD2 (CityGML 1.0, ALKIS footprints with laser-scan heights, standardised roof shapes), $lgl_lod2/LoD2_32_E_N_2_bw.zip (box $KA_BOX; data status in each zip's INFO_OpenData_LoD2_*.txt) | Datenlizenz Deutschland – Namensnennung – Version 2.0 (www.govdata.de/dl-de/by-2-0; every zip carries GOVDATA-Datenlizenz_Deutschland.pdf): \"Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0\" |"$'\n'
     ;;
   tenerife)
     build_wb
@@ -258,6 +293,9 @@ PY
     ;;
 esac
 
+# The sections the imagery, forest and crop scripts appended stay.
+old_sections=""
+[ -f "$out/SOURCES.md" ] && old_sections=$(awk '/^## /{p=1} p' "$out/SOURCES.md")
 cat > "$out/SOURCES.md" <<TXT
 # $title sources
 
@@ -267,4 +305,5 @@ Downloaded by scripts/fetch-pilot.sh $region; this table written on $(date -u +%
 |---|---|---|
 ${rows}
 TXT
+[ -z "$old_sections" ] || printf '\n%s\n' "$old_sections" >> "$out/SOURCES.md"
 ls -la "$out"
