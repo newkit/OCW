@@ -116,13 +116,17 @@ impl BodyTilt {
 const MAX_PITCH: f32 = 0.45;
 const MAX_ROLL: f32 = 0.14;
 
-/// The tilt of a vehicle at `pos` (local metres) heading `heading`, with
-/// its front axle `df` metres ahead of the view's point, its rear axle `dr`
-/// metres behind it (`dr` < `df`, both signed along the heading) and
-/// `half_track` the wheels' half distance. `surface` is the road surface
-/// height at local (x, z), as [`crate::Ground`]; a reading far from the
-/// vehicle's own height (a tunnel roof, a bridge deck over it) is not the
-/// road under it and gives a level body on `pos`'s own height.
+/// The tilt of a vehicle at `pos` (local metres; `pos[1]` is the road
+/// profile's height under it, which is what the vehicle stands on) heading
+/// `heading`, with its front axle `df` metres ahead of the view's point, its
+/// rear axle `dr` metres behind it (`dr` < `df`, both signed along the
+/// heading) and `half_track` the wheels' half distance. `surface` is the
+/// surface height at local (x, z), as [`crate::Ground`]: only its *slope*
+/// is used (the terrain mesh may lie a little off the drawn road, so the
+/// height itself stays the road's own); a reading far from the vehicle's
+/// own height (a tunnel roof, a bridge deck over it) is not the road under
+/// it and gives a level body on `pos`'s own height. The road surface is
+/// drawn [`crate::ROAD_SURFACE_LIFT_M`] above the profile.
 pub fn body_tilt(
     pos: [f64; 3],
     heading: [f64; 2],
@@ -132,53 +136,64 @@ pub fn body_tilt(
     surface: &dyn Fn(f64, f64) -> Option<f64>,
 ) -> BodyTilt {
     let right = [-heading[1], heading[0]];
-    let sample = |along: f32, side: f32| -> Option<f32> {
+    let at = |along: f32, side: f32| -> Option<f64> {
         let (a, s) = (f64::from(along), f64::from(side));
-        let h = surface(
+        surface(
             pos[0] + heading[0] * a + right[0] * s,
             pos[2] + heading[1] * a + right[1] * s,
-        )?;
-        let reach = f64::from(along.abs().max(side.abs()));
-        // Plausible: within a grade of 30 % over the reach, plus a margin.
-        ((h - pos[1]).abs() <= 0.3 + 0.3 * reach).then_some(h as f32)
+        )
     };
+    let lift = crate::ROAD_SURFACE_LIFT_M;
     let level = BodyTilt {
         pitch: 0.0,
         roll: 0.0,
-        mid_y: pos[1] as f32,
+        mid_y: pos[1] as f32 + lift,
     };
-    let (Some(hf), Some(hr)) = (sample(df, 0.0), sample(dr, 0.0)) else {
+    let (Some(h0), Some(hf), Some(hr)) = (at(0.0, 0.0), at(df, 0.0), at(dr, 0.0)) else {
         return level;
     };
+    // Plausible: within a grade of 30 % over the reach, plus a margin.
+    let plausible = |h: f64, reach: f32| (h - h0).abs() <= 0.3 + 0.3 * f64::from(reach);
+    if !plausible(hf, df.abs()) || !plausible(hr, dr.abs()) {
+        return level;
+    }
     let mid = 0.5 * (df + dr);
     let span = (df - dr).max(0.1);
-    let pitch = ((hf - hr) / span).atan().clamp(-MAX_PITCH, MAX_PITCH);
+    let pitch = (((hf - hr) as f32) / span)
+        .atan()
+        .clamp(-MAX_PITCH, MAX_PITCH);
     // The sides at the middle between the axles.
-    let roll = match (sample(mid, half_track), sample(mid, -half_track)) {
-        (Some(r), Some(l)) => ((r - l) / (2.0 * half_track).max(0.1))
-            .atan()
-            .clamp(-MAX_ROLL, MAX_ROLL),
+    let roll = match (at(mid, half_track), at(mid, -half_track)) {
+        (Some(r), Some(l)) if plausible(r, half_track) && plausible(l, half_track) => {
+            (((r - l) as f32) / (2.0 * half_track).max(0.1))
+                .atan()
+                .clamp(-MAX_ROLL, MAX_ROLL)
+        }
         _ => 0.0,
     };
     BodyTilt {
         pitch,
         roll,
-        mid_y: 0.5 * (hf + hr),
+        // The road's own height under the middle between the axles.
+        mid_y: pos[1] as f32 + (0.5 * (hf + hr) - h0) as f32 + lift,
     }
 }
 
 /// The root transform of a body whose model has the middle between its
-/// axles at model z `axle_mid_z` and the middle of its length at
-/// `centre_z`, on the view's point `pos`, tilted by `tilt`: the point
-/// between the axles on the ground stays on the surface.
+/// axles at model z `axle_mid_z`, the lowest points of its wheels at model
+/// y `ground_y` and the middle of its length at `centre_z`, on the view's
+/// point `pos`, tilted by `tilt`: the point under the middle between the
+/// axles (at the wheels' lowest points) stays on the surface.
 pub fn tilted_root(
     pos: [f64; 3],
     yaw: f32,
     centre_z: f32,
     axle_mid_z: f32,
+    ground_y: f32,
     tilt: BodyTilt,
 ) -> Transform {
     let mut p = to_vec3(pos);
+    p.y += crate::ROAD_SURFACE_LIFT_M;
     if !tilt.mid_y.is_nan() {
         p.y = tilt.mid_y;
     }
@@ -186,7 +201,7 @@ pub fn tilted_root(
     // The point between the axles on the ground, in the world.
     let mid = p + yaw_q * Vec3::new(0.0, 0.0, axle_mid_z - centre_z);
     let rot = yaw_q * Quat::from_rotation_x(tilt.pitch) * Quat::from_rotation_z(tilt.roll);
-    let p = mid - rot * Vec3::new(0.0, 0.0, axle_mid_z);
+    let p = mid - rot * Vec3::new(0.0, ground_y, axle_mid_z);
     Transform::from_translation(p).with_rotation(rot)
 }
 
@@ -247,7 +262,7 @@ pub struct TrafficDemo(pub bool);
 
 /// The demo vehicles around the local rider on the route, in their lanes:
 /// the right lane drives the route's way, the left lane against it.
-pub fn demo_vehicles(view: &RideView, ground: Option<&crate::Ground>) -> Vec<VehicleView> {
+pub fn demo_vehicles(view: &RideView) -> Vec<VehicleView> {
     let Some(rider) = view.riders.iter().find(|r| r.is_local) else {
         return Vec::new();
     };
@@ -264,10 +279,7 @@ pub fn demo_vehicles(view: &RideView, ground: Option<&crate::Ground>) -> Vec<Veh
         .map(|(i, &(class, ahead, right))| {
             let p = view.route.sample((d0 + ahead).max(0.0));
             let lateral = if right { 1.8 } else { -1.8 };
-            let mut pos = p.offset_position(lateral);
-            if let Some(h) = ground.and_then(|g| (g.0)(pos[0], pos[2])) {
-                pos[1] = h;
-            }
+            let pos = p.offset_position(lateral);
             let dir = if right {
                 p.direction
             } else {
@@ -454,7 +466,7 @@ fn draw_boxes(
                 &*g.0,
             )
         });
-        let base = tilted_root(v.pos, v.yaw(), 0.0, 0.0, tilt);
+        let base = tilted_root(v.pos, v.yaw(), 0.0, 0.0, 0.0, tilt);
         let t = Transform {
             translation: base.translation + base.rotation * (Vec3::Y * size.y / 2.0),
             rotation: base.rotation,
@@ -559,6 +571,7 @@ mod tests {
             .yaw(),
             0.0,
             0.0,
+            0.0,
             tilt,
         );
         let mut out = Vec::new();
@@ -566,7 +579,7 @@ mod tests {
             for x in [-0.8_f32, 0.8] {
                 let w = tf.transform_point(Vec3::new(x, 0.0, z));
                 let h = f(f64::from(w.x), f64::from(w.z)).unwrap() as f32;
-                out.push(w.y - h);
+                out.push(w.y - h - crate::ROAD_SURFACE_LIFT_M);
             }
         }
         out
@@ -623,7 +636,21 @@ mod tests {
     fn a_tunnel_roof_is_not_the_road() {
         let f = |_x: f64, _z: f64| Some(9.0);
         let t = body_tilt([0.0, 0.0, 0.0], [0.0, -1.0], 1.35, -1.35, 0.8, &f);
-        assert_eq!((t.pitch, t.roll, t.mid_y), (0.0, 0.0, 0.0));
+        assert_eq!((t.pitch, t.roll), (0.0, 0.0));
+        assert!((t.mid_y - crate::ROAD_SURFACE_LIFT_M).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_terrain_below_the_road_does_not_sink_the_body() {
+        // The terrain mesh lies 0.3 m under the drawn road: only its slope
+        // is taken, the height stays the road's.
+        let f = |_x: f64, z: f64| Some(-0.1 * z - 0.3);
+        let t = body_tilt([0.0, 5.0, 0.0], [0.0, -1.0], 1.35, -1.35, 0.8, &f);
+        assert!(
+            (t.mid_y - 5.0 - crate::ROAD_SURFACE_LIFT_M).abs() < 1e-4,
+            "{t:?}"
+        );
+        assert!(t.pitch > 0.09 && t.pitch < 0.11);
     }
 
     #[test]
@@ -673,7 +700,10 @@ mod tests {
             .query_filtered::<&Transform, With<VehicleBox>>()
             .single(app.world())
             .unwrap();
-        assert!((t.translation - Vec3::new(10.0, 2.75, -5.0)).length() < 1e-4);
+        assert!(
+            (t.translation - Vec3::new(10.0, 2.75 + crate::ROAD_SURFACE_LIFT_M, -5.0)).length()
+                < 1e-4
+        );
         // Off: the boxes go.
         app.insert_resource(TrafficDebug { boxes: false });
         app.update();

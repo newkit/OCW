@@ -154,6 +154,10 @@ struct ModelParts {
     axle_front_z: f32,
     axle_rear_z: f32,
     half_track: f32,
+    /// Model y of the lowest point of the body's own wheels (their axle
+    /// height less their radius, from the wheel meshes): what stands on
+    /// the road.
+    ground_y: f32,
 }
 
 /// The vehicles' shared assets.
@@ -678,6 +682,11 @@ fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> Mo
         .map(|w| w.pivot.x.abs())
         .fold(0.0_f32, f32::max)
         .max(0.2);
+    let ground_y = own
+        .iter()
+        .map(|w| w.pivot.y - w.radius)
+        .fold(f32::MAX, f32::min);
+    let ground_y = if ground_y == f32::MAX { 0.0 } else { ground_y };
     let cone_len = if class == VehicleClass::Car {
         9.0
     } else {
@@ -704,6 +713,7 @@ fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> Mo
         axle_front_z,
         axle_rear_z,
         half_track,
+        ground_y,
     }
 }
 
@@ -979,7 +989,7 @@ fn root_transform(
         tilt.pitch = pitch;
         tilt.roll = roll;
     }
-    super::tilted_root(v.pos, v.yaw(), parts.centre_z, mid_z, tilt)
+    super::tilted_root(v.pos, v.yaw(), parts.centre_z, mid_z, parts.ground_y, tilt)
 }
 
 /// The time constant of the body's tilt smoothing (s).
@@ -1043,7 +1053,7 @@ fn sync_vehicles(
         Vec::new()
     } else {
         let demo = if demo.is_some_and(|d| d.0) {
-            super::demo_vehicles(&view, ground.as_deref())
+            super::demo_vehicles(&view)
         } else {
             Vec::new()
         };
@@ -1503,20 +1513,25 @@ mod tests {
         }
     }
 
-    /// The regression test at the layer the rider saw: the vehicle system
-    /// in a headless app over a sloped road (spec 11.4): every wheel of
-    /// every class touches the surface.
+    /// The regression test at the layer the rider saw (spec 11.4): the
+    /// vehicle system in a headless app over a sloped road. The *drawn
+    /// wheel meshes'* lowest points, in the world, lie on the road surface
+    /// (within 2 cm), for every class, uphill, downhill and level, with the
+    /// terrain mesh 0.3 m under the drawn road.
     #[test]
     fn vehicles_on_a_slope_have_all_wheels_on_the_road() {
-        let grade = 0.10_f64;
+        let lift = f64::from(crate::ROAD_SURFACE_LIFT_M);
         for (grade, heading) in [
-            (grade, [0.0, -1.0]),
-            (grade, [0.0, 1.0]),
-            (-grade, [0.0, -1.0]),
+            (0.10_f64, [0.0, -1.0]),
+            (0.10, [0.0, 1.0]),
+            (-0.10, [0.0, -1.0]),
+            (0.0, [0.0, -1.0]),
         ] {
             let mut app = app();
-            let surface = move |_x: f64, z: f64| Some(-grade * z);
-            app.insert_resource(crate::Ground(std::sync::Arc::new(surface)));
+            let road = move |_x: f64, z: f64| -grade * z;
+            app.insert_resource(crate::Ground(std::sync::Arc::new(move |x, z| {
+                Some(road(x, z) - 0.3)
+            })));
             let classes = [
                 VehicleClass::Car,
                 VehicleClass::Van,
@@ -1529,7 +1544,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, c)| {
                     let mut v = vehicle(i as u32, *c, i as u32 * 31, -10.0 - 12.0 * i as f64);
-                    v.pos[1] = surface(0.0, v.pos[2]).unwrap();
+                    v.pos[1] = road(0.0, v.pos[2]);
                     v.heading = heading;
                     v
                 })
@@ -1538,26 +1553,39 @@ mod tests {
             app.update();
             app.update();
             let w = app.world_mut();
-            let drawn = w.resource::<Drawn>();
             let mut checked = 0;
             for v in &vs {
-                let s = &drawn.shown[&v.id];
-                let root = *w.get::<Transform>(s.root).unwrap();
-                for (e, pivot, r, on_trailer) in &s.wheels {
+                let (root_e, wheels) = {
+                    let s = &w.resource::<Drawn>().shown[&v.id];
+                    (s.root, s.wheels.clone())
+                };
+                let root = *w.get::<Transform>(root_e).unwrap();
+                for (e, _pivot, _r, on_trailer) in &wheels {
                     if *on_trailer {
                         continue;
                     }
-                    let _ = e;
-                    // The contact point: straight below the hub by the
-                    // radius, in the body's frame.
-                    let hub = root.transform_point(*pivot);
-                    let contact = hub - root.rotation * Vec3::Y * *r;
-                    let road = surface(f64::from(contact.x), f64::from(contact.z)).unwrap() as f32;
+                    let wheel = *w.get::<Transform>(*e).unwrap();
+                    let handle = w.get::<Mesh3d>(*e).unwrap().0.clone();
+                    let meshes = w.resource::<Assets<Mesh>>();
+                    let mesh = meshes.get(&handle).unwrap();
+                    let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
+                        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                    else {
+                        panic!("wheel mesh without positions");
+                    };
+                    // The smallest gap between a vertex of the drawn wheel
+                    // and the road surface straight under it.
+                    let gap = pos
+                        .iter()
+                        .map(|p| {
+                            let q = root.transform_point(wheel.transform_point(Vec3::from(*p)));
+                            f64::from(q.y) - (road(f64::from(q.x), f64::from(q.z)) + lift)
+                        })
+                        .fold(f64::MAX, f64::min);
                     assert!(
-                        (contact.y - road).abs() < 0.06,
-                        "{:?} on {grade} {heading:?}: {} above",
+                        gap > -0.02 && gap < 0.02,
+                        "{:?} on {grade} {heading:?}: the wheel's lowest point is {gap:.3} m off the road",
                         v.class,
-                        contact.y - road
                     );
                     checked += 1;
                 }
