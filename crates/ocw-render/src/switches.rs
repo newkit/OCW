@@ -19,7 +19,7 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use bevy::prelude::*;
 use bevy::render::render_resource::{PipelineCache, PipelineCompileReport};
@@ -481,10 +481,20 @@ pub fn push_compile(m: CompileMarker) {
     q.push(m);
 }
 
+/// Pipelines compiled since the start (finished or failed; for the WebXR
+/// warm-up's check, 14I).
+static COMPILED: AtomicU64 = AtomicU64::new(0);
+
+/// How many render pipelines were compiled since the app started.
+pub fn compiled_total() -> u64 {
+    COMPILED.load(Ordering::Relaxed)
+}
+
 /// The pipeline cache's compile log: every compile to the recorder, and
 /// to the log with [`RenderSwitches::log_pipelines`].
 fn on_compile(r: &PipelineCompileReport) {
     if r.outcome != "waiting" {
+        COMPILED.fetch_add(1, Ordering::Relaxed);
         let name = if r.label.is_empty() {
             r.shader
         } else {

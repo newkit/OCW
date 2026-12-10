@@ -96,9 +96,10 @@ def test_web():
     return mod
 
 
-def emulator_script(iwer_path, eye_height):
+def emulator_script(iwer_path, eye_height, profile="oculusQuest1"):
     """The init script: the display's clock for the emulator, iwer with the
-    Quest 1 profile in stereo, the headset at `eye_height` m."""
+    `profile` (Quest 1; `metaQuest3` for the standalone level) in stereo,
+    the headset at `eye_height` m."""
     src = open(iwer_path, encoding="utf-8").read()
     for a, b in (("globalThis.requestAnimationFrame(", "globalThis.ocwDisplayRaf("),
                  ("globalThis.cancelAnimationFrame(", "globalThis.ocwDisplayCaf(")):
@@ -109,7 +110,7 @@ def emulator_script(iwer_path, eye_height):
         "window.ocwDisplayRaf = window.requestAnimationFrame.bind(window);\n"
         "window.ocwDisplayCaf = window.cancelAnimationFrame.bind(window);\n"
         + src + "\n"
-        "window.ocwXrDevice = new IWER.XRDevice(IWER.oculusQuest1, {stereoEnabled: true});\n"
+        f"window.ocwXrDevice = new IWER.XRDevice(IWER.{profile}, {{stereoEnabled: true}});\n"
         "window.ocwXrDevice.installRuntime({forceInstall: true});\n"
         f"window.ocwXrDevice.position.set(0, {eye_height}, 0);\n"
     )
@@ -456,6 +457,13 @@ def main():
                                              "longest_gap_ms", "late", "frames", "framebuffer")}
         s["timing"]["page"] = run.page_xr()
         checks["frames_counted"] = (x.get("frames") or 0) > 100 and x.get("fps") is not None
+        # The warm-up eye (the Quest 3 of 2026-12-09 compiled ~25 pipelines
+        # at Enter VR): it drew before the session; what the session still
+        # compiled is recorded (the menu panel and the controllers are new).
+        s["pipelines"] = {k: x.get(k) for k in ("warm_frames", "pipelines_compiled", "compiled_in_session")}
+        checks["warm_up_eye_drew_before_the_session"] = (x.get("warm_frames") or 0) >= 1
+        checks["few_pipelines_compiled_in_the_session"] = (x.get("compiled_in_session") is not None
+                                                           and x["compiled_in_session"] <= 12)
         beacon = run.page_xr().get("beacon") or {}
         s["beacon"] = beacon
         checks["beacon_queued"] = beacon.get("sent", 0) >= 1 and not beacon.get("error")
@@ -617,13 +625,67 @@ def main():
             page = run.page_xr()
             health = page.get("health") or {}
             s["lit_errors"] = {"state": page.get("state"), "failed": page.get("failed"), "health": health,
-                               "frames": page.get("frames")}
+                               "frames": page.get("frames"), "repeats": page.get("repeats")}
             s["shots"]["lit_errors"] = run.shot(base + "-lit-errors.jpg")
             checks["gl_errors_in_a_lit_picture_do_not_stop_vr"] = page.get("state") == "running" \
                 and not page.get("failed") and health.get("glErrors", 0) >= 3 and health.get("picture") == "ok" \
                 and any("GL error 0x506 in the copy" in t and '"draw":"0x506"' in t for t in lines)
-            run.click("ocw-xr-enter")
+            if run.page_xr().get("state") == "running":
+                run.click("ocw-xr-enter")
             run.until(lambda: run.page_xr().get("state") == "ended", 30)
+
+        # 5d. A Quest 3 (the standalone level; the Quest 3 of 2026-12-09 ran
+        # at about 5 fps on Low): the level, its layer (0.6, foveation,
+        # 72 Hz asked for where the emulator offers rates), no far plants
+        # on the GPU, the canvas the layer's size, and the frame times –
+        # the emulator's, on a build machine's software GPU: a sanity
+        # check only, never the headset's numbers.
+        cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
+        script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
+                          {"source": emulator_script(iwer, a.eye_height, "metaQuest3")})["identifier"]
+        run.ticking = False
+        cdp.call("Page.navigate", {"url": url})
+        run.until(lambda: run.ticking, 120)
+        run.until(lambda: run.page_xr().get("state") == "offered", 30)
+        run.wait(8.0)
+        kinds = lambda: {k["kind"]: {"mb": round((k["vertex_bytes"] + k["index_bytes"]) / 1e6, 1),  # noqa: E731
+                                     "vertices": k["vertices"]}
+                         for k in (run.json("JSON.parse(window.ocw.heap())") or {}).get("gpu_kinds", [])}
+        flat_kinds = kinds()
+        flat = run.xr()
+        run.click("ocw-xr-enter")
+        run.until(lambda: run.page_xr().get("frames", 0) > 30, 60)
+        run.wait(8.0)
+        x = run.xr()
+        page = run.page_xr()
+        q3 = {"level": (x.get("quality") or {}).get("level"), "headset": x.get("headset"),
+              "page_level": page.get("level"), "device": page.get("device"),
+              "framebuffer": x.get("framebuffer"), "canvas": run.json(
+                  "(() => { const c = document.getElementById('ocw-canvas');"
+                  " return [c.width, c.height]; })()"),
+              "flat_level": (flat.get("quality") or {}).get("level"),
+              "health": page.get("health"), "repeats": page.get("repeats"),
+              "kinds_flat": flat_kinds, "kinds_xr": kinds(),
+              "pipelines": {k: x.get(k) for k in ("warm_frames", "pipelines_compiled", "compiled_in_session")},
+              "timing": {k: x.get(k) for k in ("fps", "gap_ms_p50", "gap_ms_p95", "work_ms_p50", "work_ms_p95",
+                                                "frames")}}
+        s["quest3"] = q3
+        s["shots"]["quest3"] = run.shot(base + "-quest3.jpg")
+        s["shots"]["quest3_left"] = run.shot(base + "-quest3-left.jpg",
+                                             {"x": 0, "y": 0, "width": w // 2, "height": h})
+        lvl = q3["page_level"] or {}
+        checks["quest3_standalone_level"] = q3["level"] == "standalone" and q3["headset"] == "standalone" \
+            and lvl.get("level") == "standalone" and abs((lvl.get("scale") or 0) - 0.6) < 1e-6 \
+            and lvl.get("frame_rate") == 72
+        checks["quest3_no_far_plants_on_the_gpu"] = "plants far" not in q3["kinds_xr"]
+        checks["quest3_canvas_is_the_layer"] = bool(q3["framebuffer"]) and q3["canvas"] == [
+            round(v) for v in q3["framebuffer"]]
+        health = page.get("health") or {}
+        checks["quest3_picture_ok"] = health.get("picture") == "ok" and health.get("glErrors") == 0 \
+            and not page.get("failed")
+        if run.page_xr().get("state") == "running":
+            run.click("ocw-xr-enter")
+        run.until(lambda: run.page_xr().get("state") == "ended", 30)
 
         # 6. Without the emulator.
         cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
