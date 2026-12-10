@@ -43,6 +43,31 @@ const PIECE_MIN_M: f64 = 0.05;
 /// its rows lie this far apart at most (m).
 const LEAN_ROW_M: f64 = 0.5;
 
+/// A run's ends are stored as `f32`: a point on a mouth row may compute a
+/// station this far outside its run (m) and still belongs to it.
+const RUN_EPS_M: f64 = 0.01;
+
+/// Where `p` lies across edge `e`'s band: [`station`], or `None` where `p`
+/// lies beyond an end of the centre line (by more than [`RUN_EPS_M`]) –
+/// there the offset is the distance to that end, not across the band, and
+/// a point in line with the edge would pass for one on its centre line
+/// (tD1, Tenerife: the mouth row of a road 2 m before its way split took
+/// the next edge's height at the split, a 0.33 m step in the drawn road).
+fn band_station(e: &Edge, cum: &[f64], p: P2) -> Option<(f64, f64)> {
+    let (s, d) = station(e, cum, p);
+    let l = cum.last().copied().unwrap_or(0.0);
+    for (end, sign) in [(0.0, -1.0), (l, 1.0)] {
+        if (s - end).abs() > 1e-9 {
+            continue;
+        }
+        let (c, fwd) = frame_at(&e.points, cum, end);
+        if sign * dot(sub(p, c), fwd) > RUN_EPS_M {
+            return None;
+        }
+    }
+    Some((s, d))
+}
+
 /// Where `p` lies along edge `e`: the distance from its `from` vertex of
 /// the nearest point of its centre line and the offset from it (m, + to
 /// the right).
@@ -170,8 +195,13 @@ impl JunctionSet {
                 (q[0][1] + q[1][1] + q[2][1]) / 3.0,
             ];
             for (ei, e, cum, s0, s1) in &shared {
-                let (s, d) = station(e, cum, c);
-                if s < s0 - 1e-6 || s > s1 + 1e-6 || d.abs() > 0.5 * e.width_m + HAND_OVER_SIDE_M {
+                let Some((s, d)) = band_station(e, cum, c) else {
+                    continue;
+                };
+                if s < s0 - RUN_EPS_M
+                    || s > s1 + RUN_EPS_M
+                    || d.abs() > 0.5 * e.width_m + HAND_OVER_SIDE_M
+                {
                     continue;
                 }
                 if places
@@ -199,8 +229,10 @@ impl JunctionSet {
     fn hand_over_height(&self, g: &RoadGraph, lines: &[MemberLine<'_>], p: P2, h: f64) -> f64 {
         let mut best: Option<(f64, f64, usize, f64)> = None;
         for l in lines {
-            let (s, d) = station(l.e, &l.cum, p);
-            if s < l.s0 - 1e-6 || s > l.s1 + 1e-6 || d.abs() > l.half + HAND_OVER_SIDE_M {
+            let Some((s, d)) = band_station(l.e, &l.cum, p) else {
+                continue;
+            };
+            if s < l.s0 - RUN_EPS_M || s > l.s1 + RUN_EPS_M || d.abs() > l.half + HAND_OVER_SIDE_M {
                 continue;
             }
             if best.is_some_and(|b| d.abs() >= b.0) {

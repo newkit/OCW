@@ -424,6 +424,180 @@ fn packages_without_places_draw_no_places() {
     assert!(!before.roads.positions.is_empty());
 }
 
+/// tD1 (Tenerife, touch-vs-junction study): a road enters a place 2 m
+/// before its way split, the next edge of the same way runs on in line to
+/// the junction. The mouth row's middle lay in line with the next edge,
+/// just past its start (the run's end is an `f32`, a hair beyond the
+/// row's station), and the hand-over took that edge's height at the split
+/// – the drawn place dropped 0.3 m below the strip across the middle of
+/// the row and a green wedge of terrain showed through the road. The
+/// drawn place now meets the strip's end row all across it.
+#[test]
+fn a_mouth_row_in_line_with_a_way_split_meets_its_strip() {
+    // 0: the T; 1: the way split 5 m before it; 2, 3, 4: the far ends.
+    let v = [
+        C,
+        [C[0] - 5.0, C[1]],
+        [C[0] - 120.0, C[1]],
+        [C[0] + 120.0, C[1]],
+        [C[0], C[1] + 120.0],
+    ];
+    // The road from 2 falls 15 % to the split, flat from there.
+    let g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 2, 1, RoadClass::Residential, 5.0, |s| {
+                (115.0 - s) * 0.15
+            }),
+            Road::straight(&v, 1, 0, RoadClass::Residential, 5.0, |_| 0.0),
+            Road::straight(&v, 0, 3, RoadClass::Residential, 5.0, |_| 0.0),
+            Road::straight(&v, 0, 4, RoadClass::Residential, 5.0, |_| 0.0),
+        ],
+    );
+    // The run's start as stored rounds up past the row's station.
+    let s0_row = 113.000_004_f64;
+    let s0 = s0_row as f32;
+    assert!(f64::from(s0) > s0_row + 1e-6, "the f32 run end lies past the row");
+    let x0 = s0_row - 120.0;
+    let p = |x: f64, z: f64| [C[0] + x, C[1] + z];
+    let ring = vec![
+        p(x0, -2.5),
+        p(20.0, -2.5),
+        p(20.0, 2.5),
+        p(2.5, 2.5),
+        p(2.5, 15.0),
+        p(-2.5, 15.0),
+        p(-2.5, 2.5),
+        p(x0, 2.5),
+    ];
+    let tags = vec![
+        PieceTag::Side(0),
+        PieceTag::Mouth(1),
+        PieceTag::Side(1),
+        PieceTag::Side(2),
+        PieceTag::Mouth(2),
+        PieceTag::Side(3),
+        PieceTag::Fillet,
+        PieceTag::Mouth(0),
+    ];
+    let centre = [C[0], C[1] + 2.0];
+    let off = |q: [f64; 2]| [(q[0] - centre[0]) as f32, (q[1] - centre[1]) as f32];
+    let patch = JunctionSet::new(&g).own_patch(&g, 0).expect("the T").vertex;
+    let member = |edge, s0, s1, open| PlaceMember {
+        edge,
+        s0,
+        s1,
+        inner: false,
+        open,
+    };
+    let side = |edge, left| PlaceSide {
+        edge,
+        left,
+        sidewalk_m: 0.0,
+        kerb_m: 0.0,
+    };
+    let mut place = StoredPlace {
+        flags: PLACE_SOLVED,
+        centre,
+        arms: 3,
+        // As tD1's: the split's next edge is open at the split.
+        members: vec![
+            member(0, s0, 115.0, [true, false]),
+            member(1, 0.0, 5.0, [true, false]),
+            member(2, 0.0, 20.0, [false, true]),
+            member(3, 0.0, 15.0, [false, true]),
+        ],
+        surfaces: vec![patch],
+        mouths: vec![
+            PlaceMouth {
+                edges: vec![0],
+                row: [off(ring[7]), off(ring[0])],
+                out: [-1.0, 0.0],
+            },
+            PlaceMouth {
+                edges: vec![2],
+                row: [off(ring[1]), off(ring[2])],
+                out: [1.0, 0.0],
+            },
+            PlaceMouth {
+                edges: vec![3],
+                row: [off(ring[4]), off(ring[5])],
+                out: [0.0, 1.0],
+            },
+        ],
+        sides: vec![side(0, false), side(2, true), side(3, false), side(3, true)],
+        outer: vec![PlaceRing {
+            pts: ring.iter().map(|&q| off(q)).collect(),
+            tags,
+        }],
+        ..Default::default()
+    };
+    let mut x = x0 + 1.0;
+    while x < 20.0 {
+        let mut z = -2.0;
+        while z < 15.0 {
+            let q = p(x, z);
+            let clear =
+                (0..ring.len()).all(|k| seg_d(q, ring[k], ring[(k + 1) % ring.len()]) > 0.3);
+            if inside(&ring, q) && clear {
+                place.inner.push(off(q));
+            }
+            z += 1.0;
+        }
+        x += 1.0;
+    }
+    // The field: level with the flat roads.
+    place.heights = place.points().iter().map(|_| 0.0f32).collect();
+    let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
+    index.places = vec![place];
+    let mut b = Vec::new();
+    write_junctions(&index, &mut b);
+    let mut pj = PackageJunctions::of_graph(&g, SIZE);
+    pj.set = JunctionSet::with_index(&g, Some(Arc::new(read_junctions(&b).unwrap())));
+    pj.index_places(SIZE);
+
+    let strips: Vec<_> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|x| x.1)
+        .collect();
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    assert_eq!(t.places.len(), 1, "the place is drawn");
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let c = ctx(&style, &ground);
+    let mut m = MeshArrays::default();
+    place_mesh(&mut m, &g, &t.places[0], &c);
+    // The strip of edge 0 ends on the row at its own height (0.3 m).
+    let end = t
+        .strips
+        .iter()
+        .zip(&t.rows)
+        .zip(&t.owners)
+        .find_map(|((_, r), o)| match o {
+            crate::junction_mesh::Owner::Edge(0) => r.as_ref().map(|r| r[r.len() - 1]),
+            _ => None,
+        })
+        .expect("edge 0's strip");
+    assert!((f64::from(end[0][0]) - p(x0, 0.0)[0]).abs() < 1e-3, "{end:?}");
+    let strip_h = f64::from(end[0][1] + end[1][1]) / 2.0;
+    assert!((strip_h - 0.3).abs() < 0.01, "{strip_h}");
+    // All across the row, just inside the place: the strip's height.
+    let mut worst: f64 = 0.0;
+    let mut z = -2.4;
+    while z <= 2.4 + 1e-9 {
+        for inset in [0.0, 0.02, 0.1] {
+            let q = p(x0 + inset, z);
+            let h = mesh_height(&m, q, crate::ROAD_SURFACE_LIFT_M).expect("drawn");
+            worst = worst.max((h - strip_h).abs());
+        }
+        z += 0.1;
+    }
+    assert!(
+        worst < 0.03,
+        "the drawn place leaves the strip's end row by {worst:.3} m"
+    );
+}
+
 /// The places of a package as drawn (spec 4.8.10 W2c (2b-4); run on a
 /// build machine: `OCW_PLACES_PKG=path cargo test -p ocw-render --release
 /// --lib places_of_a_package -- --ignored --nocapture`, with
