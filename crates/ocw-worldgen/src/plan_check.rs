@@ -77,6 +77,29 @@ fn layers() -> Option<Arc<Layers>> {
     LAYERS.read().ok().and_then(|l| l.clone())
 }
 
+/// The OSM layer of every edge of `g` whose way has one in `layers`, for
+/// the package (section `RLYR`: the lamp check's levels, spec 4.6 *Street
+/// lamps*, v9.09).
+pub fn road_layers_for(g: &RoadGraph, layers: &Layers) -> ocw_world::road_layers::RoadLayers {
+    ocw_world::road_layers::RoadLayers {
+        edges: g
+            .edges
+            .iter()
+            .filter_map(|e| {
+                let l = *layers.get(&e.osm_way)?;
+                (l != 0).then_some((e.id.0, l))
+            })
+            .collect(),
+    }
+}
+
+/// [`road_layers_for`] with the layers [`keep_layers`] holds (`None`
+/// without them, or when no edge has a layer).
+pub fn kept_road_layers(g: &RoadGraph) -> Option<ocw_world::road_layers::RoadLayers> {
+    let l = layers()?;
+    Some(road_layers_for(g, &l)).filter(|r| !r.is_empty())
+}
+
 /// Every crossing of two edges of `g` without a shared vertex, separated
 /// by the layers [`keep_layers`] holds (none: by bridges and tunnels only).
 pub fn plan_crossings(g: &RoadGraph) -> Vec<PlannedCrossing> {
@@ -184,6 +207,19 @@ mod tests {
     use super::*;
     use ocw_world::graph::RoadClass;
     use ocw_world::junction::fixtures::{Road, crossing, graph};
+
+    #[test]
+    fn the_edges_layers_go_into_the_package_by_edge_id() {
+        let g = crossing([0.0, 0.02, -0.03, 0.05]);
+        let way = g.edges[0].osm_way;
+        let layers = Layers::from([(way, -1)]);
+        let r = road_layers_for(&g, &layers);
+        let n = g.edges.iter().filter(|e| e.osm_way == way).count();
+        assert_eq!(r.edges.len(), n);
+        assert_eq!(r.edges.get(&g.edges[0].id.0), Some(&-1));
+        assert!(r.edges.values().all(|&l| l == -1));
+        assert!(road_layers_for(&g, &Layers::new()).is_empty());
+    }
 
     #[test]
     fn the_plan_separates_crossings_by_their_layers() {

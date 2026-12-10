@@ -17,20 +17,53 @@
 //! app and the world lint place the same lamps. The point obstacles
 //! (bollards, posts: OSM `barrier=*` nodes, which stand in roads on
 //! purpose) are not part of it and never move.
+//!
+//! **Levels** (the lamp check of v9.09, after the lamp of place 2528 in
+//! Liechtenstein hung over a lane 3.3 m below its foot): whether a road
+//! lies on another level than the lamp is decided only from OSM – a
+//! bridge, a tunnel or a different `layer` between the lamp's road (or the
+//! ground, for a mapped lamp) and the other road ([`Level::apart`]). A
+//! road that nothing separates from the lamp blocks its foot at any
+//! height difference; one OSM separates blocks only within [`LEVEL_M`]
+//! (a lamp on a bridge deck over a road, a road under a bridge). In a
+//! package with places (section `JNCT` layout 6, spec 4.8.10 W2c) the
+//! drawn place surfaces block like roads, and the junction patches only
+//! where no drawn place takes them in; without places the patches as
+//! before.
 
 use crate::bridges::{KERB_M, PARAPET_T_M};
 use crate::graph::{RoadClass, RoadGraph};
+use crate::junction::place::PlaceSurface;
 use crate::junction::{JunctionSet, Patch};
 use crate::obstacles::ObstacleKind;
 use crate::package::{TileKey, WorldPackage};
+use crate::road_layers::RoadLayers;
+
+/// The rule before v9.09 (height alone made another level, no places),
+/// for the measuring test only (`level_tests::measure_lamp_levels`).
+#[cfg(test)]
+pub(crate) static OLD_RULE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+fn old_rule() -> bool {
+    OLD_RULE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(test))]
+fn old_rule() -> bool {
+    false
+}
 
 /// Half the width of a lamp pole (m; the files' poles are 0.14 m square).
 pub const POLE_R_M: f64 = 0.07;
 /// Lamps are placed with the pole's centre at least this far outside a
 /// carriageway's edge and a junction surface's outline (m).
 pub const FOOT_CLEAR_M: f64 = 0.3;
-/// A road or junction surface this far above or below the foot does not
-/// block it (a road under a bridge, a bridge over a road; m).
+/// A road or junction surface on another level by OSM ([`Level::apart`])
+/// this far above or below the foot does not block it (a road under a
+/// bridge, a bridge over a road; m). Height alone never makes another
+/// level: a road nothing separates blocks at any height.
 pub const LEVEL_M: f64 = 3.0;
 /// A bridge deck more than this above or below the foot is in the pole's
 /// way (or the foot hangs beside it; m).
@@ -41,6 +74,53 @@ const MARGIN_M: f64 = 40.0;
 /// Junction surfaces reach at most this far from their vertex (m; fork
 /// mouths at 40 m, corner arcs).
 const PATCH_REACH_M: f64 = 60.0;
+/// A place's centre lies at most this far from its outline (m; places are
+/// at most 250 m across, spec 4.8.10 W2c).
+const PLACE_REACH_M: f64 = 200.0;
+/// A tile's strip takes the level of the graph road it is drawn for: the
+/// one within this distance (m) of its points, at about its height.
+const STRIP_MATCH_M: f64 = 1.0;
+
+/// The level of a road by OSM (the lamp check of v9.09): a bridge, a
+/// tunnel, its `layer` (section `RLYR`; 0 without).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Level {
+    pub bridge: bool,
+    pub tunnel: bool,
+    pub layer: i8,
+}
+
+impl Level {
+    /// The ground: no bridge, no tunnel, layer 0 (a mapped lamp's foot,
+    /// a road without tags).
+    pub const GROUND: Level = Level {
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+    };
+
+    /// The level of graph edge `e`.
+    pub fn of(e: &crate::graph::Edge, layers: Option<&RoadLayers>) -> Self {
+        Self {
+            bridge: e.bridge,
+            tunnel: e.tunnel,
+            layer: RoadLayers::of(layers, e),
+        }
+    }
+
+    /// Whether OSM puts the two on different levels: one is a bridge and
+    /// the other not, either is a tunnel, or their layers differ. Height
+    /// never decides it.
+    pub fn apart(self, o: Level) -> bool {
+        self.bridge != o.bridge || self.tunnel || o.tunnel || self.layer != o.layer
+    }
+
+    /// Whether OSM separates `self` from every one of `levels` (a junction
+    /// surface or a place: the levels of its roads). `false` for none.
+    pub fn apart_from_all(self, levels: &[Level]) -> bool {
+        !levels.is_empty() && levels.iter().all(|l| self.apart(*l))
+    }
+}
 /// Grid cell (m).
 const CELL_M: f64 = 16.0;
 /// Items are entered into the cells within this distance of them (m).
@@ -53,6 +133,8 @@ pub enum Blocked {
     Carriageway,
     /// A junction surface (patch or cluster, spec §4.8.8).
     Junction,
+    /// A drawn place's surface (spec 4.8.10 W2c).
+    Place,
     Building,
     Wall,
     /// Beside a bridge deck in the air, or through a deck above.
@@ -64,6 +146,7 @@ impl Blocked {
         match self {
             Self::Carriageway => "carriageway",
             Self::Junction => "junction",
+            Self::Place => "place",
             Self::Building => "building",
             Self::Wall => "wall",
             Self::Deck => "deck",
@@ -82,6 +165,10 @@ struct Road {
     half: f64,
     bridge: bool,
     class: RoadClass,
+    /// Its level by OSM (a strip: that of the graph road it is drawn for).
+    level: Level,
+    /// An edge of the graph (not a tile's strip).
+    graph: bool,
 }
 
 /// The carriageway nearest to a point ([`LampSpace::nearest_road`]).
@@ -112,6 +199,7 @@ struct Deck {
 enum Item {
     Road(u32),
     Patch(u32),
+    Place(u32),
     Building(u32),
     Wall(u32),
     Deck(u32),
@@ -124,6 +212,11 @@ pub struct LampSpace<'a> {
     cells: Vec<Vec<Item>>,
     roads: Vec<Road>,
     patches: Vec<&'a Patch>,
+    /// The levels of each patch's roads.
+    patch_levels: Vec<Vec<Level>>,
+    places: Vec<std::sync::Arc<PlaceSurface>>,
+    /// The levels of each place's member roads.
+    place_levels: Vec<Vec<Level>>,
     buildings: Vec<&'a crate::buildings::Building>,
     walls: Vec<([f64; 2], [f64; 2])>,
     decks: Vec<Deck>,
@@ -204,6 +297,9 @@ impl<'a> LampSpace<'a> {
             cells: vec![Vec::new(); n * n],
             roads: Vec::new(),
             patches: Vec::new(),
+            patch_levels: Vec::new(),
+            places: Vec::new(),
+            place_levels: Vec::new(),
             buildings: Vec::new(),
             walls: Vec::new(),
             decks: Vec::new(),
@@ -229,11 +325,15 @@ impl<'a> LampSpace<'a> {
                         half,
                         bridge: false,
                         class: strip.class,
+                        level: Level::GROUND,
+                        graph: false,
                     });
                 }
             }
         }
+        let strips = s.roads.len();
         // Every road of the graph near the tile, and its junctions.
+        let layers = pkg.look.road_layers.as_ref();
         if let Some(g) = pkg.graph.as_deref() {
             let mut vertices = Vec::new();
             for &ei in edges {
@@ -244,6 +344,7 @@ impl<'a> LampSpace<'a> {
                     continue;
                 }
                 let half = e.width_m / 2.0;
+                let level = Level::of(e, layers);
                 let heights = edge_heights(e);
                 for (i, w) in e.points.windows(2).enumerate() {
                     if !near(w[0], w[1], half + EXPAND_M) {
@@ -257,12 +358,19 @@ impl<'a> LampSpace<'a> {
                         half,
                         bridge: e.bridge,
                         class: e.class,
+                        level,
+                        graph: true,
                     });
                 }
                 vertices.extend([e.from.0, e.to.0]);
             }
+            s.strip_levels(strips);
             if let Some(js) = junctions {
-                s.add_patches(g, js, vertices, near);
+                let places = js.has_places() && !old_rule();
+                s.add_patches(g, js, layers, vertices, places, near);
+                if places {
+                    s.add_places(g, js, layers, near);
+                }
             }
         }
         for k in ring(key) {
@@ -316,11 +424,52 @@ impl<'a> LampSpace<'a> {
         s
     }
 
+    /// The tile's strips (the first `n` roads) take the level of the graph
+    /// road each is drawn for: the nearest within [`STRIP_MATCH_M`] of its
+    /// segment's middle at about its height (else the ground).
+    fn strip_levels(&mut self, n: usize) {
+        for i in 0..n {
+            let r = self.roads[i];
+            let mid = [(r.a[0] + r.b[0]) / 2.0, (r.a[1] + r.b[1]) / 2.0];
+            let y = (r.ya + r.yb) / 2.0;
+            let mut best: Option<(f64, Level)> = None;
+            for item in self.items(mid) {
+                let Item::Road(j) = *item else {
+                    continue;
+                };
+                let o = &self.roads[j as usize];
+                if !o.graph {
+                    continue;
+                }
+                let (d, t) = seg_dist(mid, o.a, o.b);
+                let oy = o.ya + (o.yb - o.ya) * t;
+                let dy = if oy.is_finite() && y.is_finite() {
+                    (oy - y).abs()
+                } else {
+                    0.0
+                };
+                if d > STRIP_MATCH_M || dy > STRIP_MATCH_M {
+                    continue;
+                }
+                let score = d + dy;
+                if best.is_none_or(|(b, _)| score < b) {
+                    best = Some((score, o.level));
+                }
+            }
+            if let Some((_, l)) = best {
+                self.roads[i].level = l;
+                self.roads[i].bridge = l.bridge;
+            }
+        }
+    }
+
     fn add_patches(
         &mut self,
         g: &RoadGraph,
         js: &'a JunctionSet,
+        layers: Option<&RoadLayers>,
         mut vertices: Vec<u32>,
+        places: bool,
         near: impl Fn([f64; 2], [f64; 2], f64) -> bool,
     ) {
         vertices.sort_unstable();
@@ -339,9 +488,63 @@ impl<'a> LampSpace<'a> {
             if !seen.insert(p.vertex) {
                 continue;
             }
+            // A drawn place takes this junction surface in: the place's
+            // surface stands for it (not drawn itself).
+            if places && js.patch_place(g, p.vertex).is_some() {
+                continue;
+            }
+            let mut levels: Vec<Level> = p
+                .members
+                .iter()
+                .flat_map(|&m| js.edges_at(m as usize).iter())
+                .filter_map(|&ei| g.edges.get(ei))
+                .map(|e| Level::of(e, layers))
+                .collect();
+            levels.sort_unstable_by_key(|l| (l.bridge, l.tunnel, l.layer));
+            levels.dedup();
             let i = self.patches.len() as u32;
             self.patches.push(p);
+            self.patch_levels.push(levels);
             self.enter(p.min, p.max, EXPAND_M, Item::Patch(i));
+        }
+    }
+
+    /// The drawn places (spec 4.8.10 W2c) whose surface comes near the
+    /// space, with the levels of their member roads.
+    fn add_places(
+        &mut self,
+        g: &RoadGraph,
+        js: &'a JunctionSet,
+        layers: Option<&RoadLayers>,
+        near: impl Fn([f64; 2], [f64; 2], f64) -> bool,
+    ) {
+        for (i, rec) in js.stored_places().iter().enumerate() {
+            if !near(rec.centre, rec.centre, PLACE_REACH_M) {
+                continue;
+            }
+            let Some(surf) = js.place_surface(g, i) else {
+                continue;
+            };
+            let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for v in &surf.vertices {
+                lo = [lo[0].min(v[0]), lo[1].min(v[2])];
+                hi = [hi[0].max(v[0]), hi[1].max(v[2])];
+            }
+            if !near(lo, hi, EXPAND_M) {
+                continue;
+            }
+            let mut levels: Vec<Level> = rec
+                .members
+                .iter()
+                .filter_map(|m| g.edges.get(m.edge as usize))
+                .map(|e| Level::of(e, layers))
+                .collect();
+            levels.sort_unstable_by_key(|l| (l.bridge, l.tunnel, l.layer));
+            levels.dedup();
+            let k = self.places.len() as u32;
+            self.places.push(surf);
+            self.place_levels.push(levels);
+            self.enter(lo, hi, EXPAND_M, Item::Place(k));
         }
     }
 
@@ -399,10 +602,22 @@ impl<'a> LampSpace<'a> {
         &self.cells[z as usize * self.n + x as usize]
     }
 
-    /// The road surface `p` (at height `y`) lies on, `clear` metres round
-    /// it included, and how deep (m) – the carriageways and junction
-    /// surfaces at about the foot's level ([`LEVEL_M`]).
-    pub fn road_at(&self, p: [f64; 2], y: f64, clear: f64) -> Option<(Blocked, f64)> {
+    /// The road surface `p` (at height `y`, on `level`: the lamp's road's,
+    /// or the ground) lies on, `clear` metres round it included, and how
+    /// deep (m) – the carriageways, junction surfaces and drawn places
+    /// that nothing in OSM separates from `level` at any height, those on
+    /// another level ([`Level::apart`]) within [`LEVEL_M`] of the foot.
+    pub fn road_at(&self, p: [f64; 2], y: f64, clear: f64, level: Level) -> Option<(Blocked, f64)> {
+        let old = old_rule();
+        let counts =
+            |h: f64, apart: bool| h.is_nan() || (!apart && !old) || (h - y).abs() <= LEVEL_M;
+        let probes = [
+            [0.0, 0.0],
+            [clear, 0.0],
+            [-clear, 0.0],
+            [0.0, clear],
+            [0.0, -clear],
+        ];
         let mut worst: Option<(Blocked, f64)> = None;
         for item in self.items(p) {
             match *item {
@@ -410,7 +625,7 @@ impl<'a> LampSpace<'a> {
                     let r = &self.roads[i as usize];
                     let (d, t) = seg_dist(p, r.a, r.b);
                     let ry = r.ya + (r.yb - r.ya) * t;
-                    if d < r.half + clear && (ry.is_nan() || (ry - y).abs() <= LEVEL_M) {
+                    if d < r.half + clear && counts(ry, level.apart(r.level)) {
                         let depth = r.half + clear - d;
                         if worst.is_none_or(|(_, w)| depth > w) {
                             worst = Some((Blocked::Carriageway, depth));
@@ -419,19 +634,24 @@ impl<'a> LampSpace<'a> {
                 }
                 Item::Patch(i) if worst.is_none() => {
                     let pa = self.patches[i as usize];
-                    let probes = [
-                        [0.0, 0.0],
-                        [clear, 0.0],
-                        [-clear, 0.0],
-                        [0.0, clear],
-                        [0.0, -clear],
-                    ];
+                    let apart = level.apart_from_all(&self.patch_levels[i as usize]);
                     let hit = probes.iter().any(|d| {
                         pa.height_at([p[0] + d[0], p[1] + d[1]])
-                            .is_some_and(|h| (h - y).abs() <= LEVEL_M)
+                            .is_some_and(|h| counts(h, apart))
                     });
                     if hit {
                         worst = Some((Blocked::Junction, clear));
+                    }
+                }
+                Item::Place(i) if worst.is_none() => {
+                    let pl = &self.places[i as usize];
+                    let apart = level.apart_from_all(&self.place_levels[i as usize]);
+                    let hit = probes.iter().any(|d| {
+                        pl.height_at([p[0] + d[0], p[1] + d[1]])
+                            .is_some_and(|h| counts(h, apart))
+                    });
+                    if hit {
+                        worst = Some((Blocked::Place, clear));
                     }
                 }
                 _ => {}
@@ -440,11 +660,13 @@ impl<'a> LampSpace<'a> {
         worst
     }
 
-    /// Whether a lamp foot at `foot` (x, y, z) is blocked, with the pole's
-    /// centre kept [`FOOT_CLEAR_M`] from every road surface.
-    pub fn blocked(&self, foot: [f64; 3]) -> Option<Blocked> {
+    /// Whether a lamp foot at `foot` (x, y, z) of a lamp on `level` (its
+    /// road's, [`Self::level_at`]; the ground's for a mapped lamp) is
+    /// blocked, with the pole's centre kept [`FOOT_CLEAR_M`] from every
+    /// road surface ([`Self::road_at`]).
+    pub fn blocked(&self, foot: [f64; 3], level: Level) -> Option<Blocked> {
         let p = [foot[0], foot[2]];
-        if let Some((b, _)) = self.road_at(p, foot[1], FOOT_CLEAR_M) {
+        if let Some((b, _)) = self.road_at(p, foot[1], FOOT_CLEAR_M, level) {
             return Some(b);
         }
         self.structure_at(foot)
@@ -564,6 +786,75 @@ impl<'a> LampSpace<'a> {
             }
             b
         })
+    }
+
+    /// Why a foot is blocked by a road surface, for the measuring test:
+    /// "place", "patch", or a carriageway "below" / "above" (beyond
+    /// [`LEVEL_M`], nothing in OSM between) or "level" (within it).
+    #[cfg(test)]
+    pub(crate) fn why(&self, foot: [f64; 3], level: Level) -> Option<&'static str> {
+        let (p, y) = ([foot[0], foot[2]], foot[1]);
+        let mut road = None;
+        for item in self.items(p) {
+            if let Item::Road(i) = *item {
+                let r = &self.roads[i as usize];
+                let (d, t) = seg_dist(p, r.a, r.b);
+                let ry = r.ya + (r.yb - r.ya) * t;
+                if d < r.half + FOOT_CLEAR_M
+                    && (ry.is_nan() || !level.apart(r.level) || (ry - y).abs() <= LEVEL_M)
+                {
+                    let w = if ry.is_nan() || (ry - y).abs() <= LEVEL_M {
+                        "level"
+                    } else if ry < y {
+                        "below"
+                    } else {
+                        "above"
+                    };
+                    if road != Some("level") {
+                        road = Some(w);
+                    }
+                }
+            }
+        }
+        if road.is_some() {
+            return road;
+        }
+        match self.road_at(p, y, FOOT_CLEAR_M, level) {
+            Some((Blocked::Place, _)) => Some("place"),
+            Some((Blocked::Junction, _)) => Some("patch"),
+            Some(_) => Some("level"),
+            None => self.structure_at(foot).map(|_| "structure"),
+        }
+    }
+
+    /// The level of the road whose centre line runs through `p` at about
+    /// height `y` (a lamp's own road, at the point of its strip it stands
+    /// beside): the nearest graph road within [`STRIP_MATCH_M`], else the
+    /// strip there, else the ground.
+    pub fn level_at(&self, p: [f64; 2], y: f64) -> Level {
+        let mut best: Option<(bool, f64, Level)> = None;
+        for item in self.items(p) {
+            let Item::Road(i) = *item else {
+                continue;
+            };
+            let r = &self.roads[i as usize];
+            let (d, t) = seg_dist(p, r.a, r.b);
+            let ry = r.ya + (r.yb - r.ya) * t;
+            let dy = if ry.is_finite() && y.is_finite() {
+                (ry - y).abs()
+            } else {
+                0.0
+            };
+            if d > STRIP_MATCH_M || dy > STRIP_MATCH_M {
+                continue;
+            }
+            let score = d + dy;
+            // A graph road before a strip, then the nearest.
+            if best.is_none_or(|(g, b, _)| (r.graph && !g) || (r.graph == g && score < b)) {
+                best = Some((r.graph, score, r.level));
+            }
+        }
+        best.map_or(Level::GROUND, |b| b.2)
     }
 
     /// Whether a road point lies on a bridge of the graph (an edge tagged

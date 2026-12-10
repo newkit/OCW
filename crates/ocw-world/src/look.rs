@@ -93,6 +93,9 @@ pub struct RegionLook {
     /// `TUNL`, spec 4.3 *Shaped round the tunnels*, v7.22; optional,
     /// package-wide). Not part of [`RegionLook::is_empty`].
     pub tunnels: Option<crate::tunnels::TunnelSections>,
+    /// The roads' OSM `layer` (section `RLYR`, spec 4.6 *Street lamps*,
+    /// v9.09; optional, package-wide). Not part of [`RegionLook::is_empty`].
+    pub road_layers: Option<crate::road_layers::RoadLayers>,
 }
 
 impl RegionLook {
@@ -863,6 +866,7 @@ pub(crate) mod tests {
             vegetation: None,
             water_lines: None,
             tunnels: None,
+            road_layers: None,
         }
     }
 

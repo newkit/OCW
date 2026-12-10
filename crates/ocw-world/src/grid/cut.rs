@@ -769,6 +769,19 @@ fn cut_package_as(pkg: &WorldPackage, details: bool) -> Result<Vec<BlockPart>, S
                     .map(|(k, v)| (*k, v.clone()))
                     .collect(),
             });
+        p.look.road_layers = pkg
+            .look
+            .road_layers
+            .as_ref()
+            .map(|l| crate::road_layers::RoadLayers {
+                edges: l
+                    .edges
+                    .iter()
+                    .filter(|(id, _)| id_block(EdgeId(**id)).unwrap_or(block) == block)
+                    .map(|(k, v)| (*k, *v))
+                    .collect(),
+            })
+            .filter(|l| !l.is_empty());
         // The orthophotos go with each tile ([`super::files`]).
         p.look.ortho = None;
         if !details {
@@ -814,6 +827,7 @@ pub fn tile_package(pkg: &WorldPackage, key: TileKey) -> WorldPackage {
     p.time_zone = None;
     p.look.palette = None;
     p.look.tunnels = None;
+    p.look.road_layers = None;
     p.look.ortho = None;
     p.junctions = pkg.junctions.as_ref().and_then(|j| {
         let s = j.strip_edges.as_ref()?;
