@@ -1010,8 +1010,7 @@ fn road_hole_count() {
         .ok()
         .and_then(|x| x.parse().ok())
         .unwrap_or(30.0);
-    let in_box =
-        |p: P2| at.len() < 2 || ((p[0] - at[0]).abs() <= r && (p[1] - at[1]).abs() <= r);
+    let in_box = |p: P2| at.len() < 2 || ((p[0] - at[0]).abs() <= r && (p[1] - at[1]).abs() <= r);
     let bands = Bands::new(&g);
     let mut keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
     if at.len() >= 2 {
@@ -1031,7 +1030,12 @@ fn road_hole_count() {
     let cell = |p: P2| ((p[0] / 10.0).floor() as i64, (p[1] / 10.0).floor() as i64);
     let mut spots: HashMap<(i64, i64), HoleSpot> = HashMap::new();
     let (mut surf_m2, mut road_tris) = (0.0f64, 0usize);
-    let q = |v: [f32; 3]| ((v[0] * 1000.0).round() as i64, (v[2] * 1000.0).round() as i64);
+    let q = |v: [f32; 3]| {
+        (
+            (v[0] * 1000.0).round() as i64,
+            (v[2] * 1000.0).round() as i64,
+        )
+    };
     type Seg = ((i64, i64), (i64, i64));
     let t0 = std::time::Instant::now();
     for (n, key) in keys.iter().enumerate() {

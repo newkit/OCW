@@ -457,7 +457,10 @@ fn a_mouth_row_in_line_with_a_way_split_meets_its_strip() {
     // The run's start as stored rounds up past the row's station.
     let s0_row = 113.000_004_f64;
     let s0 = s0_row as f32;
-    assert!(f64::from(s0) > s0_row + 1e-6, "the f32 run end lies past the row");
+    assert!(
+        f64::from(s0) > s0_row + 1e-6,
+        "the f32 run end lies past the row"
+    );
     let x0 = s0_row - 120.0;
     let p = |x: f64, z: f64| [C[0] + x, C[1] + z];
     let ring = vec![
@@ -578,7 +581,10 @@ fn a_mouth_row_in_line_with_a_way_split_meets_its_strip() {
             _ => None,
         })
         .expect("edge 0's strip");
-    assert!((f64::from(end[0][0]) - p(x0, 0.0)[0]).abs() < 1e-3, "{end:?}");
+    assert!(
+        (f64::from(end[0][0]) - p(x0, 0.0)[0]).abs() < 1e-3,
+        "{end:?}"
+    );
     let strip_h = f64::from(end[0][1] + end[1][1]) / 2.0;
     assert!((strip_h - 0.3).abs() < 0.01, "{strip_h}");
     // All across the row, just inside the place: the strip's height.
