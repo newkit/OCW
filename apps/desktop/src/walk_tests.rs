@@ -109,6 +109,9 @@ fn app(dir: &Path) -> App {
             // No network: the stand-in answers.
             fake_strava: true,
         },
+        crate::home::HomePlugin {
+            home: Some(crate::home::Home::under(&dir.join("home"))),
+        },
         crate::activities::ActivitiesPlugin,
         crate::restart::RestartPlugin,
         // The null output (`--capture`): no sound device.

@@ -373,14 +373,14 @@ pub fn parse_key(text: &str) -> Result<RootKey, String> {
     Err("not a key: give 64 hex digits of the public key, a .pub.json key file or a package's manifest".into())
 }
 
-/// `$OCW_TRUSTED_KEYS`, else `<data dir>/ocw/trusted-keys.json` (the
-/// desktop and the server: per user account).
+/// `$OCW_TRUSTED_KEYS`, else `~/OCW/config/trusted-keys.json` (spec
+/// 3.2.4a; the desktop and the server: per user account).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn default_path() -> Option<std::path::PathBuf> {
     if let Some(p) = std::env::var_os("OCW_TRUSTED_KEYS") {
         return Some(p.into());
     }
-    dirs::data_dir().map(|d| d.join("ocw").join(FILE_NAME))
+    Some(crate::home::UserDirs::resolve()?.trusted_keys)
 }
 
 /// A key named on a command line (`world trust add`, `ocw-server

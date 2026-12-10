@@ -186,7 +186,6 @@ pub fn apply_to_args(args: &mut Args, matches: &ArgMatches, settings: &mut Setti
                 "bots" => Value::Int(i64::from(args.bots)),
                 "fullscreen" => Value::Bool(args.fullscreen),
                 "random_start" => Value::Bool(args.random_start.unwrap_or(true)),
-                "record" => Value::Bool(args.record.unwrap_or(true)),
                 "vr" => Value::Bool(args.vr),
                 _ => unreachable!("unmapped option {id}"),
             };
@@ -203,7 +202,6 @@ pub fn apply_to_args(args: &mut Args, matches: &ArgMatches, settings: &mut Setti
             ("bots", Value::Int(n)) => args.bots = n as u32,
             ("fullscreen", Value::Bool(b)) => args.fullscreen = b,
             ("random_start", Value::Bool(b)) => args.random_start = Some(b),
-            ("record", Value::Bool(b)) => args.record = Some(b),
             ("vr", Value::Bool(b)) => args.vr = b,
             (id, v) => unreachable!("option {id} with value {v:?}"),
         }
@@ -303,10 +301,9 @@ mod tests {
             text.contains("[settings.ride]") && text.contains("[[riders.rider]]"),
             "{text}"
         );
-        assert_eq!(
-            (args.bots, args.power, args.record),
-            (2, 150.0, Some(false))
-        );
+        // `record = false` is the retired switch (spec 3.2.4a: every ride
+        // records): read without a warning, no option set.
+        assert_eq!((args.bots, args.power, args.record), (2, 150.0, None));
         assert!(args.fullscreen);
         // Not in the file: the option's own default.
         assert_eq!(args.random_start, None);
@@ -391,7 +388,10 @@ mod tests {
             ocw_render::ground_detail::GroundDetailCommandPlugin,
             // `quality` (display.quality).
             ocw_ui::quality::QualityPlugin,
-            // `activities.folder` (the Strava recordings' folder).
+            // `files.home` (the OCW folder, spec 3.2.4a).
+            crate::home::HomePlugin {
+                home: Some(crate::home::Home::under(&dir.join("home"))),
+            },
             crate::activities::ActivitiesPlugin,
         ))
         .insert_resource(file_settings(Settings::default(), files.clone()))

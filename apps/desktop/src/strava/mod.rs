@@ -66,12 +66,10 @@ pub const AUTO_SETTING: &str = "strava.auto_upload";
 /// How long the notice after the catch-up upload stays (s).
 const CAUGHT_UP_NOTICE_S: f64 = 8.0;
 
-/// `<config dir>/ocw`; `OCW_CONFIG_DIR` overrides it.
+/// The config folder (`~/OCW/config`, spec 3.2.4a; `OCW_CONFIG_DIR`
+/// overrides it).
 pub fn default_config_dir() -> Option<PathBuf> {
-    match std::env::var_os("OCW_CONFIG_DIR") {
-        Some(d) => Some(PathBuf::from(d)),
-        None => Some(dirs::config_dir()?.join("ocw")),
-    }
+    crate::config::config_dir()
 }
 
 /// The sync state's file in the rides folder.

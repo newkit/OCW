@@ -53,6 +53,7 @@ pub mod client;
 pub mod collisions;
 pub mod damage;
 pub mod event;
+pub mod files;
 pub mod globe;
 pub mod god_state;
 pub mod gps;

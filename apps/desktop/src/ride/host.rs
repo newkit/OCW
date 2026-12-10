@@ -294,7 +294,7 @@ fn tls_dir() -> Option<std::path::PathBuf> {
     if cfg!(test) {
         return None;
     }
-    super::data_dir().map(|d| d.join("host-tls"))
+    super::system_data_dir().map(|d| d.join("host-tls"))
 }
 
 /// `host start`: binds, then loads the plan's course (see the module docs).
