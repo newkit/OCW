@@ -953,6 +953,12 @@ enum Cmd {
         /// Write every building found as a JSON line.
         #[arg(long)]
         json: Option<PathBuf>,
+        /// OSM way ids to report the 1 m rule's outcome for (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        ids: Vec<i64>,
+        /// Write plan sketches (SVG) of four typical cases to this folder.
+        #[arg(long)]
+        sketches: Option<PathBuf>,
     },
     /// Roofs (spec 4.8): triangulates every building and part like the
     /// renderer and reports those whose roof area is off by more than 1 %
@@ -5723,6 +5729,8 @@ fn main() {
             list,
             near,
             json,
+            ids,
+            sketches,
         } => {
             let near = near.map(|s| {
                 let v: Vec<f64> = s.split(',').filter_map(|t| t.trim().parse().ok()).collect();
@@ -5732,7 +5740,15 @@ fn main() {
                 }
                 [v[0], v[1], v[2]]
             });
-            buildings_roads_cmd::run(&world, &pbf, list, near, json.as_deref())
+            buildings_roads_cmd::run(
+                &world,
+                &pbf,
+                list,
+                near,
+                json.as_deref(),
+                &ids,
+                sketches.as_deref(),
+            )
         }
         Cmd::RoofsCheck { world, list, dump } => roofs_cmd::run(&world, list, dump.as_deref()),
         Cmd::Package {

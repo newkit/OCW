@@ -8,7 +8,7 @@
 # building found). ONLY=name limits it to one package.
 set -u
 D=$HOME/src/OCW/data
-O=$D/buildings-on-roads
+O=${OUT:-$D/buildings-1m}
 mkdir -p "$O"
 cargo build -q --release -p world-builder || exit 1
 WB=target/release/world-builder
@@ -23,7 +23,7 @@ run() { # name package pbf-args [extra]
     [ -f "$pkg" ] || { echo "$name: $pkg missing"; return; }
     echo "=== $name ($pkg)"
     # shellcheck disable=SC2086
-    $WB buildings-on-roads --world "$pkg" $pbf --json "$O/$name.jsonl" "$@" > "$O/$name.txt" 2>&1
+    $WB buildings-on-roads --world "$pkg" $pbf --json "$O/$name.jsonl" --list 5 --ids 1446359575,1446359576 --sketches "$O/sketch-$name" "$@" > "$O/$name.txt" 2>&1
     grep -vE '^    \[' "$O/$name.txt" | head -60
 }
 run tenerife "$D/tenerife/tenerife.ocwpkg" "$TF"

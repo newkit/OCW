@@ -248,6 +248,8 @@ pub struct OsmFacts {
     /// `tunnel=building_passage` / `covered=yes|arcade` highway segments.
     pub passages: Vec<Passage>,
     pgrid: HashMap<(i64, i64), Vec<u32>>,
+    /// Fuel stations, shops and amenities (what a canopy belongs to).
+    pub pois: Pois,
 }
 
 const MATCH_CELL: f64 = 10.0;
@@ -278,6 +280,7 @@ impl OsmFacts {
             grid,
             passages,
             pgrid,
+            pois: Pois::default(),
         }
     }
 
@@ -449,6 +452,21 @@ pub struct SampleHit {
     pub sidewalk: Option<(f64, u32)>,
     /// On a left-out surface (bridge, bored tunnel, another layer).
     pub excluded: bool,
+    /// The deepest carriageway strip hit (junction surfaces apart).
+    pub strip_hit: Option<StripHit>,
+    /// The strip-local arc length of the deepest sidewalk hit.
+    pub sw_along: f64,
+}
+
+/// A sample on a carriageway strip: how deep from the edge of its side.
+#[derive(Debug, Clone, Copy)]
+pub struct StripHit {
+    pub depth: f64,
+    pub strip: u32,
+    /// 0: left of the strip's direction, 1: right.
+    pub side: usize,
+    /// Strip-local arc length.
+    pub along: f64,
 }
 
 impl Surfaces {
@@ -545,10 +563,19 @@ impl Surfaces {
             }
             if d < half {
                 road(half - d, SurfaceKind::Road, Some(sg.strip), &mut h);
+                if h.strip_hit.is_none_or(|s| half - d > s.depth) {
+                    h.strip_hit = Some(StripHit {
+                        depth: half - d,
+                        strip: sg.strip,
+                        side: sw_side,
+                        along,
+                    });
+                }
             } else {
                 let dd = half + sw - d;
                 if h.sidewalk.is_none_or(|(od, _)| dd > od) {
                     h.sidewalk = Some((dd, sg.strip));
+                    h.sw_along = along;
                 }
             }
         }
@@ -601,6 +628,28 @@ impl Surfaces {
 
     pub fn reach(&self) -> f64 {
         self.reach
+    }
+
+    /// Whether a road's centre line (of `layer`, on the ground) runs
+    /// through `ring`: an end or a vertex inside it, or a crossing.
+    pub fn centreline_through(&self, ring: &[P2], layer: i32) -> bool {
+        let (lo, hi) = bbox(ring);
+        let mut seen = std::collections::HashSet::new();
+        let mut hit = false;
+        for_cells(lo, hi, CELL_M, |c| {
+            for &i in self.grid.get(&c).map(|g| g.0.as_slice()).unwrap_or(&[]) {
+                if hit || !seen.insert(i) {
+                    continue;
+                }
+                let sg = self.segs[i as usize];
+                let st = &self.strips[sg.strip as usize];
+                if st.off_ground || st.layer != layer {
+                    continue;
+                }
+                hit = inside(ring, sg.a) || inside(ring, sg.b) || crosses_ring(ring, sg.a, sg.b);
+            }
+        });
+        hit
     }
 }
 
@@ -738,6 +787,96 @@ pub struct Found {
     /// Foot of the walls (package metres).
     pub base_y: f64,
     pub excluded_m2: f64,
+    /// The 1 m rule (spec 4.8.13) for this building.
+    pub rule: RuleFacts,
+    /// For a canopy-like building: what it is and where it stands.
+    pub canopy: Option<CanopyFacts>,
+}
+
+/// The numbers the 1 m rule needs, measured on the deepest road strip.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct RuleFacts {
+    /// How far the building reaches into the carriageway from the edge of
+    /// the side it stands on (m).
+    pub intrusion_m: f64,
+    /// The side it stands on (0 left, 1 right).
+    pub side: usize,
+    /// The building's length along the strip (m); for a sidewalk-only
+    /// building the sidewalk's.
+    pub along_m: f64,
+    /// The strip has a sidewalk on the deepest side there.
+    pub sidewalk_there: bool,
+    /// The strip's carriageway area under the building (m²).
+    pub strip_area_m2: f64,
+    /// Footprint area a cut back to the drawn edge takes off (m²); its
+    /// depth is the deepest hit.
+    pub cut_edge_m2: f64,
+    /// The same for a cut back to the 1 m carriageway, and its depth (m).
+    pub cut_1m_m2: f64,
+    pub cut_1m_depth_m: f64,
+}
+
+/// Where OSM puts a canopy-like building relative to the road.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+pub enum Over {
+    /// A `tunnel=building_passage` / `covered=yes` way runs under it.
+    Passage,
+    /// A road's centre line runs through its footprint.
+    Centreline,
+    /// Only the drawn width reaches it.
+    Beside,
+}
+
+impl Over {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Passage => "over (passage way)",
+            Self::Centreline => "over (centre line)",
+            Self::Beside => "beside",
+        }
+    }
+    pub fn is_over(self) -> bool {
+        self != Self::Beside
+    }
+}
+
+/// What a canopy belongs to (the best class within 30 m).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+pub enum Belongs {
+    Fuel,
+    Supermarket,
+    Shop,
+    Amenity,
+    Nothing,
+}
+
+impl Belongs {
+    pub const ALL: [Belongs; 5] = [
+        Self::Fuel,
+        Self::Supermarket,
+        Self::Shop,
+        Self::Amenity,
+        Self::Nothing,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fuel => "fuel station",
+            Self::Supermarket => "supermarket",
+            Self::Shop => "other shop",
+            Self::Amenity => "other amenity",
+            Self::Nothing => "nothing",
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CanopyFacts {
+    /// See [`canopy_kind`].
+    pub kind: String,
+    pub over: Over,
+    pub belongs: Belongs,
+    /// The OSM id of what it belongs to (`n` + id for a node).
+    pub belongs_id: Option<String>,
 }
 
 /// The counts of a package.
@@ -803,6 +942,57 @@ pub fn samples(outer: &[P2], holes: &[Vec<P2>]) -> Vec<(P2, f64)> {
     out
 }
 
+/// The 1 m rule's numbers from the strip samples of one building.
+fn rule_facts(
+    s: &Surfaces,
+    strip_samples: &[(u32, usize, f64, f64, f64)],
+    sw_samples: &[(u32, f64)],
+) -> RuleFacts {
+    let mut r = RuleFacts::default();
+    // Samples of the building's deepest strip.
+    let deepest = strip_samples
+        .iter()
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|x| x.0);
+    if let Some(ds) = deepest {
+        let mine: Vec<_> = strip_samples.iter().filter(|x| x.0 == ds).collect();
+        let st = &s.strips[ds as usize];
+        let w = st.width_m;
+        // The building stands on the side most of it lies on; how far it
+        // reaches in from that side's edge: a sample on the other half is
+        // `w − depth` from this side's edge.
+        let on = |side: usize| mine.iter().filter(|x| x.1 == side).count();
+        r.side = usize::from(on(1) > on(0));
+        let reach = |x: &(u32, usize, f64, f64, f64)| if x.1 == r.side { x.2 } else { w - x.2 };
+        r.intrusion_m = mine.iter().map(|x| reach(x)).fold(0.0, f64::max);
+        let (lo, hi) = mine
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(x.4), h.max(x.4)));
+        r.along_m = hi - lo + STEP_M;
+        r.strip_area_m2 = mine.iter().map(|x| x.3).sum();
+        let at = mine.iter().find(|x| x.1 == r.side).map_or(lo, |x| x.4);
+        r.sidewalk_there = st.dress.kerb_at(r.side, at as f32).0 > 0.0;
+        // Cut back to the drawn edge: everything on the carriageway.
+        r.cut_edge_m2 = r.strip_area_m2;
+        // Cut back to the 1 m carriageway: what reaches in beyond w − 1 m.
+        let give = (w - MIN_CARRIAGEWAY_M).max(0.0);
+        r.cut_1m_depth_m = (r.intrusion_m - give).max(0.0);
+        r.cut_1m_m2 = mine.iter().filter(|x| reach(x) > give).map(|x| x.3).sum();
+    } else if let Some(&(sw, _)) = sw_samples.first() {
+        let mine: Vec<f64> = sw_samples
+            .iter()
+            .filter(|x| x.0 == sw)
+            .map(|x| x.1)
+            .collect();
+        let (lo, hi) = mine
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), a| (l.min(*a), h.max(*a)));
+        r.along_m = hi - lo + STEP_M;
+        r.sidewalk_there = true;
+    }
+    r
+}
+
 /// Measures one building (drawn: its outline, or its covering parts).
 pub fn measure_building(
     s: &Surfaces,
@@ -846,6 +1036,10 @@ pub fn measure_building(
     let mut excluded = 0.0;
     let mut any_excluded = false;
     let mut all_raised = true;
+    // Carriageway-strip samples: (strip, side, depth, area, along).
+    let mut strip_samples: Vec<(u32, usize, f64, f64, f64)> = Vec::new();
+    // Sidewalk samples: (strip, along).
+    let mut sw_samples: Vec<(u32, f64)> = Vec::new();
     // Roads are matched to the building's layer (0 unless tagged).
     let layer = if underground {
         layer_tag.min(-1)
@@ -875,6 +1069,16 @@ pub fn measure_building(
         if h.excluded {
             excluded += w;
             any_excluded = true;
+        }
+        if let Some(sh) = h.strip_hit
+            && sh.depth > MIN_DEPTH_M
+        {
+            strip_samples.push((sh.strip, sh.side, sh.depth, w, sh.along));
+        }
+        if let Some((_, st)) = h.sidewalk
+            && h.road.is_none()
+        {
+            sw_samples.push((st, h.sw_along));
         }
         if let Some((d, k, st)) = h.road
             && d > MIN_DEPTH_M
@@ -922,6 +1126,29 @@ pub fn measure_building(
     };
     let st = strip.map(|i| &s.strips[i as usize]);
     let (lat, lon) = proj.unproject(c);
+    let rule = rule_facts(s, &strip_samples, &sw_samples);
+    let osm_building = ob.and_then(|o| o.tag("building"));
+    let osm_canopy = matches!(osm_building, Some("roof" | "canopy" | "carport"));
+    let canopy = if !underground && (class.raisable() || osm_canopy) {
+        let over = if passage_way.is_some() {
+            Over::Passage
+        } else if s.centreline_through(&outer, road_layer) {
+            Over::Centreline
+        } else {
+            Over::Beside
+        };
+        let (belongs, belongs_id) = osm
+            .map(|o| o.pois.belongs(&outer))
+            .unwrap_or((Belongs::Nothing, None));
+        Some(CanopyFacts {
+            kind: canopy_kind(class, osm_building, passage_way.is_some()).to_string(),
+            over,
+            belongs,
+            belongs_id,
+        })
+    } else {
+        None
+    };
     let clear = st.map(|st| {
         if surface == SurfaceKind::Sidewalk {
             st.width_m
@@ -956,6 +1183,8 @@ pub fn measure_building(
             height_m: f64::from(b.eave_y - b.base_y),
             base_y: f64::from(b.base_y),
             excluded_m2: excluded,
+            rule,
+            canopy,
         }),
         any_excluded,
     )
@@ -1078,6 +1307,425 @@ pub fn osm_roads(
 /// The area of a ring (m²).
 pub fn area_m2(r: &[P2]) -> f64 {
     signed_area(r).abs() / 2.0
+}
+
+// ---- canopies: what they belong to ----
+
+/// Radius (m) within which a fuel station, shop or amenity counts as the
+/// canopy's.
+pub const BELONGS_M: f64 = 30.0;
+
+/// A point of interest: a tagged node, or a tagged way's ring.
+#[derive(Debug, Clone)]
+pub struct Poi {
+    pub id: i64,
+    pub node: bool,
+    pub belongs: Belongs,
+    /// One point (a node) or a ring (an area).
+    pub shape: Vec<P2>,
+}
+
+/// The fuel stations, shops and amenities of an extract, on a grid.
+#[derive(Debug, Default)]
+pub struct Pois {
+    pub list: Vec<Poi>,
+    grid: HashMap<(i64, i64), Vec<u32>>,
+}
+
+const POI_CELL: f64 = 32.0;
+
+/// Amenities that are everywhere and say nothing about a canopy.
+fn boring_amenity(v: &str) -> bool {
+    v.starts_with("parking")
+        || matches!(
+            v,
+            "bench"
+                | "waste_basket"
+                | "bicycle_parking"
+                | "recycling"
+                | "post_box"
+                | "drinking_water"
+                | "waste_disposal"
+                | "grit_bin"
+                | "bicycle_repair_station"
+        )
+}
+
+/// The class of a tag set, if it is a fuel station, shop or amenity.
+pub fn poi_class<'a>(tag: impl Fn(&str) -> Option<&'a str>) -> Option<Belongs> {
+    if tag("amenity") == Some("fuel") {
+        return Some(Belongs::Fuel);
+    }
+    match tag("shop") {
+        Some("supermarket") => return Some(Belongs::Supermarket),
+        Some("no") | None => {}
+        Some(_) => return Some(Belongs::Shop),
+    }
+    match tag("amenity") {
+        Some(a) if !boring_amenity(a) => Some(Belongs::Amenity),
+        _ => None,
+    }
+}
+
+impl Pois {
+    pub fn new(list: Vec<Poi>) -> Self {
+        let mut grid: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+        for (i, p) in list.iter().enumerate() {
+            let (lo, hi) = bbox(&p.shape);
+            for_cells(
+                [lo[0] - BELONGS_M, lo[1] - BELONGS_M],
+                [hi[0] + BELONGS_M, hi[1] + BELONGS_M],
+                POI_CELL,
+                |c| grid.entry(c).or_default().push(i as u32),
+            );
+        }
+        Self { list, grid }
+    }
+
+    /// What the building `ring` belongs to: the best class among the POIs
+    /// within [`BELONGS_M`] of it (on it counts, distance 0).
+    pub fn belongs(&self, ring: &[P2]) -> (Belongs, Option<String>) {
+        let (c, _) = centroid(ring);
+        let mut best: Option<(Belongs, String)> = None;
+        for i in self.grid.get(&cell(c, POI_CELL)).into_iter().flatten() {
+            let poi = &self.list[*i as usize];
+            if best.as_ref().is_some_and(|(b, _)| *b <= poi.belongs) {
+                continue;
+            }
+            if shape_distance(ring, &poi.shape) <= BELONGS_M {
+                best = Some((
+                    poi.belongs,
+                    format!("{}/{}", if poi.node { "node" } else { "way" }, poi.id),
+                ));
+            }
+        }
+        best.map_or((Belongs::Nothing, None), |(b, id)| (b, Some(id)))
+    }
+}
+
+/// The distance between a building ring and a POI shape (a point or a
+/// ring): 0 when one reaches into the other.
+pub fn shape_distance(ring: &[P2], shape: &[P2]) -> f64 {
+    let n = shape.len();
+    let m = ring.len();
+    if n == 0 || m == 0 {
+        return f64::MAX;
+    }
+    if shape.iter().any(|p| inside(ring, *p)) || ring.iter().any(|p| inside(shape, *p)) {
+        return 0.0;
+    }
+    let mut d = f64::MAX;
+    for p in shape {
+        for i in 0..m {
+            d = d.min(seg(*p, ring[i], ring[(i + 1) % m]).0);
+        }
+    }
+    if n > 1 {
+        for p in ring {
+            for i in 0..n {
+                d = d.min(seg(*p, shape[i], shape[(i + 1) % n]).0);
+            }
+        }
+    }
+    d
+}
+
+/// Reads the fuel stations, shops and amenities (nodes and ways) of the
+/// extracts, projected.
+pub fn read_pois(
+    pbf: &[std::path::PathBuf],
+    proj: &ocw_world::geo::Projection,
+) -> Result<Pois, String> {
+    use crate::osm::par_elements;
+    let mut list = Vec::new();
+    for path in pbf {
+        let ways = par_elements(path, |el, out| {
+            if let osmpbf::Element::Way(w) = el
+                && let Some(b) = poi_class(|k| w.tags().find(|(a, _)| *a == k).map(|(_, v)| v))
+            {
+                out.push((w.id(), b, w.refs().collect::<Vec<i64>>()));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+        let needed: std::collections::HashSet<i64> =
+            ways.iter().flat_map(|w| w.2.iter().copied()).collect();
+        let nodes = par_elements(path, |el, out| match el {
+            osmpbf::Element::Node(n) => {
+                let b = poi_class(|k| n.tags().find(|(a, _)| *a == k).map(|(_, v)| v));
+                if b.is_some() || needed.contains(&n.id()) {
+                    out.push((n.id(), n.lat(), n.lon(), b));
+                }
+            }
+            osmpbf::Element::DenseNode(n) => {
+                let b = poi_class(|k| n.tags().find(|(a, _)| *a == k).map(|(_, v)| v));
+                if b.is_some() || needed.contains(&n.id()) {
+                    out.push((n.id(), n.lat(), n.lon(), b));
+                }
+            }
+            _ => {}
+        })
+        .map_err(|e| e.to_string())?;
+        let coords: HashMap<i64, (f64, f64)> = nodes.iter().map(|n| (n.0, (n.1, n.2))).collect();
+        for (id, lat, lon, b) in &nodes {
+            if let Some(b) = b {
+                list.push(Poi {
+                    id: *id,
+                    node: true,
+                    belongs: *b,
+                    shape: vec![proj.project(*lat, *lon)],
+                });
+            }
+        }
+        for (id, b, refs) in ways {
+            let mut shape: Vec<P2> = refs
+                .iter()
+                .filter_map(|r| coords.get(r))
+                .map(|&(la, lo)| proj.project(la, lo))
+                .collect();
+            if shape.len() > 3 && shape.first() == shape.last() {
+                shape.pop();
+            }
+            if !shape.is_empty() {
+                list.push(Poi {
+                    id,
+                    node: false,
+                    belongs: b,
+                    shape,
+                });
+            }
+        }
+    }
+    Ok(Pois::new(list))
+}
+
+// ---- the 1 m rule (spec 4.8.13) ----
+
+/// The narrowest carriageway left beside a building (m).
+pub const MIN_CARRIAGEWAY_M: f64 = 1.0;
+/// The taper before and after the narrowed length (m, each end).
+pub const TAPER_M: f64 = 5.0;
+/// Less than this share of a footprint left: left out entirely.
+pub const LEFT_OUT_BELOW: f64 = 0.30;
+
+/// What the rule does with a building.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+pub enum Fix {
+    /// `location=underground` / `layer<0`: not a house in the road.
+    Underground,
+    /// A canopy-like building OSM shows over the road: drawn raised.
+    RaisedCanopy,
+    /// The road narrowed beside it, at least 1 m left; kerb and sidewalk
+    /// of that side dropped there.
+    Narrowed,
+    /// Only a sidewalk is under it: kerb and sidewalk dropped there.
+    SidewalkDropped,
+    /// On a junction surface: cut back.
+    CutOnPlace,
+    /// On a strip, 1 m of carriageway is not enough: cut back.
+    CutOnStrip,
+}
+
+impl Fix {
+    pub const ALL: [Fix; 6] = [
+        Self::Underground,
+        Self::RaisedCanopy,
+        Self::Narrowed,
+        Self::SidewalkDropped,
+        Self::CutOnPlace,
+        Self::CutOnStrip,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Underground => "underground / layer<0 (not in the road)",
+            Self::RaisedCanopy => "canopy / passage OSM shows over the road (raised)",
+            Self::Narrowed => "road narrowed beside it (>= 1 m left), kerb+sidewalk dropped",
+            Self::SidewalkDropped => "sidewalk-only: kerb+sidewalk dropped there",
+            Self::CutOnPlace => "on a junction place: house cut back",
+            Self::CutOnStrip => "on a strip, < 1 m would be left: house cut back",
+        }
+    }
+}
+
+/// The carriageway left when the road is narrowed from the building's side
+/// to its wall.
+pub fn remaining_width_m(width: f64, intrusion: f64) -> f64 {
+    width - intrusion
+}
+
+/// The rule's decision for a measured building.
+pub fn classify(f: &Found) -> Fix {
+    if f.class == BuildingClass::Underground {
+        return Fix::Underground;
+    }
+    if f.canopy.as_ref().is_some_and(|c| c.over.is_over()) {
+        return Fix::RaisedCanopy;
+    }
+    if f.surface == SurfaceKind::Sidewalk {
+        return Fix::SidewalkDropped;
+    }
+    if f.surface.is_junction() {
+        return Fix::CutOnPlace;
+    }
+    let w = f.width_m.unwrap_or(0.0);
+    if remaining_width_m(w, f.rule.intrusion_m) >= MIN_CARRIAGEWAY_M - 1e-9 {
+        Fix::Narrowed
+    } else {
+        Fix::CutOnStrip
+    }
+}
+
+/// The share of the footprint left after a cut of `cut_m2`.
+pub fn share_left(area_m2: f64, cut_m2: f64) -> f64 {
+    if area_m2 <= 0.0 {
+        0.0
+    } else {
+        (1.0 - cut_m2 / area_m2).max(0.0)
+    }
+}
+
+/// The OSM kind of a canopy-like building (`None`: an ordinary one).
+pub fn canopy_kind(
+    class: BuildingClass,
+    osm_building: Option<&str>,
+    passage: bool,
+) -> &'static str {
+    match osm_building {
+        Some("roof") => "building=roof",
+        Some("canopy") => "building=canopy",
+        Some("carport") => "building=carport",
+        _ if class == BuildingClass::Canopy => "building=roof/carport (unmatched)",
+        _ if class == BuildingClass::Layer => "layer>0",
+        _ if passage => "passage / covered way",
+        _ if class == BuildingClass::Raised => "min_height raised",
+        _ => "parts raised",
+    }
+}
+
+/// A top-down plan (SVG) of one building and the drawn road around it:
+/// sidewalks, carriageways, centre lines, junction surfaces. 60 x 60 m
+/// around the building, 10 px per metre, north up (z grows downward).
+pub fn plan_svg(s: &Surfaces, b: &Building, f: &Found, title: &str, what: &str) -> String {
+    const HALF: f64 = 30.0;
+    const PX: f64 = 10.0;
+    let c = f.at;
+    let xy = |p: P2| ((p[0] - c[0] + HALF) * PX, (p[1] - c[1] + HALF) * PX);
+    let pts = |ring: &[P2]| -> String {
+        ring.iter()
+            .map(|p| {
+                let (x, y) = xy(*p);
+                format!("{x:.1},{y:.1}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let size = 2.0 * HALF * PX;
+    let mut o = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{size}\" height=\"{}\" viewBox=\"0 0 {size} {}\" font-family=\"sans-serif\" font-size=\"14\">\n<rect width=\"{size}\" height=\"{}\" fill=\"#e8e6df\"/>\n<clipPath id=\"c\"><rect width=\"{size}\" height=\"{size}\"/></clipPath>\n<g clip-path=\"url(#c)\">\n",
+        size + 70.0,
+        size + 70.0,
+        size + 70.0
+    );
+    let (lo, hi) = ([c[0] - HALF, c[1] - HALF], [c[0] + HALF, c[1] + HALF]);
+    let mut segs: Vec<StripSeg> = Vec::new();
+    for_cells(lo, hi, CELL_M, |cell| {
+        for &i in s.grid.get(&cell).map(|g| g.0.as_slice()).unwrap_or(&[]) {
+            let sg = s.segs[i as usize];
+            if !segs.iter().any(|x| x.a == sg.a && x.b == sg.b) {
+                segs.push(sg);
+            }
+        }
+    });
+    // Layers: sidewalks, carriageways, centre lines.
+    for pass in 0..3 {
+        for sg in &segs {
+            let st = &s.strips[sg.strip as usize];
+            if st.off_ground {
+                continue;
+            }
+            let (a, b2) = (xy(sg.a), xy(sg.b));
+            let line = |w: f64, col: &str, dash: &str| {
+                format!(
+                    "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"{col}\" stroke-width=\"{:.1}\" {dash}/>\n",
+                    a.0,
+                    a.1,
+                    b2.0,
+                    b2.1,
+                    w * PX
+                )
+            };
+            match pass {
+                0 => {
+                    let sw = f64::from(st.dress.sidewalk_m[0].max(st.dress.sidewalk_m[1]));
+                    if sw > 0.0 {
+                        o += &line(st.width_m + 2.0 * sw, "#c9c4b4", "");
+                    }
+                }
+                1 => o += &line(st.width_m, "#6f7378", ""),
+                _ => o += &line(0.12, "#f2f2f2", "stroke-dasharray=\"20 20\""),
+            }
+        }
+    }
+    for pl in &s.polys {
+        if pl.at[0] < lo[0] - 40.0
+            || pl.at[0] > hi[0] + 40.0
+            || pl.at[1] < lo[1] - 40.0
+            || pl.at[1] > hi[1] + 40.0
+        {
+            continue;
+        }
+        for r in &pl.outer {
+            o += &format!(
+                "<polygon points=\"{}\" fill=\"#5c6065\" opacity=\"0.9\"/>\n",
+                pts(r)
+            );
+        }
+    }
+    let outer = ring64(&b.outline);
+    let fill = if f.canopy.as_ref().is_some_and(|k| k.over.is_over()) {
+        "#d9822b"
+    } else {
+        "#c0392b"
+    };
+    o += &format!(
+        "<polygon points=\"{}\" fill=\"{fill}\" fill-opacity=\"0.55\" stroke=\"{fill}\" stroke-width=\"2\"/>\n</g>\n",
+        pts(&outer)
+    );
+    let y = size + 20.0;
+    o += &format!(
+        "<text x=\"8\" y=\"{y}\" font-weight=\"bold\">{}</text>\n",
+        esc(title)
+    );
+    o += &format!(
+        "<text x=\"8\" y=\"{}\" font-size=\"12\">{}</text>\n",
+        y + 20.0,
+        esc(&format!(
+            "osm {} | road {} {:.1} m, building {:.1} m deep, {:.0} m long, {:.0} m2",
+            f.osm_id.map_or("-".to_string(), |i| i.to_string()),
+            f.road_class.as_deref().unwrap_or("-"),
+            f.width_m.unwrap_or(0.0),
+            f.depth_m,
+            f.rule.along_m,
+            f.area_m2
+        ))
+    );
+    o += &format!(
+        "<text x=\"8\" y=\"{}\" font-size=\"12\">{}</text>\n",
+        y + 38.0,
+        esc(what)
+    );
+    o += &format!(
+        "<text x=\"{}\" y=\"20\" font-size=\"11\" fill=\"#333\">10 m</text><line x1=\"{}\" y1=\"26\" x2=\"{}\" y2=\"26\" stroke=\"#333\" stroke-width=\"3\"/>\n</svg>\n",
+        size - 60.0,
+        size - 110.0,
+        size - 10.0
+    );
+    o
+}
+
+fn esc(t: &str) -> String {
+    t.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 #[cfg(test)]
@@ -1241,5 +1889,184 @@ mod tests {
         assert_eq!(min_width_m(RoadClass::Residential, false), 5.5);
         assert_eq!(min_width_m(RoadClass::Residential, true), 3.0);
         assert_eq!(min_width_m(RoadClass::Path, false), 1.5);
+    }
+
+    fn house(z0: f64, z1: f64) -> Building {
+        use ocw_world::buildings::{BuildingKind, Roof};
+        let outline: Vec<[f32; 2]> = rect(0.0, z0, 10.0, z1)
+            .iter()
+            .map(|p| [p[0] as f32, p[1] as f32])
+            .collect();
+        Building {
+            kind: BuildingKind::House,
+            outline,
+            holes: vec![],
+            base_y: 0.0,
+            eave_y: 6.0,
+            roof: Roof::Flat,
+            tags: Default::default(),
+            parts: Default::default(),
+        }
+    }
+
+    fn fix_of(s: &Surfaces, b: &Building) -> (Fix, Found) {
+        let proj = ocw_world::geo::Projection::local(28.3, -16.5);
+        let f = measure_building(s, b, None, &proj, TileKey { x: 0, z: 0 }, 0)
+            .0
+            .unwrap();
+        (classify(&f), f)
+    }
+
+    #[test]
+    fn a_house_one_metre_into_a_road_narrows_it_beside_the_house() {
+        let s = one_road(0.0);
+        let (fix, f) = fix_of(&s, &house(2.0, 12.0));
+        assert_eq!(fix, Fix::Narrowed);
+        // 1 m on one side only: 6 m -> 5 m, over the house's 10 m.
+        let rem = remaining_width_m(6.0, f.rule.intrusion_m);
+        assert!((rem - 5.0).abs() < 0.02, "{rem}");
+        assert!((f.rule.along_m - 10.0).abs() < 1.0, "{}", f.rule.along_m);
+    }
+
+    #[test]
+    fn a_house_in_the_middle_of_the_road_is_cut_back_not_narrowed() {
+        let s = one_road(0.0);
+        let (fix, f) = fix_of(&s, &house(-3.2, 12.0));
+        assert_eq!(fix, Fix::CutOnStrip);
+        assert!(remaining_width_m(6.0, f.rule.intrusion_m) < MIN_CARRIAGEWAY_M);
+        // Cut to the drawn edge takes the carriageway part of it; to the
+        // 1 m carriageway less than that, never more.
+        assert!(f.rule.cut_edge_m2 > 0.0);
+        assert!(f.rule.cut_1m_m2 <= f.rule.cut_edge_m2 + 1e-9);
+        assert!(f.rule.cut_1m_depth_m > 0.0);
+    }
+
+    #[test]
+    fn the_carriageway_may_shrink_to_exactly_one_metre() {
+        // 6 m road, a wall 5 m in from the edge: 1 m left.
+        assert!(remaining_width_m(6.0, 5.0) >= MIN_CARRIAGEWAY_M);
+        assert!(remaining_width_m(6.0, 5.1) < MIN_CARRIAGEWAY_M);
+    }
+
+    #[test]
+    fn a_house_on_a_sidewalk_only_drops_kerb_and_sidewalk() {
+        let s = one_road(2.0);
+        let (fix, f) = fix_of(&s, &house(3.5, 10.0));
+        assert_eq!(fix, Fix::SidewalkDropped);
+        assert!((f.rule.along_m - 10.0).abs() < 1.0, "{}", f.rule.along_m);
+    }
+
+    #[test]
+    fn a_canopy_is_raised_only_where_the_road_runs_under_it() {
+        let s = one_road(0.0);
+        let mut over = house(-3.2, 12.0);
+        over.tags.building_use = Some(BuildingUse::Canopy);
+        let (fix, f) = fix_of(&s, &over);
+        assert_eq!(fix, Fix::RaisedCanopy);
+        assert_eq!(f.canopy.as_ref().unwrap().over, Over::Centreline);
+        // The same canopy only touching the drawn width is an ordinary
+        // building: the road is narrowed beside it.
+        let mut beside = house(2.0, 12.0);
+        beside.tags.building_use = Some(BuildingUse::Canopy);
+        let (fix, f) = fix_of(&s, &beside);
+        assert_eq!(f.canopy.as_ref().unwrap().over, Over::Beside);
+        assert_eq!(fix, Fix::Narrowed);
+    }
+
+    #[test]
+    fn a_building_on_a_place_is_cut_back() {
+        let ring = rect(0.0, 0.0, 20.0, 20.0);
+        let s = Surfaces::new(
+            vec![],
+            vec![],
+            vec![PolySurface {
+                place: Some(0),
+                at: [10.0, 10.0],
+                outer: vec![ring],
+                tags: vec![vec![Some(PieceTag::Side(0)); 4]],
+                holes: vec![],
+                lo: [0.0; 2],
+                hi: [0.0; 2],
+            }],
+        );
+        let (fix, _) = fix_of(&s, &house(15.0, 25.0));
+        assert_eq!(fix, Fix::CutOnPlace);
+    }
+
+    #[test]
+    fn the_share_left_after_a_cut() {
+        assert!((share_left(100.0, 60.0) - 0.4).abs() < 1e-9);
+        assert!(share_left(100.0, 75.0) < LEFT_OUT_BELOW);
+        assert_eq!(share_left(100.0, 150.0), 0.0);
+    }
+
+    #[test]
+    fn a_canopy_belongs_to_the_best_class_within_30_m() {
+        let pois = Pois::new(vec![
+            Poi {
+                id: 1,
+                node: true,
+                belongs: Belongs::Shop,
+                shape: vec![[25.0, 5.0]],
+            },
+            Poi {
+                id: 2,
+                node: false,
+                belongs: Belongs::Fuel,
+                shape: rect(30.0, 0.0, 40.0, 10.0),
+            },
+            Poi {
+                id: 3,
+                node: true,
+                belongs: Belongs::Fuel,
+                shape: vec![[200.0, 5.0]],
+            },
+        ]);
+        let canopy = rect(0.0, 0.0, 10.0, 10.0);
+        // The shop is 15 m away, the fuel area 20 m: fuel wins.
+        let (b, id) = pois.belongs(&canopy);
+        assert_eq!(b, Belongs::Fuel);
+        assert_eq!(id.as_deref(), Some("way/2"));
+        // Beyond 30 m: nothing.
+        assert_eq!(
+            pois.belongs(&rect(100.0, 0.0, 110.0, 10.0)).0,
+            Belongs::Nothing
+        );
+        // On it: a node inside the ring is at distance 0.
+        assert_eq!(shape_distance(&canopy, &[[5.0, 5.0]]), 0.0);
+    }
+
+    #[test]
+    fn poi_classes_come_from_the_tags() {
+        let t = |k: &'static str, v: &'static str| move |q: &str| (q == k).then_some(v);
+        assert_eq!(poi_class(t("amenity", "fuel")), Some(Belongs::Fuel));
+        assert_eq!(
+            poi_class(t("shop", "supermarket")),
+            Some(Belongs::Supermarket)
+        );
+        assert_eq!(poi_class(t("shop", "bakery")), Some(Belongs::Shop));
+        assert_eq!(poi_class(t("amenity", "cafe")), Some(Belongs::Amenity));
+        assert_eq!(poi_class(t("amenity", "parking")), None);
+        assert_eq!(poi_class(t("highway", "bus_stop")), None);
+    }
+
+    #[test]
+    fn a_canopy_kind_follows_the_osm_tag() {
+        assert_eq!(
+            canopy_kind(BuildingClass::Layer, Some("roof"), false),
+            "building=roof"
+        );
+        assert_eq!(
+            canopy_kind(BuildingClass::Ordinary, Some("canopy"), false),
+            "building=canopy"
+        );
+        assert_eq!(
+            canopy_kind(BuildingClass::Layer, Some("yes"), false),
+            "layer>0"
+        );
+        assert_eq!(
+            canopy_kind(BuildingClass::Passage, None, true),
+            "passage / covered way"
+        );
     }
 }
