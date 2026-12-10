@@ -18,12 +18,21 @@
 #   liechtenstein  none: EUCROPMAP has no data there (not in the EU); OSM's
 #                crops and the region's crop mix decide.
 #
+# With `--box S,W,N,E` (before the packages; the Black Forest's Karlsruhe
+# box of spec 4.7.3, 48.41,7.81,49.34,8.94 with its margin) the cells of
+# that latitude / longitude box are fetched too, with no package built for
+# it yet (data stage K0): the cells of the box are added to those of the
+# packages (all three Black Forest packages that exist, when none is
+# named), cells already fetched are kept.
+#
 # Environment: OCW_JOBS (parallel range reads, default 4). Each run appends
 # the sources to data/<region>/SOURCES.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 region=${1:?usage: fetch-crops.sh blackforest|tenerife [PACKAGE...]}
 shift
+box=""
+if [ "${1:-}" = --box ]; then box=${2:?--box S,W,N,E}; shift 2; fi
 pkgs=("$@")
 case "$region" in
   blackforest)
@@ -42,10 +51,14 @@ cargo build -q --release -p world-builder
 WB=target/release/world-builder
 out=$dir/crops
 mkdir -p "$out"
-for pkg in "${pkgs[@]}"; do
-  $WB imagery-cells --world "$pkg" --crs laea --cell 1000 --margin 200
-done | sort -u > "$out/cells-laea.txt"
-echo "$(wc -l < "$out/cells-laea.txt") cells of 1 km (EPSG:3035) for ${pkgs[*]}"
+{
+  for pkg in "${pkgs[@]}"; do
+    $WB imagery-cells --world "$pkg" --crs laea --cell 1000 --margin 200
+  done
+  # The box: one more 200 m margin, like the packages' cells.
+  [ -z "$box" ] || $WB dem-tiles --crs laea --bbox "$box" --size 1000
+} | sort -u > "$out/cells-laea.txt"
+echo "$(wc -l < "$out/cells-laea.txt") cells of 1 km (EPSG:3035) for ${pkgs[*]} ${box:+and the box $box}"
 UA="OCW-world-builder/1 (open data import)"
 case "$region" in
   blackforest)
