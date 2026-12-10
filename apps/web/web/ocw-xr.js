@@ -72,7 +72,8 @@
 //
 // A silent black view is never left (14I, 2026-12-09): the session checks
 // itself – no XR frame within NO_FRAME_MS, the copy failing with GL errors
-// in COPY_FAILS probes in a row while the picture is black, or the picture
+// in COPY_FAILS probes in a row while the picture is black (past BLACK_MS:
+// the first frames are black anyway), or the picture
 // all black through the first BLACK_MS – and then ends with the reason: in the console (the page log,
 // ?log=1, "Show log"), in the beacon to the desktop, and on the page as a
 // note once the headset is off (state().health has the numbers).
@@ -97,7 +98,7 @@
     // Window rAF callbacks waiting for a real frame (id → callback) and,
     // during a session, for the next XR frame.
     pending: new Map(), queued: new Map(), nextId: 1,
-    t0: 0, lastWork: 0, frames: 0, copy: "", copies: 0, error: "",
+    t0: 0, lastWork: 0, frames: 0, copy: "", copies: 0, repeats: 0, error: "",
     testFbo: null, workMs: [],
     beacon: {sent: 0, last: "", error: "", timer: null}, pairTimer: null,
     level: null, pads: 0,
@@ -340,7 +341,7 @@
         type = "local";
         space = await session.requestReferenceSpace("local");
       }
-      Object.assign(st, {session, gl, layer, space, spaceType: type, t0: performance.now(), frames: 0, copies: 0, workMs: [], error: ""});
+      Object.assign(st, {session, gl, layer, space, spaceType: type, t0: performance.now(), frames: 0, copies: 0, repeats: 0, presentSeen: false, workMs: [], error: ""});
       st.health = {checks: 0, black: 0, lit: null, glErrors: 0, glErrorRun: 0, lastGlError: "", picture: ""};
       // No frame at all: the session ends with the reason (never a black
       // headset that only plays the sound).
@@ -383,6 +384,7 @@
       if (space.addEventListener) space.addEventListener("reset", () => event("recentre", "reset"));
       pairPanel().hidden = true;
       st.beacon.timer = setInterval(() => report("periodic"), BEACON_MS);
+      watchPresents(gl);
       takeOverFrames();
       session.requestAnimationFrame(frame);
       event("started", type);
@@ -494,7 +496,14 @@
     for (let i = 0; probing && i < 8; i++) { const e = st.gl.getError(); if (!e) break; before = before || e; }
     const appMs = performance.now() - w0;
     let steps = null;
-    try { steps = copy(layer, probing); } catch (e) {
+    // No app frame this time (the app slower than the headset): the last
+    // picture again, not the canvas – which the browser may have cleared.
+    // (Until a present was seen – a context not watched – every frame with
+    // app callbacks counts as one.)
+    if (st.presented) st.presentSeen = true;
+    const fresh = st.presented || (!st.presentSeen && q.size > 0);
+    st.presented = false;
+    try { steps = copy(layer, probing, fresh); } catch (e) {
       if (!st.error) st.error = "copy: " + e;
       console.error("ocw-xr: the copy failed: " + e);
       fail("the copy into the headset failed: " + e);
@@ -509,6 +518,29 @@
     st.lastWork = performance.now() - w0;
     st.workMs.push(st.lastWork);
     if (st.workMs.length > 600) st.workMs.shift();
+  }
+
+  // Whether the app put a picture on the canvas this frame: wgpu presents
+  // by a blit or a draw into the default framebuffer (null). Seen through
+  // the context's own bindFramebuffer / blitFramebuffer / drawArrays.
+  function watchPresents(gl) {
+    if (gl.ocwWatched) return;
+    gl.ocwWatched = true;
+    // (wasm-bindgen passes undefined for no framebuffer.)
+    let drawFb = null;
+    const bind = gl.bindFramebuffer, blit = gl.blitFramebuffer, draw = gl.drawArrays;
+    gl.bindFramebuffer = function (target, fb) {
+      if (target === gl.FRAMEBUFFER || target === gl.DRAW_FRAMEBUFFER) drawFb = fb;
+      return bind.call(this, target, fb);
+    };
+    gl.blitFramebuffer = function () {
+      if (drawFb == null && !st.copying) st.presented = true;
+      return blit.apply(this, arguments);
+    };
+    gl.drawArrays = function () {
+      if (drawFb == null && !st.copying) st.presented = true;
+      return draw.apply(this, arguments);
+    };
   }
 
   function putPose(d, o, tr) {
@@ -582,7 +614,7 @@
 
   // The canvas (both eyes) into the layer's framebuffer, scaled: drawn
   // (see the top), or with ?xrdraw=blit blitted straight as before.
-  function copy(layer, probing) {
+  function copy(layer, probing, fresh) {
     const gl = st.gl;
     // On probe frames the GL error of each step and, after an error, the
     // completeness of the framebuffers involved: where an error comes from
@@ -629,11 +661,17 @@
         mark("blitLayer");
       } else {
         const k = drawKit(gl, sw, sh);
-        // 1. The canvas at its own size into our texture.
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, k.fb);
-        gl.blitFramebuffer(0, 0, sw, sh, 0, 0, sw, sh, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-        mark("blit");
+        // 1. The canvas at its own size into our texture (when the app drew
+        // this frame; else the texture keeps the last picture).
+        if (fresh !== false || !k.filled) {
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, k.fb);
+          gl.blitFramebuffer(0, 0, sw, sh, 0, 0, sw, sh, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          mark("blit");
+          k.filled = true;
+        } else {
+          st.repeats++;
+        }
         // 2. A full-screen triangle samples it into the layer.
         gl.bindFramebuffer(gl.FRAMEBUFFER, dst);
         gl.viewport(0, 0, fw, fh);
@@ -720,7 +758,7 @@
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, k.fb);
       gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, k.tex, 0);
-      k.w = w; k.h = h;
+      k.w = w; k.h = h; k.filled = false;
     }
     return k;
   }
@@ -850,6 +888,7 @@
     h.checks++;
     h.lit = lit;
     if (lit === 0) h.black++;
+    h.blackRun = lit === 0 ? (h.blackRun || 0) + 1 : 0;
     const picture = lit === null ? "" : lit > 0 ? "ok" : "black";
     if (picture !== h.picture) {
       console.log(`ocw-xr: the headset's picture: ${picture || "not read"}${lit ? ` (${Math.round(lit * 100)} % lit)` : ""}` +
@@ -860,7 +899,7 @@
     // GL errors end the session only while the picture is black (a Quest 3
     // on 2026-12-09 was stopped with its picture 98 % lit: the errors came
     // in frames the app took seconds for); otherwise they are logged.
-    if (h.glErrorRun >= COPY_FAILS && !(lit > 0)) {
+    if (h.glErrorRun >= COPY_FAILS && h.blackRun >= COPY_FAILS && since > BLACK_MS) {
       fail(`the picture could not be copied into the headset's framebuffer (GL error ${h.lastGlError})`);
     } else if (!h.judged && since > BLACK_MS && h.checks >= BLACK_SAMPLES) {
       h.judged = true;
@@ -872,7 +911,7 @@
     const sorted = st.workMs.slice().sort((a, b) => a - b);
     const q = (p) => sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.round((sorted.length - 1) * p))] * 100) / 100 : null;
     return {
-      state: st.state, why: st.why, space: st.spaceType, frames: st.frames, copy: st.copy, copies: st.copies,
+      state: st.state, why: st.why, space: st.spaceType, frames: st.frames, copy: st.copy, copies: st.copies, repeats: st.repeats, presentSeen: st.presentSeen,
       error: st.error, waiting: st.queued.size + st.pending.size,
       framebuffer: st.layer ? [st.layer.framebufferWidth, st.layer.framebufferHeight] : null,
       work_ms_p50: q(0.5), work_ms_p95: q(0.95), device: st.device || null,
