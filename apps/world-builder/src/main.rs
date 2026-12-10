@@ -23,6 +23,7 @@
 
 mod areas_index_cmd;
 mod buildings_cmd;
+mod buildings_roads_cmd;
 mod catalogue_cmd;
 mod dist;
 mod grid_cmd;
@@ -931,6 +932,27 @@ enum Cmd {
         /// Also report street lamps and buildings on the road surfaces.
         #[arg(long)]
         others: bool,
+    },
+    /// Buildings on the drawn road surfaces (a measure, report only): every
+    /// building whose drawn footprint overlaps a carriageway, a sidewalk or
+    /// a junction surface (place or patch), by depth, surface, the road's
+    /// width source and the building's kind, with the share each proposed
+    /// fix would solve. `--pbf`: the extract(s) the package was built from
+    /// (OSM ids and tags, road widths, layers, passages).
+    BuildingsOnRoads {
+        #[arg(long)]
+        world: PathBuf,
+        #[arg(long)]
+        pbf: Vec<PathBuf>,
+        /// Examples per class.
+        #[arg(long, default_value_t = 3)]
+        list: usize,
+        /// List every building found within R m of X,Z (`X,Z,R`).
+        #[arg(long)]
+        near: Option<String>,
+        /// Write every building found as a JSON line.
+        #[arg(long)]
+        json: Option<PathBuf>,
     },
     /// Roofs (spec 4.8): triangulates every building and part like the
     /// renderer and reports those whose roof area is off by more than 1 %
@@ -5694,6 +5716,23 @@ fn main() {
                 plants_cmd::others(&world);
             }
             plants_cmd::run(&world, list, report_only)
+        }
+        Cmd::BuildingsOnRoads {
+            world,
+            pbf,
+            list,
+            near,
+            json,
+        } => {
+            let near = near.map(|s| {
+                let v: Vec<f64> = s.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+                if v.len() != 3 {
+                    eprintln!("--near wants X,Z,R");
+                    std::process::exit(2);
+                }
+                [v[0], v[1], v[2]]
+            });
+            buildings_roads_cmd::run(&world, &pbf, list, near, json.as_deref())
         }
         Cmd::RoofsCheck { world, list, dump } => roofs_cmd::run(&world, list, dump.as_deref()),
         Cmd::Package {
