@@ -625,7 +625,7 @@ def main():
             page = run.page_xr()
             health = page.get("health") or {}
             s["lit_errors"] = {"state": page.get("state"), "failed": page.get("failed"), "health": health,
-                               "frames": page.get("frames"), "repeats": page.get("repeats")}
+                               "frames": page.get("frames"), "inside_presents": page.get("insidePresents")}
             s["shots"]["lit_errors"] = run.shot(base + "-lit-errors.jpg")
             checks["gl_errors_in_a_lit_picture_do_not_stop_vr"] = page.get("state") == "running" \
                 and not page.get("failed") and health.get("glErrors", 0) >= 3 and health.get("picture") == "ok" \
@@ -664,7 +664,8 @@ def main():
                   "(() => { const c = document.getElementById('ocw-canvas');"
                   " return [c.width, c.height]; })()"),
               "flat_level": (flat.get("quality") or {}).get("level"),
-              "health": page.get("health"), "repeats": page.get("repeats"),
+              "health": page.get("health"), "inside_presents": page.get("insidePresents"),
+              "outside_presents": page.get("outsidePresents"),
               "kinds_flat": flat_kinds, "kinds_xr": kinds(),
               "pipelines": {k: x.get(k) for k in ("warm_frames", "pipelines_compiled", "compiled_in_session")},
               "timing": {k: x.get(k) for k in ("fps", "gap_ms_p50", "gap_ms_p95", "work_ms_p50", "work_ms_p95",

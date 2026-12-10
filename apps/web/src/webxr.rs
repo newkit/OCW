@@ -270,7 +270,10 @@ impl Plugin for WebXrPlugin {
         app.init_resource::<WebXr>()
             .init_resource::<crate::XrCanvas>()
             .add_systems(First, take_inbox)
-            .add_systems(Update, (vr_session, xr_canvas, xr_quality).chain())
+            .add_systems(
+                Update,
+                (vr_session, xr_canvas, xr_update_mode, xr_quality).chain(),
+            )
             .add_systems(
                 PostUpdate,
                 // After the transforms (the bike's place this frame), before
@@ -454,6 +457,40 @@ fn xr_canvas(
     };
     if canvas.target != want {
         canvas.target = want;
+    }
+}
+
+/// During the session the app updates and draws in every frame the page
+/// gives it – the XR frames – also while the page has no focus (14I).
+/// Bevy's default runs an unfocused window "reactive, low power": updates
+/// woken by a timer, not by the window's animation frames, so they ran
+/// outside the XR frames and their picture was gone (the canvas cleared)
+/// by the XR frame's copy – the emulator's sessions after a reload
+/// presented 0 of 300 frames inside the XR frames, all probes black; a
+/// headset's immersive page may well count as unfocused. The settings
+/// before the session come back after it.
+fn xr_update_mode(
+    xr: Res<WebXr>,
+    settings: Option<ResMut<bevy::winit::WinitSettings>>,
+    mut saved: Local<Option<bevy::winit::WinitSettings>>,
+) {
+    use bevy::winit::UpdateMode;
+    let Some(mut settings) = settings else {
+        return;
+    };
+    if xr.state.in_session() {
+        if saved.is_none() {
+            *saved = Some(settings.clone());
+            info!("xr: the app updates in every XR frame, focused or not");
+        }
+        if settings.focused_mode != UpdateMode::Continuous
+            || settings.unfocused_mode != UpdateMode::Continuous
+        {
+            settings.focused_mode = UpdateMode::Continuous;
+            settings.unfocused_mode = UpdateMode::Continuous;
+        }
+    } else if let Some(before) = saved.take() {
+        *settings = before;
     }
 }
 
@@ -1326,6 +1363,9 @@ mod tests {
         // once and keeps them and one scale frame after frame; after the
         // session the page's 1280 × 720 come back.
         app.add_systems(PostUpdate, crate::cap_pixel_ratio);
+        // Bevy's default: an unfocused window updates on a timer, outside
+        // the XR frames (the emulator's black sessions after a reload).
+        app.insert_resource(bevy::winit::WinitSettings::game());
         let quest3 = {
             let mut f = frame(2);
             f[2] = 3360.0;
@@ -1353,9 +1393,21 @@ mod tests {
                 .all(|s| *s == (UVec2::new(3360, 1760), Some(2.625))),
             "{seen:?}"
         );
+        use bevy::winit::{UpdateMode, WinitSettings};
+        let modes = |app: &App| {
+            let s = app.world().resource::<WinitSettings>();
+            (s.focused_mode, s.unfocused_mode)
+        };
+        assert_eq!(
+            modes(&app),
+            (UpdateMode::Continuous, UpdateMode::Continuous),
+            "every XR frame, focused or not"
+        );
         page_event("ended", "");
         app.update();
         app.update();
+        let game = WinitSettings::game();
+        assert_eq!(modes(&app), (game.focused_mode, game.unfocused_mode));
         let mut w = app
             .world_mut()
             .query_filtered::<&Window, With<PrimaryWindow>>();

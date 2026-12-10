@@ -98,7 +98,7 @@
     // Window rAF callbacks waiting for a real frame (id → callback) and,
     // during a session, for the next XR frame.
     pending: new Map(), queued: new Map(), nextId: 1,
-    t0: 0, lastWork: 0, frames: 0, copy: "", copies: 0, repeats: 0, error: "",
+    t0: 0, lastWork: 0, frames: 0, copy: "", copies: 0, insidePresents: 0, outsidePresents: 0, error: "",
     testFbo: null, workMs: [],
     beacon: {sent: 0, last: "", error: "", timer: null}, pairTimer: null,
     level: null, pads: 0,
@@ -341,7 +341,7 @@
         type = "local";
         space = await session.requestReferenceSpace("local");
       }
-      Object.assign(st, {session, gl, layer, space, spaceType: type, t0: performance.now(), frames: 0, copies: 0, repeats: 0, presentSeen: false, workMs: [], error: ""});
+      Object.assign(st, {session, gl, layer, space, spaceType: type, t0: performance.now(), frames: 0, copies: 0, insidePresents: 0, outsidePresents: 0, workMs: [], error: ""});
       st.health = {checks: 0, black: 0, lit: null, glErrors: 0, glErrorRun: 0, lastGlError: "", picture: ""};
       // No frame at all: the session ends with the reason (never a black
       // headset that only plays the sound).
@@ -431,7 +431,8 @@
     const {button} = ui();
     button.textContent = "Enter VR";
     button.hidden = false;
-    console.log(`ocw-xr: session ended after ${st.frames} frames; the flat view again`);
+    console.log(`ocw-xr: session ended after ${st.frames} frames; the flat view again` +
+      ` (the app presented ${st.insidePresents} times inside the XR frames, ${st.outsidePresents} outside)`);
     if (st.failed) {
       note("VR stopped: " + st.failed + ". The page log (Show log) has the details.", true);
       offerLog("VR stopped: " + st.failed);
@@ -483,6 +484,10 @@
     });
     try { if (st.app.xrPads) st.app.xrPads(padData(session, xrFrame)); } catch (e) { st.error = "xrPads: " + e; }
     try { st.app.xrFrame(d); } catch (e) { st.error = "xrFrame: " + e; }
+    // Only a present inside this XR frame counts: one from another task
+    // (a redraw outside the XR frames) was composited and cleared since.
+    st.presented = false;
+    st.inFrame = true;
     const q = st.queued;
     st.queued = new Map();
     for (const cb of q.values()) {
@@ -490,20 +495,16 @@
         if (!String(e).includes("Using exceptions for control flow")) { st.error = String(e); console.error("ocw-xr: " + e); }
       }
     }
+    st.inFrame = false;
     // Every PROBE_FRAMES frames the self-check (GL errors drained first).
     const probing = st.frames % PROBE_FRAMES === 0;
     let before = 0;
     for (let i = 0; probing && i < 8; i++) { const e = st.gl.getError(); if (!e) break; before = before || e; }
     const appMs = performance.now() - w0;
     let steps = null;
-    // No app frame this time (the app slower than the headset): the last
-    // picture again, not the canvas – which the browser may have cleared.
-    // (Until a present was seen – a context not watched – every frame with
-    // app callbacks counts as one.)
-    if (st.presented) st.presentSeen = true;
-    const fresh = st.presented || (!st.presentSeen && q.size > 0);
+    if (st.presented) st.insidePresents++;
     st.presented = false;
-    try { steps = copy(layer, probing, fresh); } catch (e) {
+    try { steps = copy(layer, probing); } catch (e) {
       if (!st.error) st.error = "copy: " + e;
       console.error("ocw-xr: the copy failed: " + e);
       fail("the copy into the headset failed: " + e);
@@ -520,9 +521,13 @@
     if (st.workMs.length > 600) st.workMs.shift();
   }
 
-  // Whether the app put a picture on the canvas this frame: wgpu presents
-  // by a blit or a draw into the default framebuffer (null). Seen through
-  // the context's own bindFramebuffer / blitFramebuffer / drawArrays.
+  // Where the app presents (a diagnostic for the page log): wgpu presents
+  // by a blit or a draw into the default framebuffer (null), seen through
+  // the context's own bindFramebuffer / blitFramebuffer / drawArrays –
+  // inside the XR frames (driven by them) or outside (redraws the XR
+  // frames do not drive; their picture may be gone by the copy). In the
+  // emulator most presents came outside (2026-12-10); the headset's
+  // numbers are in the session's last log line.
   function watchPresents(gl) {
     if (gl.ocwWatched) return;
     gl.ocwWatched = true;
@@ -534,11 +539,11 @@
       return bind.call(this, target, fb);
     };
     gl.blitFramebuffer = function () {
-      if (drawFb == null && !st.copying) st.presented = true;
+      if (drawFb == null && !st.copying) { if (st.inFrame) st.presented = true; else st.outsidePresents++; }
       return blit.apply(this, arguments);
     };
     gl.drawArrays = function () {
-      if (drawFb == null && !st.copying) st.presented = true;
+      if (drawFb == null && !st.copying) { if (st.inFrame) st.presented = true; else st.outsidePresents++; }
       return draw.apply(this, arguments);
     };
   }
@@ -614,7 +619,7 @@
 
   // The canvas (both eyes) into the layer's framebuffer, scaled: drawn
   // (see the top), or with ?xrdraw=blit blitted straight as before.
-  function copy(layer, probing, fresh) {
+  function copy(layer, probing) {
     const gl = st.gl;
     // On probe frames the GL error of each step and, after an error, the
     // completeness of the framebuffers involved: where an error comes from
@@ -661,17 +666,11 @@
         mark("blitLayer");
       } else {
         const k = drawKit(gl, sw, sh);
-        // 1. The canvas at its own size into our texture (when the app drew
-        // this frame; else the texture keeps the last picture).
-        if (fresh !== false || !k.filled) {
-          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, k.fb);
-          gl.blitFramebuffer(0, 0, sw, sh, 0, 0, sw, sh, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-          mark("blit");
-          k.filled = true;
-        } else {
-          st.repeats++;
-        }
+        // 1. The canvas at its own size into our texture.
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, k.fb);
+        gl.blitFramebuffer(0, 0, sw, sh, 0, 0, sw, sh, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        mark("blit");
         // 2. A full-screen triangle samples it into the layer.
         gl.bindFramebuffer(gl.FRAMEBUFFER, dst);
         gl.viewport(0, 0, fw, fh);
@@ -758,7 +757,7 @@
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, k.fb);
       gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, k.tex, 0);
-      k.w = w; k.h = h; k.filled = false;
+      k.w = w; k.h = h;
     }
     return k;
   }
@@ -911,7 +910,7 @@
     const sorted = st.workMs.slice().sort((a, b) => a - b);
     const q = (p) => sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.round((sorted.length - 1) * p))] * 100) / 100 : null;
     return {
-      state: st.state, why: st.why, space: st.spaceType, frames: st.frames, copy: st.copy, copies: st.copies, repeats: st.repeats, presentSeen: st.presentSeen,
+      state: st.state, why: st.why, space: st.spaceType, frames: st.frames, copy: st.copy, copies: st.copies, insidePresents: st.insidePresents, outsidePresents: st.outsidePresents,
       error: st.error, waiting: st.queued.size + st.pending.size,
       framebuffer: st.layer ? [st.layer.framebufferWidth, st.layer.framebufferHeight] : null,
       work_ms_p50: q(0.5), work_ms_p95: q(0.95), device: st.device || null,
