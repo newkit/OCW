@@ -2531,10 +2531,18 @@ pub(crate) fn upload_tiles(
         Option<Res<HouseMaterial>>,
         Option<Res<crate::street_lamps::LampMaterials>>,
     ),
-    scene: Option<Res<crate::late::SceneGeneration>>,
+    (scene, quality): (
+        Option<Res<crate::late::SceneGeneration>>,
+        Option<Res<crate::quality::RenderQuality>>,
+    ),
     mut budget: Option<ResMut<crate::stream_budget::FrameBudget>>,
 ) {
     let scene = crate::late::current(scene.as_deref());
+    // A level without far plants (the standalone headsets'; their meshes
+    // were most of the Quest 3's): the tiles make none.
+    let no_far_plants = quality
+        .as_deref()
+        .is_some_and(|q| crate::quality::draws_no_far_plants(&q.0));
     let library = library.as_deref();
     // The road materials, one pair per marking style (made when first
     // needed, again when the library arrives).
@@ -2560,9 +2568,14 @@ pub(crate) fn upload_tiles(
         {
             return;
         }
-        let Some((id, t)) = streamer.ready.pop_front() else {
+        let Some((id, mut t)) = streamer.ready.pop_front() else {
             return;
         };
+        if no_far_plants {
+            for chunk in &mut t.plants.chunks {
+                chunk.far = MeshArrays::default();
+            }
+        }
         let started = bevy::platform::time::Instant::now();
         let style = world
             .set

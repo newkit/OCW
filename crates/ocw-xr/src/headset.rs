@@ -94,6 +94,18 @@ pub fn from_user_agent(user_agent: &str) -> &'static HeadsetProfile {
     if quest1 { &QUEST_1 } else { &GENERIC }
 }
 
+/// A standalone headset's own browser, by its user agent (14I; the Quest
+/// 3 of 2026-12-09): the Meta Quest Browser (`OculusBrowser`, a `Quest`
+/// token), the Pico browser, Wolvic, or any Android device (a phone in a
+/// viewer is a mobile GPU too). A desktop browser with a PC headset is
+/// not one.
+pub fn is_standalone(user_agent: &str) -> bool {
+    let ua = user_agent.to_ascii_lowercase();
+    ["oculusbrowser", "quest", "pico", "wolvic", "android"]
+        .iter()
+        .any(|t| ua.contains(t))
+}
+
 /// The comfort budget (spec 11B / Q4 note): 72 Hz minimum, 90 Hz is
 /// enough for a seated ride.
 pub const MIN_HZ: f32 = 72.0;
@@ -170,6 +182,30 @@ mod tests {
             "",
         ] {
             assert_eq!(from_user_agent(ua).id, "generic", "{ua}");
+        }
+    }
+
+    /// 14I (the Quest 3 of 2026-12-09, OculusBrowser 157): every Quest,
+    /// a Pico, Wolvic and Android devices are standalone; desktop
+    /// browsers are not.
+    #[test]
+    fn standalone_headsets_are_found_by_their_user_agent() {
+        for ua in [
+            "Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) OculusBrowser/157.0.0.0 Chrome/140.0.0.0 VR Safari/537.36",
+            "Mozilla/5.0 (X11; Linux x86_64; Quest 2) AppleWebKit/537.36 OculusBrowser/33.0 Chrome/126.0 VR Safari/537.36",
+            "Mozilla/5.0 (X11; Linux x86_64; Quest 1) AppleWebKit/537.36 OculusBrowser/33.0 Chrome/126.0 VR Safari/537.36",
+            "Mozilla/5.0 (Linux; Android 12; A9210 Build/SKQ1) AppleWebKit/537.36 Chrome/120.0 PicoBrowser/5.0 VR Safari/537.36",
+            "Mozilla/5.0 (Android 12; Mobile VR; rv:128.0) Gecko/128.0 Firefox/128.0 Wolvic/1.8",
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36",
+        ] {
+            assert!(is_standalone(ua), "{ua}");
+        }
+        for ua in [
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0",
+            "",
+        ] {
+            assert!(!is_standalone(ua), "{ua}");
         }
     }
 

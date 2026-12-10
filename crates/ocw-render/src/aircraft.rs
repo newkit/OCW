@@ -87,6 +87,7 @@ pub fn budget(level: crate::quality::QualityLevel) -> (usize, bool) {
         Q::Medium | Q::Vr => (20, true),
         Q::Low => (10, true),
         Q::Quest1 => (6, false),
+        Q::Standalone => (4, false),
     }
 }
 

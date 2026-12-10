@@ -18,8 +18,11 @@
 //!
 //! In an immersive WebXR session on the **Oculus Quest 1** (spec §14 Phase
 //! 14, 14I W3) `auto` is the **`quest1`** level ([`resolve_xr`]), with the
-//! XR layer's render scale and fixed foveation of [`XrLayer`]; another
-//! headset keeps the rules above (the WebXR build is WebGL 2: Low). A PC
+//! XR layer's render scale and fixed foveation of [`XrLayer`]; on another
+//! standalone headset (Quest 2 / 3 / Pro, Pico, any mobile device; the
+//! Quest 3's 5 fps on Low of 2026-12-09) the **`standalone`** level, below
+//! `quest1`; a PC headset in a browser keeps the rules above (the WebXR
+//! build is WebGL 2: Low). A PC
 //! headset through the desktop app's OpenXR (spec §14 Phase 11, `--vr`)
 //! makes `auto` the **`vr`** level.
 
@@ -36,7 +39,15 @@ pub enum QualitySetting {
 
 impl QualitySetting {
     /// The setting's words (`display.quality`'s choices).
-    pub const CHOICES: &'static [&'static str] = &["auto", "low", "medium", "high", "quest1", "vr"];
+    pub const CHOICES: &'static [&'static str] = &[
+        "auto",
+        "low",
+        "medium",
+        "high",
+        "quest1",
+        "vr",
+        "standalone",
+    ];
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim() {
@@ -183,14 +194,19 @@ pub enum XrHeadset {
     /// A PC headset through OpenXR in the desktop app (spec §14 Phase 11,
     /// `--vr`): the PC's GPU draws both eyes at the headset's rate.
     Pc,
-    /// Any other (the later Quests are postponed; a PC headset in a
-    /// browser).
+    /// A standalone headset in its own browser other than the Quest 1 –
+    /// the Quest 2 / 3 / Pro, a Pico, any mobile (Android) device in an
+    /// immersive session (`ocw_xr::headset::is_standalone`): a mobile GPU
+    /// behind WebGL 2 (the Quest 3's first run, 2026-12-09: 5 fps on Low).
+    Standalone,
+    /// Any other (a PC headset in a desktop browser).
     Other,
 }
 
 /// The level in an immersive session (`xr`: its headset; `None`: the flat
-/// view): `auto` on a Quest 1 is [`QualityLevel::Quest1`], on a PC headset
-/// (the desktop's OpenXR) [`QualityLevel::Vr`], everything else as
+/// view): `auto` on a Quest 1 is [`QualityLevel::Quest1`], on another
+/// standalone headset [`QualityLevel::Standalone`], on a PC headset (the
+/// desktop's OpenXR) [`QualityLevel::Vr`], everything else as
 /// [`resolve`] (a level chosen by name always wins).
 pub fn resolve_xr(
     setting: QualitySetting,
@@ -202,6 +218,9 @@ pub fn resolve_xr(
         (QualitySetting::Auto, Some(XrHeadset::Quest1)) => {
             (QualityLevel::Quest1, "auto: Quest 1 in VR")
         }
+        (QualitySetting::Auto, Some(XrHeadset::Standalone)) => {
+            (QualityLevel::Standalone, "auto: standalone headset in VR")
+        }
         (QualitySetting::Auto, Some(XrHeadset::Pc)) => (QualityLevel::Vr, "auto: VR headset"),
         _ => resolve(setting, api, device),
     }
@@ -211,12 +230,23 @@ pub fn resolve_xr(
 /// eyes in the canvas and of the layer's framebuffer
 /// (`framebufferScaleFactor`, 1.0 = the browser's recommended size) – and
 /// the fixed foveation (`XRWebGLLayer.fixedFoveation`, 0 … 1; `None`: the
-/// browser's own). The page's `xrscale=` / `xrfoveation=` still win.
+/// browser's own) – and the frame rate asked for
+/// (`XRSession.updateTargetFrameRate`, where the headset offers it;
+/// `None`: the browser's own). The page's `xrscale=` / `xrfoveation=`
+/// still win.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct XrLayer {
     pub scale: f32,
     pub foveation: Option<f32>,
+    pub frame_rate: Option<f32>,
 }
+
+/// The `standalone` level's render scale: 0.6 of the browser's recommended
+/// framebuffer (the Quest 3's 3360 × 1760 for both eyes → 2016 × 1056).
+pub const STANDALONE_RENDER_SCALE: f32 = 0.6;
+/// The frame rate the headsets' own levels ask for: the comfort minimum
+/// (`ocw_xr::headset::MIN_HZ`), the cheapest rate the Quests offer.
+pub const STANDALONE_FRAME_RATE: f32 = 72.0;
 
 /// The `quest1` level's render scale: the Quest 1's standalone scale
 /// (`ocw_xr::headset::QUEST_1.render_scale_standalone`, 0.8 of the
@@ -232,10 +262,17 @@ impl XrLayer {
             QualityLevel::Quest1 => Self {
                 scale: QUEST1_RENDER_SCALE,
                 foveation: Some(QUEST1_FOVEATION),
+                frame_rate: Some(STANDALONE_FRAME_RATE),
+            },
+            QualityLevel::Standalone => Self {
+                scale: STANDALONE_RENDER_SCALE,
+                foveation: Some(QUEST1_FOVEATION),
+                frame_rate: Some(STANDALONE_FRAME_RATE),
             },
             _ => Self {
                 scale: 1.0,
                 foveation: None,
+                frame_rate: None,
             },
         }
     }
@@ -286,10 +323,44 @@ mod tests {
                 XrLayer::of(l),
                 XrLayer {
                     scale: 1.0,
-                    foveation: None
+                    foveation: None,
+                    frame_rate: None,
                 }
             );
         }
+    }
+
+    /// The Quest 3's run of 2026-12-09 (Low: about 5 fps): `auto` on a
+    /// standalone headset other than the Quest 1 is the `standalone`
+    /// level, with a smaller layer, the highest fixed foveation and 72 Hz;
+    /// a level by name still wins.
+    #[test]
+    fn auto_on_a_standalone_headset_is_the_standalone_level() {
+        let quest3 = DeviceInfo::from_json(r#"{"mobile": false, "cores": 6, "memory_gb": 8}"#);
+        let auto = QualitySetting::Auto;
+        assert_eq!(
+            resolve_xr(auto, GpuApi::WebGl2, &quest3, Some(XrHeadset::Standalone)),
+            (Standalone, "auto: standalone headset in VR")
+        );
+        assert_eq!(
+            resolve_xr(
+                QualitySetting::Fixed(Low),
+                GpuApi::WebGl2,
+                &quest3,
+                Some(XrHeadset::Standalone)
+            ),
+            (Low, "chosen")
+        );
+        let layer = XrLayer::of(Standalone);
+        assert!(layer.scale < XrLayer::of(Quest1).scale);
+        assert_eq!(layer.foveation, Some(1.0));
+        assert_eq!(layer.frame_rate, Some(72.0));
+        assert_eq!(XrLayer::of(Quest1).frame_rate, Some(72.0));
+        assert_eq!(
+            QualitySetting::parse("standalone"),
+            Some(QualitySetting::Fixed(Standalone))
+        );
+        assert!(QualitySetting::CHOICES.contains(&"standalone"));
     }
 
     fn desktop_browser() -> DeviceInfo {

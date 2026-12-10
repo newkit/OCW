@@ -51,7 +51,7 @@ impl Plugin for QualityPlugin {
             .console_command(ConsoleCommand::new(
                 Permission::User,
                 Command::new("quality")
-                    .about("Graphics quality: auto (by GPU and device; quest1 in VR on a Quest 1), low, medium, high or quest1; without an argument: what runs (spec §14 Phase 10 B7, Phase 14 14I W3)")
+                    .about("Graphics quality: auto (by GPU and device; in VR quest1 on a Quest 1, standalone on other standalone headsets), low, medium, high, quest1 or standalone; without an argument: what runs (spec §14 Phase 10 B7, Phase 14 14I W3)")
                     .arg(Arg::new("level").value_parser(QualitySetting::CHOICES.to_vec())),
                 |world, m| {
                     if let Some(word) = m.get_one::<String>("level") {
