@@ -4828,6 +4828,8 @@ Order: W1 first and alone (it measures the others); W2 and W3 may overlap (diffe
 - **Canopies only where they are real.** A building tagged as a roof or canopy (`building=roof`, `canopy`, `carport`), or raised (`layer>0`, a passage under it), is drawn raised over the road, with posts outside the carriageway, only where OSM says it stands over the road and what it belongs to: a fuel station's canopy (`amenity=fuel` around or on it), a supermarket's or shop's entrance canopy, a covered passage. Its look follows that kind (the fuel station's flat canopy over the pumps, the shop's canopy roof). No canopy is invented where OSM does not show one: anything else is an ordinary building and follows the rules above.
 - **Junction surfaces (places)** are not narrowed: a building on a place is cut back.
 
+**Order (2026-12-10):** the measurement (`buildings-1m`, report only) ran on the old junction patches, which are drawn too large and made most of the cut-backs on junctions (7 – 24 %); the rule is revisited and built **after the junction fixes are in** (junction heights, W2c places in the rebuilt worlds), measured again on those builds.
+
 **Next step (measure first):** the measurement is run again with the 1 m rule – how many buildings the narrowing clears, how many are cut back and by how much, how often the kerb and sidewalk are dropped – and the canopies are counted by kind and by whether OSM puts them over the road or beside it. The numbers go to the user before the build changes.
 
 ## 5. Bicycle Physics and Training Simulation
