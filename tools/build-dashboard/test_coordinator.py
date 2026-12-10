@@ -372,5 +372,49 @@ class NoLeaks(unittest.TestCase):
         self.assertIn("ALERT marge: disk 93 %", text)
 
 
+class MemWatchTests(unittest.TestCase):
+    def feed(self, w, xs):
+        return [w.update(x) for x in xs]
+
+    def test_needs_two_samples_and_notifies_once_per_crossing(self):
+        w = c.MemWatch()
+        self.assertEqual(self.feed(w, [86, 70, 86, 87, 90, 88]), [None, None, None, "warn", None, None])
+        self.assertEqual(w.level, "warn")
+
+    def test_hysteresis_clears_only_below_80(self):
+        w = c.MemWatch()
+        self.feed(w, [86, 86])
+        self.assertEqual(self.feed(w, [82, 84]), [None, None])
+        self.assertEqual(w.level, "warn")
+        w.update(79)
+        self.assertIsNone(w.level)
+        self.assertEqual(self.feed(w, [90, 90]), [None, "warn"])  # a new crossing notifies again
+
+    def test_bad_at_95_steps_down_and_escalates(self):
+        w = c.MemWatch()
+        self.assertEqual(self.feed(w, [86, 86, 96, 96]), [None, "warn", None, "bad"])
+        w.update(90)
+        self.assertEqual(w.level, "warn")
+        self.assertEqual(self.feed(w, [96, 97]), [None, "bad"])
+
+    def test_alert_names_the_top_users(self):
+        st = {"memory": {"total": 16 * GIB, "available": 2 * GIB, "available_pct": 12.5, "used": 14 * GIB},
+              "memwatch": {"level": "warn", "used_pct": 87.4, "top": [("a.scope", 6 * GIB), ("render", GIB)]}}
+        a = [x for x in c.evaluate_alerts(st, 0) if x["kind"] == "memhigh"]
+        self.assertEqual(len(a), 1)
+        self.assertIn("deb: memory 87 % used", a[0]["text"])
+        self.assertIn("a.scope", a[0]["text"])
+
+    def test_top_cgroups_sums_per_unit(self):
+        with tempfile.TemporaryDirectory(dir=str(Path.home() / "tmp")) as td:
+            for pid, rss, cg in ((1, 100, "a.service"), (2, 50, "x/tmux-spawn-1.scope"), (3, 30, "x/tmux-spawn-1.scope")):
+                p = Path(td) / str(pid)
+                p.mkdir()
+                (p / "stat").write_text("%d (job) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 0 0 %d" % (pid, rss))
+                (p / "cgroup").write_text("0::/user.slice/%s\n" % cg)
+            top = c.top_cgroups(td, 3, page=1)
+        self.assertEqual(top, [("a.service", 100), ("tmux-spawn-1.scope", 80)])
+
+
 if __name__ == "__main__":
     unittest.main()

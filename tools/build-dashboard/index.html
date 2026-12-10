@@ -848,6 +848,8 @@ function renderCoordinator(c, alerts, now) {
   const p = c.processes || {}, mem = c.memory || {}, th = c.thresholds || {};
   html += `<div class="sub">this machine · ${esc(p.processes)} processes · sampled ${dur(now - c.at)} ago</div>`;
   html += agentsBlock(lastStatus.agents);
+  const mw = c.memwatch || {};
+  if (mw.level) html += `<div class="sub"><span class="badge ${mw.level}">memory ${esc(Math.round(mw.used_pct))} % used</span> biggest: ${(mw.top || []).map((x) => esc(x[0]) + " " + bytes(x[1])).join(", ")}</div>`;
   const m = [];
   if (mem.total) m.push(meter("Memory", 100 * mem.used / mem.total, `${bytes(mem.used)} / ${bytes(mem.total)} · ${bytes(mem.available)} available`,
     100 - (th.mem_avail_pct_below || [25])[0], 100 - (th.mem_avail_pct_below || [25, 15])[1]));
