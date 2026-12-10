@@ -2002,64 +2002,76 @@ fn prepared_graph(
                 by(4.5 + 1e-9, f64::INFINITY),
             );
         }
-        // Touching roads at one height (W2c junction heights): the rows of
-        // the pairs to level, from the roads' own profiles.
-        let levels = if ocw_worldgen::junction_heights::enabled() {
-            stage("junction heights: touching roads", || {
-                use ocw_worldgen::junction_heights as jh;
-                let layers: std::collections::HashMap<i64, i8> = osm
-                    .ways
-                    .iter()
-                    .filter_map(|w| {
-                        let l = w.tag("layer")?.trim().parse::<i8>().ok()?;
-                        (l != 0).then_some((w.id, l))
-                    })
-                    .collect();
-                let walls = jh::kept_walls(|la, lo| proj.project(la, lo));
-                let pairs = jh::pairs(
-                    &graph,
-                    |e| layers.get(&graph.edges[e].osm_way).copied().unwrap_or(0),
-                    &walls,
-                );
-                let levels = jh::levels(&pairs);
-                if log {
-                    let c = jh::counts(&pairs);
-                    println!(
-                        "junction heights: {} touching pairs, {} with a step over {} m before the solve ({}); {} levelled by {} rows ({} OSM wall lines)",
-                        c.pairs,
-                        c.steps,
-                        jh::STEP_M,
-                        c.by.iter()
-                            .map(|(k, n)| format!("{k} {n}"))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        pairs
-                            .iter()
-                            .filter(|p| p.verdict() == jh::Verdict::Level)
-                            .count(),
-                        levels.len(),
-                        walls.len()
-                    );
-                }
-                levels
-            })
-        } else {
-            Vec::new()
+        // Touching roads at one height (W2c junction heights): the solve
+        // without them (the base), the touching pairs on its heights and the
+        // solve again with their rows, bounded by the base (no road moved
+        // over 2 m, none steeper than its class grade + 1 % by the rows).
+        let inputs = ss::Inputs {
+            plan: Some(&plan),
+            decks: &decks,
+            ties: &ties,
+            targets: &targets,
+            clearances: &clearances,
+            levels: &[],
+            base: None,
         };
-        let st = stage(ss::STAGE, || {
-            ss::surface_solve(
-                &mut graph,
-                &ss::Inputs {
-                    plan: Some(&plan),
-                    decks: &decks,
-                    ties: &ties,
-                    targets: &targets,
-                    clearances: &clearances,
-                    levels: &levels,
-                },
-                &ss::Options::default(),
-            )
-        });
+        let st = if ocw_worldgen::junction_heights::enabled() {
+            use ocw_worldgen::junction_heights as jh;
+            let layers: std::collections::HashMap<i64, i8> = osm
+                .ways
+                .iter()
+                .filter_map(|w| {
+                    let l = w.tag("layer")?.trim().parse::<i8>().ok()?;
+                    (l != 0).then_some((w.id, l))
+                })
+                .collect();
+            let walls = jh::kept_walls(|la, lo| proj.project(la, lo));
+            let osm_way: Vec<i64> = graph.edges.iter().map(|e| e.osm_way).collect();
+            let out = stage(ss::STAGE, || {
+                jh::solve(
+                    &mut graph,
+                    &inputs,
+                    &ss::Options::default(),
+                    |e| layers.get(&osm_way[e]).copied().unwrap_or(0),
+                    &walls,
+                )
+            });
+            if log {
+                let c = jh::counts(&out.pairs);
+                println!(
+                    "junction heights: {} touching pairs, {} with a step over {} m after the solve without them ({}); {} levelled by {} rows ({} OSM wall lines); base {:.1} s",
+                    c.pairs,
+                    c.steps,
+                    jh::STEP_M,
+                    c.by.iter()
+                        .map(|(k, n)| format!("{k} {n}"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    out.pairs
+                        .iter()
+                        .filter(|p| p.verdict() == jh::Verdict::Level)
+                        .count(),
+                    out.rows,
+                    walls.len(),
+                    out.base.seconds,
+                );
+                println!(
+                    "junction heights bound: roads moved over {} m from the base {} (largest {:.2} m), roads steeper than their class grade + 1 % by the rows {}; pairs to level still over {} m {} (over 0.5 m {})",
+                    jh::MAX_STEP_M,
+                    out.moved_over,
+                    out.moved_max_m,
+                    out.steeper,
+                    jh::STEP_M,
+                    out.left,
+                    out.left_over_half,
+                );
+            }
+            out.stats
+        } else {
+            stage(ss::STAGE, || {
+                ss::surface_solve(&mut graph, &inputs, &ss::Options::default())
+            })
+        };
         check(ss::STAGE, &graph);
         if log {
             print_solve(&st, &graph, proj);

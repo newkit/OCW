@@ -266,7 +266,22 @@ pub struct Inputs<'a> {
     /// Touching roads held at one height (W2c junction heights,
     /// [`crate::junction_heights`]).
     pub levels: &'a [crate::junction_heights::Level],
+    /// The heights of a solve without [`Self::levels`] (every edge's
+    /// profile, as [`RoadGraph`] holds them): with it, the rows may move
+    /// the road taking a ramp no more than
+    /// [`crate::junction_heights::MAX_STEP_M`] from these heights, the
+    /// other roads near them no more than [`MAIN_CAP_M`], and make none
+    /// steeper than its class grade + 1 % where it was not
+    /// ([`HOLD_WEIGHT`]; W2c junction heights, the bound).
+    pub base: Option<&'a [Vec<f64>]>,
 }
+
+/// The weight of the junction heights' bound and held grades, relative to
+/// a road's class weight (W2c junction heights): far above the heaviest
+/// level row (a trunk's, 100), so a level row gives way first – the step
+/// is left where holding it would move a road more than 2 m or make it
+/// steeper than its class allows.
+pub const HOLD_WEIGHT: f64 = 1e4;
 
 /// The solve's options.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -521,6 +536,10 @@ impl Lin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owner {
     Edge(u32),
+    /// A row of an edge held by the junction heights' bound (its grade
+    /// and its distance from the solve without the level rows), weighted
+    /// [`HOLD_WEIGHT`].
+    Held(u32),
     Vertex(u32),
     Plane(u32),
 }
@@ -537,6 +556,7 @@ enum Kind {
     Tie,
     Clearance,
     Level,
+    Bound,
     ZeroLength,
     OnRoad,
 }
@@ -553,6 +573,7 @@ impl Kind {
             Kind::Tie => "tie",
             Kind::Clearance => "clearance",
             Kind::Level => "level",
+            Kind::Bound => "bound",
             Kind::ZeroLength => "zero_length",
             Kind::OnRoad => "on_road",
         }
@@ -599,6 +620,7 @@ struct Model<'a> {
     targets: &'a [Target],
     clearances: &'a [Clearance],
     levels: &'a [crate::junction_heights::Level],
+    base: Option<&'a [Vec<f64>]>,
 }
 
 impl Model<'_> {
@@ -731,6 +753,61 @@ impl Model<'_> {
         let t = ((d - s.arcs[i]) / seg).clamp(0.0, 1.0);
         lin.add(self.node(e, i), sign * (1.0 - t));
         lin.add(self.node(e, i + 1), sign * t);
+    }
+
+    /// The junction heights' bound on edge `e` (its rows from `first` on,
+    /// as [`Self::edge_rows`] made them): its grades held within the class
+    /// grade + 1 % or the base solve's grade where that was steeper, and
+    /// every interior sample within `width` of the base solve (the
+    /// vertices are bounded once by the caller).
+    fn hold_edge(
+        &self,
+        e: usize,
+        first: usize,
+        base_v: &[Option<f64>],
+        width: f64,
+        rows: &mut Vec<RowDef>,
+    ) {
+        let Some(base) = self.base else {
+            return;
+        };
+        let b = &base[e];
+        let value = |node: Node| -> Option<f64> {
+            match node {
+                Node::V(v) => base_v[v as usize],
+                Node::S(f, i) if f as usize == e => b.get(i as usize).copied(),
+                _ => None,
+            }
+        };
+        for r in &mut rows[first..] {
+            if r.kind != Kind::Grade || r.owner != Owner::Edge(e as u32) {
+                continue;
+            }
+            let Some(v) = r
+                .lin
+                .terms
+                .iter()
+                .map(|&(n, c)| value(n).map(|h| c * h))
+                .sum::<Option<f64>>()
+            else {
+                continue;
+            };
+            r.lo = r.lo.min(v);
+            r.hi = r.hi.max(v);
+            r.owner = Owner::Held(e as u32);
+        }
+        let n = self.n(e);
+        for (i, &h) in b.iter().enumerate().take(n.saturating_sub(1)).skip(1) {
+            let mut lin = Lin::default();
+            lin.add(Node::S(e as u32, i as u32), 1.0);
+            rows.push(RowDef {
+                lin,
+                lo: h - width,
+                hi: h + width,
+                kind: Kind::Bound,
+                owner: Owner::Held(e as u32),
+            });
+        }
     }
 
     fn usable(&self, e: usize) -> bool {
@@ -1386,6 +1463,9 @@ pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) 
         targets: inputs.targets,
         clearances: inputs.clearances,
         levels: inputs.levels,
+        base: inputs
+            .base
+            .filter(|b| !inputs.levels.is_empty() && b.len() == g.edges.len()),
     };
     let through: Vec<Option<[usize; 2]>> = (0..nv)
         .map(|v| {
@@ -1586,6 +1666,52 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
             levels_of[l.b.0].push(k);
         }
     }
+    // The edges the bound holds: those with level rows and their
+    // neighbours (a road dragged at its end drags the next one), and the
+    // base heights of their vertices. A held edge may move up to 2 m if it
+    // is no heavier than a minor road of the rows on it or beside it (it
+    // takes the ramp), else as little as a main road's cap.
+    let mut held = vec![false; ne];
+    let mut width = vec![MAIN_CAP_M; ne];
+    let mut base_v: Vec<Option<f64>> = vec![None; nv];
+    if let Some(base) = m.base {
+        let mut taker = vec![0.0f64; ne];
+        for l in m.levels.iter().filter(|l| l.a.0 < ne && l.b.0 < ne) {
+            let w = class_weight(g.edges[l.a.0].class);
+            for e in [l.a.0, l.b.0] {
+                held[e] = true;
+                taker[e] = taker[e].max(w);
+            }
+            let edge = &g.edges[l.a.0];
+            for v in [edge.from.0 as usize, edge.to.0 as usize] {
+                for &f in &m.adj[v] {
+                    taker[f] = taker[f].max(w);
+                }
+            }
+        }
+        for e in (0..ne).filter(|&e| !levels_of[e].is_empty()) {
+            let edge = &g.edges[e];
+            for v in [edge.from.0 as usize, edge.to.0 as usize] {
+                for &f in &m.adj[v] {
+                    held[f] = true;
+                }
+            }
+        }
+        for e in 0..ne {
+            if class_weight(g.edges[e].class) <= taker[e] {
+                width[e] = crate::junction_heights::MAX_STEP_M;
+            }
+        }
+        for (e, edge) in g.edges.iter().enumerate() {
+            let (b, n) = (&base[e], m.n(e));
+            if held[e] && b.len() == n && n > 0 {
+                base_v[edge.from.0 as usize].get_or_insert(b[0]);
+                base_v[edge.to.0 as usize].get_or_insert(b[n - 1]);
+            } else {
+                held[e] = false;
+            }
+        }
+    }
     // Planes touching each edge.
     let mut planes_of: Vec<Vec<u32>> = vec![Vec::new(); ne];
     for (j, jp) in m.plan.junctions.iter().enumerate() {
@@ -1723,7 +1849,39 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
         let mut rows: Vec<RowDef> = Vec::new();
         let mut squares: Vec<SquareDef> = Vec::new();
         for &e in &free {
+            let first = rows.len();
             m.edge_rows(e, &mut rows, &mut squares);
+            if held[e] {
+                m.hold_edge(e, first, &base_v, width[e], &mut rows);
+            }
+        }
+        // The bound's vertices (once each).
+        let mut hv: Vec<usize> = Vec::new();
+        for &e in free.iter().filter(|&&e| held[e]) {
+            hv.push(g.edges[e].from.0 as usize);
+            hv.push(g.edges[e].to.0 as usize);
+        }
+        hv.sort_unstable();
+        hv.dedup();
+        for v in hv {
+            if let Some(b) = base_v[v] {
+                let mut lin = Lin::default();
+                lin.add(Node::V(v as u32), 1.0);
+                let owner = m.adj[v].iter().copied().find(|&e| held[e]).unwrap_or(0);
+                // The narrowest of its held roads' bounds.
+                let wv = m.adj[v]
+                    .iter()
+                    .filter(|&&e| held[e])
+                    .map(|&e| width[e])
+                    .fold(crate::junction_heights::MAX_STEP_M, f64::min);
+                rows.push(RowDef {
+                    lin,
+                    lo: b - wv,
+                    hi: b + wv,
+                    kind: Kind::Bound,
+                    owner: Owner::Held(owner as u32),
+                });
+            }
         }
         let mut vseen: Vec<usize> = Vec::new();
         for &e in &free {
@@ -1907,6 +2065,7 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
                     | Kind::CrossSlope
                     | Kind::Clearance
                     | Kind::Level
+                    | Kind::Bound
             );
             let w = match r.owner {
                 // R2 (W2c (1)): a connecting road's grade and curvature are
@@ -1919,6 +2078,7 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
                     class_weight(g.edges[e as usize].class) * CONNECTOR_YIELD
                 }
                 Owner::Edge(e) => class_weight(g.edges[e as usize].class),
+                Owner::Held(_) => HOLD_WEIGHT,
                 Owner::Vertex(v) => m.weight_v[v as usize].max(1.0),
                 Owner::Plane(j) => {
                     m.weight_v[m.plan.junctions[j as usize].vertex as usize].max(1.0)
@@ -2073,7 +2233,7 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
                 continue;
             }
             let mine = match owner {
-                Owner::Edge(e) => own.binary_search(&(e as usize)).is_ok(),
+                Owner::Edge(e) | Owner::Held(e) => own.binary_search(&(e as usize)).is_ok(),
                 Owner::Vertex(v) => newly_v.contains(&(v as usize)),
                 Owner::Plane(j) => p_values.iter().any(|p| p.0 == j as usize),
             };

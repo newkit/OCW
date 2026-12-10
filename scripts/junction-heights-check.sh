@@ -11,7 +11,10 @@
 #   scripts/remote.sh marge run 'bash scripts/junction-heights-check.sh [STAGE...]'
 # STAGE: build (the four packages and their places), measure (the counts),
 # shots (pictures and side-by-sides), all (default: build measure shots).
-# WORLDS="liechtenstein" / VARIANTS="jh" pick a subset; REUSE=1 keeps a
+# WORLDS="liechtenstein" / VARIANTS="jh" pick a subset (a variant other than
+# main builds with the levelling: VARIANTS="jh2" JH=jh2 builds a second
+# version beside jh; PICS sets the pictures' folder, ONLY="tD tF" the
+# camera places shot); REUSE=1 keeps a
 # finished package (its build log complete) and redoes only its places; OUT (default
 # ~/src/OCW/data/junction-heights) holds the packages and the reports;
 # pictures go to test-output/junction-heights/<place>-<view>-<variant>.jpg
@@ -29,7 +32,10 @@
 set -u
 D=$HOME/src/OCW/data
 O=${OUT:-$D/junction-heights}
-P=test-output/junction-heights
+P=${PICS:-test-output/junction-heights}
+# The variant the measure compares with main (jh, or jh2 for a second
+# version of the work built beside the first).
+JH=${JH:-jh}
 WORLDS=${WORLDS:-tenerife liechtenstein}
 VARIANTS=${VARIANTS:-main jh}
 STAGES=${*:-build measure shots}
@@ -98,8 +104,8 @@ measure() {
     for w in $WORLDS; do
         local r=$O/report-$w.txt
         {
-            echo "=== $w: junction-steps (jh against main)"
-            "$WB" junction-steps --world "$O/jh/$w.ocwpkg" --before "$O/main/$w.ocwpkg" \
+            echo "=== $w: junction-steps ($JH against main)"
+            "$WB" junction-steps --world "$O/$JH/$w.ocwpkg" --before "$O/main/$w.ocwpkg" \
                 --pbf "$(pbf "$w")" --list 12
             for v in $VARIANTS; do
                 echo "=== $w $v: kept apart in the grouping"
@@ -133,7 +139,9 @@ riders() { # n: a made-up look per camera, the same for both variants
 label() {
     case $1 in
     main) echo "main (before)" ;;
-    *) echo "junction-heights" ;;
+    jh) echo "junction-heights" ;;
+    jh2) echo "junction-heights v2 (bounded)" ;;
+    *) echo "junction-heights $1" ;;
     esac
 }
 
@@ -149,6 +157,7 @@ shots() {
     for w in $WORLDS; do
         while read -r place view x y z yaw pitch sx sz rider; do
             [ -z "$place" ] || [ "${place:0:1}" = "#" ] && continue
+            [ -n "${ONLY:-}" ] && [[ " $ONLY " != *" $place "* ]] && continue
             for v in $VARIANTS; do
                 # A fresh, empty config / data / home per shot (never the
                 # build account's: no real trainer, no microphone); the
@@ -180,11 +189,14 @@ shots() {
     for a in "$P"/*-main.jpg; do
         local b=${a%-main.jpg} n
         n=$(basename "$b")
-        [ -f "$b-jh.jpg" ] || continue
-        ffmpeg -loglevel error -y -i "$a" -i "$b-jh.jpg" -filter_complex \
-            "[0:v]scale=960:-2,drawtext=fontfile=$font:text='$n  main (before)':x=16:y=16:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=8[v0];[1:v]scale=960:-2,drawtext=fontfile=$font:text='$n  junction-heights':x=16:y=16:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=8[v1];[v0][v1]hstack=inputs=2" \
+        [ -f "$b-$JH.jpg" ] || continue
+        [ -n "${ONLY:-}" ] && [[ " $ONLY " != *" ${n%%-*} "* ]] && continue
+        local lb
+        lb=$(label "$JH")
+        ffmpeg -loglevel error -y -i "$a" -i "$b-$JH.jpg" -filter_complex \
+            "[0:v]scale=960:-2,drawtext=fontfile=$font:text='$n  main (before)':x=16:y=16:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=8[v0];[1:v]scale=960:-2,drawtext=fontfile=$font:text='$n  $lb':x=16:y=16:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=8[v1];[v0][v1]hstack=inputs=2" \
             -q:v 3 "$b-compare.jpg" &&
-            echo "| $(date +%F) | $(date +%T) | $commit | marge, ocw-desktop (Wayland shot, app window) + ffmpeg | - | junction heights: $n, side by side main / junction-heights | [$n-compare.jpg]($n-compare.jpg) |" >>"$P/index.md"
+            echo "| $(date +%F) | $(date +%T) | $commit | marge, ocw-desktop (Wayland shot, app window) + ffmpeg | - | junction heights: $n, side by side main / $lb | [$n-compare.jpg]($n-compare.jpg) |" >>"$P/index.md"
     done
     ls "$P"
 }

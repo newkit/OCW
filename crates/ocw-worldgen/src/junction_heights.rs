@@ -23,6 +23,21 @@
 //! - a step over [`MAX_STEP_M`] (left as it is: no ramp of that size is
 //!   plausible within a junction; listed as too large).
 //!
+//! **The bound** ([`solve`]): the pairs and their steps are taken from a
+//! solve without the level rows (the base: the heights a rider meets
+//! without this work – the roads' own profiles are not, the solve moves
+//! main roads by metres), and the solve with the rows holds the roads
+//! near them to the base: the road that takes the ramp (the minor one, or
+//! one of its class, or a road of no higher class joining it) within
+//! [`MAX_STEP_M`], every other road within the main roads' cap
+//! ([`crate::surface_solve::MAIN_CAP_M`]), and every one of them within
+//! its class grade plus 1 % (or the base's grade where that is steeper
+//! already) – far heavier than the rows
+//! ([`crate::surface_solve::HOLD_WEIGHT`]). A ramp that would break them
+//! is lengthened along the road as far as it can be, else the step is
+//! left: no road is dragged by metres, made too steep, or a major road
+//! pulled to a minor one.
+//!
 //! [`pairs`] is shared by the build (the rows) and the measurement
 //! (`world-builder junction-steps`), which evaluates the same pairs on a
 //! finished package.
@@ -263,7 +278,7 @@ impl Pair {
             .max_by(|a, b| a.dh.abs().total_cmp(&b.dh.abs()))
     }
 
-    /// What the build does with it (by its heights before the solve).
+    /// What the build does with it (by its heights in the base solve).
     pub fn verdict(&self) -> Verdict {
         let dh = self.max_dh();
         match self.real {
@@ -517,6 +532,138 @@ pub fn counts(pairs: &[Pair]) -> Counts {
         *c.by.entry(key).or_default() += 1;
     }
     c
+}
+
+/// What [`solve`] did.
+#[derive(Debug, Clone, Default)]
+pub struct Outcome {
+    /// The touching pairs on the base solve's heights (their verdicts).
+    pub pairs: Vec<Pair>,
+    /// The level rows.
+    pub rows: usize,
+    /// The solve without the rows (the base) and the one with them.
+    pub base: crate::surface_solve::Stats,
+    pub stats: crate::surface_solve::Stats,
+    /// The bound's check on the result: roads moved more than
+    /// [`MAX_STEP_M`] (+ 10 cm: the bound is elastic) from the base, the
+    /// largest move (m), roads now steeper than their class grade + 1 %
+    /// that were not.
+    pub moved_over: usize,
+    pub moved_max_m: f64,
+    pub steeper: usize,
+    /// Pairs to level still over [`STEP_M`] after the solve (the bound or
+    /// the fixed heights left the step), and those of them over 0.5 m.
+    pub left: usize,
+    pub left_over_half: usize,
+}
+
+/// The largest grade of a profile (|rise| / run over intervals of 1 m or
+/// more, as the measurement reads it).
+fn max_grade(e: &ocw_world::graph::Edge, profile: &[f64]) -> f64 {
+    let len = e.length_m();
+    let arc = |i: usize| (i as f64 * ocw_world::graph::PROFILE_STEP_M).min(len);
+    let mut g = 0.0f64;
+    for i in 0..profile.len().saturating_sub(1) {
+        let ds = arc(i + 1) - arc(i);
+        if ds >= 1.0 {
+            g = g.max(((profile[i + 1] - profile[i]) / ds).abs());
+        }
+    }
+    g
+}
+
+/// The height solve with junction heights (W2c), bounded: first the solve
+/// without level rows (the base: the heights a rider would meet without
+/// this work), then the touching pairs on those heights ([`pairs`]: a step
+/// over [`MAX_STEP_M`] is too large there), then the solve again from the
+/// roads' own profiles with their rows – each road near them held within
+/// [`MAX_STEP_M`] of the base and its grades within its class grade + 1 %
+/// (or the base's grade where that was steeper already), both far above
+/// the level rows' weight: where a ramp would break either, the ramp is
+/// lengthened as far as the road allows and else the step is left
+/// (counted in [`Outcome::left`]). Writes the result into `graph`.
+pub fn solve(
+    graph: &mut RoadGraph,
+    inputs: &crate::surface_solve::Inputs<'_>,
+    opt: &crate::surface_solve::Options,
+    layer: impl Fn(usize) -> i8 + Sync,
+    walls: &Walls,
+) -> Outcome {
+    use crate::surface_solve::{Inputs, surface_solve};
+    let mut base_g = graph.clone();
+    let base = surface_solve(
+        &mut base_g,
+        &Inputs {
+            levels: &[],
+            base: None,
+            ..*inputs
+        },
+        opt,
+    );
+    let ps = pairs(&base_g, &layer, walls);
+    let rows = levels(&ps);
+    if rows.is_empty() {
+        *graph = base_g;
+        return Outcome {
+            pairs: ps,
+            stats: base.clone(),
+            base,
+            ..Default::default()
+        };
+    }
+    let base_profiles: Vec<Vec<f64>> = base_g.edges.iter().map(|e| e.profile.clone()).collect();
+    let stats = surface_solve(
+        graph,
+        &Inputs {
+            levels: &rows,
+            base: Some(&base_profiles),
+            ..*inputs
+        },
+        opt,
+    );
+    let mut out = Outcome {
+        rows: rows.len(),
+        base,
+        stats,
+        ..Default::default()
+    };
+    for (e, (a, b)) in graph.edges.iter().zip(&base_profiles).enumerate() {
+        if a.profile.len() != b.len() || b.len() < 2 {
+            continue;
+        }
+        let moved = a
+            .profile
+            .iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f64::max);
+        out.moved_max_m = out.moved_max_m.max(moved);
+        if moved > MAX_STEP_M + 0.1 {
+            out.moved_over += 1;
+        }
+        if a.bridge || a.tunnel {
+            continue;
+        }
+        let lim = crate::profile::limits(a.class).0 + crate::surface_solve::GRADE_ALLOWANCE + 1e-3;
+        if max_grade(a, &a.profile) > lim && max_grade(&graph.edges[e], b) <= lim {
+            out.steeper += 1;
+        }
+    }
+    let after: BTreeMap<(usize, usize), f64> = pairs(graph, &layer, walls)
+        .iter()
+        .map(|p| ((p.minor, p.major), p.max_dh()))
+        .collect();
+    for p in ps.iter().filter(|p| p.verdict() == Verdict::Level) {
+        let dh = after.get(&(p.minor, p.major)).copied().unwrap_or(0.0);
+        if dh > STEP_M {
+            out.left += 1;
+            if dh > 0.5 {
+                out.left_over_half += 1;
+            }
+        }
+    }
+    out.pairs = ps;
+    out
 }
 
 /// Whether the build levels touching roads (`OCW_JUNCTION_HEIGHTS=off`

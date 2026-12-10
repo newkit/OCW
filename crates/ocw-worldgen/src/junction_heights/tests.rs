@@ -355,3 +355,195 @@ fn roads_meeting_at_a_junction_vertex_are_not_paired_there_but_side_by_side_beyo
         g.edges[2].profile
     );
 }
+
+/// The rows of every touching sample of `ps`, whatever their verdict (to
+/// drive the solve past the pair check).
+fn all_rows(ps: &[Pair]) -> Vec<Level> {
+    ps.iter()
+        .flat_map(|p| {
+            p.samples.iter().map(|s| Level {
+                a: (p.minor, s.s_minor),
+                b: (p.major, s.s_major),
+            })
+        })
+        .collect()
+}
+
+fn solve_with_base(g: &mut RoadGraph, rows: &[Level], base: &[Vec<f64>]) {
+    let plan = crate::surface_plan::of_graph(g);
+    let st = surface_solve(
+        g,
+        &Inputs {
+            plan: Some(&plan),
+            levels: rows,
+            base: Some(base),
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+}
+
+fn largest_move(a: &RoadGraph, b: &RoadGraph, e: usize) -> f64 {
+    a.edges[e]
+        .profile
+        .iter()
+        .zip(&b.edges[e].profile)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn the_bound_keeps_a_minor_road_within_2_m_of_the_base() {
+    // Rows that would drag the residential road 5 m down onto the primary
+    // (as a major road moved by the solve would): without the bound it
+    // follows them all the way, with it it moves 2 m and the step is left.
+    let g0 = minor_meets_major(5.0);
+    let rows = all_rows(&pairs(&g0, no_layers, &Walls::default()));
+    assert!(!rows.is_empty());
+    let mut base = g0.clone();
+    solve(&mut base, &[]);
+    let base_profiles: Vec<Vec<f64>> = base.edges.iter().map(|e| e.profile.clone()).collect();
+
+    let mut free = g0.clone();
+    solve(&mut free, &rows);
+    assert!(
+        largest_move(&free, &base, 1) > 4.0,
+        "unbounded rows drag it: {}",
+        largest_move(&free, &base, 1)
+    );
+
+    let mut held = g0.clone();
+    solve_with_base(&mut held, &rows, &base_profiles);
+    let moved = largest_move(&held, &base, 1);
+    assert!(
+        moved <= MAX_STEP_M + 0.1,
+        "moved {moved} m: {:?}",
+        held.edges[1].profile
+    );
+    assert!(
+        moved > MAX_STEP_M - 0.2,
+        "it still goes as far as allowed: {moved}"
+    );
+    // The primary keeps within its cap (Q2 (b): 0.3 m) and the elastic
+    // bound's give (a row per metre here, pulling 3 m).
+    let primary = largest_move(&held, &base, 0);
+    assert!(primary < 0.45, "the primary stays: {primary}");
+    let left = worst(&held);
+    assert!(
+        (2.6..3.3).contains(&left),
+        "the rest is left as a step: {left}"
+    );
+}
+
+/// A residential road 6 m long that continues a primary road (a way
+/// split, no junction surface: the primary holds its far end at 101.95 m)
+/// and ends touching another primary 1.95 m lower: a ramp of 20.5 % takes
+/// 1.23 m of it.
+fn short_minor_between_primaries() -> RoadGraph {
+    let mut g = empty();
+    road(
+        &mut g,
+        vec![[0.0, 0.0], [200.0, 0.0]],
+        [None, None],
+        RoadClass::Primary,
+        7.0,
+        |_| 100.0,
+    );
+    let north = road(
+        &mut g,
+        vec![[100.0, 200.0], [100.0, 10.0]],
+        [None, None],
+        RoadClass::Primary,
+        7.0,
+        |_| 101.95,
+    );
+    let j = g.edges[north].to.0;
+    road(
+        &mut g,
+        vec![[100.0, 10.0], [100.0, 4.0]],
+        [Some(j), None],
+        RoadClass::Residential,
+        5.0,
+        |_| 101.95,
+    );
+    g
+}
+
+#[test]
+fn a_ramp_never_gets_steeper_than_its_class_allows() {
+    let g0 = short_minor_between_primaries();
+    let ps = pairs(&g0, no_layers, &Walls::default());
+    let p = ps.iter().find(|p| p.minor == 2).expect("the pair");
+    assert_eq!(p.major, 0);
+    assert_eq!(p.verdict(), Verdict::Level);
+    let lim =
+        crate::profile::limits(RoadClass::Residential).0 + crate::surface_solve::GRADE_ALLOWANCE;
+
+    // Unbounded, the rows pull the primary the residential road continues
+    // (and the ramp would be over 30 % on 6 m if it held).
+    let mut base = g0.clone();
+    solve(&mut base, &[]);
+    let mut free = g0.clone();
+    solve(&mut free, &levels(&ps));
+    let pulled = largest_move(&free, &base, 1);
+    assert!(pulled > 0.5, "unbounded: {pulled}");
+
+    // Bounded: the ramp stops at the class grade + 1 % and the rest of the
+    // step is left.
+    let mut g = g0.clone();
+    let out = solve_bounded(&mut g);
+    assert_eq!(out.steeper, 0);
+    let grade = max_grade(&g.edges[2], &g.edges[2].profile);
+    assert!(
+        grade <= lim + 2e-3,
+        "{grade} vs {lim}: {:?}",
+        g.edges[2].profile
+    );
+    let end = *g.edges[2].profile.last().unwrap();
+    assert!(end < 101.95 - 1.0, "it ramps as far as it may: {end}");
+    let primary = largest_move(&g, &base, 1);
+    assert!(primary < 0.35, "the primary stays: {primary}");
+    assert_eq!(out.left, 1, "the rest is a step");
+}
+
+fn solve_bounded(g: &mut RoadGraph) -> Outcome {
+    let plan = crate::surface_plan::of_graph(g);
+    let out = super::solve(
+        g,
+        &Inputs {
+            plan: Some(&plan),
+            ..Default::default()
+        },
+        &Options::default(),
+        no_layers,
+        &Walls::default(),
+    );
+    assert!(
+        out.stats.blocks.iter().all(|b| b.solved),
+        "{}",
+        out.stats.summary()
+    );
+    out
+}
+
+#[test]
+fn the_bounded_solve_still_levels_what_it_can() {
+    let mut g = minor_meets_major(0.6);
+    let out = solve_bounded(&mut g);
+    assert!(out.rows > 0);
+    assert_eq!((out.moved_over, out.steeper, out.left), (0, 0, 0));
+    assert!(worst(&g) < 0.06, "{}", worst(&g));
+}
+
+#[test]
+fn the_bounded_solve_without_pairs_is_the_plain_solve() {
+    let mut a = minor_meets_major(MAX_STEP_M + 0.5);
+    let mut b = a.clone();
+    let out = solve_bounded(&mut a);
+    assert_eq!(out.rows, 0);
+    solve(&mut b, &[]);
+    for (x, y) in a.edges.iter().zip(&b.edges) {
+        assert_eq!(x.profile, y.profile);
+    }
+}

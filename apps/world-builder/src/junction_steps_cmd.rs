@@ -277,6 +277,10 @@ pub fn run(world: &Path, before: Option<&PathBuf>, pbfs: &[PathBuf], list: usize
     );
     println!("{}", dist("ramp length (m)", lens, " m"));
     println!("{}", dist("added grade (%)", grades.clone(), " %"));
+    println!(
+        "  roads moved over {MAX_STEP_M} m (+ 10 cm): {}",
+        dhs.iter().filter(|&&d| d > MAX_STEP_M + 0.1).count()
+    );
     println!("{}", dist("height change (m)", dhs, " m"));
     let mut hist = [0usize; 6];
     for g in &grades {
