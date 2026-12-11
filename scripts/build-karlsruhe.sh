@@ -8,7 +8,8 @@
 #
 # forest  one attempt to fetch the forest cells of the box into
 #         OUT/forest (the data folder's own forest/ is only read);
-# trial   `package` of the north half only, to measure time and peak memory;
+# trial   `package` of the north half only, to measure time and peak memory
+#         (OCW_TRIAL_BOX=S,W,N,E and OCW_TRIAL_NAME=NAME for a smaller piece);
 # full    the whole box: package, the six routes of Q3, calibration with
 #         forest, tunnels, vegetation, the checks and the grid files.
 #
@@ -101,9 +102,10 @@ case ${1:?usage: build-karlsruhe.sh forest|trial|full} in
     fi
     ;;
   trial)
-    package trial-north "$NORTH_HALF" "$OUT/trial-north-half.ocwpkg"
-    grep -E " tiles \(|quality level|^surface solve" "$OUT/trial-north.log" || true
-    ls -l "$OUT"/trial-north-half.ocwpkg*
+    name=${OCW_TRIAL_NAME:-trial-north}
+    package "$name" "${OCW_TRIAL_BOX:-$NORTH_HALF}" "$OUT/$name.ocwpkg"
+    grep -E " tiles \(|quality level|^surface solve" "$OUT/$name.log" || true
+    ls -l "$OUT/$name".ocwpkg*
     ;;
   full)
     pkg=$OUT/blackforest-karlsruhe.ocwpkg
