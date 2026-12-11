@@ -1,0 +1,549 @@
+use ocw_world::graph::{Edge, EdgeId, Oneway, PROFILE_STEP_M, RoadClass, RoadGraph, VertexId};
+
+use super::*;
+use crate::surface_solve::{Inputs, Options, surface_solve};
+
+/// Adds a road along `points` (a new vertex at each end unless given)
+/// with heights `h(s)`.
+fn road(
+    g: &mut RoadGraph,
+    points: Vec<P2>,
+    ends: [Option<u32>; 2],
+    class: RoadClass,
+    width_m: f64,
+    h: impl Fn(f64) -> f64,
+) -> usize {
+    let mut v = |p: P2, given: Option<u32>| {
+        given.unwrap_or_else(|| {
+            g.vertices.push(p);
+            (g.vertices.len() - 1) as u32
+        })
+    };
+    let from = v(points[0], ends[0]);
+    let to = v(*points.last().unwrap(), ends[1]);
+    let len: f64 = points
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum();
+    let n = (len / PROFILE_STEP_M).ceil() as usize;
+    let k = g.edges.len();
+    g.edges.push(Edge {
+        id: EdgeId(k as u64),
+        from: VertexId(from),
+        to: VertexId(to),
+        points,
+        class,
+        name: None,
+        width_m,
+        bridge: false,
+        tunnel: false,
+        dead_end_m: None,
+        boundary: false,
+        oneway: Oneway::No,
+        osm_way: k as i64 + 1,
+        profile: (0..=n)
+            .map(|i| h((i as f64 * PROFILE_STEP_M).min(len)))
+            .collect(),
+    });
+    k
+}
+
+fn empty() -> RoadGraph {
+    RoadGraph {
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        boundary_vertices: Default::default(),
+    }
+}
+
+/// A primary road along x (7 m wide, flat at 100 m) and a residential
+/// road (5 m) coming from +z whose end stops 4 m from the primary's centre
+/// line – on its band, not joined to it – `step` m higher.
+fn minor_meets_major(step: f64) -> RoadGraph {
+    let mut g = empty();
+    road(
+        &mut g,
+        vec![[0.0, 0.0], [200.0, 0.0]],
+        [None, None],
+        RoadClass::Primary,
+        7.0,
+        |_| 100.0,
+    );
+    // From (100, 80) down to (100, 4): its end is `step` above the road,
+    // rising 2 % away from it.
+    road(
+        &mut g,
+        vec![[100.0, 80.0], [100.0, 4.0]],
+        [None, None],
+        RoadClass::Residential,
+        5.0,
+        move |s| 100.0 + step + 0.02 * (76.0 - s),
+    );
+    g
+}
+
+fn no_layers(_: usize) -> i8 {
+    0
+}
+
+fn solve(g: &mut RoadGraph, levels: &[Level]) {
+    let plan = crate::surface_plan::of_graph(g);
+    let st = surface_solve(
+        g,
+        &Inputs {
+            plan: Some(&plan),
+            levels,
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+}
+
+/// The largest |height difference| of the pairs of `g` where they touch.
+fn worst(g: &RoadGraph) -> f64 {
+    pairs(g, no_layers, &Walls::default())
+        .iter()
+        .map(Pair::max_dh)
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_minor_road_meeting_a_major_one_at_a_step_is_ramped_to_its_height() {
+    let mut g = minor_meets_major(0.6);
+    let before = g.clone();
+    let ps = pairs(&g, no_layers, &Walls::default());
+    assert_eq!(ps.len(), 1, "{ps:?}");
+    let p = &ps[0];
+    assert_eq!((p.minor, p.major), (1, 0));
+    assert!(!p.shared);
+    assert_eq!(p.verdict(), Verdict::Level);
+    assert!((0.6..0.7).contains(&p.max_dh()), "{}", p.max_dh());
+    let rows = levels(&ps);
+    assert!(!rows.is_empty());
+    solve(&mut g, &rows);
+    // At the junction the two are at one height …
+    let end = *g.edges[1].profile.last().unwrap();
+    let main = g.edges[0].height_at(100.0).unwrap();
+    assert!((end - main).abs() < 0.05, "{end} vs {main}");
+    assert!(worst(&g) < 0.06, "{}", worst(&g));
+    // … the major road stays (within a tenth of a metre: the solve's
+    // compromise by the class weights) and the minor road took the step: a
+    // ramp that fades out along it.
+    for (a, b) in g.edges[0].profile.iter().zip(&before.edges[0].profile) {
+        assert!((a - b).abs() < 0.1, "major moved {a} vs {b}");
+    }
+    let d: Vec<f64> = g.edges[1]
+        .profile
+        .iter()
+        .zip(&before.edges[1].profile)
+        .map(|(a, b)| a - b)
+        .collect();
+    assert!(d.last().unwrap() < &-0.5, "{d:?}");
+    assert!(d[0].abs() < 0.1, "the ramp reaches the far end: {d:?}");
+    // The added grade stays moderate (the smoothness spreads it).
+    let added = d
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs() / PROFILE_STEP_M)
+        .fold(0.0, f64::max);
+    assert!(added < 0.12, "added grade {added}: {d:?}");
+}
+
+#[test]
+fn without_rows_the_step_stays() {
+    let mut g = minor_meets_major(0.6);
+    solve(&mut g, &[]);
+    assert!(worst(&g) > 0.5, "{}", worst(&g));
+}
+
+#[test]
+fn bridges_tunnels_and_layers_are_real_and_untouched() {
+    for kind in 0..3 {
+        let mut g = minor_meets_major(0.6);
+        match kind {
+            0 => g.edges[0].bridge = true,
+            1 => g.edges[1].tunnel = true,
+            _ => {}
+        }
+        let layer = |e: usize| if kind == 2 && e == 0 { 1 } else { 0 };
+        let ps = pairs(&g, layer, &Walls::default());
+        assert_eq!(ps.len(), 1);
+        let want = [Real::Bridge, Real::Tunnel, Real::Layer][kind];
+        assert_eq!(ps[0].verdict(), Verdict::Real(want));
+        assert!(levels(&ps).is_empty());
+    }
+}
+
+#[test]
+fn a_wall_between_the_roads_keeps_the_step() {
+    // Two residential roads side by side, 6 m apart, 0.8 m apart in height,
+    // a retaining wall between them.
+    let mut g = empty();
+    road(
+        &mut g,
+        vec![[0.0, 0.0], [100.0, 0.0]],
+        [None, None],
+        RoadClass::Residential,
+        5.0,
+        |_| 50.0,
+    );
+    road(
+        &mut g,
+        vec![[0.0, 6.0], [100.0, 6.0]],
+        [None, None],
+        RoadClass::Residential,
+        5.0,
+        |_| 50.8,
+    );
+    let wall = Walls::new([(WallKind::RetainingWall, vec![[-5.0, 3.0], [105.0, 3.0]])]);
+    let ps = pairs(&g, no_layers, &wall);
+    assert_eq!(ps.len(), 1);
+    assert_eq!(
+        ps[0].verdict(),
+        Verdict::Real(Real::Wall(WallKind::RetainingWall))
+    );
+    assert!(levels(&ps).is_empty());
+    // A wall across the roads (not along them) is no reason.
+    let across = Walls::new([(WallKind::Wall, vec![[50.0, -5.0], [50.0, 11.0]])]);
+    let ps = pairs(&g, no_layers, &across);
+    assert_eq!(ps[0].verdict(), Verdict::Level);
+}
+
+#[test]
+fn a_step_over_the_limit_is_left_as_too_large() {
+    let g = minor_meets_major(MAX_STEP_M + 0.5);
+    let ps = pairs(&g, no_layers, &Walls::default());
+    assert_eq!(ps[0].verdict(), Verdict::TooLarge);
+    assert!(levels(&ps).is_empty());
+    assert_eq!(counts(&ps).by.get("too large"), Some(&1));
+}
+
+#[test]
+fn a_chain_of_touching_roads_is_levelled_together() {
+    // A primary road (100 m), a residential one beside it 0.5 m higher and
+    // a service road beside that 1.0 m higher: each touches the next only.
+    let mut g = empty();
+    road(
+        &mut g,
+        vec![[0.0, 0.0], [150.0, 0.0]],
+        [None, None],
+        RoadClass::Primary,
+        7.0,
+        |_| 100.0,
+    );
+    road(
+        &mut g,
+        vec![[30.0, 6.5], [120.0, 6.5]],
+        [None, None],
+        RoadClass::Residential,
+        5.0,
+        |_| 100.5,
+    );
+    road(
+        &mut g,
+        vec![[40.0, 11.0], [110.0, 11.0]],
+        [None, None],
+        RoadClass::Service,
+        3.0,
+        |_| 101.0,
+    );
+    let ps = pairs(&g, no_layers, &Walls::default());
+    let keys: Vec<(usize, usize)> = ps.iter().map(|p| (p.minor, p.major)).collect();
+    assert_eq!(keys, vec![(1, 0), (2, 1)], "{ps:?}");
+    let before = g.clone();
+    solve(&mut g, &levels(&ps));
+    assert!(worst(&g) < 0.06, "{}", worst(&g));
+    // The primary stayed; the residential came down to it and the service
+    // road followed the residential one.
+    let h = |g: &RoadGraph, e: usize, s: f64| g.edges[e].height_at(s).unwrap();
+    assert!(
+        (h(&g, 0, 75.0) - h(&before, 0, 75.0)).abs() < 0.1,
+        "{} {} {}",
+        h(&g, 0, 75.0),
+        h(&g, 1, 75.0),
+        h(&g, 2, 75.0)
+    );
+    assert!((h(&g, 1, 45.0) - 100.0).abs() < 0.15, "{}", h(&g, 1, 45.0));
+    assert!((h(&g, 2, 35.0) - 100.0).abs() < 0.2, "{}", h(&g, 2, 35.0));
+    assert!((h(&g, 2, 35.0) - h(&before, 2, 35.0)).abs() > 0.8);
+}
+
+#[test]
+fn equal_classes_split_the_difference() {
+    let mut g = empty();
+    for (z, h) in [(0.0, 20.0), (6.0, 20.6)] {
+        road(
+            &mut g,
+            vec![[0.0, z], [100.0, z]],
+            [None, None],
+            RoadClass::Residential,
+            5.0,
+            move |_| h,
+        );
+    }
+    let ps = pairs(&g, no_layers, &Walls::default());
+    assert_eq!(ps.len(), 1);
+    solve(&mut g, &levels(&ps));
+    let (a, b) = (
+        g.edges[0].height_at(50.0).unwrap(),
+        g.edges[1].height_at(50.0).unwrap(),
+    );
+    assert!((a - b).abs() < 0.05, "{a} {b}");
+    assert!((a - 20.3).abs() < 0.08, "{a}");
+}
+
+#[test]
+fn roads_meeting_at_a_junction_vertex_are_not_paired_there_but_side_by_side_beyond() {
+    // A T: the primary split at (100, 0); a residential road leaving it at
+    // a shallow angle, running beside the primary's second half.
+    let mut g = empty();
+    g.vertices.push([100.0, 0.0]);
+    road(
+        &mut g,
+        vec![[0.0, 0.0], [100.0, 0.0]],
+        [None, Some(0)],
+        RoadClass::Primary,
+        7.0,
+        |_| 100.0,
+    );
+    road(
+        &mut g,
+        vec![[100.0, 0.0], [200.0, 0.0]],
+        [Some(0), None],
+        RoadClass::Primary,
+        7.0,
+        |_| 100.0,
+    );
+    // Leaves the vertex, 6 m off the primary after 20 m, then beside it;
+    // its own profile climbs to 0.7 m above by 25 m.
+    road(
+        &mut g,
+        vec![[100.0, 0.0], [120.0, 6.0], [200.0, 6.0]],
+        [Some(0), None],
+        RoadClass::Residential,
+        5.0,
+        |s| 100.0 + (s / 25.0).min(1.0) * 0.7,
+    );
+    let ps = pairs(&g, no_layers, &Walls::default());
+    let p = ps
+        .iter()
+        .find(|p| p.minor == 2 && p.major == 1)
+        .expect("side by side");
+    assert!(p.shared);
+    // No sample near the vertex itself.
+    let reach = 2.5 + 3.5 + TOUCH_M + RUN_MARGIN_M;
+    assert!(
+        p.samples
+            .iter()
+            .all(|s| (s.at[0] - 100.0).hypot(s.at[1]) >= reach)
+    );
+    assert!(p.max_dh() > 0.6);
+    // A plain way split of the primary is no pair.
+    assert!(
+        !ps.iter()
+            .any(|p| p.minor == 1 && p.major == 0 || p.minor == 0 && p.major == 1)
+    );
+    solve(&mut g, &levels(&ps));
+    let after = pairs(&g, no_layers, &Walls::default());
+    assert!(
+        worst(&g) < 0.06,
+        "{:?}\n{:?}",
+        after
+            .iter()
+            .map(|p| (p.minor, p.major, p.max_dh(), p.worst().copied()))
+            .collect::<Vec<_>>(),
+        g.edges[2].profile
+    );
+}
+
+/// The rows of every touching sample of `ps`, whatever their verdict (to
+/// drive the solve past the pair check).
+fn all_rows(ps: &[Pair]) -> Vec<Level> {
+    ps.iter()
+        .flat_map(|p| {
+            p.samples.iter().map(|s| Level {
+                a: (p.minor, s.s_minor),
+                b: (p.major, s.s_major),
+            })
+        })
+        .collect()
+}
+
+fn solve_with_base(g: &mut RoadGraph, rows: &[Level], base: &[Vec<f64>]) {
+    let plan = crate::surface_plan::of_graph(g);
+    let st = surface_solve(
+        g,
+        &Inputs {
+            plan: Some(&plan),
+            levels: rows,
+            base: Some(base),
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+}
+
+fn largest_move(a: &RoadGraph, b: &RoadGraph, e: usize) -> f64 {
+    a.edges[e]
+        .profile
+        .iter()
+        .zip(&b.edges[e].profile)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn the_bound_keeps_a_minor_road_within_2_m_of_the_base() {
+    // Rows that would drag the residential road 5 m down onto the primary
+    // (as a major road moved by the solve would): without the bound it
+    // follows them all the way, with it it moves 2 m and the step is left.
+    let g0 = minor_meets_major(5.0);
+    let rows = all_rows(&pairs(&g0, no_layers, &Walls::default()));
+    assert!(!rows.is_empty());
+    let mut base = g0.clone();
+    solve(&mut base, &[]);
+    let base_profiles: Vec<Vec<f64>> = base.edges.iter().map(|e| e.profile.clone()).collect();
+
+    let mut free = g0.clone();
+    solve(&mut free, &rows);
+    assert!(
+        largest_move(&free, &base, 1) > 4.0,
+        "unbounded rows drag it: {}",
+        largest_move(&free, &base, 1)
+    );
+
+    let mut held = g0.clone();
+    solve_with_base(&mut held, &rows, &base_profiles);
+    let moved = largest_move(&held, &base, 1);
+    assert!(
+        moved <= MAX_STEP_M + 0.1,
+        "moved {moved} m: {:?}",
+        held.edges[1].profile
+    );
+    assert!(
+        moved > MAX_STEP_M - 0.2,
+        "it still goes as far as allowed: {moved}"
+    );
+    // The primary keeps within its cap (Q2 (b): 0.3 m) and the elastic
+    // bound's give (a row per metre here, pulling 3 m).
+    let primary = largest_move(&held, &base, 0);
+    assert!(primary < 0.45, "the primary stays: {primary}");
+    let left = worst(&held);
+    assert!(
+        (2.6..3.3).contains(&left),
+        "the rest is left as a step: {left}"
+    );
+}
+
+/// A residential road 6 m long that continues a primary road (a way
+/// split, no junction surface: the primary holds its far end at 101.95 m)
+/// and ends touching another primary 1.95 m lower: a ramp of 20.5 % takes
+/// 1.23 m of it.
+fn short_minor_between_primaries() -> RoadGraph {
+    let mut g = empty();
+    road(
+        &mut g,
+        vec![[0.0, 0.0], [200.0, 0.0]],
+        [None, None],
+        RoadClass::Primary,
+        7.0,
+        |_| 100.0,
+    );
+    let north = road(
+        &mut g,
+        vec![[100.0, 200.0], [100.0, 10.0]],
+        [None, None],
+        RoadClass::Primary,
+        7.0,
+        |_| 101.95,
+    );
+    let j = g.edges[north].to.0;
+    road(
+        &mut g,
+        vec![[100.0, 10.0], [100.0, 4.0]],
+        [Some(j), None],
+        RoadClass::Residential,
+        5.0,
+        |_| 101.95,
+    );
+    g
+}
+
+#[test]
+fn a_ramp_never_gets_steeper_than_its_class_allows() {
+    let g0 = short_minor_between_primaries();
+    let ps = pairs(&g0, no_layers, &Walls::default());
+    let p = ps.iter().find(|p| p.minor == 2).expect("the pair");
+    assert_eq!(p.major, 0);
+    assert_eq!(p.verdict(), Verdict::Level);
+    let lim =
+        crate::profile::limits(RoadClass::Residential).0 + crate::surface_solve::GRADE_ALLOWANCE;
+
+    // Unbounded, the rows pull the primary the residential road continues
+    // (and the ramp would be over 30 % on 6 m if it held).
+    let mut base = g0.clone();
+    solve(&mut base, &[]);
+    let mut free = g0.clone();
+    solve(&mut free, &levels(&ps));
+    let pulled = largest_move(&free, &base, 1);
+    assert!(pulled > 0.5, "unbounded: {pulled}");
+
+    // Bounded: the ramp stops at the class grade + 1 % and the rest of the
+    // step is left.
+    let mut g = g0.clone();
+    let out = solve_bounded(&mut g);
+    assert_eq!(out.steeper, 0);
+    let grade = max_grade(&g.edges[2], &g.edges[2].profile);
+    assert!(
+        grade <= lim + 2e-3,
+        "{grade} vs {lim}: {:?}",
+        g.edges[2].profile
+    );
+    let end = *g.edges[2].profile.last().unwrap();
+    assert!(end < 101.95 - 1.0, "it ramps as far as it may: {end}");
+    let primary = largest_move(&g, &base, 1);
+    assert!(primary < 0.35, "the primary stays: {primary}");
+    assert_eq!(out.left, 1, "the rest is a step");
+}
+
+fn solve_bounded(g: &mut RoadGraph) -> Outcome {
+    let plan = crate::surface_plan::of_graph(g);
+    let out = super::solve(
+        g,
+        &Inputs {
+            plan: Some(&plan),
+            ..Default::default()
+        },
+        &Options::default(),
+        no_layers,
+        &Walls::default(),
+    );
+    assert!(
+        out.stats.blocks.iter().all(|b| b.solved),
+        "{}",
+        out.stats.summary()
+    );
+    out
+}
+
+#[test]
+fn the_bounded_solve_still_levels_what_it_can() {
+    let mut g = minor_meets_major(0.6);
+    let out = solve_bounded(&mut g);
+    assert!(out.rows > 0);
+    assert_eq!((out.moved_over, out.steeper, out.left), (0, 0, 0));
+    assert!(worst(&g) < 0.06, "{}", worst(&g));
+}
+
+#[test]
+fn the_bounded_solve_without_pairs_is_the_plain_solve() {
+    let mut a = minor_meets_major(MAX_STEP_M + 0.5);
+    let mut b = a.clone();
+    let out = solve_bounded(&mut a);
+    assert_eq!(out.rows, 0);
+    solve(&mut b, &[]);
+    for (x, y) in a.edges.iter().zip(&b.edges) {
+        assert_eq!(x.profile, y.profile);
+    }
+}
