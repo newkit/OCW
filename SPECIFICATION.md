@@ -2960,7 +2960,7 @@ Pictures (before: main's build; after: this build; the same packages and views, 
 
 #### 4.6.4 Atmospheric fog
 
-*Status: being built on the branch `atmospheric-fog`; merged into `main` only after the user has reviewed the before / after pictures (desktop, VR and browser).*
+*Status: built on the branch `atmospheric-fog`; merged into `main` only after the user has reviewed the before / after pictures (desktop, VR and browser).*
 
 What the rider sees: the distant landscape fades into blue with distance, and the haze glows warmer towards the sun. It is the distance fog of Bevy's *atmospheric fog* example (`FogFalloff::Atmospheric`, built with `from_visibility_colors`: the light a distant thing loses and the haze's light in front of it each have their own colour per channel; `directional_light_color` and `directional_light_exponent` give the glow around the sun).
 
@@ -2968,7 +2968,14 @@ What the rider sees: the distant landscape fades into blue with distance, and th
 - **The haze's colour** follows the time of day and the weather: blue at noon, orange at sunrise and sunset, grey in rain and snow, dark at night.
 - **No edge in the distance:** the far terrain uses the same haze as the near world.
 - **All platforms:** desktop, browser (WebGPU and WebGL 2) and VR. Where Bevy's atmosphere draws the sky (it adds its own haze over the land), the fog is weakened so the view is not hazed twice.
-- **Switch:** `sky.atmospheric-fog on|off` in the console (comparisons: before and after from the same build and camera).
+- **Switch:** `sky.atmospheric-fog on|off` in the console (comparisons: before and after from the same build and camera). With it off, the distance fog of before is drawn (`sky.fog`).
+
+*How it is built:* the numbers are in `ocw_sky::haze` (per-channel rates, tint and sun glow by sun elevation and the clouds' grey), the falloff in `ocw-render::far_terrain::atmospheric_falloff`, the colour in `ocw-render::sky`; VR eyes and ride photos copy the follow camera's fog.
+
+- Where the terrain or the render distance ends, the visibility is at most 1.4 times that distance, at least 6 km (`END_STRETCH`, `END_FLOOR_M`): about 90 % hazed at the end, without the near world drowning (this haze starts at the camera, the old linear fog 250 m away). Within 2 – 4 km of a package's border the end is therefore less hidden than before.
+- Where one does not see far (under 60 km), the channels' rates move together, so a near end of the terrain does not dye the trees beside the road blue.
+- Under Bevy's atmosphere clear air is 0.65 times as dense (it hazes the land too).
+- Route worlds without a package (the test routes) keep their linear fog.
 
 ### 4.7 Data Packages
 

@@ -87,6 +87,10 @@ pub struct SkySettings {
     /// (0 … 1, `sky.haze`; spec 4.6.3, v6.72): 1 by default, 0 the look
     /// before (the sky's warm horizon colour over the far hills).
     pub land_haze: f32,
+    /// Atmospheric fog (spec 4.6.4, `sky.atmospheric-fog on|off`): the
+    /// distance fades into blue and the haze glows towards the sun; `false`
+    /// is the distance fog of `legacy_fog` (comparisons).
+    pub atmospheric_fog: bool,
 }
 
 impl Default for SkySettings {
@@ -98,8 +102,33 @@ impl Default for SkySettings {
             fog_override: None,
             legacy_fog: true,
             land_haze: 1.0,
+            atmospheric_fog: true,
         }
     }
+}
+
+/// The atmospheric fog now (spec 4.6.4), for the distance the fog reaches
+/// (`far_terrain::package_view`); `None`: switched off, or no sky yet.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
+pub struct AirFog(pub Option<AirHaze>);
+
+/// [`AirFog`]'s haze.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AirHaze {
+    pub haze: ocw_sky::haze::Haze,
+    /// Bevy's atmosphere draws the sky (it hazes the land too).
+    pub under_atmosphere: bool,
+}
+
+/// The share of the land haze (v6.72) the atmospheric fog takes at a low
+/// sun: half, so the far hills do not glow and the sunset stays orange.
+pub const AIR_FOG_LAND_HAZE: f32 = 0.5;
+
+/// `c` (sRGB, values above 1 allowed) times the linear factors `tint`.
+pub fn tinted(c: [f32; 3], tint: [f32; 3]) -> [f32; 3] {
+    let l = Color::srgb(c[0], c[1], c[2]).to_linear();
+    let t = Color::linear_rgb(l.red * tint[0], l.green * tint[1], l.blue * tint[2]).to_srgba();
+    [t.red, t.green, t.blue]
 }
 
 /// Whether this GPU can draw Bevy's atmosphere: compute shaders and
@@ -178,6 +207,7 @@ impl Plugin for SkyPlugin {
         app.init_resource::<SkySettings>()
             .init_resource::<ExposureState>()
             .init_resource::<AtmosphereSupport>()
+            .init_resource::<AirFog>()
             .add_systems(
                 Update,
                 (
@@ -288,6 +318,7 @@ fn apply_sky(
     mut commands: Commands,
     support: Res<AtmosphereSupport>,
     quality: Option<Res<crate::quality::RenderQuality>>,
+    air_fog: Option<ResMut<AirFog>>,
 ) {
     let Some(sky) = view.as_ref().and_then(|v| v.sky.as_ref()) else {
         return;
@@ -376,8 +407,27 @@ fn apply_sky(
     let share = quality.as_deref().map_or(0.0, |q| {
         crate::quality::horizon_fog_share(q.0.view_m, weather_vis)
     });
+    let air = settings
+        .atmospheric_fog
+        .then(|| ocw_sky::haze::haze(sky.sky.sun.elevation_deg, grey));
+    if let Some(mut f) = air_fog {
+        let want = AirFog(air.map(|haze| AirHaze {
+            haze,
+            under_atmosphere: atmosphere,
+        }));
+        if *f != want {
+            *f = want;
+        }
+    }
+    // The atmospheric fog has one colour rule whatever the view distance.
+    let share = if air.is_some() { 0.0 } else { share };
     let base_fog = match settings.fog_override {
         Some(c) => c,
+        None if atmosphere && air.is_some() => mix_linear(
+            light.fog_srgb,
+            ocw_sky::light::atmosphere_fog_srgb(sky.sky.sun.elevation_deg),
+            air.map_or(0.0, |h| h.horizon_share),
+        ),
         None if atmosphere && !settings.legacy_fog && share > 0.0 => mix_linear(
             light.fog_srgb,
             scale_linear(
@@ -398,7 +448,16 @@ fn apply_sky(
         Some(_) => 0.0,
         None => land_haze_share(settings.land_haze, share, weather_vis, grey),
     };
+    let land = if air.is_some() {
+        land * AIR_FOG_LAND_HAZE
+    } else {
+        land
+    };
     let base_fog = ocw_sky::light::land_fog_srgb(base_fog, sky.sky.sun.elevation_deg, land);
+    let base_fog = match air {
+        Some(h) if settings.fog_override.is_none() => tinted(base_fog, h.tint),
+        _ => base_fog,
+    };
     let darkness = cl.map_or(0.0, |c| c.darkness);
     // A flash lights the rain and the haze too.
     let fog_srgb = flashed(greyed(base_fog, grey, darkness), flash);
@@ -444,18 +503,21 @@ fn apply_sky(
     }
     // Towards a low sun the horizon is warmer and brighter: the fog's
     // directional-light term (10G), where the horizon colour is used.
-    let glow = (share > 0.0
-        && atmosphere
-        && !settings.legacy_fog
-        && settings.fog_override.is_none()
-        && !key.moon)
-        .then(|| {
-            let g = ocw_sky::light::sun_glow_lin(sky.sky.sun.elevation_deg)
-                .map(|c| c * share * (1.0 - grey));
-            let l = key.colour.to_linear();
-            ocw_sky::light::fog_light_colour(g, [l.red, l.green, l.blue], key.lux * daylight, ev)
-        })
-        .flatten();
+    // The atmospheric fog (4.6.4) has its own glow, with every sky.
+    let horizon_glow =
+        (share > 0.0 && atmosphere && !settings.legacy_fog && settings.fog_override.is_none())
+            .then(|| {
+                ocw_sky::light::sun_glow_lin(sky.sky.sun.elevation_deg)
+                    .map(|c| c * share * (1.0 - grey))
+            });
+    let (glow, glow_exponent) = match air {
+        Some(h) => (Some(h.glow), ocw_sky::haze::GLOW_EXPONENT),
+        None => (horizon_glow, ocw_sky::light::SUN_GLOW_EXPONENT),
+    };
+    let glow = glow.filter(|_| !key.moon).and_then(|g| {
+        let l = key.colour.to_linear();
+        ocw_sky::light::fog_light_colour(g, [l.red, l.green, l.blue], key.lux * daylight, ev)
+    });
     let glow_colour = glow.map_or(Color::NONE, |c| Color::linear_rgba(c[0], c[1], c[2], 1.0));
     // The atmosphere's own haze over the land (its aerial perspective)
     // reaches less far at a low sun (v6.72): the far hills keep more of
@@ -469,9 +531,11 @@ fn apply_sky(
         }
         if let Some(mut fog) = fog {
             fog.color = srgb(fog_srgb);
-            if fog.directional_light_color != glow_colour {
+            if fog.directional_light_color != glow_colour
+                || fog.directional_light_exponent != glow_exponent
+            {
                 fog.directional_light_color = glow_colour;
-                fog.directional_light_exponent = ocw_sky::light::SUN_GLOW_EXPONENT;
+                fog.directional_light_exponent = glow_exponent;
             }
         }
         match cam_exposure {
@@ -1317,7 +1381,7 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("sky.fog")
-            .about("The fog: legacy (default: the light model's colour, as before 10G), new (the sky's horizon colour, the glow towards a low sun and far terrain hidden beyond a limited view; `auto` is the same), or R G B in sRGB 0-4 (comparisons); without an argument: what runs")
+            .about("The fog with sky.atmospheric-fog off: legacy (default: the light model's colour, as before 10G), new (the sky's horizon colour, the glow towards a low sun and far terrain hidden beyond a limited view; `auto` is the same), or R G B in sRGB 0-4 (comparisons); without an argument: what runs")
             .arg(Arg::new("rgb").num_args(0..=3)),
         |world, m| {
             let words: Vec<String> = m
@@ -1351,6 +1415,22 @@ fn register_commands(app: &mut App) {
                 (None, true) => "fog legacy (the light model's colour; the default)".into(),
                 (None, false) => "fog new (the sky's horizon, the glow towards a low sun, far terrain hidden)".into(),
             })
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("sky.atmospheric-fog")
+            .about("Atmospheric fog (on by default): the distance fades into blue and the haze glows warmer towards the sun; off: the distance fog of sky.fog (comparisons); without an argument: what runs")
+            .arg(Arg::new("mode").value_parser(["on", "off"])),
+        |world, m| {
+            let mut s = world.resource_mut::<SkySettings>();
+            if let Some(mode) = m.get_one::<String>("mode") {
+                s.atmospheric_fog = mode == "on";
+            }
+            Ok(format!(
+                "atmospheric fog {}",
+                if s.atmospheric_fog { "on" } else { "off" }
+            ))
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -2330,5 +2410,27 @@ mod tests {
         assert!(run("sky.fog legacy"));
         assert!(!run("sky.fog auto"));
         assert!(run("sky.fog legacy"));
+    }
+
+    /// Spec 4.6.4: the atmospheric fog is on, `sky.atmospheric-fog off`
+    /// switches it off (before / after pictures from one build).
+    #[test]
+    fn the_atmospheric_fog_is_on_and_switches_off() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(crate::console::ConsoleCorePlugin)
+            .insert_resource(SkySettings::default());
+        register_commands(&mut app);
+        assert!(SkySettings::default().atmospheric_fog);
+        let mut run = |line: &str| {
+            app.world_mut()
+                .resource_mut::<crate::console::ConsoleState>()
+                .queue(line);
+            app.update();
+            app.world().resource::<SkySettings>().atmospheric_fog
+        };
+        assert!(!run("sky.atmospheric-fog off"));
+        assert!(!run("sky.atmospheric-fog"));
+        assert!(run("sky.atmospheric-fog on"));
     }
 }
