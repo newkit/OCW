@@ -1016,6 +1016,24 @@ pub fn rivers_with(
     st
 }
 
+/// Leaves out the parts of the river ribbons (section WATR) on tiles the
+/// package does not have: a ribbon running beyond the package's tiles is
+/// cut into parts there that no tile draws and no grid file holds, and a
+/// piece of a region (spec 4.7.3 Q7 (C)) cannot make them as the whole
+/// region does. Run on the finished package; returns the parts left out.
+pub fn water_lines_on_tiles(pkg: &mut WorldPackage) -> usize {
+    let Some(w) = pkg.look.water_lines.as_mut() else {
+        return 0;
+    };
+    let before: usize = w.tiles.values().map(Vec::len).sum();
+    w.tiles.retain(|k, _| pkg.tiles.contains_key(k));
+    let left = before - w.tiles.values().map(Vec::len).sum::<usize>();
+    if w.tiles.is_empty() {
+        pkg.look.water_lines = None;
+    }
+    left
+}
+
 /// How far the drawn shoreline lies from the outline: at points every
 /// `step` metres along each outline (the package's tiles, not under
 /// `skip`, not inside other water), the distance along the outline's

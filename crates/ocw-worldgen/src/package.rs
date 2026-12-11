@@ -615,34 +615,48 @@ pub fn build_package_on<F: Fn(f64, f64) -> f64 + Sync>(
     )
 }
 
-/// [`build_package_on`] with only the tiles of `cover` that `keep` takes:
-/// a piece of a region built on the region's whole solved graph (spec
-/// 4.7.3 Q7 (C)) gets exactly the tiles the whole package has there, made
-/// the same way.
-#[allow(clippy::too_many_arguments)]
-pub fn build_package_on_tiles<F: Fn(f64, f64) -> f64 + Sync>(
-    name: &str,
-    origin: (f64, f64),
+/// The tiles of `cover` for `graph` (as [`build_package_on`] makes them),
+/// with `base` the natural ground for the land test: the roads pass of a
+/// region (spec 4.7.3 Q7 (C)) knows the whole package's tiles without
+/// building them.
+pub fn cover_keys(
     graph: &RoadGraph,
-    terrain: &GraphTerrain<'_, F>,
     tile_size: f64,
-    samples: u32,
     margin_tiles: i32,
     cover: TileCover,
-    keep: &(dyn Fn(TileKey) -> bool + Sync),
-) -> WorldPackage {
+    base: &dyn Fn(f64, f64) -> f64,
+) -> Vec<TileKey> {
+    let strips: Vec<TileKey> = if cover == TileCover::Box {
+        Vec::new()
+    } else {
+        road_strips(graph, tile_size).into_keys().collect()
+    };
+    cover_from(
+        graph,
+        tile_size,
+        margin_tiles,
+        cover,
+        strips.into_iter(),
+        base,
+    )
+}
+
+/// The tiles of `cover`; `strip_tiles` the tiles with a road strip.
+fn cover_from(
+    graph: &RoadGraph,
+    tile_size: f64,
+    margin_tiles: i32,
+    cover: TileCover,
+    strip_tiles: impl Iterator<Item = TileKey>,
+    base: &dyn Fn(f64, f64) -> f64,
+) -> Vec<TileKey> {
     let (mut min, mut max) = ([i32::MAX; 2], [i32::MIN; 2]);
     for v in &graph.vertices {
         let k = TileKey::containing(*v, tile_size);
         min = [min[0].min(k.x), min[1].min(k.z)];
         max = [max[0].max(k.x), max[1].max(k.z)];
     }
-    crate::stages::start("road strips");
-    let mut roads: BTreeMap<TileKey, Vec<RoadStrip>> = road_strips(graph, tile_size)
-        .into_iter()
-        .map(|(k, v)| (k, v.into_iter().map(|(_, s)| s).collect()))
-        .collect();
-    let mut keys: Vec<TileKey> = match cover {
+    match cover {
         TileCover::Box => (min[1] - margin_tiles..=max[1] + margin_tiles)
             .flat_map(|z| {
                 (min[0] - margin_tiles..=max[0] + margin_tiles).map(move |x| TileKey { x, z })
@@ -650,7 +664,7 @@ pub fn build_package_on_tiles<F: Fn(f64, f64) -> f64 + Sync>(
             .collect(),
         TileCover::NearRoads | TileCover::NearRoadsAndLand => {
             let mut near = std::collections::BTreeSet::new();
-            let used = roads.keys().copied().chain(
+            let used = strip_tiles.chain(
                 graph
                     .vertices
                     .iter()
@@ -670,9 +684,7 @@ pub fn build_package_on_tiles<F: Fn(f64, f64) -> f64 + Sync>(
                 for z in min[1] - margin_tiles..=max[1] + margin_tiles {
                     for x in min[0] - margin_tiles..=max[0] + margin_tiles {
                         let key = TileKey { x, z };
-                        if !near.contains(&key)
-                            && tile_has_land(key, tile_size, |x, z| terrain.base_height(x, z))
-                        {
+                        if !near.contains(&key) && tile_has_land(key, tile_size, base) {
                             near.insert(key);
                         }
                     }
@@ -680,7 +692,38 @@ pub fn build_package_on_tiles<F: Fn(f64, f64) -> f64 + Sync>(
             }
             near.into_iter().collect()
         }
-    };
+    }
+}
+
+/// [`build_package_on`] with only the tiles of `cover` that `keep` takes:
+/// a piece of a region built on the region's whole solved graph (spec
+/// 4.7.3 Q7 (C)) gets exactly the tiles the whole package has there, made
+/// the same way.
+#[allow(clippy::too_many_arguments)]
+pub fn build_package_on_tiles<F: Fn(f64, f64) -> f64 + Sync>(
+    name: &str,
+    origin: (f64, f64),
+    graph: &RoadGraph,
+    terrain: &GraphTerrain<'_, F>,
+    tile_size: f64,
+    samples: u32,
+    margin_tiles: i32,
+    cover: TileCover,
+    keep: &(dyn Fn(TileKey) -> bool + Sync),
+) -> WorldPackage {
+    crate::stages::start("road strips");
+    let mut roads: BTreeMap<TileKey, Vec<RoadStrip>> = road_strips(graph, tile_size)
+        .into_iter()
+        .map(|(k, v)| (k, v.into_iter().map(|(_, s)| s).collect()))
+        .collect();
+    let mut keys = cover_from(
+        graph,
+        tile_size,
+        margin_tiles,
+        cover,
+        roads.keys().copied(),
+        &|x, z| terrain.base_height(x, z),
+    );
     keys.retain(|k| keep(*k));
     crate::stages::end();
     crate::stages::start("terrain heights");
@@ -1213,6 +1256,17 @@ mod tests {
             assert_eq!(&land.tiles[k], t);
         }
         assert_eq!(land.tiles.len(), near.tiles.len() + 9);
+        // The roads pass of a region (spec 4.7.3 Q7 (C)) knows the cover
+        // without building it: the same tiles for every cover.
+        for (cover, pkg) in [
+            (TileCover::NearRoads, &near),
+            (TileCover::NearRoadsAndLand, &land),
+            (TileCover::Box, &build(TileCover::Box)),
+        ] {
+            let keys: std::collections::BTreeSet<TileKey> =
+                cover_keys(&g, 100.0, 1, cover, &base).into_iter().collect();
+            assert_eq!(keys, pkg.tiles.keys().copied().collect(), "{cover:?}");
+        }
         // The check `world-builder check --peak` uses finds the summit in
         // the new package only.
         let (h, at) = highest_near(&land, [540.0, 560.0], 50.0).unwrap();
