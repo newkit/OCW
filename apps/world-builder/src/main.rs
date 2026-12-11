@@ -807,9 +807,17 @@ enum Cmd {
     /// `grid.json`, written into `--out` beside the packages (which stay).
     /// `--world DIR` rides from it. With `--measure`: only the graph blocks'
     /// count and sizes, also of a local-rule package (graph reprojected).
+    ///
+    /// A region built in pieces (spec 4.7.3 Q7 (C), pass 3): `--roads
+    /// REGION.ocwroads --piece A.ocwpkg=S,W,N,E --piece B.ocwpkg=…` cuts the
+    /// zone from the pieces, one at a time: each gives the tiles whose
+    /// middle lies in its box (its margin tiles are dropped), the graph
+    /// blocks are cut once from the roads file's graph and each block's
+    /// places, traffic rules, stops and the like come from the piece that
+    /// owns them – the files the whole region's package would give.
     Grid {
         /// UTM packages, one per zone (repeatable).
-        #[arg(long, required = true)]
+        #[arg(long, required_unless_present = "roads")]
         world: Vec<PathBuf>,
         #[arg(long, required_unless_present = "measure")]
         out: Option<PathBuf>,
@@ -818,6 +826,19 @@ enum Cmd {
         version: String,
         #[arg(long)]
         measure: bool,
+        /// The region's solved roads file (`world-builder roads`) its
+        /// --piece packages were built on.
+        #[arg(long, requires = "piece", conflicts_with = "measure")]
+        roads: Option<PathBuf>,
+        /// A piece built with `package --roads FILE --bbox S,W,N,E`, with
+        /// that box: PIECE.ocwpkg=S,W,N,E (repeatable; the boxes must not
+        /// overlap).
+        #[arg(long, requires = "roads", value_parser = grid_cmd::parse_piece)]
+        piece: Vec<grid_cmd::PieceArg>,
+        /// With --roads: the zone's package name (default: the roads
+        /// file's).
+        #[arg(long, requires = "roads")]
+        name: Option<String>,
     },
     /// The signed root and block manifests of a version (spec 4.7.4 S-3c):
     /// reads `grid.json` and / or `lod.json` in DIR, writes one block
@@ -6173,11 +6194,19 @@ fn main() {
             out,
             version,
             measure,
+            roads,
+            piece,
+            name,
         } => {
             let r = if measure {
                 world.iter().try_for_each(|w| grid_cmd::measure(w))
             } else {
-                grid_cmd::run(&world, out.as_deref().expect("clap"), &version)
+                let pieced = roads.as_deref().map(|r| grid_cmd::Pieced {
+                    roads: r,
+                    pieces: &piece,
+                    name: name.clone(),
+                });
+                grid_cmd::run(&world, pieced, out.as_deref().expect("clap"), &version)
             };
             if let Err(e) = r {
                 eprintln!("error: {e}");

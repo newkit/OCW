@@ -280,6 +280,22 @@ pub fn read(path: &Path) -> Result<SolvedRoads, String> {
     from_bytes(&b).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Only the roads file's package, as a package stores it (heights and
+/// widths as f32, without the exact ones): the graph the pieces carry, for
+/// `world-builder grid --roads` (pass 3).
+pub fn read_package(path: &Path) -> Result<WorldPackage, String> {
+    let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut r = Reader { b: &b, at: 0 };
+    if r.take(8)? != MAGIC {
+        return Err(format!(
+            "{}: not a solved roads file (OCWROAD1)",
+            path.display()
+        ));
+    }
+    let n = r.u64()? as usize;
+    WorldPackage::from_bytes(r.take(n)?).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Whether tile `key` (in the frame of `proj`) is a piece's own: its
 /// centre lies in `bbox` (south, west, north, east in degrees). Every
 /// tile of a region belongs to exactly one piece of a partition of its
