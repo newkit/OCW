@@ -1021,3 +1021,197 @@ fn damaged_or_foreign_files_are_refused() {
 
 // Spec 4.7.4 S-3c: the signed root and block manifests.
 mod root_manifests;
+
+/// The fixture with traffic rules on every edge, a signal, two bus stops
+/// and a bus line, as a whole region's package.
+fn region_package() -> WorldPackage {
+    use crate::traffic::{
+        Applies, BusRoute, BusStop, ControlKind, Country, EdgeRules, NodeControl, Side, TrafficData,
+    };
+    let mut p = package_with_details();
+    let g = p.graph.clone().unwrap();
+    let mut t = TrafficData {
+        country: Country::De,
+        edges: g
+            .edges
+            .iter()
+            .map(|e| (e.id, EdgeRules::implied(e.class, Country::De, false)))
+            .collect(),
+        controls: vec![NodeControl {
+            edge: EdgeId(2),
+            along_m: 10.0,
+            kind: ControlKind::Signals,
+            applies: Applies::Both,
+            at_junction: false,
+            osm_node: 7,
+        }],
+        stops: vec![
+            BusStop {
+                osm_node: 11,
+                pos: [-600.0, -450.0],
+                name: "Ada Platz".into(),
+                edge: Some(EdgeId(1)),
+                along_m: 1200.0,
+                side: Side::Right,
+            },
+            BusStop {
+                osm_node: 12,
+                pos: [700.0, -450.0],
+                name: "Bea Halt".into(),
+                edge: Some(EdgeId(2)),
+                along_m: 1200.0,
+                side: Side::Left,
+            },
+        ],
+        bus_routes: vec![BusRoute {
+            osm_relation: 99,
+            reference: "1".into(),
+            name: "Line 1".into(),
+            legs: vec![(EdgeId(1), true), (EdgeId(2), true)],
+            stops: vec![0, 1],
+        }],
+        parking: Vec::new(),
+    };
+    t.sort();
+    p.traffic = Some(Arc::new(t));
+    WorldPackage::from_bytes(&p.to_bytes()).unwrap()
+}
+
+/// A piece of `whole` as `package --roads FILE --bbox PIECE` builds it:
+/// its own tiles (`own`) and one tile around them, the margin tiles made
+/// differently (they are built without their own margin), and the
+/// package-wide parts it does not own made differently too – the grid must
+/// take neither.
+fn piece_of(whole: &WorldPackage, name: &str, own: &dyn Fn(TileKey) -> bool) -> WorldPackage {
+    let near = |k: &TileKey| {
+        (-1..=1).any(|dx| {
+            (-1..=1).any(|dz| {
+                own(TileKey {
+                    x: k.x + dx,
+                    z: k.z + dz,
+                })
+            })
+        })
+    };
+    let keep: BTreeSet<TileKey> = whole.tiles.keys().copied().filter(near).collect();
+    let mut p = whole.cut(&keep);
+    p.name = name.into();
+    for (k, t) in p.tiles.iter_mut() {
+        if !own(*k) {
+            for h in &mut t.heights {
+                *h += 0.25;
+            }
+        }
+    }
+    let owns = |q: [f32; 2]| {
+        own(TileKey::containing(
+            [f64::from(q[0]), f64::from(q[1])],
+            1000.0,
+        ))
+    };
+    if let Some(pl) = p.places.as_mut() {
+        for x in &mut pl.places {
+            if !owns(x.pos) {
+                x.name.push_str(" (margin)");
+            }
+        }
+    }
+    let g = p.graph.clone().unwrap();
+    if let Some(t) = p.traffic.as_mut() {
+        let t = Arc::make_mut(t);
+        for e in &g.edges {
+            let (a, b) = (g.vertices[e.from.0 as usize], g.vertices[e.to.0 as usize]);
+            let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+            if !own(TileKey::containing(mid, 1000.0))
+                && let Some(r) = t.edges.get_mut(&e.id)
+            {
+                r.urban = !r.urban;
+            }
+        }
+        // A piece's own extract lists its stops in another order than the
+        // whole region's.
+        t.stops.reverse();
+        t.bus_routes[0].stops = vec![1, 0];
+    }
+    WorldPackage::from_bytes(&p.to_bytes()).unwrap()
+}
+
+/// Spec 4.7.3 Q7 (C), pass 3: the grid of a region built in pieces on one
+/// solved roads file is the whole region's grid, file for file and byte
+/// for byte – each piece gives its own tiles, the blocks are cut once from
+/// the roads file's graph and heal into exactly it, and each package-wide
+/// part comes from the piece that owns it.
+#[test]
+fn a_region_in_pieces_gives_the_whole_regions_grid() {
+    use super::cut::{BlockGraph, without_tile_details};
+    use super::pieces::PieceGrid;
+    let whole = region_package();
+    let (want_zone, want_files) = grid_files(&whole).unwrap();
+    // The roads file: the graph, junction rules, region, projection and
+    // time zone, no tiles.
+    let mut roads = whole.cut(&BTreeSet::new());
+    without_tile_details(&mut roads);
+    roads.places = None;
+    roads.traffic = None;
+    let west = |k: TileKey| k.x < 0;
+    let east = |k: TileKey| k.x >= 0;
+    let mut grid = PieceGrid::new(roads.clone(), None).unwrap();
+    let mut files = Vec::new();
+    for (name, own) in [
+        ("Fictional Grid west", &west as &dyn Fn(TileKey) -> bool),
+        ("Fictional Grid east", &east),
+    ] {
+        let piece = piece_of(&whole, name, own);
+        assert!(piece.tiles.len() > piece.tiles.keys().filter(|k| own(**k)).count());
+        let (f, report) = grid.add_piece(&piece, own).unwrap();
+        assert_eq!(report.own_tiles, 8, "{name}");
+        files.extend(f);
+    }
+    assert_eq!(grid.unowned(), [0, 0, 0, 0]);
+    let (zone, blocks) = grid.finish().unwrap();
+    files.extend(blocks);
+    assert_eq!(zone, want_zone);
+    let got: BTreeMap<String, Vec<u8>> = files.into_iter().collect();
+    let want: BTreeMap<String, Vec<u8>> = want_files.into_iter().collect();
+    assert_eq!(
+        got.keys().collect::<Vec<_>>(),
+        want.keys().collect::<Vec<_>>()
+    );
+    for (path, bytes) in &want {
+        assert!(got[path] == *bytes, "{path} differs");
+    }
+    // The blocks heal into the roads file's graph (one fingerprint).
+    let bgs: Vec<BlockGraph> = zone
+        .blocks
+        .iter()
+        .map(|b| {
+            let f = read_block(&got[&b.path]).unwrap();
+            let mut bytes = f.header.to_vec();
+            bytes.extend_from_slice(f.sections);
+            let pkg = WorldPackage::from_bytes(&bytes).unwrap();
+            BlockGraph {
+                graph: pkg.graph.as_deref().cloned().unwrap_or_default(),
+                info: f.cut,
+            }
+        })
+        .collect();
+    let refs: Vec<&BlockGraph> = bgs.iter().collect();
+    assert_eq!(heal(&refs).as_ref(), roads.graph.as_deref(), "one graph");
+    // A tile owned by two pieces, or a piece of another graph, is refused.
+    let mut grid = PieceGrid::new(roads.clone(), None).unwrap();
+    let all = |_: TileKey| true;
+    grid.add_piece(&piece_of(&whole, "a", &all), &all).unwrap();
+    let e = grid
+        .add_piece(&piece_of(&whole, "b", &west), &west)
+        .unwrap_err();
+    assert!(e.contains("owned by an earlier piece"), "{e}");
+    let mut other = piece_of(&whole, "c", &west);
+    let mut g = other.graph.as_deref().cloned().unwrap();
+    g.vertices[7][0] += 1.0;
+    other.graph = Some(Arc::new(g));
+    let e = PieceGrid::new(roads, None)
+        .unwrap()
+        .add_piece(&other, &west)
+        .unwrap_err();
+    assert!(e.contains("is not the roads file's"), "{e}");
+}
