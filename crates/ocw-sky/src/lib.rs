@@ -15,6 +15,7 @@
 pub mod astro;
 pub mod calendar;
 pub mod clock;
+pub mod haze;
 pub mod light;
 pub mod machine;
 pub mod milky_way;

@@ -646,6 +646,32 @@ pub fn weather_falloff(falloff: FogFalloff, vis: Option<f32>, clear_air_off: boo
     }
 }
 
+/// The atmospheric fog (spec 4.6.4) with `visibility_m` (5 % contrast
+/// there for a rate of 1): Bevy's `from_visibility_colors`, its two colours
+/// chosen so each channel hazes at the rate of `haze`.
+pub fn atmospheric_falloff(visibility_m: f32, haze: &ocw_sky::haze::Haze) -> FogFalloff {
+    // Bevy takes a colour's channel to the power of e as its rate (the
+    // extinction colour counted down from 1): the rates as shares of the
+    // largest, which the visibility is shortened by.
+    let most = haze
+        .extinction
+        .iter()
+        .chain(&haze.inscattering)
+        .fold(1e-3_f32, |a, b| a.max(*b));
+    let channel = |rate: f32| {
+        (rate / most)
+            .clamp(0.0, 1.0)
+            .powf(std::f32::consts::E.recip())
+    };
+    let e = haze.extinction.map(|r| 1.0 - channel(r));
+    let i = haze.inscattering.map(channel);
+    FogFalloff::from_visibility_colors(
+        visibility_m / most,
+        Color::linear_rgb(e[0], e[1], e[2]),
+        Color::linear_rgb(i[0], i[1], i[2]),
+    )
+}
+
 /// The far tiles of the world set, built off the main thread.
 #[derive(Resource, Default)]
 pub(crate) struct FarTerrain {
@@ -1187,7 +1213,7 @@ pub(crate) fn hide_far_under_near(
 /// With a package the camera sees to [`FAR_VIEW_M`] and the fog ends at
 /// the end of the terrain ([`package_fog`]); without one (a route world)
 /// the far plane and the fog of [`crate::world::fog`].
-#[allow(clippy::too_many_arguments)] // a Bevy system
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system
 pub(crate) fn package_view(
     world: Option<Res<PackageWorld>>,
     far: Res<FarTerrain>,
@@ -1199,9 +1225,10 @@ pub(crate) fn package_view(
     mut eased: Local<Option<Option<f32>>>,
     cull: Option<ResMut<FarCull>>,
     far_view: Option<Res<crate::far_view::FarViewMeshes>>,
-    (mut shown_view, blend): (
+    (mut shown_view, blend, air): (
         Option<ResMut<crate::lod_blend::ShownView>>,
         Option<Res<crate::lod_blend::LodBlend>>,
+        Option<Res<crate::sky::AirFog>>,
     ),
 ) {
     // The render distance (spec 14 Phase 10 10G; Q12: it drives the far
@@ -1248,23 +1275,40 @@ pub(crate) fn package_view(
     };
     // The weather's fog (spec §14 Phase 9, S4; 4.7.4 Q13 (b)).
     let clear_air = blend.as_deref().is_some_and(|b| b.clear_air);
-    let falloff = weather_falloff(
-        falloff,
-        view.as_deref()
-            .and_then(|v| crate::weather::fog_visibility(v, clouds.as_deref())),
-        clear_air,
-    );
+    let weather_vis = view
+        .as_deref()
+        .and_then(|v| crate::weather::fog_visibility(v, clouds.as_deref()));
+    // The atmospheric fog (4.6.4), in package worlds: its own falloff over
+    // the whole distance, ending where the terrain or the view does.
+    let air = air
+        .as_deref()
+        .and_then(|a| a.0)
+        .filter(|_| world.is_some())
+        .map(|a| {
+            let reach = match quality.as_deref() {
+                Some(_) => crate::quality::limit_view_to(shown, far_m, falloff.clone()).1,
+                None => falloff.clone(),
+            };
+            let vis = weather_vis.filter(|v| !(clear_air && ocw_weather::state::is_clear_air(*v)));
+            let vis = ocw_sky::haze::visibility_m(vis, fog_reach(&reach), a.under_atmosphere);
+            (vis, atmospheric_falloff(vis, &a.haze.at_visibility(vis)))
+        });
+    let falloff = weather_falloff(falloff, weather_vis, clear_air);
     // The quality preset's view distance (spec §14 Phase 10 B7; High:
     // none), or the render distance that replaces it (10G).
     let (far_m, falloff) = match quality.as_deref() {
         Some(_) => crate::quality::limit_view_to(shown, far_m, falloff),
         None => (far_m, falloff),
     };
+    let (reach_m, falloff) = match air {
+        Some((vis, atmospheric)) => (vis, atmospheric),
+        None => (fog_reach(&falloff), falloff),
+    };
     if let Some(sv) = shown_view.as_deref_mut() {
         let want = crate::lod_blend::ShownView {
             view_m: shown,
             far_m,
-            fog_reach_m: fog_reach(&falloff),
+            fog_reach_m: reach_m,
         };
         if *sv != want {
             *sv = want;
@@ -1301,19 +1345,33 @@ fn same_falloff(a: &FogFalloff, b: &FogFalloff) -> bool {
         (FogFalloff::Exponential { density: a }, FogFalloff::Exponential { density: b }) => {
             (a - b).abs() <= 0.002 * a.abs().max(b.abs())
         }
+        (
+            FogFalloff::Atmospheric {
+                extinction: a,
+                inscattering: b,
+            },
+            FogFalloff::Atmospheric {
+                extinction: c,
+                inscattering: d,
+            },
+        ) => {
+            let near =
+                |x: &Vec3, y: &Vec3| (*x - *y).abs().max_element() <= 0.002 * x.max_element();
+            near(a, c) && near(b, d)
+        }
         _ => false,
     }
 }
 
 /// How far one sees through a fog falloff (m): a linear fog's end, an
-/// exponential fog's Koschmieder distance.
+/// exponential fog's Koschmieder distance, an atmospheric fog's in green.
 pub fn fog_reach(f: &FogFalloff) -> f32 {
     match f {
         FogFalloff::Linear { end, .. } => *end,
         FogFalloff::Exponential { density } | FogFalloff::ExponentialSquared { density } => {
             3.0 / density.max(1e-9)
         }
-        _ => f32::INFINITY,
+        FogFalloff::Atmospheric { inscattering, .. } => 3.0 / inscattering.y.max(1e-9),
     }
 }
 
@@ -1326,6 +1384,28 @@ mod tests {
 
     use super::*;
     use crate::camera::CameraObstacles;
+
+    /// Spec 4.6.4: each channel of the atmospheric fog hazes at the rate the
+    /// haze asks for – 5 % contrast at the visibility for a rate of 1.
+    #[test]
+    fn the_atmospheric_fog_has_the_hazes_rates_at_the_visibility() {
+        for (el, grey) in [(50.0, 0.0), (2.0, 0.0), (-20.0, 0.0), (30.0, 1.0)] {
+            let haze = ocw_sky::haze::haze(el, grey);
+            let FogFalloff::Atmospheric {
+                extinction,
+                inscattering,
+            } = atmospheric_falloff(20_000.0, &haze)
+            else {
+                panic!("not atmospheric");
+            };
+            let beta = FogFalloff::koschmieder(20_000.0, 0.05);
+            for c in 0..3 {
+                let (e, i) = (extinction[c] / beta, inscattering[c] / beta);
+                assert!((e - haze.extinction[c]).abs() < 0.01, "{el} {c}: {e}");
+                assert!((i - haze.inscattering[c]).abs() < 0.01, "{el} {c}: {i}");
+            }
+        }
+    }
 
     /// Spec 4.7.4 Q13 (b): with a 250 km render distance the weather's clear
     /// air decides how far the fog lets one see – *very clear* (300 km) the
@@ -1806,6 +1886,24 @@ mod tests {
         let fog = w.get::<DistanceFog>(camera).unwrap();
         assert!(same_falloff(&fog.falloff, &package_fog(Some(0.0))));
         assert!(w.query::<&SeaPlane>().iter(w).next().is_none());
+        // The atmospheric fog (4.6.4) takes its place, with the visibility
+        // for that end of the terrain; switched off, the distance fog is
+        // back.
+        w.insert_resource(crate::sky::AirFog(Some(crate::sky::AirHaze {
+            haze: ocw_sky::haze::haze(50.0, 0.0),
+            under_atmosphere: true,
+        })));
+        app.update();
+        let fog = app.world().get::<DistanceFog>(camera).unwrap();
+        assert!(matches!(fog.falloff, FogFalloff::Atmospheric { .. }));
+        let reach = fog_reach(&fog.falloff);
+        let end = fog_reach(&package_fog(Some(0.0)));
+        let vis = ocw_sky::haze::visibility_m(None, end, true);
+        assert!((0.8 * vis..1.2 * vis).contains(&reach), "{reach} not {vis}");
+        app.world_mut().insert_resource(crate::sky::AirFog(None));
+        app.update();
+        let fog = app.world().get::<DistanceFog>(camera).unwrap();
+        assert!(same_falloff(&fog.falloff, &package_fog(Some(0.0))));
     }
 }
 
