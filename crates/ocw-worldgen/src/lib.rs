@@ -58,6 +58,7 @@ pub mod forest;
 pub mod golden;
 pub mod imagery;
 pub mod incremental;
+pub mod junction_heights;
 pub mod junctions;
 pub mod landuse;
 pub mod lint;

@@ -941,3 +941,63 @@ fn the_solved_t_is_drawn_as_ridden_and_its_strips_end_at_the_mouths() {
         }
     }
 }
+
+/// The cliffs of a package's stored places (spec 4.8.10 W2c, measured as
+/// the cliff count did; run on a build machine: `OCW_PLACES_PKG=path cargo
+/// test -p ocw-worldgen --release --lib cliffs_of_a_package -- --ignored
+/// --nocapture`, `OCW_PLACES_NEAR=x,z;x,z` lists the places within 40 m
+/// of those points): the places whose solved surface has a mesh edge rising
+/// over the 0.3 m rule ([`PlaceSurface::steps`]).
+#[test]
+#[ignore = "needs a world package with places"]
+fn cliffs_of_a_package() {
+    let Ok(path) = std::env::var("OCW_PLACES_PKG") else {
+        return;
+    };
+    let pkg = ocw_world::WorldPackage::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let g = pkg.graph.clone().unwrap();
+    let js = JunctionSet::with_index(&g, pkg.junctions.as_ref().and_then(|j| j.index_for(&g)));
+    let recs = js.stored_places();
+    let mut worst: Vec<(f64, usize, ocw_world::junction::place::Step, usize)> = Vec::new();
+    for (i, r) in recs.iter().enumerate() {
+        let Some(f) = PlaceSurface::of(r) else {
+            continue;
+        };
+        let st = f.steps();
+        if let Some(s) = st.first() {
+            worst.push((s.excess(), i, *s, st.len()));
+        }
+    }
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let over = |x: f64| worst.iter().filter(|w| w.2.dh > x).count();
+    eprintln!(
+        "cliffs: {} places stored, {} with a step over the rule ({} cliff edges); rise over 0.5 m {}, 1 m {}, 2 m {}",
+        recs.len(),
+        worst.len(),
+        worst.iter().map(|w| w.3).sum::<usize>(),
+        over(0.5),
+        over(1.0),
+        over(2.0)
+    );
+    for q in std::env::var("OCW_PLACES_NEAR")
+        .unwrap_or_default()
+        .split(';')
+    {
+        let v: Vec<f64> = q.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if v.len() != 2 {
+            continue;
+        }
+        let near: Vec<&(f64, usize, ocw_world::junction::place::Step, usize)> = worst
+            .iter()
+            .filter(|w| (recs[w.1].centre[0] - v[0]).hypot(recs[w.1].centre[1] - v[1]) < 40.0)
+            .collect();
+        eprintln!(
+            "cliffs near ({:.1}, {:.1}): {} places with cliffs, {} cliff edges, worst rise {:.2} m",
+            v[0],
+            v[1],
+            near.len(),
+            near.iter().map(|w| w.3).sum::<usize>(),
+            near.iter().map(|w| w.2.dh).fold(0.0, f64::max)
+        );
+    }
+}

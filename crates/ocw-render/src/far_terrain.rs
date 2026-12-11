@@ -672,6 +672,30 @@ pub fn atmospheric_falloff(visibility_m: f32, haze: &ocw_sky::haze::Haze) -> Fog
     )
 }
 
+/// The fog of [`ocw_sky::haze::air_falloff`] as Bevy's, with how far one
+/// sees through it (m): the haze, or in very clear weather only the fade
+/// before the end of the terrain.
+pub fn air_fog_falloff(
+    haze: &ocw_sky::haze::Haze,
+    weather_vis_m: Option<f32>,
+    reach_m: f32,
+    under_atmosphere: bool,
+) -> (f32, FogFalloff) {
+    use ocw_sky::haze::AirFalloff;
+    match ocw_sky::haze::air_falloff(haze, weather_vis_m, reach_m, under_atmosphere) {
+        AirFalloff::Haze { visibility_m, haze } => {
+            (visibility_m, atmospheric_falloff(visibility_m, &haze))
+        }
+        AirFalloff::Fade { start_m, end_m } => (
+            end_m,
+            FogFalloff::Linear {
+                start: start_m,
+                end: end_m,
+            },
+        ),
+    }
+}
+
 /// The far tiles of the world set, built off the main thread.
 #[derive(Resource, Default)]
 pub(crate) struct FarTerrain {
@@ -1290,8 +1314,7 @@ pub(crate) fn package_view(
                 None => falloff.clone(),
             };
             let vis = weather_vis.filter(|v| !(clear_air && ocw_weather::state::is_clear_air(*v)));
-            let vis = ocw_sky::haze::visibility_m(vis, fog_reach(&reach), a.under_atmosphere);
-            (vis, atmospheric_falloff(vis, &a.haze.at_visibility(vis)))
+            air_fog_falloff(&a.haze, vis, fog_reach(&reach), a.under_atmosphere)
         });
     let falloff = weather_falloff(falloff, weather_vis, clear_air);
     // The quality preset's view distance (spec §14 Phase 10 B7; High:
@@ -1301,7 +1324,7 @@ pub(crate) fn package_view(
         None => (far_m, falloff),
     };
     let (reach_m, falloff) = match air {
-        Some((vis, atmospheric)) => (vis, atmospheric),
+        Some((reach, air)) => (reach, air),
         None => (fog_reach(&falloff), falloff),
     };
     if let Some(sv) = shown_view.as_deref_mut() {
@@ -1405,6 +1428,23 @@ mod tests {
                 assert!((i - haze.inscattering[c]).abs() < 0.01, "{el} {c}: {i}");
             }
         }
+    }
+
+    /// Spec 4.6.4: the *very clear* preset draws no haze, only the fade
+    /// before the terrain's end; *clear* keeps the atmospheric fog.
+    #[test]
+    fn the_very_clear_preset_has_no_atmospheric_fog() {
+        use ocw_weather::presets::preset;
+        let noon = ocw_sky::haze::haze(50.0, 0.0);
+        let fog = |name: &str| {
+            let v = preset(name).unwrap().visibility_m();
+            air_fog_falloff(&noon, Some(v), 30_000.0, true).1
+        };
+        assert!(matches!(fog("clear"), FogFalloff::Atmospheric { .. }));
+        let FogFalloff::Linear { start, end } = fog("very-clear") else {
+            panic!("still hazed: {:?}", fog("very-clear"));
+        };
+        assert!((start - 24_000.0).abs() < 1.0 && (end - 30_000.0).abs() < 1.0);
     }
 
     /// Spec 4.7.4 Q13 (b): with a 250 km render distance the weather's clear
