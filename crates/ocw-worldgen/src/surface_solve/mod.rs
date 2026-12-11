@@ -290,7 +290,20 @@ pub struct Options {
     pub block_m: f64,
     /// Context ring around each block (m).
     pub ring_m: f64,
+    /// Where the block lines lie (local x, z of one block corner): `Some`
+    /// puts the blocks on fixed lines – the grid's absolute 16 km lines of
+    /// a UTM frame ([`grid_anchor`], spec 4.7.3 Q7 (C)), so every build of
+    /// any part of a region cuts and orders them alike; `None` counts them
+    /// from the graph's own south-west corner (packages on the local rule).
+    pub anchor: Option<[f64; 2]>,
     pub qp: qp::Settings,
+}
+
+/// The block anchor on the grid's absolute lines (spec 4.7.4, 4.7.3 Q7
+/// (C)): UTM eastings and northings that are whole multiples of the block
+/// side, in the local metres of `frame` (x = E − E0, z = −(N − N0)).
+pub fn grid_anchor(frame: &ocw_world::geo::UtmFrame) -> [f64; 2] {
+    [-frame.easting0, frame.northing0]
 }
 
 impl Default for Options {
@@ -298,6 +311,7 @@ impl Default for Options {
         Self {
             block_m: 16_000.0,
             ring_m: 1_000.0,
+            anchor: None,
             qp: qp::Settings::default(),
         }
     }
@@ -1611,6 +1625,9 @@ fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
     if !minx.is_finite() {
         minx = 0.0;
         minz = 0.0;
+    }
+    if let Some([ax, az]) = opt.anchor {
+        (minx, minz) = (ax, az);
     }
     let bm = opt.block_m.max(1.0);
     let mut bbox = Vec::with_capacity(ne);

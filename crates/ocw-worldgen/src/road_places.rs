@@ -1026,6 +1026,30 @@ pub fn edge_dress(pkg: &ocw_world::WorldPackage, g: &RoadGraph) -> Vec<SideDress
         .collect()
 }
 
+/// Every edge's dress as [`edge_dress`] reads it from the strips, made
+/// from the OSM dress of each edge (`dress::edge_dresses`, what
+/// `dress::apply_road_dress` gives its strips) without any tile: the
+/// roads pass of a region (spec 4.7.3 Q7 (C)) solves the places before a
+/// piece has tiles. Tunnels have no strips: the class default.
+pub fn side_dress(g: &RoadGraph, edges: &[Option<ocw_world::RoadDress>]) -> Vec<SideDress> {
+    g.edges
+        .iter()
+        .enumerate()
+        .map(|(e, edge)| {
+            let r = edges
+                .get(e)
+                .and_then(Option::as_ref)
+                .filter(|_| !edge.tunnel)
+                .cloned()
+                .unwrap_or_else(|| ocw_world::RoadDress::of_class(edge.class, edge.width_m as f32));
+            SideDress {
+                sidewalk_m: r.sidewalk_m,
+                kerb_m: r.kerb_m,
+            }
+        })
+        .collect()
+}
+
 /// The places of a package (spec 4.8.10 W2c (2b-3)) for its junction
 /// rules `index` (section `JNCT`, made for its graph): the plan's
 /// surfaces, the grouping, the outlines and the solved surfaces – the
@@ -1037,6 +1061,16 @@ pub fn places_of(
     let Some(g) = pkg.graph.as_ref() else {
         return (Vec::new(), Vec::new());
     };
+    places_of_graph(g, index, &edge_dress(pkg, g))
+}
+
+/// [`places_of`] on a graph with every edge's dress given ([`side_dress`]):
+/// no tiles needed (the roads pass, spec 4.7.3 Q7 (C)).
+pub fn places_of_graph(
+    g: &RoadGraph,
+    index: std::sync::Arc<ocw_world::junction::section::JunctionIndex>,
+    dress: &[SideDress],
+) -> (Vec<ocw_world::junction::place::StoredPlace>, Vec<String>) {
     let t = std::time::Instant::now();
     let js = ocw_world::junction::JunctionSet::with_index(g, Some(index));
     let plan = ocw_world::junction::plan::SurfacePlan::of(g, &js);
@@ -1045,7 +1079,6 @@ pub fn places_of(
     let p = group(g, &plan.surfaces, |_| 0);
     let t_group = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
-    let dress = edge_dress(pkg, g);
     let outlines = outline_all(g, &plan.surfaces, &p.places, &|e| dress[e]);
     let t_outline = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();

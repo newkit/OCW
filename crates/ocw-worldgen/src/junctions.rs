@@ -106,6 +106,20 @@ pub fn keep_plan_vertices(graph: &RoadGraph, plan: Option<&crate::surface_plan::
     }
 }
 
+/// The vertices [`keep_plan_vertices`] keeps (one flag per vertex), to be
+/// carried from the roads pass of a region to its pieces (spec 4.7.3 Q7
+/// (C)): the plan is made before the solve, a piece cannot make it again.
+pub fn kept_plan_vertices() -> Option<Arc<Vec<bool>>> {
+    PLAN_AT.read().ok().and_then(|c| c.clone())
+}
+
+/// Keeps the flags [`kept_plan_vertices`] gave (`None` forgets them).
+pub fn keep_plan_vertex_flags(flags: Option<Arc<Vec<bool>>>) {
+    if let Ok(mut c) = PLAN_AT.write() {
+        *c = flags;
+    }
+}
+
 /// Reads the painted crossings of `pkg`'s road strips (OSM's zebras and
 /// signal crossings, `RoadDress::crossings`) onto the edges of `graph` for
 /// the junction sets made from now on ([`junction_set`], J9); `None`
@@ -2062,10 +2076,24 @@ fn project(points: &[[f64; 2]], cum: &[f64], p: [f64; 2]) -> f64 {
 /// rules and outlines, flagged as settled when `settled`, and `RDGE`.
 pub fn junction_data(pkg: &WorldPackage, settled: bool) -> Option<JunctionData> {
     let g = pkg.graph.as_ref()?;
+    junction_data_with(pkg, Arc::new(junction_index(g, settled)))
+}
+
+/// The junction rules and outlines of `g` (section `JNCT` without the
+/// places): the graph's alone, no tile needed – the roads pass of a
+/// region makes them once for all its pieces (spec 4.7.3 Q7 (C)).
+pub fn junction_index(g: &RoadGraph, settled: bool) -> JunctionIndex {
     let js = junction_set(g);
-    let index = JunctionIndex::of_set(g, &js, FLAG_PLAN | if settled { FLAG_SETTLED } else { 0 });
+    JunctionIndex::of_set(g, &js, FLAG_PLAN | if settled { FLAG_SETTLED } else { 0 })
+}
+
+/// [`junction_data`] with the rules `index` made before (by
+/// [`junction_index`], with or without the places): the strips' edges
+/// (`RDGE`) of the package's own tiles.
+pub fn junction_data_with(pkg: &WorldPackage, index: Arc<JunctionIndex>) -> Option<JunctionData> {
+    let g = pkg.graph.as_ref()?;
     Some(JunctionData {
-        index: Some(Arc::new(index)),
+        index: Some(index),
         strip_edges: Some(strip_edges_of(pkg, g)),
         // The mini-roundabouts (J3) stay as the package has them.
         mini_roundabouts: pkg

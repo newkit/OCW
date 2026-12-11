@@ -602,6 +602,35 @@ pub fn build_package_on<F: Fn(f64, f64) -> f64 + Sync>(
     margin_tiles: i32,
     cover: TileCover,
 ) -> WorldPackage {
+    build_package_on_tiles(
+        name,
+        origin,
+        graph,
+        terrain,
+        tile_size,
+        samples,
+        margin_tiles,
+        cover,
+        &|_| true,
+    )
+}
+
+/// [`build_package_on`] with only the tiles of `cover` that `keep` takes:
+/// a piece of a region built on the region's whole solved graph (spec
+/// 4.7.3 Q7 (C)) gets exactly the tiles the whole package has there, made
+/// the same way.
+#[allow(clippy::too_many_arguments)]
+pub fn build_package_on_tiles<F: Fn(f64, f64) -> f64 + Sync>(
+    name: &str,
+    origin: (f64, f64),
+    graph: &RoadGraph,
+    terrain: &GraphTerrain<'_, F>,
+    tile_size: f64,
+    samples: u32,
+    margin_tiles: i32,
+    cover: TileCover,
+    keep: &(dyn Fn(TileKey) -> bool + Sync),
+) -> WorldPackage {
     let (mut min, mut max) = ([i32::MAX; 2], [i32::MIN; 2]);
     for v in &graph.vertices {
         let k = TileKey::containing(*v, tile_size);
@@ -613,7 +642,7 @@ pub fn build_package_on<F: Fn(f64, f64) -> f64 + Sync>(
         .into_iter()
         .map(|(k, v)| (k, v.into_iter().map(|(_, s)| s).collect()))
         .collect();
-    let keys: Vec<TileKey> = match cover {
+    let mut keys: Vec<TileKey> = match cover {
         TileCover::Box => (min[1] - margin_tiles..=max[1] + margin_tiles)
             .flat_map(|z| {
                 (min[0] - margin_tiles..=max[0] + margin_tiles).map(move |x| TileKey { x, z })
@@ -652,6 +681,7 @@ pub fn build_package_on<F: Fn(f64, f64) -> f64 + Sync>(
             near.into_iter().collect()
         }
     };
+    keys.retain(|k| keep(*k));
     crate::stages::end();
     crate::stages::start("terrain heights");
     let n = samples as usize;

@@ -1001,3 +1001,44 @@ fn cliffs_of_a_package() {
         );
     }
 }
+
+/// The roads pass (spec 4.7.3 Q7 (C)) takes each edge's dress from its OSM
+/// dress, without tiles: the same as the strips give it after
+/// `apply_road_dress` – a dressed road, an undressed one and a tunnel
+/// (no strip: its class default even when OSM dresses it).
+#[test]
+fn side_dress_without_tiles_is_the_strips_dress() {
+    let v = [
+        [100.0, 100.0],
+        [900.0, 100.0],
+        [500.0, 100.0],
+        [500.0, 1700.0],
+        [100.0, 1500.0],
+    ];
+    let mut g = graph(
+        &v,
+        vec![
+            road(&v, 0, 2, RoadClass::Residential, 6.0, 10.0),
+            road(&v, 2, 1, RoadClass::Secondary, 7.0, 10.0),
+            road(&v, 2, 3, RoadClass::Tertiary, 6.0, 10.0),
+            road(&v, 3, 4, RoadClass::Residential, 5.0, 10.0),
+        ],
+    );
+    g.edges[3].tunnel = true;
+    let mut dressed = ocw_world::RoadDress::of_class(RoadClass::Residential, 6.0);
+    dressed.sidewalk_m = [2.0, 1.5];
+    dressed.kerb_m = 0.12;
+    let mut tunnel = dressed.clone();
+    tunnel.sidewalk_m = [3.0, 3.0];
+    let edges = vec![
+        Some(dressed),
+        None,
+        Some(ocw_world::RoadDress::default()),
+        Some(tunnel),
+    ];
+    let mut pkg = crate::package::build_package("t", (47.0, 9.5), &g, |_, _| 0.0, 1000.0, 11, 0);
+    crate::dress::apply_road_dress(&mut pkg, &g, &edges, &[]);
+    let from_tiles = edge_dress(&pkg, &g);
+    assert_eq!(side_dress(&g, &edges), from_tiles);
+    assert_eq!(from_tiles[0].sidewalk_m, [2.0, 1.5]);
+}

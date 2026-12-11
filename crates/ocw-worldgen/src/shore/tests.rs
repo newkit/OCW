@@ -416,3 +416,45 @@ fn a_river_lines_width_does_not_flood_the_land_beside_its_area() {
         "{t:?}"
     );
 }
+
+/// Spec 4.7.3 Q7 (C): a bank's slope is measured near it, so a long water
+/// body whose far end runs through steep ground fits its banks here the
+/// same whether the package has the far tiles or not (a piece of a
+/// region, two tiles of margin) – with one slope per body the steep end
+/// steepened the banks everywhere.
+#[test]
+fn bank_slopes_are_measured_near_the_bank() {
+    let mut full = package();
+    // Steep ground in the far column of tiles (x 300 – 400 m).
+    for (key, t) in full.tiles.iter_mut() {
+        if key.x == 3 {
+            for (j, h) in t.heights.iter_mut().enumerate() {
+                *h += (j % 11) as f32 * 3.0;
+            }
+        }
+    }
+    let lake = Area::new(
+        LandClass::Water,
+        vec![vec![
+            [0.0, 183.0],
+            [400.0, 183.0],
+            [400.0, 217.0],
+            [0.0, 217.0],
+        ]],
+    );
+    let keep: std::collections::BTreeSet<TileKey> =
+        full.tiles.keys().copied().filter(|k| k.x <= 2).collect();
+    let mut part = full.cut(&keep);
+    for p in [&mut full, &mut part] {
+        add_landuse(p, std::slice::from_ref(&lake), &[], 20);
+        let o = outlines(std::slice::from_ref(&lake), None);
+        fit_shores(p, &o, &HashSet::new(), &no_road);
+    }
+    for z in 0..4 {
+        let key = TileKey { x: 0, z };
+        assert_eq!(
+            full.tiles[&key].heights, part.tiles[&key].heights,
+            "{key:?}"
+        );
+    }
+}
