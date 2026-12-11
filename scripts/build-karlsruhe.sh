@@ -21,6 +21,7 @@
 #
 # Environment: DATA   the sources (default ~/src/OCW/data/blackforest, read only)
 #              OUT    the output folder (default DATA/karlsruhe-k1)
+#              OCW_BOX=S,W,N,E  build only this part of the box with `full`
 #              OCW_CAP_GB   memory cap of every builder step (default 16)
 #              OCW_NEED_GB  free memory to wait for before a step (default the cap)
 #              OCW_WAIT_S   give up waiting after this long (default 6 h, exit 4)
@@ -34,7 +35,7 @@ OUT=${OUT:-$DATA/karlsruhe-k1}
 CAP=${OCW_CAP_GB:-16}
 NEED=${OCW_NEED_GB:-$CAP}
 WAIT=${OCW_WAIT_S:-21600}
-BOX=48.45,7.85,49.30,8.90
+BOX=${OCW_BOX:-48.45,7.85,49.30,8.90}
 NORTH_HALF=48.875,7.85,49.30,8.90
 mkdir -p "$OUT"
 cargo build -q --release -p world-builder
