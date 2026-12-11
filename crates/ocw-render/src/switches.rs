@@ -485,6 +485,21 @@ pub fn push_compile(m: CompileMarker) {
 /// warm-up's check, 14I).
 static COMPILED: AtomicU64 = AtomicU64::new(0);
 
+/// The time they took (µs), and the slowest since [`take_slowest_compile`].
+static COMPILE_US: AtomicU64 = AtomicU64::new(0);
+static SLOWEST: Mutex<Option<(String, f32)>> = Mutex::new(None);
+
+/// The time all compiles took since the app started (ms; the VR profile,
+/// 14I).
+pub fn compile_ms_total() -> f64 {
+    COMPILE_US.load(Ordering::Relaxed) as f64 / 1000.0
+}
+
+/// The slowest compile since the last call: its name and time (ms).
+pub fn take_slowest_compile() -> Option<(String, f32)> {
+    SLOWEST.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// How many render pipelines were compiled since the app started.
 pub fn compiled_total() -> u64 {
     COMPILED.load(Ordering::Relaxed)
@@ -500,6 +515,13 @@ fn on_compile(r: &PipelineCompileReport) {
         } else {
             r.label
         };
+        COMPILE_US.fetch_add((r.ms.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+        {
+            let mut slowest = SLOWEST.lock().unwrap_or_else(|e| e.into_inner());
+            if slowest.as_ref().is_none_or(|s| r.ms as f32 > s.1) {
+                *slowest = Some((name.to_string(), r.ms as f32));
+            }
+        }
         push_compile(CompileMarker {
             name: name.to_string(),
             ms: r.ms as f32,

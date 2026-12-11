@@ -144,7 +144,7 @@ pub(crate) fn spawn_world(
         // shadows, and the shadow pass would draw the whole terrain again.
         commands.spawn((
             SceneEntity,
-            Mesh3d(meshes.add(mesh)),
+            Mesh3d(crate::mesh_kind::add(&mut meshes, mesh, "terrain")),
             MeshMaterial3d(ground.clone()),
             NotShadowCaster,
             CameraInteraction::Solid,
@@ -156,7 +156,11 @@ pub(crate) fn spawn_world(
     commands.spawn((
         SceneEntity,
         FlatOverlay,
-        Mesh3d(meshes.add(ribbon_mesh(&view, width))),
+        Mesh3d(crate::mesh_kind::add(
+            &mut meshes,
+            ribbon_mesh(&view, width),
+            "roads",
+        )),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::WHITE, // vertex colours: the surface
             perceptual_roughness: 0.9,
@@ -167,7 +171,11 @@ pub(crate) fn spawn_world(
     // and terrain (road clearance) is never visible from the side.
     commands.spawn((
         SceneEntity,
-        Mesh3d(meshes.add(road_edge_mesh(&view, width, edge_depth))),
+        Mesh3d(crate::mesh_kind::add(
+            &mut meshes,
+            road_edge_mesh(&view, width, edge_depth),
+            "roads",
+        )),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.45, 0.43, 0.38),
             perceptual_roughness: 1.0,
@@ -180,7 +188,11 @@ pub(crate) fn spawn_world(
     commands.spawn((
         SceneEntity,
         FlatOverlay,
-        Mesh3d(meshes.add(center_line_mesh(&view, CENTRE_LINE_LIFT_M))),
+        Mesh3d(crate::mesh_kind::add(
+            &mut meshes,
+            center_line_mesh(&view, CENTRE_LINE_LIFT_M),
+            "road overlays",
+        )),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.95, 0.95, 0.9),
             perceptual_roughness: 0.6,
@@ -371,11 +383,16 @@ fn spawn_trees(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<SeeThroughMaterial>,
 ) {
-    let crown = meshes.add(Cone {
-        radius: 2.2,
-        height: 7.0,
-    });
-    let trunk = meshes.add(Cylinder::new(0.25, 2.0));
+    let crown = crate::mesh_kind::add(
+        meshes,
+        Cone {
+            radius: 2.2,
+            height: 7.0,
+        }
+        .into(),
+        "plants near",
+    );
+    let trunk = crate::mesh_kind::add(meshes, Cylinder::new(0.25, 2.0).into(), "plants near");
     // They sway in the wind (spec §14 Phase 9, S4): the crown's origin is
     // 5 m above the foot, the trunk's 1 m.
     let crown_mat = materials.add(crate::see_through::swaying(

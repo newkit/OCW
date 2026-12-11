@@ -474,8 +474,11 @@
     d[5] = st.lastWork;
     const put = (o, tr) => putPose(d, o, tr);
     if (pose) put(6, pose.transform); else d[12] = 1;
+    // The profile's render scale (ocw-profile.js; 14I *Profiling*).
+    const prof = root.ocwProfile;
     views.forEach((v, i) => {
       const o = HEADER + VIEW * i;
+      if (prof && prof.viewportScale && v.requestViewportScale) v.requestViewportScale(prof.viewportScale);
       d[o] = v.eye === "left" ? 1 : v.eye === "right" ? 2 : 0;
       const vp = layer.getViewport(v);
       d[o + 1] = vp.x; d[o + 2] = vp.y; d[o + 3] = vp.width; d[o + 4] = vp.height;
@@ -504,11 +507,13 @@
     let steps = null;
     if (st.presented) st.insidePresents++;
     st.presented = false;
+    if (prof) prof.copy(true);
     try { steps = copy(layer, probing); } catch (e) {
       if (!st.error) st.error = "copy: " + e;
       console.error("ocw-xr: the copy failed: " + e);
       fail("the copy into the headset failed: " + e);
     }
+    if (prof) prof.copy(false);
     if (probing && st.session) check(before, steps, appMs);
     if (st.shots.now || t - st.t0 >= st.shots.next) {
       st.shots.now = false;

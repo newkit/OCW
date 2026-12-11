@@ -62,6 +62,7 @@ pub mod place_mesh;
 pub mod platform;
 // The rider's portrait (spec 9.2.1 P1): head and shoulders, transparent.
 pub mod portrait;
+pub mod profile;
 pub mod quality;
 pub mod ragdoll;
 pub mod region_look;
@@ -636,6 +637,7 @@ impl Plugin for OcwRenderPlugins {
             far_terrain::FarMaterialPlugin,
             // The bisect switches and the pipeline budget (10G).
             switches::SwitchesPlugin,
+            profile::ProfilePartsPlugin,
             // The simulated aircraft and their contrails (Phase 18, T8).
             aircraft::AircraftPlugin,
         ))

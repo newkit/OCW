@@ -778,7 +778,12 @@ fn spawn_vehicle(
     let mat = a.material.clone().expect("vehicle material");
     let tag = MeshTag::new(paint);
     let root = commands
-        .spawn((root_tf, Visibility::default(), Name::new("vehicle")))
+        .spawn((
+            root_tf,
+            Visibility::default(),
+            Name::new("vehicle"),
+            crate::profile::ProfileGroup(crate::profile::Category::Traffic),
+        ))
         .id();
     let body = commands
         .spawn((

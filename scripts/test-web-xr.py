@@ -60,6 +60,14 @@ On the test route (no bots, 150 W, noon, clear) it checks:
      log;
   6. without the emulator the page says why there is no VR and shows no
      button – `-unsupported.jpg`.
+  7. (in between) the VR profile (14I *Profiling*): its report lines and
+     the session's summary in the console, and its switches (plants hidden,
+     half render scale) while a session runs –
+     `-quest3-half-no-plants.jpg`.
+
+`--sweep` runs only the profile's A/B sweep instead, in the emulated
+Quest 3 (`--flat`: in the flat WebGL 2 page), and writes the profile's
+lines to OUT/profile-<time>-vr.txt / -flat.txt (`--query` picks the scene).
 
 OUT/web-xr-<time>.json / .log: the summary, the console. Exits 0 when all
 of it holds.
@@ -113,6 +121,12 @@ def emulator_script(iwer_path, eye_height, profile="oculusQuest1"):
         f"window.ocwXrDevice = new IWER.XRDevice(IWER.{profile}, {{stereoEnabled: true}});\n"
         "window.ocwXrDevice.installRuntime({forceInstall: true});\n"
         f"window.ocwXrDevice.position.set(0, {eye_height}, 0);\n"
+        # iwer takes XRView.requestViewportScale but ignores it in
+        # getViewport; a headset applies it (the profile's render scale).
+        "{ const ask = XRView.prototype.requestViewportScale, vp = XRWebGLLayer.prototype.getViewport;\n"
+        "  XRView.prototype.requestViewportScale = function (s) { this.ocwScale = s; return ask.call(this, s); };\n"
+        "  XRWebGLLayer.prototype.getViewport = function (view) { const r = vp.call(this, view), s = view.ocwScale || 1;\n"
+        "    return s === 1 ? r : {x: r.x, y: r.y, width: Math.floor(r.width * s), height: Math.floor(r.height * s)}; }; }\n"
     )
 
 
@@ -295,6 +309,37 @@ class Run:
         return self.cdp.screenshot(path, params)
 
 
+def sweep(run, cdp, a, url, iwer, base):
+    """The profile's A/B sweep in the emulated Quest 3, or flat; its lines
+    into a text file."""
+    if not a.flat:
+        cdp.call("Page.addScriptToEvaluateOnNewDocument",
+                 {"source": emulator_script(iwer, a.eye_height, "metaQuest3")})
+    cdp.call("Page.navigate", {"url": url})
+    run.until(lambda: run.ticking or any("world load: " in t for t in run.lines), 180)
+    for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
+        run.js(f"window.ocw.console({json.dumps(line)})")
+    if not a.flat:
+        run.until(lambda: run.page_xr().get("state") == "offered", 60)
+        run.wait(10.0)
+        run.click("ocw-xr-enter")
+    done = run.until(lambda: any("prof sweep (9 of 9" in t for t in run.lines), 600)
+    run.wait(12.0)
+    run.shot(base + ("-sweep-flat.jpg" if a.flat else "-sweep-vr.jpg"))
+    if not a.flat:
+        run.click("ocw-xr-enter")
+        run.wait(5.0)
+    name = os.path.join(os.path.dirname(base), os.path.basename(base).replace("web-xr-", "profile-")) \
+        + ("-flat.txt" if a.flat else "-vr.txt")
+    with open(name, "w") as f:
+        f.write(url.split("?", 1)[1] + "\n")
+        f.writelines(t + "\n" for t in run.lines if "prof" in t or "ocw-xr: device" in t)
+    print(name)
+    for e in run.errors:
+        print("ERROR", e)
+    return bool(done) and not run.errors
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dir", default="target/web")
@@ -308,6 +353,10 @@ def main():
     p.add_argument("--query", default="bots=0&power=150&start=1.2")
     p.add_argument("--copy", default="msaa", choices=("msaa", "fbo"),
                    help="the stand-in for the headset's framebuffer (msaa: multisampled RGB, larger than the canvas)")
+    p.add_argument("--sweep", action="store_true",
+                   help="only the VR profile's sweep (14I *Profiling*): its lines into OUT/profile-*.txt")
+    p.add_argument("--flat", action="store_true",
+                   help="with --sweep: the flat WebGL 2 page instead of the emulated headset")
     p.add_argument("--bridge-code", default=None,
                    help="a pairing code typed into the page's panel (default: one for 192.168.0.250, where"
                         " no desktop app answers)")
@@ -328,10 +377,19 @@ def main():
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     root = f"http://127.0.0.1:{httpd.server_address[1]}/"
     url = f"{root}?xr=1&xrcopy={a.copy}&{a.query}"
+    if a.sweep:
+        url = f"{root}?{'gpu=webgl2' if a.flat else 'xr=1&xrcopy=' + a.copy}&vrprofile=sweep&{a.query}"
     w, h = (int(v) for v in a.size.split("x"))
     profile = tempfile.mkdtemp(prefix="ocw-chromium-")
     # WebGL 2 through ANGLE on Vulkan (the GPU); no WebGPU needed.
     flags = tw.chromium_flags(profile, w, h, gpu="webgl2")
+    if a.sweep:
+        # No vsync: frame times below 16.7 ms tell the steps apart.
+        flags += ["--disable-gpu-vsync", "--disable-frame-rate-limit"]
+        # A world signed by the dev server's root (`make web-worlds`).
+        root_hex = os.path.join("target", "web-keys", "root.hex")
+        if "world=" in a.query and os.path.isfile(root_hex):
+            url += "&trust-root=" + open(root_hex).read().strip()
     log = open(base + ".log", "w")
     proc, cdp = tw.start_browser(a.chromium, flags, log)
     lines = []
@@ -348,6 +406,9 @@ def main():
             cdp.call(m)
         cdp.call("Emulation.setDeviceMetricsOverride",
                  {"width": w, "height": h, "deviceScaleFactor": 1, "mobile": False})
+        if a.sweep:
+            ok = sweep(run, cdp, a, url, iwer, base)
+            sys.exit(0 if ok else 1)
         script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
                           {"source": emulator_script(iwer, a.eye_height)})["identifier"]
         cdp.call("Page.navigate", {"url": url})
@@ -583,6 +644,21 @@ def main():
         s["after"]["quality"] = [t for t in lines if "xr: quality" in t]
         checks["flat_level_after_the_session"] = any("xr: quality low" in t and "flat view" in t for t in lines)
 
+        # 5a. The profile (14I *Profiling*): on by default in this build,
+        # the session's reports in the page's console and the summary at
+        # its end.
+        prof = [t[t.index("prof"):] for t in lines if "prof " in t]
+        s["profile"] = {"lines": [p for p in prof if p.startswith("prof ")][-16:],
+                        "page": run.json("window.ocwProfile ? window.ocwProfile.state() : null")}
+        has = lambda what: any(what in p for p in prof)  # noqa: E731
+        checks["profile_reports_in_vr"] = has("prof VR: ") and has("prof cpu ms/frame: ") \
+            and has("prof visible: ") and has("prof pipelines compiled: ") and has("prof setup: ")
+        checks["profile_counts_draws_per_pass"] = any(
+            "prof gl per frame: " in p and "scene " in p and " 0 draw calls" not in p for p in prof)
+        checks["profile_says_gpu_time_or_why_not"] = has("prof gpu ms/frame: ") or has("prof gpu: ")
+        checks["profile_summary_at_the_end"] = has("prof ===== VR session summary") \
+            and has("prof VR session: ") and has("prof ===== end of the summary")
+
         # 5b. The old straight blit into the headset-like framebuffer:
         # refused by WebGL, so nothing reaches the headset – the session
         # ends by itself with the reason instead of staying black.
@@ -684,6 +760,21 @@ def main():
         health = page.get("health") or {}
         checks["quest3_picture_ok"] = health.get("picture") == "ok" and health.get("glErrors") == 0 \
             and not page.get("failed")
+        # The profile's switches while the session runs: plants hidden, the
+        # views at half scale (XRView.requestViewportScale), and back.
+        width = lambda: ((run.xr().get("eyes") or [{}])[0].get("viewport") or [0, 0, 0, 0])[2]  # noqa: E731
+        full = width()
+        run.js("window.ocw.console('vrprofile hide plants'); window.ocw.console('vrprofile scale 0.5')")
+        halved = run.until(lambda: 0 < width() < 0.6 * full, 20)
+        run.wait(3.0)
+        s["shots"]["quest3_half_no_plants"] = run.shot(base + "-quest3-half-no-plants.jpg")
+        half = width()
+        run.js("window.ocw.console('vrprofile show plants'); window.ocw.console('vrprofile scale 1')")
+        restored = run.until(lambda: width() == full, 20)
+        s["switches"] = {"eye_width": full, "eye_width_at_half": half,
+                         "restored": bool(restored)}
+        checks["profile_switches_parts_off_and_on"] = bool(halved) and bool(restored) \
+            and any("prof: switched off: plants, render scale 0.5" in t for t in lines)
         if run.page_xr().get("state") == "running":
             run.click("ocw-xr-enter")
         run.until(lambda: run.page_xr().get("state") == "ended", 30)

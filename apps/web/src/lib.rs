@@ -88,6 +88,7 @@ pub mod netconn;
 pub mod page_config;
 pub mod photo_wall;
 pub mod plugin;
+pub mod profile;
 // Touches and the cursor at a capped pixel ratio (10G *Pixel ratio*).
 pub mod pointer_scale;
 pub mod screen;
@@ -379,6 +380,9 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             // The bisect switches (10G), read below; the page log's
             // `log=1` (ocw-log.js).
             (k, _) if bisect::KEYS.contains(&k) => {}
+            // The VR profile and its switches (14I *Profiling*), read
+            // below.
+            (k, _) if ocw_client::profile::KEYS.contains(&k) => {}
             ("log", _) => {}
             // Riding together on the public server (spec 11.5 *Join info*):
             // index.html fetched its join info into server=, cert-hash=.
@@ -469,6 +473,11 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
     config.world = world;
     config.remote = remote;
     config.bisect = bisect::Bisect::from_pairs(&pairs, &mut warnings);
+    for (k, v) in &pairs {
+        if ocw_client::profile::KEYS.contains(&k.as_str()) && !config.profile.set(k, v) {
+            warnings.push(format!("{k}={v}: ignored"));
+        }
+    }
     if config.open.is_some() {
         deep_link::quiet(&mut config, Some(&mut warnings));
     } else if let Some(r) = &config.return_to {
@@ -782,6 +791,7 @@ pub fn app_with_settings(
     if let Some(size) = memory.point_shadow_px() {
         app.insert_resource(bevy::light::PointLightShadowMap { size });
     }
+    let profile_options = config.profile;
     app.add_plugins(plugin::WebSessionPlugin { config });
     // Settings first: audio and voice start with the saved values.
     app.add_plugins((
@@ -795,6 +805,10 @@ pub fn app_with_settings(
     // WebXR (spec §14 Phase 14, 14I W1): the immersive session's eyes.
     #[cfg(feature = "webxr")]
     app.add_plugins(webxr::WebXrPlugin);
+    // The frame's time by part, in the page log (14I *Profiling*).
+    app.add_plugins(profile::ProfilePlugin {
+        options: profile_options,
+    });
     app
 }
 
@@ -1009,6 +1023,7 @@ pub fn xr_window_plan(
 /// canvas of [`XrCanvas`].
 pub(crate) fn cap_pixel_ratio(
     quality: Option<Res<ocw_render::quality::RenderQuality>>,
+    lower: Option<Res<profile::ProfileScale>>,
     xr: Option<ResMut<XrCanvas>>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
 ) {
@@ -1018,7 +1033,11 @@ pub(crate) fn cap_pixel_ratio(
     );
     let mut xr = xr;
     for mut w in &mut windows {
-        let flat = pixel_ratio_override(w.resolution.base_scale_factor(), cap);
+        let flat = lowered_pixel_ratio(
+            w.resolution.base_scale_factor(),
+            pixel_ratio_override(w.resolution.base_scale_factor(), cap),
+            lower.as_deref().map(|s| s.0),
+        );
         let canvas = xr.as_deref().copied().unwrap_or_default();
         let (size, want, saved) = xr_window_plan(
             canvas,
@@ -1047,6 +1066,15 @@ pub(crate) fn cap_pixel_ratio(
         {
             x.saved = saved;
         }
+    }
+}
+
+/// The pixel ratio override with the profile's render scale on it
+/// (`renderscale=`, `vrprofile scale`).
+pub fn lowered_pixel_ratio(base: f32, flat: Option<f32>, scale: Option<f32>) -> Option<f32> {
+    match scale {
+        Some(s) => Some(flat.unwrap_or(base) * s),
+        None => flat,
     }
 }
 
