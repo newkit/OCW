@@ -516,7 +516,7 @@ fn lint_lamps(pkg: &WorldPackage, r: &mut LintReport) {
         let space = LampSpace::new(pkg, key, &edges, js.as_ref());
         let check = |prefix: &str, l: &lamps::Lamp, r: &mut LintReport| {
             let at = [f64::from(l.foot[0]), f64::from(l.foot[2])];
-            if let Some((b, depth)) = space.road_at(at, f64::from(l.foot[1]), POLE_R_M) {
+            if let Some((b, depth)) = space.road_at(at, f64::from(l.foot[1]), POLE_R_M, l.level) {
                 let note = format!("{:?}, {:.1} m pole", b, l.height_m);
                 r.add(
                     &format!("{prefix}.in_{}", b.label()),
@@ -542,7 +542,7 @@ fn lint_lamps(pkg: &WorldPackage, r: &mut LintReport) {
                     }
                     None => {
                         let why = space
-                            .blocked(n.lamp.foot.map(f64::from))
+                            .blocked(n.lamp.foot.map(f64::from), n.lamp.level)
                             .map_or("on a bridge without a deck", |b| b.label());
                         r.add("lamp.left_out", 1.0, case(at, 1.0, 0, why.to_string()));
                     }

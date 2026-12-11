@@ -186,7 +186,7 @@ impl<'a> Occupancy<'a> {
                 Blocked::Building => Kind::Building,
                 Blocked::Wall => Kind::Wall,
                 Blocked::Deck => Kind::Deck,
-                Blocked::Carriageway | Blocked::Junction => Kind::Junction,
+                Blocked::Carriageway | Blocked::Junction | Blocked::Place => Kind::Junction,
             };
             return Some(Hit { kind, depth_m: 0.0 });
         }

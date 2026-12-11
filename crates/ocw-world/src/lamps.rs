@@ -35,12 +35,16 @@ use crate::obstacles::{ObstacleKind, PointObstacle};
 use crate::package::{Bytes, RoadStrip, TileKey, WorldPackage};
 
 #[cfg(test)]
+mod level_tests;
+#[cfg(test)]
 mod osm_tests;
 #[cfg(test)]
 mod rule_tests;
 mod space;
 pub(crate) use space::edge_heights;
-pub use space::{Blocked, FOOT_CLEAR_M, LEVEL_M, LampSpace, NearRoad, POLE_R_M, ring, ring_edges};
+pub use space::{
+    Blocked, FOOT_CLEAR_M, LEVEL_M, LampSpace, Level, NearRoad, POLE_R_M, ring, ring_edges,
+};
 
 /// Section tag of the roads' lit state.
 pub const ROAD_LIT_TAG: &[u8; 4] = b"LITR";
@@ -149,6 +153,10 @@ pub struct Lamp {
     pub height_m: f32,
     /// Reach of the arm over the road (m).
     pub arm_m: f32,
+    /// The level it stands on by OSM: its road's (a bridge, a tunnel, a
+    /// `layer`), the ground's for a mapped lamp off a bridge – what the
+    /// check of other roads under and over it goes by ([`Level::apart`]).
+    pub level: Level,
 }
 
 impl Lamp {
@@ -262,6 +270,7 @@ fn lamp_at(strip: &RoadStrip, p: [f32; 3], dir: [f32; 2], sign: f32, offset: f32
         toward: [-right[0] * sign, -right[1] * sign],
         height_m: lamp_height_m(strip.class),
         arm_m: (strip.width_m * 0.25).clamp(0.6, 2.0),
+        level: Level::GROUND,
     }
 }
 
@@ -317,8 +326,10 @@ pub const MOVE_STEP_M: f32 = 1.5;
 pub const MOVE_SHARE: f32 = 0.4;
 
 /// Where a regular lamp ends up under the rule (spec: world look, *Street
-/// lamps*, the rule of 2026-11-22): its foot outside every carriageway and
-/// junction surface ([`LampSpace::blocked`]). Tried in this order at its
+/// lamps*, the rule of 2026-11-22): its foot outside every carriageway,
+/// junction surface and drawn place on its level or not separated from
+/// it by OSM ([`LampSpace::blocked`], with the level of its strip's road
+/// there, [`LampSpace::level_at`]). Tried in this order at its
 /// place and then [`MOVE_STEP_M`] further and back along the strip, up to
 /// [`MOVE_SHARE`] of the spacing, never past the strip's ends: beyond the
 /// sidewalk, then at the kerb (0.45 m outside the carriageway); on a bridge
@@ -340,6 +351,7 @@ pub fn place_lamp(strip: &RoadStrip, n: &Nominal, space: &LampSpace) -> Option<(
             continue;
         };
         let centre = [f64::from(p[0]), f64::from(p[2])];
+        let level = space.level_at(centre, f64::from(p[1]));
         let offsets: Vec<f32> = match space.deck_foot(centre, f64::from(p[1])) {
             Some(d) => vec![d as f32],
             None if space.on_bridge(centre) => continue,
@@ -347,8 +359,11 @@ pub fn place_lamp(strip: &RoadStrip, n: &Nominal, space: &LampSpace) -> Option<(
             None => vec![far],
         };
         for off in offsets {
-            let lamp = lamp_at(strip, p, dir, n.sign, off);
-            if space.blocked(lamp.foot.map(f64::from)).is_none() {
+            let lamp = Lamp {
+                level,
+                ..lamp_at(strip, p, dir, n.sign, off)
+            };
+            if space.blocked(lamp.foot.map(f64::from), level).is_none() {
                 return Some((lamp, step != 0 || off != far));
             }
         }
@@ -416,7 +431,14 @@ pub fn osm_lamp(p: &PointObstacle, space: &LampSpace) -> Option<(Lamp, f32)> {
     let at = [f64::from(p.pos[0]), f64::from(p.pos[1])];
     let near = space.nearest_road(at, OSM_REACH_M)?;
     let y = if near.y.is_finite() { near.y } else { 0.0 };
-    let free = |q: [f64; 2]| space.blocked([q[0], y, q[1]]).is_none();
+    // On the ground, unless it stands on a bridge deck (on its parapet):
+    // then on the bridge's level.
+    let level = if space.deck_foot(near.closest, y).is_some() {
+        space.level_at(near.closest, y)
+    } else {
+        Level::GROUND
+    };
+    let free = |q: [f64; 2]| space.blocked([q[0], y, q[1]], level).is_none();
     let foot = if free(at) && !space.on_bridge(at) {
         at
     } else {
@@ -443,6 +465,7 @@ pub fn osm_lamp(p: &PointObstacle, space: &LampSpace) -> Option<(Lamp, f32)> {
         toward,
         height_m,
         arm_m: ((to.half * 0.5) as f32).clamp(0.6, 2.0),
+        level,
     };
     let moved = (foot[0] - at[0]).hypot(foot[1] - at[1]);
     Some((lamp, moved as f32))
