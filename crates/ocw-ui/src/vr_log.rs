@@ -1,6 +1,7 @@
-//! The log in the headset (spec 14 Phase 14, 14I *The log in VR*): the
-//! page's log window is HTML, which an immersive session does not show, so
-//! the same lines are drawn on a panel in the 3D view.
+//! The log in the headset (spec 14 Phase 14, 14I *The log in VR*), in both
+//! VR versions: the browser's log window is HTML, which an immersive
+//! session does not show, and the desktop's is a terminal or a file, so the
+//! lines are drawn on a panel in the 3D view.
 //!
 //! - **Open / close**: **hold the right stick's click** for
 //!   [`HOLD_S`] (every Touch button has a job; the short click stays the
@@ -13,7 +14,7 @@
 //! - Errors and warnings stand out (red and amber, a tinted row).
 //!
 //! The app gives the lines through [`VrLogSource`] (the browser: the page
-//! log, `window.ocwLog.tail`). While the panel is closed it has no
+//! log, `window.ocwLog.tail`; the desktop: [`crate::log_ring`]). While the panel is closed it has no
 //! entities, no camera and no texture, and the source is never asked; the
 //! one system left reads one button. While the menu is open the panel makes
 //! way for the menu's.
@@ -22,10 +23,11 @@ use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
+use bevy::transform::TransformSystems;
 use clap::{Arg, Command};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_render::menu::MenuView;
-use ocw_render::vr::{VR_LAYER, VrSession};
+use ocw_render::vr::{VR_LAYER, VrSession, VrState};
 use ocw_xr::controllers::Input;
 
 use crate::menu::MenuState;
@@ -36,6 +38,10 @@ pub const HOLD_S: f32 = 0.6;
 pub const PANEL_PX: [u32; 2] = [1280, 800];
 /// The panel's width in the world (m; the height follows the picture).
 pub const PANEL_WIDTH_M: f32 = 1.25;
+/// Where it floats in PC VR: this far ahead of the rider's eye point and
+/// this far below it (where the browser's menu and log panels are).
+pub const PANEL_AHEAD_M: f32 = 1.1;
+pub const PANEL_BELOW_M: f32 = 0.12;
 /// Rows of text on the panel, and characters in a row: 32 px text, about
 /// 1.3° a row at the panel's distance – readable in a standalone headset's
 /// smaller eye pictures.
@@ -325,8 +331,8 @@ pub fn colours(level: Level) -> (Color, Color) {
     }
 }
 
-/// The panel in the world. The headset's backend puts it ahead of the
-/// rider (where the menu's panel floats).
+/// The panel in the world, ahead of the rider: in PC VR placed here
+/// ([`panel_at`]), in the browser by its WebXR backend.
 #[derive(Component, Debug)]
 pub struct VrLogPanel;
 
@@ -351,6 +357,12 @@ impl Plugin for VrLogPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VrLog>()
             .add_systems(Update, (controls, panel, text).chain())
+            .add_systems(
+                PostUpdate,
+                place_on_pc
+                    .after(ocw_render::vr::place_vr)
+                    .before(TransformSystems::Propagate),
+            )
             .console_command(ConsoleCommand::new(
                 Permission::User,
                 Command::new("vr.log")
@@ -393,6 +405,25 @@ impl Plugin for VrLogPlugin {
                     ))
                 },
             ));
+    }
+}
+
+/// Where the panel is for the rig's `anchor` (the rider's eye point on the
+/// bike, looking ahead).
+pub fn panel_at(anchor: &ocw_xr::Pose) -> Transform {
+    let ahead = Vec3::new(0.0, -PANEL_BELOW_M, -PANEL_AHEAD_M);
+    Transform::from_translation(anchor.position + anchor.orientation * ahead)
+        .with_rotation(anchor.orientation)
+}
+
+/// PC VR (OpenXR, `--vr-sim`): the panel stays ahead of the rider, turned
+/// with the bike. The browser has no [`VrState`] and places it itself.
+fn place_on_pc(vr: Option<Res<VrState>>, mut panels: Query<&mut Transform, With<VrLogPanel>>) {
+    let Some(anchor) = vr.and_then(|v| v.anchor) else {
+        return;
+    };
+    for mut t in &mut panels {
+        *t = panel_at(&anchor);
     }
 }
 
@@ -831,6 +862,34 @@ mod tests {
         let asked = app.world().resource::<VrLog>().asked;
         click(&mut app, false, 5);
         assert_eq!(app.world().resource::<VrLog>().asked, asked);
+    }
+
+    /// PC VR: the panel floats ahead of the rider's eye point, turned with
+    /// the bike.
+    #[test]
+    fn in_pc_vr_the_panel_floats_ahead_of_the_rider() {
+        let mut app = app();
+        // A rider at (10, 1.5, 20), turned a quarter to the left.
+        let anchor = ocw_xr::Pose::new(
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            Vec3::new(10.0, 1.5, 20.0),
+        );
+        app.insert_resource(VrState {
+            anchor: Some(anchor),
+            ..default()
+        });
+        app.world_mut().resource_mut::<VrSession>().shown = true;
+        app.world_mut().resource_mut::<VrLog>().set_open(true);
+        app.update();
+        app.update();
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&Transform, With<VrLogPanel>>();
+        let t = *q.single(app.world()).unwrap();
+        // Ahead is −X after that turn.
+        let want = Vec3::new(10.0 - PANEL_AHEAD_M, 1.5 - PANEL_BELOW_M, 20.0);
+        assert!(t.translation.distance(want) < 1e-5, "{}", t.translation);
+        assert!(t.rotation.angle_between(anchor.orientation) < 1e-3);
     }
 
     /// Outside the headset there is no panel; with the menu open it makes

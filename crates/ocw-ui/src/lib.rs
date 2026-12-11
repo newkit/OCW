@@ -28,6 +28,7 @@
 //! - [`join`]: Ride → Join – the link field, the recent servers, `join`,
 //!   `leave` (spec §3.2.1, §6.2 *Join links*),
 //! - [`vr_log`]: the log on a panel in the headset (spec 14I), `vr.log`,
+//! - [`log_ring`]: the app's own log kept for that panel (desktop VR),
 //! - [`profile`]: the frame profile in the log (spec 14I *Profiling*),
 //!   `vrprofile`.
 //!
@@ -61,6 +62,7 @@ pub mod hr_test;
 pub mod input_effect;
 pub mod join;
 pub mod key_entry;
+pub mod log_ring;
 pub mod menu;
 // The menu walk of spec 11.4.3 T6 (keys, pad, touch; both platforms).
 pub mod menu_walk;

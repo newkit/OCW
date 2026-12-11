@@ -472,7 +472,7 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
             r.value = Some(ocw_client::menu::heart_rate::summary(&info.0));
         }
         // The log in the headset (spec 14I), where the app has it (the
-        // browser's WebXR build).
+        // browser's WebXR build, the desktop while VR runs).
         if page == sub::Page::Vr
             && let Some(log) = world.get_resource::<crate::vr_log::VrLog>()
         {
