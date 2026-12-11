@@ -43,13 +43,30 @@ pub enum QualityLevel {
     /// shadows, a shorter view and fewer trees, MSAA kept (no TAA smear
     /// in VR). Not in [`Self::ALL`] (the flat screen's ladder).
     Vr,
+    /// A standalone headset in its own browser (spec 14 Phase 14, 14I;
+    /// the Quest 3's first run of 2026-12-09 drew about 5 fps with Low):
+    /// the `quest1` level's numbers and less – no far trees (the near
+    /// models only, to [`crate::vegetation::NEAR_FADE_M`]), a 2.5 km view,
+    /// a tiny shadow map over the nearest 25 m, no ground detail, at most
+    /// [`STANDALONE_MAX_RIDERS`] other riders – for two eyes at 72 Hz with
+    /// the browser's overhead (WebGL 2 on a mobile GPU). Chosen by `auto`
+    /// in an immersive session on the Quest 2 / 3 / Pro, a Pico or any
+    /// other mobile headset; not on the flat screen's ladder.
+    Standalone,
 }
 
 impl QualityLevel {
     /// The ladder of the flat screen, cheapest first.
     pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
     /// Every level by name (the console's and the setting's words).
-    pub const NAMED: [Self; 5] = [Self::Low, Self::Medium, Self::High, Self::Quest1, Self::Vr];
+    pub const NAMED: [Self; 6] = [
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Quest1,
+        Self::Vr,
+        Self::Standalone,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -58,6 +75,7 @@ impl QualityLevel {
             Self::High => "high",
             Self::Quest1 => "quest1",
             Self::Vr => "vr",
+            Self::Standalone => "standalone",
         }
     }
 
@@ -71,6 +89,9 @@ impl std::fmt::Display for QualityLevel {
         f.write_str(self.name())
     }
 }
+
+/// The other riders the `standalone` level draws.
+pub const STANDALONE_MAX_RIDERS: usize = 6;
 
 /// The other riders the `quest1` level draws (14I W3).
 pub const QUEST1_MAX_RIDERS: usize = 8;
@@ -248,6 +269,30 @@ impl QualityPreset {
                 ground_detail: 0.1,
                 ground_detail_m: 20.0,
                 max_riders: Some(QUEST1_MAX_RIDERS),
+                rider_lights: 1,
+            },
+            // A standalone headset (14I, the Quest 3 of 2026-12-09: 5 fps
+            // with Low, the far plants 170 MB / 3.7 M vertices of 246 MB):
+            // below `quest1` – no far trees at all (a tree range of 0: the
+            // near models only), a 512² shadow map over 25 m, a 2.5 km
+            // view, no ground detail, little road damage, 6 other riders.
+            QualityLevel::Standalone => Self {
+                level,
+                shadow_map_px: 512,
+                shadow_cascades: 1,
+                shadow_distance_m: 25.0,
+                first_cascade_m: 25.0,
+                msaa_samples: 1,
+                view_m: Some(2_500.0),
+                tree_view_m: Some(0.0),
+                house_lod_scale: 0.3,
+                particle_share: 0.08,
+                max_pixel_ratio: Some(1.0),
+                road_damage_share: 0.15,
+                road_damage_m: 25.0,
+                ground_detail: 0.0,
+                ground_detail_m: 0.0,
+                max_riders: Some(STANDALONE_MAX_RIDERS),
                 rider_lights: 1,
             },
         }
@@ -545,6 +590,16 @@ pub struct TileTrees;
 /// No end to a range (drawn while the tile is loaded).
 const ENDLESS_M: f32 = 1.0e7;
 
+/// Whether the preset draws no far plants at all (`tree_view_m` 0: the
+/// standalone headsets' level). Their meshes are then not kept on the GPU
+/// either – on the Quest 3 of 2026-12-09 the far plants were 170 MB of the
+/// 246 MB of meshes: [`apply_quality`] drops the loaded tiles' and the
+/// tiles built meanwhile make none (`package::upload_tiles`); after a
+/// change back they come with the tiles loaded again.
+pub fn draws_no_far_plants(q: &QualityPreset) -> bool {
+    q.tree_view_m.is_some_and(|m| m <= 0.0)
+}
+
 /// The visibility range of a chunk's far trees (spec §14 Phase 8 T8): from
 /// where the near models fade out (`vegetation::NEAR_FADE_M`) to `end` m
 /// (`None`: while the tile is loaded), faded out (dithered) over the last
@@ -658,9 +713,13 @@ pub fn apply_quality(
             }
         }
     }
+    let off = draws_no_far_plants(&q);
     let tree = tree_range(&q);
     for (e, seen, _) in &trees {
-        if changed || seen.is_added() {
+        if off {
+            // The mesh goes with the entity (its only handle).
+            commands.entity(e).despawn();
+        } else if changed || seen.is_added() {
             commands.entity(e).insert(tree.clone());
         }
     }
@@ -732,6 +791,36 @@ mod tests {
             "{}",
             q.summary()
         );
+    }
+
+    /// The standalone headsets' level: cheaper than `quest1` in what costs
+    /// a mobile GPU and the browser most, the far trees not drawn at all
+    /// (a range that ends before it starts); named, not on the ladder.
+    #[test]
+    fn the_standalone_level_is_cheaper_than_quest1() {
+        let s = QualityPreset::of(QualityLevel::Standalone);
+        let q = QualityPreset::of(QualityLevel::Quest1);
+        assert!(s.shadow_map_px < q.shadow_map_px);
+        assert_eq!(s.shadow_cascades, 1);
+        assert!(s.shadow_distance_m < q.shadow_distance_m);
+        assert_eq!(s.msaa(), Msaa::Off);
+        assert!(s.view_m.unwrap() < q.view_m.unwrap());
+        assert!(s.house_lod_scale < q.house_lod_scale);
+        assert!(s.particles() < q.particles());
+        assert!(s.road_damage_share < q.road_damage_share);
+        assert_eq!(s.ground_detail, 0.0);
+        assert!(s.max_riders.unwrap() < q.max_riders.unwrap());
+        // The far trees: never inside their range.
+        let r = tree_range(&s);
+        assert!(r.end_margin.end <= r.start_margin.start);
+        assert_eq!(
+            QualityLevel::parse("standalone"),
+            Some(QualityLevel::Standalone)
+        );
+        assert!(!QualityLevel::ALL.contains(&QualityLevel::Standalone));
+        assert_eq!(s.with_view_distance(s.view_m), s);
+        // A render distance never brings the far trees back.
+        assert_eq!(s.with_view_distance(None).tree_view_m, Some(0.0));
     }
 
     /// VR: cheaper than Medium where the GPU pays per pixel and view
@@ -1063,5 +1152,18 @@ mod tests {
         assert_eq!(w.get::<Msaa>(cam), Some(&Msaa::Sample4));
         assert!(same_range(w.get(house), Some(&ranges[0])));
         assert!(same_range(w.get(tree), Some(&tree_range(&high))));
+
+        // The standalone headsets' level (the Quest 3 of 2026-12-09: the
+        // far plants were 170 MB of its 246 MB of meshes): the loaded
+        // tiles' far plants are dropped with their meshes, and a tile's
+        // that comes later too.
+        app.insert_resource(RenderQuality(QualityPreset::of(QualityLevel::Standalone)));
+        app.update();
+        let late = app.world_mut().spawn(TileTrees).id();
+        app.update();
+        let w = app.world();
+        assert!(w.get_entity(tree).is_err() && w.get_entity(trees).is_err());
+        assert!(w.get_entity(late).is_err());
+        assert!(w.get_entity(house).is_ok());
     }
 }

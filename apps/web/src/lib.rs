@@ -88,6 +88,7 @@ pub mod netconn;
 pub mod page_config;
 pub mod photo_wall;
 pub mod plugin;
+pub mod profile;
 // Touches and the cursor at a capped pixel ratio (10G *Pixel ratio*).
 pub mod pointer_scale;
 pub mod screen;
@@ -379,6 +380,9 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             // The bisect switches (10G), read below; the page log's
             // `log=1` (ocw-log.js).
             (k, _) if bisect::KEYS.contains(&k) => {}
+            // The VR profile and its switches (14I *Profiling*), read
+            // below.
+            (k, _) if ocw_client::profile::KEYS.contains(&k) => {}
             ("log", _) => {}
             // Riding together on the public server (spec 11.5 *Join info*):
             // index.html fetched its join info into server=, cert-hash=.
@@ -469,6 +473,11 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
     config.world = world;
     config.remote = remote;
     config.bisect = bisect::Bisect::from_pairs(&pairs, &mut warnings);
+    for (k, v) in &pairs {
+        if ocw_client::profile::KEYS.contains(&k.as_str()) && !config.profile.set(k, v) {
+            warnings.push(format!("{k}={v}: ignored"));
+        }
+    }
     if config.open.is_some() {
         deep_link::quiet(&mut config, Some(&mut warnings));
     } else if let Some(r) = &config.return_to {
@@ -782,6 +791,7 @@ pub fn app_with_settings(
     if let Some(size) = memory.point_shadow_px() {
         app.insert_resource(bevy::light::PointLightShadowMap { size });
     }
+    let profile_options = config.profile;
     app.add_plugins(plugin::WebSessionPlugin { config });
     // Settings first: audio and voice start with the saved values.
     app.add_plugins((
@@ -795,6 +805,8 @@ pub fn app_with_settings(
     // WebXR (spec §14 Phase 14, 14I W1): the immersive session's eyes.
     #[cfg(feature = "webxr")]
     app.add_plugins(webxr::WebXrPlugin);
+    // The frame's time by part, in the page log (14I *Profiling*).
+    app.add_plugins(profile::plugin(profile_options));
     app
 }
 
@@ -925,41 +937,142 @@ fn device_pixel_box() -> bool {
     true
 }
 
-/// The canvas' scale factor during an immersive session (spec §14 Phase
-/// 14, 14I W3; the `webxr` build sets it): the eyes draw into the canvas
-/// and the page copies it into the XR layer's framebuffer, so the canvas
-/// gets the framebuffer's pixels – the layer's render scale is then the
-/// eyes' too, and the copy is 1 : 1. `None`: the preset's cap.
+/// The canvas during an immersive session (spec §14 Phase 14, 14I W3; the
+/// `webxr` build sets it): the eyes draw into the canvas and the page
+/// copies it into the XR layer's framebuffer, so the canvas gets the
+/// framebuffer's pixels – the layer's render scale is then the eyes' too,
+/// and the copy is 1 : 1.
+///
+/// Fixed 2026-12-09 (the Quest 3's log: "the canvas at 2.62 px per CSS
+/// px", then 6.89, then 8.00): W3 only set the window's scale-factor
+/// override, computed from the logical width that already contained the
+/// override – it compounded to the clamp – and in Bevy 0.20 an override
+/// never resizes the canvas anyway (the physical size stays the page's;
+/// the Quest's canvas stayed 1280 × 670 while the layer was 3360 × 1760).
+/// Now the window's physical size is set to the target: the surface is
+/// configured to it, and wgpu sizes the canvas's drawing buffer with it –
+/// with no help from the page's layout, which a headset does not run while
+/// the page is hidden. The scale override keeps the logical size the
+/// page's, computed from the size saved before the session (no feedback).
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
-pub struct XrCanvasScale(pub Option<f32>);
+pub struct XrCanvas {
+    /// The canvas' pixels during the session ([`xr_canvas_size`]); `None`:
+    /// the flat view.
+    pub target: Option<UVec2>,
+    /// The page's canvas before the session (physical px) and its device
+    /// pixel ratio: what the logical size is kept at and what comes back
+    /// after the session.
+    pub saved: Option<(UVec2, f32)>,
+}
 
-/// The scale factor that gives a canvas of `logical_width` CSS px the
-/// framebuffer's `framebuffer_width` px (`None` for nonsense sizes).
-pub fn xr_canvas_scale(logical_width: f32, framebuffer_width: f32) -> Option<f32> {
-    (logical_width >= 1.0 && framebuffer_width >= 1.0)
-        .then(|| (framebuffer_width / logical_width).clamp(0.25, 8.0))
+/// The canvas for a layer framebuffer of `framebuffer` px: its size, made
+/// smaller as a whole to fit the GPU's largest texture (`max_px`); `None`
+/// for nonsense sizes.
+pub fn xr_canvas_size(framebuffer: [f32; 2], max_px: u32) -> Option<UVec2> {
+    let [w, h] = framebuffer;
+    if !(w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0) || max_px == 0 {
+        return None;
+    }
+    let fit = (max_px as f32 / w.max(h)).min(1.0);
+    Some(UVec2::new(
+        ((w * fit).round() as u32).max(1),
+        ((h * fit).round() as u32).max(1),
+    ))
+}
+
+/// The scale factor that keeps a canvas of `css_width` CSS px (the page's,
+/// before the session) at that logical width with `physical_width` px
+/// (`None` for nonsense sizes).
+pub fn xr_canvas_scale(css_width: f32, physical_width: u32) -> Option<f32> {
+    (css_width >= 1.0 && physical_width >= 1)
+        .then(|| (physical_width as f32 / css_width).clamp(0.1, 16.0))
+}
+
+/// What the window becomes this frame: its physical size (`None`: as it
+/// is) and its scale-factor override, and the saved page canvas after it.
+/// Pure: the same inputs give the same answer every frame (the Quest 3's
+/// compounding scale of 2026-12-09).
+pub fn xr_window_plan(
+    canvas: XrCanvas,
+    physical: UVec2,
+    base_scale: f32,
+    flat_override: Option<f32>,
+) -> (Option<UVec2>, Option<f32>, Option<(UVec2, f32)>) {
+    match (canvas.target, canvas.saved) {
+        (Some(t), saved) => {
+            let saved = saved.unwrap_or((physical, base_scale));
+            let css_w = saved.0.x as f32 / saved.1.max(0.01);
+            let size = (physical != t).then_some(t);
+            (size, xr_canvas_scale(css_w, t.x), Some(saved))
+        }
+        // The session ended: the page's canvas again.
+        (None, Some(saved)) => (
+            (physical != saved.0).then_some(saved.0),
+            flat_override,
+            None,
+        ),
+        (None, None) => (None, flat_override, None),
+    }
 }
 
 /// Applies [`pixel_ratio_override`] to the page's window when the preset
 /// or the device's pixel ratio changes (the browser only: the desktop's
-/// window keeps its own scale).
-fn cap_pixel_ratio(
+/// window keeps its own scale), and during an immersive session the
+/// canvas of [`XrCanvas`].
+pub(crate) fn cap_pixel_ratio(
     quality: Option<Res<ocw_render::quality::RenderQuality>>,
-    xr: Option<Res<XrCanvasScale>>,
+    lower: Option<Res<ocw_ui::profile::ProfileScale>>,
+    xr: Option<ResMut<XrCanvas>>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
 ) {
     let cap = usable_pixel_ratio_cap(
         quality.and_then(|q| q.0.max_pixel_ratio),
         device_pixel_box(),
     );
+    let mut xr = xr;
     for mut w in &mut windows {
-        // In an immersive session the canvas is as large as the XR layer's
-        // framebuffer (14I W3: its render scale), whatever the preset says.
-        let xr = xr.as_ref().and_then(|x| x.0);
-        let want = xr.or_else(|| pixel_ratio_override(w.resolution.base_scale_factor(), cap));
+        let flat = lowered_pixel_ratio(
+            w.resolution.base_scale_factor(),
+            pixel_ratio_override(w.resolution.base_scale_factor(), cap),
+            lower.as_deref().map(|s| s.0),
+        );
+        let canvas = xr.as_deref().copied().unwrap_or_default();
+        let (size, want, saved) = xr_window_plan(
+            canvas,
+            w.resolution.physical_size(),
+            w.resolution.base_scale_factor(),
+            flat,
+        );
+        if let Some(s) = size {
+            info!(
+                "xr: the canvas {} × {} px ({})",
+                s.x,
+                s.y,
+                if canvas.target.is_some() {
+                    "the layer's framebuffer"
+                } else {
+                    "the page's again"
+                }
+            );
+            w.resolution.set_physical_resolution(s.x, s.y);
+        }
         if w.resolution.scale_factor_override() != want {
             w.resolution.set_scale_factor_override(want);
         }
+        if let Some(x) = xr.as_deref_mut()
+            && x.saved != saved
+        {
+            x.saved = saved;
+        }
+    }
+}
+
+/// The pixel ratio override with the profile's render scale on it
+/// (`renderscale=`, `vrprofile scale`).
+pub fn lowered_pixel_ratio(base: f32, flat: Option<f32>, scale: Option<f32>) -> Option<f32> {
+    match scale {
+        Some(s) => Some(flat.unwrap_or(base) * s),
+        None => flat,
     }
 }
 
@@ -1834,12 +1947,64 @@ mod tests {
     /// framebuffer (two eyes at 0.8 of the Quest 1's 1216 px) draw at 1.52.
     #[test]
     fn the_canvas_takes_the_xr_layers_pixels() {
-        let s = xr_canvas_scale(1280.0, 1946.0).unwrap();
+        let s = xr_canvas_scale(1280.0, 1946).unwrap();
         assert!((s - 1.5203).abs() < 1e-3, "{s}");
-        assert_eq!(xr_canvas_scale(1280.0, 1280.0), Some(1.0));
-        assert_eq!(xr_canvas_scale(0.0, 1946.0), None);
-        assert_eq!(xr_canvas_scale(1280.0, 0.0), None);
-        assert_eq!(xr_canvas_scale(10.0, 100_000.0), Some(8.0));
+        assert_eq!(xr_canvas_scale(1280.0, 1280), Some(1.0));
+        assert_eq!(xr_canvas_scale(0.0, 1946), None);
+        assert_eq!(xr_canvas_scale(1280.0, 0), None);
+        assert_eq!(xr_canvas_scale(10.0, 100_000), Some(16.0));
+        // The size: the framebuffer's, shrunk as a whole to the GPU's
+        // largest texture.
+        assert_eq!(
+            xr_canvas_size([3360.0, 1760.0], 16384),
+            Some(UVec2::new(3360, 1760))
+        );
+        assert_eq!(
+            xr_canvas_size([3360.0, 1760.0], 2048),
+            Some(UVec2::new(2048, 1073))
+        );
+        assert_eq!(xr_canvas_size([0.0, 1760.0], 4096), None);
+        assert_eq!(xr_canvas_size([f32::NAN, 1.0], 4096), None);
+    }
+
+    /// The Quest 3 of 2026-12-09: "the canvas at 2.62 px per CSS px", then
+    /// 6.89, then 8.00 – the scale was computed from a logical width that
+    /// already held it, and the canvas never grew. Now the plan sets the
+    /// physical size to the layer's and keeps the same scale frame after
+    /// frame, whatever the window reports; after the session the page's
+    /// canvas and the flat override come back.
+    #[test]
+    fn the_xr_canvas_plan_is_stable_from_frame_to_frame() {
+        let page = UVec2::new(1280, 670);
+        let target = UVec2::new(3360, 1760);
+        let mut canvas = XrCanvas {
+            target: Some(target),
+            saved: None,
+        };
+        let mut physical = page;
+        let mut scales = Vec::new();
+        for frame in 0..6 {
+            let (size, scale, saved) = xr_window_plan(canvas, physical, 1.0, None);
+            if frame == 0 {
+                assert_eq!(size, Some(target));
+            } else {
+                assert_eq!(size, None, "frame {frame}: no new size");
+            }
+            physical = size.unwrap_or(physical);
+            canvas.saved = saved;
+            scales.push(scale.unwrap());
+        }
+        assert!((scales[0] - 2.625).abs() < 1e-3, "{scales:?}");
+        assert!(scales.iter().all(|s| *s == scales[0]), "{scales:?}");
+        assert_eq!(canvas.saved, Some((page, 1.0)));
+        // The page's layout catching up in the middle (the observer reports
+        // the canvas's new size at a pixel ratio of 2): still the same.
+        let (size, scale, _) = xr_window_plan(canvas, target, 2.0, None);
+        assert_eq!((size, scale), (None, Some(scales[0])));
+        // The session ends: the page's canvas, the flat override.
+        canvas.target = None;
+        let (size, scale, saved) = xr_window_plan(canvas, physical, 1.0, Some(1.0));
+        assert_eq!((size, scale, saved), (Some(page), Some(1.0), None));
     }
 
     #[test]

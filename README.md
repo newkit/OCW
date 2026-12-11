@@ -2142,6 +2142,13 @@ spectators – it costs a third view); `vr reconnect` after the runtime went
 away. The quality preset `vr` (`quality vr`, picked by `auto` in VR) trims
 shadows, view distance and trees for the headset's frame rate.
 
+**The log in the headset:** **hold the right stick's click** for half a
+second to open the app's log on a panel ahead of you, and again to close it
+(also *Settings → Display → HUD → VR headset → VR log*, or `vr.log`). The
+**left stick** up and down scrolls; errors are red, warnings amber, and the
+frame profile's `prof` lines are there too (`--frame-profile`). The same
+panel as in the browser's VR.
+
 **Frame rate and stability:** the eyes are drawn at 90 % of the headset
 panel's size by default (`--vr-render-scale 1` for the full panel on a
 faster GPU), without MSAA; a large or full-screen mirror window costs the

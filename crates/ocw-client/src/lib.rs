@@ -72,6 +72,7 @@ pub mod part_tiles;
 pub mod perf;
 pub mod photographer;
 pub mod power_source;
+pub mod profile;
 pub mod public;
 pub mod quality;
 pub mod reconnect;
