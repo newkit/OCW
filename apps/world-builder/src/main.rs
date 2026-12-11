@@ -49,6 +49,14 @@ use ocw_worldgen::osm::OsmData;
 use ocw_worldgen::patch::Patching;
 use ocw_worldgen::profile::add_profiles;
 use ocw_worldgen::stages::{end as stage_end, start as stage_start, time as stage};
+
+/// jemalloc on Linux (spec 4.7 *Build memory*): the stages free large
+/// inputs (the raw OSM areas, the DEM) and glibc's malloc kept much of it
+/// resident; jemalloc gives it back (its background thread, `thp:never`
+/// from `.cargo/config.toml`, as in the game server, spec 11.5).
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 use ocw_worldgen::svg::{Colouring, graph_svg_with};
 
 #[derive(Parser)]
