@@ -1124,9 +1124,12 @@ fn fragment(
     let fade = clamp((in.uv_b.x - round(in.uv_b.x)) / 0.4, 0.0, 1.0);
     if fade > 0.0 {
         let q = vec2<f32>(u, v);
-        let n = vnoise(q * 0.7) * 0.65 + vnoise(q * 2.3 + vec2<f32>(17.0, 3.0)) * 0.35;
+        // The summed noise clusters round 0.5: spread to about 0 - 1, so
+        // the patches give way evenly over the whole fade.
+        let raw = vnoise(q * 0.7) * 0.65 + vnoise(q * 2.3 + vec2<f32>(17.0, 3.0)) * 0.35;
+        let n = clamp((raw - 0.5) * 2.2 + 0.5, 0.0, 1.0);
         let edge = clamp(abs(u) / max(half, 0.1), 0.0, 1.5);
-        if n < fade * 1.3 - 0.15 + 0.35 * edge * fade {
+        if n < fade * 1.15 - 0.1 + 0.45 * edge * fade {
             discard;
         }
     }
