@@ -10,6 +10,13 @@
 # are fetched and the Sentinel-2 grid covers them all; imagery/packages.txt
 # lists the packages covered (the build scripts calibrate only those).
 #
+# With `--box S,W,N,E` (before the packages; the Black Forest's Karlsruhe
+# box of spec 4.7.3, 48.41,7.81,49.34,8.94 with its margin) the cells of
+# that latitude / longitude box are fetched too, with no package built for
+# it yet (data stage K0): the cells of the box are added to those of the
+# packages (all three Black Forest packages that exist, when none is
+# named), cells already fetched are kept.
+#
 # Regions and sources (licences checked on the dataset pages 2026-11-13):
 #   liechtenstein  data/pilot/imagery/
 #     1-li-orthophoto-2025: Orthophoto Liechtenstein 2025 (SWISSIMAGE,
@@ -55,6 +62,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 region=${1:?usage: fetch-imagery.sh liechtenstein|blackforest|tenerife|andorra [PACKAGE...]}
 shift
+box=""
+if [ "${1:-}" = --box ]; then box=${2:?--box S,W,N,E}; shift 2; fi
 pkgs=("$@")
 WB=target/release/world-builder
 year=$(date -u +%Y)
@@ -79,7 +88,15 @@ case "$region" in
     ;;
   *) echo "unknown region '$region' (liechtenstein, blackforest, tenerife, andorra)" >&2; exit 1 ;;
 esac
-[ ${#pkgs[@]} -gt 0 ] || pkgs=("$def")
+if [ ${#pkgs[@]} -eq 0 ]; then
+  if [ -n "$box" ]; then
+    for p in "$dir/blackforest.ocwpkg" "$dir/blackforest-middle.ocwpkg" "$dir/blackforest-north.ocwpkg"; do
+      [ -f "$p" ] && pkgs+=("$p")
+    done
+  else
+    pkgs=("$def")
+  fi
+fi
 for pkg in "${pkgs[@]}"; do
   [ -f "$pkg" ] || { echo "$pkg missing: build the package first" >&2; exit 1; }
 done
@@ -87,11 +104,14 @@ cargo build -q --release -p world-builder
 out=$dir/imagery
 mkdir -p "$out"
 for c in "$crs" "$s2crs"; do
-  for pkg in "${pkgs[@]}"; do
-    $WB imagery-cells --world "$pkg" --crs "$c" --cell 1000
-  done | sort -u > "$out/cells-$c.txt"
+  {
+    for pkg in "${pkgs[@]}"; do
+      $WB imagery-cells --world "$pkg" --crs "$c" --cell 1000
+    done
+    [ -z "$box" ] || $WB dem-tiles --crs "$c" --bbox "$box" --size 1000
+  } | sort -u > "$out/cells-$c.txt"
 done
-echo "$(wc -l < "$out/cells-$crs.txt") orthophoto cells of 1 km for ${pkgs[*]}"
+echo "$(wc -l < "$out/cells-$crs.txt") orthophoto cells of 1 km for ${pkgs[*]} ${box:+and the box $box}"
 py() { python3 -I scripts/imagery.py "$@"; }
 rows=""
 ortho() { # folder wms layer pixel id name licence notice url date
@@ -148,5 +168,5 @@ rows+="| imagery/sentinel-2/ (spring, summer, autumn, winter medians, $s2_pixel 
   echo "|---|---|---|"
   printf '%s' "$rows"
 } >> "$dir/SOURCES.md"
-for pkg in "${pkgs[@]}"; do basename "$pkg"; done | sort -u > "$out/packages.txt"
+[ -n "$box" ] || for pkg in "${pkgs[@]}"; do basename "$pkg"; done | sort -u > "$out/packages.txt"
 du -sh "$out"/*/
