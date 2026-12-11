@@ -211,7 +211,7 @@
       '<label for="ocw-xr-code">Trainer from the desktop app</label>' +
       '<div class="row"><input id="ocw-xr-code" autocomplete="off" autocapitalize="characters" spellcheck="false"' +
       ' placeholder="code, e.g. 7K2M-Q9XP-4DA" maxlength="20"><button type="submit">Pair</button></div>' +
-      '<div id="ocw-xr-pair-state">Desktop: Settings → Trainer → Devices → Share with a browser shows the code.</div>';
+      '<div id="ocw-xr-pair-state">Desktop: Settings → Devices → Trainer → Share with a browser shows the code.</div>';
     p.onsubmit = (e) => { e.preventDefault(); pair(doc.getElementById("ocw-xr-code").value); };
     doc.body.appendChild(p);
     return p;

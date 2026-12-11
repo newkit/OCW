@@ -1,7 +1,11 @@
-//! Settings → Trainer → Devices (spec §3.2.1 *Devices*, §3.4), Bevy-free
-//! and shared by both apps: scan (desktop) or the browser's chooser, the
-//! devices found, connected and remembered, one page per device to
-//! connect or forget it, and the status lines.
+//! Settings → Devices (spec 3.2.1 *Devices*, 3.4; decision of 2026-12-11:
+//! one Devices menu), Bevy-free and shared by both apps: one page with a
+//! row per role – **Trainer** (name, state, power now), **Heart rate**
+//! (`menu::heart_rate`), **Steering** (`menu::steering`), **ANT+** – and
+//! **Search for devices**: one search (Bluetooth and ANT+ on the desktop,
+//! the browser's chooser) listing every device found with its detected
+//! role; one page per device to connect or forget it (its battery when
+//! known), and the status lines.
 //!
 //! The apps fill a [`DevicesInfo`] from their own device layer (the
 //! desktop's `devices.rs` over btleplug, the browser's `WebDevices` over
@@ -17,12 +21,38 @@ use ocw_devices::ble::Profile;
 use ocw_devices::ble::web::DeviceKind;
 
 use super::pages::{Activate, Page, Row, info_row, open_row, short_label};
+use crate::settings::Settings;
 
 /// How long the menu's scan runs (s).
 pub const SCAN_SECONDS: u32 = 10;
 
 /// The Devices page's note.
-pub const NOTE: &str = "Choose a device to connect it; once connected it is remembered.";
+pub const NOTE: &str = "Trainer, heart rate and steering in one place; the search finds them all.";
+
+/// Devices → Trainer's note.
+pub const TRAINER_NOTE: &str =
+    "The trainer gives your power; SIM difficulty and the virtual trainer are here too.";
+
+/// Devices → Search for devices' note.
+pub const SEARCH_NOTE: &str =
+    "Every device found, with its role. Choose one to connect it; once connected it is remembered.";
+
+/// Below this battery level (%) the device pages warn.
+pub const BATTERY_LOW_PCT: u8 = 20;
+
+/// Whether a battery level is low ([`BATTERY_LOW_PCT`]).
+pub fn battery_low(pct: Option<u8>) -> bool {
+    pct.is_some_and(|b| b < BATTERY_LOW_PCT)
+}
+
+/// "64 %", "12 %, low: charge it".
+pub fn battery_text(pct: u8) -> String {
+    if battery_low(Some(pct)) {
+        format!("{pct} %, low: charge it")
+    } else {
+        format!("{pct} %")
+    }
+}
 
 /// A device page's note.
 pub const DEVICE_NOTE: &str =
@@ -404,7 +434,7 @@ impl AntInfo {
 }
 
 /// What the Devices pages show (filled by the app).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DevicesInfo {
     pub scan: Scan,
     pub entries: Vec<Entry>,
@@ -418,9 +448,22 @@ pub struct DevicesInfo {
     pub bridge: Option<BridgeInfo>,
     /// ANT+ (`None`: the app has none, the browser).
     pub ant: Option<AntInfo>,
-    /// Settings → Trainer → Heart-rate sensor (`menu::heart_rate`): the paired sensor,
-    /// the live heart rates, Bluetooth here.
+    /// Settings → Devices → Heart rate (`menu::heart_rate`): the paired
+    /// sensor, the live heart rates (and every running device's battery),
+    /// Bluetooth here.
     pub hr: super::heart_rate::HrInfo,
+    /// The rider's power now (W; the trainer's, a power meter's or the
+    /// virtual trainer's), for the Trainer row.
+    pub power_w: Option<u16>,
+    /// Settings → Devices → Steering (`menu::steering`): filled by the
+    /// steering device layer (the default: none).
+    pub steering: super::steering::SteeringInfo,
+}
+
+/// The own rider's power now (W) for [`DevicesInfo::power_w`].
+pub fn power_now(view: &ocw_render::RideView) -> Option<u16> {
+    view.local()
+        .map(|r| r.power_w.clamp(0.0, f64::from(u16::MAX)).round() as u16)
 }
 
 /// Messages a Devices page shows (the newest).
@@ -453,12 +496,114 @@ impl DevicesInfo {
             [one, rest @ ..] => format!("{} +{}", short_label(one, 16), rest.len()),
         }
     }
+
+    /// The trainer (or power meter) that gives the power (index into
+    /// the entries): the one chosen (*Use as trainer*), else a connected,
+    /// running or remembered one, trainers before power meters. Only
+    /// found by a search: not set.
+    pub fn trainer(&self) -> Option<(usize, &Entry)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.role.delivers_power() && (e.remembered || e.link.running()))
+            .max_by_key(|(i, e)| {
+                (
+                    e.trainer == Some(true),
+                    matches!(e.link, Link::Connected(_)),
+                    e.link.running(),
+                    e.role == Role::Trainer,
+                    std::cmp::Reverse(*i),
+                )
+            })
+    }
+
+    /// A device's battery (%), if it tells (the running devices' readings).
+    pub fn battery(&self, id: &str) -> Option<u8> {
+        self.hr.live(id).and_then(|l| l.battery)
+    }
+
+    /// The Devices page's *Trainer* value: "Wahoo KICKR 0001, connected,
+    /// 215 W", "virtual trainer, 150 W", "not set".
+    pub fn trainer_summary(&self) -> String {
+        let power = self.power_w.map(|w| format!("{w} W"));
+        let Some((_, e)) = self.trainer() else {
+            if matches!(self.scan, Scan::Scanning { .. }) {
+                return "searching".into();
+            }
+            if self.virtual_trainer {
+                return match power {
+                    Some(p) => format!("virtual trainer, {p}"),
+                    None => "virtual trainer".into(),
+                };
+            }
+            return "not set".into();
+        };
+        let mut parts = vec![
+            short_label(&e.name, 16),
+            super::steering::link_short(&e.link).to_owned(),
+        ];
+        if matches!(e.link, Link::Connected(_))
+            && let Some(p) = power
+        {
+            parts.push(p);
+        }
+        if battery_low(self.battery(&e.id)) {
+            parts.push("battery low".into());
+        }
+        parts.join(", ")
+    }
+
+    /// The *Search for devices* row (the Devices page, Trainer and
+    /// Steering without a device): the desktop starts the search and
+    /// opens the list; the browser opens the list with its chooser.
+    pub fn search_row(&self) -> Row {
+        let label = "Search for devices";
+        match &self.scan {
+            Scan::Scanning { left_s } => {
+                open_row(label, Some(format!("{left_s} s left")), Page::DeviceSearch)
+            }
+            Scan::Idle => Row {
+                label: label.into(),
+                value: Some(
+                    if self.ant.as_ref().is_some_and(|a| a.key_set) {
+                        "Bluetooth and ANT+"
+                    } else {
+                        "Bluetooth"
+                    }
+                    .into(),
+                ),
+                left: None,
+                right: None,
+                confirm: Some(Activate::RunOpen("devices.scan".into(), Page::DeviceSearch)),
+            },
+            Scan::Chooser(_) => open_row(label, Some("browser's list".into()), Page::DeviceSearch),
+        }
+    }
 }
 
-/// The rows of the Devices pages.
+/// The rows of the Devices pages with the settings rows of Devices →
+/// Trainer (SIM difficulty, the virtual trainer, the wheel; the menu's
+/// path, `ocw_ui::menu`).
+pub fn page_rows(page: Page, info: &DevicesInfo, settings: &Settings) -> Vec<Row> {
+    let mut out = rows(page, info);
+    if page == Page::Trainer {
+        out.extend(super::pages::rows(
+            Page::Trainer,
+            settings,
+            &crate::riders::Riders::default(),
+        ));
+    }
+    out
+}
+
+/// The rows of the Devices pages (Devices → Trainer without its settings
+/// rows: [`page_rows`]).
 pub fn rows(page: Page, info: &DevicesInfo) -> Vec<Row> {
     match page {
-        Page::Devices => list_rows(info),
+        Page::Devices => home_rows(info),
+        Page::Trainer => trainer_rows(info),
+        Page::Steering => super::steering::rows(&info.steering, info.search_row()),
+        Page::DeviceSearch => list_rows(info),
         Page::Device(i) => match info.entries.get(i) {
             Some(e) => device_rows(e, info),
             None => Vec::new(),
@@ -472,6 +617,84 @@ pub fn rows(page: Page, info: &DevicesInfo) -> Vec<Row> {
         }
         _ => Vec::new(),
     }
+}
+
+/// Settings → Devices: a row per role, ANT+ and the search.
+fn home_rows(info: &DevicesInfo) -> Vec<Row> {
+    let mut out = vec![
+        open_row("Trainer", Some(info.trainer_summary()), Page::Trainer),
+        open_row(
+            "Heart rate",
+            Some(super::heart_rate::role_summary(info)),
+            Page::HeartRate,
+        ),
+        open_row(
+            "Steering",
+            Some(super::steering::summary(&info.steering)),
+            Page::Steering,
+        ),
+    ];
+    if let Some(a) = &info.ant {
+        let value = match &a.web {
+            Some(w) if !w.supported => "no WebUSB here".into(),
+            Some(w) if !w.granted => "add the USB stick".into(),
+            _ => a.value(),
+        };
+        out.push(open_row("ANT+ (USB stick)", Some(value), Page::Ant));
+    }
+    out.push(info.search_row());
+    out
+}
+
+/// Devices → Trainer: the trainer and the sensors that ride with it
+/// (power meter, cadence / speed; each opens its device page), the sensor
+/// bridge; the settings rows follow ([`page_rows`]).
+fn trainer_rows(info: &DevicesInfo) -> Vec<Row> {
+    let mut out = Vec::new();
+    let main = info.trainer().map(|(i, _)| i);
+    let mut order: Vec<usize> = main.into_iter().collect();
+    order.extend(info.entries.iter().enumerate().filter_map(|(i, e)| {
+        (Some(i) != main
+            && matches!(e.role, Role::Trainer | Role::Power | Role::Cadence)
+            && (e.remembered || e.link.running()))
+        .then_some(i)
+    }));
+    for i in order {
+        let e = &info.entries[i];
+        let mut parts = vec![
+            e.role.label().to_owned(),
+            super::steering::link_short(&e.link).to_owned(),
+        ];
+        if Some(i) == main
+            && matches!(e.link, Link::Connected(_))
+            && let Some(w) = info.power_w
+        {
+            parts.push(format!("{w} W"));
+        }
+        if battery_low(info.battery(&e.id)) {
+            parts.push("battery low".into());
+        }
+        out.push(open_row(
+            &short_label(&e.name, 24),
+            Some(parts.join(", ")),
+            Page::Device(i),
+        ));
+    }
+    if main.is_none() {
+        out.push(info_row(
+            "No trainer",
+            Some(match (info.virtual_trainer, info.power_w) {
+                (true, Some(w)) => format!("virtual trainer, {w} W"),
+                (true, None) => "virtual trainer".into(),
+                _ => "none connected".into(),
+            }),
+        ));
+        out.push(info.search_row());
+    }
+    if let Some(b) = &info.bridge {
+        out.push(bridge_row(b));
+    }
+    out
 }
 
 /// Devices → ANT+: the stick, the network key (enter, change, remove).
@@ -718,9 +941,6 @@ fn list_rows(info: &DevicesInfo) -> Vec<Row> {
             }
         }
     }
-    if let Some(b) = &info.bridge {
-        out.push(bridge_row(b));
-    }
     if let Some(a) = &info.ant {
         match &a.web {
             // The browser: the chooser's row first; without WebUSB it
@@ -780,18 +1000,22 @@ fn device_rows(e: &Entry, info: &DevicesInfo) -> Vec<Row> {
     if let Some(r) = &e.reading {
         out.push(info_row("Reading", Some(short_label(r, 40))));
     }
+    // The battery when the device tells (a warning below 20 %).
+    if let Some(b) = info.battery(&e.id) {
+        out.push(info_row("Battery", Some(battery_text(b))));
+    }
     // Two heart-rate sources: the rider picks one (spec 14 Phase 17 Q6 (c)).
     if let Some(used) = e.heart_rate {
         let mut r = Row::action("Use for heart rate", format!("devices.hr {}", e.id));
         r.value = Some(if used { "yes" } else { "no" }.into());
         out.push(r);
     }
-    // Settings → Trainer → Heart-rate sensor: pair this strap there (one sensor at a
-    // time), or open its page once it is the paired one.
+    // Settings → Devices → Heart rate: pair this strap there (one sensor
+    // at a time), or open its page once it is the paired one.
     if e.role == Role::HeartRate {
         if info.hr.paired.as_deref() == Some(e.id.as_str()) {
             out.push(open_row(
-                "Heart-rate sensor",
+                "Heart rate",
                 Some("paired".into()),
                 Page::HeartRate,
             ));
@@ -865,6 +1089,11 @@ fn device_rows(e: &Entry, info: &DevicesInfo) -> Vec<Row> {
 pub fn status(page: Page, info: &DevicesInfo) -> String {
     if page.is_heart_rate_page() {
         return super::heart_rate::status(page, info);
+    }
+    if page == Page::Steering
+        && let Some(s) = super::steering::status(&info.steering)
+    {
+        return s;
     }
     if let Scan::Scanning { left_s } = info.scan {
         return format!("Scanning ... {left_s} s left, {} found", info.entries.len());
@@ -955,14 +1184,14 @@ mod tests {
     #[test]
     fn the_list_has_the_scan_and_every_device() {
         let mut info = DevicesInfo::default();
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(label(&r, 0), "Scan for devices");
         assert_eq!(r[0].confirm, Some(Activate::Command("devices.scan".into())));
         assert_eq!(label(&r, 1), "No devices yet");
         // Scanning: the row stops it; found devices show as they come.
         info.scan = Scan::Scanning { left_s: 7 };
         info.entries.push(kickr(Link::Idle, false));
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(label(&r, 0), "Stop the scan");
         assert_eq!(r[0].value.as_deref(), Some("7 s left"));
         assert_eq!(
@@ -974,12 +1203,12 @@ mod tests {
         assert_eq!(r[1].confirm, Some(Activate::Open(Page::Device(0))));
         assert_eq!(r.len(), 2);
         assert_eq!(
-            status(Page::Devices, &info),
+            status(Page::DeviceSearch, &info),
             "Scanning ... 7 s left, 1 found"
         );
         // Connected and remembered: marked.
         info.entries[0] = kickr(Link::Connected("Wahoo KICKR".into()), true);
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(
             r[1].value.as_deref(),
             Some("trainer, -61 dBm, connected, remembered")
@@ -1033,7 +1262,7 @@ mod tests {
             entries: vec![kickr(Link::Idle, true)],
             ..Default::default()
         };
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(label(&r, 0), "Add a trainer");
         assert_eq!(
             r[0].confirm,
@@ -1052,7 +1281,7 @@ mod tests {
             Some(Activate::Command("devices.connect trainer".into()))
         );
         info.scan = Scan::Chooser(Some("no Web Bluetooth".into()));
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(r[0].confirm, Some(Activate::Disabled));
     }
 
@@ -1070,10 +1299,10 @@ mod tests {
             }),
             ..Default::default()
         };
-        let r = rows(Page::Devices, &info);
-        assert_eq!(label(&r, 1), "Share with a browser");
-        assert_eq!(r[1].value.as_deref(), Some("off"));
-        assert_eq!(r[1].confirm, Some(Activate::Open(Page::Bridge)));
+        let r = rows(Page::Trainer, &info);
+        assert_eq!(label(&r, 2), "Share with a browser");
+        assert_eq!(r[2].value.as_deref(), Some("off"));
+        assert_eq!(r[2].confirm, Some(Activate::Open(Page::Bridge)));
         let b = rows(Page::Bridge, &info);
         assert_eq!(b.len(), 1);
         assert_eq!(
@@ -1111,7 +1340,7 @@ mod tests {
             "Type 7K2M-Q9XP-4DA in the browser's Devices page"
         );
         assert_eq!(
-            rows(Page::Devices, &info)[1].value.as_deref(),
+            rows(Page::Trainer, &info)[2].value.as_deref(),
             Some("on, 7K2M-Q9XP-4DA")
         );
         if let Some(BridgeInfo::Host { browser, .. }) = &mut info.bridge {
@@ -1125,8 +1354,8 @@ mod tests {
             supported: true,
         });
         info.scan = Scan::Chooser(None);
-        let r = rows(Page::Devices, &info);
-        assert_eq!(label(&r, 3), "Use a trainer from another device");
+        let r = rows(Page::Trainer, &info);
+        assert_eq!(label(&r, 2), "Use a trainer from another device");
         let b = rows(Page::Bridge, &info);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].confirm, Some(Activate::Command("bridge.pair".into())));
@@ -1157,11 +1386,11 @@ mod tests {
             info.push_message(format!("line {i}"));
         }
         assert_eq!(info.messages, ["line 2", "line 3", "line 4"]);
-        assert_eq!(status(Page::Devices, &info), "line 4");
+        assert_eq!(status(Page::DeviceSearch, &info), "line 4");
         info.messages.clear();
         info.file = Some("~/.config/ocw/devices.toml".into());
         assert_eq!(
-            status(Page::Devices, &info),
+            status(Page::DeviceSearch, &info),
             "Remembered in ~/.config/ocw/devices.toml"
         );
     }
@@ -1176,9 +1405,12 @@ mod tests {
         };
         let settings = Settings::default();
         let riders = crate::riders::Riders::default();
-        let rows_of = |p: Page| match p {
-            Page::Devices | Page::Device(_) => rows(p, &info),
-            _ => super::super::pages::rows(p, &settings, &riders),
+        let rows_of = |p: Page| {
+            if p.is_devices_page() {
+                page_rows(p, &info, &settings)
+            } else {
+                super::super::pages::rows(p, &settings, &riders)
+            }
         };
         let mut m = Menu::default();
         m.apply_with(Action::Open, rows_of);
@@ -1190,17 +1422,170 @@ mod tests {
                 .unwrap_or_else(|| panic!("{label} in {:?}", m.labels()));
             m.apply_with(Action::Click(i), rows_of)
         };
+        // Settings → Devices → Trainer → the trainer's page (decision of
+        // 2026-12-11: one Devices menu).
         go(&mut m, "Settings");
-        go(&mut m, "Trainer");
         go(&mut m, "Devices");
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::Devices)));
+        go(&mut m, "Trainer");
+        assert_eq!(m.page(), Some(MenuPage::Sub(Page::Trainer)));
+        // The trainer's settings are on its page.
+        assert!(m.labels().iter().any(|l| l.starts_with("Difficulty (%)")));
         go(&mut m, "Wahoo KICKR 0001");
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::Device(0))));
         assert_eq!(
             go(&mut m, "Disconnect and forget"),
             Effect::Command("devices.forget hci0/dev_00_00_00_00_00_01".into())
         );
-        assert_eq!(m.page(), Some(MenuPage::Sub(Page::Devices)));
+        assert_eq!(m.page(), Some(MenuPage::Sub(Page::Trainer)));
+        // Back on Devices: Search for devices starts the search and opens
+        // the list.
+        m.apply_with(Action::Back, rows_of);
+        assert_eq!(
+            go(&mut m, "Search for devices"),
+            Effect::Command("devices.scan".into())
+        );
+        assert_eq!(m.page(), Some(MenuPage::Sub(Page::DeviceSearch)));
+    }
+
+    #[test]
+    fn the_devices_page_has_a_row_per_role() {
+        let mut info = DevicesInfo {
+            virtual_trainer: true,
+            power_w: Some(150),
+            ..Default::default()
+        };
+        let r = rows(Page::Devices, &info);
+        let labels: Vec<&str> = r.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Trainer", "Heart rate", "Steering", "Search for devices"]
+        );
+        assert_eq!(r[0].value.as_deref(), Some("virtual trainer, 150 W"));
+        assert_eq!(r[0].confirm, Some(Activate::Open(Page::Trainer)));
+        assert_eq!(r[1].value.as_deref(), Some("not set"));
+        assert_eq!(r[1].confirm, Some(Activate::Open(Page::HeartRate)));
+        assert_eq!(r[2].value.as_deref(), Some("not set"));
+        assert_eq!(r[2].confirm, Some(Activate::Open(Page::Steering)));
+        assert_eq!(
+            r[3].confirm,
+            Some(Activate::RunOpen("devices.scan".into(), Page::DeviceSearch))
+        );
+        // Every role page's parent is Devices, the device pages' the
+        // search; the Devices page is the Settings tab.
+        for p in [
+            Page::Trainer,
+            Page::HeartRate,
+            Page::Steering,
+            Page::Ant,
+            Page::DeviceSearch,
+        ] {
+            assert_eq!(p.parent(), Some(Page::Devices), "{p:?}");
+            assert!(p.is_devices_page());
+        }
+        assert_eq!(Page::Device(0).parent(), Some(Page::DeviceSearch));
+        assert_eq!(Page::Bridge.parent(), Some(Page::Trainer));
+        assert!(Page::TABS.contains(&Page::Devices) && !Page::TABS.contains(&Page::Trainer));
+        // A trainer connected: its name, state and power; ANT+ shows.
+        info.entries
+            .push(kickr(Link::Connected("Wahoo KICKR".into()), true));
+        info.power_w = Some(215);
+        info.ant = Some(AntInfo {
+            state: "ANT USB-m stick, in use".into(),
+            key_set: true,
+            stick: true,
+            ..Default::default()
+        });
+        let r = rows(Page::Devices, &info);
+        assert_eq!(
+            r[0].value.as_deref(),
+            Some("Wahoo KICKR 0001, connected, 215 W")
+        );
+        assert_eq!(r[3].label, "ANT+ (USB stick)");
+        assert_eq!(r[3].confirm, Some(Activate::Open(Page::Ant)));
+        assert_eq!(r[4].value.as_deref(), Some("Bluetooth and ANT+"));
+        // Reconnecting: searching; scanning: the search row says so.
+        info.entries[0].link = Link::Reconnecting;
+        info.scan = Scan::Scanning { left_s: 6 };
+        let r = rows(Page::Devices, &info);
+        assert_eq!(r[0].value.as_deref(), Some("Wahoo KICKR 0001, searching"));
+        assert_eq!(r[4].value.as_deref(), Some("6 s left"));
+        assert_eq!(r[4].confirm, Some(Activate::Open(Page::DeviceSearch)));
+        // Only found by the search: not set (it is listed there).
+        info.entries[0] = kickr(Link::Idle, false);
+        info.virtual_trainer = false;
+        info.scan = Scan::Idle;
+        assert_eq!(
+            rows(Page::Devices, &info)[0].value.as_deref(),
+            Some("not set")
+        );
+        assert_eq!(
+            rows(Page::DeviceSearch, &info)[2].value.as_deref(),
+            Some("trainer, -61 dBm")
+        );
+        // The browser: the search opens its chooser's list.
+        info.scan = Scan::Chooser(None);
+        let r = rows(Page::Devices, &info);
+        assert_eq!(
+            r.last().unwrap().confirm,
+            Some(Activate::Open(Page::DeviceSearch))
+        );
+    }
+
+    #[test]
+    fn the_trainer_page_has_the_trainer_its_sensors_and_its_settings() {
+        let settings = Settings::default();
+        // No trainer: says so, offers the search; the settings follow.
+        let info = DevicesInfo {
+            virtual_trainer: true,
+            power_w: Some(150),
+            ..Default::default()
+        };
+        let r = page_rows(Page::Trainer, &info, &settings);
+        let labels: Vec<&str> = r.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "No trainer",
+                "Search for devices",
+                "Difficulty (%)",
+                "Virtual trainer power (W)",
+                "Wheel circumference (mm)"
+            ]
+        );
+        assert_eq!(r[0].value.as_deref(), Some("virtual trainer, 150 W"));
+        // A trainer and a cadence sensor: each opens its page; the
+        // trainer's battery is low.
+        let mut cad = strap("ant:121:1:7", "Cadence sensor", None);
+        cad.role = Role::Cadence;
+        let info = DevicesInfo {
+            entries: vec![cad, kickr(Link::Connected("Wahoo KICKR".into()), true)],
+            power_w: Some(240),
+            hr: crate::menu::heart_rate::HrInfo {
+                live: vec![crate::menu::heart_rate::HrLive {
+                    id: "hci0/dev_00_00_00_00_00_01".into(),
+                    battery: Some(15),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let r = page_rows(Page::Trainer, &info, &settings);
+        assert_eq!(r[0].label, "Wahoo KICKR 0001");
+        assert_eq!(
+            r[0].value.as_deref(),
+            Some("trainer, connected, 240 W, battery low")
+        );
+        assert_eq!(r[0].confirm, Some(Activate::Open(Page::Device(1))));
+        assert_eq!(r[1].label, "Cadence sensor");
+        assert_eq!(r[1].confirm, Some(Activate::Open(Page::Device(0))));
+        assert_eq!(r[2].label, "Difficulty (%)");
+        // The device page shows the battery with the warning.
+        let d = rows(Page::Device(1), &info);
+        let b = d.iter().find(|r| r.label == "Battery").unwrap();
+        assert_eq!(b.value.as_deref(), Some("15 %, low: charge it"));
+        assert_eq!(battery_text(20), "20 %");
     }
 
     fn strap(id: &str, name: &str, used: Option<bool>) -> Entry {
@@ -1239,7 +1624,7 @@ mod tests {
             entries: vec![sensor, meter],
             ..Default::default()
         };
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(
             r[1].value.as_deref(),
             Some("cadence / speed, ANT+, -58 dBm, connected, cadence in use, remembered")
@@ -1281,7 +1666,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(
             r[1].value.as_deref(),
             Some("heart rate, ANT+, -58 dBm, connected, HR in use, remembered")
@@ -1346,7 +1731,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(
             r[2].value.as_deref(),
             Some("trainer, ANT+, connected, in use, remembered")
@@ -1384,7 +1769,7 @@ mod tests {
             ..Default::default()
         };
         // The list: the ANT+ row says what is missing.
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(label(&r, 1), "ANT+ (USB stick)");
         assert_eq!(r[1].value.as_deref(), Some("network key needed"));
         assert_eq!(r[1].confirm, Some(Activate::Open(Page::Ant)));
@@ -1410,13 +1795,13 @@ mod tests {
             Some(Activate::Command("ant.key.clear".into()))
         );
         assert_eq!(
-            rows(Page::Devices, &info)[1].value.as_deref(),
+            rows(Page::DeviceSearch, &info)[1].value.as_deref(),
             Some("ANT USB-m stick, in use")
         );
         assert_eq!(status(Page::Ant, &info), "ANT+: ANT USB-m stick, in use");
         // The browser has no ANT+ row.
         assert!(
-            !rows(Page::Devices, &DevicesInfo::default())
+            !rows(Page::DeviceSearch, &DevicesInfo::default())
                 .iter()
                 .any(|r| r.label.starts_with("ANT+"))
         );
@@ -1511,7 +1896,7 @@ mod tests {
         };
         // The list: the three Bluetooth rows, then the stick's; no search
         // before a key and a stick.
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(r[3].label, ANT_ADD_ROW);
         assert_eq!(
             r[3].confirm,
@@ -1528,7 +1913,7 @@ mod tests {
         a.key_set = true;
         a.state = "ANT USB-m stick, ready".into();
         a.web = Some(web(true, false, true));
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(r[3].value.as_deref(), Some("added"));
         assert_eq!(r[5].label, ANT_SCAN_ROW);
         assert_eq!(r[5].confirm, Some(Activate::Command("ant.scan".into())));
@@ -1581,12 +1966,12 @@ mod tests {
             && r.confirm == Some(Activate::Command("devices.connect ant:120:1234:1".into()))));
         // Without WebUSB: the row says so and opens the page that says why.
         info.ant.as_mut().unwrap().web = Some(web(false, false, false));
-        let r = rows(Page::Devices, &info);
+        let r = rows(Page::DeviceSearch, &info);
         assert_eq!(r[3].label, ANT_ADD_ROW);
         assert_eq!(r[3].value.as_deref(), Some("no WebUSB here"));
         assert_eq!(r[3].confirm, Some(Activate::Open(Page::Ant)));
         assert!(
-            !labels(&info, Page::Devices)
+            !labels(&info, Page::DeviceSearch)
                 .iter()
                 .any(|l| l == "ANT+ (USB stick)")
         );

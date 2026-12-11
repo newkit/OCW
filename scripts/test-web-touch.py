@@ -47,7 +47,7 @@ drags touch pointers on the canvas):
   under it, a tap on *Settings* opens it, on into *Controls* and *Touch
   and unicorn mode*, the › / ‹ of *Touch controls* hides and shows the
   controls, *Back* goes up page by page, World → Traffic and Settings →
-  Trainer, heart rate → Heart-rate sensor by taps (spec 3.4.2 Q1), ☰
+  Devices → Heart rate by taps (spec 3.4.2), ☰
   closes the menu;
 - (phone) a text field: Ride → Join's link field starts typing, the page's
   text bar shows, a tap into it and typed text reach the field (the
@@ -742,11 +742,11 @@ def main():
             pg.evaluate("window.ocw.console('menu close')")
             pg.wait_for_timeout(500)
             tap(*menu_at, wait=900)
-        # World -> Traffic and Settings -> Trainer, heart rate -> Heart-rate
-        # sensor by touch (spec 3.4.2 Q1), and back to the top.
+        # World -> Traffic and Settings -> Devices -> Heart rate by touch
+        # (spec 3.4.2; one Devices menu, 2026-12-11), and back to the top.
         for path, want, name in ((["World", "Traffic"], "Traffic", "menu-world-traffic"),
-                                 (["Settings", "Trainer, heart rate", "Heart-rate sensor"], "Heart-rate sensor",
-                                  "menu-trainer-hr")):
+                                 (["Settings", "Devices", "Heart rate"], "Heart rate",
+                                  "menu-devices-hr")):
             went = []
             # The top page may show its last page (a phone turned pages it):
             # back to its first.

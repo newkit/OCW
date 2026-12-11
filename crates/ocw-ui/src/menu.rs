@@ -177,6 +177,9 @@ impl Plugin for MenuPlugin {
                                 "bridge",
                                 "ant",
                                 "devices",
+                                "trainer",
+                                "steering",
+                                "device-search",
                                 "device",
                                 "traffic",
                                 "regions",
@@ -237,8 +240,14 @@ impl Plugin for MenuPlugin {
                         Some("bridge") => Action::OpenSub(sub::Page::Bridge),
                         // Devices → ANT+ (spec 14 Phase 17; scenes).
                         Some("ant") => Action::OpenSub(sub::Page::Ant),
-                        // Settings → Trainer → Devices (scenes).
+                        // Settings → Devices and its role pages (decision
+                        // of 2026-12-11; scenes, tests).
                         Some("devices") => Action::OpenSub(sub::Page::Devices),
+                        Some("trainer") => Action::OpenSub(sub::Page::Trainer),
+                        Some("steering") => Action::OpenSub(sub::Page::Steering),
+                        // Devices → Search for devices: the list (scenes,
+                        // the ANT+ pictures).
+                        Some("device-search") => Action::OpenSub(sub::Page::DeviceSearch),
                         // One device's page (scenes, the ANT+ pictures).
                         Some("device") => Action::OpenSub(sub::Page::Device(
                             m.get_one::<usize>("n").copied().unwrap_or(1).max(1) - 1,
@@ -251,7 +260,7 @@ impl Plugin for MenuPlugin {
                         Some("region-downloads") => Action::OpenSub(sub::Page::RegionDownloads),
                         // Settings → Display → Camera (spec 3.2.6 C4; scenes).
                         Some("camera") => Action::OpenSub(sub::Page::Camera),
-                        // Settings → Trainer → Heart-rate sensor, its Discover list
+                        // Settings → Devices → Heart rate, its Discover list
                         // and a found sensor (spec 3.4.2; scenes, tests).
                         Some("hr") => Action::OpenSub(sub::Page::HeartRate),
                         Some("hr-scan") => Action::OpenSub(sub::Page::HeartRateScan),
@@ -439,7 +448,9 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
     } else if page.is_devices_page() {
         let empty = DevicesMenu::default();
         let info = world.get_resource::<DevicesMenu>().unwrap_or(&empty);
-        ocw_client::menu::devices::rows(page, info)
+        // Devices → Trainer adds its settings rows (difficulty, virtual
+        // trainer, wheel).
+        ocw_client::menu::devices::page_rows(page, info, s)
     } else if page == sub::Page::Audio {
         let empty = AudioDevices::default();
         let devices = world
@@ -452,25 +463,6 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         let default = Riders::default();
         let riders = (hooks.riders)(world).unwrap_or(&default);
         let mut rows = sub::rows(page, s, riders);
-        // The Trainer page's Devices row shows what is connected.
-        if page == sub::Page::Trainer
-            && let Some(info) = world.get_resource::<DevicesMenu>()
-            && let Some(r) = rows
-                .iter_mut()
-                .find(|r| r.confirm == Some(sub::Activate::Open(sub::Page::Devices)))
-        {
-            r.value = Some(info.trainer_value());
-        }
-        // ... and its Heart-rate sensor row the paired sensor (spec 3.4.2
-        // Q1: the heart-rate sensor is under Trainer).
-        if page == sub::Page::Trainer
-            && let Some(info) = world.get_resource::<DevicesMenu>()
-            && let Some(r) = rows
-                .iter_mut()
-                .find(|r| r.confirm == Some(sub::Activate::Open(sub::Page::HeartRate)))
-        {
-            r.value = Some(ocw_client::menu::heart_rate::summary(&info.0));
-        }
         // Graphics says when the shadows are off and why (spec 14 Phase
         // 10, 10G: off by default on iOS WebKit with WebGL 2).
         if page == sub::Page::Graphics
@@ -1126,15 +1118,23 @@ mod tests {
         }
     }
 
-    /// Settings → Trainer → Devices: the rows from the app's devices
-    /// (spec §3.2.1 *Devices*), the Trainer page's row shows what is
-    /// connected.
+    /// Settings → Devices: the rows from the app's devices (spec 3.2.1
+    /// *Devices*; one Devices menu, 2026-12-11): a row per role, the
+    /// search lists the devices, Trainer shows what is connected and its
+    /// settings.
     #[test]
     fn the_devices_pages_come_from_the_apps_devices() {
         use ocw_client::menu::devices::{DevicesInfo, Entry, Link, Role, Scan};
         let mut app = app(Platform::Desktop);
-        // Nothing yet: scan, "no devices".
-        let rows = sub_rows(app.world(), sub::Page::Devices);
+        // Nothing yet: the roles not set, the search; its list: scan, "no
+        // devices".
+        let home = sub_rows(app.world(), sub::Page::Devices);
+        let labels: Vec<&str> = home.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Trainer", "Heart rate", "Steering", "Search for devices"]
+        );
+        let rows = sub_rows(app.world(), sub::Page::DeviceSearch);
         assert_eq!(rows[0].label, "Scan for devices");
         assert_eq!(rows[1].label, "No devices yet");
         app.world_mut().resource_mut::<DevicesMenu>().0 = DevicesInfo {
@@ -1154,16 +1154,26 @@ mod tests {
             }],
             ..Default::default()
         };
-        let rows = sub_rows(app.world(), sub::Page::Devices);
+        let rows = sub_rows(app.world(), sub::Page::DeviceSearch);
         assert_eq!(rows[0].label, "Stop the scan");
         assert_eq!(rows[1].label, "KICKR");
         assert_eq!(
             rows[1].confirm,
             Some(sub::Activate::Open(sub::Page::Device(0)))
         );
+        let home = sub_rows(app.world(), sub::Page::Devices);
+        assert_eq!(home[0].value.as_deref(), Some("KICKR, connected"));
+        // Devices → Trainer: the trainer (its page), then its settings.
         let trainer = sub_rows(app.world(), sub::Page::Trainer);
-        let d = trainer.iter().find(|r| r.label == "Devices").unwrap();
-        assert_eq!(d.value.as_deref(), Some("KICKR"));
+        assert_eq!(trainer[0].label, "KICKR");
+        assert_eq!(
+            trainer[0].confirm,
+            Some(sub::Activate::Open(sub::Page::Device(0)))
+        );
+        assert!(trainer.iter().any(|r| r.label == "Difficulty (%)"));
+        // Steering: none yet, the search.
+        let steering = sub_rows(app.world(), sub::Page::Steering);
+        assert_eq!(steering[0].label, "No steering device");
         assert!(!sub_rows(app.world(), sub::Page::Device(0)).is_empty());
         assert!(sub_rows(app.world(), sub::Page::Device(1)).is_empty());
     }
@@ -1560,12 +1570,10 @@ mod tests {
                     "{what}: {:?}",
                     v.items
                 );
-                let v = walk(
-                    &mut fresh(),
-                    by,
-                    &["Settings", "Trainer, heart rate", "Heart-rate sensor"],
-                );
-                assert_eq!(v.title, "Heart-rate sensor", "{what}");
+                // Settings → Devices → Heart rate (one Devices menu,
+                // 2026-12-11).
+                let v = walk(&mut fresh(), by, &["Settings", "Devices", "Heart rate"]);
+                assert_eq!(v.title, "Heart rate", "{what}");
                 assert!(
                     v.items.iter().any(|i| i.starts_with("Discover sensors")),
                     "{what}: {:?}",
@@ -1574,20 +1582,22 @@ mod tests {
             }
         }
         // The pages' parents (tabs): Traffic under World, the sensor under
-        // Trainer, About this world under Change world.
+        // Devices, About this world under Change world.
         assert_eq!(sub::Page::Traffic.parent(), Some(sub::Page::WorldHome));
-        assert_eq!(sub::Page::HeartRate.parent(), Some(sub::Page::Trainer));
+        assert_eq!(sub::Page::HeartRate.parent(), Some(sub::Page::Devices));
         assert_eq!(sub::Page::WorldInfo.parent(), Some(sub::Page::Worlds));
-        // Trainer and Display within the ten-foot rule; Display has no
-        // Traffic row any more.
+        // Devices, Trainer and Display within the ten-foot rule; Display
+        // has no Traffic row any more.
         let app = app(Platform::Browser);
-        let trainer = sub_rows(app.world(), sub::Page::Trainer);
-        assert!(trainer.len() <= 6, "{trainer:?}");
+        let devices = sub_rows(app.world(), sub::Page::Devices);
+        assert!(devices.len() <= 6, "{devices:?}");
         assert!(
-            trainer
+            devices
                 .iter()
                 .any(|r| r.confirm == Some(sub::Activate::Open(sub::Page::HeartRate)))
         );
+        let trainer = sub_rows(app.world(), sub::Page::Trainer);
+        assert!(trainer.len() <= 6, "{trainer:?}");
         let display = sub_rows(app.world(), sub::Page::Display);
         assert!(display.len() <= 6, "{display:?}");
         assert!(display.iter().all(|r| r.label != "Traffic"));
@@ -1609,7 +1619,7 @@ mod tests {
             [
                 "Account",
                 "Controls, input mapping",
-                "Trainer, heart rate",
+                "Devices",
                 "Audio, voice",
                 "Display",
                 "Back"

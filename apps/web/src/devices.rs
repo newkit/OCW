@@ -24,7 +24,7 @@
 //! - A device is remembered (this origin's `localStorage`) once it
 //!   connected, as the desktop writes `devices.toml` then (spec §3.2.1
 //!   *Devices*); [`WebDevices::menu_info`] fills the shared Devices page.
-//! - Settings → Trainer → Heart-rate sensor (spec 3.4.2): one paired strap
+//! - Settings → Devices → Heart rate (spec 3.4.2): one paired strap
 //!   ([`WebDevices::pair_hr`]: from the chooser, `hr.pair bluetooth`, or an
 //!   ANT+ one by id), kept in this site's storage (`ocw.hr`,
 //!   [`HrPairing`]) with *Reconnect at start*; while it runs only its heart
@@ -703,13 +703,13 @@ impl WebDevices {
             "mode": self.trainer.mode().to_string(),
             "last_command": command,
             "commands_sent": self.commands_sent,
-            // Settings → Trainer → Heart-rate sensor (spec 3.4.2; the browser test).
+            // Settings → Devices → Heart rate (spec 3.4.2; the browser test).
             "hr_paired": self.hr.id,
             "hr_reconnect": self.hr.reconnect,
         })
     }
 
-    /// Settings → Trainer → Devices (the shared page, spec §3.2.1
+    /// Settings → Devices (the shared page, spec §3.2.1
     /// *Devices*): the browser's chooser, the running devices, then the
     /// remembered ones not running.
     pub fn menu_info(&self) -> DevicesInfo {
@@ -779,10 +779,13 @@ impl WebDevices {
             bridge: Some(self.bridge_info.clone()),
             ant: self.ant_info.clone(),
             hr: self.hr_info(),
+            // The power now comes from the ride (plugin.rs); steering
+            // devices are filled by their layer.
+            ..Default::default()
         }
     }
 
-    /// Settings → Trainer → Heart-rate sensor's part of the page's model.
+    /// Settings → Devices → Heart rate's part of the page's model.
     fn hr_info(&self) -> HrInfo {
         let now = web_time::Instant::now();
         let secs = |t: web_time::Instant| now.saturating_duration_since(t).as_secs() as u32;
@@ -972,7 +975,8 @@ mod tests {
         assert!(info.entries[0].remembered);
         assert_eq!(info.scan, Scan::Chooser(None));
         assert!(info.virtual_trainer);
-        let rows = ocw_client::menu::devices::rows(ocw_client::menu::pages::Page::Devices, &info);
+        let rows =
+            ocw_client::menu::devices::rows(ocw_client::menu::pages::Page::DeviceSearch, &info);
         assert_eq!(rows[0].label, "Add a trainer");
         // Then the sensor bridge (spec 14 Phase 10, 10D.2), then the devices.
         assert_eq!(rows[3].label, "Use a trainer from another device");
@@ -1160,7 +1164,7 @@ mod tests {
         assert!(NO_WEB_BLUETOOTH.contains("Firefox") && NO_WEB_BLUETOOTH.contains("Chrome"));
     }
 
-    /// Settings → Trainer → Heart-rate sensor in the browser (spec 3.4.2): the strap
+    /// Settings → Devices → Heart rate in the browser (spec 3.4.2): the strap
     /// the chooser gives for `hr.pair bluetooth` becomes the paired one
     /// (kept: `hr_changed`); its heart rate wins over the trainer's; a
     /// second strap paired replaces it (forgotten); *Reconnect at start*

@@ -581,7 +581,7 @@ fn update_view(
 /// The devices (B4): the ones the page connected start in the session;
 /// connects, drops and workout steps to the console; the workout panel;
 /// the devices' JSON for the page's overlay (twice a second); the shared
-/// Settings → Trainer → Devices page.
+/// Settings → Devices page.
 #[allow(clippy::too_many_arguments)]
 fn devices(
     time: Res<Time>,
@@ -648,7 +648,9 @@ fn devices(
         persist_hr(s);
     }
     if let Some(mut menu) = menu {
-        let info = s.devices.menu_info();
+        let mut info = s.devices.menu_info();
+        // Settings → Devices → Trainer: the power now.
+        info.power_w = ocw_client::menu::devices::power_now(&view);
         if menu.0 != info {
             menu.0 = info;
         }
@@ -920,7 +922,7 @@ fn register_commands(app: &mut App) {
             connect_device(kind)
         },
     ))
-    // Settings → Trainer → Heart-rate sensor (spec 3.4.2).
+    // Settings → Devices → Heart rate (spec 3.4.2).
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("hr.scan")
@@ -1005,7 +1007,7 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("bridge.pair")
-            .about("Use the trainer of the desktop app on the same network (the sensor bridge): the code it shows under Settings → Trainer → Devices → Share with a browser; without a code the page asks for it")
+            .about("Use the trainer of the desktop app on the same network (the sensor bridge): the code it shows under Settings → Devices → Trainer → Share with a browser; without a code the page asks for it")
             .arg(Arg::new("code").num_args(0..)),
         |world, m| {
             let typed: Vec<String> = m

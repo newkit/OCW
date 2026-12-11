@@ -1299,6 +1299,9 @@ impl Devices {
             bridge: None,
             ant: None,
             hr: self.hr_info(&running, hr_used),
+            // The power now comes from the ride (publish_menu); steering
+            // devices are filled by their layer.
+            ..Default::default()
         }
     }
 }
@@ -1653,7 +1656,7 @@ fn publish_status(
     );
 }
 
-/// Settings → Trainer → Devices (the shared menu's model).
+/// Settings → Devices (the shared menu's model).
 fn publish_menu(
     devices: Res<Devices>,
     io: Res<DeviceIo>,
@@ -1661,9 +1664,12 @@ fn publish_menu(
     access: Res<AccessJob>,
     menu: Option<ResMut<ocw_ui::menu::DevicesMenu>>,
     bridge: Option<Res<crate::bridge::Bridge>>,
+    view: Option<Res<RideView>>,
 ) {
     let Some(mut menu) = menu else { return };
     let mut info = devices.menu_info();
+    // Settings → Devices → Trainer: the power now.
+    info.power_w = view.and_then(|v| ocw_client::menu::devices::power_now(&v));
     info.bridge = bridge.map(|b| b.info());
     info.ant = io.ant.as_ref().map(|stick| {
         let status = stick.status();
@@ -2462,7 +2468,7 @@ mod tests {
         app.update();
         // No remembered devices: the virtual trainer rides.
         assert!(menu(&app).virtual_trainer);
-        let page = |app: &App| ocw_client::menu::devices::rows(Page::Devices, &menu(app));
+        let page = |app: &App| ocw_client::menu::devices::rows(Page::DeviceSearch, &menu(app));
         assert_eq!(page(&app)[0].label, "Scan for devices");
 
         // Scan: the devices show as they appear.
@@ -2788,7 +2794,7 @@ mod tests {
         let mut app = app_in(&["--devices-file", &path], Some(io), Some(files.clone()));
         app.update();
         // No key yet: the ANT+ row says so.
-        let page = |app: &App| ocw_client::menu::devices::rows(Page::Devices, &menu(app));
+        let page = |app: &App| ocw_client::menu::devices::rows(Page::DeviceSearch, &menu(app));
         let ant_row = page(&app)
             .into_iter()
             .find(|r| r.label == "ANT+ (USB stick)")

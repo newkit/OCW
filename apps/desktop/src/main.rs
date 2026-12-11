@@ -333,8 +333,8 @@ pub struct Args {
     #[arg(long, requires = "install_udev_rule")]
     pub replace_udev_rule: bool,
     /// Share the trainer with a browser on the same network from the start
-    /// (the sensor bridge, spec 14 Phase 10, 10D.2; Settings → Trainer →
-    /// Devices → Share with a browser).
+    /// (the sensor bridge, spec 14 Phase 10, 10D.2; Settings → Devices →
+    /// Trainer → Share with a browser).
     #[arg(long)]
     pub share_bridge: bool,
     /// The local config file (default: ocw.toml in the config folder,
