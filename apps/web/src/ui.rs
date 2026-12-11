@@ -365,6 +365,8 @@ impl Plugin for WebUiPlugin {
         // photos go to the photos folder or downloads (Q3, v4.73); the
         // other riders' photographers, drones and flashes are drawn and
         // heard (Q2, v4.38).
+        // A steering plate (spec 3.4.3), as on the desktop.
+        app.add_plugins(ocw_ui::steering::SteeringPlugin);
         // The region picker's globe (spec 4.7.4 R-3), as on the desktop.
         app.add_plugins(ocw_ui::globe::GlobePlugin);
         // The far view's loader (spec 4.7.4 S-3b), as on the desktop.

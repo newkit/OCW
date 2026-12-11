@@ -532,6 +532,14 @@ impl WebDevices {
                             d.battery = i.battery_pct;
                         }
                     }
+                    // A steering plate (spec 3.4.3): its battery here, the
+                    // angle to the client's steering.
+                    DeviceEvent::Steerer(i) => {
+                        if i.battery_pct.is_some() {
+                            d.battery = i.battery_pct;
+                        }
+                    }
+                    DeviceEvent::Steering { .. } => {}
                     // ANT+ sensors only (the desktop's): nothing here yet.
                     DeviceEvent::Cadence { .. }
                     | DeviceEvent::WheelSpeed { .. }

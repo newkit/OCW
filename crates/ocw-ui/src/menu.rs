@@ -60,6 +60,21 @@ pub struct AudioDeviceMenu(pub AudioDevices);
 #[derive(Resource, Debug, Clone, Default, PartialEq, Deref, DerefMut)]
 pub struct DevicesMenu(pub ocw_client::menu::devices::DevicesInfo);
 
+/// What the Devices pages show: the app's devices ([`DevicesMenu`]) with
+/// the ride client's steering plate (Devices → Steering, spec 3.4.3).
+pub fn devices_info(world: &World) -> ocw_client::menu::devices::DevicesInfo {
+    let mut info = world
+        .get_resource::<DevicesMenu>()
+        .map(|d| d.0.clone())
+        .unwrap_or_default();
+    ocw_client::menu::steering::fill(
+        &mut info,
+        crate::client(world).map(|c| c.steerer()),
+        crate::now(world),
+    );
+    info
+}
+
 /// What an app adds to the shared menu: its own pages.
 #[derive(Resource, Clone, Copy)]
 pub struct MenuHooks {
@@ -446,11 +461,10 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         let info = world.get_resource::<VoiceMenu>().map_or(&empty, |v| &v.0);
         ocw_client::menu::voice::rows(page, s, info)
     } else if page.is_devices_page() {
-        let empty = DevicesMenu::default();
-        let info = world.get_resource::<DevicesMenu>().unwrap_or(&empty);
-        // Devices → Trainer adds its settings rows (difficulty, virtual
-        // trainer, wheel).
-        ocw_client::menu::devices::page_rows(page, info, s)
+        // Devices → Trainer and Steering add their settings rows
+        // (difficulty, virtual trainer, wheel; sensitivity, dead zone,
+        // invert).
+        ocw_client::menu::devices::page_rows(page, &devices_info(world), s)
     } else if page == sub::Page::Audio {
         let empty = AudioDevices::default();
         let devices = world
@@ -838,10 +852,9 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
             (Page::Sub(p), _, _) if history.is_some() => {
                 ocw_client::menu::history::status(p, history.as_ref().expect("some"))
             }
-            (Page::Sub(p), _, _) if p.is_devices_page() => world
-                .get_resource::<DevicesMenu>()
-                .map(|d| ocw_client::menu::devices::status(p, d))
-                .unwrap_or_default(),
+            (Page::Sub(p), _, _) if p.is_devices_page() => {
+                ocw_client::menu::devices::status(p, &devices_info(world))
+            }
             (Page::Sub(sub::Page::BindGroup(g)), _, _) => crate::bindings::status(world, Some(g)),
             // Who sets the time; the calendar's focused day (spec §14
             // Phase 9 S9).

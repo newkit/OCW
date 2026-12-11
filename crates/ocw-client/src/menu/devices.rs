@@ -85,6 +85,8 @@ pub enum Role {
     /// A speed / cadence sensor (CSC).
     Cadence,
     HeartRate,
+    /// A steering plate (the Elite Sterzo Smart, spec 3.4.3).
+    Steering,
 }
 
 impl Role {
@@ -95,6 +97,7 @@ impl Role {
             Self::Power => "power",
             Self::Cadence => "cadence",
             Self::HeartRate => "hr",
+            Self::Steering => "steering",
         }
     }
 
@@ -104,6 +107,7 @@ impl Role {
             "power" | "power-meter" => Some(Self::Power),
             "cadence" | "speed" => Some(Self::Cadence),
             "hr" | "heart-rate" | "heartrate" => Some(Self::HeartRate),
+            "steering" | "sterzo" => Some(Self::Steering),
             _ => None,
         }
     }
@@ -115,6 +119,7 @@ impl Role {
             Self::Power => "power meter",
             Self::Cadence => "cadence / speed",
             Self::HeartRate => "heart rate",
+            Self::Steering => "steering plate",
         }
     }
 
@@ -140,6 +145,8 @@ impl Role {
             Some(Self::Cadence)
         } else if profiles.contains(&Profile::HeartRate) {
             Some(Self::HeartRate)
+        } else if profiles.contains(&Profile::Steering) {
+            Some(Self::Steering)
         } else {
             None
         }
@@ -151,6 +158,7 @@ impl Role {
             DeviceKind::Trainer => Self::Trainer,
             DeviceKind::PowerMeter => Self::Power,
             DeviceKind::HeartRate => Self::HeartRate,
+            DeviceKind::Steering => Self::Steering,
         }
     }
 
@@ -160,6 +168,7 @@ impl Role {
             Self::Trainer => DeviceKind::Trainer,
             Self::Power | Self::Cadence => DeviceKind::PowerMeter,
             Self::HeartRate => DeviceKind::HeartRate,
+            Self::Steering => DeviceKind::Steering,
         }
     }
 }
@@ -592,6 +601,10 @@ pub fn page_rows(page: Page, info: &DevicesInfo, settings: &Settings) -> Vec<Row
             settings,
             &crate::riders::Riders::default(),
         ));
+    }
+    // Devices → Steering: sensitivity, dead zone, invert (spec 3.4.3).
+    if page == Page::Steering {
+        out.extend(super::steering::settings_rows(settings));
     }
     out
 }
@@ -1032,6 +1045,14 @@ fn device_rows(e: &Entry, info: &DevicesInfo) -> Vec<Row> {
             });
         }
     }
+    // A steering plate: its page (calibration, settings; spec 3.4.3).
+    if e.role == Role::Steering {
+        out.push(open_row(
+            "Steering",
+            Some("calibrate, settings".into()),
+            Page::Steering,
+        ));
+    }
     // Two cadence sources: the same rule.
     if let Some(used) = e.cadence {
         let mut r = Row::action("Use for cadence", format!("devices.cadence {}", e.id));
@@ -1175,7 +1196,17 @@ mod tests {
         assert_eq!(Role::of(None, &[SpeedCadence]), Some(Role::Cadence));
         assert_eq!(Role::of(Some("TICKR"), &[HeartRate]), Some(Role::HeartRate));
         assert_eq!(Role::of(None, &[]), None);
-        for r in [Role::Trainer, Role::Power, Role::Cadence, Role::HeartRate] {
+        assert_eq!(
+            Role::of(Some("STERZO"), &[Profile::Steering]),
+            Some(Role::Steering)
+        );
+        for r in [
+            Role::Trainer,
+            Role::Power,
+            Role::Cadence,
+            Role::HeartRate,
+            Role::Steering,
+        ] {
             assert_eq!(Role::parse(r.key()), Some(r));
         }
         assert!(Role::Trainer.delivers_power() && !Role::HeartRate.delivers_power());
