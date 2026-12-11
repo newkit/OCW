@@ -377,8 +377,8 @@ fn place_diag_dump() {
                     "mapped_here": mapped,
                     "foot": p3(l.foot),
                     "toward": l.toward,
-                    "road_at": format!("{:?}", space.road_at(p, f64::from(l.foot[1]), ocw_world::lamps::FOOT_CLEAR_M)),
-                    "blocked": format!("{:?}", space.blocked(l.foot.map(f64::from))),
+                    "road_at": format!("{:?}", space.road_at(p, f64::from(l.foot[1]), ocw_world::lamps::FOOT_CLEAR_M, l.level)),
+                    "blocked": format!("{:?}", space.blocked(l.foot.map(f64::from), l.level)),
                     "nearest": near.map(|n| json!({"closest": n.closest, "centre_m": n.centre_m, "half": n.half, "y": n.y, "class": format!("{:?}", n.class)})),
                 }));
             }
@@ -857,7 +857,7 @@ fn lamp_foot_probe() {
                 h,
                 h - f[1],
                 if (h - f[1]).abs() > ocw_world::lamps::LEVEL_M {
-                    ": beyond LEVEL_M, the lamp space ignores it"
+                    ": beyond LEVEL_M, ignored only where OSM puts it on another level"
                 } else {
                     ""
                 }
@@ -870,7 +870,7 @@ fn lamp_foot_probe() {
     let space = spaces.space(key);
     eprintln!(
         "probe: the lamp space at the foot: {:?}",
-        space.blocked([f[0], f[1], f[2]])
+        space.blocked([f[0], f[1], f[2]], ocw_world::lamps::Level::GROUND)
     );
     let recs = pj.set.stored_places();
     for (j, r) in recs.iter().enumerate() {
