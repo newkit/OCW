@@ -67,6 +67,21 @@ After 4c also the log on a panel in the headset (`-xr-log.jpg`,
 `-xr-log-left.jpg`, `-xr-log-scrolled-left.jpg`): the right stick's click
 held opens and closes it, the left stick scrolls.
 
+Before all of these, the headset's side of the picture (scripts/
+web_xr_headset.js; `--only headset` runs just this): real targets that exist
+only inside the XR frame, read by the test itself at the end of each frame –
+`-headset-<case>.png` is what the headset got:
+
+  a. an opaque framebuffer as the WebXR spec has it: the ride arrives;
+  b. the Quest 3 of 2026-12-09 – the opaque framebuffer without a colour
+     attachment (0x8CD7, draws 0x506), no projection layers: nothing can
+     arrive, and the page says so (never "ok") and ends the session with
+     the reason;
+  c. the same with projection layers: the ride arrives through them;
+  d. the same, starting on the opaque framebuffer (`xrlayer=webgl`): the
+     page switches to the projection layer by itself;
+  e. a broken projection layer: back to the opaque framebuffer.
+
 OUT/web-xr-<time>.json / .log: the summary, the console. Exits 0 when all
 of it holds.
 """
@@ -120,6 +135,76 @@ def emulator_script(iwer_path, eye_height, profile="oculusQuest1"):
         "window.ocwXrDevice.installRuntime({forceInstall: true});\n"
         f"window.ocwXrDevice.position.set(0, {eye_height}, 0);\n"
     )
+
+
+# The headset's side (see the top): case → (opaque, layers, query).
+HEADSETS = {
+    "opaque": ("ok", False, ""),
+    "quest3-no-layers": ("noattach", False, ""),
+    "quest3-layers": ("noattach", "ok", ""),
+    "quest3-switch": ("noattach", "ok", "&xrlayer=webgl"),
+    "broken-layers": ("ok", "broken", ""),
+}
+
+
+def headset_cases(run, cdp, root, a, iwer, base, s, checks, lines):
+    """The headset's side of the picture (see the top)."""
+    fake = open(os.path.join(HERE, "web_xr_headset.js"), encoding="utf-8").read()
+    s["headset"] = {}
+    for name, (opaque, layers, extra) in HEADSETS.items():
+        cfg = "window.ocwFakeHeadset = " + json.dumps({"opaque": opaque, "layers": layers}) + ";\n"
+        script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
+                          {"source": emulator_script(iwer, a.eye_height, "metaQuest3") + cfg + fake})["identifier"]
+        run.ticking = False
+        first = len(lines)
+        cdp.call("Page.navigate", {"url": f"{root}?xr=1&{a.query}{extra}"})
+        run.until(lambda: run.ticking, 120)
+        run.until(lambda: run.page_xr().get("state") == "offered", 30)
+        for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
+            run.js(f"window.ocw.console({json.dumps(line)})")
+        run.wait(4.0)
+        run.click("ocw-xr-enter")
+        run.until(lambda: run.page_xr().get("frames", 0) > 30 or run.page_xr().get("state") == "ended", 60)
+        # Long enough for the page's own verdict (8 s) and two status lines.
+        run.wait(14.0)
+        run.js("window.ocwHeadset.picture()")
+        run.until(lambda: run.js("window.ocwHeadset.png") or run.page_xr().get("state") == "ended", 10)
+        page = run.page_xr()
+        got = run.json("({frames: ocwHeadset.frames, got: ocwHeadset.got, lit: ocwHeadset.lit,"
+                       " way: ocwHeadset.way})") or {}
+        png = run.js("window.ocwHeadset.png") or ""
+        r = {"headset_got": got, "state": page.get("state"), "output": page.get("output"),
+             "tried": page.get("tried"), "failed": page.get("failed"), "health": page.get("health"),
+             "log": [t for t in lines[first:] if "ocw-xr:" in t][:40]}
+        s["headset"][name] = r
+        if png.startswith("data:image/png;base64,"):
+            path = f"{base}-headset-{name}.png"
+            with open(path, "wb") as f:
+                f.write(base64.b64decode(png.split(",", 1)[1]))
+            s["shots"]["headset_" + name] = path
+        s["shots"]["page_" + name] = run.shot(f"{base}-page-{name}.jpg")
+        if run.page_xr().get("state") == "running":
+            run.click("ocw-xr-enter")
+        run.until(lambda: run.page_xr().get("state") == "ended", 30)
+        cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
+        health = r["health"] or {}
+        arrived = (got.get("lit") or 0) > 0.2 and r["state"] == "running" and not r["failed"] \
+            and health.get("picture") == "ok"
+        status = any("ocw-xr: status {" in t for t in r["log"])
+        if name == "quest3-no-layers":
+            # Nothing can arrive: never reported as fine, ended with why.
+            checks["headset_quest3_failure_is_reported"] = (got.get("got") or 0) == 0 and r["state"] == "ended" \
+                and "0x8cd7" in (r["failed"] or "") and health.get("picture") == "not delivered" and status \
+                and any('"draw":"0x506","drawStatus":"0x8cd7"' in t for t in r["log"]) \
+                and not any("the headset's picture: ok" in t for t in r["log"])
+        else:
+            checks["headset_gets_the_ride_" + name.replace("-", "_")] = arrived and status
+        if name == "quest3-switch":
+            checks["headset_switches_to_the_projection_layer"] = r["tried"] == ["webgl", "projection"] \
+                and got.get("way") == "projection"
+        if name == "broken-layers":
+            checks["headset_falls_back_to_the_opaque_framebuffer"] = r["tried"] == ["projection", "webgl"] \
+                and got.get("way") == "webgl"
 
 
 def quat(yaw_deg, pitch_deg):
@@ -301,6 +386,10 @@ class Run:
         return self.cdp.screenshot(path, params)
 
 
+class Done(Exception):
+    """`--only`: the rest is left out."""
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dir", default="target/web")
@@ -314,6 +403,8 @@ def main():
     p.add_argument("--query", default="bots=0&power=150&start=1.2")
     p.add_argument("--copy", default="msaa", choices=("msaa", "fbo"),
                    help="the stand-in for the headset's framebuffer (msaa: multisampled RGB, larger than the canvas)")
+    p.add_argument("--only", default=None, choices=("headset",),
+                   help="only the headset's side of the picture (the first cases)")
     p.add_argument("--bridge-code", default=None,
                    help="a pairing code typed into the page's panel (default: one for 192.168.0.250, where"
                         " no desktop app answers)")
@@ -354,8 +445,12 @@ def main():
             cdp.call(m)
         cdp.call("Emulation.setDeviceMetricsOverride",
                  {"width": w, "height": h, "deviceScaleFactor": 1, "mobile": False})
+        headset_cases(run, cdp, root, a, iwer, base, s, checks, lines)
+        if a.only == "headset":
+            raise Done()
         script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
                           {"source": emulator_script(iwer, a.eye_height)})["identifier"]
+        run.ticking = False
         cdp.call("Page.navigate", {"url": url})
         run.until(lambda: run.ticking, 120)
         checks["ticking"] = run.ticking
@@ -778,6 +873,9 @@ def main():
             shutil.rmtree(site, ignore_errors=True)
         checks["no_errors"] = not run.errors
         s["errors"] = run.errors
+        s["ok"] = all(checks.values())
+    except Done:
+        checks["no_errors"] = True
         s["ok"] = all(checks.values())
     except Exception as e:  # noqa: BLE001 – reported in the summary
         s["error"] = repr(e)
