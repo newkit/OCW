@@ -1,0 +1,584 @@
+# Atmospheric fog (spec 4.6.4): every view twice from one build, with
+# `sky.atmospheric-fog off` (before) and on (after). Same camera, time,
+# weather and rider. The far views need the pyramids of lod-test-q12:
+#
+#   scripts/render-scenes.sh --scenes scripts/atmospheric-fog-scenes.toml \
+#     --world data/pilot/liechtenstein.ocwpkg --world tenerife=data/tenerife/tenerife.ocwpkg \
+#     --world blackforest=data/blackforest/blackforest.ocwpkg --world andorra=data/andorra/andorra.ocwpkg
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1920x1080", "--no-vsync"]
+
+[[scene]]
+name = "af-teide-west-noon-before"
+description = "From above the Teide west-south-west over the sea to La Gomera, clear June noon (before: atmospheric fog off)"
+world = "tenerife"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/tenerife/lod.json", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 28.2723 -16.6426 200 255 -4"]
+shot = 20
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "af-teide-west-noon-after"
+description = "From above the Teide west-south-west over the sea to La Gomera, clear June noon (after: atmospheric fog on)"
+world = "tenerife"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/tenerife/lod.json", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 28.2723 -16.6426 200 255 -4"]
+shot = 20
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "af-teide-west-sunset-before"
+description = "The same view towards the low sun, November evening: the haze glows (before: atmospheric fog off)"
+world = "tenerife"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/tenerife/lod.json", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-11-13 17:45", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 28.2723 -16.6426 200 250 -4"]
+shot = 20
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "af-teide-west-sunset-after"
+description = "The same view towards the low sun, November evening: the haze glows (after: atmospheric fog on)"
+world = "tenerife"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/tenerife/lod.json", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-11-13 17:45", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 28.2723 -16.6426 200 250 -4"]
+shot = 20
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "af-feldberg-south-noon-before"
+description = "From above the Feldberg south towards the Alps, clear summer day (before: atmospheric fog off)"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 250 165 -4"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-feldberg-south-noon-after"
+description = "From above the Feldberg south towards the Alps, clear summer day (after: atmospheric fog on)"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 250 165 -4"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-feldberg-evening-towards-sun-before"
+description = "From above the Feldberg west-north-west into the low evening sun (before: atmospheric fog off)"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 21:00", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 300 298 -4"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-feldberg-evening-towards-sun-after"
+description = "From above the Feldberg west-north-west into the low evening sun (after: atmospheric fog on)"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 21:00", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 300 298 -4"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-feldberg-evening-away-from-sun-before"
+description = "The same evening, looking east-south-east, the sun behind (before: atmospheric fog off)"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 21:00", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 300 118 -4"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-feldberg-evening-away-from-sun-after"
+description = "The same evening, looking east-south-east, the sun behind (after: atmospheric fog on)"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 21:00", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 300 118 -4"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-andorra-envalira-ride-before"
+description = "Riders on the Port d'Envalira hairpins above Grau Roig, October afternoon (before: atmospheric fog off)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "9080,-220", "--bots", "6", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-10-08 16:30", "0.5=weather clear", "0.6=character --body b --hair ponytail --hair-colour #2B1B14 --skin 9 --glasses 2", "1=dev.bot_bike 2 --bike gravel", "1=dev.bot_bike 4 --bike mtb", "2.5=camera.orbit 210 12 24"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Mira Valley"
+[[rider]]
+name = "Mira Valley"
+weight_kg = 55.0
+height_cm = 162.0
+bike = "road"
+frame_color = "#1565C0"
+jersey_color = "#E53935"
+helmet_color = "#FAFAFA"
+kit = "hoops"
+"""
+
+[[scene]]
+name = "af-andorra-envalira-ride-after"
+description = "Riders on the Port d'Envalira hairpins above Grau Roig, October afternoon (after: atmospheric fog on)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "9080,-220", "--bots", "6", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-10-08 16:30", "0.5=weather clear", "0.6=character --body b --hair ponytail --hair-colour #2B1B14 --skin 9 --glasses 2", "1=dev.bot_bike 2 --bike gravel", "1=dev.bot_bike 4 --bike mtb", "2.5=camera.orbit 210 12 24"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Mira Valley"
+[[rider]]
+name = "Mira Valley"
+weight_kg = 55.0
+height_cm = 162.0
+bike = "road"
+frame_color = "#1565C0"
+jersey_color = "#E53935"
+helmet_color = "#FAFAFA"
+kit = "hoops"
+"""
+
+[[scene]]
+name = "af-teide-road-noon-before"
+description = "Riders on the TF-21 through Las Ca\u00f1adas below the Teide, late morning (before: atmospheric fog off)"
+world = "tenerife"
+args = ["--world", "{world}", "--route-file", "{world_dir}/canadas-teide.route", "--bots", "5", "--power", "230"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-11-13 11:00", "0.5=weather clear", "1=camera.orbit 35 6 16"]
+warmup = 12
+video = 0.4
+riders = """
+active = "Tomas Ridge"
+[[rider]]
+name = "Tomas Ridge"
+weight_kg = 78.0
+height_cm = 186.0
+bike = "gravel"
+frame_color = "#F9A825"
+jersey_color = "#2E7D32"
+helmet_color = "#212121"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "af-teide-road-noon-after"
+description = "Riders on the TF-21 through Las Ca\u00f1adas below the Teide, late morning (after: atmospheric fog on)"
+world = "tenerife"
+args = ["--world", "{world}", "--route-file", "{world_dir}/canadas-teide.route", "--bots", "5", "--power", "230"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-11-13 11:00", "0.5=weather clear", "1=camera.orbit 35 6 16"]
+warmup = 12
+video = 0.4
+riders = """
+active = "Tomas Ridge"
+[[rider]]
+name = "Tomas Ridge"
+weight_kg = 78.0
+height_cm = 186.0
+bike = "gravel"
+frame_color = "#F9A825"
+jersey_color = "#2E7D32"
+helmet_color = "#212121"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "af-malbun-evening-ride-before"
+description = "Riders on the Malbun road at 1390 m, the Rhine valley and the mountains, July evening (before: atmospheric fog off)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "2433,5295", "--bots", "6", "--power", "260"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-07-15 17:30", "0.5=weather clear", "1=camera.orbit 160 12 16"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Cleo Sprinter"
+[[rider]]
+name = "Cleo Sprinter"
+weight_kg = 64.0
+height_cm = 171.0
+bike = "road"
+frame_color = "#6A1B9A"
+jersey_color = "#00ACC1"
+helmet_color = "#FDD835"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-malbun-evening-ride-after"
+description = "Riders on the Malbun road at 1390 m, the Rhine valley and the mountains, July evening (after: atmospheric fog on)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "2433,5295", "--bots", "6", "--power", "260"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-07-15 17:30", "0.5=weather clear", "1=camera.orbit 160 12 16"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Cleo Sprinter"
+[[rider]]
+name = "Cleo Sprinter"
+weight_kg = 64.0
+height_cm = 171.0
+bike = "road"
+frame_color = "#6A1B9A"
+jersey_color = "#00ACC1"
+helmet_color = "#FDD835"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-schauinsland-rain-before"
+description = "Light rain on the Schauinsland climb: the haze is grey (before: atmospheric fog off)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-5942,568", "--bots", "4", "--power", "260"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 15:00", "1=weather light-rain", "1=camera.orbit 20 12 16"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Dora Gravel"
+[[rider]]
+name = "Dora Gravel"
+weight_kg = 70.0
+height_cm = 175.0
+bike = "gravel"
+frame_color = "#37474F"
+jersey_color = "#FF7043"
+helmet_color = "#FAFAFA"
+kit = "hoops"
+"""
+
+[[scene]]
+name = "af-schauinsland-rain-after"
+description = "Light rain on the Schauinsland climb: the haze is grey (after: atmospheric fog on)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-5942,568", "--bots", "4", "--power", "260"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 15:00", "1=weather light-rain", "1=camera.orbit 20 12 16"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Dora Gravel"
+[[rider]]
+name = "Dora Gravel"
+weight_kg = 70.0
+height_cm = 175.0
+bike = "gravel"
+frame_color = "#37474F"
+jersey_color = "#FF7043"
+helmet_color = "#FAFAFA"
+kit = "hoops"
+"""
+
+[[scene]]
+name = "af-feldberg-rain-far-before"
+description = "Rain from above the Feldberg: how far one sees is the weather's (before: atmospheric fog off)"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 15:00", "0.5=weather light-rain", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 150 165 -6"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-feldberg-rain-far-after"
+description = "Rain from above the Feldberg: how far one sees is the weather's (after: atmospheric fog on)"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 15:00", "0.5=weather light-rain", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 150 165 -6"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-feldberg-night-before"
+description = "Night from above the Feldberg: the haze is dark (before: atmospheric fog off)"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 23:45", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 250 165 -4"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-feldberg-night-after"
+description = "Night from above the Feldberg: the haze is dark (after: atmospheric fog on)"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 23:45", "0.5=weather clear", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 250 165 -4"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-vr-andorra-envalira-before"
+description = "VR (both eyes): the rider's view on the Port d'Envalira, October afternoon (before: atmospheric fog off)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "9080,-220", "--bots", "5", "--power", "250", "--vr-sim"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-10-08 16:30", "0.5=weather clear", "1=vr mirror both"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Edda Hill"
+[[rider]]
+name = "Edda Hill"
+weight_kg = 72.0
+height_cm = 180.0
+bike = "road"
+frame_color = "#AD1457"
+jersey_color = "#43A047"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-vr-andorra-envalira-after"
+description = "VR (both eyes): the rider's view on the Port d'Envalira, October afternoon (after: atmospheric fog on)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "9080,-220", "--bots", "5", "--power", "250", "--vr-sim"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-10-08 16:30", "0.5=weather clear", "1=vr mirror both"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Edda Hill"
+[[rider]]
+name = "Edda Hill"
+weight_kg = 72.0
+height_cm = 180.0
+bike = "road"
+frame_color = "#AD1457"
+jersey_color = "#43A047"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-vr-teide-road-before"
+description = "VR (both eyes): the rider's view on the TF-21 in Las Ca\u00f1adas, late morning (before: atmospheric fog off)"
+world = "tenerife"
+args = ["--world", "{world}", "--route-file", "{world_dir}/canadas-teide.route", "--bots", "4", "--power", "230", "--vr-sim"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-11-13 11:00", "0.5=weather clear", "1=vr mirror both"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "af-vr-teide-road-after"
+description = "VR (both eyes): the rider's view on the TF-21 in Las Ca\u00f1adas, late morning (after: atmospheric fog on)"
+world = "tenerife"
+args = ["--world", "{world}", "--route-file", "{world_dir}/canadas-teide.route", "--bots", "4", "--power", "230", "--vr-sim"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-11-13 11:00", "0.5=weather clear", "1=vr mirror both"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "af-vr-teide-sunset-before"
+description = "VR (both eyes): the rider's view in Las Canadas into the low evening sun (before: atmospheric fog off)"
+world = "tenerife"
+args = ["--world", "{world}", "--free-ride", "--start", "-7500,5260", "--bots", "3", "--power", "220", "--vr-sim"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-11-13 17:45", "0.5=weather clear", "1=vr mirror both"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "af-vr-teide-sunset-after"
+description = "VR (both eyes): the rider's view in Las Canadas into the low evening sun (after: atmospheric fog on)"
+world = "tenerife"
+args = ["--world", "{world}", "--free-ride", "--start", "-7500,5260", "--bots", "3", "--power", "220", "--vr-sim"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-11-13 17:45", "0.5=weather clear", "1=vr mirror both"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
