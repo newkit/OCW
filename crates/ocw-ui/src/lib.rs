@@ -26,7 +26,8 @@
 //! - [`globe`]: the region picker's globe (spec 4.7.4 R-3) and
 //!   [`region_select`]: the selection it shares with the region page,
 //! - [`join`]: Ride → Join – the link field, the recent servers, `join`,
-//!   `leave` (spec §3.2.1, §6.2 *Join links*).
+//!   `leave` (spec §3.2.1, §6.2 *Join links*),
+//! - [`vr_log`]: the log on a panel in the headset (spec 14I), `vr.log`.
 //!
 //! The apps differ in how they hold the ride: the desktop has
 //! `ClientState` and a `Link` to its server, the browser a `WebSession`.
@@ -85,6 +86,7 @@ pub mod traffic;
 pub mod trust;
 pub mod ufo;
 pub mod view_distance;
+pub mod vr_log;
 pub mod weather;
 // The tiles of a streamed world as they come and go (both apps; spec
 // 4.7.4 S-1).

@@ -471,6 +471,15 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         {
             r.value = Some(ocw_client::menu::heart_rate::summary(&info.0));
         }
+        // The log in the headset (spec 14I), where the app has it (the
+        // browser's WebXR build).
+        if page == sub::Page::Vr
+            && let Some(log) = world.get_resource::<crate::vr_log::VrLog>()
+        {
+            let mut r = Row::action("VR log", "vr.log toggle");
+            r.value = Some(if log.open { "on" } else { "off" }.into());
+            rows.push(r);
+        }
         // Graphics says when the shadows are off and why (spec 14 Phase
         // 10, 10G: off by default on iOS WebKit with WebGL 2).
         if page == sub::Page::Graphics

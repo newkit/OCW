@@ -41,7 +41,9 @@
 //!   controllers` → `ocw_render::vr::controllers`): the right stick rides,
 //!   the left stick's sideways flicks are the junction exits (Delete /
 //!   Page Down), its press the menu, B back, A confirm / autodrive, the
-//!   grips recentre; the controllers are drawn at their grips.
+//!   grips recentre; the controllers are drawn at their grips;
+//! - **the page's log on a panel** (`ocw_ui::vr_log`; hold the right
+//!   stick's click): the HTML log window is not seen in the headset.
 //!
 //! W3: on a Quest 1 (`ocw_xr::headset::from_user_agent`) `auto` quality is
 //! the `quest1` level for the session ([`xr_quality`]; the page asks
@@ -60,6 +62,7 @@ use ocw_render::camera::{FollowCamera, RiderHead};
 use ocw_render::menu::MenuView;
 use ocw_render::riders::{Avatar, AvatarRig};
 use ocw_render::vr::{EyeProjection, VR_LAYER, VrSession};
+use ocw_ui::vr_log::{LogTail, VrLog, VrLogPanel, VrLogPlugin, VrLogSource};
 
 use crate::xr::{self, Anchor, FrameStats, PadReader, Space, XrEvent, XrFrame, XrPad, XrState};
 
@@ -260,6 +263,47 @@ pub struct XrController {
     pub offset: Transform,
 }
 
+/// The page log's lines for the panel in the headset
+/// (`window.ocwLog.tail`, `web/ocw-log.js`).
+fn page_log_tail(count: usize, back: usize) -> LogTail {
+    parse_log_tail(&page_log_json(count as u32, back as u32))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn page_log_json(count: u32, back: u32) -> String {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = ["window", "ocwLog"], js_name = tail, catch)]
+        fn tail(count: u32, back: u32) -> Result<String, JsValue>;
+    }
+    tail(count, back).unwrap_or_default()
+}
+
+/// No page outside the browser (the native tests).
+#[cfg(not(target_arch = "wasm32"))]
+fn page_log_json(_count: u32, _back: u32) -> String {
+    String::new()
+}
+
+/// `window.ocwLog.tail`'s JSON; empty for anything else.
+fn parse_log_tail(json: &str) -> LogTail {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    LogTail {
+        added: n("added"),
+        kept: n("kept") as usize,
+        errors: n("errors") as usize,
+        warnings: n("warnings") as usize,
+        lines: v["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.as_str().map(str::to_owned))
+            .collect(),
+    }
+}
+
 pub struct WebXrPlugin;
 
 impl Plugin for WebXrPlugin {
@@ -267,6 +311,8 @@ impl Plugin for WebXrPlugin {
         if !app.is_plugin_added::<ocw_render::vr::VrPlugin>() {
             app.add_plugins(ocw_render::vr::VrPlugin);
         }
+        app.add_plugins(VrLogPlugin)
+            .insert_resource(VrLogSource(page_log_tail));
         app.init_resource::<WebXr>()
             .init_resource::<crate::XrCanvas>()
             .add_systems(First, take_inbox)
@@ -885,7 +931,8 @@ fn place_eyes(
     mut panels: Query<
         (&mut Transform, &mut GlobalTransform),
         (
-            With<XrMenuPanel>,
+            // The menu's and the log's: one place, never both at once.
+            Or<(With<XrMenuPanel>, With<VrLogPanel>)>,
             Without<XrEyeCamera>,
             Without<Avatar>,
             Without<FollowCamera>,
@@ -1023,7 +1070,19 @@ fn publish(
         With<ocw_render::vr::computer::ComputerRoot>,
     >,
     controllers: Query<(&XrController, &InheritedVisibility)>,
+    log: Option<Res<VrLog>>,
 ) {
+    let log = log.map(|l| {
+        serde_json::json!({
+            "open": l.open,
+            "shown": l.shown,
+            "back": l.back,
+            "errors": l.errors,
+            "warnings": l.warnings,
+            "rows": l.rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+            "asked": l.asked,
+        })
+    });
     let r = |v: Option<f32>| v.map(|x| (x * 100.0).round() / 100.0);
     let eyes: Vec<_> = xr
         .eyes
@@ -1096,6 +1155,7 @@ fn publish(
         "compiled_in_session": xr.compiled_at_start.map(|s| ocw_render::switches::compiled_total().saturating_sub(s)),
         "flat_ui": flat_ui && xr.state.in_headset(),
         "menu_panel": ui_cams.iter().any(|(c, _)| c.is_active),
+        "log": log,
         "computer": computer,
         "computer_screen": {"shown": vr.shown, "link": vr.link, "frame": vr.frame},
         "controllers_shown": controllers_shown,
@@ -1139,6 +1199,17 @@ mod tests {
             d.extend_from_slice(&[-0.03 + 0.06 * i as f32, 1.6, 0.0, 0.0, 0.0, 0.0, 1.0]);
         }
         d
+    }
+
+    #[test]
+    fn the_pages_log_tail_is_read() {
+        let t = parse_log_tail(
+            r#"{"added":7,"kept":5,"errors":1,"warnings":2,"lines":["+   1.000 E no"]}"#,
+        );
+        assert_eq!((t.added, t.kept, t.errors, t.warnings), (7, 5, 1, 2));
+        assert_eq!(t.lines, ["+   1.000 E no"]);
+        // A page without the log: nothing, no panic.
+        assert_eq!(parse_log_tail(""), LogTail::default());
     }
 
     /// Both controllers, the right one's grip tracked at (0.2, 1.1, −0.3)

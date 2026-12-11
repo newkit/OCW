@@ -59,7 +59,13 @@ On the test route (no bots, 150 W, noon, clear) it checks:
      itself with the reason, on the page (`-blit-stopped.jpg`) and in the
      log;
   6. without the emulator the page says why there is no VR and shows no
-     button – `-unsupported.jpg`.
+     button – `-unsupported.jpg`;
+  7. a copy of the VR preview site (config.json's build "… WebXR", only the
+     WebXR module) opened without xr=1 loads the WebXR build and offers VR.
+
+After 4c also the log on a panel in the headset (`-xr-log.jpg`,
+`-xr-log-left.jpg`, `-xr-log-scrolled-left.jpg`): the right stick's click
+held opens and closes it, the left stick scrolls.
 
 OUT/web-xr-<time>.json / .log: the summary, the console. Exits 0 when all
 of it holds.
@@ -562,6 +568,50 @@ def main():
         s["w2"]["menu"] = {"opened": bool(opened), "closed": bool(closed), "flat_ui": menu_flat}
         checks["menu_on_the_left_stick_as_a_panel"] = bool(opened) and bool(closed) and menu_flat is False
 
+        # 4d. The log on a panel in the headset (14I *The log in VR*): the
+        # right stick's click held opens it, with a made-up warning and
+        # error among its lines; the left stick scrolls; held again it
+        # closes. A short click does not open it.
+        panel_log = lambda: run.xr().get("log") or {}  # noqa: E731
+        run.js("console.warn('ocw-xr test: a made-up warning for the log panel')")
+        run.js("console.error('ocw-xr test: a made-up error for the log panel')")
+
+        def stick_click(seconds):
+            run.js("window.ocwXrDevice.controllers.right.updateButtonValue('thumbstick', 1)")
+            run.wait(seconds)
+            run.js("window.ocwXrDevice.controllers.right.updateButtonValue('thumbstick', 0)")
+            run.wait(0.4)
+
+        stick_click(0.15)
+        short = panel_log()
+        stick_click(1.5)
+        opened = run.until(lambda: panel_log().get("shown"), 5)
+        run.wait(1.5)
+        shown = panel_log()
+        s["shots"]["log_view"] = run.shot(base + "-xr-log.jpg")
+        s["shots"]["log_left"] = run.shot(base + "-xr-log-left.jpg", {"x": 0, "y": 0, "width": w // 2, "height": h})
+        run.js("window.ocwXrDevice.controllers.left.updateAxes('thumbstick', 0, -1)")
+        run.wait(0.8)
+        run.js("window.ocwXrDevice.controllers.left.updateAxes('thumbstick', 0, 0)")
+        run.wait(1.0)
+        scrolled = panel_log()
+        s["shots"]["log_scrolled_left"] = run.shot(base + "-xr-log-scrolled-left.jpg",
+                                                   {"x": 0, "y": 0, "width": w // 2, "height": h})
+        stick_click(1.5)
+        closed = run.until(lambda: panel_log().get("shown") is False, 5)
+        asked = panel_log().get("asked")
+        run.wait(1.5)
+        s["log_panel"] = {"after_short_click": short.get("open"), "opened": bool(opened), "shown": shown,
+                          "scrolled_back": scrolled.get("back"), "closed": bool(closed),
+                          "asked_while_closed": (panel_log().get("asked") or 0) - (asked or 0)}
+        rows = "\n".join(shown.get("rows") or [])
+        checks["log_panel_not_on_a_short_click"] = short.get("open") is False
+        checks["log_panel_opens_on_a_held_right_stick"] = bool(opened) and "a made-up error" in rows \
+            and "a made-up warning" in rows and shown.get("errors", 0) >= 1 and shown.get("warnings", 0) >= 1
+        checks["log_panel_scrolls_with_the_left_stick"] = (scrolled.get("back") or 0) > 3
+        checks["log_panel_closes_and_then_costs_nothing"] = bool(closed) \
+            and s["log_panel"]["asked_while_closed"] == 0
+
         # 5. Visibility and exit.
         run.js("window.ocwXrDevice.updateVisibilityState('visible-blurred')")
         blurred = run.until(lambda: run.xr().get("state") == "visible-blurred", 10)
@@ -701,6 +751,31 @@ def main():
         s["shots"]["unsupported"] = run.shot(base + "-unsupported.jpg")
         checks["unsupported_says_why"] = bool(unsupported) and bool(note) and bool(button_hidden) \
             and run.xr().get("state") == "unsupported"
+        # 7. The VR preview site opened without xr=1 (its config.json's
+        # build says WebXR, and it has no other module): the WebXR build.
+        site = tempfile.mkdtemp(prefix="ocw-xr-site-")
+        for name in os.listdir(a.dir):
+            if name != "config.json" and (not name.startswith("ocw_web") or name.startswith("ocw_web_webxr")):
+                os.symlink(os.path.abspath(os.path.join(a.dir, name)), os.path.join(site, name))
+        with open(os.path.join(site, "config.json"), "w") as f:
+            json.dump({"build": "test · WebXR"}, f)
+        vr_site = tw.web_serve().server(site, stats={})
+        threading.Thread(target=vr_site.serve_forever, daemon=True).start()
+        try:
+            plain = f"http://127.0.0.1:{vr_site.server_address[1]}/?{a.query}"
+            cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": emulator_script(iwer, a.eye_height)})
+            run.ticking = False
+            cdp.call("Page.navigate", {"url": plain})
+            run.until(lambda: run.ticking, 120)
+            offered = run.until(lambda: run.page_xr().get("state") == "offered", 30)
+            run.wait(2.0)
+            chosen = run.json("window.ocwGpu") or {}
+            s["vr_site_without_xr"] = {"url": plain, "gpu": chosen, "offered": bool(offered)}
+            s["shots"]["vr_site_without_xr"] = run.shot(base + "-vr-site-without-xr.jpg")
+            checks["vr_site_loads_the_webxr_build_without_xr_1"] = chosen.get("xr") is True and bool(offered)
+        finally:
+            vr_site.shutdown()
+            shutil.rmtree(site, ignore_errors=True)
         checks["no_errors"] = not run.errors
         s["errors"] = run.errors
         s["ok"] = all(checks.values())

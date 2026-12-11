@@ -950,10 +950,14 @@
       try { return !!document.createElement("canvas").getContext("webgl2"); } catch (e) { return false; }
     };
     // WebXR (14I W1): ?xr=1 takes the WebXR build (WebGL 2; WebGPU in
-    // WebXR is not shipped on the Quest 1).
-    const xrWanted = ["1", "true", "on"].includes(new URLSearchParams(location.search).get("xr") || "");
-    const chooseGpu = async () => xrWanted
-      ? (hasWebgl2() ? {api: "webgl2", reason: "the WebXR build (xr=1)", forced: true, xr: true}
+    // WebXR is not shipped on the Quest 1). The VR preview site (/xr/:
+    // config.json's build ends in "WebXR", scripts/web-preview-site.py)
+    // has no other build, so it always takes it, with or without xr=1.
+    const xrAsked = ["1", "true", "on"].includes(new URLSearchParams(location.search).get("xr") || "");
+    const xrSite = () => /(^|· )WebXR$/.test(String(config.build || ""));
+    const chooseGpu = async () => xrAsked || xrSite()
+      ? (hasWebgl2() ? {api: "webgl2", reason: xrSite() ? "the WebXR build (the VR site)" : "the WebXR build (xr=1)",
+          forced: true, xr: true}
         : {api: null, reason: "no WebGL 2 for the WebXR build"})
       : ocwGpuChoice.choose({
       query: new URLSearchParams(location.search), facts: gpuFacts, gpu: navigator.gpu,
