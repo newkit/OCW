@@ -245,15 +245,15 @@ pub fn prepare(
 ) -> Result<Prepared, String> {
     use ocw_client::strava::upload_name;
     // The recordings' own folders: nothing to copy, the first one opens
-    // with its FIT file selected; its photos are beside it.
+    // with its FIT file selected; its photos are in its `media/` (spec
+    // 3.2.4a; beside it before v9.04).
     if let Some(fits) = recording_folders(rides, ride) {
         let dir = fits[0].parent().unwrap_or(Path::new(".")).to_path_buf();
         let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
         let files: Vec<String> = fits.iter().map(PathBuf::as_path).filter_map(name).collect();
-        let mut photos: Vec<String> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
+        let mut photos: Vec<String> = [dir.clone(), dir.join(ocw_client::files::MEDIA)]
+            .iter()
+            .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "jpg" || x == "jpeg"))
             .filter_map(|p| name(&p))
@@ -338,7 +338,8 @@ pub fn prepare(
 /// The number in `… photo N.jpg` (for the order; others last).
 fn photo_number(name: &str) -> (usize, String) {
     let n = name
-        .rsplit_once(" photo ")
+        .rsplit_once("_photo-")
+        .or_else(|| name.rsplit_once(" photo "))
         .and_then(|(_, r)| r.split('.').next()?.parse().ok())
         .unwrap_or(usize::MAX);
     (n, name.to_string())
@@ -627,8 +628,8 @@ mod tests {
         let (path, f) = ride(&dir, 1_794_992_700, 600);
         let e = entry(&path, &f);
         let root = crate::activities::ActivitiesFolder {
-            dir: dir.join("home/Activities/OCW"),
-            label: "Activities/OCW".into(),
+            dir: dir.join("home/OCW/Activities"),
+            label: "OCW/Activities".into(),
         };
         // The recording as `handle` writes it: its folder's FIT, the
         // sidecar pointing there, a photo in the folder.
@@ -636,7 +637,7 @@ mod tests {
             &root,
             1_794_992_760,
             3600,
-            "Puerto de la Cruz",
+            Some("Puerto de la Cruz – Teide"),
         )
         .unwrap();
         let route = Route::test_loop();
@@ -663,22 +664,17 @@ mod tests {
         std::fs::write(rec.next_photo(), b"jpg").unwrap();
         std::fs::write(rec.next_photo(), b"jpg").unwrap();
         let p = prepare(&dir, &e, 3600, Some(&root)).unwrap();
-        assert_eq!(p.dir, root.dir.join("2026-11-18 Puerto de la Cruz"));
-        assert_eq!(
-            p.files,
-            vec!["OCW 2026-11-18 10-06 Puerto de la Cruz.fit".to_string()]
-        );
+        let name = "2026-11-18_10-06_Puerto-de-la-Cruz-Teide";
+        assert_eq!(p.dir, root.dir.join(name));
+        assert_eq!(p.files, vec![format!("{name}.fit")]);
         assert_eq!(p.first(), fit);
         assert_eq!(
             p.photos,
-            vec![
-                "OCW 2026-11-18 10-06 Puerto de la Cruz photo 1.jpg".to_string(),
-                "OCW 2026-11-18 10-06 Puerto de la Cruz photo 2.jpg".to_string(),
-            ]
+            vec![format!("{name}_photo-1.jpg"), format!("{name}_photo-2.jpg"),]
         );
         assert_eq!(
             p.folder.as_deref(),
-            Some("Activities/OCW/2026-11-18 Puerto de la Cruz")
+            Some("OCW/Activities/2026-11-18_10-06_Puerto-de-la-Cruz-Teide")
         );
         assert!(!dir.join(UPLOAD_DIR).exists(), "nothing copied");
         // The file manager opens that folder (Linux) / selects the file.
@@ -692,7 +688,9 @@ mod tests {
         );
         let steps = ocw_client::strava::upload_steps(&p.files, true, true, p.folder.as_deref());
         assert!(
-            steps.contains("its folder Activities/OCW/2026-11-18 Puerto de la Cruz is open"),
+            steps.contains(
+                "its folder OCW/Activities/2026-11-18_10-06_Puerto-de-la-Cruz-Teide is open"
+            ),
             "{steps}"
         );
         // The API sync still knows the internal record.

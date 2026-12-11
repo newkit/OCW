@@ -91,10 +91,10 @@ pub fn parse_roots(json: &str) -> Result<Vec<RootKey>, String> {
         .collect()
 }
 
-/// `<config dir>/ocw/trusted-roots` (none in the browser).
+/// `~/OCW/config/trusted-roots` (spec 3.2.4a; none in the browser).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn user_roots_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("ocw/trusted-roots"))
+    Some(crate::home::UserDirs::resolve()?.trusted_roots)
 }
 
 /// `<config dir>/ocw/trusted-roots` (none in the browser).

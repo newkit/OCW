@@ -70,6 +70,7 @@ impl Plugin for VideoPlugin {
             .add_systems(
                 Update,
                 (
+                    follow_media,
                     video_key.run_if(ocw_render::menu::ride_input),
                     pull_audio,
                     show_in_hud,
@@ -123,8 +124,12 @@ impl Plugin for VideoPlugin {
 #[derive(Resource, Default)]
 pub struct VideoRecorder {
     active: Option<Active>,
-    /// Directory for videos (tests); default: [`default_video_dir`].
+    /// Directory for videos (`--video-dir`, tests); default: the ride's
+    /// `media/` ([`Self::media`]), else [`default_video_dir`].
     pub dir: Option<PathBuf>,
+    /// The session's `media/` in the OCW folder's activities (spec
+    /// 3.2.4a), kept by [`follow_media`].
+    pub media: Option<PathBuf>,
     /// A message for the HUD and the game time until which it is shown.
     message: Option<(String, f64)>,
 }
@@ -249,6 +254,7 @@ impl VideoRecorder {
         let dir = self
             .dir
             .clone()
+            .or_else(|| self.media.clone())
             .or_else(default_video_dir)
             .ok_or("no directory for videos")?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -540,6 +546,18 @@ pub fn hidden_beside(path: &Path, ext: &str) -> PathBuf {
     path.with_file_name(format!(".{stem}.{ext}"))
 }
 
+/// Videos go to the session's `media/` (spec 3.2.4a), as the photos.
+fn follow_media(
+    folder: Option<Res<ocw_render::stamp::PhotoFolder>>,
+    mut rec: ResMut<VideoRecorder>,
+) {
+    let dir = folder.map(|f| f.dir.clone());
+    if rec.media != dir {
+        rec.media = dir;
+    }
+}
+
+/// Without an OCW folder: the system's Videos folder + `OCW`.
 pub fn default_video_dir() -> Option<PathBuf> {
     dirs::video_dir()
         .map(|d| d.join("OCW"))
@@ -743,13 +761,23 @@ fn pull_audio(time: Res<Time>, mut rec: ResMut<VideoRecorder>) {
 }
 
 /// The REC indicator and the message in the HUD.
-fn show_in_hud(time: Res<Time>, rec: Res<VideoRecorder>, view: Option<ResMut<RideView>>) {
+fn show_in_hud(
+    time: Res<Time>,
+    rec: Res<VideoRecorder>,
+    view: Option<ResMut<RideView>>,
+    notice: Option<ResMut<crate::ride_file::RideNotice>>,
+) {
     let Some(mut view) = view else {
         return;
     };
     let now = time.elapsed_secs_f64();
     let recording = rec.elapsed_s(now);
-    let message = rec.message(now).map(str::to_string);
+    // The video's message, else the ride's notice (spec 3.2.4a: a short
+    // ride not saved, a ride recovered after a crash).
+    let message = rec
+        .message(now)
+        .map(str::to_string)
+        .or_else(|| notice.and_then(|mut n| n.message(now).map(str::to_string)));
     if view.recording_s != recording {
         view.recording_s = recording;
     }
@@ -1083,6 +1111,26 @@ mod tests {
         assert_eq!(view.recording_s, None);
         assert_eq!(view.app_message.as_deref(), Some("Video saved: v.mp4"));
         advance(&mut app, MESSAGE_S);
+        assert_eq!(app.world().resource::<RideView>().app_message, None);
+    }
+
+    /// The ride's notices (spec 3.2.4a) show in the same line, for their
+    /// time from the frame they first show.
+    #[test]
+    fn hud_shows_the_ride_notice() {
+        let mut app = hud_app();
+        app.init_resource::<crate::ride_file::RideNotice>();
+        advance(&mut app, 30.0);
+        crate::ride_file::notify(
+            app.world_mut(),
+            "Short ride – not saved (under 5 min and 1 km).",
+        );
+        advance(&mut app, 0.5);
+        assert_eq!(
+            app.world().resource::<RideView>().app_message.as_deref(),
+            Some("Short ride – not saved (under 5 min and 1 km).")
+        );
+        advance(&mut app, crate::ride_file::NOTICE_S);
         assert_eq!(app.world().resource::<RideView>().app_message, None);
     }
 }

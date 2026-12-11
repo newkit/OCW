@@ -673,6 +673,7 @@ pub fn calibrate(
         vegetation: pkg.look.vegetation.take(),
         water_lines: pkg.look.water_lines.take(),
         tunnels: pkg.look.tunnels.take(),
+        road_layers: pkg.look.road_layers.take(),
     };
     stats
 }

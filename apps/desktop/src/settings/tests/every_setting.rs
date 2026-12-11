@@ -21,7 +21,7 @@ fn other_value(d: &SettingDef, dir: &Path) -> String {
     match d.kind {
         Kind::Text => match d.key {
             ocw_client::public::SETTING | ocw_client::public::ACCOUNT_SETTING => "off".into(),
-            "activities.folder" => dir.join("Ada Rider rides").to_string_lossy().into_owned(),
+            "files.home" => dir.join("Ada Rider OCW").to_string_lossy().into_owned(),
             _ => "Ada Headset".into(),
         },
         _ => {
@@ -132,7 +132,6 @@ fn every_setting_survives_a_restart_and_reaches_its_consumer() {
                     "bots" => Value::Int(i64::from(args.bots)),
                     "fullscreen" => Value::Bool(args.fullscreen),
                     "random_start" => Value::Bool(args.random_start.unwrap_or(true)),
-                    "record" => Value::Bool(args.record.unwrap_or(true)),
                     "vr" => Value::Bool(args.vr),
                     other => panic!("{}: the option {other} has no row here", d.key),
                 };

@@ -485,6 +485,11 @@ impl WorldPackage {
             crate::tunnels::write_tunnels(t, &mut payload);
             sections.push((crate::tunnels::TUNNELS_TAG, payload));
         }
+        if let Some(l) = self.look.road_layers.as_ref().filter(|l| !l.is_empty()) {
+            let mut payload = Vec::new();
+            crate::road_layers::write_road_layers(l, &mut payload);
+            sections.push((crate::road_layers::ROAD_LAYERS_TAG, payload));
+        }
         if let Some(w) = &self.look.water_lines {
             let mut payload = Vec::new();
             write_water_lines(w, &mut payload);
@@ -660,6 +665,7 @@ impl WorldPackage {
         TIME_ZONE_TAG,
         PALETTE_TAG,
         crate::tunnels::TUNNELS_TAG,
+        crate::road_layers::ROAD_LAYERS_TAG,
         OBSTACLES_TAG,
         PLACES_TAG,
         LANDMARKS_TAG,
@@ -1102,6 +1108,15 @@ impl SectionReader {
             // also in skeletons and streamed bases.
             match crate::tunnels::read_tunnels(payload) {
                 Ok(t) => s.look.tunnels = Some(t),
+                Err(e) if e.contains("not supported") => {}
+                Err(e) => return Err(e),
+            }
+        } else if &tag == crate::road_layers::ROAD_LAYERS_TAG {
+            // Optional (spec 4.6 *Street lamps*, v9.10): a newer layout is
+            // skipped (every road reads as layer 0). Small, so also in
+            // skeletons and streamed bases.
+            match crate::road_layers::read_road_layers(payload) {
+                Ok(l) => s.look.road_layers = Some(l),
                 Err(e) if e.contains("not supported") => {}
                 Err(e) => return Err(e),
             }
@@ -2092,6 +2107,7 @@ impl WorldPackage {
             vegetation,
             water_lines,
             tunnels: _,
+            road_layers: _,
         } = look;
         if let Some(r) = roofs {
             r.remove(&key);
@@ -2181,6 +2197,7 @@ impl WorldPackage {
                     }),
                 // Package-wide: kept whole.
                 tunnels: look.tunnels.clone(),
+                road_layers: look.road_layers.clone(),
             },
             obstacles: self.obstacles.as_ref().map(|o| Obstacles {
                 tree_side: o.tree_side,
@@ -2267,6 +2284,7 @@ impl WorldPackage {
             vegetation,
             water_lines,
             tunnels,
+            road_layers,
         } = look;
         let me = &mut self.look;
         if me.palette.is_none() {
@@ -2301,6 +2319,11 @@ impl WorldPackage {
         match (me.tunnels.as_mut(), tunnels) {
             (Some(a), Some(b)) => a.edges.extend(b.edges),
             (None, b) => me.tunnels = b,
+            _ => {}
+        }
+        match (me.road_layers.as_mut(), road_layers) {
+            (Some(a), Some(b)) => a.edges.extend(b.edges),
+            (None, b) => me.road_layers = b,
             _ => {}
         }
         match (self.obstacles.as_mut(), obstacles) {

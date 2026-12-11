@@ -230,7 +230,9 @@
     #ocw-xr-note { position: fixed; left: 50%; bottom: 140px; transform: translateX(-50%);
       max-width: calc(100% - 32px); box-sizing: border-box; color: #10141a; background: #ebcb8b;
       border-radius: 4px; padding: 6px 12px; font: 14px system-ui, sans-serif; z-index: 5; }
-    #ocw-xr-note.error { background: #bf616a; color: #fff; }
+    /* An error (VR stopped, entering failed) sits below Enter VR, which is
+       offered again, and above the page log's Show log. */
+    #ocw-xr-note.error { background: #bf616a; color: #fff; bottom: 76px; }
     /* The sensor bridge before Enter VR (14I Q7 (b)). */
     #ocw-xr-pair { position: fixed; left: 50%; bottom: 210px; transform: translateX(-50%); z-index: 5;
       width: min(420px, calc(100% - 32px)); box-sizing: border-box; background: #1d2632; color: #e5e9f0;

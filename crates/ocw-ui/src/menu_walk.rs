@@ -208,6 +208,10 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::HostSummary => only_desktop("the desktop hosts rides"),
         P::HostLink => Data("hosting a ride"),
         P::Start => App("the desktop's start choice"),
+        // The OCW folder's questions (spec 3.2.4a): asked after a folder
+        // change, and at the first start with data in the old places.
+        P::FilesMove => App("asked when the OCW folder changes"),
+        P::FilesMigrate => App("asked at the first start with data in the old places"),
         P::Traffic | P::TrafficMore => Walk,
         // World → Regions (spec 4.7.4 R-2; the desktop's under Change
         // world): the dropdowns as lists, the ready-made regions, the
@@ -269,6 +273,8 @@ pub fn all_pages() -> Vec<Page> {
         P::Season,
         P::RidingAids,
         P::Folders,
+        P::FilesMove,
+        P::FilesMigrate,
         P::Graphics,
         P::ViewDistance,
         P::WorldDetail,

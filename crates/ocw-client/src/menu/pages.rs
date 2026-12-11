@@ -132,11 +132,16 @@ pub enum Page {
     /// chaotic bots, the proximity cue and arrow, the "last moment"
     /// warning, the camera shake.
     RidingAids,
-    /// Settings → Account → Folders (desktop; spec §2.8.1 *Where an S
-    /// recording is written*, v4.80 / v4.82): the activities folder – the
-    /// one folder for everything OCW saves – with *Change* (a folder
-    /// picker) and *Default*.
+    /// Settings → Account → Folders (desktop; spec 3.2.4a): the OCW
+    /// folder – the one folder for everything OCW saves – with *Change* (a
+    /// folder picker) and *Default* (rows from `menu::files`).
     Folders,
+    /// "Move your existing data … to the new folder?" after the OCW folder
+    /// was changed (desktop; spec 3.2.4a; rows from `menu::files`).
+    FilesMove,
+    /// The first start's "Move your data into ~/OCW?" (desktop; spec
+    /// 3.2.4a *First start*; rows from `menu::files`).
+    FilesMigrate,
     /// Display → Graphics (spec §14 Phase 10 B7): the quality preset, the
     /// sky, fullscreen (the Display page is full).
     Graphics,
@@ -359,6 +364,8 @@ impl Page {
             Self::Season => "Season",
             Self::RidingAids => "Bots and riding aids",
             Self::Folders => "Folders",
+            Self::FilesMove => "Move your data?",
+            Self::FilesMigrate => "One folder for your data",
             Self::Graphics => "Graphics",
             Self::ViewDistance => "Render distance",
             Self::WorldDetail => "World detail",
@@ -512,7 +519,12 @@ impl Page {
         // rows running commands the browser does not have.
         !matches!(
             self,
-            Self::Start | Self::Riders | Self::Rider(_) | Self::Strava
+            Self::Start
+                | Self::Riders
+                | Self::Rider(_)
+                | Self::Strava
+                | Self::FilesMove
+                | Self::FilesMigrate
         )
     }
 
@@ -727,9 +739,9 @@ impl Page {
             Self::WorldDetail => &[
                 "Ground detail: stones, dirt, tufts and leaves beside and on the roads. Auto follows the quality; low and full override it.",
             ],
-            Self::Folders => &[
-                "Everything OCW saves: Strava recordings (S) in their own folders, photos by day.",
-            ],
+            Self::Folders => &[super::files::FOLDERS_NOTE],
+            Self::FilesMove => &[super::files::MOVE_QUESTION],
+            Self::FilesMigrate => &[super::files::MIGRATE_QUESTION],
             Self::RidingAids => &[
                 "Chaotic bots make mistakes that can cause crashes. The aids never steer: an arrow to a rider close by, a warning before a hit or a slide.",
             ],
@@ -866,40 +878,17 @@ pub fn open_row(label: &str, value: Option<String>, page: Page) -> Row {
     }
 }
 
-/// A folder setting's value as the page shows it: the default's place
-/// (`~/Activities/OCW`), else the path set.
-pub fn folder_value(settings: &Settings, key: &str, default: &str) -> String {
-    let v = settings.get(key).map(|v| v.to_string()).unwrap_or_default();
-    let v = v.trim().trim_matches('"');
-    if v.is_empty() || v == "default" {
-        format!("{default} (default)")
-    } else {
-        v.to_string()
-    }
-}
-
-/// The Folders page (desktop): the activities folder (spec §2.8.1, the
-/// one folder for everything since v4.82); Confirm opens the folder
-/// picker (`activities.folder choose`), *Default* resets it.
+/// The Folders page (desktop; spec 3.2.4a): the OCW folder as the
+/// setting `files.home` names it (the desktop's menu hooks show where it
+/// really is, `menu::files::folder_rows`).
 fn folder_rows(settings: &Settings) -> Vec<Row> {
-    let folder = |label: &str, key: &str, default: &str| Row {
-        label: label.into(),
-        value: Some(folder_value(settings, key, default)),
-        left: None,
-        right: None,
-        confirm: Some(Activate::Command(format!("{key} choose"))),
-    };
-    vec![
-        folder(
-            "Activities folder: change",
-            "activities.folder",
-            "~/Activities/OCW",
-        ),
-        Row::action(
-            "Activities folder: default",
-            "set activities.folder default",
-        ),
-    ]
+    let v = settings
+        .get("files.home")
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let v = v.trim().trim_matches('"');
+    let default = v.is_empty() || v == "default";
+    super::files::folder_rows(if default { "~/OCW" } else { v }, default)
 }
 
 /// A workout of the Workouts list.
@@ -1690,7 +1679,10 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::HostSummary
         | Page::HostLink
         // The start choice (`menu::start`).
-        | Page::Start => Vec::new(),
+        | Page::Start
+        // The OCW folder's questions (`menu::files`, the app's folders).
+        | Page::FilesMove
+        | Page::FilesMigrate => Vec::new(),
         // World → Traffic (`menu::traffic`; the app passes the session).
         // World → Regions (`menu::regions`; the app passes the index and
         // its downloads).

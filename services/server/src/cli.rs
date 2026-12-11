@@ -274,7 +274,9 @@ pub struct Args {
     pub test_route: String,
     /// Ride a route file from `world-builder route` (`ocw-route 1`)
     /// instead of a test route. Clients ride the same file
-    /// (`ocw-desktop --route-file`, `ocw-bot --route-file`).
+    /// (`ocw-desktop --route-file`, `ocw-bot --route-file`). A bare name
+    /// that is not in the working folder is looked for in the OCW
+    /// folder's `Routes/` (spec 3.2.4a, the same folder as the game's).
     #[arg(long, value_name = "PATH", conflicts_with_all = ["world", "test_route"])]
     pub route_file: Option<PathBuf>,
     /// Write the session's statistics (tick timing, who joined and left)
@@ -633,6 +635,7 @@ pub fn run(args: &Args, extras: Extras) {
             course
         }
         (None, Some(path)) => {
+            let path = &route_file_path(path, ocw_worldstore::home::UserDirs::resolve().as_ref());
             let (route, sha) = load_route_file(path).unwrap_or_else(|e| {
                 eprintln!("{}: {e}", path.display());
                 std::process::exit(1);
@@ -1016,6 +1019,23 @@ fn voice_setup(
     (voice, Some(services))
 }
 
+/// `--route-file PATH`: as given when it is there (or names a folder),
+/// else a bare name in the OCW folder's `Routes/` (spec 3.2.4a) when it is
+/// there.
+pub fn route_file_path(
+    path: &std::path::Path,
+    dirs: Option<&ocw_worldstore::home::UserDirs>,
+) -> std::path::PathBuf {
+    let bare = path.components().count() == 1 && !path.is_absolute();
+    if path.exists() || !bare {
+        return path.to_path_buf();
+    }
+    match dirs.map(|d| d.routes.join(path)) {
+        Some(p) if p.is_file() => p,
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Loads an `ocw-route` file: the route and the SHA-256 of the file (so
 /// clients can check they ride the same one).
 fn load_route_file(path: &std::path::Path) -> Result<(Route, String), String> {
@@ -1363,6 +1383,34 @@ fn utc(unix_s: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The server finds the rider's routes in the same OCW folder as the
+    /// game and OCW Studio (spec 3.2.4a): one resolver.
+    #[test]
+    fn route_files_come_from_the_ocw_folder() {
+        use ocw_worldstore::home::{Source, UserDirs};
+        let t = std::env::temp_dir().join(format!("ocw-server-home-{}", std::process::id()));
+        let dirs = UserDirs::at(&t.join("OCW"), Source::Env);
+        std::fs::create_dir_all(&dirs.routes).unwrap();
+        std::fs::write(dirs.routes.join("ada-loop.ocwroute"), "x").unwrap();
+        let p = super::route_file_path(std::path::Path::new("ada-loop.ocwroute"), Some(&dirs));
+        assert_eq!(p, dirs.routes.join("ada-loop.ocwroute"));
+        // Not there: as given (the error names it); a path: as given.
+        let p = super::route_file_path(std::path::Path::new("none.ocwroute"), Some(&dirs));
+        assert_eq!(p, std::path::PathBuf::from("none.ocwroute"));
+        let p = super::route_file_path(std::path::Path::new("sub/ada-loop.ocwroute"), Some(&dirs));
+        assert_eq!(p, std::path::PathBuf::from("sub/ada-loop.ocwroute"));
+        // The same resolver as the game's and Studio's.
+        assert_eq!(
+            UserDirs::resolve().map(|d| d.routes),
+            ocw_worldstore::home::UserDirs::resolve_with(
+                &ocw_worldstore::home::System::current(),
+                &|k| std::env::var_os(k)
+            )
+            .map(|d| d.routes)
+        );
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
     use super::*;
     use clap::Parser;
 

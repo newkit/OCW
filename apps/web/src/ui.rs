@@ -302,7 +302,8 @@ pub(crate) fn history_hooks() -> ocw_ui::history::HistoryHooks {
     }
 }
 
-/// The ride's recording for the FIT download (setting `ride.record`).
+/// The ride's recording for the FIT download (every ride, spec 3.2.4a;
+/// off only for the workshop-only page).
 #[derive(Resource)]
 pub struct WebRecording {
     pub recorder: RideRecorder,
@@ -318,7 +319,7 @@ pub struct WebRecording {
 pub struct Video(pub Option<(String, f64)>);
 
 pub struct WebUiPlugin {
-    /// Record the ride (setting `ride.record`).
+    /// Record the ride (every ride; off for the workshop-only page).
     pub record: bool,
 }
 

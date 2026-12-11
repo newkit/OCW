@@ -37,6 +37,10 @@ impl Plugin for MenuPlugin {
                     if !host.is_empty() {
                         return host;
                     }
+                    let files = crate::home::text(world, p);
+                    if !files.is_empty() {
+                        return files;
+                    }
                 }
                 page_text(
                     page,
@@ -61,6 +65,10 @@ fn desktop_rows(world: &World, page: settings_pages::Page) -> Option<Vec<setting
     // The start choice (spec 3.2.4).
     if page == settings_pages::Page::Start {
         return Some(crate::start::rows(world));
+    }
+    // The OCW folder and its questions (spec 3.2.4a).
+    if let Some(rows) = crate::home::rows(world, page) {
+        return Some(rows);
     }
     // Ride → Host a ride and the hosting's join link.
     if let Some(rows) = crate::ride::host::rows(world, page) {
@@ -172,6 +180,8 @@ mod tests {
             WeatherReal,
             RidingAids,
             Folders,
+            FilesMove,
+            FilesMigrate,
             Graphics,
             ViewDistance,
             WorldDetail,
@@ -250,18 +260,19 @@ mod tests {
                 | Rides | GpxImport | Workouts | Voice | VoiceDevices | VoiceParticipants
                 | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | EchoTest
                 | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal
-                | RidingAids | Folders | Graphics | ViewDistance | WorldDetail | Photographer
-                | Performance | Vr | RiderList | UnicornControls | UnicornFlight | TouchHand
-                | Bindings | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
-                | HistoryRides | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_)
-                | HistoryWeeks | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting
-                | EventRules | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld
-                | HostRoute | HostTime | HostWeather | HostOptions | HostSummary | HostLink
-                | Start | Devices | Device(_) | Bridge | Ant | AntDriver | AntAccess
-                | Calendar(_) | CalendarDates(_) | Season | Character | CharacterBody
-                | CharacterFace | CharacterHair | CharacterFacialHair | CharacterPick(_)
-                | Traffic | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_)
-                | Regions | RegionLevel(_) | RegionReady | RegionDownloads | RegionDownload(_) => {}
+                | RidingAids | Folders | FilesMove | FilesMigrate | Graphics | ViewDistance
+                | WorldDetail | Photographer | Performance | Vr | RiderList | UnicornControls
+                | UnicornFlight | TouchHand | Bindings | BindGroup(_) | BindReset
+                | Accessibility | Camera | Hud | History | HistoryRides | HistoryRide(_)
+                | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks | HistoryMonths
+                | HistoryBests | HistoryWaiting | StravaWaiting | EventRules | Account
+                | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute | HostTime
+                | HostWeather | HostOptions | HostSummary | HostLink | Start | Devices
+                | Device(_) | Bridge | Ant | AntDriver | AntAccess | Calendar(_)
+                | CalendarDates(_) | Season | Character | CharacterBody | CharacterFace
+                | CharacterHair | CharacterFacialHair | CharacterPick(_) | Traffic
+                | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) | Regions
+                | RegionLevel(_) | RegionReady | RegionDownloads | RegionDownload(_) => {}
             }
         }
         all
@@ -1366,5 +1377,232 @@ mod tests {
         });
         app.update();
         assert!(!app.world().resource::<MenuState>().menu.is_open());
+    }
+
+    /// The OCW folder's app (spec 3.2.4a): the desktop's menu with the
+    /// folder of `home` (never the real home folder).
+    fn home_app(home: crate::home::Home) -> App {
+        let mut app = app_with(move |a| {
+            a.add_plugins(crate::home::HomePlugin { home: Some(home) });
+        });
+        frames(&mut app, 2);
+        app
+    }
+
+    fn open_sub(app: &mut App, page: settings_pages::Page) {
+        app.world_mut()
+            .resource_mut::<MenuState>()
+            .queue(ocw_client::menu::model::Action::OpenSub(page));
+        frames(app, 2);
+    }
+
+    /// Runs frames until the move's thread is done (the page's status).
+    fn until_moved(app: &mut App) -> String {
+        for _ in 0..500 {
+            app.update();
+            if !app.world().contains_resource::<crate::home::Job>() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.world()
+            .resource::<crate::home::Home>()
+            .status
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// Regression of the removed row (spec 3.2.4a): Settings → Account →
+    /// Folders shows the OCW folder, not *Activities folder*, and the old
+    /// setting and command are gone. Choosing another folder asks
+    /// "Move your existing data …?"; Enter on *Move* moves it, points the
+    /// app there and starts it again.
+    #[test]
+    fn the_ocw_folder_row_moves_the_data_through_the_menu() {
+        let t = tempfile::tempdir().unwrap();
+        let h = t.path().to_path_buf();
+        let home = crate::home::Home::under(&h);
+        let ride = home.dirs.activities.join("2026-12-09_10-05_Loop");
+        std::fs::create_dir_all(ride.join("media")).unwrap();
+        std::fs::write(ride.join("2026-12-09_10-05_Loop.fit"), b"FIT").unwrap();
+        std::fs::create_dir_all(&home.dirs.config).unwrap();
+        std::fs::write(home.dirs.config.join("ocw.toml"), "[start]\n").unwrap();
+        let mut app = home_app(home);
+        open_sub(&mut app, settings_pages::Page::Folders);
+        let v = view(&app);
+        assert_eq!(v.title, "Folders");
+        assert_eq!(v.items[0], "OCW folder: change:  ~/OCW (default)");
+        assert!(
+            v.items.iter().all(|i| !i.contains("Activities folder")),
+            "{:?}",
+            v.items
+        );
+        let log = |app: &App| app.world().resource::<ConsoleState>().log().join("\n");
+        // The old command is gone.
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue("activities.folder");
+        frames(&mut app, 2);
+        assert!(log(&app).contains("activities.folder"), "{}", log(&app));
+        assert!(
+            !log(&app).contains("everything goes to"),
+            "the old command answered"
+        );
+        // Another folder (as the picker's `set files.home "…"` applies it).
+        let to = h.join("Rides OCW");
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue(format!("files.home \"{}\"", to.display()));
+        frames(&mut app, 3);
+        let v = view(&app);
+        assert_eq!(v.title, "Move your data?");
+        assert_eq!(
+            v.items[..3],
+            ["Move it to ~/Rides OCW", "Keep it where it is", "Cancel"]
+        );
+        assert!(
+            v.text.iter().any(|t| t.contains("Move your existing data")),
+            "{:?}",
+            v.text
+        );
+        assert!(
+            v.text.iter().any(|t| t == "From ~/OCW to ~/Rides OCW."),
+            "{:?}",
+            v.text
+        );
+        tap(&mut app, KeyCode::Enter);
+        let status = until_moved(&mut app);
+        assert!(status.starts_with("Moved 2 files"), "{status}");
+        assert!(
+            to.join("Activities/2026-12-09_10-05_Loop/2026-12-09_10-05_Loop.fit")
+                .is_file()
+        );
+        assert!(!h.join("OCW").exists());
+        let pointer = std::fs::read_to_string(h.join(".config/ocw/location")).unwrap();
+        assert_eq!(pointer.trim(), to.to_string_lossy());
+        assert!(
+            app.world()
+                .contains_resource::<crate::home::RestartPending>()
+        );
+    }
+
+    /// Cancel changes nothing; a move that fails part way keeps both and
+    /// the page says so; the app stays where it was.
+    #[test]
+    fn a_folder_change_cancelled_or_failed_changes_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let h = t.path().to_path_buf();
+        let home = crate::home::Home::under(&h);
+        std::fs::create_dir_all(&home.dirs.config).unwrap();
+        std::fs::write(home.dirs.config.join("ocw.toml"), "a").unwrap();
+        let mut app = home_app(home.clone());
+        let to = h.join("Elsewhere");
+        let ask = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<ConsoleState>()
+                .queue(format!("files.home \"{}\"", to.display()));
+            frames(app, 3);
+        };
+        ask(&mut app);
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        frames(&mut app, 2);
+        assert_eq!(app.world().resource::<crate::home::Home>().question, None);
+        assert!(!to.exists() && !h.join(".config/ocw/location").exists());
+        // The setting is written back to the folder in use.
+        let log = app.world().resource::<ConsoleState>().log().join("\n");
+        assert!(log.contains("set files.home \"default\""), "{log}");
+        // A different file there already: the move stops, both stay.
+        std::fs::create_dir_all(to.join("config")).unwrap();
+        std::fs::write(to.join("config/ocw.toml"), "b").unwrap();
+        ask(&mut app);
+        tap(&mut app, KeyCode::Enter);
+        let status = until_moved(&mut app);
+        assert!(status.starts_with("Moving stopped"), "{status}");
+        assert_eq!(
+            std::fs::read_to_string(home.dirs.config.join("ocw.toml")).unwrap(),
+            "a"
+        );
+        assert_eq!(
+            std::fs::read_to_string(to.join("config/ocw.toml")).unwrap(),
+            "b"
+        );
+        assert!(!h.join(".config/ocw/location").exists());
+        assert!(
+            !app.world()
+                .contains_resource::<crate::home::RestartPending>()
+        );
+        // The Folders page shows what happened.
+        open_sub(&mut app, settings_pages::Page::Folders);
+        assert!(
+            view(&app)
+                .text
+                .iter()
+                .any(|t| t.starts_with("Moving stopped")),
+            "{:?}",
+            view(&app).text
+        );
+    }
+
+    /// The first start's question (spec 3.2.4a): with data in the old
+    /// places, *Move* moves everything into ~/OCW; *Never* is remembered
+    /// in the old `ocw.toml` and the question is not due any more.
+    #[test]
+    fn the_first_start_question_through_the_menu() {
+        let t = tempfile::tempdir().unwrap();
+        let h = t.path().to_path_buf();
+        crate::home::tests::old_home(&h);
+        let home = crate::home::Home::under(&h);
+        let old_config = home.dirs.config.clone();
+        let mut app = home_app(home.clone());
+        app.insert_resource(crate::config::ConfigFiles::in_dir(&old_config));
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue("files.migrate ask");
+        frames(&mut app, 3);
+        let v = view(&app);
+        assert_eq!(v.title, "One folder for your data");
+        assert_eq!(
+            v.items[..3],
+            [
+                "Move it to ~/OCW",
+                "Not now (ask at the next start)",
+                "Never (keep the old places)"
+            ]
+        );
+        assert!(
+            v.text
+                .iter()
+                .any(|t| t.contains("~/.config/ocw") && t.contains("~/Activities/OCW")),
+            "{:?}",
+            v.text
+        );
+        // Never: remembered, the menu closes.
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        frames(&mut app, 2);
+        assert!(!app.world().resource::<MenuState>().menu.is_open());
+        assert!(home.sys.move_declined());
+        assert!(!crate::home::Home::under(&h).dirs.move_pending(&home.sys));
+        assert!(h.join(".config/ocw/ocw.toml").is_file(), "nothing moved");
+        // Asked again (by hand): Move.
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue("files.migrate ask");
+        frames(&mut app, 3);
+        tap(&mut app, KeyCode::Enter);
+        let status = until_moved(&mut app);
+        assert!(status.starts_with("Moved"), "{status}");
+        assert!(
+            h.join("OCW/Activities/2026-11-18_10-05_Puerto-de-la-Cruz/media")
+                .is_dir()
+        );
+        assert!(h.join("OCW/config/ocw.toml").is_file());
+        assert_eq!(
+            crate::home::Home::under(&h).dirs.source,
+            ocw_worldstore::home::Source::Default
+        );
     }
 }

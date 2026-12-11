@@ -589,6 +589,14 @@ pub fn hand() -> Vec<Example> {
             s(ocw_client::menu::start::Choice::Local.id()),
             "The last start choice, preselected at the next start; default local; public, server, local".into(),
         ),
+        // The OCW folder's first-start move (spec 3.2.4a).
+        ex(
+            C,
+            "[files]",
+            "migrate",
+            s("ask"),
+            "Moving your data from the old places (~/.config/ocw, ~/.local/share/ocw, ~/Activities/OCW) into the OCW folder: written by the first start's question; default ask; ask, never (keep the old places)".into(),
+        ),
         // secrets.toml.
         ex(
             S,
@@ -904,6 +912,7 @@ mod tests {
         );
         need(C, "[[servers.recent]]", &["link", "world"]);
         need(C, "[start]", &["choice"]);
+        need(C, "[files]", &["migrate"]);
         // Strava: the credentials are secrets, `auto_upload` is the setting
         // `strava.auto_upload` (in ocw.toml, checked above).
         for f in fields::<crate::strava::auth::StravaConfig>() {
@@ -1012,6 +1021,7 @@ mod tests {
         assert_eq!(d.devices.len(), 1);
         assert!(t["servers"]["recent"].as_array().is_some());
         assert_eq!(t["start"]["choice"].as_str(), Some("local"));
+        assert_eq!(t["files"]["migrate"].as_str(), Some("ask"));
         assert_eq!(t["strava"]["auto_upload"].as_bool(), Some(true));
         let secrets = uncomment(&block(File::Secrets));
         let t: toml::Table = toml::from_str(&secrets).unwrap_or_else(|e| panic!("{e}\n{secrets}"));

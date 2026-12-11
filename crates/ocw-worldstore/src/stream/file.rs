@@ -1097,6 +1097,7 @@ fn grid_skeleton(b: &WorldPackage, keys: impl Iterator<Item = TileKey>) -> World
     let look = ocw_world::look::RegionLook {
         palette: b.look.palette.clone(),
         tunnels: b.look.tunnels.clone(),
+        road_layers: b.look.road_layers.clone(),
         ..Default::default()
     };
     WorldPackage {

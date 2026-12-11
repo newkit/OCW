@@ -108,6 +108,7 @@ fn in_road(pkg: &WorldPackage, l: &Lamp) -> Option<Blocked> {
             [f64::from(l.foot[0]), f64::from(l.foot[2])],
             f64::from(l.foot[1]),
             POLE_R_M,
+            l.level,
         )
         .map(|(b, _)| b)
 }

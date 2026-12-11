@@ -14,6 +14,9 @@
 #   checkout's HEAD, mode "collected").
 # Existing files are never overwritten, so running it again is harmless.
 set -euo pipefail
+if [ -z "${OCW_CAPPED:-}" ]; then  # copies big media on deb: in a memory-capped unit
+  exec "$(dirname "$0")/capped.sh" --name collect-test-output -- env OCW_CAPPED=1 "$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" "$@"
+fi
 cd "$(dirname "$0")/.."
 root=${OCW_TEST_OUTPUT:-$PWD/test-output}
 index=$root/index.md

@@ -98,6 +98,14 @@ fn reset_key(
     exit.write(AppExit::Success);
 }
 
+/// Ends the app to start it again at once (the OCW folder moved, spec
+/// 3.2.4a: every path is read anew).
+pub fn restart_app(world: &mut World) {
+    info!("restarting the app");
+    REQUESTED.store(true, Ordering::SeqCst);
+    world.write_message(AppExit::Success);
+}
+
 /// Whether the app exited to be started again.
 pub fn requested() -> bool {
     REQUESTED.load(Ordering::SeqCst)

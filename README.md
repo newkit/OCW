@@ -717,6 +717,16 @@ keeps them as JSON lines in `~/.local/share/ocw/reports/xr.jsonl`
 files*) and prints a line per report in its console
 (`bridge: xr report – … fps …`). Without a bridge nothing is sent.
 
+**If the headset stays black** (or VR stops by itself): the page checks
+the picture it hands to the headset, and when none gets there it ends
+the session after a few seconds and says why on the page ("VR stopped:
+…"), with a *Show log* button. That page log has every line of the
+session – *Copy*, *Share* or *Download* it and send it to us. You can
+also open the page with the log panel from the start:
+`ocw.newk.it:44433/ride/xr/?log=1` (the panel stays open in that tab until you hide it) (or tap the version stamp in
+the bottom right corner five times). With the desktop paired, the
+reason also arrives in its `xr.jsonl`.
+
 #### Sound and voice in the browser
 
 Browsers start sound only after a click or key press (the autoplay rule).
@@ -1367,7 +1377,7 @@ keys new-signing`.
 | Touch screen: steer (hold a side), one step (tap a side), camera (two fingers: drag, pinch, double tap: reset), junction exit (tap its fan arrow); see [touch steering](#touch-steering-in-the-browser) | left / right side of the screen | |
 | Camera reset (eased back behind the rider in 0.4 s) | C, middle mouse button | right-stick click (R3) |
 | Restart everything (as at program start; the ride is saved first); on a shared ride: back to the server's start (the ride so far is saved, a new recording starts) | R | |
-| Take a photo: as the console's `screenshot` – a JPEG with its time in EXIF into the day's folder of the activities folder (Activities/OCW/YYYY-MM-DD) with a 3 s preview in the HUD; in the browser into the chosen activities folder or a download, as Captures → Screenshot. Also in unicorn flight, not while the menu or the console is open | P | right bumper (RB / R1) |
+| Take a photo: as the console's `screenshot` – a JPEG with its time in EXIF into `media/` of the ride's folder (OCW/Activities/YYYY-MM-DD_HH-MM_<route>/media) with a 3 s preview in the HUD; in the browser into the chosen activities folder or a download, as Captures → Screenshot. Also in unicorn flight, not while the menu or the console is open | P | right bumper (RB / R1) |
 | Record a video (start / stop) | V | |
 | Strava recording (start / stop): the part between two presses is its own Strava activity | S | left-stick click (L3) |
 | Voice: mute / unmute your microphone | M | Select (Back / View / Share) |
@@ -1730,9 +1740,9 @@ ride.import-gpx ~/Downloads/tour.gpx --ride       # needs a loaded package
 
 `ride.import-gpx` matches the GPX file onto the loaded package's roads (the
 same matcher as `--route-gpx`), prints the report and saves the route in
-`~/.local/share/ocw/routes/`, where *Navi → Routes* lists it for that
+`~/OCW/Routes/`, where *Navi → Routes* lists it for that
 package. *Navi → GPX import* offers the `.gpx` files from
-`~/.local/share/ocw/gpx/` and the downloads folder. Not with `--server`
+`~/OCW/Routes/` and the downloads folder. Not with `--server`
 (the server chooses the course; its host can switch the world).
 
 **Which routes the game lists** (spec 16H Q19): *Navi → Routes* – and
@@ -1743,7 +1753,7 @@ sorted by name. Yours are the route files in two folders:
 - `routes/` **next to the package file** (`<package folder>/routes/*.ocwroute`,
   e.g. `data/pilot/routes/` for `data/pilot/liechtenstein.ocwpkg`): where OCW
   Studio's *Save route* writes (see *Routes in OCW Studio* below);
-- **`~/.local/share/ocw/routes/`** (the data folder's `routes/`, see
+- **`~/OCW/Routes/`** (see
   [Where OCW keeps its files](#where-ocw-keeps-its-files)): your GPX imports
   (`*.ocw-graph-route`) and the studio's routes when the package folder is
   not writable (`*.ocwroute`).
@@ -1795,7 +1805,7 @@ are refused outright – no dialog.
 Trusted keys are listed in *Settings → Account → Trusted world keys* (remove
 one there) and in the console: `world trust list`, `world trust add
 KEY|FILE` (a `.pub.json`, a package or 64 hex digits), `world trust remove
-FINGERPRINT`. The desktop keeps them in `~/.local/share/ocw/trusted-keys.json`
+FINGERPRINT`. The desktop keeps them in `~/OCW/config/trusted-keys.json`
 (`$OCW_TRUSTED_KEYS`), the browser in its `localStorage`. In a shared ride the
 server needs the key too (`ocw-server --trust-key FILE`); a rider who does not
 trust it leaves the ride when the host switches to that world.
@@ -1945,8 +1955,8 @@ N|all|cancel`, `studio route power W`, `studio route info`.
 `<package folder>/routes/<name>.ocwroute` (the name in lower case, `-`
 between the words: "Ada's loop" → `routes/ada-s-loop.ocwroute`). When that
 folder is not writable (an installed package, a read-only disk), it saves to
-`~/.local/share/ocw/routes/` instead, and the status line says where and
-why ("route saved as ~/.local/share/ocw/routes/ada-s-loop.ocwroute (the
+`~/OCW/Routes/` instead, and the status line says where and
+why ("route saved as ~/OCW/Routes/ada-s-loop.ocwroute (the
 package folder is not writable: …)"); a route of another package with the
 same name there is kept, the new one gets the package's name in front. Saving
 again writes to the same file. *Test ride* saves and starts the game on the
@@ -1974,7 +1984,7 @@ with BRouter*, or press *Don't send*. The answer is **remembered per
 server** (its scheme, host and port: `http://localhost:17777` and
 `http://localhost:17777/brouter` are the same server,
 `https://localhost:17777` is another) in OCW Studio's planner settings,
-`~/.config/ocw/studio/planner.json` (`route.planner.brouter_consent`;
+`~/OCW/Studio/planner.json` (`route.planner.brouter_consent`;
 Windows `%APPDATA%\ocw\studio\`, macOS `~/Library/Application
 Support/ocw/studio/`; `OCW_CONFIG_DIR` moves it), so you are asked once per
 server. A changed server is asked about again. A *Don't send* is remembered
@@ -2611,7 +2621,7 @@ Packages not signed by a trusted key load from a **path** with a warning
 `--require-signed` refuses them everywhere. Debug builds trust the development
 root keys (`crates/ocw-worldstore/keys/dev-roots.json`), release builds only
 with `--trust-dev-root`; more roots with `--trust-root FILE` or as
-`~/.config/ocw/trusted-roots/*.pub.json`.
+`~/OCW/config/trusted-roots/*.pub.json`.
 
 ```bash
 ocw-desktop --fetch-world https://HOST/worlds/europe/liechtenstein/3/manifest.json
@@ -2810,9 +2820,13 @@ macOS, and the browser app)
 
    | System | File |
    |---|---|
-   | Windows | **`%APPDATA%\ocw\secrets.toml`** = `C:\Users\<you>\AppData\Roaming\ocw\secrets.toml` – type `%APPDATA%\ocw` into the Explorer's address bar (or Win + R) and open `secrets.toml` with Notepad |
-   | Linux | `~/.config/ocw/secrets.toml` (`$XDG_CONFIG_HOME/ocw/` if set); mode 0600, readable only by you – keep it so |
-   | macOS | `~/Library/Application Support/ocw/secrets.toml` (in the Finder: Go → Go to Folder…, `~/Library/Application Support/ocw`) |
+   | Windows | **`%USERPROFILE%\OCW\config\secrets.toml`** = `C:\Users\<you>\OCW\config\secrets.toml` – type `%USERPROFILE%\OCW\config` into the Explorer's address bar (or Win + R) and open `secrets.toml` with Notepad |
+   | Linux | `~/OCW/config/secrets.toml`; mode 0600, readable only by you – keep it so |
+   | macOS | `~/OCW/config/secrets.toml` (in the Finder: Go → Go to Folder…, `~/OCW/config`) |
+
+   (In the OCW folder you chose, if not `~/OCW`; before the move from an
+   older version still `~/.config/ocw/`, `%APPDATA%\ocw\` or
+   `~/Library/Application Support/ocw/`.)
 
    With `OCW_CONFIG_DIR=DIR` it is `DIR/secrets.toml`; with
    `--settings-file FILE` it is the `secrets.toml` in FILE's folder. The app
@@ -2895,7 +2909,7 @@ use the rider profile's FTP (`--ftp` overrides it, default 200 W). See
 
 **Videos:** V starts recording the window as an MP4 (H.264 CRF 18, 25 fps,
 with the game sound as AAC) into
-`~/Videos/OCW/` (or `~/.local/share/ocw/videos/`), V again stops it (ignored
+`media/` of the ride's folder in `~/OCW/Activities/`, V again stops it (ignored
 while the console is open; console: `video start|stop`). While recording,
 the HUD shows a small red "REC m:ss" at the top right; after stopping,
 "Video saved: <file>" for a few seconds. The sound is what the output device
@@ -2991,7 +3005,7 @@ event status | event cancel | event dismiss
   while others ride); Esc, Enter or A (gamepad A / B) closes it, or it
   closes after 30 s.
 - **Ghost:** a time trial records your distance over time (2 Hz); your best
-  effort per route and length is kept in `~/.local/share/ocw/ghosts/`
+  effort per route and length is kept in `~/OCW/Profiles/ghosts/`
   (`$OCW_DATA_DIR/ghosts`) and rides with you the next time as a
   translucent rider beside you (casting no shadow). It exists only on your
   client - nobody drafts it.
@@ -3001,7 +3015,7 @@ event status | event cancel | event dismiss
 **Rides and Strava** (spec §2.8)
 
 - Every ride is recorded and saved as a FIT file when the app closes (rides of
-  at least a minute) or with `ride.save`: `~/.local/share/ocw/rides/`
+  at least a minute) or with `ride.save`: `~/OCW/Profiles/rides/`
   (`--record false` turns it off).
 - **Training history** (spec §14 Phase 7; *Navi → Training history*): every
   saved ride also goes into the riding rider's history,
@@ -3116,24 +3130,47 @@ event status | event cancel | event dismiss
 | `--no-vsync` | Draw as fast as possible instead of waiting for the display's refresh (benchmarks) |
 | `--max-fps N` | Draw at most N frames per second (with `--no-vsync`: a steady rate even where the display gives no refresh, e.g. on a locked screen) |
 | `--log-fps S` | Log the real render rate every S seconds (`render rate fps=… worst_ms=…`; wall clock, also during `--capture`) |
-| `--video-dir DIR` | Where videos (key V, console `video`) are saved (default `~/Videos/OCW/`) |
+| `--video-dir DIR` | Where videos (key V, console `video`) are saved (default: `media/` of the ride's folder in `~/OCW/Activities/`) |
 | `--version` | Print the build id, e.g. `0.1.0-7d538c0-dirty (debug)`: version, commit, `-dirty` for uncommitted changes, `(debug)` for debug builds. It is also shown small in the HUD's lower right corner and logged at startup |
 
 ## Where OCW keeps its files
 
-The desktop app keeps three folders. Windows has no `~/.config`: there the
-settings live in your roaming AppData folder.
+**Everything OCW saves for you is in one folder, `~/OCW`** (spec 3.2.4a;
+Windows `C:\Users\<you>\OCW`, the same names on every system):
 
-| | Linux | Windows | macOS |
-|---|---|---|---|
-| **Config** (`ocw.toml`: settings, devices, local riders, servers; `secrets.toml`: Strava, sign-in) | `~/.config/ocw/` (`$XDG_CONFIG_HOME/ocw`) | `%APPDATA%\ocw\` = `C:\Users\<you>\AppData\Roaming\ocw\` | `~/Library/Application Support/ocw/` |
-| **Data** (rides, ghosts, videos, routes, workouts, studio autosave) | `~/.local/share/ocw/` (`$XDG_DATA_HOME/ocw`) | `%APPDATA%\ocw\` (the same folder as the config) | `~/Library/Application Support/ocw/` (the same folder as the config) |
-| **Activities** (your recordings, photos, screenshots) | `~/Activities/OCW/` | `C:\Users\<you>\Activities\OCW\` | `~/Activities/OCW/` |
+```
+~/OCW/
+  Activities/   one folder per ride: 2026-12-09_10-05_San-Andres-Chamorga/
+                  2026-12-09_10-05_San-Andres-Chamorga.fit and media/ (photos,
+                  screenshots, videos); free ride: …_freeride
+  Routes/       imported GPX, your own routes
+  Workouts/
+  Profiles/     ride records (rides/), ghosts, camera paths, the workshop's wallet
+  Studio/       OCW Studio's settings and autosaves
+  config/       ocw.toml, secrets.toml, trusted-keys.json, trusted-roots/, fonts/
+```
 
-Open the Windows folder by typing `%APPDATA%\ocw` into the Explorer's address
-bar or the Run dialog (Win + R).
+- **Another place:** *Settings → Account → Folders → OCW folder: change*
+  (or `files.home PATH`) asks *"Move your existing data (config, activities,
+  routes, …) to the new folder?"* – *Move* copies every file, checks each
+  copy and only then deletes the old ones; a move that fails part way keeps
+  both and says what is where. The app finds the folder through a one-line
+  file `location` in the system's config folder (`~/.config/ocw/location`,
+  `%APPDATA%\ocw\location`, `~/Library/Application Support/ocw/location`),
+  written only when it is not `~/OCW`; `OCW_HOME=DIR` overrides it (tests,
+  kiosks), `OCW_CONFIG_DIR` / `--settings-file` the config alone.
+- **From an older version:** at the first start with data in the old places
+  (`~/.config/ocw/`, `~/.local/share/ocw/`, `~/Activities/OCW/`) the app asks
+  once to move it into `~/OCW` (*Move* / *Not now* / *Never*; `files.migrate
+  yes|no|never|ask`); the old recording folders `2026-11-18 Puerto de la
+  Cruz` become `2026-11-18_10-05_Puerto-de-la-Cruz` with the photos in
+  `media/`. Until then the old places stay in use.
+- **Not in `~/OCW`** (the system's folders): the world cache
+  (`~/.local/share/ocw/worlds/`), logs, the hosted ride's certificate,
+  diagnostic reports, performance logs and the world signing keys
+  (`~/.config/ocw/keys/`).
 
-- **In the config folder** (spec 3.2.4): **`ocw.toml`**, one file with every
+- **In `config/`** (spec 3.2.4): **`ocw.toml`**, one file with every
   local setting of this computer in sections – `[settings]` (all settings,
   below, as `[settings.audio]`, `[settings.display]`, …), `[riders]` (the local
   riders: name, weight, height, FTP; *Ride locally* rides the chosen one),
@@ -3141,7 +3178,7 @@ bar or the Run dialog (Win + R).
   servers of *Connect to a server*), `[start]` (the last start choice) and
   `[strava]` (`auto_upload`). Edit it by hand while the app is closed; the app
   changes only the section it saves, your comments elsewhere stay.
-  **`secrets.toml`** next to it (Windows: `%APPDATA%\ocw\secrets.toml`),
+  **`secrets.toml`** next to it (Windows: `%USERPROFILE%\OCW\config\secrets.toml`),
   readable only by you (mode 0600 on Linux and macOS; on Windows your profile
   folder is private): `[strava]` (the `client_id` / `client_secret` of your
   own Strava API app, §2.8.1; an example is in
@@ -3150,7 +3187,7 @@ bar or the Run dialog (Win + R).
   `[account]` (the sign-in session when the system keyring is not available)
   and `[ant]` (the ANT+ network key).
   `ocw.toml` never holds a secret, so you can share it. Also there:
-  `trusted-keys.json`, `trusted-roots/` and `keys/` (world package signing).
+  `trusted-keys.json` and `trusted-roots/` (world package trust).
 - **Both files carry commented-out examples** (spec 3.2.4): the app makes
   them at its first start with a header (what the file is, where it lives,
   that the app edits it and keeps your comments) and, at the end, **every
@@ -3234,7 +3271,8 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `photographer.enabled` | on / off (on): the ride photographer (spec §2.11) – up to 5 photos of nice views per ride by a person or a drone, with a flash; Settings → Display → Graphics (console `photographer`) | at once |
 | `ride.bots` | 0 to 50 (10): test riders (`--bots`) | next start |
 | `ride.random_start` | on / off (on): random start point (`--random-start`) | next start |
-| `ride.record` | on / off (on): save rides as FIT (`--record`) | next start |
+| `activities.min_duration` | 0 to 120 (5): minutes; a ride shorter than this and than `activities.min_distance` is not saved – its FIT file, written to disk from the start, is deleted at the end ("Short ride – not saved (under 5 min and 1 km)."); 0 keeps every ride (spec 3.2.4a; every ride records, the old `ride.record` is gone) | at once |
+| `activities.min_distance` | 0 to 100000 (1000): metres; see `activities.min_duration` – a ride under both limits is not saved; 0 keeps every ride | at once |
 | `ride.collisions` | on / off (on): rider collisions – soft bumps and crashes (group rides soft bumps only; in a shared ride the host decides, `ocw-server --collisions`); Settings → Controls | at once |
 | `ride.chaotic_bots` | on / off (off): bots that sometimes make mistakes (late reactions, wheel touches) that can cause crashes; Settings → Controls → Bots and riding aids | at once |
 | `ride.proximity_cue` | on / off (off): a soft bell and a HUD arrow pointing at someone within 1 m beside or 2 m in front or behind (an aid; it never steers); Settings → Controls → Bots and riding aids | at once |
