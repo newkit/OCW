@@ -14,8 +14,10 @@
 # ~/src/OCW/data/pilot, read only), OCW_TWO_PASS_CUT (the latitude of the
 # cut, default 47.16: north of Vaduz, across the Rhine and its bridges).
 # Writes the three packages, the roads file, every log with time and peak
-# memory (GNU time) and compare.txt into the output folder; exit 1 if the
-# pieces are not seamless.
+# memory (GNU time), compare.txt and checks.txt (verify, plants-check,
+# buildings-check on the whole package and each piece) into the output
+# folder; exit 1 if the pieces are not seamless or a piece fails a check
+# the whole package passes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 D=${OCW_TWO_PASS_DATA:-$HOME/src/OCW/data/pilot}
@@ -53,8 +55,33 @@ timed "piece south" south "${WB[@]}" package "${SRC[@]}" --name "Liechtenstein s
   --roads "$O/liechtenstein.ocwroads" --bbox "$SOUTH" --out "$O/south.ocwpkg"
 timed "piece north" north "${WB[@]}" package "${SRC[@]}" --name "Liechtenstein north" \
   --roads "$O/liechtenstein.ocwroads" --bbox "$NORTH" --out "$O/north.ocwpkg"
-grep -h "solved roads of the region\|^piece:\|solved roads:" "$O"/roads.log "$O"/south.log "$O"/north.log || true
+grep -h "solved roads of the region\|^piece:\|solved roads:\|^package-wide traffic" "$O"/roads.log "$O"/south.log "$O"/north.log || true
 set +e
+# The final checks of a world build on every piece (and the whole package
+# for reference): manifest, no plant on a road, no buried window or door.
+# A piece must pass every check the whole package passes.
+checks=0
+: >"$O/checks.txt"
+for p in whole south north; do
+  for c in verify plants-check buildings-check; do
+    case $c in
+      verify) "$T/release/world-builder" verify --allow-unsigned "$O/$p.ocwpkg" >"$O/$p.$c.log" 2>&1 ;;
+      plants-check) "$T/release/world-builder" plants-check --world "$O/$p.ocwpkg" --list 10 >"$O/$p.$c.log" 2>&1 ;;
+      buildings-check) "$T/release/world-builder" buildings-check --world "$O/$p.ocwpkg" >"$O/$p.$c.log" 2>&1 ;;
+    esac
+    rc=$?
+    echo "$p $c exit $rc" | tee -a "$O/checks.txt"
+    if [ "$p" = whole ]; then
+      eval "whole_$(echo "$c" | tr - _)=$rc"
+    else
+      w=$(eval echo "\$whole_$(echo "$c" | tr - _)")
+      if [ "$rc" -ne 0 ] && [ "$w" -eq 0 ]; then
+        echo "piece $p fails $c where the whole package passes (see $O/$p.$c.log)" | tee -a "$O/checks.txt"
+        checks=1
+      fi
+    fi
+  done
+done
 "$T/release/examples/pieces" "$O/whole.ocwpkg" "$O/south.ocwpkg=$SOUTH" "$O/north.ocwpkg=$NORTH" \
   --join "$O/joined.ocwpkg" \
   | tee "$O/compare.txt"
@@ -63,4 +90,5 @@ echo "pieces compare exit $status"
 # The border between the two pieces as a rider meets it (the seam tool).
 cargo build -q --release -p world-builder --example seam
 "$T/release/examples/seam" "$O/south.ocwpkg" "$O/north.ocwpkg" "lat=$CUT:9.47:9.64" | tee "$O/seam.txt"
+[ "$checks" -eq 0 ] || status=1
 exit "$status"

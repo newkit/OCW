@@ -231,6 +231,17 @@ enum Cmd {
         /// --samples`): the water levels are made for its grid.
         #[arg(long, default_value_t = 101)]
         samples: u32,
+        /// The tile cover of the whole region, as `package
+        /// --margin-tiles` (the pieces must be built with the same): the
+        /// bus stops, car parks and aerodromes are those on its tiles.
+        #[arg(long, default_value_t = 2)]
+        margin_tiles: i32,
+        /// As `package --tiles-near-roads`.
+        #[arg(long)]
+        tiles_near_roads: bool,
+        /// As `package --land-tiles`.
+        #[arg(long)]
+        land_tiles: bool,
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
         /// The stage profile as JSON (as `package --profile`).
@@ -1944,6 +1955,19 @@ fn read_area_inputs(
     }
 }
 
+/// The tile cover of `package --tiles-near-roads / --land-tiles` (and of
+/// `roads`).
+fn tile_cover(tiles_near_roads: bool, land_tiles: bool) -> ocw_worldgen::package::TileCover {
+    use ocw_worldgen::package::TileCover;
+    if land_tiles {
+        TileCover::NearRoadsAndLand
+    } else if tiles_near_roads {
+        TileCover::NearRoads
+    } else {
+        TileCover::Box
+    }
+}
+
 /// The height solve's options for a package in `proj`: on a UTM frame the
 /// blocks lie on the grid's absolute 16 km lines in their fixed order
 /// (spec 4.7.3 Q7 (C)), so the roads pass of a region and any part of it
@@ -2644,6 +2668,8 @@ fn settle_junctions(pkg: &mut ocw_world::WorldPackage) -> ocw_worldgen::clean::S
 struct FromRoads {
     index: Option<std::sync::Arc<ocw_world::junction::section::JunctionIndex>>,
     road_layers: Option<ocw_world::road_layers::RoadLayers>,
+    /// The region's bus stops and lines, car parks and aerodromes.
+    package_wide: Option<roads_cmd::PackageWide>,
     region: Option<ocw_world::region::PackageRegion>,
     time_zone: Option<String>,
     water: Option<ocw_worldgen::water::SolvedWater>,
@@ -2686,6 +2712,7 @@ fn solved_roads(
     time_zone: Option<String>,
     clean: bool,
     samples: u32,
+    (margin_tiles, cover): (i32, ocw_worldgen::package::TileCover),
     out: &std::path::Path,
 ) {
     let t = Instant::now();
@@ -2707,6 +2734,14 @@ fn solved_roads(
     });
     let profiled = stage("road graph", || {
         profiled_graph(&osm, &dem, &region, None, water_test.as_ref(), None)
+    });
+    // The whole package's tiles (not built): the bus stops, car parks and
+    // aerodromes are those on them.
+    let cover = stage("tile cover", || {
+        ocw_worldgen::package::cover_keys(&profiled.graph, 1000.0, margin_tiles, cover, &|x, z| {
+            let (lat, lon) = proj.unproject([x, z]);
+            dem.elevation(lat, lon).unwrap_or(0.0)
+        })
     });
     // The region's water levels: a river's level runs down its whole
     // chain, so the pieces take them from here.
@@ -2771,6 +2806,40 @@ fn solved_roads(
     };
     pkg.set_projection(proj);
     pkg.look.road_layers = road_layers;
+    // The package-wide parts of the traffic (bus stops and lines, car
+    // parks; TRFC) and the aerodromes (AERO) of the whole region: a piece
+    // sees only its part of a bus line, so every piece copies them from
+    // here unchanged (spec 4.7.3 Q7 (C)). The edges' rules and signals
+    // stay the pieces' (each edge's from the piece that owns its middle).
+    let traffic_summary = {
+        let mut whole = pkg.clone();
+        whole.tiles = cover
+            .iter()
+            .map(|&key| {
+                (
+                    key,
+                    ocw_world::package::Tile {
+                        key,
+                        heights: Vec::new(),
+                        roads: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+        let data = read_traffic_osm(&src.pbf, &whole);
+        let st = stage("traffic (TRFC stops and lines, AERO)", || {
+            ocw_worldgen::traffic::add_traffic(&mut whole, &osm, &data, &proj)
+        });
+        roads_cmd::keep_package_wide(&mut pkg, &whole);
+        format!(
+            "package-wide traffic on the region's {} tiles: {} bus stops, {} bus lines, {} car parks; aerodromes (AERO): {}",
+            cover.len(),
+            st.bus_stops,
+            st.bus_routes,
+            st.car_parks,
+            st.aero_summary()
+        )
+    };
     let solved = roads_cmd::SolvedRoads {
         pkg,
         spans,
@@ -2785,6 +2854,7 @@ fn solved_roads(
     for line in report {
         println!("{line}");
     }
+    println!("{traffic_summary}");
     println!(
         "{name}: solved roads of the region, {edges} road edges ({:.0} km, graph {fingerprint:016x}), {} detected bridge spans, time zone {zone}, {:.1} MB, {:.1} s",
         solved.stats.length_km,
@@ -2889,6 +2959,7 @@ fn package(args: PackageArgs) {
             ocw_worldgen::junctions::keep_plan_vertex_flags(plan_vertices.map(std::sync::Arc::new));
             from_roads = Some(FromRoads {
                 index: rp.junctions.as_ref().and_then(|j| j.index.clone()),
+                package_wide: roads_cmd::PackageWide::of(&rp),
                 road_layers: rp.look.road_layers,
                 region: rp.region,
                 time_zone: rp.time_zone,
@@ -2951,13 +3022,7 @@ fn package(args: PackageArgs) {
         1000.0,
         samples,
         margin_tiles,
-        if land_tiles {
-            ocw_worldgen::package::TileCover::NearRoadsAndLand
-        } else if tiles_near_roads {
-            ocw_worldgen::package::TileCover::NearRoads
-        } else {
-            ocw_worldgen::package::TileCover::Box
-        },
+        tile_cover(tiles_near_roads, land_tiles),
         &keep,
     );
     stage_end();
@@ -3300,6 +3365,15 @@ fn package(args: PackageArgs) {
         });
         area_report.push(format!("traffic (TRFC): {}", st.summary()));
         area_report.push(format!("aerodromes (AERO): {}", st.aero_summary()));
+        // A piece: the bus stops and lines, car parks and aerodromes of
+        // the whole region, from the roads file (spec 4.7.3 Q7 (C)).
+        if let Some(wide) = from_roads.as_ref().and_then(|r| r.package_wide.as_ref()) {
+            roads_cmd::copy_package_wide(&mut pkg, wide);
+            area_report.push(
+                "traffic: bus stops and lines, car parks and aerodromes are the region's (roads file)"
+                    .into(),
+            );
+        }
     }
     // The junction rules and outlines with their places (section JNCT,
     // spec §4.8.8 J2, 4.8.10 W2c (2b-3)), settled when cleaned: the
@@ -3344,6 +3418,15 @@ fn package(args: PackageArgs) {
     };
     if let Some(dir) = out.parent() {
         let _ = std::fs::create_dir_all(dir);
+    }
+    // The river ribbons' parts beyond the package's tiles: no tile draws
+    // them (spec 4.7.3 Q7 (C): a piece could not make them as the whole
+    // region does).
+    let off = ocw_worldgen::shore::water_lines_on_tiles(&mut pkg);
+    if off > 0 {
+        area_report.push(format!(
+            "water lines (WATR): {off} parts on tiles outside the package left out"
+        ));
     }
     // Every invariant on the finished package, the findings and the
     // quality level beside it (spec 4.8.10 W1).
@@ -6268,11 +6351,23 @@ fn main() {
             time_zone,
             no_clean,
             samples,
+            margin_tiles,
+            tiles_near_roads,
+            land_tiles,
             out,
             profile,
         } => {
+            let cover = tile_cover(tiles_near_roads, land_tiles);
             solved_roads(
-                src, &name, origin, projection, time_zone, !no_clean, samples, &out,
+                src,
+                &name,
+                origin,
+                projection,
+                time_zone,
+                !no_clean,
+                samples,
+                (margin_tiles, cover),
+                &out,
             );
             print_stage_profile(profile.as_deref());
         }
