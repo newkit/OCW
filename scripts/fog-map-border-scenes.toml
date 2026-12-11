@@ -1,0 +1,372 @@
+# The map's border (spec 4.6.4): looking out over the end of a package's
+# terrain, at rider height and from above, with the packages as a normal
+# install has them (no far-view pyramid, no neighbours). Three of each:
+# classic (the distance fog, `sky.atmospheric-fog off`), atmospheric (clear
+# weather) and very clear.
+#
+#   scripts/render-scenes.sh --scenes scripts/fog-map-border-scenes.toml \
+#     --world data/pilot/liechtenstein.ocwpkg \
+#     --world blackforest=data/blackforest/blackforest.ocwpkg --world andorra=data/andorra/andorra.ocwpkg
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1920x1080", "--no-vsync"]
+
+[[scene]]
+name = "border-andorra-west-rider-classic"
+description = "Andorra, 2.5 km from the western border, at rider height looking west (classic distance fog)"
+world = "andorra"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-14497,-1002", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -14497 -1002 3 270 0"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-andorra-west-rider-atmospheric"
+description = "Andorra, 2.5 km from the western border, at rider height looking west (atmospheric fog, clear weather)"
+world = "andorra"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-14497,-1002", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -14497 -1002 3 270 0"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-andorra-west-rider-veryclear"
+description = "Andorra, 2.5 km from the western border, at rider height looking west (very clear weather, only the fade at the end)"
+world = "andorra"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-14497,-1002", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather very-clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -14497 -1002 3 270 0"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-andorra-west-above-classic"
+description = "Andorra, 500 m above the same place looking west over the border (classic distance fog)"
+world = "andorra"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-14497,-1002", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -14497 -1002 500 270 -10"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-andorra-west-above-atmospheric"
+description = "Andorra, 500 m above the same place looking west over the border (atmospheric fog, clear weather)"
+world = "andorra"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-14497,-1002", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -14497 -1002 500 270 -10"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-andorra-west-above-veryclear"
+description = "Andorra, 500 m above the same place looking west over the border (very clear weather, only the fade at the end)"
+world = "andorra"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-14497,-1002", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather very-clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -14497 -1002 500 270 -10"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-blackforest-west-rider-classic"
+description = "Black Forest, Rhine plain 2.7 km from the western border, at rider height looking west (classic distance fog)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-25320,456", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -25320 456 3 270 0"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-blackforest-west-rider-atmospheric"
+description = "Black Forest, Rhine plain 2.7 km from the western border, at rider height looking west (atmospheric fog, clear weather)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-25320,456", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -25320 456 3 270 0"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-blackforest-west-rider-veryclear"
+description = "Black Forest, Rhine plain 2.7 km from the western border, at rider height looking west (very clear weather, only the fade at the end)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-25320,456", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather very-clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -25320 456 3 270 0"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-blackforest-west-above-classic"
+description = "Black Forest, 600 m above the Rhine plain looking west over the border (classic distance fog)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-25320,456", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -25320 456 600 270 -9"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-blackforest-west-above-atmospheric"
+description = "Black Forest, 600 m above the Rhine plain looking west over the border (atmospheric fog, clear weather)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-25320,456", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -25320 456 600 270 -9"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-blackforest-west-above-veryclear"
+description = "Black Forest, 600 m above the Rhine plain looking west over the border (very clear weather, only the fade at the end)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-25320,456", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather very-clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -25320 456 600 270 -9"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-blackforest-east-above-classic"
+description = "Black Forest, 600 m above the Baar, 3 km from the eastern border, looking east (classic distance fog)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "24995,2289", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose 24995 2289 600 90 -9"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-blackforest-east-above-atmospheric"
+description = "Black Forest, 600 m above the Baar, 3 km from the eastern border, looking east (atmospheric fog, clear weather)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "24995,2289", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose 24995 2289 600 90 -9"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-blackforest-east-above-veryclear"
+description = "Black Forest, 600 m above the Baar, 3 km from the eastern border, looking east (very clear weather, only the fade at the end)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "24995,2289", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather very-clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose 24995 2289 600 90 -9"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-liechtenstein-south-above-classic"
+description = "Liechtenstein (a small map), 800 m above the Rhine valley 3 km from the southern border, looking south (classic distance fog)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-5896,11705", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog off", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -5896 11705 800 180 -10"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-liechtenstein-south-above-atmospheric"
+description = "Liechtenstein (a small map), 800 m above the Rhine valley 3 km from the southern border, looking south (atmospheric fog, clear weather)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-5896,11705", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -5896 11705 800 180 -10"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "border-liechtenstein-south-above-veryclear"
+description = "Liechtenstein (a small map), 800 m above the Rhine valley 3 km from the southern border, looking south (very clear weather, only the fade at the end)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-5896,11705", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.4=sky.atmospheric-fog on", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather very-clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -5896 11705 800 180 -10"]
+shot = 28
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""

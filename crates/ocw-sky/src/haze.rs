@@ -2,8 +2,8 @@
 //! with distance and the haze glows warmer towards the sun. The renderer
 //! draws it as Bevy's `FogFalloff::Atmospheric`; here are its numbers: how
 //! fast each colour is lost (extinction) and added (inscattering) by the
-//! time of day and the weather, how far one sees and the glow around the
-//! sun.
+//! time of day and the weather, how far one sees, the glow around the sun
+//! and how the haze goes away in very clear weather ([`air_falloff`]).
 
 /// How the air hazes the view now. The rates are per colour channel (red,
 /// green, blue), relative to Koschmieder's coefficient of the visibility:
@@ -165,6 +165,90 @@ pub fn visibility_m(weather_vis_m: Option<f32>, reach_m: f32, under_atmosphere: 
     air.min((reach_m * END_STRETCH).max(END_FLOOR_M)).max(10.0)
 }
 
+/// The weather's visibility (m) up to which the clear air hazes the view as
+/// above (*clear*: 150 km) and from which the atmospheric fog is off (*very
+/// clear*: 300 km). Between them the haze goes away with the logarithm of
+/// the visibility, as the weather's transitions change it.
+pub const VERY_CLEAR_M: (f32, f32) = (150_000.0, 280_000.0);
+/// What is left in very clear weather, so the map's end is no hard cut: a
+/// fade over this last share of the distance to it, nothing before.
+pub const END_FADE_SHARE: f32 = 0.2;
+/// The nearest the end of that fade comes (m): beside a package's border the
+/// near and middle distance stay clear all the same.
+pub const END_FADE_FLOOR_M: f32 = 10_000.0;
+/// How much is hazed at the fade's end where the thinned haze hands over to
+/// the straight fade: so little that the two curves look the same.
+const HANDOVER: f32 = 0.15;
+/// Koschmieder's constant: -ln of the 5 % contrast left at the visibility.
+const KOSCHMIEDER: f32 = 2.995_732_3;
+
+/// How very clear the weather is: 0 up to *clear*, 1 at *very clear*
+/// ([`VERY_CLEAR_M`]); no weather, or its clear air left out: 0.
+pub fn very_clear(weather_vis_m: Option<f32>) -> f32 {
+    let (lo, hi) = VERY_CLEAR_M;
+    weather_vis_m.map_or(0.0, |v| {
+        ((v.max(1.0) / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0)
+    })
+}
+
+/// The fog the renderer draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AirFalloff {
+    /// The atmospheric haze, from the camera on.
+    Haze { visibility_m: f32, haze: Haze },
+    /// A straight fade, nothing before `start_m`, all fog from `end_m`.
+    Fade { start_m: f32, end_m: f32 },
+}
+
+/// The fog now: the haze `haze` as far as [`visibility_m`] says, and in
+/// very clear weather ([`very_clear`]) only a fade before the end of the
+/// terrain or the render distance at `reach_m`.
+///
+/// The way there is continuous in the weather's visibility: in its first
+/// half the haze thins out (its channels coming together) until only
+/// [`HANDOVER`] of the end is hazed; that is as good as a straight line, so
+/// in the second half a straight fade takes over and draws back to the last
+/// [`END_FADE_SHARE`] of the way, growing there until it hides the end.
+pub fn air_falloff(
+    haze: &Haze,
+    weather_vis_m: Option<f32>,
+    reach_m: f32,
+    under_atmosphere: bool,
+) -> AirFalloff {
+    let vis = visibility_m(weather_vis_m, reach_m, under_atmosphere);
+    let haze = haze.at_visibility(vis);
+    let clear = very_clear(weather_vis_m);
+    if clear <= 0.0 {
+        return AirFalloff::Haze {
+            visibility_m: vis,
+            haze,
+        };
+    }
+    let end = reach_m.max(END_FADE_FLOOR_M);
+    if clear < 0.5 {
+        let t = 2.0 * clear;
+        let thin = KOSCHMIEDER * end / -(1.0 - HANDOVER).ln();
+        let density = 1.0 / vis + (1.0 / thin - 1.0 / vis) * t;
+        let together = |c: [f32; 3]| c.map(|v| v + (1.0 - v) * t);
+        AirFalloff::Haze {
+            visibility_m: 1.0 / density,
+            haze: Haze {
+                extinction: together(haze.extinction),
+                inscattering: together(haze.inscattering),
+                ..haze
+            },
+        }
+    } else {
+        let u = (2.0 * clear - 1.0).min(1.0);
+        let start_m = (1.0 - END_FADE_SHARE) * end * u;
+        let at_end = HANDOVER + (1.0 - HANDOVER) * u * u;
+        AirFalloff::Fade {
+            start_m,
+            end_m: start_m + (end - start_m) / at_end,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +333,114 @@ mod tests {
         assert_eq!(visibility_m(Some(4_000.0), 400_000.0, true), 4_000.0);
         let clear = visibility_m(Some(150_000.0), 400_000.0, true);
         assert!((clear - 150_000.0 / UNDER_ATMOSPHERE_SHARE).abs() < 1.0);
+    }
+
+    /// How much of a thing `d` metres away is fog, per channel (the light it
+    /// loses and the haze's light in front of it, as the shader adds them).
+    fn hazed(f: &AirFalloff, d: f32) -> [f32; 6] {
+        match f {
+            AirFalloff::Haze { visibility_m, haze } => {
+                let at = |rate: f32| 1.0 - (-KOSCHMIEDER * rate * d / visibility_m).exp();
+                let [a, b, c] = haze.extinction.map(at);
+                let [x, y, z] = haze.inscattering.map(at);
+                [a, b, c, x, y, z]
+            }
+            AirFalloff::Fade { start_m, end_m } => {
+                [((d - start_m) / (end_m - start_m)).clamp(0.0, 1.0); 6]
+            }
+        }
+    }
+
+    const REACHES: [f32; 6] = [1_800.0, 6_000.0, 14_000.0, 30_000.0, 120_000.0, 400_000.0];
+
+    /// The user, 2026-12-11: "in very clear weather, the atmospheric fog
+    /// should be almost off or entirely off" – also where the map ends near.
+    #[test]
+    fn very_clear_weather_has_no_haze_before_the_maps_end() {
+        let noon = haze(50.0, 0.0);
+        for reach in REACHES {
+            for under in [false, true] {
+                let f = air_falloff(&noon, Some(300_000.0), reach, under);
+                let end = reach.max(END_FADE_FLOOR_M);
+                for share in [0.01, 0.1, 0.25, 0.5, 0.75, 0.79] {
+                    assert_eq!(hazed(&f, share * end), [0.0; 6], "{reach} {share}");
+                }
+                // The end itself is still hidden.
+                assert!(hazed(&f, end)[0] > 0.99, "{reach}: {f:?}");
+            }
+        }
+        // A short map: nothing within 8 km, where the haze of before took
+        // most of the view.
+        let v = visibility_m(Some(150_000.0), 1_800.0, true);
+        let before = AirFalloff::Haze {
+            visibility_m: v,
+            haze: noon.at_visibility(v),
+        };
+        assert!(hazed(&before, 3_000.0)[4] > 0.7);
+        let now = air_falloff(&noon, Some(300_000.0), 1_800.0, true);
+        assert_eq!(hazed(&now, 7_900.0), [0.0; 6]);
+    }
+
+    /// *Clear* and everything below it look as approved.
+    #[test]
+    fn clear_weather_and_worse_are_unchanged() {
+        let noon = haze(50.0, 0.0);
+        for vis in [
+            None,
+            Some(80.0),
+            Some(4_000.0),
+            Some(80_000.0),
+            Some(150_000.0),
+        ] {
+            for reach in REACHES {
+                for under in [false, true] {
+                    let v = visibility_m(vis, reach, under);
+                    assert_eq!(
+                        air_falloff(&noon, vis, reach, under),
+                        AirFalloff::Haze {
+                            visibility_m: v,
+                            haze: noon.at_visibility(v)
+                        },
+                        "{vis:?} {reach}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// No pop while the weather drifts or changes, and clearer air never
+    /// hazes the near and middle distance more.
+    #[test]
+    fn the_haze_goes_away_smoothly_with_the_visibility() {
+        for el in [50.0, 2.0] {
+            let h = haze(el, 0.0);
+            for reach in REACHES {
+                for under in [false, true] {
+                    let end = reach.max(END_FADE_FLOOR_M);
+                    let at = |vis: f32| air_falloff(&h, Some(vis), reach, under);
+                    let mut vis = 150_000.0_f32;
+                    let mut last = at(vis);
+                    while vis < 310_000.0 {
+                        vis *= 1.001;
+                        let now = at(vis);
+                        for share in [0.02, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
+                            let (a, b) = (hazed(&last, share * end), hazed(&now, share * end));
+                            for c in 0..6 {
+                                assert!(
+                                    (a[c] - b[c]).abs() < 0.03,
+                                    "{vis} m, reach {reach}, {share}: {} to {}",
+                                    a[c],
+                                    b[c]
+                                );
+                                if share <= 0.5 {
+                                    assert!(b[c] < a[c] + 0.005, "{vis} {reach} {share}");
+                                }
+                            }
+                        }
+                        last = now;
+                    }
+                }
+            }
+        }
     }
 }
