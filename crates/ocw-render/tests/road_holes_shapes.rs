@@ -67,6 +67,7 @@ fn ctx<'a>(
         ground,
         deck,
         style,
+        dead_ends: &[],
     }
 }
 

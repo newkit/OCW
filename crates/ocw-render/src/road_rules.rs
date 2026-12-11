@@ -311,6 +311,7 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
         ground: &ground,
         deck: &deck,
         style,
+        dead_ends: &[],
     };
     let loose = |i: usize| Who::Loose(key.x, key.z, i as u32);
     match (pj, pkg.graph.as_ref()) {
