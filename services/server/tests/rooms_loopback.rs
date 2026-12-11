@@ -11,9 +11,7 @@ use ocw_core::SIM_DT;
 use ocw_protocol::v1::{self, client_message::Msg as C, server_message::Msg as S};
 use ocw_protocol::{PROTOCOL_VERSION, client_message, decode_server, encode};
 use ocw_server::net::tls::parse_fingerprint;
-use ocw_server::net::{
-    ClientOptions, Games, NetClient, NetServer, ServerIdentity, ServerTrust,
-};
+use ocw_server::net::{ClientOptions, Games, NetClient, NetServer, ServerIdentity, ServerTrust};
 use ocw_server::{GameServer, MAIN_ROOM, ServerConfig};
 use ocw_world::Route;
 
@@ -123,7 +121,11 @@ fn each_hello_lands_in_its_room() {
     assert!(answer(&dan).is_ok());
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    while (counts[0].load(Ordering::SeqCst), counts[1].load(Ordering::SeqCst)) != (2, 2) {
+    while (
+        counts[0].load(Ordering::SeqCst),
+        counts[1].load(Ordering::SeqCst),
+    ) != (2, 2)
+    {
         assert!(
             Instant::now() < deadline,
             "riders per room: {} and {}",

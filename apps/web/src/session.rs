@@ -60,6 +60,9 @@ pub struct SessionConfig {
     pub world: Option<crate::world::WorldOptions>,
     /// Ride on a remote game server instead of the local one (B3).
     pub remote: Option<RemoteOptions>,
+    /// The room of that server (spec 6.2 *Rooms*, page option `room`; a
+    /// join link's `room=`): none, its room `main`.
+    pub room: Option<String>,
     /// FTP for workouts (W; page option `ftp`, B4).
     pub ftp_w: f64,
     /// Record the ride for the FIT download (every ride, spec 3.2.4a; B6).
@@ -110,6 +113,7 @@ impl Default for SessionConfig {
             power_w: DEFAULT_POWER_W,
             world: None,
             remote: None,
+            room: None,
             ftp_w: ocw_client::workout::DEFAULT_FTP_W,
             record: true,
             autodrive: true,
@@ -257,6 +261,7 @@ impl WebSession {
         client.set_road_vehicles_shown(false);
         if let Some(remote) = &config.remote {
             client.set_access_token(config.access_token.clone());
+            client.set_room(config.room.clone());
             // Voice choices by name are remembered per server (§7.1.7 Q9).
             client.set_server_scope(&remote.url);
         }

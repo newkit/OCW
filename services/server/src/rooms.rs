@@ -14,7 +14,7 @@ use std::time::Duration;
 pub use crate::MAIN_ROOM;
 
 /// The longest room id.
-pub const MAX_ID_LEN: usize = 40;
+pub const MAX_ID_LEN: usize = ocw_protocol::join::MAX_ROOM_ID_LEN;
 
 /// How many rooms besides `main` a server runs at most, by default.
 pub const DEFAULT_MAX_ROOMS: usize = 4;
@@ -63,20 +63,7 @@ impl RoomSpec {
 
 /// Whether `id` may name a room besides `main`.
 pub fn check_id(id: &str) -> Result<(), String> {
-    if id == MAIN_ROOM {
-        return Err("`main` is the server's own room".into());
-    }
-    if id.is_empty()
-        || id.len() > MAX_ID_LEN
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return Err(format!(
-            "a room id is 1 – {MAX_ID_LEN} of a – z, 0 – 9 and -: {id:?}"
-        ));
-    }
-    Ok(())
+    ocw_protocol::join::check_room_id(id)
 }
 
 /// What a [`RoomControl`] tells the server.

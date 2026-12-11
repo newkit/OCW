@@ -1062,7 +1062,13 @@
       status.className = "loading";
       status.textContent = "Finding the public server …";
       try {
-        const r = await fetch(joinInfo, {cache: "no-store"});
+        // A hosted ride's room (spec 6.2 *Rooms*): that room's join info.
+        const room = query.get("room");
+        const url = room && room !== "main"
+          ? joinInfo + (joinInfo.includes("?") ? "&" : "?") + "room=" + encodeURIComponent(room)
+          : joinInfo;
+        const r = await fetch(url, {cache: "no-store"});
+        if (r.status === 404 && room) throw new Error(`the ride “${room}” is not open on the server (any more)`);
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const info = await r.json();
         const hashes = (info.cert_hashes || []).filter((h) => /^[0-9a-f]{64}$/.test(h));

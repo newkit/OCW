@@ -320,6 +320,8 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
         client.set_access_token(crate::account::access_token(world));
         // Voice choices by name are remembered per server (§7.1.7 Q9).
         client.set_server_scope(args.server.as_deref().unwrap_or_default());
+        // A hosted ride's room of that server (spec 6.2 *Rooms*).
+        client.set_room(crate::reconnect::room(world));
     }
     // A joined server has the hello of the probe (a second one is
     // ignored); a hosted one gets it now.

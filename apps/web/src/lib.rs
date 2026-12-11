@@ -376,6 +376,8 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             },
             // Read below (B3; the origin after the route; a join link).
             ("server" | "cert-hash" | "join", _) => {}
+            // The server's room (spec 6.2 *Rooms*), read below.
+            ("room", _) if room_value(value).is_some() || value == "main" => {}
             // The bisect switches (10G), read below; the page log's
             // `log=1` (ocw-log.js).
             (k, _) if bisect::KEYS.contains(&k) => {}
@@ -467,6 +469,7 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
         }
     }
     config.world = world;
+    config.room = room_option(&pairs);
     config.remote = remote;
     config.bisect = bisect::Bisect::from_pairs(&pairs, &mut warnings);
     if config.open.is_some() {
@@ -476,6 +479,50 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
         config.return_to = None;
     }
     (config, warnings)
+}
+
+/// A page's `room=` value (spec 6.2 *Rooms*): a room besides `main`, or
+/// none (`main` itself or a value no server takes).
+fn room_value(v: &str) -> Option<String> {
+    ocw_protocol::join::check_room_id(v.trim())
+        .ok()
+        .map(|()| v.trim().to_owned())
+}
+
+/// The server's room this page joins: `room=`, else a join link's.
+fn room_option(pairs: &[(String, String)]) -> Option<String> {
+    let given = |k: &str| pairs.iter().find(|(key, _)| key == k).map(|(_, v)| v);
+    given("room").and_then(|v| room_value(v)).or_else(|| {
+        let link = ocw_protocol::join::JoinLink::parse(given("join")?).ok()?;
+        link.room
+    })
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+
+    #[test]
+    fn the_room_comes_from_the_page_or_its_join_link() {
+        let p = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            room_option(&p(&[("room", "sunday-ride")])).as_deref(),
+            Some("sunday-ride")
+        );
+        assert_eq!(room_option(&p(&[("room", "main")])), None);
+        assert_eq!(room_option(&p(&[("room", "Bad Room")])), None);
+        let fp = "ab".repeat(32);
+        let join = format!("https://ride.example.org:47801?cert-hash={fp}&room=tuesday");
+        assert_eq!(
+            room_option(&p(&[("join", &join)])).as_deref(),
+            Some("tuesday")
+        );
+        assert_eq!(room_option(&p(&[])), None);
+    }
 }
 
 /// What the browser says about an `ocw://` link (spec §3.2.1 *Join*).

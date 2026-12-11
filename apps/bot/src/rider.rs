@@ -87,6 +87,12 @@ pub struct BotRider {
 }
 
 impl BotRider {
+    /// Joins this room of the server (spec 6.2 *Rooms*; none: `main`).
+    pub fn with_room(mut self, room: Option<String>) -> Self {
+        self.hello.room = room;
+        self
+    }
+
     pub fn new(config: RiderConfig, route: Route) -> Self {
         let hello = v1::Hello {
             protocol_version: PROTOCOL_VERSION,

@@ -120,6 +120,7 @@ fn connect(world: &mut World, link: JoinLink) -> Result<String, String> {
     // connection of this rider is taken over instead of holding its name.
     let hello = crate::connection::rider_hello(world);
     let hello = crate::reconnect::with_token(world, &link.server_spec(), hello);
+    let hello = crate::reconnect::with_room(&link, hello);
     client.send(hello.clone());
     let now = world
         .get_resource::<Time>()
