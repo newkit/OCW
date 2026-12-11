@@ -11,12 +11,15 @@
 //! the bike computer on the bar (no floating panel). The console's `vr
 //! status | recentre | mirror [eye|both|chase] | reconnect | computer size
 //! PERCENT | computer tilt DEG | look-down DEG`; `C` or both grips held
-//! recentre.
+//! recentre. The app's log is on a panel in the headset when asked for
+//! (`ocw_ui::vr_log`, as in the browser's VR: hold the right stick's click,
+//! Settings → Display → HUD → VR headset → VR log, or `vr.log`).
 
 use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_render::vr::{PcVrPlugin, VrConfig, VrMirror, VrSession, VrState};
+use ocw_ui::vr_log::{VrLogPlugin, VrLogSource};
 
 use crate::Args;
 
@@ -110,6 +113,7 @@ pub fn add(app: &mut App, start: Start, look_down_deg: f32) {
             // Both eyes on the monitor, unless the setting says otherwise.
             app.insert_resource(VrMirror::Both);
             vr_quality(app);
+            vr_log(app);
         }
         #[cfg(feature = "vr")]
         Start::Headset(b) => {
@@ -122,6 +126,7 @@ pub fn add(app: &mut App, start: Start, look_down_deg: f32) {
             })
             .add_plugins((PcVrPlugin, b.plugin));
             vr_quality(app);
+            vr_log(app);
         }
         Start::Unavailable(why) => {
             eprintln!("{why}");
@@ -134,6 +139,13 @@ pub fn add(app: &mut App, start: Start, look_down_deg: f32) {
     if running && look_down_deg != 0.0 {
         app.world_mut().resource_mut::<VrState>().look_down_deg = look_down_deg.clamp(-90.0, 90.0);
     }
+}
+
+/// The log on a panel in the headset (spec 14I *The log in VR*), the
+/// browser's, fed from the app's own log.
+fn vr_log(app: &mut App) {
+    app.add_plugins(VrLogPlugin)
+        .insert_resource(VrLogSource(ocw_ui::log_ring::tail));
 }
 
 /// `display.quality auto` is the `vr` preset while VR runs (a PC headset:
@@ -388,6 +400,52 @@ mod tests {
         assert_eq!(app.world().resource::<VrState>().look_down_deg, 40.0);
         let s = run(&mut app, "vr look-down 0");
         assert!(s.contains(" 0°"), "{s}");
+    }
+
+    /// A warning and a `prof` line the app logs are on the headset's
+    /// panel once the right stick's click has been held: through the log
+    /// layer, the app's VR set-up and the controller.
+    #[test]
+    fn holding_the_right_stick_shows_the_apps_log_in_the_headset() {
+        use bevy::log::tracing;
+        use bevy::log::tracing_subscriber::{Registry, layer::SubscriberExt};
+        use ocw_xr::controllers::{ControllerState, Input, InputValue};
+
+        let log = Registry::default().with(ocw_ui::log_ring::RingLayer::default());
+        tracing::subscriber::with_default(log, || {
+            warn!("a made-up warning");
+            info!("prof test: 72.0 fps");
+        });
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            ConsoleCorePlugin,
+        ))
+        .init_asset::<Image>()
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .init_resource::<VrSession>()
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+        vr_log(&mut app);
+        let mut pads = ControllerState::at_rest(true);
+        pads.set(Input::RightStickClick, InputValue::Button(true));
+        let mut session = app.world_mut().resource_mut::<VrSession>();
+        session.shown = true;
+        session.controllers = Some(pads);
+        for _ in 0..12 {
+            app.update();
+        }
+        let shown = app.world().resource::<ocw_ui::vr_log::VrLog>();
+        assert!(shown.shown);
+        let rows: Vec<&str> = shown.rows.iter().map(|r| r.text.as_str()).collect();
+        let all = rows.join("\n");
+        assert!(all.contains(" W ocw_desktop::vr"), "{all}");
+        assert!(all.contains("a made-up warning"), "{all}");
+        assert!(all.contains("prof test: 72.0 fps"), "{all}");
+        assert!(shown.warnings >= 1);
     }
 
     /// `vr computer size | tilt` (the settings) set the bike computer, in

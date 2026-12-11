@@ -6918,6 +6918,7 @@ dependencies = [
  "ocw-weather",
  "ocw-world",
  "ocw-worldstore",
+ "ocw-xr",
  "serde",
  "serde_json",
  "toml",

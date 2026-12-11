@@ -296,6 +296,7 @@ fn frame_start(
     // The last waited frame not begun yet (the render world is late, or
     // waits for this thread): no wait this frame, never one too early.
     let ready = !machine.frame_loop() || rt.ready_to_wait(ocw_xr_openxr::BEGIN_TIMEOUT);
+    state.wait_ms = 0.0;
     if !ready {
         lock(&watch.watch).skipped();
         state.should_render = false;
@@ -303,7 +304,10 @@ fn frame_start(
         // The app's own work since the last wait (the blocking wait is
         // not the app's time).
         let work_ms = last.map(|l| now.duration_since(l).as_secs_f32() * 1000.0);
-        match timed(&watch, FrameCall::WaitFrame, || rt.wait_frame()) {
+        let waited_from = watch.ms();
+        let waited = timed(&watch, FrameCall::WaitFrame, || rt.wait_frame());
+        state.wait_ms = (watch.ms() - waited_from) as f32;
+        match waited {
             Ok(t) => {
                 // For this frame's own display time: the render world
                 // submits this frame with this wait's display time
