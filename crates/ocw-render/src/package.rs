@@ -536,6 +536,9 @@ pub struct TileMeshes {
     pub roads: MeshArrays,
     /// Crossings, stop and give-way lines over the roads (blended).
     pub overlays: MeshArrays,
+    /// The roads as drawn from afar (spec 14I, the `headset` quality's
+    /// road level of detail: [`crate::road_mesh::far_road_mesh`]).
+    pub roads_far: MeshArrays,
     pub water: MeshArrays,
     /// The plants in chunks, near and far models (spec §14 Phase 8 T8,
     /// `vegetation`).
@@ -1031,6 +1034,9 @@ pub fn tile_road_meshes(
             meshes.overlays.append(m.overlays);
         }
     }
+    // The far roads of the headset level (spec 14I): from the strips as
+    // the package has them (the junction surfaces are not drawn from afar).
+    meshes.far = crate::road_mesh::far_road_mesh(&tile.roads, &ctx);
     meshes
 }
 
@@ -1879,6 +1885,7 @@ pub fn build_tile_meshes_with(
         }),
         roads: roads.roads,
         overlays: roads.overlays,
+        roads_far: roads.far,
         water: {
             let mut w = lu.map_or_else(MeshArrays::default, |(lu, _)| {
                 water_arrays_kept(pkg, tile, lu, keep)
@@ -2515,6 +2522,15 @@ type RoadParams<'w, 's> = (
     Local<'s, RoadMaterialCache>,
 );
 
+/// Tiles being built or waiting for their upload (as of the last frame).
+static TILES_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many tiles are being built or wait for their upload (the WebXR
+/// page waits for them before VR, spec 14I *The headset level*).
+pub fn tiles_in_flight() -> usize {
+    TILES_IN_FLIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[allow(clippy::too_many_arguments)] // a Bevy system
 pub(crate) fn upload_tiles(
     mut commands: Commands,
@@ -2537,6 +2553,10 @@ pub(crate) fn upload_tiles(
     ),
     mut budget: Option<ResMut<crate::stream_budget::FrameBudget>>,
 ) {
+    TILES_IN_FLIGHT.store(
+        streamer.building.len() + streamer.ready.len(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let scene = crate::late::current(scene.as_deref());
     // A level without far plants (the standalone headsets'; their meshes
     // were most of the Quest 3's): the tiles make none.
@@ -2604,6 +2624,7 @@ pub(crate) fn upload_tiles(
             cut,
             (library, roads.as_ref(), house.as_deref().map(|h| &h.handle)),
             lamps.as_deref().map(|l| &l.heads),
+            quality.as_deref().map(|q| q.0).unwrap_or_default(),
             id,
             t,
         );
@@ -2641,9 +2662,11 @@ fn upload_tile(
         Option<&Handle<BuildingMaterial>>,
     ),
     lamp_heads: Option<&Handle<StandardMaterial>>,
+    preset: crate::quality::QualityPreset,
     id: TileId,
     mut t: TileMeshes,
 ) {
+    use crate::quality::{RoadLod, road_range};
     let Some(member) = world.set.members().get(id.0) else {
         return;
     };
@@ -2793,21 +2816,45 @@ fn upload_tile(
                     "roads",
                 ));
                 // Roads and their markings lie on the terrain: no shadows of
-                // their own (spec §4.5).
+                // their own (spec §4.5). In full near the camera, simplified
+                // beyond where the level says (the `headset` level, 14I;
+                // `quality::road_range`).
+                let near = (RoadLod::Near, road_range(&preset, RoadLod::Near));
                 match roads {
                     Some(road) => c.spawn((
                         mesh,
                         MeshMaterial3d(road.strips.clone()),
                         crate::world::FlatOverlay,
                         CameraInteraction::Solid,
+                        near,
                     )),
                     None => c.spawn((
                         mesh,
-                        MeshMaterial3d(mat),
+                        MeshMaterial3d(mat.clone()),
                         crate::world::FlatOverlay,
                         CameraInteraction::Solid,
+                        near,
                     )),
                 };
+                if !t.roads_far.indices.is_empty() {
+                    let mesh = Mesh3d(crate::mesh_kind::add(
+                        meshes,
+                        std::mem::take(&mut t.roads_far).road_mesh(),
+                        "roads far",
+                    ));
+                    let far = (RoadLod::Far, road_range(&preset, RoadLod::Far));
+                    match roads {
+                        Some(road) => c.spawn((
+                            mesh,
+                            MeshMaterial3d(road.strips.clone()),
+                            crate::world::FlatOverlay,
+                            far,
+                        )),
+                        None => {
+                            c.spawn((mesh, MeshMaterial3d(mat), crate::world::FlatOverlay, far))
+                        }
+                    };
+                }
             }
             // Crossings, stop and give-way lines: blended over the road.
             if let (Some(road), false) = (roads, t.overlays.indices.is_empty()) {
@@ -2819,6 +2866,8 @@ fn upload_tile(
                     )),
                     MeshMaterial3d(road.overlays.clone()),
                     crate::world::FlatOverlay,
+                    RoadLod::Near,
+                    road_range(&preset, RoadLod::Near),
                 ));
             }
             // The plants in chunks (spec §14 Phase 8 T8): the near models
