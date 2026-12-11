@@ -27,7 +27,9 @@
 //!   [`region_select`]: the selection it shares with the region page,
 //! - [`join`]: Ride → Join – the link field, the recent servers, `join`,
 //!   `leave` (spec §3.2.1, §6.2 *Join links*),
-//! - [`vr_log`]: the log on a panel in the headset (spec 14I), `vr.log`.
+//! - [`vr_log`]: the log on a panel in the headset (spec 14I), `vr.log`,
+//! - [`profile`]: the frame profile in the log (spec 14I *Profiling*),
+//!   `vrprofile`.
 //!
 //! The apps differ in how they hold the ride: the desktop has
 //! `ClientState` and a `Link` to its server, the browser a `WebSession`.
@@ -68,6 +70,8 @@ pub mod perf;
 pub mod photographer;
 // The riding rider's portrait, `portrait` (spec 9.2.1 P1).
 pub mod portrait;
+// Where a frame's time goes, as `prof` lines in the log (spec 14I).
+pub mod profile;
 pub mod profiles;
 pub mod quality;
 // What the region page's dropdowns (R-2) and the globe (R-3) share.

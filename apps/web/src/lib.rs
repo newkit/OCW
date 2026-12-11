@@ -806,9 +806,7 @@ pub fn app_with_settings(
     #[cfg(feature = "webxr")]
     app.add_plugins(webxr::WebXrPlugin);
     // The frame's time by part, in the page log (14I *Profiling*).
-    app.add_plugins(profile::ProfilePlugin {
-        options: profile_options,
-    });
+    app.add_plugins(profile::plugin(profile_options));
     app
 }
 
@@ -1023,7 +1021,7 @@ pub fn xr_window_plan(
 /// canvas of [`XrCanvas`].
 pub(crate) fn cap_pixel_ratio(
     quality: Option<Res<ocw_render::quality::RenderQuality>>,
-    lower: Option<Res<profile::ProfileScale>>,
+    lower: Option<Res<ocw_ui::profile::ProfileScale>>,
     xr: Option<ResMut<XrCanvas>>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
 ) {

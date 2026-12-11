@@ -248,6 +248,16 @@ pub fn count_visible(
 mod tests {
     use super::*;
 
+    /// A mesh handle of `kind` with an id of its own: the kinds' table is
+    /// shared with the other tests, whose `Assets` hand out the same ids.
+    fn mesh_of(n: u128, kind: &'static str) -> Handle<Mesh> {
+        let h = Handle::<Mesh>::from(bevy::asset::uuid::Uuid::from_u128(
+            0x0c3a_6b1d_9f0f_0000_0000_0000_0000_0000 + n,
+        ));
+        crate::mesh_kind::tag(h.id(), kind);
+        h
+    }
+
     #[test]
     fn mesh_kinds_have_categories() {
         for (kind, want) in [
@@ -271,10 +281,8 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<HiddenParts>()
             .add_systems(Update, (hide_meshes, hide_shadows));
-        let mut meshes = Assets::<Mesh>::default();
-        let house =
-            crate::mesh_kind::add(&mut meshes, Mesh::from(Cuboid::default()), "houses near");
-        let road = crate::mesh_kind::add(&mut meshes, Mesh::from(Sphere::default()), "roads");
+        let house = mesh_of(1, "houses near");
+        let road = mesh_of(2, "roads");
         let w = app.world_mut();
         let house = w.spawn(Mesh3d(house)).id();
         let road_e = w.spawn((Mesh3d(road.clone()), RenderLayers::layer(3))).id();
@@ -323,8 +331,7 @@ mod tests {
     #[test]
     fn visible_meshes_are_counted_by_category() {
         let mut world = World::new();
-        let mut meshes = Assets::<Mesh>::default();
-        let tree = crate::mesh_kind::add(&mut meshes, Mesh::from(Cuboid::default()), "plants near");
+        let tree = mesh_of(3, "plants near");
         let seen = ViewVisibility::VISIBLE;
         world.spawn((Mesh3d(tree.clone()), seen));
         world.spawn((Mesh3d(tree.clone()), seen));

@@ -1,12 +1,13 @@
-//! The VR profile (spec 14I *Profiling*): where a frame's time goes, as a
-//! few lines of the page log every [`REPORT_EVERY_S`] and a summary when
-//! the VR session ends – made for a headset whose rider can only copy the
-//! page log. This module is the pure part: the frames ([`Frame`]), their
-//! aggregation into the lines ([`Window`]), the long frames and their
-//! causes, the page's options ([`Options`]) and the A/B sweep that turns
-//! parts of the scene off one after the other ([`Sweep`]). The browser app
-//! (`ocw_web::profile`) measures; `web/ocw-profile.js` counts the GL draw
-//! calls and times the GPU.
+//! The frame profile (spec 14I *Profiling*): where a frame's time goes, as
+//! a few lines of the log every [`REPORT_EVERY_S`] and a summary when the
+//! VR session (or, on the desktop, the app) ends – made first for a headset
+//! whose rider can only copy the page log, and the same in every app. This
+//! module is the pure part: the frames ([`Frame`]), their aggregation into
+//! the lines ([`Window`]), the long frames and their causes, the options
+//! ([`Options`]) and the A/B sweep that turns parts of the scene off one
+//! after the other ([`Sweep`]). Both apps measure with
+//! `ocw_ui::profile`; in the browser `web/ocw-profile.js` counts the GL
+//! draw calls and times the GPU.
 
 use std::collections::BTreeMap;
 
@@ -49,15 +50,28 @@ pub const SUBMIT: usize = 9;
 pub const CLEANUP: usize = 10;
 pub const XR_COPY: usize = 11;
 /// The name of the rest of a frame.
-pub const OUTSIDE: &str = "outside the app (GPU/display wait, browser, async tasks)";
+pub const OUTSIDE: &str = "outside the app (GPU/display wait, browser or system, async tasks)";
+/// [`EXTRACT`] where the renderer has a thread of its own: the main thread
+/// waits there for it.
+pub const EXTRACT_PIPELINED: &str = "wait for the render thread + render extract";
+
+/// The parts that run on the renderer's own thread with pipelined
+/// rendering (the desktop), beside the main thread's.
+pub fn on_render_thread(part: usize) -> bool {
+    (PREPARE..=CLEANUP).contains(&part)
+}
 
 /// One frame as measured.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Frame {
     /// From this frame's start to the next one's (ms).
     pub dt_ms: f32,
-    /// The page thread's time per part (ms), [`PARTS`].
+    /// The time per part (ms), [`PARTS`].
     pub parts: [f32; PART_COUNT],
+    /// The renderer runs on a thread of its own: its parts
+    /// ([`on_render_thread`]) run beside the main thread's and are not
+    /// part of the frame's time.
+    pub pipelined: bool,
     /// Of the update: tile loading and mesh building (the streaming
     /// budget's jobs).
     pub stream_ms: f32,
@@ -73,9 +87,14 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The page thread's time in the app (ms).
+    /// The main (in the browser: the page's) thread's time in the app (ms).
     pub fn busy_ms(&self) -> f32 {
-        self.parts.iter().sum()
+        self.parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !(self.pipelined && on_render_thread(*i)))
+            .map(|(_, ms)| ms)
+            .sum()
     }
 
     /// The rest of the frame (ms).
@@ -207,13 +226,33 @@ impl Window {
         v
     }
 
-    /// The mean of each part and of the rest (ms), the largest first.
+    fn pipelined(&self) -> bool {
+        self.frames.iter().any(|f| f.pipelined)
+    }
+
+    fn mean_part(&self, i: usize) -> f64 {
+        let n = self.frames.len().max(1) as f64;
+        self.frames
+            .iter()
+            .map(|f| f64::from(f.parts[i]))
+            .sum::<f64>()
+            / n
+    }
+
+    /// The mean of each part of the main thread and of the rest (ms), the
+    /// largest first. Without pipelined rendering that is every part.
     pub fn parts_by_cost(&self) -> Vec<(&'static str, f64)> {
         let n = self.frames.len().max(1) as f64;
+        let pipelined = self.pipelined();
         let mut out: Vec<(&'static str, f64)> = (0..PART_COUNT)
+            .filter(|i| !(pipelined && on_render_thread(*i)))
             .map(|i| {
-                let sum: f64 = self.frames.iter().map(|f| f64::from(f.parts[i])).sum();
-                (PARTS[i], sum / n)
+                let name = if pipelined && i == EXTRACT {
+                    EXTRACT_PIPELINED
+                } else {
+                    PARTS[i]
+                };
+                (name, self.mean_part(i))
             })
             .collect();
         let outside: f64 = self
@@ -222,6 +261,20 @@ impl Window {
             .map(|f| f64::from(f.outside_ms()))
             .sum::<f64>();
         out.push((OUTSIDE, outside / n));
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out
+    }
+
+    /// With pipelined rendering: the renderer's thread's parts (ms), the
+    /// largest first; else empty.
+    pub fn render_thread_by_cost(&self) -> Vec<(&'static str, f64)> {
+        if !self.pipelined() {
+            return Vec::new();
+        }
+        let mut out: Vec<(&'static str, f64)> = (0..PART_COUNT)
+            .filter(|i| on_render_thread(*i))
+            .map(|i| (PARTS[i], self.mean_part(i)))
+            .collect();
         out.sort_by(|a, b| b.1.total_cmp(&a.1));
         out
     }
@@ -250,13 +303,24 @@ impl Window {
 
     /// The parts, the largest first; those under 0.05 ms left out.
     pub fn cpu_line(&self) -> String {
-        let parts = self.parts_by_cost();
-        let total: f64 = parts.iter().map(|p| p.1).sum();
-        let list: Vec<String> = parts
-            .iter()
-            .filter(|p| p.1 >= 0.05)
-            .map(|(name, ms)| format!("{name} {ms:.1} ({:.0}%)", 100.0 * ms / total.max(0.001)))
-            .collect();
+        let join = |parts: &[(&'static str, f64)]| {
+            let total: f64 = parts.iter().map(|p| p.1).sum();
+            parts
+                .iter()
+                .filter(|p| p.1 >= 0.05)
+                .map(|(name, ms)| format!("{name} {ms:.1} ({:.0}%)", 100.0 * ms / total.max(0.001)))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        let mut list = join(&self.parts_by_cost());
+        let render = self.render_thread_by_cost();
+        if !render.is_empty() {
+            let total: f64 = render.iter().map(|p| p.1).sum();
+            list += &format!(
+                " | render thread, beside it: {total:.1} = {}",
+                join(&render)
+            );
+        }
         let n = self.frames.len().max(1) as f64;
         let stream: f64 = self
             .frames
@@ -265,8 +329,7 @@ impl Window {
             .sum::<f64>()
             / n;
         format!(
-            "prof cpu ms/frame: {} | of the update, tile loading + mesh building {stream:.1}",
-            list.join(" · ")
+            "prof cpu ms/frame: {list} | of the update, tile loading + mesh building {stream:.1}"
         )
     }
 
@@ -359,7 +422,7 @@ pub fn gpu_line(g: &GpuTimes) -> String {
 /// Draw calls and triangles per pass.
 pub fn gl_line(g: &GlWindow) -> String {
     if g.frames == 0 {
-        return "prof gl: draw calls not counted (no WebGL 2 here)".into();
+        return "prof gl: draw calls not counted (only the WebGL 2 browser build counts them; see the visible meshes)".into();
     }
     let n = u64::from(g.frames);
     let draws: u64 = g.passes.values().map(|p| p.draws).sum();
@@ -543,6 +606,25 @@ impl Options {
         }
     }
 
+    /// A list of parts to leave out, as a command line takes it:
+    /// `plants,shadows,renderscale=0.5`.
+    pub fn leave_out(&mut self, list: &str) -> Result<(), String> {
+        for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let known = match item.split_once('=') {
+                Some(("renderscale", v)) => self.set("renderscale", v),
+                Some(_) => false,
+                None => self.off.set(item, true),
+            };
+            if !known {
+                return Err(format!(
+                    "{item}: expected {} or renderscale=0.2…1",
+                    OFF_WORDS.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The mode, `vr_build` deciding when the address does not say.
     pub fn mode_in(&self, vr_build: bool) -> Mode {
         self.mode
@@ -633,6 +715,24 @@ pub struct Sweep {
     pub results: Vec<SweepResult>,
 }
 
+impl Sweep {
+    /// The sweep; without `can_scale` (a headset's eye images and a
+    /// full-screen window keep their size) the render scale stays: its
+    /// step is left out and "all of these off" does not lower it.
+    pub fn new(can_scale: bool) -> Self {
+        let mut sweep = Self::default();
+        if !can_scale {
+            sweep
+                .steps
+                .retain(|(_, o)| o.scale.is_none() || Off { scale: None, ..*o } != Off::default());
+            for (_, o) in &mut sweep.steps {
+                o.scale = None;
+            }
+        }
+        sweep
+    }
+}
+
 impl Default for Sweep {
     fn default() -> Self {
         Self {
@@ -720,6 +820,8 @@ impl Sweep {
             self.steps.len()
         )];
         let base = self.results.first().map_or(0.0, |r| r.p50_ms);
+        // Not counted (the desktop): a dash.
+        let count = |n: u64| if n == 0 { "–".to_string() } else { big(n) };
         for r in &self.results {
             let change = if base > 0.0 {
                 format!("{:+.0}%", 100.0 * (r.p50_ms - base) / base)
@@ -734,8 +836,8 @@ impl Sweep {
                 r.p95_ms,
                 r.busy_p50_ms,
                 r.submit_ms,
-                r.draws,
-                big(r.tris)
+                count(r.draws),
+                count(r.tris)
             ));
         }
         out
@@ -915,6 +1017,46 @@ mod tests {
             ..Off::default()
         });
         assert!(both.plants && both.shadows && both.scale == Some(0.5));
+    }
+
+    #[test]
+    fn a_render_thread_runs_beside_the_main_thread() {
+        let mut w = Window::default();
+        for _ in 0..10 {
+            let mut f = frame(20.0, 4.0, 15.0);
+            f.parts[EXTRACT] = 12.0;
+            f.pipelined = true;
+            // The renderer's 15 ms are not added to the frame.
+            assert_eq!(f.busy_ms(), 16.0);
+            assert_eq!(f.outside_ms(), 4.0);
+            w.push(f);
+        }
+        assert_eq!(w.parts_by_cost()[0], (EXTRACT_PIPELINED, 12.0));
+        assert_eq!(w.render_thread_by_cost()[0], (PARTS[SUBMIT], 15.0));
+        let line = w.cpu_line();
+        assert!(
+            line.contains("render thread, beside it: 15.0 = draw submission"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_command_line_leaves_parts_out() {
+        let mut o = Options::default();
+        o.leave_out("plants, shadows,renderscale=0.5").unwrap();
+        assert_eq!(o.off.describe(), "shadows, plants, render scale 0.5");
+        assert!(o.leave_out("clouds").unwrap_err().starts_with("clouds:"));
+        assert!(o.leave_out("renderscale=7").is_err());
+    }
+
+    #[test]
+    fn a_sweep_that_cannot_scale_leaves_the_scale_alone() {
+        let all = Sweep::new(true);
+        let fixed = Sweep::new(false);
+        assert_eq!(fixed.steps(), all.steps() - 1);
+        assert!(fixed.steps.iter().all(|(_, o)| o.scale.is_none()));
+        assert!(fixed.steps.iter().all(|s| s.0 != "render scale 0.5"));
+        assert!(fixed.steps.iter().any(|s| s.0 == "all of these off"));
     }
 
     #[test]
