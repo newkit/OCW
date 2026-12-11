@@ -531,6 +531,10 @@ fn keys(
 /// Sends the steering intent when it changed.
 fn send_steer(time: Res<Time>, mut session: ResMut<Session>) {
     let s = &mut session.0;
+    // A steering plate's angle as the lean (spec 3.4.3).
+    if let Some(line) = s.client.apply_steering_device(time.elapsed_secs_f64()) {
+        info!("{line}");
+    }
     if let Some(msg) = s.client.steer_message(time.elapsed_secs_f64()) {
         s.send(&msg);
     }

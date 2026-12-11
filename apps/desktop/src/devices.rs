@@ -521,7 +521,7 @@ fn gives_cadence(id: &str, role: Role) -> bool {
     match role {
         Role::Trainer | Role::Power => true,
         Role::Cadence => AntDeviceId::parse(id).is_none_or(|d| d.profile.is_cadence_sensor()),
-        Role::HeartRate => false,
+        Role::HeartRate | Role::Steering => false,
     }
 }
 
@@ -1331,6 +1331,10 @@ fn poll_devices(
                 r.hr_at = Some(now);
             }
             DeviceEvent::Info(info) if info.battery_pct.is_some() => r.battery = info.battery_pct,
+            // A steering plate's battery (spec 3.4.3).
+            DeviceEvent::Steerer(info) if info.battery_pct.is_some() => {
+                r.battery = info.battery_pct;
+            }
             _ => {}
         }
     }
