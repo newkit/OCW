@@ -14,8 +14,109 @@ use ocw_world::geo::{Projection, UtmFrame};
 use ocw_world::graph::RoadGraph;
 use ocw_world::grid::files::{GridIndex, INDEX_FILE, INDEX_FORMAT, ZoneEntry, grid_files};
 
-/// Writes the grid files of `worlds` (one UTM package per zone) into `out`.
-pub fn run(worlds: &[PathBuf], out: &Path, version: &str) -> Result<(), String> {
+/// A zone built in pieces (spec 4.7.3 Q7 (C)): the region's roads file
+/// and its pieces with their boxes (south, west, north, east).
+pub struct Pieced<'a> {
+    pub roads: &'a Path,
+    pub pieces: &'a [PieceArg],
+    pub name: Option<String>,
+}
+
+/// A piece and its box (south, west, north, east).
+pub type PieceArg = (PathBuf, (f64, f64, f64, f64));
+
+/// `PIECE.ocwpkg=S,W,N,E`.
+pub fn parse_piece(s: &str) -> Result<PieceArg, String> {
+    let (path, b) = s
+        .rsplit_once('=')
+        .ok_or("expected PIECE.ocwpkg=south,west,north,east")?;
+    let v: Vec<f64> = b
+        .split(',')
+        .map(|p| p.trim().parse::<f64>().map_err(|e| format!("{p}: {e}")))
+        .collect::<Result<_, _>>()?;
+    match v[..] {
+        [s, w, n, e] if s < n && w < e => Ok((PathBuf::from(path), (s, w, n, e))),
+        _ => Err("expected south,west,north,east with south < north and west < east".into()),
+    }
+}
+
+/// Writes `files` under `out`; returns their bytes.
+fn write_files(out: &Path, files: &[(String, Vec<u8>)]) -> Result<u64, String> {
+    let mut n = 0;
+    for (path, bytes) in files {
+        let p = out.join(path);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+        n += bytes.len() as u64;
+    }
+    Ok(n)
+}
+
+/// The zone of a region built in pieces, one piece in memory at a time.
+fn pieced_zone(p: &Pieced, out: &Path) -> Result<(ZoneEntry, String, usize, u64), String> {
+    use ocw_world::grid::pieces::PieceGrid;
+    let t0 = std::time::Instant::now();
+    let roads = crate::roads_cmd::read_package(p.roads)?;
+    let proj = roads.projection();
+    let size = f64::from(roads.tile_size_m);
+    let mut grid =
+        PieceGrid::new(roads, p.name.clone()).map_err(|e| format!("{}: {e}", p.roads.display()))?;
+    let (mut n_files, mut n_bytes) = (0usize, 0u64);
+    for (path, b) in p.pieces {
+        let pkg = read(path)?;
+        let own = |k| crate::roads_cmd::own_tile(&proj, *b, k, size);
+        let (files, r) = grid
+            .add_piece(&pkg, &own)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        n_bytes += write_files(out, &files)?;
+        n_files += files.len();
+        println!(
+            "piece {}: {} of its {} tiles its own; owns {} places, {} landmarks, {} bus stops, {} car parks, {} road edges",
+            path.display(),
+            r.own_tiles,
+            r.tiles,
+            r.places,
+            r.landmarks,
+            r.stops,
+            r.parking,
+            r.edges
+        );
+    }
+    let [rules, controls, tunnels, minis] = grid.unowned();
+    if rules + controls + tunnels + minis > 0 {
+        println!(
+            "  owned by no piece (taken from the first piece that has them): {rules} traffic rules, {controls} signal lists, {tunnels} tunnel sections, {minis} mini-roundabouts"
+        );
+    }
+    let (zone, blocks) = grid
+        .finish()
+        .map_err(|e| format!("{}: {e}", p.roads.display()))?;
+    n_bytes += write_files(out, &blocks)?;
+    n_files += blocks.len();
+    println!(
+        "{} + {} pieces: zone {}, {} tiles, {} graph blocks, cut in {:.1} s",
+        p.roads.display(),
+        p.pieces.len(),
+        zone.zone,
+        zone.tiles.len(),
+        zone.blocks.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    print_blocks(&zone);
+    let name = zone.name.clone();
+    Ok((zone, name, n_files, n_bytes))
+}
+
+/// Writes the grid files of `worlds` (one UTM package per zone) and of a
+/// zone built in pieces into `out`.
+pub fn run(
+    worlds: &[PathBuf],
+    pieced: Option<Pieced>,
+    out: &Path,
+    version: &str,
+) -> Result<(), String> {
     let mut zones: Vec<ZoneEntry> = Vec::new();
     let mut sources = Vec::new();
     let (mut n_files, mut n_bytes) = (0usize, 0u64);
@@ -30,14 +131,7 @@ pub fn run(worlds: &[PathBuf], out: &Path, version: &str) -> Result<(), String> 
                 zone.zone
             ));
         }
-        for (path, bytes) in &files {
-            let p = out.join(path);
-            if let Some(d) = p.parent() {
-                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-            }
-            std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))?;
-            n_bytes += bytes.len() as u64;
-        }
+        n_bytes += write_files(out, &files)?;
         n_files += files.len();
         println!(
             "{}: zone {}, {} tiles, {} graph blocks, cut in {:.1} s",
@@ -49,6 +143,20 @@ pub fn run(worlds: &[PathBuf], out: &Path, version: &str) -> Result<(), String> 
         );
         print_blocks(&zone);
         sources.push(pkg.name.clone());
+        zones.push(zone);
+    }
+    if let Some(p) = pieced {
+        let (zone, name, n, b) = pieced_zone(&p, out)?;
+        if zones.iter().any(|z| z.zone == zone.zone) {
+            return Err(format!(
+                "{}: a second package of zone {} (one package per zone for now)",
+                p.roads.display(),
+                zone.zone
+            ));
+        }
+        n_files += n;
+        n_bytes += b;
+        sources.push(name);
         zones.push(zone);
     }
     let index = GridIndex {
