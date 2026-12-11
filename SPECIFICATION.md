@@ -3,10 +3,11 @@
 **Cross-Platform Indoor Cycling Simulation**
 
 Project Description and Technical Architecture
-Version 9.27 – December 2026
+Version 9.28 – December 2026
 
 | Version | Change |
 |---|---|
+| 9.28 | **World builds need less than half the memory, with byte-identical packages** (4.7 *Build memory*): the Black Forest trial-city box (48.95–49.08 N, 8.28–8.52 E, 661 MB of 2 m DTM) peaked at **9.13 GB** and now at **4.00 GB** (−56 %), the package and its findings byte for byte the same (Andorra too, also with the DTM forced onto disk). Four changes: the DTM's heights wait in a scratch file beside the package with a 256 MB cache of recently used tiles (`--dem-cache-mb`, `--dem-spill-dir`; package and `roads`); each OSM extract's areas are thinned as they are read, before the next extract (the read peak 7.63 → 3.49 GB); the raw OSM areas go once the building footprints are made, the DEM after the water levels, the other OSM inputs before the checks; the builder uses jemalloc on Linux like the game server (5.63 → 4.18 GB in a side-by-side run, no slower). |
 | 9.27 | **The log is readable in the headset in PC VR too: the desktop app has the browser's log panel, opened and closed by holding the right stick's click (0.6 s), from the menu or with `vr.log`** (the user, 2026-12-11: the option to turn on the log would also help the desktop VR version; 14I *The log in VR*). One panel for both apps (`ocw_ui::vr_log`); the desktop feeds it from its own log, kept in memory (`ocw_ui::log_ring`, the newest 2000 lines: warnings, errors and the `prof` lines). Only while VR runs (`--vr`, `--vr-sim`). Emulated head only; no headset run yet.  (Renumbered at the merge into main: 9.23 on the branch.) |
 | 9.26 | **The frame profile is in every version: the desktop app writes the same `prof` lines as the browser, flat and in PC VR, with the A/B sweep and the part switches (`--frame-profile [sweep]`, `--profile-off`, console `vrprofile`)** (asked by the user, 2026-12-11: "the profiling is something we need in all versions"; 14I *Profiling*, *In the desktop app*): the measuring moved from the browser app into the shared `ocw-ui`; natively the GPU's time per pass comes from timestamp queries, the render thread is listed beside the main thread, and a PC headset adds the OpenXR frame loop's numbers with the wait for the headset counted outside the app. Checked flat on a build machine and as a Windows VR compile, not on a headset.  (Renumbered at the merge into main: 9.22 on the branch.) |
 | 9.25 | **The VR app profiles itself into the page log: every 10 s where the frame's time goes (the page thread by part, the GPU by pass, draw calls and triangles, the visible meshes by category, pipeline compiles and long frames with their cause), a summary when the VR session ends, switches in the address to turn parts of the scene off, and an automatic A/B sweep (`vrprofile=sweep`)** (asked by the user, 2026-12-10; 14I *Profiling*): the Quest 3 ran at 5 – 14 fps and shortening the view distance did not help, so the next optimisations are chosen by measurement. Measured so far only on a build machine with the emulated headset, not on the Quest.  (Renumbered at the merge into main: 9.14 on the branch.) |
@@ -3189,6 +3190,25 @@ The machine was shared with other builds throughout; on a saturated machine the 
 **Equivalence:** every package of the new code is byte-identical to the old code's on the same input (`scripts/world-profile.sh --ref`, Liechtenstein, Black Forest north and Tenerife, five rounds; the old binary built from the unchanged tree, run with `--no-profile`). One Tenerife comparison differed only because the SRTM tiles in `data/tenerife` were downloaded again between the two builds (SRTM fallback 0 → 2 tiles); old and new code on the new data are identical again, and repeated runs of the new code are identical.
 
 **What remains (open):** the area extract (`read OSM areas` 21 s for the Black Forest: the PBF passes 12 s, `retain near` 6 s, single-threaded hash-set work), the through-road filter (2 × 3 s), land-use cleaning and water levels; the region graph's profiles are computed and then replaced by the context graph's (`transfer_profiles` takes all of them), which would save another 8 s but changes the bridge spans derived from them, so it needs its own equivalence check.
+
+**Build memory (v9.28).** The peak resident set of `world-builder package` grows with the region; four changes cut it without changing a byte of the package:
+
+- **The DTM waits on disk.** After loading (and the feathering's coverage), a DTM larger than `--dem-cache-mb` (default 256 MB) is written to a nameless scratch file in `--dem-spill-dir` (default: the folder of `--out`); its tiles are read back on demand into a cache of that size, the least recently used dropped first, each thread keeping its last four tiles without a lock. The heights come back as the same bits, so every sample is the same (`ocw_worldgen::dtm::GridLayer::spill_to`, tested with a cache of 4 of 30 tiles from several threads). The 2 m DTM is about 1 GB per 1,000 km²; the whole Black Forest north box would hold 8–11 GB. The `roads` pass (4.7.3 Q7 (C)) parks it the same way.
+- **Each OSM extract is thinned as it is read** (`AreaData::read_pbfs_near`): after an extract's areas are read, only what the region could need stays – every relation, every member way of any extract's relations, coastlines, ways that overlap the region or lack a node in that extract, and their nodes – before the next extract is read; the exact cut (`retain_near`) after the merge gives the same data as reading everything first (unit test with a relation whose member is only in the other extract). Also used by `vegetation` and the roof colours.
+- **Inputs go after their last use:** the raw OSM areas right after the building footprints (now made before the road graph), the DEM and the conformed terrain after the water levels, the OSM roads, areas, water test and footprints before the checks.
+- **jemalloc** (Linux): glibc's malloc kept most of what the stages freed resident; jemalloc returns it, as in the game server (11.5).
+
+Measured on leela (2026-12-11, trial-city box 48.95–49.08 N, 8.28–8.52 E, `--projection utm`, three Regierungsbezirk extracts):
+
+| | origin/main | all four changes | without jemalloc (side by side) | with jemalloc (side by side) |
+|---|---|---|---|---|
+| peak | 9.13 GB | 4.00 GB (−56 %) | 5.63 GB | 4.18 GB |
+| read OSM areas (peak / end) | 7.63 / 6.07 GB | 3.49 / 1.90 GB | | |
+| road graph (peak) | 9.05 GB | 4.00 GB | | |
+| invariants, findings (peak) | 9.13 GB | 3.30 GB | | |
+| wall | 1341 s (load 12) | 1851 s (load 14) | 2274 s | 2216 s (both at load 13–25) |
+
+The package and its findings (as a set; their order varies between any two runs) are identical to origin/main's; Andorra (leela, 5 m DTM) is byte-identical in every variant, also with `--dem-cache-mb 1` (10,387 tiles read back): 1.82 GB → 1.03 GB. The longer wall time of the single runs came from the machine's load (the road graph's single-threaded solve; the DTM is not read there): side by side on the same load, jemalloc was 2.5 % faster. A side finding: the TRFC section differed between runs of the same binary – `traffic::add_traffic` collects the ways at each control node in hash-map order (`for wid in by_way.keys()`); open, not changed here. The checks at the end are no longer the peak (lint +1.35 GB over its start); the road graph is (`surface solve`), then the per-extract read.
 
 **Manifest, signatures and cache (implemented, Phase 3):**
 
