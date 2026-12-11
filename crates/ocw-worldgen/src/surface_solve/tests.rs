@@ -596,3 +596,74 @@ fn a_cycleway_under_a_road_digs_for_its_own_headroom() {
     assert!(shortfalls(&g_all, &cs, &headroom).is_empty());
     assert_eq!(shortfalls(&g, &cs, &all).len(), 1);
 }
+
+/// Spec 4.7.3 Q7 (C): with the blocks on fixed lines (`Options::anchor`,
+/// the grid's absolute 16 km lines) a road far away – another part of a
+/// larger region – changes neither the blocks nor the heights of the
+/// roads here; counted from the graph's own south-west corner it moves
+/// every block line and so the heights.
+#[test]
+fn anchored_blocks_do_not_move_with_the_graphs_extent() {
+    let (a, plan) = synthetic::network(12, 12, 160.0, 11);
+    let mut far = a.clone();
+    let extra = line(300.0, RoadClass::Secondary, |s| 400.0 + 0.01 * s);
+    let base = far.vertices.len() as u32;
+    for v in &extra.vertices {
+        far.vertices.push([v[0] - 6_000.0, v[1] - 6_000.0]);
+    }
+    for e in &extra.edges {
+        let mut e = e.clone();
+        e.id = EdgeId(9_999);
+        e.from = VertexId(e.from.0 + base);
+        e.to = VertexId(e.to.0 + base);
+        for p in &mut e.points {
+            *p = [p[0] - 6_000.0, p[1] - 6_000.0];
+        }
+        far.edges.push(e);
+    }
+    let inputs = Inputs {
+        plan: Some(&plan),
+        ..Default::default()
+    };
+    let solve = |g: &RoadGraph, anchor| {
+        let mut g = g.clone();
+        let st = surface_solve(
+            &mut g,
+            &inputs,
+            &Options {
+                block_m: 700.0,
+                ring_m: 300.0,
+                anchor,
+                ..Default::default()
+            },
+        );
+        (g, st)
+    };
+    let n = a.edges.len();
+    let same = |x: &RoadGraph, y: &RoadGraph| {
+        x.edges[..n]
+            .iter()
+            .zip(&y.edges[..n])
+            .all(|(p, q)| p.profile == q.profile)
+    };
+    let anchor = Some([350.0, 250.0]);
+    let (ga, sa) = solve(&a, anchor);
+    let (gf, sf) = solve(&far, anchor);
+    assert!(sa.blocks.len() >= 4, "{}", sa.blocks.len());
+    assert_eq!(sf.blocks.len(), sa.blocks.len() + 1);
+    let keys = |s: &Stats| s.blocks.iter().map(|b| b.block).collect::<Vec<_>>();
+    assert!(keys(&sa).iter().all(|k| keys(&sf).contains(k)));
+    assert!(
+        same(&ga, &gf),
+        "anchored blocks: the far road moved heights here"
+    );
+    // Counted from the corner, the same far road moves the lines.
+    let (ca, _) = solve(&a, None);
+    let (cf, _) = solve(&far, None);
+    assert!(!same(&ca, &cf), "the corner-counted blocks did not move");
+    // The grid anchor: block lines on whole 16 km of the UTM frame.
+    let frame = ocw_world::geo::UtmFrame::around(49.0, 8.4);
+    let [ax, az] = grid_anchor(&frame);
+    assert_eq!((frame.easting0 + ax).rem_euclid(16_000.0), 0.0);
+    assert_eq!((frame.northing0 - az).rem_euclid(16_000.0), 0.0);
+}

@@ -46,12 +46,23 @@ use crate::landuse::{Area, SEA_DEPTH_M, SURFACE_MIN_WIDTH_M, WATER_DEPTH_M, Wate
 /// Rise of the terrain per metre across a shoreline (m/m): the flattest
 /// bank of the fit (0.1 × 15 m = 1.5 m at the band's edge) …
 pub const SLOPE: f64 = 0.1;
-/// … and the steepest. Each water body's fitted banks take one slope, the
-/// median rise over distance of its land vertices in the band within these
-/// bounds: one slope for all its band keeps the drawn shore on the outline
-/// (the distance field stays linear), the median keeps a lake in steep
-/// country from being ringed by a cut-down terrace.
+/// … and the steepest. A water body's fitted banks take the median rise
+/// over distance of its land vertices in the band within these bounds,
+/// measured around each 1 km tile (its land vertices in the 3 × 3 tiles
+/// around it, [`SLOPE_REACH_TILES`]) and blended between the tiles'
+/// middles: a slope that changes only slowly along the band keeps the
+/// drawn shore on the outline (the target is the level at the outline
+/// whatever the slope), the median keeps a lake in steep country from
+/// being ringed by a cut-down terrace – and a bank's slope depends only on
+/// the ground within 2 km, so a piece of a large region (spec 4.7.3 Q7
+/// (C)) fits its banks as the whole region does; one slope for a whole
+/// body (before v9.19) made a river through a region fit differently in
+/// each piece.
 pub const MAX_SLOPE: f64 = 0.5;
+/// The tiles around a tile whose band vertices measure its bank slope
+/// (1: the 3 × 3 tiles); with the blend between tile middles a vertex's
+/// slope reads the ground up to `SLOPE_REACH_TILES + 1` tiles away.
+pub const SLOPE_REACH_TILES: i32 = 1;
 /// Width of the fitted band on either side of the outline, in grid steps:
 /// every vertex of a cell the outline crosses lies within √2 steps.
 pub const BAND_CELLS: f64 = 1.5;
@@ -492,26 +503,74 @@ pub fn fit_shores(
         let keep = kept.contains(&v) || on_road(p);
         Some((v, keep, h, level, d, oi))
     });
-    // Each water body's bank slope: the median rise over distance of its
-    // land vertices in the band.
-    let mut ratios: HashMap<usize, Vec<f64>> = HashMap::new();
-    for &(_, keep, h, level, d, oi) in changes.iter().flatten() {
+    // Each water body's bank slope around each tile: the median rise over
+    // distance of its land vertices in the band in the tiles around it.
+    let size = f64::from(pkg.tile_size_m);
+    let tile_of = |v: Vertex| TileKey::containing([v.0 as f64 * sp, v.1 as f64 * sp], size);
+    let mut ratios: HashMap<(usize, TileKey), Vec<f64>> = HashMap::new();
+    for &(v, keep, h, level, d, oi) in changes.iter().flatten() {
         if d >= 2.0 && !keep {
-            ratios.entry(oi).or_default().push(f64::from(h - level) / d);
+            ratios
+                .entry((oi, tile_of(v)))
+                .or_default()
+                .push(f64::from(h - level) / d);
         }
     }
-    let slope: HashMap<usize, f64> = ratios
-        .into_iter()
-        .map(|(oi, mut r)| {
-            r.sort_by(f64::total_cmp);
-            (oi, r[r.len() / 2].clamp(SLOPE, MAX_SLOPE))
+    let mut slope: HashMap<(usize, TileKey), Option<f64>> = HashMap::new();
+    let mut tile_slope = |oi: usize, t: TileKey| -> Option<f64> {
+        *slope.entry((oi, t)).or_insert_with(|| {
+            let r = SLOPE_REACH_TILES;
+            let mut all: Vec<f64> = (-r..=r)
+                .flat_map(|dz| (-r..=r).map(move |dx| (dx, dz)))
+                .filter_map(|(dx, dz)| {
+                    ratios.get(&(
+                        oi,
+                        TileKey {
+                            x: t.x + dx,
+                            z: t.z + dz,
+                        },
+                    ))
+                })
+                .flatten()
+                .copied()
+                .collect();
+            if all.is_empty() {
+                return None;
+            }
+            all.sort_by(f64::total_cmp);
+            Some(all[all.len() / 2].clamp(SLOPE, MAX_SLOPE))
         })
-        .collect();
+    };
+    // Blended between the middles of the four tiles nearest the vertex.
+    let mut slope_at = |oi: usize, v: Vertex| -> f64 {
+        let (fx, fz) = (v.0 as f64 * sp / size - 0.5, v.1 as f64 * sp / size - 0.5);
+        let (i0, k0) = (fx.floor(), fz.floor());
+        let (tx, tz) = (fx - i0, fz - k0);
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for (di, dk, w) in [
+            (0, 0, (1.0 - tx) * (1.0 - tz)),
+            (1, 0, tx * (1.0 - tz)),
+            (0, 1, (1.0 - tx) * tz),
+            (1, 1, tx * tz),
+        ] {
+            let t = TileKey {
+                x: i0 as i32 + di,
+                z: k0 as i32 + dk,
+            };
+            if w > 0.0
+                && let Some(k) = tile_slope(oi, t)
+            {
+                sum += w * k;
+                weight += w;
+            }
+        }
+        if weight > 0.0 { sum / weight } else { SLOPE }
+    };
     let changes: Vec<Option<Planned>> = changes
         .into_iter()
         .map(|c| {
             let (v, keep, h, level, d, oi) = c?;
-            let k = slope.get(&oi).copied().unwrap_or(SLOPE);
+            let k = slope_at(oi, v);
             // Under the water the bank goes on down to the depth of the
             // water body, deeper along a steep shore (the band needs it).
             let floor = -outlines[oi].depth().max(k * BAND_CELLS * sp);
@@ -728,6 +787,24 @@ pub fn rivers(
     kept: &HashSet<Vertex>,
     on_road: &(dyn Fn([f64; 2]) -> bool + Sync),
 ) -> RiverStats {
+    rivers_with(pkg, lines, areas, kept, on_road, None)
+}
+
+/// [`rivers`] with the wide rivers' levels from `river_level` (the
+/// region's river and lake levels, `crate::water::WaterLevels::level_at`)
+/// where it has one, before the land use's levels and the ground: those
+/// are known only on the package's own tiles, so a river running beyond a
+/// piece of a region (spec 4.7.3 Q7 (C)) would be levelled on what the
+/// piece sees of it – the region's levels give every piece and the whole
+/// region the same ribbon.
+pub fn rivers_with(
+    pkg: &mut WorldPackage,
+    lines: &[WaterLine],
+    areas: &[Outline],
+    kept: &HashSet<Vertex>,
+    on_road: &(dyn Fn([f64; 2]) -> bool + Sync),
+    river_level: Option<&(dyn Fn([f64; 2]) -> Option<f64> + Sync)>,
+) -> RiverStats {
     let mut st = RiverStats::default();
     let sp = pkg.spacing_m();
     // Lakes and the sea end a ribbon; narrow areas (rivers drawn as areas)
@@ -770,7 +847,10 @@ pub fn rivers(
             .iter()
             .map(|&p| {
                 if wide {
-                    level_at(pkg, p).or_else(|| pkg.surface_height(p[0], p[1]))
+                    river_level
+                        .and_then(|f| f(p))
+                        .or_else(|| level_at(pkg, p))
+                        .or_else(|| pkg.surface_height(p[0], p[1]))
                 } else {
                     pkg.surface_height(p[0], p[1]).map(|h| h - DRAPED_BELOW_M)
                 }

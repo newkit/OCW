@@ -16,6 +16,8 @@
 //! world-builder keys fingerprint FILE               (a key file's, a package's or a manifest's)
 //! world-builder sign --key KEY PKG | verify PKG | publish PKG --out DIR | diff OLD NEW
 //! world-builder package … --patch FILE.ocwpatch      (world patches, spec §14 Phase 16 16C)
+//! world-builder roads [--pbf … --poly … --projection utm] --out REGION.ocwroads   (spec 4.7.3 Q7 (C) pass 1)
+//! world-builder package --roads REGION.ocwroads --bbox S,W,N,E --out PIECE.ocwpkg  (pass 2: one piece)
 //! world-builder patch check --world PKG FILE [--pbf PBF]
 //! world-builder recipe write --world PKG --log FILE   (the build recipe, spec 16H Q17; OCW_RECIPE_LOG)
 //! world-builder condition --world PKG [--pbf PBF…]   (road condition RCND, smoothness report)
@@ -36,6 +38,7 @@ mod plants_cmd;
 mod quality_cmd;
 mod recipe_cmd;
 mod road_rules_cmd;
+mod roads_cmd;
 mod roofs_cmd;
 mod traffic_counts_cmd;
 
@@ -197,6 +200,58 @@ enum Cmd {
         /// Folder of that scratch file (default: the folder of --out).
         #[arg(long, value_name = "DIR")]
         dem_spill_dir: Option<PathBuf>,
+        /// Build one piece of a large region on its solved roads (spec
+        /// 4.7.3 Q7 (C), pass 2): FILE from `world-builder roads`; no graph
+        /// is built or solved here, the region's whole graph, junction
+        /// rules and places are taken as they are, and only the ground of
+        /// the --bbox piece (the tiles whose middle lies in it) plus
+        /// --piece-margin-tiles around it is built, each tile exactly as
+        /// the whole region's package has it. The projection, region and
+        /// time zone come from FILE.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["origin", "patch", "time_zone"])]
+        roads: Option<PathBuf>,
+        /// With --roads: the ring of tiles built around the piece's own
+        /// tiles (2 = 2 km), so the ground stages of the own tiles read
+        /// the same neighbours as in the whole region (a bank's slope
+        /// reads the ground up to 2 tiles away, `shore::SLOPE_REACH_TILES`).
+        #[arg(long, default_value_t = 2, requires = "roads")]
+        piece_margin_tiles: i32,
+    },
+    /// The solved roads of a whole region (spec 4.7.3 Q7 (C), pass 1): the
+    /// road graph with its cleaning, bridges, the joint height solve (its
+    /// 16 km blocks on the grid's absolute lines with --projection utm),
+    /// the junction rules and places (JNCT) and the roads' OSM layers,
+    /// written as one roads file – a package without tiles – that every
+    /// piece's `package --roads FILE --bbox PIECE` builds its ground on.
+    Roads {
+        #[command(flatten)]
+        src: SourceArgs,
+        #[arg(long, default_value = "Liechtenstein")]
+        name: String,
+        /// Projection origin of the local metres (lat,lon; default: the
+        /// region's centre); as `package --origin`.
+        #[arg(long, value_parser = parse_latlon)]
+        origin: Option<(f64, f64)>,
+        /// Map projection, as `package --projection`; the pieces take it
+        /// from the file. A grid build needs `utm`.
+        #[arg(long, default_value = "local", value_parser = ocw_worldgen::build::ProjectionChoice::parse)]
+        projection: ocw_worldgen::build::ProjectionChoice,
+        /// IANA time zone (default: the region's at the origin).
+        #[arg(long, value_name = "ZONE")]
+        time_zone: Option<String>,
+        /// Skip the world cleaning passes (as `package --no-clean`; the
+        /// pieces must be built with it too).
+        #[arg(long)]
+        no_clean: bool,
+        /// Terrain samples per tile side of the pieces (as `package
+        /// --samples`): the water levels are made for its grid.
+        #[arg(long, default_value_t = 101)]
+        samples: u32,
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// The stage profile as JSON (as `package --profile`).
+        #[arg(long, value_name = "FILE")]
+        profile: Option<PathBuf>,
     },
     /// World patches (spec §14 Phase 16 16C).
     Patch {
@@ -1907,6 +1962,22 @@ fn read_area_inputs(
     }
 }
 
+/// The height solve's options for a package in `proj`: on a UTM frame the
+/// blocks lie on the grid's absolute 16 km lines in their fixed order
+/// (spec 4.7.3 Q7 (C)), so the roads pass of a region and any part of it
+/// cut the blocks alike; on the local rule they are counted from the
+/// graph's south-west corner as before.
+fn solve_options(proj: &ocw_world::geo::Projection) -> ocw_worldgen::surface_solve::Options {
+    use ocw_worldgen::surface_solve as ss;
+    ss::Options {
+        anchor: match proj {
+            ocw_world::geo::Projection::Utm(f) => Some(ss::grid_anchor(f)),
+            ocw_world::geo::Projection::Local(_) => None,
+        },
+        ..ss::Options::default()
+    }
+}
+
 /// A road graph with its profiles and, when cleaning (spec §4.8), its
 /// cleaned centrelines, snapped ends, eased junction mouths, vertical
 /// curves and detected bridge spans (with straight decks).
@@ -2063,7 +2134,7 @@ fn prepared_graph(
                 jh::solve(
                     &mut graph,
                     &inputs,
-                    &ss::Options::default(),
+                    &solve_options(proj),
                     |e| layers.get(&osm_way[e]).copied().unwrap_or(0),
                     &walls,
                 )
@@ -2101,7 +2172,7 @@ fn prepared_graph(
             out.stats
         } else {
             stage(ss::STAGE, || {
-                ss::surface_solve(&mut graph, &inputs, &ss::Options::default())
+                ss::surface_solve(&mut graph, &inputs, &solve_options(proj))
             })
         };
         check(ss::STAGE, &graph);
@@ -2435,6 +2506,9 @@ struct PackageArgs {
     /// The DTM heights kept in memory, and where the rest waits.
     dem_cache_mb: u64,
     dem_spill_dir: Option<PathBuf>,
+    /// A piece on the region's solved roads (spec 4.7.3 Q7 (C)).
+    roads: Option<PathBuf>,
+    piece_margin_tiles: i32,
 }
 
 /// The time zone a package gets (spec §14 Phase 9): `--time-zone` (checked
@@ -2586,6 +2660,162 @@ fn settle_junctions(pkg: &mut ocw_world::WorldPackage) -> ocw_worldgen::clean::S
     ocw_worldgen::clean::settle_terrain_under_surfaces(pkg, 0.05, &samples)
 }
 
+/// What a piece takes from its region's roads file besides the graph
+/// (spec 4.7.3 Q7 (C)).
+struct FromRoads {
+    index: Option<std::sync::Arc<ocw_world::junction::section::JunctionIndex>>,
+    road_layers: Option<ocw_world::road_layers::RoadLayers>,
+    region: Option<ocw_world::region::PackageRegion>,
+    time_zone: Option<String>,
+    water: Option<ocw_worldgen::water::SolvedWater>,
+}
+
+/// The junction rules and outlines of `graph` with the places and their
+/// solved surfaces (section JNCT, layout 6), from the graph and each
+/// edge's OSM dress alone – the same in a package and in the roads pass
+/// of a region (spec 4.7.3 Q7 (C)).
+fn junctions_of(
+    graph: &ocw_world::graph::RoadGraph,
+    clean: bool,
+    dress: &[Option<ocw_world::RoadDress>],
+    report: &mut Vec<String>,
+) -> std::sync::Arc<ocw_world::junction::section::JunctionIndex> {
+    let index = std::sync::Arc::new(stage("junction sections (JNCT)", || {
+        ocw_worldgen::junctions::junction_index(graph, clean)
+    }));
+    let (places, lines) = stage("places (JNCT layout 6)", || {
+        let side = ocw_worldgen::road_places::side_dress(graph, dress);
+        ocw_worldgen::road_places::places_of_graph(graph, index.clone(), &side)
+    });
+    report.extend(lines);
+    if places.is_empty() {
+        return index;
+    }
+    let mut i = (*index).clone();
+    i.places = places;
+    std::sync::Arc::new(i)
+}
+
+/// `world-builder roads` (spec 4.7.3 Q7 (C), pass 1): the solved roads of
+/// the whole region, written to `out` for its pieces.
+#[allow(clippy::too_many_arguments)]
+fn solved_roads(
+    src: SourceArgs,
+    name: &str,
+    origin: Option<(f64, f64)>,
+    projection: ocw_worldgen::build::ProjectionChoice,
+    time_zone: Option<String>,
+    clean: bool,
+    samples: u32,
+    out: &std::path::Path,
+) {
+    let t = Instant::now();
+    quality_cmd::begin_build();
+    let (region, _) = cut_region(&src.poly, None, origin, projection);
+    let proj = region.projection();
+    let osm = stage("read OSM roads", || read_osm(&src.pbf, &region));
+    let dem = stage("elevation (DEM)", || load_dem(&src, &region));
+    // The water test of the bridge detection; the areas go after it.
+    let inputs = clean.then(|| {
+        stage("read OSM areas", || {
+            read_area_inputs(&src.pbf, &region, &proj)
+        })
+    });
+    let water_test = inputs.as_ref().map(|i| {
+        stage("water test index", || {
+            ocw_worldgen::bridges::WaterTest::new(&i.areas, &i.lines, &i.outlines)
+        })
+    });
+    let profiled = stage("road graph", || {
+        profiled_graph(&osm, &dem, &region, None, water_test.as_ref(), None)
+    });
+    // The region's water levels: a river's level runs down its whole
+    // chain, so the pieces take them from here.
+    let water = inputs.as_ref().map(|i| {
+        stage("water levels (region)", || {
+            let spacing = 1000.0 / f64::from(samples.max(2) - 1);
+            let ground = |p: [f64; 2]| {
+                let (lat, lon) = proj.unproject(p);
+                dem.elevation(lat, lon)
+            };
+            ocw_worldgen::water::WaterLevels::new(&i.water, spacing, &ground).solved(spacing)
+        })
+    });
+    drop(water_test);
+    drop(inputs);
+    drop(dem);
+    let Profiled {
+        graph,
+        stats,
+        spans,
+        ..
+    } = profiled;
+    let dress = stage("road dress (edges)", || {
+        let ways = ocw_worldgen::dress::way_dresses(&osm);
+        let sidewalks = ocw_worldgen::dress::sidewalk_ways(&osm, &proj);
+        ocw_worldgen::dress::edge_dresses(&graph, &ways, &sidewalks).0
+    });
+    let mut report = Vec::new();
+    let index = junctions_of(&graph, clean, &dress, &mut report);
+    let zone = package_time_zone(time_zone, region.origin()).unwrap_or_else(|e| {
+        eprintln!("--time-zone: {e}");
+        std::process::exit(2);
+    });
+    let road_layers = ocw_worldgen::plan_check::kept_road_layers(&graph);
+    let (edges, fingerprint) = (graph.edges.len(), graph.fingerprint());
+    let mut pkg = ocw_world::WorldPackage {
+        name: name.to_string(),
+        origin: proj.origin(),
+        tile_size_m: 1000.0,
+        samples: 101,
+        tiles: Default::default(),
+        graph: Some(std::sync::Arc::new(graph)),
+        landuse: None,
+        buildings: None,
+        bridges: None,
+        routes: Vec::new(),
+        region: Some(region.package_region()),
+        time_zone: Some(zone.clone()),
+        look: Default::default(),
+        obstacles: None,
+        places: None,
+        junctions: Some(std::sync::Arc::new(
+            ocw_world::junction::section::JunctionData {
+                index: Some(index),
+                strip_edges: None,
+                mini_roundabouts: None,
+            },
+        )),
+        traffic: None,
+        aero: None,
+        projection: None,
+    };
+    pkg.set_projection(proj);
+    pkg.look.road_layers = road_layers;
+    let solved = roads_cmd::SolvedRoads {
+        pkg,
+        spans,
+        plan_vertices: ocw_worldgen::junctions::kept_plan_vertices().map(|v| (*v).clone()),
+        stats,
+        water,
+    };
+    let size = stage("write", || roads_cmd::write(&solved, out)).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    for line in report {
+        println!("{line}");
+    }
+    println!(
+        "{name}: solved roads of the region, {edges} road edges ({:.0} km, graph {fingerprint:016x}), {} detected bridge spans, time zone {zone}, {:.1} MB, {:.1} s",
+        solved.stats.length_km,
+        solved.spans.len(),
+        size as f64 / 1e6,
+        t.elapsed().as_secs_f64()
+    );
+    println!("roads: {}", out.display());
+}
+
 fn package(args: PackageArgs) {
     let PackageArgs {
         src,
@@ -2606,11 +2836,43 @@ fn package(args: PackageArgs) {
         strict_patch,
         dem_cache_mb,
         dem_spill_dir,
+        roads,
+        piece_margin_tiles,
     } = args;
     let t = Instant::now();
     quality_cmd::begin_build();
-    let (region, context) = cut_region(&src.poly, bbox, origin, projection);
-    let proj = region.projection();
+    // A piece on the region's solved roads (spec 4.7.3 Q7 (C), pass 2):
+    // the graph and what was made from it come from the roads file.
+    let solved = roads.as_ref().map(|f| {
+        stage("read solved roads", || roads_cmd::read(f)).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1);
+        })
+    });
+    let piece_box = bbox
+        .as_ref()
+        .map(|b| (b.min_lat, b.min_lon, b.max_lat, b.max_lon));
+    let (region, context) = match (&solved, bbox) {
+        // The piece's box itself is read (with load_box's margin), not
+        // the region polygon cut to it: every tile whose middle lies in
+        // the box is the piece's own.
+        (Some(_), Some(b)) => (b, None),
+        (Some(_), None) => (load_region(&src.poly), None),
+        (None, bbox) => cut_region(&src.poly, bbox, origin, projection),
+    };
+    let proj = match &solved {
+        Some(r) => {
+            let p = r.pkg.projection();
+            println!(
+                "solved roads: {} road edges (graph {:016x}), projection {}",
+                r.pkg.graph.as_ref().map_or(0, |g| g.edges.len()),
+                r.pkg.graph.as_ref().map_or(0, |g| g.fingerprint()),
+                p.describe()
+            );
+            p
+        }
+        None => region.projection(),
+    };
     let near = context.clone().unwrap_or_else(|| region.clone());
     let mut osm = stage("read OSM roads", || read_osm(&src.pbf, &near));
     // World patches (spec §14 Phase 16 16C): the OSM tags first.
@@ -2667,16 +2929,51 @@ fn package(args: PackageArgs) {
             ocw_worldgen::bridges::WaterTest::new(&i.areas, &i.lines, &i.outlines)
         })
     });
-    let profiled = stage("road graph", || {
-        profiled_graph(
-            &osm,
-            &dem,
-            &region,
-            context,
-            water_test.as_ref(),
-            (!patches.is_empty()).then_some(&mut patching),
-        )
-    });
+    // What the roads file brings besides the graph (the piece's): the
+    // junction rules with their places, the roads' layers, the region and
+    // the time zone of the whole region.
+    let mut from_roads: Option<FromRoads> = None;
+    let profiled = match solved {
+        Some(r) => {
+            let roads_cmd::SolvedRoads {
+                pkg: rp,
+                spans,
+                plan_vertices,
+                stats,
+                water,
+            } = r;
+            // The junction surfaces the solve planned (the plan is made
+            // before the solve: a piece cannot make it again).
+            ocw_worldgen::junctions::keep_plan_vertex_flags(plan_vertices.map(std::sync::Arc::new));
+            from_roads = Some(FromRoads {
+                index: rp.junctions.as_ref().and_then(|j| j.index.clone()),
+                road_layers: rp.look.road_layers,
+                region: rp.region,
+                time_zone: rp.time_zone,
+                water,
+            });
+            let graph = rp
+                .graph
+                .map(|g| std::sync::Arc::try_unwrap(g).unwrap_or_else(|g| (*g).clone()))
+                .unwrap_or_default();
+            Profiled {
+                graph,
+                stats,
+                spans,
+                context: None,
+            }
+        }
+        None => stage("road graph", || {
+            profiled_graph(
+                &osm,
+                &dem,
+                &region,
+                context,
+                water_test.as_ref(),
+                (!patches.is_empty()).then_some(&mut patching),
+            )
+        }),
+    };
     let (graph, stats) = (&profiled.graph, &profiled.stats);
     let base = |x: f64, z: f64| {
         let (lat, lon) = proj.unproject([x, z]);
@@ -2698,7 +2995,13 @@ fn package(args: PackageArgs) {
     if clean {
         terrain = terrain.nearest_point_only();
     }
-    let mut pkg = ocw_worldgen::package::build_package_on(
+    // A piece takes the tiles of the whole region's cover whose middle
+    // lies in its box, and a ring of --piece-margin-tiles around them.
+    let keep = |k: ocw_world::package::TileKey| match (&from_roads, piece_box) {
+        (Some(_), Some(b)) => roads_cmd::piece_tile(&proj, b, piece_margin_tiles, k, 1000.0),
+        _ => true,
+    };
+    let mut pkg = ocw_worldgen::package::build_package_on_tiles(
         &name,
         proj.origin(),
         graph,
@@ -2713,10 +3016,30 @@ fn package(args: PackageArgs) {
         } else {
             ocw_worldgen::package::TileCover::Box
         },
+        &keep,
     );
     stage_end();
     pkg.set_projection(proj);
-    pkg.region = Some(region.package_region());
+    pkg.region = match &from_roads {
+        Some(r) => r.region.clone(),
+        None => Some(region.package_region()),
+    };
+    if let (Some(_), Some(b)) = (&from_roads, piece_box) {
+        let own = pkg
+            .tiles
+            .keys()
+            .filter(|k| roads_cmd::own_tile(&proj, b, **k, 1000.0))
+            .count();
+        println!(
+            "piece: {} tiles, {own} of them its own (middle in {:.4},{:.4},{:.4},{:.4}), {} in the {piece_margin_tiles} km margin",
+            pkg.tiles.len(),
+            b.0,
+            b.1,
+            b.2,
+            b.3,
+            pkg.tiles.len() - own
+        );
+    }
     // Road surfaces from OSM `surface` (section RSRF, Phase 8 T2), on the
     // strips as built (before any cleaning).
     let way_surfaces = ocw_worldgen::filter::way_surfaces(&osm);
@@ -2740,10 +3063,13 @@ fn package(args: PackageArgs) {
     let (conditioned, _) = ocw_worldgen::package::apply_road_condition(&mut pkg, graph, |e| {
         way_conditions.get(&e.osm_way).copied().unwrap_or_default()
     });
-    let zone = package_time_zone(time_zone, region.origin()).unwrap_or_else(|e| {
-        eprintln!("--time-zone: {e}");
-        std::process::exit(2);
-    });
+    let zone = match from_roads.as_ref().and_then(|r| r.time_zone.clone()) {
+        Some(z) => z,
+        None => package_time_zone(time_zone, region.origin()).unwrap_or_else(|e| {
+            eprintln!("--time-zone: {e}");
+            std::process::exit(2);
+        }),
+    };
     println!("time zone: {zone}");
     pkg.time_zone = Some(zone);
     let terrain_s = t.elapsed().as_secs_f64();
@@ -2765,7 +3091,7 @@ fn package(args: PackageArgs) {
         let (edges, separate) = ocw_worldgen::dress::edge_dresses(graph, &ways, &sidewalks);
         let crossings = ocw_worldgen::dress::edge_crossings(&osm, graph, &proj);
         let s = ocw_worldgen::dress::apply_road_dress(&mut pkg, graph, &edges, &crossings);
-        (s, separate, sidewalks.len())
+        (s, separate, sidewalks.len(), edges)
     });
     area_report.push(format!(
         "road dress (RDRS): {} strips, {} marked, {} with sidewalks ({} edge sides from {} separate sidewalk ways), {} with cycle lanes; {} crossings / stop / give-way lines placed, {} not on a strip",
@@ -2830,8 +3156,20 @@ fn package(args: PackageArgs) {
                     .covers(p, spacing)
                     .then(|| terrain.height(p[0], p[1]))
             };
+            // A piece levels its water with the region's levels: a river's
+            // level runs down its whole chain (spec 4.7.3 Q7 (C)).
+            let solved = from_roads.as_ref().and_then(|r| r.water.as_ref());
+            let levels = solved.and_then(|w| w.levels(&i.water, spacing, &ground));
+            if solved.is_some() && levels.is_none() {
+                eprintln!(
+                    "warning: the roads file's water levels are for another --samples: the piece levels its own water"
+                );
+            }
+            let levels = levels.unwrap_or_else(|| {
+                ocw_worldgen::water::WaterLevels::new(&i.water, spacing, &ground)
+            });
             let ws = stage("water levels", || {
-                ocw_worldgen::water::level_water(&mut pkg, &i.water, &ground, &road)
+                ocw_worldgen::water::level_water_with(&mut pkg, &levels, &road)
             });
             area_report.push(format!(
                 "clean: land use {} slivers and {} gaps filled ({} cells); water {} river chains and {} lakes levelled ({} vertices, largest change {:.1} m), {} vertices under roads kept at road level",
@@ -2857,8 +3195,17 @@ fn package(args: PackageArgs) {
                 ocw_worldgen::shore::fit_shores(&mut pkg, &outlines, &kept, &on_road)
             });
             area_report.push(shore_report(&ss));
+            // The wide rivers at the region's levels (the same in a piece).
+            let river_level = |p: [f64; 2]| levels.level_at(p);
             let rs = stage("rivers", || {
-                ocw_worldgen::shore::rivers(&mut pkg, &i.lines, &outlines, &kept, &on_road)
+                ocw_worldgen::shore::rivers_with(
+                    &mut pkg,
+                    &i.lines,
+                    &outlines,
+                    &kept,
+                    &on_road,
+                    Some(&river_level),
+                )
             });
             area_report.push(river_report(&rs));
         }
@@ -3013,33 +3360,31 @@ fn package(args: PackageArgs) {
         area_report.push(format!("traffic (TRFC): {}", st.summary()));
         area_report.push(format!("aerodromes (AERO): {}", st.aero_summary()));
     }
-    // The junction rules and outlines and the strips' edges (sections
-    // JNCT, RDGE, spec §4.8.8 J2), settled when cleaned.
-    if let Some(mut j) = stage("junction sections (JNCT, RDGE)", || {
-        ocw_worldgen::junctions::junction_data(&pkg, clean)
-    }) {
+    // The junction rules and outlines with their places (section JNCT,
+    // spec §4.8.8 J2, 4.8.10 W2c (2b-3)), settled when cleaned: the
+    // graph's alone (a piece takes the region's from the roads file); and
+    // the strips' edges of the package's own tiles (RDGE).
+    let index = match &from_roads {
+        Some(r) => r.index.clone(),
+        None => Some(junctions_of(graph, clean, &dress.3, &mut area_report)),
+    };
+    if let Some(index) = index
+        && let Some(j) = stage("junction sections (RDGE)", || {
+            ocw_worldgen::junctions::junction_data_with(&pkg, index)
+        })
+    {
         area_report.push(junction_summary(&j));
-        // The places with their solved surfaces (spec 4.8.10 W2c (2b-3)),
-        // stored in JNCT (layout 6).
-        if let Some(index) = j.index.clone() {
-            let (places, lines) = stage("places (JNCT layout 6)", || {
-                ocw_worldgen::road_places::places_of(&pkg, index.clone())
-            });
-            area_report.extend(lines);
-            if !places.is_empty() {
-                let mut i = (*index).clone();
-                i.places = places;
-                j.index = Some(std::sync::Arc::new(i));
-            }
-        }
         pkg.junctions = Some(std::sync::Arc::new(j));
     }
     // The roads' OSM layers (section RLYR): the lamp check's levels (spec
-    // 4.6 *Street lamps*, v9.10).
-    pkg.look.road_layers = pkg
-        .graph
-        .as_deref()
-        .and_then(ocw_worldgen::plan_check::kept_road_layers);
+    // 4.6 *Street lamps*, v9.10); a piece has the whole region's.
+    pkg.look.road_layers = match from_roads.as_mut() {
+        Some(r) => r.road_layers.take(),
+        None => pkg
+            .graph
+            .as_deref()
+            .and_then(ocw_worldgen::plan_check::kept_road_layers),
+    };
     // An official build stops on a patch target that is gone, before the
     // package is written (16H Q7 (a)).
     if strict_patch && let Some(msg) = patch_cmd::strict_failure(&patching.report) {
@@ -5937,6 +6282,8 @@ fn main() {
             strict_patch,
             dem_cache_mb,
             dem_spill_dir,
+            roads,
+            piece_margin_tiles,
         } => {
             // Read the patches and the key first: a bad patch or key should
             // not cost a whole build.
@@ -5966,6 +6313,8 @@ fn main() {
                 strict_patch,
                 dem_cache_mb,
                 dem_spill_dir,
+                roads,
+                piece_margin_tiles,
             });
             // The patches travel next to the package, recorded in its
             // manifest (spec 16H Q9).
@@ -5977,6 +6326,22 @@ fn main() {
                 };
                 dist::write_manifest(&out, &args, key.as_ref());
             });
+            print_stage_profile(profile.as_deref());
+        }
+        Cmd::Roads {
+            src,
+            name,
+            origin,
+            projection,
+            time_zone,
+            no_clean,
+            samples,
+            out,
+            profile,
+        } => {
+            solved_roads(
+                src, &name, origin, projection, time_zone, !no_clean, samples, &out,
+            );
             print_stage_profile(profile.as_deref());
         }
         Cmd::Patch { command } => patch_cmd::run(command),
