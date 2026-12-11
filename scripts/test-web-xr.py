@@ -741,11 +741,17 @@ def main():
         stick_click(1.5)
         opened = run.until(lambda: panel_log().get("shown"), 5)
         # Written with the panel open: the status and profile lines would
-        # push older ones out of its newest rows.
-        run.js("console.warn('ocw-xr test: a made-up warning for the log panel')")
-        run.js("console.error('ocw-xr test: a made-up error for the log panel')")
-        run.wait(1.5)
-        shown = panel_log()
+        # push older ones out of its newest rows. A profile report (every
+        # 10 s, more than the panel's rows) can still land right after
+        # them: then they are written again.
+        for _ in range(3):
+            run.js("console.warn('ocw-xr test: a made-up warning for the log panel')")
+            run.js("console.error('ocw-xr test: a made-up error for the log panel')")
+            run.wait(1.5)
+            shown = panel_log()
+            newest = "\n".join(shown.get("rows") or [])
+            if "a made-up error" in newest and "a made-up warning" in newest:
+                break
         s["shots"]["log_view"] = run.shot(base + "-xr-log.jpg")
         s["shots"]["log_left"] = run.shot(base + "-xr-log-left.jpg", {"x": 0, "y": 0, "width": w // 2, "height": h})
         run.js("window.ocwXrDevice.controllers.left.updateAxes('thumbstick', 0, -1)")
