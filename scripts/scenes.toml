@@ -10686,3 +10686,39 @@ jersey_color = "#283593"
 helmet_color = "#212121"
 kit = "stripes"
 """
+
+# --- Vehicles on slopes (bug 2026-12-09: cars with a wheel pair in the air) --
+# `traffic.demo on` stands a car, a van, a bus and a lorry in both lanes
+# around the rider (route rides); the Vaduz - Malbun climb is 20 % here.
+# Render with the Liechtenstein package that has the traffic data:
+#   scripts/render-scenes.sh --remote marge --world data/traffic-build/liechtenstein.ocwpkg --only 'car-slope-*'
+
+[[scene]]
+name = "car-slope-right"
+description = "A car and a bus uphill (right lane), a van and a lorry downhill (left lane) on the 20 % Vaduz - Malbun road, from the right side at road level: all wheels on the road, none in the air; a rider on a red road bike in a band kit"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/../pilot/vaduz-malbun.route", "--no-neighbours", "--bots", "0", "--power", "0"]
+riders = "active = \"Dot Gradient\"\n[[rider]]\nname = \"Dot Gradient\"\nweight_kg = 63.0\nheight_cm = 168.0\nbike = \"road\"\nframe_color = \"#C62828\"\njersey_color = \"#FB8C00\"\nhelmet_color = \"#212121\"\nkit = \"band\"\n"
+at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "1=teleport 1.45", "1.5=traffic.demo on", "2=camera.orbit 90 1 14"]
+shot = 8
+pick = false
+
+[[scene]]
+name = "car-slope-left"
+description = "The same 20 % Vaduz - Malbun road from the left side at road level: the van and the lorry (downhill, left lane) in front, the car and the bus (uphill) behind them, all wheels on the road; a rider on a red road bike in a band kit"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/../pilot/vaduz-malbun.route", "--no-neighbours", "--bots", "0", "--power", "0"]
+riders = "active = \"Dot Gradient\"\n[[rider]]\nname = \"Dot Gradient\"\nweight_kg = 63.0\nheight_cm = 168.0\nbike = \"road\"\nframe_color = \"#C62828\"\njersey_color = \"#FB8C00\"\nhelmet_color = \"#212121\"\nkit = \"band\"\n"
+at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "1=teleport 1.45", "1.5=traffic.demo on", "2=camera.orbit 270 1 14"]
+shot = 8
+pick = false
+
+[[scene]]
+name = "car-slope-flat"
+description = "The same car, bus, van and lorry on a flat road (Vaduz - Malbun route start), from the right side at road level (control: wheels on the road as on a slope): all wheels on the road, none in the air; a rider on a red road bike in a band kit"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/../pilot/vaduz-malbun.route", "--no-neighbours", "--bots", "0", "--power", "0"]
+riders = "active = \"Dot Gradient\"\n[[rider]]\nname = \"Dot Gradient\"\nweight_kg = 63.0\nheight_cm = 168.0\nbike = \"road\"\nframe_color = \"#C62828\"\njersey_color = \"#FB8C00\"\nhelmet_color = \"#212121\"\nkit = \"band\"\n"
+at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "1=teleport 0.15", "1.5=traffic.demo on", "2=camera.orbit 90 1 14"]
+shot = 8
+pick = false

@@ -148,6 +148,16 @@ struct ModelParts {
     /// Model z of the middle of its length: the view's position is the
     /// middle of the vehicle.
     centre_z: f32,
+    /// Model z of the front and rear axle (the body's own wheels, not the
+    /// trailer's) and the wheels' half track: what the body's tilt on a
+    /// slope is taken from.
+    axle_front_z: f32,
+    axle_rear_z: f32,
+    half_track: f32,
+    /// Model y of the lowest point of the body's own wheels (their axle
+    /// height less their radius, from the wheel meshes): what stands on
+    /// the road.
+    ground_y: f32,
 }
 
 /// The vehicles' shared assets.
@@ -183,6 +193,8 @@ struct Shown {
     trail: Vec<[f32; 2]>,
     shadows: bool,
     tag: u32,
+    /// The smoothed pitch and roll of the body (rad).
+    tilt: Option<(f32, f32)>,
 }
 
 #[derive(Resource, Default)]
@@ -654,6 +666,27 @@ fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> Mo
             rear.push(Vec3::new(x, 0.0, z + w.radius * 0.6));
         }
     }
+    let own: Vec<&WheelPart> = wheels.iter().filter(|w| !w.on_trailer).collect();
+    let axle_front_z = own
+        .iter()
+        .map(|w| w.pivot.z)
+        .fold(f32::MAX, f32::min)
+        .min(hi.z);
+    let axle_rear_z = own
+        .iter()
+        .map(|w| w.pivot.z)
+        .fold(f32::MIN, f32::max)
+        .max(lo.z);
+    let half_track = own
+        .iter()
+        .map(|w| w.pivot.x.abs())
+        .fold(0.0_f32, f32::max)
+        .max(0.2);
+    let ground_y = own
+        .iter()
+        .map(|w| w.pivot.y - w.radius)
+        .fold(f32::MAX, f32::min);
+    let ground_y = if ground_y == f32::MAX { 0.0 } else { ground_y };
     let cone_len = if class == VehicleClass::Car {
         9.0
     } else {
@@ -677,6 +710,10 @@ fn model_parts(id: VehicleModel, model: &Model, meshes: &mut Assets<Mesh>) -> Mo
         back,
         rear,
         centre_z: (lo.z + hi.z) * 0.5,
+        axle_front_z,
+        axle_rear_z,
+        half_track,
+        ground_y,
     }
 }
 
@@ -920,16 +957,48 @@ fn spawn_vehicle(
         trail: Vec::new(),
         shadows: false,
         tag: paint,
+        tilt: None,
     }
 }
 
 /// The root transform of a vehicle: on its position, facing its heading,
 /// the model's middle of its length on the view's point.
-fn root_transform(v: &VehicleView, centre_z: f32) -> Transform {
-    let rot = Quat::from_rotation_y(v.yaw());
-    let pos = crate::to_vec3(v.pos) - rot * Vec3::new(0.0, 0.0, centre_z);
-    Transform::from_translation(pos).with_rotation(rot)
+fn root_transform(
+    v: &VehicleView,
+    parts: &ModelParts,
+    ground: Option<&crate::Ground>,
+    smooth: &mut Option<(f32, f32)>,
+    dt: f32,
+) -> Transform {
+    let mid_z = 0.5 * (parts.axle_front_z + parts.axle_rear_z);
+    let mut tilt = ground.map_or(super::BodyTilt::LEVEL, |g| {
+        super::body_tilt(
+            v.pos,
+            v.heading,
+            parts.centre_z - parts.axle_front_z,
+            parts.centre_z - parts.axle_rear_z,
+            parts.half_track,
+            &*g.0,
+        )
+    });
+    if !tilt.mid_y.is_nan() && !v.parked {
+        // A little smoothing, so a seam in the surface does not jitter.
+        let (pitch, roll) = match *smooth {
+            Some((p, r)) => {
+                let k = 1.0 - (-dt / TILT_TAU_S).exp();
+                (p + (tilt.pitch - p) * k, r + (tilt.roll - r) * k)
+            }
+            None => (tilt.pitch, tilt.roll),
+        };
+        *smooth = Some((pitch, roll));
+        tilt.pitch = pitch;
+        tilt.roll = roll;
+    }
+    super::tilted_root(v.pos, v.yaw(), parts.centre_z, mid_z, parts.ground_y, tilt)
 }
+
+/// The time constant of the body's tilt smoothing (s).
+const TILT_TAU_S: f32 = 0.05;
 
 /// What the vehicles' system reads of the scene.
 #[derive(SystemParam)]
@@ -939,6 +1008,7 @@ struct Scene<'w> {
     time: Res<'w, Time>,
     quality: Option<Res<'w, crate::quality::RenderQuality>>,
     ground: Option<Res<'w, crate::Ground>>,
+    demo: Option<Res<'w, super::TrafficDemo>>,
     light: Option<Res<'w, crate::weather::SceneLight>>,
     fx: Option<Res<'w, crate::weather::WeatherFx>>,
 }
@@ -973,6 +1043,7 @@ fn sync_vehicles(
         time,
         quality,
         ground,
+        demo,
         light,
         fx,
     } = scene_in;
@@ -986,7 +1057,17 @@ fn sync_vehicles(
     let all: Vec<VehicleView> = if debug.boxes {
         Vec::new()
     } else {
-        view.vehicles.iter().chain(&view.parked).copied().collect()
+        let demo = if demo.is_some_and(|d| d.0) {
+            super::demo_vehicles(&view)
+        } else {
+            Vec::new()
+        };
+        view.vehicles
+            .iter()
+            .chain(&view.parked)
+            .chain(&demo)
+            .copied()
+            .collect()
     };
     let moving = if debug.boxes { 0 } else { view.vehicles.len() };
     let list: &[VehicleView] = &all;
@@ -1106,7 +1187,8 @@ fn sync_vehicles(
         }
         let dist = input[i].1;
         let parts = &assets.models[&model];
-        let tf = root_transform(v, parts.centre_z);
+        let mut smooth = drawn.shown.get(&v.id).and_then(|s| s.tilt);
+        let tf = root_transform(v, parts, ground.as_deref(), &mut smooth, dt);
         let colour = paint(model, v.look, region);
         // A new vehicle (or an id that came back as another model).
         if drawn.shown.get(&v.id).is_some_and(|s| s.model != model)
@@ -1119,6 +1201,7 @@ fn sync_vehicles(
             .shown
             .entry(v.id)
             .or_insert_with(|| spawn_vehicle(&mut commands, assets, v, model, lod, colour, tf));
+        s.tilt = smooth;
         if let Ok(mut root) = tfs.get_mut(s.root) {
             *root = tf;
         }
@@ -1432,6 +1515,87 @@ mod tests {
                 t.value & 0xFF_FFFF,
                 paint(m, v.look, PaletteRegion::Central)
             );
+        }
+    }
+
+    /// The regression test at the layer the rider saw (spec 11.4): the
+    /// vehicle system in a headless app over a sloped road. The *drawn
+    /// wheel meshes'* lowest points, in the world, lie on the road surface
+    /// (within 2 cm), for every class, uphill, downhill and level, with the
+    /// terrain mesh 0.3 m under the drawn road.
+    #[test]
+    fn vehicles_on_a_slope_have_all_wheels_on_the_road() {
+        let lift = f64::from(crate::ROAD_SURFACE_LIFT_M);
+        for (grade, heading) in [
+            (0.10_f64, [0.0, -1.0]),
+            (0.10, [0.0, 1.0]),
+            (-0.10, [0.0, -1.0]),
+            (0.0, [0.0, -1.0]),
+        ] {
+            let mut app = app();
+            let road = move |_x: f64, z: f64| -grade * z;
+            app.insert_resource(crate::Ground(std::sync::Arc::new(move |x, z| {
+                Some(road(x, z) - 0.3)
+            })));
+            let classes = [
+                VehicleClass::Car,
+                VehicleClass::Van,
+                VehicleClass::Bus,
+                VehicleClass::Lorry,
+                VehicleClass::Motorbike,
+            ];
+            let vs: Vec<VehicleView> = classes
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let mut v = vehicle(i as u32, *c, i as u32 * 31, -10.0 - 12.0 * i as f64);
+                    v.pos[1] = road(0.0, v.pos[2]);
+                    v.heading = heading;
+                    v
+                })
+                .collect();
+            app.world_mut().resource_mut::<RideView>().vehicles = vs.clone();
+            app.update();
+            app.update();
+            let w = app.world_mut();
+            let mut checked = 0;
+            for v in &vs {
+                let (root_e, wheels) = {
+                    let s = &w.resource::<Drawn>().shown[&v.id];
+                    (s.root, s.wheels.clone())
+                };
+                let root = *w.get::<Transform>(root_e).unwrap();
+                for (e, _pivot, _r, on_trailer) in &wheels {
+                    if *on_trailer {
+                        continue;
+                    }
+                    let wheel = *w.get::<Transform>(*e).unwrap();
+                    let handle = w.get::<Mesh3d>(*e).unwrap().0.clone();
+                    let meshes = w.resource::<Assets<Mesh>>();
+                    let mesh = meshes.get(&handle).unwrap();
+                    let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
+                        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                    else {
+                        panic!("wheel mesh without positions");
+                    };
+                    // The smallest gap between a vertex of the drawn wheel
+                    // and the road surface straight under it.
+                    let gap = pos
+                        .iter()
+                        .map(|p| {
+                            let q = root.transform_point(wheel.transform_point(Vec3::from(*p)));
+                            f64::from(q.y) - (road(f64::from(q.x), f64::from(q.z)) + lift)
+                        })
+                        .fold(f64::MAX, f64::min);
+                    assert!(
+                        gap > -0.02 && gap < 0.02,
+                        "{:?} on {grade} {heading:?}: the wheel's lowest point is {gap:.3} m off the road",
+                        v.class,
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(checked >= 14, "{checked} wheels");
         }
     }
 

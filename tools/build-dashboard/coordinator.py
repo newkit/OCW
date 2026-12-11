@@ -43,6 +43,12 @@ THRESHOLDS = {
     "dashboard_of_max": (0.75, 0.9),          # the dashboard's memory / its MemoryMax
 }
 
+# Early warning (deb ran out of memory 2026-12-10): used memory (total - MemAvailable) in %,
+# raised after MEM_WATCH_SAMPLES samples in a row, cleared only below MEM_WATCH_CLEAR.
+MEM_WATCH_USED_PCT = (85.0, 95.0)  # (warn, bad)
+MEM_WATCH_CLEAR = 80.0
+MEM_WATCH_SAMPLES = 2
+
 POLL_S = 10.0               # memory, load, PSI, processes, disks
 SAMPLE_S = 60.0             # one history sample (and deb.jsonl line)
 DU_INTERVAL_S = 600.0       # big directory sizes, at most every 10 min
@@ -252,6 +258,69 @@ def scan_procs(proc_root="/proc") -> list:
     return out
 
 
+# Memory early warning ---------------------------------------------------------
+
+
+class MemWatch:
+    """Hysteresis for the memory early warning: a level is raised after
+    MEM_WATCH_SAMPLES consecutive samples at or above its threshold, stays
+    until the usage falls below MEM_WATCH_CLEAR (bad steps down to warn
+    below the bad threshold, but stays raised while still >= the clear
+    value). update() returns the level when it newly rose (one event per
+    crossing, for a notification), else None."""
+
+    def __init__(self, th=MEM_WATCH_USED_PCT, clear=MEM_WATCH_CLEAR, n=MEM_WATCH_SAMPLES):
+        self.th, self.clear, self.n = th, clear, n
+        self.level = None  # None | "warn" | "bad"
+        self.streak = {"warn": 0, "bad": 0}
+
+    def update(self, used_pct):
+        if used_pct is None:
+            return None
+        warn, bad = self.th
+        self.streak["warn"] = self.streak["warn"] + 1 if used_pct >= warn else 0
+        self.streak["bad"] = self.streak["bad"] + 1 if used_pct >= bad else 0
+        before = self.level
+        if self.streak["bad"] >= self.n:
+            self.level = "bad"
+        elif self.streak["warn"] >= self.n and self.level is None:
+            self.level = "warn"
+        elif self.level == "bad" and used_pct < bad:
+            self.level = "warn" if used_pct >= self.clear else None
+        elif self.level and used_pct < self.clear:
+            self.level = None
+        rank = {None: 0, "warn": 1, "bad": 2}
+        return self.level if rank[self.level] > rank[before] else None
+
+
+def top_cgroups(proc_root="/proc", n=3, page=4096) -> list:
+    """The n biggest systemd units (scope / service, by summed RSS) as
+    [(name, bytes)], read from /proc/PID/{stat,cgroup} (cheap, no command
+    lines). Processes outside any unit count as their cgroup's last part."""
+    sums: dict = {}
+    try:
+        names = os.listdir(proc_root)
+    except OSError:
+        return []
+    for pid in names:
+        if not pid.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, pid, "stat"), "r", errors="replace") as f:
+                st = parse_stat(f.read())
+            if not st or st[3] <= 0:
+                continue
+            with open(os.path.join(proc_root, pid, "cgroup"), "r", errors="replace") as f:
+                cg = f.read().strip().splitlines()
+        except OSError:
+            continue
+        path = (cg[-1].split(":", 2)[-1] if cg else "") or "/"
+        parts = [x for x in path.split("/") if x]
+        unit = next((x for x in reversed(parts) if x.endswith((".scope", ".service"))), parts[-1] if parts else "(root)")
+        sums[unit] = sums.get(unit, 0) + st[3] * page
+    return [(short_unit(k), v) for k, v in sorted(sums.items(), key=lambda kv: -kv[1])[:n]]
+
+
 # OOM events -----------------------------------------------------------------
 
 _KILLED = re.compile(r"Killed process (\d+) \(([^)]*)\)")
@@ -393,6 +462,11 @@ def evaluate_alerts(st: dict, now: float, th=THRESHOLDS) -> list:
     if dm.get("used") and dm.get("max"):
         add(_lvl(dm["used"] / dm["max"], *th["dashboard_of_max"]), "dashboard",
             "the dashboard uses %s of its MemoryMax %s" % (_g(dm["used"]), _g(dm["max"])))
+    mw = st.get("memwatch") or {}
+    if mw.get("level"):
+        top = ", ".join("%s %s" % (k, _g(v)) for k, v in mw.get("top") or [])
+        add(mw["level"], "memhigh", "memory %.0f %% used (%s available) - biggest: %s" % (
+            mw["used_pct"], _g(mem.get("available")), top or "?"))
     cr = ((st.get("processes") or {}).get("groups") or {}).get("cargo/rustc") or {}
     if cr.get("count"):
         add("warn", "cargo", "%d cargo/rustc process(es) running on the coordinator (builds belong on the build "
@@ -613,6 +687,9 @@ class Coordinator:
         self._du_running = False
         self.stop = threading.Event()
         self.unit_limits = unit_memory_limits(_read(UNIT_FILE))
+        self.memwatch = MemWatch()
+        self.memwatch_top: list = []
+        self.memwatch_cross = None  # (time, level) of the last new crossing (the notification hook)
         self.tasks = None  # a claude_tasks.ClaudeTasks, refreshed in this thread
         self.tasks_at = 0.0
 
@@ -710,6 +787,20 @@ class Coordinator:
         oom = fast.get("oom_kill_since_boot")
         new_oom = self.oom_count is not None and oom is not None and oom > self.oom_count
         self.oom_count = oom
+        mem = fast.get("memory") or {}
+        if mem.get("total"):
+            pct = 100.0 * mem["used"] / mem["total"]
+            rose = self.memwatch.update(pct)
+            if self.memwatch.level:
+                self.memwatch_top = top_cgroups(self.proc_root)
+            if rose:
+                self.memwatch_cross = (now, rose)
+                import sys
+                print("coordinator: memory %.0f %% used (%s) - biggest: %s" % (
+                    pct, rose, ", ".join("%s %s" % (k, _g(v)) for k, v in self.memwatch_top)), file=sys.stderr)
+            fast["memwatch"] = {"level": self.memwatch.level, "used_pct": round(pct, 1),
+                                "top": self.memwatch_top if self.memwatch.level else [],
+                                "crossed": self.memwatch_cross}
         with self.lock:
             self.latest = fast
         if new_oom or not self.slow.get("at") or now - self.slow["at"] >= SLOW_INTERVAL_S:
