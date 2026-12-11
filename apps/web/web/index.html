@@ -219,6 +219,9 @@
   <!-- Voice (B5): the shim the app talks to; LiveKit's JS SDK is loaded
        before the module unless the page configuration has no voice (B8a). -->
   <script src="ocw-voice.js" crossorigin="anonymous"></script>
+  <!-- The VR profile's GL counters (14I *Profiling*): idle until the app
+       asks for them. -->
+  <script src="ocw-profile.js" crossorigin="anonymous"></script>
   <!-- WebXR (14I W1): the immersive session; only the ?xr=1 build uses it. -->
   <script src="ocw-xr.js" crossorigin="anonymous"></script>
   <style>

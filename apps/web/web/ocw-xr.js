@@ -622,6 +622,13 @@
     // The target first: its state before the app does anything.
     let target = null, targetError = "", atStart = "";
     if (probing) { const e = drainErrors(); if (e) h.errAtStart = e; }
+    // The profile's render scale (ocw-profile.js; 14I *Profiling*): asked
+    // for before a view's viewport is read (frameTarget: getViewSubImage or
+    // getViewport).
+    const prof = root.ocwProfile;
+    if (prof && prof.viewportScale) {
+      for (const v of views) if (v.requestViewportScale) v.requestViewportScale(prof.viewportScale);
+    }
     try {
       if (views.length) target = frameTarget(session, views);
     } catch (e) {
@@ -675,11 +682,13 @@
     if (st.presented) st.insidePresents++;
     st.presented = false;
     if (target) {
+      if (prof) prof.copy(true);
       try { steps = copy(target, probing); } catch (e) {
         if (!st.error) st.error = "copy: " + e;
         console.error("ocw-xr: the copy failed: " + e);
         targetError = String(e);
       }
+      if (prof) prof.copy(false);
     }
     // A frame without a pose has no target: nothing to judge.
     if (probing && st.session && (target || targetError)) check(target, atStart, targetError, before, steps);

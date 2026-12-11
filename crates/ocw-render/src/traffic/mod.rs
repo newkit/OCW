@@ -279,7 +279,13 @@ fn draw_boxes(
                 })
                 .clone();
             commands
-                .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(colour), t, VehicleBox))
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(colour),
+                    t,
+                    VehicleBox,
+                    crate::profile::ProfileGroup(crate::profile::Category::Traffic),
+                ))
                 .with_children(|c| {
                     // The lamps at the back (+Z in the box's frame, unit
                     // cube: undo the scale for their own size).
