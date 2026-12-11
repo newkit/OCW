@@ -915,8 +915,12 @@ impl Spill {
             }
         }
         let mut bytes = vec![0u8; self.samples * 4];
-        read_at(self.file.as_ref().expect("open"), &mut bytes, self.offsets[&key])
-            .expect("DEM spill file: read back");
+        read_at(
+            self.file.as_ref().expect("open"),
+            &mut bytes,
+            self.offsets[&key],
+        )
+        .expect("DEM spill file: read back");
         let data: Arc<[f32]> = bytes
             .as_chunks::<4>()
             .0
@@ -1258,7 +1262,10 @@ mod tests {
         // A cache of 4 of the 30 tiles: tiles are dropped and read again.
         l.spill_to(dir.path(), 4).unwrap();
         assert!(l.is_spilled());
-        assert!(l.tiles.values().all(|t| t.data.is_empty()), "heights left memory");
+        assert!(
+            l.tiles.values().all(|t| t.data.is_empty()),
+            "heights left memory"
+        );
         let got: Vec<(Option<u64>, u64)> = pts
             .iter()
             .map(|&(x, y)| (l.sample(x, y).map(f64::to_bits), l.weight(x, y).to_bits()))

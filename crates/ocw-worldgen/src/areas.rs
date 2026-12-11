@@ -81,9 +81,14 @@ impl AreaData {
     /// Reads the areas from a PBF in three passes: relations (to know
     /// their member ways), ways, nodes.
     pub fn read_pbf(path: &Path) -> Result<Self, OsmError> {
+        Self::read_pbf_with(path, Self::read_relations(path)?)
+    }
+
+    /// The first pass of [`AreaData::read_pbf`]: the multipolygon
+    /// relations with a wanted tag.
+    pub fn read_relations(path: &Path) -> Result<Vec<Relation>, OsmError> {
         // Blobs decoded on all cores, results in file order (par_elements).
-        use crate::osm::par_elements;
-        let relations = par_elements(path, |el, relations| {
+        crate::osm::par_elements(path, |el, relations| {
             if let osmpbf::Element::Relation(r) = el {
                 let tags: Tags = r
                     .tags()
@@ -110,7 +115,12 @@ impl AreaData {
                     members,
                 });
             }
-        })?;
+        })
+    }
+
+    /// The ways and nodes of [`AreaData::read_pbf`] for its `relations`.
+    fn read_pbf_with(path: &Path, relations: Vec<Relation>) -> Result<Self, OsmError> {
+        use crate::osm::par_elements;
         let members: HashSet<i64> = relations
             .iter()
             .flat_map(|r| r.members.iter().map(|m| m.0))
@@ -160,16 +170,74 @@ impl AreaData {
     pub fn read_pbfs(paths: &[std::path::PathBuf]) -> Result<Self, String> {
         let mut out = Self::default();
         for p in paths {
-            let d = Self::read_pbf(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            let have: HashSet<i64> = out.relations.iter().map(|r| r.id).collect();
-            out.relations
-                .extend(d.relations.into_iter().filter(|r| !have.contains(&r.id)));
-            for (id, w) in d.ways {
-                out.ways.entry(id).or_insert(w);
-            }
-            out.nodes.extend(d.nodes);
+            out.merge(Self::read_pbf(p).map_err(|e| format!("{}: {e}", p.display()))?);
         }
         Ok(out)
+    }
+
+    /// [`AreaData::read_pbfs`] for a part (spec 4.7 *Build memory*): each
+    /// extract is thinned right after it is read, so only one extract is
+    /// held whole at a time. What it keeps is a superset of what
+    /// [`AreaData::retain_near`] keeps of the whole merge – every relation,
+    /// every way that is a member of a relation of any extract, every
+    /// coastline, every way that overlaps or lacks a node in its extract,
+    /// with their nodes – so `retain_near(bounds)` afterwards gives exactly
+    /// the same data as reading everything first.
+    pub fn read_pbfs_near(
+        paths: &[std::path::PathBuf],
+        bounds: (f64, f64, f64, f64),
+    ) -> Result<Self, String> {
+        let err = |p: &std::path::PathBuf, e: OsmError| format!("{}: {e}", p.display());
+        let relations = paths
+            .iter()
+            .map(|p| Self::read_relations(p).map_err(|e| err(p, e)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let members: HashSet<i64> = relations
+            .iter()
+            .flatten()
+            .flat_map(|r| r.members.iter().map(|m| m.0))
+            .collect();
+        let mut out = Self::default();
+        for (p, rels) in paths.iter().zip(relations) {
+            let mut d = Self::read_pbf_with(p, rels).map_err(|e| err(p, e))?;
+            d.retain_candidates(bounds, &members);
+            out.merge(d);
+        }
+        Ok(out)
+    }
+
+    /// Adds another extract's data: relations and ways by id (the first
+    /// read wins), nodes by id.
+    pub fn merge(&mut self, d: Self) {
+        let have: HashSet<i64> = self.relations.iter().map(|r| r.id).collect();
+        self.relations
+            .extend(d.relations.into_iter().filter(|r| !have.contains(&r.id)));
+        for (id, w) in d.ways {
+            self.ways.entry(id).or_insert(w);
+        }
+        self.nodes.extend(d.nodes);
+    }
+
+    /// Of one extract, what [`AreaData::retain_near`] of a merge with other
+    /// extracts could keep (see [`AreaData::read_pbfs_near`]); `members`
+    /// are the member ways of every extract's relations.
+    fn retain_candidates(&mut self, bounds: (f64, f64, f64, f64), members: &HashSet<i64>) {
+        use crate::osm::way_box_overlaps;
+        let nodes = &self.nodes;
+        self.ways.retain(|id, w| {
+            members.contains(id)
+                || is_coastline(&w.tags)
+                || w.nodes.iter().any(|n| !nodes.contains_key(n))
+                || way_box_overlaps(w.nodes.iter().filter_map(|n| nodes.get(n)), bounds)
+        });
+        let used: HashSet<i64> = self
+            .ways
+            .values()
+            .flat_map(|w| w.nodes.iter().copied())
+            .collect();
+        self.nodes.retain(|id, _| used.contains(id));
+        self.nodes.shrink_to_fit();
+        self.ways.shrink_to_fit();
     }
 
     /// Keeps only what overlaps (south, west, north, east): ways whose
@@ -553,5 +621,87 @@ mod tests {
         let ww = d.waterways();
         assert_eq!(ww.len(), 1);
         assert_eq!(ww[0].1, vec![(0.0, 0.0), (1.0, 1.0)]);
+    }
+
+    /// Two extracts that overlap at their border: a relation in one whose
+    /// member is only in the other, a way cut by an extract, a way whose
+    /// nodes lie on both sides of the box.
+    #[test]
+    fn thinning_each_extract_keeps_what_retain_near_keeps_of_the_merge() {
+        let way = |id: i64, nodes: &[i64], tags: &[(&str, &str)]| Way {
+            id,
+            nodes: nodes.to_vec(),
+            tags: tags
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
+        let wood = [("landuse", "forest")];
+        let rel = |id: i64, members: &[i64]| Relation {
+            id,
+            tags: [("type", "multipolygon"), ("natural", "wood")]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            members: members.iter().map(|&m| (m, Role::Outer)).collect(),
+        };
+        // The box: 0..1 lat, 0..1 lon.
+        let bounds = (0.0, 0.0, 1.0, 1.0);
+        let mut a = AreaData::default();
+        let mut b = AreaData::default();
+        // Nodes: 1, 2 inside; 3, 4 west of the box; 5, 6 east; 7 north.
+        let pts = [
+            (1, (0.5, 0.5)),
+            (2, (0.6, 0.5)),
+            (3, (0.5, -2.0)),
+            (4, (0.6, -2.0)),
+            (5, (0.5, 3.0)),
+            (6, (0.6, 3.0)),
+            (7, (4.0, 0.5)),
+        ];
+        for (id, p) in pts {
+            a.nodes.insert(id, p);
+        }
+        for (id, p) in pts.iter().filter(|(id, _)| *id != 7) {
+            b.nodes.insert(*id, *p);
+        }
+        // Relation 100 (only in a): members 10 (west, in both) and 11
+        // (east, only in b) – their joint box spans the region.
+        a.relations.push(rel(100, &[10, 11]));
+        a.ways.insert(10, way(10, &[3, 4, 3], &[]));
+        b.ways.insert(10, way(10, &[3, 4, 3], &[]));
+        b.ways.insert(11, way(11, &[5, 6, 5], &wood));
+        // A way west of the box, and one spanning it, in both.
+        for d in [&mut a, &mut b] {
+            d.ways.insert(20, way(20, &[3, 4, 3], &wood));
+            d.ways.insert(21, way(21, &[3, 5, 6, 3], &wood));
+            d.ways.insert(22, way(22, &[1, 2, 1], &wood));
+        }
+        // A way cut in b (node 7 missing there): far north, so dropped.
+        a.ways.insert(23, way(23, &[1, 7, 1], &wood));
+        b.ways.insert(23, way(23, &[1, 7, 1], &wood));
+        b.ways.insert(24, way(24, &[7, 7], &wood));
+        let mut whole = a.clone();
+        whole.merge(b.clone());
+        whole.retain_near(bounds);
+        let members: HashSet<i64> = [10, 11].into();
+        let mut thin = AreaData::default();
+        for mut d in [a, b] {
+            d.retain_candidates(bounds, &members);
+            thin.merge(d);
+        }
+        thin.retain_near(bounds);
+        assert_eq!(thin.relations, whole.relations);
+        let ids = |d: &AreaData| {
+            let mut v: Vec<i64> = d.ways.keys().copied().collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(ids(&thin), ids(&whole));
+        assert_eq!(ids(&whole), vec![10, 11, 21, 22, 23]);
+        for (id, w) in &whole.ways {
+            assert_eq!(&thin.ways[id], w);
+        }
+        assert_eq!(thin.nodes, whole.nodes);
     }
 }

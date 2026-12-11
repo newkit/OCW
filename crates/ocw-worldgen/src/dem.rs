@@ -188,7 +188,11 @@ impl Dem {
     /// used tiles in memory (spec 4.7 *Build memory*;
     /// [`GridLayer::spill_to`]). Every height stays the same. Returns
     /// whether anything was parked. Call after [`Dem::finish`].
-    pub fn spill_grids(&mut self, dir: &std::path::Path, cache_bytes: usize) -> std::io::Result<bool> {
+    pub fn spill_grids(
+        &mut self,
+        dir: &std::path::Path,
+        cache_bytes: usize,
+    ) -> std::io::Result<bool> {
         let total = self.grid_bytes();
         if total <= cache_bytes {
             return Ok(false);

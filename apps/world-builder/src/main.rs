@@ -1861,8 +1861,10 @@ fn read_area_inputs(
     near: &Region,
     proj: &ocw_world::geo::Projection,
 ) -> AreaInputs {
+    // Each extract thinned as it is read (spec 4.7 *Build memory*), the
+    // exact cut to the region after the merge.
     let mut data = stage("read PBF areas", || {
-        ocw_worldgen::areas::AreaData::read_pbfs(pbfs).unwrap_or_else(|e| {
+        ocw_worldgen::areas::AreaData::read_pbfs_near(pbfs, load_box(near)).unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1);
         })
@@ -2632,7 +2634,10 @@ fn package(args: PackageArgs) {
         ),
         Ok(false) => {}
         Err(e) => {
-            eprintln!("{}: {e} (the DTM cannot be parked on disk)", spill_dir.display());
+            eprintln!(
+                "{}: {e} (the DTM cannot be parked on disk)",
+                spill_dir.display()
+            );
             std::process::exit(1);
         }
     }
@@ -3137,10 +3142,6 @@ impl OsmRoofColours {
         if pbfs.is_empty() {
             return out;
         }
-        let mut data = ocw_worldgen::areas::AreaData::read_pbfs(pbfs).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(1);
-        });
         let proj = pkg.projection();
         let size = f64::from(pkg.tile_size_m);
         let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
@@ -3151,7 +3152,13 @@ impl OsmRoofColours {
         }
         let (n, w) = proj.unproject(lo);
         let (s, e) = proj.unproject(hi);
-        data.retain_near((s.min(n), w.min(e), s.max(n), w.max(e)));
+        let bounds = (s.min(n), w.min(e), s.max(n), w.max(e));
+        let mut data =
+            ocw_worldgen::areas::AreaData::read_pbfs_near(pbfs, bounds).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(1);
+            });
+        data.retain_near(bounds);
         for fp in ocw_worldgen::buildings::footprints(&data, &proj) {
             let Some(rgb) = fp
                 .tags
@@ -3587,7 +3594,7 @@ fn vegetation(
     let before = std::fs::metadata(world).map_or(0, |m| m.len());
     let bounds = package_box(&pkg, 100.0);
     let mut areas = stage("read PBF areas", || {
-        ocw_worldgen::areas::AreaData::read_pbfs(pbf).unwrap_or_else(|e| {
+        ocw_worldgen::areas::AreaData::read_pbfs_near(pbf, bounds).unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1);
         })

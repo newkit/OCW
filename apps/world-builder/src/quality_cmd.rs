@@ -134,9 +134,13 @@ pub fn finish_build(pkg: &WorldPackage, out: &Path) {
     use ocw_worldgen::stages::time as stage;
     let mut r = stage("lint", || ocw_worldgen::lint::lint_all(pkg, None));
     // Holes in the road surface as both apps draw it (I14, W2b (6)).
-    stage("road surface holes", || crate::holes_cmd::check(pkg, &mut r));
+    stage("road surface holes", || {
+        crate::holes_cmd::check(pkg, &mut r)
+    });
     // Windows and doors under the drawn ground (4.8.11 (d)).
-    stage("building openings", || crate::buildings_cmd::check(pkg, &mut r));
+    stage("building openings", || {
+        crate::buildings_cmd::check(pkg, &mut r)
+    });
     let (c, records, level) = stage("findings, quality level", || {
         (
             findings::check_report("package", pkg, &r, mode()),
