@@ -185,9 +185,11 @@ pub fn rows(info: &SteeringInfo, search: Row) -> Vec<Row> {
     }
     // The guided calibration (straight, full left, full right).
     if info.calibrating {
-        let mut r = Row::action("Cancel the calibration", "steer.calibrate cancel");
-        r.value = info.calibration.as_deref().map(|c| short_label(c, 28));
-        out.push(r);
+        // The prompt is in the status line (a value would wrap the row).
+        out.push(Row::action(
+            "Cancel the calibration",
+            "steer.calibrate cancel",
+        ));
     } else {
         let mut r = Row::action("Calibrate", "steer.calibrate start");
         r.value = Some(
