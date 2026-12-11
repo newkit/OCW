@@ -1,0 +1,92 @@
+# Very clear weather without the atmospheric fog (spec 4.6.4). The same
+# scenes are rendered twice: with a build from before the change (OCW_APP)
+# and with this one. The far views need the pyramids of lod-test-q12.
+#
+#   scripts/render-scenes.sh --scenes scripts/fog-very-clear-scenes.toml \
+#     --world data/pilot/liechtenstein.ocwpkg --world tenerife=data/tenerife/tenerife.ocwpkg \
+#     --world blackforest=data/blackforest/blackforest.ocwpkg --world andorra=data/andorra/andorra.ocwpkg
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1920x1080", "--no-vsync"]
+
+[[scene]]
+name = "vc-teide-west"
+description = "From above the Teide west-south-west over the sea to La Gomera, very clear June noon"
+world = "tenerife"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/tenerife/lod.json", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 12:30", "0.5=weather very-clear", "3=god on", "3.5=god.flight hover", "4=far.goto 28.2723 -16.6426 200 255 -4"]
+shot = 20
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "vc-feldberg-south"
+description = "From above the Feldberg south towards the Alps, very clear summer day"
+world = "blackforest"
+args = ["--world", "{world}", "--far-view", "{world_dir}/../lod-test-q12/blackforest/lod.json", "--bots", "0", "--no-neighbours"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather very-clear", "3=god on", "3.5=god.flight hover", "4=far.goto 47.8735 8.0040 250 165 -4"]
+shot = 22
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "vc-andorra-envalira"
+description = "Riders on the Port d'Envalira hairpins, a map that ends a few km away, very clear October afternoon"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "9080,-220", "--bots", "6", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-10-08 16:30", "0.5=weather very-clear", "0.6=character --body b --hair ponytail --hair-colour #2B1B14 --skin 9 --glasses 2", "1=dev.bot_bike 2 --bike gravel", "1=dev.bot_bike 4 --bike mtb", "2.5=camera.orbit 210 12 24"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Mira Valley"
+[[rider]]
+name = "Mira Valley"
+weight_kg = 55.0
+height_cm = 162.0
+bike = "road"
+frame_color = "#1565C0"
+jersey_color = "#E53935"
+helmet_color = "#FAFAFA"
+kit = "hoops"
+"""
+
+[[scene]]
+name = "vc-malbun-evening"
+description = "Riders on the Malbun road (Liechtenstein, a small map), very clear July evening"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "2433,5295", "--bots", "6", "--power", "260"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-07-15 17:30", "0.5=weather very-clear", "1=camera.orbit 160 12 16"]
+warmup = 14
+video = 0.4
+riders = """
+active = "Cleo Sprinter"
+[[rider]]
+name = "Cleo Sprinter"
+weight_kg = 64.0
+height_cm = 171.0
+bike = "road"
+frame_color = "#6A1B9A"
+jersey_color = "#00ACC1"
+helmet_color = "#FDD835"
+kit = "band"
+"""
