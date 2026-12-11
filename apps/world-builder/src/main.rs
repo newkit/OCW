@@ -252,6 +252,12 @@ enum Cmd {
         /// The stage profile as JSON (as `package --profile`).
         #[arg(long, value_name = "FILE")]
         profile: Option<PathBuf>,
+        /// As `package --dem-cache-mb`.
+        #[arg(long, value_name = "MB", default_value_t = 256)]
+        dem_cache_mb: u64,
+        /// As `package --dem-spill-dir` (default: the folder of --out).
+        #[arg(long, value_name = "DIR")]
+        dem_spill_dir: Option<PathBuf>,
     },
     /// World patches (spec §14 Phase 16 16C).
     Patch {
@@ -2696,6 +2702,30 @@ fn junctions_of(
     std::sync::Arc::new(i)
 }
 
+/// Parks a DTM larger than `cache_mb` in a scratch file in `dir` (default:
+/// the folder of `out`), its recently used tiles in memory (spec 4.7
+/// *Build memory*; every height stays the same).
+fn park_dem(dem: &mut Dem, cache_mb: u64, dir: Option<PathBuf>, out: &std::path::Path) {
+    let dir = dir.unwrap_or_else(|| match out.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    });
+    let cache = usize::try_from(cache_mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
+    let _ = std::fs::create_dir_all(&dir);
+    match stage("park the DTM", || dem.spill_grids(&dir, cache)) {
+        Ok(true) => println!(
+            "dem: {:.0} MB of grid heights parked in {}, {cache_mb} MB of tiles kept in memory",
+            dem.grid_bytes() as f64 / 1e6,
+            dir.display()
+        ),
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("{}: {e} (the DTM cannot be parked on disk)", dir.display());
+            std::process::exit(1);
+        }
+    }
+}
+
 /// `world-builder roads` (spec 4.7.3 Q7 (C), pass 1): the solved roads of
 /// the whole region, written to `out` for its pieces.
 #[allow(clippy::too_many_arguments)]
@@ -2708,18 +2738,24 @@ fn solved_roads(
     clean: bool,
     samples: u32,
     out: &std::path::Path,
+    dem_cache_mb: u64,
+    dem_spill_dir: Option<PathBuf>,
 ) {
     let t = Instant::now();
     quality_cmd::begin_build();
     let (region, _) = cut_region(&src.poly, None, origin, projection);
     let proj = region.projection();
     let osm = stage("read OSM roads", || read_osm(&src.pbf, &region));
-    let dem = stage("elevation (DEM)", || load_dem(&src, &region));
-    // The water test of the bridge detection; the areas go after it.
+    let mut dem = stage("elevation (DEM)", || load_dem(&src, &region));
+    park_dem(&mut dem, dem_cache_mb, dem_spill_dir, out);
+    // The water test of the bridge detection; the areas go after it (the
+    // raw OSM areas at once, spec 4.7 *Build memory*).
     let inputs = clean.then(|| {
-        stage("read OSM areas", || {
+        let mut i = stage("read OSM areas", || {
             read_area_inputs(&src.pbf, &region, &proj)
-        })
+        });
+        i.data = Default::default();
+        i
     });
     let water_test = inputs.as_ref().map(|i| {
         stage("water test index", || {
@@ -2881,28 +2917,7 @@ fn package(args: PackageArgs) {
         stage("patch: OSM ways", || patching.on_osm(&mut osm));
     }
     let mut dem = stage("elevation (DEM)", || load_dem(&src, &near));
-    // A large DTM waits on disk, its recently used tiles in memory.
-    let spill_dir = dem_spill_dir.unwrap_or_else(|| match out.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-        _ => PathBuf::from("."),
-    });
-    let cache = usize::try_from(dem_cache_mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
-    let _ = std::fs::create_dir_all(&spill_dir);
-    match stage("park the DTM", || dem.spill_grids(&spill_dir, cache)) {
-        Ok(true) => println!(
-            "dem: {:.0} MB of grid heights parked in {}, {dem_cache_mb} MB of tiles kept in memory",
-            dem.grid_bytes() as f64 / 1e6,
-            spill_dir.display()
-        ),
-        Ok(false) => {}
-        Err(e) => {
-            eprintln!(
-                "{}: {e} (the DTM cannot be parked on disk)",
-                spill_dir.display()
-            );
-            std::process::exit(1);
-        }
-    }
+    park_dem(&mut dem, dem_cache_mb, dem_spill_dir, &out);
     let clean = !no_clean;
     let ta = Instant::now();
     let mut inputs = (!no_areas || clean).then(|| {
@@ -6338,9 +6353,20 @@ fn main() {
             samples,
             out,
             profile,
+            dem_cache_mb,
+            dem_spill_dir,
         } => {
             solved_roads(
-                src, &name, origin, projection, time_zone, !no_clean, samples, &out,
+                src,
+                &name,
+                origin,
+                projection,
+                time_zone,
+                !no_clean,
+                samples,
+                &out,
+                dem_cache_mb,
+                dem_spill_dir,
             );
             print_stage_profile(profile.as_deref());
         }
