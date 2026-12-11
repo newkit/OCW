@@ -359,7 +359,32 @@ impl<'a> WaterLevels<'a> {
         spacing: f64,
         ground: &impl Fn([f64; 2]) -> Option<f64>,
     ) -> Self {
-        let rivers = river_levels(&bodies.rivers, ground);
+        let lake_levels = bodies
+            .lakes
+            .iter()
+            .map(|l| lake_level(l, spacing, ground))
+            .collect();
+        Self::with_levels(
+            bodies,
+            spacing,
+            river_levels(&bodies.rivers, ground),
+            lake_levels,
+        )
+    }
+
+    /// The levels of `bodies` made before: the rivers' (`rivers`, whole
+    /// chains) and one per lake of `bodies` (`lake_levels`, in order).
+    /// A piece of a region takes the region's river levels from its roads
+    /// pass (spec 4.7.3 Q7 (C)): a river's level runs down its whole
+    /// chain, so a piece that sees only part of the river would level it
+    /// otherwise.
+    pub fn with_levels(
+        bodies: &'a WaterBodies,
+        spacing: f64,
+        rivers: Vec<RiverLevels>,
+        lake_levels: Vec<Option<f64>>,
+    ) -> Self {
+        assert_eq!(lake_levels.len(), bodies.lakes.len(), "one level per lake");
         let reach_m = 3.0 * spacing;
         let mut river_buckets: HashMap<(i64, i64), Vec<(u32, u32)>> = HashMap::new();
         for (ri, r) in rivers.iter().enumerate() {
@@ -390,11 +415,7 @@ impl<'a> WaterLevels<'a> {
             }
         }
         Self {
-            lake_levels: bodies
-                .lakes
-                .iter()
-                .map(|l| lake_level(l, spacing, ground))
-                .collect(),
+            lake_levels,
             rivers,
             lakes: &bodies.lakes,
             river_buckets,
@@ -437,6 +458,65 @@ impl<'a> WaterLevels<'a> {
     pub fn lake_count(&self) -> usize {
         self.lake_levels.iter().flatten().count()
     }
+
+    /// The levels as the roads pass of a region keeps them for its pieces
+    /// ([`SolvedWater`]).
+    pub fn solved(&self, spacing: f64) -> SolvedWater {
+        SolvedWater {
+            spacing,
+            rivers: self.rivers.clone(),
+            lakes: self
+                .lakes
+                .iter()
+                .zip(&self.lake_levels)
+                .map(|(l, h)| (l.osm_id, *h))
+                .collect(),
+        }
+    }
+}
+
+/// The water levels of a whole region (spec 4.7.3 Q7 (C)): every river
+/// chain's levels and each lake's level by its OSM id, made by the roads
+/// pass from the region's whole water and given to each piece, which
+/// levels its own tiles' water with them exactly as the whole region's
+/// package would.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SolvedWater {
+    /// The grid spacing they were made for (m).
+    pub spacing: f64,
+    pub rivers: Vec<RiverLevels>,
+    pub lakes: Vec<(i64, Option<f64>)>,
+}
+
+impl SolvedWater {
+    /// The levels for a piece's `bodies`: the region's rivers, each lake's
+    /// level by its id (a lake the region did not have: its own median);
+    /// `None` when they were made for another grid spacing.
+    pub fn levels<'a>(
+        &self,
+        bodies: &'a WaterBodies,
+        spacing: f64,
+        ground: &impl Fn([f64; 2]) -> Option<f64>,
+    ) -> Option<WaterLevels<'a>> {
+        if (self.spacing - spacing).abs() > 1e-9 {
+            return None;
+        }
+        let by_id: HashMap<i64, Option<f64>> = self.lakes.iter().copied().collect();
+        let lakes = bodies
+            .lakes
+            .iter()
+            .map(|l| match by_id.get(&l.osm_id) {
+                Some(h) => *h,
+                None => lake_level(l, spacing, ground),
+            })
+            .collect();
+        Some(WaterLevels::with_levels(
+            bodies,
+            spacing,
+            self.rivers.clone(),
+            lakes,
+        ))
+    }
 }
 
 /// What [`level_water`] changed.
@@ -462,6 +542,16 @@ pub fn level_water(
     road: &(impl Fn([f64; 2]) -> Option<f64> + Sync),
 ) -> WaterStats {
     let levels = WaterLevels::new(bodies, pkg.spacing_m(), ground);
+    level_water_with(pkg, &levels, road)
+}
+
+/// [`level_water`] with the levels made before ([`WaterLevels::new`],
+/// [`SolvedWater::levels`]).
+pub fn level_water_with(
+    pkg: &mut WorldPackage,
+    levels: &WaterLevels<'_>,
+    road: &(impl Fn([f64; 2]) -> Option<f64> + Sync),
+) -> WaterStats {
     let mut stats = WaterStats {
         river_chains: levels.rivers.len(),
         lakes: levels.lake_count(),
@@ -573,6 +663,70 @@ mod tests {
             width_m: width,
             name: Some(name.into()),
         }
+    }
+
+    /// Spec 4.7.3 Q7 (C): a river's level runs down its whole chain, so a
+    /// piece that reads only its downstream half levels it otherwise; with
+    /// the region's levels ([`SolvedWater`]) it gets the whole region's,
+    /// and a lake keeps its level by its id.
+    #[test]
+    fn a_piece_takes_the_regions_river_levels() {
+        // The DEM falls along the river with a 20 m bump in its upper half.
+        let ground = |p: [f64; 2]| {
+            Some(
+                400.0 - p[0] * 0.01
+                    + if (900.0..1200.0).contains(&p[0]) {
+                        20.0
+                    } else {
+                        0.0
+                    },
+            )
+        };
+        let whole = WaterBodies {
+            rivers: vec![
+                river(
+                    1,
+                    vec![1, 2],
+                    vec![[0.0, 0.0], [1000.0, 0.0]],
+                    30.0,
+                    "Rhein",
+                ),
+                river(
+                    2,
+                    vec![2, 3],
+                    vec![[1000.0, 0.0], [3000.0, 0.0]],
+                    30.0,
+                    "Rhein",
+                ),
+            ],
+            lakes: vec![Lake {
+                osm_id: 77,
+                rings: vec![vec![
+                    [0.0, 500.0],
+                    [400.0, 500.0],
+                    [400.0, 900.0],
+                    [0.0, 900.0],
+                ]],
+                bbox: [0.0, 500.0, 400.0, 900.0],
+            }],
+        };
+        let piece = WaterBodies {
+            rivers: vec![whole.rivers[1].clone()],
+            lakes: whole.lakes.clone(),
+        };
+        let at = [1100.0, 0.0];
+        let w = WaterLevels::new(&whole, 10.0, &ground);
+        let own = WaterLevels::new(&piece, 10.0, &ground);
+        let lw = w.level_at(at).expect("the whole region's level");
+        let lo = own.level_at(at).expect("the piece's own level");
+        assert!((lw - lo).abs() > 0.1, "{lw} {lo}");
+        let solved = w.solved(10.0);
+        let taken = solved
+            .levels(&piece, 10.0, &|_| Some(0.0))
+            .expect("same spacing");
+        assert_eq!(taken.level_at(at), Some(lw));
+        assert_eq!(taken.lake_at([200.0, 700.0]), w.lake_at([200.0, 700.0]));
+        assert!(solved.levels(&piece, 5.0, &ground).is_none());
     }
 
     #[test]
