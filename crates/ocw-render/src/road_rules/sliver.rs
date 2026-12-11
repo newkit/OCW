@@ -11,10 +11,17 @@
 //! sliver run. Connected sliver cells (8-neighbours) make one place: its
 //! area (m²), its narrowest run (m) and the two pieces on either side.
 //! A painted island is paved (its cells are road), so it is no sliver.
+//!
+//! **Roads that only touch** (not connected in OSM, spec 4.8.10) are merged
+//! only within [`LOOSE_GAP_M`] and [`LOOSE_DH_M`] and never a path with a
+//! road or two carriageways of one road: the ground left between such
+//! roads is meant to be there ([`apart_on_purpose`]).
 
 use std::collections::HashMap;
 
 use bevy::math::{Vec2, Vec3};
+use ocw_world::graph::RoadGraph;
+use ocw_world::junction::touching::{self, LOOSE_DH_M, LOOSE_GAP_M};
 
 use super::{AREA_MIN_M2, Ctx, Hit, ON_DY_M, RuleFinding, STEP_M, Who};
 use crate::road_holes::tri_at;
@@ -78,7 +85,7 @@ pub fn slivers(c: &Ctx<'_>, lo: Vec2, size: f32, out: &mut Vec<RuleFinding>) {
             let (b_lo, b_hi) = (at(0, 0), at(side - 1, side - 1));
             grid.iter_mut().for_each(|g| *g = None);
             let mut any = false;
-            c.near.tris_in(b_lo, b_hi, |t| {
+            let mut cover = |t: &super::Tri| {
                 if !is_road_kind(t.kind) {
                     return;
                 }
@@ -102,7 +109,9 @@ pub fn slivers(c: &Ctx<'_>, lo: Vec2, size: f32, out: &mut Vec<RuleFinding>) {
                         }
                     }
                 }
-            });
+            };
+            c.near.tris_in(b_lo, b_hi, &mut cover);
+            c.places.tris_in(b_lo, b_hi, &mut cover);
             if !any {
                 continue;
             }
@@ -145,6 +154,10 @@ pub fn slivers(c: &Ctx<'_>, lo: Vec2, size: f32, out: &mut Vec<RuleFinding>) {
                                     && !run.is_empty()
                                     && width < SLIVER_M
                                     && (l.h - r.h).abs() <= ON_DY_M
+                                    && !apart_on_purpose(c, l.who, r.who, {
+                                        let (mi, mj) = run[run.len() / 2];
+                                        at(mi, mj)
+                                    })
                                 {
                                     for &(ri, rj) in &run {
                                         // Only the block's core, in the tile.
@@ -197,6 +210,81 @@ pub fn slivers(c: &Ctx<'_>, lo: Vec2, size: f32, out: &mut Vec<RuleFinding>) {
         }
     }
     places(c, &found, out);
+}
+
+/// A road's centre line near `p`: (how far `p` lies outside its band, its
+/// height there).
+fn beyond_band(g: &RoadGraph, e: usize, p: [f64; 2]) -> Option<(f64, f64)> {
+    let edge = g.edges.get(e)?;
+    let mut s = 0.0;
+    let mut best: Option<(f64, f64)> = None;
+    for w in edge.points.windows(2) {
+        let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+        let l = d[0].hypot(d[1]);
+        let t = if l < 1e-6 {
+            0.0
+        } else {
+            (((p[0] - w[0][0]) * d[0] + (p[1] - w[0][1]) * d[1]) / (l * l)).clamp(0.0, 1.0)
+        };
+        let dist = (p[0] - w[0][0] - d[0] * t).hypot(p[1] - w[0][1] - d[1] * t);
+        if best.is_none_or(|b| dist < b.0) {
+            best = Some((dist, s + l * t));
+        }
+        s += l;
+    }
+    best.map(|(d, s)| (d - edge.width_m / 2.0, edge.height_at(s).unwrap_or(0.0)))
+}
+
+/// Whether the ground at `p` between the drawn pieces `a` and `b` is meant
+/// to be there: their roads only touch (not connected in OSM) and are not
+/// merged – more than [`LOOSE_GAP_M`] apart or [`LOOSE_DH_M`] in height, or
+/// a path beside a road or two carriageways of one road.
+fn apart_on_purpose(c: &Ctx<'_>, a: Who, b: Who, p: Vec2) -> bool {
+    let Some((g, set)) = c.touch else {
+        return false;
+    };
+    let edges = |w: Who| -> Vec<usize> {
+        match w {
+            Who::Edge(e) => vec![e as usize],
+            Who::Patch(v) => c
+                .near
+                .0
+                .iter()
+                .find_map(|t| t.arms.get(&v))
+                .cloned()
+                .unwrap_or_default(),
+            Who::Place(i) => set
+                .stored_places()
+                .get(i as usize)
+                .map(|r| r.members.iter().map(|m| m.edge as usize).collect())
+                .unwrap_or_default(),
+            Who::Loose(..) | Who::Joint => Vec::new(),
+        }
+    };
+    let (ea, eb) = (edges(a), edges(b));
+    if ea.is_empty() || eb.is_empty() || ea.iter().any(|e| eb.contains(e)) {
+        return false;
+    }
+    let p = [f64::from(p.x), f64::from(p.y)];
+    let nearest = |es: &[usize]| {
+        es.iter()
+            .filter_map(|&e| beyond_band(g, e, p).map(|(d, h)| (e, d, h)))
+            .min_by(|x, y| x.1.total_cmp(&y.1))
+    };
+    let (Some(x), Some(y)) = (nearest(&ea), nearest(&eb)) else {
+        return false;
+    };
+    // A junction surface joins what any of its arms joins.
+    let joins = |w: Who, es: &[usize], near: usize, other: usize| match w {
+        Who::Patch(_) => es.iter().any(|&e| set.connected(g, e, other)),
+        _ => set.connected(g, near, other),
+    };
+    if joins(a, &ea, x.0, y.0) || joins(b, &eb, y.0, x.0) {
+        return false;
+    }
+    x.1.max(0.0) + y.1.max(0.0) > LOOSE_GAP_M
+        || (x.2 - y.2).abs() > LOOSE_DH_M
+        || touching::kinds_apart(&g.edges[x.0], &g.edges[y.0]).is_some()
 }
 
 /// Connected sliver cells as places (`road.sliver`, m²).

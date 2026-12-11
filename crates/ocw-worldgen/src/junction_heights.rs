@@ -15,6 +15,10 @@
 //! touching roads is levelled jointly.
 //!
 //! Not levelled (the height difference is real):
+//! - roads that **only touch** – not connected in OSM: no shared vertex,
+//!   no dead end of one in the other's band, no junction surface of both
+//!   ([`ocw_world::junction::touching`]) – are never levelled
+//!   artificially (decided 2026-12-11);
 //! - a bridge, a tunnel or another OSM `layer` (as the place grouping
 //!   keeps them apart, [`crate::road_places`]);
 //! - an OSM line between the two roads where they touch: `barrier=
@@ -45,9 +49,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ocw_world::graph::RoadGraph;
+use ocw_world::junction::touching;
 
 use crate::par;
 use crate::road_places::{RUN_MARGIN_M, TOUCH_M};
+use crate::surface_plan::SurfacePlan;
 use crate::surface_solve::class_weight;
 
 type P2 = [f64; 2];
@@ -126,6 +132,8 @@ pub enum Real {
     Tunnel,
     Layer,
     Wall(WallKind),
+    /// They only touch (not connected in OSM).
+    Touching,
 }
 
 impl Real {
@@ -135,6 +143,7 @@ impl Real {
             Real::Tunnel => "tunnel",
             Real::Layer => "layer",
             Real::Wall(k) => k.name(),
+            Real::Touching => "only touching",
         }
     }
 }
@@ -359,9 +368,28 @@ fn pos_dir(points: &[P2], cum: &[f64], s: f64) -> (P2, P2) {
 /// OSM layer (0 where unknown). Near a shared junction vertex (within the
 /// two half widths + [`TOUCH_M`] + [`RUN_MARGIN_M`]) the roads meet at the
 /// vertex's height already: those samples are left out. Sorted by
-/// (minor, major).
+/// (minor, major). Without junction surfaces ([`pairs_in`]).
 pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -> Vec<Pair> {
+    pairs_in(g, layer, walls, &SurfacePlan::default())
+}
+
+/// [`pairs`] with the junction surfaces of `plan`: two roads of one
+/// surface are connected, so their step is levelled.
+pub fn pairs_in(
+    g: &RoadGraph,
+    layer: impl Fn(usize) -> i8 + Sync,
+    walls: &Walls,
+    plan: &SurfacePlan,
+) -> Vec<Pair> {
     let ne = g.edges.len();
+    let mut surf_of: Vec<Vec<u32>> = vec![Vec::new(); ne];
+    for (i, j) in plan.junctions.iter().enumerate() {
+        for e in j.arms.iter().map(|a| a.edge).chain(j.inner.iter().copied()) {
+            if let Some(s) = surf_of.get_mut(e) {
+                s.push(i as u32);
+            }
+        }
+    }
     let usable: Vec<bool> = g
         .edges
         .iter()
@@ -453,6 +481,11 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
                         Some(Real::Tunnel)
                     } else if layer(a) != layer(b) {
                         Some(Real::Layer)
+                    } else if touching::enabled()
+                        && !touching::joined(g, &deg, a, b)
+                        && !surf_of[a].iter().any(|s| surf_of[b].contains(s))
+                    {
+                        Some(Real::Touching)
                     } else {
                         None
                     };
@@ -600,7 +633,9 @@ pub fn solve(
         },
         opt,
     );
-    let ps = pairs(&base_g, &layer, walls);
+    let no_plan = SurfacePlan::default();
+    let plan = inputs.plan.unwrap_or(&no_plan);
+    let ps = pairs_in(&base_g, &layer, walls, plan);
     let rows = levels(&ps);
     if rows.is_empty() {
         *graph = base_g;
@@ -649,7 +684,7 @@ pub fn solve(
             out.steeper += 1;
         }
     }
-    let after: BTreeMap<(usize, usize), f64> = pairs(graph, &layer, walls)
+    let after: BTreeMap<(usize, usize), f64> = pairs_in(graph, &layer, walls, plan)
         .iter()
         .map(|p| ((p.minor, p.major), p.max_dh()))
         .collect();

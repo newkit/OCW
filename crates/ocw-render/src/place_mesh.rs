@@ -51,6 +51,7 @@ const EDGE_LINE_M: f64 = 0.6;
 /// A place drawn in a tile: its record, its drawn surface and the look of
 /// each member (from its strip).
 pub struct PlaceDraw<'a> {
+    pub set: &'a ocw_world::junction::JunctionSet,
     pub index: usize,
     pub rec: &'a StoredPlace,
     pub surface: Arc<PlaceSurface>,
@@ -259,16 +260,17 @@ pub fn place_outline(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: 
     let dress_look = DressLook::of(&strip, ctx);
     let (outer, holes) = ring_starts(d.rec);
     for (ring, start) in d.rec.outer.iter().zip(outer) {
-        ring_dress(m, d, ring, start, false, half, &dress_look, ctx);
+        ring_dress(m, g, d, ring, start, false, half, &dress_look, ctx);
     }
     for (ring, start) in d.rec.holes.iter().zip(holes) {
-        ring_dress(m, d, ring, start, true, half, &dress_look, ctx);
+        ring_dress(m, g, d, ring, start, true, half, &dress_look, ctx);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn ring_dress(
     m: &mut MeshArrays,
+    g: &RoadGraph,
     d: &PlaceDraw<'_>,
     ring: &PlaceRing,
     start: usize,
@@ -373,7 +375,26 @@ fn ring_dress(
             })
             .collect();
         fill_between(&mut kerbs, &along);
-        let kerbs: Vec<(f32, f32)> = kerbs.into_iter().map(|k| k.unwrap_or((0.0, 0.0))).collect();
+        // No sidewalk onto a road that only touches the place.
+        let own: Vec<usize> = d.rec.members.iter().map(|x| x.edge as usize).collect();
+        let kerbs: Vec<(f32, f32)> = kerbs
+            .into_iter()
+            .enumerate()
+            .map(|(j, k)| {
+                let k = k.unwrap_or((0.0, 0.0));
+                let on_road = k.0 > 0.0
+                    && [0.3, 0.5 * k.0, k.0].into_iter().any(|w| {
+                        let q = edge[j] + out[j] * w;
+                        d.set.on_loose_road(
+                            g,
+                            &own,
+                            [f64::from(q.x), f64::from(q.z)],
+                            f64::from(q.y),
+                        )
+                    });
+                if on_road { (0.0, 0.0) } else { k }
+            })
+            .collect();
         let sidewalk = kerbs.iter().any(|k| k.0 > 0.0);
         let decks: Vec<bool> = edge
             .iter()

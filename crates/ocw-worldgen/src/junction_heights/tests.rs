@@ -1,6 +1,7 @@
 use ocw_world::graph::{Edge, EdgeId, Oneway, PROFILE_STEP_M, RoadClass, RoadGraph, VertexId};
 
 use super::*;
+use crate::surface_plan::SurfacePlan;
 use crate::surface_solve::{Inputs, Options, surface_solve};
 
 /// Adds a road along `points` (a new vertex at each end unless given)
@@ -100,6 +101,33 @@ fn solve(g: &mut RoadGraph, levels: &[Level]) {
     assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
 }
 
+/// A plan with one junction surface per group of edges: its roads are
+/// connected.
+fn surfaces_of(groups: &[&[usize]]) -> SurfacePlan {
+    use crate::surface_plan::{ArmPlan, JunctionPlan, SurfaceKind};
+    SurfacePlan {
+        junctions: groups
+            .iter()
+            .map(|edges| JunctionPlan {
+                vertex: 0,
+                members: vec![0],
+                inner: Vec::new(),
+                arms: edges
+                    .iter()
+                    .map(|&edge| ArmPlan {
+                        edge,
+                        at_from: true,
+                        mouth_m: 5.0,
+                        dir: [1.0, 0.0],
+                    })
+                    .collect(),
+                through: None,
+                kind: SurfaceKind::Plane,
+            })
+            .collect(),
+    }
+}
+
 /// The largest |height difference| of the pairs of `g` where they touch.
 fn worst(g: &RoadGraph) -> f64 {
     pairs(g, no_layers, &Walls::default())
@@ -195,8 +223,9 @@ fn a_wall_between_the_roads_keeps_the_step() {
         5.0,
         |_| 50.8,
     );
+    let joined = surfaces_of(&[&[0, 1]]);
     let wall = Walls::new([(WallKind::RetainingWall, vec![[-5.0, 3.0], [105.0, 3.0]])]);
-    let ps = pairs(&g, no_layers, &wall);
+    let ps = pairs_in(&g, no_layers, &wall, &joined);
     assert_eq!(ps.len(), 1);
     assert_eq!(
         ps[0].verdict(),
@@ -205,7 +234,57 @@ fn a_wall_between_the_roads_keeps_the_step() {
     assert!(levels(&ps).is_empty());
     // A wall across the roads (not along them) is no reason.
     let across = Walls::new([(WallKind::Wall, vec![[50.0, -5.0], [50.0, 11.0]])]);
-    let ps = pairs(&g, no_layers, &across);
+    let ps = pairs_in(&g, no_layers, &across, &joined);
+    assert_eq!(ps[0].verdict(), Verdict::Level);
+}
+
+/// Roads that only touch (no node, no dead end on the other, no surface of
+/// both) are never levelled: the step stays, at 0.2 m and at 0.8 m.
+#[test]
+fn roads_that_only_touch_are_never_levelled() {
+    for step in [0.2, 0.8] {
+        let mut g = empty();
+        for (z, h) in [(0.0, 20.0), (5.2, 20.0 + step)] {
+            road(
+                &mut g,
+                vec![[0.0, z], [100.0, z]],
+                [None, None],
+                RoadClass::Residential,
+                5.0,
+                move |_| h,
+            );
+        }
+        let ps = pairs(&g, no_layers, &Walls::default());
+        assert_eq!(ps.len(), 1);
+        assert_eq!(ps[0].verdict(), Verdict::Real(Real::Touching));
+        assert!(levels(&ps).is_empty());
+        let out = solve_bounded(&mut g);
+        assert_eq!(out.rows, 0);
+        assert!((worst(&g) - step).abs() < 0.05, "{step}: {}", worst(&g));
+        // The same two in one junction surface are connected: levelled.
+        let ps = pairs_in(&g, no_layers, &Walls::default(), &surfaces_of(&[&[0, 1]]));
+        assert_ne!(ps[0].verdict(), Verdict::Real(Real::Touching));
+    }
+}
+
+/// Each way of being connected is levelled: a shared node, a dead end in
+/// the other's band, one junction surface – not a dead end beside it.
+#[test]
+fn only_connected_roads_are_levelled() {
+    // A dead end 4 m from the primary's centre line (in its band + 1 m).
+    let g = minor_meets_major(0.6);
+    assert_eq!(
+        pairs(&g, no_layers, &Walls::default())[0].verdict(),
+        Verdict::Level
+    );
+    // The same road stopping 6.5 m off, its band still within 1 m: only
+    // touching.
+    let mut g = minor_meets_major(0.6);
+    g.edges[1].points[1] = [100.0, 6.5];
+    g.vertices[3] = [100.0, 6.5];
+    let ps = pairs(&g, no_layers, &Walls::default());
+    assert_eq!(ps[0].verdict(), Verdict::Real(Real::Touching), "{ps:?}");
+    let ps = pairs_in(&g, no_layers, &Walls::default(), &surfaces_of(&[&[0, 1]]));
     assert_eq!(ps[0].verdict(), Verdict::Level);
 }
 
@@ -247,12 +326,14 @@ fn a_chain_of_touching_roads_is_levelled_together() {
         3.0,
         |_| 101.0,
     );
-    let ps = pairs(&g, no_layers, &Walls::default());
+    let joined = surfaces_of(&[&[0, 1], &[1, 2]]);
+    let ps = pairs_in(&g, no_layers, &Walls::default(), &joined);
     let keys: Vec<(usize, usize)> = ps.iter().map(|p| (p.minor, p.major)).collect();
     assert_eq!(keys, vec![(1, 0), (2, 1)], "{ps:?}");
     let before = g.clone();
     solve(&mut g, &levels(&ps));
-    assert!(worst(&g) < 0.06, "{}", worst(&g));
+    let left = pairs_in(&g, no_layers, &Walls::default(), &joined);
+    assert!(left.iter().all(|p| p.max_dh() < 0.06), "{left:?}");
     // The primary stayed; the residential came down to it and the service
     // road followed the residential one.
     let h = |g: &RoadGraph, e: usize, s: f64| g.edges[e].height_at(s).unwrap();
@@ -281,7 +362,7 @@ fn equal_classes_split_the_difference() {
             move |_| h,
         );
     }
-    let ps = pairs(&g, no_layers, &Walls::default());
+    let ps = pairs_in(&g, no_layers, &Walls::default(), &surfaces_of(&[&[0, 1]]));
     assert_eq!(ps.len(), 1);
     solve(&mut g, &levels(&ps));
     let (a, b) = (

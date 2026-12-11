@@ -16,9 +16,10 @@ use std::time::Instant;
 use ocw_world::junction::JunctionSet;
 use ocw_world::junction::plan::SurfacePlan;
 use ocw_worldgen::road_places::{
-    Place, PlaceOutline, Places, SolveStats, Tag, Why, edge_dress, group, outline_all, solve_all,
-    solve_summary,
+    Place, PlaceOutline, Places, SolveStats, Tag, Why, edge_dress, group_with, outline_all,
+    solve_all, solve_summary, touching_summary,
 };
+use ocw_worldgen::separators::Separators;
 
 /// The sorted percentile `q` (0..1) of `v`.
 fn pct(v: &[f64], q: f64) -> f64 {
@@ -204,6 +205,35 @@ fn place_json(
     })
 }
 
+/// The extracts' separators round the package, in its metres (none without
+/// an extract).
+fn read_separators(pkg: &ocw_world::WorldPackage, pbfs: &[PathBuf]) -> Separators {
+    use ocw_worldgen::separators;
+    let proj = pkg.projection();
+    let Some(g) = pkg.graph.as_ref() else {
+        return Separators::default();
+    };
+    let (mut s, mut w, mut n, mut e) = (90.0f64, 180.0f64, -90.0f64, -180.0f64);
+    for v in &g.vertices {
+        let (la, lo) = proj.unproject(*v);
+        (s, w, n, e) = (s.min(la), w.min(lo), n.max(la), e.max(lo));
+    }
+    let mut all = separators::OsmSeparators::default();
+    for p in pbfs {
+        match separators::read(p, (s, w, n, e)) {
+            Ok(x) => {
+                all.lines.extend(x.lines);
+                all.kerbs.extend(x.kerbs);
+            }
+            Err(err) => {
+                eprintln!("{}: {err}", p.display());
+                std::process::exit(1);
+            }
+        }
+    }
+    all.project(|la, lo| proj.project(la, lo))
+}
+
 /// `world-builder road-places`.
 pub fn run(
     world: &Path,
@@ -213,6 +243,7 @@ pub fn run(
     at: Option<&str>,
     json: Option<&PathBuf>,
     out: Option<&PathBuf>,
+    pbfs: &[PathBuf],
 ) {
     let mut pkg = crate::read_package(world);
     let Some(g) = pkg.graph.clone() else {
@@ -227,7 +258,8 @@ pub fn run(
     let plan = SurfacePlan::of(&g, &js);
     let t_plan = t.elapsed().as_secs_f64();
     let t = Instant::now();
-    let p = group(&g, &plan.surfaces, |_| 0);
+    let seps = read_separators(&pkg, pbfs);
+    let p = group_with(&g, &plan.surfaces, |_| 0, &seps);
     let secs = t.elapsed().as_secs_f64();
     println!(
         "{} edges, {} junction surfaces (plan {t_plan:.1} s, grouping {secs:.1} s on {} threads)",
@@ -238,6 +270,7 @@ pub fn run(
     for l in summary(&p, secs) {
         println!("{l}");
     }
+    println!("{}", touching_summary(&p, seps.len()));
     let t = Instant::now();
     let dress = edge_dress(&pkg, &g);
     let outlines = outline_all(&g, &plan.surfaces, &p.places, &|e| dress[e]);
@@ -269,6 +302,10 @@ pub fn run(
         Why::Bridge,
         Why::Tunnel,
         Why::Limit,
+        Why::Gap,
+        Why::PathAndRoad,
+        Why::Carriageways,
+        Why::Separator,
     ] {
         for a in p.apart.iter().filter(|a| a.why == why).take(top) {
             let b = a.b.map_or("-".to_string(), |b| b.to_string());

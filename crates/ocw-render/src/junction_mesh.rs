@@ -363,8 +363,7 @@ pub fn shape_tile<'a>(
             // lie on (or on the place).
             match pj.set.shape_strip_pieces(g, ei, &s.points, s.width_m / 2.0) {
                 None => {
-                    out.bands
-                        .push(strip_bands(g, pj, &s.points, s.width_m / 2.0));
+                    out.bands.push(strip_sides(g, pj, ei, s, None));
                     out.strips.push(s.clone());
                     out.rows.push(None);
                     out.owners.push(Owner::Edge(ei));
@@ -378,7 +377,7 @@ pub fn shape_tile<'a>(
                         }
                         let mut t = s.clone();
                         t.dress.crossings = crossings;
-                        push_shaped(&mut out, g, pj, t, sh, style);
+                        push_shaped(&mut out, g, pj, ei, t, sh, style);
                         out.owners.push(Owner::Edge(ei));
                     }
                 }
@@ -387,13 +386,12 @@ pub fn shape_tile<'a>(
         }
         match pj.set.shape_strip(g, ei, &s.points, s.width_m / 2.0) {
             None => {
-                out.bands
-                    .push(strip_bands(g, pj, &s.points, s.width_m / 2.0));
+                out.bands.push(strip_sides(g, pj, ei, s, None));
                 out.strips.push(s.clone());
                 out.rows.push(None);
             }
             Some(sh) if sh.points.len() < 2 => continue,
-            Some(sh) => push_shaped(&mut out, g, pj, s.clone(), sh, style),
+            Some(sh) => push_shaped(&mut out, g, pj, ei, s.clone(), sh, style),
         }
         out.owners.push(Owner::Edge(ei));
     }
@@ -469,6 +467,7 @@ pub fn shape_tile<'a>(
                 })
                 .collect();
             out.places.push(crate::place_mesh::PlaceDraw {
+                set: &pj.set,
                 index: i,
                 rec,
                 surface,
@@ -484,6 +483,7 @@ fn push_shaped(
     out: &mut ShapedTile<'_>,
     g: &RoadGraph,
     pj: &PackageJunctions,
+    ei: usize,
     mut t: RoadStrip,
     sh: ocw_world::junction::Shaped,
     style: &ocw_world::road_dress::MarkingStyle,
@@ -498,8 +498,7 @@ fn push_shaped(
         }
     }
     move_crossings(&mut t, sh.cut_m[0], sh.junction_end, style);
-    out.bands
-        .push(strip_bands(g, pj, &t.points, t.width_m / 2.0));
+    out.bands.push(strip_sides(g, pj, ei, &t, Some(&sh.rows)));
     out.strips.push(t);
     out.rows.push(Some(sh.rows));
 }
@@ -617,6 +616,69 @@ fn strip_bands(
         })
         .collect();
     out.iter().any(|r| r[0] > 0.0 || r[1] > 0.0).then_some(out)
+}
+
+/// [`strip_bands`] of edge `ei`'s strip `s` (its carriageway edges `rows`,
+/// if shaped), with [`NO_SIDEWALK`] where a sidewalk would lie on a road
+/// that only touches this one (spec 4.8.10 *Roads that only touch*).
+fn strip_sides(
+    g: &RoadGraph,
+    pj: &PackageJunctions,
+    ei: usize,
+    s: &RoadStrip,
+    rows: Option<&[[[f32; 3]; 2]]>,
+) -> Option<Vec<[f32; 2]>> {
+    let half = s.width_m / 2.0;
+    let bands = strip_bands(g, pj, &s.points, half);
+    let n = s.points.len();
+    if n < 2 {
+        return bands;
+    }
+    let mut out = bands.clone().unwrap_or_else(|| vec![[0.0; 2]; n]);
+    let p = |i: usize| Vec3::from(s.points[i]);
+    let rows = rows.filter(|r| r.len() == n);
+    // The carriageway edge of side `k` at point `i`.
+    let edge = |i: usize, k: usize| -> Vec3 {
+        if let Some(r) = rows {
+            return Vec3::from(r[i][k]);
+        }
+        let d = (p((i + 1).min(n - 1)) - p(i.saturating_sub(1)))
+            .with_y(0.0)
+            .normalize_or_zero();
+        let side = if k == 1 { half } else { -half };
+        p(i) + Vec3::new(-d.z, 0.0, d.x) * side
+    };
+    let mut cut = false;
+    for k in 0..2 {
+        for i in 0..n {
+            let width = s.dress.sidewalk_m[k].max(out[i][k]);
+            if width <= 0.0 {
+                continue;
+            }
+            // At the point and halfway to its neighbours.
+            let here = edge(i, k);
+            let blocked = [i.saturating_sub(1), i, (i + 1).min(n - 1)]
+                .into_iter()
+                .any(|j| {
+                    let at = here.lerp(edge(j, k), 0.5);
+                    let away = (at - (p(i) + p(j)) * 0.5).with_y(0.0).normalize_or_zero();
+                    [0.3, 0.5 * width, width].into_iter().any(|w| {
+                        let q = at + away * w;
+                        pj.set.on_loose_road(
+                            g,
+                            &[ei],
+                            [f64::from(q.x), f64::from(q.z)],
+                            f64::from(q.y),
+                        )
+                    })
+                });
+            if blocked {
+                out[i][k] = crate::road_mesh::NO_SIDEWALK;
+                cut = true;
+            }
+        }
+    }
+    if cut { Some(out) } else { bands }
 }
 
 /// The road meshes of a shaped tile (all strips together, as the renderer

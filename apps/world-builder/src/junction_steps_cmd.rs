@@ -139,7 +139,8 @@ pub fn run(world: &Path, before: Option<&PathBuf>, pbfs: &[PathBuf], list: usize
         walls.len()
     );
     let layer_of = |g: &RoadGraph, e: usize| layers.get(&g.edges[e].osm_way).copied().unwrap_or(0);
-    let after = jh::pairs(&g, |e| layer_of(&g, e), &walls);
+    let plan = ocw_worldgen::surface_plan::of_graph(&g);
+    let after = jh::pairs_in(&g, |e| layer_of(&g, e), &walls, &plan);
     let Some(before) = before else {
         report("package", &after);
         return;
@@ -155,7 +156,7 @@ pub fn run(world: &Path, before: Option<&PathBuf>, pbfs: &[PathBuf], list: usize
         eprintln!("the two packages' road graphs differ (not one build's sources)");
         std::process::exit(1);
     }
-    let bef = jh::pairs(&gb, |e| layer_of(&gb, e), &walls);
+    let bef = jh::pairs_in(&gb, |e| layer_of(&gb, e), &walls, &plan);
     report("before", &bef);
     report("after", &after);
     let after_of: BTreeMap<(usize, usize), &Pair> =

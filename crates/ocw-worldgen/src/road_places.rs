@@ -2,7 +2,11 @@
 //! place is a connected group of road bands (centre line ± half width)
 //! that come within [`TOUCH_M`] of each other and either share a vertex or
 //! differ by at most [`HEIGHT_M`] in height where they touch, plus every
-//! junction surface they touch. Build-only: the world build stores every
+//! junction surface they touch. Roads that **only touch** (not connected in
+//! OSM, [`ocw_world::junction::touching`]) join only within
+//! [`LOOSE_GAP_M`] and [`HEIGHT_M`], never a path with a road or two
+//! carriageways of one road, and never across a mapped island, kerb, fence
+//! or wall ([`crate::separators`]). Build-only: the world build stores every
 //! place with its outline and its solved surface in `JNCT` (2b-3,
 //! [`places_of`]); the drawing comes with 2b-4.
 //!
@@ -25,12 +29,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ocw_world::graph::RoadGraph;
 use ocw_world::junction::plan::PlannedSurface;
+use ocw_world::junction::touching::{self, Kinds, LOOSE_GAP_M};
 
 use crate::par;
+use crate::separators::Separators;
 
 type P2 = [f64; 2];
 
-/// Bands whose edges are at most this far apart (m) touch.
+/// Bands whose edges are at most this far apart (m) touch (roads that are
+/// connected; roads that only touch: [`LOOSE_GAP_M`]).
 pub const TOUCH_M: f64 = 1.0;
 /// Touching bands without a shared vertex join up to this height
 /// difference (m).
@@ -84,6 +91,14 @@ pub enum Why {
     Tunnel,
     /// A place over the limit was cut at this road's mouth.
     Limit,
+    /// They only touch and their bands are more than [`LOOSE_GAP_M`] apart.
+    Gap,
+    /// They only touch, one a path or cycleway, one a road.
+    PathAndRoad,
+    /// They only touch, two one-way carriageways of one road.
+    Carriageways,
+    /// They only touch, with a mapped island, kerb, fence or wall between.
+    Separator,
 }
 
 impl Why {
@@ -94,6 +109,10 @@ impl Why {
             Why::Bridge => "bridge",
             Why::Tunnel => "tunnel",
             Why::Limit => "limit",
+            Why::Gap => "only touching, gap over 0.3 m",
+            Why::PathAndRoad => "only touching, path and road",
+            Why::Carriageways => "only touching, two carriageways",
+            Why::Separator => "only touching, separator between",
         }
     }
 }
@@ -153,6 +172,12 @@ pub struct Places {
     pub long_mouths: usize,
     /// Places made by cutting long side-by-side stretches (Q10 (a)).
     pub stretch_cuts: usize,
+    /// The pairs of roads that only touch (not connected in OSM) and are
+    /// merged: (lower edge, higher edge).
+    pub loose: Vec<(u32, u32)>,
+    /// The roads merged with a junction surface they only touch: (edge,
+    /// surface).
+    pub loose_surfaces: Vec<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -168,6 +193,8 @@ struct Sampled {
     /// (partner, s on this edge, s on the partner edge or 0).
     touches: Vec<(Partner, f64, f64)>,
     apart: Vec<(u32, u32, Apart)>,
+    /// Partners merged though they only touch.
+    loose: Vec<Partner>,
 }
 
 struct Ctx<'a> {
@@ -245,6 +272,13 @@ impl Ctx<'_> {
         ]
     }
 
+    /// The edge's direction at `s`.
+    fn dir(&self, e: usize, s: f64) -> P2 {
+        let d = sub(self.pos(e, s + 0.5), self.pos(e, s - 0.5));
+        let l = norm(d).max(1e-12);
+        [d[0] / l, d[1] / l]
+    }
+
     fn height(&self, e: usize, s: f64) -> f64 {
         self.g.edges[e].height_at(s).unwrap_or(0.0)
     }
@@ -263,11 +297,23 @@ struct Run {
 type Links = HashMap<usize, Vec<usize>>;
 
 /// The places of `g` with the junction `surfaces` (as the plan has them);
-/// `layer(e)` is an edge's OSM layer (0 where unknown).
+/// `layer(e)` is an edge's OSM layer (0 where unknown). Without mapped
+/// separators ([`group_with`]).
 pub fn group(
     g: &RoadGraph,
     surfaces: &[PlannedSurface],
     layer: impl Fn(usize) -> i8 + Sync,
+) -> Places {
+    group_with(g, surfaces, layer, &Separators::default())
+}
+
+/// [`group`] with the OSM separators: roads that only touch never join
+/// across one.
+pub fn group_with(
+    g: &RoadGraph,
+    surfaces: &[PlannedSurface],
+    layer: impl Fn(usize) -> i8 + Sync,
+    seps: &Separators,
 ) -> Places {
     let ne = g.edges.len();
     let ns = surfaces.len();
@@ -358,6 +404,19 @@ pub fn group(
         any
     };
 
+    // The surfaces each edge is part of (an arm or inside).
+    let mut surf_of: Vec<Vec<u32>> = vec![Vec::new(); ne];
+    for (i, s) in surfaces.iter().enumerate() {
+        for e in s.arms.iter().map(|a| a.edge).chain(s.inner.iter().copied()) {
+            surf_of[e].push(i as u32);
+        }
+    }
+    // Connected in OSM: joined by their ends, or in one junction surface.
+    let connected = |a: usize, b: usize| {
+        touching::joined(g, &deg, a, b) || surf_of[a].iter().any(|s| surf_of[b].contains(s))
+    };
+    let rule = touching::enabled();
+
     // Samples against neighbours, on all cores.
     let edges: Vec<usize> = (0..ne).filter(|&e| usable[e]).collect();
     let sampled: Vec<Sampled> = par::map(&edges, par::threads(), |&a| {
@@ -367,6 +426,8 @@ pub fn group(
         let ea = &g.edges[a];
         let special_a = ea.bridge || ea.tunnel || layer(a) != 0;
         let mut near: Vec<(u32, f64, f64)> = Vec::new();
+        // Whether each neighbour is connected (looked up once).
+        let mut linked_to: HashMap<usize, bool> = HashMap::new();
         for k in 0..=n {
             let s = (k as f64 * STEP_M).min(la);
             let p = cx.pos(a, s);
@@ -406,6 +467,8 @@ pub fn group(
                 let differ =
                     layer(a) != layer(bu) || ea.bridge != eb.bridge || ea.tunnel != eb.tunnel;
                 let special = special_a || eb.bridge || eb.tunnel || layer(bu) != 0;
+                let only_touching =
+                    sh.is_none() && !*linked_to.entry(bu).or_insert_with(|| connected(a, bu));
                 if sh.is_some() {
                     // A shared vertex joins them; the bands' touching
                     // counts only if they are of one kind.
@@ -423,7 +486,25 @@ pub fn group(
                         None
                     };
                     let dh = (cx.height(a, s) - cx.height(bu, sb)).abs();
-                    let why = reason.or((dh > HEIGHT_M).then_some(Why::Height));
+                    let mut why = reason;
+                    if why.is_none() && only_touching && rule {
+                        why = if d - half(a) - half(bu) > LOOSE_GAP_M + 1e-9 {
+                            Some(Why::Gap)
+                        } else {
+                            touching::kinds_apart(ea, eb).map(|k| match k {
+                                Kinds::PathAndRoad => Why::PathAndRoad,
+                                Kinds::Carriageways => Why::Carriageways,
+                            })
+                        };
+                    }
+                    why = why.or((dh > HEIGHT_M).then_some(Why::Height));
+                    if why.is_none()
+                        && only_touching
+                        && rule
+                        && seps.between(p, cx.pos(bu, sb), cx.dir(a, s)).is_some()
+                    {
+                        why = Some(Why::Separator);
+                    }
                     if let Some(why) = why {
                         out.apart.push((
                             pair.0,
@@ -439,6 +520,9 @@ pub fn group(
                         continue;
                     }
                 }
+                if only_touching {
+                    out.loose.push(Partner::Edge(bu));
+                }
                 out.touches.push((Partner::Edge(bu), s, sb));
             }
             // Surfaces the edge passes through or runs along.
@@ -453,16 +537,45 @@ pub fn group(
                     if h < lo - HEIGHT_M || h > hi + HEIGHT_M {
                         continue;
                     }
-                    let touching = inside(&sf.outline, p) || {
-                        let m = sf.outline.len();
-                        (0..m).any(|j| {
-                            seg_dist(p, sf.outline[j], sf.outline[(j + 1) % m]).0
-                                <= half(a) + TOUCH_M
+                    let within = inside(&sf.outline, p);
+                    // The nearest point of the outline and its distance.
+                    let m = sf.outline.len();
+                    let near_edge = (0..m)
+                        .map(|j| {
+                            let (u, v) = (sf.outline[j], sf.outline[(j + 1) % m]);
+                            let (d, t) = seg_dist(p, u, v);
+                            (d, [u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t])
                         })
-                    };
-                    if touching {
-                        out.touches.push((Partner::Surf(si as usize), s, 0.0));
+                        .min_by(|x, y| x.0.total_cmp(&y.0));
+                    let reaches =
+                        |gap: f64| within || near_edge.is_some_and(|(d, _)| d <= half(a) + gap);
+                    if !reaches(TOUCH_M) {
+                        continue;
                     }
+                    let arms = || {
+                        sf.arms
+                            .iter()
+                            .map(|x| x.edge)
+                            .chain(sf.inner.iter().copied())
+                    };
+                    // A road joined to one of the surface's roads is
+                    // connected; else it only touches the surface.
+                    let only_touching = !arms().any(|x| connected(a, x));
+                    if only_touching && rule {
+                        let apart = !reaches(LOOSE_GAP_M + 1e-9)
+                            || !arms().any(|x| touching::kinds_apart(ea, &g.edges[x]).is_none())
+                            || (!within
+                                && near_edge.is_some_and(|(_, q)| {
+                                    seps.between(p, q, cx.dir(a, s)).is_some()
+                                }));
+                        if apart {
+                            continue;
+                        }
+                    }
+                    if only_touching {
+                        out.loose.push(Partner::Surf(si as usize));
+                    }
+                    out.touches.push((Partner::Surf(si as usize), s, 0.0));
                 }
             }
         }
@@ -473,7 +586,20 @@ pub fn group(
     let mut touches: Vec<Vec<(Partner, f64, f64)>> = vec![Vec::new(); ne];
     let mut apart_map: BTreeMap<(u32, u32), Apart> = BTreeMap::new();
     let mut linked: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut loose: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut loose_surfaces: BTreeSet<(u32, u32)> = BTreeSet::new();
     for (&a, s) in edges.iter().zip(sampled) {
+        for &p in &s.loose {
+            match p {
+                Partner::Edge(b) => {
+                    loose.insert((a.min(b) as u32, a.max(b) as u32));
+                }
+                Partner::Surf(i) => {
+                    loose_surfaces.insert((a as u32, i as u32));
+                }
+                Partner::Hub(_) => {}
+            }
+        }
         for &(p, _, _) in &s.touches {
             if let Partner::Edge(b) = p {
                 linked.insert((a.min(b) as u32, a.max(b) as u32));
@@ -681,6 +807,8 @@ pub fn group(
         apart_list.extend(a);
     }
     out.apart = apart_list;
+    out.loose = loose.into_iter().collect();
+    out.loose_surfaces = loose_surfaces.into_iter().collect();
     out.long_mouths = out.places.iter().map(|p| p.long_mouths).sum();
     out.stretch_cuts = out.places.iter().filter(|p| p.stretch_cut).count();
     out.places.sort_by(|a, b| {
@@ -1042,7 +1170,9 @@ pub fn places_of(
     let plan = ocw_world::junction::plan::SurfacePlan::of(g, &js);
     let t_plan = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
-    let p = group(g, &plan.surfaces, |_| 0);
+    let proj = pkg.projection();
+    let seps = crate::separators::kept(|la, lo| proj.project(la, lo));
+    let p = group_with(g, &plan.surfaces, |_| 0, &seps);
     let t_group = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
     let dress = edge_dress(pkg, g);
@@ -1055,8 +1185,24 @@ pub fn places_of(
         "places (4.8.10 W2c (2b-3)): {} places; plan {t_plan:.1} s, grouping {t_group:.1} s, outlines {t_outline:.1} s",
         p.places.len()
     )];
+    lines.push(touching_summary(&p, seps.len()));
     lines.extend(solve_summary(&solved, t_solve));
     (solved.into_iter().map(|x| x.0).collect(), lines)
+}
+
+/// The roads that only touch, as one line of the build's report.
+pub fn touching_summary(p: &Places, separators: usize) -> String {
+    let count = |w: Why| p.apart.iter().filter(|a| a.why == w).count();
+    format!(
+        "roads that only touch (4.8.10, rule {}): merged {} pairs and {} road-surface contacts; kept apart for the gap {}, path and road {}, two carriageways {}, a separator {} ({separators} separator segments and kerb nodes)",
+        if touching::enabled() { "on" } else { "off" },
+        p.loose.len(),
+        p.loose_surfaces.len(),
+        count(Why::Gap),
+        count(Why::PathAndRoad),
+        count(Why::Carriageways),
+        count(Why::Separator),
+    )
 }
 
 #[cfg(test)]

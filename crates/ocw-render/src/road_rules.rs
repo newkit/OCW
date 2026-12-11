@@ -34,7 +34,9 @@
 //!   fence, wall, hedge or guard rail (section `OBST`) over a drawn
 //!   carriageway or sidewalk (m).
 //! - **I24 `road.sliver`** (R11, W2c (2); [`sliver`]): ground narrower
-//!   than 1 m between drawn road surfaces at one height (m²).
+//!   than 1 m between drawn road surfaces at one height (m²); not between
+//!   roads that only touch and stay separate on purpose
+//!   ([`ocw_world::junction::touching`]). It sees the drawn places too.
 //! - **I16 / I14 across a UTM-zone border `road.holes.zone_border`** (R4):
 //!   a road that ends in one package and goes on in its neighbour of the
 //!   other zone ([`zone_border`]): the gap between the two drawn ends (m),
@@ -46,6 +48,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
+use ocw_world::graph::RoadGraph;
+use ocw_world::junction::JunctionSet;
 use ocw_world::obstacles::ObstacleKind;
 use ocw_world::package::{RoadStrip, TileKey};
 use ocw_world::road_dress::CentreLine;
@@ -113,6 +117,9 @@ pub enum Who {
     Loose(i32, i32, u32),
     /// The fans and sidewalk corners between strips.
     Joint,
+    /// A drawn place (its index in the package's places); only I24 probes
+    /// them.
+    Place(u32),
 }
 
 impl Who {
@@ -290,6 +297,9 @@ pub struct TileRoads {
     /// The junction surfaces this tile draws.
     pub outlines: Vec<Outline>,
     pub index: Tagged,
+    /// The drawn places' surfaces, kerbs and sidewalks (spec 4.8.10 W2c),
+    /// for I24 only.
+    pub places: Tagged,
 }
 
 /// Meshes tile `key` of `pkg` as the renderer does, tagged
@@ -368,6 +378,12 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
                 .zip(who)
                 .map(|((strip, rows), who)| DrawnStrip { who, strip, rows })
                 .collect();
+            for d in &t.places {
+                let mut pm = MeshArrays::default();
+                crate::place_mesh::place_mesh(&mut pm, g, d, &ctx);
+                crate::place_mesh::place_outline(&mut pm, g, d, &ctx);
+                out.places.add(&pm, |_| Who::Place(d.index as u32));
+            }
         }
         _ => {
             let (m, own) = crate::road_mesh::road_meshes_owned(&tile.roads, &[], &[], &ctx);
@@ -588,6 +604,11 @@ pub struct Ctx<'a> {
     pub joints: &'a Joints,
     pub keep: &'a dyn Fn(Vec3) -> bool,
     pub key: TileKey,
+    /// The drawn places of the neighbourhood (I24).
+    pub places: Near<'a>,
+    /// The road graph and its junctions, for the roads that only touch
+    /// (I24); `None` without a graph.
+    pub touch: Option<(&'a RoadGraph, &'a JunctionSet)>,
 }
 
 impl Ctx<'_> {
@@ -1349,6 +1370,12 @@ pub fn measure_package(
                 joints: &joints,
                 keep: &keep,
                 key: *k,
+                places: Near(hood.iter().map(|t| &t.places).collect()),
+                touch: pkg
+                    .graph
+                    .as_deref()
+                    .zip(pj.as_ref())
+                    .map(|(g, pj)| (g, &pj.set)),
             };
             let mut f = Vec::new();
             overlaps(&c, &mut f);

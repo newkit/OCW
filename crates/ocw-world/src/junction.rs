@@ -5212,9 +5212,52 @@ impl JunctionSet {
         self.beside
             .get(ei)?
             .get_or_init(|| {
-                beside::partners(g, self.grid(g), &self.side, &self.degree, ei).map(Arc::new)
+                beside::partners(g, self.grid(g), &self.side, &self.degree, ei, |f| {
+                    self.connected(g, ei, f)
+                })
+                .map(Arc::new)
             })
             .clone()
+    }
+
+    /// Whether edges `a` and `b` are connected in OSM ([`touching`]):
+    /// joined by their ends, or both part of one junction surface. (Always,
+    /// with the rule off.)
+    pub fn connected(&self, g: &RoadGraph, a: usize, b: usize) -> bool {
+        if !touching::enabled() || touching::joined(g, &self.degree, a, b) {
+            return true;
+        }
+        let surfaces = |e: usize| {
+            self.shape_ends(g, e).map(|end| match end {
+                Some(EndRule::Patch(p, _) | EndRule::Inside(p)) => Some(p.vertex),
+                _ => None,
+            })
+        };
+        let of_b = surfaces(b);
+        surfaces(a).iter().any(|s| s.is_some() && of_b.contains(s))
+    }
+
+    /// Whether `p` at height `y` lies on the carriageway of a road that
+    /// only touches every one of the edges `own` (spec 4.8.10 *Roads that
+    /// only touch*): no sidewalk or kerb of theirs is drawn there. (Never,
+    /// with the rule off.)
+    pub fn on_loose_road(&self, g: &RoadGraph, own: &[usize], p: [f64; 2], y: f64) -> bool {
+        if !touching::enabled() {
+            return false;
+        }
+        let m = 15.0;
+        self.grid(g)
+            .near([p[0] - m, p[1] - m], [p[0] + m, p[1] + m])
+            .into_iter()
+            .any(|f| {
+                let x = &g.edges[f];
+                !own.contains(&f)
+                    && !x.bridge
+                    && !x.tunnel
+                    && !self.side.get(f).copied().unwrap_or(false)
+                    && beside::covers(g, f, p, y)
+                    && !own.iter().any(|&e| self.connected(g, e, f))
+            })
     }
 
     /// The roads at vertex `v` that edge `ei`'s strip end lies on where the
@@ -5692,6 +5735,7 @@ pub mod plan;
 mod plane_mesh;
 pub mod section;
 mod sides;
+pub mod touching;
 mod union;
 
 #[cfg(test)]

@@ -11,6 +11,10 @@
 //! with no ground between them; the higher road is never changed, so the
 //! rule is the same from both sides and needs no order.
 //!
+//! Roads that **only touch** (not connected in OSM, [`super::touching`])
+//! are snapped only across a gap up to [`super::touching::LOOSE_GAP_M`],
+//! and never a path with a road or two carriageways of one road.
+//!
 //! Roads beside each other at different heights (more than [`DH_M`]:
 //! terraces, a ramp beside its road, Q9's kind (ii)) are not paved
 //! together – a bank or wall stands between them (W4b). Bridges, tunnels
@@ -46,9 +50,16 @@ const REACH_M: f64 = 15.0;
 pub struct Partners {
     pub step: f64,
     pub side: [Vec<Option<u32>>; 2],
+    /// The partners that only touch this edge (not connected in OSM).
+    pub loose: Vec<u32>,
 }
 
 impl Partners {
+    /// The widest gap closed to partner `f` (m).
+    pub fn max_gap(&self, f: usize) -> f64 {
+        max_gap(self.loose.contains(&(f as u32)))
+    }
+
     /// The partner of side `k` nearest to `s` (m from the edge's `from`
     /// end).
     pub fn at(&self, k: usize, s: f64) -> Option<usize> {
@@ -70,6 +81,17 @@ impl Partners {
         let i0 = ((a / self.step).floor().max(0.0) as usize).min(n - 1);
         let i1 = ((b / self.step).ceil().max(0.0) as usize).min(n - 1);
         (i0..=i1).any(|i| self.side[0][i].is_some() || self.side[1][i].is_some())
+    }
+}
+
+/// The widest gap closed between two carriageways (m): connected roads
+/// under [`GAP_M`] (R11), roads that only touch up to
+/// [`super::touching::LOOSE_GAP_M`].
+fn max_gap(loose: bool) -> f64 {
+    if loose {
+        super::touching::LOOSE_GAP_M
+    } else {
+        GAP_M
     }
 }
 
@@ -123,7 +145,8 @@ fn nearest(g: &RoadGraph, f: usize, cum: &[f64], p: P2) -> Option<(P2, f64, P2)>
 /// direction `out`, height `h`, half width `half`) moves outward to lie on
 /// edge `f`'s near edge line (negative: inward), and `f`'s height there;
 /// `None` where `f` does not run beside it on that side at one height
-/// within reach (module docs).
+/// within reach (module docs); a gap wider than `max` ([`Partners::
+/// max_gap`]) is left.
 #[allow(clippy::too_many_arguments)]
 pub fn snap(
     g: &RoadGraph,
@@ -134,6 +157,7 @@ pub fn snap(
     half: f64,
     h: f64,
     dir: P2,
+    max: f64,
 ) -> Option<(f64, f64)> {
     let at = add(c, mul(out, half));
     let (q, s_f, d_f) = nearest(g, f, cum_f, at)?;
@@ -151,22 +175,44 @@ pub fn snap(
         return None;
     }
     let gap = lat - half - 0.5 * ef.width_m;
-    if gap >= GAP_M || 2.0 * half + gap < MIN_WIDTH_M {
+    let wide = if max < GAP_M {
+        gap > max + 1e-9
+    } else {
+        gap >= max
+    };
+    if wide || 2.0 * half + gap < MIN_WIDTH_M {
         return None;
     }
     Some((gap, hf))
 }
 
+/// A road this far above or below a side is not under it (m): the
+/// sidewalk of a road passes over or under it.
+pub const SIDE_DH_M: f64 = 1.0;
+
+/// Whether `p` at height `y` lies on edge `f`'s carriageway.
+pub fn covers(g: &RoadGraph, f: usize, p: P2, y: f64) -> bool {
+    let e = &g.edges[f];
+    if e.points.len() < 2 || e.profile.is_empty() {
+        return false;
+    }
+    nearest(g, f, &cumulative(&e.points), p).is_some_and(|(q, s, _)| {
+        norm(sub(q, p)) < 0.5 * e.width_m - 0.05 && (height(e, s) - y).abs() <= SIDE_DH_M
+    })
+}
+
 /// The partners of edge `ei` ([`Partners`]); `None` where it has none.
 /// `degree`: the number of edges at each vertex – an edge that goes on
 /// from `ei` at a way split (two edges there) is the same road, never its
-/// partner.
+/// partner. `connected(f)`: whether `f` is connected to `ei` in OSM
+/// ([`super::JunctionSet::connected`]).
 pub fn partners(
     g: &RoadGraph,
     grid: &super::plan::EdgeGrid,
     side: &[bool],
     degree: &[usize],
     ei: usize,
+    connected: impl Fn(usize) -> bool,
 ) -> Option<Partners> {
     if !usable(g, side, ei) {
         return None;
@@ -216,6 +262,21 @@ pub fn partners(
             )
         })
         .collect();
+    // The candidates that only touch: none of a kind that never merges.
+    let mut loose = Vec::new();
+    let cands: Vec<_> = cands
+        .into_iter()
+        .filter(|c| {
+            if connected(c.0) {
+                return true;
+            }
+            let may = super::touching::kinds_apart(e, &g.edges[c.0]).is_none();
+            if may {
+                loose.push(c.0 as u32);
+            }
+            may
+        })
+        .collect();
     if cands.is_empty() {
         return None;
     }
@@ -236,7 +297,8 @@ pub fn partners(
                 if at[0] < a[0] || at[1] < a[1] || at[0] > b[0] || at[1] > b[1] {
                     continue;
                 }
-                if let Some((gap, _)) = snap(g, *f, cf, c, o, half, h, d)
+                let max = max_gap(loose.contains(&(*f as u32)));
+                if let Some((gap, _)) = snap(g, *f, cf, c, o, half, h, d, max)
                     && best.is_none_or(|b| gap < b.0)
                 {
                     best = Some((gap, *f));
@@ -251,6 +313,7 @@ pub fn partners(
     any.then_some(Partners {
         step: SAMPLE_M,
         side: out,
+        loose,
     })
 }
 
@@ -336,7 +399,8 @@ pub fn apply(
             let Some(f) = p.at(k, ns[i]) else { continue };
             let out = if k == 1 { right } else { mul(right, -1.0) };
             let h = f64::from(r[k][1]);
-            if let Some((gap, hf)) = snap(g, f, &cum_cache[&f], c, out, half, h, dir) {
+            if let Some((gap, hf)) = snap(g, f, &cum_cache[&f], c, out, half, h, dir, p.max_gap(f))
+            {
                 let q = add(c, mul(out, half + gap));
                 // The corner keeps its own height: the two roads are
                 // within DH_M of each other there (a seam of a few

@@ -438,13 +438,14 @@ fn side_by_side(gap: f64, dh: f64) -> WorldPackage {
 }
 
 /// W2c (2), R3 / R11 at the drawn meshes: roads side by side at one
-/// height become one surface – a 0.6 m gap closed, a road lying 1 m on
+/// height become one surface – a 0.25 m gap closed, a road lying 1 m on
 /// the other cut back to its edge (the lower road's edge on the higher
-/// road's: one shared line); at different heights (0.5 m) they stay
-/// apart, the ground between them is left for W4b's bank.
+/// road's: one shared line). These roads only touch (no node in common):
+/// a 0.6 m gap, or a step of 0.5 m, stays ground on purpose and is no
+/// sliver (spec 4.8.10 *Roads that only touch*).
 #[test]
 fn roads_side_by_side_become_one_surface() {
-    for gap in [0.6, 0.0, -1.0] {
+    for gap in [0.25, 0.0, -1.0] {
         let r = measure_package(&side_by_side(gap, 0.0), None, &[]);
         assert_eq!(count(&r, "road.sliver"), 0, "{gap}: {:?}", r.findings);
         assert_eq!(count(&r, "road.overlap"), 0, "{gap}: {:?}", r.findings);
@@ -452,7 +453,60 @@ fn roads_side_by_side_become_one_surface() {
     // 1.5 m apart: a verge of its own, left.
     let r = measure_package(&side_by_side(1.5, 0.0), None, &[]);
     assert_eq!(count(&r, "road.sliver"), 0, "{:?}", r.findings);
-    // At different heights: not paved together.
-    let r = measure_package(&side_by_side(0.6, 0.5), None, &[]);
-    assert_eq!(count(&r, "road.sliver"), 1, "{:?}", r.findings);
+    // 0.6 m apart, or at different heights: not paved together, and the
+    // ground between them is meant to be there.
+    for (gap, dh) in [(0.6, 0.0), (0.6, 0.5)] {
+        let r = measure_package(&side_by_side(gap, dh), None, &[]);
+        assert_eq!(count(&r, "road.sliver"), 0, "{gap} {dh}: {:?}", r.findings);
+    }
+}
+
+/// Roads that leave one junction node and run side by side are connected:
+/// R11 still closes their 0.6 m gap; the same gap between roads that only
+/// touch is left (the drawing the rider sees).
+#[test]
+fn connected_roads_close_a_gap_under_1_m() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let z = 3.5 + 0.6 + 1.75;
+    let v = [
+        [-100.0, 0.0],
+        [100.0, 0.0],
+        [-100.0, 0.0],
+        [100.0, z],
+        [-160.0, 0.0],
+    ];
+    let mut side = Road::straight(&v, 0, 3, RoadClass::Tertiary, 3.5, |_| 0.0);
+    side.points = vec![[-100.0, 0.0], [-60.0, z], [100.0, z]];
+    let g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, RoadClass::Secondary, 7.0, |_| 0.0),
+            side,
+            Road::straight(&v, 4, 0, RoadClass::Secondary, 7.0, |_| 0.0),
+        ],
+    );
+    let r = measure_package(&graph_package(g, true), None, &[]);
+    // Where they run side by side (package x 460 – 590 m).
+    let beside: Vec<_> = r
+        .findings
+        .iter()
+        .filter(|f| f.key == "road.sliver" && (460.0..590.0).contains(&f.at[0]))
+        .collect();
+    assert!(beside.is_empty(), "{beside:?}");
+}
+
+/// A sidewalk is never drawn onto a road that only touches its own: two
+/// roads 0.6 m apart, each with 2 m sidewalks (before, each sidewalk lay
+/// on the other road's carriageway).
+#[test]
+fn no_sidewalk_onto_a_road_that_only_touches() {
+    let mut pkg = side_by_side(0.6, 0.0);
+    for t in pkg.tiles.values_mut() {
+        for r in &mut t.roads {
+            r.dress.sidewalk_m = [2.0, 2.0];
+            r.dress.kerb_m = 0.12;
+        }
+    }
+    let r = measure_package(&pkg, None, &[]);
+    assert_eq!(count(&r, "sidewalk.on_road"), 0, "{:?}", r.findings);
 }

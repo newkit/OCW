@@ -1130,6 +1130,10 @@ enum Cmd {
         /// JNCT (layout 6, spec 4.8.10 W2c (2b-3)) and write it here.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// The OSM extracts, for the islands, kerbs, fences and walls
+        /// between roads that only touch (without them: none).
+        #[arg(long)]
+        pbf: Vec<PathBuf>,
     },
     /// Build a route along the road graph (preferring main roads) and write
     /// it with its elevation and the surrounding terrain (ocw-route file).
@@ -1639,6 +1643,27 @@ fn read_osm(pbfs: &[PathBuf], near: &Region) -> OsmData {
             })
             .collect(),
     ));
+    // The islands, kerbs, fences and walls that keep roads that only touch
+    // from being merged (spec 4.8.10 *Roads that only touch*).
+    let seps = stage("read PBF separators", || {
+        let mut all = ocw_worldgen::separators::OsmSeparators::default();
+        for p in pbfs {
+            match ocw_worldgen::separators::read(p, load_box(near)) {
+                Ok(s) => {
+                    all.lines.extend(s.lines);
+                    all.kerbs.extend(s.kerbs);
+                }
+                Err(e) => eprintln!("{}: {e}", p.display()),
+            }
+        }
+        all
+    });
+    println!(
+        "osm: {} separator lines and {} kerb nodes near the region",
+        seps.lines.len(),
+        seps.kerbs.len()
+    );
+    ocw_worldgen::separators::keep(seps);
     // The OSM walls, embankments and cliffs that keep touching roads at
     // their heights (W2c junction heights).
     if ocw_worldgen::junction_heights::enabled() {
@@ -5225,6 +5250,7 @@ fn main() {
             at,
             json,
             out,
+            pbf,
         } => places_cmd::run(
             &world,
             csv.as_ref(),
@@ -5233,6 +5259,7 @@ fn main() {
             at.as_deref(),
             json.as_ref(),
             out.as_ref(),
+            &pbf,
         ),
         Cmd::DemImport {
             crs,

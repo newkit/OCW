@@ -21,11 +21,11 @@ fn run(g: &RoadGraph) -> Places {
     group(g, &surfaces(g), |_| 0)
 }
 
-/// Two one-way carriageways side by side (their bands 1 m apart) are one
-/// place, both edges inner (no strip of their own).
+/// Two roads side by side that only touch, 0.2 m apart at one height, are
+/// one place, both edges inner (no strip of their own).
 #[test]
-fn two_carriageways_merge_into_one_place() {
-    let v = [[0.0, 0.0], [100.0, 0.0], [0.0, 5.0], [100.0, 5.0]];
+fn two_roads_side_by_side_merge_into_one_place() {
+    let v = [[0.0, 0.0], [100.0, 0.0], [0.0, 4.2], [100.0, 4.2]];
     let g = graph(
         &v,
         vec![
@@ -80,11 +80,11 @@ fn side_road_joins_with_its_surface() {
     assert!(!pl.cut);
 }
 
-/// Two roads 5 m apart (bands touching) whose heights differ by 0.5 m are
-/// kept apart for the height; at 0.2 m they join.
+/// Two roads side by side (bands 0.2 m apart) whose heights differ by
+/// 0.5 m are kept apart for the height; at 0.2 m they join.
 #[test]
 fn height_keeps_touching_roads_apart() {
-    let v = [[0.0, 0.0], [100.0, 0.0], [0.0, 5.0], [100.0, 5.0]];
+    let v = [[0.0, 0.0], [100.0, 0.0], [0.0, 4.2], [100.0, 4.2]];
     let mk = |h: f64| {
         graph(
             &v,
@@ -187,7 +187,7 @@ fn a_star_that_cannot_be_cut_is_oversize() {
 }
 
 /// A Landstrasse-like split: a T junction with a one-way carriageway
-/// running along the main road 5 m off: one place with the surface, the
+/// running along the main road 0.2 m off: one place with the surface, the
 /// parallel carriageway inner.
 #[test]
 fn a_junction_with_a_parallel_carriageway_is_one_place() {
@@ -196,8 +196,8 @@ fn a_junction_with_a_parallel_carriageway_is_one_place() {
         [0.0, 0.0],
         [60.0, 0.0],
         [0.0, 70.0],
-        [-60.0, -5.0],
-        [60.0, -5.0],
+        [-60.0, -4.2],
+        [60.0, -4.2],
     ];
     let g = graph(
         &v,
@@ -216,6 +216,171 @@ fn a_junction_with_a_parallel_carriageway_is_one_place() {
     assert_eq!(pl.members.len(), 4);
     let par = pl.members.iter().find(|m| m.edge == 3).unwrap();
     assert!(par.inner);
+}
+
+// --- Roads that only touch (spec 4.8.10, decided 2026-12-11) ------------------
+
+/// Two roads 100 m side by side, 4 m wide, `gap` m between their bands,
+/// `dh` m higher, no node in common.
+fn beside_roads(a: RoadClass, b: RoadClass, gap: f64, dh: f64) -> RoadGraph {
+    let z = 4.0 + gap;
+    let v = [[0.0, 0.0], [100.0, 0.0], [0.0, z], [100.0, z]];
+    graph(
+        &v,
+        vec![
+            road(&v, 0, 1, a, 4.0, 10.0),
+            road(&v, 2, 3, b, 4.0, 10.0 + dh),
+        ],
+    )
+}
+
+/// The same two roads joined: both leave one junction node, run apart and
+/// then side by side.
+fn joined_roads(a: RoadClass, b: RoadClass, gap: f64) -> RoadGraph {
+    let z = 4.0 + gap;
+    let v = [
+        [-40.0, 0.0],
+        [100.0, 0.0],
+        [-40.0, 0.0],
+        [100.0, z],
+        [-90.0, 0.0],
+    ];
+    let mut second = road(&v, 0, 3, b, 4.0, 10.0);
+    second.points = vec![[-40.0, 0.0], [-10.0, z], [100.0, z]];
+    graph(
+        &v,
+        vec![
+            road(&v, 0, 1, a, 4.0, 10.0),
+            second,
+            road(&v, 4, 0, a, 4.0, 10.0),
+        ],
+    )
+}
+
+/// How many places hold both edges 0 and 1 beyond 30 m from their start
+/// (side by side, away from any node).
+fn merged_beside(g: &RoadGraph, p: &Places) -> bool {
+    p.places.iter().any(|pl| {
+        [0u32, 1].iter().all(|&e| {
+            pl.members
+                .iter()
+                .any(|m| m.edge == e && m.s1 > g.edges[e as usize].length_m() - 20.0)
+        })
+    })
+}
+
+fn only(p: &Places, why: Why) -> bool {
+    p.places.is_empty() && p.apart.len() == 1 && p.apart[0].why == why
+}
+
+/// Roads that only touch merge within 0.3 m of each other, not at 0.5 m or
+/// 0.9 m (which connected roads still do).
+#[test]
+fn roads_that_only_touch_merge_only_within_30_cm() {
+    use RoadClass::Residential;
+    for gap in [-0.5, 0.0, 0.29] {
+        let p = run(&beside_roads(Residential, Residential, gap, 0.0));
+        assert_eq!(p.places.len(), 1, "{gap}: {:?}", p.apart);
+        assert_eq!(p.loose, vec![(0, 1)], "{gap}");
+    }
+    for gap in [0.35, 0.5, 0.9] {
+        let p = run(&beside_roads(Residential, Residential, gap, 0.0));
+        assert!(only(&p, Why::Gap), "{gap}: {p:?}");
+        assert!(p.loose.is_empty());
+        let g = joined_roads(Residential, Residential, gap);
+        let p = group(&g, &[], |_| 0);
+        assert!(merged_beside(&g, &p), "connected at {gap}: {p:?}");
+        assert!(p.loose.is_empty(), "{:?}", p.loose);
+    }
+}
+
+/// A path or cycleway never merges with a road it only touches; connected
+/// it does, and two paths merge.
+#[test]
+fn a_path_never_merges_with_a_road_it_only_touches() {
+    use RoadClass::{Cycleway, Path, Secondary, Track};
+    for (a, b) in [(Secondary, Cycleway), (Secondary, Path), (Track, Path)] {
+        let p = run(&beside_roads(a, b, 0.1, 0.0));
+        assert!(only(&p, Why::PathAndRoad), "{a:?} {b:?}: {p:?}");
+        let g = joined_roads(a, b, 0.1);
+        assert!(merged_beside(&g, &group(&g, &[], |_| 0)), "{a:?} {b:?}");
+    }
+    assert_eq!(run(&beside_roads(Cycleway, Path, 0.1, 0.0)).places.len(), 1);
+}
+
+/// Two one-way carriageways of one road merge only where they share a node.
+#[test]
+fn two_carriageways_of_one_road_merge_only_at_a_shared_node() {
+    use RoadClass::Primary;
+    use ocw_world::graph::Oneway;
+    let one_way = |mut g: RoadGraph| {
+        g.edges[0].oneway = Oneway::Forward;
+        g.edges[1].oneway = Oneway::Backward;
+        g
+    };
+    let g = one_way(beside_roads(Primary, Primary, 0.1, 0.0));
+    let p = run(&g);
+    assert!(only(&p, Why::Carriageways), "{p:?}");
+    let g = one_way(joined_roads(Primary, Primary, 0.1));
+    assert!(merged_beside(&g, &group(&g, &[], |_| 0)));
+    // Two different one-way streets are no carriageways of one road.
+    let mut g = one_way(beside_roads(Primary, Primary, 0.1, 0.0));
+    g.edges[0].name = Some("Ada-Strasse".into());
+    g.edges[1].name = Some("Bea-Weg".into());
+    assert_eq!(run(&g).places.len(), 1);
+}
+
+/// A mapped island, kerb, fence or wall between two roads that only touch
+/// keeps them apart; elsewhere it does not, nor between connected roads.
+#[test]
+fn a_mapped_separator_keeps_roads_that_only_touch_apart() {
+    use crate::separators::{Sep, Separators};
+    use RoadClass::Residential;
+    let g = beside_roads(Residential, Residential, 0.2, 0.0);
+    for kind in [Sep::Island, Sep::Kerb, Sep::Fence, Sep::Wall] {
+        let seps = Separators::new([(kind, vec![[-5.0, 2.1], [105.0, 2.1]])], Vec::new());
+        let p = group_with(&g, &[], |_| 0, &seps);
+        assert!(only(&p, Why::Separator), "{kind:?}: {p:?}");
+    }
+    let away = Separators::new([(Sep::Fence, vec![[-5.0, 9.0], [105.0, 9.0]])], Vec::new());
+    assert_eq!(group_with(&g, &[], |_| 0, &away).places.len(), 1);
+    let g = joined_roads(Residential, Residential, 0.2);
+    let seps = Separators::new([(Sep::Fence, vec![[-5.0, 2.1], [105.0, 2.1]])], Vec::new());
+    assert!(merged_beside(&g, &group_with(&g, &[], |_| 0, &seps)));
+}
+
+/// Two roads of one junction surface are connected: they merge at 0.9 m.
+#[test]
+fn roads_of_one_junction_surface_are_connected() {
+    use ocw_world::junction::plan::{HeightModel, PlannedArm};
+    let g = beside_roads(RoadClass::Residential, RoadClass::Cycleway, 0.9, 0.0);
+    let arm = |edge: usize| PlannedArm {
+        edge,
+        at_from: true,
+        mouth_m: 5.0,
+        edge_len: 100.0,
+        row: [[0.0, 0.0], [0.0, 1.0]],
+        main: false,
+    };
+    let surface = PlannedSurface {
+        vertex: 0,
+        members: vec![0, 2],
+        inner: Vec::new(),
+        centre: [0.0, 2.0],
+        outline: vec![[-2.0, -2.0], [5.0, -2.0], [5.0, 7.0], [-2.0, 7.0]],
+        arms: vec![arm(0), arm(1)],
+        model: HeightModel::Plane,
+        by_plan: false,
+    };
+    let p = group(&g, &[surface], |_| 0);
+    assert_eq!(p.places.len(), 1, "{p:?}");
+    assert!(
+        p.places[0]
+            .members
+            .iter()
+            .any(|m| m.edge == 1 && m.s1 > 90.0)
+    );
+    assert!(p.loose.is_empty());
 }
 
 // --- W2c (2b-2): the grouping rules after the Tenerife knot, Q10, outlines --
@@ -258,22 +423,22 @@ fn dot2(a: P2, b: P2) -> f64 {
 #[test]
 fn a_road_coming_back_within_25_m_is_one_stretch() {
     let mk = |bump: &[[f64; 2]]| {
-        let mut pts = vec![[-60.0, 4.8], [-25.0, 4.8]];
+        let mut pts = vec![[-60.0, 4.2], [-25.0, 4.2]];
         pts.extend_from_slice(bump);
-        pts.extend([[25.0, 4.8], [60.0, 4.8]]);
-        let v = [[-60.0, 0.0], [60.0, 0.0], [-60.0, 4.8], [60.0, 4.8]];
+        pts.extend([[25.0, 4.2], [60.0, 4.2]]);
+        let v = [[-60.0, 0.0], [60.0, 0.0], [-60.0, 4.2], [60.0, 4.2]];
         let mut b = road(&v, 2, 3, RoadClass::Residential, 4.0, 10.0);
         b.points = pts;
         graph(&v, vec![road(&v, 0, 1, RoadClass::Primary, 4.0, 10.0), b])
     };
-    // Away for about 16 m.
-    let near = mk(&[[-8.0, 4.8], [-4.0, 12.0], [4.0, 12.0], [8.0, 4.8]]);
+    // Away for about 21 m of its length.
+    let near = mk(&[[-7.0, 4.2], [-4.0, 10.0], [4.0, 10.0], [7.0, 4.2]]);
     let p = group(&near, &[], |_| 0);
     assert_eq!(p.places.len(), 1, "{:?}", p.places);
     let runs: Vec<_> = p.places[0].members.iter().filter(|m| m.edge == 1).collect();
     assert_eq!(runs.len(), 1, "one stretch: {runs:?}");
     // Away for about 46 m: two runs.
-    let far = mk(&[[-23.0, 4.8], [-19.0, 12.0], [19.0, 12.0], [23.0, 4.8]]);
+    let far = mk(&[[-23.0, 4.2], [-19.0, 12.0], [19.0, 12.0], [23.0, 4.2]]);
     let p = group(&far, &[], |_| 0);
     let runs: usize = p
         .places
@@ -292,8 +457,8 @@ fn a_long_side_by_side_stretch_is_cut_every_250_m() {
         [0.0, 0.0],
         [300.0, 0.0],
         [600.0, 0.0],
-        [0.0, 4.8],
-        [600.0, 4.8],
+        [0.0, 4.2],
+        [600.0, 4.2],
         [300.0, -60.0],
     ];
     let g = graph(
@@ -333,14 +498,14 @@ fn a_long_side_by_side_stretch_is_cut_every_250_m() {
     assert_eq!(o.outer.len(), 1);
     assert!(o.holes.is_empty());
     assert_eq!(o.checks.lost_mouths, 0, "{:?}", o.checks);
-    // The two carriageways leave each cut side by side, 0.8 m apart: one
+    // The two carriageways leave each cut side by side, 0.2 m apart: one
     // row across both.
     assert_eq!(o.mouths.len(), 3, "{:?}", o.mouths);
     assert_eq!(o.checks.joined_mouths, 2);
     for m in o.mouths.iter().filter(|m| m.edges.len() == 2) {
         let row = sub(m.row[1], m.row[0]);
         assert!(dot2(row, m.out).abs() < 0.05, "square: {m:?}");
-        assert!((norm(row) - 8.8).abs() < 0.1, "full width: {m:?}");
+        assert!((norm(row) - 8.2).abs() < 0.1, "full width: {m:?}");
     }
 }
 
@@ -356,9 +521,13 @@ fn carriageways_close_to_each_other_get_one_outline() {
             road(&v, 2, 3, RoadClass::Primary, 4.0, 10.0),
         ],
     );
-    let p = group(&g, &[], |_| 0);
-    assert_eq!(p.places.len(), 1);
-    let o = outline(&g, &[], &p.places[0], &no_dress);
+    // (Connected roads 0.8 m apart: the place is given, the outline
+    // closes them.)
+    let pl = place_of(vec![
+        member(0, 0.0, 100.0, [false; 2]),
+        member(1, 0.0, 100.0, [false; 2]),
+    ]);
+    let o = outline(&g, &[], &pl, &no_dress);
     assert_eq!(o.outer.len(), 1);
     assert!(o.holes.is_empty() && o.painted.is_empty());
     assert!((o.area_m2 - 880.0).abs() < 5.0, "{} m²", o.area_m2);
@@ -999,5 +1168,97 @@ fn cliffs_of_a_package() {
             near.iter().map(|w| w.3).sum::<usize>(),
             near.iter().map(|w| w.2.dh).fold(0.0, f64::max)
         );
+    }
+}
+
+/// The places a before / after picture shows the rule of the roads that
+/// only touch: per reason the longest stretches the old rule merged (bands
+/// within 1 m at one height) that the rule keeps apart, as camera lines
+/// `place view x y z yaw pitch start_x start_z rider` (on a build machine:
+/// `OCW_PLACES_PKG=package OCW_SEP_PBF=extract cargo test -p ocw-worldgen
+/// --release --lib cameras_of_the_touching_rule -- --ignored --nocapture`).
+#[test]
+#[ignore = "needs a world package and its extract"]
+fn cameras_of_the_touching_rule() {
+    let (Ok(path), Ok(pbf)) = (
+        std::env::var("OCW_PLACES_PKG"),
+        std::env::var("OCW_SEP_PBF"),
+    ) else {
+        return;
+    };
+    let pkg = ocw_world::WorldPackage::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let g = pkg.graph.clone().unwrap();
+    let js = JunctionSet::with_index(&g, pkg.junctions.as_ref().and_then(|j| j.index_for(&g)));
+    let plan = SurfacePlan::of(&g, &js);
+    let proj = pkg.projection();
+    let seps = crate::separators::read(std::path::Path::new(&pbf), (-90.0, -180.0, 90.0, 180.0))
+        .unwrap()
+        .project(|la, lo| proj.project(la, lo));
+    let p = group_with(&g, &plan.surfaces, |_| 0, &seps);
+    let at = |e: usize, s: f64| {
+        let ed = &g.edges[e];
+        let cum = ocw_world::junction::cumulative_lengths(&ed.points);
+        ocw_world::junction::frame_at(&ed.points, &cum, s)
+    };
+    let kinds = [
+        ("path", Why::PathAndRoad),
+        ("dual", Why::Carriageways),
+        ("gap", Why::Gap),
+        ("sep", Why::Separator),
+    ];
+    for (rider, (name, why)) in kinds.into_iter().enumerate() {
+        // (metres once merged, edge, other, the middle of them)
+        let mut found: Vec<(usize, usize, usize, f64)> = Vec::new();
+        for a in p.apart.iter().filter(|a| a.why == why) {
+            let (x, y) = (a.a as usize, a.b.unwrap() as usize);
+            let (ex, ey) = (&g.edges[x], &g.edges[y]);
+            let reach = (ex.width_m + ey.width_m) / 2.0 + TOUCH_M;
+            let mut near = Vec::new();
+            let mut s = 0.0;
+            while s <= ex.length_m() {
+                let q = at(x, s).0;
+                let mut t = 0.0;
+                while t <= ey.length_m() {
+                    let r = at(y, t).0;
+                    let d = norm(sub(q, r));
+                    let dh = ex.height_at(s).unwrap_or(0.0) - ey.height_at(t).unwrap_or(0.0);
+                    if d <= reach && d >= reach - 1.6 && dh.abs() <= HEIGHT_M {
+                        near.push(s);
+                        break;
+                    }
+                    t += 2.0;
+                }
+                s += 2.0;
+            }
+            if !near.is_empty() {
+                found.push((near.len() * 2, x, y, near[near.len() / 2]));
+            }
+        }
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
+        for (k, &(m, x, y, s)) in found.iter().take(2).enumerate() {
+            let (q, dir) = at(x, s);
+            let h = g.edges[x].height_at(s).unwrap_or(0.0);
+            let back = [q[0] - dir[0] * 16.0, q[1] - dir[1] * 16.0];
+            let yaw = dir[0].atan2(-dir[1]).to_degrees();
+            let start = at(x, (s + 25.0).min(g.edges[x].length_m())).0;
+            let id = format!("{name}{}", k + 1);
+            eprintln!("# {id}: edges {x} / {y}, {m} m once merged");
+            eprintln!(
+                "CAM {id} top {:.1} {:.1} {:.1} 0 -89 {:.1} {:.1} {rider}",
+                q[0],
+                h + 32.0,
+                q[1],
+                start[0],
+                start[1]
+            );
+            eprintln!(
+                "CAM {id} eye {:.1} {:.1} {:.1} {yaw:.0} -13 {:.1} {:.1} {rider}",
+                back[0],
+                h + 5.0,
+                back[1],
+                start[0],
+                start[1]
+            );
+        }
     }
 }

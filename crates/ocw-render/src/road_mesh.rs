@@ -632,6 +632,10 @@ fn meshes_owned(
     out
 }
 
+/// A side band of this value at a point: no kerb or sidewalk there (it
+/// would lie on a road that only touches this one).
+pub const NO_SIDEWALK: f32 = -1.0;
+
 /// The carriageway edges of a strip: per point [left, right] (drawn
 /// heights, before the lift).
 pub type Rows = [[[f32; 3]; 2]];
@@ -782,7 +786,8 @@ fn strip_mesh(
             .collect();
         let kerbs: Vec<(f32, f32)> = (0..n)
             .map(|i| {
-                if sidewalk && !decks[i] {
+                let cut = band.is_some_and(|b| b[i][si] < 0.0);
+                if sidewalk && !decks[i] && !cut {
                     let (w, k) = if s.dress.sidewalk_m[si] > 0.0 {
                         crate::road_corners::kerb_trimmed(
                             &s.dress,

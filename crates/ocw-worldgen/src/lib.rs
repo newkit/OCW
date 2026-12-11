@@ -76,6 +76,7 @@ pub mod profile;
 pub mod projection;
 pub mod road_places;
 pub mod route;
+pub mod separators;
 pub mod shore;
 pub mod spatial;
 pub mod stages;
