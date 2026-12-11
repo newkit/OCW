@@ -649,9 +649,9 @@ fn strip_sides(
         p(i) + Vec3::new(-d.z, 0.0, d.x) * side
     };
     let mut cut = false;
-    for k in 0..2 {
-        for i in 0..n {
-            let width = s.dress.sidewalk_m[k].max(out[i][k]);
+    for (i, row) in out.iter_mut().enumerate() {
+        for (k, slot) in row.iter_mut().enumerate() {
+            let width = s.dress.sidewalk_m[k].max(*slot);
             if width <= 0.0 {
                 continue;
             }
@@ -673,7 +673,7 @@ fn strip_sides(
                     })
                 });
             if blocked {
-                out[i][k] = crate::road_mesh::NO_SIDEWALK;
+                *slot = crate::road_mesh::NO_SIDEWALK;
                 cut = true;
             }
         }

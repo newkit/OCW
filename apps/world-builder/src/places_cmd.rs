@@ -235,6 +235,7 @@ fn read_separators(pkg: &ocw_world::WorldPackage, pbfs: &[PathBuf]) -> Separator
 }
 
 /// `world-builder road-places`.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     world: &Path,
     csv: Option<&PathBuf>,
