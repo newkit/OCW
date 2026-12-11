@@ -435,6 +435,50 @@ def sweep(run, cdp, a, url, iwer, base):
     return bool(done) and not run.errors
 
 
+def measure(run, cdp, a, url, iwer, base, w, h):
+    """One VR ride in the emulated Quest 3 for a before / after comparison
+    (`--measure LABEL`): the flat view's warm-up, Enter VR, `--seconds` in
+    the session with the profile's reports (draw calls and triangles per
+    pass, pipelines compiled), the left eye's picture; the profile's lines
+    and the numbers into OUT/measure-<LABEL>.txt / .json."""
+    cdp.call("Page.addScriptToEvaluateOnNewDocument",
+             {"source": emulator_script(iwer, a.eye_height, "metaQuest3")})
+    cdp.call("Page.navigate", {"url": url})
+    run.until(lambda: run.ticking or any("world load: " in t for t in run.lines), 240)
+    for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
+        run.js(f"window.ocw.console({json.dumps(line)})")
+    run.until(lambda: run.page_xr().get("state") == "offered", 120)
+    run.wait(a.warm)
+    flat = run.xr()
+    t_enter = time.time() - run.t0
+    run.click("ocw-xr-enter")
+    run.until(lambda: run.page_xr().get("frames", 0) > 5, 120)
+    run.wait(a.seconds)
+    x = run.xr()
+    m = {"label": a.measure, "url": url, "entered_s": round(t_enter, 1),
+         "flat_level": (flat.get("quality") or {}).get("level"),
+         "level": (x.get("quality") or {}).get("level"),
+         "pipelines": {k: x.get(k) for k in ("warm_frames", "pipelines_compiled", "compiled_in_session")},
+         "timing": {k: x.get(k) for k in ("fps", "gap_ms_p50", "gap_ms_p95", "work_ms_p50", "work_ms_p95",
+                                           "frames")},
+         "shots": {"view": run.shot(base + f"-{a.measure}-view.jpg"),
+                   "left": run.shot(base + f"-{a.measure}-left.jpg",
+                                    {"x": 0, "y": 0, "width": w // 2, "height": h})}}
+    if run.page_xr().get("state") == "running":
+        run.click("ocw-xr-enter")
+    run.wait(4.0)
+    name = os.path.join(os.path.dirname(base), f"measure-{a.measure}")
+    with open(name + ".txt", "w") as f:
+        f.write(url.split("?", 1)[1] + "\n")
+        f.writelines(t + "\n" for t in run.lines
+                     if "prof" in t or "ocw-xr: device" in t or "xr: quality" in t or "headset view" in t)
+    m["errors"] = run.errors
+    with open(name + ".json", "w") as f:
+        json.dump(m, f, indent=2)
+    print(json.dumps(m, indent=2))
+    return not run.errors
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dir", default="target/web")
@@ -454,6 +498,11 @@ def main():
                    help="only the VR profile's sweep (14I *Profiling*): its lines into OUT/profile-*.txt")
     p.add_argument("--flat", action="store_true",
                    help="with --sweep: the flat WebGL 2 page instead of the emulated headset")
+    p.add_argument("--measure", default=None, metavar="LABEL",
+                   help="only one measured VR ride in the emulated Quest 3 (before / after numbers):"
+                        " OUT/measure-LABEL.txt / .json and the left eye's picture")
+    p.add_argument("--seconds", type=float, default=45.0, help="with --measure: seconds in VR")
+    p.add_argument("--warm", type=float, default=15.0, help="with --measure: seconds in the flat view first")
     p.add_argument("--bridge-code", default=None,
                    help="a pairing code typed into the page's panel (default: one for 192.168.0.250, where"
                         " no desktop app answers)")
@@ -480,7 +529,7 @@ def main():
     profile = tempfile.mkdtemp(prefix="ocw-chromium-")
     # WebGL 2 through ANGLE on Vulkan (the GPU); no WebGPU needed.
     flags = tw.chromium_flags(profile, w, h, gpu="webgl2")
-    if a.sweep:
+    if a.sweep or a.measure:
         # No vsync: frame times below 16.7 ms tell the steps apart.
         flags += ["--disable-gpu-vsync", "--disable-frame-rate-limit"]
         # A world signed by the dev server's root (`make web-worlds`).
@@ -506,6 +555,8 @@ def main():
         if a.sweep:
             ok = sweep(run, cdp, a, url, iwer, base)
             sys.exit(0 if ok else 1)
+        if a.measure:
+            sys.exit(0 if measure(run, cdp, a, url, iwer, base, w, h) else 1)
         headset_cases(run, cdp, root, a, iwer, base, s, checks, lines)
         if a.only == "headset":
             raise Done()
