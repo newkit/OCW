@@ -115,6 +115,8 @@ struct Tiles<'a> {
     cache: HashMap<TileKey, Option<Drawn>>,
     /// Keep only the surface triangles (the counts over a whole package).
     lean: bool,
+    /// With `lean`: keep the drawn terrain too.
+    keep_terrain: bool,
 }
 
 impl<'a> Tiles<'a> {
@@ -125,7 +127,9 @@ impl<'a> Tiles<'a> {
                 && let Some(d) = d.as_mut()
             {
                 d.roads = MeshArrays::default();
-                d.terrain = MeshArrays::default();
+                if !self.keep_terrain {
+                    d.terrain = MeshArrays::default();
+                }
             }
             self.cache.insert(key, d);
         }
@@ -297,6 +301,7 @@ fn place_diag_dump() {
         size,
         cache: HashMap::new(),
         lean: false,
+        keep_terrain: true,
     };
     for kz in k0.z..=k1.z {
         for kx in k0.x..=k1.x {
@@ -482,6 +487,7 @@ fn place_diag_count() {
         size,
         cache: HashMap::new(),
         lean: true,
+        keep_terrain: false,
     };
     let mut order: Vec<usize> = (0..recs.len())
         .filter(|&i| pj.set.place_drawn(&g, i))
@@ -877,5 +883,321 @@ fn lamp_foot_probe() {
                 h - f[1]
             );
         }
+    }
+}
+
+/// The edges' bands, for "is this point on a carriageway": the edges by
+/// 16 m cell.
+struct Bands<'a> {
+    g: &'a ocw_world::graph::RoadGraph,
+    cums: Vec<Vec<f64>>,
+    cells: HashMap<(i64, i64), Vec<u32>>,
+}
+
+const BAND_CELL: f64 = 16.0;
+
+impl<'a> Bands<'a> {
+    fn new(g: &'a ocw_world::graph::RoadGraph) -> Self {
+        let mut cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+        let mut cums = Vec::with_capacity(g.edges.len());
+        for (ei, e) in g.edges.iter().enumerate() {
+            cums.push(cumulative_lengths(&e.points));
+            let r = e.width_m / 2.0 + 1.0;
+            let mut keys = std::collections::BTreeSet::new();
+            for w in e.points.windows(2) {
+                let lo = [w[0][0].min(w[1][0]) - r, w[0][1].min(w[1][1]) - r];
+                let hi = [w[0][0].max(w[1][0]) + r, w[0][1].max(w[1][1]) + r];
+                let (x0, x1) = (
+                    (lo[0] / BAND_CELL).floor() as i64,
+                    (hi[0] / BAND_CELL).floor() as i64,
+                );
+                let (z0, z1) = (
+                    (lo[1] / BAND_CELL).floor() as i64,
+                    (hi[1] / BAND_CELL).floor() as i64,
+                );
+                for x in x0..=x1 {
+                    for z in z0..=z1 {
+                        keys.insert((x, z));
+                    }
+                }
+            }
+            for k in keys {
+                cells.entry(k).or_default().push(ei as u32);
+            }
+        }
+        Self { g, cums, cells }
+    }
+
+    /// The edge whose band holds `p` deepest (at least `margin` inside its
+    /// sides, past neither end) with its profile within `dy` of `y`; not a
+    /// tunnel when `no_tunnel`.
+    fn holds(&self, p: P2, y: f64, margin: f64, dy: f64, no_tunnel: bool) -> Option<usize> {
+        let key = (
+            (p[0] / BAND_CELL).floor() as i64,
+            (p[1] / BAND_CELL).floor() as i64,
+        );
+        let mut best: Option<(f64, usize)> = None;
+        for &ei in self.cells.get(&key).map_or(&[][..], Vec::as_slice) {
+            let e = &self.g.edges[ei as usize];
+            if (no_tunnel && e.tunnel) || e.points.len() < 2 {
+                continue;
+            }
+            let cum = &self.cums[ei as usize];
+            let (s, d) = station(e, cum, p);
+            let inside = e.width_m / 2.0 - margin - d.abs();
+            if inside <= 0.0 || s <= 1e-6 || s >= cum[cum.len() - 1] - 1e-6 {
+                continue;
+            }
+            if e.height_at(s).is_none_or(|h| (h - y).abs() > dy) {
+                continue;
+            }
+            if best.is_none_or(|b| inside > b.0) {
+                best = Some((inside, ei as usize));
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
+/// One 10 m cell's holes ([`road_hole_count`]).
+#[derive(Default, Clone, Copy)]
+struct HoleSpot {
+    /// Terrain above the road: area (m²), worst rise (m).
+    poke_m2: f64,
+    poke_max: f64,
+    /// Seams stepping down: length (m), opening (m²), worst step (m).
+    step_m: f64,
+    step_m2: f64,
+    step_max: f64,
+    /// Open edges with no surface beyond (m).
+    open_m: f64,
+    at: [f64; 2],
+}
+
+/// Holes in the drawn road over a whole package (the tD1 wedge, Tenerife):
+///
+/// 1. terrain above the road: the drawn surface triangles inside a
+///    carriageway (not a tunnel) whose drawn terrain at their centre lies
+///    more than 2 cm above the top drawn surface there (by area);
+/// 2. open seams in the surface inside a carriageway (25 cm from its
+///    sides): an open edge of the drawn surface whose other side, 3 cm
+///    away, has no surface within 3 cm of its height – a step down to a
+///    lower surface (length, and the opening in m², counted from the
+///    upper side; the tD1 wedge) or none at all (length).
+///
+/// `OCW_PLACES_PKG=pkg cargo test -p ocw-render --release --lib
+/// road_hole_count -- --ignored --nocapture` (`OCW_DIAG_LIST=n`: the n
+/// worst 10 m cells of each; `OCW_DIAG_AT=x,z` with `OCW_DIAG_R`: only
+/// that box).
+#[test]
+#[ignore = "needs a world package"]
+fn road_hole_count() {
+    let Some((pkg, pj)) = load() else {
+        return;
+    };
+    let g = pkg.graph.clone().unwrap();
+    let size = f64::from(pkg.tile_size_m);
+    let list: usize = std::env::var("OCW_DIAG_LIST")
+        .ok()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(10);
+    let at: Vec<f64> = std::env::var("OCW_DIAG_AT")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
+    let r: f64 = std::env::var("OCW_DIAG_R")
+        .ok()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(30.0);
+    let in_box = |p: P2| at.len() < 2 || ((p[0] - at[0]).abs() <= r && (p[1] - at[1]).abs() <= r);
+    let bands = Bands::new(&g);
+    let mut keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
+    if at.len() >= 2 {
+        let k0 = TileKey::containing([at[0] - r, at[1] - r], size);
+        let k1 = TileKey::containing([at[0] + r, at[1] + r], size);
+        keys.retain(|k| k.x >= k0.x && k.x <= k1.x && k.z >= k0.z && k.z <= k1.z);
+    }
+    keys.sort_by_key(|k| (k.z, k.x));
+    let mut tiles = Tiles {
+        pkg: &pkg,
+        pj: &pj,
+        size,
+        cache: HashMap::new(),
+        lean: true,
+        keep_terrain: true,
+    };
+    let cell = |p: P2| ((p[0] / 10.0).floor() as i64, (p[1] / 10.0).floor() as i64);
+    let mut spots: HashMap<(i64, i64), HoleSpot> = HashMap::new();
+    let (mut surf_m2, mut road_tris) = (0.0f64, 0usize);
+    let q = |v: [f32; 3]| {
+        (
+            (v[0] * 1000.0).round() as i64,
+            (v[2] * 1000.0).round() as i64,
+        )
+    };
+    type Seg = ((i64, i64), (i64, i64));
+    let t0 = std::time::Instant::now();
+    for (n, key) in keys.iter().enumerate() {
+        tiles.cache.retain(|k, _| k.z >= key.z - 1);
+        let Some(d) = tiles.get(*key) else {
+            continue;
+        };
+        let surf = d.surf.clone();
+        // (1) Terrain above the road.
+        for t in &surf {
+            let c = [
+                f64::from(t[0][0] + t[1][0] + t[2][0]) / 3.0,
+                f64::from(t[0][2] + t[1][2] + t[2][2]) / 3.0,
+            ];
+            if TileKey::containing(c, size) != *key || !in_box(c) {
+                continue;
+            }
+            let hy = f64::from(t[0][1] + t[1][1] + t[2][1]) / 3.0;
+            if bands.holds(c, hy, 0.0, 1.5, true).is_none() {
+                continue;
+            }
+            let area = 0.5
+                * (f64::from(t[1][0] - t[0][0]) * f64::from(t[2][2] - t[0][2])
+                    - f64::from(t[2][0] - t[0][0]) * f64::from(t[1][2] - t[0][2]))
+                .abs();
+            road_tris += 1;
+            surf_m2 += area;
+            let top = tiles
+                .surfaces(c)
+                .into_iter()
+                .filter(|h| (h - hy).abs() < 1.5)
+                .fold(hy, f64::max);
+            if top > hy + 1e-4 {
+                continue; // another surface on top here: counted with it
+            }
+            let Some(ground) = tiles.ground(c).0 else {
+                continue;
+            };
+            if ground > top + 0.02 {
+                let s = spots.entry(cell(c)).or_default();
+                s.poke_m2 += area;
+                if ground - top > s.poke_max {
+                    s.poke_max = ground - top;
+                    s.at = c;
+                }
+            }
+        }
+        // (2) Open seams: the edges of one triangle only.
+        let mut count: HashMap<Seg, u32> = HashMap::new();
+        let seg = |a: (i64, i64), b: (i64, i64)| if a < b { (a, b) } else { (b, a) };
+        for t in &surf {
+            for k in 0..3 {
+                *count.entry(seg(q(t[k]), q(t[(k + 1) % 3]))).or_default() += 1;
+            }
+        }
+        for t in &surf {
+            for k in 0..3 {
+                let (a, b, o) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+                if count[&seg(q(a), q(b))] != 1 {
+                    continue;
+                }
+                let (ax, az) = (f64::from(a[0]), f64::from(a[2]));
+                let (bx, bz) = (f64::from(b[0]), f64::from(b[2]));
+                let l = (bx - ax).hypot(bz - az);
+                if l < 0.02 {
+                    continue;
+                }
+                let m = [(ax + bx) / 2.0, (az + bz) / 2.0];
+                if TileKey::containing(m, size) != *key || !in_box(m) {
+                    continue;
+                }
+                let mut nrm = [-(bz - az) / l, (bx - ax) / l];
+                let toward_o =
+                    (f64::from(o[0]) - m[0]) * nrm[0] + (f64::from(o[2]) - m[1]) * nrm[1];
+                if toward_o > 0.0 {
+                    nrm = [-nrm[0], -nrm[1]];
+                }
+                let he = f64::from(a[1] + b[1]) / 2.0;
+                let probe = [m[0] + nrm[0] * 0.03, m[1] + nrm[1] * 0.03];
+                if bands.holds(probe, he, 0.25, 1.5, false).is_none() {
+                    continue;
+                }
+                let hs = tiles.surfaces(probe);
+                if hs.iter().any(|h| (h - he).abs() < 0.03) {
+                    continue;
+                }
+                let below = hs
+                    .iter()
+                    .map(|h| he - h)
+                    .filter(|d| *d > 0.0 && *d < 1.5)
+                    .fold(f64::INFINITY, f64::min);
+                let above = hs.iter().any(|h| *h > he && *h - he < 1.5);
+                let s = spots.entry(cell(m)).or_default();
+                if below.is_finite() {
+                    s.step_m += l;
+                    s.step_m2 += l * below;
+                    if below > s.step_max {
+                        s.step_max = below;
+                        s.at = m;
+                    }
+                } else if !above {
+                    s.open_m += l;
+                    if s.step_max == 0.0 && s.poke_max == 0.0 {
+                        s.at = m;
+                    }
+                }
+            }
+        }
+        if n % 250 == 249 {
+            eprintln!(
+                "  … {} of {} tiles, {:.0} s",
+                n + 1,
+                keys.len(),
+                t0.elapsed().as_secs_f64()
+            );
+        }
+    }
+    let all: Vec<HoleSpot> = spots.values().copied().collect();
+    let sum = |f: &dyn Fn(&HoleSpot) -> f64| all.iter().map(f).sum::<f64>();
+    let cnt = |f: &dyn Fn(&HoleSpot) -> bool| all.iter().filter(|s| f(s)).count();
+    eprintln!(
+        "road holes: {} tiles, {road_tris} surface triangles in carriageways ({surf_m2:.0} m²), {:.0} s",
+        keys.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    eprintln!(
+        "(1) terrain above the road surface (> 2 cm): {:.2} m² in {} cells of 10 m ({} over 10 cm, {} over 0.1 m²)",
+        sum(&|s| s.poke_m2),
+        cnt(&|s| s.poke_m2 > 0.0),
+        cnt(&|s| s.poke_max > 0.1),
+        cnt(&|s| s.poke_m2 > 0.1)
+    );
+    eprintln!(
+        "(2) open seams stepping down > 3 cm inside a carriageway: {:.1} m long, opening {:.3} m², in {} cells ({} over 10 cm, {} over 25 cm); open edges with no surface beyond: {:.1} m in {} cells",
+        sum(&|s| s.step_m),
+        sum(&|s| s.step_m2),
+        cnt(&|s| s.step_m > 0.0),
+        cnt(&|s| s.step_max > 0.1),
+        cnt(&|s| s.step_max > 0.25),
+        sum(&|s| s.open_m),
+        cnt(&|s| s.open_m > 0.0)
+    );
+    let mut by: Vec<HoleSpot> = all.clone();
+    by.sort_by(|a, b| b.poke_m2.total_cmp(&a.poke_m2));
+    for s in by.iter().take(list).filter(|s| s.poke_m2 > 0.0) {
+        eprintln!(
+            "  terrain above: {:.2} m², up to {:.2} m, at ({:.1}, {:.1})",
+            s.poke_m2, s.poke_max, s.at[0], s.at[1]
+        );
+    }
+    by.sort_by(|a, b| b.step_m2.total_cmp(&a.step_m2));
+    for s in by.iter().take(list).filter(|s| s.step_m2 > 0.0) {
+        eprintln!(
+            "  step: {:.1} m long, {:.3} m² open, up to {:.2} m, at ({:.1}, {:.1})",
+            s.step_m, s.step_m2, s.step_max, s.at[0], s.at[1]
+        );
+    }
+    by.sort_by(|a, b| b.open_m.total_cmp(&a.open_m));
+    for s in by.iter().take(list).filter(|s| s.open_m > 0.0) {
+        eprintln!(
+            "  open edge: {:.1} m at ({:.1}, {:.1})",
+            s.open_m, s.at[0], s.at[1]
+        );
     }
 }
