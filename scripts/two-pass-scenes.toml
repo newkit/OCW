@@ -1,0 +1,43 @@
+# The border between two pieces of a region built in two passes (spec
+# 4.7.3 Q7 (C)): Liechtenstein built whole and as two pieces cut at
+# 47.16 N (north of Vaduz, across the Rhine valley at Schaan) on one solved
+# road graph, the pieces joined as the grid will (`scripts/test-two-pass.sh`
+# writes whole.ocwpkg and joined.ocwpkg). Rendered twice, the same place,
+# camera and rider: before (the whole package) and after (the joined pieces):
+#
+#   scripts/render-scenes.sh --scenes scripts/two-pass-scenes.toml \
+#     --world ~/ocw-two-pass/liechtenstein/whole.ocwpkg --out test-output/scenes/two-pass-whole
+#   scripts/render-scenes.sh --scenes scripts/two-pass-scenes.toml \
+#     --world ~/ocw-two-pass/liechtenstein/joined.ocwpkg --out test-output/scenes/two-pass-joined
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1920x1080", "--no-vsync"]
+
+[[scene]]
+name = "two-pass-border-rider"
+description = "Liechtenstein, the rider on the road at 47.16 N near Schaan, where the two pieces meet"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3343,-71", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "1=camera.mode side"]
+shot = 22
+riders = """
+active = "Lio Brook"
+[[rider]]
+name = "Lio Brook"
+weight_kg = 74.0
+height_cm = 181.0
+bike = "gravel"
+frame_color = "#C62828"
+jersey_color = "#1E88E5"
+helmet_color = "#212121"
+kit = "stripes"
+"""
+
+[[scene]]
+name = "two-pass-border-above"
+description = "Liechtenstein, 350 m above the Rhine valley 1.4 km north of 47.16 N, looking south over the line where the two pieces meet"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3343,-71", "--bots", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -3300 -1500 350 180 -25"]
+shot = 28
+

@@ -56,7 +56,11 @@ timed "piece north" north "${WB[@]}" package "${SRC[@]}" --name "Liechtenstein n
 grep -h "solved roads of the region\|^piece:\|solved roads:" "$O"/roads.log "$O"/south.log "$O"/north.log || true
 set +e
 "$T/release/examples/pieces" "$O/whole.ocwpkg" "$O/south.ocwpkg=$SOUTH" "$O/north.ocwpkg=$NORTH" \
+  --join "$O/joined.ocwpkg" \
   | tee "$O/compare.txt"
 status=${PIPESTATUS[0]}
 echo "pieces compare exit $status"
+# The border between the two pieces as a rider meets it (the seam tool).
+cargo build -q --release -p world-builder --example seam
+"$T/release/examples/seam" "$O/south.ocwpkg" "$O/north.ocwpkg" "lat=$CUT:9.47:9.64" | tee "$O/seam.txt"
 exit "$status"
