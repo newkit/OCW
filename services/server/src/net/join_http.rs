@@ -81,31 +81,121 @@ pub struct JoinInfo {
     /// public host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub join: Option<String>,
+    /// The room this join info is for (spec 6.2 *Rooms*,
+    /// `/join.json?room=ID`): its `query` and `join` name it, its world and
+    /// route are the room's. None: the server's room `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    /// The rooms besides `main` that run now (in the main join info only;
+    /// none: the field is left out, as by every older server).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<JoinRoom>,
+}
+
+/// A room of the server besides `main` (spec 6.2 *Rooms*): a hosted ride.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct JoinRoom {
+    /// What a client names in its Hello and in `?room=`.
+    pub id: String,
+    /// What riders see.
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// When its ride starts (Unix s), if it has a start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at_unix_s: Option<i64>,
+    /// `loading` (its world is being loaded: not open yet) or `open`.
+    pub state: String,
+    /// The riders in it now.
+    pub riders: usize,
 }
 
 impl JoinInfo {
-    /// Fills [`Self::query`] from the URL and hashes.
+    /// Fills [`Self::query`] from the URL and hashes (and the room).
     pub fn with_query(mut self) -> Self {
         self.query =
             super::webtransport::page_query(&self.webtransport, &self.cert_hashes.join(","));
+        if let Some(room) = &self.room {
+            self.query.push_str("&room=");
+            self.query.push_str(&query_escape(room));
+        }
         self
     }
 }
 
-/// The current join info, shared with the endpoint's thread.
+/// A query value with everything but unreserved characters escaped.
+pub fn query_escape(v: &str) -> String {
+    v.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The value of `key` in a request target's query (`/join.json?room=a`),
+/// undecoded: room ids are plain (`[a-z0-9-]`).
+pub fn query_value<'a>(target: &'a str, key: &str) -> Option<&'a str> {
+    let query = target.split('#').next()?.split_once('?')?.1;
+    query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
+}
+
+/// The current join info, shared with the endpoint's thread: the main
+/// room's and one per further room (spec 6.2 *Rooms*).
 #[derive(Clone, Default)]
-pub struct JoinBoard(Arc<RwLock<String>>);
+pub struct JoinBoard(Arc<RwLock<JoinTexts>>);
+
+#[derive(Default)]
+struct JoinTexts {
+    main: String,
+    rooms: std::collections::BTreeMap<String, String>,
+}
+
+fn pretty(info: &JoinInfo) -> String {
+    serde_json::to_string_pretty(info).unwrap_or_default() + "\n"
+}
 
 impl JoinBoard {
     /// Publishes `info` (later requests get it).
     pub fn set(&self, info: &JoinInfo) {
-        let text = serde_json::to_string_pretty(info).unwrap_or_default() + "\n";
-        *self.0.write().unwrap_or_else(|e| e.into_inner()) = text;
+        self.0.write().unwrap_or_else(|e| e.into_inner()).main = pretty(info);
+    }
+
+    /// Publishes the join info of every further room (`?room=ID`); rooms
+    /// left out are gone.
+    pub fn set_rooms(&self, rooms: &[JoinInfo]) {
+        let map = rooms
+            .iter()
+            .filter_map(|i| Some((i.room.clone()?, pretty(i))))
+            .collect();
+        self.0.write().unwrap_or_else(|e| e.into_inner()).rooms = map;
     }
 
     /// The published text (empty before the first [`Self::set`]).
     pub fn text(&self) -> String {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .main
+            .clone()
+    }
+
+    /// A room's text: `main` (or none) is [`Self::text`]; `None`: no such
+    /// room.
+    pub fn text_for(&self, room: Option<&str>) -> Option<String> {
+        let t = self.0.read().unwrap_or_else(|e| e.into_inner());
+        match room {
+            None | Some("") | Some(crate::MAIN_ROOM) => Some(t.main.clone()),
+            Some(r) => t.rooms.get(r).cloned(),
+        }
     }
 }
 
@@ -142,7 +232,15 @@ pub fn route(
     if path == PATH {
         return Route::Answer(match method {
             "GET" | "HEAD" => {
-                let body = board.text();
+                let Some(body) = board.text_for(query_value(target, "room")) else {
+                    return Route::Answer(response(
+                        404,
+                        "Not Found",
+                        "text/plain",
+                        b"no such room\n",
+                        method,
+                    ));
+                };
                 if body.is_empty() {
                     response(
                         503,
@@ -400,8 +498,54 @@ mod tests {
                 "ocw://203.0.113.7?cert={}&world=liechtenstein@10",
                 "dd".repeat(32)
             )),
+            room: None,
+            rooms: Vec::new(),
         }
         .with_query()
+    }
+
+    #[test]
+    fn rooms_have_their_own_join_info() {
+        let board = JoinBoard::default();
+        let mut main = info();
+        main.rooms = vec![JoinRoom {
+            id: "sunday-ride".into(),
+            title: "Sunday ride".into(),
+            state: "open".into(),
+            riders: 3,
+            ..Default::default()
+        }];
+        board.set(&main);
+        let mut room = info();
+        room.room = Some("sunday-ride".into());
+        let room = room.with_query();
+        assert!(room.query.ends_with("&room=sunday-ride"), "{}", room.query);
+        board.set_rooms(std::slice::from_ref(&room));
+        let get = |target: &str| {
+            let head = format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n");
+            match route(head.as_bytes(), &board, None, false) {
+                Route::Answer(b) => String::from_utf8(b).unwrap(),
+                Route::Pass(_) => panic!("passed on"),
+            }
+        };
+        let plain = get("/join.json");
+        assert!(
+            plain.contains("\"rooms\"") && plain.contains("\"Sunday ride\""),
+            "{plain}"
+        );
+        assert!(!plain.contains("\"room\":"), "the main info names no room");
+        assert_eq!(get("/join.json?room=main"), plain);
+        let r = get("/join.json?room=sunday-ride");
+        assert!(r.contains("\"room\": \"sunday-ride\""), "{r}");
+        assert!(r.contains("&room=sunday-ride"), "{r}");
+        assert!(get("/join.json?room=gone").starts_with("HTTP/1.1 404"));
+        // A room that ends is gone from the board.
+        board.set_rooms(&[]);
+        assert!(get("/join.json?x=1&room=sunday-ride").starts_with("HTTP/1.1 404"));
+        // An older server's info (no rooms) leaves both fields out.
+        assert!(!serde_json::to_string(&info()).unwrap().contains("room"));
+        assert_eq!(query_value("/join.json?a=1&room=b#c", "room"), Some("b"));
+        assert_eq!(query_value("/join.json", "room"), None);
     }
 
     #[test]

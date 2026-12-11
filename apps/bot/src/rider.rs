@@ -105,6 +105,7 @@ impl BotRider {
             rejoin_token: None,
             // Compact and split snapshots (spec 6.2.1 T1 / T2), as the apps.
             compact_snapshots: true,
+            room: None,
         };
         // Exactly the profile the server will use for this hello.
         let profile = ocw_server::physics_profile(&hello);

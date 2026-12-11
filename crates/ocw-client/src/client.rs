@@ -375,6 +375,9 @@ pub struct ClientCore {
     /// carries it, so a rejoin after a lost connection takes the rider
     /// over while the server still has it.
     rejoin_token: Option<String>,
+    /// The room of the server the hello joins (spec 6.2 *Rooms*; none:
+    /// `main`).
+    room: Option<String>,
     /// The last Welcome took the rider over (`Welcome.resumed`).
     resumed: bool,
     /// The other riders' photographer shots (spec §2.11, v4.38).
@@ -516,6 +519,7 @@ impl ClientCore {
             carried: None,
             access_token: None,
             rejoin_token: None,
+            room: None,
             resumed: false,
             photos: Default::default(),
             server_scope: ocw_voice::riders::LOCAL_SCOPE.into(),
@@ -777,7 +781,19 @@ impl ClientCore {
             rejoin_token: self.rejoin_token.clone(),
             // Compact and split snapshots with RiderInfo (spec 6.2.1 T1).
             compact_snapshots: true,
+            room: self.room.clone(),
         })))
+    }
+
+    /// The room of the server to join (spec 6.2 *Rooms*: `room=` of a
+    /// join link or page; none or `main`: the server's own room).
+    pub fn set_room(&mut self, room: Option<String>) {
+        self.room = room.filter(|r| !r.is_empty() && r != "main");
+    }
+
+    /// The room the hello names (none: `main`).
+    pub fn room(&self) -> Option<&str> {
+        self.room.as_deref()
     }
 
     /// Whether the last Welcome took the rider over from a lost connection

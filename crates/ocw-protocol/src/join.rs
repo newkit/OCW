@@ -50,6 +50,9 @@ pub struct JoinLink {
     pub route: Option<String>,
     /// A name for the ride (shown in the recent list).
     pub name: Option<String>,
+    /// The room of the server to join (spec 6.2 *Rooms*, `room=`): a
+    /// hosted ride; none: the server's room `main`.
+    pub room: Option<String>,
 }
 
 impl JoinLink {
@@ -63,6 +66,7 @@ impl JoinLink {
             world: None,
             route: None,
             name: None,
+            room: None,
         }
     }
 
@@ -188,6 +192,9 @@ impl JoinLink {
         if let Some(n) = &self.name {
             add("name", n);
         }
+        if let Some(r) = &self.room {
+            add("room", r);
+        }
         out
     }
 
@@ -272,6 +279,7 @@ fn parse_url(rest: &str, transport: LinkTransport) -> Result<JoinLink, String> {
             "world" if !v.is_empty() => link.world = Some(v),
             "route" if !v.is_empty() => link.route = Some(v),
             "name" if !v.is_empty() => link.name = Some(v),
+            "room" if !v.is_empty() && v != "main" => link.room = Some(v),
             // Page options of the browser (server=…) are not join links.
             "server" => {
                 return Err(
@@ -465,6 +473,21 @@ mod tests {
         assert_eq!(l.name.as_deref(), Some("Tuesday Ride"));
         assert_eq!(JoinLink::parse(&l.to_link()).unwrap(), l);
         assert_eq!(l.server_spec(), "ride.example.org:48000");
+        assert_eq!(l.room, None);
+    }
+
+    #[test]
+    fn a_room_rides_along() {
+        let l = JoinLink::parse(&format!(
+            "ocw://ride.example.org?cert={FP}&room=sunday-ride"
+        ))
+        .unwrap();
+        assert_eq!(l.room.as_deref(), Some("sunday-ride"));
+        assert!(l.to_link().ends_with("&room=sunday-ride"));
+        assert_eq!(JoinLink::parse(&l.to_link()).unwrap(), l);
+        // `main` is the server's default room: the same as none.
+        let l = JoinLink::parse(&format!("ocw://ride.example.org?cert={FP}&room=main")).unwrap();
+        assert_eq!(l.room, None);
     }
 
     #[test]

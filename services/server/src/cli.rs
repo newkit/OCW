@@ -47,6 +47,9 @@ pub struct Extras {
     pub routes: Option<std::sync::Arc<dyn ocw_server::net::join_http::ExtraRoutes>>,
     /// Sees every tick and the page data.
     pub observer: Option<Box<dyn Observer>>,
+    /// Opens and closes rooms besides `main` (spec 6.2 *Rooms*: a hosted
+    /// server's scheduled rides).
+    pub rooms: Option<Box<dyn ocw_server::rooms::RoomControl>>,
     /// Kept alive while the server runs (runtimes, threads' handles).
     pub keep: Vec<Box<dyn std::any::Any + Send>>,
 }
@@ -70,6 +73,8 @@ pub trait Observer: Send {
     fn page(&mut self, _page: &Page) {}
     /// After every tick: how long its work took and the world ridden.
     fn tick(&mut self, _server: &GameServer, _took: Duration, _world: &JoinWorld) {}
+    /// Once a second: the rooms besides `main` (spec 6.2 *Rooms*).
+    fn rooms(&mut self, _rooms: &[ocw_server::rooms::RoomStatus]) {}
     /// The session ends (after the last tick).
     fn finish(&mut self) {}
 }
@@ -372,6 +377,15 @@ pub struct Args {
     /// the reliable stream were lost once the size was raised).
     #[arg(long, requires = "listen")]
     pub no_mtu_discovery: bool,
+    /// Run a room besides `main` (spec 6.2 *Rooms*): `ID=WORLD` or
+    /// `ID=WORLD#ROUTE`, with the world as --world takes it and the other
+    /// settings of this server (repeatable). Clients join it with the
+    /// room in their Hello (`room=ID` in a join link, `/join.json?room=ID`).
+    #[arg(long, value_name = "ID=WORLD[#ROUTE]", value_parser = ocw_server::rooms::RoomSpec::parse_option)]
+    pub room: Vec<ocw_server::rooms::RoomSpec>,
+    /// The most rooms besides `main` at once (spec 6.2 *Rooms*).
+    #[arg(long, default_value_t = ocw_server::rooms::DEFAULT_MAX_ROOMS)]
+    pub max_rooms: usize,
 }
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:47800";
@@ -590,6 +604,200 @@ fn pump_world_switch(
     switched
 }
 
+/// A room besides `main` that riders may join (spec 6.2 *Rooms*).
+struct Room {
+    spec: ocw_server::rooms::RoomSpec,
+    server: GameServer,
+    world: JoinWorld,
+    /// Its ticks' work since the last second.
+    took: Duration,
+}
+
+/// A room whose world is being loaded on its own thread.
+type RoomLoad = (
+    ocw_server::rooms::RoomSpec,
+    std::sync::mpsc::Receiver<Loaded>,
+);
+
+/// The games of all rooms, for the network.
+struct RoomSet<'a> {
+    main: &'a mut GameServer,
+    rooms: &'a mut [Room],
+}
+
+impl ocw_server::net::Games for RoomSet<'_> {
+    fn game(&mut self, room: &str) -> Option<&mut GameServer> {
+        if room == ocw_server::MAIN_ROOM {
+            return Some(self.main);
+        }
+        self.rooms
+            .iter_mut()
+            .find(|r| r.spec.id == room)
+            .map(|r| &mut r.server)
+    }
+}
+
+/// The rooms besides `main` now: the open ones, then those loading.
+fn room_statuses(rooms: &[Room], loads: &[RoomLoad]) -> Vec<ocw_server::rooms::RoomStatus> {
+    use ocw_server::rooms::{RoomState, RoomStatus};
+    rooms
+        .iter()
+        .map(|r| RoomStatus {
+            spec: r.spec.clone(),
+            state: RoomState::Open,
+            world: Some(r.world.clone()),
+            riders: r.server.connections().count(),
+            mean_tick: r.took / SIM_TICK_HZ,
+        })
+        .chain(loads.iter().map(|(spec, _)| RoomStatus {
+            spec: spec.clone(),
+            state: RoomState::Loading,
+            world: None,
+            riders: 0,
+            mean_tick: Duration::ZERO,
+        }))
+        .collect()
+}
+
+/// A room as the main join info lists it.
+fn join_room(s: &ocw_server::rooms::RoomStatus) -> ocw_server::net::JoinRoom {
+    ocw_server::net::JoinRoom {
+        id: s.spec.id.clone(),
+        title: s.spec.title.clone(),
+        world: s.world.as_ref().and_then(|w| w.id.clone()),
+        world_version: s.world.as_ref().and_then(|w| w.version),
+        route: s.spec.route.clone(),
+        starts_at_unix_s: s.spec.starts_at_unix_s,
+        state: s.state.word().to_owned(),
+        riders: s.riders,
+    }
+}
+
+/// Opens (starts loading) or closes a room; a refusal goes to the log.
+fn apply_room_order(
+    args: &Args,
+    order: ocw_server::rooms::RoomOrder,
+    rooms: &mut Vec<Room>,
+    loads: &mut Vec<RoomLoad>,
+    net: Option<&mut NetServer>,
+) {
+    use ocw_server::rooms::{RoomOrder, check_id};
+    match order {
+        RoomOrder::Open(spec) => {
+            let refused = check_id(&spec.id).err().or_else(|| {
+                if rooms.iter().any(|r| r.spec.id == spec.id)
+                    || loads.iter().any(|(s, _)| s.id == spec.id)
+                {
+                    Some("it runs already".into())
+                } else if rooms.len() + loads.len() >= args.max_rooms {
+                    Some(format!(
+                        "{} rooms run already (--max-rooms)",
+                        args.max_rooms
+                    ))
+                } else {
+                    None
+                }
+            });
+            if let Some(why) = refused {
+                tracing::warn!(room = %spec.id, %why, "room not opened");
+                return;
+            }
+            let started = load_options(args).and_then(|opts| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (world, route) = (spec.world.clone(), spec.route.clone());
+                let (neighbours, seed) = (!args.no_neighbours, args.seed);
+                thread::Builder::new()
+                    .name("ocw-room-load".into())
+                    .spawn(move || {
+                        let r = ocw_server::worlds::load_course_at(
+                            &world,
+                            route.as_deref(),
+                            &opts,
+                            neighbours,
+                            seed,
+                        );
+                        let _ = tx.send(r);
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok(rx)
+            });
+            match started {
+                Ok(rx) => {
+                    tracing::info!(room = %spec.id, world = %spec.world, route = ?spec.route, "loading room");
+                    loads.push((spec, rx));
+                }
+                Err(e) => tracing::warn!(room = %spec.id, %e, "room not opened"),
+            }
+        }
+        RoomOrder::Close { id, reason } => {
+            let before = rooms.len() + loads.len();
+            rooms.retain(|r| r.spec.id != id);
+            loads.retain(|(s, _)| s.id != id);
+            if rooms.len() + loads.len() < before {
+                tracing::info!(room = %id, %reason, "room closed");
+                if let Some(n) = net {
+                    n.close_room(&id, &reason);
+                }
+            }
+        }
+    }
+}
+
+/// The rooms whose world finished loading, each a session of its own with
+/// the main room's settings, its own connection ids and voice room.
+fn finish_room_loads(
+    loads: &mut Vec<RoomLoad>,
+    base: &ServerConfig,
+    opened: &mut u64,
+) -> Vec<Room> {
+    let mut done = Vec::new();
+    let mut i = 0;
+    while i < loads.len() {
+        let result = match loads[i].1.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                i += 1;
+                continue;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the loading thread ended".into())
+            }
+        };
+        let (spec, _) = loads.remove(i);
+        match result {
+            Ok((course, change, origin)) => {
+                *opened += 1;
+                let mut config = base.clone();
+                config.voice = base
+                    .voice
+                    .as_ref()
+                    .map(|v| ocw_server::rooms::voice_for(v, &spec.id));
+                config.bots = spec.bots.unwrap_or(base.bots);
+                config.geo_origin = Some(origin.origin());
+                config.geo_projection = Some(origin);
+                let mut server = GameServer::new(course, config);
+                server.set_connection_base(ocw_server::rooms::connection_base(*opened));
+                server.set_world_grid(change.grid.clone());
+                server.set_weather_fetcher(Box::new(
+                    ocw_server::realweather::http::HttpFetcher::default(),
+                ));
+                server.set_air_fetcher(ocw_server::live_air::http::default_fetcher());
+                server.set_road_fetcher(ocw_server::live_road::http::default_fetcher());
+                done.push(Room {
+                    world: JoinWorld::of(&change),
+                    spec,
+                    server,
+                    took: Duration::ZERO,
+                });
+            }
+            Err(e) => {
+                tracing::warn!(room = %spec.id, %e, "room not opened: its world did not load")
+            }
+        }
+    }
+    done
+}
+
 /// Runs the server until `--seconds` pass or it is stopped (Ctrl-C, a
 /// signal), with a hosted server's `extras` (none for the plain one).
 pub fn run(args: &Args, extras: Extras) {
@@ -600,6 +808,7 @@ pub fn run(args: &Args, extras: Extras) {
         ownership,
         routes,
         mut observer,
+        rooms: mut room_control,
         keep: _keep,
     } = extras;
     if auth_required && auth.is_none() {
@@ -683,46 +892,43 @@ pub fn run(args: &Args, extras: Extras) {
     // Host a ride).
     let (voice, services) = voice_setup(&args);
     let public_ip = services.as_ref().and_then(|s| s.status().public_ip);
-    let mut server = GameServer::new(
-        course,
-        ServerConfig {
-            allow_dev_commands: args.dev_commands,
-            photo_gap_s: Some(ocw_world::photo_share::GAP_S / args.photo_time_scale.max(1.0)),
-            bots: args.bots,
-            start_m: 0.0,
-            allow_local_events: false,
-            voice,
-            clock_access: args.time_control,
-            world_access: args.world_control,
-            god_access: args.god_control,
-            real_epoch_ms: None,
-            allow_echo_bot: args.echo_bot,
-            collisions: args.collisions == "on",
-            chaotic_bots: args.chaotic_bots,
-            damage: args.damage == "on",
-            collision_access: args.collision_control,
-            weather_access: args.weather_control,
-            road_traffic: args.traffic,
-            driver_manners: args.driver_manners,
-            traffic_access: args.traffic_control,
-            air_seed: None,
-            weather: args
-                .weather
-                .as_deref()
-                .filter(|w| *w != "real")
-                .map(|w| ocw_weather::presets::preset(w).expect("checked by the parser")),
-            weather_seed: None,
-            geo_origin: geo_projection.map(|p: ocw_world::geo::Projection| p.origin()),
-            geo_projection,
-            real_weather: (args.weather.as_deref() == Some("real"))
-                .then_some(args.weather_provider),
-            weather_physics: args.weather_physics == "on",
-            auth,
-            auth_required,
-            hearts_credits: credits,
-            ownership,
-        },
-    );
+    let base_config = ServerConfig {
+        allow_dev_commands: args.dev_commands,
+        photo_gap_s: Some(ocw_world::photo_share::GAP_S / args.photo_time_scale.max(1.0)),
+        bots: args.bots,
+        start_m: 0.0,
+        allow_local_events: false,
+        voice,
+        clock_access: args.time_control,
+        world_access: args.world_control,
+        god_access: args.god_control,
+        real_epoch_ms: None,
+        allow_echo_bot: args.echo_bot,
+        collisions: args.collisions == "on",
+        chaotic_bots: args.chaotic_bots,
+        damage: args.damage == "on",
+        collision_access: args.collision_control,
+        weather_access: args.weather_control,
+        road_traffic: args.traffic,
+        driver_manners: args.driver_manners,
+        traffic_access: args.traffic_control,
+        air_seed: None,
+        weather: args
+            .weather
+            .as_deref()
+            .filter(|w| *w != "real")
+            .map(|w| ocw_weather::presets::preset(w).expect("checked by the parser")),
+        weather_seed: None,
+        geo_origin: geo_projection.map(|p: ocw_world::geo::Projection| p.origin()),
+        geo_projection,
+        real_weather: (args.weather.as_deref() == Some("real")).then_some(args.weather_provider),
+        weather_physics: args.weather_physics == "on",
+        auth,
+        auth_required,
+        hearts_credits: credits,
+        ownership,
+    };
+    let mut server = GameServer::new(course, base_config.clone());
     // A grid world: the version, root and blocks every Welcome names
     // (spec 4.7.4 S-3c).
     server.set_world_grid(ridden.as_ref().and_then(|r| r.change.grid.clone()));
@@ -750,7 +956,7 @@ pub fn run(args: &Args, extras: Extras) {
     let join = start_join(&args, routes);
     if let Some(n) = &net {
         if let Some(board) = &join {
-            board.set(&join_info(&args, n, &join_world));
+            board.set(&join_info(&args, n, &join_world, None));
         }
         if let Some(o) = observer.as_mut() {
             o.page(&page_info(&args, n, &join_world));
@@ -766,6 +972,19 @@ pub fn run(args: &Args, extras: Extras) {
     // how late each tick starts against the fixed schedule.
     let mut stats = TickStats::default();
     let mut world_load: Option<WorldLoad> = None;
+    // The rooms besides `main` (spec 6.2 *Rooms*): open, being loaded,
+    // ordered (the options' at the start), and how many were opened
+    // (their connection ids' ranges).
+    let mut rooms: Vec<Room> = Vec::new();
+    let mut room_loads: Vec<RoomLoad> = Vec::new();
+    let mut room_orders: Vec<ocw_server::rooms::RoomOrder> = args
+        .room
+        .iter()
+        .cloned()
+        .map(ocw_server::rooms::RoomOrder::Open)
+        .collect();
+    let mut rooms_opened = 0u64;
+    let mut join_rooms: Vec<ocw_server::net::JoinRoom> = Vec::new();
     loop {
         let started = Instant::now();
         let late = if args.fast {
@@ -774,7 +993,10 @@ pub fn run(args: &Args, extras: Extras) {
             started.saturating_duration_since(next)
         };
         if let Some(net) = &mut net {
-            net.pump(&mut server);
+            net.pump(&mut RoomSet {
+                main: &mut server,
+                rooms: &mut rooms,
+            });
         }
         let switched = pump_world_switch(
             &args,
@@ -795,7 +1017,15 @@ pub fn run(args: &Args, extras: Extras) {
         }
         if join_changed && let Some(n) = &net {
             if let Some(board) = &join {
-                board.set(&join_info(&args, n, &join_world));
+                let mut main = join_info(&args, n, &join_world, None);
+                main.rooms = join_rooms.clone();
+                board.set(&main);
+                board.set_rooms(
+                    &rooms
+                        .iter()
+                        .map(|r| join_info(&args, n, &r.world, Some(&r.spec.id)))
+                        .collect::<Vec<_>>(),
+                );
             }
             if let Some(o) = observer.as_mut() {
                 o.page(&page_info(&args, n, &join_world));
@@ -807,6 +1037,25 @@ pub fn run(args: &Args, extras: Extras) {
             net.broadcast(&server, &broadcast);
             // A voice block's VoiceApart (spec §7.1.7 Q9): to one rider each.
             net.send_directed(directed, None);
+        }
+        // The further rooms (spec 6.2 *Rooms*): each its own session.
+        for room in &mut rooms {
+            let t = Instant::now();
+            if let Some(req) = room.server.take_world_switch()
+                && let Some(n) = net.as_mut()
+            {
+                n.send_to(
+                    &[req.conn],
+                    &ocw_server::result_message(false, "a ride's room keeps its world"),
+                );
+            }
+            let broadcast = room.server.tick();
+            let directed = room.server.take_directed();
+            if let Some(net) = &mut net {
+                net.broadcast(&room.server, &broadcast);
+                net.send_directed(directed, None);
+            }
+            room.took += t.elapsed();
         }
         let took = started.elapsed();
         stats.record(took, late, server.session().rider_count());
@@ -827,6 +1076,47 @@ pub fn run(args: &Args, extras: Extras) {
                     riders = server.session().rider_count(),
                     "memory"
                 );
+            }
+        }
+        // Once a second: rooms loaded, opened and closed, the join info's
+        // list of them.
+        if server
+            .session()
+            .tick()
+            .is_multiple_of(u64::from(SIM_TICK_HZ))
+        {
+            let statuses = room_statuses(&rooms, &room_loads);
+            for room in &mut rooms {
+                room.took = Duration::ZERO;
+            }
+            if let Some(o) = observer.as_mut() {
+                o.rooms(&statuses);
+            }
+            if let Some(c) = room_control.as_mut() {
+                room_orders.extend(c.poll(&statuses));
+            }
+            for order in room_orders.drain(..) {
+                apply_room_order(&args, order, &mut rooms, &mut room_loads, net.as_mut());
+            }
+            for room in finish_room_loads(&mut room_loads, &base_config, &mut rooms_opened) {
+                tracing::info!(room = %room.spec.id, title = %room.spec.title, world = ?room.world.id, "room open");
+                rooms.push(room);
+            }
+            let listed = room_statuses(&rooms, &room_loads);
+            if let (Some(board), Some(n)) = (&join, &net) {
+                let list: Vec<_> = listed.iter().map(join_room).collect();
+                if list != join_rooms {
+                    join_rooms = list;
+                    let mut main = join_info(&args, n, &join_world, None);
+                    main.rooms = join_rooms.clone();
+                    board.set(&main);
+                    board.set_rooms(
+                        &rooms
+                            .iter()
+                            .map(|r| join_info(&args, n, &r.world, Some(&r.spec.id)))
+                            .collect::<Vec<_>>(),
+                    );
+                }
             }
         }
         let session = server.session();
@@ -1314,7 +1604,12 @@ fn page_info(args: &Args, net: &NetServer, world: &JoinWorld) -> Page {
 
 /// The join info of this server now: the public WebTransport URL, the
 /// hashes, the voice URL, the world.
-fn join_info(args: &Args, net: &NetServer, world: &JoinWorld) -> ocw_server::net::JoinInfo {
+fn join_info(
+    args: &Args,
+    net: &NetServer,
+    world: &JoinWorld,
+    room: Option<&str>,
+) -> ocw_server::net::JoinInfo {
     use ocw_server::net::webtransport;
     let addr = net.web_addr().unwrap_or_else(|| net.local_addr());
     ocw_server::net::JoinInfo {
@@ -1334,7 +1629,10 @@ fn join_info(args: &Args, net: &NetServer, world: &JoinWorld) -> ocw_server::net
             net.local_addr().port(),
             net.fingerprint(),
             world,
+            room,
         ),
+        room: room.map(str::to_owned),
+        rooms: Vec::new(),
     }
     .with_query()
 }
@@ -1348,6 +1646,7 @@ fn public_join_link(
     port: u16,
     fingerprint: &str,
     world: &JoinWorld,
+    room: Option<&str>,
 ) -> Option<String> {
     let host = public_host.filter(|h| !h.is_empty())?;
     let mut link = ocw_protocol::join::JoinLink::new(host, port);
@@ -1357,6 +1656,7 @@ fn public_join_link(
         _ => id.clone(),
     });
     link.route = world.route.clone();
+    link.room = room.map(str::to_owned);
     Some(link.to_link())
 }
 
@@ -1460,7 +1760,7 @@ mod tests {
             ..JoinWorld::default()
         };
         assert_eq!(
-            public_join_link(Some("203.0.113.7"), 47800, &fp, &w),
+            public_join_link(Some("203.0.113.7"), 47800, &fp, &w, None),
             Some(format!(
                 "ocw://203.0.113.7?cert={fp}&world=liechtenstein@10"
             ))
@@ -1470,11 +1770,11 @@ mod tests {
             ..JoinWorld::default()
         };
         assert_eq!(
-            public_join_link(Some("203.0.113.7"), 47900, &fp, &hills),
+            public_join_link(Some("203.0.113.7"), 47900, &fp, &hills, None),
             Some(format!("ocw://203.0.113.7:47900?cert={fp}&route=hills"))
         );
-        assert_eq!(public_join_link(None, 47800, &fp, &w), None);
-        assert_eq!(public_join_link(Some(""), 47800, &fp, &w), None);
+        assert_eq!(public_join_link(None, 47800, &fp, &w, None), None);
+        assert_eq!(public_join_link(Some(""), 47800, &fp, &w, None), None);
     }
 
     /// --join-http (spec 11.5 *Join info*) needs WebTransport; its
