@@ -206,6 +206,10 @@ impl AreaData {
             .flat_map(|w| w.nodes.iter().copied())
             .collect();
         self.nodes.retain(|id, _| used.contains(id));
+        // What was read for the whole extract goes (spec 4.7 *Build memory*).
+        self.nodes.shrink_to_fit();
+        self.ways.shrink_to_fit();
+        self.relations.shrink_to_fit();
     }
 
     fn coords(&self, ring: &[i64]) -> Option<Vec<(f64, f64)>> {

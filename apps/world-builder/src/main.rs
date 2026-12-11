@@ -181,6 +181,14 @@ enum Cmd {
         /// builds in OCW Studio).
         #[arg(long)]
         strict_patch: bool,
+        /// Memory for the --dem grid heights (MB): a larger DTM is parked
+        /// in a scratch file and its recently used tiles kept in this much
+        /// memory (spec 4.7 *Build memory*; the heights stay the same).
+        #[arg(long, value_name = "MB", default_value_t = 256)]
+        dem_cache_mb: u64,
+        /// Folder of that scratch file (default: the folder of --out).
+        #[arg(long, value_name = "DIR")]
+        dem_spill_dir: Option<PathBuf>,
     },
     /// World patches (spec §14 Phase 16 16C).
     Patch {
@@ -2414,6 +2422,9 @@ struct PackageArgs {
     patches: Vec<ocw_world::patch::LoadedPatch>,
     /// Fail on an operation whose target is gone (16H Q7 (a)).
     strict_patch: bool,
+    /// The DTM heights kept in memory, and where the rest waits.
+    dem_cache_mb: u64,
+    dem_spill_dir: Option<PathBuf>,
 }
 
 /// The time zone a package gets (spec §14 Phase 9): `--time-zone` (checked
@@ -2583,6 +2594,8 @@ fn package(args: PackageArgs) {
         out,
         patches,
         strict_patch,
+        dem_cache_mb,
+        dem_spill_dir,
     } = args;
     let t = Instant::now();
     quality_cmd::begin_build();
@@ -2595,15 +2608,47 @@ fn package(args: PackageArgs) {
     if !patches.is_empty() {
         stage("patch: OSM ways", || patching.on_osm(&mut osm));
     }
-    let dem = stage("elevation (DEM)", || load_dem(&src, &near));
+    let mut dem = stage("elevation (DEM)", || load_dem(&src, &near));
+    // A large DTM waits on disk, its recently used tiles in memory.
+    let spill_dir = dem_spill_dir.unwrap_or_else(|| match out.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    });
+    let cache = usize::try_from(dem_cache_mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
+    let _ = std::fs::create_dir_all(&spill_dir);
+    match stage("park the DTM", || dem.spill_grids(&spill_dir, cache)) {
+        Ok(true) => println!(
+            "dem: {:.0} MB of grid heights parked in {}, {dem_cache_mb} MB of tiles kept in memory",
+            dem.grid_bytes() as f64 / 1e6,
+            spill_dir.display()
+        ),
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("{}: {e} (the DTM cannot be parked on disk)", spill_dir.display());
+            std::process::exit(1);
+        }
+    }
     let clean = !no_clean;
     let ta = Instant::now();
-    let inputs = (!no_areas || clean).then(|| {
+    let mut inputs = (!no_areas || clean).then(|| {
         stage("read OSM areas", || {
             read_area_inputs(&src.pbf, &near, &proj)
         })
     });
     let read_s = ta.elapsed().as_secs_f64();
+    // The building footprints now, so the raw OSM areas (most of the
+    // memory read) can go before the road graph (spec 4.7 *Build memory*).
+    let footprints = inputs.as_ref().filter(|_| !no_areas).map(|i| {
+        stage("building footprints", || {
+            (
+                ocw_worldgen::buildings::footprints(&i.data, &proj),
+                ocw_worldgen::buildings::part_footprints(&i.data, &proj),
+            )
+        })
+    });
+    if let Some(i) = inputs.as_mut() {
+        i.data = Default::default();
+    }
     let water_test = inputs.as_ref().filter(|_| clean).map(|i| {
         stage("water test index", || {
             ocw_worldgen::bridges::WaterTest::new(&i.areas, &i.lines, &i.outlines)
@@ -2728,14 +2773,6 @@ fn package(args: PackageArgs) {
         let (lat, lon) = proj.unproject(p);
         dem.elevation(lat, lon)
     };
-    let footprints = inputs.as_ref().filter(|_| !no_areas).map(|i| {
-        stage("building footprints", || {
-            (
-                ocw_worldgen::buildings::footprints(&i.data, &proj),
-                ocw_worldgen::buildings::part_footprints(&i.data, &proj),
-            )
-        })
-    });
     if let (false, Some(i)) = (no_areas, inputs.as_ref()) {
         let tl = Instant::now();
         let ls = stage("land use", || {
@@ -2812,6 +2849,15 @@ fn package(args: PackageArgs) {
             });
             area_report.push(river_report(&rs));
         }
+    }
+    // Nothing samples the DEM or the conformed terrain from here on.
+    drop(terrain);
+    let dem_reads = dem.spill_reads();
+    drop(dem);
+    if dem_reads > 0 {
+        area_report.push(format!(
+            "dem: {dem_reads} grid tiles read back from the scratch file"
+        ));
     }
     if clean {
         // A light smoothing off the roads (spec §4.8.8 Q7 (d)), before the
@@ -2997,6 +3043,9 @@ fn package(args: PackageArgs) {
         }
         _ => false,
     };
+    // The OSM inputs are done with: free them before the checks.
+    drop(water_test);
+    drop((inputs, footprints, road_zone, osm));
     if let Some(dir) = out.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -5871,6 +5920,8 @@ fn main() {
             profile,
             patch,
             strict_patch,
+            dem_cache_mb,
+            dem_spill_dir,
         } => {
             // Read the patches and the key first: a bad patch or key should
             // not cost a whole build.
@@ -5898,6 +5949,8 @@ fn main() {
                 out: out.clone(),
                 patches,
                 strict_patch,
+                dem_cache_mb,
+                dem_spill_dir,
             });
             // The patches travel next to the package, recorded in its
             // manifest (spec 16H Q9).
