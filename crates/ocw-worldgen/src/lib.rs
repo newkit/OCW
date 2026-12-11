@@ -72,6 +72,7 @@ pub mod par;
 pub mod patch;
 pub mod places;
 pub mod plan_check;
+pub mod plants;
 pub mod profile;
 pub mod projection;
 pub mod road_places;

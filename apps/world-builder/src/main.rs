@@ -3335,10 +3335,12 @@ fn package(args: PackageArgs) {
     }
     if !no_areas {
         // Static obstacles near the roads (section OBST, spec §14 Phase 12
-        // K3): OSM barriers and posts, the tree cells of the final package.
+        // K3): the OSM barriers and posts here; the tree cells and planted
+        // trees come last, from the finished package (the plants stage
+        // below, spec 4.6.1, decision 2026-12-11).
         let data = read_barriers(&src.pbf, &pkg);
         let st = stage("obstacles (OBST)", || {
-            ocw_worldgen::obstacles::add_obstacles(&mut pkg, &data, &proj)
+            ocw_worldgen::obstacles::add_osm_obstacles(&mut pkg, &data, &proj)
         });
         area_report.push(format!("obstacles (OBST): {}", st.summary()));
     }
@@ -3411,6 +3413,20 @@ fn package(args: PackageArgs) {
     {
         area_report.push(junction_summary(&j));
         pkg.junctions = Some(std::sync::Arc::new(j));
+    }
+    // The plants last (spec 4.6.1, decision 2026-12-11, S1): the stored
+    // trees (OBST tree cells, planted trees) from the finished package,
+    // after the junction surfaces exist – placed before them, a trunk
+    // could stand inside a junction patch (Liechtenstein, 2026-12-11).
+    if !no_areas
+        && let Some(st) = stage("plants (OBST trees)", || {
+            ocw_worldgen::plants::finish(&mut pkg)
+        })
+    {
+        area_report.push(format!(
+            "plants (OBST): {} trees in {} tiles, from the finished package",
+            st.trees, st.tree_tiles
+        ));
     }
     // The roads' OSM layers (section RLYR): the lamp check's levels (spec
     // 4.6 *Street lamps*, v9.10); a piece has the whole region's.
