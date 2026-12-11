@@ -344,14 +344,17 @@ fn the_steering_page_shows_the_plate_and_its_rows_reach_the_client() {
     run(&mut app, &line(&rows, "Cancel the calibration"));
     assert!(!client(&app).steerer().calibrating());
     // Centre now: the bars as they are are straight.
-    run(&mut app, &line(&page(&app), "Centre now"));
+    let l = line(&page(&app), "Centre now");
+    run(&mut app, &l);
     assert!((client(&app).steerer().centre() - 10.0).abs() < 0.5);
     // Invert (a setting row) reaches the client.
-    run(&mut app, &line(&page(&app), "Invert"));
+    let l = line(&page(&app), "Invert");
+    run(&mut app, &l);
     app.update();
     assert!(client(&app).steerer().settings().invert);
     // Disconnect and forget: no plate any more.
-    run(&mut app, &line(&page(&app), "Disconnect and forget"));
+    let l = line(&page(&app), "Disconnect and forget");
+    run(&mut app, &l);
     ride(&mut app, 0.2);
     assert_eq!(page(&app)[0].label, "No steering device");
 }
