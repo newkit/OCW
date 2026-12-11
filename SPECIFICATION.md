@@ -3,10 +3,11 @@
 **Cross-Platform Indoor Cycling Simulation**
 
 Project Description and Technical Architecture
-Version 9.31 – December 2026
+Version 9.32 – December 2026
 
 | Version | Change |
 |---|---|
+| 9.32 | **OSM trees on road surfaces get what a town builds round a street tree: pits, kerb build-outs, islands and lifted crowns** (decision 2026-12-11, all seven questions as proposed; 4.6.5, cross-referencing 4.6.1, 4.8.13 and 5.2.1; the number may be renumbered at merge; planned, nothing built): an OSM-mapped tree stands exactly where mapped, also on a road surface, and never fails the plant check (every other plant on a road still does); the boundaries make that work. 11,464 mapped trees in four worlds are left out today (Liechtenstein 1,721, Andorra 504, Tenerife 3,393, Black Forest north 5,846; November builds, stage S0 re-measures): 76 % only have low crowns over the lane, 16 % stand just beside the edge, 7 % up to 1.5 m inside, 25 trees deeper. Q1 crowns lifted on the road side to 4.5 m over motor roads, 3.5 m over tracks and service roads, 2.5 m over paths and cycleways; Q2 a raised kerbed slab on the road now, a real narrowing shared with 4.8.13 later; Q3 2.75 m per direction on two-way roads and 3.0 m on one-lane roads must stay; Q4 trees deep in the road with no room are left out and listed as likely mapping errors; Q5 grates in small setts in DE / CH / LI, alcorques in Andorra / Tenerife, a picture board per region first; Q6 by hand the build-out is the road edge and the island nose a kerb hit; Q7 farm tracks bend round the trunk without a kerb, at least 2.0 m on tracks and 1.5 m on paths. Package section `TSET`, stages S0 – S4 (about 4 – 6 agent days), riding-line gates through the `PathGate` of the road-closed barrier. |
 | 9.31 | **Dead ends: fitted turning places at every residential dead end over 60 m, driveway and footpath stubs drawn (look only), the rider rides once round the circle, forest from OSM or Copernicus tree cover of 40 %** (decision 2026-12-11; 4.8.14 Q1, Q2, Q3, Q5, the proposals; the number may be renumbered at merge): all questions of 4.8.14 are now decided. |
 | 9.30 | **Dead ends: farm-yard track ends get a gravel turning circle that shrinks to fit, then a hammer, then a fade-out** (decision 2026-12-11; 4.8.14 Q6; the number may be renumbered at merge): a full Ø 12 m circle where there is room, smaller circles until one fits, a T or L hammer, and fading into the ground where nothing fits. |
 | 9.29 | **Dead ends: the log piles are generated and turned into model files** (decision 2026-12-11; 4.8.14 Q4; the number may be renumbered at merge): a generator makes the pile variants and exports them as `props/log-pile-*.glb` in `artwork/3dmodels/` (Phase 15, licence entry); landings pick a variant by the node hash. |
@@ -2997,6 +2998,85 @@ What the rider sees: the distant landscape fades into blue with distance, and th
 - Under Bevy's atmosphere clear air is 0.65 times as dense (it hazes the land too).
 - Very clear (`ocw_sky::haze::air_falloff`, `VERY_CLEAR_M`): from 150 to 280 km of weather visibility, by its logarithm. In the first half (to 205 km) the haze thins until 15 % of the end is hazed and its channels come together; in the second a straight fade takes over (the same picture at the handover) and draws back to the last 20 % of the way (`END_FADE_SHARE`), all fog at the end. The end counts as at least 10 km away (`END_FADE_FLOOR_M`), so the near and middle distance stay clear beside a package's border too; there the border can be seen. The seeded weather's driest clear air (up to 250 km) is therefore partly to almost wholly clear. Bevy's atmosphere still draws its own aerial perspective (at sea level about a sixth of the green contrast is lost at 10 km, a third of the blue).
 - Route worlds without a package (the test routes) keep their linear fog.
+
+#### 4.6.5 Boundaries round mapped trees on road surfaces (decided 2026-12-11, v9.32; not built yet)
+
+*Status: planned and decided; nothing is built. This subsection does not change the wording of the rule in 4.6.1 *Rule: no plant on a road*, which another branch rewrites for the final plant step (P1, P2 below); it describes the boundaries that make that work.* The plan, the counts, the sketch (`treatments.png`) and eight openly licensed reference pictures are kept in `test-output/tree-pits-plan/` (`proposal.md`, `counts/`, `refs/refs.md`, `sketch.py`).
+
+**Where this belongs:** the rule and the plants are 4.6.1, the narrowing of the road beside houses is 4.8.13 (a build-out round a tree is the same operation with a kerb added: both share one road-narrowing record), the places with kerbed holes are 4.8.8 / 4.8.10, the riding line and the barrier's gap are 5.2.1 (*Through a "Road closed" barrier's gap*, `closure_gates::PathGate`, the same mechanism), the lanes and offsets of a ride are 2.2.1 / 2.2.2, the road edge and wild mode are Phase 12 K3.
+
+**The decisions of the same day this builds on.** (P2) An OSM-mapped tree stands **exactly where OSM has it**, also on a road surface; the build does not move it (a move to the nearest free spot was rejected). (P1) Such a tree never fails the build's plant check (`world-builder plants-check`); **every other plant on a road still does**. What makes both true is a **boundary** the build gives each such tree, what a town builds round a street tree.
+
+**Today.** Since 7.20 the build leaves out every mapped tree (`natural=tree`, `tree_row` trees every 9 m, section `VEGE`) that touches the drawn road: 11,464 in the four worlds below. The rider sees gaps in avenues and village streets.
+
+**Counts (`world-builder plants-check --report-only` on the November packages from before the 7.20 filter, the `VEGE` cases; "from the edge" is measured from the road surface's edge, carriageway plus 0.3 m lip; these were measured on the old junction patches, so stage S0 re-measures them on the rebuilt packages with places):**
+
+| Where the tree is | Liechtenstein | Andorra | Tenerife | Black Forest north | all | share | treatment |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Crown only (trunk 0.5 m or more outside) | 1,264 | 277 | 2,408 | 4,767 | 8,716 | 76 % | B (lift the crown) |
+| Trunk 0 – 0.5 m outside the edge | 257 | 108 | 741 | 706 | 1,812 | 16 % | A / B pit |
+| Trunk 0 – 1.5 m inside | 180 | 115 | 219 | 305 | 819 | 7.1 % | C (E for rows, R on tracks) |
+| Trunk 1.5 – 3 m inside | 19 | 4 | 18 | 51 | 92 | 0.8 % | C if the lane stays, else D |
+| Trunk more than 3 m inside | 1 | 0 | 7 | 17 | 25 | 0.2 % | D, or reported |
+| **All mapped trees left out** | 1,721 | 504 | 3,393 | 5,846 | 11,464 | | |
+| of the trunk cases: on a path, cycleway or track | 169 | 31 | 158 | 324 | 682 | 25 % | R (no kerb) |
+| of the trunk cases: on a junction surface | 10 | 3 | 25 | 26 | 64 | 2 % | F |
+
+The deep ones are mostly on junction surfaces and one lime row on the B 462 at Baiersbronn (likely a median or a road drawn wider than real). Black Forest middle and south (12,236 and 28,989 left out) would scale alike.
+
+**Treatments per case** (trunk depth *d* from the drawn carriageway edge, positive inside; *lane left* is the drawn width minus the build-out or island on that side):
+
+| Case | Condition | Treatment | Sizes |
+|---|---|---|---|
+| **B crown** | trunk 0.5 m or more outside, crown over the lane | tree kept; the crown base on the road side lifted to 4.5 m over motor roads, 3.5 m over tracks and service roads, 2.5 m over paths and cycleways; a tree too small for it gets a one-sided cut crown | – |
+| **A sidewalk** | trunk on a sidewalk band or a footway | pit in the paving in the region's style | grate 1.5 m (DE / CH / LI town centres), open pit 1.2 – 1.5 m elsewhere, setts ring 0.3 m |
+| **B edge** | trunk 0 – 0.5 m outside | pit behind the kerb, set back so 0.15 m of kerb stays; a hoop where parking is allowed (`TRFC`) | pit 0.9 – 1.2 m |
+| **C build-out** | 0 < d up to 1.5 m (up to 3 m while enough lane is left) | kerbed nose (*Baumnase*) round the trunk: depth d + 0.75 m pit half + 0.35 m kerb, nose 6 m, tapers 3 m each side, hoop on the road side, a beacon on the nose only where it narrows a lane the line uses | 12 cm kerb, sidewalk paving, pit 1.5 m |
+| **E row** | two or more such trees of one `tree_row`, or within 12 m along one road side | the build-outs repeated, parking bays between them; parked cars (6.97) never in a nose | 9 m spacing |
+| **D island** | d over 1.5 m and C would leave too little lane, but both sides of an island keep 3.0 m or more | kerbed island with the pit inside, beacons and a keep-right sign on the noses, hatched paint 10 m before it | 2.0 m wide, 6 m long plus 1 m noses |
+| **F junction / place** | trunk inside a junction patch or a place outline | round kerbed island (the islands of 8.92) if all mouths keep 3 m or more, else dropped | Ø 3.5 m |
+| **R track / path** | track, path, cycleway, bridleway or a rural service road without kerbs | no kerb, no pit: the drawn surface bends round the trunk with a grass or gravel ring of 0.6 m, leaving at least 2.0 m (track) or 1.5 m (path), else dropped | ring 0.6 m |
+| **Dropped** | none of the above fits | left out as today and listed by `plants-check` as `mapped tree: no room (likely mapping error)` with coordinates, for an OSM fix (some 10 – 30 per world) | – |
+
+Also: a build-out never stands in a zebra or a junction mouth (its taper moves away, or the case becomes D / F), never covers a bus stop's kerb (6.97), and one tree's setting is never on another's. The build-out is first drawn as a raised kerbed slab on top of the road mesh (no mesh cut, so `road_holes` stays at 0) and moves to the shared narrowing of 4.8.13 when that is built.
+
+**Regional styles** (to be checked with a reference picture board per region in `docs/reference/` before S2, as in 4.8.9; sizes from Basel's sheet 203-04, Dresden's Merkblatt Straßenbaumpflanzung, Vienna's Regelblätter Baumscheiben and the FLL):
+
+- **Black Forest / Karlsruhe, Liechtenstein, Switzerland:** cast-iron grate (square 1.5 – 2.1 m, round Ø 1.2 – 2.6 m) in small granite setts in town centres, open soil or grass pits with a granite edge in villages, gravel-topped pits in CH / LI; hoop guards 0.8 – 1.0 m high, tube Ø 60 – 76 mm, galvanised in DE, anthracite in CH / LI; cage guards (Ø 0.6 – 0.8 m, 1.5 – 2.0 m) for young trees in pedestrian zones; build-outs with granite kerbs.
+- **Andorra:** square alcorques in granite paving, raised granite planters (0.4 – 0.6 m, Ø 1.5 – 3 m) on the CG-1 / CG-2 avenues, few guards.
+- **Tenerife:** alcorques with black *picón* gravel, basalt-ringed raised planters for palms and *laureles de Indias*, few guards.
+- **References** (Wikimedia Commons, 1280 px, planning only, not shipped; attribution as the licences require): Bretten grate and cage guard (Yerutskow, CC BY-SA 3.0); Berlin hoop guards, two pictures (SupapleX, CC0); Bruck an der Leitha square grate (Herzi Pinki, CC BY-SA 4.0); Barcelona round grate (Canaan, CC BY-SA 4.0) and round pit with steel edge (Fructibus, CC0); Metzingen build-outs with beacons (RealMetzor, CC BY-SA 4.0); landscaped kerb extension (Richard Drdul, CC BY-SA 2.0). Files and links: `test-output/tree-pits-plan/refs/refs.md`.
+
+**What the rider meets.**
+
+- **Seen:** the tree stands where OSM has it, in a pit, behind a kerb nose or on an island, with region-styled guards; crowns over the road are lifted as in a real avenue, so there are no gaps in avenues and village streets.
+- **Riding line (autodrive, bots, the start formation):** build-outs and islands become static gates from the package data, the same `PathGate` mechanism as the road-closed barrier's gap (`GAP_CLEAR_M` 0.5 m from the kerb, eased in over 35 m), derived the same way on the server, the client and the bots (6.1). In most C cases the right-lane line already passes clear.
+- **Steering by hand:** the build-out is the road edge there (the lateral limit follows the nose; at a shallow angle the rider slides along it, above 30 degrees it is a wall hit, K3); an island's nose is a kerb hit with damage on and a push to the free side without.
+- **Wild mode:** the island, the guards (new `OBST` kind `TreeGuard`) and the build-out's kerb line (kind 36 `Kerb`) are solid; the trunk stays `PlantedTree`.
+- **Traffic (Phase 18):** cars use the same narrowed lane and gates; parked cars stay out of noses.
+- **Minimap:** unchanged (roads are drawn at class widths; a 2 m island is under a pixel).
+
+**Package section `TSET`** (tree settings; optional, only added, older readers skip the tag): per tile and per kept mapped tree the setting kind (A / B / C / D / E / F / R), the outline (build-out or island polygon, up to 8 points, package metres), the pit size and style, the guard kind and the crown clearance. `VEGE` keeps every mapped tree (raw) with a flag "has a setting"; `plants-check` treats a tree with a setting as clear and still fails a tree in a lane without one. About 20 bytes per tree: some 230 kB over the four worlds.
+
+**Stages and costs.**
+
+- **S0 – Measure** (small; Liechtenstein first): `world-builder tree-settings --report` classifies against the final surfaces (places included, after the final plant step) and gives counts per case and world and the list of trees that would be dropped.
+- **S1 – Build: classify and store** (1 – 2 agent days): done in the final plant step against the finished surfaces; `TSET`; the road-narrowing record in the shape of 4.8.13's; lints `tree.setting.lane` (no setting leaves less than 2.75 / 3.0 m), `tree.setting.overlap`, `tree.setting.crossing` (none on a zebra or mouth) and `tree.dropped` (report).
+- **S2 – Render** (about 2 agent days, both apps): pits as small meshes 1 cm over the walk or ground (grate texture with radial slots, setts ring, soil or picón; one 256 px texture set per region style), build-outs and islands as raised slabs with the existing kerb and paver materials (T5), beacons and signs; guards and beacons generated once and exported as `props/tree-guard-*.glb` and `props/beacon-*.glb` (own work, licence entry), like the log piles of 4.8.14; the crown-lift parameter in the flora generator (`PlantShape` clearance, a near and a far variant).
+- **S3 – Simulation** (1 – 2 agent days): static gates from `TSET` in `RoadNetwork` through the `PathGate` path, the lateral limit following a build-out, island noses as kerb hits, `OBST` kinds for wild mode, traffic lanes and parked cars respecting them.
+- **S4 – Rebuild the worlds one by one:** Liechtenstein, then Andorra and Tenerife, the Black Forest regions only when the user says. Draw cost: a few hundred small meshes per world, instanced props; nothing measurable on the frame time.
+
+**Tests (11.4):** the classification for each case (a sidewalk, an edge, 0.9 m in, 2.5 m in with enough and too little lane, 4 m in on a 10 m road, a tree row of 5, a junction, a farm track, a path) gives the right setting and outline, deterministic and the same across tile borders; no setting leaves less than 2.75 / 3.0 m, none on a zebra or mouth, none overlaps another, the build fails on a violation; `TSET` round trip, garbage, newer layouts skipped; the meshes closed and facing up, pits flush within 2 cm, the slab on the road, a guard's foot on its paving, the crown lift clearing 4.5 m (`road_clear` with the clearance), `road_holes` still 0; at the layer where the rider sees it (11.4.3 Q4): a free-ride scenario (`freeride_scenarios.rs`) where autodrive and a bot pass a build-out and an island without touching them, on the server and in the client's prediction alike, a hand-steered rider meeting the edge rule and in wild mode the guard, parked cars never in a nose. Pictures: before and after at Vaduz Städtle (grate), Andorra la Vella CG-2 (build-out row), Baiersbronn B 462 (island or dropped) and a Tenerife palm planter, with varied riders.
+
+**The seven decisions (2026-12-11, all as proposed).**
+
+- **Q1 (decided 2026-12-11) – Crowns over the road: keep the tree and lift the crown on the road side.** 76 % of the left-out trees only have low leaves over the lane. Decision: (a), the crown base to 4.5 m over motor roads, 3.5 m over tracks and service roads, 2.5 m over paths and cycleways (what real street-tree pruning does; the rider sees an avenue instead of a gap). Not chosen: (b) low leaves allowed, (c) keep leaving them out.
+- **Q2 (decided 2026-12-11) – Build-out geometry: a raised kerbed slab on top of the road now, a real narrowing shared with 4.8.13 once that is built.** Decision: (a) now, (b) later (edge lines and markings then follow it).
+- **Q3 (decided 2026-12-11) – The lane that must stay: 2.75 m per direction on two-way roads, 3.0 m on one-lane roads.** Else an island or the tree is dropped. Not chosen: (b) down to 1 m like 4.8.13's houses (a kerb nose leaving 1 m in a lane would look like a trap), (c) 3.25 m.
+- **Q4 (decided 2026-12-11) – Trees deep in the road with no room: left out and listed as likely mapping errors.** About 25 trees, plus the C / D cases that fail Q3. Not chosen: (b) an island that narrows the lanes below Q3, (c) moving them to the verge.
+- **Q5 (decided 2026-12-11) – Guards and pit style per region:** grate in small setts in DE / CH / LI, alcorque in Andorra and Tenerife, as in the styles above; checked with a picture board per region first. Not chosen: (b) one style everywhere.
+- **Q6 (decided 2026-12-11) – Steering by hand: the build-out is the road edge, the island nose a kerb hit.** Slide along it, a wall hit above 30 degrees; the nose is a kerb hit with damage on and a push aside without. Not chosen: (b) nothing solid (as K3 Q7 today), (c) everything solid, a crash.
+- **Q7 (decided 2026-12-11) – Farm tracks and paths: the track bends round the trunk without a kerb, at least 2.0 m on tracks and 1.5 m on paths.** 25 % of the trunk cases; a grass or gravel ring of 0.6 m. Not chosen: (b) leave these trees out, (c) a pit and kerb as in town.
 
 ### 4.7 Data Packages
 
@@ -11117,7 +11197,7 @@ kiosk runs `2dc1892` (the same code without this appendix).
 
 <!-- open-questions:begin (generated by tools/build-dashboard/spec_questions.py overview; do not edit by hand) -->
 
-0 open questions (of 344), each with what it is about, the options and the proposal; answered in the build dashboard or in the conversation, and decided where it stands. Refresh with `python3 tools/build-dashboard/spec_questions.py overview --write SPECIFICATION.md`.
+0 open questions (of 351), each with what it is about, the options and the proposal; answered in the build dashboard or in the conversation, and decided where it stands. Refresh with `python3 tools/build-dashboard/spec_questions.py overview --write SPECIFICATION.md`.
 
 
 <!-- open-questions:end -->
