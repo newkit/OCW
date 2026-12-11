@@ -978,9 +978,16 @@ mod tests {
         let rows =
             ocw_client::menu::devices::rows(ocw_client::menu::pages::Page::DeviceSearch, &info);
         assert_eq!(rows[0].label, "Add a trainer");
-        // Then the sensor bridge (spec 14 Phase 10, 10D.2), then the devices.
-        assert_eq!(rows[3].label, "Use a trainer from another device");
-        assert_eq!(rows[4].label, "TICKR");
+        // Then the devices; the sensor bridge (spec 14 Phase 10, 10D.2) is
+        // on Devices -> Trainer (one Devices menu, 2026-12-11).
+        assert_eq!(rows[3].label, "TICKR");
+        let trainer =
+            ocw_client::menu::devices::rows(ocw_client::menu::pages::Page::Trainer, &info);
+        assert!(
+            trainer
+                .iter()
+                .any(|r| r.label == "Use a trainer from another device")
+        );
         let json = d.json(200.0);
         assert_eq!(json["virtual"], true);
         assert_eq!(json["devices"][0]["name"], "TICKR");
