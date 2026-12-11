@@ -729,8 +729,6 @@ def main():
         # error among its lines; the left stick scrolls; held again it
         # closes. A short click does not open it.
         panel_log = lambda: run.xr().get("log") or {}  # noqa: E731
-        run.js("console.warn('ocw-xr test: a made-up warning for the log panel')")
-        run.js("console.error('ocw-xr test: a made-up error for the log panel')")
 
         def stick_click(seconds):
             run.js("window.ocwXrDevice.controllers.right.updateButtonValue('thumbstick', 1)")
@@ -742,6 +740,10 @@ def main():
         short = panel_log()
         stick_click(1.5)
         opened = run.until(lambda: panel_log().get("shown"), 5)
+        # Written with the panel open: the status and profile lines would
+        # push older ones out of its newest rows.
+        run.js("console.warn('ocw-xr test: a made-up warning for the log panel')")
+        run.js("console.error('ocw-xr test: a made-up error for the log panel')")
         run.wait(1.5)
         shown = panel_log()
         s["shots"]["log_view"] = run.shot(base + "-xr-log.jpg")
