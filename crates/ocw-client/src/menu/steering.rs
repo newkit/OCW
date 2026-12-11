@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(s[1].value.as_deref(), Some("2.5"));
         assert_eq!(
             s[2].confirm,
-            Some(Activate::Command("set steering.invert true".into()))
+            Some(Activate::Command("set steering.invert on".into()))
         );
         // Where there is no way to reach one, the row says why.
         let none = SteeringInfo {
