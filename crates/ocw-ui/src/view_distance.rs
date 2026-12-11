@@ -492,6 +492,7 @@ mod tests {
             api,
             device: DeviceInfo::default(),
             xr: None,
+            xr_level: None,
         });
         app.update();
         app

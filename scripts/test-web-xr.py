@@ -365,6 +365,11 @@ class Run:
         self.js(js)
 
     def click(self, element_id):
+        if element_id == "ocw-xr-enter":
+            # Enter VR waits for the app's warm-up (spec 14I *The headset
+            # level*: "Preparing the headset view …").
+            self.until(lambda: self.js("(() => { const b = document.getElementById('ocw-xr-enter');"
+                                       " return !!b && !b.disabled; })()"), 240)
         r = self.json(f"(() => {{ const b = document.getElementById('{element_id}');"
                       " if (!b || b.hidden) return null; const r = b.getBoundingClientRect();"
                       " return [r.x + r.width / 2, r.y + r.height / 2]; })()")
@@ -445,25 +450,33 @@ def measure(run, cdp, a, url, iwer, base, w, h):
              {"source": emulator_script(iwer, a.eye_height, "metaQuest3")})
     cdp.call("Page.navigate", {"url": url})
     run.until(lambda: run.ticking or any("world load: " in t for t in run.lines), 240)
-    for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
+    # The render distance pinned at each level's own (the dynamic mode
+    # follows the build machine's frame rate, which is not the headset's).
+    for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause",
+                 "view preset auto off"):
         run.js(f"window.ocw.console({json.dumps(line)})")
     run.until(lambda: run.page_xr().get("state") == "offered", 120)
     run.wait(a.warm)
+    run.until(lambda: run.page_xr().get("prepared_s") is not None, 300)
+    prepared = run.page_xr().get("prepared_s")
     flat = run.xr()
     t_enter = time.time() - run.t0
     run.click("ocw-xr-enter")
     run.until(lambda: run.page_xr().get("frames", 0) > 5, 120)
-    run.wait(a.seconds)
+    run.wait(8.0)
+    early = {"view": run.shot(base + f"-{a.measure}-view.jpg"),
+             "left": run.shot(base + f"-{a.measure}-left.jpg", {"x": 0, "y": 0, "width": w // 2, "height": h})}
+    run.wait(max(0.0, a.seconds - 8.0))
     x = run.xr()
-    m = {"label": a.measure, "url": url, "entered_s": round(t_enter, 1),
+    m = {"label": a.measure, "url": url, "entered_s": round(t_enter, 1), "prepared_s": prepared,
+         "flat_warm": {k: flat.get(k) for k in ("warm_ready", "warm_frames", "pipelines_compiled",
+                                                 "pipelines_pending", "tiles_in_flight")},
          "flat_level": (flat.get("quality") or {}).get("level"),
          "level": (x.get("quality") or {}).get("level"),
          "pipelines": {k: x.get(k) for k in ("warm_frames", "pipelines_compiled", "compiled_in_session")},
          "timing": {k: x.get(k) for k in ("fps", "gap_ms_p50", "gap_ms_p95", "work_ms_p50", "work_ms_p95",
                                            "frames")},
-         "shots": {"view": run.shot(base + f"-{a.measure}-view.jpg"),
-                   "left": run.shot(base + f"-{a.measure}-left.jpg",
-                                    {"x": 0, "y": 0, "width": w // 2, "height": h})}}
+         "shots": early}
     if run.page_xr().get("state") == "running":
         run.click("ocw-xr-enter")
     run.wait(4.0)
@@ -955,8 +968,8 @@ def main():
         s["shots"]["quest3_left"] = run.shot(base + "-quest3-left.jpg",
                                              {"x": 0, "y": 0, "width": w // 2, "height": h})
         lvl = q3["page_level"] or {}
-        checks["quest3_standalone_level"] = q3["level"] == "standalone" and q3["headset"] == "standalone" \
-            and lvl.get("level") == "standalone" and abs((lvl.get("scale") or 0) - 0.6) < 1e-6 \
+        checks["quest3_headset_level"] = q3["level"] == "headset" and q3["headset"] == "standalone" \
+            and lvl.get("level") == "headset" and abs((lvl.get("scale") or 0) - 0.6) < 1e-6 \
             and lvl.get("frame_rate") == 72
         checks["quest3_no_far_plants_on_the_gpu"] = "plants far" not in q3["kinds_xr"]
         checks["quest3_canvas_is_the_layer"] = bool(q3["framebuffer"]) and q3["canvas"] == [
