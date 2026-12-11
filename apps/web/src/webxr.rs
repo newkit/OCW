@@ -41,7 +41,9 @@
 //!   controllers` → `ocw_render::vr::controllers`): the right stick rides,
 //!   the left stick's sideways flicks are the junction exits (Delete /
 //!   Page Down), its press the menu, B back, A confirm / autodrive, the
-//!   grips recentre; the controllers are drawn at their grips.
+//!   grips recentre; the controllers are drawn at their grips;
+//! - **the page's log on a panel** (`ocw_ui::vr_log`; hold the right
+//!   stick's click): the HTML log window is not seen in the headset.
 //!
 //! W3: on a Quest 1 (`ocw_xr::headset::from_user_agent`) `auto` quality is
 //! the `quest1` level for the session ([`xr_quality`]; the page asks
@@ -60,6 +62,7 @@ use ocw_render::camera::{FollowCamera, RiderHead};
 use ocw_render::menu::MenuView;
 use ocw_render::riders::{Avatar, AvatarRig};
 use ocw_render::vr::{EyeProjection, VR_LAYER, VrSession};
+use ocw_ui::vr_log::{LogTail, VrLog, VrLogPanel, VrLogPlugin, VrLogSource};
 
 use crate::xr::{self, Anchor, FrameStats, PadReader, Space, XrEvent, XrFrame, XrPad, XrState};
 
@@ -111,10 +114,15 @@ pub fn page_json() -> String {
     JSON.lock().expect("not poisoned").clone()
 }
 
-/// The headset a user agent names, as the quality sees it.
-pub fn headset_of(user_agent: &str) -> XrHeadset {
+/// The headset a user agent names, as the quality sees it: the Quest 1,
+/// another standalone headset (a Quest 2 / 3 / Pro, a Pico, any Android
+/// device – `ocw_xr::headset::is_standalone`, or a browser that says it is
+/// mobile), else a PC headset in a desktop browser.
+pub fn headset_of(user_agent: &str, mobile: bool) -> XrHeadset {
     if ocw_xr::headset::from_user_agent(user_agent).id == ocw_xr::headset::QUEST_1.id {
         XrHeadset::Quest1
+    } else if mobile || ocw_xr::headset::is_standalone(user_agent) {
+        XrHeadset::Standalone
     } else {
         XrHeadset::Other
     }
@@ -122,14 +130,15 @@ pub fn headset_of(user_agent: &str) -> XrHeadset {
 
 /// `window.ocw.xrLayer(userAgent)`: the level a session on this headset
 /// would run and the layer's options for it (14I W3), as JSON:
-/// `{"level": "quest1", "scale": 0.8, "foveation": 1.0, "headset": …}`.
+/// `{"level": "quest1", "scale": 0.8, "foveation": 1.0, "frame_rate": 72,
+/// "headset": …}`.
 pub fn page_layer(user_agent: &str) -> String {
     let (setting, api, device) = QUALITY.lock().expect("not poisoned").clone().unwrap_or((
         QualitySetting::Auto,
         GpuApi::WebGl2,
         DeviceInfo::default(),
     ));
-    let headset = headset_of(user_agent);
+    let headset = headset_of(user_agent, device.mobile);
     let (level, reason) = resolve_xr(setting, api, &device, Some(headset));
     let layer = XrLayer::of(level);
     serde_json::json!({
@@ -137,9 +146,28 @@ pub fn page_layer(user_agent: &str) -> String {
         "reason": reason,
         "scale": layer.scale,
         "foveation": layer.foveation,
-        "headset": ocw_xr::headset::from_user_agent(user_agent).id,
+        "frame_rate": layer.frame_rate,
+        "headset": headset_name(headset),
     })
     .to_string()
+}
+
+/// The headset's word in `window.ocw.xr()` and `xrLayer`.
+pub fn headset_name(headset: XrHeadset) -> &'static str {
+    match headset {
+        XrHeadset::Quest1 => "quest1",
+        XrHeadset::Standalone => "standalone",
+        XrHeadset::Pc | XrHeadset::Other => "generic",
+    }
+}
+
+/// Whether the page said the device is mobile (what `auto` decides by).
+fn page_mobile() -> bool {
+    QUALITY
+        .lock()
+        .expect("not poisoned")
+        .as_ref()
+        .is_some_and(|(_, _, d)| d.mobile)
 }
 
 /// The session as the app sees it.
@@ -186,11 +214,36 @@ pub struct WebXr {
     pub pad_reader: PadReader,
     /// Recentres this session (the squeeze, the grips, the headset's own).
     pub recentres: u32,
+    /// Frames the warm-up eye drew before the session ([`XrWarmCamera`]),
+    /// and when it drew last (s of the app's time).
+    pub warm_frames: u32,
+    pub warm_last_s: f32,
+    /// Pipelines compiled since the app started, when the session started
+    /// (the check that the warm-up left nothing to compile at Enter VR).
+    pub compiled_at_start: Option<u64>,
 }
 
 /// An eye camera (index of the view).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct XrEyeCamera(pub usize);
+
+/// The warm-up eye (14I; the Quest 3 of 2026-12-09 stalled about 20 s
+/// entering VR: some 25 pipelines compiled for the eyes, 0.5 – 1.4 s
+/// each). An eye's projection is not a perspective one, so every material
+/// needs its own pipeline variant for the eyes (Bevy's
+/// `VIEW_PROJECTION_NONSTANDARD`), which the chase camera never compiled.
+/// While VR is offered, this camera – an eye in all that decides the
+/// variant (projection, layers, fog, exposure, MSAA, atmosphere, shadow
+/// filter) – draws one small frame into a picture of its own every
+/// [`WARM_EVERY_S`], from where the chase camera is: the variants compile
+/// in the flat view (the new tiles' too), not at Enter VR.
+#[derive(Component, Debug)]
+pub struct XrWarmCamera;
+
+/// How often the warm-up eye draws (s).
+pub const WARM_EVERY_S: f32 = 4.0;
+/// Its picture (px).
+const WARM_PX: [u32; 2] = [64, 36];
 
 /// The default UI camera during the session: the flat UI (the HUD, the
 /// menu) draws into its picture, never into the canvas the eyes share; on
@@ -210,6 +263,47 @@ pub struct XrController {
     pub offset: Transform,
 }
 
+/// The page log's lines for the panel in the headset
+/// (`window.ocwLog.tail`, `web/ocw-log.js`).
+fn page_log_tail(count: usize, back: usize) -> LogTail {
+    parse_log_tail(&page_log_json(count as u32, back as u32))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn page_log_json(count: u32, back: u32) -> String {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = ["window", "ocwLog"], js_name = tail, catch)]
+        fn tail(count: u32, back: u32) -> Result<String, JsValue>;
+    }
+    tail(count, back).unwrap_or_default()
+}
+
+/// No page outside the browser (the native tests).
+#[cfg(not(target_arch = "wasm32"))]
+fn page_log_json(_count: u32, _back: u32) -> String {
+    String::new()
+}
+
+/// `window.ocwLog.tail`'s JSON; empty for anything else.
+fn parse_log_tail(json: &str) -> LogTail {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    LogTail {
+        added: n("added"),
+        kept: n("kept") as usize,
+        errors: n("errors") as usize,
+        warnings: n("warnings") as usize,
+        lines: v["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.as_str().map(str::to_owned))
+            .collect(),
+    }
+}
+
 pub struct WebXrPlugin;
 
 impl Plugin for WebXrPlugin {
@@ -217,10 +311,15 @@ impl Plugin for WebXrPlugin {
         if !app.is_plugin_added::<ocw_render::vr::VrPlugin>() {
             app.add_plugins(ocw_render::vr::VrPlugin);
         }
+        app.add_plugins(VrLogPlugin)
+            .insert_resource(VrLogSource(page_log_tail));
         app.init_resource::<WebXr>()
-            .init_resource::<crate::XrCanvasScale>()
+            .init_resource::<crate::XrCanvas>()
             .add_systems(First, take_inbox)
-            .add_systems(Update, (vr_session, xr_canvas, xr_quality).chain())
+            .add_systems(
+                Update,
+                (vr_session, xr_canvas, xr_update_mode, xr_quality).chain(),
+            )
             .add_systems(
                 PostUpdate,
                 // After the transforms (the bike's place this frame), before
@@ -229,8 +328,10 @@ impl Plugin for WebXrPlugin {
                     manage_eyes,
                     place_eyes,
                     place_controllers,
+                    warm_eye_pipelines,
                     // Shared with the desktop's VR (`ocw_render::vr`).
                     ocw_render::vr::copy_camera_look::<XrEyeCamera>,
+                    ocw_render::vr::copy_camera_look::<XrWarmCamera>,
                     publish,
                 )
                     .chain()
@@ -289,6 +390,7 @@ fn take_inbox(mut xr: ResMut<WebXr>, menu: Option<Res<MenuView>>) {
                     xr.frames = 0;
                     xr.placed = 0;
                     xr.recentres = 0;
+                    xr.compiled_at_start = Some(ocw_render::switches::compiled_total());
                 }
                 if event == XrEvent::Started {
                     xr.space = Space::parse(&detail);
@@ -386,30 +488,61 @@ fn vr_session(
 }
 
 /// 14I W3: during the session the canvas has the layer framebuffer's
-/// pixels (`crate::XrCanvasScale`; the emulator's canvas is the layer, so
-/// there nothing changes); the flat view's scale again after it.
+/// pixels (`crate::XrCanvas`, applied by `crate::cap_pixel_ratio`; the
+/// emulator's canvas is the layer, so there nothing changes) – within the
+/// GPU's largest texture; the page's canvas again after it.
 fn xr_canvas(
     xr: Res<WebXr>,
-    window: Query<&Window, With<PrimaryWindow>>,
-    mut scale: ResMut<crate::XrCanvasScale>,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
+    mut canvas: ResMut<crate::XrCanvas>,
 ) {
-    let want = match (&xr.frame, window.single()) {
-        (Some(f), Ok(w)) if xr.state.in_session() => {
-            crate::xr_canvas_scale(w.resolution.width(), f.framebuffer[0])
-        }
+    let max_px = device.map_or(XR_CANVAS_MAX_PX, |d| d.limits().max_texture_dimension_2d);
+    let want = match &xr.frame {
+        Some(f) if xr.state.in_session() => crate::xr_canvas_size(f.framebuffer, max_px),
         _ => None,
     };
-    let near = |a: Option<f32>, b: Option<f32>| match (a, b) {
-        (Some(a), Some(b)) => (a - b).abs() <= 0.01 * b,
-        (a, b) => a == b,
-    };
-    if !near(scale.0, want) {
-        if let Some(s) = want {
-            info!("xr: the canvas at {s:.2} px per CSS px (the layer's framebuffer)");
-        }
-        scale.0 = want;
+    if canvas.target != want {
+        canvas.target = want;
     }
 }
+
+/// During the session the app updates and draws in every frame the page
+/// gives it – the XR frames – also while the page has no focus (14I).
+/// Bevy's default runs an unfocused window "reactive, low power": updates
+/// woken by a timer, not by the window's animation frames, so they ran
+/// outside the XR frames and their picture was gone (the canvas cleared)
+/// by the XR frame's copy – the emulator's sessions after a reload
+/// presented 0 of 300 frames inside the XR frames, all probes black; a
+/// headset's immersive page may well count as unfocused. The settings
+/// before the session come back after it.
+fn xr_update_mode(
+    xr: Res<WebXr>,
+    settings: Option<ResMut<bevy::winit::WinitSettings>>,
+    mut saved: Local<Option<bevy::winit::WinitSettings>>,
+) {
+    use bevy::winit::UpdateMode;
+    let Some(mut settings) = settings else {
+        return;
+    };
+    if xr.state.in_session() {
+        if saved.is_none() {
+            *saved = Some(settings.clone());
+            info!("xr: the app updates in every XR frame, focused or not");
+        }
+        if settings.focused_mode != UpdateMode::Continuous
+            || settings.unfocused_mode != UpdateMode::Continuous
+        {
+            settings.focused_mode = UpdateMode::Continuous;
+            settings.unfocused_mode = UpdateMode::Continuous;
+        }
+    } else if let Some(before) = saved.take() {
+        *settings = before;
+    }
+}
+
+/// The canvas's largest side when the GPU's limit is not known (WebGL 2
+/// guarantees 2048; every headset browser measured gives 4096 or more).
+const XR_CANVAS_MAX_PX: u32 = 4096;
 
 /// 14I W3: in a session on a Quest 1 `auto` quality is the `quest1`
 /// level; after the session the flat view's level again. Also keeps what
@@ -435,7 +568,7 @@ fn xr_quality(world: &mut World) {
             *q = Some(want);
         }
     }
-    let want = in_session.then(|| headset_of(&ua));
+    let want = in_session.then(|| headset_of(&ua, ctx.device.mobile));
     if ctx.xr == want {
         return;
     }
@@ -561,6 +694,74 @@ fn manage_eyes(
     for mut cam in &mut follow {
         if cam.is_active != follow_on {
             cam.is_active = follow_on;
+        }
+    }
+}
+
+/// The warm-up eye ([`XrWarmCamera`]): there while VR is offered (before
+/// and between sessions), at the chase camera, drawing one frame every
+/// [`WARM_EVERY_S`] (the first at once) and resting in between; gone in a
+/// session and where VR is not offered.
+#[allow(clippy::type_complexity)] // a Bevy system
+fn warm_eye_pipelines(
+    mut commands: Commands,
+    mut xr: ResMut<WebXr>,
+    time: Res<Time>,
+    mut images: ResMut<Assets<Image>>,
+    follow: Query<&GlobalTransform, (With<FollowCamera>, Without<XrWarmCamera>)>,
+    mut warm: Query<
+        (Entity, &mut Camera, &mut Transform, &mut GlobalTransform),
+        With<XrWarmCamera>,
+    >,
+) {
+    let wanted = matches!(xr.state, XrState::Offered | XrState::Ended);
+    let at = follow.iter().next().copied();
+    let (Some(at), true) = (at, wanted) else {
+        for (e, ..) in &warm {
+            commands.entity(e).despawn();
+        }
+        return;
+    };
+    if warm.is_empty() {
+        let picture = images.add(Image::new_target_texture(
+            WARM_PX[0],
+            WARM_PX[1],
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+        commands.spawn((
+            Camera3d::default(),
+            Camera {
+                order: -20,
+                is_active: false,
+                ..default()
+            },
+            RenderTarget::Image(picture.into()),
+            // Not the eyes' asymmetric frusta, but the same kind of
+            // projection: that decides the pipeline variant.
+            Projection::custom(EyeProjection::from_tangents(
+                [-1.0, 1.0, -0.6, 0.6],
+                xr::EYE_NEAR_M,
+            )),
+            at.compute_transform(),
+            at,
+            ocw_render::world::fog(),
+            bevy::light::ShadowFilteringMethod::Gaussian,
+            ocw_render::vr::eye_layers(),
+            XrWarmCamera,
+        ));
+        return;
+    }
+    let now = time.elapsed_secs();
+    for (_, mut cam, mut t, mut g) in &mut warm {
+        *t = at.compute_transform();
+        *g = at;
+        if cam.is_active {
+            cam.is_active = false;
+        } else if xr.warm_frames == 0 || now - xr.warm_last_s >= WARM_EVERY_S {
+            cam.is_active = true;
+            xr.warm_frames += 1;
+            xr.warm_last_s = now;
         }
     }
 }
@@ -730,7 +931,8 @@ fn place_eyes(
     mut panels: Query<
         (&mut Transform, &mut GlobalTransform),
         (
-            With<XrMenuPanel>,
+            // The menu's and the log's: one place, never both at once.
+            Or<(With<XrMenuPanel>, With<VrLogPanel>)>,
             Without<XrEyeCamera>,
             Without<Avatar>,
             Without<FollowCamera>,
@@ -868,7 +1070,19 @@ fn publish(
         With<ocw_render::vr::computer::ComputerRoot>,
     >,
     controllers: Query<(&XrController, &InheritedVisibility)>,
+    log: Option<Res<VrLog>>,
 ) {
+    let log = log.map(|l| {
+        serde_json::json!({
+            "open": l.open,
+            "shown": l.shown,
+            "back": l.back,
+            "errors": l.errors,
+            "warnings": l.warnings,
+            "rows": l.rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+            "asked": l.asked,
+        })
+    });
     let r = |v: Option<f32>| v.map(|x| (x * 100.0).round() / 100.0);
     let eyes: Vec<_> = xr
         .eyes
@@ -935,9 +1149,13 @@ fn publish(
         "longest_gap_ms": (s.longest_gap_ms * 100.0).round() / 100.0,
         "late": s.late(),
         "quality": quality.map(|q| serde_json::json!({"level": q.level.name(), "reason": q.reason})),
-        "headset": ocw_xr::headset::from_user_agent(&xr.user_agent).id,
+        "headset": headset_name(headset_of(&xr.user_agent, page_mobile())),
+        "warm_frames": xr.warm_frames,
+        "pipelines_compiled": ocw_render::switches::compiled_total(),
+        "compiled_in_session": xr.compiled_at_start.map(|s| ocw_render::switches::compiled_total().saturating_sub(s)),
         "flat_ui": flat_ui && xr.state.in_headset(),
         "menu_panel": ui_cams.iter().any(|(c, _)| c.is_active),
+        "log": log,
         "computer": computer,
         "computer_screen": {"shown": vr.shown, "link": vr.link, "frame": vr.frame},
         "controllers_shown": controllers_shown,
@@ -981,6 +1199,17 @@ mod tests {
             d.extend_from_slice(&[-0.03 + 0.06 * i as f32, 1.6, 0.0, 0.0, 0.0, 0.0, 1.0]);
         }
         d
+    }
+
+    #[test]
+    fn the_pages_log_tail_is_read() {
+        let t = parse_log_tail(
+            r#"{"added":7,"kept":5,"errors":1,"warnings":2,"lines":["+   1.000 E no"]}"#,
+        );
+        assert_eq!((t.added, t.kept, t.errors, t.warnings), (7, 5, 1, 2));
+        assert_eq!(t.lines, ["+   1.000 E no"]);
+        // A page without the log: nothing, no panic.
+        assert_eq!(parse_log_tail(""), LogTail::default());
     }
 
     /// Both controllers, the right one's grip tracked at (0.2, 1.1, −0.3)
@@ -1045,6 +1274,27 @@ mod tests {
         page_event("supported", "true");
         app.update();
         assert_eq!(app.world().resource::<WebXr>().state, XrState::Offered);
+        // VR offered: the warm-up eye is there and draws a frame at once
+        // (an eye's projection, into its own picture), then rests.
+        app.update();
+        let warm = |app: &mut App| {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<(&Camera, &Projection, &RenderTarget), With<XrWarmCamera>>();
+            q.iter(app.world())
+                .map(|(c, p, t)| {
+                    (
+                        c.is_active,
+                        matches!(p, Projection::Custom(_)),
+                        matches!(t, RenderTarget::Image(_)),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(warm(&mut app), [(true, true, true)]);
+        assert_eq!(app.world().resource::<WebXr>().warm_frames, 1);
+        app.update();
+        assert_eq!(warm(&mut app), [(false, true, true)], "it rests");
         page_event(
             "device",
             "Mozilla/5.0 (X11; Linux x86_64; Quest) AppleWebKit/537.36 OculusBrowser/27.1 Chrome/114.0 VR Safari/537.36",
@@ -1086,6 +1336,14 @@ mod tests {
         assert_eq!(vp(&e[0].1).physical_size, UVec2::new(640, 720));
         assert_eq!(vp(&e[1].1).physical_position, UVec2::new(640, 0));
         assert!(e.iter().all(|(_, c, _)| c.is_active));
+        let mut wq = app
+            .world_mut()
+            .query_filtered::<Entity, With<XrWarmCamera>>();
+        assert_eq!(
+            wq.iter(app.world()).count(),
+            0,
+            "no warm-up eye in the session"
+        );
         assert!(matches!(e[1].1.clear_color, ClearColorConfig::None));
         // W2: the eyes see the bike computer's layer, the chase camera not.
         let mut layers = app
@@ -1168,6 +1426,65 @@ mod tests {
             "{}",
             page_json()
         );
+
+        // The Quest 3's canvas (2026-12-09: "the canvas at 2.62 px per CSS
+        // px", then 6.89, then 8.00, and the canvas never grew): a second
+        // session with the headset's 3360 × 1760 framebuffer, the page's
+        // window systems on. The canvas takes the framebuffer's pixels at
+        // once and keeps them and one scale frame after frame; after the
+        // session the page's 1280 × 720 come back.
+        app.add_systems(PostUpdate, crate::cap_pixel_ratio);
+        // Bevy's default: an unfocused window updates on a timer, outside
+        // the XR frames (the emulator's black sessions after a reload).
+        app.insert_resource(bevy::winit::WinitSettings::game());
+        let quest3 = {
+            let mut f = frame(2);
+            f[2] = 3360.0;
+            f[3] = 1760.0;
+            f
+        };
+        page_event("supported", "true");
+        page_event("enter", "");
+        page_event("started", "local-floor");
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            page_frame(&quest3);
+            app.update();
+            let mut w = app
+                .world_mut()
+                .query_filtered::<&Window, With<PrimaryWindow>>();
+            let w = w.single(app.world()).unwrap();
+            seen.push((
+                w.resolution.physical_size(),
+                w.resolution.scale_factor_override(),
+            ));
+        }
+        assert!(
+            seen.iter()
+                .all(|s| *s == (UVec2::new(3360, 1760), Some(2.625))),
+            "{seen:?}"
+        );
+        use bevy::winit::{UpdateMode, WinitSettings};
+        let modes = |app: &App| {
+            let s = app.world().resource::<WinitSettings>();
+            (s.focused_mode, s.unfocused_mode)
+        };
+        assert_eq!(
+            modes(&app),
+            (UpdateMode::Continuous, UpdateMode::Continuous),
+            "every XR frame, focused or not"
+        );
+        page_event("ended", "");
+        app.update();
+        app.update();
+        let game = WinitSettings::game();
+        assert_eq!(modes(&app), (game.focused_mode, game.unfocused_mode));
+        let mut w = app
+            .world_mut()
+            .query_filtered::<&Window, With<PrimaryWindow>>();
+        let w = w.single(app.world()).unwrap();
+        assert_eq!(w.resolution.physical_size(), UVec2::new(1280, 720));
+        assert_eq!(w.resolution.scale_factor_override(), None);
     }
 
     /// W3: the page's layer options before the session: a Quest 1 with
@@ -1185,12 +1502,31 @@ mod tests {
             ocw_client::quality::QUEST1_RENDER_SCALE,
             ocw_xr::headset::QUEST_1.render_scale_standalone
         );
-        let quest3 = "Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 OculusBrowser/35.0 Chrome/128.0 VR Safari/537.36";
-        let v: serde_json::Value = serde_json::from_str(&page_layer(quest3)).unwrap();
+        assert_eq!(v["frame_rate"], 72.0);
+        // A PC headset in a desktop browser: the browser's own layer.
+        let pc = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36";
+        let v: serde_json::Value = serde_json::from_str(&page_layer(pc)).unwrap();
         assert_eq!(v["level"], "low");
         assert_eq!(v["scale"], 1.0);
         assert!(v["foveation"].is_null());
-        assert_eq!(headset_of(quest1), XrHeadset::Quest1);
-        assert_eq!(headset_of(quest3), XrHeadset::Other);
+        assert!(v["frame_rate"].is_null());
+        assert_eq!(headset_of(quest1, false), XrHeadset::Quest1);
+        assert_eq!(headset_of(pc, false), XrHeadset::Other);
+        assert_eq!(headset_of(pc, true), XrHeadset::Standalone);
+    }
+
+    /// The Quest 3 of 2026-12-09 (OculusBrowser 157: about 5 fps on Low):
+    /// `auto` gives it the `standalone` level – a smaller layer, the highest
+    /// foveation, 72 Hz.
+    #[test]
+    fn the_quest_3_gets_the_standalone_layer() {
+        let quest3 = "Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) OculusBrowser/157.0.0.0 Chrome/140.0.0.0 VR Safari/537.36";
+        let v: serde_json::Value = serde_json::from_str(&page_layer(quest3)).unwrap();
+        assert_eq!(v["level"], "standalone", "{v}");
+        assert_eq!(v["headset"], "standalone");
+        assert!((v["scale"].as_f64().unwrap() - 0.6).abs() < 1e-6);
+        assert_eq!(v["foveation"], 1.0);
+        assert_eq!(v["frame_rate"], 72.0);
+        assert_eq!(headset_of(quest3, false), XrHeadset::Standalone);
     }
 }

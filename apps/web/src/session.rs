@@ -87,6 +87,8 @@ pub struct SessionConfig {
     /// The address's bisect switches (spec 14 Phase 10, 10G *Bisecting a
     /// phone's crash*: `nosee=1`, `ios=safe`, …).
     pub bisect: crate::bisect::Bisect,
+    /// `vrprofile=`, `noplants=` … (14I *Profiling*).
+    pub profile: ocw_client::profile::Options,
     /// The join info the page rides together by (`together=1`, spec 11.5)
     /// and the world and route it named: a rejoin fetches it again (spec
     /// 6.2 *Rejoin*).
@@ -120,6 +122,7 @@ impl Default for SessionConfig {
             voice_off: None,
             net_reader: Default::default(),
             bisect: Default::default(),
+            profile: Default::default(),
             join_info: None,
             open: None,
             return_to: None,

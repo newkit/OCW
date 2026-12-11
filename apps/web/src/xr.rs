@@ -662,7 +662,7 @@ pub fn parse_pads(d: &[f32]) -> Result<Vec<XrPad>, String> {
 
 /// The controls in WebXR (14I W2), on the bike computer when the headset
 /// starts showing the ride.
-pub const CONTROLS_HINT: &str = "R stick: ride · L stick ◀▶: exits · L click: menu";
+pub const CONTROLS_HINT: &str = "R stick: ride · L ◀▶: exits · L click: menu · hold R: log";
 
 /// The WebXR gamepads (`oculus-touch-v2`, spec 14A) as the desktop VR
 /// mode's controller state (`ocw_xr::controllers`, the Q10 map: the right
@@ -1349,6 +1349,7 @@ mod tests {
         let s = r.state(&click(1.0), true);
         assert!(s.button(Input::LeftStickClick) && !s.button(Input::Menu));
         assert!(CONTROLS_HINT.contains("menu"));
+        assert!(CONTROLS_HINT.contains("hold R: log"));
     }
 
     /// The bike computer's status row (14I W2 / W3): the bridge's state
