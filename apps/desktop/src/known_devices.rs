@@ -259,7 +259,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Settings → Trainer → Heart-rate sensor (spec 3.4.2): the paired sensor and
+    /// Settings → Devices → Heart rate (spec 3.4.2): the paired sensor and
     /// *Reconnect at start* round-trip through ocw.toml [devices]; off
     /// leaves only it out at the start; a strap alone gives no power.
     #[test]

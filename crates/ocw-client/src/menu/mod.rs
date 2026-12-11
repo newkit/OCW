@@ -9,8 +9,10 @@
 //!   console line), [`weather`] the weather machine, [`time`] the time
 //!   machine, [`voice`] the voice pages, [`trust`] the trust dialog and
 //!   the trusted keys (spec §4.7 *User keys*), [`devices`] Settings →
-//!   Trainer → Devices (scan, connect, forget), [`heart_rate`] Settings →
-//!   Heart-rate sensor (discover, pair, forget), [`start`] the desktop's
+//!   Devices (one page by role: Trainer, Heart rate, Steering, ANT+,
+//!   Search for devices; connect, forget), [`heart_rate`] Devices →
+//!   Heart rate (discover, pair, forget), [`steering`] Devices →
+//!   Steering, [`start`] the desktop's
 //!   start choice (spec 3.2.4: connect to a server or ride locally),
 //! - [`hint`]: the text under a page; [`status_line`] the ride status
 //!   strip (the workshop's).
@@ -32,6 +34,7 @@ pub mod pages;
 pub mod regions;
 pub mod sharing;
 pub mod start;
+pub mod steering;
 pub mod time;
 pub mod traffic;
 pub mod trust;

@@ -510,20 +510,20 @@ pub fn hand() -> Vec<Example> {
                 ids(&Finish::ALL, Finish::id)
             ),
         ),
-        // Remembered devices (spec 3.4, Settings -> Trainer -> Devices).
+        // Remembered devices (spec 3.4, Settings -> Devices).
         ex(
             C,
             "[devices]",
             "heart_rate",
             s("ant:120:23456:1"),
-            "The paired heart-rate sensor (Settings -> Trainer -> Heart-rate sensor, *Use for heart rate*): only its heart rate counts, before a trainer's or a watch's; default: none (the first that sends); a device id below".into(),
+            "The paired heart-rate sensor (Settings -> Devices -> Heart rate, *Use for heart rate*): only its heart rate counts, before a trainer's or a watch's; default: none (the first that sends); a device id below".into(),
         ),
         ex(
             C,
             "[devices]",
             "hr_reconnect",
             "false".into(),
-            "Reconnect the paired heart-rate sensor at the start (Settings -> Trainer -> Heart-rate sensor -> Reconnect at start); default true; true / false".into(),
+            "Reconnect the paired heart-rate sensor at the start (Settings -> Devices -> Heart rate -> Reconnect at start); default true; true / false".into(),
         ),
         ex(
             C,

@@ -52,7 +52,7 @@ run() {
 
 # A: Bea Climber – slim, auburn hair, gravel bike in green, chevron kit.
 at=(
-  --at "2=menu devices"
+  --at "2=menu device-search"
   --at "2.5=devices.scan 6"
   --at "5=screenshot $out/A-1-scan.png"
   --at "9=devices.connect ant:120:12345:1"
@@ -60,9 +60,9 @@ at=(
   --at "14=screenshot $out/A-2-paired.png"
   --at "14.5=menu ant"
   --at "15.5=screenshot $out/A-3-ant.png"
-  --at "16=menu devices"
-  # Scan, Share with a browser, ANT+, the first strap, the second.
-  --at "16.5=menu down" --at "16.8=menu down" --at "17.1=menu down" --at "17.4=menu down"
+  --at "16=menu device-search"
+  # Devices -> Search for devices: Scan, ANT+, the first strap, the second.
+  --at "16.5=menu down" --at "16.8=menu down" --at "17.1=menu down"
   --at "17.8=menu select"
   --at "18.5=screenshot $out/A-4-strap-page.png"
   --at "19=menu down" --at "19.3=menu down" --at "19.6=menu down" --at "19.9=menu down"

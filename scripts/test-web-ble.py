@@ -21,7 +21,7 @@ needs the user gesture).
   devices + this origin's memory); a browser without Web Bluetooth
   (`#nobt`): virtual power and the message.
 
---mode hr (`make test-web-hr`): Settings -> Trainer -> Heart-rate sensor (spec 3.4.2)
+--mode hr (`make test-web-hr`): Settings -> Devices -> Heart rate (spec 3.4.2)
   with the same fake: the page unpaired (Discover, ANT+ / Bluetooth rows),
   Discover -> *Choose a Bluetooth strap* by Enter (the key press is the
   chooser's user gesture), the strap paired and kept (`ocw.hr`), its heart
@@ -305,7 +305,7 @@ def fake_mode(r, url):
 
 
 def hr_mode(r, url):
-    """Settings -> Trainer -> Heart-rate sensor in the browser (spec 3.4.2)."""
+    """Settings -> Devices -> Heart rate in the browser (spec 3.4.2)."""
     from web_ui_test import KEYS
 
     def key(name, times=1):
@@ -357,28 +357,30 @@ def hr_mode(r, url):
     r.click('button[data-kind="trainer"]')
     r.wait("the trainer", lambda j: j["devices"] and j["devices"][0]["state"] == "connected", 15)
 
-    # Esc -> Settings -> Trainer, heart rate -> Heart-rate sensor (spec
-    # 3.4.2 Q1: the sensor is under Trainer, Traffic under World).
+    # Esc -> Settings -> Devices -> Heart rate (one Devices menu,
+    # 2026-12-11: trainer, heart rate, steering and ANT+ in one place;
+    # Traffic under World).
     key("Escape")
     m = wait_menu(lambda m: m.get("items"))
     focus("Settings")
     key("Enter")
     m = wait_menu(lambda m: m.get("title") == "Settings")
     its = m.get("items", [])
-    r.check("Settings has Trainer, heart rate and Display (no Heart-rate sensor, no traffic item)",
-            "Trainer, heart rate" in its and "Display" in its
+    r.check("Settings has Devices and Display (no Heart-rate sensor, no traffic item)",
+            "Devices" in its and "Display" in its
             and not any(i.startswith("Heart-rate sensor") or "traffic" in i.lower() for i in its),
             json.dumps(its))
-    focus("Trainer, heart rate")
+    focus("Devices")
     key("Enter")
-    m = wait_menu(lambda m: m.get("title") == "Trainer")
-    r.check("Trainer has the Heart-rate sensor row", any(i.startswith("Heart-rate sensor") for i in items()),
+    m = wait_menu(lambda m: m.get("title") == "Devices")
+    r.check("Devices has the Trainer, Heart rate and Steering rows",
+            all(any(i.startswith(x) for i in items()) for x in ("Trainer", "Heart rate", "Steering")),
             json.dumps(items()))
-    focus("Heart-rate sensor")
+    focus("Heart rate")
     r.pump(0.4)
     r.shot("hr-settings")
     key("Enter")
-    m = wait_menu(lambda m: m.get("title") == "Heart-rate sensor")
+    m = wait_menu(lambda m: m.get("title") == "Heart rate")
     its = m.get("items", [])
     r.check("the page unpaired: Discover, ANT+, Bluetooth, Heart rate now",
             any(i.startswith("Discover sensors") for i in its) and any(i.startswith("ANT+") for i in its)
@@ -402,7 +404,7 @@ def hr_mode(r, url):
     kept = r.cdp.eval("localStorage.getItem('ocw.hr')") or ""
     r.check("the pairing is kept in this site's storage (ocw.hr)", j and kept.startswith(j.get("hr_paired") or "?"),
             repr(kept))
-    m = wait_menu(lambda m: m.get("title") == "Heart-rate sensor"
+    m = wait_menu(lambda m: m.get("title") == "Heart rate"
                   and any("bpm" in i for i in m.get("items", [])), 8)
     its = m.get("items", [])
     r.check("the page shows the paired strap's state and heart rate",
