@@ -10788,3 +10788,24 @@ kit = "stripes"
 """
 at = ["2=workshop open", "3=workshop zoom -3"]
 shot = 12
+
+[[scene]]
+name = "aumer92-stand"
+description = "Workshop 4P: the bike on the repair stand in the stand view, the back wall with the logos behind it (rider Bea Climber, another look)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 55.0
+ftp_w = 200
+bike = "gravel"
+frame_color = "#E53935"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "chevrons"
+"""
+at = ["2=workshop open", "2.6=workshop select", "3.6=workshop orbit 200"]
+shot = 12
