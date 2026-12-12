@@ -103,8 +103,14 @@ pub enum ItemKind {
     Sign {
         cell: Cell,
     },
-    /// The "newk it" banner over the hooks.
+    /// The "newk it" banner over the hooks (the plain poster-atlas banner;
+    /// the wall now carries the traced [`ItemKind::Logo`]s instead).
     Banner {
+        cell: Cell,
+    },
+    /// A logo of the back wall above the hooks (the logo atlas): the
+    /// "newk it" logo and, directly under it, AUMER*92 SERVICE*COURSE.
+    Logo {
         cell: Cell,
     },
     /// A pennant of a world ridden (on a string).
@@ -319,27 +325,49 @@ pub struct Cell {
 pub enum Atlas {
     Posters,
     Photos,
+    /// The logos' own atlas ([`LOGO_ATLAS_ASPECT`]: 16 : 9, two cells
+    /// of 16 : 4.5 one above the other).
+    Logos,
 }
 
+/// The logo atlas's height over its width.
+pub const LOGO_ATLAS_ASPECT: f32 = 9.0 / 16.0;
+
 impl Cell {
-    /// The cell in pixels of an atlas `size` wide (x, y, w, h).
+    /// The cell in pixels of an atlas `size` wide (x, y, w, h); the logo
+    /// atlas is `size` × 9 / 16 high.
     pub fn pixels(&self, size: u32) -> (u32, u32, u32, u32) {
         let s = size as f32;
+        let sy = if self.atlas == Atlas::Logos {
+            self.logo_height(size) as f32
+        } else {
+            s
+        };
         let x = (self.rect[0] * s).round() as u32;
-        let y = (self.rect[1] * s).round() as u32;
+        let y = (self.rect[1] * sy).round() as u32;
         let x1 = ((self.rect[0] + self.rect[2]) * s).round() as u32;
-        let y1 = ((self.rect[1] + self.rect[3]) * s).round() as u32;
+        let y1 = ((self.rect[1] + self.rect[3]) * sy).round() as u32;
         (x, y, x1 - x, y1 - y)
     }
 
     /// The texture coordinates of its corners in [`Item::corners`]'s
-    /// order, half a pixel inside (no bleeding of the neighbours).
+    /// order, half a pixel inside (no bleeding of the neighbours). The
+    /// logo atlas is `size` wide and `size` × 9 / 16 high.
     pub fn uvs(&self, size: u32) -> [[f32; 2]; 4] {
         let (x, y, w, h) = self.pixels(size);
-        let s = size as f32;
-        let (u0, v0) = ((x as f32 + 0.5) / s, (y as f32 + 0.5) / s);
-        let (u1, v1) = (((x + w) as f32 - 0.5) / s, ((y + h) as f32 - 0.5) / s);
+        let sx = size as f32;
+        let sy = if self.atlas == Atlas::Logos {
+            self.logo_height(size) as f32
+        } else {
+            sx
+        };
+        let (u0, v0) = ((x as f32 + 0.5) / sx, (y as f32 + 0.5) / sy);
+        let (u1, v1) = (((x + w) as f32 - 0.5) / sx, ((y + h) as f32 - 0.5) / sy);
         [[u0, v1], [u1, v1], [u1, v0], [u0, v0]]
+    }
+
+    fn logo_height(&self, size: u32) -> u32 {
+        (size as f32 * LOGO_ATLAS_ASPECT).round() as u32
     }
 }
 
@@ -378,6 +406,20 @@ pub mod cells {
             1.0 / 16.0,
             1.0 / 16.0,
         )
+    }
+    /// The "newk it" logo's cell of the logo atlas (the top half).
+    pub fn newkit_logo() -> Cell {
+        Cell {
+            atlas: Atlas::Logos,
+            rect: [0.0, 0.0, 1.0, 0.5],
+        }
+    }
+    /// The AUMER*92 SERVICE*COURSE logo's cell (the bottom half).
+    pub fn aumer_logo() -> Cell {
+        Cell {
+            atlas: Atlas::Logos,
+            rect: [0.0, 0.5, 1.0, 0.5],
+        }
     }
     pub fn stats() -> Cell {
         c(0.0, 0.875, 1.0 / 12.0, 0.125)
@@ -693,6 +735,14 @@ fn poster_slots(l: &Layout) -> Vec<(Wall, Vec3)> {
     out
 }
 
+/// The "newk it" logo's and the AUMER*92 logo's widths on the back wall
+/// (m; AUMER*92 a bit narrower), the gap between them and the height of
+/// the lower one's bottom edge (above the hooks' keep-out volume).
+pub const LOGO_NEWKIT_W: f32 = 1.5;
+pub const LOGO_AUMER_W: f32 = 1.1;
+const LOGO_GAP: f32 = 0.04;
+const LOGO_BOTTOM: f32 = 2.82;
+
 /// The poster size (m: 2 : 3).
 pub const POSTER: Vec2 = Vec2::new(0.5, 0.75);
 
@@ -784,16 +834,32 @@ pub fn decor_plan(l: &Layout, input: &DecorInput) -> Plan {
             0.004,
         ));
     }
-    // The back wall above the hooks: the banner over the middle, the
-    // pennants of the worlds ridden along a string.
-    let banner_w = (hi.x * 0.55).min(2.6);
+    // The back wall above the hooks: the "newk it" logo over the middle
+    // with AUMER*92 SERVICE*COURSE directly under it (a bit narrower,
+    // centred; both above the hooks' keep-out volume), the pennants of the
+    // worlds ridden along a string.
+    let banner_w = LOGO_NEWKIT_W;
+    let cell_h = LOGO_ATLAS_ASPECT * 0.5; // a logo cell's height over its width
+    let aumer_h = LOGO_AUMER_W * cell_h;
+    let newkit_h = LOGO_NEWKIT_W * cell_h;
+    let aumer_y = LOGO_BOTTOM + aumer_h * 0.5;
+    let newkit_y = LOGO_BOTTOM + aumer_h + LOGO_GAP + newkit_h * 0.5;
     items.push(Item::on_wall(
-        ItemKind::Banner {
-            cell: cells::banner(),
+        ItemKind::Logo {
+            cell: cells::aumer_logo(),
         },
         Wall::Back,
-        Vec3::new(0.0, 2.86, lo.z),
-        Vec2::new(banner_w, banner_w / 16.0),
+        Vec3::new(0.0, aumer_y, lo.z),
+        Vec2::new(LOGO_AUMER_W, aumer_h),
+        0.006,
+    ));
+    items.push(Item::on_wall(
+        ItemKind::Logo {
+            cell: cells::newkit_logo(),
+        },
+        Wall::Back,
+        Vec3::new(0.0, newkit_y, lo.z),
+        Vec2::new(LOGO_NEWKIT_W, newkit_h),
         0.006,
     ));
     let pennants: Vec<usize> = (0..input.earned.worlds.len().min(cells::PENNANTS)).collect();
@@ -804,7 +870,7 @@ pub fn decor_plan(l: &Layout, input: &DecorInput) -> Plan {
             Wall::Back,
             Vec3::new(0.0, 2.93, lo.z),
             Vec2::new(2.0 * (hi.x - 0.4), 0.01),
-            0.01,
+            0.003,
         ));
         for (n, k) in pennants.iter().enumerate() {
             // Alternately left and right of the banner, outwards.
@@ -1264,12 +1330,13 @@ fn covers_ok(it: &Item, placed: &[Item]) -> bool {
 /// The decoration's materials: the posters (the poster atlas), the
 /// photos (the photo atlas), painted and metal things (vertex colours),
 /// light (emissive).
-pub const MATERIALS: [&str; 5] = [
+pub const MATERIALS: [&str; 6] = [
     "decor_poster",
     "decor_photo",
     "decor_paint",
     "decor_metal",
     "decor_glow",
+    "decor_logo",
 ];
 
 fn lin(c: u32) -> [f32; 4] {
@@ -1363,11 +1430,15 @@ pub fn decor_model(plan: &Plan, atlas_size: u32) -> Model {
     let mut paint = Mesh::default();
     let mut metal = Mesh::default();
     let mut glow = Mesh::default();
+    let mut logo = Mesh::default();
     for it in &plan.items {
         let n = it.wall.map_or(Vec3::Y, Wall::normal);
         let across = it.wall.map_or(Vec3::X, Wall::across);
         let lift = it.depth.max(0.002);
         match &it.kind {
+            ItemKind::Logo { cell } => {
+                logo.quad(it.corners(lift), n, Some(cell.uvs(atlas_size)), None);
+            }
             ItemKind::Poster { cell, .. }
             | ItemKind::Sign { cell }
             | ItemKind::Banner { cell }
@@ -1645,7 +1716,10 @@ pub fn decor_model(plan: &Plan, atlas_size: u32) -> Model {
         ..Default::default()
     };
     let root = m.add(Node::new("decor", None, Vec3::ZERO));
-    for (name, mesh) in MATERIALS.iter().zip([poster, photo, paint, metal, glow]) {
+    for (name, mesh) in MATERIALS
+        .iter()
+        .zip([poster, photo, paint, metal, glow, logo])
+    {
         if mesh.s.indices.is_empty() {
             continue;
         }
@@ -1653,6 +1727,8 @@ pub fn decor_model(plan: &Plan, atlas_size: u32) -> Model {
             "decor_metal" => (0.7, 0.35, [0.0; 3]),
             "decor_glow" => (0.0, 0.4, [6.0, 5.6, 4.8]),
             "decor_photo" => (0.0, 0.55, [0.0; 3]),
+            // The same as the wall it hangs on, so the logos sit seamlessly.
+            "decor_logo" => (0.0, 0.88, [0.0; 3]),
             _ => (0.0, 0.8, [0.0; 3]),
         };
         let material = m.material_or_add(Material {
@@ -1821,6 +1897,18 @@ pub fn atlas_cells(plan: &Plan, input: &DecorInput) -> Vec<(Cell, CellArt)> {
 /// phones and *Low* graphics.
 pub fn atlas_size(phone_or_low: bool) -> u32 {
     if phone_or_low { 1024 } else { 2048 }
+}
+
+/// The logo atlas (`width` x `width` * 9 / 16): the "newk it" logo in the
+/// top cell, AUMER*92 SERVICE*COURSE in the bottom one, both on the wall's
+/// colour. Cheap enough to draw at once (a few vector paths).
+pub fn logo_atlas(width: u32) -> tiny_skia::Pixmap {
+    let w = width.max(16);
+    let h = (w as f32 * LOGO_ATLAS_ASPECT).round() as u32;
+    let mut pm = tiny_skia::Pixmap::new(w, h).expect("an atlas");
+    crate::posters::draw_newkit_logo(&mut pm, cells::newkit_logo().pixels(w));
+    crate::posters::draw_aumer92_logo(&mut pm, cells::aumer_logo().pixels(w));
+    pm
 }
 
 /// The poster atlas, drawn a few cells at a time ([`PosterAtlas::step`]:

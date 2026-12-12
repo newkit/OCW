@@ -51,8 +51,8 @@ pub const FRONT_Z: f32 = 5.0;
 /// Every camera's eye keeps this far inside the room's walls, floor and
 /// ceiling (m; 4P W-P1).
 pub const CAMERA_MARGIN: f32 = 0.3;
-/// Ceiling height.
-pub const CEILING_Y: f32 = 3.0;
+/// Ceiling height (3.7 m since v9.49: room for the logos above the hooks' bikes).
+pub const CEILING_Y: f32 = 3.7;
 /// Height of the hooks (where they hold the front rim's top).
 pub const HOOK_Y: f32 = 2.55;
 /// Hook spacing along the back wall.

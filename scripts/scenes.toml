@@ -10874,3 +10874,66 @@ kit = "plain"
 at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "2.5=camera.orbit 270 5 3"]
 shot = 8
 pick = false
+
+[[scene]]
+name = "aumer92-wall"
+description = "Workshop 4P: the back wall above the hooks – the 'newk it' banner with the AUMER*92 SERVICE*COURSE sign directly below it (rider Ada Rider, a different look)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Ada Rider"
+
+[[rider]]
+name = "Ada Rider"
+weight_kg = 63.0
+ftp_w = 230
+bike = "road"
+frame_color = "#1E88E5"
+jersey_color = "#8E24AA"
+helmet_color = "#FFFFFF"
+kit = "stripes"
+"""
+at = ["2=workshop open", "3=workshop zoom 3"]
+shot = 12
+
+[[scene]]
+name = "aumer92-workshop-wide"
+description = "Workshop 4P: the whole workshop with the AUMER*92 SERVICE*COURSE sign under the 'newk it' banner on the back wall (rider Ada Rider)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Ada Rider"
+
+[[rider]]
+name = "Ada Rider"
+weight_kg = 63.0
+ftp_w = 230
+bike = "road"
+frame_color = "#1E88E5"
+jersey_color = "#8E24AA"
+helmet_color = "#FFFFFF"
+kit = "stripes"
+"""
+at = ["2=workshop open", "3=workshop zoom -3"]
+shot = 12
+
+[[scene]]
+name = "aumer92-stand"
+description = "Workshop 4P: the bike on the repair stand in the stand view, the back wall with the logos behind it (rider Bea Climber, another look)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+history = "scripts/fixtures/history-demo.json"
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 55.0
+ftp_w = 200
+bike = "gravel"
+frame_color = "#E53935"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "chevrons"
+"""
+at = ["2=workshop open", "2.6=workshop select", "3.6=workshop orbit 200"]
+shot = 12
