@@ -63,7 +63,7 @@ if [[ $runs == *A* ]]; then
 OCW_SIZE=${OCW_SIZE:-1600x900} OCW_CONFIG_DIR="$out/A/config" OCW_DATA_DIR="$out/A/data" \
   .claude/skills/run-ocw/drive.sh "$mode" "$out/A-end.jpg" 75 -- \
   --bots 2 --ant-sim "fec:5005:180:88,hr:12345:138" \
-  --at "2=menu devices" \
+  --at "2=menu device-search" \
   --at "2.5=devices.scan 5" \
   --at "8=devices.connect ant:17:5005:5" \
   --at "8.3=devices.connect ant:120:12345:1" \

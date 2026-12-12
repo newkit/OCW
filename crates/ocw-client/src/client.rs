@@ -25,6 +25,7 @@ use ocw_world::{Junction, RidePath, RoadNetwork, Route, RoutePlan, RouteState, T
 
 use crate::event::{EventClient, GhostKey, GhostOutcome};
 
+mod steer_device;
 mod sync;
 pub use sync::SyncStats;
 
@@ -291,6 +292,10 @@ pub struct ClientCore {
     v540_bug: bool,
     /// The steering mode saved while the menu holds autodrive.
     menu_hold: Option<HeldSteering>,
+    /// A steering plate (spec 3.4.3): its state and calibration, the
+    /// junction gesture and what it did to the steering mode
+    /// (`client/steer_device.rs`).
+    steer_device: steer_device::SteerDevice,
     /// The current event (spec §2.3) and the time trial's ghost.
     event: EventClient,
     /// The last snapshot's server tick and client time it arrived.
@@ -482,6 +487,7 @@ impl ClientCore {
             #[cfg(test)]
             v540_bug: false,
             menu_hold: None,
+            steer_device: Default::default(),
             event: EventClient::new(route.id()),
             last_snapshot_at: None,
             voice_offered: false,
@@ -865,8 +871,16 @@ impl ClientCore {
                 }
                 return None;
             }
-            DeviceEvent::Connected { .. }
-            | DeviceEvent::Disconnected
+            DeviceEvent::Steering { .. } | DeviceEvent::Steerer(_) => {
+                self.steer_device.steerer.on_event(&event);
+                return None;
+            }
+            DeviceEvent::Connected { .. } => {
+                // A steering plate's (re)connect: centre again.
+                self.steer_device.steerer.on_event(&event);
+                return None;
+            }
+            DeviceEvent::Disconnected
             | DeviceEvent::Failed { .. }
             | DeviceEvent::Calibration(_) => return None,
         };

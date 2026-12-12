@@ -19,7 +19,6 @@ use crate::settings::{Kind, Settings, def};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Controls,
-    Trainer,
     Strava,
     Display,
     /// Volumes and the output device (M5; the devices come from the audio
@@ -230,13 +229,24 @@ pub enum Page {
     TrustedKeys,
     /// One of them (index): name, fingerprint, date; remove it.
     TrustedKey(usize),
-    /// Settings → Trainer → Devices (spec §3.2.1 *Devices*; rows from
-    /// `menu::devices`): scan, the devices found, connected and
-    /// remembered.
+    /// Settings → Devices (spec 3.2.1 *Devices*; rows from
+    /// `menu::devices`): one place for every device, by role – Trainer,
+    /// Heart rate, Steering, ANT+ and Search for devices (decision of
+    /// 2026-12-11).
     Devices,
+    /// Devices → Trainer: the trainer (or power meter) that gives the
+    /// power, its sensors, the sensor bridge, SIM difficulty, the virtual
+    /// trainer and the wheel.
+    Trainer,
+    /// Devices → Steering (rows from `menu::steering`): the steering
+    /// device (Elite Sterzo Smart), its angle and battery.
+    Steering,
+    /// Devices → Search for devices: one search (Bluetooth and ANT+), the
+    /// devices found, connected and remembered with their detected role.
+    DeviceSearch,
     /// One of them (index into the list): connect or forget it.
     Device(usize),
-    /// Devices → the sensor bridge (spec 14 Phase 10, 10D.2; rows from
+    /// Devices → Trainer → the sensor bridge (spec 14 Phase 10, 10D.2; rows from
     /// `menu::devices`): the desktop shares its trainer with a browser (the
     /// code, the address, the paired browser); the browser uses a trainer
     /// of another device (the code, the state).
@@ -309,7 +319,7 @@ impl Page {
         Page::Workshop,
         Page::Riders,
         Page::Controls,
-        Page::Trainer,
+        Page::Devices,
         Page::Audio,
         Page::Display,
         Page::Strava,
@@ -399,10 +409,12 @@ impl Page {
             Self::TrustedKeys => "Trusted world keys",
             Self::TrustedKey(_) => "Trusted key",
             Self::Devices => "Devices",
+            Self::Steering => "Steering",
+            Self::DeviceSearch => "Search for devices",
             Self::Device(_) => "Device",
             Self::Bridge => "Sensor bridge",
             Self::Ant => "ANT+",
-            Self::HeartRate => "Heart-rate sensor",
+            Self::HeartRate => "Heart rate",
             Self::HeartRateScan => "Discover heart-rate sensors",
             Self::HeartRateSensor(_) => "Heart-rate sensor found",
             Self::AntDriver => "ANT stick driver",
@@ -528,7 +540,7 @@ impl Page {
         )
     }
 
-    /// Settings → Trainer → Heart-rate sensor and its pages
+    /// Settings → Devices → Heart rate and its pages
     /// (`menu::heart_rate`).
     pub fn is_heart_rate_page(self) -> bool {
         matches!(
@@ -543,6 +555,9 @@ impl Page {
         matches!(
             self,
             Self::Devices
+                | Self::Trainer
+                | Self::Steering
+                | Self::DeviceSearch
                 | Self::Device(_)
                 | Self::Bridge
                 | Self::Ant
@@ -596,8 +611,11 @@ impl Page {
             Self::Vr => Some(Self::Hud),
             Self::ViewDistance | Self::WorldDetail | Self::Photographer => Some(Self::Graphics),
             Self::TrustedKey(_) => Some(Self::TrustedKeys),
-            Self::Devices => Some(Self::Trainer),
-            Self::Device(_) | Self::Bridge | Self::Ant => Some(Self::Devices),
+            // Settings → Devices (decision of 2026-12-11): the role pages,
+            // ANT+ and the search under one page.
+            Self::Trainer | Self::Steering | Self::DeviceSearch | Self::Ant => Some(Self::Devices),
+            Self::Device(_) => Some(Self::DeviceSearch),
+            Self::Bridge => Some(Self::Trainer),
             Self::AntDriver | Self::AntAccess => Some(Self::Ant),
             Self::HeartRateScan => Some(Self::HeartRate),
             Self::HeartRateSensor(_) => Some(Self::HeartRateScan),
@@ -614,8 +632,8 @@ impl Page {
             // World → Traffic (spec 3.4.2 Q1: a condition of the ride, next
             // to Time and Weather).
             Self::Traffic => Some(Self::WorldHome),
-            // Settings → Trainer → Heart-rate sensor (spec 3.4.2 Q1).
-            Self::HeartRate => Some(Self::Trainer),
+            // Settings → Devices → Heart rate (spec 3.4.2).
+            Self::HeartRate => Some(Self::Devices),
             // Change world → About this world (spec 3.4.2 Q1: Traffic took
             // its row on the World page).
             Self::WorldInfo => Some(Self::Worlds),
@@ -649,7 +667,7 @@ impl Page {
                 &["The colour follows your hair (greying too) or is its own."]
             }
             Self::CharacterPick(_) => &["Confirm keeps the focused one."],
-            Self::Trainer => &["Devices, SIM difficulty and the virtual trainer."],
+            Self::Trainer => &[super::devices::TRAINER_NOTE],
             Self::Strava => &[
                 "Only Strava recordings (S ... S) go to Strava, never whole rides; Automatic upload off: by hand on the ride's page.",
             ],
@@ -793,6 +811,8 @@ impl Page {
             Self::TrustedKeys => &[super::trust::KEYS_NOTE],
             Self::TrustedKey(_) => &[super::trust::KEY_NOTE],
             Self::Devices => &[super::devices::NOTE],
+            Self::Steering => &[super::steering::NOTE],
+            Self::DeviceSearch => &[super::devices::SEARCH_NOTE],
             Self::Device(_) => &[super::devices::DEVICE_NOTE],
             Self::Bridge => &[super::devices::BRIDGE_NOTE],
             Self::Ant => &[super::devices::ANT_NOTE],
@@ -1661,6 +1681,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         Page::TrustedKeys | Page::TrustedKey(_) => Vec::new(),
         // From the app's devices (`menu::devices`).
         Page::Devices
+        | Page::Steering
+        | Page::DeviceSearch
         | Page::Device(_)
         | Page::Bridge
         | Page::Ant
@@ -1725,13 +1747,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             ),
             // A speed sensor's speed (spec 14 Phase 17, 17E).
             setting_row(settings, "trainer.wheel_mm", "Wheel circumference (mm)"),
-            // Scan, connect, forget (spec §3.2.1 *Devices*; the value
-            // comes from the app's devices, `ocw_ui::menu`).
-            open_row("Devices", None, Page::Devices),
-            // The one heart-rate sensor (spec 3.4.2 Q1: under Trainer, with
-            // the other devices; the value is the paired sensor, from the
-            // app's devices, `ocw_ui::menu`).
-            open_row("Heart-rate sensor", None, Page::HeartRate),
+            // The trainer itself, its sensors and the bridge come first,
+            // from the app's devices (`menu::devices::page_rows`).
         ],
         Page::Strava => vec![
             // The simple way, for every rider (spec §2.8.1 *Simple
@@ -2211,8 +2228,9 @@ mod tests {
         assert_eq!(d.right.as_deref(), Some("set trainer.difficulty 55"));
         assert_eq!(d.confirm, None);
         assert_eq!(
-            row(&trainer, "Devices").confirm,
-            Some(Activate::Open(Page::Devices))
+            trainer.len(),
+            3,
+            "the settings; the devices from menu::devices"
         );
         let wheel = row(&trainer, "Wheel circumference (mm)");
         assert_eq!(wheel.value.as_deref(), Some("bike"));

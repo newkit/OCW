@@ -7,7 +7,7 @@
 
 use bevy::prelude::*;
 use clap::{Arg, Command};
-use ocw_client::quality::{DeviceInfo, GpuApi, QualitySetting, XrHeadset, resolve_xr};
+use ocw_client::quality::{DeviceInfo, GpuApi, QualitySetting, XrHeadset, resolve_session};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_render::quality::{QualityLevel, QualityPreset, RenderQuality};
 
@@ -21,6 +21,10 @@ pub struct QualityContext {
     /// W3: `auto` on a Quest 1 is the `quest1` level); `None`: the flat
     /// view.
     pub xr: Option<XrHeadset>,
+    /// The level in an immersive session whatever else (the browser's
+    /// `xrquality=`, spec 14I *The headset level*; `None`: by the rules,
+    /// `ocw_client::quality::resolve_xr`).
+    pub xr_level: Option<QualityLevel>,
 }
 
 /// The chosen setting and the level it resolved to.
@@ -51,7 +55,7 @@ impl Plugin for QualityPlugin {
             .console_command(ConsoleCommand::new(
                 Permission::User,
                 Command::new("quality")
-                    .about("Graphics quality: auto (by GPU and device; quest1 in VR on a Quest 1), low, medium, high or quest1; without an argument: what runs (spec §14 Phase 10 B7, Phase 14 14I W3)")
+                    .about("Graphics quality: auto (by GPU and device; in VR quest1 on a Quest 1, headset on other standalone headsets – there also in place of low, medium or high), low, medium, high, quest1, vr or headset; without an argument: what runs (spec §14 Phase 10 B7, Phase 14 14I W3, 14I The headset level)")
                     .arg(Arg::new("level").value_parser(QualitySetting::CHOICES.to_vec())),
                 |world, m| {
                     if let Some(word) = m.get_one::<String>("level") {
@@ -95,7 +99,7 @@ pub fn set_quality(world: &mut World, setting: QualitySetting) {
         .get_resource::<QualityContext>()
         .cloned()
         .unwrap_or_default();
-    let (level, reason) = resolve_xr(setting, ctx.api, &ctx.device, ctx.xr);
+    let (level, reason) = resolve_session(setting, ctx.xr_level, ctx.api, &ctx.device, ctx.xr);
     world.insert_resource(QualityChoice {
         setting,
         level,
@@ -119,10 +123,9 @@ pub fn describe(world: &World) -> String {
         .get_resource::<RenderQuality>()
         .map(|q| q.0)
         .unwrap_or_default();
-    let why = match c.setting {
-        QualitySetting::Auto => c.reason.to_string(),
-        QualitySetting::Fixed(_) => "chosen".into(),
-    };
+    // `chosen`, or why the level is not the chosen one (`auto`, the
+    // headset level in place of a flat screen's, `xrquality=`).
+    let why = c.reason.to_string();
     format!(
         "quality: {} ({why}) – {}",
         c.level,
@@ -140,6 +143,9 @@ pub fn shadows_drawn(world: &World, preset: &QualityPreset) -> Result<usize, &'s
         .unwrap_or_default();
     if s.no_shadow {
         return Err(s.shadows_off_why.long());
+    }
+    if !preset.sun_shadows {
+        return Err("the headset level draws none");
     }
     let cap = world
         .get_resource::<ocw_render::quality::ShadowMapCap>()
@@ -200,6 +206,7 @@ mod tests {
             api: GpuApi::WebGl2,
             device: DeviceInfo::default(),
             xr: None,
+            xr_level: None,
         });
         let out = run(&mut web, "quality auto");
         assert!(out.contains("quality: low (auto: WebGL 2)"), "{out}");
@@ -238,6 +245,7 @@ mod tests {
             api: GpuApi::WebGl2,
             device: DeviceInfo::default(),
             xr: None,
+            xr_level: None,
         });
         let out = run(&mut web, "quality low");
         assert!(out.contains("shadows 2048² × 1 over 70 m"), "{out}");
@@ -261,5 +269,53 @@ mod tests {
             last.contains("shadows off") && !last.contains("1024²"),
             "{out}"
         );
+    }
+
+    /// The headset level (spec 14I *The headset level*): in a session on a
+    /// standalone headset it runs for `auto` and in place of the start
+    /// page's `quality=low`, without shadow maps; the flat view before and
+    /// after keeps Low; `xrquality=low` keeps Low in the headset too.
+    #[test]
+    fn a_standalone_headset_rides_the_headset_level() {
+        let quest3 = |xr, xr_level| QualityContext {
+            api: GpuApi::WebGl2,
+            device: DeviceInfo::default(),
+            xr,
+            xr_level,
+        };
+        let mut web = app(quest3(None, None));
+        let out = run(&mut web, "quality low");
+        assert!(out.contains("quality: low (chosen)"), "{out}");
+        web.world_mut()
+            .insert_resource(quest3(Some(XrHeadset::Standalone), None));
+        let out = run(&mut web, "quality low");
+        assert!(
+            out.contains("quality: headset (standalone headset in VR"),
+            "{out}"
+        );
+        assert!(
+            out.contains("shadows off (the headset level draws none)"),
+            "{out}"
+        );
+        assert_eq!(
+            web.world().resource::<RenderQuality>().0.level,
+            QualityLevel::Headset
+        );
+        let out = run(&mut web, "quality auto");
+        assert!(
+            out.contains("quality: headset (auto: standalone headset in VR)"),
+            "{out}"
+        );
+        web.world_mut()
+            .insert_resource(quest3(Some(XrHeadset::Standalone), Some(QualityLevel::Low)));
+        let out = run(&mut web, "quality auto");
+        assert!(
+            out.contains("quality: low (chosen for VR (xrquality=))"),
+            "{out}"
+        );
+        web.world_mut()
+            .insert_resource(quest3(None, Some(QualityLevel::Low)));
+        let out = run(&mut web, "quality auto");
+        assert!(out.contains("quality: low (auto: WebGL 2)"), "{out}");
     }
 }

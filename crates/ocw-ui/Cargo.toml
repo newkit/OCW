@@ -24,6 +24,8 @@ ocw-world.workspace = true
 ocw-worldstore.workspace = true
 ocw-render.workspace = true
 ocw-client.workspace = true
+# The VR controllers' inputs (the log panel in the headset, spec 14I).
+ocw-xr.workspace = true
 # The voice hotkeys' toggles (pure, wasm-safe without its livekit feature).
 ocw-voice.workspace = true
 # The ride photographer's shutter and drone (spec §2.11).

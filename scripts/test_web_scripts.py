@@ -490,6 +490,9 @@ class PreviewXrSite(unittest.TestCase):
             self.assertNotIn("xr/ocw_web_bg.wasm", xr)
             self.assertFalse(any(k.startswith("xr/worlds") for k in xr), "the worlds are shared")
             config = json.loads(b["xr/config.json"])
+            # The page takes the WebXR build by this ending, with or
+            # without xr=1 (index.html's xrSite).
+            self.assertTrue(config["build"].endswith("WebXR"), config["build"])
             self.assertEqual(config["worlds"], "../worlds/")
             self.assertEqual(config["channel"], "preview")
             self.assertTrue(config["start"])

@@ -53,6 +53,8 @@ ant-usb = ["dep:nusb", "dep:libloading"]
 
 [dev-dependencies]
 tracing-subscriber.workspace = true
+# The data manifest's checksums (data/manifest.toml).
+sha2.workspace = true
 
 # The workspace forbids unsafe code; here it is denied, and allowed only in
 # `ant::libusb0`'s Windows FFI to libusb0.dll (as in ocw-xr-openxr).

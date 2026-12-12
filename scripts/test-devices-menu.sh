@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The Devices page with a real Bluetooth stack (spec §3.2.1 *Devices*):
 # runs the desktop app headless (drive.sh, X11 or Wayland), opens
-# Settings -> Trainer -> Devices, scans, opens the first device found and
+# Settings -> Devices -> Search for devices, scans, opens the first device found and
 # connects it; screenshots of each step; then shows the devices.toml the
 # app wrote. Uses its own config directory (XDG_CONFIG_HOME), so the
 # user's and the kiosk's remembered devices are not touched.
@@ -28,14 +28,14 @@ step() { at+=(--at "$t=$1"); t=$(awk "BEGIN { print $t + ${2:-0.4} }"); }
 step "menu open"
 for _ in 1 2 3 4 5; do step "menu down"; done # Settings
 step "menu select"
-step "menu down"; step "menu down"            # Trainer
-step "menu select"
 step "menu down"; step "menu down"            # Devices
 step "menu select"
-step "menu select" 3                          # Scan for devices
+# Trainer, Heart rate, Steering, ANT+, Search for devices (it scans).
+for _ in 1 2 3 4; do step "menu down"; done
+step "menu select" 3
 step "screenshot $out/1-scanning.png" 8
 step "screenshot $out/2-found.png" 0.5
-step "menu down"                              # the first device
+step "menu down"; step "menu down"            # the first device (after ANT+)
 step "menu select"
 for _ in 1 2 3 4; do step "menu down"; done   # Connect
 step "menu select" 2

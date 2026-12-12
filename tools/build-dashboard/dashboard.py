@@ -242,6 +242,11 @@ class Machine:
         self.identity = (key if key and os.path.isabs(key) else str(ssh_dir / key)) if key else None
         self.known_hosts = str(ssh_dir / "known_hosts")
         self.timeout = int(g("connect_timeout_s", 10) or 10)
+        # `ssh_via = "OTHER"`: reached through OTHER's SSH (ssh -W to the
+        # loopback of OTHER's machine), e.g. a container whose sshd no router
+        # forwards; `via` is OTHER's Machine (link_via).
+        self.ssh_via = str(cfg.get("ssh_via") or "")
+        self.via = None
         self.repo_path = str(g("repo_path", "~/src/OCW"))
         self.roles = g("roles", []) or []
         # A deploy server (role "deploy", deploy_servers.py): never builds,
@@ -264,7 +269,17 @@ class Machine:
 def load_machines(config_dir: Path) -> list:
     text = (config_dir / "machines.toml").read_text(encoding="utf-8")
     defaults, machines = parse_machines(text)
-    return [Machine(m, defaults, config_dir) for m in machines if m.get("name")]
+    return link_via([Machine(m, defaults, config_dir) for m in machines if m.get("name")])
+
+
+def link_via(machines: list) -> list:
+    """Gives each machine with `ssh_via` the Machine it is reached through
+    (one hop: a via that has its own ssh_via is not followed)."""
+    by_name = {m.name: m for m in machines}
+    for m in machines:
+        v = by_name.get(m.ssh_via) if m.ssh_via else None
+        m.via = v if v is not None and v is not m and not v.ssh_via else None
+    return machines
 
 
 # --------------------------------------------------------------------------
@@ -1349,6 +1364,10 @@ def ssh_argv(m: Machine, ctl: str | None) -> list:
     if ctl:
         argv += ["-o", "ControlMaster=auto", "-o", "ControlPath=" + os.path.join(ctl, "%C"),
                  "-o", "ControlPersist=60"]
+    if m.via is not None:
+        via = ssh_argv(m.via, None)
+        via[-1:-1] = ["-W", "127.0.0.1:%p"]
+        argv += ["-o", "ProxyCommand=" + shlex.join(via)]
     argv.append("%s@%s" % (m.user, m.host) if m.user else str(m.host))
     return argv
 

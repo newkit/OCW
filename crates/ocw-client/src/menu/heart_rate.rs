@@ -1,4 +1,5 @@
-//! Settings → Trainer → Heart-rate sensor (spec 3.4.2 *Heart-rate sensor*), Bevy-free
+//! Settings → Devices → Heart rate (spec 3.4.2 *Heart-rate sensor*; the
+//! Devices menu of 2026-12-11), Bevy-free
 //! and shared by both apps: the paired sensor (name, ANT+ or Bluetooth, its
 //! ANT+ device number or Bluetooth signal, battery, live heart rate and when
 //! it last sent, connected / searching / lost), **Discover** (ANT+ and
@@ -159,13 +160,46 @@ pub fn paired(info: &DevicesInfo) -> Option<(usize, &Entry)> {
     info.entries.iter().enumerate().find(|(_, e)| e.id == id)
 }
 
-/// The Trainer page's *Heart-rate sensor* row value (spec 3.4.2 Q1): the
-/// paired sensor's name, or "not paired".
+/// The paired sensor's name, or "not paired".
 pub fn summary(info: &DevicesInfo) -> String {
     match paired(info) {
         Some((_, e)) => short_label(&e.name, 20),
         None => "not paired".into(),
     }
+}
+
+/// The Devices page's *Heart rate* value: "TICKR 1234, connected, 142
+/// bpm", "TICKR 1234, searching", "from Wahoo KICKR" (no sensor paired,
+/// another device gives it), "not set".
+pub fn role_summary(info: &DevicesInfo) -> String {
+    let Some(id) = info.hr.paired.as_deref() else {
+        return match &info.hr.source {
+            Some(name) => short_label(&format!("from {name}"), 28),
+            None => "not set".into(),
+        };
+    };
+    let entry = paired(info).map(|(_, e)| e);
+    let live = info.hr.live(id);
+    let name = entry.map_or(id, |e| e.name.as_str());
+    let st = entry.map_or(HrState::Off, |e| state(e, live));
+    let mut parts = vec![
+        short_label(name, 16),
+        match st {
+            HrState::Connected => "connected",
+            HrState::Searching | HrState::NoSignal | HrState::Lost => "searching",
+            HrState::Off => "not connected",
+        }
+        .to_owned(),
+    ];
+    if st == HrState::Connected
+        && let Some(b) = live.and_then(|l| l.bpm)
+    {
+        parts.push(format!("{b} bpm"));
+    }
+    if super::devices::battery_low(live.and_then(|l| l.battery)) {
+        parts.push("battery low".into());
+    }
+    parts.join(", ")
 }
 
 /// "ANT+ 23456" / "Bluetooth -61 dBm" / "Bluetooth".
@@ -334,8 +368,9 @@ fn home_rows(info: &DevicesInfo) -> Vec<Row> {
     )];
     let st = entry.map_or(HrState::Off, |e| state(e, live));
     let mut state_text = st.text().to_owned();
+    // The battery when it tells (a warning below 20 %).
     if let Some(b) = live.and_then(|l| l.battery) {
-        state_text.push_str(&format!(", battery {b} %"));
+        state_text.push_str(&format!(", battery {}", super::devices::battery_text(b)));
     }
     let mut state_row = info_row("State", Some(short_label(&state_text, 40)));
     // Not connected (Reconnect at start off): Enter connects it now.
@@ -774,6 +809,16 @@ mod tests {
             Some(Activate::Command("hr.reconnect off".into()))
         );
         assert_eq!(r[5].confirm, Some(Activate::Command("hr.forget".into())));
+        // The Devices page's Heart rate row: name, state, bpm now.
+        assert_eq!(role_summary(&info), "ANT+ heart ra..., connected, 142 bpm");
+        // A low battery: the warning on the page and in the row.
+        info.hr.live[0].battery = Some(12);
+        assert_eq!(
+            rows(Page::HeartRate, &info)[1].value.as_deref(),
+            Some("connected, battery 12 %, low: charge it")
+        );
+        assert!(role_summary(&info).ends_with("142 bpm, battery low"));
+        info.hr.live[0].battery = Some(80);
         // Silent for longer than LOST_AFTER_S: lost; the link dropped: lost.
         info.hr.live[0].seen_s = Some(LOST_AFTER_S + 1);
         assert_eq!(
