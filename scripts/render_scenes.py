@@ -99,7 +99,8 @@ def find_world(name: str, explicit: str | None) -> Path | None:
     for p in [explicit, os.environ.get(world_env(name))]:
         if p:
             path = Path(p).expanduser()
-            if not path.is_file():
+            # A package file, or a grid version's folder (its grid.json).
+            if not (path.is_file() or (path / "grid.json").is_file()):
                 sys.exit(f"world package not found: {path}")
             return path.resolve()
     rel = WORLDS[name]

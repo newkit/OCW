@@ -1,0 +1,55 @@
+# The grid of a region built in pieces (spec 4.7.3 Q7 (C), pass 3):
+# Liechtenstein cut into the grid twice by `scripts/test-two-pass-grid.sh` –
+# from the whole package (grid-whole/) and from the roads file with its two
+# pieces cut at 47.16 N (grid-pieces/) – and ridden through the streaming
+# client (`--world DIR` with grid.json) across the line where the pieces
+# meet, north of Vaduz near Schaan. Rendered twice, the same place, camera
+# and rider: before (the whole package's grid) and after (the pieces' grid):
+#
+#   scripts/render-scenes.sh --remote leela --scenes scripts/two-pass-grid-scenes.toml \
+#     --world ~/ocw-two-pass/liechtenstein/grid-whole --out test-output/bf-two-pass-c3/grid-whole
+#   scripts/render-scenes.sh --remote leela --scenes scripts/two-pass-grid-scenes.toml \
+#     --world ~/ocw-two-pass/liechtenstein/grid-pieces --out test-output/bf-two-pass-c3/grid-pieces
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1920x1080", "--no-vsync"]
+
+[[scene]]
+name = "two-pass-grid-cut"
+description = "Liechtenstein streamed from the grid, the rider (chase camera, the HUD with the position) on the line at 47.16 N near Schaan, where the two pieces meet"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-3343,-71", "--bots", "0", "--power", "320"]
+at = ["0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "6.5=rider.state"]
+shot = 7
+riders = """
+active = "Mara Hill"
+[[rider]]
+name = "Mara Hill"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#2E7D32"
+jersey_color = "#FDD835"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "two-pass-grid-ride"
+description = "Liechtenstein streamed from the grid: 25 s of riding over the line at 47.16 N where the two pieces meet, chase camera"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-3343,-71", "--bots", "0", "--power", "320"]
+at = ["0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "1=rider.state"]
+video = 25
+riders = """
+active = "Mara Hill"
+[[rider]]
+name = "Mara Hill"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#2E7D32"
+jersey_color = "#FDD835"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""

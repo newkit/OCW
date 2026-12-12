@@ -610,7 +610,7 @@ pub fn stream_part(bytes: &[u8], record: Part, sections: Part) -> Result<Part, S
     })
 }
 
-fn zone_entry(
+pub(crate) fn zone_entry(
     pkg: &WorldPackage,
     frame: &UtmFrame,
     blocks: Vec<BlockEntry>,

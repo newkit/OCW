@@ -14,14 +14,17 @@
 //! step; land use: cells; water levels; strips; buildings; bridges;
 //! obstacles; strip edges); the package-wide parts of its own tiles
 //! (places and landmarks there, the traffic rules of the edges whose
-//! middle is there). Exit 1 if an own tile or an owned part differs.
+//! middle is there) and the region's parts every piece copies from the
+//! roads file (bus stops and lines, car parks, aerodromes). Exit 1 if an
+//! own tile, an owned part or a copied part differs.
 //!
 //! `--join OUT.ocwpkg` also joins the pieces into one package as the grid
 //! stage will (each tile and its parts from the piece that owns it; the
-//! places, landmarks, traffic rules, bus stops and car parks from the
-//! piece that owns their place or edge; the graph, junctions and the rest
-//! package-wide from the first piece) and compares it with the whole
-//! package: tiles and every section.
+//! places, landmarks and traffic rules from the piece that owns their
+//! place or edge; the graph, junctions, bus stops and lines, car parks,
+//! aerodromes and the rest package-wide from the first piece) and
+//! compares it with the whole package: tiles, every section and the
+//! package's bytes.
 use std::collections::BTreeSet;
 
 use ocw_world::WorldPackage;
@@ -181,10 +184,10 @@ fn join(pieces: &[Piece]) -> WorldPackage {
     let mut landmarks = Vec::new();
     let mut traffic = out.traffic.as_deref().cloned();
     if let Some(t) = traffic.as_mut() {
+        // The stops, lines and car parks (and AERO) are the region's in
+        // every piece (from the roads file): the first piece's stay.
         t.edges.clear();
         t.controls.clear();
-        t.stops.clear();
-        t.parking.clear();
     }
     let g = out.graph.clone().expect("a graph");
     let mid = |e: &ocw_world::graph::Edge| {
@@ -242,10 +245,6 @@ fn join(pieces: &[Piece]) -> WorldPackage {
                     .filter(|c| owned.contains(&c.edge))
                     .cloned(),
             );
-            t.stops
-                .extend(pt.stops.iter().filter(|s| own_at(s.pos)).cloned());
-            t.parking
-                .extend(pt.parking.iter().filter(|s| own_at(s.pos)).cloned());
         }
     }
     out.landuse = landuse;
@@ -311,20 +310,10 @@ fn compare_joined(whole: &WorldPackage, joined: &WorldPackage) -> bool {
             "places and landmarks (PLCE, LMRK)",
             w.places == joined.places,
         ),
-        ("water lines (WATR) on the tiles", {
-            // Ribbons also reach tiles the package does not have; no
-            // grid file holds those parts (counted below).
-            let on_tiles = |p: &WorldPackage| {
-                p.look.water_lines.as_ref().map(|w| {
-                    w.tiles
-                        .iter()
-                        .filter(|(k, _)| p.tiles.contains_key(k))
-                        .map(|(k, v)| (*k, v.clone()))
-                        .collect::<std::collections::BTreeMap<_, _>>()
-                })
-            };
-            on_tiles(&w) == on_tiles(joined)
-        }),
+        (
+            "water lines (WATR)",
+            w.look.water_lines == joined.look.water_lines,
+        ),
         (
             "road layers (RLYR)",
             w.look.road_layers == joined.look.road_layers,
@@ -356,15 +345,9 @@ fn compare_joined(whole: &WorldPackage, joined: &WorldPackage) -> bool {
     }
     if let (Some(a), Some(b)) = (w.traffic.as_deref(), joined.traffic.as_deref()) {
         let edges = a.edges == b.edges && a.controls == b.controls;
-        // As sets (the order of the extract's nodes, not a part of the
-        // world).
-        let set = |v: Vec<String>| v.into_iter().collect::<BTreeSet<String>>();
-        let stops = set(a.stops.iter().map(|x| format!("{x:?}")).collect())
-            == set(b.stops.iter().map(|x| format!("{x:?}")).collect())
-            && set(a.parking.iter().map(|x| format!("{x:?}")).collect())
-                == set(b.parking.iter().map(|x| format!("{x:?}")).collect());
+        let stops = a.stops == b.stops && a.parking == b.parking;
         println!(
-            "  traffic rules and signals (TRFC): {}; bus stops and car parks: {}; bus lines: {} whole, {} joined (from the first piece: {})",
+            "  traffic rules and signals (TRFC): {}; bus stops and car parks (the region's, from the roads file): {}; bus lines: {} whole, {} joined, {}",
             if edges { "identical" } else { "DIFFER" },
             if stops { "identical" } else { "DIFFER" },
             a.bus_routes.len(),
@@ -372,38 +355,44 @@ fn compare_joined(whole: &WorldPackage, joined: &WorldPackage) -> bool {
             if a.bus_routes == b.bus_routes {
                 "identical"
             } else {
-                "DIFFER – a later stage takes them whole from the roads pass"
+                "DIFFER"
             }
         );
-        ok &= edges && stops;
+        ok &= edges && stops && a.bus_routes == b.bus_routes && a.country == b.country;
+    } else {
+        let both_none = w.traffic.is_none() && joined.traffic.is_none();
+        println!(
+            "  traffic (TRFC): {}",
+            if both_none {
+                "none in either"
+            } else {
+                "DIFFER (one side has none)"
+            }
+        );
+        ok &= both_none;
     }
+    let aero = w.aero == joined.aero;
     println!(
-        "  aerodromes (AERO, from the first piece): {}",
-        if w.aero == joined.aero {
-            "identical"
-        } else {
-            "DIFFER – a later stage takes them whole from the roads pass"
-        }
+        "  aerodromes (AERO, the region's, from the roads file): {}",
+        if aero { "identical" } else { "DIFFER" }
     );
+    ok &= aero;
     let off = |p: &WorldPackage| {
         p.look.water_lines.as_ref().map_or(0, |w| {
             w.tiles.keys().filter(|k| !p.tiles.contains_key(k)).count()
         })
     };
     println!(
-        "  water line parts on tiles outside the package: {} whole, {} joined (in no tile file)",
+        "  water line parts on tiles outside the package: {} whole, {} joined",
         off(&w),
         off(joined)
     );
     let same_bytes = w.to_bytes() == joined.to_bytes();
     println!(
         "  the whole package's bytes: {}",
-        if same_bytes {
-            "identical"
-        } else {
-            "differ (see above)"
-        }
+        if same_bytes { "identical" } else { "DIFFER" }
     );
+    ok &= same_bytes;
     ok
 }
 
@@ -577,42 +566,38 @@ fn main() {
                 }
             );
             failed |= d > 0;
-            let stops = |t: &ocw_world::traffic::TrafficData| -> Vec<String> {
-                let mut v: Vec<String> = t
-                    .stops
-                    .iter()
-                    .filter(|s| own_point(&piece, b, [f64::from(s.pos[0]), f64::from(s.pos[1])]))
-                    .map(|s| format!("{s:?}"))
-                    .collect();
-                v.sort();
-                v
-            };
-            let (sa, sb) = (stops(tw), stops(tp));
-            let sd = sa
-                .iter()
-                .collect::<BTreeSet<_>>()
-                .symmetric_difference(&sb.iter().collect())
-                .count();
-            println!(
-                "  bus stops in its own tiles: {} whole, {} piece, {sd} differ; bus lines: {} whole, {} piece",
-                sa.len(),
-                sb.len(),
-                tw.bus_routes.len(),
-                tp.bus_routes.len()
+            // The region's stops, lines and car parks, copied from the
+            // roads file: all of them the whole package's, in its order.
+            let same = |x: bool| if x { "identical" } else { "DIFFER" };
+            let (st, ln, pk) = (
+                tw.stops == tp.stops,
+                tw.bus_routes == tp.bus_routes,
+                tw.parking == tp.parking,
             );
-            failed |= sd > 0;
+            println!(
+                "  bus stops: {} whole, {} piece, {}; bus lines: {} whole, {} piece, {}; car parks: {}",
+                tw.stops.len(),
+                tp.stops.len(),
+                same(st),
+                tw.bus_routes.len(),
+                tp.bus_routes.len(),
+                same(ln),
+                same(pk)
+            );
+            failed |= !(st && ln && pk);
         }
         let aero = |p: &WorldPackage| p.aero.as_ref().map_or(0, |a| a.aerodromes.len());
         println!(
-            "  aerodromes (AERO): {} whole, {} piece{}",
+            "  aerodromes (AERO): {} whole, {} piece, {}",
             aero(&whole),
             aero(&piece),
             if whole.aero == piece.aero {
-                " (identical)"
+                "identical"
             } else {
-                ""
+                "DIFFER"
             }
         );
+        failed |= whole.aero != piece.aero;
         loaded.push((piece, b));
     }
     let twice = owned_by.values().filter(|n| **n > 1).count();

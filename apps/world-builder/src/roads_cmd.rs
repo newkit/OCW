@@ -8,7 +8,11 @@
 //! heights and widths at full precision (the package stores them as f32),
 //! the detected bridge spans, the vertices the height solve planned a
 //! junction surface at, the graph's build statistics and the region's
-//! water levels (a river's level runs down its whole chain).
+//! water levels (a river's level runs down its whole chain). The package
+//! also carries the region's package-wide traffic parts – the bus stops
+//! and lines and the car parks (TRFC without edge rules or signals) – and
+//! its aerodromes (AERO): a piece sees only its part of a bus line, so
+//! every piece copies them unchanged ([`copy_package_wide`]).
 
 use std::path::Path;
 
@@ -20,10 +24,65 @@ use ocw_worldgen::build::BuildStats;
 /// The file's first bytes (format 1).
 pub const MAGIC: &[u8; 8] = b"OCWROAD1";
 
+/// The package-wide parts of a region a piece cannot make alone: the bus
+/// stops (the lines refer to them by index), bus lines and car parks of
+/// the whole package's tiles (TRFC) and the aerodromes (AERO).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackageWide {
+    pub stops: Vec<ocw_world::traffic::BusStop>,
+    pub bus_routes: Vec<ocw_world::traffic::BusRoute>,
+    pub parking: Vec<ocw_world::traffic::ParkingArea>,
+    pub aero: Option<ocw_world::aero::Aero>,
+}
+
+impl PackageWide {
+    /// The parts of a roads file's package (`None`: a roads file without
+    /// traffic, e.g. one written before them).
+    pub fn of(pkg: &WorldPackage) -> Option<Self> {
+        let t = pkg.traffic.as_deref()?;
+        Some(Self {
+            stops: t.stops.clone(),
+            bus_routes: t.bus_routes.clone(),
+            parking: t.parking.clone(),
+            aero: pkg.aero.clone(),
+        })
+    }
+}
+
+/// Keeps the package-wide parts of `whole` (built on the region's whole
+/// tile cover) in the roads file's package `pkg`: the traffic without the
+/// edges' rules and signals (those are each piece's) and the aerodromes.
+pub fn keep_package_wide(pkg: &mut WorldPackage, whole: &WorldPackage) {
+    pkg.traffic = whole.traffic.as_deref().map(|t| {
+        std::sync::Arc::new(ocw_world::traffic::TrafficData {
+            country: t.country,
+            edges: Default::default(),
+            controls: Vec::new(),
+            stops: t.stops.clone(),
+            bus_routes: t.bus_routes.clone(),
+            parking: t.parking.clone(),
+        })
+    });
+    pkg.aero = whole.aero.clone();
+}
+
+/// A piece takes the region's package-wide parts unchanged: its own
+/// traffic keeps the edges' rules and signals, its stops, lines and car
+/// parks and its aerodromes are replaced by the region's.
+pub fn copy_package_wide(pkg: &mut WorldPackage, wide: &PackageWide) {
+    let mut t = pkg.traffic.as_deref().cloned().unwrap_or_default();
+    t.stops.clone_from(&wide.stops);
+    t.bus_routes.clone_from(&wide.bus_routes);
+    t.parking.clone_from(&wide.parking);
+    pkg.traffic = Some(std::sync::Arc::new(t));
+    pkg.aero.clone_from(&wide.aero);
+}
+
 /// The solved roads of a region.
 pub struct SolvedRoads {
     /// The graph (exact heights), `junctions` with the index only, the
-    /// region, projection, time zone and `look.road_layers`; no tiles.
+    /// region, projection, time zone and `look.road_layers`, the
+    /// package-wide traffic ([`PackageWide`]); no tiles.
     pub pkg: WorldPackage,
     pub spans: Vec<Span>,
     pub plan_vertices: Option<Vec<bool>>,
@@ -280,6 +339,22 @@ pub fn read(path: &Path) -> Result<SolvedRoads, String> {
     from_bytes(&b).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Only the roads file's package, as a package stores it (heights and
+/// widths as f32, without the exact ones): the graph the pieces carry, for
+/// `world-builder grid --roads` (pass 3).
+pub fn read_package(path: &Path) -> Result<WorldPackage, String> {
+    let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut r = Reader { b: &b, at: 0 };
+    if r.take(8)? != MAGIC {
+        return Err(format!(
+            "{}: not a solved roads file (OCWROAD1)",
+            path.display()
+        ));
+    }
+    let n = r.u64()? as usize;
+    WorldPackage::from_bytes(r.take(n)?).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Whether tile `key` (in the frame of `proj`) is a piece's own: its
 /// centre lies in `bbox` (south, west, north, east in degrees). Every
 /// tile of a region belongs to exactly one piece of a partition of its
@@ -371,6 +446,7 @@ mod tests {
         );
         pkg.tiles.clear();
         pkg.time_zone = Some("Europe/Vaduz".into());
+        keep_package_wide(&mut pkg, &whole_traffic());
         let r = SolvedRoads {
             pkg,
             spans: vec![Span {
@@ -410,11 +486,132 @@ mod tests {
         assert_eq!(back.stats.dead_end_edges, 1);
         assert_eq!(back.pkg.time_zone.as_deref(), Some("Europe/Vaduz"));
         assert!(back.pkg.tiles.is_empty());
+        // The package-wide traffic and the aerodromes, without the edges'
+        // rules and signals.
+        let wide = PackageWide::of(&back.pkg).expect("traffic");
+        assert_eq!(Some(wide.clone()), PackageWide::of(&whole_traffic()));
+        assert_eq!(wide.bus_routes[0].stops, vec![1, 0]);
+        let t = back.pkg.traffic.as_deref().expect("TRFC");
+        assert!(t.edges.is_empty() && t.controls.is_empty());
+        assert_eq!(t.country, ocw_world::traffic::Country::Ch);
         // Cut short or with something else after it: an error, no panic.
         let b = to_bytes(&r);
         assert!(from_bytes(&b[..b.len() - 3]).is_err());
         assert!(from_bytes(&[b.as_slice(), &[0]].concat()).is_err());
         assert!(from_bytes(b"OCWPKG02").is_err());
+    }
+
+    /// A piece copies the region's stops, lines, car parks and aerodromes
+    /// unchanged (bytes of its sections too) and keeps its own edges'
+    /// rules and signals.
+    #[test]
+    fn pieces_copy_the_package_wide_parts_unchanged() {
+        let whole = whole_traffic();
+        let mut roads = small_pkg();
+        keep_package_wide(&mut roads, &whole);
+        let roads = WorldPackage::from_bytes(&roads.to_bytes()).expect("read back");
+        let wide = PackageWide::of(&roads).expect("traffic");
+        // A piece saw only its own stop and a part of the line.
+        let mut piece = small_pkg();
+        let mut own = whole.traffic.as_deref().cloned().expect("TRFC");
+        own.stops.truncate(1);
+        own.bus_routes[0].stops = vec![0];
+        own.bus_routes[0].legs.truncate(1);
+        own.parking.clear();
+        piece.traffic = Some(std::sync::Arc::new(own.clone()));
+        piece.aero = None;
+        copy_package_wide(&mut piece, &wide);
+        let t = piece.traffic.as_deref().expect("TRFC");
+        let w = whole.traffic.as_deref().expect("TRFC");
+        assert_eq!(t.edges, own.edges, "the piece's own rules");
+        assert_eq!(t.controls, own.controls);
+        assert_eq!(
+            (&t.stops, &t.bus_routes, &t.parking),
+            (&w.stops, &w.bus_routes, &w.parking)
+        );
+        assert_eq!(piece.aero, whole.aero);
+        // The joined package's sections are the whole package's, byte for
+        // byte, whichever piece they come from.
+        let mut whole_like = whole.clone();
+        whole_like.traffic = Some(std::sync::Arc::new(ocw_world::traffic::TrafficData {
+            edges: own.edges.clone(),
+            controls: own.controls.clone(),
+            ..w.clone()
+        }));
+        assert_eq!(piece.to_bytes(), whole_like.to_bytes());
+        // A roads file without traffic: nothing to copy.
+        assert!(PackageWide::of(&small_pkg()).is_none());
+    }
+
+    fn small_pkg() -> WorldPackage {
+        let mut p = ocw_worldgen::package::build_package(
+            "roads",
+            (47.1, 9.5),
+            &graph(),
+            |_, _| 0.0,
+            1000.0,
+            11,
+            0,
+        );
+        p.tiles.clear();
+        p
+    }
+
+    /// A region's traffic: two stops, a line through both (in the other
+    /// order), a car park, an edge rule and an aerodrome.
+    fn whole_traffic() -> WorldPackage {
+        use ocw_world::traffic::*;
+        let mut p = small_pkg();
+        let mut t = TrafficData {
+            country: Country::Ch,
+            ..Default::default()
+        };
+        t.edges.insert(
+            EdgeId(1),
+            EdgeRules::implied(RoadClass::Secondary, Country::Ch, true),
+        );
+        let stop = |n: i64, x: f32| BusStop {
+            osm_node: n,
+            pos: [x, 5.0],
+            name: format!("Halt {n}"),
+            edge: Some(EdgeId(1)),
+            along_m: x,
+            side: Side::Right,
+        };
+        t.stops = vec![stop(11, 10.0), stop(12, 90.0)];
+        t.bus_routes = vec![BusRoute {
+            osm_relation: 7,
+            reference: "12".into(),
+            name: "Vaduz – Schaan".into(),
+            legs: vec![(EdgeId(2), false), (EdgeId(1), false)],
+            stops: vec![1, 0],
+        }];
+        t.parking = vec![ParkingArea {
+            osm_id: -5,
+            pos: [50.0, 20.0],
+            capacity: 40,
+            estimated: true,
+            public: true,
+            kind: ParkingKind::Surface,
+            edge: Some(EdgeId(2)),
+            along_m: 3.0,
+        }];
+        p.traffic = Some(std::sync::Arc::new(t));
+        p.aero = Some(ocw_world::aero::Aero {
+            aerodromes: vec![ocw_world::aero::Aerodrome {
+                osm_id: 99,
+                name: "Testfeld".into(),
+                icao: String::new(),
+                iata: String::new(),
+                kind: ocw_world::aero::AerodromeKind::Regional,
+                lat_lon: (47.123_456_789, 9.512_345_678),
+                pos: [120.5, -30.25],
+                ele_m: Some(455.0),
+                outside: false,
+            }],
+            ..Default::default()
+        });
+        p
     }
 
     /// The pieces of a partition own every tile exactly once; a piece
