@@ -210,6 +210,13 @@ pub struct Args {
     /// the --world file or grid; `off`: none (today's far terrain only).
     #[arg(long, value_name = "PATH|URL|off")]
     pub far_view: Option<String>,
+    /// A world on a files site listed in World → Change world beside the
+    /// packages (spec 4.7.4 *Streaming pilot*): NAME|URL[|ROUTE] – the name
+    /// shown, what --world takes (a grid's `…/grid/latest` or
+    /// `…/root.json`, or a package URL) and the route its Ride row starts
+    /// (else a free ride). Repeatable; checked when a ride opens it.
+    #[arg(long, value_name = "NAME|URL[|ROUTE]")]
+    pub streamed_world: Vec<String>,
     /// Accept world packages that are not signed by a trusted key from the
     /// cache too (with a warning). Local files are accepted with a warning
     /// anyway.

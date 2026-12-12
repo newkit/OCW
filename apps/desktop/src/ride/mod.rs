@@ -241,6 +241,23 @@ pub(crate) fn discovery(
     }
 }
 
+/// The worlds of `--streamed-world` (spec 4.7.4 *Streaming pilot*); a
+/// malformed one is left out with a warning.
+pub(crate) fn streamed_worlds(args: &Args) -> Vec<ocw_worldstore::discover::StreamedWorld> {
+    args.streamed_world
+        .iter()
+        .filter_map(
+            |t| match ocw_worldstore::discover::StreamedWorld::parse(t) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    warn!("--streamed-world {e}");
+                    None
+                }
+            },
+        )
+        .collect()
+}
+
 /// Reads the Ride / Navi lists again (directories, cache, rides).
 pub fn refresh_catalog(world: &mut World) {
     let args = world.resource::<Args>().clone();
@@ -258,7 +275,8 @@ pub fn refresh_catalog(world: &mut World) {
         let d = discovery(&args, current.as_ref());
         world.init_resource::<WorldMemo>();
         let mut memo = world.resource_mut::<WorldMemo>();
-        ocw_worldstore::discover::discover(&d, &mut memo.0)
+        let found = ocw_worldstore::discover::discover(&d, &mut memo.0);
+        ocw_worldstore::discover::with_streamed(found, &streamed_worlds(&args))
     };
     let mut c = Catalog {
         worlds: found,

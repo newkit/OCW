@@ -221,7 +221,13 @@ pub fn host_worlds(world: &mut World) -> Vec<HostWorld> {
 /// [`host_worlds`] from a catalog (the menu's rows read it as it is).
 pub fn worlds_of(c: &super::pages::Catalog) -> Vec<HostWorld> {
     let mut out = vec![HostWorld::test_routes()];
-    for e in c.worlds.iter().filter(|e| e.is_rideable()) {
+    // A streamed world (spec 4.7.4 *Streaming pilot*) is ridden alone: the
+    // local server of a hosted session reads packages on this computer.
+    for e in c
+        .worlds
+        .iter()
+        .filter(|e| e.is_rideable() && e.source != ocw_worldstore::discover::Source::Streamed)
+    {
         let Some(s) = &e.summary else { continue };
         if !s.has_graph {
             continue;

@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_world::manifest::Attribution;
-use ocw_worldstore::discover::{Status, WorldEntry};
+use ocw_worldstore::discover::{Source, Status, WorldEntry};
 
 use super::choice::{RideChoice, WorldMode};
 use super::pages::{Catalog, LoadedWorld};
@@ -113,6 +113,10 @@ pub fn labels(worlds: &[WorldEntry]) -> Vec<String> {
 fn list_value(w: &WorldEntry) -> String {
     if w.status.is_broken() {
         return "broken".into();
+    }
+    if w.source == Source::Streamed {
+        // Its host and signature: on its page (the name takes the room).
+        return "streamed".into();
     }
     let mut v = ocw_worldstore::discover::megabytes(w.size_bytes);
     // A user's own world (spec §4.7 *User keys*): "unofficial, 'Ada
@@ -224,7 +228,10 @@ pub fn rows(page: Page, c: &Catalog, tm: &TimeMachineInfo, weather: &WeatherStat
                         if is_current(c, w) {
                             value.push_str(" - riding");
                         }
-                        open(&short(name, 22), Some(value), Page::World(i))
+                        // "Liechtenstein (streaming pilot):  streamed"
+                        // fits the row whole.
+                        let width = if w.source == Source::Streamed { 34 } else { 22 };
+                        open(&short(name, width), Some(value), Page::World(i))
                     }),
             );
             if out.len() == found {
@@ -311,7 +318,13 @@ pub fn rows(page: Page, c: &Catalog, tm: &TimeMachineInfo, weather: &WeatherStat
                 .map(|r| {
                     ask(
                         short(&r.name, 24),
-                        km(super::setup::graph_route_length_m(r)),
+                        // A streamed world's route is known by name only
+                        // until the ride opens the world.
+                        if r.steps.is_empty() {
+                            "streamed".to_string()
+                        } else {
+                            km(super::setup::graph_route_length_m(r))
+                        },
                         RideChoice::World {
                             world: w.spec.clone(),
                             mode: WorldMode::Route(r.name.clone()),
@@ -565,6 +578,7 @@ pub fn list_text(c: &Catalog) -> String {
                 ),
                 Status::Unsigned => "no signature".into(),
                 Status::Untrusted(why) | Status::Broken(why) => why.clone(),
+                Status::Streamed => format!("{}, signature checked when opened", w.detail()),
             }
         ));
         if let Some(why) = &w.blocked
@@ -796,7 +810,6 @@ pub(crate) mod tests {
     use crate::ride::pages::MAX_ROW_CHARS;
     use crate::timemachine::SunToday;
     use ocw_world::summary::PackageSummary;
-    use ocw_worldstore::discover::Source;
 
     fn entry(id: &str, name: &str, spec: &str, routes: &[&str]) -> WorldEntry {
         WorldEntry {
@@ -1103,6 +1116,92 @@ pub(crate) mod tests {
             "{l:?}"
         );
         assert_eq!(&l[1..], ["Package:  local, 30 MB, broken", "Back"]);
+    }
+
+    /// The streaming pilot (spec 4.7.4 *Streaming pilot*): a world of
+    /// `--streamed-world` is listed beside the packages with its whole name
+    /// and rides its route from the files site, after asking.
+    #[test]
+    fn a_streamed_world_is_listed_beside_the_packages_and_rides_from_its_site() {
+        let mut c = catalog();
+        let pilot = ocw_worldstore::discover::StreamedWorld::parse(
+            "Liechtenstein (streaming pilot)|http://127.0.0.1:47890/grid/latest|Vaduz - Malbun",
+        )
+        .unwrap();
+        c.worlds = ocw_worldstore::discover::with_streamed(
+            c.worlds.drain(..2).collect(),
+            std::slice::from_ref(&pilot),
+        );
+        let r = rows_of(&c);
+        // Beside the packages, on the list's second page.
+        let m = open_at(&c, &[2, 0, 4]);
+        assert_eq!(
+            m.labels(),
+            [
+                "Liechtenstein (streaming pilot):  streamed",
+                "Test route: Hills:  built in",
+                "Test route: Loop:  built in",
+                "Previous (2/2)",
+                "Back"
+            ]
+        );
+        let mut m = open_at(&c, &[2, 0, 4, 0]);
+        assert_eq!(m.page(), Some(MenuPage::Sub(Page::World(2))));
+        assert_eq!(
+            m.labels(),
+            [
+                "Ride:  route Vaduz - Malbun",
+                "Free ride:  random start",
+                "Routes:  1",
+                "Package:  streamed from 127.0.0.1:47890",
+                "Back"
+            ]
+        );
+        m.apply_with(Action::Click(0), &r);
+        assert_eq!(m.page(), Some(MenuPage::ConfirmSwitch));
+        assert_eq!(
+            m.pending(),
+            Some(
+                "ride.switch --world \"http://127.0.0.1:47890/grid/latest\" --route \"Vaduz - Malbun\""
+            )
+        );
+        // Its route is known by name until the ride opens the world.
+        let m = open_at(&c, &[2, 0, 4, 0, 2]);
+        assert_eq!(m.labels()[0], "Vaduz - Malbun:  streamed");
+        // `world switch` takes its id or its name; `world list` says where
+        // it comes from.
+        for arg in [
+            "streamed/liechtenstein-streaming-pilot",
+            "Liechtenstein (streaming pilot)",
+        ] {
+            assert_eq!(
+                switch_choice(&c, arg).unwrap(),
+                RideChoice::World {
+                    world: pilot.url.clone(),
+                    mode: WorldMode::Route("Vaduz - Malbun".into()),
+                },
+                "{arg}"
+            );
+        }
+        let list = list_text(&c);
+        assert!(list.contains("signature checked when opened"), "{list}");
+        // The ten-foot limits hold on its pages.
+        for p in [Page::Worlds, Page::World(2), Page::WorldRoutes(2)] {
+            for row in rows(p, &c, &time_machine(), &WeatherState::default()) {
+                let l = row_label(&row);
+                assert!(l.chars().count() <= MAX_ROW_CHARS, "{p:?}: {l}");
+            }
+        }
+        // A hosted session offers only the packages (its local server
+        // reads files on this computer).
+        let hosted = crate::ride::host::worlds_of(&c);
+        assert!(
+            hosted
+                .iter()
+                .all(|h| h.spec.as_deref() != Some(pilot.url.as_str())),
+            "{:?}",
+            hosted.iter().map(|h| &h.label).collect::<Vec<_>>()
+        );
     }
 
     #[test]

@@ -22,6 +22,12 @@
 //! one joins the installed neighbours anyway ([`crate::neighbourhood`]).
 //! Two cuts of the same area (a test build next to the release) stay two
 //! worlds.
+//!
+//! **Streamed worlds** ([`StreamedWorld`], spec 4.7.4 *Streaming pilot*):
+//! a world on a files site named by the user (`--streamed-world
+//! NAME|URL[|ROUTE]`) is listed beside the packages without touching the
+//! network; its signature is checked when a ride opens it (a world from
+//! the network is never ridden unsigned or untrusted).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -48,6 +54,8 @@ pub enum Source {
     Sibling,
     /// In one of the searched directories.
     Folder,
+    /// On a files site, streamed when ridden ([`StreamedWorld`]).
+    Streamed,
 }
 
 impl Source {
@@ -57,6 +65,7 @@ impl Source {
             Self::Cache => "installed",
             Self::Sibling => "next to it",
             Self::Folder => "file",
+            Self::Streamed => "streamed",
         }
     }
 }
@@ -78,6 +87,9 @@ pub enum Status {
     Untrusted(String),
     /// Cannot be ridden: not a package, damaged, a broken manifest.
     Broken(String),
+    /// A world on a files site: its signed root is checked when a ride
+    /// opens it (never ridden unsigned or untrusted from the network).
+    Streamed,
 }
 
 impl Status {
@@ -89,6 +101,7 @@ impl Status {
             Self::Unsigned => "unsigned",
             Self::Untrusted(_) => "untrusted",
             Self::Broken(_) => "broken",
+            Self::Streamed => "checked when opened",
         }
     }
 
@@ -176,8 +189,11 @@ impl WorldEntry {
         })
     }
 
-    /// "v3, 30 MB, verified".
+    /// "v3, 30 MB, verified"; a streamed world: "streamed from HOST".
     pub fn detail(&self) -> String {
+        if self.source == Source::Streamed {
+            return format!("streamed from {}", url_host(&self.spec));
+        }
         let v = if self.id.starts_with("local/") {
             "local".to_string()
         } else {
@@ -194,6 +210,112 @@ impl WorldEntry {
     pub fn members(&self) -> impl Iterator<Item = &WorldEntry> {
         std::iter::once(self).chain(self.parts.iter())
     }
+}
+
+/// A world on a files site listed beside the packages (spec 4.7.4
+/// *Streaming pilot*): `--streamed-world NAME|URL[|ROUTE]` – the name in
+/// the World menu, what `--world` takes (a grid's `…/grid/latest` or
+/// `…/root.json`, or a package URL) and the route its *Ride* row starts
+/// (else a free ride).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamedWorld {
+    pub name: String,
+    pub url: String,
+    pub route: Option<String>,
+}
+
+impl StreamedWorld {
+    /// Reads `NAME|URL[|ROUTE]`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut parts = text.split('|').map(str::trim);
+        let name = parts.next().unwrap_or_default();
+        let url = parts.next().unwrap_or_default();
+        let route = parts.next().filter(|r| !r.is_empty()).map(str::to_owned);
+        if parts.next().is_some() {
+            return Err(format!("{text}: more than NAME|URL|ROUTE"));
+        }
+        if name.is_empty() {
+            return Err(format!("{text}: no name (NAME|URL[|ROUTE])"));
+        }
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err(format!(
+                "{text}: the URL must start with https:// or http:// (NAME|URL[|ROUTE])"
+            ));
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            url: url.to_owned(),
+            route,
+        })
+    }
+
+    /// Its entry in the world list: rideable, checked when opened.
+    pub fn entry(&self) -> WorldEntry {
+        let slug: String = self
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .split('-')
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        // Only what the menu needs before the ride opens it: the name, a
+        // road graph (grids always have one) and the route to start.
+        let summary = PackageSummary {
+            name: self.name.clone(),
+            has_graph: true,
+            routes: self
+                .route
+                .iter()
+                .map(|r| ocw_world::graph_route::GraphRoute {
+                    name: r.clone(),
+                    steps: Vec::new(),
+                    is_loop: false,
+                })
+                .collect(),
+            ..PackageSummary::default()
+        };
+        WorldEntry {
+            spec: self.url.clone(),
+            id: format!("streamed/{slug}"),
+            version: 0,
+            name: self.name.clone(),
+            path: None,
+            source: Source::Streamed,
+            size_bytes: 0,
+            created_unix_s: None,
+            status: Status::Streamed,
+            blocked: None,
+            summary: Some(summary),
+            attributions: vec![Attribution::openstreetmap()],
+            parts: Vec::new(),
+            also: Vec::new(),
+        }
+    }
+}
+
+/// The streamed worlds' entries, appended to [`discover`]'s list (one per
+/// URL; a URL the list has already, e.g. the world ridden now, is kept
+/// once – as the streamed entry, with its name).
+pub fn with_streamed(mut entries: Vec<WorldEntry>, streamed: &[StreamedWorld]) -> Vec<WorldEntry> {
+    for w in streamed {
+        entries.retain(|e| e.spec != w.url);
+        entries.push(w.entry());
+    }
+    entries
+}
+
+/// `host:port` of a URL ("127.0.0.1:47890").
+fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split('/').next().unwrap_or(rest)
 }
 
 /// "30 MB" (whole MB from 10 MB, else one decimal).
@@ -1047,5 +1169,59 @@ mod tests {
         std::fs::write(&p, package("A", None, &["r", "s"])).unwrap();
         assert_eq!(memo.get(&p).unwrap().routes.len(), 2, "the size changed");
         assert!(megabytes(30_174_974) == "30 MB" && megabytes(2_500_000) == "2.5 MB");
+    }
+
+    /// The streaming pilot (spec 4.7.4 *Streaming pilot*): a world on a
+    /// files site is listed beside the packages, rideable, with its name,
+    /// route and host, and checked only when a ride opens it.
+    #[test]
+    fn streamed_worlds_are_listed_beside_the_packages() {
+        let w = StreamedWorld::parse(
+            "Liechtenstein (streaming pilot)|http://127.0.0.1:47890/grid/latest|Vaduz - Malbun",
+        )
+        .unwrap();
+        assert_eq!(w.url, "http://127.0.0.1:47890/grid/latest");
+        assert_eq!(w.route.as_deref(), Some("Vaduz - Malbun"));
+        let e = w.entry();
+        assert_eq!(e.id, "streamed/liechtenstein-streaming-pilot");
+        assert_eq!(e.spec, w.url);
+        assert!(e.is_rideable() && e.has_graph());
+        assert_eq!(e.first_route(), Some("Vaduz - Malbun"));
+        assert_eq!(e.source.label(), "streamed");
+        assert!(!e.status.is_trusted(), "checked when opened, not before");
+        assert_eq!(e.detail(), "streamed from 127.0.0.1:47890");
+        // Without a route: a free ride; spaces around the parts are trimmed.
+        let free =
+            StreamedWorld::parse(" Grid | https://files.example/worlds/grid/latest ").unwrap();
+        assert_eq!(free.route, None);
+        assert_eq!(free.entry().first_route(), None);
+        for bad in [
+            "",
+            "No URL",
+            "Name|ftp://x/grid/latest",
+            "|http://x/grid/latest",
+            "A|http://x/grid/latest|r|more",
+        ] {
+            assert!(StreamedWorld::parse(bad).is_err(), "{bad}");
+        }
+        // Beside the packages found: appended once per URL, replacing an
+        // entry of the same spec (the world ridden now).
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("kiosk");
+        let pkg = write(&dir, "a.ocwpkg", &package("A", None, &["r"]), None);
+        let mut memo = SummaryMemo::default();
+        let found = discover(
+            &discovery(&tmp.path().join("cache"), Some(&pkg), &[]),
+            &mut memo,
+        );
+        assert_eq!(found.len(), 1);
+        let mut ridden = w.entry();
+        ridden.name = "old name".into();
+        let mut list = found.clone();
+        list.push(ridden);
+        let all = with_streamed(list, &[w.clone(), w.clone()]);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].name, "A");
+        assert_eq!(all[1].name, "Liechtenstein (streaming pilot)");
     }
 }
