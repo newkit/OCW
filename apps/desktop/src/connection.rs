@@ -1013,14 +1013,27 @@ fn register_commands(app: &mut App) {
         |world, _| {
             let c = &world.resource::<ClientState>().0;
             let s = c.state();
+            // Where the rider is in the world (x, z, local metres) and the
+            // way they travel (degrees from +x towards +z).
+            let p = c.track().sample(s.distance);
+            let at = p.offset_position(s.lateral_offset);
+            let (sn, cs) = s.heading.sin_cos();
+            let dir = [
+                p.direction[0] * cs - p.direction[1] * sn,
+                p.direction[0] * sn + p.direction[1] * cs,
+            ];
             Ok(format!(
-                "distance {:.1} m, speed {:.2} km/h, power {:.0} W, grade {:+.1} %, lateral {:+.2} m, heading {:+.1}°",
+                "distance {:.1} m, speed {:.2} km/h, power {:.0} W, grade {:+.1} %, lateral {:+.2} m, heading {:+.1}°, at {:.2},{:.2}, travel {:+.1}°{}",
                 s.distance,
                 s.speed * 3.6,
                 c.power_w(),
-                c.track().sample(s.distance).grade * 100.0,
+                p.grade * 100.0,
                 s.lateral_offset,
-                s.heading.to_degrees()
+                s.heading.to_degrees(),
+                at[0],
+                at[2],
+                dir[1].atan2(dir[0]).to_degrees(),
+                if c.off_road_now() { ", off the road" } else { "" }
             ))
         },
     ))

@@ -2122,6 +2122,12 @@ impl ClientCore {
 
     /// What the local rider rides along: the own free-ride path (once
     /// known), or the route.
+    /// Whether the own rider rides the terrain off the road now (spec 14
+    /// Phase 13A).
+    pub fn off_road_now(&self) -> bool {
+        self.predictor.off_road().is_some()
+    }
+
     pub fn track(&self) -> &dyn Track {
         // Off the road: the terrain's track (spec §14 Phase 13A).
         if let Some(t) = self.predictor.off_road() {
@@ -7066,6 +7072,60 @@ mod tests {
                 .unwrap_or_default()
                 .starts_with("Off the route")
         );
+    }
+
+    /// The drawn own rider's place and direction of travel in the world:
+    /// (x, z, travel angle in rad).
+    fn drawn_pose(c: &ClientCore, now_s: f64) -> (f64, f64, f64) {
+        let own = c.view(now_s, 1.0).into_iter().find(|r| r.is_local).unwrap();
+        let at = c
+            .track()
+            .sample(own.state.distance)
+            .offset_position(own.state.lateral_offset);
+        let d = travel(c.track(), &own.state);
+        (at[0], at[2], d[1].atan2(d[0]))
+    }
+
+    /// The turn round in wild mode is drawn without a jump (the user's
+    /// report of 2026-12-12 on the first videos: "the kind of almost
+    /// teleporting … looked strange"): through the whole U-turn and the
+    /// ride back, the drawn rider moves at most its speed's step per
+    /// prediction step (plus 5 cm) and its direction of travel turns at
+    /// most 3 degrees a step – also at the path reset where the server
+    /// turns the path round.
+    #[test]
+    fn the_wild_turn_round_is_drawn_without_a_jump() {
+        let mut h = Harness::route_ride(0);
+        h.ride(250.0, 4.0);
+        h.client.set_wild(true);
+        h.client.set_lean(0.5);
+        let msg = h.client.steer_message(h.time_s).expect("wild lean intent");
+        h.send(&msg);
+        let mut last = drawn_pose(&h.client, h.time_s);
+        let (mut worst_m, mut worst_deg) = (0.0f64, 0.0f64);
+        let mut straight = false;
+        for _ in 0..(12.0 / ocw_core::SIM_DT) as usize {
+            h.ride(250.0, ocw_core::SIM_DT);
+            let now = drawn_pose(&h.client, h.time_s);
+            let v = h.client.state().speed;
+            let step = (now.0 - last.0).hypot(now.1 - last.1) - v * ocw_core::SIM_DT;
+            let mut turn = (now.2 - last.2).abs();
+            if turn > std::f64::consts::PI {
+                turn = std::f64::consts::TAU - turn;
+            }
+            worst_m = worst_m.max(step);
+            worst_deg = worst_deg.max(turn.to_degrees());
+            last = now;
+            if !straight && now.2.cos() < -0.95 {
+                straight = true;
+                h.client.set_lean(0.0);
+                let msg = h.client.steer_message(h.time_s + 1.0).expect("upright");
+                h.send(&msg);
+            }
+        }
+        assert!(straight, "turned round");
+        assert!(worst_m < 0.05, "largest extra step {worst_m:.3} m");
+        assert!(worst_deg < 3.0, "largest turn in a step {worst_deg:.2} deg");
     }
 
     /// Without wild mode the route keeps its direction: the same lean
