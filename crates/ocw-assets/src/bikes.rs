@@ -2269,6 +2269,13 @@ fn folding_rack(d: &Design, f: &Frame) -> Vec3 {
     )
 }
 
+/// The folding bike's fender arcs (`arc_strip` angles: 0 straight up,
+/// positive towards the back). The front one sits behind the fork, over
+/// the wheel's rear-upper quarter (user report 2026-12-12; it was turned
+/// the wrong way, ahead of the wheel).
+const FOLDING_FRONT_FENDER: (f32, f32) = (-0.45, 2.1);
+const FOLDING_REAR_FENDER: (f32, f32) = (-1.05, 1.95);
+
 /// The folding bike's fenders (chrome with a red stripe), its rear rack
 /// (painted like the frame), the chainguard and the bottle dynamo (`hi`:
 /// the near model; the far one gets plain fenders and the rack's deck).
@@ -2276,9 +2283,13 @@ fn folding_extras(p: &mut Parts, d: &Design, f: &Frame, hi: bool) {
     use std::f32::consts::FRAC_PI_2;
     let r = d.wheel_radius + 0.02;
     let n = if hi { 18 } else { 6 };
-    // Fenders: the front one from ahead of the wheel to behind the fork,
-    // the rear one from the seat tube round to behind the axle.
-    for (hub, a0, a1) in [(f.front_hub, -1.75f32, 1.15f32), (f.rear_hub, -1.05, 1.95)] {
+    // Fenders: the front one from a short lip ahead of the fork crown back
+    // over the wheel's rear-upper quarter to about 4 o'clock (as on the
+    // photo), the rear one from the seat tube round to behind the axle.
+    for (hub, (a0, a1)) in [
+        (f.front_hub, FOLDING_FRONT_FENDER),
+        (f.rear_hub, FOLDING_REAR_FENDER),
+    ] {
         arc_strip(p.slot("chrome"), hub, r, a0, a1, 0.03, 0.0035, n);
         if hi {
             arc_strip(
@@ -3066,6 +3077,32 @@ mod tests {
             assert!(m.triangles() - far < 14_000, "{p:?}");
             assert!(BikeRig::from_model(&m).is_ok());
         }
+    }
+
+    /// The folding bike's front fender sits behind the fork over the
+    /// wheel's rear-upper quarter (user report 2026-12-12), its centre
+    /// behind the axle, only a short lip ahead of the crown; the rear one
+    /// likewise reaches behind its axle.
+    #[test]
+    fn the_folding_front_fender_covers_the_wheels_rear_upper_quarter() {
+        let (a0, a1) = FOLDING_FRONT_FENDER;
+        assert!(a0 < 0.0 && a0 > -0.6, "short lip ahead of the crown");
+        assert!(a1 > 1.8 && a1 < 2.4, "down to about 4 o'clock");
+        assert!((a0 + a1) / 2.0 > 0.5, "centre behind the axle");
+        let (b0, b1) = FOLDING_REAR_FENDER;
+        assert!(b0 < 0.0 && b1 > 1.5);
+        // The strip's vertices really lie behind the front hub (+Z).
+        let mut s = Shape::default();
+        arc_strip(&mut s, Vec3::ZERO, 0.27, a0, a1, 0.03, 0.0035, 18);
+        let (mut front, mut back) = (0, 0);
+        for v in &s.positions {
+            if v.z < 0.0 {
+                front += 1
+            } else {
+                back += 1
+            }
+        }
+        assert!(back > 2 * front, "{back} vs {front}");
     }
 
     /// The folding bike of the user's photo (2026-11-28, spec 2.5.1): its
