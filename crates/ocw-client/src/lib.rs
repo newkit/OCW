@@ -88,6 +88,7 @@ pub mod road_bumps;
 pub mod settings;
 pub mod sky;
 pub mod steering;
+pub mod steering_log;
 pub mod strava;
 pub mod traffic;
 pub mod trainer;

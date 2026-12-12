@@ -501,6 +501,14 @@ pub struct Args {
     /// after a delay (`voice.echo`, Settings → Audio → Voice).
     #[arg(long)]
     pub echo_bot: bool,
+    /// Write the steering debug log for this run (spec 5.2.1 *Steering
+    /// debug log*): one JSON line per frame (at most 50 a second) with the
+    /// steering source, the steering plate's angles, the intent and the
+    /// rider as predicted and confirmed, plus junction, link and device
+    /// events, to `<data dir>/ocw/logs/steering-YYYYMMDD-HHMMSS.jsonl`.
+    /// Also the setting `debug.steering_log` and `steering.log on|off`.
+    #[arg(long)]
+    pub steering_log: bool,
     /// Ride in a VR headset (spec §14 Phase 11, X1): an OpenXR session
     /// (Oculus Link with the Meta Quest Link app as the OpenXR runtime,
     /// SteamVR, Monado); the monitor keeps a mirror (`vr mirror`). Needs

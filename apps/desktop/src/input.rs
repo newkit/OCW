@@ -116,6 +116,16 @@ fn steer(
         .max_by(|a, b| a.abs().total_cmp(&b.abs()))
         .unwrap_or(0.0);
     let stick_active = stick.abs() >= STICK_DEAD_ZONE;
+    // Which input steers, for the steering debug log (spec 5.2.1).
+    if stick_active {
+        client
+            .0
+            .note_steer_input(ocw_client::steering_log::SteerSource::Pad);
+    } else if dir != 0.0 {
+        client
+            .0
+            .note_steer_input(ocw_client::steering_log::SteerSource::Keys);
+    }
     if client.0.autodrive() {
         let shift = dir + if stick_active { f64::from(stick) } else { 0.0 };
         if shift != 0.0 {

@@ -538,6 +538,10 @@ pub struct Steerer {
     wizard: Option<Wizard>,
     /// The last calibration's result (for the menu's status).
     last_calibration: Option<WizardState>,
+    /// Readings since the last [`Self::take_sample_stats`] and the longest
+    /// time between two (device time s): the steering log's rate and gaps.
+    stat_n: u32,
+    stat_max_dt: f64,
 }
 
 impl Default for Steerer {
@@ -564,6 +568,8 @@ impl Steerer {
             fresh: false,
             wizard: None,
             last_calibration: None,
+            stat_n: 0,
+            stat_max_dt: 0.0,
         }
     }
 
@@ -619,6 +625,20 @@ impl Steerer {
         self.last_raw
     }
 
+    /// The smoothed raw angle (degrees), before the centre and the rest.
+    pub fn smoothed(&self) -> Option<f64> {
+        self.smoothed
+    }
+
+    /// The readings since the last call and the longest time between two
+    /// of them (device time s; the steering debug log's rate and gaps).
+    pub fn take_sample_stats(&mut self) -> (u32, f64) {
+        (
+            std::mem::take(&mut self.stat_n),
+            std::mem::take(&mut self.stat_max_dt),
+        )
+    }
+
     /// Handles a device event; `true` if it was the plate's.
     pub fn on_event(&mut self, e: &DeviceEvent) -> bool {
         match *e {
@@ -653,6 +673,8 @@ impl Steerer {
     /// One raw angle at device time `t` (s).
     pub fn on_sample(&mut self, raw: f64, t: f64) {
         let dt = self.last_t.map_or(0.0, |l| (t - l).max(0.0));
+        self.stat_n = self.stat_n.saturating_add(1);
+        self.stat_max_dt = self.stat_max_dt.max(dt);
         self.smoothed = Some(match self.smoothed {
             Some(s) if dt > 0.0 && dt < STALE_S => {
                 let a = dt / (SMOOTHING_S + dt);

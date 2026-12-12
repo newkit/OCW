@@ -87,6 +87,7 @@ pub mod settings;
 pub mod start_cover;
 pub mod status;
 pub mod steering;
+pub mod steering_log;
 pub mod timemachine;
 pub mod touch;
 pub mod traffic;

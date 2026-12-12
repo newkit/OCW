@@ -26,6 +26,7 @@ use ocw_world::{Junction, RidePath, RoadNetwork, Route, RoutePlan, RouteState, T
 use crate::event::{EventClient, GhostKey, GhostOutcome};
 
 mod steer_device;
+mod steer_log;
 mod sync;
 pub use sync::SyncStats;
 
@@ -296,6 +297,10 @@ pub struct ClientCore {
     /// junction gesture and what it did to the steering mode
     /// (`client/steer_device.rs`).
     steer_device: steer_device::SteerDevice,
+    /// The steering debug log's tap: its events while it is on, and the
+    /// last state the server confirmed (`client/steer_log.rs`).
+    steer_log: crate::steering_log::Tap,
+    confirmed: Option<(RiderState, u64)>,
     /// The current event (spec §2.3) and the time trial's ghost.
     event: EventClient,
     /// The last snapshot's server tick and client time it arrived.
@@ -485,6 +490,8 @@ impl ClientCore {
             v540_bug: false,
             menu_hold: None,
             steer_device: Default::default(),
+            steer_log: Default::default(),
+            confirmed: None,
             event: EventClient::new(route.id()),
             last_snapshot_at: None,
             voice_offered: false,
@@ -1426,6 +1433,17 @@ impl ClientCore {
         };
         self.stats.path_updates += 1;
         let rider = RiderId(u.rider_id);
+        if Some(rider) == own_id {
+            self.steer_log.event(
+                "path",
+                format!(
+                    "own path from the server: first step {}, start {:.1} m{}",
+                    u.first_index,
+                    u.start_m,
+                    if u.reset { ", reset" } else { "" }
+                ),
+            );
+        }
         // Another rider's new path while its old one is drawn: the
         // snapshots so far are on the old one, so it is drawn there until
         // the next snapshot swaps it in – unless that snapshot came first
@@ -1495,6 +1513,14 @@ impl ClientCore {
                         fr.choice = None;
                         fr.turn_sent = None;
                     }
+                    self.steer_log.event(
+                        "junction",
+                        format!(
+                            "locked (server's path): junction {} at {at:.1} m, exit {i} of {}",
+                            j.vertex.0,
+                            j.exits.len()
+                        ),
+                    );
                     fr.locked = Some((j, at, i));
                 }
                 swapped = own_before.map(|old| (old, p.clone()));
@@ -2003,6 +2029,7 @@ impl ClientCore {
             off_poses.iter().map(|(id, p, _)| (*id, *p)),
         );
         if let Some((state, off, input_tick)) = reconcile_with {
+            self.confirmed = Some((state, s.server_tick));
             // The own rider's contacts with the others are predicted from
             // where this snapshot shows them (spec §14 Phase 12, 6.1).
             let (frame, bodies) = self.other_bodies(&others, &flying);
@@ -2393,11 +2420,21 @@ impl ClientCore {
             None if i == j.default => ", the default",
             None => "",
         };
-        Some(format!(
+        let said = format!(
             "next junction: {} ({}){note}",
             e.class.name(),
             exit_name(&fr.net, e.edge),
-        ))
+        );
+        self.steer_log.event(
+            "junction",
+            format!(
+                "choice: junction {} exit {i} of {} ({:+.0} deg): {said}",
+                j.vertex.0,
+                j.exits.len(),
+                e.angle_deg
+            ),
+        );
+        Some(said)
     }
 
     /// The exit choice to send, when it changed (spec §6.5: reliable,
@@ -2429,6 +2466,19 @@ impl ClientCore {
             chosen_at_cm: (here * 100.0).round().clamp(1.0, f64::from(u32::MAX)) as u32,
             ..ocw_protocol::turn_intent(fr.turn_seq, j.vertex, choice.as_ref(), &fr.net)
         };
+        self.steer_log.event(
+            "junction",
+            format!(
+                "turn intent sent: seq {}, junction {}, {}, at {here:.1} m (junction at {at:.1} m)",
+                fr.turn_seq,
+                j.vertex.0,
+                if choice.is_some() {
+                    "a choice"
+                } else {
+                    "no choice (the default)"
+                }
+            ),
+        );
         // Repeated in every sample until the junction is passed (P1).
         self.note_turn(intent, at);
         Some(encode(&client_message(C::Turn(intent))))
@@ -2454,6 +2504,10 @@ impl ClientCore {
         Arc::make_mut(own).u_turn(f64::from(d_cm) / 100.0, f64::from(v_mm) / 1000.0)?;
         fr.last_u_turn_s = Some(now_s);
         fr.choice = None;
+        self.steer_log.event(
+            "path",
+            format!("U-turn at {:.1} m", f64::from(d_cm) / 100.0),
+        );
         Some(encode(&client_message(C::UTurn(v1::UTurn {
             distance_cm: d_cm,
             speed_mm_s: v_mm,
@@ -2696,6 +2750,15 @@ impl ClientCore {
                     && d >= at - lock_distance(me.speed)
                 {
                     let chosen = freeride::exit_index(&j, fr.choice.as_ref());
+                    self.steer_log.event(
+                        "junction",
+                        format!(
+                            "locked (prediction): junction {} at {at:.1} m, exit {chosen} of {} ({})",
+                            j.vertex.0,
+                            j.exits.len(),
+                            j.exits[chosen].class.name()
+                        ),
+                    );
                     fr.locked = Some((j, at, chosen));
                 }
                 if used {
