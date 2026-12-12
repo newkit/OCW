@@ -15,6 +15,10 @@ pub mod headphones;
 // parts, status page; spec 11.5); native only.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
+// Further rooms of one server process, each a session of its own (spec 6.2
+// *Rooms*); native only.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod rooms;
 // What a hosting runs beside its game server: the router's port mappings
 // and the bundled voice server (spec §7.1.6 V2; native only).
 #[cfg(not(target_arch = "wasm32"))]
@@ -503,6 +507,31 @@ pub fn result_message(ok: bool, message: impl Into<String>) -> Vec<u8> {
     encode(&server_message(S::DevResult(v1::DevCommandResult {
         ok,
         message: message.into(),
+    })))
+}
+
+/// The default room of every server (spec 6.2 *Rooms*): a Hello without a
+/// room joins it.
+pub const MAIN_ROOM: &str = "main";
+
+/// The room a client's first message asks for (spec 6.2 *Rooms*): a
+/// Hello's `room`, [`MAIN_ROOM`] when it names none, and also for any
+/// other message (the room's server then asks for a Hello first).
+pub fn hello_room(bytes: &[u8]) -> String {
+    match decode_client(bytes) {
+        Ok(C::Hello(v1::Hello {
+            room: Some(room), ..
+        })) if !room.is_empty() => room,
+        _ => MAIN_ROOM.to_owned(),
+    }
+}
+
+/// An encoded `Reject` (a Hello the server refuses before any room sees
+/// it: a room it does not run).
+pub fn reject_message(reason: impl Into<String>) -> Vec<u8> {
+    encode(&server_message(S::Reject(v1::Reject {
+        reason: reason.into(),
+        ..Default::default()
     })))
 }
 
@@ -1330,6 +1359,15 @@ impl GameServer {
     /// Display names of the clients that left (disconnected) so far.
     pub fn left(&self) -> &[String] {
         &self.left
+    }
+
+    /// Where this server's connection ids start: the rooms of one process
+    /// (spec 6.2 *Rooms*) get ranges that never meet, so a network peer's
+    /// id names its room's connection alone. Call before the first
+    /// [`connect`](Self::connect); `base` is a multiple of `1 << 40`.
+    pub fn set_connection_base(&mut self, base: u64) {
+        debug_assert_eq!(self.next_connection, 1, "before the first connection");
+        self.next_connection = base + 1;
     }
 
     /// Registers a new connection.
@@ -3319,6 +3357,7 @@ mod tests {
             bot: None,
             rejoin_token: None,
             compact_snapshots: false,
+            room: None,
         })))
     }
 
@@ -3340,6 +3379,7 @@ mod tests {
                 bot: None,
                 rejoin_token: None,
                 compact_snapshots: false,
+                room: None,
             }))),
         );
         match decode_server(&reply[0]).unwrap() {
@@ -5724,6 +5764,7 @@ mod tests {
                 bot: None,
                 rejoin_token: None,
                 compact_snapshots: false,
+                room: None,
             };
             let conn = server.connect();
             let reply = server.handle(conn, &encode(&client_message(C::Hello(hello))));

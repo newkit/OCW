@@ -608,6 +608,11 @@ message Hello {
   // and a large snapshot in several parts. Absent: an older client, which
   // gets the full snapshot with everything in it ten times a second.
   bool compact_snapshots = 13;
+  // The room of the server to join (spec 6.2 *Rooms*): one of the
+  // `rooms[].id` of its join info. A server runs its default room `main`
+  // and may run more (a hosted ride each). Absent or empty: `main` (and
+  // every older client); an unknown room is refused.
+  optional string room = 14;
 }
 
 // The signed-in account of a rider (spec §9.1).

@@ -181,7 +181,7 @@ pub fn choose_issuer(
         return ocw_client::public::resolve_account(v);
     }
     match ocw_client::public::resolve_account(setting.unwrap_or("default"))? {
-        Some(s) if s == ocw_client::public::PUBLIC_ACCOUNT_SERVER && !use_default => Ok(None),
+        Some(s) if s == ocw_client::public::default_account_server() && !use_default => Ok(None),
         other => Ok(other),
     }
 }

@@ -124,6 +124,10 @@ struct RideArgs {
     /// Route file the server rides (`ocw-server --route-file`).
     #[arg(long, value_name = "PATH")]
     route_file: Option<PathBuf>,
+    /// Join this room of the server (spec 6.2 *Rooms*, a hosted ride's
+    /// id); none: its room `main`.
+    #[arg(long, value_name = "ID")]
+    room: Option<String>,
     /// Base power in watts.
     #[arg(long, default_value_t = 200.0)]
     power: f64,
@@ -374,7 +378,7 @@ fn ride(args: &RideArgs) -> i32 {
                 },
                 restart_after_s: args.restart_after,
             };
-            let rider = BotRider::new(config, route.clone());
+            let rider = BotRider::new(config, route.clone()).with_room(args.room.clone());
             let net = if web {
                 NetClient::connect_web(spec, &trust, ClientOptions::default())
             } else {

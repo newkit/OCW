@@ -678,6 +678,16 @@ pub const SETTINGS: &[SettingDef] = &[
     // UPnP while hosting; read at *Start hosting*, switched on the wizard's
     // Options page (`host.plan upnp`). The headless server has `--upnp`
     // (off by default).
+    // Which server `default` means for the two below (spec 11.6.1): the
+    // public one or the test server beside it; read at the start.
+    SettingDef {
+        key: "net.server",
+        kind: Kind::Choice(&["production", "testing"]),
+        default: "production",
+        description: "Which server the defaults of net.public_server and account.server name (spec 11.6.1): production = the public server ocw.newk.it, testing = the test server ocw-test.newk.it (ride server and sign-in together); an explicit URL or --join / --account-server still wins; read at the start",
+        scope: Scope::NextStart,
+        apply: Apply::App,
+    },
     SettingDef {
         key: "net.public_server",
         kind: Kind::Text,
@@ -1228,6 +1238,16 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::App,
     },
+    // Streaming on join (spec 4.7.4 Q4 (a)): a joined server's missing
+    // world streams from its manifest instead of downloading first.
+    SettingDef {
+        key: "worlds.streaming",
+        kind: Kind::Choice(&["on", "off"]),
+        default: "on",
+        description: "When a server you join rides a world you do not have: on = stream it from the files site into the world cache, the ride starts once its first 5 km are there; off = download the whole world first (as worlds.download_on_join says) (spec 4.7.4 Q4)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     SettingDef {
         key: "worlds.ask_above_mb",
         kind: Kind::Int {
@@ -1437,6 +1457,7 @@ pub const SETTINGS: &[SettingDef] = &[
 /// G5 (v3.37); the browser has no video, fullscreen or restart key.
 const NOT_IN_BROWSER: &[&str] = &[
     // The page names its server (config.json, spec 11.5 *Join info*).
+    "net.server",
     "net.public_server",
     // The page names its accounts server (config.json `signin`, `auth=`).
     "account.server",

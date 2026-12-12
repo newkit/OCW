@@ -15,6 +15,13 @@
 //!   [`ACCOUNT_SETTING`] (`account.server`, desktop) changes or clears it
 //!   ([`resolve_account`]), the browser page's `config.json` names it
 //!   (`signin`).
+//! - [`Server`] (the setting `net.server`, desktop): `production` (the default)
+//!   or `testing` – the test server beside it (`ocw-test.newk.it`,
+//!   spec 11.6.1). It decides what `default` means for `net.public_server`
+//!   and `account.server`, so the ride server and the sign-in server always
+//!   change together; an explicit URL, `--join`, `--account-server` or
+//!   `OCW_ACCOUNT_SERVER` still wins. No ports are written anywhere: the
+//!   server's join info names them.
 //! - [`JoinInfo::parse`]: the server's `/join.json` (untrusted: only
 //!   checked values come out), as the kiosk reads it.
 //! - [`match_world`]: is the server's world installed here – by its
@@ -36,6 +43,78 @@ pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it:44433";
 pub const PUBLIC_ACCOUNT_SERVER: &str = "https://ocw.newk.it:44433/id";
 /// The desktop's setting that changes or clears [`PUBLIC_ACCOUNT_SERVER`].
 pub const ACCOUNT_SETTING: &str = "account.server";
+/// The test server's join info, voice and accounts service (spec 11.6.1: a
+/// second environment on the deploy server's machine; open to anyone with
+/// the link, its home page says "Test server").
+pub const TESTING_JOIN_INFO: &str = "https://ocw-test.newk.it:44433/join.json";
+pub const TESTING_VOICE: &str = "wss://ocw-test.newk.it:44433";
+pub const TESTING_ACCOUNT_SERVER: &str = "https://ocw-test.newk.it:44433/id";
+/// The desktop's setting that picks the server `default` means.
+pub const SERVER_SETTING: &str = "net.server";
+
+/// Which server `default` names: the public one or the test server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Server {
+    #[default]
+    Production,
+    Testing,
+}
+
+impl Server {
+    /// The setting's value: `production` or `testing` (also `test`).
+    pub fn parse(text: &str) -> Option<Server> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "production" => Some(Server::Production),
+            "testing" | "test" => Some(Server::Testing),
+            _ => None,
+        }
+    }
+
+    pub fn join_info(self) -> &'static str {
+        match self {
+            Server::Production => PUBLIC_JOIN_INFO,
+            Server::Testing => TESTING_JOIN_INFO,
+        }
+    }
+
+    pub fn account_server(self) -> &'static str {
+        match self {
+            Server::Production => PUBLIC_ACCOUNT_SERVER,
+            Server::Testing => TESTING_ACCOUNT_SERVER,
+        }
+    }
+}
+
+static SELECTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Picks the server `default` names, once at the start (the desktop reads
+/// the setting `server` there); nothing else changes it.
+pub fn select(server: Server) {
+    SELECTED.store(
+        matches!(server, Server::Testing) as u8,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The server picked by [`select`] (production until then).
+pub fn selected() -> Server {
+    if SELECTED.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+        Server::Testing
+    } else {
+        Server::Production
+    }
+}
+
+/// What `default` means for the ride server: [`selected`]'s join info.
+pub fn default_join_info() -> &'static str {
+    selected().join_info()
+}
+
+/// What `default` means for the accounts server.
+pub fn default_account_server() -> &'static str {
+    selected().account_server()
+}
+
 /// The fallback for a join's missing world when neither the join info
 /// (`world_manifest`) nor the signed world catalogue offers it (spec 4.7.1
 /// *Download on join*, Q4 (a), Q5 (c)): the browser preview's published
@@ -54,13 +133,19 @@ pub const MAX_JOIN_INFO_BYTES: u64 = 65_536;
 pub const FETCH_TIMEOUT_S: u64 = 10;
 
 /// The join info URL `net.public_server` names: `default` (or empty) →
-/// [`PUBLIC_JOIN_INFO`], `off` / `none` → none, an `https://` URL → it.
+/// [`PUBLIC_JOIN_INFO`], `off` / `none` → none, an `https://` URL (or
+/// `http://` on this computer: a local test server's `--join-http`) → it.
 pub fn resolve(setting: &str) -> Result<Option<String>, String> {
+    resolve_for(selected(), setting)
+}
+
+/// [`resolve`] with `default` meaning `server`'s join info.
+pub fn resolve_for(server: Server, setting: &str) -> Result<Option<String>, String> {
     let s = setting.trim();
     match s.to_ascii_lowercase().as_str() {
-        "" | "default" => Ok(Some(PUBLIC_JOIN_INFO.to_owned())),
+        "" | "default" => Ok(Some(server.join_info().to_owned())),
         "off" | "none" => Ok(None),
-        _ if valid_url(s) => Ok(Some(s.to_owned())),
+        _ if valid_url(s) || valid_manifest_url(s) => Ok(Some(s.to_owned())),
         _ => Err(format!(
             "{SETTING}: {s:?} is not default, off or an https:// join info URL"
         )),
@@ -73,9 +158,14 @@ pub fn resolve(setting: &str) -> Result<Option<String>, String> {
 /// anonymously), an `https://` URL (or `http://` on the loopback address,
 /// for development) → it, without a trailing `/`.
 pub fn resolve_account(setting: &str) -> Result<Option<String>, String> {
+    resolve_account_for(selected(), setting)
+}
+
+/// [`resolve_account`] with `default` meaning `server`'s accounts service.
+pub fn resolve_account_for(server: Server, setting: &str) -> Result<Option<String>, String> {
     let s = setting.trim().trim_end_matches('/');
     match s.to_ascii_lowercase().as_str() {
-        "" | "default" => Ok(Some(PUBLIC_ACCOUNT_SERVER.to_owned())),
+        "" | "default" => Ok(Some(server.account_server().to_owned())),
         "off" | "none" => Ok(None),
         _ if valid_account_url(s) => Ok(Some(s.to_owned())),
         _ => Err(format!(
@@ -86,7 +176,7 @@ pub fn resolve_account(setting: &str) -> Result<Option<String>, String> {
 
 /// [`resolve_account`], a bad value counting as `default`.
 pub fn resolve_account_or_default(setting: &str) -> Option<String> {
-    resolve_account(setting).unwrap_or_else(|_| Some(PUBLIC_ACCOUNT_SERVER.to_owned()))
+    resolve_account(setting).unwrap_or_else(|_| Some(default_account_server().to_owned()))
 }
 
 /// An accounts server's URL: `https://`, or `http://` on the loopback
@@ -107,7 +197,7 @@ pub fn valid_account_url(s: &str) -> bool {
 /// [`resolve`], a bad value counting as `default` (the registry checks it
 /// when it is set).
 pub fn resolve_or_default(setting: &str) -> Option<String> {
-    resolve(setting).unwrap_or_else(|_| Some(PUBLIC_JOIN_INFO.to_owned()))
+    resolve(setting).unwrap_or_else(|_| Some(default_join_info().to_owned()))
 }
 
 fn valid_url(s: &str) -> bool {
@@ -117,6 +207,39 @@ fn valid_url(s: &str) -> bool {
             && rest.len() < 300
             && !s.contains(|c: char| c.is_whitespace() || c == '"' || c.is_control())
     })
+}
+
+/// The files host (`host:port`) a selected server's worlds come from,
+/// trusted for downloads and streaming like the built-in hosts (spec
+/// 4.7.4 *Stream on join*): the authority of its join info. The
+/// production server's files host is already in `DEFAULT_HOSTS`, so
+/// production adds nothing.
+pub fn trusted_files_host(server: Server) -> Option<String> {
+    match server {
+        Server::Production => None,
+        Server::Testing => {
+            let rest = server.join_info().split_once("://")?.1;
+            let authority = rest.split(['/', '?', '#']).next()?;
+            Some(authority.to_ascii_lowercase())
+        }
+    }
+}
+
+/// The hosts worlds may be fetched from: the built-in list, the selected
+/// server's files host ([`trusted_files_host`]) and `worlds.extra_hosts`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn world_hosts_for(server: Server, extra: &str) -> ocw_worldstore::http::HostList {
+    let list = ocw_worldstore::http::HostList::builtin();
+    match trusted_files_host(server) {
+        Some(h) => list.with_extra(&h).with_extra(extra),
+        None => list.with_extra(extra),
+    }
+}
+
+/// [`world_hosts_for`] the server `net.server` selected at the start.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn world_hosts(extra: &str) -> ocw_worldstore::http::HostList {
+    world_hosts_for(selected(), extra)
 }
 
 /// The server's host for people: `ocw.newk.it` (the port left out:
@@ -143,6 +266,9 @@ pub fn host_of(url: &str) -> &str {
 /// The row of the Join page and the start choice: "Public server
 /// (ocw.newk.it)".
 pub fn label(url: &str) -> String {
+    if host_of(url) == host_of(TESTING_JOIN_INFO) {
+        return format!("Test server ({})", host_of(url));
+    }
     format!("Public server ({})", host_of(url))
 }
 
@@ -157,9 +283,13 @@ pub struct JoinInfo {
     pub world: Option<String>,
     pub world_version: Option<u64>,
     pub world_sha256: Option<String>,
-    /// A manifest URL to download the world from (`world_manifest`, when
-    /// the server names one; it names none yet).
+    /// A manifest URL to stream or download the world from
+    /// (`world_manifest`, `ocw-server --world-manifest-url`, spec 4.7.1
+    /// W1): `https://`, or `http://` on this computer (a test site).
     pub world_manifest: Option<String>,
+    /// The server's rooms (`rooms[]`, spec 6.2 *Rooms*), each with its
+    /// own world and manifest; empty for a server without rooms.
+    pub rooms: Vec<RoomInfo>,
     /// The test route of a server without a world.
     pub route: Option<String>,
     pub voice: Option<String>,
@@ -252,8 +382,13 @@ impl JoinInfo {
             world_version,
             world_sha256: world_sha256.map(str::to_owned),
             world_manifest: text("world_manifest")
-                .filter(|u| valid_url(u))
+                .filter(|u| valid_manifest_url(u))
                 .map(str::to_owned),
+            rooms: obj
+                .get("rooms")
+                .and_then(|r| r.as_array())
+                .map(|a| a.iter().filter_map(RoomInfo::parse).take(100).collect())
+                .unwrap_or_default(),
             route,
             voice: text("voice")
                 .filter(|v| (v.starts_with("wss://") || v.starts_with("ws://")) && linkish(v))
@@ -261,6 +396,21 @@ impl JoinInfo {
             webtransport: web_url.map(str::to_owned),
             cert_hashes,
         })
+    }
+
+    /// The manifest the world of `room` streams or downloads from: the
+    /// room's entry of `rooms[]` (`world_manifest`), else for the main
+    /// room (none, `main`, or a room the list does not name) the join
+    /// info's own `world_manifest` – the answer of `/join.json?room=ID`
+    /// names the room's world at the top already.
+    pub fn manifest_for(&self, room: Option<&str>) -> Option<String> {
+        let room = room.filter(|r| !r.is_empty() && *r != "main");
+        if let Some(r) = room
+            && let Some(entry) = self.rooms.iter().find(|e| e.id == r)
+        {
+            return entry.world_manifest.clone();
+        }
+        self.world_manifest.clone()
     }
 
     /// The server's world's manifest under `mirror`
@@ -289,6 +439,92 @@ impl JoinInfo {
             Some(v) => format!("{w}@{v}"),
             None => w.clone(),
         })
+    }
+}
+
+/// One room of the server's `rooms[]` (spec 6.2 *Rooms*): its id, world
+/// and manifest URL – only checked values.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RoomInfo {
+    pub id: String,
+    pub world: Option<String>,
+    pub world_version: Option<u64>,
+    pub world_manifest: Option<String>,
+}
+
+impl RoomInfo {
+    fn parse(v: &serde_json::Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let text = |k: &str| o.get(k).and_then(|v| v.as_str()).map(str::trim);
+        let id = text("id").filter(|id| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        })?;
+        Some(Self {
+            id: id.to_owned(),
+            world: text("world")
+                .filter(|w| {
+                    !w.is_empty()
+                        && w.len() <= 100
+                        && w.chars().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || "/_.-".contains(c)
+                        })
+                })
+                .map(str::to_owned),
+            world_version: o.get("world_version").and_then(|v| v.as_u64()),
+            world_manifest: text("world_manifest")
+                .filter(|u| valid_manifest_url(u))
+                .map(str::to_owned),
+        })
+    }
+}
+
+/// A world manifest's URL from a join info: `https://` (pinned hosts are
+/// checked when it is fetched), or `http://` on this computer (a local
+/// test site, as `ocw_worldstore::http::HostList::check` allows).
+pub fn valid_manifest_url(s: &str) -> bool {
+    let loopback = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
+        .iter()
+        .any(|p| s.strip_prefix(p).is_some_and(|r| r.starts_with([':', '/'])));
+    (valid_url(s) || loopback)
+        && s.len() < 500
+        && !s.contains(|c: char| c.is_whitespace() || c == '"' || c.is_control())
+}
+
+/// `worlds.streaming` (spec 4.7.4 Q4 (a)): on (the default) streams a
+/// joined server's missing world into the disk cache – the ride starts
+/// once its first 5 km are there –, off downloads it whole first
+/// ([`DOWNLOAD_ON_JOIN`]).
+pub const STREAMING: &str = "worlds.streaming";
+
+/// How a join gets a world that is not installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinWorldWay {
+    /// Stream it from this manifest URL (`worlds.streaming` on).
+    Stream(String),
+    /// Download the whole package first (`worlds.streaming` off, or the
+    /// rider asked for the download: *Download the world and join*, which
+    /// keeps it for offline rides).
+    Download,
+}
+
+/// The way for a missing world: `streaming` is the setting's value,
+/// `manifest` the manifest found for it (the join info's, the catalogue's
+/// or the mirror's), `explicit_download` the rider's *Download the world
+/// and join*.
+pub fn join_world_way(
+    streaming: &str,
+    manifest: Option<&str>,
+    explicit_download: bool,
+) -> JoinWorldWay {
+    match manifest {
+        Some(m) if !explicit_download && streaming.trim() != "off" => {
+            JoinWorldWay::Stream(m.to_owned())
+        }
+        _ => JoinWorldWay::Download,
     }
 }
 
@@ -484,6 +720,13 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("https://ride.example.org/join.json")
+        );
+        // A local test server's join info (`ocw-server --join-http`).
+        assert_eq!(
+            resolve("http://127.0.0.1:8080/join.json")
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:8080/join.json")
         );
         for bad in [
             "http://ride.example.org/join.json",
@@ -686,6 +929,90 @@ mod tests {
         let i =
             JoinInfo::parse(&short_id_info().replace("\"liechtenstein\"", "\"../x y\"")).unwrap();
         assert_eq!(i.world, None);
+    }
+
+    /// Spec 4.7.1 W1 / 4.7.4 Q4 (a): the join info's `world_manifest`
+    /// (`ocw-server --world-manifest-url`) and every room's own, as the
+    /// server writes them; a room's join takes its room's manifest, the
+    /// main room the top one; bad values are dropped.
+    #[test]
+    fn the_join_info_names_the_world_manifest_and_each_rooms() {
+        let top = "https://files.example.org:44433/ride/worlds/liechtenstein/10/manifest.json";
+        let andorra = "https://files.example.org:44433/ride/worlds/andorra/27/manifest.json";
+        let json = short_id_info().replace(
+            "\"voice\"",
+            &format!(
+                r#""world_manifest": "{top}",
+                   "rooms": [
+                     {{"id": "main", "world": "liechtenstein", "world_version": 10,
+                       "world_manifest": "{top}"}},
+                     {{"id": "andorra-climb", "world": "andorra", "world_version": 27,
+                       "world_manifest": "{andorra}", "route": "Coll de Ordino"}},
+                     {{"id": "no-manifest", "world": "tenerife"}},
+                     {{"id": "bad id!", "world_manifest": "{andorra}"}},
+                     {{"id": "evil", "world_manifest": "http://203.0.113.9/m.json"}}
+                   ],
+                   "voice""#
+            ),
+        );
+        let i = JoinInfo::parse(&json).unwrap();
+        assert_eq!(i.world_manifest.as_deref(), Some(top));
+        let ids: Vec<&str> = i.rooms.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["main", "andorra-climb", "no-manifest", "evil"]);
+        assert_eq!(i.rooms[1].world.as_deref(), Some("andorra"));
+        assert_eq!(i.rooms[1].world_version, Some(27));
+        assert_eq!(i.manifest_for(None).as_deref(), Some(top));
+        assert_eq!(i.manifest_for(Some("main")).as_deref(), Some(top));
+        assert_eq!(
+            i.manifest_for(Some("andorra-climb")).as_deref(),
+            Some(andorra)
+        );
+        assert_eq!(i.manifest_for(Some("no-manifest")), None);
+        // http:// only on this computer.
+        assert_eq!(i.manifest_for(Some("evil")), None);
+        // A room the list does not name: the join info's own (the answer of
+        // `/join.json?room=ID` names the room's world at the top).
+        assert_eq!(i.manifest_for(Some("elsewhere")).as_deref(), Some(top));
+        // A local test site's manifest is taken.
+        let local = short_id_info().replace(
+            "\"voice\"",
+            r#""world_manifest": "http://127.0.0.1:8123/w/li/10/manifest.json", "voice""#,
+        );
+        assert_eq!(
+            JoinInfo::parse(&local).unwrap().world_manifest.as_deref(),
+            Some("http://127.0.0.1:8123/w/li/10/manifest.json")
+        );
+        for bad in [
+            "http://files.example.org/m.json",
+            "ftp://127.0.0.1/m.json",
+            "https://h/m.json\" x",
+            "http://127.0.0.1.example.org/m.json",
+        ] {
+            assert!(!valid_manifest_url(bad), "{bad}");
+        }
+    }
+
+    /// Spec 4.7.4 Q4 (a): streaming on (the default) streams a missing
+    /// world from its manifest; off, without a manifest, or the rider's
+    /// *Download the world and join* downloads it whole.
+    #[test]
+    fn a_missing_world_streams_or_downloads_by_the_setting() {
+        let m = "https://files.example.org/w/li/10/manifest.json";
+        assert_eq!(
+            join_world_way("on", Some(m), false),
+            JoinWorldWay::Stream(m.into())
+        );
+        assert_eq!(
+            join_world_way("off", Some(m), false),
+            JoinWorldWay::Download
+        );
+        assert_eq!(join_world_way("on", None, false), JoinWorldWay::Download);
+        assert_eq!(join_world_way("on", Some(m), true), JoinWorldWay::Download);
+        let def = crate::settings::SETTINGS
+            .iter()
+            .find(|d| d.key == STREAMING)
+            .expect("worlds.streaming is a setting");
+        assert_eq!(def.default, "on");
     }
 
     fn pkg(id: &str, version: u64, path: &str) -> Installed {
@@ -898,5 +1225,73 @@ mod tests {
                 .contains(&format!("\"signin\": \"{PUBLIC_ACCOUNT_SERVER}\"")),
             "web-preview-site.py PUBLIC_SERVER signin"
         );
+    }
+
+    /// `server` = production or testing (spec 11.6.1): `default` names the
+    /// ride server and the accounts server of the same environment; an
+    /// explicit URL and `off` are unchanged; the label says Test server.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_selected_servers_files_host_is_trusted_for_worlds() {
+        let testing = "https://ocw-test.newk.it:44433/worlds/x/manifest.json";
+        let prod = world_hosts_for(Server::Production, "");
+        assert_eq!(trusted_files_host(Server::Production), None);
+        assert_eq!(prod, ocw_worldstore::http::HostList::builtin());
+        assert!(prod.check(testing).is_err());
+        let test = world_hosts_for(Server::Testing, "");
+        assert_eq!(
+            trusted_files_host(Server::Testing).as_deref(),
+            Some("ocw-test.newk.it:44433")
+        );
+        assert!(test.check(testing).is_ok());
+        // Other ports and hosts stay refused; the built-ins stay.
+        assert!(test.check("https://ocw-test.newk.it/x").is_err());
+        assert!(test.check("https://example.org:44433/x").is_err());
+        assert!(test.check("https://ocw-files.newk.it:44433/x").is_ok());
+        assert!(
+            world_hosts_for(Server::Testing, "w.example.org")
+                .check("https://w.example.org/x")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_server_setting_picks_both_defaults() {
+        assert_eq!(Server::parse("production"), Some(Server::Production));
+        assert_eq!(Server::parse("Testing"), Some(Server::Testing));
+        assert_eq!(Server::parse("test"), Some(Server::Testing));
+        assert_eq!(Server::parse("staging"), None);
+        assert_eq!(Server::default(), Server::Production);
+        for (server, join, account) in [
+            (Server::Production, PUBLIC_JOIN_INFO, PUBLIC_ACCOUNT_SERVER),
+            (Server::Testing, TESTING_JOIN_INFO, TESTING_ACCOUNT_SERVER),
+        ] {
+            for d in ["default", "", " Default "] {
+                assert_eq!(resolve_for(server, d).unwrap().as_deref(), Some(join));
+                assert_eq!(
+                    resolve_account_for(server, d).unwrap().as_deref(),
+                    Some(account)
+                );
+            }
+            assert_eq!(resolve_for(server, "off").unwrap(), None);
+            assert_eq!(resolve_account_for(server, "none").unwrap(), None);
+            assert_eq!(
+                resolve_for(server, "https://other.example.org/join.json")
+                    .unwrap()
+                    .as_deref(),
+                Some("https://other.example.org/join.json")
+            );
+            // Both on one host, ports in neither (the server's join info names them).
+            assert_eq!(host_of(join), host_of(account));
+            assert_eq!(host_of(join), host_of(server.join_info()));
+        }
+        assert_eq!(host_of(TESTING_JOIN_INFO), "ocw-test.newk.it");
+        assert_eq!(host_of(TESTING_VOICE), "ocw-test.newk.it");
+        assert!(valid_url(TESTING_JOIN_INFO) && valid_account_url(TESTING_ACCOUNT_SERVER));
+        assert_eq!(label(TESTING_JOIN_INFO), "Test server (ocw-test.newk.it)");
+        assert_eq!(label(PUBLIC_JOIN_INFO), "Public server (ocw.newk.it)");
+        // Nothing selected in a test: production (the other tests rely on it).
+        assert_eq!(selected(), Server::Production);
+        assert_eq!(default_join_info(), PUBLIC_JOIN_INFO);
     }
 }

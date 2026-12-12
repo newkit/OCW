@@ -174,6 +174,29 @@ pub fn with_token(world: &World, server: &str, hello: Vec<u8>) -> Vec<u8> {
     }
 }
 
+/// The hello for a link's room (spec 6.2 *Rooms*: `room=` of the link;
+/// none: the server's room `main`).
+pub fn with_room(link: &JoinLink, hello: Vec<u8>) -> Vec<u8> {
+    use ocw_protocol::v1::client_message::Msg as C;
+    let Some(room) = &link.room else {
+        return hello;
+    };
+    match ocw_protocol::decode_client(&hello) {
+        Ok(C::Hello(mut h)) => {
+            h.room = Some(room.clone());
+            ocw_protocol::encode(&ocw_protocol::client_message(C::Hello(h)))
+        }
+        _ => hello,
+    }
+}
+
+/// The room of the ride's server (its link's), for every later hello.
+pub fn room(world: &World) -> Option<String> {
+    world
+        .get_resource::<Rejoin>()
+        .and_then(|r| r.link.as_ref()?.room.clone())
+}
+
 /// The server the ride is on, for the console and the token list.
 fn server_spec(world: &World) -> String {
     world
@@ -553,9 +576,21 @@ mod tests {
             Some("ab12")
         );
         assert_eq!(
-            decode(&with_token(&world, "198.51.100.2", hello)).rejoin_token,
+            decode(&with_token(&world, "198.51.100.2", hello.clone())).rejoin_token,
             None
         );
+        // A link's room (spec 6.2 *Rooms*) goes into the hello, and stays
+        // the ride's room for the later hellos.
+        let mut link = JoinLink::new("203.0.113.7", 47800);
+        assert_eq!(decode(&with_room(&link, hello.clone())).room, None);
+        link.room = Some("sunday-ride".into());
+        assert_eq!(
+            decode(&with_room(&link, hello)).room.as_deref(),
+            Some("sunday-ride")
+        );
+        assert_eq!(room(&world), None);
+        joined_link(&mut world, &link);
+        assert_eq!(room(&world).as_deref(), Some("sunday-ride"));
     }
 
     /// A networked game server on `addr` with its identity kept in `dir`

@@ -409,7 +409,7 @@ pub mod console {
             return Err("net check: already checking".into());
         }
         let default = crate::ride::public::url(world)
-            .unwrap_or_else(|| ocw_client::public::PUBLIC_JOIN_INFO.to_owned());
+            .unwrap_or_else(|| ocw_client::public::default_join_info().to_owned());
         // `net check` while joined: the server of this ride.
         let host = if host.is_empty() {
             world

@@ -39,8 +39,8 @@ pub mod tls;
 pub mod webtransport;
 
 pub use client::{ClientOptions, LinkStatus, NetClient};
-pub use join_http::{JoinBoard, JoinFront, JoinInfo};
-pub use server::{EndpointCounters, NetServer, Transport, WebCertChange};
+pub use join_http::{JoinBoard, JoinFront, JoinInfo, JoinRoom};
+pub use server::{EndpointCounters, Games, NetServer, Transport, WebCertChange};
 pub use tls::{ServerIdentity, ServerTrust, WebIdentity};
 
 use std::net::{SocketAddr, ToSocketAddrs};

@@ -87,6 +87,12 @@ pub struct BotRider {
 }
 
 impl BotRider {
+    /// Joins this room of the server (spec 6.2 *Rooms*; none: `main`).
+    pub fn with_room(mut self, room: Option<String>) -> Self {
+        self.hello.room = room;
+        self
+    }
+
     pub fn new(config: RiderConfig, route: Route) -> Self {
         let hello = v1::Hello {
             protocol_version: PROTOCOL_VERSION,
@@ -105,6 +111,7 @@ impl BotRider {
             rejoin_token: None,
             // Compact and split snapshots (spec 6.2.1 T1 / T2), as the apps.
             compact_snapshots: true,
+            room: None,
         };
         // Exactly the profile the server will use for this hello.
         let profile = ocw_server::physics_profile(&hello);

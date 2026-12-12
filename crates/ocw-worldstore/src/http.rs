@@ -281,7 +281,12 @@ pub fn request(
     let mut url = url.to_string();
     for _ in 0..=config.max_redirects {
         config.hosts.check(&url).map_err(NetError::Refused)?;
-        let mut req = agent.get(&url);
+        // Never a compressed body: a CDN (GitHub Pages) compresses on the
+        // fly and then answers a range request with `Content-Range` of
+        // the compressed size and a piece of a gzip stream, which the
+        // client cannot unpack ("incomplete deflate stream"; found on
+        // the first real join, spec 4.7.4 *Stream on join*).
+        let mut req = agent.get(&url).header("Accept-Encoding", "identity");
         if let Some(r) = &range {
             let h = if open_end {
                 format!("bytes={}-", r.start)
@@ -581,6 +586,41 @@ impl RangeFetch for HttpRangeFetch {
 mod tests {
     use super::*;
     use crate::serve::RangeServer;
+
+    /// A request never accepts a compressed body: GitHub Pages answers a
+    /// ranged request that accepts gzip with a gzip piece the client
+    /// cannot unpack (the production join streaming from the mirror
+    /// failed with "incomplete deflate stream").
+    #[test]
+    fn requests_ask_for_an_uncompressed_body() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = c.read(&mut buf).unwrap();
+            c.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1/10\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase()
+        });
+        let cfg = HttpConfig::default();
+        let mut a = request(
+            &agent(&cfg),
+            &cfg,
+            &format!("http://127.0.0.1:{port}/x.ocwpkg"),
+            Some(0..2),
+            false,
+            None,
+        )
+        .unwrap();
+        let mut body = String::new();
+        a.body.read_to_string(&mut body).unwrap();
+        assert_eq!((a.status, body.as_str()), (206, "ok"));
+        let head = seen.join().unwrap();
+        assert!(head.contains("accept-encoding: identity"), "{head}");
+        assert!(head.contains("range: bytes=0-1"), "{head}");
+    }
 
     #[test]
     fn only_pinned_hosts_and_local_test_servers() {

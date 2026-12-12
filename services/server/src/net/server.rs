@@ -28,7 +28,27 @@ use tokio::sync::mpsc as tmpsc;
 use super::framing::{read_frame, write_frame};
 use super::tls::WebIdentity;
 use super::{ServerIdentity, close_code, server_unreliable, webtransport};
-use crate::{ConnectionId, GameServer};
+use crate::{ConnectionId, GameServer, MAIN_ROOM};
+
+/// The games of a server's rooms as the network sees them (spec 6.2
+/// *Rooms*): a single [`GameServer`] is a server with its room `main`
+/// alone.
+pub trait Games {
+    /// The game of `room`; `None`: no such room (any more).
+    fn game(&mut self, room: &str) -> Option<&mut GameServer>;
+}
+
+impl Games for GameServer {
+    fn game(&mut self, room: &str) -> Option<&mut GameServer> {
+        (room == MAIN_ROOM).then_some(self)
+    }
+}
+
+impl Peer {
+    fn id(&self) -> Option<ConnectionId> {
+        self.bound.as_ref().map(|(_, id)| *id)
+    }
+}
 
 /// Reliable messages waiting for one client: a client this far behind is
 /// disconnected. (Snapshots do not wait here: [`SnapshotSlot`].)
@@ -195,7 +215,9 @@ enum NetEvent {
 }
 
 struct Peer {
-    id: ConnectionId,
+    /// The room and its connection, from the first message on (spec 6.2
+    /// *Rooms*): `None` before it.
+    bound: Option<(String, ConnectionId)>,
     conn: PeerConn,
     outbound: tmpsc::Sender<Vec<u8>>,
     snapshots: Arc<SnapshotSlot>,
@@ -589,7 +611,7 @@ impl NetServer {
     /// Delivers everything the connections received since the last call to
     /// `game` and sends its replies. Call once per tick, before
     /// [`GameServer::tick`].
-    pub fn pump(&mut self, game: &mut GameServer) {
+    pub fn pump<G: Games + ?Sized>(&mut self, games: &mut G) {
         self.health();
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -599,16 +621,8 @@ impl NetServer {
                     outbound,
                     snapshots,
                 } => {
-                    let id = game.connect();
-                    // Where the rider reached us: the voice URL in their
-                    // grants (spec §7.1.1).
-                    game.set_connection_addresses(
-                        id,
-                        conn.quic().local_ip(),
-                        conn.remote_address(),
-                    );
                     let transport = conn.transport();
-                    tracing::info!(remote = %conn.remote_address(), ?id, transport = transport.name(), "client connected");
+                    tracing::info!(remote = %conn.remote_address(), transport = transport.name(), "client connected");
                     match transport {
                         Transport::Quic => self.quic_counters.connections += 1,
                         Transport::WebTransport => self.web_counters.connections += 1,
@@ -616,7 +630,7 @@ impl NetServer {
                     self.peers.insert(
                         token,
                         Peer {
-                            id,
+                            bound: None,
                             conn,
                             outbound,
                             snapshots,
@@ -628,7 +642,7 @@ impl NetServer {
                     bytes,
                     datagram,
                 } => {
-                    let Some(peer) = self.peers.get(&token) else {
+                    let Some(peer) = self.peers.get_mut(&token) else {
                         continue;
                     };
                     let c = match peer.conn.transport() {
@@ -637,13 +651,46 @@ impl NetServer {
                     };
                     c.messages_in += 1;
                     c.datagrams_in += u64::from(datagram);
-                    let replies = game.handle(peer.id, &bytes);
+                    // The first message binds the connection to the room
+                    // its Hello names (spec 6.2 *Rooms*); a room this
+                    // server does not run is refused, and the client may
+                    // send another Hello.
+                    if peer.bound.is_none() {
+                        let room = crate::hello_room(&bytes);
+                        let Some(game) = games.game(&room) else {
+                            tracing::info!(remote = %peer.conn.remote_address(), %room, "hello for a room this server does not run");
+                            deliver_all(
+                                peer,
+                                vec![crate::reject_message(format!(
+                                    "There is no ride \u{201c}{room}\u{201d} on this server (any more)."
+                                ))],
+                            );
+                            continue;
+                        };
+                        let id = game.connect();
+                        // Where the rider reached us: the voice URL in
+                        // their grants (spec §7.1.1).
+                        game.set_connection_addresses(
+                            id,
+                            peer.conn.quic().local_ip(),
+                            peer.conn.remote_address(),
+                        );
+                        tracing::info!(remote = %peer.conn.remote_address(), ?id, %room, "client bound to its room");
+                        peer.bound = Some((room, id));
+                    }
+                    let Some((room, id)) = peer.bound.clone() else {
+                        continue;
+                    };
+                    let Some(game) = games.game(&room) else {
+                        continue;
+                    };
+                    let replies = game.handle(id, &bytes);
                     deliver_all(peer, replies);
                     // A rejoin took over a lost connection's rider (spec
                     // 6.2 *Rejoin*): that connection goes at once instead
                     // of after its idle timeout.
                     for old in game.take_replaced() {
-                        if let Some(p) = self.peers.values().find(|p| p.id == old) {
+                        if let Some(p) = self.peers.values().find(|p| p.id() == Some(old)) {
                             tracing::info!(remote = %p.conn.remote_address(), ?old, "closing the connection a rejoin replaced");
                             p.conn.close(close_code::NORMAL, b"replaced by a rejoin");
                         }
@@ -665,9 +712,23 @@ impl NetServer {
                         } else {
                             tracing::info!(remote = %peer.conn.remote_address(), transport = peer.conn.transport().name(), %reason, "client disconnected");
                         }
-                        game.disconnect(peer.id);
+                        if let Some((room, id)) = &peer.bound
+                            && let Some(game) = games.game(room)
+                        {
+                            game.disconnect(*id);
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    /// Closes the connections of a room that ended (spec 6.2 *Rooms*),
+    /// telling their clients `reason`.
+    pub fn close_room(&mut self, room: &str, reason: &str) {
+        for p in self.peers.values() {
+            if p.bound.as_ref().is_some_and(|(r, _)| r == room) {
+                p.conn.close(close_code::NORMAL, reason.as_bytes());
             }
         }
     }
@@ -679,7 +740,11 @@ impl NetServer {
             return;
         }
         let joined: std::collections::BTreeSet<ConnectionId> = game.connections().collect();
-        for peer in self.peers.values().filter(|p| joined.contains(&p.id)) {
+        for peer in self
+            .peers
+            .values()
+            .filter(|p| p.id().is_some_and(|id| joined.contains(&id)))
+        {
             deliver_all(peer, messages.to_vec());
         }
     }
@@ -708,7 +773,7 @@ impl NetServer {
             }
         }
         for (conn, list) in by_conn {
-            if let Some(peer) = self.peers.values().find(|p| p.id == conn) {
+            if let Some(peer) = self.peers.values().find(|p| p.id() == Some(conn)) {
                 deliver_all(peer, list);
             }
         }
@@ -718,7 +783,11 @@ impl NetServer {
     /// Sends one message to the given connections (a world change goes to
     /// the riders of the ended session, a late answer to its asker).
     pub fn send_to(&mut self, conns: &[ConnectionId], bytes: &[u8]) {
-        for peer in self.peers.values().filter(|p| conns.contains(&p.id)) {
+        for peer in self
+            .peers
+            .values()
+            .filter(|p| p.id().is_some_and(|id| conns.contains(&id)))
+        {
             deliver_all(peer, vec![bytes.to_vec()]);
         }
     }
