@@ -15,6 +15,13 @@
 //!   [`ACCOUNT_SETTING`] (`account.server`, desktop) changes or clears it
 //!   ([`resolve_account`]), the browser page's `config.json` names it
 //!   (`signin`).
+//! - [`Server`] (the setting `net.server`, desktop): `production` (the default)
+//!   or `testing` – the test server beside it (`ocw-test.newk.it`,
+//!   spec 11.6.1). It decides what `default` means for `net.public_server`
+//!   and `account.server`, so the ride server and the sign-in server always
+//!   change together; an explicit URL, `--join`, `--account-server` or
+//!   `OCW_ACCOUNT_SERVER` still wins. No ports are written anywhere: the
+//!   server's join info names them.
 //! - [`JoinInfo::parse`]: the server's `/join.json` (untrusted: only
 //!   checked values come out), as the kiosk reads it.
 //! - [`match_world`]: is the server's world installed here – by its
@@ -36,6 +43,78 @@ pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it:44433";
 pub const PUBLIC_ACCOUNT_SERVER: &str = "https://ocw.newk.it:44433/id";
 /// The desktop's setting that changes or clears [`PUBLIC_ACCOUNT_SERVER`].
 pub const ACCOUNT_SETTING: &str = "account.server";
+/// The test server's join info, voice and accounts service (spec 11.6.1: a
+/// second environment on the deploy server's machine; open to anyone with
+/// the link, its home page says "Test server").
+pub const TESTING_JOIN_INFO: &str = "https://ocw-test.newk.it:44433/join.json";
+pub const TESTING_VOICE: &str = "wss://ocw-test.newk.it:44433";
+pub const TESTING_ACCOUNT_SERVER: &str = "https://ocw-test.newk.it:44433/id";
+/// The desktop's setting that picks the server `default` means.
+pub const SERVER_SETTING: &str = "net.server";
+
+/// Which server `default` names: the public one or the test server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Server {
+    #[default]
+    Production,
+    Testing,
+}
+
+impl Server {
+    /// The setting's value: `production` or `testing` (also `test`).
+    pub fn parse(text: &str) -> Option<Server> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "production" => Some(Server::Production),
+            "testing" | "test" => Some(Server::Testing),
+            _ => None,
+        }
+    }
+
+    pub fn join_info(self) -> &'static str {
+        match self {
+            Server::Production => PUBLIC_JOIN_INFO,
+            Server::Testing => TESTING_JOIN_INFO,
+        }
+    }
+
+    pub fn account_server(self) -> &'static str {
+        match self {
+            Server::Production => PUBLIC_ACCOUNT_SERVER,
+            Server::Testing => TESTING_ACCOUNT_SERVER,
+        }
+    }
+}
+
+static SELECTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Picks the server `default` names, once at the start (the desktop reads
+/// the setting `server` there); nothing else changes it.
+pub fn select(server: Server) {
+    SELECTED.store(
+        matches!(server, Server::Testing) as u8,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The server picked by [`select`] (production until then).
+pub fn selected() -> Server {
+    if SELECTED.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+        Server::Testing
+    } else {
+        Server::Production
+    }
+}
+
+/// What `default` means for the ride server: [`selected`]'s join info.
+pub fn default_join_info() -> &'static str {
+    selected().join_info()
+}
+
+/// What `default` means for the accounts server.
+pub fn default_account_server() -> &'static str {
+    selected().account_server()
+}
+
 /// The fallback for a join's missing world when neither the join info
 /// (`world_manifest`) nor the signed world catalogue offers it (spec 4.7.1
 /// *Download on join*, Q4 (a), Q5 (c)): the browser preview's published
@@ -57,9 +136,14 @@ pub const FETCH_TIMEOUT_S: u64 = 10;
 /// [`PUBLIC_JOIN_INFO`], `off` / `none` → none, an `https://` URL (or
 /// `http://` on this computer: a local test server's `--join-http`) → it.
 pub fn resolve(setting: &str) -> Result<Option<String>, String> {
+    resolve_for(selected(), setting)
+}
+
+/// [`resolve`] with `default` meaning `server`'s join info.
+pub fn resolve_for(server: Server, setting: &str) -> Result<Option<String>, String> {
     let s = setting.trim();
     match s.to_ascii_lowercase().as_str() {
-        "" | "default" => Ok(Some(PUBLIC_JOIN_INFO.to_owned())),
+        "" | "default" => Ok(Some(server.join_info().to_owned())),
         "off" | "none" => Ok(None),
         _ if valid_url(s) || valid_manifest_url(s) => Ok(Some(s.to_owned())),
         _ => Err(format!(
@@ -74,9 +158,14 @@ pub fn resolve(setting: &str) -> Result<Option<String>, String> {
 /// anonymously), an `https://` URL (or `http://` on the loopback address,
 /// for development) → it, without a trailing `/`.
 pub fn resolve_account(setting: &str) -> Result<Option<String>, String> {
+    resolve_account_for(selected(), setting)
+}
+
+/// [`resolve_account`] with `default` meaning `server`'s accounts service.
+pub fn resolve_account_for(server: Server, setting: &str) -> Result<Option<String>, String> {
     let s = setting.trim().trim_end_matches('/');
     match s.to_ascii_lowercase().as_str() {
-        "" | "default" => Ok(Some(PUBLIC_ACCOUNT_SERVER.to_owned())),
+        "" | "default" => Ok(Some(server.account_server().to_owned())),
         "off" | "none" => Ok(None),
         _ if valid_account_url(s) => Ok(Some(s.to_owned())),
         _ => Err(format!(
@@ -87,7 +176,7 @@ pub fn resolve_account(setting: &str) -> Result<Option<String>, String> {
 
 /// [`resolve_account`], a bad value counting as `default`.
 pub fn resolve_account_or_default(setting: &str) -> Option<String> {
-    resolve_account(setting).unwrap_or_else(|_| Some(PUBLIC_ACCOUNT_SERVER.to_owned()))
+    resolve_account(setting).unwrap_or_else(|_| Some(default_account_server().to_owned()))
 }
 
 /// An accounts server's URL: `https://`, or `http://` on the loopback
@@ -108,7 +197,7 @@ pub fn valid_account_url(s: &str) -> bool {
 /// [`resolve`], a bad value counting as `default` (the registry checks it
 /// when it is set).
 pub fn resolve_or_default(setting: &str) -> Option<String> {
-    resolve(setting).unwrap_or_else(|_| Some(PUBLIC_JOIN_INFO.to_owned()))
+    resolve(setting).unwrap_or_else(|_| Some(default_join_info().to_owned()))
 }
 
 fn valid_url(s: &str) -> bool {
@@ -118,6 +207,37 @@ fn valid_url(s: &str) -> bool {
             && rest.len() < 300
             && !s.contains(|c: char| c.is_whitespace() || c == '"' || c.is_control())
     })
+}
+
+/// The files host (`host:port`) a selected server's worlds come from,
+/// trusted for downloads and streaming like the built-in hosts (spec
+/// 4.7.4 *Stream on join*): the authority of its join info. The
+/// production server's files host is already in `DEFAULT_HOSTS`, so
+/// production adds nothing.
+pub fn trusted_files_host(server: Server) -> Option<String> {
+    match server {
+        Server::Production => None,
+        Server::Testing => {
+            let rest = server.join_info().split_once("://")?.1;
+            let authority = rest.split(['/', '?', '#']).next()?;
+            Some(authority.to_ascii_lowercase())
+        }
+    }
+}
+
+/// The hosts worlds may be fetched from: the built-in list, the selected
+/// server's files host ([`trusted_files_host`]) and `worlds.extra_hosts`.
+pub fn world_hosts_for(server: Server, extra: &str) -> ocw_worldstore::http::HostList {
+    let list = ocw_worldstore::http::HostList::builtin();
+    match trusted_files_host(server) {
+        Some(h) => list.with_extra(&h).with_extra(extra),
+        None => list.with_extra(extra),
+    }
+}
+
+/// [`world_hosts_for`] the server `net.server` selected at the start.
+pub fn world_hosts(extra: &str) -> ocw_worldstore::http::HostList {
+    world_hosts_for(selected(), extra)
 }
 
 /// The server's host for people: `ocw.newk.it` (the port left out:
@@ -144,6 +264,9 @@ pub fn host_of(url: &str) -> &str {
 /// The row of the Join page and the start choice: "Public server
 /// (ocw.newk.it)".
 pub fn label(url: &str) -> String {
+    if host_of(url) == host_of(TESTING_JOIN_INFO) {
+        return format!("Test server ({})", host_of(url));
+    }
     format!("Public server ({})", host_of(url))
 }
 
@@ -1100,5 +1223,72 @@ mod tests {
                 .contains(&format!("\"signin\": \"{PUBLIC_ACCOUNT_SERVER}\"")),
             "web-preview-site.py PUBLIC_SERVER signin"
         );
+    }
+
+    /// `server` = production or testing (spec 11.6.1): `default` names the
+    /// ride server and the accounts server of the same environment; an
+    /// explicit URL and `off` are unchanged; the label says Test server.
+    #[test]
+    fn the_selected_servers_files_host_is_trusted_for_worlds() {
+        let testing = "https://ocw-test.newk.it:44433/worlds/x/manifest.json";
+        let prod = world_hosts_for(Server::Production, "");
+        assert_eq!(trusted_files_host(Server::Production), None);
+        assert_eq!(prod, ocw_worldstore::http::HostList::builtin());
+        assert!(prod.check(testing).is_err());
+        let test = world_hosts_for(Server::Testing, "");
+        assert_eq!(
+            trusted_files_host(Server::Testing).as_deref(),
+            Some("ocw-test.newk.it:44433")
+        );
+        assert!(test.check(testing).is_ok());
+        // Other ports and hosts stay refused; the built-ins stay.
+        assert!(test.check("https://ocw-test.newk.it/x").is_err());
+        assert!(test.check("https://example.org:44433/x").is_err());
+        assert!(test.check("https://ocw-files.newk.it:44433/x").is_ok());
+        assert!(
+            world_hosts_for(Server::Testing, "w.example.org")
+                .check("https://w.example.org/x")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_server_setting_picks_both_defaults() {
+        assert_eq!(Server::parse("production"), Some(Server::Production));
+        assert_eq!(Server::parse("Testing"), Some(Server::Testing));
+        assert_eq!(Server::parse("test"), Some(Server::Testing));
+        assert_eq!(Server::parse("staging"), None);
+        assert_eq!(Server::default(), Server::Production);
+        for (server, join, account) in [
+            (Server::Production, PUBLIC_JOIN_INFO, PUBLIC_ACCOUNT_SERVER),
+            (Server::Testing, TESTING_JOIN_INFO, TESTING_ACCOUNT_SERVER),
+        ] {
+            for d in ["default", "", " Default "] {
+                assert_eq!(resolve_for(server, d).unwrap().as_deref(), Some(join));
+                assert_eq!(
+                    resolve_account_for(server, d).unwrap().as_deref(),
+                    Some(account)
+                );
+            }
+            assert_eq!(resolve_for(server, "off").unwrap(), None);
+            assert_eq!(resolve_account_for(server, "none").unwrap(), None);
+            assert_eq!(
+                resolve_for(server, "https://other.example.org/join.json")
+                    .unwrap()
+                    .as_deref(),
+                Some("https://other.example.org/join.json")
+            );
+            // Both on one host, ports in neither (the server's join info names them).
+            assert_eq!(host_of(join), host_of(account));
+            assert_eq!(host_of(join), host_of(server.join_info()));
+        }
+        assert_eq!(host_of(TESTING_JOIN_INFO), "ocw-test.newk.it");
+        assert_eq!(host_of(TESTING_VOICE), "ocw-test.newk.it");
+        assert!(valid_url(TESTING_JOIN_INFO) && valid_account_url(TESTING_ACCOUNT_SERVER));
+        assert_eq!(label(TESTING_JOIN_INFO), "Test server (ocw-test.newk.it)");
+        assert_eq!(label(PUBLIC_JOIN_INFO), "Public server (ocw.newk.it)");
+        // Nothing selected in a test: production (the other tests rely on it).
+        assert_eq!(selected(), Server::Production);
+        assert_eq!(default_join_info(), PUBLIC_JOIN_INFO);
     }
 }

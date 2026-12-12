@@ -263,7 +263,7 @@ fn keep_region(args: &Args, url: &str) {
     use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
     use ocw_worldstore::region_http::{HttpRegionSource, keep_area};
     let opts = load_options(args).unwrap_or_else(|e| fail(e));
-    let hosts = HostList::builtin().with_extra(&args.world_extra_hosts);
+    let hosts = ocw_client::public::world_hosts(&args.world_extra_hosts);
     hosts.check(url).unwrap_or_else(|e| fail(e));
     let started = std::time::Instant::now();
     // The centre: --keep-at, else the first route's start (the base is

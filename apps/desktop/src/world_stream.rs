@@ -195,7 +195,7 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
     use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
     use ocw_worldstore::stream::disk::{RegionChunks, STREAM_DIR, budget_of_gb};
     let opts = crate::worlds::load_options(args)?;
-    let hosts = HostList::builtin().with_extra(&args.world_extra_hosts);
+    let hosts = ocw_client::public::world_hosts(&args.world_extra_hosts);
     hosts.check(url)?;
     let root = opts.cache.root().to_path_buf();
     let http = ocw_worldstore::stream::file::HttpOpen {

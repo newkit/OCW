@@ -118,7 +118,7 @@ fn files_site(args: &Args) -> Option<HttpRegionSource> {
     let opts = crate::worlds::load_options(args)
         .map_err(|e| bevy::log::warn!("region downloads: no files site ({e})"))
         .ok()?;
-    let hosts = HostList::builtin().with_extra(&args.world_extra_hosts);
+    let hosts = ocw_client::public::world_hosts(&args.world_extra_hosts);
     Some(
         HttpRegionSource::new(
             HttpRangeFetch::new(HttpConfig {

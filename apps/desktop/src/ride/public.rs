@@ -183,6 +183,9 @@ pub struct JoinWorld {
     /// `worlds.streaming`: on streams a missing world (spec 4.7.4 Q4).
     pub streaming: String,
     pub extra_hosts: String,
+    /// The selected server (`net.server`): its files host is trusted for
+    /// streaming and downloads like the built-in hosts (spec 4.7.4).
+    pub server: public::Server,
     /// The signed world catalogue (`OCW_WORLD_CATALOGUE` for a test
     /// site).
     pub catalogue_url: String,
@@ -213,6 +216,7 @@ impl JoinWorld {
             streaming: get(public::STREAMING, "on"),
             ask_above_mb: get(public::ASK_ABOVE_MB, "250").parse().unwrap_or(250),
             extra_hosts: get("worlds.extra_hosts", "none").replace("none", ""),
+            server: public::selected(),
             catalogue_url: sites.map_or_else(
                 || {
                     std::env::var("OCW_WORLD_CATALOGUE")
@@ -231,7 +235,7 @@ impl JoinWorld {
     }
 
     fn hosts(&self) -> ocw_worldstore::http::HostList {
-        ocw_worldstore::http::HostList::builtin().with_extra(&self.extra_hosts)
+        public::world_hosts_for(self.server, &self.extra_hosts)
     }
 }
 
@@ -716,6 +720,7 @@ mod tests {
             ask_above_mb: mb,
             streaming: "off".into(),
             extra_hosts: String::new(),
+            server: public::Server::Production,
             catalogue_url: format!("{}/w/catalogue.json", site.url()),
             mirror_url: String::new(),
         };
@@ -784,6 +789,41 @@ mod tests {
             }
             _ => panic!("expected the stream"),
         }
+        assert_eq!(pkg_requests(), 0);
+        // The selected server's files host streams with no
+        // `worlds.extra_hosts` entry (spec 4.7.4); the same host with the
+        // production server selected falls back to the download.
+        let on_test_host = "https://ocw-test.newk.it:44433/worlds/test/valley/4/manifest.json";
+        let testing = JoinWorld {
+            server: public::Server::Testing,
+            ..streaming.clone()
+        };
+        let o = get_world(
+            info.clone(),
+            "missing".into(),
+            Some(on_test_host.into()),
+            false,
+            &testing,
+            &opts,
+            &|_, _| {},
+        );
+        assert!(
+            matches!(&o, Outcome::Stream(_, url) if url == on_test_host),
+            "testing selected: streams from its own host"
+        );
+        let o = get_world(
+            info.clone(),
+            "missing".into(),
+            Some(on_test_host.into()),
+            false,
+            &streaming,
+            &opts,
+            &|_, _| {},
+        );
+        assert!(
+            !matches!(o, Outcome::Stream(..)),
+            "production selected: the test host is not trusted"
+        );
         assert_eq!(pkg_requests(), 0);
         // Streaming off: today's download (here: asks, 0 MB limit).
         let off = JoinWorld {
