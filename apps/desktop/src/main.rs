@@ -668,7 +668,10 @@ fn main() -> AppExit {
             ("", Some(j)) if j != "public" => j.to_owned(),
             _ => host.clone(),
         };
-        std::process::exit(netcheck::cli(&host, ocw_client::public::default_join_info()));
+        std::process::exit(netcheck::cli(
+            &host,
+            ocw_client::public::default_join_info(),
+        ));
     }
     // ocw.toml (spec 3.2.4; the old files migrated into it once) with the
     // settings and the local riders (spec 3.2.1): before anything reads
@@ -676,7 +679,8 @@ fn main() -> AppExit {
     let loaded = settings::load(&mut args, &matches);
     // `server = testing` (spec 11.6.1): the test server is what the ride
     // server's and the accounts server's `default` name.
-    if let ocw_client::settings::Value::Text(s) = loaded.settings.value(ocw_client::public::SERVER_SETTING)
+    if let ocw_client::settings::Value::Text(s) =
+        loaded.settings.value(ocw_client::public::SERVER_SETTING)
         && let Some(server) = ocw_client::public::Server::parse(&s)
     {
         ocw_client::public::select(server);
