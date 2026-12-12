@@ -22,6 +22,12 @@ clap.workspace = true
 # findings.jsonl and quality.json (spec 4.8.10 W1).
 serde_json.workspace = true
 
+# The builder's allocator on Linux (spec 4.7 *Build memory*, as the game
+# server's, 11.5): jemalloc returns what a stage frees to the OS, where
+# glibc's malloc kept gigabytes of a large region's build resident.
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator.workspace = true
+
 [dev-dependencies]
 tempfile = "3"
 
