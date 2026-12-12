@@ -176,7 +176,7 @@ stage_pieces() {
       unset "run_pid[$p]" "run_m[$p]"
       tries[$p]=$(( ${tries[$p]:-0} + 1 ))
       if [ $rc -eq 0 ]; then
-        say "piece $p on $m: done; $(grep -h '^measure: package:' "$RUN/logs/piece-$p.log" | tail -1)"
+        say "piece $p on $m: done; $(grep -ho 'measure: package:.*' "$RUN/logs/piece-$p.log" | tail -1)"
       elif [ $rc -eq 3 ]; then
         # remote.sh refused (machine disabled meanwhile): not a try.
         tries[$p]=$(( tries[$p] - 1 )); pending+=("$p"); wait_until[$m]=$((SECONDS + 600))
@@ -244,7 +244,7 @@ stage_grid() {
   [ -z "$missing" ] || { say "grid: pieces not done: $(echo $missing)"; exit 1; }
   say "grid: pass 3 on $GRID_HOST (log $RUN/logs/grid.log)"
   run_step "$GRID_HOST" "$RUN/logs/grid.log" grid || { say "grid: FAILED"; tail -20 "$RUN/logs/grid.log"; exit 1; }
-  grep '^measure\|^grid: \|done before' "$RUN/logs/grid.log" || true
+  grep -E "grid: exit|^grid: |done before" "$RUN/logs/grid.log" || true
 }
 
 stage_seams() {
