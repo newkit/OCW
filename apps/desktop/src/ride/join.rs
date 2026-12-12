@@ -9,9 +9,13 @@
 //! 2. The `Welcome` names the course: a test route, or a world package's
 //!    road graph (its name and graph fingerprint) with a route or free
 //!    ride. The package is looked up among the installed worlds; missing,
-//!    the join fails with what to install (a `world=` manifest URL in the
-//!    link: `--fetch-world URL`). A user key nobody here trusts asks first
-//!    (the trust dialog, `join.continue` / `join.cancel`).
+//!    it is **streamed** with `worlds.streaming` on (the default, spec
+//!    4.7.4 Q4 (a)) from the manifest the public join found
+//!    ([`StreamJoin`]) or the link's `world=` manifest URL – the ride
+//!    starts once the first 5 km are in the disk cache, as `--world URL`;
+//!    else the join fails with what to install (`--fetch-world URL`). A
+//!    user key nobody here trusts asks first (the trust dialog,
+//!    `join.continue` / `join.cancel`).
 //! 3. The course is loaded like any ride switch (`super::start_load`);
 //!    its road graph must be the server's. Then the session switches in
 //!    one frame: the probe connection becomes the ride's link
@@ -35,6 +39,20 @@ use super::choice::{RideChoice, WorldMode};
 use super::{Follow, RideCatalog, Then};
 use crate::Args;
 use crate::connection::{PendingLink, ServerLink};
+
+/// The manifest URL the join streams the server's world from when it is
+/// not installed (spec 4.7.4 Q4 (a)): set by the public join
+/// (`super::public`, the join info's `world_manifest`, the catalogue's or
+/// the mirror's), taken by the course choice.
+#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+pub struct StreamJoin(pub String);
+
+/// `worlds.streaming` (default on; tests without settings: on).
+pub fn streaming_on(world: &World) -> bool {
+    world
+        .get_resource::<ocw_ui::settings::UserSettings>()
+        .is_none_or(|s| s.value(ocw_client::public::STREAMING).to_string() != "off")
+}
 
 /// The join in progress: its connection and what it received.
 #[derive(Resource)]
@@ -147,6 +165,7 @@ fn connect(world: &mut World, link: JoinLink) -> Result<String, String> {
 }
 
 fn cancel(world: &mut World) {
+    world.remove_resource::<StreamJoin>();
     if let Some(p) = world.remove_resource::<Probe>()
         && let Ok(c) = p.client.into_inner()
     {
@@ -312,6 +331,7 @@ pub(super) fn course_choice_for(
     link: &JoinLink,
     course: &ServerCourse,
 ) -> Result<RideChoice, JoinFailure> {
+    let found_stream = world.remove_resource::<StreamJoin>().map(|s| s.0);
     let Some((name, _)) = &course.world else {
         let test = super::choice::TEST_ROUTES
             .iter()
@@ -339,6 +359,20 @@ pub(super) fn course_choice_for(
         .find(|e| wanted.is_some_and(|(id, v)| e.id == id && v.is_none_or(|v| e.version == v)))
         .or(candidates.first())
         .copied();
+    let mode = if course.graph_route.is_empty() {
+        WorldMode::FreeRide { start: None }
+    } else {
+        WorldMode::Route(course.graph_route.clone())
+    };
+    // Not installed: streamed from its manifest (spec 4.7.4 Q4 (a)) – the
+    // one the public join found, else the link's `world=` URL.
+    if entry.is_none()
+        && streaming_on(world)
+        && let Some(url) = found_stream.or_else(|| link.world_url().map(str::to_owned))
+    {
+        info!(manifest = %url, "the server's world is not installed: streaming it");
+        return Ok(RideChoice::World { world: url, mode });
+    }
     let Some(entry) = entry else {
         let what = link
             .world
@@ -356,11 +390,7 @@ pub(super) fn course_choice_for(
     };
     Ok(RideChoice::World {
         world: entry.spec.clone(),
-        mode: if course.graph_route.is_empty() {
-            WorldMode::FreeRide { start: None }
-        } else {
-            WorldMode::Route(course.graph_route.clone())
-        },
+        mode,
     })
 }
 

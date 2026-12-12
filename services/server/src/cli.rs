@@ -1618,7 +1618,10 @@ fn page_info(args: &Args, net: &NetServer, world: &JoinWorld) -> Page {
 /// `--world-manifest-url` must be an https URL (http only for localhost
 /// tests) without spaces.
 fn parse_manifest_url(s: &str) -> Result<String, String> {
-    let ok = (s.starts_with("https://") || s.starts_with("http://localhost"))
+    let local = ["http://localhost", "http://127.0.0.1", "http://[::1]"]
+        .iter()
+        .any(|p| s.strip_prefix(p).is_some_and(|r| r.starts_with([':', '/'])));
+    let ok = (s.starts_with("https://") || local)
         && !s.contains(|c: char| c.is_whitespace() || c == '"' || c.is_control());
     if ok {
         Ok(s.to_owned())
@@ -1862,6 +1865,19 @@ mod tests {
             Some("https://x.example/m.json")
         );
         assert!(Args::try_parse_from(["ocw-server", "--world-manifest-url", "ftp://x"]).is_err());
+        // http only on this computer (a local test site).
+        for local in [
+            "http://127.0.0.1:8080/w/m.json",
+            "http://localhost/w/m.json",
+        ] {
+            assert!(parse_manifest_url(local).is_ok(), "{local}");
+        }
+        for bad in [
+            "http://127.0.0.1.example.org/m.json",
+            "http://files.example.org/m.json",
+        ] {
+            assert!(parse_manifest_url(bad).is_err(), "{bad}");
+        }
         assert!(
             Args::try_parse_from(["ocw-server"])
                 .unwrap()

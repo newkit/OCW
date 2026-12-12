@@ -1299,6 +1299,15 @@ mod tests {
         assert!(run(&mut app, "ride.current").contains("ride.switch --route hills"));
     }
 
+    /// Settings with these values (the rest default).
+    fn settings_with(values: &[(&str, &str)]) -> ocw_ui::settings::UserSettings {
+        let mut settings = ocw_ui::settings::UserSettings::default();
+        for (k, v) in values {
+            settings.settings.set(k, v).unwrap();
+        }
+        settings
+    }
+
     fn join_state(w: &World) -> ocw_client::join::JoinState {
         w.resource::<ocw_ui::join::JoinUi>().info.flow.state.clone()
     }
@@ -1477,6 +1486,9 @@ mod tests {
         };
         let (mut app, rides) = app("join-public-mirror");
         assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        // The download on join (worlds.streaming off; on is the stream
+        // join's test below).
+        app.insert_resource(settings_with(&[(ocw_client::public::STREAMING, "off")]));
         let public_of = |w: &World| {
             w.resource::<ocw_ui::join::JoinUi>()
                 .info
@@ -1601,12 +1613,10 @@ mod tests {
         );
         site.put("mirror/fiction/ridge/5/ridge.ocwpkg", pkg.clone());
         // worlds.ask_above_mb 0: always ask.
-        let mut settings = ocw_ui::settings::UserSettings::default();
-        settings
-            .settings
-            .set(ocw_client::public::ASK_ABOVE_MB, "0")
-            .unwrap();
-        app.insert_resource(settings);
+        app.insert_resource(settings_with(&[
+            (ocw_client::public::ASK_ABOVE_MB, "0"),
+            (ocw_client::public::STREAMING, "off"),
+        ]));
         *served.lock().unwrap() = format!(
             r#"{{"join": "ocw://127.0.0.1:{port}?cert={fp}&world=fiction/ridge@5",
                 "world": "fiction/ridge", "world_version": 5, "world_sha256": "{sha}"}}"#
@@ -1665,6 +1675,17 @@ mod tests {
             "ocw://localhost?world=https://worlds.example.org/valley/manifest.json",
         )
         .unwrap();
+        // worlds.streaming on (the default, spec 4.7.4 Q4 (a)): the link's
+        // manifest is streamed.
+        assert_eq!(
+            join::course_choice_for(app.world_mut(), &link, &course).unwrap(),
+            RideChoice::World {
+                world: "https://worlds.example.org/valley/manifest.json".into(),
+                mode: choice::WorldMode::FreeRide { start: None },
+            }
+        );
+        // Off: said plainly, with the download.
+        app.insert_resource(settings_with(&[(ocw_client::public::STREAMING, "off")]));
         let why = join::course_choice_for(app.world_mut(), &link, &course).unwrap_err();
         let m = why.message();
         assert!(
@@ -1686,6 +1707,242 @@ mod tests {
             join::course_choice_for(app.world_mut(), &link, &course).unwrap(),
             RideChoice::TestRoute("hills".into())
         );
+    }
+
+    /// A game server riding Streamtown free (spec 6.1), its start the
+    /// desktop's fixed one (`random_start(1)`).
+    fn streamtown_server(
+        net: std::sync::Arc<ocw_world::RoadNetwork>,
+    ) -> (
+        std::net::SocketAddr,
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use ocw_server::net::{NetServer, ServerIdentity};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let (edge, offset_m, forward) = net.random_start(1).unwrap();
+        let thread = std::thread::spawn(move || {
+            let id = ServerIdentity::self_signed().unwrap();
+            let mut server = NetServer::bind("127.0.0.1:0".parse().unwrap(), &id).unwrap();
+            tx.send((server.local_addr(), server.fingerprint().to_owned()))
+                .unwrap();
+            let mut game = ocw_server::GameServer::new(
+                ocw_server::Course::FreeRide {
+                    net,
+                    start: ocw_sim::FreeRideStart {
+                        edge,
+                        offset_m,
+                        forward,
+                    },
+                },
+                ocw_server::ServerConfig::default(),
+            );
+            while !s.load(Ordering::SeqCst) {
+                server.pump(&mut game);
+                let out = game.tick();
+                server.broadcast(&game, &out);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            server.shutdown();
+        });
+        let (addr, fp) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        (addr, fp, stop, thread)
+    }
+
+    /// Stream on join (spec 4.7.4 Q4 (a), at the app's layer): the public
+    /// server rides Streamtown, which is not installed (an empty world
+    /// cache), and its join info names the world's manifest
+    /// (`ocw-server --world-manifest-url`) on a local files site. With
+    /// `worlds.streaming` on (the default) the join streams it – the ride
+    /// starts with the corridor of its first 5 km in the cache and far
+    /// less than the package fetched, nothing installed –; with it off the
+    /// join downloads the whole package first, as before.
+    #[test]
+    fn joins_the_public_server_streaming_its_world() {
+        use ocw_client::join::JoinState;
+        use ocw_world::manifest::{
+            Attribution, Manifest, RootKeyPair, SignedManifest, SigningKeyPair,
+        };
+        let (mut app, rides) = app("join-stream");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let root = RootKeyPair::from_seed("Stream join test root", [31; 32]);
+        let cert = root.certify(
+            "stream join test key",
+            SigningKeyPair::public_key_of([32; 32]),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new([32; 32], cert).unwrap();
+        std::fs::create_dir_all(&rides).unwrap();
+        let root_file = rides.join("stream-root.pub.json");
+        std::fs::write(&root_file, root.public().to_json()).unwrap();
+        {
+            let mut args = app.world_mut().resource_mut::<Args>();
+            args.trust_root.push(root_file);
+            // The desktop's fixed free-ride start, as the server's.
+            args.random_start = Some(false);
+        }
+        let full = crate::world_stream::tests::package();
+        let pkg = full.to_bytes();
+        let sha = ocw_world::manifest::sha256(&pkg).to_string();
+        let mut m = Manifest::new(
+            "test/streamtown",
+            "Streamtown",
+            1,
+            now - 60,
+            "test",
+            vec![Attribution::openstreetmap()],
+        )
+        .unwrap();
+        m.add_file("streamtown.ocwpkg", &pkg).unwrap();
+        let site = ocw_worldstore::serve::RangeServer::memory([
+            (
+                "w/test/streamtown/1/manifest.json".to_string(),
+                SignedManifest::signed(&m, &key).to_json().into_bytes(),
+            ),
+            (
+                "w/test/streamtown/1/streamtown.ocwpkg".to_string(),
+                pkg.clone(),
+            ),
+        ]);
+        // No catalogue, no mirror: only the join info names the world.
+        app.insert_resource(public::WorldSites {
+            catalogue_url: format!("{}/none/catalogue.json", site.url()),
+            mirror_url: String::new(),
+        });
+        let net = std::sync::Arc::new(
+            ocw_world::RoadNetwork::new(full.graph.clone().unwrap())
+                .with_package_name("Streamtown"),
+        );
+        let (addr, fp, stop, thread) = streamtown_server(net.clone());
+        let port = addr.port();
+        let manifest = format!("{}/w/test/streamtown/1/manifest.json", site.url());
+        let info = format!(
+            r#"{{"join": "ocw://127.0.0.1:{port}?cert={fp}&world=test/streamtown@1",
+                "world": "test/streamtown", "world_version": 1, "world_sha256": "{sha}",
+                "world_manifest": "{manifest}"}}"#
+        );
+        app.insert_resource(public::PublicFetcher(std::sync::Arc::new(
+            move |_: &str| Ok(info.clone()),
+        )));
+        let pkg_bytes = || {
+            site.log()
+                .iter()
+                .filter(|l| l.path.ends_with(".ocwpkg"))
+                .map(|l| l.bytes)
+                .sum::<u64>()
+        };
+        // Streaming on (the default): joined on the streamed world.
+        run(&mut app, "join public");
+        assert!(
+            update_until(&mut app, |w| matches!(
+                join_state(w),
+                JoinState::Joined { .. }
+            )),
+            "{:?} {}",
+            join_state(app.world()),
+            app.world().resource::<ConsoleState>().log().join("\n")
+        );
+        assert_eq!(
+            app.world().resource::<Args>().world.as_deref(),
+            Some(manifest.as_str()),
+            "the ride's world is the manifest URL"
+        );
+        assert!(app.world().resource::<Args>().free_ride);
+        let streamed = pkg_bytes();
+        {
+            let stream = app.world().resource::<crate::world_stream::DesktopStream>();
+            assert!(stream.remote.is_some(), "streamed from the files site");
+            // The corridor of the first 5 km ahead of the start (to the
+            // road's end) was in place before the ride began.
+            let (edge, offset_m, forward) = net.random_start(1).unwrap();
+            let e = net.edge(edge);
+            let x0 = e.points[0][0] + offset_m;
+            let ahead_end = if forward {
+                (x0 + 5000.0).min(15_900.0)
+            } else {
+                (x0 - 5000.0).max(100.0)
+            };
+            let (lo, hi) = (x0.min(ahead_end), x0.max(ahead_end));
+            let mut x = lo;
+            while x <= hi {
+                let key = ocw_world::package::TileKey {
+                    x: (x / 1000.0).floor() as i32,
+                    z: 0,
+                };
+                assert!(
+                    stream.resident.is_resident(key),
+                    "{key:?} of the first 5 km"
+                );
+                x += 250.0;
+            }
+            assert!(
+                stream.resident.len() < full.tiles.len(),
+                "not the whole world: {}",
+                stream.status_line()
+            );
+            println!(
+                "stream join: {} package bytes of {}; {}",
+                streamed,
+                pkg.len(),
+                stream.status_line()
+            );
+        }
+        // Streamed by range requests only, never the whole file (the tiny
+        // test package's bytes are no measure: its chunks are smaller
+        // than the requests' overlap).
+        let pkg_requests: Vec<_> = site
+            .log()
+            .into_iter()
+            .filter(|l| l.path.ends_with(".ocwpkg"))
+            .collect();
+        assert!(streamed > 0 && !pkg_requests.is_empty());
+        assert!(
+            pkg_requests.iter().all(|l| l.range.is_some()),
+            "{pkg_requests:?}"
+        );
+        // Nothing installed: the stream's cache only.
+        let cache = ocw_worldstore::WorldCache::new(rides.join("no-cache"));
+        assert!(cache.resolve("test/streamtown@1").is_none());
+        // Streaming off: today's download of the whole package, then the
+        // join on the installed copy.
+        run(&mut app, "leave");
+        app.insert_resource(settings_with(&[(ocw_client::public::STREAMING, "off")]));
+        run(&mut app, "join public");
+        assert!(
+            update_until(&mut app, |w| matches!(
+                join_state(w),
+                JoinState::Joined { .. }
+            ) && w
+                .resource::<Args>()
+                .world
+                .as_deref()
+                .is_some_and(|w| !w.starts_with("http"))),
+            "{:?} {}",
+            join_state(app.world()),
+            app.world().resource::<ConsoleState>().log().join("\n")
+        );
+        assert!(
+            cache.resolve("test/streamtown@1").is_some(),
+            "downloaded whole"
+        );
+        assert!(
+            pkg_bytes() - streamed >= pkg.len() as u64,
+            "the whole package: {} of {}",
+            pkg_bytes() - streamed,
+            pkg.len()
+        );
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&rides);
     }
 
     /// Ride → Host a ride: the app's own server takes another rider over

@@ -54,13 +54,14 @@ pub const MAX_JOIN_INFO_BYTES: u64 = 65_536;
 pub const FETCH_TIMEOUT_S: u64 = 10;
 
 /// The join info URL `net.public_server` names: `default` (or empty) →
-/// [`PUBLIC_JOIN_INFO`], `off` / `none` → none, an `https://` URL → it.
+/// [`PUBLIC_JOIN_INFO`], `off` / `none` → none, an `https://` URL (or
+/// `http://` on this computer: a local test server's `--join-http`) → it.
 pub fn resolve(setting: &str) -> Result<Option<String>, String> {
     let s = setting.trim();
     match s.to_ascii_lowercase().as_str() {
         "" | "default" => Ok(Some(PUBLIC_JOIN_INFO.to_owned())),
         "off" | "none" => Ok(None),
-        _ if valid_url(s) => Ok(Some(s.to_owned())),
+        _ if valid_url(s) || valid_manifest_url(s) => Ok(Some(s.to_owned())),
         _ => Err(format!(
             "{SETTING}: {s:?} is not default, off or an https:// join info URL"
         )),
@@ -157,9 +158,13 @@ pub struct JoinInfo {
     pub world: Option<String>,
     pub world_version: Option<u64>,
     pub world_sha256: Option<String>,
-    /// A manifest URL to download the world from (`world_manifest`, when
-    /// the server names one; it names none yet).
+    /// A manifest URL to stream or download the world from
+    /// (`world_manifest`, `ocw-server --world-manifest-url`, spec 4.7.1
+    /// W1): `https://`, or `http://` on this computer (a test site).
     pub world_manifest: Option<String>,
+    /// The server's rooms (`rooms[]`, spec 6.2 *Rooms*), each with its
+    /// own world and manifest; empty for a server without rooms.
+    pub rooms: Vec<RoomInfo>,
     /// The test route of a server without a world.
     pub route: Option<String>,
     pub voice: Option<String>,
@@ -252,8 +257,13 @@ impl JoinInfo {
             world_version,
             world_sha256: world_sha256.map(str::to_owned),
             world_manifest: text("world_manifest")
-                .filter(|u| valid_url(u))
+                .filter(|u| valid_manifest_url(u))
                 .map(str::to_owned),
+            rooms: obj
+                .get("rooms")
+                .and_then(|r| r.as_array())
+                .map(|a| a.iter().filter_map(RoomInfo::parse).take(100).collect())
+                .unwrap_or_default(),
             route,
             voice: text("voice")
                 .filter(|v| (v.starts_with("wss://") || v.starts_with("ws://")) && linkish(v))
@@ -261,6 +271,21 @@ impl JoinInfo {
             webtransport: web_url.map(str::to_owned),
             cert_hashes,
         })
+    }
+
+    /// The manifest the world of `room` streams or downloads from: the
+    /// room's entry of `rooms[]` (`world_manifest`), else for the main
+    /// room (none, `main`, or a room the list does not name) the join
+    /// info's own `world_manifest` – the answer of `/join.json?room=ID`
+    /// names the room's world at the top already.
+    pub fn manifest_for(&self, room: Option<&str>) -> Option<String> {
+        let room = room.filter(|r| !r.is_empty() && *r != "main");
+        if let Some(r) = room
+            && let Some(entry) = self.rooms.iter().find(|e| e.id == r)
+        {
+            return entry.world_manifest.clone();
+        }
+        self.world_manifest.clone()
     }
 
     /// The server's world's manifest under `mirror`
@@ -289,6 +314,92 @@ impl JoinInfo {
             Some(v) => format!("{w}@{v}"),
             None => w.clone(),
         })
+    }
+}
+
+/// One room of the server's `rooms[]` (spec 6.2 *Rooms*): its id, world
+/// and manifest URL – only checked values.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RoomInfo {
+    pub id: String,
+    pub world: Option<String>,
+    pub world_version: Option<u64>,
+    pub world_manifest: Option<String>,
+}
+
+impl RoomInfo {
+    fn parse(v: &serde_json::Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let text = |k: &str| o.get(k).and_then(|v| v.as_str()).map(str::trim);
+        let id = text("id").filter(|id| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        })?;
+        Some(Self {
+            id: id.to_owned(),
+            world: text("world")
+                .filter(|w| {
+                    !w.is_empty()
+                        && w.len() <= 100
+                        && w.chars().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || "/_.-".contains(c)
+                        })
+                })
+                .map(str::to_owned),
+            world_version: o.get("world_version").and_then(|v| v.as_u64()),
+            world_manifest: text("world_manifest")
+                .filter(|u| valid_manifest_url(u))
+                .map(str::to_owned),
+        })
+    }
+}
+
+/// A world manifest's URL from a join info: `https://` (pinned hosts are
+/// checked when it is fetched), or `http://` on this computer (a local
+/// test site, as `ocw_worldstore::http::HostList::check` allows).
+pub fn valid_manifest_url(s: &str) -> bool {
+    let loopback = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
+        .iter()
+        .any(|p| s.strip_prefix(p).is_some_and(|r| r.starts_with([':', '/'])));
+    (valid_url(s) || loopback)
+        && s.len() < 500
+        && !s.contains(|c: char| c.is_whitespace() || c == '"' || c.is_control())
+}
+
+/// `worlds.streaming` (spec 4.7.4 Q4 (a)): on (the default) streams a
+/// joined server's missing world into the disk cache – the ride starts
+/// once its first 5 km are there –, off downloads it whole first
+/// ([`DOWNLOAD_ON_JOIN`]).
+pub const STREAMING: &str = "worlds.streaming";
+
+/// How a join gets a world that is not installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinWorldWay {
+    /// Stream it from this manifest URL (`worlds.streaming` on).
+    Stream(String),
+    /// Download the whole package first (`worlds.streaming` off, or the
+    /// rider asked for the download: *Download the world and join*, which
+    /// keeps it for offline rides).
+    Download,
+}
+
+/// The way for a missing world: `streaming` is the setting's value,
+/// `manifest` the manifest found for it (the join info's, the catalogue's
+/// or the mirror's), `explicit_download` the rider's *Download the world
+/// and join*.
+pub fn join_world_way(
+    streaming: &str,
+    manifest: Option<&str>,
+    explicit_download: bool,
+) -> JoinWorldWay {
+    match manifest {
+        Some(m) if !explicit_download && streaming.trim() != "off" => {
+            JoinWorldWay::Stream(m.to_owned())
+        }
+        _ => JoinWorldWay::Download,
     }
 }
 
@@ -484,6 +595,13 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("https://ride.example.org/join.json")
+        );
+        // A local test server's join info (`ocw-server --join-http`).
+        assert_eq!(
+            resolve("http://127.0.0.1:8080/join.json")
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:8080/join.json")
         );
         for bad in [
             "http://ride.example.org/join.json",
@@ -686,6 +804,90 @@ mod tests {
         let i =
             JoinInfo::parse(&short_id_info().replace("\"liechtenstein\"", "\"../x y\"")).unwrap();
         assert_eq!(i.world, None);
+    }
+
+    /// Spec 4.7.1 W1 / 4.7.4 Q4 (a): the join info's `world_manifest`
+    /// (`ocw-server --world-manifest-url`) and every room's own, as the
+    /// server writes them; a room's join takes its room's manifest, the
+    /// main room the top one; bad values are dropped.
+    #[test]
+    fn the_join_info_names_the_world_manifest_and_each_rooms() {
+        let top = "https://files.example.org:44433/ride/worlds/liechtenstein/10/manifest.json";
+        let andorra = "https://files.example.org:44433/ride/worlds/andorra/27/manifest.json";
+        let json = short_id_info().replace(
+            "\"voice\"",
+            &format!(
+                r#""world_manifest": "{top}",
+                   "rooms": [
+                     {{"id": "main", "world": "liechtenstein", "world_version": 10,
+                       "world_manifest": "{top}"}},
+                     {{"id": "andorra-climb", "world": "andorra", "world_version": 27,
+                       "world_manifest": "{andorra}", "route": "Coll de Ordino"}},
+                     {{"id": "no-manifest", "world": "tenerife"}},
+                     {{"id": "bad id!", "world_manifest": "{andorra}"}},
+                     {{"id": "evil", "world_manifest": "http://203.0.113.9/m.json"}}
+                   ],
+                   "voice""#
+            ),
+        );
+        let i = JoinInfo::parse(&json).unwrap();
+        assert_eq!(i.world_manifest.as_deref(), Some(top));
+        let ids: Vec<&str> = i.rooms.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["main", "andorra-climb", "no-manifest", "evil"]);
+        assert_eq!(i.rooms[1].world.as_deref(), Some("andorra"));
+        assert_eq!(i.rooms[1].world_version, Some(27));
+        assert_eq!(i.manifest_for(None).as_deref(), Some(top));
+        assert_eq!(i.manifest_for(Some("main")).as_deref(), Some(top));
+        assert_eq!(
+            i.manifest_for(Some("andorra-climb")).as_deref(),
+            Some(andorra)
+        );
+        assert_eq!(i.manifest_for(Some("no-manifest")), None);
+        // http:// only on this computer.
+        assert_eq!(i.manifest_for(Some("evil")), None);
+        // A room the list does not name: the join info's own (the answer of
+        // `/join.json?room=ID` names the room's world at the top).
+        assert_eq!(i.manifest_for(Some("elsewhere")).as_deref(), Some(top));
+        // A local test site's manifest is taken.
+        let local = short_id_info().replace(
+            "\"voice\"",
+            r#""world_manifest": "http://127.0.0.1:8123/w/li/10/manifest.json", "voice""#,
+        );
+        assert_eq!(
+            JoinInfo::parse(&local).unwrap().world_manifest.as_deref(),
+            Some("http://127.0.0.1:8123/w/li/10/manifest.json")
+        );
+        for bad in [
+            "http://files.example.org/m.json",
+            "ftp://127.0.0.1/m.json",
+            "https://h/m.json\" x",
+            "http://127.0.0.1.example.org/m.json",
+        ] {
+            assert!(!valid_manifest_url(bad), "{bad}");
+        }
+    }
+
+    /// Spec 4.7.4 Q4 (a): streaming on (the default) streams a missing
+    /// world from its manifest; off, without a manifest, or the rider's
+    /// *Download the world and join* downloads it whole.
+    #[test]
+    fn a_missing_world_streams_or_downloads_by_the_setting() {
+        let m = "https://files.example.org/w/li/10/manifest.json";
+        assert_eq!(
+            join_world_way("on", Some(m), false),
+            JoinWorldWay::Stream(m.into())
+        );
+        assert_eq!(
+            join_world_way("off", Some(m), false),
+            JoinWorldWay::Download
+        );
+        assert_eq!(join_world_way("on", None, false), JoinWorldWay::Download);
+        assert_eq!(join_world_way("on", Some(m), true), JoinWorldWay::Download);
+        let def = crate::settings::SETTINGS
+            .iter()
+            .find(|d| d.key == STREAMING)
+            .expect("worlds.streaming is a setting");
+        assert_eq!(def.default, "on");
     }
 
     fn pkg(id: &str, version: u64, path: &str) -> Installed {

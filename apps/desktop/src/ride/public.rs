@@ -23,6 +23,16 @@
 //! above `worlds.ask_above_mb` (250 MB) or from a site that is not pinned
 //! it asks first (*Download the world and join*); `off` only says what is
 //! missing.
+//!
+//! **Stream on join** (spec 4.7.4 Q4 (a), T2): with `worlds.streaming` on
+//! (the default) a missing world is not downloaded first: the manifest
+//! found as above (the join info's `world_manifest`, the catalogue's, the
+//! mirror's) is handed to the join ([`super::join::StreamJoin`]), which
+//! rides it as `ocw-desktop --world https://…/manifest.json` does – the
+//! chunks streamed into the disk cache (S-2), the ride started once the
+//! first 5 km are there. `off`, and the rider's *Download the world and
+//! join* (which keeps the whole world for offline rides), download as
+//! before.
 
 use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
@@ -51,10 +61,11 @@ impl Default for PublicFetcher {
     }
 }
 
-/// GET `url` (https only), at most [`public::MAX_JOIN_INFO_BYTES`].
+/// GET `url` (https, or http on this computer: a local test server's
+/// `--join-http`), at most [`public::MAX_JOIN_INFO_BYTES`].
 fn fetch_https(url: &str) -> Result<String, String> {
     use std::io::Read;
-    if !url.starts_with("https://") {
+    if !url.starts_with("https://") && !public::valid_manifest_url(url) {
         return Err(format!("{url}: not an https:// URL"));
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -84,6 +95,9 @@ enum Outcome {
     Progress(String, String),
     /// Join its link (the world is here, or none is needed).
     Join(JoinInfo),
+    /// Join its link, streaming the missing world from this manifest URL
+    /// (`worlds.streaming` on, spec 4.7.4 Q4 (a)).
+    Stream(JoinInfo, String),
     Missing {
         why: String,
         download: Option<String>,
@@ -166,6 +180,8 @@ fn sha256_file(path: &Path) -> Option<String> {
 pub struct JoinWorld {
     pub mode: String,
     pub ask_above_mb: u64,
+    /// `worlds.streaming`: on streams a missing world (spec 4.7.4 Q4).
+    pub streaming: String,
     pub extra_hosts: String,
     /// The signed world catalogue (`OCW_WORLD_CATALOGUE` for a test
     /// site).
@@ -194,6 +210,7 @@ impl JoinWorld {
         };
         Self {
             mode: get(public::DOWNLOAD_ON_JOIN, "auto"),
+            streaming: get(public::STREAMING, "on"),
             ask_above_mb: get(public::ASK_ABOVE_MB, "250").parse().unwrap_or(250),
             extra_hosts: get("worlds.extra_hosts", "none").replace("none", ""),
             catalogue_url: sites.map_or_else(
@@ -218,48 +235,47 @@ impl JoinWorld {
     }
 }
 
-/// Downloads the server's missing world (`explicit`: the rider asked;
-/// else as the settings say) and joins, or says what is missing.
-fn download_world(
-    info: JoinInfo,
-    why: String,
-    manifest: Option<String>,
-    explicit: bool,
+/// The download engine of the join's world sites.
+fn engine(
     plan: &JoinWorld,
     opts: &ocw_worldstore::LoadOptions,
-    progress: &dyn Fn(String, String),
-) -> Outcome {
-    use ocw_worldstore::download::{Control, DownloadError, DownloadRequest, Engine};
-    let hint = public::install_hint(&info.world_spec().unwrap_or_default());
-    let missing = |why: String, download: Option<String>| Outcome::Missing {
-        why,
-        download,
-        hint: hint.clone(),
-    };
-    let mode = public::join_download(&plan.mode, plan.ask_above_mb, true);
-    if !explicit && mode == public::JoinDownload::Off {
-        return missing(why, manifest);
-    }
-    let hosts = plan.hosts();
-    let engine = Engine::new(
+) -> ocw_worldstore::download::Engine {
+    ocw_worldstore::download::Engine::new(
         ocw_worldstore::http::HttpConfig {
-            hosts: hosts.clone(),
+            hosts: plan.hosts(),
             ..Default::default()
         },
         opts.cache.clone(),
         opts.trust.clone(),
         opts.now_unix_s,
-    );
-    // The join info's manifest, else the catalogue's world of the
-    // server's package.
-    let mut req = match &manifest {
+    )
+}
+
+/// Where the server's missing world comes from: the join info's manifest
+/// (`manifest`), else the catalogue's world of the server's package, else
+/// the public mirror's copy; `Err`: what to say (nothing offers it).
+fn find_source(
+    info: &JoinInfo,
+    why: &str,
+    manifest: Option<&str>,
+    plan: &JoinWorld,
+    engine: &ocw_worldstore::download::Engine,
+) -> Result<ocw_worldstore::download::DownloadRequest, Box<Outcome>> {
+    use ocw_worldstore::download::DownloadRequest;
+    let hint = public::install_hint(&info.world_spec().unwrap_or_default());
+    let missing = |why: String| Outcome::Missing {
+        why,
+        download: None,
+        hint: hint.clone(),
+    };
+    Ok(match manifest {
         Some(m) => DownloadRequest {
-            manifest_url: m.clone(),
+            manifest_url: m.to_owned(),
             ..DownloadRequest::default()
         },
         None => {
             let Some(sha) = &info.world_sha256 else {
-                return missing(why, None);
+                return Err(Box::new(missing(why.to_owned())));
             };
             let found = engine.catalogue(&plan.catalogue_url).map(|c| {
                 c.by_sha256(sha)
@@ -286,10 +302,75 @@ fn download_world(
                             ..DownloadRequest::default()
                         }
                     }
-                    None => return missing(format!("{why} ({e})"), None),
+                    None => return Err(Box::new(missing(format!("{why} ({e})")))),
                 },
             }
         }
+    })
+}
+
+/// Gets the server's missing world for the join: with `worlds.streaming`
+/// on (spec 4.7.4 Q4 (a)) its manifest is found as for a download and
+/// the join streams it (the stream starts with the ride, as `--world
+/// URL`); streaming off, the rider's *Download the world and join*
+/// (`explicit`, kept for offline rides) or no source at all: downloaded
+/// as before ([`download_world`], which also says what is missing).
+fn get_world(
+    info: JoinInfo,
+    why: String,
+    manifest: Option<String>,
+    explicit: bool,
+    plan: &JoinWorld,
+    opts: &ocw_worldstore::LoadOptions,
+    progress: &dyn Fn(String, String),
+) -> Outcome {
+    let manifest = manifest.or_else(|| info.manifest_for(None));
+    let may_stream = public::join_world_way(&plan.streaming, Some(""), explicit)
+        != public::JoinWorldWay::Download;
+    if may_stream
+        && let Ok(req) = find_source(&info, &why, manifest.as_deref(), plan, &engine(plan, opts))
+        && let public::JoinWorldWay::Stream(url) =
+            public::join_world_way(&plan.streaming, Some(&req.manifest_url), explicit)
+    {
+        // A site that is not pinned (`worlds.extra_hosts` adds one) is
+        // never streamed from: the download asks first, as before.
+        if let Err(e) = plan.hosts().check(&url) {
+            info!("not streamed: {e}");
+            return download_world(info, why, manifest, explicit, plan, opts, progress);
+        }
+        info!("the server's world streams on join from {url} (worlds.streaming on)");
+        return Outcome::Stream(info, url);
+    }
+    download_world(info, why, manifest, explicit, plan, opts, progress)
+}
+
+/// Downloads the server's missing world (`explicit`: the rider asked;
+/// else as the settings say) and joins, or says what is missing.
+fn download_world(
+    info: JoinInfo,
+    why: String,
+    manifest: Option<String>,
+    explicit: bool,
+    plan: &JoinWorld,
+    opts: &ocw_worldstore::LoadOptions,
+    progress: &dyn Fn(String, String),
+) -> Outcome {
+    use ocw_worldstore::download::{Control, DownloadError};
+    let hint = public::install_hint(&info.world_spec().unwrap_or_default());
+    let missing = |why: String, download: Option<String>| Outcome::Missing {
+        why,
+        download,
+        hint: hint.clone(),
+    };
+    let mode = public::join_download(&plan.mode, plan.ask_above_mb, true);
+    if !explicit && mode == public::JoinDownload::Off {
+        return missing(why, manifest);
+    }
+    let hosts = plan.hosts();
+    let engine = engine(plan, opts);
+    let mut req = match find_source(&info, &why, manifest.as_deref(), plan, &engine) {
+        Ok(r) => r,
+        Err(o) => return *o,
     };
     req.expect_sha256 = info.world_sha256.clone();
     let offer = Some(req.manifest_url.clone());
@@ -397,9 +478,10 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
                 } => match fetch(&task_url).and_then(|t| JoinInfo::parse(&t)) {
                     Ok(info) => {
                         let tx2 = tx.clone();
-                        download_world(info, why, m, download, &plan, &opts, &move |w, l| {
+                        let progress = move |w, l| {
                             let _ = tx2.send(Outcome::Progress(w, l));
-                        })
+                        };
+                        get_world(info, why, m, download, &plan, &opts, &progress)
                     }
                     Err(e) => Outcome::Failed(format!("join info {task_url}: {e}")),
                 },
@@ -455,11 +537,25 @@ fn pump(world: &mut World) {
     };
     world.remove_resource::<Task>();
     let state = match outcome {
-        Outcome::Join(info) => {
+        Outcome::Join(_) | Outcome::Stream(..) => {
             if let Some(p) = world.resource_mut::<JoinUi>().info.public.as_mut() {
                 p.state = PublicState::Idle;
             }
-            info!("the public server's world is here: joining");
+            let info = match outcome {
+                Outcome::Stream(info, manifest) => {
+                    info!(manifest = %manifest, "joining; the server's world streams on join");
+                    world
+                        .resource_mut::<ConsoleState>()
+                        .print(format!("streaming the server's world from {manifest}"));
+                    world.insert_resource(super::join::StreamJoin(manifest));
+                    info
+                }
+                Outcome::Join(info) => {
+                    info!("the public server's world is here: joining");
+                    info
+                }
+                _ => unreachable!("matched above"),
+            };
             let msg = match ocw_ui::join::join_line(world, &info.link, "") {
                 Ok(m) => {
                     // A rejoin fetches this join info again (spec 6.2
@@ -469,7 +565,10 @@ fn pump(world: &mut World) {
                     }
                     m
                 }
-                Err(e) => format!("not joined: {e}"),
+                Err(e) => {
+                    world.remove_resource::<super::join::StreamJoin>();
+                    format!("not joined: {e}")
+                }
             };
             world.resource_mut::<ConsoleState>().print(msg);
             return;
@@ -615,6 +714,7 @@ mod tests {
         let plan = |mode: &str, mb: u64| JoinWorld {
             mode: mode.into(),
             ask_above_mb: mb,
+            streaming: "off".into(),
             extra_hosts: String::new(),
             catalogue_url: format!("{}/w/catalogue.json", site.url()),
             mirror_url: String::new(),
@@ -662,6 +762,69 @@ mod tests {
             _ => panic!("expected the question"),
         }
         assert_eq!(pkg_requests(), 0);
+        // worlds.streaming on (spec 4.7.4 Q4 (a)): the catalogue's
+        // manifest goes to the join, no package byte before the ride.
+        let streaming = JoinWorld {
+            streaming: "on".into(),
+            ..plan("auto", 0)
+        };
+        let o = get_world(
+            info.clone(),
+            "missing".into(),
+            None,
+            false,
+            &streaming,
+            &opts,
+            &|_, _| {},
+        );
+        match o {
+            Outcome::Stream(i, url) => {
+                assert_eq!(i, info);
+                assert!(url.ends_with("/w/test/valley/4/manifest.json"), "{url}");
+            }
+            _ => panic!("expected the stream"),
+        }
+        assert_eq!(pkg_requests(), 0);
+        // Streaming off: today's download (here: asks, 0 MB limit).
+        let off = JoinWorld {
+            streaming: "off".into(),
+            ..plan("auto", 0)
+        };
+        let o = get_world(
+            info.clone(),
+            "missing".into(),
+            None,
+            false,
+            &off,
+            &opts,
+            &|_, _| {},
+        );
+        assert!(matches!(
+            o,
+            Outcome::Missing {
+                download: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(pkg_requests(), 0);
+        // The rider's *Download the world and join* downloads the whole
+        // world (kept for offline rides) even with streaming on.
+        let o = get_world(
+            info.clone(),
+            "missing".into(),
+            None,
+            true,
+            &JoinWorld {
+                streaming: "on".into(),
+                ..plan("auto", 250)
+            },
+            &opts,
+            &|_, _| {},
+        );
+        assert!(matches!(o, Outcome::Join(_)));
+        assert_eq!(pkg_requests(), 1);
+        assert!(opts.cache.resolve("test/valley@4").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
         // auto under the limit: downloaded, then the join.
         let o = download_world(
             info.clone(),
@@ -673,7 +836,7 @@ mod tests {
             &|_, _| {},
         );
         assert!(matches!(o, Outcome::Join(_)));
-        assert_eq!(pkg_requests(), 1);
+        assert_eq!(pkg_requests(), 2);
         assert!(opts.cache.resolve("test/valley@4").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }

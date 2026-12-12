@@ -1228,6 +1228,16 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::App,
     },
+    // Streaming on join (spec 4.7.4 Q4 (a)): a joined server's missing
+    // world streams from its manifest instead of downloading first.
+    SettingDef {
+        key: "worlds.streaming",
+        kind: Kind::Choice(&["on", "off"]),
+        default: "on",
+        description: "When a server you join rides a world you do not have: on = stream it from the files site into the world cache, the ride starts once its first 5 km are there; off = download the whole world first (as worlds.download_on_join says) (spec 4.7.4 Q4)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     SettingDef {
         key: "worlds.ask_above_mb",
         kind: Kind::Int {

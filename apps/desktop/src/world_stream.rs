@@ -1031,7 +1031,7 @@ impl Plugin for WorldStreamPlugin {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
     use ocw_world::package::Tile;
@@ -1039,7 +1039,7 @@ mod tests {
 
     /// "Streamtown": 16 × 5 tiles of 1 km, a road along z = 500 from x
     /// 100 to 15,900 m.
-    fn package() -> WorldPackage {
+    pub(crate) fn package() -> WorldPackage {
         let samples = 11;
         let mut tiles = BTreeMap::new();
         for x in 0..16 {
