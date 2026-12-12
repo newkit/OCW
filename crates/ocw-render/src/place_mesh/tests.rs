@@ -194,6 +194,7 @@ fn ctx<'a>(
         ground,
         deck: &|_| false,
         style,
+        dead_ends: &[],
     }
 }
 
@@ -370,34 +371,44 @@ fn the_lane_lines_end_where_they_meet_another_lane() {
 }
 
 /// Twin zebras (v8.84): two zebras of one footway on the touching
-/// carriageways of a place become one across both, square to the higher
-/// road; a third farther off and one of another place stay.
+/// carriageways of a place become one across both, named by the higher
+/// road; a third farther off, one of another place and one of an arm
+/// meeting at a right angle stay (W2c (4)).
 #[test]
 fn twin_zebras_become_one() {
     let g = t_graph();
     let pj = t_junctions(&g);
     let surface = pj.set.place_surface(&g, 0).unwrap();
-    let z = |edge: usize, class, at: [f64; 2], place| PlaceCrossing {
+    let zd = |edge: usize, class, at: [f64; 2], place, dir: [f64; 2]| PlaceCrossing {
         place,
         surface: surface.clone(),
         edge,
         class,
         at,
-        dir: [1.0, 0.0],
+        dir,
         half: 3.0,
         kind: CrossingKind::Zebra,
         side: Half::Both,
         merged: 1,
+        s: 0.0,
+        run: [0.0, 0.0],
+        open: [false; 2],
+        edges: Vec::new(),
     };
+    let z = |edge: usize, class, at: [f64; 2], place| zd(edge, class, at, place, [1.0, 0.0]);
     let out = merge_twin_zebras(vec![
         z(5, RoadClass::Residential, [100.0, 5.5], 0),
         z(4, RoadClass::Secondary, [100.5, 0.0], 0),
         z(6, RoadClass::Secondary, [100.0, 20.0], 0),
         z(7, RoadClass::Secondary, [100.0, 4.0], 1),
+        // An arm meeting at a right angle, 4 m off: two zebras (W2c (4)).
+        zd(8, RoadClass::Tertiary, [103.0, 20.0], 0, [0.0, 1.0]),
     ]);
-    assert_eq!(out.len(), 3);
+    assert_eq!(out.len(), 4);
+    assert!(out.iter().any(|c| c.edge == 8 && c.merged == 1));
     let m = out.iter().find(|c| c.merged == 2).expect("merged");
-    assert_eq!(m.edge, 4, "square to the higher road");
+    assert_eq!(m.edge, 4, "named by the higher road");
+    assert_eq!(m.edges, vec![4, 5]);
     // Across both: z from −3 to 8.5, halfway along.
     assert!((m.half - 5.75).abs() < 1e-9, "{}", m.half);
     assert!((m.at[1] - 2.75).abs() < 1e-9);
@@ -846,4 +857,295 @@ fn places_of_a_package() {
         "tiles: {tiles} shaped in {:.1} s, {cut} more strip pieces, {on_places} crossings on places ({zebras} zebras), {twins} twin zebras painted as one",
         t1.elapsed().as_secs_f64()
     );
+}
+
+/// The T's junctions with its place changed by `f` (JNCT layout 6).
+fn t_junctions_with(g: &RoadGraph, f: impl Fn(&mut StoredPlace)) -> PackageJunctions {
+    let mut index = JunctionIndex::of_set(g, &JunctionSet::new(g), 0);
+    let mut p = t_place(g);
+    f(&mut p);
+    index.places = vec![p];
+    let mut b = Vec::new();
+    write_junctions(&index, &mut b);
+    PackageJunctions::of_index(g, SIZE, Arc::new(read_junctions(&b).unwrap()))
+}
+
+/// The T's strips with sidewalks (2 m, kerb 0.12 m) on both sides of the
+/// main road and on the side road's `side_road` sides.
+fn kerbed_strips(g: &RoadGraph, side_road: [f32; 2]) -> Vec<RoadStrip> {
+    ocw_world::junction::fixtures::strips(g)
+        .into_iter()
+        .map(|(e, mut s)| {
+            s.dress.sidewalk_m = if e == 2 { side_road } else { [2.0; 2] };
+            s.dress.kerb_m = 0.12;
+            s
+        })
+        .collect()
+}
+
+/// The drawn kerb's height (m) at the kerb column nearest `q` within
+/// 0.3 m (none: 0).
+fn kerb_height(m: &MeshArrays, q: [f64; 2]) -> f32 {
+    let mut best: Option<(f64, f32, f32)> = None; // distance, bottom, top
+    for t in m.indices.chunks(3) {
+        let Some(b) = m.uvs_b.get(t[0] as usize) else {
+            continue;
+        };
+        if decode_b(b[0]).1 != Kind::Kerb as u8 {
+            continue;
+        }
+        for &i in t {
+            let p = m.positions[i as usize];
+            let d = ((f64::from(p[0]) - q[0]).powi(2) + (f64::from(p[2]) - q[1]).powi(2)).sqrt();
+            if d > 0.3 {
+                continue;
+            }
+            match best {
+                Some((bd, lo, hi)) if (d - bd).abs() < 1e-3 => {
+                    best = Some((bd, lo.min(p[1]), hi.max(p[1])));
+                }
+                Some((bd, _, _)) if d > bd => {}
+                _ => best = Some((d, p[1], p[1])),
+            }
+        }
+    }
+    best.map_or(0.0, |b| b.2 - b.1)
+}
+
+/// R7 *kerbs run through* (spec 4.8.10 W2c (3)), drawn as the rider sees
+/// it: the T's main road has sidewalks on both sides, the side road none.
+/// The place's kerb goes on into the main road's strips at their mouths
+/// (the same height there), turns the corner onto the side road at full
+/// height and comes down to the road within `KERB_DROP_M` along it; no
+/// kerb of the tile ends in the open (`kerb.end`). Before W2c (3) the
+/// main road's near side – a fillet up to its mouth – drew no kerb, so
+/// the strip's kerb ended square at the mouth beside the place's surface.
+#[test]
+fn the_kerbs_run_round_the_corner_and_end_lowered() {
+    use crate::road_rules::{Near, Tagged, Who, kerb_ends_in};
+    let g = t_graph();
+    let pj = t_junctions_with(&g, |p| {
+        for s in &mut p.sides {
+            if s.edge == 2 {
+                s.sidewalk_m = 0.0;
+            }
+        }
+    });
+    let strips = kerbed_strips(&g, [0.0; 2]);
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    assert_eq!(t.places.len(), 1);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let c = ctx(&style, &ground);
+    let m = shaped_meshes(&t, &c);
+    let mut tagged = Tagged::default();
+    tagged.add(&m.roads, |_| Who::Joint);
+    let ends = kerb_ends_in(&Near(vec![&tagged]), &|_| true, &|_, _, _| false);
+    assert!(ends.is_empty(), "kerbs ending in the open: {ends:?}");
+    let p = |x: f64, z: f64| [C[0] + x, C[1] + z];
+    // Into the main road's strips at all four mouth corners …
+    for q in [
+        p(20.0, -3.75),
+        p(20.0, 3.75),
+        p(-20.0, -3.75),
+        p(-20.0, 3.75),
+    ] {
+        let h = kerb_height(&m.roads, q);
+        assert!((h - 0.12).abs() < 0.005, "{q:?}: {h}");
+    }
+    // … round the corner at full height …
+    for q in [p(3.0, 3.75), p(-3.0, 3.75)] {
+        let h = kerb_height(&m.roads, q);
+        assert!((h - 0.12).abs() < 0.005, "{q:?}: {h}");
+    }
+    // … and down to the road along the kerbless side road.
+    for q in [
+        p(3.0, 3.75 + KERB_DROP_M as f64 + 0.5),
+        p(3.0, 15.0),
+        p(-3.0, 15.0),
+    ] {
+        let h = kerb_height(&m.roads, q);
+        assert!(h < 0.005, "{q:?}: {h}");
+    }
+    let mid = kerb_height(&m.roads, p(3.0, 3.75 + 0.5 * KERB_DROP_M as f64));
+    assert!(mid > 0.01 && mid < 0.11, "lowering: {mid}");
+}
+
+/// A side road with a sidewalk on its left only (seen along its points,
+/// +z: the east side): its strip's kerb and the place's meet at that
+/// mouth corner at full height, the other corner has none – the kerb is
+/// on the strip's own side (W2c (3): a mirrored side ended both kerbs in
+/// the open).
+#[test]
+fn a_one_sided_sidewalk_meets_the_place_on_its_own_side() {
+    use crate::road_rules::{Near, Tagged, Who, kerb_ends_in};
+    let g = t_graph();
+    // Side 2 is the side road's right (x = +3, west of its travel… seen
+    // along +z the right is −x): sides 2 (x = +3) and 3 (x = −3).
+    let pj = t_junctions_with(&g, |p| {
+        for (i, s) in p.sides.iter_mut().enumerate() {
+            if s.edge == 2 {
+                // x = +3 is the left of a road heading +z (east of it).
+                s.left = i == 2;
+                s.sidewalk_m = if i == 2 { 2.0 } else { 0.0 };
+            }
+        }
+    });
+    let strips = kerbed_strips(&g, [2.0, 0.0]);
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let m = shaped_meshes(&t, &ctx(&style, &ground));
+    let mut tagged = Tagged::default();
+    tagged.add(&m.roads, |_| Who::Joint);
+    let ends = kerb_ends_in(&Near(vec![&tagged]), &|_| true, &|_, _, _| false);
+    assert!(ends.is_empty(), "kerbs ending in the open: {ends:?}");
+    let east = kerb_height(&m.roads, [C[0] + 3.0, C[1] + 15.0]);
+    let west = kerb_height(&m.roads, [C[0] - 3.0, C[1] + 15.0]);
+    assert!((east - 0.12).abs() < 0.005, "east {east}");
+    assert!(west < 0.005, "west {west}");
+}
+
+/// The golden twin zebras of W2c (4) (spec 4.8.10, v8.84): beside the knot
+/// 2359 on Tenerife, OSM puts a zebra on each of the one-way roads 44664
+/// and 51655, lying 3.9 m apart over each other – painted as **one**
+/// zebra across both, none left on their strips (run on a build machine:
+/// `OCW_GOLDEN_TENERIFE=path/to/tenerife-with-places.ocwpkg cargo test -p
+/// ocw-render --release --lib golden_tenerife_twin_zebra -- --ignored
+/// --nocapture`).
+#[test]
+#[ignore = "needs the Tenerife package with places"]
+fn golden_tenerife_twin_zebra() {
+    let Ok(path) = std::env::var("OCW_GOLDEN_TENERIFE") else {
+        return;
+    };
+    let pkg = ocw_world::WorldPackage::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let g = pkg.graph.clone().unwrap();
+    let pj = PackageJunctions::new(&pkg).unwrap();
+    let style = MarkingStyle::default();
+    let twins = [44664usize, 51655];
+    let size = f64::from(pkg.tile_size_m);
+    let mut tiles: Vec<TileKey> = twins
+        .iter()
+        .flat_map(|&e| {
+            g.edges[e]
+                .points
+                .iter()
+                .map(|p| TileKey::containing(*p, size))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    tiles.sort_by_key(|k| (k.x, k.z));
+    tiles.dedup();
+    let (mut on_places, mut on_strips) = (Vec::new(), 0usize);
+    for key in tiles {
+        let Some(tile) = pkg.tiles.get(&key) else {
+            continue;
+        };
+        let t = shape_tile(&g, &pj, key, size, &tile.roads, &style);
+        for c in &t.crossings {
+            if c.kind == CrossingKind::Zebra && c.edges().iter().any(|e| twins.contains(e)) {
+                eprintln!(
+                    "tile {key:?}: zebra on place {} edges {:?} at ({:.1}, {:.1}) dir ({:.3}, {:.3}) half {:.2} merged {}",
+                    c.place,
+                    c.edges(),
+                    c.at[0],
+                    c.at[1],
+                    c.dir[0],
+                    c.dir[1],
+                    c.half,
+                    c.merged
+                );
+                on_places.push(c.clone());
+            }
+        }
+        for (s, o) in t.strips.iter().zip(&t.owners) {
+            if let crate::junction_mesh::Owner::Edge(e) = o
+                && twins.contains(e)
+            {
+                let n = s
+                    .dress
+                    .crossings
+                    .iter()
+                    .filter(|c| c.kind == CrossingKind::Zebra)
+                    .count();
+                if n > 0 {
+                    eprintln!("tile {key:?}: {n} zebra(s) left on the strip of edge {e}");
+                }
+                on_strips += n;
+            }
+        }
+    }
+    assert_eq!(on_strips, 0, "zebras left on the strips");
+    assert_eq!(on_places.len(), 1, "{on_places:?}");
+    let mut e = on_places[0].edges();
+    e.sort_unstable();
+    assert_eq!(e, twins.to_vec(), "one zebra across both");
+}
+
+/// The zebras near a point as a tile paints them (W2c (4) diagnosis:
+/// `OCW_PLACES_PKG=pkg OCW_DIAG_AT=x,z cargo test -p ocw-render --release
+/// --lib zebra_diag -- --ignored --nocapture`).
+#[test]
+#[ignore = "needs a world package with places"]
+fn zebra_diag() {
+    let (Ok(path), Ok(at)) = (
+        std::env::var("OCW_PLACES_PKG"),
+        std::env::var("OCW_DIAG_AT"),
+    ) else {
+        return;
+    };
+    let at: Vec<f64> = at.split(',').map(|v| v.parse().unwrap()).collect();
+    let pkg = ocw_world::WorldPackage::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let g = pkg.graph.clone().unwrap();
+    let pj = PackageJunctions::new(&pkg).unwrap();
+    let style = MarkingStyle::default();
+    let size = f64::from(pkg.tile_size_m);
+    let key = TileKey::containing([at[0], at[1]], size);
+    let tile = pkg.tiles.get(&key).unwrap();
+    let t = shape_tile(&g, &pj, key, size, &tile.roads, &style);
+    let near = |q: [f64; 2]| (q[0] - at[0]).hypot(q[1] - at[1]) < 20.0;
+    for c in &t.crossings {
+        if near(c.at) {
+            eprintln!(
+                "place crossing {:?} place {} edges {:?} at ({:.2}, {:.2}) dir ({:.3}, {:.3}) half {:.2} s {:.2} run {:?} open {:?} merged {}",
+                c.kind,
+                c.place,
+                c.edges(),
+                c.at[0],
+                c.at[1],
+                c.dir[0],
+                c.dir[1],
+                c.half,
+                c.s,
+                c.run,
+                c.open,
+                c.merged
+            );
+        }
+    }
+    for (s, o) in t.strips.iter().zip(&t.owners) {
+        let Some(p0) = s.points.first() else { continue };
+        let close = s
+            .points
+            .iter()
+            .any(|p| near([f64::from(p[0]), f64::from(p[2])]));
+        if close {
+            eprintln!(
+                "strip {:?} width {} from ({:.1}, {:.1}) to ({:.1}, {:.1}), crossings {:?}",
+                o,
+                s.width_m,
+                p0[0],
+                p0[2],
+                s.points.last().unwrap()[0],
+                s.points.last().unwrap()[2],
+                s.dress.crossings
+            );
+        }
+    }
+    for (i, r) in pj.set.stored_places().iter().enumerate() {
+        if near(r.centre) {
+            eprintln!("place {i} centre {:?} members {:?}", r.centre, r.members);
+        }
+    }
 }

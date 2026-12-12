@@ -7451,6 +7451,43 @@ shot = 9
 pick = false
 
 [[scene]]
+name = "newkit-paint-stand-20"
+description = "The \"newk it\" bike's paint on the workshop stand, turned 20° the other way: the colour-shift pearl from another angle"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 20", "5=workshop zoom 2"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-paint-stand-90"
+description = "The \"newk it\" bike's paint on the workshop stand, turned 90° (head-on): the tubes seen at grazing angles, where the pearl turns green"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 90", "5=workshop zoom 2"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-paint-downtube"
+description = "Close-up of the \"newk it\" bike's down tube on the workshop stand where the black holographic sliver flake meets the colour-shift pearl"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -35", "5=workshop zoom 7"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-paint-low-sun"
+description = "The \"newk it\" bike between the Kaiserstuhl vineyards in the low evening sun of September (made-up rider Mira Valley; side camera close, no HUD): the paint in raking light"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-25100,-20140", "--bots", "0", "--power", "210"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-09-12 18:45", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #3B2A20 --skin 4 --glasses 1", "0.7=kit.design --pattern sash --jersey #FF2A93 --second #1E1E22 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit 140 8 6"]
+shot = 14
+pick = false
+
+[[scene]]
 name = "newkit-kaiserstuhl-vineyards"
 description = "A made-up rider (Mira Valley: ponytail, pink sash kit) on the \"newk it\" bike between the vineyards of the Kaiserstuhl on a September morning, side camera close (no HUD)"
 world = "blackforest"
@@ -10615,6 +10652,30 @@ at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.pro
 shot = 9
 
 [[scene]]
+name = "w2c6-seam-rider"
+description = "W2c (6): the made-up grid test world, Ada-Landstrasse at the UTM-zone border 31N / 32N at 6.00 E with both zone packages joined (west + east as neighbour), seen from in front past the seam"
+world = "grid-west"
+args = ["--world", "{world}", "--free-ride", "--start", "4929.0,-20.3", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair bun --hair-colour #8D6E63 --skin 3 --glasses 1", "0.7=kit.design --pattern hoops --jersey #1565C0 --second #FFFFFF --shorts #0D47A1 --socks #FFFFFF --helmet #E53935", "1=camera.orbit 165 14 10"]
+shot = 12
+
+[[scene]]
+name = "w2c6-seam-top"
+description = "W2c (6) from above: the seam of Ada-Landstrasse at 6.00 E between the zone packages 31N and 32N (both drawn)"
+world = "grid-west"
+args = ["--world", "{world}", "--free-ride", "--start", "4929.0,-20.3", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #FFD54F --skin 2", "0.7=kit.design --pattern sash --jersey #2E7D32 --second #FFEB3B --shorts #1B5E20 --socks #FFEB3B --helmet #FFFFFF", "1=camera.orbit 120 60 13"]
+shot = 12
+
+[[scene]]
+name = "w2c6-seam-low"
+description = "W2c (6) low along the road: the seam at 6.00 E between the zone packages, grazing light on the carriageway, kerb-less verge"
+world = "grid-west"
+args = ["--world", "{world}", "--free-ride", "--start", "4929.0,-20.3", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 19:30", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #3E2723 --skin 6", "0.7=kit.design --pattern stripes --jersey #F57C00 --second #212121 --shorts #212121 --socks #F57C00 --helmet #212121", "1=camera.orbit 200 4 7"]
+shot = 12
+
+[[scene]]
 name = "w2c-landstrasse-split-rider"
 description = "W2c (rider height): Balzers, the Landstrasse split – one-way carriageways lying on each other, lines across the other road, sidewalk on the road (R3, R5, R7)"
 world = true
@@ -10765,5 +10826,51 @@ world = true
 args = ["--world", "{world}", "--route-file", "{world_dir}/../pilot/vaduz-malbun.route", "--no-neighbours", "--bots", "0", "--power", "0"]
 riders = "active = \"Dot Gradient\"\n[[rider]]\nname = \"Dot Gradient\"\nweight_kg = 63.0\nheight_cm = 168.0\nbike = \"road\"\nframe_color = \"#C62828\"\njersey_color = \"#FB8C00\"\nhelmet_color = \"#212121\"\nkit = \"band\"\n"
 at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "1=teleport 0.15", "1.5=traffic.demo on", "2=camera.orbit 90 1 14"]
+shot = 8
+pick = false
+
+# --- The folding bike's mudguards (spec 9.41, 2026-12-12) ---------------------
+# Side views of the folding bike on a route (no world needed): the front
+# mudguard sits behind the front wheel as on a real folding bike.
+
+[[scene]]
+name = "folding-mudguard-side-a"
+description = "The folding bike's front mudguard (spec 9.41): Ida Klapp (made-up) rides the folding bike at a gentle pace, seen from one side"
+args = ["--route", "hills", "--bots", "0", "--power", "90"]
+riders = """
+active = "Ida Klapp"
+
+[[rider]]
+name = "Ida Klapp"
+weight_kg = 64.0
+height_cm = 170.0
+bike = "folding"
+frame_color = "#6FB3E0"
+jersey_color = "#B71C1C"
+helmet_color = "#F2F2EE"
+kit = "plain"
+"""
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "2.5=camera.orbit 90 5 3"]
+shot = 8
+pick = false
+
+[[scene]]
+name = "folding-mudguard-side-b"
+description = "The folding bike's front mudguard (spec 9.41): Ida Klapp (made-up) rides the folding bike at a gentle pace, seen from the other side"
+args = ["--route", "hills", "--bots", "0", "--power", "90"]
+riders = """
+active = "Ida Klapp"
+
+[[rider]]
+name = "Ida Klapp"
+weight_kg = 64.0
+height_cm = 170.0
+bike = "folding"
+frame_color = "#6FB3E0"
+jersey_color = "#B71C1C"
+helmet_color = "#F2F2EE"
+kit = "plain"
+"""
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "2.5=camera.orbit 270 5 3"]
 shot = 8
 pick = false

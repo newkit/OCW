@@ -84,42 +84,88 @@ fn the_space_sees_every_road_shape() {
 }
 
 #[test]
-fn the_check_finds_the_plants_on_the_roads_and_the_placement_leaves_them_out() {
-    let mut pkg = world();
+fn mapped_trees_stand_where_mapped_and_never_fail_the_check() {
+    // Decision 2026-12-11 (spec 4.6.1): an OSM-mapped tree stands exactly
+    // where OSM maps it, also at or on a road; the check lists it apart.
+    let pkg = world();
     let key = TileKey { x: 0, z: 0 };
-    // The mapped trees on roads are not drawn at all (the placement's
-    // own test): only the one far off the roads stays of the nine.
     let mapped = crate::plantings::mapped_trees(&pkg, key);
+    let stored: Vec<[f32; 2]> = pkg.look.vegetation.as_ref().unwrap().tiles[&key]
+        .trees
+        .iter()
+        .map(|t| t.pos)
+        .collect();
     let feet: Vec<[f32; 2]> = mapped.iter().map(|(f, _)| [f[0], f[2]]).collect();
-    assert_eq!(feet, vec![[600.0, 450.0]]);
-    // The check still finds them where the package stores them (older
-    // clients draw what VEGE holds): every source on the road listed.
+    if MAPPED_ON_CARRIAGEWAY == OnCarriageway::Exact {
+        assert_eq!(feet, stored, "every mapped tree at its mapped spot");
+    }
     let r = check_package(&pkg);
     assert!(r.plants > 1000, "{}", r.plants);
-    let stored: Vec<&Violation> = r
-        .violations
-        .iter()
-        .filter(|v| v.plant.source == Source::StoredTree)
-        .collect();
-    assert_eq!(stored.len(), 8, "{:#?}", r.violations);
-    assert_eq!(stored.len(), r.violations.len(), "{:#?}", r.violations);
-    let surfaces = r.by_surface();
-    assert!(surfaces.contains_key(&OnSurface::Junction), "{surfaces:?}");
-    assert!(
-        surfaces.contains_key(&OnSurface::Road(RoadClass::Path)),
-        "{surfaces:?}"
-    );
-    // The world builder keeps only the trees the placement draws: then
-    // nothing of the package stands on a road.
-    let kept: Vec<PlantedTree> = mapped.iter().map(|(_, t)| *t).collect();
-    let veg = pkg.look.vegetation.as_mut().unwrap();
-    veg.tiles.get_mut(&key).unwrap().trees = kept;
-    let r = check_package(&pkg);
     assert!(
         r.violations.is_empty(),
         "{:#?}",
         &r.violations[..r.violations.len().min(5)]
     );
+    // The eight on or at a road are reported, drawn and as stored.
+    let drawn: Vec<&Violation> = r.mapped_drawn().collect();
+    let stored_n = r
+        .mapped
+        .iter()
+        .filter(|v| v.plant.source == Source::StoredTree)
+        .count();
+    assert_eq!(stored_n, 8, "{:#?}", r.mapped);
+    if MAPPED_ON_CARRIAGEWAY == OnCarriageway::Exact {
+        assert_eq!(drawn.len(), 8, "{:#?}", r.mapped);
+    }
+    let spots = r.mapped_by_spot();
+    assert!(spots.contains_key(&MappedSpot::Carriageway), "{spots:?}");
+}
+
+#[test]
+fn where_a_mapped_tree_stands_by_the_carriageway_rule() {
+    let pkg = world();
+    let key = TileKey { x: 0, z: 0 };
+    let space = RoadSpace::for_tile(&pkg, key);
+    let y = f64::from(FLAT_Y) - 0.3;
+    let lime = PlantShape::of(Species::Lime, 1.0);
+    let spot = |x: f64, z: f64| space.conflict([x, y, z], &lime).map(|c| MappedSpot::of(&c));
+    // On the primary road's lane (half width 3.75 m + the lip).
+    assert_eq!(spot(250.0, 301.0), Some(MappedSpot::Carriageway));
+    // On the lip and just beside the surface (a street tree at the kerb).
+    assert_eq!(spot(250.0, 303.9), Some(MappedSpot::Kerb));
+    assert_eq!(spot(250.0, 304.3), Some(MappedSpot::Beside));
+    // In the junction's corner, inside the stored surface.
+    assert_eq!(spot(408.0, 308.5), Some(MappedSpot::Junction));
+    assert_eq!(spot(250.0, 330.0), None);
+    let at = |rule, x: f64, z: f64| mapped_tree_foot_with(rule, &pkg, &space, [x, y, z], &lime);
+    // Off the carriageway every rule keeps the mapped spot.
+    for rule in [
+        OnCarriageway::Exact,
+        OnCarriageway::LeaveOut,
+        OnCarriageway::MoveOff,
+    ] {
+        assert_eq!(at(rule, 250.0, 304.3), Some([250.0, y, 304.3]));
+        assert_eq!(at(rule, 250.0, 330.0), Some([250.0, y, 330.0]));
+    }
+    // On the carriageway: (a) exactly there, (b) left out, (c) moved just
+    // off the edge, straight away from the centre line.
+    assert_eq!(
+        at(OnCarriageway::Exact, 250.0, 301.0),
+        Some([250.0, y, 301.0])
+    );
+    assert_eq!(at(OnCarriageway::LeaveOut, 250.0, 301.0), None);
+    let m = at(OnCarriageway::MoveOff, 250.0, 301.0).expect("moved");
+    assert!((m[0] - 250.0).abs() < 1e-9, "{m:?}");
+    assert!(m[2] > 300.0 + 3.75 + EDGE_M + TRUNK_CLEAR_M, "{m:?}");
+    assert!(m[2] < 306.0, "{m:?}");
+    let c = space.conflict(m, &lime);
+    assert!(
+        c.is_none_or(|c| !MappedSpot::of(&c).on_carriageway()),
+        "{c:?}"
+    );
+    // Out of the junction surface through its nearest edge (x = 410).
+    let m = at(OnCarriageway::MoveOff, 408.0, 308.5).expect("moved");
+    assert!(m[0] > 410.0 || m[2] > 310.0, "{m:?}");
 }
 
 #[test]
@@ -213,22 +259,28 @@ fn the_check_finds_a_tree_on_a_tunnels_open_road() {
         tree(650.0, 500.0), // above the box: fine
     ];
     let r = check_package(&pkg);
+    assert!(r.violations.is_empty(), "{:#?}", r.violations);
     let mut at: Vec<[f32; 2]> = r
-        .violations
+        .mapped
         .iter()
         .filter(|v| v.plant.source == Source::StoredTree)
         .map(|v| [v.plant.foot[0] as f32, v.plant.foot[2] as f32])
         .collect();
     at.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    assert_eq!(
-        at,
-        vec![[175.0, 500.5], [525.0, 499.0]],
-        "{:#?}",
-        r.violations
-    );
-    // The placement leaves both out and keeps the two above the tunnel.
-    let mapped = crate::plantings::mapped_trees(&pkg, key);
-    let mut feet: Vec<[f32; 2]> = mapped.iter().map(|(f, _)| [f[0], f[2]]).collect();
-    feet.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    assert_eq!(feet, vec![[350.0, 500.0], [650.0, 500.0]]);
+    assert_eq!(at, vec![[175.0, 500.5], [525.0, 499.0]], "{:#?}", r.mapped);
+    // The placement keeps all four where mapped (decision 2026-12-11).
+    if MAPPED_ON_CARRIAGEWAY == OnCarriageway::Exact {
+        let mapped = crate::plantings::mapped_trees(&pkg, key);
+        let mut feet: Vec<[f32; 2]> = mapped.iter().map(|(f, _)| [f[0], f[2]]).collect();
+        feet.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(
+            feet,
+            vec![
+                [175.0, 500.5],
+                [350.0, 500.0],
+                [525.0, 499.0],
+                [650.0, 500.0]
+            ]
+        );
+    }
 }

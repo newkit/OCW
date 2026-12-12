@@ -218,8 +218,8 @@ pub const ALL: [Slot; 122] = [
     slot("hoof", Tint::Fixed, 0x2A2420, 0.0, 0.6),
     slot("horn_cow", Tint::Fixed, 0xD8CCB2, 0.0, 0.5),
     // The "newk it" livery (spec 14 Phase 15, *The "newk it" bike*; the
-    // user's own design, used with permission): the black frame with a
-    // holographic flake that fades to deep magenta at the rear (the
+    // user's own design, used with permission): the frame black with
+    // holographic slivers fading into a colour-shift pearl at the rear (the
     // renderer's `flake` material), its decals – hot pink letters with a
     // light outline, the unicorn's white, rainbow and ink, the rims'
     // yellow blocks –, green anodised axle ends and lock rings, pink bar

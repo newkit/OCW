@@ -1,0 +1,10 @@
+# W2c (5) scenes (scripts/w2c-barrier-shots.sh): name package x,z yaw pitch distance
+# Walls, fences and hedges over a place's carriageway before (the largest I23 findings on the road).
+an-wall-place1855 w2c3-test/andorra-after.ocwpkg -646.5,225.8 200 45 20
+an-wall-place1 w2c3-test/andorra-after.ocwpkg 10976.5,-151.8 200 45 20
+te-fence-place9760 w2c-2b4-test/tenerife-places.ocwpkg -3039.3,24132.0 200 45 22
+li-hedge-place1803 w2c3-test/liechtenstein-after.ocwpkg -2836.2,-7074.2 200 45 18
+# Walls and fences along a sidewalk before (I23 on the sidewalk).
+li-wall-sidewalk-place31 w2c3-test/liechtenstein-after.ocwpkg -2481.8,1749.4 200 45 20
+te-fence-sidewalk-53607 w2c-2b4-test/tenerife-places.ocwpkg 2512.6,-16376.6 200 45 20
+an-wall-place1855-rider w2c3-test/andorra-after.ocwpkg -646.5,225.8 160 8 9

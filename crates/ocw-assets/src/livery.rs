@@ -10,8 +10,9 @@
 //! down tube, a unicorn head on the head tube's front (white, closed eye,
 //! rainbow mane, golden horn – our own drawing in the style of the user's
 //! sticker), the rims' letters (pink at the front with a pink panel,
-//! yellow at the rear) and the fork's pink inner faces. The frame's black
-//! holographic flake with its fade to magenta is the renderer's `flake`
+//! yellow at the rear) and the fork's pink inner faces. The frame's paint –
+//! black with holographic slivers fading into a pink → burgundy → green
+//! colour-shift pearl – is the renderer's `flake`
 //! material (`ocw-render::gear`).
 //!
 //! Decals lie on the drawn surface: a tube is a prism of `sides` facets,
@@ -777,11 +778,8 @@ pub fn down_tube_text(p: &mut Parts, a: Vec3, b: Vec3, r: f32, aero: f32, sides:
     let (fill, line) = lettering(xh, 1.0, ITALIC);
     // Up: the side of the section towards the top tube.
     let up0 = (Vec3::Y - along * Vec3::Y.dot(along)).normalize();
-    // The word starts a little below the head tube, as on the real bike
-    // (8 % of the tube's length), and runs down the tube.
-    let word = line.pts.iter().fold(0.0f32, |m, p| m.max(p.x.abs())) * 2.0;
-    let length = (b - a).length();
-    let origin = a.lerp(b, 1.0 - (0.08 * length + 0.5 * word) / length);
+    // Centred along the tube, between the head tube and the bottom bracket.
+    let origin = a.lerp(b, 0.5);
     for s in [-1.0f32, 1.0] {
         let side = Vec3::X * s;
         let decal = TubeDecal {

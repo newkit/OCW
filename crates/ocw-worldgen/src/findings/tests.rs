@@ -393,10 +393,12 @@ fn the_road_rules_are_pending_safety_classes() {
         ("kerb.on_road", "I20", "kerb_on_road"),
         ("sidewalk.on_road", "I20", "sidewalk_on_road"),
         ("island.open", "I20", "island_open"),
+        ("kerb.end", "I20", "kerb_end"),
         ("surface.outline.spike", "I21", "outline_spike"),
         ("surface.outline.notch", "I21", "outline_notch"),
         ("marking.on_foreign_road", "I22", "marking_on_foreign_road"),
         ("crossing.cut", "I22", "crossing_cut"),
+        ("crossing.twin", "I22", "crossing_twin"),
         ("occupancy.barrier_on_road", "I23", "barrier_on_road"),
         (
             "occupancy.barrier_on_sidewalk",

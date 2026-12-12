@@ -975,6 +975,7 @@ pub fn road_arrays(strips: &[RoadStrip]) -> MeshArrays {
             ground: &|_, _| None,
             deck: &|_| false,
             style: &style,
+            dead_ends: &[],
         },
     )
     .roads
@@ -997,11 +998,16 @@ pub fn tile_road_meshes(
             .map(|h| h as f32)
     };
     let deck = |p: [f32; 3]| crate::bridges::on_deck(bridges, p);
+    // The dead ends the tile's strips may end at (spec 4.4 *Dead ends*).
+    let dead_ends = pkg.graph.as_ref().map_or_else(Vec::new, |g| {
+        crate::road_ends::tile_dead_ends(g, tile.key, f64::from(pkg.tile_size_m))
+    });
     let ctx = crate::road_mesh::RoadContext {
         colours,
         ground: &ground,
         deck: &deck,
         style,
+        dead_ends: &dead_ends,
     };
     let mut meshes = match (junctions, pkg.graph.as_ref()) {
         (Some(pj), Some(g)) => {

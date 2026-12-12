@@ -96,7 +96,8 @@ impl Prev {
     }
 }
 
-fn read_world(w: &Path) -> Result<WorldPackage, String> {
+/// A package, or one zone of a grid version (`…/grid.json#31N`).
+pub(crate) fn read_world(w: &Path) -> Result<WorldPackage, String> {
     let spec = w.to_string_lossy();
     if let Some(g) = ocw_worldstore::stream::file::grid_spec(&spec) {
         let opts = ocw_worldstore::LoadOptions::new(
