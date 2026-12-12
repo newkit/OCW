@@ -4,7 +4,10 @@
 //! rows, the fields' stands – is tested against the drawn road surfaces
 //! (strips, graph edges, junction surfaces, bridges at their height); a
 //! package with any plant on a road fails. `check`, `verify` and `publish`
-//! run the same test and refuse such a package.
+//! run the same test and refuse such a package, and so do `package` and
+//! the post-steps at their end (spec 4.6.1, decision 2026-12-11).
+//! OSM-mapped trees are the exception: they stand where mapped, also on a
+//! road, and are only listed (counts by where they stand, examples).
 
 use std::path::Path;
 
@@ -28,6 +31,7 @@ pub fn report_text(name: &str, pkg: &WorldPackage, r: &Report, list: usize) -> S
         name,
         pkg.tiles.len()
     );
+    mapped_text(&mut out, pkg, r, list);
     if r.violations.is_empty() {
         return out;
     }
@@ -68,6 +72,64 @@ pub fn report_text(name: &str, pkg: &WorldPackage, r: &Report, list: usize) -> S
     out
 }
 
+/// The OSM-mapped trees at or on a road (they stand where mapped and
+/// never fail; decision 2026-12-11): the counts by where they stand and
+/// the first `list` on a carriageway or junction surface.
+fn mapped_text(out: &mut String, pkg: &WorldPackage, r: &Report, list: usize) {
+    use std::fmt::Write;
+    let n = r.mapped_drawn().count();
+    if n == 0 {
+        return;
+    }
+    let spots: Vec<String> = r
+        .mapped_by_spot()
+        .into_iter()
+        .map(|(s, n)| format!("{} {n}", s.label()))
+        .collect();
+    let _ = writeln!(
+        out,
+        "  OSM-mapped trees at or on a road (stand where mapped, not a failure; carriageway rule {:?}): {n} – {}",
+        ocw_world::road_clear::MAPPED_ON_CARRIAGEWAY,
+        spots.join(", ")
+    );
+    let mut by_class = std::collections::BTreeMap::new();
+    for v in r.mapped_drawn().filter(|v| v.spot().on_carriageway()) {
+        *by_class.entry(v.conflict.surface).or_insert(0usize) += 1;
+    }
+    if !by_class.is_empty() {
+        let classes: Vec<String> = by_class
+            .into_iter()
+            .map(|(s, n)| format!("{} {n}", s.label()))
+            .collect();
+        let _ = writeln!(
+            out,
+            "    on a carriageway or junction surface by road: {}",
+            classes.join(", ")
+        );
+    }
+    let proj = pkg.projection();
+    for v in r
+        .mapped_drawn()
+        .filter(|v| v.spot().on_carriageway())
+        .take(list)
+    {
+        let f = v.plant.foot;
+        let (lat, lon) = proj.unproject([f[0], f[2]]);
+        let _ = writeln!(
+            out,
+            "    mapped x {:.1} z {:.1} ({lat:.6},{lon:.6}): {} {}, foot {:.2} m from the edge{}",
+            f[0],
+            f[2],
+            v.spot().label(),
+            v.conflict.surface.label(),
+            v.conflict.edge_m,
+            v.plant
+                .species
+                .map_or(String::new(), |s| format!(", {}", s.name())),
+        );
+    }
+}
+
 /// `plants-check`: exits 1 when a plant stands on a road (`report_only`:
 /// always 0).
 pub fn run(world: &Path, list: usize, report_only: bool) {
@@ -86,7 +148,7 @@ pub fn run(world: &Path, list: usize, report_only: bool) {
 
 fn refuse(world: &Path, r: &Report) -> ! {
     eprintln!(
-        "{}: {} plants stand on a road – no tree or plant may stand on a road surface in any world (world-builder plants-check, ocw_world::road_clear); rebuild the package with this world-builder",
+        "{}: {} plants stand on a road – no tree or plant may stand on a road surface in any world, OSM-mapped trees excepted (world-builder plants-check, ocw_world::road_clear); rebuild the package with this world-builder",
         world.display(),
         r.violations.len()
     );
@@ -99,7 +161,11 @@ pub fn enforce(world: &Path) {
     let pkg = crate::read_package(world);
     let r = check_package(&pkg);
     if r.violations.is_empty() {
-        println!("  plants on roads: none ({} plants)", r.plants);
+        println!(
+            "  plants on roads: none ({} plants; {} OSM-mapped trees at or on a road, where mapped)",
+            r.plants,
+            r.mapped_drawn().count()
+        );
         return;
     }
     // On stderr: the build scripts filter `check`'s output.

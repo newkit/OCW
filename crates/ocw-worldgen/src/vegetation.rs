@@ -500,10 +500,13 @@ pub struct VegetationStats {
     pub cells: BTreeMap<FieldCrop, usize>,
     pub trees: BTreeMap<Species, usize>,
     pub tree_rows: usize,
-    /// Mapped trees left out because they stand on a road (the rule of
-    /// 2026-11-28, `ocw_world::road_clear`: OSM maps street trees at the
+    /// Mapped trees at or on a road surface, kept where OSM maps them
+    /// (decision 2026-12-11, spec 4.6.1; OSM maps street trees at the
     /// kerb, tree rows across roads).
     pub on_roads: usize,
+    /// Of them, those whose foot is on a carriageway or inside a
+    /// junction surface (`ocw_world::road_clear::MAPPED_ON_CARRIAGEWAY`).
+    pub on_carriageway: usize,
 }
 
 impl VegetationStats {
@@ -522,7 +525,7 @@ impl VegetationStats {
             .map(|(s, n)| format!("{n} {}", s.name()))
             .collect();
         format!(
-            "{} fields and plantations ({} with an OSM crop, {} cells from a crop map): {}; {} mapped trees ({} tree rows): {}; {} on roads left out",
+            "{} fields and plantations ({} with an OSM crop, {} cells from a crop map): {}; {} mapped trees ({} tree rows): {}; {} at or on a road kept where mapped ({} on a carriageway or junction surface)",
             self.fields,
             self.tagged,
             self.measured_cells,
@@ -530,7 +533,8 @@ impl VegetationStats {
             self.trees.values().sum::<usize>(),
             self.tree_rows,
             trees.join(", "),
-            self.on_roads
+            self.on_roads,
+            self.on_carriageway
         )
     }
 }
@@ -730,28 +734,32 @@ pub fn build_vegetation(
                 .then(a.pos[1].total_cmp(&b.pos[1]))
         });
     }
-    // No tree on a road (the rule of 2026-11-28): the same test as the
-    // placement's ([`ocw_world::plantings::mapped_trees`]), so the section
-    // holds only the trees that are drawn.
-    for (key, t) in tiles.iter_mut() {
+    // Mapped trees stay where OSM maps them, also at or on a road
+    // (decision 2026-12-11, spec 4.6.1: the section keeps every one; the
+    // placement, `ocw_world::plantings::mapped_trees`, applies the
+    // carriageway rule); counted here for the build log.
+    for (key, t) in tiles.iter() {
         if t.trees.is_empty() {
             continue;
         }
         let roads = ocw_world::road_clear::RoadSpace::for_tile(pkg, *key);
         let gt = ocw_world::flora::GridTrees::of_tile(pkg, *key);
-        let before = t.trees.len();
-        t.trees.retain(|tr| {
+        for tr in &t.trees {
             let Some(y) = pkg.height(f64::from(tr.pos[0]), f64::from(tr.pos[1])) else {
-                return true;
+                continue;
             };
             let foot = [tr.pos[0], y as f32 - 0.3, tr.pos[1]];
             let (sp, scale) = gt.mapped(pkg, foot, tr);
-            roads.clear(
+            if let Some(c) = roads.conflict(
                 foot.map(f64::from),
                 &ocw_world::road_clear::PlantShape::of(sp, scale),
-            )
-        });
-        st.on_roads += before - t.trees.len();
+            ) {
+                st.on_roads += 1;
+                if ocw_world::road_clear::MappedSpot::of(&c).on_carriageway() {
+                    st.on_carriageway += 1;
+                }
+            }
+        }
     }
     tiles.retain(|_, t| !t.is_empty());
     (

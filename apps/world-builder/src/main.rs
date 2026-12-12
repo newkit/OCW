@@ -3468,10 +3468,12 @@ fn package(args: PackageArgs) {
     }
     if !no_areas {
         // Static obstacles near the roads (section OBST, spec §14 Phase 12
-        // K3): OSM barriers and posts, the tree cells of the final package.
+        // K3): the OSM barriers and posts here; the tree cells and planted
+        // trees come last, from the finished package (the plants stage
+        // below, spec 4.6.1, decision 2026-12-11).
         let data = read_barriers(&src.pbf, &pkg);
         let st = stage("obstacles (OBST)", || {
-            ocw_worldgen::obstacles::add_obstacles(&mut pkg, &data, &proj)
+            ocw_worldgen::obstacles::add_osm_obstacles(&mut pkg, &data, &proj)
         });
         area_report.push(format!("obstacles (OBST): {}", st.summary()));
     }
@@ -3559,6 +3561,20 @@ fn package(args: PackageArgs) {
     // and places are stored.
     if pkg.obstacles.is_some() {
         area_report.push(cut_barriers(&mut pkg));
+    }
+    // The plants last (spec 4.6.1, decision 2026-12-11, S1): the stored
+    // trees (OBST tree cells, planted trees) from the finished package,
+    // after the junction surfaces exist and the barriers are cut at the kerb – placed before them, a trunk
+    // could stand inside a junction patch (Liechtenstein, 2026-12-11).
+    if !no_areas
+        && let Some(st) = stage("plants (OBST trees)", || {
+            ocw_worldgen::plants::finish(&mut pkg)
+        })
+    {
+        area_report.push(format!(
+            "plants (OBST): {} trees in {} tiles, from the finished package",
+            st.trees, st.tree_tiles
+        ));
     }
     // An official build stops on a patch target that is gone, before the
     // package is written (16H Q7 (a)).

@@ -570,6 +570,20 @@ pub fn build_obstacles(
     data: &BarrierData,
     proj: &Projection,
 ) -> (Obstacles, ObstacleStats) {
+    let (mut o, mut st) = build_osm_obstacles(pkg, data, proj);
+    // Trees within the corridor.
+    set_trees(pkg, &StripIndex::new(pkg), &mut o, &mut st);
+    (o, st)
+}
+
+/// The OSM objects of the section (barriers, posts, lamps, lines; no
+/// trees): `package` stores them early and places the trees last
+/// ([`crate::plants::finish`], spec 4.6.1, decision 2026-12-11).
+pub fn build_osm_obstacles(
+    pkg: &WorldPackage,
+    data: &BarrierData,
+    proj: &Projection,
+) -> (Obstacles, ObstacleStats) {
     let roads = StripIndex::new(pkg);
     let size = f64::from(pkg.tile_size_m);
     let mut o = Obstacles::new(pkg.tile_size_m);
@@ -617,8 +631,6 @@ pub fn build_obstacles(
             });
         }
     }
-    // Trees within the corridor.
-    set_trees(pkg, &roads, &mut o, &mut st);
     (o, st)
 }
 
@@ -721,12 +733,32 @@ pub fn add_obstacles(
     data: &BarrierData,
     proj: &Projection,
 ) -> ObstacleStats {
+    add_obstacles_with(pkg, data, proj, build_obstacles)
+}
+
+/// [`add_obstacles`] without the trees: the OSM objects only, for
+/// `package`, which places the trees after the junction sections
+/// ([`crate::plants::finish`]).
+pub fn add_osm_obstacles(
+    pkg: &mut WorldPackage,
+    data: &BarrierData,
+    proj: &Projection,
+) -> ObstacleStats {
+    add_obstacles_with(pkg, data, proj, build_osm_obstacles)
+}
+
+fn add_obstacles_with(
+    pkg: &mut WorldPackage,
+    data: &BarrierData,
+    proj: &Projection,
+    build: fn(&WorldPackage, &BarrierData, &Projection) -> (Obstacles, ObstacleStats),
+) -> ObstacleStats {
     let signs = pkg
         .obstacles
         .as_mut()
         .map(|o| o.take_points(ObstacleKind::NoBikeSign))
         .unwrap_or_default();
-    let (mut o, st) = build_obstacles(pkg, data, proj);
+    let (mut o, st) = build(pkg, data, proj);
     for p in signs {
         o.add_point(p, pkg.tile_size_m);
     }
