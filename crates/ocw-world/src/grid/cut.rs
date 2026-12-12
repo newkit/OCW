@@ -567,13 +567,26 @@ pub fn cut_package_with_details(pkg: &WorldPackage) -> Result<Vec<BlockPart>, St
 }
 
 fn cut_package_as(pkg: &WorldPackage, details: bool) -> Result<Vec<BlockPart>, String> {
+    let keys: BTreeSet<TileKey> = pkg.tiles.keys().copied().collect();
+    cut_package_on(pkg, &keys, details)
+}
+
+/// [`cut_package`] of a package whose tiles are elsewhere (spec 4.7.3 Q7
+/// (C): a region built in pieces, [`super::pieces`]): `pkg` holds the
+/// whole graph and the package-wide parts, `keys` are the region's tiles –
+/// the blocks are those of the whole package with these tiles.
+pub fn cut_package_on(
+    pkg: &WorldPackage,
+    keys: &BTreeSet<TileKey>,
+    details: bool,
+) -> Result<Vec<BlockPart>, String> {
     let frame = grid_frame(pkg)?;
     let empty = RoadGraph::default();
     let g = pkg.graph.as_deref().unwrap_or(&empty);
     let mut graphs = cut_graph(g, &frame);
     // Every block with a tile, even without roads.
     let mut tiles: BTreeMap<GridBlock, BTreeSet<TileKey>> = BTreeMap::new();
-    for &k in pkg.tiles.keys() {
+    for &k in keys {
         let t = GridTile::of_key(&frame, k).expect("on the grid");
         tiles.entry(t.block()).or_default().insert(k);
     }

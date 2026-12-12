@@ -458,3 +458,41 @@ fn bank_slopes_are_measured_near_the_bank() {
         );
     }
 }
+
+/// A river running beyond the package's tiles leaves parts on tiles the
+/// package does not have; the finished package keeps only the parts on its
+/// tiles, unchanged (spec 4.7.3 Q7 (C): a piece of a region cannot make the
+/// others, and no tile draws them).
+#[test]
+fn water_line_parts_off_the_tiles_are_left_out() {
+    let mut p = package();
+    let long = WaterLine {
+        points: vec![[5.0, 330.0], [120.0, 300.0], [230.0, 370.0], [560.0, 340.0]],
+        width_m: 12.0,
+    };
+    let lines = vec![long];
+    add_landuse(&mut p, &[], &lines, 20);
+    rivers(&mut p, &lines, &[], &HashSet::new(), &no_road);
+    let w = p.look.water_lines.clone().expect("WATR");
+    let off = w.tiles.keys().filter(|k| !p.tiles.contains_key(k)).count();
+    assert!(off > 0, "the river reaches tiles beyond the package");
+    let parts_off: usize = w
+        .tiles
+        .iter()
+        .filter(|(k, _)| !p.tiles.contains_key(k))
+        .map(|(_, v)| v.len())
+        .sum();
+    assert_eq!(water_lines_on_tiles(&mut p), parts_off);
+    let kept = p.look.water_lines.as_ref().expect("WATR");
+    assert!(kept.tiles.keys().all(|k| p.tiles.contains_key(k)));
+    for (k, v) in &w.tiles {
+        if p.tiles.contains_key(k) {
+            assert_eq!(&kept.tiles[k], v, "{k:?} unchanged");
+        }
+    }
+    assert_eq!(water_lines_on_tiles(&mut p), 0);
+    // Nothing left: no section.
+    p.tiles.clear();
+    assert!(water_lines_on_tiles(&mut p) > 0);
+    assert!(p.look.water_lines.is_none());
+}
