@@ -10783,3 +10783,49 @@ riders = "active = \"Dot Gradient\"\n[[rider]]\nname = \"Dot Gradient\"\nweight_
 at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "1=teleport 0.15", "1.5=traffic.demo on", "2=camera.orbit 90 1 14"]
 shot = 8
 pick = false
+
+# --- The folding bike's mudguards (spec 9.41, 2026-12-12) ---------------------
+# Side views of the folding bike on a route (no world needed): the front
+# mudguard sits behind the front wheel as on a real folding bike.
+
+[[scene]]
+name = "folding-mudguard-side-a"
+description = "The folding bike's front mudguard (spec 9.41): Ida Klapp (made-up) rides the folding bike at a gentle pace, seen from one side"
+args = ["--route", "hills", "--bots", "0", "--power", "90"]
+riders = """
+active = "Ida Klapp"
+
+[[rider]]
+name = "Ida Klapp"
+weight_kg = 64.0
+height_cm = 170.0
+bike = "folding"
+frame_color = "#6FB3E0"
+jersey_color = "#B71C1C"
+helmet_color = "#F2F2EE"
+kit = "plain"
+"""
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "2.5=camera.orbit 90 5 3"]
+shot = 8
+pick = false
+
+[[scene]]
+name = "folding-mudguard-side-b"
+description = "The folding bike's front mudguard (spec 9.41): Ida Klapp (made-up) rides the folding bike at a gentle pace, seen from the other side"
+args = ["--route", "hills", "--bots", "0", "--power", "90"]
+riders = """
+active = "Ida Klapp"
+
+[[rider]]
+name = "Ida Klapp"
+weight_kg = 64.0
+height_cm = 170.0
+bike = "folding"
+frame_color = "#6FB3E0"
+jersey_color = "#B71C1C"
+helmet_color = "#F2F2EE"
+kit = "plain"
+"""
+at = ["0.5=set display.quality high", "0.5=hud off", "0.5=hud.profile off", "2.5=camera.orbit 270 5 3"]
+shot = 8
+pick = false
