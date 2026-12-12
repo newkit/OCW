@@ -345,48 +345,226 @@ impl Flat {
     }
 }
 
-/// "newk it" in its letters: `size` sets the ink's height (`LETTER_HEIGHT` ×
-/// `size`, m), `outline` the light border's width (m; 0: none), `slant`
-/// the italic's shear; centred on the origin (the ink's middle `LETTER_RAISE` ×
-/// `size` above v = 0). Returns (fill, outline). Not cut along u: the
-/// tube decals cut at the facets' creases, and a rim face is a plane on
+/// The italic's lean: 12 degrees from upright, as in the logo.
+pub const ITALIC: f32 = 0.2126;
+/// The space between letters (0.3 x-heights) and between "newk" and "it"
+/// (one x-height), in the table's x-heights (1.135 font units).
+const LETTER_GAP: f32 = 0.34;
+const WORD_GAP: f32 = 1.135;
+/// The outline in table units: a gap of background, then a white line.
+const OUTLINE_GAP: f32 = 0.045;
+const OUTLINE_LINE: f32 = 0.035;
+/// How much taller than the ink the outline's far edge makes the word
+/// (table units, both sides) - for sizing a word to a surface.
+pub const OUTLINE_EXTRA: f32 = 2.0 * (OUTLINE_GAP + OUTLINE_LINE);
+/// The word with its outline is this many times `LETTER_HEIGHT` × `size`
+/// high (the ink spans 1.522 table units).
+const SILHOUETTE: f32 = 1.0 + OUTLINE_EXTRA / 1.522;
+
+/// The letters spaced as in the logo: each letter keeps its shape and is
+/// moved sideways so the gaps are `LETTER_GAP`, and `WORD_GAP` after "k";
+/// every letter's contours together, outer outline first.
+fn spaced_letters() -> Vec<Vec<Vec<Vec2>>> {
+    let mut cursor = 0.0f32;
+    let mut out = Vec::new();
+    for (ch, cs) in newkit_lettering::LETTERS {
+        let (lo, hi) = cs
+            .iter()
+            .flat_map(|c| c.iter())
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), p| {
+                (l.min(p.0), h.max(p.0))
+            });
+        let dx = cursor - lo;
+        out.push(
+            cs.iter()
+                .map(|c| c.iter().map(|&(x, y)| Vec2::new(x + dx, y)).collect())
+                .collect(),
+        );
+        cursor = hi + dx + if *ch == 'k' { WORD_GAP } else { LETTER_GAP };
+    }
+    out
+}
+
+/// `contour` with the points that lie within `tol` of the line between
+/// their neighbours' kept points dropped (Douglas-Peucker on a closed
+/// outline: split at the point farthest from the first).
+fn simplified(contour: &[Vec2], tol: f32) -> Vec<Vec2> {
+    fn walk(pts: &[Vec2], tol: f32, out: &mut Vec<Vec2>) {
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        let ab = b - a;
+        let dist = |p: Vec2| {
+            if ab.length_squared() < 1e-12 {
+                p.distance(a)
+            } else {
+                ab.perp_dot(p - a).abs() / ab.length()
+            }
+        };
+        let (mut at, mut far) = (0, 0.0f32);
+        for (i, p) in pts.iter().enumerate().take(pts.len() - 1).skip(1) {
+            if dist(*p) > far {
+                (at, far) = (i, dist(*p));
+            }
+        }
+        if far > tol {
+            walk(&pts[..=at], tol, out);
+            out.pop();
+            walk(&pts[at..], tol, out);
+        } else {
+            out.push(a);
+            out.push(b);
+        }
+    }
+    let n = contour.len();
+    if n < 4 {
+        return contour.to_vec();
+    }
+    let half = (0..n)
+        .max_by(|&i, &j| {
+            contour[i]
+                .distance(contour[0])
+                .total_cmp(&contour[j].distance(contour[0]))
+        })
+        .unwrap_or(n / 2);
+    let mut first: Vec<Vec2> = Vec::new();
+    walk(&contour[..=half], tol, &mut first);
+    let mut second: Vec<Vec2> = Vec::new();
+    let tail: Vec<Vec2> = contour[half..]
+        .iter()
+        .chain(&contour[..1])
+        .copied()
+        .collect();
+    walk(&tail, tol, &mut second);
+    first.pop();
+    second.pop();
+    first.extend(second);
+    first
+}
+
+/// A closed `contour`'s ring from `d` to `d + w` outside it, round at
+/// the corners.
+fn outer_ring(flat: &mut Flat, contour: &[Vec2], d: f32, w: f32) {
+    let n = contour.len();
+    let area: f32 = (0..n)
+        .map(|i| contour[i].perp_dot(contour[(i + 1) % n]))
+        .sum();
+    // Outward normal of an edge: to the left for clockwise (area < 0).
+    let out = |a: Vec2, b: Vec2| {
+        let e = (b - a).normalize_or_zero();
+        if area < 0.0 {
+            Vec2::new(-e.y, e.x)
+        } else {
+            Vec2::new(e.y, -e.x)
+        }
+    };
+    for i in 0..n {
+        let (p, q) = (contour[i], contour[(i + 1) % n]);
+        let nm = out(p, q);
+        for t in [
+            [p + nm * d, p + nm * (d + w), q + nm * d],
+            [p + nm * (d + w), q + nm * (d + w), q + nm * d],
+        ] {
+            if (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() > 1e-14 {
+                flat.add_ccw(&t);
+            }
+        }
+        // The corner at q: an arc between this edge's normal and the next's
+        // (only where the outline opens up, i.e. a convex corner).
+        let r = contour[(i + 2) % n];
+        let nn = out(q, r);
+        let turn = nm.perp_dot(nn);
+        let convex = if area < 0.0 { turn < 0.0 } else { turn > 0.0 };
+        if convex {
+            let a0 = nm.y.atan2(nm.x);
+            let mut da = nn.y.atan2(nn.x) - a0;
+            while da > PI {
+                da -= TAU;
+            }
+            while da < -PI {
+                da += TAU;
+            }
+            let steps = ((da.abs() / 0.5).ceil() as u32).max(1);
+            for s in 0..steps {
+                let (t0, t1) = (
+                    a0 + da * s as f32 / steps as f32,
+                    a0 + da * (s + 1) as f32 / steps as f32,
+                );
+                let (u0, u1) = (Vec2::new(t0.cos(), t0.sin()), Vec2::new(t1.cos(), t1.sin()));
+                for t in [
+                    [q + u0 * d, q + u0 * (d + w), q + u1 * d],
+                    [q + u0 * (d + w), q + u1 * (d + w), q + u1 * d],
+                ] {
+                    if (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() > 1e-14 {
+                        flat.add_ccw(&t);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// "newk it" in its letters, spaced and leaning as in the logo: `size`
+/// sets the ink's height (`LETTER_HEIGHT` × `size`, m), `outline` > 0
+/// adds the white line round each letter (a gap of background, then the
+/// line; both scale with the letters), `slant` the italic's shear;
+/// centred on the origin (the ink's middle `LETTER_RAISE` × `size`
+/// above v = 0). Returns (fill, outline). Not cut along u: the tube
+/// decals cut at the facets' creases, and a rim face is a plane on
 /// which a letter a few mm wide bends by far less than 0.1 mm.
 pub fn lettering(size: f32, outline: f32, slant: f32) -> (Flat, Flat) {
-    let raw = contours();
-    let (lo, hi) = raw
+    let letters = spaced_letters();
+    let (lo, hi) = letters
         .iter()
+        .flatten()
         .flatten()
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
             (lo.min(p.y), hi.max(p.y))
         });
     let k = LETTER_HEIGHT * size / (hi - lo);
-    let sheared: Vec<Vec<Vec2>> = raw
+    let shear = |c: &Vec<Vec2>| -> Vec<Vec2> {
+        c.iter()
+            .map(|p| Vec2::new(p.x + slant * (p.y - lo), p.y - lo))
+            .collect()
+    };
+    let sheared: Vec<Vec<Vec<Vec2>>> = letters
         .iter()
-        .map(|c| {
-            c.iter()
-                .map(|p| Vec2::new((p.x + slant * (p.y - lo)) * k, (p.y - lo) * k))
-                .collect()
-        })
+        .map(|l| l.iter().map(shear).collect())
         .collect();
     let (left, right) = sheared
         .iter()
+        .flatten()
         .flatten()
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), p| {
             (l.min(p.x), r.max(p.x))
         });
     let centre = Vec2::new(
-        0.5 * (left + right),
+        0.5 * (left + right) * k,
         0.5 * LETTER_HEIGHT * size - LETTER_RAISE * size,
     );
-    let placed: Vec<Vec<Vec2>> = sheared
-        .iter()
-        .map(|c| c.iter().map(|p| *p - centre).collect())
-        .collect();
-    let fill = fill_contours(&placed);
+    let place = |c: &Vec<Vec2>| -> Vec<Vec2> { c.iter().map(|p| *p * k - centre).collect() };
     let mut line = Flat::default();
-    if outline > 0.0 {
-        for c in &placed {
-            line.ring(c, outline);
+    let mut fill = Flat::default();
+    for letter in &sheared {
+        let placed: Vec<Vec<Vec2>> = letter.iter().map(place).collect();
+        let f = fill_contours(&placed);
+        fill.add(&f.pts, &f.tris);
+        if outline > 0.0 {
+            // Only the outside of a letter gets the line (not its counters);
+            // the outer contours are those no other contour of the letter
+            // encloses.
+            for (i, c) in placed.iter().enumerate() {
+                let enclosed = placed
+                    .iter()
+                    .enumerate()
+                    .any(|(j, o)| j != i && inside(std::slice::from_ref(o), c[0]));
+                if !enclosed {
+                    outer_ring(
+                        &mut line,
+                        &simplified(c, 0.004 * k),
+                        OUTLINE_GAP * k,
+                        OUTLINE_LINE * k,
+                    );
+                }
+            }
         }
     }
     (fill, line)
@@ -592,13 +770,18 @@ const LIFT_DETAIL: f32 = 0.001;
 pub fn down_tube_text(p: &mut Parts, a: Vec3, b: Vec3, r: f32, aero: f32, sides: u32) {
     let section = Section::of_tube(b - a, r, aero, sides);
     let along = (b - a).normalize();
-    // The letters as high as the tube's side allows (k's ascender
-    // included): 26 mm on the aero tube.
-    let xh = (0.8 * section.b).min(0.026);
-    let (fill, line) = lettering(xh, 0.075 * xh, 0.22);
+    // As on the real bike: the word with its outline fills 88 % of the
+    // tube's visible side (2 b), 68 mm on the aero tube; the length
+    // follows from the letters' proportions.
+    let xh = 1.76 * section.b / (LETTER_HEIGHT * SILHOUETTE);
+    let (fill, line) = lettering(xh, 1.0, ITALIC);
     // Up: the side of the section towards the top tube.
     let up0 = (Vec3::Y - along * Vec3::Y.dot(along)).normalize();
-    let origin = a.lerp(b, 0.56);
+    // The word starts a little below the head tube, as on the real bike
+    // (8 % of the tube's length), and runs down the tube.
+    let word = line.pts.iter().fold(0.0f32, |m, p| m.max(p.x.abs())) * 2.0;
+    let length = (b - a).length();
+    let origin = a.lerp(b, 1.0 - (0.08 * length + 0.5 * word) / length);
     for s in [-1.0f32, 1.0] {
         let side = Vec3::X * s;
         let decal = TubeDecal {
@@ -766,8 +949,10 @@ pub fn rim(p: &mut Parts, hub: Vec3, half_width: f32, inner: f32, outer: f32, re
     let depth = outer - inner;
     let mid = 0.5 * (inner + outer);
     let colour = if rear { YELLOW } else { PINK };
-    let xh = depth * 0.46;
-    let (letters, _) = lettering(xh, 0.0, 0.0);
+    // The word with its outline 0.85 of the rim's depth, as on the real
+    // bike; the length follows from the letters' proportions.
+    let xh = depth * 0.85 / (LETTER_HEIGHT * SILHOUETTE);
+    let (letters, outline) = lettering(xh, 1.0, ITALIC);
     for s in [-1.0f32, 1.0] {
         let x = s * half_width;
         // The letters round the upper front (45° ahead of the top).
@@ -777,6 +962,7 @@ pub fn rim(p: &mut Parts, hub: Vec3, half_width: f32, inner: f32, outer: f32, re
             radius: mid,
             at: -PI / 4.0,
         };
+        d.emit(p.slot(LIGHT), &outline, LIFT_OUTLINE * 0.6);
         d.emit(p.slot(colour), &letters, LIFT_FILL * 0.6);
         // The panel opposite, low behind.
         let panel = RimDecal {
@@ -903,7 +1089,7 @@ mod tests {
     #[test]
     fn the_lettering_fills_the_letters_in_their_box() {
         let size = 0.02;
-        let (fill, line) = lettering(size, 0.075 * size, 0.0);
+        let (fill, line) = lettering(size, 1.0, 0.0);
         assert!(fill.tris.iter().all(|t| {
             let p = t.map(|i| fill.pts[i as usize]);
             (p[1] - p[0]).perp_dot(p[2] - p[0]) > 0.0
@@ -930,11 +1116,11 @@ mod tests {
         );
         assert!((min.x + max.x).abs() < 1e-5, "centred: {min} {max}");
         let (lmin, lmax) = flat_box(&line);
-        let o = 0.075 * size;
+        let o = OUTLINE_GAP * k;
         assert!(lmin.y < min.y - 0.9 * o && lmax.y > max.y + 0.9 * o);
         assert!(lmin.x < min.x - 0.9 * o && lmax.x > max.x + 0.9 * o);
         // The italic is sheared: the same area, the top leaning right.
-        let (italic, _) = lettering(size, 0.0, 0.22);
+        let (italic, _) = lettering(size, 0.0, ITALIC);
         assert!((flat_area(&italic) - area).abs() < area * 1e-3);
         let (imin, imax) = flat_box(&italic);
         assert!(imax.x - imin.x > max.x - min.x);
