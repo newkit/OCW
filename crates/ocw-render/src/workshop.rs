@@ -809,7 +809,7 @@ fn open_close(
             Transform::from_translation(view.eye).looking_at(view.target, Vec3::Y),
             AmbientLight {
                 color: Color::srgb(1.0, 0.93, 0.85),
-                brightness: 260.0,
+                brightness: ROOM_AMBIENT,
                 ..default()
             },
             bevy::camera::Exposure { ev100: 7.5 },
@@ -839,7 +839,7 @@ fn open_close(
                 Transform::default(),
                 AmbientLight {
                     color: Color::srgb(1.0, 0.93, 0.85),
-                    brightness: 260.0,
+                    brightness: ROOM_AMBIENT,
                     ..default()
                 },
                 bevy::camera::Exposure { ev100: 7.5 },
@@ -867,7 +867,13 @@ fn open_close(
         .id();
     let mut mats: Vec<Handle<StandardMaterial>> = Vec::new();
     for m in &room.materials {
-        let c = Color::linear_rgba(m.color[0], m.color[1], m.color[2], m.color[3]);
+        let c = if m.name == "wall" {
+            // The walls are the logos' dark navy (v9.49).
+            let w = ocw_assets::posters::LOGO_WALL;
+            Color::srgb_u8((w >> 16) as u8, (w >> 8) as u8, w as u8)
+        } else {
+            Color::linear_rgba(m.color[0], m.color[1], m.color[2], m.color[3])
+        };
         let glow = matches!(m.name.as_str(), "lamp" | "window_glass");
         mats.push(materials.add(StandardMaterial {
             base_color: c,
@@ -909,10 +915,10 @@ fn open_close(
     // Warm interior light: one shadow-casting spot over the stand, fills.
     commands.spawn((
         SpotLight {
-            intensity: 900_000.0,
+            intensity: STAND_SPOT,
             range: 12.0,
-            outer_angle: 0.9,
-            inner_angle: 0.55,
+            outer_angle: 0.62,
+            inner_angle: 0.3,
             shadow_maps_enabled: true,
             color: Color::srgb(1.0, 0.9, 0.78),
             ..default()
@@ -924,13 +930,37 @@ fn open_close(
     for f in &layout.fills {
         commands.spawn((
             PointLight {
-                intensity: 160_000.0,
+                intensity: ROOM_FILL,
                 range: 14.0,
                 color: Color::srgb(1.0, 0.88, 0.74),
                 shadow_maps_enabled: false,
                 ..default()
             },
             Transform::from_translation(*f),
+            ChildOf(root),
+            layer(),
+        ));
+    }
+    // A warm-white spot from above on every displayed bike (no shadows),
+    // so the bikes stand out of the dimmer room (v9.49).
+    for h in layout.hooks.iter().take(HOOK_SPOTS) {
+        let bike = h.bike.0;
+        commands.spawn((
+            SpotLight {
+                intensity: HOOK_SPOT,
+                range: 8.0,
+                outer_angle: 0.42,
+                inner_angle: 0.2,
+                shadow_maps_enabled: false,
+                color: Color::srgb(1.0, 0.94, 0.84),
+                ..default()
+            },
+            Transform::from_translation(Vec3::new(
+                h.hook.x,
+                ocw_assets::workshop::CEILING_Y - 0.12,
+                h.hook.z + 1.5,
+            ))
+            .looking_at(bike, Vec3::Y),
             ChildOf(root),
             layer(),
         ));
@@ -947,6 +977,17 @@ fn open_close(
     scene.bikes = vec![None; view.bikes.len()];
     scene.ui = Some(spawn_ui(&mut commands, image));
 }
+
+/// The room's ambient light (v9.49: a quarter of before, so the bikes'
+/// spots read).
+const ROOM_AMBIENT: f32 = 60.0;
+/// A fill point light's intensity (v9.49: 160 000 before).
+const ROOM_FILL: f32 = 40_000.0;
+/// The shadow-casting spot over the stand (a narrower cone since v9.49).
+const STAND_SPOT: f32 = 900_000.0;
+/// One spot per displayed bike (at most this many, from the left).
+const HOOK_SPOTS: usize = 12;
+const HOOK_SPOT: f32 = 480_000.0;
 
 fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
     let font = |vh: f32| TextFont {

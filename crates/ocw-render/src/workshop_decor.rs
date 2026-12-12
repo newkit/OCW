@@ -129,10 +129,14 @@ pub fn decor_mesh(p: &Primitive) -> Mesh {
 }
 
 fn atlas_image(size: u32, rgba: Vec<u8>) -> Image {
+    atlas_image_wh(size, size, rgba)
+}
+
+fn atlas_image_wh(width: u32, height: u32, rgba: Vec<u8>) -> Image {
     let mut img = Image::new(
         Extent3d {
-            width: size,
-            height: size,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -152,6 +156,7 @@ fn spawn_decor(
     mut stats: ResMut<DecorStats>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     brand: Option<Res<BrandFont>>,
 ) {
     let want = view
@@ -196,6 +201,18 @@ fn spawn_decor(
                     perceptual_roughness: m.roughness,
                     ..default()
                 },
+                "decor_logo" => {
+                    // Drawn at once: a few vector paths on the wall's colour.
+                    let pm = decor::logo_atlas(size);
+                    let img = atlas_image_wh(pm.width(), pm.height(), pm.data().to_vec());
+                    let logo_img = images.add(img);
+                    StandardMaterial {
+                        base_color: Color::WHITE,
+                        base_color_texture: Some(logo_img),
+                        perceptual_roughness: m.roughness,
+                        ..default()
+                    }
+                }
                 "decor_glow" => StandardMaterial {
                     base_color: Color::WHITE,
                     emissive: LinearRgba::rgb(m.emissive[0], m.emissive[1], m.emissive[2]),

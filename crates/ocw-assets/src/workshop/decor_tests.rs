@@ -351,7 +351,7 @@ fn the_decoration_keeps_its_budget() {
         for prim in &m.nodes[0].primitives {
             assert_eq!(prim.normals.len(), prim.positions.len());
             let name = &m.materials[prim.material].name;
-            if name == "decor_poster" || name == "decor_photo" {
+            if name == "decor_poster" || name == "decor_photo" || name == "decor_logo" {
                 assert_eq!(prim.uvs.len(), prim.positions.len(), "{name}");
                 assert!(
                     prim.uvs
@@ -573,4 +573,96 @@ fn the_sign_hangs_over_the_side_door() {
     assert!((sign.centre.x - door.x).abs() < 1e-4);
     assert!(sign.centre.y - sign.size.y * 0.5 > size.y + 0.1);
     assert_eq!(sign.wall, Some(Wall::Front));
+}
+
+/// The "newk it" logo hangs over the middle of the back wall and
+/// AUMER*92 SERVICE*COURSE directly under it, centred and narrower, both
+/// above the hooks' keep-out volume (spec 4P, the back wall).
+#[test]
+fn the_aumer92_logo_hangs_centred_under_the_newkit_logo() {
+    let l = layout(5);
+    let p = decor_plan(&l, &full_input(3));
+    let logos: Vec<&Item> = p
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, ItemKind::Logo { .. }))
+        .collect();
+    assert_eq!(logos.len(), 2);
+    let find = |c: Cell| {
+        logos
+            .iter()
+            .find(|i| matches!(&i.kind, ItemKind::Logo { cell } if *cell == c))
+            .expect("a logo")
+    };
+    let (newkit, aumer) = (find(cells::newkit_logo()), find(cells::aumer_logo()));
+    for it in [newkit, aumer] {
+        assert_eq!(it.wall, Some(Wall::Back));
+        assert!(it.centre.x.abs() < 1e-4);
+        // Above the hooks' bikes (the keep-out volume tops out 0.2 above a hook).
+        assert!(it.centre.y - it.size.y * 0.5 >= l.hooks[0].hook.y + 0.2);
+        assert!(it.centre.y + it.size.y * 0.5 < super::CEILING_Y);
+    }
+    assert!(aumer.size.x < newkit.size.x);
+    let gap = (newkit.centre.y - newkit.size.y * 0.5) - (aumer.centre.y + aumer.size.y * 0.5);
+    assert!((0.0..0.1).contains(&gap), "gap {gap}");
+    // The old banner is gone, and the logos' cells are not in the poster atlas.
+    assert!(
+        !p.items
+            .iter()
+            .any(|i| matches!(i.kind, ItemKind::Banner { .. }))
+    );
+    let input = full_input(3);
+    assert!(
+        atlas_cells(&p, &input)
+            .iter()
+            .all(|(c, _)| c.atlas != Atlas::Logos)
+    );
+    // Their texture coordinates lie inside the logo atlas.
+    for it in [newkit, aumer] {
+        if let ItemKind::Logo { cell } = &it.kind {
+            for uv in cell.uvs(2048) {
+                assert!((0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]));
+            }
+        }
+    }
+}
+
+/// The logo atlas shows the navy wall, the white outline / lettering and
+/// the magenta / pink: the "newk it" cell has the traced letters in
+/// #E6007D with their white outline, the AUMER*92 cell white lettering
+/// and one pink asterisk, all on the wall's colour (no light plate).
+#[test]
+fn the_logo_atlas_draws_both_logos_on_the_wall_colour() {
+    let w = 1024;
+    let pm = logo_atlas(w);
+    assert_eq!((pm.width(), pm.height()), (w, w * 9 / 16));
+    let count = |cell: Cell, f: fn(u8, u8, u8) -> bool| {
+        let (x0, y0, cw, ch) = cell.pixels(w);
+        let mut n = 0;
+        for y in y0..y0 + ch {
+            for x in x0..x0 + cw {
+                let px = pm.pixel(x, y).expect("a pixel");
+                if f(px.red(), px.green(), px.blue()) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let navy =
+        |r: u8, g: u8, b: u8| r.abs_diff(0x1F) < 4 && g.abs_diff(0x2A) < 4 && b.abs_diff(0x39) < 4;
+    let white = |r: u8, g: u8, b: u8| r > 245 && g > 245 && b > 245;
+    let pink = |r: u8, g: u8, b: u8| r.abs_diff(0xE6) < 4 && g < 4 && b.abs_diff(0x7D) < 4;
+    let plate =
+        |r: u8, g: u8, b: u8| r.abs_diff(0xF6) < 3 && g.abs_diff(0xF3) < 3 && b.abs_diff(0xEC) < 3;
+    let (nk, au) = (cells::newkit_logo(), cells::aumer_logo());
+    for cell in [nk, au] {
+        let (_, _, cw, ch) = cell.pixels(w);
+        assert!(count(cell, navy) > cw * ch / 3, "wall colour");
+        assert!(count(cell, white) > 400, "white");
+        assert!(count(cell, pink) > 30, "pink");
+        assert_eq!(count(cell, plate), 0, "no light plate");
+    }
+    // The "newk it" letters are magenta: plenty of it.
+    assert!(count(nk, pink) > 3000);
 }

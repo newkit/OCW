@@ -1442,6 +1442,130 @@ pub fn render_sticker(k: usize, w: u32, h: u32, font: &[u8]) -> Pixmap {
     c.pm
 }
 
+/// The "newk it" logo's vector artwork (`artwork/logos/newkit-logo-outline.svg`:
+/// the user's italic magenta lettering, a thin gap in the wall's colour and a
+/// white outline, traced from their drawing; no background).
+const NEWKIT_LOGO_SVG: &str = include_str!("../../../artwork/logos/newkit-logo-outline.svg");
+
+/// The AUMER*92 SERVICE*COURSE logo's vector artwork
+/// (`artwork/logos/aumer92-service-course.svg`: black lettering, one pink
+/// asterisk). Used with the full permission of the rights holder
+/// (2026-12-12); not under the project's licence. On the dark wall the
+/// lettering is drawn white (a colour variant).
+const AUMER92_SVG: &str = include_str!("../../../artwork/logos/aumer92-service-course.svg");
+
+/// The workshop wall's colour (sRGB): the logos' background.
+pub const LOGO_WALL: u32 = 0x1F2A39;
+/// The pink of the logos' asterisk and letters.
+pub const LOGO_PINK: u32 = 0xE6007D;
+
+/// The value of attribute `key` in `s`.
+fn svg_attr(s: &str, key: &str) -> Option<String> {
+    let at = s.find(&format!(" {key}=\""))? + key.len() + 3;
+    Some(s[at..at + s[at..].find('"')?].to_string())
+}
+
+/// The viewBox `[x, y, w, h]` and the `(fill rgb, path)` list of a trimmed
+/// logo SVG (absolute `M L C Z` paths with spaced tokens).
+fn svg_paths(svg: &str) -> ([f32; 4], Vec<(u32, Path)>) {
+    let vb: Vec<f32> = svg_attr(svg, "viewBox")
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    let vb = if vb.len() == 4 {
+        [vb[0], vb[1], vb[2], vb[3]]
+    } else {
+        [0.0, 0.0, 1.0, 1.0]
+    };
+    let mut out = Vec::new();
+    for tag in svg.split("<path").skip(1) {
+        let tag = tag.split("/>").next().unwrap_or("");
+        let fill = svg_attr(tag, "fill")
+            .and_then(|f| u32::from_str_radix(f.trim_start_matches('#'), 16).ok())
+            .unwrap_or(0);
+        let d = svg_attr(tag, "d").unwrap_or_default();
+        let mut pb = PathBuilder::new();
+        let mut t = d.split_whitespace();
+        let n = |t: &mut std::str::SplitWhitespace<'_>| {
+            t.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0)
+        };
+        while let Some(cmd) = t.next() {
+            match cmd {
+                "M" => {
+                    let (x, y) = (n(&mut t), n(&mut t));
+                    pb.move_to(x, y);
+                }
+                "L" => {
+                    let (x, y) = (n(&mut t), n(&mut t));
+                    pb.line_to(x, y);
+                }
+                "C" => {
+                    let (a, b, c, d, e, f) = (
+                        n(&mut t),
+                        n(&mut t),
+                        n(&mut t),
+                        n(&mut t),
+                        n(&mut t),
+                        n(&mut t),
+                    );
+                    pb.cubic_to(a, b, c, d, e, f);
+                }
+                "Z" => pb.close(),
+                _ => {}
+            }
+        }
+        if let Some(p) = pb.finish() {
+            out.push((fill, p));
+        }
+    }
+    (vb, out)
+}
+
+/// Draws a logo SVG on the wall-coloured `w` × `h` cell of `pm` at (`x`,
+/// `y`): scaled to fit with a margin of `margin` of the cell's size, with
+/// `recolour` applied to every path's fill.
+fn draw_logo(
+    pm: &mut Pixmap,
+    svg: &str,
+    cell: (u32, u32, u32, u32),
+    margin: f32,
+    recolour: impl Fn(u32) -> u32,
+) {
+    let (x, y, w, h) = cell;
+    if let Some(r) = Rect::from_xywh(x as f32, y as f32, w as f32, h as f32) {
+        pm.fill_path(
+            &PathBuilder::from_rect(r),
+            &paint(LOGO_WALL),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+    let (vb, paths) = svg_paths(svg);
+    let (mw, mh) = (w as f32 * margin, h as f32 * margin);
+    let s = ((w as f32 - 2.0 * mw) / vb[2]).min((h as f32 - 2.0 * mh) / vb[3]);
+    let ox = x as f32 + (w as f32 - vb[2] * s) * 0.5 - vb[0] * s;
+    let oy = y as f32 + (h as f32 - vb[3] * s) * 0.5 - vb[1] * s;
+    let tf = Transform::from_row(s, 0.0, 0.0, s, ox, oy);
+    for (c, p) in &paths {
+        pm.fill_path(p, &paint(recolour(*c)), FillRule::Winding, tf, None);
+    }
+}
+
+/// The "newk it" logo (outlined italic lettering) on the wall's colour.
+pub fn draw_newkit_logo(pm: &mut Pixmap, cell: (u32, u32, u32, u32)) {
+    draw_logo(pm, NEWKIT_LOGO_SVG, cell, 0.02, |c| c);
+}
+
+/// The AUMER*92 SERVICE*COURSE logo on the wall's colour: the lettering
+/// white, the asterisk pink (the colour variant for the dark wall).
+pub fn draw_aumer92_logo(pm: &mut Pixmap, cell: (u32, u32, u32, u32)) {
+    draw_logo(pm, AUMER92_SVG, cell, 0.02, |c| {
+        if c == 0xF033A3 { LOGO_PINK } else { 0xFFFFFF }
+    });
+}
+
 /// A pennant of a world ridden: a triangle's colours (the mesh shows the
 /// cell's top edge and its bottom middle) and the place's name.
 pub fn render_pennant(place: &str, k: usize, w: u32, h: u32, font: &[u8]) -> Pixmap {

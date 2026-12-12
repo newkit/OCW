@@ -1,7 +1,7 @@
 # Artwork
 
 Original artwork made for Open Cycling World, licensed like the code
-(MIT OR Apache-2.0). Third-party assets do not go here without a licence
+(MIT OR Apache-2.0), except the third-party logo named below. Third-party assets do not go here without a licence
 entry (CLAUDE.md, spec §4.6).
 
 ## logos/
@@ -18,6 +18,21 @@ entry (CLAUDE.md, spec §4.6).
   (four wider bands, a thicker pencil, no grid or sparkles).
 - `ocw-studio-<size>.png` – renders for icons (16 … 512 px; 16 and 32 from
   the small variant).
+
+- `aumer92-service-course.svg` – the AUMER*92 SERVICE*COURSE logo (black
+  lettering, pink asterisk `#F033A3`, trimmed to the artwork, no background;
+  converted from the rights holder's vector PDF with `pdftocairo -svg`). **Not
+  original OCW artwork and not covered by the project's MIT / Apache-2.0
+  licence:** used with the full permission of the rights holder (granted to the
+  project's owner, 2026-12-12). It hangs on the workshop's back wall under the
+  "newk it" logo, drawn there as a colour variant (white lettering, the
+  asterisk `#E6007D`, on the navy wall; `ocw_assets::posters::draw_aumer92_logo`,
+  spec 4P).
+- `newkit-logo-outline.svg` – the "newk it" logo (the project owner's own
+  artwork: italic magenta `#E6007D` lettering, a thin gap in the wall colour
+  `#1F2A39` and a white outline), traced to three filled vector layers with
+  potrace (no background). Hangs on the workshop's back wall
+  (`ocw_assets::posters::draw_newkit_logo`).
 
 The PNGs are made with `scripts/render-logos.sh [LOGO…]` (rsvg-convert; on
 marge: `scripts/remote.sh marge run 'scripts/render-logos.sh ocw-studio'`):
