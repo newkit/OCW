@@ -171,8 +171,12 @@ fn package(zone: &str) -> WorldPackage {
 
 /// The fixture built into a package; `outline`: with the country outline.
 fn built(zone: &str, outline: bool) -> (WorldPackage, TrafficStats) {
-    let osm = OsmData::parse_osm_xml(FIXTURE).unwrap();
-    let mut raw = parse_osm_xml_raw(FIXTURE).unwrap();
+    built_from(FIXTURE, zone, outline)
+}
+
+fn built_from(fixture: &str, zone: &str, outline: bool) -> (WorldPackage, TrafficStats) {
+    let osm = OsmData::parse_osm_xml(fixture).unwrap();
+    let mut raw = parse_osm_xml_raw(fixture).unwrap();
     if !outline {
         raw.relations.retain(|r| r.id != 600);
     }
@@ -541,4 +545,60 @@ fn the_traffic_core_drives_by_the_built_rules() {
         sim.drain_events();
     }
     assert!(seen > 1000, "{seen} vehicle-ticks");
+}
+
+/// The fixture with a signal node on four motor ways of different
+/// classes (node 3 plus a secondary and a tertiary road, both also
+/// through node 3), in every order of the maps.
+fn crowded_fixture() -> String {
+    FIXTURE.replace(
+        "  <node id=\"40\"",
+        r#"  <node id="60" lat="47.1015" lon="9.5000"/>
+  <node id="61" lat="47.0985" lon="9.5000"/>
+  <way id="99"><nd ref="60"/><nd ref="3"/><tag k="highway" v="secondary"/></way>
+  <way id="107"><nd ref="3"/><nd ref="61"/><tag k="highway" v="tertiary"/></way>
+  <node id="40""#,
+    )
+}
+
+#[test]
+fn building_twice_gives_identical_sections() {
+    // Every build fills its maps in another random order (spec 18B / 18C
+    // *Data from the package*: the sections are deterministic).
+    for fixture in [FIXTURE.to_string(), crowded_fixture()] {
+        let (first, _) = built_from(&fixture, "Europe/Vaduz", true);
+        let bytes = first.to_bytes();
+        let sections = ocw_world::package::section_sizes(&bytes);
+        for _ in 0..12 {
+            let (again, _) = built_from(&fixture, "Europe/Vaduz", true);
+            let b = again.to_bytes();
+            assert_eq!(
+                ocw_world::package::section_sizes(&b),
+                sections,
+                "section list differs"
+            );
+            assert!(b == bytes, "the package bytes differ between builds");
+        }
+    }
+}
+
+#[test]
+fn a_signal_on_several_ways_keeps_its_edges() {
+    let fixture = crowded_fixture();
+    let (first, _) = built_from(&fixture, "Europe/Vaduz", true);
+    let at3 = |p: &WorldPackage| -> Vec<_> {
+        p.traffic
+            .as_ref()
+            .unwrap()
+            .controls
+            .iter()
+            .filter(|c| c.osm_node == 3)
+            .cloned()
+            .collect()
+    };
+    let want = at3(&first);
+    assert_eq!(want.len(), 5, "{want:?}");
+    for _ in 0..12 {
+        assert_eq!(at3(&built_from(&fixture, "Europe/Vaduz", true).0), want);
+    }
 }

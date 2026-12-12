@@ -836,6 +836,16 @@ fn controls(
             }
         }
     }
+    // A fixed order: the way of the highest road class first, then by way
+    // id, so the sign attaches to the same edge in every build (the map
+    // above is filled in random order).
+    for wids in ways_at.values_mut() {
+        wids.sort_by_key(|w| {
+            let class = by_way[w].iter().map(|&i| graph.edges[i].class).min();
+            (class, *w)
+        });
+        wids.dedup();
+    }
     let mut out = Vec::new();
     let mut seen: HashSet<(EdgeId, i64)> = HashSet::new();
     for (node, kind, tags) in nodes {
