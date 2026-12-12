@@ -429,8 +429,29 @@ fn place_diag_dump() {
         l["places"] = json!(on_places);
         l["bands"] = json!(bands);
     }
+    // The bridges over the box (their decks as built, spec 4.8.6).
+    let bridges: Vec<Value> = pkg
+        .bridges
+        .iter()
+        .flat_map(|t| t.values().flatten())
+        .filter(|b| {
+            b.points
+                .iter()
+                .any(|q| in_box(f64::from(q[0]), f64::from(q[2])))
+        })
+        .map(|b| {
+            json!({
+                "edge": b.edge.0,
+                "osm_way": b.osm_way,
+                "width": b.width_m,
+                "railing": format!("{:?}", b.railing),
+                "points": b.points.iter().map(|q| p3(*q)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     let out = json!({
         "at": c, "r": r,
+        "bridges": bridges,
         "spacing": pkg.spacing_m(),
         "places": places,
         "edges": edges,

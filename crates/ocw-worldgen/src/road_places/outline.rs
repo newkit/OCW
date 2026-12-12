@@ -646,8 +646,20 @@ fn outline_with(
                 }
                 let k = idx(i, j);
                 let o = own[k];
-                let outside = f[k] > 0.0;
-                if o == mine || arm_of.contains(&o) || outside {
+                // Outside the bare union only what the closing paved
+                // (field > 0) is cut: a cell already outside keeps its
+                // exact distance – pushed down to −u it dragged the
+                // marching squares' zero line of a road's edge beside
+                // the box up to a cell inwards, a saw-toothed kerb
+                // (Liechtenstein place 1092, W2c (7) defects).
+                let outside = f[k] > 0.0 && field[k] > 0.0;
+                // A hub's disc and fillets end at the row too: an arm
+                // shorter than the disc (a way split where a bridge
+                // begins) let the disc spill past its row onto the road
+                // beyond (Liechtenstein place 3263 on bridge edge 8505).
+                // The fillets' tangent points lie inside every row, so
+                // only such short arms are touched.
+                if o == mine || o == OWN_HUB || arm_of.contains(&o) || outside {
                     // The field becomes the distance beyond the row (negative).
                     field[k] = field[k].min(-u);
                 }

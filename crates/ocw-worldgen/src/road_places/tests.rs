@@ -1141,3 +1141,212 @@ fn side_dress_without_tiles_is_the_strips_dress() {
     assert_eq!(side_dress(&g, &edges), from_tiles);
     assert_eq!(from_tiles[0].sidewalk_m, [2.0, 1.5]);
 }
+
+// --- W2c defects (Liechtenstein, 2026-12-12): the kerb line of a long place --
+
+/// The outline of a one-carriageway place `len` m long at `deg` to the
+/// grid: (the largest distance (m) of a side point from the carriageway's
+/// edge, the largest turn (°) between two pieces of a side, points per
+/// metre of side, the grid cell), away from the ends.
+fn side_line(len: f64, deg: f64) -> (f64, f64, f64, f64) {
+    side_line_beside(len, deg, None, None)
+}
+
+/// As [`side_line`], with a path 1.8 m wide `gap` m beside the road's
+/// left edge in the same place (a mapped footway along a primary road);
+/// only the road's side towards the path is measured. `run`: the path's
+/// run in the place (open at both ends) where it is not the whole road.
+fn side_line_beside(
+    len: f64,
+    deg: f64,
+    gap: Option<f64>,
+    run: Option<[f64; 2]>,
+) -> (f64, f64, f64, f64) {
+    let (c, s) = (deg.to_radians().cos(), deg.to_radians().sin());
+    let n0 = [-s, c];
+    let mut v = vec![[0.0, 0.0], [len * c, len * s]];
+    let mut roads = vec![road(
+        &[[0.0, 0.0], [len * c, len * s]],
+        0,
+        1,
+        RoadClass::Primary,
+        7.5,
+        10.0,
+    )];
+    let mut members = vec![member(0, 0.0, len, [false, false])];
+    if let Some(gap) = gap {
+        let o = 3.75 + gap + 0.9;
+        v.push([n0[0] * o, n0[1] * o]);
+        v.push([len * c + n0[0] * o, len * s + n0[1] * o]);
+        roads.push(road(&v, 2, 3, RoadClass::Path, 1.8, 10.0));
+        members.push(match run {
+            Some([a, b]) => member(1, a, b, [true, true]),
+            None => member(1, 0.0, len, [false, false]),
+        });
+    }
+    let g = graph(&v, roads);
+    let pl = place_of(members);
+    let o = outline(&g, &[], &pl, &no_dress);
+    let along = |q: P2| q[0] * c + q[1] * s;
+    let off = |q: P2| -q[0] * s + q[1] * c;
+    let (mut dev, mut turn, mut on, mut count) = (0.0f64, 0.0f64, 0.0, 0usize);
+    for ring in o.outer.iter().chain(&o.holes) {
+        let n = ring.pts.len();
+        for k in 0..n {
+            let (a, b, d) = (
+                ring.pts[(k + n - 1) % n],
+                ring.pts[k],
+                ring.pts[(k + 1) % n],
+            );
+            if along(b) < 20.0 || along(b) > len - 20.0 {
+                continue;
+            }
+            // The road's left side (towards the path) or, alone, either.
+            let ob = off(b);
+            if gap.is_some() && !(ob > 2.0 && ob < 3.75 + 0.5) {
+                continue;
+            }
+            dev = dev.max((ob.abs() - 3.75).abs());
+            let (u, w) = (sub(b, a), sub(d, b));
+            let t = (u[0] * w[1] - u[1] * w[0])
+                .atan2(dot2(u, w))
+                .to_degrees()
+                .abs();
+            turn = turn.max(t);
+            count += 1;
+            on += norm(w);
+        }
+    }
+    (dev, turn, count as f64 / on.max(1e-9), o.cell_m)
+}
+
+/// The kerb of a long straight road is a straight line: a place's side
+/// lies on its carriageway's edge (within 1 cm) and runs straight (no
+/// turn over 2° between its pieces), whatever the place's grid – the
+/// saw-toothed kerb and sidewalk of Liechtenstein place 1092 (a 237 m
+/// place, 0.16 m cells; spec 4.8.10 W2c (7)).
+#[test]
+fn a_long_straight_side_is_a_straight_kerb_line() {
+    for (len, deg) in [(80.0, 25.0), (300.0, 25.0), (300.0, 0.0), (600.0, 37.0)] {
+        let (dev, turn, per_m, cell) = side_line(len, deg);
+        eprintln!(
+            "{len} m at {deg}°: cell {cell:.3} m, side {dev:.3} m off the edge, turn {turn:.1}°, {per_m:.2} points/m"
+        );
+        assert!(
+            dev < 0.01,
+            "{len} m at {deg}°: side {dev:.3} m off the edge (cell {cell:.3})"
+        );
+        assert!(
+            turn < 2.0,
+            "{len} m at {deg}°: a side turns {turn:.1}° (cell {cell:.3})"
+        );
+    }
+}
+
+/// A path (a mapped footway) running 1.0 – 1.4 m beside a road in the
+/// same place: the road's kerb line towards it stays straight – closed
+/// over (one surface) or left open, never a saw between the two
+/// (Liechtenstein places 1092 / 3201 and 557 / 2623: a footway or
+/// cycleway beside a primary road, the gap about one closing width; the
+/// grown union's gap is narrower than a cell there and the closing fills
+/// it cell by cell). Not fixed yet: the closing on the cell grid has no
+/// sub-cell answer – the exact carriageway union (W2c defects proposal)
+/// replaces it.
+#[test]
+#[ignore = "W2c defects: the grid closing's saw at a gap of one closing width (proposal: the exact carriageway union)"]
+fn a_kerb_beside_a_path_one_closing_width_away_is_straight() {
+    let mut worst = Vec::new();
+    for gap in [1.02, 1.05, 1.1, 1.2, 1.3] {
+        for (len, deg) in [(80.0, 25.0), (240.0, 25.0), (240.0, 8.0)] {
+            let (dev, turn, per_m, cell) = side_line_beside(len, deg, Some(gap), None);
+            eprintln!(
+                "gap {gap} m, {len} m at {deg}°: cell {cell:.3} m, side {dev:.3} m off the edge, turn {turn:.1}°, {per_m:.2} points/m"
+            );
+            if dev >= 0.02 || turn >= 2.0 {
+                worst.push((gap, len, deg, dev, turn));
+            }
+        }
+    }
+    assert!(worst.is_empty(), "saw-toothed kerb lines: {worst:?}");
+}
+
+/// A path's run in the place ending beside the road (a footway that
+/// leaves the place there, 2 – 3 m from the road's kerb – too far to be
+/// closed over): the road's kerb line beside the path's mouth stays
+/// straight. Today the mouth row's cut (45 m on along the path, 3 m to
+/// each side of it) pushes every cell outside the union in that box far
+/// below zero, the road's kerb line is interpolated towards the inner
+/// cells and comes out a saw up to a cell deep (Liechtenstein place 1092,
+/// side of edge 3785 beside path 7703: 12.7 points per metre, up to
+/// 0.14 m inside the carriageway's edge with 0.16 m cells).
+#[test]
+fn a_kerb_beside_a_paths_mouth_is_straight() {
+    let mut worst = Vec::new();
+    for gap in [1.6, 2.0, 2.4] {
+        for (len, deg) in [(80.0, 25.0), (240.0, 25.0), (240.0, 8.0)] {
+            let run = [0.3 * len, 0.6 * len];
+            let (dev, turn, per_m, cell) = side_line_beside(len, deg, Some(gap), Some(run));
+            eprintln!(
+                "path's mouth, gap {gap} m, {len} m at {deg}°: cell {cell:.3} m, side {dev:.3} m off the edge, turn {turn:.1}°, {per_m:.2} points/m"
+            );
+            if dev >= 0.02 || turn >= 2.0 {
+                worst.push((gap, len, deg, dev, turn));
+            }
+        }
+    }
+    assert!(worst.is_empty(), "saw-toothed kerb lines: {worst:?}");
+}
+
+/// A hub whose arm is shorter than the hub's disc (a way split 0.5 m from
+/// the junction where a bridge begins: Liechtenstein place 3263, edge
+/// 8504 then the bridge edge 8505, not a member): the disc and the
+/// fillets end at the arm's mouth row like the bands – nothing of the
+/// place lies beyond it (the round slab with its 5 m sidewalk lay on the
+/// bridge deck, `road.overlap` 8.3 m², `sidewalk.on_road` 24.5 m²), and
+/// the arm's mouth is found.
+#[test]
+fn a_hubs_disc_ends_at_a_short_arms_mouth_row() {
+    let v = [
+        [0.0, 0.0],
+        [-40.0, 0.0],
+        [0.0, 40.0],
+        [0.5, 0.0],
+        [15.0, 0.0],
+    ];
+    let mut bridge = road(&v, 3, 4, RoadClass::Unclassified, 5.0, 10.0);
+    bridge.points = vec![v[3], v[4]];
+    let g = graph(
+        &v,
+        vec![
+            road(&v, 0, 1, RoadClass::Unclassified, 5.0, 10.0),
+            road(&v, 0, 2, RoadClass::Track, 3.0, 10.0),
+            road(&v, 0, 3, RoadClass::Unclassified, 5.0, 10.0),
+            bridge,
+        ],
+    );
+    let pl = place_of(vec![
+        member(0, 0.0, 20.0, [false, true]),
+        member(1, 0.0, 20.0, [false, true]),
+        member(2, 0.0, 0.5, [false, true]),
+    ]);
+    let o = outline(&g, &[], &pl, &|_| SideDress {
+        sidewalk_m: [5.0, 2.3],
+        kerb_m: 0.12,
+    });
+    // Past the row (x > 0.5) only the track's own band (x ≤ 1.5, z ≥ 0:
+    // it starts square at the hub) may lie.
+    let beyond = o
+        .outer
+        .iter()
+        .flat_map(|r| r.pts.iter())
+        .filter(|q| q[0] > 0.52 && (q[1] < -0.02 || q[0] > 1.52))
+        .map(|q| q[0])
+        .fold(f64::MIN, f64::max);
+    assert!(
+        beyond == f64::MIN,
+        "the place reaches {beyond:.2} m east, past the short arm's row at 0.5 m: {:?}",
+        o.outer
+    );
+    assert_eq!(o.checks.lost_mouths, 0, "{:?}", o.checks);
+    assert_eq!(o.mouths.len(), 3, "{:?}", o.mouths);
+}

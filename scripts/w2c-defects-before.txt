@@ -1,0 +1,6 @@
+li-overlap-place3263 w2c7-test/liechtenstein-solve.ocwpkg -3175.5,2193.2 200 55 22
+li-sidewalk-on-place3201 w2c7-test/liechtenstein-solve.ocwpkg -3342.0,-5721.5 200 60 30
+li-kerb-on-place2623 w2c7-test/liechtenstein-solve.ocwpkg 422.1,-5606.0 200 55 22
+li-kerb-end-place36 w2c7-test/liechtenstein-solve.ocwpkg -3093.6,3012.0 200 45 14
+li-marking-edge6923 w2c7-test/liechtenstein-solve.ocwpkg -4407.8,9999.1 200 55 20
+li-bridge-slab-wide w2c7-test/liechtenstein-solve.ocwpkg -3175.5,2193.2 200 70 60
