@@ -3096,11 +3096,7 @@ mod tests {
         arc_strip(&mut s, Vec3::ZERO, 0.27, a0, a1, 0.03, 0.0035, 18);
         let (mut front, mut back) = (0, 0);
         for v in &s.positions {
-            if v.z < 0.0 {
-                front += 1
-            } else {
-                back += 1
-            }
+            if v.z < 0.0 { front += 1 } else { back += 1 }
         }
         assert!(back > 2 * front, "{back} vs {front}");
     }
