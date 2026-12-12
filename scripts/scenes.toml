@@ -7451,6 +7451,43 @@ shot = 9
 pick = false
 
 [[scene]]
+name = "newkit-paint-stand-20"
+description = "The \"newk it\" bike's paint on the workshop stand, turned 20° the other way: the colour-shift pearl from another angle"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 20", "5=workshop zoom 2"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-paint-stand-90"
+description = "The \"newk it\" bike's paint on the workshop stand, turned 90° (head-on): the tubes seen at grazing angles, where the pearl turns green"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 90", "5=workshop zoom 2"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-paint-downtube"
+description = "Close-up of the \"newk it\" bike's down tube on the workshop stand where the black holographic sliver flake meets the colour-shift pearl"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -35", "5=workshop zoom 7"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-paint-low-sun"
+description = "The \"newk it\" bike between the Kaiserstuhl vineyards in the low evening sun of September (made-up rider Mira Valley; side camera close, no HUD): the paint in raking light"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-25100,-20140", "--bots", "0", "--power", "210"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-09-12 18:45", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #3B2A20 --skin 4 --glasses 1", "0.7=kit.design --pattern sash --jersey #FF2A93 --second #1E1E22 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit 140 8 6"]
+shot = 14
+pick = false
+
+[[scene]]
 name = "newkit-kaiserstuhl-vineyards"
 description = "A made-up rider (Mira Valley: ponytail, pink sash kit) on the \"newk it\" bike between the vineyards of the Kaiserstuhl on a September morning, side camera close (no HUD)"
 world = "blackforest"

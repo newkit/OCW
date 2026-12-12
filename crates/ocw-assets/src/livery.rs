@@ -10,8 +10,9 @@
 //! down tube, a unicorn head on the head tube's front (white, closed eye,
 //! rainbow mane, golden horn – our own drawing in the style of the user's
 //! sticker), the rims' letters (pink at the front with a pink panel,
-//! yellow at the rear) and the fork's pink inner faces. The frame's black
-//! holographic flake with its fade to magenta is the renderer's `flake`
+//! yellow at the rear) and the fork's pink inner faces. The frame's paint –
+//! black with holographic slivers fading into a pink → burgundy → green
+//! colour-shift pearl – is the renderer's `flake`
 //! material (`ocw-render::gear`).
 //!
 //! Decals lie on the drawn surface: a tube is a prism of `sides` facets,

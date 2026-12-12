@@ -67,9 +67,11 @@ pub enum GearKind {
     /// The padded palm of gel gloves.
     Pad,
     /// The "newk it" livery's paint (spec 14 Phase 15, *The "newk it"
-    /// bike*): black with a holographic flake – rainbow glints that come
-    /// and go with the view – fading to deep magenta towards the rear,
-    /// under a clear coat.
+    /// bike*): at the front a deep glossy black with holographic slivers –
+    /// short needles, each glinting a rainbow colour by the angle –, fading
+    /// towards the rear into a colour-shift pearl without flakes (magenta
+    /// face on, burgundy, then gold to green at grazing angles), all under
+    /// a high-gloss clear coat.
     Flake,
     /// Hair, eyebrows, moustaches and beards (4N *Faces*): fine strands,
     /// and where the mesh carries a density (vertex colours) the hair
@@ -113,15 +115,105 @@ pub const CLEAR_LENS_COVER: f32 = 0.16;
 /// rose) covers the eyes behind it (4C, v7.96).
 pub const LIGHT_LENS_COVER: f32 = 0.35;
 
-/// The flake's cell (m): one flake per cell, a share of them glinting.
-pub const FLAKE_SIZE_M: f32 = 0.0011;
+/// The holographic slivers' cell (m; `gear.wesl`, KIND_FLAKE): one sliver
+/// per cell in each of two offset layers, a share of the cells holding one.
+pub const FLAKE_SIZE_M: f32 = 0.0016;
 
 /// The "newk it" fade (`gear.wesl`, KIND_FLAKE): along the bike's rest
-/// coordinates z + 0.35 (y − 0.7) (+z is the rear) from black at −0.06 to
-/// the magenta at 0.2 – the head tube, fork and down tube black, the top
-/// tube turning from its middle, the seat tube, stays and chainstays
-/// magenta; w: the share of cells with a flake.
-pub const FLAKE_FADE: Vec4 = Vec4::new(-0.06, 0.2, 0.35, 0.45);
+/// coordinates z + 0.35 (y − 0.7) (+z is the rear) from the black at −0.06
+/// to the colour-shift pearl at 0.2 – the head tube, fork and down tube
+/// black, the top tube turning from its middle, the seat tube, stays and
+/// chainstays pearl; w: the share of cells with a sliver on the black.
+pub const FLAKE_FADE: Vec4 = Vec4::new(-0.06, 0.2, 0.35, 0.5);
+
+/// A sliver's length as a share of its cell (shortest, longest): 1.0 –
+/// 1.4 mm, the needles of a holographic flake paint at bike scale.
+pub const SLIVER_LEN: Vec2 = Vec2::new(0.6, 0.9);
+
+/// A sliver's half width (m): 0.07 mm, a needle 7 – 10 times as long as
+/// it is wide.
+pub const SLIVER_HALF_W_M: f32 = 0.00007;
+
+/// How far a sliver's centre strays from its cell's centre (share of the
+/// cell; the slivers poking out of their cell are cut there).
+pub const SLIVER_JITTER: f32 = 0.2;
+
+/// How far a sliver's own facet tilts from the surface (tangent share):
+/// each one catches the light at its own angle, so they glint densely
+/// round a highlight and few glint in the shade.
+pub const SLIVER_TILT: f32 = 0.6;
+
+/// The roughness of a sliver's foil.
+pub const SLIVER_ROUGH: f32 = 0.18;
+
+/// How much of the room a sliver's foil reflects unless its facet faces
+/// the eye (the lamps' and the sun's highlights come from the lighting):
+/// the black stays black between the glints.
+pub const SLIVER_DIM: f32 = 0.08;
+
+/// The black's and the pearl's base layer under the clear coat: metallic,
+/// roughness (`gear.wesl`'s twins).
+pub const BLACK_ROUGH: f32 = 0.2;
+pub const PEARL_METALLIC: f32 = 0.7;
+pub const PEARL_ROUGH: f32 = 0.3;
+
+/// The colour-shift pearl (linear; `gear.wesl`'s twins): face on (fuchsia
+/// #E01CB8), the deep purple-burgundy (#5A0C48), the gold-olive (#B0A030)
+/// and the green at grazing angles (#3C8A3C).
+pub const PEARL_FACE: Vec3 = Vec3::new(0.7454, 0.0116, 0.4793);
+pub const PEARL_MID: Vec3 = Vec3::new(0.1022, 0.0037, 0.0648);
+pub const PEARL_GOLD: Vec3 = Vec3::new(0.4341, 0.3515, 0.0296);
+pub const PEARL_GRAZE: Vec3 = Vec3::new(0.0452, 0.2542, 0.0452);
+
+/// The view angles (degrees from the surface's normal) of the pearl's
+/// colours: the face colour up to x, the burgundy at y, the gold at z, the
+/// green from w.
+pub const PEARL_STOPS: Vec4 = Vec4::new(8.0, 30.0, 55.0, 75.0);
+
+/// The pearl's grain (m): a fine metallic shimmer, no glitter.
+pub const PEARL_GRAIN_M: f32 = 0.0003;
+
+/// WGSL's `smoothstep`.
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How much of the "newk it" paint is the pearl at fade coordinate `fz`
+/// (0: the black, 1: the pearl; `gear.wesl`, KIND_FLAKE).
+pub fn pearl_share(fz: f32) -> f32 {
+    smoothstep(FLAKE_FADE.x, FLAKE_FADE.y, fz)
+}
+
+/// The share of cells holding a sliver at fade coordinate `fz`: the
+/// flake's own on the black, fading out faster than the black, none on
+/// the pearl.
+pub fn flake_share(fz: f32) -> f32 {
+    let black = 1.0 - pearl_share(fz);
+    FLAKE_FADE.w * black * black * black
+}
+
+/// The colour-shift pearl's colour (linear) seen at `cos_view` (the
+/// cosine between the surface's normal and the eye).
+pub fn pearl_colour(cos_view: f32) -> Vec3 {
+    let deg = cos_view.clamp(0.0, 1.0).acos().to_degrees();
+    let s = PEARL_STOPS;
+    let c = PEARL_FACE.lerp(PEARL_MID, smoothstep(s.x, s.y, deg));
+    let c = c.lerp(PEARL_GOLD, smoothstep(s.y, s.z, deg));
+    c.lerp(PEARL_GRAZE, smoothstep(s.z, s.w, deg))
+}
+
+/// How much of a pixel `px` (m) wide a sliver covers at `q` (m, from its
+/// centre in the surface's plane) when it runs along `dir` (unit) with
+/// half length `half_len` (m): a needle of [`SLIVER_HALF_W_M`], soft over
+/// one pixel and thinned when it is finer than the pixel.
+pub fn sliver_cover(q: Vec2, dir: Vec2, half_len: f32, px: f32) -> f32 {
+    let along = q.dot(dir).clamp(-half_len, half_len);
+    let dist = (q - dir * along).length();
+    let hw = SLIVER_HALF_W_M.max(px * 0.5);
+    let edge = 1.0 - smoothstep(hw - px * 0.5, hw + px * 0.5, dist);
+    edge * (SLIVER_HALF_W_M * 2.0 / px.max(1e-9)).min(1.0)
+}
 
 /// Bare carbon's share of the ambient light (`gear.wesl`'s
 /// `CARBON_AMBIENT`): with all of the warm ambient light its specular on
@@ -384,10 +476,12 @@ pub fn surface(
             (strength, size) = (1.0, 0.004);
         }
         GearKind::Flake => {
-            metallic = 0.3;
-            roughness = 0.34;
+            // The shader sets the base layer per pixel (black, pearl,
+            // slivers); the high-gloss clear coat over all of it.
+            metallic = 0.0;
+            roughness = BLACK_ROUGH;
             clearcoat = 1.0;
-            clearcoat_roughness = 0.04;
+            clearcoat_roughness = 0.03;
             (strength, size) = (1.0, FLAKE_SIZE_M);
         }
         GearKind::Plastic => {
@@ -465,12 +559,9 @@ pub fn surface(
         };
         (lin(colours.skin), thinning, Vec4::ZERO)
     } else if kind == GearKind::Flake {
-        // The fade's colour and where it runs (`gear.wesl`, KIND_FLAKE).
-        (
-            lin(Color::srgb_u8(0x5E, 0x0F, 0x4C)),
-            FLAKE_FADE,
-            Vec4::ZERO,
-        )
+        // The pearl's face colour (the shader's PEARL_FACE) and where the
+        // fade runs (`gear.wesl`, KIND_FLAKE).
+        (PEARL_FACE.extend(1.0), FLAKE_FADE, Vec4::ZERO)
     } else {
         (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO)
     };
@@ -875,6 +966,100 @@ mod tests {
         });
         let g = surface("flake", "bike", [0.004, 0.003, 0.006, 1.0], &other);
         assert_eq!(f.key(false), g.key(false));
+    }
+
+    /// The "newk it" paint as the real one (user, 2026-12-12): the
+    /// colour-shift pearl is fuchsia face on, deep burgundy at a mid angle
+    /// and green at grazing angles (gold between); the holographic slivers
+    /// lie only on the black and are needles; the shader carries the same
+    /// numbers.
+    #[test]
+    fn the_newkit_paint_shifts_colour_and_flakes_only_the_black() {
+        let face = pearl_colour(1.0);
+        assert!(
+            face.x > 0.5 && face.z > 0.3 && face.y < 0.05,
+            "fuchsia: {face}"
+        );
+        let mid = pearl_colour(PEARL_STOPS.y.to_radians().cos());
+        assert!(mid.x > mid.z && mid.z > mid.y, "purple-burgundy: {mid}");
+        assert!(mid.length() < face.length() * 0.3, "deep: {mid}");
+        let gold = pearl_colour(PEARL_STOPS.z.to_radians().cos());
+        assert!(
+            gold.x > gold.z && gold.y > gold.z * 5.0,
+            "gold-olive: {gold}"
+        );
+        let graze = pearl_colour(0.05);
+        assert!(
+            graze.y > graze.x * 3.0 && graze.y > graze.z * 3.0,
+            "green: {graze}"
+        );
+        // The colours as the reference paint's (sRGB).
+        for (v, hex) in [
+            (PEARL_FACE, [0xE0, 0x1C, 0xB8]),
+            (PEARL_MID, [0x5A, 0x0C, 0x48]),
+            (PEARL_GOLD, [0xB0, 0xA0, 0x30]),
+            (PEARL_GRAZE, [0x3C, 0x8A, 0x3C]),
+        ] {
+            let l = Color::srgb_u8(hex[0], hex[1], hex[2]).to_linear();
+            assert!(
+                (Vec3::new(l.red, l.green, l.blue) - v).abs().max_element() < 1e-3,
+                "{hex:?}: {v}"
+            );
+        }
+        // No slivers on the pearl; the full share on the black, fading out
+        // faster than the black.
+        assert_eq!(flake_share(FLAKE_FADE.y), 0.0);
+        assert_eq!(flake_share(0.5), 0.0);
+        assert_eq!(flake_share(FLAKE_FADE.x - 0.1), FLAKE_FADE.w);
+        let half = (FLAKE_FADE.x + FLAKE_FADE.y) / 2.0;
+        assert!((pearl_share(half) - 0.5).abs() < 1e-5);
+        assert!(flake_share(half) < FLAKE_FADE.w * 0.3);
+        // Needles of 1 – 1.5 mm, 7 – 10 times as long as wide.
+        let (short, long) = (SLIVER_LEN.x * FLAKE_SIZE_M, SLIVER_LEN.y * FLAKE_SIZE_M);
+        assert!(short >= 0.0009 && long <= 0.0015, "{short} … {long}");
+        assert!(
+            short / (2.0 * SLIVER_HALF_W_M) >= 6.0,
+            "a needle, not a dot"
+        );
+        // Its cover: full on the needle seen close, none beside it, along it
+        // to its tip; thinned (not gone) when finer than a pixel.
+        let dir = Vec2::X;
+        let hl = long / 2.0;
+        let px = 0.00002;
+        assert!(sliver_cover(Vec2::ZERO, dir, hl, px) > 0.99);
+        assert!(sliver_cover(Vec2::new(hl * 0.9, 0.0), dir, hl, px) > 0.99);
+        assert_eq!(sliver_cover(Vec2::new(0.0, 0.0003), dir, hl, px), 0.0);
+        assert_eq!(sliver_cover(Vec2::new(hl + 0.0003, 0.0), dir, hl, px), 0.0);
+        let far = sliver_cover(Vec2::ZERO, dir, hl, 0.0007);
+        assert!(far > 0.1 && far < 0.3, "{far}");
+        // The shader's twins.
+        let wesl = include_str!("gear.wesl");
+        let v3 = |v: Vec3| format!("vec3<f32>({}, {}, {})", v.x, v.y, v.z);
+        for line in [
+            format!("const PEARL_FACE: vec3<f32> = {};", v3(PEARL_FACE)),
+            format!("const PEARL_MID: vec3<f32> = {};", v3(PEARL_MID)),
+            format!("const PEARL_GOLD: vec3<f32> = {};", v3(PEARL_GOLD)),
+            format!("const PEARL_GRAZE: vec3<f32> = {};", v3(PEARL_GRAZE)),
+            format!(
+                "const PEARL_STOPS: vec4<f32> = vec4<f32>({:.1}, {:.1}, {:.1}, {:.1});",
+                PEARL_STOPS.x, PEARL_STOPS.y, PEARL_STOPS.z, PEARL_STOPS.w
+            ),
+            format!(
+                "const SLIVER_LEN: vec2<f32> = vec2<f32>({}, {});",
+                SLIVER_LEN.x, SLIVER_LEN.y
+            ),
+            format!("const SLIVER_HALF_W_M: f32 = {SLIVER_HALF_W_M};"),
+            format!("const SLIVER_JITTER: f32 = {SLIVER_JITTER};"),
+            format!("const SLIVER_TILT: f32 = {SLIVER_TILT};"),
+            format!("const SLIVER_ROUGH: f32 = {SLIVER_ROUGH};"),
+            format!("const SLIVER_DIM: f32 = {SLIVER_DIM};"),
+            format!("const BLACK_ROUGH: f32 = {BLACK_ROUGH};"),
+            format!("const PEARL_METALLIC: f32 = {PEARL_METALLIC};"),
+            format!("const PEARL_ROUGH: f32 = {PEARL_ROUGH};"),
+            format!("const PEARL_GRAIN_M: f32 = {PEARL_GRAIN_M};"),
+        ] {
+            assert!(wesl.contains(&line), "gear.wesl lacks {line}");
+        }
     }
 
     fn colours(look: &RiderLook) -> AvatarColours {
