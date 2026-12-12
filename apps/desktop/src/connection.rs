@@ -97,6 +97,16 @@ impl Plugin for ConnectionPlugin {
         if !app.is_plugin_added::<ocw_ui::steering::SteeringPlugin>() {
             app.add_plugins(ocw_ui::steering::SteeringPlugin);
         }
+        // `--steering-log`: the steering debug log on for this run.
+        if app
+            .world()
+            .get_resource::<Args>()
+            .is_some_and(|a| a.steering_log)
+        {
+            app.world_mut()
+                .resource_mut::<ocw_ui::steering_log::SteeringLog>()
+                .session = Some(true);
+        }
         // The network overlay's numbers and the catch-up after a long
         // frame (spec 6.2.1 N12; shared with the browser).
         if !app.is_plugin_added::<ocw_ui::net::NetPlugin>() {

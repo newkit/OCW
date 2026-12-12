@@ -501,6 +501,14 @@ fn keys(
         b.pressed(Action::SteerRight, &keys, pads.iter().map(|(_, p)| p)),
     );
     let stick_active = pad.stick_x.abs() >= ocw_client::input::STICK_DEAD_ZONE;
+    // Which input steers, for the steering debug log (spec 5.2.1).
+    if stick_active {
+        s.client
+            .note_steer_input(ocw_client::steering_log::SteerSource::Pad);
+    } else if dir != 0.0 {
+        s.client
+            .note_steer_input(ocw_client::steering_log::SteerSource::Keys);
+    }
     if s.client.autodrive() {
         let shift = dir
             + if stick_active {

@@ -48,6 +48,10 @@ impl ClientCore {
         let changed = self.steer_device.last_link != Some(out.link);
         self.steer_device.last_link = Some(out.link);
         let note = changed.then(|| out.link.text().to_owned());
+        if changed {
+            self.steer_log
+                .event("link", format!("plate link: {}", out.link.text()));
+        }
         if self.rider_id.is_none() || self.steering_held() {
             return note.filter(|_| out.link != SteerLink::Off);
         }
@@ -57,6 +61,8 @@ impl ClientCore {
                 if !self.steer_device.steering {
                     // The plate takes over: manual steering.
                     self.steer_device.steering = true;
+                    self.steer_log
+                        .event("link", "the plate steers (manual steering)");
                     self.steer_device.exit = ExitGesture::default();
                 }
             }
@@ -64,6 +70,10 @@ impl ClientCore {
                 if self.steer_device.steering {
                     // Straight once; the keys steer from now on.
                     self.steer_device.steering = false;
+                    self.steer_log.event(
+                        "link",
+                        "the plate stopped steering: straight, the keys steer",
+                    );
                     self.set_lean(0.0);
                 }
                 return note;
@@ -72,11 +82,29 @@ impl ClientCore {
         let speed = self.predictor.state().speed;
         self.set_lean(lean_for(out.delta_deg, speed));
         // Junctions by steering into them (2.2.1 with a plate).
-        if let Some(side) = self.steer_device.exit.feed(out.delta_deg, now_s)
-            && self.junction_active()
-            && let Some(said) = self.choose_direction(side.word())
-        {
-            return Some(said);
+        if let Some(side) = self.steer_device.exit.feed(out.delta_deg, now_s) {
+            let active = self.junction_active();
+            let said = if active {
+                self.choose_direction(side.word())
+            } else {
+                None
+            };
+            self.steer_log.event(
+                "junction",
+                format!(
+                    "plate exit gesture {} (wheel {:+.1} deg): {}",
+                    side.word(),
+                    out.delta_deg,
+                    match (&said, active) {
+                        (Some(s), _) => s.as_str(),
+                        (None, true) => "no exit that way",
+                        (None, false) => "no junction ahead",
+                    }
+                ),
+            );
+            if let Some(said) = said {
+                return Some(said);
+            }
         }
         note
     }

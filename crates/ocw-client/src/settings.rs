@@ -386,6 +386,16 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::App,
     },
+    // A debug aid (spec 5.2.1 *Steering debug log*): no menu row, the
+    // config file and the console (`steering.log on|off|status`).
+    SettingDef {
+        key: crate::steering_log::SETTING,
+        kind: Kind::Bool,
+        default: "off",
+        description: "Debug: write the steering debug log - one JSON line per frame (at most 50 a second) with the steering source, the steering plate's raw and corrected angles, the intent sent and the rider as predicted and as confirmed by the server, plus junction, link and device events - to <data dir>/ocw/logs/steering-YYYYMMDD-HHMMSS.jsonl (50 MB a file, the last 5 kept; spec 5.2.1; console steering.log on|off|status for this session)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     SettingDef {
         key: "display.hud",
         kind: Kind::Bool,

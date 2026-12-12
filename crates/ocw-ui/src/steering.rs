@@ -45,6 +45,10 @@ impl Plugin for SteeringPlugin {
             (sim_plate, sync_settings).before(crate::RideViewSet),
         );
         register_commands(app);
+        // The steering debug log (spec 5.2.1 *Steering debug log*).
+        if !app.is_plugin_added::<crate::steering_log::SteeringLogPlugin>() {
+            app.add_plugins(crate::steering_log::SteeringLogPlugin);
+        }
     }
 }
 

@@ -1413,6 +1413,30 @@ fn poll_devices(
     let mut lost_power = false;
     for (i, name, event) in events {
         let mut line = None;
+        // A steering plate's link for the steering debug log (spec 5.2.1),
+        // with the scan's signal.
+        let plate_note = {
+            let r = &devices.running()[i];
+            let sterzo = ocw_devices::ble::sterzo::KIND;
+            let plate = r.role == Some(Role::Steering)
+                || matches!(&r.link, Link::Connected(k) if k == sterzo)
+                || matches!(event, DeviceEvent::Connected { kind } if kind == sterzo);
+            let what = match &event {
+                DeviceEvent::Connected { kind } => Some(format!("connected ({kind})")),
+                DeviceEvent::Disconnected => Some("disconnected, reconnecting".to_owned()),
+                DeviceEvent::Failed { reason } => Some(format!("failed: {}", reason.text())),
+                _ => None,
+            };
+            what.filter(|_| plate).map(|w| (w, r.id.clone()))
+        };
+        if let Some((what, id)) = plate_note {
+            let rssi = devices
+                .listed
+                .iter()
+                .find(|l| id.as_deref() == Some(l.id.as_str()))
+                .and_then(|l| l.rssi);
+            client.0.note_steer_device(&name, &what, rssi);
+        }
         match event {
             DeviceEvent::Connected { kind } => {
                 let (id, role) = {
@@ -3761,6 +3785,115 @@ mod tests {
         app.update();
         assert_eq!(mock.ids(), [STRAP]);
         assert!(menu(&app).virtual_trainer);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The steering debug log through the real glue (spec 5.2.1 *Steering
+    /// debug log*): a mock steering plate's readings go through
+    /// `poll_devices`, the client and `send_steer`; while the log is off
+    /// nothing is written, with `steering.log on` the file gets the
+    /// header, the plate's reconnect (device events), the frames' lines
+    /// with the plate as the source, its raw angle and the intent sent.
+    #[test]
+    fn the_steering_log_records_a_mock_plate_through_the_glue() {
+        const PLATE: &str = "hci0/dev_00_00_00_00_00_03";
+        let path = temp_file("steering-log");
+        KnownDevices::default().save(&path).unwrap();
+        let logs = path.parent().unwrap().join("logs");
+        let mock = Mock::default();
+        let (io, _feed) = mock.io();
+        let mut app = app_with(&["--devices-file", path.to_str().unwrap()], Some(io));
+        app.world_mut()
+            .resource_mut::<ocw_ui::steering_log::SteeringLog>()
+            .dir = Some(logs.clone());
+        run(&mut app, &format!("devices.connect {PLATE}"));
+        let mut t = 0.0;
+        let mut feed = |app: &mut App, deg: f64, frames: usize| {
+            for _ in 0..frames {
+                t += 0.03;
+                mock.send(
+                    PLATE,
+                    DeviceEvent::Steering {
+                        angle_deg: deg,
+                        timestamp: Duration::from_secs_f64(t),
+                    },
+                );
+                app.update();
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        };
+        let connected = |mock: &Mock| {
+            mock.send(
+                PLATE,
+                DeviceEvent::Connected {
+                    kind: ocw_devices::ble::sterzo::KIND,
+                },
+            );
+        };
+        // Off: the plate steers, nothing is written.
+        connected(&mock);
+        feed(&mut app, 0.0, 30);
+        assert!(app.world().resource::<ClientState>().0.plate_steers());
+        assert!(!logs.exists(), "nothing written while off");
+        assert!(run(&mut app, "steering.log").starts_with("steering log off"));
+
+        // On: the header, the reconnect, the frames.
+        let said = run(&mut app, "steering.log on");
+        assert!(
+            said.starts_with("steering log on (this session): "),
+            "{said}"
+        );
+        mock.send(PLATE, DeviceEvent::Disconnected);
+        connected(&mock);
+        feed(&mut app, 12.0, 40);
+        let file = app
+            .world()
+            .resource::<ocw_ui::steering_log::SteeringLog>()
+            .path()
+            .expect("a file");
+        assert!(file.starts_with(&logs));
+        assert!(run(&mut app, "steering.log off").starts_with("steering log off"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("JSON line"))
+            .collect();
+        assert_eq!(lines[0]["k"], "start", "{}", lines[0]);
+        assert!(
+            lines[0]["app"]
+                .as_str()
+                .unwrap()
+                .starts_with("ocw-desktop ")
+        );
+        let device: Vec<&str> = lines
+            .iter()
+            .filter(|l| l["k"] == "event" && l["what"] == "device")
+            .map(|l| l["text"].as_str().unwrap())
+            .collect();
+        assert!(
+            device
+                .iter()
+                .any(|t| t.ends_with("disconnected, reconnecting"))
+                && device
+                    .iter()
+                    .any(|t| t.contains("connected (steering plate")),
+            "{device:?}"
+        );
+        let ticks: Vec<&serde_json::Value> = lines.iter().filter(|l| l["k"] == "tick").collect();
+        assert!(ticks.len() >= 10, "{} ticks", ticks.len());
+        let last = ticks.last().unwrap();
+        assert_eq!(last["src"], "sterzo", "{last}");
+        assert_eq!(last["link"], "live");
+        assert_eq!(last["raw"], 12.0);
+        assert!(last["wheel"].as_f64().unwrap() > 0.0, "{last}");
+        assert_eq!(last["intent"]["lean"], true, "{last}");
+        assert!(last["pred"]["d"].is_number() && last["auto"] == false);
+        assert!(ticks.iter().map(|l| l["n"].as_u64().unwrap()).sum::<u64>() >= 10);
+
+        // Off again: no more lines.
+        let n = text.lines().count();
+        feed(&mut app, 5.0, 10);
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), n);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
