@@ -575,9 +575,9 @@ impl WebDevices {
     /// command for every device and the virtual trainer, if one is due.
     pub fn control(&mut self, dt_s: f64, now_s: f64, client: &ClientCore) -> Option<DeviceCommand> {
         if client.rider_id().is_some() {
-            let lines = self
-                .workout
-                .update(dt_s, client.power_w(), self.ftp_w, &mut self.trainer);
+            let lines =
+                self.workout
+                    .update(dt_s, client.own_power_w(), self.ftp_w, &mut self.trainer);
             self.messages.extend(lines);
         }
         let cmd = self.trainer.follow(now_s, client)?;

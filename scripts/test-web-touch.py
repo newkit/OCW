@@ -32,8 +32,10 @@ drags touch pointers on the canvas):
 - a tap at the top is faster (+25 W, "▲ … W" at the top edge), a tap at
   the bottom slower (−10 W, "▼ … W"), neither steers; held, the top ramps
   the power up and the bottom down (to 0, without the brake); with no
-  power left a tap at the bottom stops ("▼ stop", the brake), the top
-  rides on; a tap in the half between steers and changes no power;
+  extra power left a tap at the bottom lowers the virtual trainer's power,
+  never a stop (spec 3.2 *Power source and the power keys*, 2026-12-12),
+  the top adds again; a tap in the half between steers and changes no
+  power;
 - no accidental steps: a drag across the top, two fingers (a pinch), taps
   behind the notch and on the home indicator;
 - left-handed (`controls.touch_hand left`): the two buttons mirrored at
@@ -506,15 +508,19 @@ def main():
         pg.wait_for_timeout(300)
         summary[label]["haptics"] = {"vibrate_api": can_vibrate, "calls": pg.evaluate("window.__vib.slice()")}
         if full:
-            # No power left: slower is a stop, the top rides on.
+            # No extra power left: slower lowers the virtual trainer's
+            # power (10 W), never a stop; the top adds again.
+            r5 = float(steer().get("power_w") or 0)
             tap(*bottom)
             st6 = steer()
-            check(f"{label}: slower with no power left stops: the brake, \"▼ stop\"",
-                  st6.get("braking") and "stop" in (st6.get("power_flash") or ""), st6)
-            shot("stopped")
+            r6 = float(st6.get("power_w") or 0)
+            check(f"{label}: slower with no extra power left lowers the virtual power, no brake",
+                  not st6.get("braking") and watts() == 0.0 and r6 < r5 and "stop" not in (st6.get("power_flash") or ""),
+                  f"{r5} → {r6} W, {st6}")
+            shot("slower-virtual")
             tap(*top)
             st7 = steer()
-            check(f"{label}: the top rides on after the stop", not st7.get("braking") and watts() > 0, st7)
+            check(f"{label}: the top adds again", not st7.get("braking") and watts() > 0, st7)
             tap(*bottom)
             tap(*bottom)
             tap(*bottom)

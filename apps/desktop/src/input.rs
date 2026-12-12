@@ -20,9 +20,11 @@
 //!   (X / □) = wild mode,
 //! - ↑ accelerates: each press adds `POWER_STEP_W` to the rider's power,
 //!   holding adds `POWER_RAMP_W_PER_S` (up to `MAX_KEY_POWER_W`), on top of
-//!   the device's power (virtual or real trainer); it also releases the brake,
-//! - ↓ stops: keyboard and virtual-trainer power to 0, and the brake
-//!   (Page Up / Page Down no longer change the power, spec 3.2.5).
+//!   the device's power (virtual or real trainer),
+//! - ↓ takes the same steps and ramp off the keys' power, then off the
+//!   virtual trainer's, down to 0 W; it never brakes
+//!   (spec 3.2 *Power source and the power keys*, 2026-12-12; Page Up /
+//!   Page Down no longer change the power, spec 3.2.5).
 //!
 //! These are the defaults: every key and button here is rebindable
 //! (spec 3.2.5, `ocw_client::bindings`, Settings → Controls → Input
@@ -156,7 +158,7 @@ fn throttle_and_brake(
     // The pads' throttle (shared with the browser app: `ocw_ui::controls`).
     let pad = ride_pads.read_bound(pads.iter(), b);
     if pad.down_pressed {
-        info!("gamepad: stop (power 0, brake)");
+        info!("gamepad: power down");
     }
     // With the touch zones (spec 3.2.3: the top of the screen is faster,
     // the bottom slower).
@@ -164,12 +166,13 @@ fn throttle_and_brake(
     if let Some(mut t) = touch_power {
         throttle = throttle.or(t.take());
     }
-    let (msgs, stop) = key
+    let (msgs, virtual_w) = key
         .0
         .update(&mut client.0, throttle, time.delta_secs_f64(), now);
-    if stop {
-        // Stop: no virtual trainer power either.
-        devices.command_all(DeviceCommand::SetVirtualPower(0.0));
+    if let Some(w) = virtual_w {
+        // ↓ with no keyboard power left lowers the virtual trainer's
+        // (spec 3.2 *Power source and the power keys*).
+        devices.command_all(DeviceCommand::SetVirtualPower(w));
     }
     for msg in msgs {
         link.send_bytes(msg);
@@ -299,15 +302,17 @@ mod tests {
         app.update();
         tap_at(&mut app, 100.0);
         assert_eq!(client(&app), (25.0, false));
+        // The bottom zone steps down to 0 W, never a stop (2026-12-12: no
+        // brake on the keys; then it lowers the virtual trainer's power).
         tap_at(&mut app, 650.0);
         assert_eq!(client(&app), (15.0, false));
         tap_at(&mut app, 650.0);
         tap_at(&mut app, 650.0);
         assert_eq!(client(&app), (0.0, false));
         tap_at(&mut app, 650.0);
-        assert_eq!(client(&app), (0.0, true), "no power left: a stop");
+        assert_eq!(client(&app), (0.0, false), "no power left: still no brake");
         tap_at(&mut app, 100.0);
-        assert_eq!(client(&app), (25.0, false), "the top rides on");
+        assert_eq!(client(&app), (25.0, false), "the top adds again");
         assert!(
             (line(&app) - (tapped - 2.0 * by_touch)).abs() < 1e-6,
             "no zone steered"

@@ -1,20 +1,20 @@
 //! Where the rider's power comes from, and how the power keys and a real
-//! trainer share the ride (spec 3.2 *Power source and the power keys*;
-//! the user's rule of 2026-11-29: "when braked and at 0 watt, the trainer
-//! should still be able to start the ride with the power it indicates").
+//! trainer share the ride (spec 3.2 *Power source and the power keys*).
 //!
-//! - **A trainer or power meter that sends power always counts.** Its
-//!   measured power is the rider's power; the keyboard power (↑, the top
-//!   touch zone, the right trigger) is never added to it, and keyboard
-//!   power left from before ends when it starts sending.
-//! - With it, **↓ (the left trigger, the stick down) is the brake**: it
-//!   holds the rider at a stop while it is held, and stays on (*BRAKE*)
-//!   after it is let go until the rider **pedals – more than
-//!   [`PEDAL_RELEASE_W`] for [`PEDAL_RELEASE_S`] without a break** – or
-//!   presses ↑ ("ride on"). The power shown stays the trainer's.
-//! - **Without one** (the virtual trainer, or no power device at all) the
-//!   keys set the power as before: ↑ adds power, ↓ stops (power 0 and the
-//!   brake) until ↑.
+//! - **The keys' power is always added** (user, 2026-12-12): a trainer's
+//!   or power meter's measured power plus the keyboard part (↑ / ↓, the
+//!   touch zones, the triggers; 0 – 1000 W) – 100 W pedalled and +100 W
+//!   of keys ride at 200 W. A trainer that starts sending starts the
+//!   keyboard part at 0 W (the legs alone until ↑). The trainer's SIM /
+//!   ERG control never sees the keys (SIM follows the road, ERG holds the
+//!   workout's target on the legs' power).
+//! - **↓ never brakes** (2026-12-12): it takes the keyboard part down in
+//!   the steps of ↑, to 0 W. The brake below stays for callers that still
+//!   set it (none of the keys).
+//! - **Without a trainer** (the virtual trainer, or no power device at
+//!   all) ↑ adds to the virtual trainer's power; ↓ takes the keys' part
+//!   off, then the virtual trainer's (`ClientCore::lower_virtual_power`),
+//!   down to 0 W.
 //!
 //! [`PowerGate`] is the pure state; `ClientCore` owns one and applies it
 //! to every device event and to the keys (`input::KeyThrottle`).
