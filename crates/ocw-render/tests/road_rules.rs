@@ -189,6 +189,78 @@ fn a_crossing_past_its_strips_end_is_cut() {
 /// Picture (4): a hedge through the road and a fence on its sidewalk (R10).
 #[test]
 fn barriers_on_the_road_and_the_sidewalk() {
+    let pkg = barrier_package();
+    let r = measure_package(&pkg, None, &[]);
+    assert_eq!(
+        count(&r, "occupancy.barrier_on_road"),
+        1,
+        "{:?}",
+        r.findings
+    );
+    let on_road = worst(&r, "occupancy.barrier_on_road");
+    assert!((6.0..8.0).contains(&on_road), "{on_road}");
+    // The fence along the sidewalk (30 m) and the hedge's two crossings
+    // of the sidewalks.
+    assert_eq!(
+        count(&r, "occupancy.barrier_on_sidewalk"),
+        3,
+        "{:?}",
+        r.findings
+    );
+    assert!(worst(&r, "occupancy.barrier_on_sidewalk") > 25.0);
+}
+
+/// W2c (5): the same barriers cut at the kerb line – the hedge stops at
+/// both sidewalks' outer edges (half the road 3.5 m, the kerb and the
+/// sidewalk 2.5 m: about 6.1 m from the centre line), the fence along the
+/// sidewalk is left out, the gate stays whole; the road rules find nothing
+/// any more, and a second cut changes nothing.
+#[test]
+fn barriers_cut_at_the_kerb_line_break_no_rule() {
+    let mut pkg = barrier_package();
+    let st = ocw_render::barrier_cut::cut_package(&mut pkg);
+    assert_eq!((st.lines, st.cut, st.removed), (2, 2, 1), "{st:?}");
+    let lines = &pkg.obstacles.as_ref().unwrap().tiles[&TileKey { x: 0, z: 0 }].lines;
+    let hedges: Vec<&LineObstacle> = lines
+        .iter()
+        .filter(|l| l.kind == ObstacleKind::Hedge)
+        .collect();
+    assert_eq!(hedges.len(), 2, "{lines:?}");
+    for h in &hedges {
+        let near_end = h
+            .points
+            .iter()
+            .map(|p| (p[1] - 500.0).abs())
+            .fold(f32::MAX, f32::min);
+        assert!((5.8..6.8).contains(&near_end), "{near_end} {h:?}");
+        assert_eq!(h.height_m, 1.6);
+    }
+    assert!(!lines.iter().any(|l| l.kind == ObstacleKind::Fence));
+    let gate = lines
+        .iter()
+        .find(|l| l.kind == ObstacleKind::GateLine)
+        .unwrap();
+    assert_eq!(gate.points, vec![[250.0, 480.0], [250.0, 520.0]]);
+    let r = measure_package(&pkg, None, &[]);
+    assert_eq!(
+        count(&r, "occupancy.barrier_on_road"),
+        0,
+        "{:?}",
+        r.findings
+    );
+    assert_eq!(
+        count(&r, "occupancy.barrier_on_sidewalk"),
+        0,
+        "{:?}",
+        r.findings
+    );
+    let again = ocw_render::barrier_cut::cut_package(&mut pkg);
+    assert_eq!((again.cut, again.removed), (0, 0), "{again:?}");
+}
+
+/// The main road with 2.5 m sidewalks, a hedge across it, a fence along
+/// its sidewalk and a gate across (no barrier of R10's).
+fn barrier_package() -> WorldPackage {
     let mut a = main_road();
     a.dress.sidewalk_m = [2.5, 2.5];
     let mut pkg = package((47.0, 9.0), vec![a]);
@@ -222,24 +294,7 @@ fn barriers_on_the_road_and_the_sidewalk() {
         },
     );
     pkg.obstacles = Some(o);
-    let r = measure_package(&pkg, None, &[]);
-    assert_eq!(
-        count(&r, "occupancy.barrier_on_road"),
-        1,
-        "{:?}",
-        r.findings
-    );
-    let on_road = worst(&r, "occupancy.barrier_on_road");
-    assert!((6.0..8.0).contains(&on_road), "{on_road}");
-    // The fence along the sidewalk (30 m) and the hedge's two crossings
-    // of the sidewalks.
-    assert_eq!(
-        count(&r, "occupancy.barrier_on_sidewalk"),
-        3,
-        "{:?}",
-        r.findings
-    );
-    assert!(worst(&r, "occupancy.barrier_on_sidewalk") > 25.0);
+    pkg
 }
 
 /// Picture (2), Ada-Landstrasse at 6.00 E: a road stops 5 m short of the
