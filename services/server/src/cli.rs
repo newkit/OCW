@@ -359,6 +359,15 @@ pub struct Args {
     /// machine and the LAN keep ws://.
     #[arg(long, value_name = "URL", requires = "listen", value_parser = parse_voice_url)]
     pub voice_public_url: Option<String>,
+    /// Where clients download the ridden world's signed manifest
+    /// (`world_manifest` in `/join.json` and in each room's entry of
+    /// `rooms[]`, spec 4.7.1 W1): `https://HOST:PORT/ride/worlds/<id>/<version>/manifest.json`.
+    /// `<id>` (the package's manifest id, e.g. `europe/spain/tenerife`) and
+    /// `<version>` are replaced per world, so rooms riding other worlds get
+    /// their own URL. Without a placeholder the URL names one world's
+    /// manifest and is given only for the main room. Absent: no field.
+    #[arg(long, value_name = "URL", value_parser = parse_manifest_url)]
+    pub world_manifest_url: Option<String>,
     /// Open the router's ports automatically while running (UPnP-IGD,
     /// spec §7.1.7 Q4): the game's UDP port (and WebTransport's) and the
     /// bundled voice server's TCP / UDP ports, removed again at the end.
@@ -660,8 +669,12 @@ fn room_statuses(rooms: &[Room], loads: &[RoomLoad]) -> Vec<ocw_server::rooms::R
 }
 
 /// A room as the main join info lists it.
-fn join_room(s: &ocw_server::rooms::RoomStatus) -> ocw_server::net::JoinRoom {
+fn join_room(args: &Args, s: &ocw_server::rooms::RoomStatus) -> ocw_server::net::JoinRoom {
     ocw_server::net::JoinRoom {
+        world_manifest: s
+            .world
+            .as_ref()
+            .and_then(|w| manifest_url(args.world_manifest_url.as_deref(), w, true)),
         id: s.spec.id.clone(),
         title: s.spec.title.clone(),
         world: s.world.as_ref().and_then(|w| w.id.clone()),
@@ -1104,7 +1117,7 @@ pub fn run(args: &Args, extras: Extras) {
             }
             let listed = room_statuses(&rooms, &room_loads);
             if let (Some(board), Some(n)) = (&join, &net) {
-                let list: Vec<_> = listed.iter().map(join_room).collect();
+                let list: Vec<_> = listed.iter().map(|s| join_room(&args, s)).collect();
                 if list != join_rooms {
                     join_rooms = list;
                     let mut main = join_info(&args, n, &join_world, None);
@@ -1602,6 +1615,36 @@ fn page_info(args: &Args, net: &NetServer, world: &JoinWorld) -> Page {
     }
 }
 
+/// `--world-manifest-url` must be an https URL (http only for localhost
+/// tests) without spaces.
+fn parse_manifest_url(s: &str) -> Result<String, String> {
+    let ok = (s.starts_with("https://") || s.starts_with("http://localhost"))
+        && !s.contains(|c: char| c.is_whitespace() || c == '"' || c.is_control());
+    if ok {
+        Ok(s.to_owned())
+    } else {
+        Err("expected an https:// URL without spaces".into())
+    }
+}
+
+/// The manifest URL of `world` from the `--world-manifest-url` template:
+/// `<id>` and `<version>` replaced; a template without them names one
+/// world and is given for the main room only (`in_room` false). None
+/// without a template, for a world without id (a test route) or, when
+/// the template needs a version, without one.
+fn manifest_url(template: Option<&str>, world: &JoinWorld, in_room: bool) -> Option<String> {
+    let t = template?;
+    let id = world.id.as_deref()?;
+    if !t.contains("<id>") && !t.contains("<version>") {
+        return (!in_room).then(|| t.to_owned());
+    }
+    let mut u = t.replace("<id>", id);
+    if u.contains("<version>") {
+        u = u.replace("<version>", &world.version?.to_string());
+    }
+    Some(u)
+}
+
 /// The join info of this server now: the public WebTransport URL, the
 /// hashes, the voice URL, the world.
 fn join_info(
@@ -1622,6 +1665,7 @@ fn join_info(
         world_version: world.version,
         world_sha256: world.sha256.clone(),
         world_grid_version: world.grid_version.clone(),
+        world_manifest: manifest_url(args.world_manifest_url.as_deref(), world, room.is_some()),
         route: world.route.clone(),
         query: String::new(),
         join: public_join_link(
@@ -1775,6 +1819,55 @@ mod tests {
         );
         assert_eq!(public_join_link(None, 47800, &fp, &w, None), None);
         assert_eq!(public_join_link(Some(""), 47800, &fp, &w, None), None);
+    }
+
+    /// `--world-manifest-url`: placeholders per world, room entries, no
+    /// field without a version, refused values.
+    #[test]
+    fn world_manifest_url_is_filled_per_world() {
+        let t = Some("https://files.example.org:44433/ride/worlds/<id>/<version>/manifest.json");
+        let tenerife = JoinWorld {
+            id: Some("europe/spain/tenerife".into()),
+            version: Some(18),
+            ..JoinWorld::default()
+        };
+        assert_eq!(
+            manifest_url(t, &tenerife, false).as_deref(),
+            Some(
+                "https://files.example.org:44433/ride/worlds/europe/spain/tenerife/18/manifest.json"
+            )
+        );
+        assert_eq!(
+            manifest_url(t, &tenerife, true),
+            manifest_url(t, &tenerife, false)
+        );
+        assert_eq!(manifest_url(None, &tenerife, false), None);
+        assert_eq!(manifest_url(t, &JoinWorld::default(), false), None);
+        let unversioned = JoinWorld {
+            version: None,
+            ..tenerife.clone()
+        };
+        assert_eq!(manifest_url(t, &unversioned, false), None);
+        let fixed = Some("https://files.example.org/m.json");
+        assert_eq!(manifest_url(fixed, &tenerife, false).as_deref(), fixed);
+        assert_eq!(manifest_url(fixed, &tenerife, true), None);
+        let a = Args::try_parse_from([
+            "ocw-server",
+            "--world-manifest-url",
+            "https://x.example/m.json",
+        ])
+        .unwrap();
+        assert_eq!(
+            a.world_manifest_url.as_deref(),
+            Some("https://x.example/m.json")
+        );
+        assert!(Args::try_parse_from(["ocw-server", "--world-manifest-url", "ftp://x"]).is_err());
+        assert!(
+            Args::try_parse_from(["ocw-server"])
+                .unwrap()
+                .world_manifest_url
+                .is_none()
+        );
     }
 
     /// --join-http (spec 11.5 *Join info*) needs WebTransport; its

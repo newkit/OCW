@@ -67,6 +67,11 @@ pub struct JoinInfo {
     /// same version (its root's SHA-256 is `world_sha256`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_grid_version: Option<String>,
+    /// Where a client downloads the world's signed manifest
+    /// (`--world-manifest-url`, spec 4.7.1 W1); left out without the
+    /// option, as by every older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_manifest: Option<String>,
     /// The route ridden (none: a free ride); a test route's name without a
     /// world.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,6 +108,9 @@ pub struct JoinRoom {
     pub world: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_version: Option<u64>,
+    /// The manifest URL of the room's world (see [`JoinInfo::world_manifest`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_manifest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
     /// When its ride starts (Unix s), if it has a start.
@@ -492,6 +500,7 @@ mod tests {
             world_version: Some(10),
             world_sha256: Some("cc".repeat(32)),
             world_grid_version: None,
+            world_manifest: None,
             route: None,
             query: String::new(),
             join: Some(format!(
@@ -546,6 +555,41 @@ mod tests {
         assert!(!serde_json::to_string(&info()).unwrap().contains("room"));
         assert_eq!(query_value("/join.json?a=1&room=b#c", "room"), Some("b"));
         assert_eq!(query_value("/join.json", "room"), None);
+    }
+
+    /// `world_manifest` is in the join info and in a room's entry when
+    /// set, and absent otherwise.
+    #[test]
+    fn world_manifest_is_left_out_unless_set() {
+        let none = serde_json::to_string(&info()).unwrap();
+        assert!(!none.contains("world_manifest"), "{none}");
+        let mut i = info();
+        i.world_manifest = Some(
+            "https://files.example.org:44433/ride/worlds/liechtenstein/10/manifest.json".into(),
+        );
+        i.rooms = vec![
+            JoinRoom {
+                id: "a".into(),
+                world_manifest: Some(
+                    "https://files.example.org:44433/ride/worlds/andorra/27/manifest.json".into(),
+                ),
+                ..Default::default()
+            },
+            JoinRoom {
+                id: "b".into(),
+                ..Default::default()
+            },
+        ];
+        let v: serde_json::Value = serde_json::to_value(&i).unwrap();
+        assert_eq!(
+            v["world_manifest"],
+            "https://files.example.org:44433/ride/worlds/liechtenstein/10/manifest.json"
+        );
+        assert_eq!(
+            v["rooms"][0]["world_manifest"],
+            "https://files.example.org:44433/ride/worlds/andorra/27/manifest.json"
+        );
+        assert!(v["rooms"][1].get("world_manifest").is_none());
     }
 
     #[test]
