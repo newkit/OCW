@@ -20,6 +20,8 @@
 //! The result is the ordinary route format ([`RoutePlan`]) plus a report of
 //! the stretches more than [`MatchParams::off_road_m`] from the matched
 //! road (spec §2.7 step 5: problems are reported, not hidden).
+//! [`match_gpx_report`] does it all from GPX text for a route planner:
+//! the route's text, the matched share, the off-road parts as polylines.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -30,6 +32,9 @@ use crate::graph::VertexId;
 use crate::graph_route::{RouteBreak, RoutePlan};
 use crate::network::RoadNetwork;
 use crate::path::{Segment, TurnReason};
+
+mod report;
+pub use report::{OffRoadPart, RouteMatch, match_gpx_report, match_gpx_report_with};
 
 /// Tuning of the matcher.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,6 +147,8 @@ pub enum MatchError {
     Broken { point: usize },
     /// Internal: the matched steps do not form a valid route.
     Invalid(RouteBreak),
+    /// The GPX text does not parse ([`match_gpx_report`]).
+    Gpx(String),
 }
 
 impl std::fmt::Display for MatchError {
@@ -157,6 +164,7 @@ impl std::fmt::Display for MatchError {
                 "the roads of this package do not connect the track near point {point}"
             ),
             Self::Invalid(b) => write!(f, "matching produced an invalid route: {b}"),
+            Self::Gpx(e) => write!(f, "not a GPX file: {e}"),
         }
     }
 }
