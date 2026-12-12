@@ -33,7 +33,14 @@
 //! - **I22 `marking.on_foreign_road`, `crossing.cut`** (R5, R9): a strip's
 //!   painted lines (centre and edge lines) lying on another road's surface
 //!   (m); a crossing whose painted area is not on its own strip's surface
-//!   or is covered by another piece (more than [`CUT_SHARE`]; m²).
+//!   or is covered by another piece (more than [`CUT_SHARE`]; m²). Since
+//!   W2c (4) the places' lines and zebras too: a member's line on another
+//!   road or inside a member's carriageway it gives way to, a zebra on a
+//!   place cut off where the place's surface ends (at a mouth row, past
+//!   the outline). **`crossing.twin`** (W2c (4)): two zebras painted
+//!   within [`TWIN_ZEBRA_M`] of each other on touching carriageways (the
+//!   members of one place) whose roads run within [`TWIN_ZEBRA_DEG`] – one
+//!   footway's crossing painted twice (value: their distance, m).
 //! - **I23 `occupancy.barrier_on_road`, `.barrier_on_sidewalk`** (R10): a
 //!   fence, wall, hedge or guard rail (section `OBST`) over a drawn
 //!   carriageway or sidewalk (m).
@@ -57,6 +64,7 @@ use ocw_world::{RoadSurface, WorldPackage};
 
 use crate::junction_mesh::{Owner, PackageJunctions};
 use crate::package::MeshArrays;
+use crate::place_mesh::{LineSample, PlaceCrossing, TWIN_ZEBRA_DEG, TWIN_ZEBRA_M};
 use crate::road_holes::tri_at;
 use crate::road_mesh::{Kind, NO_STRIP, RoadContext, Rows, decode_b};
 
@@ -163,6 +171,21 @@ pub struct Tagged {
     pub arms: HashMap<u32, Vec<usize>>,
     /// The member edges of each place drawn here.
     pub places: HashMap<u32, Vec<usize>>,
+    /// The zebras painted here (strips' and places'; W2c (4)).
+    pub zebras: Vec<DrawnZebra>,
+}
+
+/// A zebra as painted (a strip's or a place's), for `crossing.twin`.
+#[derive(Debug, Clone)]
+pub struct DrawnZebra {
+    pub who: Who,
+    pub at: Vec3,
+    /// The road's direction there (unit, x / z).
+    pub dir: Vec2,
+    /// The edges it is painted across …
+    pub edges: Vec<usize>,
+    /// … and the places they are members of.
+    pub places: Vec<u32>,
 }
 
 fn cell(v: f32) -> i32 {
@@ -318,6 +341,10 @@ pub struct TileRoads {
     /// The junction surfaces this tile draws.
     pub outlines: Vec<Outline>,
     pub index: Tagged,
+    /// The places' painted lines, sampled (W2c (4)) …
+    pub place_lines: Vec<(Who, LineSample)>,
+    /// … and the crossings painted on places.
+    pub place_crossings: Vec<PlaceCrossing>,
 }
 
 /// Meshes tile `key` of `pkg` as the renderer does, tagged
@@ -351,106 +378,7 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
                 &tile.roads,
                 style,
             );
-            let rows: Vec<Option<&Rows>> = t.rows.iter().map(|r| r.as_deref()).collect();
-            let bands: Vec<Option<&[[f32; 2]]>> = t.bands.iter().map(|b| b.as_deref()).collect();
-            let (m, own) = crate::road_mesh::road_meshes_owned(&t.strips, &rows, &bands, &ctx);
-            let who: Vec<Who> = t
-                .owners
-                .iter()
-                .enumerate()
-                .map(|(i, o)| match *o {
-                    Owner::Edge(e) => Who::Edge(e as u32),
-                    Owner::Patch(v) => Who::Patch(v),
-                    Owner::Strip(_) => loose(i),
-                })
-                .collect();
-            for (k, mesh) in [&m.roads, &m.overlays].into_iter().enumerate() {
-                let o = &own[k];
-                out.index.add(mesh, |ti| match o.get(ti).copied() {
-                    Some(NO_STRIP) | None => Who::Joint,
-                    Some(s) => who.get(s as usize).copied().unwrap_or(Who::Joint),
-                });
-            }
-            for (p, looks) in &t.patches {
-                let mut pm = MeshArrays::default();
-                crate::junction_mesh::patch_mesh(&mut pm, p, looks, &ctx);
-                out.index.add(&pm, |_| Who::Patch(p.vertex));
-                out.index
-                    .arms
-                    .insert(p.vertex, p.arms.iter().map(|a| a.edge).collect());
-                out.outlines.push(Outline {
-                    who: Who::Patch(p.vertex),
-                    vertex: p.vertex,
-                    points: p
-                        .outline
-                        .iter()
-                        .map(|o| ([o.p[0], o.p[2]], o.mouth))
-                        .collect(),
-                    holes: p.holes.clone(),
-                    y: p.centre[1],
-                });
-            }
-            // The places drawn here (W2c (2b-4)): their surface and the
-            // dress along their outline; their rings as outlines (I21)
-            // and their kerbed islands (I20).
-            for d in &t.places {
-                let who = Who::Place(d.index as u32);
-                let mut pm = MeshArrays::default();
-                crate::place_mesh::place_mesh(&mut pm, g, d, &ctx);
-                crate::place_mesh::place_outline(&mut pm, g, d, &ctx);
-                out.index.add(&pm, |_| who);
-                out.index.places.insert(
-                    d.index as u32,
-                    d.rec.members.iter().map(|m| m.edge as usize).collect(),
-                );
-                let y_at = |q: [f64; 2]| d.surface.height_at(q);
-                let mean_y = |pts: &[[f64; 2]]| {
-                    let hs: Vec<f64> = pts.iter().filter_map(|&q| y_at(q)).collect();
-                    if hs.is_empty() {
-                        d.rec.heights.first().map_or(0.0, |&h| f64::from(h))
-                    } else {
-                        hs.iter().sum::<f64>() / hs.len() as f64
-                    }
-                };
-                for ring in &d.rec.outer {
-                    let n = ring.pts.len();
-                    let mouth = |k: usize| match ring.tags.get(k) {
-                        Some(ocw_world::junction::place::PieceTag::Mouth(m)) => Some(*m as usize),
-                        _ => None,
-                    };
-                    let points: Vec<([f64; 2], Option<usize>)> = (0..n)
-                        .map(|k| {
-                            let q = d.rec.at(ring.pts[k]);
-                            (q, mouth(k).or_else(|| mouth((k + n - 1) % n)))
-                        })
-                        .collect();
-                    let pts: Vec<[f64; 2]> = points.iter().map(|x| x.0).collect();
-                    out.outlines.push(Outline {
-                        who,
-                        vertex: d.index as u32,
-                        y: mean_y(&pts),
-                        points,
-                        holes: Vec::new(),
-                    });
-                }
-                for hole in &d.rec.holes {
-                    let pts: Vec<[f64; 2]> = hole.pts.iter().map(|&q| d.rec.at(q)).collect();
-                    out.outlines.push(Outline {
-                        who,
-                        vertex: d.index as u32,
-                        y: mean_y(&pts),
-                        points: Vec::new(),
-                        holes: vec![pts],
-                    });
-                }
-            }
-            out.strips = t
-                .strips
-                .into_iter()
-                .zip(t.rows)
-                .zip(who)
-                .map(|((strip, rows), who)| DrawnStrip { who, strip, rows })
-                .collect();
+            out = shaped_roads(g, pj, t, &ctx, key);
         }
         _ => {
             let (m, own) = crate::road_mesh::road_meshes_owned(&tile.roads, &[], &[], &ctx);
@@ -471,6 +399,209 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
                     rows: None,
                 })
                 .collect();
+            let zs = strip_zebras(&out.strips, |_| Default::default());
+            out.index.zebras.extend(zs);
+        }
+    }
+    out
+}
+
+/// A shaped tile's roads as drawn, tagged ([`tile_roads`] after
+/// `shape_tile`; also for tests on fixtures).
+pub fn shaped_roads(
+    g: &ocw_world::graph::RoadGraph,
+    pj: &PackageJunctions,
+    t: crate::junction_mesh::ShapedTile<'_>,
+    ctx: &RoadContext<'_>,
+    key: TileKey,
+) -> TileRoads {
+    let mut out = TileRoads::default();
+    let loose = |i: usize| Who::Loose(key.x, key.z, i as u32);
+    let rows: Vec<Option<&Rows>> = t.rows.iter().map(|r| r.as_deref()).collect();
+    let bands: Vec<Option<&[[f32; 2]]>> = t.bands.iter().map(|b| b.as_deref()).collect();
+    let (m, own) = crate::road_mesh::road_meshes_owned(&t.strips, &rows, &bands, ctx);
+    let who: Vec<Who> = t
+        .owners
+        .iter()
+        .enumerate()
+        .map(|(i, o)| match *o {
+            Owner::Edge(e) => Who::Edge(e as u32),
+            Owner::Patch(v) => Who::Patch(v),
+            Owner::Strip(_) => loose(i),
+        })
+        .collect();
+    for (k, mesh) in [&m.roads, &m.overlays].into_iter().enumerate() {
+        let o = &own[k];
+        out.index.add(mesh, |ti| match o.get(ti).copied() {
+            Some(NO_STRIP) | None => Who::Joint,
+            Some(s) => who.get(s as usize).copied().unwrap_or(Who::Joint),
+        });
+    }
+    for (p, looks) in &t.patches {
+        let mut pm = MeshArrays::default();
+        crate::junction_mesh::patch_mesh(&mut pm, p, looks, ctx);
+        out.index.add(&pm, |_| Who::Patch(p.vertex));
+        out.index
+            .arms
+            .insert(p.vertex, p.arms.iter().map(|a| a.edge).collect());
+        out.outlines.push(Outline {
+            who: Who::Patch(p.vertex),
+            vertex: p.vertex,
+            points: p
+                .outline
+                .iter()
+                .map(|o| ([o.p[0], o.p[2]], o.mouth))
+                .collect(),
+            holes: p.holes.clone(),
+            y: p.centre[1],
+        });
+    }
+    // The places drawn here (W2c (2b-4)): their surface and the
+    // dress along their outline; their rings as outlines (I21)
+    // and their kerbed islands (I20).
+    for d in &t.places {
+        let who = Who::Place(d.index as u32);
+        let mut pm = MeshArrays::default();
+        crate::place_mesh::place_mesh(&mut pm, g, d, ctx);
+        crate::place_mesh::place_outline(&mut pm, g, d, ctx);
+        out.index.add(&pm, |_| who);
+        out.index.places.insert(
+            d.index as u32,
+            d.rec.members.iter().map(|m| m.edge as usize).collect(),
+        );
+        let y_at = |q: [f64; 2]| d.surface.height_at(q);
+        let mean_y = |pts: &[[f64; 2]]| {
+            let hs: Vec<f64> = pts.iter().filter_map(|&q| y_at(q)).collect();
+            if hs.is_empty() {
+                d.rec.heights.first().map_or(0.0, |&h| f64::from(h))
+            } else {
+                hs.iter().sum::<f64>() / hs.len() as f64
+            }
+        };
+        for ring in &d.rec.outer {
+            let n = ring.pts.len();
+            let mouth = |k: usize| match ring.tags.get(k) {
+                Some(ocw_world::junction::place::PieceTag::Mouth(m)) => Some(*m as usize),
+                _ => None,
+            };
+            let points: Vec<([f64; 2], Option<usize>)> = (0..n)
+                .map(|k| {
+                    let q = d.rec.at(ring.pts[k]);
+                    (q, mouth(k).or_else(|| mouth((k + n - 1) % n)))
+                })
+                .collect();
+            let pts: Vec<[f64; 2]> = points.iter().map(|x| x.0).collect();
+            out.outlines.push(Outline {
+                who,
+                vertex: d.index as u32,
+                y: mean_y(&pts),
+                points,
+                holes: Vec::new(),
+            });
+        }
+        for hole in &d.rec.holes {
+            let pts: Vec<[f64; 2]> = hole.pts.iter().map(|&q| d.rec.at(q)).collect();
+            out.outlines.push(Outline {
+                who,
+                vertex: d.index as u32,
+                y: mean_y(&pts),
+                points: Vec::new(),
+                holes: vec![pts],
+            });
+        }
+        out.place_lines.extend(
+            crate::place_mesh::place_line_samples(g, d)
+                .into_iter()
+                .map(|l| (who, l)),
+        );
+    }
+    for c in &t.crossings {
+        if c.kind != ocw_world::road_dress::CrossingKind::Zebra {
+            continue;
+        }
+        // Where it crosses its road's centre line (a single zebra's middle
+        // moves towards a flared side), a twin's middle.
+        let at = match g.edges.get(c.edge) {
+            Some(e) if c.merged == 1 && e.points.len() > 1 => {
+                let cum = ocw_world::junction::cumulative_lengths(&e.points);
+                ocw_world::junction::frame_at(&e.points, &cum, c.s).0
+            }
+            _ => [c.at[0], c.at[1]],
+        };
+        let y = c.surface.height_at(at).unwrap_or(0.0) as f32;
+        out.index.zebras.push(DrawnZebra {
+            who: Who::Place(c.place as u32),
+            at: Vec3::new(at[0] as f32, y, at[1] as f32),
+            dir: Vec2::new(c.dir[0] as f32, c.dir[1] as f32),
+            edges: c.edges(),
+            places: vec![c.place as u32],
+        });
+    }
+    out.place_crossings = t.crossings.clone();
+    out.strips = t
+        .strips
+        .into_iter()
+        .zip(t.rows)
+        .zip(who)
+        .map(|((strip, rows), who)| DrawnStrip { who, strip, rows })
+        .collect();
+    let places_of = |e: usize| -> Vec<u32> {
+        let mut v: Vec<u32> = pj
+            .set
+            .place_runs(g, e)
+            .iter()
+            .map(|r| r.place as u32)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let zs = strip_zebras(&out.strips, |w| {
+        w.edge()
+            .map(|e| (vec![e], places_of(e)))
+            .unwrap_or_default()
+    });
+    out.index.zebras.extend(zs);
+    out
+}
+
+/// The zebras the strips paint (on asphalt), with the edges and places
+/// `of` gives their owner.
+fn strip_zebras(
+    strips: &[DrawnStrip],
+    of: impl Fn(Who) -> (Vec<usize>, Vec<u32>),
+) -> Vec<DrawnZebra> {
+    let mut out = Vec::new();
+    for s in strips {
+        let p = &s.strip.points;
+        if p.len() < 2
+            || !matches!(
+                s.strip.surface,
+                RoadSurface::Asphalt | RoadSurface::WornAsphalt
+            )
+        {
+            continue;
+        }
+        let mut cum = vec![0.0f32; p.len()];
+        for i in 1..p.len() {
+            cum[i] = cum[i - 1] + Vec3::from(p[i]).xz().distance(Vec3::from(p[i - 1]).xz());
+        }
+        for cr in &s.strip.dress.crossings {
+            if cr.kind != ocw_world::road_dress::CrossingKind::Zebra {
+                continue;
+            }
+            let i = cum
+                .partition_point(|&x| x <= cr.along_m)
+                .clamp(1, p.len() - 1);
+            let dir = (Vec3::from(p[i]).xz() - Vec3::from(p[i - 1]).xz()).normalize_or_zero();
+            let (edges, places) = of(s.who);
+            out.push(DrawnZebra {
+                who: s.who,
+                at: Vec3::from(cr_point(s, &cum, cr.along_m)),
+                dir,
+                edges,
+                places,
+            });
         }
     }
     out
@@ -495,7 +626,7 @@ pub struct RuleFinding {
 }
 
 /// Every key the detectors report, in the order of part 7.
-pub const KEYS: [&str; 15] = [
+pub const KEYS: [&str; 16] = [
     "road.overlap",
     "junction.mouth_step",
     "road.end_step",
@@ -507,6 +638,7 @@ pub const KEYS: [&str; 15] = [
     "surface.outline.notch",
     "marking.on_foreign_road",
     "crossing.cut",
+    "crossing.twin",
     "occupancy.barrier_on_road",
     "occupancy.barrier_on_sidewalk",
     "road.holes.zone_border",
@@ -1433,6 +1565,36 @@ pub fn markings(
             }
         }
     }
+    // The places' lines (W2c (4)): on another road, or inside a member's
+    // carriageway they give way to.
+    for (who, l) in &c.own.place_lines {
+        if !(c.keep)(l.at) {
+            continue;
+        }
+        let q = l.at.xz();
+        let y = l.at.y + lift;
+        let mut other = None;
+        if l.gives_way {
+            other = Some(*who);
+        } else {
+            c.near.each_at(q, |r, h| {
+                if other.is_none()
+                    && r.kind == Kind::Surface as u8
+                    && (h - y).abs() <= ON_DY_M
+                    && c.foreign(*who, r.who, q, 0.0)
+                {
+                    other = Some(r.who);
+                }
+            });
+        }
+        if other.is_some() {
+            hits.push(Hit {
+                at: l.at,
+                who: *who,
+                other,
+            });
+        }
+    }
     for (h, n) in group(&hits) {
         let len = n as f32 * STEP_M;
         if len > LENGTH_MIN_M {
@@ -1526,6 +1688,129 @@ pub fn markings(
                         "{:?} crossing: {:.0} % of it off its strip or covered",
                         cr.kind,
                         100.0 * bad as f32 / all as f32
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// I22 on places (W2c (4)): a zebra painted on a place whose painted area
+/// (its cells, as `place_mesh::place_crossings` lays them) is cut off where
+/// the place's surface ends – at a mouth row, past the outline – or is
+/// covered by another piece, more than [`CUT_SHARE`] of it.
+pub fn place_crossings_cut(
+    c: &Ctx<'_>,
+    style: &ocw_world::road_dress::MarkingStyle,
+    out: &mut Vec<RuleFinding>,
+) {
+    let margin = f64::from(crate::road_mesh::OVERLAY_MARGIN_M);
+    for cr in &c.own.place_crossings {
+        let at = [cr.at[0], cr.at[1]];
+        let Some(y0) = cr.surface.height_at(at) else {
+            continue;
+        };
+        if !(c.keep)(Vec3::new(at[0] as f32, y0 as f32, at[1] as f32)) {
+            continue;
+        }
+        let len = f64::from(style.crossing_length_m(cr.kind)) + 2.0 * margin;
+        let r = [-cr.dir[1], cr.dir[0]];
+        let steps = (len / f64::from(STEP_M)).ceil().max(1.0) as i32;
+        let across = (2.0 * cr.half / f64::from(STEP_M)).ceil().max(1.0) as i32;
+        let (mut all, mut bad) = (0usize, 0usize);
+        let mut first = None;
+        for k in 0..=steps {
+            let t = -0.5 * len + len * f64::from(k) / f64::from(steps);
+            for j in 0..=across {
+                let u = -cr.half + 2.0 * cr.half * f64::from(j) / f64::from(across);
+                let q = [
+                    at[0] + cr.dir[0] * t + r[0] * u,
+                    at[1] + cr.dir[1] * t + r[1] * u,
+                ];
+                all += 1;
+                let p = Vec2::new(q[0] as f32, q[1] as f32);
+                let own = cr
+                    .surface
+                    .height_at(q)
+                    .map(|h| h as f32 + crate::ROAD_SURFACE_LIFT_M);
+                let mut covered = false;
+                if let Some(h0) = own {
+                    c.near.each_at(p, |t, h| {
+                        if t.who != Who::Place(cr.place as u32)
+                            && t.kind == Kind::Surface as u8
+                            && h > h0 + STEP_MIN_M
+                            && h < h0 + ON_DY_M
+                        {
+                            covered = true;
+                        }
+                    });
+                }
+                if own.is_none() || covered {
+                    bad += 1;
+                    first.get_or_insert(Vec3::new(p.x, own.unwrap_or(y0 as f32), p.y));
+                }
+            }
+        }
+        if let Some(at) = first
+            && bad as f32 > CUT_SHARE * all as f32
+        {
+            out.push(c.finding(
+                "crossing.cut",
+                Hit {
+                    at,
+                    who: Who::Place(cr.place as u32),
+                    other: None,
+                },
+                bad,
+                bad as f32 * STEP_M * STEP_M,
+                format!(
+                    "{:?} crossing of edge {} on place {}: {:.0} % of it off the place or covered",
+                    cr.kind,
+                    cr.edge,
+                    cr.place,
+                    100.0 * bad as f32 / all as f32
+                ),
+            ));
+        }
+    }
+}
+
+/// `crossing.twin` (W2c (4)): two zebras painted within [`TWIN_ZEBRA_M`]
+/// on touching carriageways (no edge in common, members of one place) of
+/// roads running within [`TWIN_ZEBRA_DEG`]; each pair once, in the tile of
+/// the first by position.
+pub fn twin_zebras(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
+    let cos = TWIN_ZEBRA_DEG.to_radians().cos() as f32;
+    let first = |a: &DrawnZebra, b: &DrawnZebra| (a.at.x, a.at.z) < (b.at.x, b.at.z);
+    for a in &c.own.index.zebras {
+        if !(c.keep)(a.at) || a.edges.is_empty() {
+            continue;
+        }
+        for t in &c.near.0 {
+            for b in &t.zebras {
+                if !first(a, b)
+                    || b.edges.iter().any(|e| a.edges.contains(e))
+                    || !b.places.iter().any(|p| a.places.contains(p))
+                    || a.dir.dot(b.dir).abs() < cos
+                {
+                    continue;
+                }
+                let d = a.at.xz().distance(b.at.xz());
+                if d > TWIN_ZEBRA_M as f32 {
+                    continue;
+                }
+                out.push(c.finding(
+                    "crossing.twin",
+                    Hit {
+                        at: a.at,
+                        who: a.who,
+                        other: Some(b.who),
+                    },
+                    2,
+                    d,
+                    format!(
+                        "zebras of edges {:?} and {:?} {d:.1} m apart, painted as two",
+                        a.edges, b.edges
                     ),
                 ));
             }
@@ -1744,6 +2029,8 @@ pub fn measure_package(
             kerb_ends(&c, &mut f);
             outlines(&c, &mut f);
             markings(&c, style, &mut f);
+            place_crossings_cut(&c, style, &mut f);
+            twin_zebras(&c, &mut f);
             slivers(&c, Vec2::new(o[0] as f32, o[1] as f32), size as f32, &mut f);
             if let Some(t) = pkg.obstacles.as_ref().and_then(|o| o.tiles.get(k)) {
                 barriers(&c, &t.lines, &ground, &mut f);
@@ -2028,6 +2315,54 @@ mod tests {
         assert!(dropped.is_empty(), "{dropped:?}");
         let through = ends_of(&kerbed_road(20.0, |_| 0.12));
         assert!(through.is_empty(), "{through:?}");
+    }
+
+    /// `crossing.twin` (W2c (4)): two zebras 4 m apart on touching,
+    /// nearly parallel carriageways (members of one place, 17° apart, as
+    /// Tenerife edges 44664 / 51655) are one footway's crossing painted
+    /// twice; the arm meeting at a right angle, a place's other edge 8 m
+    /// off and a road of another place are not.
+    #[test]
+    fn two_zebras_of_touching_carriageways_are_twins() {
+        let z = |e: usize, x: f32, zz: f32, deg: f32, place: u32| DrawnZebra {
+            who: Who::Edge(e as u32),
+            at: Vec3::new(x, 0.0, zz),
+            dir: Vec2::new(deg.to_radians().cos(), deg.to_radians().sin()),
+            edges: vec![e],
+            places: vec![place],
+        };
+        let mut roads = TileRoads::default();
+        roads.index.zebras = vec![
+            z(1, 10.0, 10.0, 0.0, 7),
+            z(2, 10.5, 14.0, 17.0, 7),
+            z(3, 14.0, 12.0, 90.0, 7),
+            z(4, 10.0, 18.0, 0.0, 7),
+            z(5, 9.0, 12.0, 0.0, 8),
+        ];
+        let joints = Joints::new(std::iter::empty());
+        let c = Ctx {
+            own: &roads,
+            near: Near(vec![&roads.index]),
+            joints: &joints,
+            keep: &|_| true,
+            key: TileKey { x: 0, z: 0 },
+        };
+        let mut f = Vec::new();
+        twin_zebras(&c, &mut f);
+        assert_eq!(f.len(), 2, "{f:#?}");
+        assert!(f.iter().all(|f| f.key == "crossing.twin"));
+        // 1 – 2 (4 m, 17°) and 2 – 4 (4 m apart, 17°); not 1 – 4 (8 m).
+        let pairs: Vec<(Who, Option<Who>)> = f.iter().map(|f| (f.who, f.other)).collect();
+        assert!(
+            pairs.contains(&(Who::Edge(1), Some(Who::Edge(2)))),
+            "{pairs:?}"
+        );
+        assert!(
+            pairs.contains(&(Who::Edge(4), Some(Who::Edge(2))))
+                || pairs.contains(&(Who::Edge(2), Some(Who::Edge(4)))),
+            "{pairs:?}"
+        );
+        assert!((f[0].value - 4.03).abs() < 0.05, "{}", f[0].value);
     }
 
     #[test]

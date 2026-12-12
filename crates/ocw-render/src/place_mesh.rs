@@ -5,10 +5,12 @@
 //! verges from the outline's tags (an edge's side with its sidewalk and
 //! kerb, fillets between, kerbed islands round their holes); the painted
 //! islands hatched; every member's lane lines along its own lane, ending
-//! where they meet another member's lane (Q3 (a)); the zebra crossings on
-//! it, two of one footway or within 6 m on touching carriageways painted
-//! as one across the merged outline, square to the road (twin zebras,
-//! v8.84). The strips of its members end at its mouth rows
+//! where they meet another member's lane (Q3 (a); since W2c (4) to the
+//! centimetre); the zebra crossings on it, whole on its surface (never
+//! cut at a mouth row) and across the whole arm, two within 6 m on
+//! touching carriageways running alike painted as one across the merged
+//! outline, square to their mean direction (twin zebras, v8.84; W2c (4)).
+//! The strips of its members end at its mouth rows
 //! (`JunctionSet::shape_strip_pieces`), the junction surfaces it takes in
 //! are not drawn; a place that does not mesh is not drawn (its roads and
 //! junction surfaces are, as before).
@@ -21,7 +23,7 @@ use ocw_world::junction::place::{PieceTag, PlaceRing, PlaceSurface, StoredPlace}
 use ocw_world::junction::placed::station;
 use ocw_world::junction::{cumulative_lengths, frame_at, strip_along};
 use ocw_world::package::RoadStrip;
-use ocw_world::road_dress::{CentreLine, CrossingKind, CycleLane, Half, MarkCode};
+use ocw_world::road_dress::{CentreLine, CrossingKind, CycleLane, Half, MarkCode, MarkingStyle};
 use ocw_world::{RoadDress, RoadSurface};
 
 use crate::junction_mesh::{
@@ -41,8 +43,21 @@ pub const ISLAND_KERB_M: f32 = 0.12;
 /// … and the paved band on its top (m).
 pub const ISLAND_TOP_M: f32 = 0.5;
 /// Two zebras of touching carriageways of one place within this (m) are
-/// one (twin zebras, v8.84).
+/// one (twin zebras, v8.84) …
 pub const TWIN_ZEBRA_M: f64 = 6.0;
+/// … when their roads run within this of each other (°; the zebras of two
+/// arms meeting at an angle stay two; W2c (4)).
+pub const TWIN_ZEBRA_DEG: f64 = 35.0;
+/// A zebra on a place keeps this clear of the run's mouth rows beyond half
+/// its length (m; as a strip's off its cut ends, `move_crossings`).
+pub const ZEBRA_CLEAR_M: f64 = 0.3;
+/// A zebra reaches at most this far past its carriageway to the place's
+/// outline (m; across the whole arm where the outline widens, R9).
+pub const ZEBRA_FLARE_M: f64 = 2.0;
+/// A zebra not wholly on its place moves on inwards in steps of this (m).
+pub const ZEBRA_STEP_M: f64 = 0.25;
+/// A zebra narrower than this on its place is not painted (m).
+pub const ZEBRA_MIN_M: f64 = 1.0;
 /// A kerb runs on this far into a stretch of the outline without one –
 /// round a corner into a kerbless road, past a mouth onto a strip without
 /// a sidewalk – lowering to the road (a dropped end, R7; m).
@@ -79,54 +94,243 @@ pub struct PlaceCrossing {
     pub side: Half,
     /// Merged from this many crossings (twin zebras: 2).
     pub merged: usize,
+    /// Its station on `edge`, the place's run there and which of the
+    /// run's ends are mouth rows (W2c (4): a zebra is drawn whole on the
+    /// place, never cut at a mouth row).
+    pub s: f64,
+    pub run: [f64; 2],
+    pub open: [bool; 2],
+    /// The edges it is painted across (twin zebras: both; empty: `edge`).
+    pub edges: Vec<usize>,
+}
+
+impl PlaceCrossing {
+    /// The edges it is painted across.
+    pub fn edges(&self) -> Vec<usize> {
+        if self.edges.is_empty() {
+            vec![self.edge]
+        } else {
+            self.edges.clone()
+        }
+    }
 }
 
 /// Twin zebras (v8.84): zebras of one place on different carriageways
-/// whose middles lie within [`TWIN_ZEBRA_M`] are painted as one, square to
-/// the higher road (the first of a pair by class), across both.
+/// whose middles lie within [`TWIN_ZEBRA_M`] and whose roads run within
+/// [`TWIN_ZEBRA_DEG`] of each other are painted as one across both,
+/// square to their mean direction (W2c (4); the edge of the higher road
+/// names it).
 pub fn merge_twin_zebras(mut zs: Vec<PlaceCrossing>) -> Vec<PlaceCrossing> {
     zs.sort_by(|a, b| a.class.cmp(&b.class).then(a.edge.cmp(&b.edge)));
+    let cos = TWIN_ZEBRA_DEG.to_radians().cos();
     let mut out: Vec<PlaceCrossing> = Vec::new();
-    // Each merged zebra keeps the edges it is made of.
-    let mut edges: Vec<Vec<usize>> = Vec::new();
-    for z in zs {
+    for mut z in zs {
+        z.edges = z.edges();
         if z.kind != CrossingKind::Zebra {
             out.push(z);
-            edges.push(Vec::new());
             continue;
         }
-        let twin = (0..out.len()).find(|&i| {
-            let o = &out[i];
+        let twin = out.iter().position(|o| {
             o.kind == CrossingKind::Zebra
                 && o.place == z.place
-                && !edges[i].contains(&z.edge)
+                && !z.edges.iter().any(|e| o.edges.contains(e))
                 && ((o.at[0] - z.at[0]).powi(2) + (o.at[1] - z.at[1]).powi(2)).sqrt()
                     <= TWIN_ZEBRA_M
+                && (o.dir[0] * z.dir[0] + o.dir[1] * z.dir[1]).abs() >= cos
         });
         let Some(i) = twin else {
-            edges.push(vec![z.edge]);
             out.push(z);
             continue;
         };
         let o = &mut out[i];
-        let r = [-o.dir[1], o.dir[0]];
-        let rz = [-z.dir[1], z.dir[0]];
-        let d = [z.at[0] - o.at[0], z.at[1] - o.at[1]];
-        let across = d[0] * r[0] + d[1] * r[1];
-        let along = d[0] * o.dir[0] + d[1] * o.dir[1];
-        let reach = z.half * (rz[0] * r[0] + rz[1] * r[1]).abs();
-        let (lo, hi) = ((-o.half).min(across - reach), o.half.max(across + reach));
-        let mid = 0.5 * (lo + hi);
-        o.at = [
-            o.at[0] + r[0] * mid + o.dir[0] * 0.5 * along,
-            o.at[1] + r[1] * mid + o.dir[1] * 0.5 * along,
+        // The ends of both across their roads.
+        let ends = |c: &PlaceCrossing| {
+            let r = [-c.dir[1], c.dir[0]];
+            [-1.0, 1.0].map(|k| [c.at[0] + r[0] * k * c.half, c.at[1] + r[1] * k * c.half])
+        };
+        let pts: Vec<[f64; 2]> = ends(o).into_iter().chain(ends(&z)).collect();
+        // The mean direction, weighted by how many each is made of.
+        let sg = (o.dir[0] * z.dir[0] + o.dir[1] * z.dir[1]).signum();
+        let (wo, wz) = (o.merged as f64, z.merged as f64);
+        let m = [
+            o.dir[0] * wo + sg * z.dir[0] * wz,
+            o.dir[1] * wo + sg * z.dir[1] * wz,
         ];
+        let l = m[0].hypot(m[1]).max(1e-12);
+        let dir = [m[0] / l, m[1] / l];
+        let r = [-dir[1], dir[0]];
+        let mid = [0.5 * (o.at[0] + z.at[0]), 0.5 * (o.at[1] + z.at[1])];
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for q in &pts {
+            let a = (q[0] - mid[0]) * r[0] + (q[1] - mid[1]) * r[1];
+            lo = lo.min(a);
+            hi = hi.max(a);
+        }
+        let c = 0.5 * (lo + hi);
+        o.at = [mid[0] + r[0] * c, mid[1] + r[1] * c];
+        o.dir = dir;
         o.half = 0.5 * (hi - lo);
         o.side = Half::Both;
         o.merged += z.merged;
-        edges[i].push(z.edge);
+        o.edges.extend(z.edges);
     }
     out
+}
+
+/// The zebras on places as they are painted (W2c (4), R9): each moved
+/// whole onto its place's surface (at least half its length and
+/// [`ZEBRA_CLEAR_M`] inside every mouth row of its run – a zebra is never
+/// cut off at the seam between strip and place; the strip's own keep off
+/// its cut ends, `move_crossings`), twins merged first where OSM put them
+/// ([`merge_twin_zebras`]),
+/// then each across the whole arm: from its road out to the place's
+/// outline on both sides, at most [`ZEBRA_FLARE_M`] past its carriageway
+/// and never into a member's carriageway crossing its road, trimmed where the outline
+/// is narrower (the whole zebra on the surface). Other kinds pass through.
+pub fn settle_zebras(
+    g: &RoadGraph,
+    recs: &[StoredPlace],
+    cs: Vec<PlaceCrossing>,
+    style: &MarkingStyle,
+) -> Vec<PlaceCrossing> {
+    // Twins first, where OSM put them (each moved on its own could part
+    // them); then each single zebra whole onto its place, all across the
+    // arm.
+    merge_twin_zebras(cs)
+        .into_iter()
+        .filter_map(|mut c| {
+            if c.kind != CrossingKind::Zebra {
+                return Some(c);
+            }
+            if c.merged == 1 {
+                let run_len = f64::from(style.crossing_length_m(c.kind));
+                into_run(g, &mut c, run_len);
+            }
+            let len = f64::from(style.crossing_length_m(c.kind) + 2.0 * OVERLAY_MARGIN_M);
+            let rec = recs.get(c.place)?;
+            across_arm(g, rec, &mut c, len).then_some(c)
+        })
+        .collect()
+}
+
+/// A zebra's middle moved along its road into its run, clear of the run's
+/// mouth rows.
+fn into_run(g: &RoadGraph, c: &mut PlaceCrossing, len: f64) {
+    let Some(e) = g.edges.get(c.edge) else {
+        return;
+    };
+    if e.points.len() < 2 {
+        return;
+    }
+    let h = 0.5 * len + ZEBRA_CLEAR_M;
+    let (mut lo, mut hi) = (c.run[0], c.run[1]);
+    if c.open[0] {
+        lo += h;
+    }
+    if c.open[1] {
+        hi -= h;
+    }
+    let mid = 0.5 * (c.run[0] + c.run[1]);
+    let mut s = if lo > hi { mid } else { c.s.clamp(lo, hi) };
+    let cum = cumulative_lengths(&e.points);
+    let sg = {
+        let (_, f) = frame_at(&e.points, &cum, c.s);
+        if f[0] * c.dir[0] + f[1] * c.dir[1] < 0.0 {
+            -1.0
+        } else {
+            1.0
+        }
+    };
+    // Its painted rectangle (with the overlay's margin) all on the
+    // surface: a mouth row at a slant, a rounded corner – moved on inwards
+    // in steps of ZEBRA_STEP_M, at most to the run's middle.
+    let whole = |s: f64| {
+        let (p, f) = frame_at(&e.points, &cum, s);
+        let r = [-f[1], f[0]];
+        let l = 0.5 * len + f64::from(OVERLAY_MARGIN_M);
+        [-l, l].iter().all(|&t| {
+            [-c.half, 0.0, c.half].iter().all(|&u| {
+                let q = [p[0] + f[0] * t + r[0] * u, p[1] + f[1] * t + r[1] * u];
+                c.surface.height_at(q).is_some()
+            })
+        })
+    };
+    let inward = (mid - s).signum();
+    while !whole(s) && (mid - s) * inward > ZEBRA_STEP_M {
+        s += inward * ZEBRA_STEP_M;
+    }
+    if !whole(s) {
+        // Nowhere whole: where it was put first.
+        s = if lo > hi { mid } else { c.s.clamp(lo, hi) };
+    }
+    if (s - c.s).abs() < 1e-6 {
+        return;
+    }
+    let (p, f) = frame_at(&e.points, &cum, s);
+    c.at = p;
+    c.dir = [sg * f[0], sg * f[1]];
+    c.s = s;
+}
+
+/// A zebra across the whole arm, trimmed to the place's surface (see
+/// [`settle_zebras`]); false: nothing of it lies on the surface.
+fn across_arm(g: &RoadGraph, rec: &StoredPlace, c: &mut PlaceCrossing, len: f64) -> bool {
+    let own = c.edges();
+    let bands: Vec<Band> = bands_of(rec, g)
+        .into_iter()
+        .filter(|b| !own.contains(&b.edge))
+        .collect();
+    let r = [-c.dir[1], c.dir[0]];
+    // Only a member crossing its road stops it (the next edge of the same
+    // way, or one running alongside, does not).
+    let cos = TWIN_ZEBRA_DEG.to_radians().cos();
+    // Twins reach across both roads already; a single zebra flares.
+    let cap = if c.merged > 1 {
+        c.half
+    } else {
+        c.half + ZEBRA_FLARE_M
+    };
+    // On the surface and off a crossing member at `u` across: on every
+    // row of its length (`rows`), or on its middle row only.
+    let on_rows = |u: f64, rows: &[f64]| {
+        rows.iter().all(|&t| {
+            let q = [
+                c.at[0] + c.dir[0] * t + r[0] * u,
+                c.at[1] + c.dir[1] * t + r[1] * u,
+            ];
+            c.surface.height_at(q).is_some() && !bands.iter().any(|b| b.crosses(g, q, c.dir, cos))
+        })
+    };
+    let all = [-0.5 * len, 0.0, 0.5 * len];
+    let reach = |sign: f64, rows: &[f64], cap: f64| {
+        let mut d = 0.0;
+        let step = 0.1;
+        while d + step <= cap + 1e-9 && on_rows(sign * (d + step), rows) {
+            d += step;
+        }
+        if cap - d < step && cap > d && on_rows(sign * cap, rows) {
+            d = cap;
+        }
+        d
+    };
+    if !on_rows(0.0, &[0.0]) {
+        return false;
+    }
+    // Each side: as far as the whole zebra lies on the surface (flaring
+    // up to `cap`), but at least across its own carriageway where its
+    // middle row is on the surface (a corner past a slanting mouth row or
+    // a narrowing outline is then left out, as before, rather than the
+    // zebra cut down to a strip).
+    let own = c.half;
+    let side = |sign: f64| reach(sign, &all, cap).max(reach(sign, &[0.0], own));
+    let (lo, hi) = (-side(-1.0), side(1.0));
+    if hi - lo < ZEBRA_MIN_M {
+        return false;
+    }
+    let m = 0.5 * (lo + hi);
+    c.at = [c.at[0] + r[0] * m, c.at[1] + r[1] * m];
+    c.half = 0.5 * (hi - lo);
+    true
 }
 
 /// The main member of a place: the highest class, then the lowest edge.
@@ -771,7 +975,7 @@ pub fn place_painted(m: &mut MeshArrays, d: &PlaceDraw<'_>, ctx: &RoadContext<'_
     }
 }
 
-/// A member's band, for the lines.
+/// A member's band, for the lines and the zebras.
 struct Band {
     edge: usize,
     class: RoadClass,
@@ -787,24 +991,27 @@ impl Band {
         s >= self.s0 - 0.01 && s <= self.s1 + 0.01 && d.abs() < self.half
     }
 
+    /// Whether this band holds `q` running across `dir` (more than the
+    /// angle whose cosine is `cos` off it, either way).
+    fn crosses(&self, g: &RoadGraph, q: [f64; 2], dir: [f64; 2], cos: f64) -> bool {
+        if !self.holds(g, q) {
+            return false;
+        }
+        let e = &g.edges[self.edge];
+        let (s, _) = station(e, &self.cum, q);
+        let (_, f) = frame_at(&e.points, &self.cum, s);
+        (f[0] * dir[0] + f[1] * dir[1]).abs() < cos
+    }
+
     /// Whether this band's lines give way to `o`'s.
     fn below(&self, o: &Band) -> bool {
         (o.class, o.edge) < (self.class, self.edge)
     }
 }
 
-/// A point of a marking ribbon's grid: where, and its (across, along).
-type GridPoint = (Vec3, [f32; 2]);
-
-/// Every member's lane lines on the place (Q3 (a)): along its own lane,
-/// as on its strip (the same code, uv and dashes), ending where they meet
-/// another member's lane – a line inside a higher road's carriageway is
-/// not drawn, and an edge line breaks where a lower road leaves (its
-/// carriageway reaches the line); a through road's centre line runs on.
-pub fn place_markings(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &RoadContext<'_>) {
-    let bands: Vec<Band> = d
-        .rec
-        .members
+/// The bands of a place's members (in the graph).
+fn bands_of(rec: &StoredPlace, g: &RoadGraph) -> Vec<Band> {
+    rec.members
         .iter()
         .filter(|mb| (mb.edge as usize) < g.edges.len())
         .map(|mb| {
@@ -818,7 +1025,44 @@ pub fn place_markings(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx:
                 half: 0.5 * e.width_m,
             }
         })
-        .collect();
+        .collect()
+}
+
+/// A point of a marking ribbon's grid: where, and its (across, along).
+type GridPoint = (Vec3, [f32; 2]);
+
+/// One ribbon of a member's lines on a place (W2c (4)): its corners (row
+/// `s[0]`: columns `cols[0]`, `cols[1]`; then row `s[1]`), in the edge's
+/// frame (station, signed offset), and what it paints.
+#[derive(Debug, Clone)]
+pub struct LineQuad {
+    pub edge: usize,
+    pub ps: [Vec3; 4],
+    pub s: [f64; 2],
+    pub cols: [f64; 2],
+    pub uv: [[f32; 2]; 4],
+    /// The member's half width (m).
+    pub half: f64,
+    pub code: MarkCode,
+}
+
+/// The sample spacing that finds where a line meets another lane (m); the
+/// ends are then found to [`LINE_END_TOL_M`].
+pub const LINE_PROBE_M: f64 = 0.25;
+/// How exactly a line's end is found (m).
+pub const LINE_END_TOL_M: f64 = 0.01;
+
+/// Every member's lines on a place as ribbons (Q3 (a), W2c (4)): along its
+/// own lane, as on its strip (the same code, uv and dashes), ending where
+/// they meet another member's lane – a line inside a higher road's
+/// carriageway is not drawn, and an edge line breaks where a lower road
+/// leaves (its carriageway reaches the line); a through road's centre line
+/// runs on. The ribbons end exactly where a line meets the other lane
+/// (found to [`LINE_END_TOL_M`]), so a line is carried to its end and
+/// never across the other road (R5).
+pub fn place_line_quads(g: &RoadGraph, d: &PlaceDraw<'_>) -> Vec<LineQuad> {
+    let bands = bands_of(d.rec, g);
+    let mut out = Vec::new();
     let lift = crate::ROAD_SURFACE_LIFT_M + OVERLAY_LIFT_M;
     for (bi, b) in bands.iter().enumerate() {
         let Some(look) = d
@@ -856,93 +1100,210 @@ pub fn place_markings(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx:
             let (c, f) = frame_at(&e.points, &b.cum, s);
             [c[0] - f[1] * u, c[1] + f[0] * u]
         };
-        let steps = ((b.s1 - b.s0) / LINE_STEP_M).ceil().max(1.0) as usize;
-        let s_at = |k: usize| b.s0 + (b.s1 - b.s0) * k as f64 / steps as f64;
-        for k in 0..steps {
-            let (sa, sb) = (s_at(k), s_at(k + 1));
-            let sm = 0.5 * (sa + sb);
-            // The edge side's line meets another lane: blocked.
-            let edge_off = |sign: f64| {
-                let q = point(sm, sign * (b.half - 0.3));
-                others.iter().any(|o| o.holds(g, q))
-            };
-            let centre_off = {
-                let q = point(sm, 0.0);
-                others.iter().any(|o| b.below(o) && o.holds(g, q))
-            };
-            for sign in [-1.0f64, 1.0] {
-                let mut c = code;
-                if edge_off(sign) {
-                    c.edge_lines = false;
+        // Which lines meet another lane at `s`: bit 0 / 1 the edge line
+        // of the − / + half, bit 2 the centre and lane lines.
+        let state = |s: f64| -> u8 {
+            let mut st = 0u8;
+            for (k, sign) in [(0u8, -1.0f64), (1, 1.0)] {
+                let q = point(s, sign * (b.half - 0.3));
+                if others.iter().any(|o| o.holds(g, q)) {
+                    st |= 1 << k;
                 }
-                if centre_off {
-                    c.centre = CentreLine::None;
-                    c.lane_lines = false;
-                }
-                if !c.edge_lines && c.centre == CentreLine::None && !c.lane_lines {
-                    continue;
-                }
-                // Lines inside a higher road's lane are not drawn: the
-                // half is cut at the first such column.
-                let cols: Vec<f64> = (0..=3).map(|j| sign * b.half * j as f64 / 3.0).collect();
-                let mut rows: Vec<[Option<Vec3>; 4]> = Vec::new();
-                for s in [sa, sb] {
-                    rows.push(std::array::from_fn(|j| {
-                        let q = point(s, cols[j]);
-                        if b.half - cols[j].abs() > EDGE_LINE_M
-                            && others.iter().any(|o| b.below(o) && o.holds(g, q))
-                        {
-                            return None;
-                        }
-                        d.surface
-                            .height_at(q)
-                            .map(|h| Vec3::new(q[0] as f32, h as f32 + lift, q[1] as f32))
-                    }));
-                }
-                let along = |s: f64| {
-                    if look.reversed {
-                        total - strip_along(e, s)
+            }
+            let q = point(s, 0.0);
+            if others.iter().any(|o| b.below(o) && o.holds(g, q)) {
+                st |= 4;
+            }
+            st
+        };
+        // The stations where that changes, found exactly.
+        let probes = ((b.s1 - b.s0) / LINE_PROBE_M).ceil().max(1.0) as usize;
+        let at = |k: usize| b.s0 + (b.s1 - b.s0) * k as f64 / probes as f64;
+        let mut cuts = vec![b.s0];
+        let mut prev = state(b.s0);
+        for k in 1..=probes {
+            let s = at(k);
+            let now = state(s);
+            if now != prev {
+                let (mut lo, mut hi) = (at(k - 1), s);
+                while hi - lo > LINE_END_TOL_M {
+                    let mid = 0.5 * (lo + hi);
+                    if state(mid) == prev {
+                        lo = mid;
                     } else {
-                        strip_along(e, s)
+                        hi = mid;
                     }
-                };
-                let (va, vb) = (along(sa) as f32, along(sb) as f32);
-                for j in 0..3 {
-                    let quad = [rows[0][j], rows[0][j + 1], rows[1][j], rows[1][j + 1]];
-                    let Some(ps) = quad.into_iter().collect::<Option<Vec<Vec3>>>() else {
+                }
+                cuts.push(0.5 * (lo + hi));
+                prev = now;
+            }
+        }
+        cuts.push(b.s1);
+        let along = |s: f64| {
+            if look.reversed {
+                total - strip_along(e, s)
+            } else {
+                strip_along(e, s)
+            }
+        };
+        let u = |x: f64| (if look.reversed { -x } else { x }) as f32;
+        for w in cuts.windows(2) {
+            let (c0, c1) = (w[0], w[1]);
+            if c1 - c0 < 1e-4 {
+                continue;
+            }
+            let st = state(0.5 * (c0 + c1));
+            let steps = ((c1 - c0) / LINE_STEP_M).ceil().max(1.0) as usize;
+            for k in 0..steps {
+                let sa = c0 + (c1 - c0) * k as f64 / steps as f64;
+                let sb = c0 + (c1 - c0) * (k + 1) as f64 / steps as f64;
+                for (hk, sign) in [(0u8, -1.0f64), (1, 1.0)] {
+                    let mut c = code;
+                    if st & (1 << hk) != 0 {
+                        c.edge_lines = false;
+                    }
+                    if st & 4 != 0 {
+                        c.centre = CentreLine::None;
+                        c.lane_lines = false;
+                    }
+                    if !c.edge_lines && c.centre == CentreLine::None && !c.lane_lines {
                         continue;
-                    };
-                    let u = |x: f64| (if look.reversed { -x } else { x }) as f32;
-                    let base = m.positions.len() as u32;
-                    for (p, uv) in ps.into_iter().zip([
-                        [u(cols[j]), va],
-                        [u(cols[j + 1]), va],
-                        [u(cols[j]), vb],
-                        [u(cols[j + 1]), vb],
-                    ]) {
-                        vertex(
-                            m,
-                            p,
-                            ctx.style.line_colour,
-                            b.half as f32,
-                            uv,
-                            [
-                                code_b(0, Kind::Crossing, c.extra_code() | LANE_LINES_EXTRA),
-                                c.lines_code() as f32,
-                            ],
-                        );
                     }
-                    push_up(m, [base, base + 1, base + 2]);
-                    push_up(m, [base + 1, base + 3, base + 2]);
+                    // Lines inside a higher road's lane are not drawn: the
+                    // half is cut at the first such column.
+                    let cols: Vec<f64> = (0..=3).map(|j| sign * b.half * j as f64 / 3.0).collect();
+                    let mut rows: Vec<[Option<Vec3>; 4]> = Vec::new();
+                    // The lane test a hair inside the ribbon: its ends lie on a
+                    // found line end, a hair either side of it.
+                    let tol = LINE_END_TOL_M.min(0.25 * (sb - sa));
+                    for (s, sp) in [(sa, sa + tol), (sb, sb - tol)] {
+                        rows.push(std::array::from_fn(|j| {
+                            let q = point(s, cols[j]);
+                            let qp = point(sp, cols[j]);
+                            if b.half - cols[j].abs() > EDGE_LINE_M
+                                && others.iter().any(|o| b.below(o) && o.holds(g, qp))
+                            {
+                                return None;
+                            }
+                            d.surface
+                                .height_at(q)
+                                .map(|h| Vec3::new(q[0] as f32, h as f32 + lift, q[1] as f32))
+                        }));
+                    }
+                    let (va, vb) = (along(sa) as f32, along(sb) as f32);
+                    for j in 0..3 {
+                        let quad = [rows[0][j], rows[0][j + 1], rows[1][j], rows[1][j + 1]];
+                        let Some(ps) = quad.into_iter().collect::<Option<Vec<Vec3>>>() else {
+                            continue;
+                        };
+                        out.push(LineQuad {
+                            edge: b.edge,
+                            ps: [ps[0], ps[1], ps[2], ps[3]],
+                            s: [sa, sb],
+                            cols: [cols[j], cols[j + 1]],
+                            uv: [
+                                [u(cols[j]), va],
+                                [u(cols[j + 1]), va],
+                                [u(cols[j]), vb],
+                                [u(cols[j + 1]), vb],
+                            ],
+                            half: b.half,
+                            code: c,
+                        });
+                    }
                 }
             }
         }
     }
+    out
 }
 
-/// The crossings on places (zebras merged first, [`merge_twin_zebras`]):
-/// overlays on the place's surface square to the road, as a strip's
-/// (`road_mesh::crossing_overlays`).
+/// A painted line of a place sampled (W2c (4), for the road rules): where
+/// it is drawn, whose it is, and whether it lies where it must give way –
+/// inside a higher member's carriageway (a centre line) or any other
+/// member's (an edge line).
+#[derive(Debug, Clone, Copy)]
+pub struct LineSample {
+    pub at: Vec3,
+    pub edge: usize,
+    pub centre: bool,
+    pub gives_way: bool,
+}
+
+/// Every [`LINE_PROBE_M`] along every line the ribbons of
+/// [`place_line_quads`] paint: the centre line (offset 0) and the edge
+/// lines (0.3 m inside the carriageway's edges), as the shader puts them.
+pub fn place_line_samples(g: &RoadGraph, d: &PlaceDraw<'_>) -> Vec<LineSample> {
+    let bands = bands_of(d.rec, g);
+    let mut out = Vec::new();
+    for q in place_line_quads(g, d) {
+        let Some(b) = bands.iter().find(|b| b.edge == q.edge) else {
+            continue;
+        };
+        let e = &g.edges[q.edge];
+        let (lo, hi) = (q.cols[0].min(q.cols[1]), q.cols[0].max(q.cols[1]));
+        let sign = if hi > 0.0 { 1.0 } else { -1.0 };
+        let mut lines: Vec<(f64, bool)> = Vec::new();
+        // The centre line on the + half's first column (once) …
+        if q.code.centre != CentreLine::None && lo == 0.0 && hi > 0.0 {
+            lines.push((0.0, true));
+        }
+        // … each edge line on its half's column that holds it.
+        let edge_u = sign * (q.half - 0.3);
+        if q.code.edge_lines && q.half > 0.3 && edge_u >= lo && edge_u <= hi {
+            lines.push((edge_u, false));
+        }
+        for (u, centre) in lines {
+            let n = ((q.s[1] - q.s[0]) / LINE_PROBE_M).ceil().max(1.0) as usize;
+            for k in 0..n {
+                let s = q.s[0] + (q.s[1] - q.s[0]) * (k as f64 + 0.5) / n as f64;
+                let (c, f) = frame_at(&e.points, &b.cum, s);
+                let p = [c[0] - f[1] * u, c[1] + f[0] * u];
+                let Some(h) = d.surface.height_at(p) else {
+                    continue;
+                };
+                let gives_way = bands
+                    .iter()
+                    .filter(|o| o.edge != b.edge)
+                    .any(|o| (!centre || b.below(o)) && o.holds(g, p));
+                out.push(LineSample {
+                    at: Vec3::new(p[0] as f32, h as f32, p[1] as f32),
+                    edge: q.edge,
+                    centre,
+                    gives_way,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Every member's lane lines on the place ([`place_line_quads`]) drawn as
+/// overlays by the road shader's line code.
+pub fn place_markings(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &RoadContext<'_>) {
+    for q in place_line_quads(g, d) {
+        let base = m.positions.len() as u32;
+        for (p, uv) in q.ps.into_iter().zip(q.uv) {
+            vertex(
+                m,
+                p,
+                ctx.style.line_colour,
+                q.half as f32,
+                uv,
+                [
+                    code_b(0, Kind::Crossing, q.code.extra_code() | LANE_LINES_EXTRA),
+                    q.code.lines_code() as f32,
+                ],
+            );
+        }
+        push_up(m, [base, base + 1, base + 2]);
+        push_up(m, [base + 1, base + 3, base + 2]);
+    }
+}
+
+/// The crossings on places (settled first, [`settle_zebras`]): overlays
+/// on the place's surface square to the road, as a strip's
+/// (`road_mesh::crossing_overlays`), in cells of at most 0.5 m.
 pub fn place_crossings(m: &mut MeshArrays, cs: &[PlaceCrossing], ctx: &RoadContext<'_>) {
     let lift = crate::ROAD_SURFACE_LIFT_M + OVERLAY_LIFT_M;
     for c in cs {
@@ -956,7 +1317,7 @@ pub fn place_crossings(m: &mut MeshArrays, cs: &[PlaceCrossing], ctx: &RoadConte
         let steps = ((len + 2.0 * f64::from(OVERLAY_MARGIN_M)) / 0.5)
             .ceil()
             .max(1.0) as usize;
-        let cols = 8usize;
+        let cols = ((2.0 * c.half) / 0.5).ceil().max(2.0) as usize;
         let mut grid: Vec<Vec<Option<GridPoint>>> = Vec::new();
         for j in 0..=steps {
             let t = -f64::from(OVERLAY_MARGIN_M)

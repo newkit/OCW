@@ -263,7 +263,8 @@ pub struct ShapedTile<'a> {
     pub graph: Option<&'a RoadGraph>,
     /// The places drawn in this tile (spec 4.8.10 W2c (2b-4)) …
     pub places: Vec<crate::place_mesh::PlaceDraw<'a>>,
-    /// … and the crossings of this tile's strips that lie on a place.
+    /// … and the crossings of this tile's strips that lie on a place, as
+    /// painted (`place_mesh::settle_zebras`).
     pub crossings: Vec<crate::place_mesh::PlaceCrossing>,
 }
 
@@ -384,7 +385,7 @@ pub fn shape_tile<'a>(
                     out.owners.push(Owner::Edge(ei));
                 }
                 Some(pieces) => {
-                    let parts = split_crossings(g, pj, ei, s, &pieces);
+                    let parts = split_crossings(g, pj, ei, s, &pieces, style);
                     out.crossings.extend(parts.on_places);
                     for (sh, crossings) in pieces.into_iter().zip(parts.per_piece) {
                         if sh.points.len() < 2 {
@@ -463,6 +464,12 @@ pub fn shape_tile<'a>(
         }
     }
     out.patches.sort_by_key(|(p, _)| p.vertex);
+    // The zebras on places whole on their surface, twins as one, across
+    // the whole arm (W2c (4)).
+    if !out.crossings.is_empty() {
+        let cs = std::mem::take(&mut out.crossings);
+        out.crossings = crate::place_mesh::settle_zebras(g, pj.set.stored_places(), cs, style);
+    }
     // The places whose centre lies in this tile, whole (W2c (2b-4)).
     if placed {
         let recs = pj.set.stored_places();
@@ -534,6 +541,7 @@ fn split_crossings(
     ei: usize,
     s: &RoadStrip,
     pieces: &[ocw_world::junction::Shaped],
+    style: &ocw_world::road_dress::MarkingStyle,
 ) -> SplitCrossings {
     let mut out = SplitCrossings {
         per_piece: vec![Vec::new(); pieces.len()],
@@ -581,7 +589,16 @@ fn split_crossings(
         let at = [f64::from(q.x), f64::from(q.z)];
         let (se, _) = ocw_world::junction::placed::station(e, &ecum, at);
         let run = runs.iter().find(|r| se >= r.s0 - 0.01 && se <= r.s1 + 0.01);
-        if let (Some(r), ocw_world::road_dress::CrossingKind::Zebra) = (run, c.kind)
+        // A zebra on a place's run long enough to hold it whole (W2c (4)): drawn
+        // on the place; on a shorter one it goes to the strip piece beside.
+        let holds = |r: &&ocw_world::junction::placed::PlaceRun| {
+            let clear =
+                f64::from(crate::road_mesh::OVERLAY_MARGIN_M) + crate::place_mesh::ZEBRA_CLEAR_M;
+            let need = f64::from(style.crossing_length_m(c.kind))
+                + clear * f64::from(u8::from(r.open[0]) + u8::from(r.open[1]));
+            r.s1 - r.s0 >= need
+        };
+        if let (Some(r), ocw_world::road_dress::CrossingKind::Zebra) = (run.filter(holds), c.kind)
             && let Some(surface) = pj.set.place_surface(g, r.place)
         {
             out.on_places.push(crate::place_mesh::PlaceCrossing {
@@ -595,6 +612,10 @@ fn split_crossings(
                 kind: c.kind,
                 side: c.half,
                 merged: 1,
+                s: se,
+                run: [r.s0, r.s1],
+                open: r.open,
+                edges: vec![ei],
             });
             continue;
         }
@@ -658,8 +679,7 @@ pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
         }
     }
     if !t.crossings.is_empty() {
-        let merged = crate::place_mesh::merge_twin_zebras(t.crossings.clone());
-        crate::place_mesh::place_crossings(&mut out.overlays, &merged, ctx);
+        crate::place_mesh::place_crossings(&mut out.overlays, &t.crossings, ctx);
     }
     out
 }

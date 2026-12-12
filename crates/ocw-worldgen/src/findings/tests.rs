@@ -398,6 +398,7 @@ fn the_road_rules_are_pending_safety_classes() {
         ("surface.outline.notch", "I21", "outline_notch"),
         ("marking.on_foreign_road", "I22", "marking_on_foreign_road"),
         ("crossing.cut", "I22", "crossing_cut"),
+        ("crossing.twin", "I22", "crossing_twin"),
         ("occupancy.barrier_on_road", "I23", "barrier_on_road"),
         (
             "occupancy.barrier_on_sidewalk",

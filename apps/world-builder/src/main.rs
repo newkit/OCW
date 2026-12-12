@@ -35,6 +35,8 @@ mod lod_cmd;
 mod patch_cmd;
 #[cfg(test)]
 mod place_kerbs_tests;
+#[cfg(test)]
+mod place_markings_tests;
 mod places_cmd;
 mod plants_cmd;
 mod quality_cmd;
