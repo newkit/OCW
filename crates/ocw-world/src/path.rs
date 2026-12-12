@@ -319,9 +319,22 @@ impl RidePath {
 
     /// The same path following `plan` (or none); whether each step is on
     /// the route is worked out from the steps.
-    pub fn with_plan(mut self, plan: Option<Arc<RoutePlan>>) -> Self {
+    pub fn with_plan(self, plan: Option<Arc<RoutePlan>>) -> Self {
+        self.with_plan_after(plan, None)
+    }
+
+    /// [`Self::with_plan`] going on from route state `before` (the state a
+    /// path the rider rode before had where this one starts: a turn round,
+    /// a join from the terrain; spec 5.2.1): riding a route edge from the
+    /// step left at on rejoins it, the lap kept. `None`: from the route's
+    /// start.
+    pub fn with_plan_after(
+        mut self,
+        plan: Option<Arc<RoutePlan>>,
+        before: Option<RouteState>,
+    ) -> Self {
         self.plan = plan;
-        let mut state = None;
+        let mut state = before;
         for i in 0..self.steps.len() {
             let (st, idx) = self.route_after(state, &self.steps[i].seg);
             self.steps[i].route = st;
@@ -345,12 +358,6 @@ impl RidePath {
     /// edge in its direction rejoins it. `None` in a U-turn loop.
     pub fn turned_round(&self, d: f64) -> Option<RidePath> {
         let (edge, forward, offset) = self.locate(d)?;
-        let k = self.step_index_at(d);
-        let before = if k > 0 {
-            Some(self.steps[k - 1].route)
-        } else {
-            None
-        };
         let mut path = RidePath::start(
             self.net.clone(),
             edge,
@@ -358,17 +365,35 @@ impl RidePath {
             !forward,
             d,
             self.next_index(),
-        );
-        path.plan = self.plan.clone();
-        let mut state = before;
-        for i in 0..path.steps.len() {
-            let (st, idx) = path.route_after(state, &path.steps[i].seg);
-            path.steps[i].route = st;
-            path.steps[i].plan_index = idx;
-            state = Some(st);
-        }
+        )
+        .with_plan_after(self.plan.clone(), self.route_state_before(d));
         path.extend(d, &mut |j| j.default);
         Some(path)
+    }
+
+    /// Route state just before the step at path distance `d`: where a
+    /// path started at `d` goes on from ([`Self::with_plan_after`]). `None`
+    /// without a route.
+    pub fn route_state_before(&self, d: f64) -> Option<RouteState> {
+        let plan = self.plan.as_ref()?;
+        let k = self.step_index_at(d);
+        if k > 0 {
+            return Some(self.steps[k - 1].route);
+        }
+        // The first known step: its state before from its own.
+        let s = &self.steps[0];
+        Some(match (s.plan_index, s.route) {
+            (Some(i), RouteState::On { next, lap }) => RouteState::On {
+                next: i,
+                lap: if next == 0 && i + 1 == plan.steps.len() {
+                    lap.saturating_sub(1)
+                } else {
+                    lap
+                },
+            },
+            (Some(i), _) => RouteState::On { next: i, lap: 0 },
+            (None, st) => st,
+        })
     }
 
     /// Route state at the end of the known path (`None` without a route).

@@ -1,0 +1,31 @@
+# Wild mode leaves the road on a route ride (spec 5.2.1, v9.62; before:
+# origin/wild-any-direction, after: branch wild-route-offroad): a route ride
+# on Vaduz - Malbun at km 2.0, wild mode and collisions on, the simulated
+# steering plate (dev.steer, the Elite Sterzo's path) steers right off the
+# road into the meadow, rides out, turns back left and rides back onto the
+# route. Before: the rider turns round on the road (the band never lets a
+# route rider into the terrain); after: out onto the meadow ("Off the route"),
+# back onto the road, on the route again.
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1600x900", "--no-vsync"]
+
+[[scene]]
+name = "wild-route-meadow"
+description = "Route ride Vaduz - Malbun at km 2.0, wild mode and collisions on, the simulated steering plate steers off the road into the meadow and back onto the route (chase camera)"
+world = true
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "260"]
+at = ["0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "0.5=ride.collisions on", "0.6=dev.steer 0", "1=teleport 2.0", "2=rider.wild on", "5=dev.steer 14", "7.2=dev.steer 0", "8.7=dev.steer -14", "12.5=dev.steer 0", "5=rider.state", "6=rider.state", "7=rider.state", "7.5=rider.state", "8=rider.state", "9=rider.state", "10=rider.state", "11=rider.state", "12=rider.state", "13=rider.state", "14=rider.state", "15=rider.state", "16=rider.state", "17=rider.state", "18=rider.state", "19=rider.state", "20=rider.state", "21=rider.state", "22=rider.state"]
+warmup = 3
+video = 20
+riders = """
+active = "Dora Descender"
+[[rider]]
+name = "Dora Descender"
+weight_kg = 58.0
+height_cm = 163.0
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#FDD835"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""

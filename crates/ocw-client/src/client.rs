@@ -167,6 +167,10 @@ struct FreeRide {
     /// Riders whose snapshot says they jumped before their new path came:
     /// not drawn until it comes.
     awaiting: std::collections::BTreeSet<RiderId>,
+    /// The route state where the own rider left the road for the terrain
+    /// (spec 5.2.1 *Wild mode leaves the road on a route ride*): the path
+    /// the server joins them to goes on from it, as on the server.
+    route_left: Option<ocw_world::RouteState>,
 }
 
 pub struct ClientCore {
@@ -578,6 +582,7 @@ impl ClientCore {
                 served: None,
                 jumps: BTreeMap::new(),
                 awaiting: Default::default(),
+                route_left: None,
             }),
             ..core
         }
@@ -1449,10 +1454,19 @@ impl ClientCore {
         } else {
             None
         };
+        // A new own path goes on from the route state the rider had (spec
+        // 5.2.1): where the old path turned round, or where they left the
+        // road for the terrain – the step and lap kept, as on the server.
+        let seed = match &current {
+            _ if plan.is_none() || !u.reset => None,
+            _ if self.predictor.off_road().is_some() => fr.route_left.take(),
+            Some(old) => old.route_state_before(self.predictor.state().distance),
+            None => None,
+        };
         let fresh = || {
             RidePath::from_segments(net.clone(), &segments, u.start_m, u.first_index)
                 .ok()
-                .map(|p| Arc::new(p.with_plan(plan.clone())))
+                .map(|p| Arc::new(p.with_plan_after(plan.clone(), seed)))
         };
         // The own path before (spec 6.2.1 P3: a swap is blended) and the
         // junction it ended at (the server may lock it first).
@@ -1938,6 +1952,14 @@ impl ClientCore {
                     self.avoid = Default::default();
                 }
                 self.was_down = down;
+                // Off the road from here: the route state it left at.
+                if off.is_some()
+                    && self.predictor.off_road().is_none()
+                    && let Some(fr) = &mut self.free
+                {
+                    let d = self.predictor.state().distance;
+                    fr.route_left = fr.own.as_ref().and_then(|p| p.route_state_before(d));
+                }
                 if off.is_some() && !self.wild {
                     // Landed on the ground or out of the band: wild mode,
                     // as the server switched it on.
@@ -2603,6 +2625,9 @@ impl ClientCore {
     pub fn on_route(&self) -> Option<bool> {
         let own = self.free.as_ref()?.own.as_ref()?;
         own.plan()?;
+        if self.predictor.off_road().is_some() {
+            return Some(false);
+        }
         Some(own.on_route_at(self.predictor.state().distance))
     }
 
@@ -2618,6 +2643,13 @@ impl ClientCore {
         let Some(own) = fr.own.as_ref() else {
             return Some(plan.name.clone());
         };
+        // On the terrain (wild mode, spec 5.2.1): off the route.
+        if self.predictor.off_road().is_some() {
+            return Some(match fr.route_left {
+                Some(RouteState::Finished) => format!("{} (finished)", plan.name),
+                _ => format!("{} (off the route)", plan.name),
+            });
+        }
         let p = own.route_progress(self.predictor.state().distance)?;
         Some(if p.finished {
             format!("{} (finished)", plan.name)
@@ -2645,7 +2677,14 @@ impl ClientCore {
     /// "U-turn" (spec §2.2.2); on a route ride also that the rider left it.
     pub fn notice(&self) -> Option<String> {
         if self.predictor.off_road().is_some() {
-            return None;
+            // Off the road on a route ride (wild mode, spec 5.2.1): off
+            // the route; J puts the rider on the road back to it.
+            let fr = self.free.as_ref()?;
+            fr.plan.as_ref()?;
+            if matches!(fr.route_left, Some(RouteState::Finished)) {
+                return None;
+            }
+            return Some("Off the route - press J (ride.rejoin) to return".into());
         }
         // The server put the own rider on the other road (spec 6.2.1 P3).
         if let Some(n) = self.missed_turn_notice(self.clock_s) {

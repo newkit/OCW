@@ -331,3 +331,152 @@ fn others_see_the_rider_on_the_terrain() {
     // Drawn slightly in the past (the interpolation delay).
     assert!((at[0] - p.x).hypot(at[2] - p.z) < 5.0, "{at:?} vs {p:?}");
 }
+
+impl Harness {
+    /// A route ride (edges 0 and 1, east along the road at z = 500) on
+    /// the off-road test world.
+    fn route_off_road() -> Self {
+        let net = world();
+        let plan = Arc::new(
+            ocw_world::RoutePlan::new(
+                &net,
+                "Meadow route",
+                vec![
+                    ocw_world::Segment::whole(&net, 0, true),
+                    ocw_world::Segment::whole(&net, 1, true),
+                ],
+                false,
+            )
+            .unwrap(),
+        );
+        let server = GameServer::new(
+            ocw_server::Course::RouteRide {
+                net: net.clone(),
+                plan: plan.clone(),
+            },
+            ServerConfig {
+                allow_dev_commands: true,
+                bots: 0,
+                start_m: 0.0,
+                voice: None,
+                ..Default::default()
+            },
+        );
+        Self::with(
+            server,
+            ClientCore::free_ride(net, "Cleo Sprinter", RiderProfile::default())
+                .with_route_plan(plan)
+                .with_geo_origin((47.14, 9.52)),
+        )
+    }
+
+    fn lean_to(&mut self, lean: f64) {
+        self.client.set_lean(lean);
+        let msg = self.client.steer_message(self.time_s).expect("wild lean");
+        self.send(&msg);
+    }
+
+    /// Wild mode on, a lean to the right of the route (south) until out
+    /// of the band on the terrain, on the server and the client.
+    fn leave_the_route_for_the_meadow(&mut self) {
+        self.ride(250.0, 5.0);
+        assert_eq!(self.client.on_route(), Some(true));
+        self.client.set_wild(true);
+        self.lean_to(-0.3);
+        let mut out = false;
+        for _ in 0..800 {
+            self.ride(250.0, 0.05);
+            if self.client.predictor.off_road().is_some() {
+                out = true;
+                break;
+            }
+        }
+        assert!(out, "left the road: {:?}", self.client.state());
+        assert!(self.server.session().off_road(self.me()).is_some());
+    }
+}
+
+/// Wild mode leaves the road on a route ride too (spec 5.2.1, v9.52;
+/// user 2026-12-12): out of the band onto the meadow the rider is off the
+/// route – the notice and the HUD say so, no junction –, and riding back
+/// onto the route's road rejoins it, server and prediction alike.
+#[test]
+fn a_wild_route_ride_leaves_the_road_for_the_meadow_and_rejoins_the_route() {
+    let mut h = Harness::route_off_road();
+    h.leave_the_route_for_the_meadow();
+    let notice = h.client.notice().unwrap_or_default();
+    assert!(notice.starts_with("Off the route - press J"), "{notice}");
+    assert_eq!(h.client.on_route(), Some(false));
+    assert_eq!(
+        h.client.route_status().as_deref(),
+        Some("Meadow route (off the route)")
+    );
+    assert!(h.client.junction_view().is_none());
+    // Turn back left (north-east) towards the road, then straight on.
+    h.ride(250.0, 2.0);
+    h.lean_to(0.3);
+    let mut back = false;
+    for _ in 0..800 {
+        h.ride(250.0, 0.05);
+        let dir = travel(h.client.track(), &h.client.state());
+        if dir[1] > 0.5 && dir[0] > 0.0 {
+            back = true;
+            break;
+        }
+    }
+    assert!(back, "turned back: {:?}", h.client.state());
+    h.lean_to(0.0);
+    let mut joined = false;
+    for _ in 0..1200 {
+        h.ride(250.0, 0.05);
+        if h.client.predictor.off_road().is_none() {
+            joined = true;
+            break;
+        }
+    }
+    assert!(joined, "rode onto the road: {:?}", h.client.state());
+    h.ride(250.0, 0.3);
+    let me = h.me();
+    assert!(h.server.session().off_road(me).is_none(), "the server too");
+    // Back on the route: step and lap kept, no notice.
+    assert_eq!(h.client.on_route(), Some(true));
+    let server_path = h.server.session().path(me).unwrap();
+    let d = h.server.session().rider_state(me).unwrap().distance;
+    let p = server_path.route_progress(d).unwrap();
+    assert!(p.on_route && p.lap == 0 && !p.finished, "{p:?}");
+    assert!(
+        !h.client
+            .notice()
+            .is_some_and(|n| n.starts_with("Off the route")),
+        "{:?}",
+        h.client.notice()
+    );
+    assert!(
+        h.client
+            .route_status()
+            .is_some_and(|s| s.starts_with("Meadow route 0.")),
+        "{:?}",
+        h.client.route_status()
+    );
+    let (mine, theirs) = h.places();
+    assert!(close(mine, theirs, 1.5), "{mine:?} vs {theirs:?}");
+}
+
+/// J on the meadow during a route ride: on the nearest road, standing,
+/// and on the route again (spec 5.2.1).
+#[test]
+fn j_on_the_meadow_puts_the_route_rider_back_on_the_route() {
+    let mut h = Harness::route_off_road();
+    h.leave_the_route_for_the_meadow();
+    h.ride(250.0, 2.0);
+    let msg = h.client.rejoin_route().expect("J off the road");
+    h.send(&msg);
+    h.ride(0.0, 0.5);
+    let me = h.me();
+    assert!(h.server.session().off_road(me).is_none());
+    assert!(h.client.predictor.off_road().is_none());
+    assert_eq!(h.client.on_route(), Some(true));
+    let (mine, theirs) = h.places();
+    assert!((theirs[2] - 500.0).abs() < 4.0, "{theirs:?}");
+    assert!(close(mine, theirs, 1.0), "{mine:?} vs {theirs:?}");
+}
