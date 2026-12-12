@@ -6,12 +6,14 @@
 #
 #   1 package   the Liechtenstein package (/var/tmp/ocw), Vaduz - Malbun at 1.4 km (before)
 #   2 cold      the pilot streamed from the empty cache, the same place (after)
-#   3 ride      a ride from the start in real time on the stream, the
-#               streaming status every 30 s (stalls: frames without the rider's tile)
+#   3 ride      a ride from the start in real time on the stream from its own
+#               empty cache, on Wayland with the GPU (the X11 runs render
+#               in software, too slowly for a real-time ride), the streaming
+#               status every 30 s (stalls: frames without the rider's tile)
 #   4 video     a short video at 1.4 km (frame capture)
 #   5 offline   the service stopped: the pilot opened again from the cache only
 #
-#   scripts/remote.sh marge run 'scripts/grid-pilot-shots.sh'
+#   scripts/remote.sh marge run 'scripts/grid-pilot-shots.sh [all|ride]'
 #
 # Pictures, logs and summary.txt go to test-output/streaming-pilot/ with
 # index.md (drive.sh's own archive is off: one copy). Environment as
@@ -30,11 +32,14 @@ WAIT=${OCW_PILOT_SHOT_S:-50}
 UNIT=ocw-grid-pilot.service
 O=$PWD/test-output/streaming-pilot
 R=$P/run
+steps=${1:-all}
 drive=.claude/skills/run-ocw/drive.sh
 export OCW_TEST_OUTPUT=off OCW_SIZE=${OCW_SIZE:-1920x1080} OCW_AUDIO=off
 mkdir -p "$O"
-rm -rf "$R"
-mkdir -p "$R/cfg" "$R/data" "$R/cache"
+[ "$steps" = all ] && rm -f "$O/summary.txt"
+[ "$steps" = ride ] || rm -rf "$R"
+rm -rf "$R/cache-ride"
+mkdir -p "$R/cfg" "$R/data" "$R/cache" "$R/cache-ride"
 # A made-up rider, the same in every run (before / after compare).
 cat >"$R/cfg/riders.toml" <<'TOML'
 active = "Mira Bergwind"
@@ -64,10 +69,11 @@ cache_mb() { du -sm "$R/cache" | cut -f1; }
 {
   echo "streaming pilot proof, $(date '+%F %T'), app $("$OCW_APP" --version 2>/dev/null || echo ?)"
   echo "url $URL, latest $(curl -fsS "$URL" || echo '?')"
-} >"$O/summary.txt"
+} >>"$O/summary.txt"
 systemctl --user is-active --quiet "$UNIT" || { echo "$UNIT is not running" >&2; exit 1; }
 trap 'systemctl --user start "$UNIT"' EXIT
 
+if [ "$steps" = all ]; then
 # 1 the package (before)
 $drive shot "$O/li-package-1.4km.jpg" "$WAIT" -- "${common[@]}" --world "$PKG" "${at14[@]}"
 row "$O/li-package-1.4km.jpg" "before: the Liechtenstein package, Vaduz - Malbun at 1.4 km, made-up rider Mira Bergwind (chase camera, X11)"
@@ -81,17 +87,24 @@ row "$O/li-stream-cold-1.4km.jpg" "after: the streaming pilot (Liechtenstein on 
   stream_lines "$O/li-stream-cold-1.4km.log" 8
 } >>"$O/summary.txt"
 
-# 3 a ride from the start in real time
-ride_s=${OCW_PILOT_RIDE_S:-150}
-$drive shot "$O/li-stream-ride.jpg" "$ride_s" -- "${common[@]}" --world "$URL" --power 420 \
+fi
+
+# 3 a ride from the start in real time, from its own empty cache
+ride_s=${OCW_PILOT_RIDE_S:-180}
+ride=("${common[@]}")
+ride[${#ride[@]}]=--world-cache
+ride[${#ride[@]}]=$R/cache-ride
+OCW_SIZE=1280x720 $drive shot-wayland "$O/li-stream-ride.jpg" "$ride_s" -- "${ride[@]}" --world "$URL" --power 420 \
   --at "30=world.stream" --at "60=world.stream" --at "90=world.stream" --at "120=world.stream" \
   --at "$((ride_s - 5))=world.stream"
-row "$O/li-stream-ride.jpg" "the streaming pilot after a ${ride_s} s ride from Vaduz at 420 W (status lines in li-stream-ride.log)"
+row "$O/li-stream-ride.jpg" "the streaming pilot after a ${ride_s} s ride from Vaduz at 420 W from an empty cache (Wayland, GPU; status lines in li-stream-ride.log)"
 {
   echo
-  echo "== 3 ride ${ride_s} s from the start: cache now $(cache_mb) MB"
+  echo "== 3 ride ${ride_s} s from the start, own empty cache: now $(du -sm "$R/cache-ride" | cut -f1) MB"
   stream_lines "$O/li-stream-ride.log" 12
+  grep -h 'render rate' "$O/li-stream-ride.log" | sed 's/\x1b\[[0-9;]*m//g' | tail -2
 } >>"$O/summary.txt"
+[ "$steps" = ride ] && { cat "$O/summary.txt"; exit 0; }
 
 # 4 a short video at 1.4 km
 $drive video "$O/li-stream-1.4km.mp4" 8 -- "${common[@]}" --world "$URL" --cmd "teleport 1.4"
