@@ -47,6 +47,8 @@
 // Download (.txt), Clear, the size, Hide.
 //
 //   window.ocwLog.lines()        this page load's lines (strings)
+//   window.ocwLog.tail(n, back)  JSON: the n lines ending `back` before the
+//                                newest, with the counts (the panel in VR)
 //   window.ocwLog.previous()     {started, ended, stage, lines} of the load before, or null
 //   window.ocwLog.stages()       this load's world load stage lines
 //   window.ocwLog.report()       Promise → the whole text (header, previous, this load)
@@ -962,6 +964,17 @@
   add("page", "page log started (" + location.pathname + " " + query() + ")" + (previous ? "; the load before is kept" : ""));
   window.ocwLog = {
     lines: function () { return lines.slice(); },
+    tail: function (count, back) {
+      var end = Math.max(0, lines.length - (back || 0));
+      var errors = 0, warnings = 0;
+      for (var i = 0; i < lines.length; i++) {
+        var m = /^\+\s*[\d.]+ (\S)/.exec(lines[i]);
+        if (m && (m[1] === "E" || m[1] === "!")) errors++;
+        else if (m && m[1] === "W") warnings++;
+      }
+      return JSON.stringify({added: lines.length + dropped, kept: lines.length, errors: errors, warnings: warnings,
+        lines: lines.slice(Math.max(0, end - count), end)});
+    },
     previous: function () { return previous ? {started: previous.started, ended: previous.ended, stage: previous.stage || null, lines: previous.lines.slice()} : null; },
     stages: function () { return stages.slice(); },
     report: report,

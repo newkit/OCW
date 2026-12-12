@@ -26,7 +26,11 @@
 //! - [`globe`]: the region picker's globe (spec 4.7.4 R-3) and
 //!   [`region_select`]: the selection it shares with the region page,
 //! - [`join`]: Ride → Join – the link field, the recent servers, `join`,
-//!   `leave` (spec §3.2.1, §6.2 *Join links*).
+//!   `leave` (spec §3.2.1, §6.2 *Join links*),
+//! - [`vr_log`]: the log on a panel in the headset (spec 14I), `vr.log`,
+//! - [`log_ring`]: the app's own log kept for that panel (desktop VR),
+//! - [`profile`]: the frame profile in the log (spec 14I *Profiling*),
+//!   `vrprofile`.
 //!
 //! The apps differ in how they hold the ride: the desktop has
 //! `ClientState` and a `Link` to its server, the browser a `WebSession`.
@@ -58,6 +62,7 @@ pub mod hr_test;
 pub mod input_effect;
 pub mod join;
 pub mod key_entry;
+pub mod log_ring;
 pub mod menu;
 // The menu walk of spec 11.4.3 T6 (keys, pad, touch; both platforms).
 pub mod menu_walk;
@@ -67,6 +72,8 @@ pub mod perf;
 pub mod photographer;
 // The riding rider's portrait, `portrait` (spec 9.2.1 P1).
 pub mod portrait;
+// Where a frame's time goes, as `prof` lines in the log (spec 14I).
+pub mod profile;
 pub mod profiles;
 pub mod quality;
 // What the region page's dropdowns (R-2) and the globe (R-3) share.
@@ -79,12 +86,14 @@ pub mod settings;
 // The start cover: nothing of a scene before it is ready (3.2 *Start*).
 pub mod start_cover;
 pub mod status;
+pub mod steering;
 pub mod timemachine;
 pub mod touch;
 pub mod traffic;
 pub mod trust;
 pub mod ufo;
 pub mod view_distance;
+pub mod vr_log;
 pub mod weather;
 // The tiles of a streamed world as they come and go (both apps; spec
 // 4.7.4 S-1).

@@ -1,5 +1,5 @@
 //! The local sensor bridge on the desktop (spec 14 Phase 10, 10D.2 *Built
-//! (local bridge)*): Settings → Trainer → Devices → **Share with a
+//! (local bridge)*): Settings → Devices → Trainer → **Share with a
 //! browser** shares the trainer (and the heart-rate strap) with one browser
 //! on the same network – the Quest browser, an iPad, any browser – paired
 //! with a short code; no account.
@@ -122,7 +122,7 @@ impl Bridge {
             Ok(h) => {
                 self.error = None;
                 let line = format!(
-                    "sharing the trainer with a browser: code {} (address https://{}:{}); on the other device open {} → Settings → Trainer → Devices → Use a trainer from another device",
+                    "sharing the trainer with a browser: code {} (address https://{}:{}); on the other device open {} → Settings → Devices → Trainer → Use a trainer from another device",
                     h.code,
                     h.code.ip,
                     h.code.port(),

@@ -73,7 +73,7 @@ pub fn budget(level: QualityLevel) -> Budget {
             shadows: false,
             cones: true,
         },
-        QualityLevel::Quest1 => Budget {
+        QualityLevel::Quest1 | QualityLevel::Headset => Budget {
             near: 8,
             far: 20,
             spot_lights: 0,

@@ -333,8 +333,8 @@ pub struct Args {
     #[arg(long, requires = "install_udev_rule")]
     pub replace_udev_rule: bool,
     /// Share the trainer with a browser on the same network from the start
-    /// (the sensor bridge, spec 14 Phase 10, 10D.2; Settings → Trainer →
-    /// Devices → Share with a browser).
+    /// (the sensor bridge, spec 14 Phase 10, 10D.2; Settings → Devices →
+    /// Trainer → Share with a browser).
     #[arg(long)]
     pub share_bridge: bool,
     /// The local config file (default: ocw.toml in the config folder,
@@ -479,6 +479,18 @@ pub struct Args {
     /// headset's own rate in VR.
     #[arg(long, value_name = "APP", value_parser = ["desktop", "kiosk"])]
     pub perf_app: Option<String>,
+    /// Profile the frames into the log, flat or in VR (spec 14I
+    /// *Profiling*): every 10 s `prof` lines say where a frame's time goes
+    /// (by part, the GPU by pass, the visible meshes, long frames), and a
+    /// summary at the exit. `sweep` also turns parts of the scene off one
+    /// after the other after 20 s and logs a table. Console: `vrprofile`.
+    #[arg(long, value_name = "MODE", value_parser = ["on", "sweep"], num_args = 0..=1, default_missing_value = "on")]
+    pub frame_profile: Option<String>,
+    /// Leave parts of the scene out, to see what they cost: shadows,
+    /// plants, buildings, riders, traffic, far, renderscale=0.2…1 (a
+    /// smaller window); comma-separated. Console: `vrprofile hide|show`.
+    #[arg(long, value_name = "PARTS", value_parser = parse_profile_off)]
+    pub profile_off: Option<String>,
     /// No sound: do not open an audio output (also off during --capture,
     /// whose game time does not run in real time, and with the environment
     /// variable `OCW_AUDIO=off`, which every test script sets: spec 11.4).
@@ -741,6 +753,8 @@ fn main() -> AppExit {
         // macOS app bundle: log to ~/Library/Logs/OCW (no terminal).
         .set(bevy::log::LogPlugin {
             fmt_layer: logfile::fmt_layer,
+            // The lines kept for the log panel in VR (spec 14I).
+            custom_layer: ocw_ui::log_ring::layer,
             // LiveKit's own chatter (its engine, signalling and WebRTC)
             // only from warnings on: our "voice: …" lines say what the
             // voice connection does, the "game server: …" lines the game's
@@ -913,6 +927,12 @@ fn main() -> AppExit {
         .add_systems(Startup, startup_commands)
         .add_systems(Update, timed_commands);
     vr::add(&mut app, vr_start, args.vr_look_down);
+    // The frame profile (spec 14I), the same as the browser's.
+    app.add_plugins(ocw_ui::profile::ProfilePlugin {
+        options: profile_options(&args),
+        host: ocw_ui::profile::ProfileHost::desktop(),
+    })
+    .add_systems(Update, ocw_ui::profile::scale_window);
     if let Some(request) = consent {
         let line = ride::choice::RideChoice::from_args(&args).to_line();
         let msg = ocw_ui::trust::ask(app.world_mut(), request, Some(line), None, false);
@@ -973,6 +993,25 @@ pub fn random_start_m(length: f64, is_loop: bool, seed: u64) -> f64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^= z >> 31;
     usable * (z >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// `--profile-off`'s list, checked.
+fn parse_profile_off(s: &str) -> Result<String, String> {
+    ocw_client::profile::Options::default().leave_out(s)?;
+    Ok(s.to_string())
+}
+
+/// The frame profile's options from `--frame-profile` and `--profile-off`.
+fn profile_options(args: &Args) -> ocw_client::profile::Options {
+    let mut o = ocw_client::profile::Options::default();
+    if let Some(mode) = &args.frame_profile {
+        o.set("vrprofile", mode);
+    }
+    if let Some(parts) = &args.profile_off {
+        // Checked when the command line was read.
+        let _ = o.leave_out(parts);
+    }
+    o
 }
 
 /// `SECONDS=COMMAND` of `--at`.
@@ -1194,6 +1233,38 @@ mod tests {
         );
         assert_eq!(a(&["ocw-desktop"], Some("on")), audio::Backend::Device);
         assert_eq!(a(&["ocw-desktop"], None), audio::Backend::Device);
+    }
+
+    /// `--frame-profile` and `--profile-off` turn the frame profile on and
+    /// leave parts out (spec 14I); nothing is profiled without them.
+    #[test]
+    fn the_frame_profile_options() {
+        use ocw_client::profile::Mode;
+        let o = |v: &[&str]| profile_options(&Args::parse_from(v));
+        assert_eq!(o(&["ocw-desktop"]).mode_in(false), Mode::Off);
+        assert_eq!(
+            o(&["ocw-desktop", "--frame-profile"]).mode_in(false),
+            Mode::On
+        );
+        let sweep = o(&[
+            "ocw-desktop",
+            "--frame-profile",
+            "sweep",
+            "--profile-off",
+            "plants,renderscale=0.5",
+        ]);
+        assert_eq!(sweep.mode_in(false), Mode::Sweep);
+        assert_eq!(sweep.off.describe(), "plants, render scale 0.5");
+        // The option takes no word that follows as its mode.
+        let a = Args::parse_from(["ocw-desktop", "--frame-profile", "--vr-sim"]);
+        assert_eq!(a.frame_profile.as_deref(), Some("on"));
+        assert!(a.vr_sim);
+        for bad in [
+            &["ocw-desktop", "--frame-profile", "fast"][..],
+            &["ocw-desktop", "--profile-off", "clouds"],
+        ] {
+            assert!(Args::try_parse_from(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

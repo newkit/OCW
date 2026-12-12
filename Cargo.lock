@@ -6495,7 +6495,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-account-api"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "ocw-core",
  "serde",
@@ -6504,7 +6504,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-assets"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -6526,7 +6526,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-audio"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "ocw-core",
  "ocw-sim",
@@ -6537,7 +6537,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-auth"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -6550,7 +6550,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-bot"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "clap",
  "ocw-core",
@@ -6566,7 +6566,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-bridge"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "getrandom 0.3.4",
  "ocw-devices",
@@ -6585,7 +6585,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-client"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "miniz_oxide 0.8.9",
  "ocw-account-api",
@@ -6613,7 +6613,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-core"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
@@ -6622,7 +6622,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-desktop"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -6672,13 +6672,14 @@ dependencies = [
 
 [[package]]
 name = "ocw-devices"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "btleplug",
  "futures",
  "js-sys",
  "libloading 0.8.9",
  "nusb",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -6691,7 +6692,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-edit"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "glam",
  "ocw-assets",
@@ -6703,14 +6704,14 @@ dependencies = [
 
 [[package]]
 name = "ocw-fit"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "fitparser",
 ]
 
 [[package]]
 name = "ocw-map"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "ocw-world",
  "tiny-skia",
@@ -6718,7 +6719,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-portrait"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "base64 0.22.1",
  "bevy",
@@ -6734,7 +6735,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-protocol"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "ocw-core",
  "ocw-sim",
@@ -6750,7 +6751,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-render"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "avian3d",
  "bevy",
@@ -6781,7 +6782,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-server"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "bytes",
  "clap",
@@ -6822,7 +6823,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-sim"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "glam",
  "ocw-assets",
@@ -6836,14 +6837,14 @@ dependencies = [
 
 [[package]]
 name = "ocw-sky"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "jiff",
 ]
 
 [[package]]
 name = "ocw-spike"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "bevy",
  "clap",
@@ -6853,7 +6854,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-studio"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -6881,7 +6882,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-test-issuer"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -6896,7 +6897,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-ui"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "bevy",
  "clap",
@@ -6918,6 +6919,7 @@ dependencies = [
  "ocw-weather",
  "ocw-world",
  "ocw-worldstore",
+ "ocw-xr",
  "serde",
  "serde_json",
  "toml",
@@ -6930,7 +6932,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-voice"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "cpal",
  "futures",
@@ -6947,14 +6949,14 @@ dependencies = [
 
 [[package]]
 name = "ocw-weather"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "ocw-web"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "base64 0.22.1",
  "bevy",
@@ -6993,14 +6995,14 @@ dependencies = [
 
 [[package]]
 name = "ocw-winres"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "png 0.18.1",
 ]
 
 [[package]]
 name = "ocw-workshop"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "bevy",
  "js-sys",
@@ -7018,7 +7020,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-world"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "ed25519-dalek",
  "miniz_oxide 0.8.9",
@@ -7033,7 +7035,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-worldgen"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "image",
  "miniz_oxide 0.8.9",
@@ -7055,7 +7057,7 @@ dependencies = [
 
 [[package]]
 name = "ocw-worldstore"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "dirs",
  "fs2",
@@ -7072,14 +7074,14 @@ dependencies = [
 
 [[package]]
 name = "ocw-xr"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "glam",
 ]
 
 [[package]]
 name = "ocw-xr-openxr"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "ash",
  "ocw-xr",
@@ -11082,7 +11084,7 @@ dependencies = [
 
 [[package]]
 name = "world-builder"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "clap",
  "ocw-render",
@@ -11093,6 +11095,7 @@ dependencies = [
  "ocw-worldstore",
  "serde_json",
  "tempfile",
+ "tikv-jemallocator",
 ]
 
 [[package]]

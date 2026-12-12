@@ -92,6 +92,11 @@ impl Plugin for ConnectionPlugin {
                 ocw_ui::hr_test::HrTestPlugin,
             ));
         }
+        // A steering plate's settings, calibration and `steer.*` (spec
+        // 3.4.3; shared with the browser).
+        if !app.is_plugin_added::<ocw_ui::steering::SteeringPlugin>() {
+            app.add_plugins(ocw_ui::steering::SteeringPlugin);
+        }
         // The network overlay's numbers and the catch-up after a long
         // frame (spec 6.2.1 N12; shared with the browser).
         if !app.is_plugin_added::<ocw_ui::net::NetPlugin>() {
@@ -733,6 +738,10 @@ fn predict(mut client: ResMut<ClientState>) {
 /// for the next junction (free ride), and a sample when none went for
 /// 100 ms (spec 6.2.1 O1: a steady 10 Hz with the last inputs repeated).
 fn send_steer(time: Res<Time>, link: Res<Link>, mut client: ResMut<ClientState>) {
+    // A steering plate's angle as the lean (spec 3.4.3).
+    if let Some(line) = client.0.apply_steering_device(time.elapsed_secs_f64()) {
+        info!("{line}");
+    }
     if let Some(msg) = client.0.steer_message(time.elapsed_secs_f64()) {
         link.send_bytes(msg);
     }

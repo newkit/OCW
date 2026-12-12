@@ -200,7 +200,10 @@ impl Relay {
             DeviceEvent::Cadence { .. }
             | DeviceEvent::WheelSpeed { .. }
             | DeviceEvent::Calibration(_)
-            | DeviceEvent::Info(_) => return None,
+            | DeviceEvent::Info(_)
+            // A steering plate is not relayed yet (spec 3.4.3).
+            | DeviceEvent::Steering { .. }
+            | DeviceEvent::Steerer(_) => return None,
         })
     }
 }

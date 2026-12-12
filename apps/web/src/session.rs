@@ -69,6 +69,10 @@ pub struct SessionConfig {
     /// The quality preset for this visit (page option `quality`, B7: a
     /// temporary `display.quality`, not saved).
     pub quality: Option<String>,
+    /// The level in an immersive session whatever `quality` and the
+    /// headset say (page option `xrquality`, spec 14I *The headset level*:
+    /// for comparisons, e.g. `xrquality=low` against the `headset` level).
+    pub xr_quality: Option<ocw_render::quality::QualityLevel>,
     /// Touch steering for this visit (page option `touch=auto|on|off`,
     /// spec §3.2.3: a temporary `controls.touch_steer`).
     pub touch: Option<String>,
@@ -87,6 +91,8 @@ pub struct SessionConfig {
     /// The address's bisect switches (spec 14 Phase 10, 10G *Bisecting a
     /// phone's crash*: `nosee=1`, `ios=safe`, …).
     pub bisect: crate::bisect::Bisect,
+    /// `vrprofile=`, `noplants=` … (14I *Profiling*).
+    pub profile: ocw_client::profile::Options,
     /// The join info the page rides together by (`together=1`, spec 11.5)
     /// and the world and route it named: a rejoin fetches it again (spec
     /// 6.2 *Rejoin*).
@@ -114,12 +120,14 @@ impl Default for SessionConfig {
             record: true,
             autodrive: true,
             quality: None,
+            xr_quality: None,
             touch: None,
             memory: None,
             access_token: None,
             voice_off: None,
             net_reader: Default::default(),
             bisect: Default::default(),
+            profile: Default::default(),
             join_info: None,
             open: None,
             return_to: None,

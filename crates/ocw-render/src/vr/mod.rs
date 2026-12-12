@@ -188,6 +188,9 @@ pub struct VrState {
     pub submitted: ocw_xr::frame::SubmitCounts,
     /// The frame loop's last health line (`ocw_xr::watch`, every 10 s).
     pub loop_line: String,
+    /// How long this frame's `xrWaitFrame` blocked (ms; 0 without one):
+    /// the headset's pacing, not the app's work (the frame profile).
+    pub wait_ms: f32,
 }
 
 impl VrState {

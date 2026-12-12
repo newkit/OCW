@@ -193,7 +193,10 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::EventRules => Walk,
         P::TrustedKeys => Walk,
         P::TrustedKey(_) => Data("a trusted world key"),
-        P::Devices | P::Bridge => Walk,
+        // Settings → Devices and its role pages (one Devices menu,
+        // 2026-12-11); the search is linked (its row starts a scan on the
+        // desktop, the walk does not run it).
+        P::Devices | P::Steering | P::DeviceSearch | P::Bridge => Walk,
         P::Device(_) => Data("a device found or remembered"),
         // ANT+ over USB on the desktop, over WebUSB in the browser.
         P::Ant => Walk,
@@ -229,6 +232,8 @@ pub fn all_pages() -> Vec<Page> {
     let subs = [
         P::Controls,
         P::Trainer,
+        P::Steering,
+        P::DeviceSearch,
         P::Strava,
         P::Display,
         P::Audio,

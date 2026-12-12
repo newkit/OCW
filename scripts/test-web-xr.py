@@ -59,7 +59,36 @@ On the test route (no bots, 150 W, noon, clear) it checks:
      itself with the reason, on the page (`-blit-stopped.jpg`) and in the
      log;
   6. without the emulator the page says why there is no VR and shows no
-     button – `-unsupported.jpg`.
+     button – `-unsupported.jpg`;
+  7. a copy of the VR preview site (config.json's build "… WebXR", only the
+     WebXR module) opened without xr=1 loads the WebXR build and offers VR.
+  8. (in between) the VR profile (14I *Profiling*): its report lines and
+     the session's summary in the console, and its switches (plants hidden,
+     half render scale) while a session runs –
+     `-quest3-half-no-plants.jpg`.
+
+`--sweep` runs only the profile's A/B sweep instead, in the emulated
+Quest 3 (`--flat`: in the flat WebGL 2 page), and writes the profile's
+lines to OUT/profile-<time>-vr.txt / -flat.txt (`--query` picks the scene).
+
+After 4c also the log on a panel in the headset (`-xr-log.jpg`,
+`-xr-log-left.jpg`, `-xr-log-scrolled-left.jpg`): the right stick's click
+held opens and closes it, the left stick scrolls.
+
+Before all of these, the headset's side of the picture (scripts/
+web_xr_headset.js; `--only headset` runs just this): real targets that exist
+only inside the XR frame, read by the test itself at the end of each frame –
+`-headset-<case>.png` is what the headset got:
+
+  a. an opaque framebuffer as the WebXR spec has it: the ride arrives;
+  b. the Quest 3 of 2026-12-09 – the opaque framebuffer without a colour
+     attachment (0x8CD7, draws 0x506), no projection layers: nothing can
+     arrive, and the page says so (never "ok") and ends the session with
+     the reason;
+  c. the same with projection layers: the ride arrives through them;
+  d. the same, starting on the opaque framebuffer (`xrlayer=webgl`): the
+     page switches to the projection layer by itself;
+  e. a broken projection layer: back to the opaque framebuffer.
 
 OUT/web-xr-<time>.json / .log: the summary, the console. Exits 0 when all
 of it holds.
@@ -96,9 +125,10 @@ def test_web():
     return mod
 
 
-def emulator_script(iwer_path, eye_height):
+def emulator_script(iwer_path, eye_height, profile="oculusQuest1"):
     """The init script: the display's clock for the emulator, iwer with the
-    Quest 1 profile in stereo, the headset at `eye_height` m."""
+    `profile` (Quest 1; `metaQuest3` for the standalone level) in stereo,
+    the headset at `eye_height` m."""
     src = open(iwer_path, encoding="utf-8").read()
     for a, b in (("globalThis.requestAnimationFrame(", "globalThis.ocwDisplayRaf("),
                  ("globalThis.cancelAnimationFrame(", "globalThis.ocwDisplayCaf(")):
@@ -109,10 +139,86 @@ def emulator_script(iwer_path, eye_height):
         "window.ocwDisplayRaf = window.requestAnimationFrame.bind(window);\n"
         "window.ocwDisplayCaf = window.cancelAnimationFrame.bind(window);\n"
         + src + "\n"
-        "window.ocwXrDevice = new IWER.XRDevice(IWER.oculusQuest1, {stereoEnabled: true});\n"
+        f"window.ocwXrDevice = new IWER.XRDevice(IWER.{profile}, {{stereoEnabled: true}});\n"
         "window.ocwXrDevice.installRuntime({forceInstall: true});\n"
         f"window.ocwXrDevice.position.set(0, {eye_height}, 0);\n"
+        # iwer takes XRView.requestViewportScale but ignores it in
+        # getViewport; a headset applies it (the profile's render scale).
+        "{ const ask = XRView.prototype.requestViewportScale, vp = XRWebGLLayer.prototype.getViewport;\n"
+        "  XRView.prototype.requestViewportScale = function (s) { this.ocwScale = s; return ask.call(this, s); };\n"
+        "  XRWebGLLayer.prototype.getViewport = function (view) { const r = vp.call(this, view), s = view.ocwScale || 1;\n"
+        "    return s === 1 ? r : {x: r.x, y: r.y, width: Math.floor(r.width * s), height: Math.floor(r.height * s)}; }; }\n"
     )
+
+
+# The headset's side (see the top): case → (opaque, layers, query).
+HEADSETS = {
+    "opaque": ("ok", False, ""),
+    "quest3-no-layers": ("noattach", False, ""),
+    "quest3-layers": ("noattach", "ok", ""),
+    "quest3-switch": ("noattach", "ok", "&xrlayer=webgl"),
+    "broken-layers": ("ok", "broken", ""),
+}
+
+
+def headset_cases(run, cdp, root, a, iwer, base, s, checks, lines):
+    """The headset's side of the picture (see the top)."""
+    fake = open(os.path.join(HERE, "web_xr_headset.js"), encoding="utf-8").read()
+    s["headset"] = {}
+    for name, (opaque, layers, extra) in HEADSETS.items():
+        cfg = "window.ocwFakeHeadset = " + json.dumps({"opaque": opaque, "layers": layers}) + ";\n"
+        script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
+                          {"source": emulator_script(iwer, a.eye_height, "metaQuest3") + cfg + fake})["identifier"]
+        run.ticking = False
+        first = len(lines)
+        cdp.call("Page.navigate", {"url": f"{root}?xr=1&{a.query}{extra}"})
+        run.until(lambda: run.ticking, 120)
+        run.until(lambda: run.page_xr().get("state") == "offered", 30)
+        for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
+            run.js(f"window.ocw.console({json.dumps(line)})")
+        run.wait(4.0)
+        run.click("ocw-xr-enter")
+        run.until(lambda: run.page_xr().get("frames", 0) > 30 or run.page_xr().get("state") == "ended", 60)
+        # Long enough for the page's own verdict (8 s) and two status lines.
+        run.wait(14.0)
+        run.js("window.ocwHeadset.picture()")
+        run.until(lambda: run.js("window.ocwHeadset.png") or run.page_xr().get("state") == "ended", 10)
+        page = run.page_xr()
+        got = run.json("({frames: ocwHeadset.frames, got: ocwHeadset.got, lit: ocwHeadset.lit,"
+                       " way: ocwHeadset.way})") or {}
+        png = run.js("window.ocwHeadset.png") or ""
+        r = {"headset_got": got, "state": page.get("state"), "output": page.get("output"),
+             "tried": page.get("tried"), "failed": page.get("failed"), "health": page.get("health"),
+             "log": [t for t in lines[first:] if "ocw-xr:" in t][:40]}
+        s["headset"][name] = r
+        if png.startswith("data:image/png;base64,"):
+            path = f"{base}-headset-{name}.png"
+            with open(path, "wb") as f:
+                f.write(base64.b64decode(png.split(",", 1)[1]))
+            s["shots"]["headset_" + name] = path
+        s["shots"]["page_" + name] = run.shot(f"{base}-page-{name}.jpg")
+        if run.page_xr().get("state") == "running":
+            run.click("ocw-xr-enter")
+        run.until(lambda: run.page_xr().get("state") == "ended", 30)
+        cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
+        health = r["health"] or {}
+        arrived = (got.get("lit") or 0) > 0.2 and r["state"] == "running" and not r["failed"] \
+            and health.get("picture") == "ok"
+        status = any("ocw-xr: status {" in t for t in r["log"])
+        if name == "quest3-no-layers":
+            # Nothing can arrive: never reported as fine, ended with why.
+            checks["headset_quest3_failure_is_reported"] = (got.get("got") or 0) == 0 and r["state"] == "ended" \
+                and "0x8cd7" in (r["failed"] or "") and health.get("picture") == "not delivered" and status \
+                and any('"draw":"0x506","drawStatus":"0x8cd7"' in t for t in r["log"]) \
+                and not any("the headset's picture: ok" in t for t in r["log"])
+        else:
+            checks["headset_gets_the_ride_" + name.replace("-", "_")] = arrived and status
+        if name == "quest3-switch":
+            checks["headset_switches_to_the_projection_layer"] = r["tried"] == ["webgl", "projection"] \
+                and got.get("way") == "projection"
+        if name == "broken-layers":
+            checks["headset_falls_back_to_the_opaque_framebuffer"] = r["tried"] == ["projection", "webgl"] \
+                and got.get("way") == "webgl"
 
 
 def quat(yaw_deg, pitch_deg):
@@ -259,6 +365,11 @@ class Run:
         self.js(js)
 
     def click(self, element_id):
+        if element_id == "ocw-xr-enter":
+            # Enter VR waits for the app's warm-up (spec 14I *The headset
+            # level*: "Preparing the headset view …").
+            self.until(lambda: self.js("(() => { const b = document.getElementById('ocw-xr-enter');"
+                                       " return !!b && !b.disabled; })()"), 240)
         r = self.json(f"(() => {{ const b = document.getElementById('{element_id}');"
                       " if (!b || b.hidden) return null; const r = b.getBoundingClientRect();"
                       " return [r.x + r.width / 2, r.y + r.height / 2]; })()")
@@ -294,6 +405,93 @@ class Run:
         return self.cdp.screenshot(path, params)
 
 
+class Done(Exception):
+    """`--only`: the rest is left out."""
+
+
+def sweep(run, cdp, a, url, iwer, base):
+    """The profile's A/B sweep in the emulated Quest 3, or flat; its lines
+    into a text file."""
+    if not a.flat:
+        cdp.call("Page.addScriptToEvaluateOnNewDocument",
+                 {"source": emulator_script(iwer, a.eye_height, "metaQuest3")})
+    cdp.call("Page.navigate", {"url": url})
+    run.until(lambda: run.ticking or any("world load: " in t for t in run.lines), 180)
+    for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
+        run.js(f"window.ocw.console({json.dumps(line)})")
+    if not a.flat:
+        run.until(lambda: run.page_xr().get("state") == "offered", 60)
+        run.wait(10.0)
+        run.click("ocw-xr-enter")
+    done = run.until(lambda: any("prof sweep (9 of 9" in t for t in run.lines), 600)
+    run.wait(12.0)
+    run.shot(base + ("-sweep-flat.jpg" if a.flat else "-sweep-vr.jpg"))
+    if not a.flat:
+        run.click("ocw-xr-enter")
+        run.wait(5.0)
+    name = os.path.join(os.path.dirname(base), os.path.basename(base).replace("web-xr-", "profile-")) \
+        + ("-flat.txt" if a.flat else "-vr.txt")
+    with open(name, "w") as f:
+        f.write(url.split("?", 1)[1] + "\n")
+        f.writelines(t + "\n" for t in run.lines if "prof" in t or "ocw-xr: device" in t)
+    print(name)
+    for e in run.errors:
+        print("ERROR", e)
+    return bool(done) and not run.errors
+
+
+def measure(run, cdp, a, url, iwer, base, w, h):
+    """One VR ride in the emulated Quest 3 for a before / after comparison
+    (`--measure LABEL`): the flat view's warm-up, Enter VR, `--seconds` in
+    the session with the profile's reports (draw calls and triangles per
+    pass, pipelines compiled), the left eye's picture; the profile's lines
+    and the numbers into OUT/measure-<LABEL>.txt / .json."""
+    cdp.call("Page.addScriptToEvaluateOnNewDocument",
+             {"source": emulator_script(iwer, a.eye_height, "metaQuest3")})
+    cdp.call("Page.navigate", {"url": url})
+    run.until(lambda: run.ticking or any("world load: " in t for t in run.lines), 240)
+    # The render distance pinned at each level's own (the dynamic mode
+    # follows the build machine's frame rate, which is not the headset's).
+    for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause",
+                 "view preset auto off"):
+        run.js(f"window.ocw.console({json.dumps(line)})")
+    run.until(lambda: run.page_xr().get("state") == "offered", 120)
+    run.wait(a.warm)
+    run.until(lambda: run.page_xr().get("prepared_s") is not None, 300)
+    prepared = run.page_xr().get("prepared_s")
+    flat = run.xr()
+    t_enter = time.time() - run.t0
+    run.click("ocw-xr-enter")
+    run.until(lambda: run.page_xr().get("frames", 0) > 5, 120)
+    run.wait(8.0)
+    early = {"view": run.shot(base + f"-{a.measure}-view.jpg"),
+             "left": run.shot(base + f"-{a.measure}-left.jpg", {"x": 0, "y": 0, "width": w // 2, "height": h})}
+    run.wait(max(0.0, a.seconds - 8.0))
+    x = run.xr()
+    m = {"label": a.measure, "url": url, "entered_s": round(t_enter, 1), "prepared_s": prepared,
+         "flat_warm": {k: flat.get(k) for k in ("warm_ready", "warm_frames", "pipelines_compiled",
+                                                 "pipelines_pending", "tiles_in_flight")},
+         "flat_level": (flat.get("quality") or {}).get("level"),
+         "level": (x.get("quality") or {}).get("level"),
+         "pipelines": {k: x.get(k) for k in ("warm_frames", "pipelines_compiled", "compiled_in_session")},
+         "timing": {k: x.get(k) for k in ("fps", "gap_ms_p50", "gap_ms_p95", "work_ms_p50", "work_ms_p95",
+                                           "frames")},
+         "shots": early}
+    if run.page_xr().get("state") == "running":
+        run.click("ocw-xr-enter")
+    run.wait(4.0)
+    name = os.path.join(os.path.dirname(base), f"measure-{a.measure}")
+    with open(name + ".txt", "w") as f:
+        f.write(url.split("?", 1)[1] + "\n")
+        f.writelines(t + "\n" for t in run.lines
+                     if "prof" in t or "ocw-xr: device" in t or "xr: quality" in t or "headset view" in t)
+    m["errors"] = run.errors
+    with open(name + ".json", "w") as f:
+        json.dump(m, f, indent=2)
+    print(json.dumps(m, indent=2))
+    return not run.errors
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dir", default="target/web")
@@ -307,6 +505,17 @@ def main():
     p.add_argument("--query", default="bots=0&power=150&start=1.2")
     p.add_argument("--copy", default="msaa", choices=("msaa", "fbo"),
                    help="the stand-in for the headset's framebuffer (msaa: multisampled RGB, larger than the canvas)")
+    p.add_argument("--only", default=None, choices=("headset",),
+                   help="only the headset's side of the picture (the first cases)")
+    p.add_argument("--sweep", action="store_true",
+                   help="only the VR profile's sweep (14I *Profiling*): its lines into OUT/profile-*.txt")
+    p.add_argument("--flat", action="store_true",
+                   help="with --sweep: the flat WebGL 2 page instead of the emulated headset")
+    p.add_argument("--measure", default=None, metavar="LABEL",
+                   help="only one measured VR ride in the emulated Quest 3 (before / after numbers):"
+                        " OUT/measure-LABEL.txt / .json and the left eye's picture")
+    p.add_argument("--seconds", type=float, default=45.0, help="with --measure: seconds in VR")
+    p.add_argument("--warm", type=float, default=15.0, help="with --measure: seconds in the flat view first")
     p.add_argument("--bridge-code", default=None,
                    help="a pairing code typed into the page's panel (default: one for 192.168.0.250, where"
                         " no desktop app answers)")
@@ -327,10 +536,19 @@ def main():
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     root = f"http://127.0.0.1:{httpd.server_address[1]}/"
     url = f"{root}?xr=1&xrcopy={a.copy}&{a.query}"
+    if a.sweep:
+        url = f"{root}?{'gpu=webgl2' if a.flat else 'xr=1&xrcopy=' + a.copy}&vrprofile=sweep&{a.query}"
     w, h = (int(v) for v in a.size.split("x"))
     profile = tempfile.mkdtemp(prefix="ocw-chromium-")
     # WebGL 2 through ANGLE on Vulkan (the GPU); no WebGPU needed.
     flags = tw.chromium_flags(profile, w, h, gpu="webgl2")
+    if a.sweep or a.measure:
+        # No vsync: frame times below 16.7 ms tell the steps apart.
+        flags += ["--disable-gpu-vsync", "--disable-frame-rate-limit"]
+        # A world signed by the dev server's root (`make web-worlds`).
+        root_hex = os.path.join("target", "web-keys", "root.hex")
+        if "world=" in a.query and os.path.isfile(root_hex):
+            url += "&trust-root=" + open(root_hex).read().strip()
     log = open(base + ".log", "w")
     proc, cdp = tw.start_browser(a.chromium, flags, log)
     lines = []
@@ -347,8 +565,17 @@ def main():
             cdp.call(m)
         cdp.call("Emulation.setDeviceMetricsOverride",
                  {"width": w, "height": h, "deviceScaleFactor": 1, "mobile": False})
+        if a.sweep:
+            ok = sweep(run, cdp, a, url, iwer, base)
+            sys.exit(0 if ok else 1)
+        if a.measure:
+            sys.exit(0 if measure(run, cdp, a, url, iwer, base, w, h) else 1)
+        headset_cases(run, cdp, root, a, iwer, base, s, checks, lines)
+        if a.only == "headset":
+            raise Done()
         script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
                           {"source": emulator_script(iwer, a.eye_height)})["identifier"]
+        run.ticking = False
         cdp.call("Page.navigate", {"url": url})
         run.until(lambda: run.ticking, 120)
         checks["ticking"] = run.ticking
@@ -456,6 +683,13 @@ def main():
                                              "longest_gap_ms", "late", "frames", "framebuffer")}
         s["timing"]["page"] = run.page_xr()
         checks["frames_counted"] = (x.get("frames") or 0) > 100 and x.get("fps") is not None
+        # The warm-up eye (the Quest 3 of 2026-12-09 compiled ~25 pipelines
+        # at Enter VR): it drew before the session; what the session still
+        # compiled is recorded (the menu panel and the controllers are new).
+        s["pipelines"] = {k: x.get(k) for k in ("warm_frames", "pipelines_compiled", "compiled_in_session")}
+        checks["warm_up_eye_drew_before_the_session"] = (x.get("warm_frames") or 0) >= 1
+        checks["few_pipelines_compiled_in_the_session"] = (x.get("compiled_in_session") is not None
+                                                           and x["compiled_in_session"] <= 12)
         beacon = run.page_xr().get("beacon") or {}
         s["beacon"] = beacon
         checks["beacon_queued"] = beacon.get("sent", 0) >= 1 and not beacon.get("error")
@@ -554,6 +788,58 @@ def main():
         s["w2"]["menu"] = {"opened": bool(opened), "closed": bool(closed), "flat_ui": menu_flat}
         checks["menu_on_the_left_stick_as_a_panel"] = bool(opened) and bool(closed) and menu_flat is False
 
+        # 4d. The log on a panel in the headset (14I *The log in VR*): the
+        # right stick's click held opens it, with a made-up warning and
+        # error among its lines; the left stick scrolls; held again it
+        # closes. A short click does not open it.
+        panel_log = lambda: run.xr().get("log") or {}  # noqa: E731
+
+        def stick_click(seconds):
+            run.js("window.ocwXrDevice.controllers.right.updateButtonValue('thumbstick', 1)")
+            run.wait(seconds)
+            run.js("window.ocwXrDevice.controllers.right.updateButtonValue('thumbstick', 0)")
+            run.wait(0.4)
+
+        stick_click(0.15)
+        short = panel_log()
+        stick_click(1.5)
+        opened = run.until(lambda: panel_log().get("shown"), 5)
+        # Written with the panel open: the status and profile lines would
+        # push older ones out of its newest rows. A profile report (every
+        # 10 s, more than the panel's rows) can still land right after
+        # them: then they are written again.
+        for _ in range(3):
+            run.js("console.warn('ocw-xr test: a made-up warning for the log panel')")
+            run.js("console.error('ocw-xr test: a made-up error for the log panel')")
+            run.wait(1.5)
+            shown = panel_log()
+            newest = "\n".join(shown.get("rows") or [])
+            if "a made-up error" in newest and "a made-up warning" in newest:
+                break
+        s["shots"]["log_view"] = run.shot(base + "-xr-log.jpg")
+        s["shots"]["log_left"] = run.shot(base + "-xr-log-left.jpg", {"x": 0, "y": 0, "width": w // 2, "height": h})
+        run.js("window.ocwXrDevice.controllers.left.updateAxes('thumbstick', 0, -1)")
+        run.wait(0.8)
+        run.js("window.ocwXrDevice.controllers.left.updateAxes('thumbstick', 0, 0)")
+        run.wait(1.0)
+        scrolled = panel_log()
+        s["shots"]["log_scrolled_left"] = run.shot(base + "-xr-log-scrolled-left.jpg",
+                                                   {"x": 0, "y": 0, "width": w // 2, "height": h})
+        stick_click(1.5)
+        closed = run.until(lambda: panel_log().get("shown") is False, 5)
+        asked = panel_log().get("asked")
+        run.wait(1.5)
+        s["log_panel"] = {"after_short_click": short.get("open"), "opened": bool(opened), "shown": shown,
+                          "scrolled_back": scrolled.get("back"), "closed": bool(closed),
+                          "asked_while_closed": (panel_log().get("asked") or 0) - (asked or 0)}
+        rows = "\n".join(shown.get("rows") or [])
+        checks["log_panel_not_on_a_short_click"] = short.get("open") is False
+        checks["log_panel_opens_on_a_held_right_stick"] = bool(opened) and "a made-up error" in rows \
+            and "a made-up warning" in rows and shown.get("errors", 0) >= 1 and shown.get("warnings", 0) >= 1
+        checks["log_panel_scrolls_with_the_left_stick"] = (scrolled.get("back") or 0) > 3
+        checks["log_panel_closes_and_then_costs_nothing"] = bool(closed) \
+            and s["log_panel"]["asked_while_closed"] == 0
+
         # 5. Visibility and exit.
         run.js("window.ocwXrDevice.updateVisibilityState('visible-blurred')")
         blurred = run.until(lambda: run.xr().get("state") == "visible-blurred", 10)
@@ -574,6 +860,21 @@ def main():
         # The flat view's level again (W3).
         s["after"]["quality"] = [t for t in lines if "xr: quality" in t]
         checks["flat_level_after_the_session"] = any("xr: quality low" in t and "flat view" in t for t in lines)
+
+        # 5a. The profile (14I *Profiling*): on by default in this build,
+        # the session's reports in the page's console and the summary at
+        # its end.
+        prof = [t[t.index("prof"):] for t in lines if "prof " in t]
+        s["profile"] = {"lines": [p for p in prof if p.startswith("prof ")][-16:],
+                        "page": run.json("window.ocwProfile ? window.ocwProfile.state() : null")}
+        has = lambda what: any(what in p for p in prof)  # noqa: E731
+        checks["profile_reports_in_vr"] = has("prof VR: ") and has("prof cpu ms/frame: ") \
+            and has("prof visible: ") and has("prof pipelines compiled: ") and has("prof setup: ")
+        checks["profile_counts_draws_per_pass"] = any(
+            "prof gl per frame: " in p and "scene " in p and " 0 draw calls" not in p for p in prof)
+        checks["profile_says_gpu_time_or_why_not"] = has("prof gpu ms/frame: ") or has("prof gpu: ")
+        checks["profile_summary_at_the_end"] = has("prof ===== VR session summary") \
+            and has("prof VR session: ") and has("prof ===== end of the summary")
 
         # 5b. The old straight blit into the headset-like framebuffer:
         # refused by WebGL, so nothing reaches the headset – the session
@@ -602,6 +903,99 @@ def main():
                 and note.startswith("VR stopped") and run.xr().get("state") == "ended" \
                 and any("ocw-xr: VR stopped" in t for t in lines)
 
+        # 5c. GL errors in the copy while the picture is lit (the Quest 3 of
+        # 2026-12-09 was stopped with its picture 98 % lit): logged with
+        # their step, the session goes on.
+        if a.copy == "msaa":
+            run.ticking = False
+            cdp.call("Page.navigate", {"url": url + "&xrfault=draw"})
+            run.until(lambda: run.ticking, 120)
+            run.until(lambda: run.page_xr().get("state") == "offered", 30)
+            run.wait(2.0)
+            run.click("ocw-xr-enter")
+            run.until(lambda: run.page_xr().get("frames", 0) > 5, 30)
+            run.wait(12.0)
+            page = run.page_xr()
+            health = page.get("health") or {}
+            s["lit_errors"] = {"state": page.get("state"), "failed": page.get("failed"), "health": health,
+                               "frames": page.get("frames"), "inside_presents": page.get("insidePresents")}
+            s["shots"]["lit_errors"] = run.shot(base + "-lit-errors.jpg")
+            checks["gl_errors_in_a_lit_picture_do_not_stop_vr"] = page.get("state") == "running" \
+                and not page.get("failed") and health.get("glErrors", 0) >= 3 and health.get("picture") == "ok" \
+                and any("GL error 0x506 in the copy" in t and '"draw":"0x506"' in t for t in lines)
+            if run.page_xr().get("state") == "running":
+                run.click("ocw-xr-enter")
+            run.until(lambda: run.page_xr().get("state") == "ended", 30)
+
+        # 5d. A Quest 3 (the standalone level; the Quest 3 of 2026-12-09 ran
+        # at about 5 fps on Low): the level, its layer (0.6, foveation,
+        # 72 Hz asked for where the emulator offers rates), no far plants
+        # on the GPU, the canvas the layer's size, and the frame times –
+        # the emulator's, on a build machine's software GPU: a sanity
+        # check only, never the headset's numbers.
+        cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
+        script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
+                          {"source": emulator_script(iwer, a.eye_height, "metaQuest3")})["identifier"]
+        run.ticking = False
+        cdp.call("Page.navigate", {"url": url})
+        run.until(lambda: run.ticking, 120)
+        run.until(lambda: run.page_xr().get("state") == "offered", 30)
+        run.wait(8.0)
+        kinds = lambda: {k["kind"]: {"mb": round((k["vertex_bytes"] + k["index_bytes"]) / 1e6, 1),  # noqa: E731
+                                     "vertices": k["vertices"]}
+                         for k in (run.json("JSON.parse(window.ocw.heap())") or {}).get("gpu_kinds", [])}
+        flat_kinds = kinds()
+        flat = run.xr()
+        run.click("ocw-xr-enter")
+        run.until(lambda: run.page_xr().get("frames", 0) > 30, 60)
+        run.wait(8.0)
+        x = run.xr()
+        page = run.page_xr()
+        q3 = {"level": (x.get("quality") or {}).get("level"), "headset": x.get("headset"),
+              "page_level": page.get("level"), "device": page.get("device"),
+              "framebuffer": x.get("framebuffer"), "canvas": run.json(
+                  "(() => { const c = document.getElementById('ocw-canvas');"
+                  " return [c.width, c.height]; })()"),
+              "flat_level": (flat.get("quality") or {}).get("level"),
+              "health": page.get("health"), "inside_presents": page.get("insidePresents"),
+              "outside_presents": page.get("outsidePresents"),
+              "kinds_flat": flat_kinds, "kinds_xr": kinds(),
+              "pipelines": {k: x.get(k) for k in ("warm_frames", "pipelines_compiled", "compiled_in_session")},
+              "timing": {k: x.get(k) for k in ("fps", "gap_ms_p50", "gap_ms_p95", "work_ms_p50", "work_ms_p95",
+                                                "frames")}}
+        s["quest3"] = q3
+        s["shots"]["quest3"] = run.shot(base + "-quest3.jpg")
+        s["shots"]["quest3_left"] = run.shot(base + "-quest3-left.jpg",
+                                             {"x": 0, "y": 0, "width": w // 2, "height": h})
+        lvl = q3["page_level"] or {}
+        checks["quest3_headset_level"] = q3["level"] == "headset" and q3["headset"] == "standalone" \
+            and lvl.get("level") == "headset" and abs((lvl.get("scale") or 0) - 0.6) < 1e-6 \
+            and lvl.get("frame_rate") == 72
+        checks["quest3_no_far_plants_on_the_gpu"] = "plants far" not in q3["kinds_xr"]
+        checks["quest3_canvas_is_the_layer"] = bool(q3["framebuffer"]) and q3["canvas"] == [
+            round(v) for v in q3["framebuffer"]]
+        health = page.get("health") or {}
+        checks["quest3_picture_ok"] = health.get("picture") == "ok" and health.get("glErrors") == 0 \
+            and not page.get("failed")
+        # The profile's switches while the session runs: plants hidden, the
+        # views at half scale (XRView.requestViewportScale), and back.
+        width = lambda: ((run.xr().get("eyes") or [{}])[0].get("viewport") or [0, 0, 0, 0])[2]  # noqa: E731
+        full = width()
+        run.js("window.ocw.console('vrprofile hide plants'); window.ocw.console('vrprofile scale 0.5')")
+        halved = run.until(lambda: 0 < width() < 0.6 * full, 20)
+        run.wait(3.0)
+        s["shots"]["quest3_half_no_plants"] = run.shot(base + "-quest3-half-no-plants.jpg")
+        half = width()
+        run.js("window.ocw.console('vrprofile show plants'); window.ocw.console('vrprofile scale 1')")
+        restored = run.until(lambda: width() == full, 20)
+        s["switches"] = {"eye_width": full, "eye_width_at_half": half,
+                         "restored": bool(restored)}
+        checks["profile_switches_parts_off_and_on"] = bool(halved) and bool(restored) \
+            and any("prof: switched off: plants, render scale 0.5" in t for t in lines)
+        if run.page_xr().get("state") == "running":
+            run.click("ocw-xr-enter")
+        run.until(lambda: run.page_xr().get("state") == "ended", 30)
+
         # 6. Without the emulator.
         cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
         run.ticking = False
@@ -615,8 +1009,36 @@ def main():
         s["shots"]["unsupported"] = run.shot(base + "-unsupported.jpg")
         checks["unsupported_says_why"] = bool(unsupported) and bool(note) and bool(button_hidden) \
             and run.xr().get("state") == "unsupported"
+        # 7. The VR preview site opened without xr=1 (its config.json's
+        # build says WebXR, and it has no other module): the WebXR build.
+        site = tempfile.mkdtemp(prefix="ocw-xr-site-")
+        for name in os.listdir(a.dir):
+            if name != "config.json" and (not name.startswith("ocw_web") or name.startswith("ocw_web_webxr")):
+                os.symlink(os.path.abspath(os.path.join(a.dir, name)), os.path.join(site, name))
+        with open(os.path.join(site, "config.json"), "w") as f:
+            json.dump({"build": "test · WebXR"}, f)
+        vr_site = tw.web_serve().server(site, stats={})
+        threading.Thread(target=vr_site.serve_forever, daemon=True).start()
+        try:
+            plain = f"http://127.0.0.1:{vr_site.server_address[1]}/?{a.query}"
+            cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": emulator_script(iwer, a.eye_height)})
+            run.ticking = False
+            cdp.call("Page.navigate", {"url": plain})
+            run.until(lambda: run.ticking, 120)
+            offered = run.until(lambda: run.page_xr().get("state") == "offered", 30)
+            run.wait(2.0)
+            chosen = run.json("window.ocwGpu") or {}
+            s["vr_site_without_xr"] = {"url": plain, "gpu": chosen, "offered": bool(offered)}
+            s["shots"]["vr_site_without_xr"] = run.shot(base + "-vr-site-without-xr.jpg")
+            checks["vr_site_loads_the_webxr_build_without_xr_1"] = chosen.get("xr") is True and bool(offered)
+        finally:
+            vr_site.shutdown()
+            shutil.rmtree(site, ignore_errors=True)
         checks["no_errors"] = not run.errors
         s["errors"] = run.errors
+        s["ok"] = all(checks.values())
+    except Done:
+        checks["no_errors"] = True
         s["ok"] = all(checks.values())
     except Exception as e:  # noqa: BLE001 – reported in the summary
         s["error"] = repr(e)

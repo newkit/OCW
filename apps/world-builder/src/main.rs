@@ -52,6 +52,14 @@ use ocw_worldgen::osm::OsmData;
 use ocw_worldgen::patch::Patching;
 use ocw_worldgen::profile::add_profiles;
 use ocw_worldgen::stages::{end as stage_end, start as stage_start, time as stage};
+
+/// jemalloc on Linux (spec 4.7 *Build memory*): the stages free large
+/// inputs (the raw OSM areas, the DEM) and glibc's malloc kept much of it
+/// resident; jemalloc gives it back (its background thread, `thp:never`
+/// from `.cargo/config.toml`, as in the game server, spec 11.5).
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 use ocw_worldgen::svg::{Colouring, graph_svg_with};
 
 #[derive(Parser)]
@@ -72,6 +80,13 @@ struct Cli {
     /// points last), kept only to measure test builds before / after.
     #[arg(long, global = true, default_value = "solve")]
     heights: Heights,
+    /// Threads for the road height solve's 16 km blocks (spec 4.8.10 B3):
+    /// `1` (default) - the fixed south-to-north order, one block in memory
+    /// at a time; `0` - all cores; `N` - N threads. The heights are the same
+    /// bits for every count; more threads hold 1 - 4 GB more while blocks
+    /// overlap, so switch it on only where memory is plentiful.
+    #[arg(long, global = true, default_value_t = 1)]
+    solve_threads: usize,
 }
 
 /// How the road heights are made (`--heights`).
@@ -83,6 +98,8 @@ enum Heights {
 }
 
 static HEIGHTS: std::sync::OnceLock<Heights> = std::sync::OnceLock::new();
+
+static SOLVE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
 fn heights() -> Heights {
     HEIGHTS.get().copied().unwrap_or_default()
@@ -184,6 +201,14 @@ enum Cmd {
         /// builds in OCW Studio).
         #[arg(long)]
         strict_patch: bool,
+        /// Memory for the --dem grid heights (MB): a larger DTM is parked
+        /// in a scratch file and its recently used tiles kept in this much
+        /// memory (spec 4.7 *Build memory*; the heights stay the same).
+        #[arg(long, value_name = "MB", default_value_t = 256)]
+        dem_cache_mb: u64,
+        /// Folder of that scratch file (default: the folder of --out).
+        #[arg(long, value_name = "DIR")]
+        dem_spill_dir: Option<PathBuf>,
         /// Build one piece of a large region on its solved roads (spec
         /// 4.7.3 Q7 (C), pass 2): FILE from `world-builder roads`; no graph
         /// is built or solved here, the region's whole graph, junction
@@ -252,6 +277,12 @@ enum Cmd {
         /// The stage profile as JSON (as `package --profile`).
         #[arg(long, value_name = "FILE")]
         profile: Option<PathBuf>,
+        /// As `package --dem-cache-mb`.
+        #[arg(long, value_name = "MB", default_value_t = 256)]
+        dem_cache_mb: u64,
+        /// As `package --dem-spill-dir` (default: the folder of --out).
+        #[arg(long, value_name = "DIR")]
+        dem_spill_dir: Option<PathBuf>,
     },
     /// World patches (spec §14 Phase 16 16C).
     Patch {
@@ -1937,8 +1968,10 @@ fn read_area_inputs(
     near: &Region,
     proj: &ocw_world::geo::Projection,
 ) -> AreaInputs {
+    // Each extract thinned as it is read (spec 4.7 *Build memory*), the
+    // exact cut to the region after the merge.
     let mut data = stage("read PBF areas", || {
-        ocw_worldgen::areas::AreaData::read_pbfs(pbfs).unwrap_or_else(|e| {
+        ocw_worldgen::areas::AreaData::read_pbfs_near(pbfs, load_box(near)).unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1);
         })
@@ -2006,6 +2039,7 @@ fn solve_options(proj: &ocw_world::geo::Projection) -> ocw_worldgen::surface_sol
             ocw_world::geo::Projection::Utm(f) => Some(ss::grid_anchor(f)),
             ocw_world::geo::Projection::Local(_) => None,
         },
+        threads: SOLVE_THREADS.load(std::sync::atomic::Ordering::Relaxed),
         ..ss::Options::default()
     }
 }
@@ -2535,6 +2569,9 @@ struct PackageArgs {
     patches: Vec<ocw_world::patch::LoadedPatch>,
     /// Fail on an operation whose target is gone (16H Q7 (a)).
     strict_patch: bool,
+    /// The DTM heights kept in memory, and where the rest waits.
+    dem_cache_mb: u64,
+    dem_spill_dir: Option<PathBuf>,
     /// A piece on the region's solved roads (spec 4.7.3 Q7 (C)).
     roads: Option<PathBuf>,
     piece_margin_tiles: i32,
@@ -2727,6 +2764,30 @@ fn junctions_of(
     std::sync::Arc::new(i)
 }
 
+/// Parks a DTM larger than `cache_mb` in a scratch file in `dir` (default:
+/// the folder of `out`), its recently used tiles in memory (spec 4.7
+/// *Build memory*; every height stays the same).
+fn park_dem(dem: &mut Dem, cache_mb: u64, dir: Option<PathBuf>, out: &std::path::Path) {
+    let dir = dir.unwrap_or_else(|| match out.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    });
+    let cache = usize::try_from(cache_mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
+    let _ = std::fs::create_dir_all(&dir);
+    match stage("park the DTM", || dem.spill_grids(&dir, cache)) {
+        Ok(true) => println!(
+            "dem: {:.0} MB of grid heights parked in {}, {cache_mb} MB of tiles kept in memory",
+            dem.grid_bytes() as f64 / 1e6,
+            dir.display()
+        ),
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("{}: {e} (the DTM cannot be parked on disk)", dir.display());
+            std::process::exit(1);
+        }
+    }
+}
+
 /// `world-builder roads` (spec 4.7.3 Q7 (C), pass 1): the solved roads of
 /// the whole region, written to `out` for its pieces.
 #[allow(clippy::too_many_arguments)]
@@ -2741,6 +2802,8 @@ fn solved_roads(
     samples: u32,
     (margin_tiles, cover): (i32, ocw_worldgen::package::TileCover),
     out: &std::path::Path,
+    dem_cache_mb: u64,
+    dem_spill_dir: Option<PathBuf>,
 ) {
     let t = Instant::now();
     quality_cmd::begin_build();
@@ -2749,12 +2812,16 @@ fn solved_roads(
     let (region, _) = cut_region(&src.poly, bbox, origin, projection);
     let proj = region.projection();
     let osm = stage("read OSM roads", || read_osm(&src.pbf, &region));
-    let dem = stage("elevation (DEM)", || load_dem(&src, &region));
-    // The water test of the bridge detection; the areas go after it.
+    let mut dem = stage("elevation (DEM)", || load_dem(&src, &region));
+    park_dem(&mut dem, dem_cache_mb, dem_spill_dir, out);
+    // The water test of the bridge detection; the areas go after it (the
+    // raw OSM areas at once, spec 4.7 *Build memory*).
     let inputs = clean.then(|| {
-        stage("read OSM areas", || {
+        let mut i = stage("read OSM areas", || {
             read_area_inputs(&src.pbf, &region, &proj)
-        })
+        });
+        i.data = Default::default();
+        i
     });
     let water_test = inputs.as_ref().map(|i| {
         stage("water test index", || {
@@ -2912,6 +2979,8 @@ fn package(args: PackageArgs) {
         out,
         patches,
         strict_patch,
+        dem_cache_mb,
+        dem_spill_dir,
         roads,
         piece_margin_tiles,
     } = args;
@@ -2956,15 +3025,29 @@ fn package(args: PackageArgs) {
     if !patches.is_empty() {
         stage("patch: OSM ways", || patching.on_osm(&mut osm));
     }
-    let dem = stage("elevation (DEM)", || load_dem(&src, &near));
+    let mut dem = stage("elevation (DEM)", || load_dem(&src, &near));
+    park_dem(&mut dem, dem_cache_mb, dem_spill_dir, &out);
     let clean = !no_clean;
     let ta = Instant::now();
-    let inputs = (!no_areas || clean).then(|| {
+    let mut inputs = (!no_areas || clean).then(|| {
         stage("read OSM areas", || {
             read_area_inputs(&src.pbf, &near, &proj)
         })
     });
     let read_s = ta.elapsed().as_secs_f64();
+    // The building footprints now, so the raw OSM areas (most of the
+    // memory read) can go before the road graph (spec 4.7 *Build memory*).
+    let footprints = inputs.as_ref().filter(|_| !no_areas).map(|i| {
+        stage("building footprints", || {
+            (
+                ocw_worldgen::buildings::footprints(&i.data, &proj),
+                ocw_worldgen::buildings::part_footprints(&i.data, &proj),
+            )
+        })
+    });
+    if let Some(i) = inputs.as_mut() {
+        i.data = Default::default();
+    }
     let water_test = inputs.as_ref().filter(|_| clean).map(|i| {
         stage("water test index", || {
             ocw_worldgen::bridges::WaterTest::new(&i.areas, &i.lines, &i.outlines)
@@ -3148,14 +3231,6 @@ fn package(args: PackageArgs) {
         let (lat, lon) = proj.unproject(p);
         dem.elevation(lat, lon)
     };
-    let footprints = inputs.as_ref().filter(|_| !no_areas).map(|i| {
-        stage("building footprints", || {
-            (
-                ocw_worldgen::buildings::footprints(&i.data, &proj),
-                ocw_worldgen::buildings::part_footprints(&i.data, &proj),
-            )
-        })
-    });
     if let (false, Some(i)) = (no_areas, inputs.as_ref()) {
         let tl = Instant::now();
         let ls = stage("land use", || {
@@ -3253,6 +3328,15 @@ fn package(args: PackageArgs) {
             });
             area_report.push(river_report(&rs));
         }
+    }
+    // Nothing samples the DEM or the conformed terrain from here on.
+    drop(terrain);
+    let dem_reads = dem.spill_reads();
+    drop(dem);
+    if dem_reads > 0 {
+        area_report.push(format!(
+            "dem: {dem_reads} grid tiles read back from the scratch file"
+        ));
     }
     if clean {
         // A light smoothing off the roads (spec §4.8.8 Q7 (d)), before the
@@ -3445,6 +3529,9 @@ fn package(args: PackageArgs) {
         }
         _ => false,
     };
+    // The OSM inputs are done with: free them before the checks.
+    drop(water_test);
+    drop((inputs, footprints, road_zone, osm));
     if let Some(dir) = out.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -3537,10 +3624,6 @@ impl OsmRoofColours {
         if pbfs.is_empty() {
             return out;
         }
-        let mut data = ocw_worldgen::areas::AreaData::read_pbfs(pbfs).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(1);
-        });
         let proj = pkg.projection();
         let size = f64::from(pkg.tile_size_m);
         let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
@@ -3551,7 +3634,13 @@ impl OsmRoofColours {
         }
         let (n, w) = proj.unproject(lo);
         let (s, e) = proj.unproject(hi);
-        data.retain_near((s.min(n), w.min(e), s.max(n), w.max(e)));
+        let bounds = (s.min(n), w.min(e), s.max(n), w.max(e));
+        let mut data =
+            ocw_worldgen::areas::AreaData::read_pbfs_near(pbfs, bounds).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(1);
+            });
+        data.retain_near(bounds);
         for fp in ocw_worldgen::buildings::footprints(&data, &proj) {
             let Some(rgb) = fp
                 .tags
@@ -3987,7 +4076,7 @@ fn vegetation(
     let before = std::fs::metadata(world).map_or(0, |m| m.len());
     let bounds = package_box(&pkg, 100.0);
     let mut areas = stage("read PBF areas", || {
-        ocw_worldgen::areas::AreaData::read_pbfs(pbf).unwrap_or_else(|e| {
+        ocw_worldgen::areas::AreaData::read_pbfs_near(pbf, bounds).unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1);
         })
@@ -5603,6 +5692,7 @@ fn main() {
     let cli = Cli::parse();
     quality_cmd::set_mode(cli.invariants);
     let _ = HEIGHTS.set(cli.heights);
+    SOLVE_THREADS.store(cli.solve_threads, std::sync::atomic::Ordering::Relaxed);
     match cli.command {
         Cmd::Areas { pbf, at, radius } => areas_at(&pbf, at, radius),
         Cmd::AreasIndex {
@@ -6336,6 +6426,8 @@ fn main() {
             profile,
             patch,
             strict_patch,
+            dem_cache_mb,
+            dem_spill_dir,
             roads,
             piece_margin_tiles,
         } => {
@@ -6365,6 +6457,8 @@ fn main() {
                 out: out.clone(),
                 patches,
                 strict_patch,
+                dem_cache_mb,
+                dem_spill_dir,
                 roads,
                 piece_margin_tiles,
             });
@@ -6394,6 +6488,8 @@ fn main() {
             land_tiles,
             out,
             profile,
+            dem_cache_mb,
+            dem_spill_dir,
         } => {
             let cover = tile_cover(tiles_near_roads, land_tiles);
             solved_roads(
@@ -6407,6 +6503,8 @@ fn main() {
                 samples,
                 (margin_tiles, cover),
                 &out,
+                dem_cache_mb,
+                dem_spill_dir,
             );
             print_stage_profile(profile.as_deref());
         }

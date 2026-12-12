@@ -77,6 +77,10 @@ pub async fn run<L: GattLink, T: Timer>(
     timer: &T,
 ) -> Result<RunEnd, DeviceError> {
     let available = link.characteristics();
+    // A steering plate (spec 3.4.3) has its own protocol.
+    if available.contains(&uuids::STERZO_ANGLE) {
+        return super::sterzo::run(link, commands, events, started, timer).await;
+    }
     let features = if available.contains(&uuids::FITNESS_MACHINE_FEATURE) {
         match link.read(uuids::FITNESS_MACHINE_FEATURE).await {
             Ok(v) => Features::parse(&v).ok(),

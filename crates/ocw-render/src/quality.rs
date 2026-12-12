@@ -43,13 +43,35 @@ pub enum QualityLevel {
     /// shadows, a shorter view and fewer trees, MSAA kept (no TAA smear
     /// in VR). Not in [`Self::ALL`] (the flat screen's ladder).
     Vr,
+    /// A standalone headset in its own browser (spec 14 Phase 14, 14I
+    /// *The headset level*; the Quest 3's rides of 2026-12-09 and
+    /// 2026-12-11 drew about 4 – 5 fps with Low: 1,300 draw calls and
+    /// 4 – 6 M triangles a frame, 2.8 M of them roads): below `quest1` –
+    /// no shadow maps at all, no far trees (the near models only, to
+    /// [`crate::vegetation::NEAR_FADE_M`]), a 2.4 km view (the 3 × 3 near
+    /// tiles), the roads in full only within [`HEADSET_ROAD_NEAR_M`] and
+    /// simplified beyond (`road_mesh::far_road_mesh`), no ground detail,
+    /// at most [`HEADSET_MAX_RIDERS`] other riders – for two eyes at 72 Hz
+    /// with the browser's overhead (WebGL 2 on a mobile GPU). Chosen by
+    /// `auto` in an immersive session on the Quest 2 / 3 / Pro, a Pico or
+    /// any other mobile headset (`ocw_client::quality::resolve_xr`); its
+    /// word is `headset` (`standalone`, its name before v9.24, is still
+    /// read); not on the flat screen's ladder.
+    Headset,
 }
 
 impl QualityLevel {
     /// The ladder of the flat screen, cheapest first.
     pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
     /// Every level by name (the console's and the setting's words).
-    pub const NAMED: [Self; 5] = [Self::Low, Self::Medium, Self::High, Self::Quest1, Self::Vr];
+    pub const NAMED: [Self; 6] = [
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Quest1,
+        Self::Vr,
+        Self::Headset,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -58,11 +80,22 @@ impl QualityLevel {
             Self::High => "high",
             Self::Quest1 => "quest1",
             Self::Vr => "vr",
+            Self::Headset => "headset",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        Self::NAMED.into_iter().find(|l| l.name() == s.trim())
+        match s.trim() {
+            // The headset level's name before v9.24 (settings and links
+            // kept from then).
+            "standalone" => Some(Self::Headset),
+            w => Self::NAMED.into_iter().find(|l| l.name() == w),
+        }
+    }
+
+    /// A level of its own for headsets (not on the flat screen's ladder).
+    pub fn is_headset_level(self) -> bool {
+        !Self::ALL.contains(&self)
     }
 }
 
@@ -71,6 +104,15 @@ impl std::fmt::Display for QualityLevel {
         f.write_str(self.name())
     }
 }
+
+/// The other riders the `headset` level draws.
+pub const HEADSET_MAX_RIDERS: usize = 4;
+
+/// The `headset` level draws a tile's roads in full only while the
+/// middle of its roads is nearer than this (m), simplified beyond
+/// (`road_mesh::far_road_mesh`): more than half a tile's diagonal, so the
+/// tile under the rider always has its full roads.
+pub const HEADSET_ROAD_NEAR_M: f32 = 1_100.0;
 
 /// The other riders the `quest1` level draws (14I W3).
 pub const QUEST1_MAX_RIDERS: usize = 8;
@@ -130,6 +172,14 @@ pub struct QualityPreset {
     /// glowing lenses, halos and a drawn light pool on the road (spec 14
     /// Phase 9, 9I-S2 *Bike lights*: the light budget).
     pub rider_lights: usize,
+    /// The sun's (and moon's) shadow maps are drawn (`false`: no shadow
+    /// pass at all – the `headset` level; the mountains' shadows from the
+    /// height field stay, `terrain_shadow`).
+    pub sun_shadows: bool,
+    /// A tile's roads are drawn in full only within this distance of the
+    /// camera (m, to the middle of the tile's roads), simplified beyond
+    /// (`road_mesh::far_road_mesh`); `None`: in full everywhere.
+    pub road_near_m: Option<f32>,
 }
 
 impl QualityPreset {
@@ -155,6 +205,8 @@ impl QualityPreset {
                 ground_detail_m: 80.0,
                 max_riders: None,
                 rider_lights: 4,
+                sun_shadows: true,
+                road_near_m: None,
             },
             QualityLevel::Medium => Self {
                 level,
@@ -174,6 +226,8 @@ impl QualityPreset {
                 ground_detail_m: 55.0,
                 max_riders: None,
                 rider_lights: 3,
+                sun_shadows: true,
+                road_near_m: None,
             },
             // VR (Phase 11): each eye costs about a flat frame, at 72–90 Hz.
             // One cascade over the near road (v4.70: every eye draws its own
@@ -203,6 +257,8 @@ impl QualityPreset {
                 ground_detail_m: 40.0,
                 max_riders: None,
                 rider_lights: 2,
+                sun_shadows: true,
+                road_near_m: None,
             },
             // WebGL 2 and phones: one cascade (WebGL 2 has no more) over
             // the rider's surroundings, no MSAA.
@@ -225,6 +281,8 @@ impl QualityPreset {
                 max_riders: None,
                 // WebGL 2 and phones: few lights per cluster.
                 rider_lights: 2,
+                sun_shadows: true,
+                road_near_m: None,
             },
             // The Quest 1 in WebXR (14I W3): Low's one cascade at half the
             // map over the nearest 40 m, no MSAA, half Low's view (4 km)
@@ -249,6 +307,39 @@ impl QualityPreset {
                 ground_detail_m: 20.0,
                 max_riders: Some(QUEST1_MAX_RIDERS),
                 rider_lights: 1,
+                sun_shadows: true,
+                road_near_m: None,
+            },
+            // A standalone headset (14I *The headset level*; the Quest 3
+            // of 2026-12-09: 5 fps with Low, the far plants 170 MB / 3.7 M
+            // vertices of 246 MB; of 2026-12-11: 4 fps, 570 of 1,300 draw
+            // calls the shadow maps', 2.8 M of 5 M triangles the roads'):
+            // below `quest1` – no shadow maps, no far trees at all (a tree
+            // range of 0: the near models only), a 2.4 km view (below
+            // `NEAR_STREAM_VIEW_M`: the 3 × 3 near tiles), the roads in
+            // full within 1.1 km only, no ground detail, little road
+            // damage, 4 other riders, no rider lamps as light sources
+            // (only the own rider's).
+            QualityLevel::Headset => Self {
+                level,
+                shadow_map_px: 512,
+                shadow_cascades: 1,
+                shadow_distance_m: 25.0,
+                first_cascade_m: 25.0,
+                msaa_samples: 1,
+                view_m: Some(2_400.0),
+                tree_view_m: Some(0.0),
+                house_lod_scale: 0.3,
+                particle_share: 0.08,
+                max_pixel_ratio: Some(1.0),
+                road_damage_share: 0.15,
+                road_damage_m: 25.0,
+                ground_detail: 0.0,
+                ground_detail_m: 0.0,
+                max_riders: Some(HEADSET_MAX_RIDERS),
+                rider_lights: 0,
+                sun_shadows: false,
+                road_near_m: Some(HEADSET_ROAD_NEAR_M),
             },
         }
     }
@@ -332,7 +423,11 @@ impl QualityPreset {
 
     /// The preset in one line (the console's `quality` and `gpu`).
     pub fn summary(&self) -> String {
-        self.summary_drawn(Ok(self.shadow_map_px))
+        self.summary_drawn(if self.sun_shadows {
+            Ok(self.shadow_map_px)
+        } else {
+            Err("the level's")
+        })
     }
 
     /// [`Self::summary`] with the shadows as drawn: `Ok(px)` the sun's map
@@ -348,8 +443,12 @@ impl QualityPreset {
             Some(m) => format!("{:.1} km", m / 1000.0),
             None => "full".into(),
         };
+        let roads = match self.road_near_m {
+            Some(m) => format!(", roads in full to {:.1} km", m / 1000.0),
+            None => String::new(),
+        };
         format!(
-            "{shadows}, MSAA {msaa}, view {view}, trees {trees}, house LOD × {lod:.2}, particles {p}, pixel ratio {ratio}, ground detail × {gd:.2} to {gdm:.0} m",
+            "{shadows}, MSAA {msaa}, view {view}, trees {trees}, house LOD × {lod:.2}, particles {p}, pixel ratio {ratio}, ground detail × {gd:.2} to {gdm:.0} m{roads}",
             msaa = match self.msaa_samples {
                 0 | 1 => "off".to_string(),
                 s => format!("{s}×"),
@@ -542,8 +641,45 @@ pub struct HouseLod(pub u8);
 #[derive(Component, Debug, Clone, Copy)]
 pub struct TileTrees;
 
+/// A tile's road meshes in the road level of detail
+/// ([`QualityPreset::road_near_m`]): `Near` the full meshes (roads and
+/// overlays), `Far` the simplified ones (`road_mesh::far_road_mesh`).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoadLod {
+    Near,
+    Far,
+}
+
+/// The visibility range of a tile's road meshes of `lod` for a preset:
+/// without a road level of detail the full meshes everywhere and the far
+/// ones never; with one the full meshes up to it, the far ones beyond
+/// (abrupt: at that distance the two differ by a pixel or two).
+pub fn road_range(preset: &QualityPreset, lod: RoadLod) -> VisibilityRange {
+    let (start, end) = match (preset.road_near_m, lod) {
+        (None, RoadLod::Near) => (0.0, ENDLESS_M),
+        (None, RoadLod::Far) => (ENDLESS_M, ENDLESS_M),
+        (Some(m), RoadLod::Near) => (0.0, m),
+        (Some(m), RoadLod::Far) => (m, ENDLESS_M),
+    };
+    VisibilityRange {
+        start_margin: start..start,
+        end_margin: end..end,
+        use_aabb: true,
+    }
+}
+
 /// No end to a range (drawn while the tile is loaded).
 const ENDLESS_M: f32 = 1.0e7;
+
+/// Whether the preset draws no far plants at all (`tree_view_m` 0: the
+/// standalone headsets' level). Their meshes are then not kept on the GPU
+/// either – on the Quest 3 of 2026-12-09 the far plants were 170 MB of the
+/// 246 MB of meshes: [`apply_quality`] drops the loaded tiles' and the
+/// tiles built meanwhile make none (`package::upload_tiles`); after a
+/// change back they come with the tiles loaded again.
+pub fn draws_no_far_plants(q: &QualityPreset) -> bool {
+    q.tree_view_m.is_some_and(|m| m <= 0.0)
+}
 
 /// The visibility range of a chunk's far trees (spec §14 Phase 8 T8): from
 /// where the near models fade out (`vegetation::NEAR_FADE_M`) to `end` m
@@ -609,6 +745,7 @@ pub fn apply_quality(
     mut houses: Query<(Ref<HouseLod>, &mut VisibilityRange)>,
     trees: Query<(Entity, Ref<TileTrees>, Has<VisibilityRange>)>,
     cap: Option<Res<ShadowMapCap>>,
+    mut roads: Query<(Ref<RoadLod>, &mut VisibilityRange), Without<HouseLod>>,
 ) {
     let q = quality.0;
     let cap = cap.as_deref().copied().unwrap_or_default();
@@ -658,9 +795,21 @@ pub fn apply_quality(
             }
         }
     }
+    for (lod, mut range) in &mut roads {
+        if changed || lod.is_added() {
+            let want = road_range(&q, *lod);
+            if *range != want {
+                *range = want;
+            }
+        }
+    }
+    let off = draws_no_far_plants(&q);
     let tree = tree_range(&q);
     for (e, seen, _) in &trees {
-        if changed || seen.is_added() {
+        if off {
+            // The mesh goes with the entity (its only handle).
+            commands.entity(e).despawn();
+        } else if changed || seen.is_added() {
             commands.entity(e).insert(tree.clone());
         }
     }
@@ -732,6 +881,88 @@ mod tests {
             "{}",
             q.summary()
         );
+    }
+
+    /// The standalone headsets' level (14I *The headset level*): cheaper
+    /// than `quest1` in what costs a mobile GPU and the browser most – no
+    /// shadow maps, the far trees not drawn at all (a range that ends
+    /// before it starts), the roads simplified beyond 1.1 km, a view of
+    /// the 3 × 3 near tiles; named (`standalone` still read), not on the
+    /// ladder.
+    #[test]
+    fn the_headset_level_is_cheaper_than_quest1() {
+        let s = QualityPreset::of(QualityLevel::Headset);
+        let q = QualityPreset::of(QualityLevel::Quest1);
+        assert!(s.shadow_map_px < q.shadow_map_px);
+        assert_eq!(s.shadow_cascades, 1);
+        assert!(s.shadow_distance_m < q.shadow_distance_m);
+        assert_eq!(s.msaa(), Msaa::Off);
+        assert!(s.view_m.unwrap() < q.view_m.unwrap());
+        assert!(s.house_lod_scale < q.house_lod_scale);
+        assert!(s.particles() < q.particles());
+        assert!(s.road_damage_share < q.road_damage_share);
+        assert_eq!(s.ground_detail, 0.0);
+        assert!(s.max_riders.unwrap() < q.max_riders.unwrap());
+        // The far trees: never inside their range.
+        let r = tree_range(&s);
+        assert!(r.end_margin.end <= r.start_margin.start);
+        assert_eq!(QualityLevel::parse("headset"), Some(QualityLevel::Headset));
+        assert_eq!(
+            QualityLevel::parse("standalone"),
+            Some(QualityLevel::Headset)
+        );
+        assert_eq!(QualityLevel::Headset.name(), "headset");
+        assert!(!QualityLevel::ALL.contains(&QualityLevel::Headset));
+        assert!(QualityLevel::Headset.is_headset_level() && !QualityLevel::Low.is_headset_level());
+        assert_eq!(s.with_view_distance(s.view_m), s);
+        // A render distance never brings the far trees back.
+        assert_eq!(s.with_view_distance(None).tree_view_m, Some(0.0));
+        // No shadow maps; the only level without them.
+        assert!(!s.sun_shadows);
+        assert!(s.summary().starts_with("shadows off"), "{}", s.summary());
+        for l in QualityLevel::NAMED {
+            assert_eq!(QualityPreset::of(l).sun_shadows, l != QualityLevel::Headset);
+        }
+        // The 3 × 3 near tiles, and their roads in full within more than
+        // half a tile's diagonal (the tile under the rider always).
+        assert_eq!(stream_radius_for(s.view_m), 1);
+        assert!(s.view_m.unwrap() <= 3_000.0 && s.view_m.unwrap() >= 2_000.0);
+        let near = s.road_near_m.unwrap();
+        assert!(near > 0.5 * 1000.0 * std::f32::consts::SQRT_2 + 300.0);
+        assert!(near < s.view_m.unwrap());
+        assert!(s.summary().contains("roads in full to 1.1 km"));
+        assert!(s.rider_lights < q.rider_lights);
+    }
+
+    /// The road level of detail (14I): full meshes within the level's
+    /// distance and simplified beyond – one or the other at every
+    /// distance; without it (every other level) the full meshes only.
+    #[test]
+    fn road_ranges_show_one_level_at_every_distance() {
+        let h = QualityPreset::of(QualityLevel::Headset);
+        for d in [0.0, 200.0, 1_099.0, 1_101.0, 2_000.0, 9_000.0] {
+            let near = road_range(&h, RoadLod::Near).is_visible_at_all(d);
+            let far = road_range(&h, RoadLod::Far).is_visible_at_all(d);
+            assert!(near != far, "{d} m: near {near}, far {far}");
+            assert_eq!(near, d < HEADSET_ROAD_NEAR_M, "{d}");
+        }
+        for l in QualityLevel::NAMED
+            .into_iter()
+            .filter(|l| *l != QualityLevel::Headset)
+        {
+            let p = QualityPreset::of(l);
+            assert_eq!(p.road_near_m, None);
+            for d in [0.0, 1_500.0, 50_000.0] {
+                assert!(
+                    road_range(&p, RoadLod::Near).is_visible_at_all(d),
+                    "{l} {d}"
+                );
+                assert!(
+                    !road_range(&p, RoadLod::Far).is_visible_at_all(d),
+                    "{l} {d}"
+                );
+            }
+        }
     }
 
     /// VR: cheaper than Medium where the GPU pays per pixel and view
@@ -1063,5 +1294,36 @@ mod tests {
         assert_eq!(w.get::<Msaa>(cam), Some(&Msaa::Sample4));
         assert!(same_range(w.get(house), Some(&ranges[0])));
         assert!(same_range(w.get(tree), Some(&tree_range(&high))));
+
+        // The standalone headsets' level (the Quest 3 of 2026-12-09: the
+        // far plants were 170 MB of its 246 MB of meshes): the loaded
+        // tiles' far plants are dropped with their meshes, and a tile's
+        // that comes later too.
+        let near_roads = app
+            .world_mut()
+            .spawn((RoadLod::Near, road_range(&high, RoadLod::Near)))
+            .id();
+        let far_roads = app
+            .world_mut()
+            .spawn((RoadLod::Far, road_range(&high, RoadLod::Far)))
+            .id();
+        let headset = QualityPreset::of(QualityLevel::Headset);
+        app.insert_resource(RenderQuality(headset));
+        app.update();
+        let w = app.world();
+        assert!(same_range(
+            w.get(near_roads),
+            Some(&road_range(&headset, RoadLod::Near))
+        ));
+        assert!(same_range(
+            w.get(far_roads),
+            Some(&road_range(&headset, RoadLod::Far))
+        ));
+        let late = app.world_mut().spawn(TileTrees).id();
+        app.update();
+        let w = app.world();
+        assert!(w.get_entity(tree).is_err() && w.get_entity(trees).is_err());
+        assert!(w.get_entity(late).is_err());
+        assert!(w.get_entity(house).is_ok());
     }
 }

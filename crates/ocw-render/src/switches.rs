@@ -19,7 +19,7 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use bevy::prelude::*;
 use bevy::render::render_resource::{PipelineCache, PipelineCompileReport};
@@ -330,11 +330,12 @@ impl Plugin for SwitchesPlugin {
             render.add_systems(
                 Render,
                 (move |cache: Option<ResMut<PipelineCache>>| {
-                    if let Some(mut cache) = cache
-                        && (cache.compile_budget != budget || cache.compile_log.is_none())
-                    {
-                        cache.compile_budget = budget;
-                        cache.compile_log = Some(on_compile as fn(&PipelineCompileReport));
+                    if let Some(mut cache) = cache {
+                        if cache.compile_budget != budget || cache.compile_log.is_none() {
+                            cache.compile_budget = budget;
+                            cache.compile_log = Some(on_compile as fn(&PipelineCompileReport));
+                        }
+                        PENDING.store(cache.waiting_pipelines().count(), Ordering::Relaxed);
                     }
                 })
                 .in_set(RenderSystems::PrepareAssets),
@@ -352,7 +353,9 @@ impl Plugin for SwitchesPlugin {
 pub struct FramesDrawn(pub u32);
 
 /// Shadows, multisampling and the cameras, every frame after the quality
-/// preset (which would turn them on again).
+/// preset (which would turn them on again); the shadow maps also stay off
+/// with a preset without them (`QualityPreset::sun_shadows`, the
+/// `headset` level).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
 fn apply_switches(
     s: Res<RenderSwitches>,
@@ -368,9 +371,11 @@ fn apply_switches(
         Option<&bevy::light::ShadowFilteringMethod>,
     )>,
     mut cascades: Query<&mut bevy::light::CascadeShadowConfig, With<crate::sky::Sun>>,
+    quality: Option<Res<crate::quality::RenderQuality>>,
 ) {
     frames.0 = frames.0.saturating_add(1);
-    if s.no_shadow {
+    // The `headset` level draws no shadow maps either (spec 14I).
+    if s.no_shadow || quality.is_some_and(|q| !q.0.sun_shadows) {
         for mut l in &mut suns {
             if l.shadow_maps_enabled {
                 l.shadow_maps_enabled = false;
@@ -481,15 +486,56 @@ pub fn push_compile(m: CompileMarker) {
     q.push(m);
 }
 
+/// Pipelines compiled since the start (finished or failed; for the WebXR
+/// warm-up's check, 14I).
+static COMPILED: AtomicU64 = AtomicU64::new(0);
+
+/// The time they took (µs), and the slowest since [`take_slowest_compile`].
+static COMPILE_US: AtomicU64 = AtomicU64::new(0);
+static SLOWEST: Mutex<Option<(String, f32)>> = Mutex::new(None);
+
+/// The time all compiles took since the app started (ms; the VR profile,
+/// 14I).
+pub fn compile_ms_total() -> f64 {
+    COMPILE_US.load(Ordering::Relaxed) as f64 / 1000.0
+}
+
+/// The slowest compile since the last call: its name and time (ms).
+pub fn take_slowest_compile() -> Option<(String, f32)> {
+    SLOWEST.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// How many render pipelines were compiled since the app started.
+pub fn compiled_total() -> u64 {
+    COMPILED.load(Ordering::Relaxed)
+}
+
+/// Pipelines queued or compiling in the last frame (the WebXR page's
+/// "Preparing the headset view", spec 14I *The headset level*).
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+
+/// How many render pipelines wait to be compiled (as of the last frame).
+pub fn pipelines_pending() -> usize {
+    PENDING.load(Ordering::Relaxed)
+}
+
 /// The pipeline cache's compile log: every compile to the recorder, and
 /// to the log with [`RenderSwitches::log_pipelines`].
 fn on_compile(r: &PipelineCompileReport) {
     if r.outcome != "waiting" {
+        COMPILED.fetch_add(1, Ordering::Relaxed);
         let name = if r.label.is_empty() {
             r.shader
         } else {
             r.label
         };
+        COMPILE_US.fetch_add((r.ms.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+        {
+            let mut slowest = SLOWEST.lock().unwrap_or_else(|e| e.into_inner());
+            if slowest.as_ref().is_none_or(|s| r.ms as f32 > s.1) {
+                *slowest = Some((name.to_string(), r.ms as f32));
+            }
+        }
         push_compile(CompileMarker {
             name: name.to_string(),
             ms: r.ms as f32,

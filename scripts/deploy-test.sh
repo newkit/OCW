@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the desktop app (release) on a test machine and deploys it to
+# Builds the desktop app (release; also ocw-server, ocw-studio, world-builder,
+# ocw-bot and ocw-portrait) on a test machine and deploys it to
 # /var/tmp/ocw there, where ocw-kiosk.sh picks it up and restarts the app.
 #
 #   scripts/deploy-test.sh MACHINE      (machine from config/machines.toml)
@@ -97,6 +98,11 @@ OCW_REMOTE_DEPLOY=1 scripts/remote.sh "$machine" run "
   fi
   # The kiosk's game server (ocw-kiosk.sh starts it; user 2026-11-15).
   cargo build -q --release -p ocw-server
+  # The other binaries of the workspace (user 2026-12-11): the editor, the
+  # world builder, the bot client and the portrait worker (when it builds here).
+  cargo build -q --release -p ocw-studio -p world-builder -p ocw-bot
+  PORTRAIT=0
+  if cargo build -q --release -p ocw-portrait; then PORTRAIT=1; else echo 'ocw-portrait does not build here: skipped'; fi
   W=$(printf '%q' "$data")
   if [ '$world' != 0 ] && { [ '$world' = rebuild ] || [ ! -f \"\$W/pilot/liechtenstein.ocwpkg\" ]; } && [ -f \"\$W/pilot/liechtenstein.osm.pbf\" ]; then
     echo 'building the pilot world package'
@@ -185,6 +191,8 @@ OCW_REMOTE_DEPLOY=1 scripts/remote.sh "$machine" run "
     echo 'livekit-server not fetched: the kiosk game server runs without voice'
   fi
   put 755 target/release/ocw-server ocw-server
+  for b in ocw-studio world-builder ocw-bot; do put 755 target/release/\$b \$b; done
+  [ \"\$PORTRAIT\" = 1 ] && put 755 target/release/ocw-portrait ocw-portrait || true
   put 755 target/release/ocw-desktop ocw-desktop
   echo \"deployed \$(cat \"\$D/VERSION\") to \$D\"
 "
