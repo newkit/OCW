@@ -1,318 +1,303 @@
 //! Traces the "newk it" bike's lettering (spec 14 Phase 15, *The "newk it"
-//! bike*; spec 3.2.7 *Exception – lettering as geometry*) from the brand
-//! font into the committed polygon table `src/livery/newkit_lettering.rs`:
+//! bike*) from the owner's artwork of the down tube logo into the committed
+//! polygon table `src/livery/newkit_lettering.rs`:
 //!
 //! ```text
-//! cargo run -p ocw-assets --example newkit-lettering -- FONT.otf > crates/ocw-assets/src/livery/newkit_lettering.rs
+//! cargo run -p ocw-assets --example newkit-lettering -- LOGO.png > crates/ocw-assets/src/livery/newkit_lettering.rs
 //! ```
 //!
-//! The font is licensed, not open: it is read from the path given here
-//! (a build machine's git-ignored `config/fonts/`), never from the
-//! repository, and only the outlines of the six letters of this one word,
-//! laid out as the word, go into the table – no glyph table, nothing that
-//! could set other text. `--svg OUT` writes a preview of the traced word
-//! (keep it out of the repository too); `--compare OTHER.otf` prints how
-//! far OTHER's outlines (the italic face) are from FONT's sheared by
-//! OTHER's italic angle.
+//! Only the magenta letter fills are read (pixels near #E6007D); the
+//! boundaries of the filled regions are followed along the pixel edges,
+//! smoothed (a moving average over the stair steps) and simplified
+//! (Douglas-Peucker, 0.6 px), and written in x-heights: baseline 0 (the
+//! bottom of the "n"), x-height 1 (the height of the "n"), the ink's left
+//! edge at 0, y up. The artwork is private: it is read from the path given
+//! here and never goes into the repository; the table holds only the
+//! outlines of the six letters (already leaning, already spaced as drawn).
 
-use ttf_parser::{Face, GlyphId, OutlineBuilder};
+use std::collections::HashMap;
 
-/// The word, and the flattening tolerance (x-heights).
-const WORD: &str = "newk it";
-const TOLERANCE: f32 = 0.004;
+type P = (f64, f64);
 
-/// A letter and its closed contours (x-heights).
-type Letter = (char, Vec<Vec<(f32, f32)>>);
-
-#[derive(Default)]
-struct Flatten {
-    contours: Vec<Vec<(f32, f32)>>,
-    cur: Vec<(f32, f32)>,
-    scale: f32,
-    dx: f32,
+fn is_pink(px: [u8; 4]) -> bool {
+    let (r, g, b) = (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]));
+    px[3] > 128 && (r - 230).abs() < 70 && g < 90 && (b - 125).abs() < 70
 }
 
-impl Flatten {
-    fn p(&self, x: f32, y: f32) -> (f32, f32) {
-        (x * self.scale + self.dx, y * self.scale)
-    }
-    fn last(&self) -> (f32, f32) {
-        *self.cur.last().unwrap_or(&(0.0, 0.0))
-    }
-    /// Pieces for a curve whose control polygon is `len` long.
-    fn pieces(len: f32) -> u32 {
-        ((len / TOLERANCE).sqrt().ceil() as u32).clamp(1, 64)
-    }
-}
-
-impl OutlineBuilder for Flatten {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.close();
-        let p = self.p(x, y);
-        self.cur.push(p);
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        let p = self.p(x, y);
-        self.cur.push(p);
-    }
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let (a, b, c) = (self.last(), self.p(x1, y1), self.p(x, y));
-        let len = dist(a, b) + dist(b, c);
-        let n = Self::pieces(len);
-        for k in 1..=n {
-            let t = k as f32 / n as f32;
-            let u = 1.0 - t;
-            self.cur.push((
-                u * u * a.0 + 2.0 * u * t * b.0 + t * t * c.0,
-                u * u * a.1 + 2.0 * u * t * b.1 + t * t * c.1,
-            ));
-        }
-    }
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let (a, b, c, d) = (self.last(), self.p(x1, y1), self.p(x2, y2), self.p(x, y));
-        let len = dist(a, b) + dist(b, c) + dist(c, d);
-        let n = Self::pieces(len);
-        for k in 1..=n {
-            let t = k as f32 / n as f32;
-            let u = 1.0 - t;
-            let (w0, w1, w2, w3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-            self.cur.push((
-                w0 * a.0 + w1 * b.0 + w2 * c.0 + w3 * d.0,
-                w0 * a.1 + w1 * b.1 + w2 * c.1 + w3 * d.1,
-            ));
-        }
-    }
-    fn close(&mut self) {
-        let mut c = std::mem::take(&mut self.cur);
-        if c.len() > 1 && dist(c[0], *c.last().unwrap()) < 1e-6 {
-            c.pop();
-        }
-        let c = simplify(c);
-        if c.len() >= 3 {
-            self.contours.push(c);
-        }
-    }
-}
-
-fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
-    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
-}
-
-/// Drops repeated points and points within a tenth of the tolerance of
-/// the line through their neighbours.
-fn simplify(mut c: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
-    loop {
-        let n = c.len();
-        if n < 4 {
-            return c;
-        }
-        let drop = (0..n).find(|&i| {
-            let (a, p, b) = (c[(i + n - 1) % n], c[i], c[(i + 1) % n]);
-            let ab = dist(a, b);
-            if ab < 1e-6 || dist(a, p) < 1e-5 {
-                return true;
-            }
-            let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
-            (cross / ab).abs() < TOLERANCE * 0.1
-        });
-        match drop {
-            Some(i) => {
-                c.remove(i);
-            }
-            None => return c,
-        }
-    }
-}
-
-/// The word's letters laid out (x-heights: baseline 0, x-height 1; the
-/// font's advances and its `kern` table if it has one).
-fn trace(face: &Face) -> Vec<Letter> {
-    let xh = face
-        .x_height()
-        .filter(|h| *h > 0)
-        .map(f32::from)
-        .or_else(|| {
-            let g = face.glyph_index('x')?;
-            face.glyph_bounding_box(g).map(|r| f32::from(r.y_max))
-        })
-        .expect("the font has no x-height");
-    let scale = 1.0 / xh;
-    let kern = |l: GlyphId, r: GlyphId| -> f32 {
-        face.tables()
-            .kern
-            .iter()
-            .flat_map(|k| k.subtables)
-            .filter(|s| s.horizontal && !s.variable)
-            .find_map(|s| s.glyphs_kerning(l, r))
-            .map_or(0.0, f32::from)
+/// The closed boundary loops of the set pixels, interior on the left of
+/// each directed edge (outer loops one way, holes the other), vertices on
+/// the pixel corners.
+fn boundaries(mask: &[bool], w: usize, h: usize) -> Vec<Vec<P>> {
+    let on = |x: i64, y: i64| {
+        x >= 0
+            && y >= 0
+            && (x as usize) < w
+            && (y as usize) < h
+            && mask[y as usize * w + x as usize]
     };
-    let mut x = 0.0f32;
-    let mut prev: Option<GlyphId> = None;
-    let mut out = Vec::new();
-    for ch in WORD.chars() {
-        let g = face
-            .glyph_index(ch)
-            .unwrap_or_else(|| panic!("the font has no {ch:?}"));
-        if let Some(p) = prev {
-            x += kern(p, g);
-        }
-        prev = Some(g);
-        if ch != ' ' {
-            let mut f = Flatten {
-                scale,
-                dx: x * scale,
-                ..Default::default()
-            };
-            face.outline_glyph(g, &mut f);
-            f.close();
-            out.push((ch, f.contours));
-        }
-        x += f32::from(face.glyph_hor_advance(g).unwrap_or(0));
-    }
-    // The ink's left edge at 0.
-    let left = out
-        .iter()
-        .flat_map(|(_, cs)| cs.iter().flatten())
-        .map(|p| p.0)
-        .fold(f32::INFINITY, f32::min);
-    for (_, cs) in &mut out {
-        for p in cs.iter_mut().flatten() {
-            p.0 -= left;
-        }
-    }
-    out
-}
-
-fn table(letters: &[Letter]) -> String {
-    let mut s = String::new();
-    s.push_str(
-        "//! The \"newk it\" lettering of the user's bike as polygons (spec 14 Phase 15,\n\
-         //! *The \"newk it\" bike*; spec 3.2.7 *Exception – lettering as geometry*):\n\
-         //! the six letters of this one word in the brand font Gobold Uplow, laid\n\
-         //! out as the word and flattened, in x-heights (baseline 0, x-height 1,\n\
-         //! the ink's left edge at 0). Generated once by\n\
-         //! `cargo run -p ocw-assets --example newkit-lettering -- FONT.otf` from\n\
-         //! the licensed font file (never in the repository); the bike's\n\
-         //! generator needs only this table.\n\n\
-         /// A closed contour: points in x-heights.\n\
-         pub type Contour = &'static [(f32, f32)];\n\n\
-         /// Each letter with its closed contours (outer outlines and counters,\n\
-         /// in the font's winding).\n",
-    );
-    s.push_str("#[rustfmt::skip]\npub const LETTERS: &[(char, &[Contour])] = &[\n");
-    for (ch, cs) in letters {
-        s.push_str(&format!("    ({ch:?}, &[\n"));
-        for c in cs {
-            s.push_str("        &[");
-            for (i, p) in c.iter().enumerate() {
-                if i > 0 {
-                    s.push_str(", ");
-                }
-                s.push_str(&format!("({}, {})", fmt(p.0), fmt(p.1)));
+    // Edges keyed by their start vertex; y grows downwards, interior on the left.
+    let mut next: HashMap<(i64, i64), Vec<(i64, i64)>> = HashMap::new();
+    for y in 0..h as i64 {
+        for x in 0..w as i64 {
+            if !on(x, y) {
+                continue;
             }
-            s.push_str("],\n");
+            if !on(x, y - 1) {
+                next.entry((x + 1, y)).or_default().push((x, y)); // top edge, going left
+            }
+            if !on(x, y + 1) {
+                next.entry((x, y + 1)).or_default().push((x + 1, y + 1)); // bottom, going right
+            }
+            if !on(x - 1, y) {
+                next.entry((x, y)).or_default().push((x, y + 1)); // left edge, going down
+            }
+            if !on(x + 1, y) {
+                next.entry((x + 1, y + 1)).or_default().push((x + 1, y)); // right edge, going up
+            }
         }
-        s.push_str("    ]),\n");
     }
-    s.push_str("];\n");
-    s
+    let mut loops = Vec::new();
+    while let Some((&start, _)) = next.iter().find(|(_, v)| !v.is_empty()) {
+        let mut pts = vec![(start.0 as f64, start.1 as f64)];
+        let mut cur = start;
+        let mut dir: Option<(i64, i64)> = None;
+        loop {
+            let outs = next.get_mut(&cur).expect("a closed boundary");
+            // At a pinch point (two ways out) take the one that turns left
+            // of the incoming direction, so touching corners stay apart.
+            let pick = if let (Some(d), true) = (dir, outs.len() > 1) {
+                outs.iter()
+                    .position(|o| {
+                        let e = (o.0 - cur.0, o.1 - cur.1);
+                        d.0 * e.1 - d.1 * e.0 < 0
+                    })
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            let to = outs.remove(pick);
+            dir = Some((to.0 - cur.0, to.1 - cur.1));
+            cur = to;
+            if cur == start {
+                break;
+            }
+            pts.push((cur.0 as f64, cur.1 as f64));
+        }
+        loops.push(pts);
+    }
+    loops
 }
 
-/// Three decimals, always with a point (f32 literals).
-fn fmt(v: f32) -> String {
-    let r = (v * 1000.0).round() / 1000.0;
-    let r = if r == 0.0 { 0.0 } else { r };
-    let t = format!("{r:.3}");
-    let t = t.trim_end_matches('0');
-    if t.ends_with('.') {
-        format!("{t}0")
+/// A closed loop smoothed by a moving average of `2 r + 1` points.
+fn smooth(c: &[P], r: usize) -> Vec<P> {
+    let n = c.len();
+    (0..n)
+        .map(|i| {
+            let (mut sx, mut sy) = (0.0, 0.0);
+            for k in 0..=2 * r {
+                let p = c[(i + n + k - r) % n];
+                sx += p.0;
+                sy += p.1;
+            }
+            let m = (2 * r + 1) as f64;
+            (sx / m, sy / m)
+        })
+        .collect()
+}
+
+fn dist_to_line(p: P, a: P, b: P) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = dx.hypot(dy);
+    if len < 1e-12 {
+        return (p.0 - a.0).hypot(p.1 - a.1);
+    }
+    ((p.0 - a.0) * dy - (p.1 - a.1) * dx).abs() / len
+}
+
+fn rdp(pts: &[P], tol: f64, out: &mut Vec<P>) {
+    let (a, b) = (pts[0], pts[pts.len() - 1]);
+    let (mut at, mut far) = (0, 0.0);
+    for (i, p) in pts.iter().enumerate().take(pts.len() - 1).skip(1) {
+        let d = dist_to_line(*p, a, b);
+        if d > far {
+            (at, far) = (i, d);
+        }
+    }
+    if far > tol {
+        rdp(&pts[..=at], tol, out);
+        out.pop();
+        rdp(&pts[at..], tol, out);
     } else {
-        t.to_string()
+        out.push(a);
+        out.push(b);
     }
 }
 
-fn svg(letters: &[Letter]) -> String {
-    let mut d = String::new();
-    for c in letters.iter().flat_map(|(_, cs)| cs) {
-        for (i, p) in c.iter().enumerate() {
-            d.push_str(&format!(
-                "{}{:.3},{:.3} ",
-                if i == 0 { "M" } else { "L" },
-                p.0 * 100.0 + 20.0,
-                180.0 - p.1 * 100.0
-            ));
-        }
-        d.push('Z');
-    }
-    format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"900\" height=\"240\">\
-         <rect width=\"100%\" height=\"100%\" fill=\"white\"/>\
-         <path d=\"{d}\" fill=\"#ff2a93\" fill-rule=\"nonzero\" stroke=\"black\" stroke-width=\"0.5\"/></svg>\n"
-    )
+/// A closed loop simplified: split at two far-apart points, each half by DP.
+fn simplify(c: &[P], tol: f64) -> Vec<P> {
+    let far = (0..c.len())
+        .max_by(|&i, &j| {
+            let d = |k: usize| (c[k].0 - c[0].0).hypot(c[k].1 - c[0].1);
+            d(i).total_cmp(&d(j))
+        })
+        .unwrap_or(c.len() / 2);
+    let mut first = Vec::new();
+    rdp(&c[..=far], tol, &mut first);
+    let tail: Vec<P> = c[far..].iter().chain(&c[..1]).copied().collect();
+    let mut second = Vec::new();
+    rdp(&tail, tol, &mut second);
+    first.pop();
+    second.pop();
+    first.extend(second);
+    first
+}
+
+fn area(c: &[P]) -> f64 {
+    (0..c.len())
+        .map(|i| {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum::<f64>()
+        / 2.0
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let mut font = None;
-    let mut svg_out = None;
-    let mut compare = None;
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--svg" => svg_out = args.next(),
-            "--compare" => compare = args.next(),
-            _ => font = Some(a),
-        }
+    let path = std::env::args()
+        .nth(1)
+        .expect("usage: newkit-lettering LOGO.png > newkit_lettering.rs");
+    let img = image::open(&path).expect("the artwork").to_rgba8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let mask: Vec<bool> = img.pixels().map(|p| is_pink(p.0)).collect();
+    let mut loops: Vec<Vec<P>> = boundaries(&mask, w, h)
+        .into_iter()
+        .filter(|l| l.len() > 12)
+        .map(|l| simplify(&smooth(&smooth(&l, 3), 3), 0.6))
+        .collect();
+    // Outer loops (the larger-area, same sign as the biggest) first by x.
+    let outer_sign = loops
+        .iter()
+        .map(|l| area(l))
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .unwrap()
+        .signum();
+    loops.retain(|l| l.len() >= 4 && area(l).abs() > 20.0);
+    let bbox = |l: &Vec<P>| {
+        l.iter().fold(
+            (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |m, p| (m.0.min(p.0), m.1.max(p.0), m.2.min(p.1), m.3.max(p.1)),
+        )
+    };
+    // Letters: the outer loops sorted by x; holes go with the outer loop
+    // that encloses them; an outer loop overlapping another's x range
+    // (the i's dot over its stem) joins it.
+    let mut outers: Vec<Vec<Vec<P>>> = loops
+        .iter()
+        .filter(|l| area(l).signum() == outer_sign)
+        .map(|l| vec![l.clone()])
+        .collect();
+    for l in loops.iter().filter(|l| area(l).signum() != outer_sign) {
+        let c = l[0];
+        let i = outers
+            .iter()
+            .position(|o| {
+                let b = bbox(&o[0]);
+                c.0 > b.0 && c.0 < b.1 && c.1 > b.2 && c.1 < b.3
+            })
+            .expect("a hole inside a letter");
+        outers[i].push(l.clone());
     }
-    let font = font.expect("usage: newkit-lettering FONT.otf [--svg OUT] [--compare ITALIC.otf]");
-    let data = std::fs::read(&font).unwrap_or_else(|e| panic!("{font}: {e}"));
-    let face = Face::parse(&data, 0).expect("not a font");
-    let letters = trace(&face);
-    let points: usize = letters.iter().flat_map(|(_, c)| c).map(Vec::len).sum();
-    eprintln!(
-        "newkit-lettering: {} letters, {} contours, {points} points, italic angle {}, kern table {}",
-        letters.len(),
-        letters.iter().map(|(_, c)| c.len()).sum::<usize>(),
-        face.italic_angle(),
-        face.tables().kern.is_some()
+    outers.sort_by(|a, b| bbox(&a[0]).0.total_cmp(&bbox(&b[0]).0));
+    let mut letters: Vec<Vec<Vec<P>>> = Vec::new();
+    for o in outers {
+        let b = bbox(&o[0]);
+        if let Some(last) = letters.last_mut() {
+            let lb = last
+                .iter()
+                .map(bbox)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |m, b| {
+                    (m.0.min(b.0), m.1.max(b.1))
+                });
+            if b.0 < lb.1 - 0.2 * (lb.1 - lb.0) {
+                last.extend(o);
+                continue;
+            }
+        }
+        letters.push(o);
+    }
+    assert_eq!(letters.len(), 6, "n e w k i t: {} letters", letters.len());
+    // Units: x-height = the height of the "n", baseline = its bottom.
+    let nb = letters[0].iter().map(bbox).fold(
+        (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |m, b| (m.0.min(b.0), m.1.max(b.1), m.2.min(b.2), m.3.max(b.3)),
     );
-    if let Some(out) = svg_out {
-        std::fs::write(&out, svg(&letters)).unwrap_or_else(|e| panic!("{out}: {e}"));
-    }
-    if let Some(other) = compare {
-        let data2 = std::fs::read(&other).unwrap_or_else(|e| panic!("{other}: {e}"));
-        let face2 = Face::parse(&data2, 0).expect("not a font");
-        let it = trace(&face2);
-        let slant = (-face2.italic_angle()).to_radians().tan();
-        eprintln!(
-            "compare: italic angle {} (slant {slant:.3})",
-            face2.italic_angle()
-        );
-        for ((c, a), (_, b)) in letters.iter().zip(&it) {
-            // Distance of every italic point to the nearest sheared
-            // upright point (both left-aligned per word).
-            let up: Vec<(f32, f32)> = a
+    let (xh, base) = (nb.3 - nb.2, nb.3);
+    let left = letters
+        .iter()
+        .flatten()
+        .map(|l| bbox(l).0)
+        .fold(f64::INFINITY, f64::min);
+    let fmt = |v: f64| {
+        let s = format!("{v:.3}");
+        let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+        if s == "-0" || s.is_empty() {
+            "0".to_string()
+        } else {
+            s
+        }
+    };
+    println!("//! The \"newk it\" lettering of the user's bike as polygons (spec 14 Phase 15,");
+    println!("//! *The \"newk it\" bike*): the six letters of this one word traced from the");
+    println!("//! owner's artwork of the down tube logo - leaning and spaced as drawn - in");
+    println!("//! x-heights (baseline 0 = the bottom of the n, x-height 1 = its height, the");
+    println!("//! ink's left edge at 0, y up). Generated once by");
+    println!("//! `cargo run -p ocw-assets --example newkit-lettering -- LOGO.png` from the");
+    println!("//! artwork (never in the repository); the bike's generator needs only this");
+    println!("//! table.\n");
+    println!("/// A closed contour: points in x-heights.");
+    println!("pub type Contour = &'static [(f32, f32)];\n");
+    println!("/// Each letter with its closed contours (outer outlines and counters).");
+    println!(
+        "#[rustfmt::skip]\n#[allow(clippy::approx_constant)]\npub const LETTERS: &[(char, &[Contour])] = &["
+    );
+    let mut points = 0;
+    for (ch, l) in "newkit".chars().zip(&letters) {
+        println!("    ({ch:?}, &[");
+        for c in l {
+            // Orient the outer loops counter-clockwise in y-up, holes the other way.
+            let pts: Vec<P> = c
                 .iter()
-                .flatten()
-                .map(|p| (p.0 + slant * p.1, p.1))
+                .map(|p| ((p.0 - left) / xh, (base - p.1) / xh))
                 .collect();
-            let worst = b
+            let is_outer = area(c).signum() == outer_sign;
+            let ccw = area(&pts) > 0.0;
+            let pts: Vec<P> = if ccw == is_outer {
+                pts
+            } else {
+                pts.into_iter().rev().collect()
+            };
+            points += pts.len();
+            let body: Vec<String> = pts
                 .iter()
-                .flatten()
-                .map(|q| {
-                    up.iter()
-                        .map(|p| dist(*p, *q))
-                        .fold(f32::INFINITY, f32::min)
-                })
-                .fold(0.0f32, f32::max);
-            eprintln!(
-                "  {c:?}: upright {} pts, italic {} pts, worst distance {worst:.3} x-heights",
-                a.iter().map(Vec::len).sum::<usize>(),
-                b.iter().map(Vec::len).sum::<usize>()
-            );
+                .map(|p| format!("({}, {})", fmt(p.0), fmt(p.1)))
+                .collect();
+            println!("        &[{}],", body.join(", "));
         }
-        if let Some(out) = std::env::var_os("OCW_LETTERING_ITALIC_SVG") {
-            std::fs::write(&out, svg(&it)).expect("italic svg");
-        }
+        println!("    ]),");
     }
-    print!("{}", table(&letters));
+    println!("];");
+    eprintln!(
+        "newkit-lettering: 6 letters, {} contours, {points} points",
+        letters.iter().map(Vec::len).sum::<usize>()
+    );
 }

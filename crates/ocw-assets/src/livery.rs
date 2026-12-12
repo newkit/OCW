@@ -346,12 +346,6 @@ impl Flat {
     }
 }
 
-/// The italic's lean: 12 degrees from upright, as in the logo.
-pub const ITALIC: f32 = 0.2126;
-/// The space between letters (0.3 x-heights) and between "newk" and "it"
-/// (one x-height), in the table's x-heights (1.135 font units).
-const LETTER_GAP: f32 = 0.34;
-const WORD_GAP: f32 = 1.135;
 /// The outline in table units: a gap of background, then a white line.
 const OUTLINE_GAP: f32 = 0.045;
 const OUTLINE_LINE: f32 = 0.035;
@@ -359,31 +353,16 @@ const OUTLINE_LINE: f32 = 0.035;
 /// (table units, both sides) - for sizing a word to a surface.
 pub const OUTLINE_EXTRA: f32 = 2.0 * (OUTLINE_GAP + OUTLINE_LINE);
 /// The word with its outline is this many times `LETTER_HEIGHT` × `size`
-/// high (the ink spans 1.522 table units).
-const SILHOUETTE: f32 = 1.0 + OUTLINE_EXTRA / 1.522;
-
-/// The letters spaced as in the logo: each letter keeps its shape and is
-/// moved sideways so the gaps are `LETTER_GAP`, and `WORD_GAP` after "k";
-/// every letter's contours together, outer outline first.
-fn spaced_letters() -> Vec<Vec<Vec<Vec2>>> {
-    let mut cursor = 0.0f32;
-    let mut out = Vec::new();
-    for (ch, cs) in newkit_lettering::LETTERS {
-        let (lo, hi) = cs
-            .iter()
-            .flat_map(|c| c.iter())
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), p| {
-                (l.min(p.0), h.max(p.0))
-            });
-        let dx = cursor - lo;
-        out.push(
-            cs.iter()
-                .map(|c| c.iter().map(|&(x, y)| Vec2::new(x + dx, y)).collect())
-                .collect(),
-        );
-        cursor = hi + dx + if *ch == 'k' { WORD_GAP } else { LETTER_GAP };
-    }
-    out
+/// high.
+fn silhouette() -> f32 {
+    let (lo, hi) = newkit_lettering::LETTERS
+        .iter()
+        .flat_map(|(_, cs)| cs.iter())
+        .flat_map(|c| c.iter())
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), p| {
+            (l.min(p.1), h.max(p.1))
+        });
+    1.0 + OUTLINE_EXTRA / (hi - lo)
 }
 
 /// `contour` with the points that lie within `tol` of the line between
@@ -483,7 +462,7 @@ fn outer_ring(flat: &mut Flat, contour: &[Vec2], d: f32, w: f32) {
             while da < -PI {
                 da += TAU;
             }
-            let steps = ((da.abs() / 0.5).ceil() as u32).max(1);
+            let steps = ((da.abs() / 0.8).ceil() as u32).max(1);
             for s in 0..steps {
                 let (t0, t1) = (
                     a0 + da * s as f32 / steps as f32,
@@ -503,16 +482,23 @@ fn outer_ring(flat: &mut Flat, contour: &[Vec2], d: f32, w: f32) {
     }
 }
 
-/// "newk it" in its letters, spaced and leaning as in the logo: `size`
+/// "newk it" in its letters, as traced from the artwork (leaning and
+/// spaced as drawn): `size`
 /// sets the ink's height (`LETTER_HEIGHT` × `size`, m), `outline` > 0
 /// adds the white line round each letter (a gap of background, then the
-/// line; both scale with the letters), `slant` the italic's shear;
-/// centred on the origin (the ink's middle `LETTER_RAISE` × `size`
+/// line; both scale with the letters); centred on the origin (the ink's middle `LETTER_RAISE` × `size`
 /// above v = 0). Returns (fill, outline). Not cut along u: the tube
 /// decals cut at the facets' creases, and a rim face is a plane on
 /// which a letter a few mm wide bends by far less than 0.1 mm.
-pub fn lettering(size: f32, outline: f32, slant: f32) -> (Flat, Flat) {
-    let letters = spaced_letters();
+pub fn lettering(size: f32, outline: f32) -> (Flat, Flat) {
+    let letters: Vec<Vec<Vec<Vec2>>> = newkit_lettering::LETTERS
+        .iter()
+        .map(|(_, cs)| {
+            cs.iter()
+                .map(|c| c.iter().map(|&(x, y)| Vec2::new(x, y)).collect())
+                .collect()
+        })
+        .collect();
     let (lo, hi) = letters
         .iter()
         .flatten()
@@ -521,11 +507,8 @@ pub fn lettering(size: f32, outline: f32, slant: f32) -> (Flat, Flat) {
             (lo.min(p.y), hi.max(p.y))
         });
     let k = LETTER_HEIGHT * size / (hi - lo);
-    let shear = |c: &Vec<Vec2>| -> Vec<Vec2> {
-        c.iter()
-            .map(|p| Vec2::new(p.x + slant * (p.y - lo), p.y - lo))
-            .collect()
-    };
+    let shear =
+        |c: &Vec<Vec2>| -> Vec<Vec2> { c.iter().map(|p| Vec2::new(p.x, p.y - lo)).collect() };
     let sheared: Vec<Vec<Vec<Vec2>>> = letters
         .iter()
         .map(|l| l.iter().map(shear).collect())
@@ -560,7 +543,7 @@ pub fn lettering(size: f32, outline: f32, slant: f32) -> (Flat, Flat) {
                 if !enclosed {
                     outer_ring(
                         &mut line,
-                        &simplified(c, 0.004 * k),
+                        &simplified(c, 0.012 * k),
                         OUTLINE_GAP * k,
                         OUTLINE_LINE * k,
                     );
@@ -774,8 +757,8 @@ pub fn down_tube_text(p: &mut Parts, a: Vec3, b: Vec3, r: f32, aero: f32, sides:
     // As on the real bike: the word with its outline fills 88 % of the
     // tube's visible side (2 b), 68 mm on the aero tube; the length
     // follows from the letters' proportions.
-    let xh = 1.76 * section.b / (LETTER_HEIGHT * SILHOUETTE);
-    let (fill, line) = lettering(xh, 1.0, ITALIC);
+    let xh = 1.76 * section.b / (LETTER_HEIGHT * silhouette());
+    let (fill, line) = lettering(xh, 1.0);
     // Up: the side of the section towards the top tube.
     let up0 = (Vec3::Y - along * Vec3::Y.dot(along)).normalize();
     // Centred along the tube, between the head tube and the bottom bracket.
@@ -949,8 +932,8 @@ pub fn rim(p: &mut Parts, hub: Vec3, half_width: f32, inner: f32, outer: f32, re
     let colour = if rear { YELLOW } else { PINK };
     // The word with its outline 0.85 of the rim's depth, as on the real
     // bike; the length follows from the letters' proportions.
-    let xh = depth * 0.85 / (LETTER_HEIGHT * SILHOUETTE);
-    let (letters, outline) = lettering(xh, 1.0, ITALIC);
+    let xh = depth * 0.85 / (LETTER_HEIGHT * silhouette());
+    let (letters, outline) = lettering(xh, 1.0);
     for s in [-1.0f32, 1.0] {
         let x = s * half_width;
         // The letters round the upper front (45° ahead of the top).
@@ -979,7 +962,7 @@ pub fn rim(p: &mut Parts, hub: Vec3, half_width: f32, inner: f32, outer: f32, re
         );
         panel.emit(p.slot(colour), &f, LIFT_FILL * 0.6);
         if !rear {
-            let (small, _) = lettering(depth * 0.2, 0.0, 0.18);
+            let (small, _) = lettering(depth * 0.2, 0.0);
             panel.emit(p.slot(INK), &small, LIFT_FILL);
         }
     }
@@ -1042,8 +1025,11 @@ mod tests {
             .fold(Vec2::NEG_INFINITY, |m, p| m.max(*p));
         assert!(min.x.abs() < 1e-3, "the ink starts at 0: {min}");
         assert!(min.y > -0.05 && min.y < 0.01, "on the baseline: {min}");
-        assert!(max.y > 1.4 && max.y < 1.6, "k's ascender: {max}");
-        assert!(max.x > 3.3 && max.x < 4.0, "a condensed face: {max}");
+        assert!(max.y > 1.2 && max.y < 1.4, "k's ascender: {max}");
+        assert!(
+            max.x > 4.8 && max.x < 5.5,
+            "the word as drawn, wide gaps: {max}"
+        );
         // Left to right, every contour closed and not degenerate.
         let lefts: Vec<f32> = letters
             .iter()
@@ -1087,7 +1073,7 @@ mod tests {
     #[test]
     fn the_lettering_fills_the_letters_in_their_box() {
         let size = 0.02;
-        let (fill, line) = lettering(size, 1.0, 0.0);
+        let (fill, line) = lettering(size, 1.0);
         assert!(fill.tris.iter().all(|t| {
             let p = t.map(|i| fill.pts[i as usize]);
             (p[1] - p[0]).perp_dot(p[2] - p[0]) > 0.0
@@ -1117,11 +1103,6 @@ mod tests {
         let o = OUTLINE_GAP * k;
         assert!(lmin.y < min.y - 0.9 * o && lmax.y > max.y + 0.9 * o);
         assert!(lmin.x < min.x - 0.9 * o && lmax.x > max.x + 0.9 * o);
-        // The italic is sheared: the same area, the top leaning right.
-        let (italic, _) = lettering(size, 0.0, ITALIC);
-        assert!((flat_area(&italic) - area).abs() < area * 1e-3);
-        let (imin, imax) = flat_box(&italic);
-        assert!(imax.x - imin.x > max.x - min.x);
     }
 
     /// The rims' letters lie on the rim faces (a hair outside), between
