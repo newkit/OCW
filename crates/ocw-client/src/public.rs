@@ -227,6 +227,7 @@ pub fn trusted_files_host(server: Server) -> Option<String> {
 
 /// The hosts worlds may be fetched from: the built-in list, the selected
 /// server's files host ([`trusted_files_host`]) and `worlds.extra_hosts`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn world_hosts_for(server: Server, extra: &str) -> ocw_worldstore::http::HostList {
     let list = ocw_worldstore::http::HostList::builtin();
     match trusted_files_host(server) {
@@ -236,6 +237,7 @@ pub fn world_hosts_for(server: Server, extra: &str) -> ocw_worldstore::http::Hos
 }
 
 /// [`world_hosts_for`] the server `net.server` selected at the start.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn world_hosts(extra: &str) -> ocw_worldstore::http::HostList {
     world_hosts_for(selected(), extra)
 }
@@ -1228,6 +1230,7 @@ mod tests {
     /// `server` = production or testing (spec 11.6.1): `default` names the
     /// ride server and the accounts server of the same environment; an
     /// explicit URL and `off` are unchanged; the label says Test server.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_selected_servers_files_host_is_trusted_for_worlds() {
         let testing = "https://ocw-test.newk.it:44433/worlds/x/manifest.json";
