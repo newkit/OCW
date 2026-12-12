@@ -2,10 +2,12 @@
 //! I23 and I14 across UTM-zone borders; W2c (0) "count first"): the
 //! package's tiles meshed as both apps draw them, each triangle with its
 //! owner (`ocw_render::road_rules::measure_package`). Every place becomes a
-//! finding of its class (pending safety classes until W2c's gates, step
-//! 7): `world-builder quality` (unless `--no-road-rules`) and `world-builder
-//! road-rules --world PKG` (the counts per class and the largest places,
-//! CSV).
+//! finding of its class: `world-builder quality` (unless
+//! `--no-road-rules`), the last check of `package` and the `junctions` and
+//! `obstacles` / `barriers` post-steps ([`check`]; since W2c (7) the classes
+//! that are gates fail the build like I1 and I14, the others are reported,
+//! `ocw_worldgen::findings::classify`) and `world-builder road-rules --world
+//! PKG` (the counts per class and the largest places, CSV).
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -233,6 +235,13 @@ pub fn add_findings(pkg: &WorldPackage, rep: &RuleReport, r: &mut LintReport) {
             place(f),
         );
     }
+}
+
+/// Measures `pkg` (all tiles) and adds its findings to `r` (the build's
+/// checks, W2c (7)).
+pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
+    let rep = measure(pkg, None, &[]);
+    add_findings(pkg, &rep, r);
 }
 
 /// `world-builder road-rules`: the counts and the largest places per

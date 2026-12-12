@@ -137,6 +137,8 @@ pub fn finish_build(pkg: &WorldPackage, out: &Path) {
     stage("road surface holes", || {
         crate::holes_cmd::check(pkg, &mut r)
     });
+    // The road rules on the drawn meshes (I18 – I23, W2c (7)).
+    stage("road rules", || crate::road_rules_cmd::check(pkg, &mut r));
     // Windows and doors under the drawn ground (4.8.11 (d)).
     stage("building openings", || {
         crate::buildings_cmd::check(pkg, &mut r)
@@ -221,10 +223,13 @@ pub fn plants(pkg: &WorldPackage, r: &mut ocw_worldgen::lint::LintReport) {
 /// post-step ends with its invariants), before it is written.
 pub fn after_post_step(name: &str, pkg: &WorldPackage) {
     let mut parts = Parts::NONE;
+    // The road rules on the drawn meshes (I18 – I23, W2c (7)).
+    let mut road_rules = false;
     match name {
         "junctions" => {
             parts.roads = true;
             parts.junctions = true;
+            road_rules = true;
         }
         "smooth-terrain" => {
             parts.roads = true;
@@ -239,7 +244,12 @@ pub fn after_post_step(name: &str, pkg: &WorldPackage) {
             parts.water = true;
             parts.borders = true;
         }
-        "street-lamps" | "obstacles" => parts.objects = true,
+        "street-lamps" => parts.objects = true,
+        // The barrier lines are cut at the kerb (W2c (5)): I23.
+        "obstacles" => {
+            parts.objects = true;
+            road_rules = true;
+        }
         "vegetation" => {
             let mut r = ocw_worldgen::lint::LintReport::default();
             plants(pkg, &mut r);
@@ -251,13 +261,19 @@ pub fn after_post_step(name: &str, pkg: &WorldPackage) {
     }
     let mut c = Checks::default();
     c.package(name, pkg, parts);
-    // The junction sections change the drawn surfaces: their holes (I14).
-    if name == "junctions" {
+    // The junction sections change the drawn surfaces: their holes (I14)
+    // and the road rules (I18 – I23); the barrier cut the barriers (I23).
+    if name == "junctions" || road_rules {
         let mut r = ocw_worldgen::lint::LintReport {
             keep_all: true,
             ..Default::default()
         };
-        crate::holes_cmd::check(pkg, &mut r);
+        if name == "junctions" {
+            crate::holes_cmd::check(pkg, &mut r);
+        }
+        if road_rules {
+            crate::road_rules_cmd::check(pkg, &mut r);
+        }
         conclude(&findings::check_report(name, pkg, &r, mode()));
     }
 }
@@ -275,7 +291,7 @@ pub struct QualityArgs {
     pub objects: bool,
     /// Skip the measure of holes (I14; a quick look only).
     pub no_holes: bool,
-    /// Skip the road rules' detectors (I18 – I23; report only until W2c).
+    /// Skip the road rules' detectors (I18 – I23; a quick look only).
     pub no_road_rules: bool,
     /// The packages of the neighbouring UTM zones (R4).
     pub across: Vec<PathBuf>,

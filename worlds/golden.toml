@@ -275,7 +275,8 @@ max_count = 0
 note = "I10; the lake within its shore"
 
 # --- the road rules R1 – R10 (4.8.10 part 6, decided 2026-12-07 from four
-# pictures; W2c (0) counts them: every case red until W2c's steps) --------
+# pictures; W2c (0) counts them: every case red until W2c's steps; since W2c
+# (7) the green ones fail, the others wait with `since`) --------
 
 [[case]]
 name = "Punta de La Carretera: the side street ends 0.29 m off the lower road"
@@ -307,8 +308,7 @@ lon = 6.0
 radius_m = 60.0
 class = "zone_border_gap"
 max_count = 0
-since = "W2c"
-note = "picture (2), R4; `quality --name grid-west --across east.ocwpkg` (scripts/w2c-measure.sh grid); W2c (0): the packages meet at the border with a 0.04 m step – the 10 m gap of the picture is in the streamed grid cut, W2c (6)"
+note = "picture (2), R4; `quality --name grid-west --across east.ocwpkg` (scripts/w2c-measure.sh grid); W2c (0): the packages meet at the border with a 0.04 m step – the 10 m gap of the picture is in the streamed grid cut, W2c (6); W2c (6): 0 / 0 – green, fails from W2c (7) on"
 
 [[case]]
 name = "Landstrasse split, Balzers: no strip on another"
@@ -318,8 +318,7 @@ z = 9616.2
 radius_m = 40.0
 class = "road_overlap"
 max_count = 0
-since = "W2c"
-note = "picture (3), R3; W2c (0): 10 places, the largest 246 m²; scene w2c-landstrasse-split-*"
+note = "picture (3), R3; W2c (0): 10 places, the largest 246 m²; scene w2c-landstrasse-split-*; W2c (7) test build: 0 – green, fails from W2c (7) on"
 
 [[case]]
 name = "Landstrasse split, Balzers: no line across another road"
@@ -329,8 +328,7 @@ z = 9616.2
 radius_m = 40.0
 class = "marking_on_foreign_road"
 max_count = 0
-since = "W2c"
-note = "picture (3), R5; W2c (0): 16 places, the longest 77 m"
+note = "picture (3), R5; W2c (0): 16 places, the longest 77 m; W2c (7) test build: 0 – green, fails from W2c (7) on"
 
 [[case]]
 name = "Landstrasse split, Balzers: no sidewalk on the road"
@@ -340,8 +338,7 @@ z = 9616.2
 radius_m = 40.0
 class = "sidewalk_on_road"
 max_count = 0
-since = "W2c"
-note = "picture (3), R7; W2c (0): 5 places, the largest 124 m²"
+note = "picture (3), R7; W2c (0): 5 places, the largest 124 m²; W2c (7) test build: 0 – green, fails from W2c (7) on"
 
 [[case]]
 name = "Adlerkreisel: the island closed by a kerb"
@@ -351,8 +348,7 @@ z = 2061.0
 radius_m = 40.0
 class = "island_open"
 max_count = 0
-since = "W2c"
-note = "picture (4), R7; W2c (0): 30 m of the island's edge without a kerb; scene w2c-adlerkreisel-*"
+note = "picture (4), R7; W2c (0): 30 m of the island's edge without a kerb; scene w2c-adlerkreisel-*; W2c (7) test build: 0 – green, fails from W2c (7) on"
 
 [[case]]
 name = "Adlerkreisel: a clean outline"
@@ -362,5 +358,4 @@ z = 2061.0
 radius_m = 40.0
 class = "outline_spike"
 max_count = 0
-since = "W2c"
-note = "picture (4), R8; W2c (0): 5 corners turning up to 100°"
+note = "picture (4), R8; W2c (0): 5 corners turning up to 100°; W2c (7) test build: 0 – green, fails from W2c (7) on"

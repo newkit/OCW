@@ -1,0 +1,13 @@
+# W2c (7) scenes (scripts/w2c-gate-shots.sh): name package x,z yaw pitch distance
+# The road rules still not 0 on the test builds of today's pipeline (4.8.10 Q11), one place each.
+li-overlap-place3263 w2c7-test/liechtenstein-solve.ocwpkg -3175.5,2193.2 200 55 22
+li-mouth-step-place3029 w2c7-test/liechtenstein-solve.ocwpkg -1291.6,-1695.8 200 35 14
+li-sidewalk-on-place3201 w2c7-test/liechtenstein-solve.ocwpkg -3342.0,-5721.5 200 60 30
+li-kerb-on-place2623 w2c7-test/liechtenstein-solve.ocwpkg 422.1,-5606.0 200 55 22
+li-kerb-end-place36 w2c7-test/liechtenstein-solve.ocwpkg -3093.6,3012.0 200 45 14
+li-spike-place-1-2 w2c7-test/liechtenstein-solve.ocwpkg -692.3,2924.6 200 60 18
+li-marking-edge6923 w2c7-test/liechtenstein-solve.ocwpkg -4407.8,9999.1 200 55 20
+li-crossing-cut-way297976999 w2c7-test/liechtenstein-solve.ocwpkg 644.1,-5756.5 200 55 18
+an-overlap-apart-edge2407 w2c7-test/andorra-solve.ocwpkg -6131.3,-5481.0 200 55 30
+an-end-step-edge1277 w2c7-test/andorra-solve.ocwpkg -6581.9,1204.3 200 35 16
+an-twin-zebras-way320312557 w2c7-test/andorra-solve.ocwpkg -6619.9,131.8 200 55 18

@@ -3,7 +3,7 @@
 //!
 //! - **Classes.** Every lint check ([`crate::lint`]) belongs to an
 //!   invariant of 4.8.10 part 7 ([`classify`]): a **safety** class (I1,
-//!   I2, I4, I5, I9 buried, I10 – I12, I14, I16 – I23) fails the build at
+//!   I2, I4, I5, I9 buried, I10 – I12, I14, I16 – I24) fails the build at
 //!   its first finding, a **quality** class (I3, I6 – I9 floating, I13,
 //!   I15) is documented and counted against the world's quality level.
 //!   Until the stage that owns a safety class is built (W2c, W4, W5) the class
@@ -12,7 +12,9 @@
 //!   it, and no world is built with it (Q1 (a)). I4 and I14 fail since W2
 //!   (the road surface plan: every junction a surface, or reported), I5
 //!   since W3 (the joint height solve: one height per vertex by
-//!   construction).
+//!   construction), the road rules at 0 on the test builds (I20's open
+//!   islands, I21's notches, I23, I16 across zone borders) since W2c (7);
+//!   the other road rules wait for 4.8.10 Q11 ([`ROAD_RULES_OPEN`]).
 //! - **Findings.** [`records`] turns a lint with every finding kept
 //!   ([`crate::lint::lint_all`]) into one [`Record`] per finding: class,
 //!   invariant, place (lat / lon, tile), size and unit, the road or
@@ -130,6 +132,44 @@ const STRIPS: &str = "road strips and junction surfaces (separate pieces, W2c (2
 const DRESS: &str = "kerbs and sidewalks (per road piece, W2c (3))";
 const MARKINGS: &str = "markings and crossings (per road piece, W2c (4))";
 
+/// The road rules' lint keys (I16 across zone borders, I18 – I23) that
+/// are not gates yet: not 0 on the test builds of W2c (7) (Liechtenstein,
+/// Andorra, the Black Forest north cut), reported as pending safety classes
+/// until 4.8.10 Q11 is decided. Every other road rule fails the build at
+/// its first finding (W2c (7)).
+pub const ROAD_RULES_OPEN: &[&str] = &[
+    "road.overlap",
+    "junction.mouth_step",
+    "road.end_step",
+    "kerb.on_road",
+    "sidewalk.on_road",
+    "kerb.end",
+    "surface.outline.spike",
+    "marking.on_foreign_road",
+    "crossing.cut",
+    "crossing.twin",
+];
+
+/// What the open road rules wait for.
+pub const ROAD_RULES_PENDING: &str = "4.8.10 Q11";
+
+/// A road rule's class (W2c (7)): a gate, or pending while its key is in
+/// [`ROAD_RULES_OPEN`].
+fn road_rule(
+    key: &str,
+    invariant: &'static str,
+    name: &'static str,
+    unit: &'static str,
+    stage: &'static str,
+) -> Class {
+    let gate = if ROAD_RULES_OPEN.contains(&key) {
+        Gate::Pending(ROAD_RULES_PENDING)
+    } else {
+        Gate::Fail
+    };
+    safety(invariant, name, unit, stage, gate)
+}
+
 /// The class of a lint check key, `None` for keys that are no finding
 /// (counts, lengths, a cause's breakdown of a parent key that is the
 /// finding itself).
@@ -242,46 +282,42 @@ pub fn classify(key: &str) -> Option<Class> {
             safety("I16", "tile_seam", "m", "package tiles", Pending("W5"))
         }
         // The road rules R1 – R10 (4.8.10 part 6; W2c (0) counts them,
-        // W2c (7) makes them gates).
-        "road.holes.zone_border" => safety(
+        // W2c (7) makes them gates): the classes at 0 on the test builds of
+        // today's pipeline fail the build like I1 and I14; the others stay
+        // reported until 4.8.10 Q11 is decided ([`ROAD_RULES_OPEN`]).
+        "road.holes.zone_border" => road_rule(
+            k,
             "I16",
             "zone_border_gap",
             "m",
             "UTM-zone borders (package cut)",
-            Pending("W2c"),
         ),
-        "road.overlap" => safety("I18", "road_overlap", "m²", STRIPS, Pending("W2c")),
+        "road.overlap" => road_rule(k, "I18", "road_overlap", "m²", STRIPS),
         "road.sliver" => safety("I24", "road_sliver", "m²", STRIPS, Pending("W2c")),
-        "junction.mouth_step" => safety("I19", "mouth_step", "m", HEIGHTS, Pending("W2c")),
-        "road.end_step" => safety("I19", "end_step", "m", HEIGHTS, Pending("W2c")),
-        "kerb.on_road" => safety("I20", "kerb_on_road", "m²", DRESS, Pending("W2c")),
-        "sidewalk.on_road" => safety("I20", "sidewalk_on_road", "m²", DRESS, Pending("W2c")),
-        "island.open" => safety("I20", "island_open", "m", DRESS, Pending("W2c")),
-        "kerb.end" => safety("I20", "kerb_end", "m", DRESS, Pending("W2c")),
-        "surface.outline.spike" => safety("I21", "outline_spike", "°", OUTLINES, Pending("W2c")),
-        "surface.outline.notch" => safety("I21", "outline_notch", "m", OUTLINES, Pending("W2c")),
-        "marking.on_foreign_road" => safety(
-            "I22",
-            "marking_on_foreign_road",
-            "m",
-            MARKINGS,
-            Pending("W2c"),
-        ),
-        "crossing.cut" => safety("I22", "crossing_cut", "m²", MARKINGS, Pending("W2c")),
-        "crossing.twin" => safety("I22", "crossing_twin", "m", MARKINGS, Pending("W2c")),
-        "occupancy.barrier_on_road" => safety(
+        "junction.mouth_step" => road_rule(k, "I19", "mouth_step", "m", HEIGHTS),
+        "road.end_step" => road_rule(k, "I19", "end_step", "m", HEIGHTS),
+        "kerb.on_road" => road_rule(k, "I20", "kerb_on_road", "m²", DRESS),
+        "sidewalk.on_road" => road_rule(k, "I20", "sidewalk_on_road", "m²", DRESS),
+        "island.open" => road_rule(k, "I20", "island_open", "m", DRESS),
+        "kerb.end" => road_rule(k, "I20", "kerb_end", "m", DRESS),
+        "surface.outline.spike" => road_rule(k, "I21", "outline_spike", "°", OUTLINES),
+        "surface.outline.notch" => road_rule(k, "I21", "outline_notch", "m", OUTLINES),
+        "marking.on_foreign_road" => road_rule(k, "I22", "marking_on_foreign_road", "m", MARKINGS),
+        "crossing.cut" => road_rule(k, "I22", "crossing_cut", "m²", MARKINGS),
+        "crossing.twin" => road_rule(k, "I22", "crossing_twin", "m", MARKINGS),
+        "occupancy.barrier_on_road" => road_rule(
+            k,
             "I23",
             "barrier_on_road",
             "m",
             "placement (barriers: occupancy)",
-            Pending("W2c"),
         ),
-        "occupancy.barrier_on_sidewalk" => safety(
+        "occupancy.barrier_on_sidewalk" => road_rule(
+            k,
             "I23",
             "barrier_on_sidewalk",
             "m",
             "placement (barriers: occupancy)",
-            Pending("W2c"),
         ),
         _ => return None,
     })

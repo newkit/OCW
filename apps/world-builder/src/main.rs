@@ -45,6 +45,8 @@ mod plants_cmd;
 mod quality_cmd;
 mod recipe_cmd;
 mod road_rules_cmd;
+#[cfg(test)]
+mod road_rules_gate_tests;
 mod roads_cmd;
 mod roofs_cmd;
 mod traffic_counts_cmd;
@@ -1162,8 +1164,8 @@ enum Cmd {
         /// quick look only – a build always measures them).
         #[arg(long)]
         no_holes: bool,
-        /// Skip the road rules' detectors (R1 – R10, I18 – I23; report
-        /// only until W2c's gates).
+        /// Skip the road rules' detectors (R1 – R10, I18 – I23; a quick
+        /// look only – a build always measures them, W2c (7)).
         #[arg(long)]
         no_road_rules: bool,
         /// The package(s) of the neighbouring UTM zone(s): roads followed
@@ -1178,7 +1180,8 @@ enum Cmd {
     /// probed for roads on roads, steps at mouths and ends, kerbs and
     /// sidewalks on roads, open islands, outline spikes and notches,
     /// markings on other roads, cut crossings and barriers on roads. Prints
-    /// the counts per class and the largest places. Report only (exits 0).
+    /// the counts per class and the largest places. Report only (exits 0;
+    /// the build and `quality` fail on the classes that are gates, W2c (7)).
     RoadRules {
         #[arg(long)]
         world: PathBuf,

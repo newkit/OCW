@@ -381,39 +381,129 @@ fn records_carry_place_tile_ways_and_stage() {
     assert!(c.summary().contains("vertex_height_mismatch"));
 }
 
-/// The road rules' classes (spec 4.8.10 W2c (0)): safety classes of I16,
-/// I18 – I23, reported but pending until W2c's gates (step 7) – a default
-/// build does not fail on them, a strict one does.
+/// The road rules' classes (spec 4.8.10 W2c (0), (7)): safety classes of
+/// I16, I18 – I24. Since W2c (7) the classes at 0 on the test builds are
+/// gates – a default build fails at their first finding, like I1 and I14 –,
+/// the others are reported until 4.8.10 Q11 (a strict build fails on them).
 #[test]
-fn the_road_rules_are_pending_safety_classes() {
-    for (key, inv, name) in [
-        ("road.overlap", "I18", "road_overlap"),
-        ("junction.mouth_step", "I19", "mouth_step"),
-        ("road.end_step", "I19", "end_step"),
-        ("kerb.on_road", "I20", "kerb_on_road"),
-        ("sidewalk.on_road", "I20", "sidewalk_on_road"),
-        ("island.open", "I20", "island_open"),
-        ("kerb.end", "I20", "kerb_end"),
-        ("surface.outline.spike", "I21", "outline_spike"),
-        ("surface.outline.notch", "I21", "outline_notch"),
-        ("marking.on_foreign_road", "I22", "marking_on_foreign_road"),
-        ("crossing.cut", "I22", "crossing_cut"),
-        ("crossing.twin", "I22", "crossing_twin"),
-        ("occupancy.barrier_on_road", "I23", "barrier_on_road"),
+fn the_road_rules_are_safety_classes_gated_at_zero() {
+    for (key, inv, name, gate) in [
+        ("road.overlap", "I18", "road_overlap", false),
+        ("junction.mouth_step", "I19", "mouth_step", false),
+        ("road.end_step", "I19", "end_step", false),
+        ("kerb.on_road", "I20", "kerb_on_road", false),
+        ("sidewalk.on_road", "I20", "sidewalk_on_road", false),
+        ("island.open", "I20", "island_open", true),
+        ("kerb.end", "I20", "kerb_end", false),
+        ("surface.outline.spike", "I21", "outline_spike", false),
+        ("surface.outline.notch", "I21", "outline_notch", true),
+        (
+            "marking.on_foreign_road",
+            "I22",
+            "marking_on_foreign_road",
+            false,
+        ),
+        ("crossing.cut", "I22", "crossing_cut", false),
+        ("crossing.twin", "I22", "crossing_twin", false),
+        ("occupancy.barrier_on_road", "I23", "barrier_on_road", true),
         (
             "occupancy.barrier_on_sidewalk",
             "I23",
             "barrier_on_sidewalk",
+            true,
         ),
-        ("road.holes.zone_border", "I16", "zone_border_gap"),
-        ("road.sliver", "I24", "road_sliver"),
+        ("road.holes.zone_border", "I16", "zone_border_gap", true),
     ] {
         let c = classify(key).unwrap_or_else(|| panic!("{key}"));
         assert_eq!((c.invariant, c.name), (inv, name), "{key}");
         assert_eq!(c.severity, Severity::Safety);
-        assert_eq!(c.gate, Gate::Pending("W2c"), "{key}");
-        assert!(!fails(&c, Mode::Fail), "{key}");
+        if gate {
+            assert_eq!(c.gate, Gate::Fail, "{key}");
+        } else {
+            assert_eq!(c.gate, Gate::Pending(ROAD_RULES_PENDING), "{key}");
+        }
+        assert_eq!(ROAD_RULES_OPEN.contains(&key), !gate, "{key}");
+        assert_eq!(fails(&c, Mode::Fail), gate, "{key}");
         assert!(fails(&c, Mode::Strict), "{key}");
+        assert!(!fails(&c, Mode::Report), "{key}");
         assert_eq!(class_by_name(name).unwrap().name, name);
     }
+    // R11 (I24) is no part of W2c (7)'s gates.
+    let c = classify("road.sliver").unwrap();
+    assert_eq!((c.invariant, c.gate), ("I24", Gate::Pending("W2c")));
 }
+
+/// W2c (7): one planted finding of each road rule after a build stage – a
+/// gate stops the build, an open rule is reported (and stops a strict
+/// build); with none the stage passes, and `accept` agrees.
+#[test]
+fn a_planted_road_rule_finding_fails_the_build_at_its_gate() {
+    let g = t_junction(RoadClass::Secondary, 0.0, 0.0);
+    let pkg = package(&g);
+    let empty = LintReport {
+        keep_all: true,
+        ..Default::default()
+    };
+    for mode in [Mode::Fail, Mode::Strict] {
+        let c = check_report("package", &pkg, &empty, mode);
+        assert!(c.failure.is_none(), "{:?}", c.failure);
+    }
+    for key in ROAD_RULE_KEYS {
+        let mut r = LintReport {
+            keep_all: true,
+            ..Default::default()
+        };
+        r.add_at(
+            key,
+            1.0,
+            Case {
+                value: 1.0,
+                at: [10.0, 20.0],
+                osm: 7,
+                note: "planted".into(),
+            },
+            Place::Point,
+        );
+        let class = classify(key).unwrap();
+        let gate = !ROAD_RULES_OPEN.contains(&key);
+        let c = check_report("package", &pkg, &r, Mode::Fail);
+        assert_eq!(c.failure.is_some(), gate, "{key}: {:?}", c.failure);
+        if let Some((name, text)) = &c.failure {
+            assert_eq!(name, class.name);
+            assert!(text.contains(key), "{text}");
+        }
+        assert_eq!(c.counts.get(class.name), Some(&1), "{key}");
+        let c = check_report("package", &pkg, &r, Mode::Strict);
+        assert!(c.failure.is_some(), "{key}");
+        let c = check_report("package", &pkg, &r, Mode::Report);
+        assert!(c.failure.is_none(), "{key}");
+        // The verdict on the world: refused at a gate, pending otherwise.
+        let level = quality_level(&pkg, &r);
+        let acc = accept(&level, QUALITY_MIN_DEFAULT, None, Mode::Fail);
+        assert_eq!(acc.accepted, !gate, "{key}: {acc:?}");
+        assert_eq!(acc.safety_pending.len(), usize::from(!gate), "{key}");
+        if !gate {
+            assert_eq!(acc.safety_pending[0].2, ROAD_RULES_PENDING);
+        }
+    }
+}
+
+/// The road rules' lint keys (`ocw_render::road_rules::KEYS` without
+/// I24's slivers; the renderer is no dependency of this crate).
+const ROAD_RULE_KEYS: [&str; 15] = [
+    "road.overlap",
+    "junction.mouth_step",
+    "road.end_step",
+    "kerb.on_road",
+    "sidewalk.on_road",
+    "island.open",
+    "kerb.end",
+    "surface.outline.spike",
+    "surface.outline.notch",
+    "marking.on_foreign_road",
+    "crossing.cut",
+    "crossing.twin",
+    "occupancy.barrier_on_road",
+    "occupancy.barrier_on_sidewalk",
+    "road.holes.zone_border",
+];
