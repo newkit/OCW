@@ -44,6 +44,9 @@ zip = { workspace = true, optional = true }
 # outlines (the brand font or Oswald Bold, handed in by the app).
 tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd", "png-format"] }
 ttf-parser.workspace = true
+# The "newk it" lettering's fill (spec 14 Phase 15): constrained Delaunay
+# triangulation of the traced letters (pure Rust, WebAssembly).
+spade = "2.15"
 
 [lints]
 workspace = true

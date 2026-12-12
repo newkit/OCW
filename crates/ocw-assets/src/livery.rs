@@ -6,7 +6,7 @@
 //!
 //! The livery is geometry in its own paint slots, no textures (WebGL 2 and
 //! phones: no texture memory, sharp at any distance): "newk it" in hot
-//! pink italic block letters with a light outline along both sides of the
+//! pink italic Gobold Uplow letters, a light outline, along both sides of the
 //! down tube, a unicorn head on the head tube's front (white, closed eye,
 //! rainbow mane, golden horn – our own drawing in the style of the user's
 //! sticker), the rims' letters (pink at the front with a pink panel,
@@ -77,108 +77,75 @@ pub fn default_paint(model: &str) -> Option<ocw_core::Rgb> {
 
 // --- The lettering -----------------------------------------------------------
 
-/// A glyph of the retro rounded lower-case: its advance width and centre
-/// lines in x-heights (baseline 0, x-height 1; ascenders to 1.45).
-struct Glyph {
-    ch: char,
-    width: f32,
-    strokes: &'static [&'static [(f32, f32)]],
+/// "newk it" in Gobold Uplow, traced once from the licensed font into
+/// polygons (spec 3.2.7 *Exception – lettering as geometry*; the font
+/// file itself is never in the repository).
+mod newkit_lettering;
+
+/// The lettering's ink height (lowest point to the top of the k) in
+/// units of a caller's `size`, and how far the ink's middle sits above
+/// v = 0 – the box of the hand-drawn block letters it replaced, so the
+/// letters keep their size and place on the tube and the rims.
+const LETTER_HEIGHT: f32 = 1.75;
+const LETTER_RAISE: f32 = 0.105;
+
+/// The letters of "newk it" as closed contours in x-heights (baseline 0,
+/// the ink's left edge at 0), each letter's contours in turn.
+pub fn contours() -> Vec<Vec<Vec2>> {
+    newkit_lettering::LETTERS
+        .iter()
+        .flat_map(|(_, cs)| cs.iter())
+        .map(|c| c.iter().map(|&(x, y)| Vec2::new(x, y)).collect())
+        .collect()
 }
 
-const GLYPHS: &[Glyph] = &[
-    Glyph {
-        ch: 'n',
-        width: 1.0,
-        strokes: &[
-            &[(0.0, 0.0), (0.0, 1.0)],
-            &[(0.0, 1.0), (0.68, 1.0), (1.0, 0.68), (1.0, 0.0)],
-        ],
-    },
-    Glyph {
-        ch: 'e',
-        width: 1.0,
-        strokes: &[&[
-            (0.0, 0.5),
-            (1.0, 0.5),
-            (1.0, 0.68),
-            (0.68, 1.0),
-            (0.32, 1.0),
-            (0.0, 0.68),
-            (0.0, 0.32),
-            (0.32, 0.0),
-            (1.0, 0.0),
-        ]],
-    },
-    Glyph {
-        ch: 'w',
-        width: 1.5,
-        strokes: &[
-            &[
-                (0.0, 1.0),
-                (0.0, 0.32),
-                (0.32, 0.0),
-                (1.18, 0.0),
-                (1.5, 0.32),
-                (1.5, 1.0),
-            ],
-            &[(0.75, 0.0), (0.75, 0.78)],
-        ],
-    },
-    Glyph {
-        ch: 'k',
-        width: 0.95,
-        strokes: &[
-            &[(0.0, 0.0), (0.0, 1.45)],
-            &[(0.92, 1.0), (0.08, 0.42)],
-            &[(0.36, 0.62), (0.95, 0.0)],
-        ],
-    },
-    Glyph {
-        ch: 'i',
-        width: 0.0,
-        strokes: &[&[(0.0, 0.0), (0.0, 1.0)], &[(0.0, 1.3), (0.0, 1.42)]],
-    },
-    Glyph {
-        ch: 't',
-        width: 0.9,
-        strokes: &[
-            &[(0.25, 1.42), (0.25, 0.32), (0.57, 0.0), (0.9, 0.0)],
-            &[(0.0, 1.0), (0.82, 1.0)],
-        ],
-    },
-];
-
-/// The gap between letters and the width of a space (x-heights).
-const GAP: f32 = 0.3;
-const SPACE: f32 = 0.55;
-
-/// The centre lines of `text` in x-heights, the left edge of the first
-/// stroke's ink at 0 (`stroke`: the stroke width; `slant`: the italic's
-/// shear). Returns the strokes and the ink's width.
-pub fn layout(text: &str, stroke: f32, slant: f32) -> (Vec<Vec<Vec2>>, f32) {
-    let mut out = Vec::new();
-    let mut x = stroke * 0.5;
-    let mut right: f32 = 0.0;
-    for c in text.chars() {
-        if c == ' ' {
-            x += SPACE;
-            continue;
+/// Is `p` inside the contours (non-zero winding)?
+fn inside(contours: &[Vec<Vec2>], p: Vec2) -> bool {
+    let mut w = 0i32;
+    for c in contours {
+        for i in 0..c.len() {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            if (a.y <= p.y) != (b.y <= p.y) {
+                let x = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
+                if x > p.x {
+                    w += if b.y > a.y { 1 } else { -1 };
+                }
+            }
         }
-        let g = GLYPHS
-            .iter()
-            .find(|g| g.ch == c)
-            .unwrap_or_else(|| panic!("no glyph {c:?}"));
-        for s in g.strokes {
-            out.push(
-                s.iter()
-                    .map(|&(u, v)| Vec2::new(x + u + slant * v, v))
-                    .collect(),
-            );
-        }
-        right = x + g.width + stroke * 0.5;
-        x += g.width + stroke + GAP;
     }
-    (out, right)
+    w != 0
+}
+
+/// The area inside `contours` as triangles (a constrained Delaunay
+/// triangulation of the contours' points, the triangles inside kept).
+fn fill_contours(contours: &[Vec<Vec2>]) -> Flat {
+    use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
+    let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
+    for c in contours {
+        let handles: Vec<_> = c
+            .iter()
+            .map(|p| {
+                cdt.insert(Point2::new(f64::from(p.x), f64::from(p.y)))
+                    .expect("a finite point")
+            })
+            .collect();
+        for i in 0..handles.len() {
+            let (a, b) = (handles[i], handles[(i + 1) % handles.len()]);
+            if a != b && cdt.can_add_constraint(a, b) {
+                cdt.add_constraint(a, b);
+            }
+        }
+    }
+    let mut flat = Flat::default();
+    for face in cdt.inner_faces() {
+        let tri = face
+            .vertices()
+            .map(|v| Vec2::new(v.position().x as f32, v.position().y as f32));
+        if inside(contours, (tri[0] + tri[1] + tri[2]) / 3.0) {
+            flat.add_ccw(&tri);
+        }
+    }
+    flat
 }
 
 /// How a stroke ends.
@@ -202,6 +169,43 @@ impl Flat {
         let base = self.pts.len() as u32;
         self.pts.extend_from_slice(pts);
         self.tris.extend(tris.iter().map(|t| t.map(|i| base + i)));
+    }
+
+    /// One triangle, turned counter-clockwise.
+    fn add_ccw(&mut self, t: &[Vec2; 3]) {
+        if (t[1] - t[0]).perp_dot(t[2] - t[0]) < 0.0 {
+            self.add(&[t[0], t[2], t[1]], &[[0, 1, 2]]);
+        } else {
+            self.add(t, &[[0, 1, 2]]);
+        }
+    }
+
+    /// A band `2 hw` wide centred on the closed `contour` (mitred
+    /// corners): drawn under a fill of the contour it shows as a border
+    /// `hw` wide round it.
+    pub fn ring(&mut self, contour: &[Vec2], hw: f32) {
+        let n = contour.len();
+        if n < 3 {
+            return;
+        }
+        let dir = |i: usize| (contour[(i + 1) % n] - contour[i]).normalize_or_zero();
+        let offset: Vec<Vec2> = (0..n)
+            .map(|i| {
+                let (a, b) = (dir((i + n - 1) % n).perp(), dir(i).perp());
+                let m = (a + b).normalize_or(a);
+                m * (hw / m.dot(a).max(0.35))
+            })
+            .collect();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let (l0, r0) = (contour[i] + offset[i], contour[i] - offset[i]);
+            let (l1, r1) = (contour[j] + offset[j], contour[j] - offset[j]);
+            for t in [[l0, r0, l1], [r0, r1, l1]] {
+                if (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() > 1e-14 {
+                    self.add_ccw(&t);
+                }
+            }
+        }
     }
 
     pub fn triangles(&self) -> usize {
@@ -341,27 +345,48 @@ impl Flat {
     }
 }
 
-/// `text` as strokes: x-height `xh` (m), stroke width `stroke` and
-/// outline `outline` (x-heights; 0: none), italic `slant`, centred on
-/// the origin (the x-height's middle on v = 0). Returns (fill, outline).
-pub fn text(
-    s: &str,
-    xh: f32,
-    stroke: f32,
-    outline: f32,
-    slant: f32,
-    ends: Ends,
-    step: f32,
-) -> (Flat, Flat) {
-    let (strokes, width) = layout(s, stroke, slant);
-    let centre = Vec2::new(width * 0.5, 0.62);
-    let mut fill = Flat::default();
+/// "newk it" in its letters: `size` sets the ink's height (`LETTER_HEIGHT` ×
+/// `size`, m), `outline` the light border's width (m; 0: none), `slant`
+/// the italic's shear; centred on the origin (the ink's middle `LETTER_RAISE` ×
+/// `size` above v = 0). Returns (fill, outline). Not cut along u: the
+/// tube decals cut at the facets' creases, and a rim face is a plane on
+/// which a letter a few mm wide bends by far less than 0.1 mm.
+pub fn lettering(size: f32, outline: f32, slant: f32) -> (Flat, Flat) {
+    let raw = contours();
+    let (lo, hi) = raw
+        .iter()
+        .flatten()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p.y), hi.max(p.y))
+        });
+    let k = LETTER_HEIGHT * size / (hi - lo);
+    let sheared: Vec<Vec<Vec2>> = raw
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|p| Vec2::new((p.x + slant * (p.y - lo)) * k, (p.y - lo) * k))
+                .collect()
+        })
+        .collect();
+    let (left, right) = sheared
+        .iter()
+        .flatten()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), p| {
+            (l.min(p.x), r.max(p.x))
+        });
+    let centre = Vec2::new(
+        0.5 * (left + right),
+        0.5 * LETTER_HEIGHT * size - LETTER_RAISE * size,
+    );
+    let placed: Vec<Vec<Vec2>> = sheared
+        .iter()
+        .map(|c| c.iter().map(|p| *p - centre).collect())
+        .collect();
+    let fill = fill_contours(&placed);
     let mut line = Flat::default();
-    for st in &strokes {
-        let pts: Vec<Vec2> = st.iter().map(|p| (*p - centre) * xh).collect();
-        fill.stroke(&pts, stroke * 0.5 * xh, ends, step);
-        if outline > 0.0 {
-            line.stroke(&pts, (stroke * 0.5 + outline) * xh, ends, step);
+    if outline > 0.0 {
+        for c in &placed {
+            line.ring(c, outline);
         }
     }
     (fill, line)
@@ -570,7 +595,7 @@ pub fn down_tube_text(p: &mut Parts, a: Vec3, b: Vec3, r: f32, aero: f32, sides:
     // The letters as high as the tube's side allows (k's ascender
     // included): 26 mm on the aero tube.
     let xh = (0.8 * section.b).min(0.026);
-    let (fill, line) = text(NAME, xh, 0.3, 0.075, 0.22, Ends::Round, 1.0);
+    let (fill, line) = lettering(xh, 0.075 * xh, 0.22);
     // Up: the side of the section towards the top tube.
     let up0 = (Vec3::Y - along * Vec3::Y.dot(along)).normalize();
     let origin = a.lerp(b, 0.56);
@@ -733,7 +758,7 @@ impl TubeDecalFront {
 }
 
 /// The rim decals on both faces of a deep rim (hub `hub`, faces at
-/// ±`half_width`, from radius `inner` to `outer`): "newk it" in blocks
+/// ±`half_width`, from radius `inner` to `outer`): "newk it" in its letters
 /// round the upper front, and opposite a panel – the front rim's pink
 /// with the name small in ink, the rear rim's yellow letters and a
 /// small yellow block.
@@ -742,7 +767,7 @@ pub fn rim(p: &mut Parts, hub: Vec3, half_width: f32, inner: f32, outer: f32, re
     let mid = 0.5 * (inner + outer);
     let colour = if rear { YELLOW } else { PINK };
     let xh = depth * 0.46;
-    let (letters, _) = text(NAME, xh, 0.36, 0.0, 0.0, Ends::Square, 0.008);
+    let (letters, _) = lettering(xh, 0.0, 0.0);
     for s in [-1.0f32, 1.0] {
         let x = s * half_width;
         // The letters round the upper front (45° ahead of the top).
@@ -770,7 +795,7 @@ pub fn rim(p: &mut Parts, hub: Vec3, half_width: f32, inner: f32, outer: f32, re
         );
         panel.emit(p.slot(colour), &f, LIFT_FILL * 0.6);
         if !rear {
-            let (small, _) = text(NAME, depth * 0.2, 0.3, 0.0, 0.18, Ends::Square, 0.006);
+            let (small, _) = lettering(depth * 0.2, 0.0, 0.18);
             panel.emit(p.slot(INK), &small, LIFT_FILL);
         }
     }
@@ -811,13 +836,132 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_name_lays_out_left_to_right() {
-        let (strokes, width) = layout(NAME, 0.3, 0.0);
-        assert_eq!(strokes.len(), 12, "n 2, e 1, w 2, k 3, i 2, t 2");
-        assert!(width > 7.0 && width < 10.0, "{width}");
-        let first = strokes[0][0].x;
-        let last = strokes.last().unwrap()[0].x;
-        assert!(first < last);
+    fn the_letters_are_the_traced_word() {
+        let letters = newkit_lettering::LETTERS;
+        let chars: String = letters.iter().map(|(c, _)| *c).collect();
+        assert_eq!(chars, NAME.replace(' ', ""));
+        let counts: Vec<usize> = letters.iter().map(|(_, cs)| cs.len()).collect();
+        assert_eq!(counts, [1, 2, 1, 1, 2, 1], "e's counter, i's dot");
+        // Only this word's outlines: a few hundred points, no more.
+        let points: usize = letters
+            .iter()
+            .flat_map(|(_, cs)| cs.iter())
+            .map(|c| c.len())
+            .sum();
+        assert!((150..400).contains(&points), "{points} points");
+        let all = contours();
+        assert_eq!(all.len(), 8);
+        let min = all.iter().flatten().fold(Vec2::INFINITY, |m, p| m.min(*p));
+        let max = all
+            .iter()
+            .flatten()
+            .fold(Vec2::NEG_INFINITY, |m, p| m.max(*p));
+        assert!(min.x.abs() < 1e-3, "the ink starts at 0: {min}");
+        assert!(min.y > -0.05 && min.y < 0.01, "on the baseline: {min}");
+        assert!(max.y > 1.4 && max.y < 1.6, "k's ascender: {max}");
+        assert!(max.x > 3.3 && max.x < 4.0, "a condensed face: {max}");
+        // Left to right, every contour closed and not degenerate.
+        let lefts: Vec<f32> = letters
+            .iter()
+            .map(|(_, cs)| {
+                cs.iter()
+                    .flat_map(|c| c.iter())
+                    .map(|p| p.0)
+                    .fold(f32::INFINITY, f32::min)
+            })
+            .collect();
+        assert!(lefts.windows(2).all(|w| w[0] < w[1]), "{lefts:?}");
+        for c in &all {
+            assert!(c.len() >= 4 && signed_area(c).abs() > 1e-3);
+        }
+    }
+
+    fn signed_area(c: &[Vec2]) -> f32 {
+        0.5 * (0..c.len())
+            .map(|i| c[i].perp_dot(c[(i + 1) % c.len()]))
+            .sum::<f32>()
+    }
+
+    fn flat_area(f: &Flat) -> f32 {
+        f.tris
+            .iter()
+            .map(|t| {
+                let p = t.map(|i| f.pts[i as usize]);
+                0.5 * (p[1] - p[0]).perp_dot(p[2] - p[0])
+            })
+            .sum()
+    }
+
+    fn flat_box(f: &Flat) -> (Vec2, Vec2) {
+        let min = f.pts.iter().fold(Vec2::INFINITY, |m, p| m.min(*p));
+        let max = f.pts.iter().fold(Vec2::NEG_INFINITY, |m, p| m.max(*p));
+        (min, max)
+    }
+
+    /// The fill covers exactly the letters' ink (counters left open), in
+    /// the box the old block letters had; the outline reaches round it.
+    #[test]
+    fn the_lettering_fills_the_letters_in_their_box() {
+        let size = 0.02;
+        let (fill, line) = lettering(size, 0.075 * size, 0.0);
+        assert!(fill.tris.iter().all(|t| {
+            let p = t.map(|i| fill.pts[i as usize]);
+            (p[1] - p[0]).perp_dot(p[2] - p[0]) > 0.0
+        }));
+        let raw = contours();
+        let (lo, hi) = raw
+            .iter()
+            .flatten()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), p| {
+                (l.min(p.y), h.max(p.y))
+            });
+        let k = LETTER_HEIGHT * size / (hi - lo);
+        let ink: f32 = raw.iter().map(|c| signed_area(c)).sum::<f32>().abs() * k * k;
+        let area = flat_area(&fill);
+        assert!((area - ink).abs() < ink * 1e-3, "fill {area} vs ink {ink}");
+        let (min, max) = flat_box(&fill);
+        assert!(
+            (min.y + (0.5 * LETTER_HEIGHT - LETTER_RAISE) * size).abs() < 1e-5,
+            "{min}"
+        );
+        assert!(
+            (max.y - (0.5 * LETTER_HEIGHT + LETTER_RAISE) * size).abs() < 1e-5,
+            "{max}"
+        );
+        assert!((min.x + max.x).abs() < 1e-5, "centred: {min} {max}");
+        let (lmin, lmax) = flat_box(&line);
+        let o = 0.075 * size;
+        assert!(lmin.y < min.y - 0.9 * o && lmax.y > max.y + 0.9 * o);
+        assert!(lmin.x < min.x - 0.9 * o && lmax.x > max.x + 0.9 * o);
+        // The italic is sheared: the same area, the top leaning right.
+        let (italic, _) = lettering(size, 0.0, 0.22);
+        assert!((flat_area(&italic) - area).abs() < area * 1e-3);
+        let (imin, imax) = flat_box(&italic);
+        assert!(imax.x - imin.x > max.x - min.x);
+    }
+
+    /// The rims' letters lie on the rim faces (a hair outside), between
+    /// the rim's inner and outer radius, on both sides.
+    #[test]
+    fn rim_letters_lie_on_the_faces() {
+        let hub = Vec3::new(0.0, 0.35, -0.6);
+        let (hw, inner, outer) = (0.0125, 0.28, 0.335);
+        for rear in [false, true] {
+            let mut parts = Parts::new();
+            rim(&mut parts, hub, hw, inner, outer, rear);
+            let shape = parts.slot(if rear { YELLOW } else { PINK });
+            assert!(shape.triangles() > 100);
+            let mut sides = [0usize; 2];
+            for (p, n) in shape.positions.iter().zip(&shape.normals) {
+                let q = *p - hub;
+                assert!((q.x.abs() - hw).abs() < 0.001, "off the face: {q}");
+                assert!(n.x * q.x > 0.0, "the normal faces out");
+                let r = Vec2::new(q.y, q.z).length();
+                assert!(r > inner - 0.001 && r < outer + 0.001, "radius {r}");
+                sides[usize::from(q.x > 0.0)] += 1;
+            }
+            assert!(sides[0] > 0 && sides[0] == sides[1]);
+        }
     }
 
     #[test]
