@@ -244,14 +244,20 @@ pub fn run(
     csv: Option<&PathBuf>,
     top: usize,
 ) {
-    let pkg = crate::read_package(world);
+    let read = |p: &Path| {
+        crate::lod_cmd::read_world(p).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1);
+        })
+    };
+    let pkg = read(world);
     let tiles = tiles.map(|t| {
         crate::holes_cmd::parse_tiles(t).unwrap_or_else(|e| {
             eprintln!("--tiles: {e}");
             std::process::exit(2);
         })
     });
-    let others: Vec<WorldPackage> = across.iter().map(|p| crate::read_package(p)).collect();
+    let others: Vec<WorldPackage> = across.iter().map(|p| read(p)).collect();
     let others: Vec<&WorldPackage> = others.iter().collect();
     let mut rep = measure(&pkg, tiles.as_ref(), &others);
     if let (Some(g), Some(pj)) = (

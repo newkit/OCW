@@ -178,6 +178,39 @@ impl Dem {
         }
     }
 
+    /// Bytes of the grid heights (in memory or parked on disk).
+    pub fn grid_bytes(&self) -> usize {
+        self.grids.iter().map(GridLayer::bytes).sum()
+    }
+
+    /// Parks the grid heights in scratch files in `dir` when they take
+    /// more than `cache_bytes`, keeping about that much of the recently
+    /// used tiles in memory (spec 4.7 *Build memory*;
+    /// [`GridLayer::spill_to`]). Every height stays the same. Returns
+    /// whether anything was parked. Call after [`Dem::finish`].
+    pub fn spill_grids(
+        &mut self,
+        dir: &std::path::Path,
+        cache_bytes: usize,
+    ) -> std::io::Result<bool> {
+        let total = self.grid_bytes();
+        if total <= cache_bytes {
+            return Ok(false);
+        }
+        for l in &mut self.grids {
+            let tile = (l.nx * l.ny * 4).max(1);
+            // The cache split by the layers' sizes.
+            let share = (cache_bytes as f64 * l.bytes() as f64 / total as f64) as usize;
+            l.spill_to(dir, share / tile)?;
+        }
+        Ok(true)
+    }
+
+    /// Grid tiles read back from the scratch files so far.
+    pub fn spill_reads(&self) -> u64 {
+        self.grids.iter().map(GridLayer::spill_reads).sum()
+    }
+
     /// Elevation at (lat, lon): the grid layers in order, each blended
     /// into the rest by its coverage weight, then SRTM.
     pub fn elevation(&self, lat: f64, lon: f64) -> Option<f64> {

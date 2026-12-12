@@ -207,6 +207,7 @@ fn analyse(path: &str) {
         ground: &ground,
         deck: &|_| false,
         style: &style,
+        dead_ends: &[],
     };
     let pj = PackageJunctions::new(&pkg).expect("road graph");
     let size = f64::from(pkg.tile_size_m);
@@ -892,6 +893,7 @@ fn junction_verges_dump() {
         ground: &ground,
         deck: &|_| false,
         style: &style,
+        dead_ends: &[],
     };
     let key = ocw_world::TileKey::containing([f64::from(at[0]), f64::from(at[1])], size);
     let mut lines = String::new();

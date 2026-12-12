@@ -11095,6 +11095,7 @@ dependencies = [
  "ocw-worldstore",
  "serde_json",
  "tempfile",
+ "tikv-jemallocator",
 ]
 
 [[package]]

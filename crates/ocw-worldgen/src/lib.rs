@@ -89,3 +89,4 @@ pub mod traffic_counts;
 pub mod tunnels;
 pub mod vegetation;
 pub mod water;
+pub mod zone_seam;

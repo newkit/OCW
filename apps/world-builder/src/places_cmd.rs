@@ -116,7 +116,7 @@ pub fn outline_summary(o: &[PlaceOutline], secs: f64) -> Vec<String> {
         sum(&|x| x.mouths.len()),
     )];
     out.push(format!(
-        "  checks: {} places in more than one piece, {} sharp corners (> 60°) in {} places, {} mouth kinks in {} places, {} lost mouths in {} places, {} mouths joined, {} hub fillets",
+        "  checks: {} places in more than one piece, {} sharp corners (> 60°) in {} places, {} mouth kinks in {} places, {} lost mouths in {} places, {} mouths joined, {} hub fillets; cleaned before meshing (W2c (3)): {} corners rounded, {} spikes cut",
         with(&|x| x.checks.extra_pieces),
         sum(&|x| x.checks.sharp),
         with(&|x| x.checks.sharp),
@@ -126,6 +126,8 @@ pub fn outline_summary(o: &[PlaceOutline], secs: f64) -> Vec<String> {
         with(&|x| x.checks.lost_mouths),
         sum(&|x| x.checks.joined_mouths),
         sum(&|x| x.checks.fillets),
+        sum(&|x| x.checks.rounded),
+        sum(&|x| x.checks.spikes_cut),
     ));
     let mut tags = [0usize; 5];
     for r in o.iter().flat_map(|x| x.outer.iter().chain(&x.holes)) {

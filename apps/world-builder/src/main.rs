@@ -21,9 +21,12 @@
 //! world-builder patch check --world PKG FILE [--pbf PBF]
 //! world-builder recipe write --world PKG --log FILE   (the build recipe, spec 16H Q17; OCW_RECIPE_LOG)
 //! world-builder condition --world PKG [--pbf PBF…]   (road condition RCND, smoothness report)
+//! world-builder zone-seams --world ZONE_A.ocwpkg --across ZONE_B.ocwpkg   (roads across a UTM-zone border on one seam, 4.8.10 W2c (6))
 //! ```
 
 mod areas_index_cmd;
+#[cfg(test)]
+mod barrier_cut_tests;
 mod buildings_cmd;
 mod catalogue_cmd;
 mod dist;
@@ -33,6 +36,10 @@ mod incremental_cmd;
 mod junction_steps_cmd;
 mod lod_cmd;
 mod patch_cmd;
+#[cfg(test)]
+mod place_kerbs_tests;
+#[cfg(test)]
+mod place_markings_tests;
 mod places_cmd;
 mod plants_cmd;
 mod quality_cmd;
@@ -41,6 +48,8 @@ mod road_rules_cmd;
 mod roads_cmd;
 mod roofs_cmd;
 mod traffic_counts_cmd;
+#[cfg(test)]
+mod zone_seam_tests;
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -52,6 +61,14 @@ use ocw_worldgen::osm::OsmData;
 use ocw_worldgen::patch::Patching;
 use ocw_worldgen::profile::add_profiles;
 use ocw_worldgen::stages::{end as stage_end, start as stage_start, time as stage};
+
+/// jemalloc on Linux (spec 4.7 *Build memory*): the stages free large
+/// inputs (the raw OSM areas, the DEM) and glibc's malloc kept much of it
+/// resident; jemalloc gives it back (its background thread, `thp:never`
+/// from `.cargo/config.toml`, as in the game server, spec 11.5).
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 use ocw_worldgen::svg::{Colouring, graph_svg_with};
 
 #[derive(Parser)]
@@ -72,6 +89,13 @@ struct Cli {
     /// points last), kept only to measure test builds before / after.
     #[arg(long, global = true, default_value = "solve")]
     heights: Heights,
+    /// Threads for the road height solve's 16 km blocks (spec 4.8.10 B3):
+    /// `1` (default) - the fixed south-to-north order, one block in memory
+    /// at a time; `0` - all cores; `N` - N threads. The heights are the same
+    /// bits for every count; more threads hold 1 - 4 GB more while blocks
+    /// overlap, so switch it on only where memory is plentiful.
+    #[arg(long, global = true, default_value_t = 1)]
+    solve_threads: usize,
 }
 
 /// How the road heights are made (`--heights`).
@@ -83,6 +107,8 @@ enum Heights {
 }
 
 static HEIGHTS: std::sync::OnceLock<Heights> = std::sync::OnceLock::new();
+
+static SOLVE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
 fn heights() -> Heights {
     HEIGHTS.get().copied().unwrap_or_default()
@@ -184,6 +210,14 @@ enum Cmd {
         /// builds in OCW Studio).
         #[arg(long)]
         strict_patch: bool,
+        /// Memory for the --dem grid heights (MB): a larger DTM is parked
+        /// in a scratch file and its recently used tiles kept in this much
+        /// memory (spec 4.7 *Build memory*; the heights stay the same).
+        #[arg(long, value_name = "MB", default_value_t = 256)]
+        dem_cache_mb: u64,
+        /// Folder of that scratch file (default: the folder of --out).
+        #[arg(long, value_name = "DIR")]
+        dem_spill_dir: Option<PathBuf>,
         /// Build one piece of a large region on its solved roads (spec
         /// 4.7.3 Q7 (C), pass 2): FILE from `world-builder roads`; no graph
         /// is built or solved here, the region's whole graph, junction
@@ -247,6 +281,12 @@ enum Cmd {
         /// The stage profile as JSON (as `package --profile`).
         #[arg(long, value_name = "FILE")]
         profile: Option<PathBuf>,
+        /// As `package --dem-cache-mb`.
+        #[arg(long, value_name = "MB", default_value_t = 256)]
+        dem_cache_mb: u64,
+        /// As `package --dem-spill-dir` (default: the folder of --out).
+        #[arg(long, value_name = "DIR")]
+        dem_spill_dir: Option<PathBuf>,
     },
     /// World patches (spec §14 Phase 16 16C).
     Patch {
@@ -429,6 +469,22 @@ enum Cmd {
         /// OSM extracts the package was built from.
         #[arg(long, required = true)]
         pbf: Vec<PathBuf>,
+        /// Write the package here instead.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Sign the renewed manifest with this signing key.
+        #[arg(long, value_name = "KEY")]
+        sign_key: Option<PathBuf>,
+    },
+    /// Barriers outside the kerb (spec 4.8.10 W2c (5), R10): the fences,
+    /// walls, hedges and guard rails of the section OBST of an existing
+    /// package cut back where they run over a carriageway, kerb or
+    /// sidewalk as both apps draw them (the manifest is renewed);
+    /// `package` and `obstacles` cut them too.
+    Barriers {
+        /// The package (rewritten in place unless --out is given).
+        #[arg(long)]
+        world: PathBuf,
         /// Write the package here instead.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -1129,7 +1185,8 @@ enum Cmd {
         /// Only these tiles (`x,z;x,z…`).
         #[arg(long)]
         tiles: Option<String>,
-        /// The package(s) of the neighbouring UTM zone(s) (R4).
+        /// The package(s) of the neighbouring UTM zone(s) (R4). Packages
+        /// or grid zones (`…/grid.json#31N`), like `--world`.
         #[arg(long)]
         across: Vec<PathBuf>,
         /// Write every place as CSV.
@@ -1138,6 +1195,29 @@ enum Cmd {
         /// Print this many of the largest places per class.
         #[arg(long, default_value_t = 5)]
         top: usize,
+    },
+    /// Roads continuous across a UTM-zone border (spec 4.8.10 W2c (6),
+    /// R4): every road crossing between the package and its neighbour in
+    /// the other zone is laid on one shared seam line – the two cut ends
+    /// at their middle and mean height, the end rows along the mean
+    /// direction, both profiles, strips and the terrain under them blended
+    /// over a ramp. Both packages are rewritten (manifests renewed); run it
+    /// right after building them, before routes, `barriers` and `grid`.
+    #[command(name = "zone-seams")]
+    ZoneSeams {
+        /// The package of one zone.
+        #[arg(long)]
+        world: PathBuf,
+        /// The package of the neighbouring zone.
+        #[arg(long)]
+        across: PathBuf,
+        /// Only report what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Also list the strips' points near each cut before (drawn and
+        /// ridden height, latitude / longitude).
+        #[arg(long)]
+        verbose: bool,
     },
     /// Buildings on slopes (spec 4.8.11 (d)): the windows and doors of the
     /// houses as both apps draw them, and those under the drawn ground
@@ -1932,8 +2012,10 @@ fn read_area_inputs(
     near: &Region,
     proj: &ocw_world::geo::Projection,
 ) -> AreaInputs {
+    // Each extract thinned as it is read (spec 4.7 *Build memory*), the
+    // exact cut to the region after the merge.
     let mut data = stage("read PBF areas", || {
-        ocw_worldgen::areas::AreaData::read_pbfs(pbfs).unwrap_or_else(|e| {
+        ocw_worldgen::areas::AreaData::read_pbfs_near(pbfs, load_box(near)).unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1);
         })
@@ -2001,6 +2083,7 @@ fn solve_options(proj: &ocw_world::geo::Projection) -> ocw_worldgen::surface_sol
             ocw_world::geo::Projection::Utm(f) => Some(ss::grid_anchor(f)),
             ocw_world::geo::Projection::Local(_) => None,
         },
+        threads: SOLVE_THREADS.load(std::sync::atomic::Ordering::Relaxed),
         ..ss::Options::default()
     }
 }
@@ -2530,6 +2613,9 @@ struct PackageArgs {
     patches: Vec<ocw_world::patch::LoadedPatch>,
     /// Fail on an operation whose target is gone (16H Q7 (a)).
     strict_patch: bool,
+    /// The DTM heights kept in memory, and where the rest waits.
+    dem_cache_mb: u64,
+    dem_spill_dir: Option<PathBuf>,
     /// A piece on the region's solved roads (spec 4.7.3 Q7 (C)).
     roads: Option<PathBuf>,
     piece_margin_tiles: i32,
@@ -2722,6 +2808,30 @@ fn junctions_of(
     std::sync::Arc::new(i)
 }
 
+/// Parks a DTM larger than `cache_mb` in a scratch file in `dir` (default:
+/// the folder of `out`), its recently used tiles in memory (spec 4.7
+/// *Build memory*; every height stays the same).
+fn park_dem(dem: &mut Dem, cache_mb: u64, dir: Option<PathBuf>, out: &std::path::Path) {
+    let dir = dir.unwrap_or_else(|| match out.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    });
+    let cache = usize::try_from(cache_mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
+    let _ = std::fs::create_dir_all(&dir);
+    match stage("park the DTM", || dem.spill_grids(&dir, cache)) {
+        Ok(true) => println!(
+            "dem: {:.0} MB of grid heights parked in {}, {cache_mb} MB of tiles kept in memory",
+            dem.grid_bytes() as f64 / 1e6,
+            dir.display()
+        ),
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("{}: {e} (the DTM cannot be parked on disk)", dir.display());
+            std::process::exit(1);
+        }
+    }
+}
+
 /// `world-builder roads` (spec 4.7.3 Q7 (C), pass 1): the solved roads of
 /// the whole region, written to `out` for its pieces.
 #[allow(clippy::too_many_arguments)]
@@ -2735,18 +2845,24 @@ fn solved_roads(
     samples: u32,
     (margin_tiles, cover): (i32, ocw_worldgen::package::TileCover),
     out: &std::path::Path,
+    dem_cache_mb: u64,
+    dem_spill_dir: Option<PathBuf>,
 ) {
     let t = Instant::now();
     quality_cmd::begin_build();
     let (region, _) = cut_region(&src.poly, None, origin, projection);
     let proj = region.projection();
     let osm = stage("read OSM roads", || read_osm(&src.pbf, &region));
-    let dem = stage("elevation (DEM)", || load_dem(&src, &region));
-    // The water test of the bridge detection; the areas go after it.
+    let mut dem = stage("elevation (DEM)", || load_dem(&src, &region));
+    park_dem(&mut dem, dem_cache_mb, dem_spill_dir, out);
+    // The water test of the bridge detection; the areas go after it (the
+    // raw OSM areas at once, spec 4.7 *Build memory*).
     let inputs = clean.then(|| {
-        stage("read OSM areas", || {
+        let mut i = stage("read OSM areas", || {
             read_area_inputs(&src.pbf, &region, &proj)
-        })
+        });
+        i.data = Default::default();
+        i
     });
     let water_test = inputs.as_ref().map(|i| {
         stage("water test index", || {
@@ -2904,6 +3020,8 @@ fn package(args: PackageArgs) {
         out,
         patches,
         strict_patch,
+        dem_cache_mb,
+        dem_spill_dir,
         roads,
         piece_margin_tiles,
     } = args;
@@ -2948,15 +3066,29 @@ fn package(args: PackageArgs) {
     if !patches.is_empty() {
         stage("patch: OSM ways", || patching.on_osm(&mut osm));
     }
-    let dem = stage("elevation (DEM)", || load_dem(&src, &near));
+    let mut dem = stage("elevation (DEM)", || load_dem(&src, &near));
+    park_dem(&mut dem, dem_cache_mb, dem_spill_dir, &out);
     let clean = !no_clean;
     let ta = Instant::now();
-    let inputs = (!no_areas || clean).then(|| {
+    let mut inputs = (!no_areas || clean).then(|| {
         stage("read OSM areas", || {
             read_area_inputs(&src.pbf, &near, &proj)
         })
     });
     let read_s = ta.elapsed().as_secs_f64();
+    // The building footprints now, so the raw OSM areas (most of the
+    // memory read) can go before the road graph (spec 4.7 *Build memory*).
+    let footprints = inputs.as_ref().filter(|_| !no_areas).map(|i| {
+        stage("building footprints", || {
+            (
+                ocw_worldgen::buildings::footprints(&i.data, &proj),
+                ocw_worldgen::buildings::part_footprints(&i.data, &proj),
+            )
+        })
+    });
+    if let Some(i) = inputs.as_mut() {
+        i.data = Default::default();
+    }
     let water_test = inputs.as_ref().filter(|_| clean).map(|i| {
         stage("water test index", || {
             ocw_worldgen::bridges::WaterTest::new(&i.areas, &i.lines, &i.outlines)
@@ -3140,14 +3272,6 @@ fn package(args: PackageArgs) {
         let (lat, lon) = proj.unproject(p);
         dem.elevation(lat, lon)
     };
-    let footprints = inputs.as_ref().filter(|_| !no_areas).map(|i| {
-        stage("building footprints", || {
-            (
-                ocw_worldgen::buildings::footprints(&i.data, &proj),
-                ocw_worldgen::buildings::part_footprints(&i.data, &proj),
-            )
-        })
-    });
     if let (false, Some(i)) = (no_areas, inputs.as_ref()) {
         let tl = Instant::now();
         let ls = stage("land use", || {
@@ -3245,6 +3369,15 @@ fn package(args: PackageArgs) {
             });
             area_report.push(river_report(&rs));
         }
+    }
+    // Nothing samples the DEM or the conformed terrain from here on.
+    drop(terrain);
+    let dem_reads = dem.spill_reads();
+    drop(dem);
+    if dem_reads > 0 {
+        area_report.push(format!(
+            "dem: {dem_reads} grid tiles read back from the scratch file"
+        ));
     }
     if clean {
         // A light smoothing off the roads (spec §4.8.8 Q7 (d)), before the
@@ -3414,9 +3547,24 @@ fn package(args: PackageArgs) {
         area_report.push(junction_summary(&j));
         pkg.junctions = Some(std::sync::Arc::new(j));
     }
+    // The roads' OSM layers (section RLYR): the lamp check's levels (spec
+    // 4.6 *Street lamps*, v9.10); a piece has the whole region's.
+    pkg.look.road_layers = match from_roads.as_mut() {
+        Some(r) => r.road_layers.take(),
+        None => pkg
+            .graph
+            .as_deref()
+            .and_then(ocw_worldgen::plan_check::kept_road_layers),
+    };
+    // Barriers outside the kerb (spec 4.8.10 W2c (5), R10): the OBST lines
+    // cut back at the roads and sidewalks as drawn, now that the junctions
+    // and places are stored.
+    if pkg.obstacles.is_some() {
+        area_report.push(cut_barriers(&mut pkg));
+    }
     // The plants last (spec 4.6.1, decision 2026-12-11, S1): the stored
     // trees (OBST tree cells, planted trees) from the finished package,
-    // after the junction surfaces exist – placed before them, a trunk
+    // after the junction surfaces exist and the barriers are cut at the kerb – placed before them, a trunk
     // could stand inside a junction patch (Liechtenstein, 2026-12-11).
     if !no_areas
         && let Some(st) = stage("plants (OBST trees)", || {
@@ -3428,15 +3576,6 @@ fn package(args: PackageArgs) {
             st.trees, st.tree_tiles
         ));
     }
-    // The roads' OSM layers (section RLYR): the lamp check's levels (spec
-    // 4.6 *Street lamps*, v9.10); a piece has the whole region's.
-    pkg.look.road_layers = match from_roads.as_mut() {
-        Some(r) => r.road_layers.take(),
-        None => pkg
-            .graph
-            .as_deref()
-            .and_then(ocw_worldgen::plan_check::kept_road_layers),
-    };
     // An official build stops on a patch target that is gone, before the
     // package is written (16H Q7 (a)).
     if strict_patch && let Some(msg) = patch_cmd::strict_failure(&patching.report) {
@@ -3453,6 +3592,9 @@ fn package(args: PackageArgs) {
         }
         _ => false,
     };
+    // The OSM inputs are done with: free them before the checks.
+    drop(water_test);
+    drop((inputs, footprints, road_zone, osm));
     if let Some(dir) = out.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -3545,10 +3687,6 @@ impl OsmRoofColours {
         if pbfs.is_empty() {
             return out;
         }
-        let mut data = ocw_worldgen::areas::AreaData::read_pbfs(pbfs).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(1);
-        });
         let proj = pkg.projection();
         let size = f64::from(pkg.tile_size_m);
         let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
@@ -3559,7 +3697,13 @@ impl OsmRoofColours {
         }
         let (n, w) = proj.unproject(lo);
         let (s, e) = proj.unproject(hi);
-        data.retain_near((s.min(n), w.min(e), s.max(n), w.max(e)));
+        let bounds = (s.min(n), w.min(e), s.max(n), w.max(e));
+        let mut data =
+            ocw_worldgen::areas::AreaData::read_pbfs_near(pbfs, bounds).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(1);
+            });
+        data.retain_near(bounds);
         for fp in ocw_worldgen::buildings::footprints(&data, &proj) {
             let Some(rgb) = fp
                 .tags
@@ -3995,7 +4139,7 @@ fn vegetation(
     let before = std::fs::metadata(world).map_or(0, |m| m.len());
     let bounds = package_box(&pkg, 100.0);
     let mut areas = stage("read PBF areas", || {
-        ocw_worldgen::areas::AreaData::read_pbfs(pbf).unwrap_or_else(|e| {
+        ocw_worldgen::areas::AreaData::read_pbfs_near(pbf, bounds).unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1);
         })
@@ -5181,21 +5325,131 @@ fn print_obstacle_examples(pkg: &ocw_world::WorldPackage) {
     }
 }
 
-/// `world-builder obstacles` (spec §14 Phase 12 K3), or with `lamps_only`
-/// `world-builder street-lamps` (only the mapped street lamps replaced).
+/// What [`obstacles`] renews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObstacleMode {
+    /// `world-builder obstacles`: the whole section from OSM.
+    All,
+    /// `world-builder street-lamps`: only the mapped street lamps.
+    Lamps,
+    /// `world-builder barriers`: only the barriers cut at the kerb (no
+    /// OSM read).
+    Barriers,
+}
+
+/// `world-builder zone-seams` (spec 4.8.10 W2c (6), R4).
+fn zone_seams(world: &std::path::Path, across: &std::path::Path, dry_run: bool, verbose: bool) {
+    let mut a = stage("read package", || read_package(world));
+    let mut b = stage("read package", || read_package(across));
+    if verbose {
+        for (pkg, other) in [(&a, &b), (&b, &a)] {
+            let (g, go) = (
+                pkg.graph.as_deref().unwrap(),
+                other.graph.as_deref().unwrap(),
+            );
+            let links = ocw_world::border::match_border(
+                ocw_world::border::Placed {
+                    graph: g,
+                    projection: pkg.projection(),
+                },
+                ocw_world::border::Placed {
+                    graph: go,
+                    projection: other.projection(),
+                },
+            );
+            for l in links {
+                let end = g.vertices[l.here.0 as usize];
+                println!("  {} edge {} at {:?}:", pkg.name, l.here_edge, end);
+                for (r, y, h, lat, lon) in
+                    ocw_worldgen::zone_seam::strip_heights_near(pkg, l.here_edge, end, 12.0)
+                {
+                    println!("    {r:6.2} m: drawn {y:.3}, profile {h:.3} at {lat:.8},{lon:.8}");
+                }
+                for q in g.edges[l.here_edge]
+                    .points
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .chain(g.edges[l.here_edge].points.iter().take(3))
+                {
+                    let (lat, lon) = pkg.projection().unproject(*q);
+                    println!("    edge point {lat:.8},{lon:.8}");
+                }
+            }
+        }
+    }
+    let r = stage("zone seams", || {
+        ocw_worldgen::zone_seam::seam_packages(&mut a, &mut b)
+    });
+    for l in &r.links {
+        println!(
+            "  way {} at {:.5},{:.5}: ends {:.3} m apart, step {:.3} m, {:.2}° apart, widths {:.2} / {:.2} m; {}",
+            l.osm_way,
+            l.lat,
+            l.lon,
+            l.gap_m,
+            l.step_m,
+            l.angle_deg,
+            l.widths_m[0],
+            l.widths_m[1],
+            match &l.left {
+                Some(w) => format!("left: {w}"),
+                None => format!(
+                    "seamed (ramps {:.0} / {:.0} m, end strips {} / {})",
+                    l.ramps_m[0], l.ramps_m[1], l.ends[0], l.ends[1]
+                ),
+            }
+        );
+    }
+    println!("{}", r.summary());
+    if dry_run || r.seamed() == 0 {
+        return;
+    }
+    // The barriers again, each against both zones' roads as drawn now
+    // (W2c (5) / (6)).
+    let ca = stage("barriers cut at the kerb (OBST)", || {
+        ocw_render::barrier_cut::cut_package_across(&mut a, &[&b])
+    });
+    let cb = stage("barriers cut at the kerb (OBST)", || {
+        ocw_render::barrier_cut::cut_package_across(&mut b, &[&a])
+    });
+    println!("{}\n{}", ca.summary(), cb.summary());
+    write_package(&a, world);
+    write_package(&b, across);
+    println!("written: {} and {}", world.display(), across.display());
+}
+
+/// The barrier lines of `pkg` cut back at the kerb line (spec 4.8.10 W2c
+/// (5), R10; `ocw_render::barrier_cut`), after its junctions are stored.
+fn cut_barriers(pkg: &mut ocw_world::WorldPackage) -> String {
+    stage("barriers cut at the kerb (OBST)", || {
+        ocw_render::barrier_cut::cut_package(pkg)
+    })
+    .summary()
+}
+
+/// `world-builder obstacles` (spec §14 Phase 12 K3), `street-lamps` (only
+/// the mapped street lamps replaced) or `barriers` (only the barriers cut
+/// at the kerb).
 fn obstacles(
     world: &std::path::Path,
     pbf: &[PathBuf],
     out: Option<PathBuf>,
     key: Option<&ocw_world::manifest::SigningKeyPair>,
-    lamps_only: bool,
+    mode: ObstacleMode,
 ) {
     let t = Instant::now();
     let mut pkg = stage("read package", || read_package(world));
     let before = std::fs::metadata(world).map_or(0, |m| m.len());
-    let data = read_barriers(pbf, &pkg);
+    let data = if mode == ObstacleMode::Barriers {
+        ocw_worldgen::obstacles::BarrierData::default()
+    } else {
+        read_barriers(pbf, &pkg)
+    };
     let proj = pkg.projection();
-    if lamps_only {
+    if mode == ObstacleMode::Barriers {
+        println!("{}", cut_barriers(&mut pkg));
+    } else if mode == ObstacleMode::Lamps {
         let st = stage("street lamps (OBST)", || {
             ocw_worldgen::obstacles::set_street_lamps(&mut pkg, &data, &proj)
         });
@@ -5239,6 +5493,7 @@ fn obstacles(
             ocw_worldgen::obstacles::add_obstacles(&mut pkg, &data, &proj)
         });
         println!("obstacles (OBST): {}", st.summary());
+        println!("{}", cut_barriers(&mut pkg));
     }
     print_obstacle_examples(&pkg);
     let path = out.unwrap_or_else(|| world.to_path_buf());
@@ -5611,6 +5866,7 @@ fn main() {
     let cli = Cli::parse();
     quality_cmd::set_mode(cli.invariants);
     let _ = HEIGHTS.set(cli.heights);
+    SOLVE_THREADS.store(cli.solve_threads, std::sync::atomic::Ordering::Relaxed);
     match cli.command {
         Cmd::Areas { pbf, at, radius } => areas_at(&pbf, at, radius),
         Cmd::AreasIndex {
@@ -5669,6 +5925,12 @@ fn main() {
             csv,
             top,
         } => road_rules_cmd::run(&world, tiles.as_deref(), &across, csv.as_ref(), top),
+        Cmd::ZoneSeams {
+            world,
+            across,
+            dry_run,
+            verbose,
+        } => zone_seams(&world, &across, dry_run, verbose),
         Cmd::Holes {
             world,
             tiles,
@@ -5946,7 +6208,7 @@ fn main() {
                     std::process::exit(1);
                 })
             });
-            obstacles(&world, &pbf, out, key.as_ref(), false);
+            obstacles(&world, &pbf, out, key.as_ref(), ObstacleMode::All);
             print_stage_profile(None);
         }
         Cmd::Pylons {
@@ -5979,6 +6241,20 @@ fn main() {
             shores(&world, &pbf, out, key.as_ref());
             print_stage_profile(None);
         }
+        Cmd::Barriers {
+            world,
+            out,
+            sign_key,
+        } => {
+            let key = sign_key.map(|k| {
+                ocw_worldstore::keys::read_signing_key(&k).unwrap_or_else(|e| {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                })
+            });
+            obstacles(&world, &[], out, key.as_ref(), ObstacleMode::Barriers);
+            print_stage_profile(None);
+        }
         Cmd::StreetLamps {
             world,
             pbf,
@@ -5991,7 +6267,7 @@ fn main() {
                     std::process::exit(1);
                 })
             });
-            obstacles(&world, &pbf, out, key.as_ref(), true);
+            obstacles(&world, &pbf, out, key.as_ref(), ObstacleMode::Lamps);
             print_stage_profile(None);
         }
         Cmd::Check { world, peak } => {
@@ -6344,6 +6620,8 @@ fn main() {
             profile,
             patch,
             strict_patch,
+            dem_cache_mb,
+            dem_spill_dir,
             roads,
             piece_margin_tiles,
         } => {
@@ -6373,6 +6651,8 @@ fn main() {
                 out: out.clone(),
                 patches,
                 strict_patch,
+                dem_cache_mb,
+                dem_spill_dir,
                 roads,
                 piece_margin_tiles,
             });
@@ -6401,6 +6681,8 @@ fn main() {
             land_tiles,
             out,
             profile,
+            dem_cache_mb,
+            dem_spill_dir,
         } => {
             let cover = tile_cover(tiles_near_roads, land_tiles);
             solved_roads(
@@ -6413,6 +6695,8 @@ fn main() {
                 samples,
                 (margin_tiles, cover),
                 &out,
+                dem_cache_mb,
+                dem_spill_dir,
             );
             print_stage_profile(profile.as_deref());
         }

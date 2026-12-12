@@ -1,0 +1,8 @@
+# W2c (4) scenes (scripts/w2c-marking-shots.sh): name package x,z yaw pitch distance
+# Zebras on places cut at the mouth row before (Liechtenstein, W2c (3) test package).
+li-zebra-2638 w2c3-test/liechtenstein-after.ocwpkg -733.6,-6469.7 200 65 22
+li-zebra-2713 w2c3-test/liechtenstein-after.ocwpkg -2921.0,-6858.7 200 65 22
+li-zebra-326 w2c3-test/liechtenstein-after.ocwpkg -717.9,4522.0 200 65 22
+li-zebra-2638-rider w2c3-test/liechtenstein-after.ocwpkg -733.6,-6469.7 160 8 10
+# The golden twin zebras beside the knot 2359 (Tenerife edges 44664 / 51655).
+te-twin-2359 w2c-2b4-test/tenerife-places.ocwpkg -20215.8,24700.0 200 65 25
