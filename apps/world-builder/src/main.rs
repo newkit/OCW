@@ -21,6 +21,7 @@
 //! world-builder patch check --world PKG FILE [--pbf PBF]
 //! world-builder recipe write --world PKG --log FILE   (the build recipe, spec 16H Q17; OCW_RECIPE_LOG)
 //! world-builder condition --world PKG [--pbf PBF…]   (road condition RCND, smoothness report)
+//! world-builder zone-seams --world ZONE_A.ocwpkg --across ZONE_B.ocwpkg   (roads across a UTM-zone border on one seam, 4.8.10 W2c (6))
 //! ```
 
 mod areas_index_cmd;
@@ -47,6 +48,8 @@ mod road_rules_cmd;
 mod roads_cmd;
 mod roofs_cmd;
 mod traffic_counts_cmd;
+#[cfg(test)]
+mod zone_seam_tests;
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -1119,7 +1122,8 @@ enum Cmd {
         /// Only these tiles (`x,z;x,z…`).
         #[arg(long)]
         tiles: Option<String>,
-        /// The package(s) of the neighbouring UTM zone(s) (R4).
+        /// The package(s) of the neighbouring UTM zone(s) (R4). Packages
+        /// or grid zones (`…/grid.json#31N`), like `--world`.
         #[arg(long)]
         across: Vec<PathBuf>,
         /// Write every place as CSV.
@@ -1128,6 +1132,29 @@ enum Cmd {
         /// Print this many of the largest places per class.
         #[arg(long, default_value_t = 5)]
         top: usize,
+    },
+    /// Roads continuous across a UTM-zone border (spec 4.8.10 W2c (6),
+    /// R4): every road crossing between the package and its neighbour in
+    /// the other zone is laid on one shared seam line – the two cut ends
+    /// at their middle and mean height, the end rows along the mean
+    /// direction, both profiles, strips and the terrain under them blended
+    /// over a ramp. Both packages are rewritten (manifests renewed); run it
+    /// right after building them, before routes, `barriers` and `grid`.
+    #[command(name = "zone-seams")]
+    ZoneSeams {
+        /// The package of one zone.
+        #[arg(long)]
+        world: PathBuf,
+        /// The package of the neighbouring zone.
+        #[arg(long)]
+        across: PathBuf,
+        /// Only report what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Also list the strips' points near each cut before (drawn and
+        /// ridden height, latitude / longitude).
+        #[arg(long)]
+        verbose: bool,
     },
     /// Buildings on slopes (spec 4.8.11 (d)): the windows and doors of the
     /// houses as both apps draw them, and those under the drawn ground
@@ -5101,6 +5128,88 @@ enum ObstacleMode {
     Barriers,
 }
 
+/// `world-builder zone-seams` (spec 4.8.10 W2c (6), R4).
+fn zone_seams(world: &std::path::Path, across: &std::path::Path, dry_run: bool, verbose: bool) {
+    let mut a = stage("read package", || read_package(world));
+    let mut b = stage("read package", || read_package(across));
+    if verbose {
+        for (pkg, other) in [(&a, &b), (&b, &a)] {
+            let (g, go) = (
+                pkg.graph.as_deref().unwrap(),
+                other.graph.as_deref().unwrap(),
+            );
+            let links = ocw_world::border::match_border(
+                ocw_world::border::Placed {
+                    graph: g,
+                    projection: pkg.projection(),
+                },
+                ocw_world::border::Placed {
+                    graph: go,
+                    projection: other.projection(),
+                },
+            );
+            for l in links {
+                let end = g.vertices[l.here.0 as usize];
+                println!("  {} edge {} at {:?}:", pkg.name, l.here_edge, end);
+                for (r, y, h, lat, lon) in
+                    ocw_worldgen::zone_seam::strip_heights_near(pkg, l.here_edge, end, 12.0)
+                {
+                    println!("    {r:6.2} m: drawn {y:.3}, profile {h:.3} at {lat:.8},{lon:.8}");
+                }
+                for q in g.edges[l.here_edge]
+                    .points
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .chain(g.edges[l.here_edge].points.iter().take(3))
+                {
+                    let (lat, lon) = pkg.projection().unproject(*q);
+                    println!("    edge point {lat:.8},{lon:.8}");
+                }
+            }
+        }
+    }
+    let r = stage("zone seams", || {
+        ocw_worldgen::zone_seam::seam_packages(&mut a, &mut b)
+    });
+    for l in &r.links {
+        println!(
+            "  way {} at {:.5},{:.5}: ends {:.3} m apart, step {:.3} m, {:.2}° apart, widths {:.2} / {:.2} m; {}",
+            l.osm_way,
+            l.lat,
+            l.lon,
+            l.gap_m,
+            l.step_m,
+            l.angle_deg,
+            l.widths_m[0],
+            l.widths_m[1],
+            match &l.left {
+                Some(w) => format!("left: {w}"),
+                None => format!(
+                    "seamed (ramps {:.0} / {:.0} m, end strips {} / {})",
+                    l.ramps_m[0], l.ramps_m[1], l.ends[0], l.ends[1]
+                ),
+            }
+        );
+    }
+    println!("{}", r.summary());
+    if dry_run || r.seamed() == 0 {
+        return;
+    }
+    // The barriers again, each against both zones' roads as drawn now
+    // (W2c (5) / (6)).
+    let ca = stage("barriers cut at the kerb (OBST)", || {
+        ocw_render::barrier_cut::cut_package_across(&mut a, &[&b])
+    });
+    let cb = stage("barriers cut at the kerb (OBST)", || {
+        ocw_render::barrier_cut::cut_package_across(&mut b, &[&a])
+    });
+    println!("{}\n{}", ca.summary(), cb.summary());
+    write_package(&a, world);
+    write_package(&b, across);
+    println!("written: {} and {}", world.display(), across.display());
+}
+
 /// The barrier lines of `pkg` cut back at the kerb line (spec 4.8.10 W2c
 /// (5), R10; `ocw_render::barrier_cut`), after its junctions are stored.
 fn cut_barriers(pkg: &mut ocw_world::WorldPackage) -> String {
@@ -5606,6 +5715,12 @@ fn main() {
             csv,
             top,
         } => road_rules_cmd::run(&world, tiles.as_deref(), &across, csv.as_ref(), top),
+        Cmd::ZoneSeams {
+            world,
+            across,
+            dry_run,
+            verbose,
+        } => zone_seams(&world, &across, dry_run, verbose),
         Cmd::Holes {
             world,
             tiles,

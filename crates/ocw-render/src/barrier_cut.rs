@@ -217,6 +217,18 @@ pub fn cut_lines(
 /// does not depend on their number.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn cut_package(pkg: &mut ocw_world::WorldPackage) -> BarrierCut {
+    cut_package_across(pkg, &[])
+}
+
+/// [`cut_package`] with the roads of the packages of the neighbouring UTM
+/// zones too (spec 4.8.10 W2c (6)): near the border a barrier is cut
+/// against the other zone's roads as drawn there, converted into this
+/// package's frame through latitude / longitude.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn cut_package_across(
+    pkg: &mut ocw_world::WorldPackage,
+    across: &[&ocw_world::WorldPackage],
+) -> BarrierCut {
     use crate::junction_mesh::PackageJunctions;
     use crate::road_rules::tile_roads;
     use ocw_world::TileKey;
@@ -254,6 +266,11 @@ pub fn cut_package(pkg: &mut ocw_world::WorldPackage) -> BarrierCut {
     for k in &keys {
         rows.entry(k.z).or_default().push(*k);
     }
+    let others: Vec<crate::road_rules::Tagged> = across
+        .iter()
+        .map(|b| crate::road_rules::across_roads(p, b, &keys))
+        .filter(|t| !t.is_empty())
+        .collect();
     let mut meshed: HashMap<TileKey, crate::road_rules::TileRoads> = HashMap::new();
     let mut results: Vec<(TileKey, Vec<LineObstacle>, BarrierCut)> = Vec::new();
     for (&z, row) in &rows {
@@ -272,6 +289,7 @@ pub fn cut_package(pkg: &mut ocw_world::WorldPackage) -> BarrierCut {
             let near = Near(
                 around(*k)
                     .filter_map(|n| meshed.get(&n).map(|t| &t.index))
+                    .chain(others.iter())
                     .collect(),
             );
             let (lines, st) = cut_lines(&near, &ground, &obst.tiles[k].lines);

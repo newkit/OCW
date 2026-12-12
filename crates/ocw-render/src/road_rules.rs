@@ -109,6 +109,14 @@ pub const BARRIER_DY_M: f32 = 1.5;
 /// How far past a road's end in one zone the other zone's road is looked
 /// for (m).
 pub const ZONE_REACH_M: f32 = 30.0;
+/// Two roads meeting at a zone border: their end rows' corners at most
+/// this far apart (m; W2c (6): one shared seam line, not two rows at an
+/// angle with a wedge of ground between them).
+pub const ZONE_ROW_TOL_M: f32 = 0.05;
+/// The strip of the other zone that ends this close to a road's end is
+/// the one it meets there (m; the builder draws a cut road 0.5 m past its
+/// cut).
+pub const ZONE_END_REACH_M: f32 = 1.5;
 /// A kerb ending at this height or more is not lowered (m; a dropped kerb
 /// comes down to the road, `road_dress::LOWERED_KERB_M` = 4 cm, W2c (3)).
 pub const KERB_END_MIN_M: f32 = 0.05;
@@ -199,6 +207,19 @@ impl Tagged {
 
     pub fn is_empty(&self) -> bool {
         self.tris.is_empty()
+    }
+
+    /// Adds one triangle.
+    pub fn push(&mut self, t: Tri) {
+        let v = t.v;
+        let i = self.tris.len() as u32;
+        self.tris.push(t);
+        let (lo, hi) = (v[0].min(v[1]).min(v[2]), v[0].max(v[1]).max(v[2]));
+        for cx in cell(lo.x)..=cell(hi.x) {
+            for cz in cell(lo.z)..=cell(hi.z) {
+                self.cells.entry((cx, cz)).or_default().push(i);
+            }
+        }
     }
 
     /// Adds every triangle of `m`, the `i`-th drawn by `who(i)`.
@@ -345,6 +366,21 @@ pub struct TileRoads {
     pub place_lines: Vec<(Who, LineSample)>,
     /// … and the crossings painted on places.
     pub place_crossings: Vec<PlaceCrossing>,
+}
+
+impl TileRoads {
+    /// The heights of the drawn carriageway (strips, junction surfaces,
+    /// places) over (x, z), without the road lift; for tests and tools
+    /// outside Bevy.
+    pub fn carriageway_heights(&self, x: f32, z: f32) -> Vec<f32> {
+        let mut out = Vec::new();
+        self.index.each_at(Vec2::new(x, z), |t, h| {
+            if t.kind == Kind::Surface as u8 {
+                out.push(h - crate::ROAD_SURFACE_LIFT_M);
+            }
+        });
+        out
+    }
 }
 
 /// Meshes tile `key` of `pkg` as the renderer does, tagged
@@ -2061,6 +2097,41 @@ pub fn measure_package(
     out
 }
 
+/// The roads of `b` (another zone's package) as drawn near the tiles
+/// `keys` of `a`, in `a`'s frame (their points converted through latitude
+/// / longitude, heights as they are): the tiles of `b` whose middle falls
+/// within one tile of one of `keys` (W2c (6): the barrier cut and the
+/// rules see the other zone's roads at the border).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn across_roads(a: &WorldPackage, b: &WorldPackage, keys: &[TileKey]) -> Tagged {
+    let (pa, pb) = (a.projection(), b.projection());
+    let (sa, sb) = (f64::from(a.tile_size_m), f64::from(b.tile_size_m));
+    let want: BTreeSet<TileKey> = keys.iter().copied().collect();
+    let to_a = |p: [f64; 2]| {
+        let (lat, lon) = pb.unproject(p);
+        pa.project(lat, lon)
+    };
+    let jb = PackageJunctions::new(b);
+    let mut out = Tagged::default();
+    for k in b.tiles.keys() {
+        let o = k.origin(sb);
+        let mid = to_a([o[0] + sb / 2.0, o[1] + sb / 2.0]);
+        let ka = TileKey::containing(mid, sa);
+        if !around(ka).any(|n| want.contains(&n)) {
+            continue;
+        }
+        let t = tile_roads(b, jb.as_ref(), *k);
+        for tri in &t.index.tris {
+            let v = tri.v.map(|q| {
+                let p = to_a([f64::from(q.x), f64::from(q.z)]);
+                Vec3::new(p[0] as f32, q.y, p[1] as f32)
+            });
+            out.push(Tri { v, ..*tri });
+        }
+    }
+    out
+}
+
 /// R4 across a UTM-zone border: every strip of `a` that ends where `a`
 /// draws nothing more of it (a dead end in `a`) is followed up to
 /// [`ZONE_REACH_M`] on into `b` (its points converted into `b`'s frame
@@ -2145,6 +2216,13 @@ pub fn zone_border(
                 }
                 let dir = (e - inner).xz().normalize_or_zero();
                 let y = e.y + lift;
+                // The road's own grade at its end, carried on past it.
+                let run = (e - inner).xz().length();
+                let slope = if run > 1e-3 {
+                    (e.y - inner.y) / run
+                } else {
+                    0.0
+                };
                 // Goes on in `a` (another strip, a junction surface, the
                 // same road in the next tile)?
                 let mut goes_on = false;
@@ -2177,23 +2255,76 @@ pub fn zone_border(
                             .map(|t| &t.index)
                             .collect(),
                     );
+                    let ye = y + slope * (d - 0.1);
                     let mut best: Option<f32> = None;
                     near_b.each_at(q, |t, h| {
                         if t.kind == Kind::Surface as u8
-                            && (h - y).abs() <= STEP_REACH_M
-                            && best.is_none_or(|b| (h - y).abs() < (b - y).abs())
+                            && (h - ye).abs() <= STEP_REACH_M
+                            && best.is_none_or(|b| (h - ye).abs() < (b - ye).abs())
                         {
                             best = Some(h);
                         }
                     });
                     if let Some(h) = best {
-                        hit = Some((d, h));
+                        hit = Some((d, h - ye));
                         break;
                     }
                 }
-                let Some((gap, h)) = hit else { continue };
-                let step = (h - y).abs();
-                if gap > STEP_M || step > STEP_MIN_M {
+                let Some((gap, dh)) = hit else { continue };
+                let step = dh.abs();
+                // The end rows (W2c (6)): the corners of a's end row
+                // against those of the strip of b that ends there.
+                let wedge = if gap <= STEP_M {
+                    let q = to_b(e.xz());
+                    // a's direction in b's metres.
+                    let db = (to_b(e.xz() + dir) - q).normalize_or_zero();
+                    let nb = Vec2::new(-db.y, db.x);
+                    let right = Vec2::new(-dir.y, dir.x) * (s.strip.width_m / 2.0);
+                    let ca = [to_b(e.xz() - right), to_b(e.xz() + right)];
+                    let mut best: Option<f32> = None;
+                    for t in b_tiles.values() {
+                        for o in &t.strips {
+                            let p = &o.strip.points;
+                            let m = p.len();
+                            if m < 2 {
+                                continue;
+                            }
+                            for (end, inner) in [(p[0], p[1]), (p[m - 1], p[m - 2])] {
+                                let (be, bi) = (Vec3::from(end).xz(), Vec3::from(inner).xz());
+                                if be.distance(q) > ZONE_END_REACH_M {
+                                    continue;
+                                }
+                                let d = (be - bi).normalize_or_zero();
+                                let r = Vec2::new(-d.y, d.x) * (o.strip.width_m / 2.0);
+                                let cb = [be - r, be + r];
+                                // Each corner of a's row to the nearest of
+                                // b's: across the road it may lie off
+                                // (`lat`), along it the two corners must
+                                // be equally far off (else the rows stand
+                                // at an angle: a wedge).
+                                let off: Vec<Vec2> = ca
+                                    .iter()
+                                    .map(|c| {
+                                        let k = if c.distance(cb[0]) <= c.distance(cb[1]) {
+                                            cb[0]
+                                        } else {
+                                            cb[1]
+                                        };
+                                        k - *c
+                                    })
+                                    .collect();
+                                let lat = off.iter().map(|v| v.dot(nb).abs()).fold(0.0, f32::max);
+                                let skew = (off[0].dot(db) - off[1].dot(db)).abs();
+                                let w = lat.max(skew);
+                                best = Some(best.map_or(w, |b: f32| b.min(w)));
+                            }
+                        }
+                    }
+                    best.unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                if gap > STEP_M || step > STEP_MIN_M || wedge > ZONE_ROW_TOL_M {
                     let at = Vec3::new(e.x, y, e.z);
                     found.push(RuleFinding {
                         key: "road.holes.zone_border",
@@ -2204,7 +2335,7 @@ pub fn zone_border(
                         who: s.who,
                         other: None,
                         note: format!(
-                            "the road stops {gap:.2} m short of its other zone's ({:.1} m² open), {step:.2} m step there",
+                            "the road stops {gap:.2} m short of its other zone's ({:.1} m² open), {step:.2} m step there, end rows {wedge:.2} m apart at the edges",
                             gap * s.strip.width_m
                         ),
                     });

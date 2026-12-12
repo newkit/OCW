@@ -10570,6 +10570,30 @@ at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.pro
 shot = 9
 
 [[scene]]
+name = "w2c6-seam-rider"
+description = "W2c (6): the made-up grid test world, Ada-Landstrasse at the UTM-zone border 31N / 32N at 6.00 E with both zone packages joined (west + east as neighbour), seen from in front past the seam"
+world = "grid-west"
+args = ["--world", "{world}", "--free-ride", "--start", "4929.0,-20.3", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair bun --hair-colour #8D6E63 --skin 3 --glasses 1", "0.7=kit.design --pattern hoops --jersey #1565C0 --second #FFFFFF --shorts #0D47A1 --socks #FFFFFF --helmet #E53935", "1=camera.orbit 165 14 10"]
+shot = 12
+
+[[scene]]
+name = "w2c6-seam-top"
+description = "W2c (6) from above: the seam of Ada-Landstrasse at 6.00 E between the zone packages 31N and 32N (both drawn)"
+world = "grid-west"
+args = ["--world", "{world}", "--free-ride", "--start", "4929.0,-20.3", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 14:00", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #FFD54F --skin 2", "0.7=kit.design --pattern sash --jersey #2E7D32 --second #FFEB3B --shorts #1B5E20 --socks #FFEB3B --helmet #FFFFFF", "1=camera.orbit 120 60 13"]
+shot = 12
+
+[[scene]]
+name = "w2c6-seam-low"
+description = "W2c (6) low along the road: the seam at 6.00 E between the zone packages, grazing light on the carriageway, kerb-less verge"
+world = "grid-west"
+args = ["--world", "{world}", "--free-ride", "--start", "4929.0,-20.3", "--bots", "0", "--power", "0"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 19:30", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #3E2723 --skin 6", "0.7=kit.design --pattern stripes --jersey #F57C00 --second #212121 --shorts #212121 --socks #F57C00 --helmet #212121", "1=camera.orbit 200 4 7"]
+shot = 12
+
+[[scene]]
 name = "w2c-landstrasse-split-rider"
 description = "W2c (rider height): Balzers, the Landstrasse split – one-way carriageways lying on each other, lines across the other road, sidewalk on the road (R3, R5, R7)"
 world = true

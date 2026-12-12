@@ -5,8 +5,9 @@
 #
 # madeup:        the made-up world across the UTM zone border at 6 E
 #                (scripts/grid-test-world.py): a package per zone (31N west,
-#                32N east, split at the meridian), routes across the border,
-#                then both cut into grid files in data/grid-test/grid/.
+#                32N east, split at the meridian), the roads across the
+#                border laid on one seam (zone-seams), routes across the
+#                border, then both cut into grid files in data/grid-test/grid/.
 # liechtenstein: a UTM build of the Liechtenstein pilot data (data/pilot,
 #                SRTM only) into data/grid-test/li/, cut into grid files in
 #                data/grid-test/li/grid/.
@@ -50,6 +51,12 @@ madeup)
   $WB package "${SRC[@]}" --poly "$G/whole.poly" --bbox 47.44,6.0,47.56,6.12 --name "Made-up East (test)" \
     --projection utm:32N --origin 47.5,6.06 --samples 51 --margin-tiles 1 \
     --out "$G/east.ocwpkg"
+  # The roads across the border on one shared seam line (spec 4.8.10 W2c
+  # (6), R4), before the routes and the grid cut; OCW_ZONE_SEAMS=off keeps
+  # the packages as built (before / after pictures).
+  if [ "${OCW_ZONE_SEAMS:-on}" != off ]; then
+    $WB zone-seams --world "$G/west.ocwpkg" --across "$G/east.ocwpkg"
+  fi
   # A route in the west package up to the border (the ride crosses on).
   $WB route --world "$G/west.ocwpkg" --name "Adaville - border" \
     --from 47.5004,5.905 --to 47.5025,5.999
