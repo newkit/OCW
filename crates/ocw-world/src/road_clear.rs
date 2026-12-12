@@ -26,6 +26,13 @@
 //! (they run underground: the terrain above is free). Sidewalks are not road surface: street trees may stand on them,
 //! as in every town.
 //!
+//! **OSM-mapped trees are the one exception** (decision 2026-12-11, spec
+//! 4.6.1): a `natural=tree` or a tree row's tree stands exactly where OSM
+//! maps it, also at or on a road surface, and never fails the check (it
+//! lists them apart, [`Report::mapped`]); what one on the carriageway
+//! itself does is [`MAPPED_ON_CARRIAGEWAY`]. Every generated plant still
+//! keeps off the road.
+//!
 //! **The rule** (for each surface piece, at the height of the road there):
 //! - the **trunk** keeps [`TRUNK_CLEAR_M`] from the surface's edge;
 //! - the **crown below the vehicle clearance** ([`VEHICLE_CLEARANCE_M`]
@@ -719,6 +726,142 @@ impl RoadSpace {
     }
 }
 
+// --- OSM-mapped trees (decision 2026-12-11, spec 4.6.1) -------------------------
+
+/// Where an OSM-mapped tree that meets a road surface stands, by the
+/// worst [`Conflict`] of its foot: on the carriageway of a road (beyond
+/// the kerb's lip, [`EDGE_M`]), inside a junction surface (beyond the
+/// lip), on the lip itself, or beside the surface (verge, sidewalk:
+/// the trunk within [`TRUNK_CLEAR_M`] of the edge or the crown low over
+/// the lane).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MappedSpot {
+    Carriageway,
+    Junction,
+    Kerb,
+    Beside,
+}
+
+impl MappedSpot {
+    pub fn of(c: &Conflict) -> Self {
+        if c.edge_m < -EDGE_M {
+            match c.surface {
+                OnSurface::Road(_) => Self::Carriageway,
+                OnSurface::Junction => Self::Junction,
+            }
+        } else if c.edge_m < 0.0 {
+            Self::Kerb
+        } else {
+            Self::Beside
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Carriageway => "on a road's carriageway",
+            Self::Junction => "inside a junction surface",
+            Self::Kerb => "on the kerb's lip",
+            Self::Beside => "beside the surface (verge, sidewalk)",
+        }
+    }
+
+    /// Whether the foot is on the drawn driving surface (a road's
+    /// carriageway or inside a junction surface): the case
+    /// [`MAPPED_ON_CARRIAGEWAY`] decides.
+    pub fn on_carriageway(self) -> bool {
+        matches!(self, Self::Carriageway | Self::Junction)
+    }
+}
+
+/// What an OSM-mapped tree whose foot is on the carriageway does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnCarriageway {
+    /// It stands exactly where mapped (P2 as decided on 2026-12-11).
+    Exact,
+    /// It is left out.
+    LeaveOut,
+    /// It is moved straight off the surface, its trunk
+    /// [`TRUNK_CLEAR_M`] beyond the edge (left out when that spot is on
+    /// a carriageway too).
+    MoveOff,
+}
+
+/// The rule for OSM-mapped trees on the carriageway (decision 2026-12-11:
+/// exactly where mapped, also on the road; a boundary round each – a
+/// tree pit, a guard – comes in a later stage, spec 4.6.1). Off the
+/// carriageway (kerb, verge, sidewalk, squares, islands) a mapped tree
+/// always stands exactly where mapped. The one switch: builder, renderer,
+/// server and check all follow it.
+pub const MAPPED_ON_CARRIAGEWAY: OnCarriageway = OnCarriageway::Exact;
+
+/// Where a tree of `shape` at `foot` landed against the road surfaces:
+/// its [`MappedSpot`] and the conflict (the surface, the nearest point
+/// of its centre line or edge, `edge_m`: the foot's distance from the
+/// surface's edge, negative inside); `None`: clear of every road. For the
+/// report and for the boundaries round OSM trees on a road surface (a
+/// later stage, spec 4.6.1).
+pub fn tree_spot(
+    space: &RoadSpace,
+    foot: [f64; 3],
+    shape: &PlantShape,
+) -> Option<(MappedSpot, Conflict)> {
+    space.conflict(foot, shape).map(|c| (MappedSpot::of(&c), c))
+}
+
+/// Where an OSM-mapped tree of `shape` mapped at `foot` stands
+/// ([`MAPPED_ON_CARRIAGEWAY`]); `None`: left out.
+pub fn mapped_tree_foot(
+    pkg: &WorldPackage,
+    space: &RoadSpace,
+    foot: [f64; 3],
+    shape: &PlantShape,
+) -> Option<[f64; 3]> {
+    mapped_tree_foot_with(MAPPED_ON_CARRIAGEWAY, pkg, space, foot, shape)
+}
+
+/// [`mapped_tree_foot`] under `rule`.
+pub fn mapped_tree_foot_with(
+    rule: OnCarriageway,
+    pkg: &WorldPackage,
+    space: &RoadSpace,
+    foot: [f64; 3],
+    shape: &PlantShape,
+) -> Option<[f64; 3]> {
+    let Some(c) = space.conflict(foot, shape) else {
+        return Some(foot);
+    };
+    if !MappedSpot::of(&c).on_carriageway() {
+        return Some(foot);
+    }
+    match rule {
+        OnCarriageway::Exact => Some(foot),
+        OnCarriageway::LeaveOut => None,
+        OnCarriageway::MoveOff => {
+            let p = [foot[0], foot[2]];
+            // Away from a road's centre line; out of a junction surface
+            // through its nearest edge.
+            let d = match c.surface {
+                OnSurface::Road(_) => [p[0] - c.at[0], p[1] - c.at[1]],
+                OnSurface::Junction => [c.at[0] - p[0], c.at[1] - p[1]],
+            };
+            let n = crate::junction::len(d[0], d[1]);
+            let d = if n > 1e-6 {
+                [d[0] / n, d[1] / n]
+            } else {
+                [1.0, 0.0]
+            };
+            let by = -c.edge_m + shape.trunk_m.max(0.0) + TRUNK_CLEAR_M + 0.05;
+            let (x, z) = (p[0] + d[0] * by, p[1] + d[1] * by);
+            let y = pkg.height(x, z).map_or(foot[1], |h| h - 0.3);
+            let to = [x, y, z];
+            match space.conflict(to, shape) {
+                Some(c) if MappedSpot::of(&c).on_carriageway() => None,
+                _ => Some(to),
+            }
+        }
+    }
+}
+
 // --- The check -----------------------------------------------------------------
 
 /// Where a plant comes from.
@@ -955,27 +1098,71 @@ pub struct Violation {
     pub conflict: Conflict,
 }
 
+impl Violation {
+    /// Where it stands (for the OSM-mapped trees' report).
+    pub fn spot(&self) -> MappedSpot {
+        MappedSpot::of(&self.conflict)
+    }
+}
+
+/// What the check found on one tile.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TileFindings {
+    /// Plants tested.
+    pub plants: usize,
+    /// Plants on a road: each fails the build.
+    pub violations: Vec<Violation>,
+    /// OSM-mapped trees on or at a road (decision 2026-12-11: they stand
+    /// where mapped and never fail the build; reported only).
+    pub mapped: Vec<Violation>,
+}
+
+/// Whether `source` is an OSM-mapped tree (a `natural=tree`, a tree
+/// row's tree, or one of them as `VEGE` stores it).
+pub fn is_mapped(source: Source) -> bool {
+    matches!(
+        source,
+        Source::MappedTree | Source::TreeRow | Source::StoredTree
+    )
+}
+
 /// The plants on the roads of tile `key` ([`tile_plants`] and
-/// [`tile_stored`] against [`RoadSpace::for_tile`]) and how many plants
-/// it has.
-pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> (usize, Vec<Violation>) {
+/// [`tile_stored`] against [`RoadSpace::for_tile`]), the OSM-mapped trees
+/// (and the trunks `OBST` stores at their feet) apart.
+pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> TileFindings {
     let space = RoadSpace::for_tile(pkg, key);
     let mut plants = tile_plants(pkg, key);
-    plants.extend(tile_stored(pkg, key));
-    let n = plants.len();
-    let v = plants
-        .into_iter()
-        .filter_map(|plant| {
-            space
-                .conflict(plant.foot, &plant.shape)
-                .map(|conflict| Violation {
-                    tile: key,
-                    plant,
-                    conflict,
-                })
-        })
+    let bits = |f: [f64; 3]| ((f[0] as f32).to_bits(), (f[2] as f32).to_bits());
+    // The trunks OBST stores for the mapped trees (planted points at the
+    // mapped trees' feet) count as mapped trees.
+    let mapped_feet: std::collections::HashSet<(u32, u32)> = plants
+        .iter()
+        .filter(|p| is_mapped(p.source))
+        .map(|p| bits(p.foot))
         .collect();
-    (n, v)
+    plants.extend(tile_stored(pkg, key));
+    let mut out = TileFindings {
+        plants: plants.len(),
+        ..Default::default()
+    };
+    for plant in plants {
+        let Some(conflict) = space.conflict(plant.foot, &plant.shape) else {
+            continue;
+        };
+        let mapped = is_mapped(plant.source)
+            || (plant.source == Source::StoredTrunk && mapped_feet.contains(&bits(plant.foot)));
+        let v = Violation {
+            tile: key,
+            plant,
+            conflict,
+        };
+        if mapped {
+            out.mapped.push(v);
+        } else {
+            out.violations.push(v);
+        }
+    }
+    out
 }
 
 /// What the check found in a package.
@@ -983,8 +1170,12 @@ pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> (usize, Vec<Violatio
 pub struct Report {
     /// Plants tested.
     pub plants: usize,
-    /// Plants on a road, in tile order (all of them).
+    /// Plants on a road, in tile order (all of them): each fails the
+    /// build.
     pub violations: Vec<Violation>,
+    /// OSM-mapped trees on or at a road surface, standing where mapped
+    /// (decision 2026-12-11): reported, never a failure.
+    pub mapped: Vec<Violation>,
 }
 
 impl Report {
@@ -1005,6 +1196,23 @@ impl Report {
         }
         m
     }
+
+    /// The drawn OSM-mapped trees (sources [`Source::MappedTree`] and
+    /// [`Source::TreeRow`], not their stored copies) on or at a road.
+    pub fn mapped_drawn(&self) -> impl Iterator<Item = &Violation> {
+        self.mapped
+            .iter()
+            .filter(|v| matches!(v.plant.source, Source::MappedTree | Source::TreeRow))
+    }
+
+    /// [`Report::mapped_drawn`] by where they stand.
+    pub fn mapped_by_spot(&self) -> std::collections::BTreeMap<MappedSpot, usize> {
+        let mut m = std::collections::BTreeMap::new();
+        for v in self.mapped_drawn() {
+            *m.entry(v.spot()).or_default() += 1;
+        }
+        m
+    }
 }
 
 /// Checks every plant of every tile of `pkg` (on all cores natively).
@@ -1012,9 +1220,10 @@ pub fn check_package(pkg: &WorldPackage) -> Report {
     let keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
     let one = |key: TileKey| tile_violations(pkg, key);
     let mut r = Report::default();
-    for (n, v) in crate::lamps::each_tile(&keys, &one) {
-        r.plants += n;
-        r.violations.extend(v);
+    for f in crate::lamps::each_tile(&keys, &one) {
+        r.plants += f.plants;
+        r.violations.extend(f.violations);
+        r.mapped.extend(f.mapped);
     }
     r
 }

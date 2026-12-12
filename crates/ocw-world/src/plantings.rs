@@ -357,14 +357,15 @@ pub fn tile_rows(pkg: &WorldPackage, key: TileKey) -> (Vec<RowRun>, Vec<RowPlant
     (out_runs, plants)
 }
 
-/// The mapped trees of a tile on free ground, with their ground height:
-/// (foot, the tree).
+/// The mapped trees of a tile with their ground height: (foot, the tree).
+/// They stand exactly where OSM maps them, also at or on a road (decision
+/// 2026-12-11, spec 4.6.1; the carriageway case is
+/// [`crate::road_clear::MAPPED_ON_CARRIAGEWAY`]: a tree it leaves out is
+/// not here, one it moves has its new place in both).
 pub fn mapped_trees(pkg: &WorldPackage, key: TileKey) -> Vec<([f32; 3], PlantedTree)> {
     let Some(v) = pkg.look.vegetation.as_ref().and_then(|v| v.tiles.get(&key)) else {
         return Vec::new();
     };
-    // Never on a road (the rule of 2026-11-28, [`crate::road_clear`]):
-    // OSM maps street trees at the kerb and tree rows across the roads.
     let roads = crate::road_clear::RoadSpace::for_tile(pkg, key);
     let gt = crate::flora::GridTrees::of_tile(pkg, key);
     v.trees
@@ -373,12 +374,19 @@ pub fn mapped_trees(pkg: &WorldPackage, key: TileKey) -> Vec<([f32; 3], PlantedT
             let y = pkg.height(f64::from(t.pos[0]), f64::from(t.pos[1]))?;
             let foot = [t.pos[0], y as f32 - 0.3, t.pos[1]];
             let (sp, scale) = gt.mapped(pkg, foot, t);
-            roads
-                .clear(
-                    foot.map(f64::from),
-                    &crate::road_clear::PlantShape::of(sp, scale),
-                )
-                .then_some((foot, *t))
+            let at = crate::road_clear::mapped_tree_foot(
+                pkg,
+                &roads,
+                foot.map(f64::from),
+                &crate::road_clear::PlantShape::of(sp, scale),
+            )?;
+            if at == foot.map(f64::from) {
+                return Some((foot, *t));
+            }
+            let foot = at.map(|v| v as f32);
+            let mut t = *t;
+            t.pos = [foot[0], foot[2]];
+            Some((foot, t))
         })
         .collect()
 }

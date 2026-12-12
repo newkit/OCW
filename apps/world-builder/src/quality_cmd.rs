@@ -136,6 +136,9 @@ pub fn finish_build(pkg: &WorldPackage, out: &Path) {
     crate::holes_cmd::check(pkg, &mut r);
     // Windows and doors under the drawn ground (4.8.11 (d)).
     crate::buildings_cmd::check(pkg, &mut r);
+    // No plant on a road (I1, spec 4.6.1; decision 2026-12-11: `package`
+    // fails on one, OSM-mapped trees excepted), after the final plants.
+    plants(pkg, &mut r);
     let c = findings::check_report("package", pkg, &r, mode());
     let records = findings::records(pkg, &r);
     let level = findings::quality_level(pkg, &r);
@@ -185,9 +188,23 @@ pub fn finish_build(pkg: &WorldPackage, out: &Path) {
     conclude(&c);
 }
 
-/// The plants on roads (I1) as lint findings.
+/// The plants on roads (I1) as lint findings; the OSM-mapped trees at or
+/// on a road stand where mapped (decision 2026-12-11) and are only
+/// counted on stdout.
 pub fn plants(pkg: &WorldPackage, r: &mut ocw_worldgen::lint::LintReport) {
     let rep = ocw_world::road_clear::check_package(pkg);
+    let mapped = rep.mapped_by_spot();
+    if !mapped.is_empty() {
+        let spots: Vec<String> = mapped
+            .into_iter()
+            .map(|(s, n)| format!("{} {n}", s.label()))
+            .collect();
+        println!(
+            "plants: {} OSM-mapped trees at or on a road stand where mapped (not a failure): {}",
+            rep.mapped_drawn().count(),
+            spots.join(", ")
+        );
+    }
     for v in rep.violations {
         r.found.push(ocw_worldgen::lint::Found {
             key: "plants.on_road".into(),

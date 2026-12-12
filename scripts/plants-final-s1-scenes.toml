@@ -1,0 +1,53 @@
+# OSM-mapped trees on a road stand exactly where mapped (spec 4.6.1,
+# decision 2026-12-11, v9.35): two places in Liechtenstein where OSM maps
+# trees on the carriageway, rendered twice with the same camera and rider –
+# before (the package whose `vegetation` step left them out) and after (the
+# same region built with this branch, every mapped tree kept):
+#
+#   scripts/render-scenes.sh --scenes scripts/plants-final-s1-scenes.toml \
+#     --world ~/ocw-plants-final/whole-veg.ocwpkg --out test-output/scenes/plants-s1-before
+#   scripts/render-scenes.sh --scenes scripts/plants-final-s1-scenes.toml \
+#     --world ~/ocw-plants-final/s1/whole-veg.ocwpkg --out test-output/scenes/plants-s1-after
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1920x1080", "--no-vsync"]
+
+[[scene]]
+name = "osm-trees-primary-road"
+description = "Liechtenstein, the primary road at 47.0685 N 9.4962 E: four OSM-mapped trees 0.4 - 2.0 m inside the carriageway"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-4316,10108", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -4296 10080 11 220 -24"]
+shot = 26
+riders = """
+active = "Mira Hollow"
+[[rider]]
+name = "Mira Hollow"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#2E7D32"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+"""
+
+[[scene]]
+name = "osm-trees-secondary-road"
+description = "Liechtenstein, the secondary road at 47.2141 N 9.5028 E (Schaan): an OSM-mapped alder 0.8 m inside the carriageway, a lime on the cycleway beside it"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3927,-6084", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "5=god on", "5.5=god.flight hover", "6=god.view flight", "7=god.pose -3950 -6050 11 40 -24"]
+shot = 26
+riders = """
+active = "Tavi Rook"
+[[rider]]
+name = "Tavi Rook"
+weight_kg = 79.0
+height_cm = 185.0
+bike = "gravel"
+frame_color = "#6A1B9A"
+jersey_color = "#00ACC1"
+helmet_color = "#212121"
+kit = "band"
+"""

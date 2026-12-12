@@ -505,15 +505,20 @@ pub fn tile_plants(
                base: Vec3,
                scale: f32,
                bits: (i64, i64),
-               near_only: bool| {
+               near_only: bool,
+               mapped: bool| {
         // Never on a road (the rule of 2026-11-28): every source keeps off
         // the road surfaces already (`ocw_world::road_clear`); a plant
         // that does not is a bug – caught in debug builds, left out in
-        // release ones.
-        if !roads.clear(
-            [f64::from(base.x), f64::from(base.y), f64::from(base.z)],
-            &ocw_world::road_clear::PlantShape::of(sp, scale),
-        ) {
+        // release ones. OSM-mapped trees stand where mapped (decision
+        // 2026-12-11, `ocw_world::plantings::mapped_trees` applies the
+        // rule; the server's trunks are at the same feet).
+        if !mapped
+            && !roads.clear(
+                [f64::from(base.x), f64::from(base.y), f64::from(base.z)],
+                &ocw_world::road_clear::PlantShape::of(sp, scale),
+            )
+        {
             debug_assert!(false, "{sp:?} at {base} stands on a road");
             return;
         }
@@ -556,7 +561,16 @@ pub fn tile_plants(
     for &((base, s), class) in classed {
         let bits = GridTrees::bits(base.x, base.z);
         let (sp, scale) = gt.tree(pkg, class, base.to_array(), s);
-        put(&mut chunks, &mut crowns, sp, base, scale, bits, false);
+        put(
+            &mut chunks,
+            &mut crowns,
+            sp,
+            base,
+            scale,
+            bits,
+            false,
+            false,
+        );
     }
     // The mapped trees.
     for (foot, t) in plantings::mapped_trees(pkg, key) {
@@ -566,7 +580,7 @@ pub fn tile_plants(
         let base = Vec3::from(foot);
         let bits = (i64::from(base.x.to_bits()), i64::from(base.z.to_bits()));
         let (sp, scale) = gt.mapped(pkg, foot, &t);
-        put(&mut chunks, &mut crowns, sp, base, scale, bits, false);
+        put(&mut chunks, &mut crowns, sp, base, scale, bits, false, true);
     }
     // The plantations' rows.
     let (runs, plants) = plantings::tile_rows(pkg, key);
@@ -585,6 +599,7 @@ pub fn tile_plants(
             p.scale * 0.8,
             bits,
             near_only,
+            false,
         );
     }
     let red_vines = matches!(region, FloraRegion::AlpineRhine);
@@ -1263,6 +1278,45 @@ mod tests {
     /// the grid's cells are twisted (terrace edges). Before, a tree's base
     /// was the package's bilinear height − 0.3 m, metres above the drawn
     /// terrain's diagonal on a terrace edge.
+    /// OSM-mapped trees stand exactly where mapped, also on a road
+    /// (decision 2026-12-11, spec 4.6.1): the renderer draws the one on the
+    /// primary road's lane and the one in the junction's corner (no debug
+    /// assert), and the server makes a trunk at the same feet.
+    #[test]
+    fn mapped_trees_on_a_road_are_drawn_where_mapped_with_their_trunk() {
+        use ocw_world::road_clear::fixture::world;
+        use ocw_world::woods::{Stored, Woods};
+        let pkg = std::sync::Arc::new(world());
+        let key = TileKey { x: 0, z: 0 };
+        let classed: Vec<(TreeSite, Option<LandClass>)> =
+            ocw_world::trees::classed_tree_sites(&pkg, &pkg.tiles[&key])
+                .into_iter()
+                .map(|((p, s), c)| ((Vec3::from_array(p), s), c))
+                .collect();
+        let ground = TileGround::new(&pkg, key, None);
+        let plants = tile_plants(&pkg, key, &classed, None, None, &ground);
+        let drawn = |x: f32, z: f32| {
+            plants.chunks.iter().any(|c| {
+                let o = Vec3::from(c.origin);
+                c.near.plants.iter().any(|p| {
+                    let b = p.at.base + o;
+                    (b.x - x).abs() < 1e-3 && (b.z - z).abs() < 1e-3
+                })
+            })
+        };
+        let woods = Woods::new(pkg.clone());
+        let planted = woods.planted_trunks(key, &Stored::default()).unwrap();
+        let trunk = |x: f64, z: f64| {
+            planted
+                .iter()
+                .any(|t| (t.c[0] - x).abs() < 1e-3 && (t.c[1] - z).abs() < 1e-3)
+        };
+        for (x, z) in [(250.0, 301.0), (408.0, 308.5), (712.0, 600.0)] {
+            assert!(drawn(x, z), "mapped tree at {x},{z} drawn");
+            assert!(trunk(f64::from(x), f64::from(z)), "server trunk at {x},{z}");
+        }
+    }
+
     #[test]
     fn trees_stand_on_the_drawn_ground_on_terrace_edges() {
         // Terraces 1.5 m high (steeper ground has no trees: rock faces),
