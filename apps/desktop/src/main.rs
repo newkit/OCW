@@ -1427,4 +1427,77 @@ mod tests {
         assert_eq!(random_start_m(800.0, false, 7), 0.0);
         assert!(random_start_m(800.0, true, 7) > 0.0);
     }
+
+    /// The streaming pilot's launcher (scripts/grid-pilot.sh, user's bug
+    /// of 2026-12-12: "the up key to increase the watts does not work"):
+    /// it skips the kiosk's argument file, so without its own `--virtual`
+    /// the app rode on the desktop user's remembered KICKR, whose power
+    /// counts alone (Up only ends the brake, spec 3.2 *Power source and the
+    /// power keys*). Runs the launcher as installed, with a stand-in app
+    /// that prints its arguments, and parses them as ocw-desktop does.
+    #[cfg(unix)]
+    #[test]
+    fn grid_pilot_launcher_rides_the_virtual_trainer() {
+        use std::process::Command;
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = tempfile::tempdir().unwrap();
+        let out = Command::new("bash")
+            .arg(repo.join("scripts/grid-pilot.sh"))
+            .arg("launcher")
+            .env("OCW_GRID_PILOT_SHARE", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let launcher = dir.path().join("ocw-grid-pilot.sh");
+        std::fs::write(&launcher, &out.stdout).unwrap();
+        let app = dir.path().join("fake-desktop");
+        std::fs::write(&app, "#!/bin/sh\nprintf '%s\\0' \"$@\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let args = |launcher_args: &[&str], devices: Option<&str>| {
+            let mut c = Command::new("sh");
+            c.arg(&launcher)
+                .args(launcher_args)
+                .env("OCW_DESKTOP", &app);
+            match devices {
+                Some(d) => c.env("OCW_GRID_PILOT_DEVICES", d),
+                None => c.env_remove("OCW_GRID_PILOT_DEVICES"),
+            };
+            let out = c.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let text = String::from_utf8(out.stdout).unwrap();
+            let argv: Vec<&str> = text.split('\0').filter(|a| !a.is_empty()).collect();
+            Args::try_parse_from(std::iter::once("ocw-desktop").chain(argv.iter().copied()))
+                .unwrap_or_else(|e| panic!("{argv:?}: {e}"))
+        };
+        // Started on the package (World -> Change world to the pilot), and
+        // straight on the streamed pilot (`ride`), with more arguments.
+        for (la, world) in [
+            (&[][..], "/var/tmp/ocw/liechtenstein.ocwpkg"),
+            (
+                &["ride", "--name", "Ada Rider"][..],
+                "http://127.0.0.1:47890/grid/latest",
+            ),
+        ] {
+            let a = args(la, None);
+            assert!(a.virtual_trainer, "{la:?}: the keys must set the power");
+            assert!(a.no_args_file);
+            assert_eq!(a.world.as_deref(), Some(world));
+            assert_eq!(a.streamed_world.len(), 1);
+        }
+        assert_eq!(
+            args(&["ride", "--name", "Ada Rider"], None).name,
+            "Ada Rider"
+        );
+        // Asked for: the remembered devices (the trainer's power counts).
+        assert!(!args(&["ride"], Some("remembered")).virtual_trainer);
+    }
 }
