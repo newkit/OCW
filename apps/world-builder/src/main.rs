@@ -33,6 +33,8 @@ mod incremental_cmd;
 mod junction_steps_cmd;
 mod lod_cmd;
 mod patch_cmd;
+#[cfg(test)]
+mod place_kerbs_tests;
 mod places_cmd;
 mod plants_cmd;
 mod quality_cmd;

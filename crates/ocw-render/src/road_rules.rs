@@ -22,7 +22,11 @@
 //! - **I20 `kerb.on_road`, `sidewalk.on_road`, `island.open`** (R7): kerb
 //!   and sidewalk triangles over another piece's carriageway (m²); the edge
 //!   of every island (a junction surface's hole) without a kerb along it
-//!   (m of open edge).
+//!   (m of open edge). **`kerb.end`** (W2c (3)): a kerb that ends in the
+//!   open – standing at full height where the road surface beside it goes
+//!   on (a mouth whose joining road has no kerb, a place's kerb against a
+//!   strip's), not lowered to the road and not the same road going on at
+//!   a joint ([`kerb_ends`]; value: the kerb's height there, m).
 //! - **I21 `surface.outline.spike`, `.notch`** (R8): a junction surface's
 //!   outline corner (off its mouth lines) turning more than [`SPIKE_DEG`];
 //!   an outline between two arms' mouths shorter than [`NOTCH_M`].
@@ -97,6 +101,15 @@ pub const BARRIER_DY_M: f32 = 1.5;
 /// How far past a road's end in one zone the other zone's road is looked
 /// for (m).
 pub const ZONE_REACH_M: f32 = 30.0;
+/// A kerb ending at this height or more is not lowered (m; a dropped kerb
+/// comes down to the road, `road_dress::LOWERED_KERB_M` = 4 cm, W2c (3)).
+pub const KERB_END_MIN_M: f32 = 0.05;
+/// Kerb columns (a kerb face's bottom-to-top edge) nearer than this are
+/// one: the kerbs of two pieces meeting there (m).
+const KERB_JOIN_M: f32 = 0.1;
+/// A kerb lower than this is none (m; a side without a sidewalk draws its
+/// kerb flat).
+const KERB_NONE_M: f32 = 0.01;
 /// Strip ends nearer than this are joined (m).
 const JOINT_M: f32 = 0.05;
 /// Grid cell of the index (m).
@@ -113,6 +126,9 @@ pub enum Who {
     Loose(i32, i32, u32),
     /// The fans and sidewalk corners between strips.
     Joint,
+    /// A stored place's surface and outline dress (spec 4.8.10 W2c (2b-4)),
+    /// by its index in the package's places.
+    Place(u32),
 }
 
 impl Who {
@@ -145,6 +161,8 @@ pub struct Tagged {
     cells: HashMap<(i32, i32), Vec<u32>>,
     /// The arm edges of each junction surface drawn here.
     pub arms: HashMap<u32, Vec<usize>>,
+    /// The member edges of each place drawn here.
+    pub places: HashMap<u32, Vec<usize>>,
 }
 
 fn cell(v: f32) -> i32 {
@@ -245,6 +263,14 @@ impl Near<'_> {
             .any(|t| t.arms.get(&p).is_some_and(|a| a.contains(&e)))
     }
 
+    /// Whether `e` is a member edge of place `p`.
+    pub fn is_member(&self, p: u32, e: Option<usize>) -> bool {
+        let Some(e) = e else { return false };
+        self.0
+            .iter()
+            .any(|t| t.places.get(&p).is_some_and(|a| a.contains(&e)))
+    }
+
     /// The drawn carriageway height of `who` at `p` nearest to `y` within
     /// `tol`.
     pub fn height_of(&self, who: Who, p: Vec2, y: f32, tol: f32) -> Option<f32> {
@@ -271,9 +297,11 @@ pub struct DrawnStrip {
     pub rows: Option<Vec<[[f32; 3]; 2]>>,
 }
 
-/// A junction surface's outline as drawn.
+/// A junction surface's (or a place's) outline as drawn.
 #[derive(Debug, Clone)]
 pub struct Outline {
+    /// Its surface: a junction surface ([`Who::Patch`]) or a place.
+    pub who: Who,
     pub vertex: u32,
     /// (x, z) and the arm whose mouth line it lies on.
     pub points: Vec<([f64; 2], Option<usize>)>,
@@ -351,6 +379,7 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
                     .arms
                     .insert(p.vertex, p.arms.iter().map(|a| a.edge).collect());
                 out.outlines.push(Outline {
+                    who: Who::Patch(p.vertex),
                     vertex: p.vertex,
                     points: p
                         .outline
@@ -360,6 +389,60 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
                     holes: p.holes.clone(),
                     y: p.centre[1],
                 });
+            }
+            // The places drawn here (W2c (2b-4)): their surface and the
+            // dress along their outline; their rings as outlines (I21)
+            // and their kerbed islands (I20).
+            for d in &t.places {
+                let who = Who::Place(d.index as u32);
+                let mut pm = MeshArrays::default();
+                crate::place_mesh::place_mesh(&mut pm, g, d, &ctx);
+                crate::place_mesh::place_outline(&mut pm, g, d, &ctx);
+                out.index.add(&pm, |_| who);
+                out.index.places.insert(
+                    d.index as u32,
+                    d.rec.members.iter().map(|m| m.edge as usize).collect(),
+                );
+                let y_at = |q: [f64; 2]| d.surface.height_at(q);
+                let mean_y = |pts: &[[f64; 2]]| {
+                    let hs: Vec<f64> = pts.iter().filter_map(|&q| y_at(q)).collect();
+                    if hs.is_empty() {
+                        d.rec.heights.first().map_or(0.0, |&h| f64::from(h))
+                    } else {
+                        hs.iter().sum::<f64>() / hs.len() as f64
+                    }
+                };
+                for ring in &d.rec.outer {
+                    let n = ring.pts.len();
+                    let mouth = |k: usize| match ring.tags.get(k) {
+                        Some(ocw_world::junction::place::PieceTag::Mouth(m)) => Some(*m as usize),
+                        _ => None,
+                    };
+                    let points: Vec<([f64; 2], Option<usize>)> = (0..n)
+                        .map(|k| {
+                            let q = d.rec.at(ring.pts[k]);
+                            (q, mouth(k).or_else(|| mouth((k + n - 1) % n)))
+                        })
+                        .collect();
+                    let pts: Vec<[f64; 2]> = points.iter().map(|x| x.0).collect();
+                    out.outlines.push(Outline {
+                        who,
+                        vertex: d.index as u32,
+                        y: mean_y(&pts),
+                        points,
+                        holes: Vec::new(),
+                    });
+                }
+                for hole in &d.rec.holes {
+                    let pts: Vec<[f64; 2]> = hole.pts.iter().map(|&q| d.rec.at(q)).collect();
+                    out.outlines.push(Outline {
+                        who,
+                        vertex: d.index as u32,
+                        y: mean_y(&pts),
+                        points: Vec::new(),
+                        holes: vec![pts],
+                    });
+                }
             }
             out.strips = t
                 .strips
@@ -412,13 +495,14 @@ pub struct RuleFinding {
 }
 
 /// Every key the detectors report, in the order of part 7.
-pub const KEYS: [&str; 14] = [
+pub const KEYS: [&str; 15] = [
     "road.overlap",
     "junction.mouth_step",
     "road.end_step",
     "kerb.on_road",
     "sidewalk.on_road",
     "island.open",
+    "kerb.end",
     "surface.outline.spike",
     "surface.outline.notch",
     "marking.on_foreign_road",
@@ -618,8 +702,10 @@ impl Ctx<'_> {
         if other == me || other == Who::Joint {
             return false;
         }
-        match other {
-            Who::Patch(v) => !self.near.is_arm(v, me.edge()),
+        match (me, other) {
+            (_, Who::Patch(v)) => !self.near.is_arm(v, me.edge()),
+            (_, Who::Place(i)) => !self.near.is_member(i, me.edge()),
+            (Who::Place(i), _) => !self.near.is_member(i, other.edge()),
             _ => !self.joints.going_on(me, other, p, reach),
         }
     }
@@ -734,7 +820,7 @@ pub fn end_steps(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
             if let Some((d, other, at)) = worst
                 && d > STEP_MIN_M
             {
-                let key = if matches!(other, Who::Patch(_)) {
+                let key = if matches!(other, Who::Patch(_) | Who::Place(_)) {
                     "junction.mouth_step"
                 } else {
                     "road.end_step"
@@ -835,7 +921,7 @@ pub fn kerbs(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
                     "island.open",
                     Hit {
                         at,
-                        who: Who::Patch(o.vertex),
+                        who: o.who,
                         other: None,
                     },
                     1,
@@ -845,6 +931,301 @@ pub fn kerbs(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
             }
         }
     }
+}
+
+/// A kerb ending in the open ([`kerb_ends_in`]).
+#[derive(Debug, Clone, Copy)]
+pub struct KerbEnd {
+    /// The end's foot (x, road height, z).
+    pub at: Vec3,
+    /// Its height there (m).
+    pub height: f32,
+    /// The piece whose kerb ends …
+    pub who: Who,
+    /// … and the road surface going on beside where it would go on.
+    pub beside: Who,
+}
+
+/// The kerbs' ends in the open (I20 `kerb.end`, R7 *kerbs run through*;
+/// W2c (3)): every drawn kerb (its faces, [`Kind::Kerb`]) as columns –
+/// the face's bottom-to-top edges, those of different pieces within
+/// [`KERB_JOIN_M`] one – chained along the kerb; a chain's end standing
+/// [`KERB_END_MIN_M`] or more (not lowered) where the carriageway beside
+/// the kerb goes on past it (0.6 m on, 0.5 m in) is an end in the open,
+/// unless that carriageway is the same road going on at a joint of two
+/// strips (`joint`: a mapped end – the sidewalk tags change there).
+/// Only ends for which `keep` holds.
+pub fn kerb_ends_in(
+    near: &Near<'_>,
+    keep: &dyn Fn(Vec3) -> bool,
+    joint: &dyn Fn(Who, Who, Vec2) -> bool,
+) -> Vec<KerbEnd> {
+    // The kerb faces around the kept ones.
+    let mut faces: Vec<Tri> = Vec::new();
+    let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+    for t in &near.0 {
+        for tri in t.of_kind(Kind::Kerb) {
+            faces.push(*tri);
+            if tri.v.iter().any(|v| keep(*v)) {
+                for v in tri.v {
+                    lo = lo.min(v.xz());
+                    hi = hi.max(v.xz());
+                }
+            }
+        }
+    }
+    if !lo.x.is_finite() {
+        return Vec::new();
+    }
+    let (lo, hi) = (lo - Vec2::splat(5.0), hi + Vec2::splat(5.0));
+    faces.retain(|t| {
+        t.v.iter()
+            .any(|v| v.x >= lo.x && v.z >= lo.y && v.x <= hi.x && v.z <= hi.y)
+    });
+    // Columns: (x, z), bottom, top, who; by a 2 cm key.
+    struct Col {
+        p: Vec2,
+        lo: f32,
+        hi: f32,
+        who: Who,
+    }
+    let mut cols: Vec<Col> = Vec::new();
+    let mut by_key: HashMap<(i64, i64), usize> = HashMap::new();
+    let mut links: Vec<(usize, usize)> = Vec::new();
+    let key = |p: Vec2| ((p.x / 0.02).round() as i64, (p.y / 0.02).round() as i64);
+    for t in &faces {
+        let mut ids: Vec<usize> = Vec::with_capacity(3);
+        for v in t.v {
+            let k = key(v.xz());
+            let i = *by_key.entry(k).or_insert_with(|| {
+                cols.push(Col {
+                    p: v.xz(),
+                    lo: v.y,
+                    hi: v.y,
+                    who: t.who,
+                });
+                cols.len() - 1
+            });
+            cols[i].lo = cols[i].lo.min(v.y);
+            cols[i].hi = cols[i].hi.max(v.y);
+            if !ids.contains(&i) {
+                ids.push(i);
+            }
+        }
+        for a in 0..ids.len() {
+            for b in a + 1..ids.len() {
+                links.push((ids[a], ids[b]));
+            }
+        }
+    }
+    // Columns of different pieces within KERB_JOIN_M (and at one height)
+    // are one.
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let mut parent: Vec<usize> = (0..cols.len()).collect();
+    let cell = |p: Vec2| {
+        (
+            (p.x / KERB_JOIN_M).floor() as i64,
+            (p.y / KERB_JOIN_M).floor() as i64,
+        )
+    };
+    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (i, c) in cols.iter().enumerate() {
+        grid.entry(cell(c.p)).or_default().push(i);
+    }
+    for i in 0..cols.len() {
+        let (cx, cz) = cell(cols[i].p);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let Some(v) = grid.get(&(cx + dx, cz + dz)) else {
+                    continue;
+                };
+                for &j in v {
+                    if j > i
+                        && cols[i].p.distance(cols[j].p) <= KERB_JOIN_M
+                        && (cols[i].lo - cols[j].lo).abs() <= 0.3
+                    {
+                        let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                        if a != b {
+                            parent[b] = a;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let n = cols.len();
+    let roots: Vec<usize> = (0..n).map(|i| root(&mut parent, i)).collect();
+    // Per root: bottom, top, its point (the first column's), neighbours.
+    let mut bottom = vec![f32::INFINITY; n];
+    let mut top = vec![f32::NEG_INFINITY; n];
+    for (i, c) in cols.iter().enumerate() {
+        let r = roots[i];
+        bottom[r] = bottom[r].min(c.lo);
+        top[r] = top[r].max(c.hi);
+    }
+    let height = |r: usize| top[r] - bottom[r];
+    let mut nb: HashMap<usize, BTreeSet<usize>> = HashMap::new();
+    for &(a, b) in &links {
+        let (ra, rb) = (roots[a], roots[b]);
+        if ra == rb || height(ra) < KERB_NONE_M || height(rb) < KERB_NONE_M {
+            continue;
+        }
+        nb.entry(ra).or_default().insert(rb);
+        nb.entry(rb).or_default().insert(ra);
+    }
+    let mut out = Vec::new();
+    for (&r, next) in &nb {
+        if next.len() != 1 || height(r) < KERB_END_MIN_M {
+            continue;
+        }
+        let c = &cols[r];
+        let foot = Vec3::new(c.p.x, bottom[r], c.p.y);
+        if !keep(foot) {
+            continue;
+        }
+        // An end lying on another kerb line (one piece's kerb ending
+        // against the side of another's that runs on) is a joint.
+        let covered = faces.iter().any(|t| {
+            let ids = t.v.map(|v| by_key.get(&key(v.xz())).map(|&i| roots[i]));
+            if ids.contains(&Some(r)) || tri_height(t) < KERB_NONE_M {
+                return false;
+            }
+            let lo = t.v.iter().map(|v| v.y).fold(f32::INFINITY, f32::min);
+            (lo - bottom[r]).abs() <= 0.3
+                && [(0, 1), (1, 2), (2, 0)]
+                    .into_iter()
+                    .any(|(a, b)| seg_dist(c.p, t.v[a].xz(), t.v[b].xz()) <= KERB_JOIN_M)
+        });
+        if covered {
+            continue;
+        }
+        let prev = cols[*next.iter().next().expect("one")].p;
+        let d = (c.p - prev).normalize_or_zero();
+        if d == Vec2::ZERO {
+            continue;
+        }
+        let nrm = Vec2::new(-d.y, d.x);
+        let road = |q: Vec2| {
+            let mut who = None;
+            near.each_at(q, |t, h| {
+                if who.is_none() && t.kind == Kind::Surface as u8 && (h - bottom[r]).abs() <= 0.3 {
+                    who = Some(t.who);
+                }
+            });
+            who
+        };
+        // The carriageway's side of the kerb (just before its end) …
+        let Some(side) = [1.0f32, -1.0]
+            .into_iter()
+            .find(|s| road(c.p - d * 0.3 + nrm * (0.5 * s)).is_some())
+        else {
+            continue;
+        };
+        // … going on past it.
+        let Some(beside) = road(c.p + d * 0.6 + nrm * (0.5 * side)) else {
+            continue;
+        };
+        if joint(c.who, beside, c.p) {
+            continue;
+        }
+        out.push(KerbEnd {
+            at: foot,
+            height: height(r),
+            who: c.who,
+            beside,
+        });
+    }
+    out.sort_by(|a, b| {
+        (a.at.x, a.at.z)
+            .partial_cmp(&(b.at.x, b.at.z))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out
+}
+
+/// I20 `kerb.end` (W2c (3)): the tile's kerbs ending in the open
+/// ([`kerb_ends_in`]).
+pub fn kerb_ends(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
+    let joint = |a: Who, b: Who, p: Vec2| a != b && c.joints.going_on(a, b, p, 1.0);
+    for e in kerb_ends_in(&c.near, c.keep, &joint) {
+        out.push(c.finding(
+            "kerb.end",
+            Hit {
+                at: e.at,
+                who: e.who,
+                other: Some(e.beside),
+            },
+            1,
+            e.height,
+            format!(
+                "{:?}'s kerb ends {:.2} m high beside {:?}",
+                e.who, e.height, e.beside
+            ),
+        ));
+    }
+}
+
+/// A triangle's height from its lowest to its highest corner (m).
+fn tri_height(t: &Tri) -> f32 {
+    let (lo, hi) =
+        t.v.iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| {
+                (a.min(v.y), b.max(v.y))
+            });
+    hi - lo
+}
+
+/// The horizontal distance from `p` to the segment `a`–`b` (m).
+fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let l2 = ab.length_squared();
+    let q = if l2 < 1e-12 {
+        a
+    } else {
+        a + ab * ((p - a).dot(ab) / l2).clamp(0.0, 1.0)
+    };
+    q.distance(p)
+}
+
+/// Whether an upright kerb face ([`Kind::Kerb`], at least
+/// [`KERB_NONE_M`] high) stands within `r` of `p` (its foot within
+/// [`STEP_REACH_M`] of `y`).
+fn kerb_face_near(near: &Near<'_>, p: Vec2, r: f32, y: f32) -> bool {
+    let mut found = false;
+    near.tris_in(p - Vec2::splat(r), p + Vec2::splat(r), |t| {
+        if found || t.kind != Kind::Kerb as u8 {
+            return;
+        }
+        let (lo, hi) =
+            t.v.iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| {
+                    (a.min(v.y), b.max(v.y))
+                });
+        if hi - lo < KERB_NONE_M || (lo - y).abs() > STEP_REACH_M {
+            return;
+        }
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (a, b) = (t.v[a].xz(), t.v[b].xz());
+            let ab = b - a;
+            let l2 = ab.length_squared();
+            let q = if l2 < 1e-12 {
+                a
+            } else {
+                a + ab * ((p - a).dot(ab) / l2).clamp(0.0, 1.0)
+            };
+            if q.distance(p) <= r {
+                found = true;
+                return;
+            }
+        }
+    });
+    found
 }
 
 /// How much of a closed loop has no kerb along it (m), its first open
@@ -875,6 +1256,12 @@ pub fn open_edge(near: &Near<'_>, hole: &[[f64; 2]], y: f32) -> (f32, Option<Vec
                         kerb = true;
                     }
                 });
+            }
+            // The drawn kerbs are upright faces (no footprint from above):
+            // one standing within 0.3 m of the edge (W2c (3); before, every
+            // island read as open).
+            if !kerb {
+                kerb = kerb_face_near(near, p, 0.3, y);
             }
             if !kerb {
                 open += len / steps as f32;
@@ -956,7 +1343,7 @@ pub fn outlines(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
             let q = o.points[i].0;
             Vec3::new(q[0] as f32, o.y as f32, q[1] as f32)
         };
-        let who = Who::Patch(o.vertex);
+        let who = o.who;
         let hit = |i| Hit {
             at: at(i),
             who,
@@ -1354,6 +1741,7 @@ pub fn measure_package(
             overlaps(&c, &mut f);
             end_steps(&c, &mut f);
             kerbs(&c, &mut f);
+            kerb_ends(&c, &mut f);
             outlines(&c, &mut f);
             markings(&c, style, &mut f);
             slivers(&c, Vec2::new(o[0] as f32, o[1] as f32), size as f32, &mut f);
@@ -1588,6 +1976,58 @@ mod tests {
         t.add(&m, |_| Who::Patch(1));
         let (open, _, _) = open_edge(&Near(vec![&t]), &hole, 0.0);
         assert!(open < 0.6, "{open}");
+    }
+
+    /// A road 20 m long along x (z −3 … 3) with a kerb along its z = 3
+    /// edge from x = 0 to `len`, `k(x)` high.
+    fn kerbed_road(len: f32, k: impl Fn(f32) -> f32) -> Tagged {
+        let mut m = MeshArrays::default();
+        let surf = crate::road_mesh::code_b(0, Kind::Surface, 0);
+        let kerb = crate::road_mesh::code_b(0, Kind::Kerb, 0);
+        let base = m.positions.len() as u32;
+        for q in [[0.0, -3.0], [20.0, -3.0], [20.0, 3.0], [0.0, 3.0]] {
+            m.positions.push([q[0], 0.0, q[1]]);
+            m.uvs_b.push([surf, 0.0]);
+        }
+        m.indices
+            .extend([0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|i| base + i));
+        let n = (len / 0.5).round() as u32;
+        let kb = m.positions.len() as u32;
+        for i in 0..=n {
+            let x = len * i as f32 / n as f32;
+            for y in [0.0, k(x)] {
+                m.positions.push([x, y, 3.0]);
+                m.uvs_b.push([kerb, 0.0]);
+            }
+        }
+        for i in 0..n {
+            let (b0, t0, b1, t1) = (kb + 2 * i, kb + 2 * i + 1, kb + 2 * i + 2, kb + 2 * i + 3);
+            m.indices.extend([b0, t0, b1, t0, t1, b1]);
+        }
+        let mut t = Tagged::default();
+        t.add(&m, |_| Who::Edge(1));
+        t
+    }
+
+    fn ends_of(t: &Tagged) -> Vec<KerbEnd> {
+        kerb_ends_in(&Near(vec![t]), &|_| true, &|_, _, _| false)
+    }
+
+    /// R7 *kerbs run through* (W2c (3)): a kerb stopping at full height
+    /// halfway along its road is one end in the open; one lowered to the
+    /// road over its last 2 m, or one running to the road's end, none.
+    #[test]
+    fn a_kerb_ending_beside_the_road_is_an_open_end() {
+        let e = ends_of(&kerbed_road(10.0, |_| 0.12));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!((e[0].at.x - 10.0).abs() < 0.05, "{e:?}");
+        assert!((e[0].height - 0.12).abs() < 1e-4);
+        let dropped = ends_of(&kerbed_road(10.0, |x| {
+            0.12 * ((10.0 - x) / 2.0).clamp(0.0, 1.0)
+        }));
+        assert!(dropped.is_empty(), "{dropped:?}");
+        let through = ends_of(&kerbed_road(20.0, |_| 0.12));
+        assert!(through.is_empty(), "{through:?}");
     }
 
     #[test]

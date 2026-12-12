@@ -468,6 +468,105 @@ fn a_hub_gets_fillets_and_square_mouths() {
         sides.contains(&(true, 2.0, 0.12)) && sides.contains(&(false, 0.0, 0.12)),
         "{sides:?}"
     );
+    // Left seen along the side road (+z, x east, z south) is east, x > 0
+    // (W2c (3): the sides were mirrored, a one-sided sidewalk drawn on the
+    // place's other side).
+    let r = &o.outer[0];
+    let n = r.pts.len();
+    for k in 0..n {
+        if let Tag::Side { edge: 2, left, .. } = r.tags[k] {
+            let mid = (r.pts[k][0] + r.pts[(k + 1) % n][0]) / 2.0;
+            assert_eq!(left, mid > 0.0, "piece {k} at x {mid}");
+        }
+    }
+}
+
+/// R8 before meshing (W2c (3)): a ring with square corners, a needle and
+/// a mouth row – the needle is cut off, the corners rounded (no point off
+/// the mouth turning more than one arc step, the arcs within their
+/// pieces), the mouth row's corners kept where they were.
+#[test]
+fn clean_ring_rounds_corners_and_cuts_spikes() {
+    let side = Tag::Side {
+        edge: 0,
+        left: true,
+        sidewalk_m: 2.0,
+        kerb_m: 0.12,
+    };
+    let pts: Vec<P2> = vec![
+        [0.0, 0.0],
+        [5.0, 0.0],
+        [15.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 10.0],
+        [10.05, 10.0],
+        [10.0, 13.0],
+        [9.95, 10.0],
+        [0.0, 10.0],
+    ];
+    let mut tags = vec![side; pts.len()];
+    tags[1] = Tag::Mouth(0);
+    let mut r = Ring { pts, tags };
+    let (cut, rounded) = outline::clean_ring(&mut r, 6.0);
+    assert_eq!((cut, rounded), (1, 4), "{r:?}");
+    let n = r.pts.len();
+    assert_eq!(r.tags.len(), n);
+    let m = r
+        .tags
+        .iter()
+        .position(|t| *t == Tag::Mouth(0))
+        .expect("mouth");
+    assert_eq!(r.pts[m], [5.0, 0.0]);
+    assert_eq!(r.pts[(m + 1) % n], [15.0, 0.0]);
+    for k in 0..n {
+        let (a, b, c) = (r.pts[(k + n - 1) % n], r.pts[k], r.pts[(k + 1) % n]);
+        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        let turn = (u[0] * v[1] - u[1] * v[0])
+            .atan2(u[0] * v[0] + u[1] * v[1])
+            .to_degrees();
+        assert!(turn.abs() <= 15.5, "point {k} {b:?} turns {turn:.1}°");
+        assert!(b[1] < 10.0 + 1e-9, "the needle is gone: {b:?}");
+    }
+    assert!(r.area() > 185.0 && r.area() < 200.0, "{}", r.area());
+}
+
+/// A hairpin corner (turning about 170°, too big to cut as a spike) is
+/// rounded the way it turns: no needle doubling back (the arc's sweep
+/// once took the other way round, Liechtenstein at (-2376.8, 2909.6)).
+#[test]
+fn clean_ring_rounds_a_hairpin_without_a_needle() {
+    let side = Tag::Side {
+        edge: 0,
+        left: true,
+        sidewalk_m: 0.0,
+        kerb_m: 0.12,
+    };
+    let pts: Vec<P2> = vec![[0.0, 0.0], [30.0, 0.0], [0.0, 2.0], [-5.0, 1.0]];
+    let mut r = Ring {
+        tags: vec![side; pts.len()],
+        pts,
+    };
+    let before = r.area().abs();
+    outline::clean_ring(&mut r, 6.0);
+    let n = r.pts.len();
+    for k in 0..n {
+        let (a, b, c) = (r.pts[(k + n - 1) % n], r.pts[k], r.pts[(k + 1) % n]);
+        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        let turn = (u[0] * v[1] - u[1] * v[0])
+            .atan2(u[0] * v[0] + u[1] * v[1])
+            .to_degrees();
+        assert!(
+            turn.abs() <= 120.0,
+            "point {k} {b:?} turns {turn:.1}° in {r:?}"
+        );
+        assert!(b[0] <= 30.0 + 1e-9, "the hairpin stays inside: {b:?}");
+    }
+    // The arc cuts the thin tip (its tangents reach 45 % along the pieces).
+    let after = r.area().abs();
+    assert!(
+        after < before && after > 0.7 * before,
+        "{after} vs {before}"
+    );
 }
 
 /// A split of a two-way road into two one-ways (as at Tenerife vertex

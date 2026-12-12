@@ -79,6 +79,20 @@ impl PackageJunctions {
         Some(pj)
     }
 
+    /// The junctions of a road graph in tiles of `size` metres with its
+    /// junction rules `index` (section `JNCT`, with any places): a place
+    /// built and drawn without a package (tests, tools).
+    pub fn of_index(
+        g: &RoadGraph,
+        size: f64,
+        index: Arc<ocw_world::junction::section::JunctionIndex>,
+    ) -> Self {
+        let mut pj = Self::of_graph(g, size);
+        pj.set = JunctionSet::with_index(g, Some(index));
+        pj.index_places(size);
+        pj
+    }
+
     /// The tiles of the stored places (W2c (2b-4)).
     pub(crate) fn index_places(&mut self, size: f64) {
         self.place_home.clear();

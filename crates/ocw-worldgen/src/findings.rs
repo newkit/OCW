@@ -257,6 +257,7 @@ pub fn classify(key: &str) -> Option<Class> {
         "kerb.on_road" => safety("I20", "kerb_on_road", "m²", DRESS, Pending("W2c")),
         "sidewalk.on_road" => safety("I20", "sidewalk_on_road", "m²", DRESS, Pending("W2c")),
         "island.open" => safety("I20", "island_open", "m", DRESS, Pending("W2c")),
+        "kerb.end" => safety("I20", "kerb_end", "m", DRESS, Pending("W2c")),
         "surface.outline.spike" => safety("I21", "outline_spike", "°", OUTLINES, Pending("W2c")),
         "surface.outline.notch" => safety("I21", "outline_notch", "m", OUTLINES, Pending("W2c")),
         "marking.on_foreign_road" => safety(
@@ -716,7 +717,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 48] = [
+const KEYS: [&str; 49] = [
     "plants.on_road",
     "occupancy.on_road.lamp",
     "occupancy.building_on_road",
@@ -758,6 +759,7 @@ const KEYS: [&str; 48] = [
     "kerb.on_road",
     "sidewalk.on_road",
     "island.open",
+    "kerb.end",
     "surface.outline.spike",
     "surface.outline.notch",
     "marking.on_foreign_road",

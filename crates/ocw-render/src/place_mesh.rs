@@ -43,6 +43,10 @@ pub const ISLAND_TOP_M: f32 = 0.5;
 /// Two zebras of touching carriageways of one place within this (m) are
 /// one (twin zebras, v8.84).
 pub const TWIN_ZEBRA_M: f64 = 6.0;
+/// A kerb runs on this far into a stretch of the outline without one –
+/// round a corner into a kerbless road, past a mouth onto a strip without
+/// a sidewalk – lowering to the road (a dropped end, R7; m).
+pub const KERB_DROP_M: f32 = 3.0;
 /// The lane lines' ribbons are cut this long at most (m).
 const LINE_STEP_M: f64 = 1.0;
 /// A line this close to its carriageway's edge is an edge line (m).
@@ -236,11 +240,50 @@ fn piece_kerb(rec: &StoredPlace, tag: PieceTag) -> Option<(f32, f32)> {
     }
 }
 
-/// The dress along a place's outline (spec 4.8.10 W2c (2b-4)): between its
-/// mouth rows each outer ring's pieces with their kerbs, sidewalks and
-/// verges (an edge's side as its tags say, a fillet between the sides it
-/// joins), and round every kerbed island its kerb with a paved top and
-/// the verge into the island.
+/// The sidewalk width and kerb height (m) the strip of mouth `mouth`
+/// draws at its corner `q` (package metres): the side of the member edge
+/// whose carriageway edge passes there, as the strip's dress has it.
+fn mouth_kerb(g: &RoadGraph, d: &PlaceDraw<'_>, mouth: usize, q: [f64; 2]) -> Option<(f32, f32)> {
+    let mo = d.rec.mouths.get(mouth)?;
+    let mut best: Option<(f64, usize, f64)> = None;
+    for &e in &mo.edges {
+        let Some(k) = d.rec.members.iter().position(|mb| mb.edge == e) else {
+            continue;
+        };
+        let Some(ed) = g.edges.get(e as usize) else {
+            continue;
+        };
+        if ed.points.len() < 2 {
+            continue;
+        }
+        let (_, off) = station(ed, &cumulative_lengths(&ed.points), q);
+        let err = (off.abs() - 0.5 * ed.width_m).abs();
+        if best.is_none_or(|b| err < b.0) {
+            best = Some((err, k, off));
+        }
+    }
+    let (_, k, off) = best?;
+    let look = d.looks.get(k)?;
+    // `off` is + to the edge's right; the strip's sides [left, right] are
+    // seen along its own points.
+    let si = usize::from((off > 0.0) != look.reversed);
+    let w = look.dress.sidewalk_m[si];
+    Some(if w > 0.0 {
+        (w, look.dress.kerb_m)
+    } else {
+        (0.0, 0.0)
+    })
+}
+
+/// The dress along a place's outline (spec 4.8.10 W2c (2b-4), (3)): between
+/// its mouth rows each outer ring's pieces with their kerbs, sidewalks and
+/// verges, and round every kerbed island its kerb with a paved top and
+/// the verge into the island. The kerb is one line along the outline (R7
+/// *kerbs run through*): an edge's side as its tags say, round a fillet at
+/// the height of the kerbed side it turns from, on along a kerbless side
+/// for [`KERB_DROP_M`] lowering to the road; at each mouth corner it meets
+/// the joining strip's own kerb – going on into it, or lowered to the road
+/// there where the strip has none.
 pub fn place_outline(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &RoadContext<'_>) {
     let main = main_member(d.rec, g);
     let Some(look) = d.looks.get(main) else {
@@ -258,37 +301,33 @@ pub fn place_outline(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: 
     };
     let dress_look = DressLook::of(&strip, ctx);
     let (outer, holes) = ring_starts(d.rec);
+    let corner = |mouth: usize, q: [f64; 2]| mouth_kerb(g, d, mouth, q);
     for (ring, start) in d.rec.outer.iter().zip(outer) {
-        ring_dress(m, d, ring, start, false, half, &dress_look, ctx);
+        let kerbs = ring_kerbs(d.rec, ring, &corner);
+        ring_dress(m, d, ring, start, false, half, &kerbs, &dress_look, ctx);
     }
     for (ring, start) in d.rec.holes.iter().zip(holes) {
-        ring_dress(m, d, ring, start, true, half, &dress_look, ctx);
+        let kerbs = ring_kerbs(d.rec, ring, &corner);
+        ring_dress(m, d, ring, start, true, half, &kerbs, &dress_look, ctx);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn ring_dress(
-    m: &mut MeshArrays,
-    d: &PlaceDraw<'_>,
-    ring: &PlaceRing,
-    start: usize,
-    hole: bool,
-    half: f32,
-    look: &DressLook,
-    ctx: &RoadContext<'_>,
-) {
+/// A kerb value is a kerb (not flat).
+fn kerbed(v: (f32, f32)) -> bool {
+    v.0 > 0.0 || v.1 > 0.0
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The runs of a ring's pieces between its mouth rows: (first piece,
+/// piece count); the whole ring when it has none.
+fn ring_runs(ring: &PlaceRing) -> Vec<(usize, usize)> {
     let n = ring.pts.len();
-    if n < 3 || ring.tags.len() != n {
-        return;
-    }
-    let lift = crate::ROAD_SURFACE_LIFT_M;
-    let at = |k: usize| -> Vec3 {
-        let v = d.surface.vertices[start + k % n];
-        Vec3::new(v[0] as f32, v[1] as f32 + lift, v[2] as f32)
-    };
-    // The runs of pieces between mouth rows (pieces k → k + 1).
     let is_mouth = |k: usize| matches!(ring.tags[k % n], PieceTag::Mouth(_));
-    let mut runs: Vec<(usize, usize)> = Vec::new(); // first piece, piece count
+    let mut runs: Vec<(usize, usize)> = Vec::new();
     match (0..n).find(|&k| is_mouth(k)) {
         None => runs.push((0, n)),
         Some(m0) => {
@@ -307,6 +346,273 @@ fn ring_dress(
             }
         }
     }
+    runs
+}
+
+/// A fillet stretch's kerb: (sidewalk, kerb) at its start and end, and
+/// the ring distance (m) of its start and end.
+type FilletKerb = ((f32, f32), (f32, f32), f32, f32);
+
+/// A point of the kerb along a run of a ring: on the run's piece `piece`
+/// (0 = the run's first) at fraction `t`, with its sidewalk width and kerb
+/// height (m).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct KerbAt {
+    pub piece: usize,
+    pub t: f32,
+    pub kerb: (f32, f32),
+}
+
+/// Pieces near a change of the kerb are cut this long at most (m).
+const KERB_STEP_M: f32 = 0.5;
+
+/// The kerb along each run of `ring` ([`ring_runs`]), R7: a side has its
+/// own kerb along it; (2) a stretch of fillets takes the kerb of the
+/// kerbed side it turns from (or of the joining strip at a run's end;
+/// between two kerbed ones from one to the other); (1) where two pieces
+/// meet, a kerbed one's (the kerb runs to its piece's end); (3) a kerbless
+/// stretch gets the kerb running on into it for [`KERB_DROP_M`], lowering
+/// to the road; (4) at a mouth corner the kerb blends over [`KERB_DROP_M`]
+/// into the joining strip's (`corner`): it goes on into the strip's kerb,
+/// or comes down to the road at the corner where the strip has none. The
+/// pieces within [`KERB_DROP_M`] of such a change are cut every
+/// [`KERB_STEP_M`], so the kerb comes down over that length (not over a
+/// whole side).
+pub(crate) fn ring_kerbs(
+    rec: &StoredPlace,
+    ring: &PlaceRing,
+    corner: &dyn Fn(usize, [f64; 2]) -> Option<(f32, f32)>,
+) -> Vec<Vec<KerbAt>> {
+    let n = ring.pts.len();
+    if n < 3 || ring.tags.len() != n {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (first, count) in ring_runs(ring) {
+        let closed = count == n;
+        let pn = count + 1;
+        let pt = |j: usize| rec.at(ring.pts[(first + j) % n]);
+        let mut along = vec![0.0f32; pn];
+        for j in 1..pn {
+            let (a, b) = (pt(j - 1), pt(j));
+            along[j] = along[j - 1] + ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt() as f32;
+        }
+        let total = along[pn - 1];
+        let piece: Vec<Option<(f32, f32)>> = (0..count)
+            .map(|j| piece_kerb(rec, ring.tags[(first + j) % n]))
+            .collect();
+        // The joining strips' kerbs at the mouth corners.
+        let mouth_at = |p: usize| match ring.tags[p % n] {
+            PieceTag::Mouth(m) => Some(usize::from(m)),
+            _ => None,
+        };
+        let (c0, c1) = if closed {
+            (None, None)
+        } else {
+            (
+                mouth_at(first + n - 1).and_then(|m| corner(m, pt(0))),
+                mouth_at(first + count).and_then(|m| corner(m, pt(count))),
+            )
+        };
+        // (2) The fillets: each stretch of them between the sides (or
+        // the joining strips at the run's ends) beside it takes the
+        // kerbed one's kerb all along (both kerbed: from one to the
+        // other; neither: none).
+        let mut fillet: Vec<Option<FilletKerb>> = vec![None; count];
+        let mut j = 0;
+        while j < count {
+            if piece[j].is_some() {
+                j += 1;
+                continue;
+            }
+            let a = j;
+            while j < count && piece[j].is_none() {
+                j += 1;
+            }
+            let l = if a > 0 { piece[a - 1] } else { c0 }.unwrap_or_default();
+            let r = if j < count { piece[j] } else { c1 }.unwrap_or_default();
+            let (l, r) = match (kerbed(l), kerbed(r)) {
+                (true, true) => (l, r),
+                (true, false) => (l, l),
+                (false, true) => (r, r),
+                (false, false) => ((0.0, 0.0), (0.0, 0.0)),
+            };
+            for f in &mut fillet[a..j] {
+                *f = Some((l, r, along[a], along[j]));
+            }
+        }
+        // The kerb inside piece j at fraction t: a side's own, a fillet's
+        // from its stretch.
+        let inside = |j: usize, t: f32| -> (f32, f32) {
+            match (piece[j], fillet[j]) {
+                (Some(x), _) => x,
+                (None, Some((l, r, s0, s1))) => {
+                    let s = along[j] + (along[j + 1] - along[j]) * t;
+                    let u = ((s - s0) / (s1 - s0).max(1e-6)).clamp(0.0, 1.0);
+                    (l.0 + (r.0 - l.0) * u, l.1 + (r.1 - l.1) * u)
+                }
+                (None, None) => (0.0, 0.0),
+            }
+        };
+        // (1) The points: where two pieces meet, a kerbed one's (both: the
+        // mean width, the higher kerb) – the kerb runs to its piece's end.
+        let v: Vec<(f32, f32)> = (0..pn)
+            .map(|j| {
+                let a = if j > 0 {
+                    Some(inside(j - 1, 1.0))
+                } else if closed {
+                    Some(inside(count - 1, 1.0))
+                } else {
+                    None
+                };
+                let b = if j < count {
+                    Some(inside(j, 0.0))
+                } else if closed {
+                    Some(inside(0, 0.0))
+                } else {
+                    None
+                };
+                match (a, b) {
+                    (Some(x), Some(y)) if kerbed(x) && kerbed(y) => {
+                        (0.5 * (x.0 + y.0), x.1.max(y.1))
+                    }
+                    (Some(x), Some(y)) => {
+                        if kerbed(x) {
+                            x
+                        } else {
+                            y
+                        }
+                    }
+                    (x, y) => x.or(y).unwrap_or_default(),
+                }
+            })
+            .collect();
+        let base = |j: usize, t: f32| -> (f32, f32) {
+            if j >= count || t <= 0.0 {
+                v[j.min(count)]
+            } else {
+                inside(j, t)
+            }
+        };
+        // Where the kerb changes: from a kerbed point onto a kerbless
+        // piece, and the mouth corners whose strip's kerb differs.
+        let differs =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() > 1e-3 || (a.1 - b.1).abs() > 1e-3;
+        let mut events: Vec<f32> = Vec::new();
+        for j in 0..count {
+            if kerbed(v[j]) != kerbed(base(j, 0.5)) {
+                events.push(along[j]);
+            }
+            if kerbed(v[j + 1]) != kerbed(base(j, 0.5)) {
+                events.push(along[j + 1]);
+            }
+        }
+        if c0.is_some_and(|c| differs(c, v[0])) {
+            events.push(0.0);
+        }
+        if c1.is_some_and(|c| differs(c, v[count])) {
+            events.push(total);
+        }
+        // The samples: every point, and the pieces near a change cut.
+        let mut samples: Vec<(usize, f32, f32)> = Vec::new(); // piece, t, along
+        for j in 0..count {
+            let (s0, s1) = (along[j], along[j + 1]);
+            let near = events
+                .iter()
+                .any(|&e| s1 >= e - KERB_DROP_M && s0 <= e + KERB_DROP_M);
+            let cuts = if near {
+                ((s1 - s0) / KERB_STEP_M).ceil().max(1.0) as usize
+            } else {
+                1
+            };
+            for i in 0..cuts {
+                let t = i as f32 / cuts as f32;
+                samples.push((j, t, s0 + (s1 - s0) * t));
+            }
+        }
+        samples.push((count, 0.0, total));
+        let mut k: Vec<(f32, f32)> = samples.iter().map(|&(j, t, _)| base(j, t)).collect();
+        // (3) – the nearest kerbed sample before and after each kerbless
+        // one.
+        let base_k = k.clone();
+        let mut near: Vec<Option<(f32, (f32, f32))>> = vec![None; samples.len()];
+        for order in [false, true] {
+            let mut last: Option<(f32, (f32, f32))> = None;
+            let ids: Vec<usize> = if order {
+                (0..samples.len()).rev().collect()
+            } else {
+                (0..samples.len()).collect()
+            };
+            for i in ids {
+                if kerbed(base_k[i]) {
+                    last = Some((samples[i].2, base_k[i]));
+                    continue;
+                }
+                if let Some((at, x)) = last {
+                    let dist = (samples[i].2 - at).abs();
+                    if near[i].is_none_or(|nb| dist < nb.0) {
+                        near[i] = Some((dist, x));
+                    }
+                }
+            }
+        }
+        for (i, nb) in near.into_iter().enumerate() {
+            if let Some((dist, x)) = nb
+                && dist < KERB_DROP_M
+            {
+                let f = 1.0 - smoothstep(dist / KERB_DROP_M);
+                k[i] = (x.0 * f, x.1 * f);
+            }
+        }
+        // (4)
+        for (i, s) in samples.iter().enumerate() {
+            let mut x = k[i];
+            for (c, dist) in [(c0, s.2), (c1, total - s.2)] {
+                if let Some(c) = c {
+                    let t = smoothstep(dist / KERB_DROP_M);
+                    x = (c.0 + (x.0 - c.0) * t, c.1 + (x.1 - c.1) * t);
+                }
+            }
+            k[i] = x;
+        }
+        out.push(
+            samples
+                .iter()
+                .zip(k)
+                .map(|(s, kerb)| KerbAt {
+                    piece: s.0,
+                    t: s.1,
+                    kerb,
+                })
+                .collect(),
+        );
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ring_dress(
+    m: &mut MeshArrays,
+    d: &PlaceDraw<'_>,
+    ring: &PlaceRing,
+    start: usize,
+    hole: bool,
+    half: f32,
+    run_kerbs: &[Vec<KerbAt>],
+    look: &DressLook,
+    ctx: &RoadContext<'_>,
+) {
+    let n = ring.pts.len();
+    if n < 3 || ring.tags.len() != n {
+        return;
+    }
+    let lift = crate::ROAD_SURFACE_LIFT_M;
+    let at = |k: usize| -> Vec3 {
+        let v = d.surface.vertices[start + k % n];
+        Vec3::new(v[0] as f32, v[1] as f32 + lift, v[2] as f32)
+    };
+    // The runs of pieces between mouth rows (pieces k → k + 1).
+    let runs = ring_runs(ring);
     let area: f64 = (0..n)
         .map(|k| {
             let (p, q) = (ring.pts[k], ring.pts[(k + 1) % n]);
@@ -319,11 +625,18 @@ fn ring_dress(
     let ccw = area > 0.0;
     let out_left = if hole { !ccw } else { ccw };
     let side = if out_left { -1.0 } else { 1.0 };
-    for (first, count) in runs {
+    for ((first, count), kerbs) in runs.into_iter().zip(run_kerbs) {
         let closed = count == n;
-        let idx: Vec<usize> = (0..=count).map(|j| first + j).collect();
-        let edge: Vec<Vec3> = idx.iter().map(|&k| at(k)).collect();
+        // The edge at each kerb point (between the ring's points, along
+        // the surface's boundary).
+        let edge: Vec<Vec3> = kerbs
+            .iter()
+            .map(|x| at(first + x.piece).lerp(at(first + x.piece + 1), x.t))
+            .collect();
         let pn = edge.len();
+        if pn < 2 {
+            continue;
+        }
         let horiz = |a: Vec3, b: Vec3| (b - a).with_y(0.0).normalize_or_zero();
         let normal = |dd: Vec3| {
             if out_left {
@@ -337,14 +650,14 @@ fn ring_dress(
                 let prev = if j > 0 {
                     Some(edge[j - 1])
                 } else if closed {
-                    Some(at(first + n - 1))
+                    Some(edge[pn - 2])
                 } else {
                     None
                 };
                 let next = if j + 1 < pn {
                     Some(edge[j + 1])
                 } else if closed {
-                    Some(at(first + 1))
+                    Some(edge[1])
                 } else {
                     None
                 };
@@ -357,23 +670,8 @@ fn ring_dress(
         for j in 1..pn {
             along[j] = along[j - 1] + (edge[j] - edge[j - 1]).length();
         }
-        // Per point: the mean of its pieces' kerbs; fillets between the
-        // sides they join (by arc length).
-        let piece: Vec<Option<(f32, f32)>> = (0..count)
-            .map(|j| piece_kerb(d.rec, ring.tags[(first + j) % n]))
-            .collect();
-        let mut kerbs: Vec<Option<(f32, f32)>> = (0..pn)
-            .map(|j| {
-                let a = if j > 0 { piece[j - 1] } else { None };
-                let b = if j < count { piece[j] } else { None };
-                match (a, b) {
-                    (Some(x), Some(y)) => Some((0.5 * (x.0 + y.0), x.1.max(y.1))),
-                    (x, y) => x.or(y),
-                }
-            })
-            .collect();
-        fill_between(&mut kerbs, &along);
-        let kerbs: Vec<(f32, f32)> = kerbs.into_iter().map(|k| k.unwrap_or((0.0, 0.0))).collect();
+        // Per point: the kerb along the outline ([`ring_kerbs`]).
+        let kerbs: Vec<(f32, f32)> = kerbs.iter().map(|x| x.kerb).collect();
         let sidewalk = kerbs.iter().any(|k| k.0 > 0.0);
         let decks: Vec<bool> = edge
             .iter()
@@ -397,32 +695,6 @@ fn ring_dress(
             look,
             ctx,
         );
-    }
-}
-
-/// The points without a value take one between their neighbours' (by
-/// arc length), or the nearest one's at a run's ends.
-fn fill_between(v: &mut [Option<(f32, f32)>], along: &[f32]) {
-    let known: Vec<usize> = (0..v.len()).filter(|&i| v[i].is_some()).collect();
-    if known.is_empty() {
-        return;
-    }
-    for i in 0..v.len() {
-        if v[i].is_some() {
-            continue;
-        }
-        let before = known.iter().rev().find(|&&k| k < i).copied();
-        let after = known.iter().find(|&&k| k > i).copied();
-        v[i] = match (before, after) {
-            (Some(a), Some(b)) => {
-                let (x, y) = (v[a].unwrap(), v[b].unwrap());
-                let t = (along[i] - along[a]) / (along[b] - along[a]).max(1e-6);
-                Some((x.0 + (y.0 - x.0) * t, x.1 + (y.1 - x.1) * t))
-            }
-            (Some(a), None) => v[a],
-            (None, Some(b)) => v[b],
-            (None, None) => None,
-        };
     }
 }
 

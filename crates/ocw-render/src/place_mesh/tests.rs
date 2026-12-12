@@ -847,3 +847,150 @@ fn places_of_a_package() {
         t1.elapsed().as_secs_f64()
     );
 }
+
+/// The T's junctions with its place changed by `f` (JNCT layout 6).
+fn t_junctions_with(g: &RoadGraph, f: impl Fn(&mut StoredPlace)) -> PackageJunctions {
+    let mut index = JunctionIndex::of_set(g, &JunctionSet::new(g), 0);
+    let mut p = t_place(g);
+    f(&mut p);
+    index.places = vec![p];
+    let mut b = Vec::new();
+    write_junctions(&index, &mut b);
+    PackageJunctions::of_index(g, SIZE, Arc::new(read_junctions(&b).unwrap()))
+}
+
+/// The T's strips with sidewalks (2 m, kerb 0.12 m) on both sides of the
+/// main road and on the side road's `side_road` sides.
+fn kerbed_strips(g: &RoadGraph, side_road: [f32; 2]) -> Vec<RoadStrip> {
+    ocw_world::junction::fixtures::strips(g)
+        .into_iter()
+        .map(|(e, mut s)| {
+            s.dress.sidewalk_m = if e == 2 { side_road } else { [2.0; 2] };
+            s.dress.kerb_m = 0.12;
+            s
+        })
+        .collect()
+}
+
+/// The drawn kerb's height (m) at the kerb column nearest `q` within
+/// 0.3 m (none: 0).
+fn kerb_height(m: &MeshArrays, q: [f64; 2]) -> f32 {
+    let mut best: Option<(f64, f32, f32)> = None; // distance, bottom, top
+    for t in m.indices.chunks(3) {
+        let Some(b) = m.uvs_b.get(t[0] as usize) else {
+            continue;
+        };
+        if decode_b(b[0]).1 != Kind::Kerb as u8 {
+            continue;
+        }
+        for &i in t {
+            let p = m.positions[i as usize];
+            let d = ((f64::from(p[0]) - q[0]).powi(2) + (f64::from(p[2]) - q[1]).powi(2)).sqrt();
+            if d > 0.3 {
+                continue;
+            }
+            match best {
+                Some((bd, lo, hi)) if (d - bd).abs() < 1e-3 => {
+                    best = Some((bd, lo.min(p[1]), hi.max(p[1])));
+                }
+                Some((bd, _, _)) if d > bd => {}
+                _ => best = Some((d, p[1], p[1])),
+            }
+        }
+    }
+    best.map_or(0.0, |b| b.2 - b.1)
+}
+
+/// R7 *kerbs run through* (spec 4.8.10 W2c (3)), drawn as the rider sees
+/// it: the T's main road has sidewalks on both sides, the side road none.
+/// The place's kerb goes on into the main road's strips at their mouths
+/// (the same height there), turns the corner onto the side road at full
+/// height and comes down to the road within `KERB_DROP_M` along it; no
+/// kerb of the tile ends in the open (`kerb.end`). Before W2c (3) the
+/// main road's near side – a fillet up to its mouth – drew no kerb, so
+/// the strip's kerb ended square at the mouth beside the place's surface.
+#[test]
+fn the_kerbs_run_round_the_corner_and_end_lowered() {
+    use crate::road_rules::{Near, Tagged, Who, kerb_ends_in};
+    let g = t_graph();
+    let pj = t_junctions_with(&g, |p| {
+        for s in &mut p.sides {
+            if s.edge == 2 {
+                s.sidewalk_m = 0.0;
+            }
+        }
+    });
+    let strips = kerbed_strips(&g, [0.0; 2]);
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    assert_eq!(t.places.len(), 1);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let c = ctx(&style, &ground);
+    let m = shaped_meshes(&t, &c);
+    let mut tagged = Tagged::default();
+    tagged.add(&m.roads, |_| Who::Joint);
+    let ends = kerb_ends_in(&Near(vec![&tagged]), &|_| true, &|_, _, _| false);
+    assert!(ends.is_empty(), "kerbs ending in the open: {ends:?}");
+    let p = |x: f64, z: f64| [C[0] + x, C[1] + z];
+    // Into the main road's strips at all four mouth corners …
+    for q in [
+        p(20.0, -3.75),
+        p(20.0, 3.75),
+        p(-20.0, -3.75),
+        p(-20.0, 3.75),
+    ] {
+        let h = kerb_height(&m.roads, q);
+        assert!((h - 0.12).abs() < 0.005, "{q:?}: {h}");
+    }
+    // … round the corner at full height …
+    for q in [p(3.0, 3.75), p(-3.0, 3.75)] {
+        let h = kerb_height(&m.roads, q);
+        assert!((h - 0.12).abs() < 0.005, "{q:?}: {h}");
+    }
+    // … and down to the road along the kerbless side road.
+    for q in [
+        p(3.0, 3.75 + KERB_DROP_M as f64 + 0.5),
+        p(3.0, 15.0),
+        p(-3.0, 15.0),
+    ] {
+        let h = kerb_height(&m.roads, q);
+        assert!(h < 0.005, "{q:?}: {h}");
+    }
+    let mid = kerb_height(&m.roads, p(3.0, 3.75 + 0.5 * KERB_DROP_M as f64));
+    assert!(mid > 0.01 && mid < 0.11, "lowering: {mid}");
+}
+
+/// A side road with a sidewalk on its left only (seen along its points,
+/// +z: the east side): its strip's kerb and the place's meet at that
+/// mouth corner at full height, the other corner has none – the kerb is
+/// on the strip's own side (W2c (3): a mirrored side ended both kerbs in
+/// the open).
+#[test]
+fn a_one_sided_sidewalk_meets_the_place_on_its_own_side() {
+    use crate::road_rules::{Near, Tagged, Who, kerb_ends_in};
+    let g = t_graph();
+    // Side 2 is the side road's right (x = +3, west of its travel… seen
+    // along +z the right is −x): sides 2 (x = +3) and 3 (x = −3).
+    let pj = t_junctions_with(&g, |p| {
+        for (i, s) in p.sides.iter_mut().enumerate() {
+            if s.edge == 2 {
+                // x = +3 is the left of a road heading +z (east of it).
+                s.left = i == 2;
+                s.sidewalk_m = if i == 2 { 2.0 } else { 0.0 };
+            }
+        }
+    });
+    let strips = kerbed_strips(&g, [2.0, 0.0]);
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let m = shaped_meshes(&t, &ctx(&style, &ground));
+    let mut tagged = Tagged::default();
+    tagged.add(&m.roads, |_| Who::Joint);
+    let ends = kerb_ends_in(&Near(vec![&tagged]), &|_| true, &|_, _, _| false);
+    assert!(ends.is_empty(), "kerbs ending in the open: {ends:?}");
+    let east = kerb_height(&m.roads, [C[0] + 3.0, C[1] + 15.0]);
+    let west = kerb_height(&m.roads, [C[0] - 3.0, C[1] + 15.0]);
+    assert!((east - 0.12).abs() < 0.005, "east {east}");
+    assert!(west < 0.005, "west {west}");
+}
