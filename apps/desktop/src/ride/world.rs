@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_world::manifest::Attribution;
-use ocw_worldstore::discover::{Status, WorldEntry};
+use ocw_worldstore::discover::{Source, Status, WorldEntry};
 
 use super::choice::{RideChoice, WorldMode};
 use super::pages::{Catalog, LoadedWorld};
@@ -810,7 +810,6 @@ pub(crate) mod tests {
     use crate::ride::pages::MAX_ROW_CHARS;
     use crate::timemachine::SunToday;
     use ocw_world::summary::PackageSummary;
-    use ocw_worldstore::discover::Source;
 
     fn entry(id: &str, name: &str, spec: &str, routes: &[&str]) -> WorldEntry {
         WorldEntry {
