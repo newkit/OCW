@@ -225,8 +225,8 @@ pub const ALL: [Slot; 122] = [
     // yellow blocks –, green anodised axle ends and lock rings, pink bar
     // tape and black bottles.
     slot("flake", Tint::Fixed, 0x0B0A12, 0.3, 0.3),
-    slot("livery_pink", Tint::Fixed, 0xFF2A93, 0.0, 0.35),
-    slot("livery_light", Tint::Fixed, 0xFFB8DC, 0.0, 0.35),
+    slot("livery_pink", Tint::Fixed, 0xE4007F, 0.0, 0.35),
+    slot("livery_light", Tint::Fixed, 0xFFFFFF, 0.0, 0.35),
     slot("livery_yellow", Tint::Fixed, 0xFFD60A, 0.0, 0.35),
     slot("livery_blue", Tint::Fixed, 0x3A8FE0, 0.0, 0.35),
     slot("livery_green", Tint::Fixed, 0x4CC24A, 0.0, 0.35),

@@ -7517,6 +7517,51 @@ at = ["0.5=set display.quality high", "0.5=time pause", "0.5=time 2026-03-21 11:
 shot = 7
 pick = false
 
+[[scene]]
+name = "newkit-font-downtube"
+description = "Close-up of the \"newk it\" bike's down tube on the workshop stand: the pink lettering with its light outline (Gobold Uplow, baked as geometry)"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -35", "5=workshop zoom 7"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-font-rims"
+description = "The \"newk it\" bike on the workshop stand seen from the front quarter, close: the rims' lettering (pink at the front, yellow at the rear; Gobold Uplow, baked as geometry)"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -60", "5=workshop zoom 4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-font-rims-side"
+description = "The \"newk it\" bike on the workshop stand, turned the other way, close: the rims' lettering from the other side"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 20", "5=workshop zoom 3"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-font-photo-a"
+description = "The \"newk it\" bike on the workshop stand from the front quarter like the owner's photo: the down tube's letters and the front rim"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 150", "5=workshop zoom 4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-font-photo-b"
+description = "The \"newk it\" bike on the workshop stand from the front quarter like the owner's photo: the down tube's letters and the front rim"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -150", "5=workshop zoom 4"]
+shot = 9
+pick = false
+
 # --- The folding bike (spec 2.5, 2026-11-28, after the user's photo) -------
 # A 20-inch city folding bike in sky blue with hot pink tyres, grips and
 # pedals; made-up riders with different looks; never the unicorn here.
