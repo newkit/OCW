@@ -186,6 +186,12 @@ pub struct RoadContext<'a> {
     /// no skirt, no sidewalk: the deck has its own sides).
     pub deck: &'a dyn Fn([f32; 3]) -> bool,
     pub style: &'a MarkingStyle,
+    /// The dead ends near the tile (x, z): the road graph's vertices where
+    /// one road ends, not cut by the region's border
+    /// ([`crate::road_ends::tile_dead_ends`]). A strip ending there gets a
+    /// round cap, an unpaved one fades into the ground (spec 4.4 *Dead
+    /// ends*, step 1).
+    pub dead_ends: &'a [[f32; 2]],
 }
 
 impl RoadContext<'_> {
@@ -246,10 +252,10 @@ fn sharp_turn(p: &[Vec3], i: usize) -> Option<f32> {
 
 /// The look of a carriageway's vertices (for the fans at its corners).
 #[derive(Clone, Copy)]
-struct SurfaceLook {
-    far: [f32; 3],
-    half: f32,
-    b: [f32; 2],
+pub(crate) struct SurfaceLook {
+    pub far: [f32; 3],
+    pub half: f32,
+    pub b: [f32; 2],
 }
 
 /// A round fan of carriageway round `c` from corner `a` to corner `b`
@@ -486,7 +492,7 @@ pub(crate) fn unfold_edges(edges: &mut [[Vec3; 2]], p: &[Vec3]) {
 }
 
 /// Pushes one vertex.
-fn vertex(
+pub(crate) fn vertex(
     m: &mut MeshArrays,
     p: Vec3,
     n: Vec3,
@@ -720,20 +726,35 @@ fn meshes_owned(
             .copied()
             .flatten()
             .filter(|b| b.len() == s.points.len());
-        if r.is_none() && trim.iter().flatten().any(Option::is_some) {
-            let cut = crate::road_corners::with_cuts(s, trim);
+        let cut;
+        let (sm, r, band) = if r.is_none() && trim.iter().flatten().any(Option::is_some) {
+            cut = crate::road_corners::with_cuts(s, trim);
             let band = band.filter(|b| b.len() == cut.points.len());
-            ends.extend(
-                strip_mesh(&mut out.roads, &cut, ctx, trim, None, band)
-                    .into_iter()
-                    .flatten(),
-            );
+            (&cut, None, band)
         } else {
-            ends.extend(
-                strip_mesh(&mut out.roads, s, ctx, trim, r, band)
-                    .into_iter()
-                    .flatten(),
-            );
+            (s, r, band)
+        };
+        // Dead ends (spec 4.4 *Dead ends*, step 1): a round cap; an
+        // unpaved road fades into the ground over its last metres.
+        let dead = crate::road_ends::strip_dead_ends(ctx.dead_ends, &sm.points);
+        let caps = [dead[0].is_some(), dead[1].is_some()];
+        let fade = caps.iter().any(|&c| c) && crate::road_ends::fades(sm.surface);
+        let dense;
+        let (sm, r, band) = if fade {
+            dense = crate::road_ends::densify(sm, r, band, caps);
+            (&dense.0, dense.1.as_deref(), dense.2.as_deref())
+        } else {
+            (sm, r, band)
+        };
+        let base = out.roads.positions.len();
+        ends.extend(
+            strip_mesh(&mut out.roads, sm, ctx, trim, r, band, caps)
+                .into_iter()
+                .flatten(),
+        );
+        if fade {
+            let points: Vec<[f32; 2]> = dead.iter().flatten().copied().collect();
+            crate::road_ends::apply_fade(&mut out.roads, base, &points);
         }
         crossing_overlays(&mut out.overlays, s, ctx, r);
         own(&out, &mut owners, i as u32);
@@ -757,6 +778,7 @@ fn strip_mesh(
     trim: &[[Option<f32>; 2]; 2],
     rows: Option<&Rows>,
     band: Option<&[[f32; 2]]>,
+    caps: [bool; 2],
 ) -> Option<[StripEnd; 2]> {
     let lift = Vec3::Y * crate::ROAD_SURFACE_LIFT_M;
     let p: Vec<Vec3> = s.points.iter().map(|q| Vec3::from(*q) + lift).collect();
@@ -857,6 +879,10 @@ fn strip_mesh(
     };
     let strip_ends = [end(0, 1), end(n - 1, n - 2)];
     let look = DressLook::of(s, ctx);
+    // Per side, the sidewalk width and kerb height at [start, end] (the
+    // dead ends' caps go on from them).
+    let mut end_kerbs = [[(0.0f32, 0.0f32); 2]; 2];
+    let mut sidewalks = [false; 2];
     for (si, side) in [-1.0f32, 1.0].into_iter().enumerate() {
         // A path along the road (J7): its sidewalk reaches the path's far
         // edge there (not in a junction zone without a junction surface).
@@ -931,6 +957,8 @@ fn strip_mesh(
             .iter()
             .map(|&l| if s.dress.in_junction(l) { 1.0 } else { 0.0 })
             .collect();
+        end_kerbs[si] = [kerbs[0], kerbs[n - 1]];
+        sidewalks[si] = sidewalk;
         side_dress(
             m,
             &SideDress {
@@ -947,6 +975,46 @@ fn strip_mesh(
             },
             &look,
             ctx,
+        );
+    }
+    // The round caps at dead ends: the carriageway without its lines,
+    // the kerb, sidewalk and verge round it.
+    let cap_look = SurfaceLook {
+        b: [
+            code_b(layer, Kind::Surface, code.plain_extra_code()),
+            (code.lines_code() & !crate::road_ends::MARKING_BITS) as f32,
+        ],
+        ..surface
+    };
+    for (k, e) in strip_ends.iter().enumerate() {
+        if !caps[k] {
+            continue;
+        }
+        let inner = if k == 0 { 1 } else { n - 2 };
+        let i = if k == 0 { 0 } else { n - 1 };
+        let run = (p[i] - p[inner]).with_y(0.0).length();
+        let grade = if run > 1e-3 {
+            (p[i].y - p[inner].y) / run
+        } else {
+            0.0
+        };
+        let end = crate::road_ends::CapEnd {
+            at: e.at,
+            row: e.row,
+            out: e.out,
+            grade,
+            v: e.v,
+            dv: if k == 0 { -1.0 } else { 1.0 },
+        };
+        let kerbs = [end_kerbs[0][k], end_kerbs[1][k]];
+        crate::road_ends::cap_mesh(
+            m,
+            &end,
+            cap_look,
+            ctx,
+            &look,
+            kerbs,
+            sidewalks[0] || sidewalks[1],
         );
     }
     Some(strip_ends)
@@ -1638,6 +1706,7 @@ mod tests {
                 ground,
                 deck: &|_| false,
                 style: &st,
+                dead_ends: &[],
             },
         )
     }
@@ -1924,6 +1993,7 @@ mod tests {
             ground: &ground,
             deck: &|_| false,
             style: &st,
+            dead_ends: &[],
         };
         let near = road_meshes(std::slice::from_ref(&s), &ctx).roads;
         let far = far_road_mesh(std::slice::from_ref(&s), &ctx);

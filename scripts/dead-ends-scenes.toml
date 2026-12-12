@@ -1,0 +1,245 @@
+# Dead ends in Liechtenstein (spec 4.4 *Dead ends*, step 1; before: test-output/dead-ends-plan/,
+# after: test-output/dead-ends-c1/):
+# each dead end from a rider's eye 25 m before it, and from 14 m above.
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1920x1080", "--no-vsync"]
+
+[[scene]]
+name = "dead-end-tanzplatz-rider"
+description = "Schaan, Tanzplatz: the residential lane (5 m) ends in a square cut where three driveways to Nos. 31, 33/35 and 32 begin; the user's dead end – from just behind the rider, about 10–20 m before the end"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-3315,-38", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.look 176 -2"]
+shot = 16
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "dead-end-tanzplatz-above"
+description = "Schaan, Tanzplatz: the residential lane (5 m) ends in a square cut where three driveways to Nos. 31, 33/35 and 32 begin; the user's dead end – from about 15 m above, behind the rider"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-3315,-38", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.orbit 15 35 26"]
+shot = 16
+riders = """
+active = "Ada Rider"
+[[rider]]
+name = "Ada Rider"
+weight_kg = 61.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FFB300"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+"""
+
+[[scene]]
+name = "dead-end-cul-de-sac-turning-circle-rider"
+description = "Vaduz, Doktor Grass-Strasse: residential cul-de-sac whose end node is mapped highway=turning_circle (not drawn today) – from just behind the rider, about 10–20 m before the end"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-2598,2450", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.look 149 -2"]
+shot = 16
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 54.0
+height_cm = 160.0
+bike = "gravel"
+frame_color = "#6A1B9A"
+jersey_color = "#E1F5FE"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "dead-end-cul-de-sac-turning-circle-above"
+description = "Vaduz, Doktor Grass-Strasse: residential cul-de-sac whose end node is mapped highway=turning_circle (not drawn today) – from about 15 m above, behind the rider"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-2598,2450", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.orbit 15 35 26"]
+shot = 16
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 54.0
+height_cm = 160.0
+bike = "gravel"
+frame_color = "#6A1B9A"
+jersey_color = "#E1F5FE"
+helmet_color = "#212121"
+kit = "band"
+"""
+
+[[scene]]
+name = "dead-end-cul-de-sac-tight-rider"
+description = "Vaduz, Arnikaweg: residential dead end with a house 3.4 m from the end (no turning circle fits) – from just behind the rider, about 10–20 m before the end"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-2454,2844", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.look 345 -2"]
+shot = 16
+riders = """
+active = "Cal Sprinter"
+[[rider]]
+name = "Cal Sprinter"
+weight_kg = 82.0
+height_cm = 186.0
+bike = "road-aero"
+frame_color = "#C62828"
+jersey_color = "#263238"
+helmet_color = "#C62828"
+kit = "stripes"
+"""
+
+[[scene]]
+name = "dead-end-cul-de-sac-tight-above"
+description = "Vaduz, Arnikaweg: residential dead end with a house 3.4 m from the end (no turning circle fits) – from about 15 m above, behind the rider"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-2454,2844", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.orbit 15 35 26"]
+shot = 16
+riders = """
+active = "Cal Sprinter"
+[[rider]]
+name = "Cal Sprinter"
+weight_kg = 82.0
+height_cm = 186.0
+bike = "road-aero"
+frame_color = "#C62828"
+jersey_color = "#263238"
+helmet_color = "#C62828"
+kit = "stripes"
+"""
+
+[[scene]]
+name = "dead-end-farm-track-rider"
+description = "Ruggell / Rhine plain: agricultural grass track (grade4) ending in a meadow – from just behind the rider, about 10–20 m before the end"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-4001,436", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.look 171 -2"]
+shot = 16
+riders = """
+active = "Dora Gravel"
+[[rider]]
+name = "Dora Gravel"
+weight_kg = 68.0
+height_cm = 172.0
+bike = "gravel"
+frame_color = "#33691E"
+jersey_color = "#FF7043"
+helmet_color = "#FFF59D"
+kit = "hoops"
+"""
+
+[[scene]]
+name = "dead-end-farm-track-above"
+description = "Ruggell / Rhine plain: agricultural grass track (grade4) ending in a meadow – from about 15 m above, behind the rider"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-4001,436", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.orbit 15 35 26"]
+shot = 16
+riders = """
+active = "Dora Gravel"
+[[rider]]
+name = "Dora Gravel"
+weight_kg = 68.0
+height_cm = 172.0
+bike = "gravel"
+frame_color = "#33691E"
+jersey_color = "#FF7043"
+helmet_color = "#FFF59D"
+kit = "hoops"
+"""
+
+[[scene]]
+name = "dead-end-forest-track-rider"
+description = "Above Vaduz: forest track ending in the woods after 430 m – from just behind the rider, about 10–20 m before the end"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-1156,-921", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.look 72 -2"]
+shot = 16
+riders = """
+active = "Emil Tempo"
+[[rider]]
+name = "Emil Tempo"
+weight_kg = 74.0
+height_cm = 179.0
+bike = "mtb"
+frame_color = "#1565C0"
+jersey_color = "#FDD835"
+helmet_color = "#1565C0"
+kit = "dots"
+"""
+
+[[scene]]
+name = "dead-end-forest-track-above"
+description = "Above Vaduz: forest track ending in the woods after 430 m – from about 15 m above, behind the rider"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-1156,-921", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.orbit 15 35 26"]
+shot = 16
+riders = """
+active = "Emil Tempo"
+[[rider]]
+name = "Emil Tempo"
+weight_kg = 74.0
+height_cm = 179.0
+bike = "mtb"
+frame_color = "#1565C0"
+jersey_color = "#FDD835"
+helmet_color = "#1565C0"
+kit = "dots"
+"""
+
+[[scene]]
+name = "dead-end-private-drive-rider"
+description = "Gamprin-Bendern, Badäl: service road ending at two driveways between houses – from just behind the rider, about 10–20 m before the end"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-2953,-7070", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.look 160 -2"]
+shot = 16
+riders = """
+active = "Fay Commuter"
+[[rider]]
+name = "Fay Commuter"
+weight_kg = 64.0
+height_cm = 165.0
+bike = "folding"
+frame_color = "#F06292"
+jersey_color = "#37474F"
+helmet_color = "#FAFAFA"
+kit = "sash"
+"""
+
+[[scene]]
+name = "dead-end-private-drive-above"
+description = "Gamprin-Bendern, Badäl: service road ending at two driveways between houses – from about 15 m above, behind the rider"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "-2953,-7070", "--bots", "0", "--power", "0"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "2=rider.state", "9=rider.state", "3=camera.orbit 15 35 26"]
+shot = 16
+riders = """
+active = "Fay Commuter"
+[[rider]]
+name = "Fay Commuter"
+weight_kg = 64.0
+height_cm = 165.0
+bike = "folding"
+frame_color = "#F06292"
+jersey_color = "#37474F"
+helmet_color = "#FAFAFA"
+kit = "sash"
+"""

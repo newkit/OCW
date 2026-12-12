@@ -83,6 +83,7 @@ fn drawn(g: &RoadGraph) -> TileRoads {
         ground: &ground,
         deck: &|_| false,
         style: &style,
+        dead_ends: &[],
     };
     let t = shape_tile(g, &pj, key, SIZE, &strips, &style);
     assert_eq!(t.places.len(), 1, "the place is drawn");

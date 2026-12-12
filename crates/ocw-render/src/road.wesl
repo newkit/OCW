@@ -7,7 +7,9 @@
 // overlay; extra: cycle lanes, track); uv_b.y = the lines code
 // (ocw_world::road_dress::MarkCode) or, on an overlay, its crossing kind +
 // 4 * half; colour = far colour (rgb) and the road's half width over
-// ROAD_HALF_SCALE (alpha; packed in 16 bits, spec 14 Phase 10, 10G).
+// ROAD_HALF_SCALE (alpha; packed in 16 bits, spec 14 Phase 10, 10G);
+// the fraction of uv_b.x is an unpaved road's fade before a dead end
+// (crate::road_ends, 0 - 0.4).
 //
 // The markings are coverage integrated over each pixel's footprint in road
 // metres (box filter, Rust twins in ocw_world::road_dress): crisp near, the
@@ -1114,5 +1116,22 @@ fn fragment(
     var out: FragmentOutput;
     out.color = terrain_shadow::lit(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    // Dead ends (spec 4.4 *Dead ends*, ocw-render `road_ends`): an unpaved
+    // road fades into the ground over its last 10 m - the fraction of
+    // uv_b.x is the fade (0 - 1, times FADE_CODE 0.4). Patches of the
+    // surface, verge and cap give way from the edges in until the ground
+    // under it shows; last in the function (no texture sampling after it).
+    let fade = clamp((in.uv_b.x - round(in.uv_b.x)) / 0.4, 0.0, 1.0);
+    if fade > 0.0 {
+        let q = vec2<f32>(u, v);
+        // The summed noise clusters round 0.5: spread to about 0 - 1, so
+        // the patches give way evenly over the whole fade.
+        let raw = vnoise(q * 0.7) * 0.65 + vnoise(q * 2.3 + vec2<f32>(17.0, 3.0)) * 0.35;
+        let n = clamp((raw - 0.5) * 2.2 + 0.5, 0.0, 1.0);
+        let edge = clamp(abs(u) / max(half, 0.1), 0.0, 1.5);
+        if n < fade * 1.15 - 0.1 + 0.45 * edge * fade {
+            discard;
+        }
+    }
     return out;
 }
