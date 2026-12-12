@@ -80,6 +80,13 @@ struct Cli {
     /// points last), kept only to measure test builds before / after.
     #[arg(long, global = true, default_value = "solve")]
     heights: Heights,
+    /// Threads for the road height solve's 16 km blocks (spec 4.8.10 B3):
+    /// `1` (default) - the fixed south-to-north order, one block in memory
+    /// at a time; `0` - all cores; `N` - N threads. The heights are the same
+    /// bits for every count; more threads hold 1 - 4 GB more while blocks
+    /// overlap, so switch it on only where memory is plentiful.
+    #[arg(long, global = true, default_value_t = 1)]
+    solve_threads: usize,
 }
 
 /// How the road heights are made (`--heights`).
@@ -91,6 +98,8 @@ enum Heights {
 }
 
 static HEIGHTS: std::sync::OnceLock<Heights> = std::sync::OnceLock::new();
+
+static SOLVE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
 fn heights() -> Heights {
     HEIGHTS.get().copied().unwrap_or_default()
@@ -2025,6 +2034,7 @@ fn solve_options(proj: &ocw_world::geo::Projection) -> ocw_worldgen::surface_sol
             ocw_world::geo::Projection::Utm(f) => Some(ss::grid_anchor(f)),
             ocw_world::geo::Projection::Local(_) => None,
         },
+        threads: SOLVE_THREADS.load(std::sync::atomic::Ordering::Relaxed),
         ..ss::Options::default()
     }
 }
@@ -5674,6 +5684,7 @@ fn main() {
     let cli = Cli::parse();
     quality_cmd::set_mode(cli.invariants);
     let _ = HEIGHTS.set(cli.heights);
+    SOLVE_THREADS.store(cli.solve_threads, std::sync::atomic::Ordering::Relaxed);
     match cli.command {
         Cmd::Areas { pbf, at, radius } => areas_at(&pbf, at, radius),
         Cmd::AreasIndex {

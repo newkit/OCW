@@ -16,6 +16,8 @@ ssh_dir = "ssh"
 repo_url = "git@github.com:newkit/OCW.git"
 # Seconds before an SSH connection attempt is abandoned.
 connect_timeout_s = 10
+# ssh_via = "OTHER"   # per machine: reached through OTHER's SSH (ssh -W to that machine's
+#                       loopback), for an sshd no router forwards (the dashboard's polls)
 # Build slots: how many `scripts/remote.sh run` commands may run at once on a
 # machine (the others wait for a free slot). Each parallel build of the Bevy
 # app needs ~4-5 GB of memory, so: about RAM / 5 GB, at most cores / 3.
