@@ -106,6 +106,23 @@ const HAIR_RANK_BASE: f32 = 8.0;
 // Bare carbon's share of the ambient light (Rust: gear::CARBON_AMBIENT):
 // the warm ambient's specular on the dark base made it read grey-brown.
 const CARBON_AMBIENT: f32 = 0.3;
+// The "newk it" paint (Rust twins: gear::SLIVER_*, BLACK_ROUGH, PEARL_*):
+// holographic slivers on the black, a colour-shift pearl at the rear.
+const SLIVER_LEN: vec2<f32> = vec2<f32>(0.6, 0.9);
+const SLIVER_HALF_W_M: f32 = 0.00007;
+const SLIVER_JITTER: f32 = 0.2;
+const SLIVER_TILT: f32 = 0.6;
+const SLIVER_ROUGH: f32 = 0.18;
+const SLIVER_DIM: f32 = 0.08;
+const BLACK_ROUGH: f32 = 0.2;
+const PEARL_METALLIC: f32 = 0.7;
+const PEARL_ROUGH: f32 = 0.3;
+const PEARL_FACE: vec3<f32> = vec3<f32>(0.7454, 0.0116, 0.4793);
+const PEARL_MID: vec3<f32> = vec3<f32>(0.1022, 0.0037, 0.0648);
+const PEARL_GOLD: vec3<f32> = vec3<f32>(0.4341, 0.3515, 0.0296);
+const PEARL_GRAZE: vec3<f32> = vec3<f32>(0.0452, 0.2542, 0.0452);
+const PEARL_STOPS: vec4<f32> = vec4<f32>(8.0, 30.0, 55.0, 75.0);
+const PEARL_GRAIN_M: f32 = 0.0003;
 // Brushing (Rust twin: gear::brush): spun rings about the node's x axle,
 // linear along a tube, or plain (flat faces).
 const BRUSH_SPUN: u32 = 0u;
@@ -683,6 +700,46 @@ struct Frame {
 }
 
 // A world direction (the normal) in rest coordinates.
+// The colour-shift pearl seen at `cos_view` (Rust twin: gear::pearl_colour).
+fn pearl_colour(cos_view: f32) -> vec3<f32> {
+    let deg = degrees(acos(clamp(cos_view, 0.0, 1.0)));
+    let s = PEARL_STOPS;
+    var c = mix(PEARL_FACE, PEARL_MID, smoothstep(s.x, s.y, deg));
+    c = mix(c, PEARL_GOLD, smoothstep(s.y, s.z, deg));
+    return mix(c, PEARL_GRAZE, smoothstep(s.z, s.w, deg));
+}
+
+// A saturated rainbow colour of hue `h` (0 ... 1).
+fn rainbow(h: f32) -> vec3<f32> {
+    return clamp(abs(fract(vec3<f32>(h) + vec3<f32>(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// One layer of holographic slivers in plane coordinates `uv` (m): a needle
+// per cell of `size` for a `share` of the cells, of random direction and
+// length (Rust twin: gear::sliver_cover). x: how much of the pixel it
+// covers; y, z, w: its own random numbers (hue, tilt).
+fn sliver(uv: vec2<f32>, layer: f32, size: f32, share: f32, px: f32) -> vec4<f32> {
+    let cell = floor(uv / size);
+    let key = vec3<f32>(cell, layer * 71.0);
+    let h0 = hash1(key);
+    let h1 = hash1(key + vec3<f32>(17.0, 3.0, 11.0));
+    let h2 = hash1(key + vec3<f32>(5.0, 29.0, 7.0));
+    let h3 = hash1(key + vec3<f32>(41.0, 13.0, 23.0));
+    if h0 <= 1.0 - share {
+        return vec4<f32>(0.0, h1, h2, h3);
+    }
+    let a = h1 * 3.14159265;
+    let dir = vec2<f32>(cos(a), sin(a));
+    let centre = (cell + 0.5 + (vec2<f32>(h2, h3) - 0.5) * SLIVER_JITTER) * size;
+    let half_len = 0.5 * size * mix(SLIVER_LEN.x, SLIVER_LEN.y, fract(h0 * 7.0 + h2));
+    let q = uv - centre;
+    let along = clamp(dot(q, dir), -half_len, half_len);
+    let dist = length(q - dir * along);
+    let hw = max(SLIVER_HALF_W_M, px * 0.5);
+    let edge = 1.0 - smoothstep(hw - px * 0.5, hw + px * 0.5, dist);
+    return vec4<f32>(edge * min(SLIVER_HALF_W_M * 2.0 / max(px, 1e-9), 1.0), h1, h2, h3);
+}
+
 fn to_rest(f: Frame, n: vec3<f32>) -> vec3<f32> {
     let wn = cross(f.w1, f.w2);
     let ln = cross(f.l1, f.l2);
@@ -1092,27 +1149,64 @@ fn fragment(
             pbr_input.anisotropy_strength = 0.0;
         }
     } else if kind == KIND_FLAKE {
-        // The "newk it" livery (Rust: gear::FLAKE_FADE, FLAKE_SIZE_M):
-        // black fading to the magenta (first) towards the rear, and a
-        // holographic flake – one per cell of `size`, a share of them
-        // (second.w) glinting in a rainbow colour when their own tilt
-        // faces the eye; they melt into a faint sheen as the pixel grows.
+        // The "newk it" paint (spec 14 Phase 15, *The "newk it" bike*; Rust:
+        // gear::FLAKE_FADE, FLAKE_SIZE_M, pearl_share, flake_share): a deep
+        // glossy black at the front fading towards the rear into a
+        // colour-shift pearl, both under the clear coat (whose own normal
+        // stays smooth: sharp highlights over all of it).
         let fz = p.z + look.second.z * (p.y - 0.7);
-        albedo = mix(albedo, look.first.rgb, smoothstep(look.second.x, look.second.y, fz));
-        let ffade = 1.0 - smoothstep(size * 0.4, size * 1.6, px);
-        let cell = floor(p / size);
-        let h0 = hash1(cell);
-        let h1 = hash1(cell + vec3<f32>(17.0, 3.0, 11.0));
-        let h2 = hash1(cell + vec3<f32>(5.0, 29.0, 7.0));
-        let tilt = vec3<f32>(h1 - 0.5, h2 - 0.5, h0 - 0.5) * 1.4;
-        let facing = max(dot(normalize(n + tilt), pbr_input.V), 0.0);
-        let present = select(0.0, 1.0, h0 > 1.0 - look.second.w);
-        let g = clamp(present * pow(facing, 36.0) * 1.6, 0.0, 1.0) * ffade;
-        let hue = fract(h1 * 3.0 + dot(tilt, pbr_input.V));
-        let rainbow = clamp(abs(fract(vec3<f32>(hue) + vec3<f32>(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, vec3<f32>(0.0), vec3<f32>(1.0));
-        albedo = mix(albedo, rainbow * 0.85 + 0.15, g) + vec3<f32>(0.01) * look.second.w * (1.0 - ffade);
-        pbr_input.material.metallic = mix(pbr_input.material.metallic, 1.0, g);
-        rough = mix(rough, 0.12, g);
+        let m = smoothstep(look.second.x, look.second.y, fz);
+        // The pearl: fuchsia face on, burgundy, then gold to green at
+        // grazing angles, with a fine metallic grain (no glitter).
+        let cos_v = clamp(dot(n, pbr_input.V), 0.0, 1.0);
+        let gfade = 1.0 - smoothstep(PEARL_GRAIN_M * 0.3, PEARL_GRAIN_M * 1.5, px);
+        let grain = (hash1(floor(p / PEARL_GRAIN_M)) - 0.5) * 0.6 * gfade;
+        albedo = mix(albedo, pearl_colour(cos_v) * (1.0 + grain), m);
+        pbr_input.material.metallic = PEARL_METALLIC * m;
+        rough = mix(BLACK_ROUGH, PEARL_ROUGH, m);
+        // The holographic slivers, only on the black: short needles in two
+        // offset layers, each a foil facet of its own tilt and a rainbow
+        // colour that shifts with the view, so they glint densely round a
+        // highlight and few in the shade. Finer than a pixel they keep
+        // their facet with their share of the pixel; from afar (a pixel
+        // over a couple of cells) they melt into a faint sheen.
+        let share = look.second.w * (1.0 - m) * (1.0 - m) * (1.0 - m);
+        let ffade = 1.0 - smoothstep(size * 0.6, size * 2.5, px);
+        albedo = albedo + vec3<f32>(0.012) * share * (1.0 - ffade);
+        if share > 0.0 && ffade > 0.0 {
+            let nl = abs(to_rest(f, n));
+            var uv = p.xy;
+            if nl.x > nl.y && nl.x > nl.z {
+                uv = p.yz;
+            } else if nl.y > nl.z {
+                uv = p.xz;
+            }
+            let a = sliver(uv, 0.0, size, share, px);
+            let b = sliver(uv + vec2<f32>(0.5, 0.37) * size, 1.0, size, share, px);
+            var s = a;
+            if b.x > a.x {
+                s = b;
+            }
+            let cover = s.x * ffade;
+            if cover > 0.002 {
+                let tilt = (s.yzw - 0.5) * 2.0 * SLIVER_TILT;
+                let ns = normalize(n + tilt - n * dot(tilt, n));
+                let hue = fract(s.y * 3.0 + 1.6 * dot(ns, pbr_input.V) + dot(tilt, pbr_input.V));
+                // A foil reflects the room only where its facet turns the
+                // eye's ray to a bright spot: dim (SLIVER_DIM) but for the
+                // facets facing the eye; the lamps' and the sun's own
+                // highlights come from the lighting.
+                let glint = pow(max(dot(ns, pbr_input.V), 0.0), 30.0);
+                let foil = (rainbow(hue) * 0.85 + 0.15) * mix(SLIVER_DIM, 1.0, glint);
+                // (Where the black fades into the pearl, the few slivers
+                // left fade with it, not darkening the pearl.)
+                let k = 1.0 - m;
+                albedo = mix(albedo, foil, cover * k);
+                pbr_input.material.metallic = mix(pbr_input.material.metallic, 1.0, k);
+                rough = mix(rough, SLIVER_ROUGH, k);
+                n = normalize(mix(n, ns, k));
+            }
+        }
     } else if hair_flow {
         dhx = hair_dh.x;
         dhy = hair_dh.y;
