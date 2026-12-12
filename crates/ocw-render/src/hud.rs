@@ -772,6 +772,23 @@ pub fn main_line(
     format!("{power_w:>4.0} W   {speed:>5.1} {unit}   {cadence}   {grade:+.1} %{ahead}{heart}")
 }
 
+/// The main line with the power keys' part on top of a trainer's power
+/// beside the total (spec 3.2 *Power source and the power keys*):
+/// "220 W (+100 keys)   …"; unchanged when it is 0.
+pub fn with_key_power(line: String, key_power_w: f64) -> String {
+    if key_power_w < 0.5 {
+        return line;
+    }
+    match line.find(" W") {
+        Some(i) => format!(
+            "{} (+{key_power_w:.0} keys){}",
+            &line[..i + 2],
+            &line[i + 2..]
+        ),
+        None => line,
+    }
+}
+
 /// Colour of a profile bar of gradient band `band` (dimmed behind the
 /// rider): blue descents, green flat, yellow, orange, red, and wine-red
 /// walls – the usual climb-profile colours.
@@ -1556,14 +1573,17 @@ fn update_hud(
         local.state.distance,
         AVERAGE_AHEAD_M,
     ) * 100.0;
-    let line = main_line(
-        local.power_w,
-        mps_to_kmh(local.state.speed),
-        local.cadence_rpm,
-        grade,
-        Some(avg),
-        local.heart_rate_bpm,
-        *units,
+    let line = with_key_power(
+        main_line(
+            local.power_w,
+            mps_to_kmh(local.state.speed),
+            local.cadence_rpm,
+            grade,
+            Some(avg),
+            local.heart_rate_bpm,
+            *units,
+        ),
+        view.key_power_w,
     );
     // The weather (spec §14 Phase 9, S4) and the world clock of the
     // rider's place (spec §14 Phase 9; the ISO timestamp of captures is
@@ -1961,6 +1981,17 @@ mod tests {
     #[test]
     fn time_format() {
         assert_eq!(super::format_time(3725.0), "1:02:05");
+    }
+
+    #[test]
+    fn the_keys_part_shows_beside_the_total() {
+        let line = super::main_line(220.0, 30.0, Some(90.0), 1.0, None, None, Units::Metric);
+        assert!(
+            super::with_key_power(line.clone(), 100.0).starts_with(" 220 W (+100 keys)   "),
+            "{}",
+            super::with_key_power(line.clone(), 100.0)
+        );
+        assert_eq!(super::with_key_power(line.clone(), 0.0), line);
     }
 
     #[test]

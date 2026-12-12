@@ -162,7 +162,7 @@ pub const ACTIONS: [ActionDef; 22] = [
     def(
         Action::Stop,
         "stop",
-        "Stop (power 0, brake)",
+        "Slower (power −)",
         Group::Riding,
         "Down",
         // D-pad down zooms the navigation map (spec 3.2 Q6, 2026-11-19);

@@ -770,12 +770,14 @@ impl WebSession {
     }
 
     /// Applies the power keys of a frame ([`KeyThrottle`], the desktop's
-    /// rules): ↑ adds keyboard power, ↓ stops (brake, keyboard and
-    /// virtual power 0).
+    /// rules, spec 3.2 *Power source and the power keys*): ↑ / ↓ step the
+    /// keyboard power up and down (0 – 1000 W, added to a trainer's or
+    /// the virtual trainer's; ↓ never brakes, with no keyboard power left
+    /// it lowers the virtual trainer's power to 0 W).
     pub fn throttle(&mut self, key: &mut KeyThrottle, keys: ThrottleKeys, dt_s: f64, now_s: f64) {
-        let (msgs, stop) = key.update(&mut self.client, keys, dt_s, now_s);
-        if stop {
-            self.set_power(0.0);
+        let (msgs, virtual_w) = key.update(&mut self.client, keys, dt_s, now_s);
+        if let Some(w) = virtual_w {
+            self.set_power(w);
         }
         for m in msgs {
             self.send(&m);
@@ -1010,8 +1012,12 @@ pub(crate) mod tests {
         assert!(s.status_line().starts_with("Virtual trainer 320 W"));
     }
 
+    /// The keys as on the desktop (2026-12-12): ↑ adds 25 W to the virtual
+    /// trainer's 200 W, ↓ steps back in the same steps – the keys' part,
+    /// then the virtual trainer's – to 0 W and never brakes; the keys'
+    /// part stops at 1000 W.
     #[test]
-    fn up_adds_keyboard_power_and_down_stops() {
+    fn up_and_down_step_the_power_and_never_brake() {
         let mut s = WebSession::new(SessionConfig::default(), None);
         let mut key = KeyThrottle::default();
         let mut now = 0.0;
@@ -1023,15 +1029,26 @@ pub(crate) mod tests {
         };
         s.throttle(&mut key, up, 0.0, now);
         assert_eq!(s.client.power_w(), 225.0);
+        ride(&mut s, 0.5, &mut now);
+        assert_eq!((s.power_w(), s.client.power_w()), (200.0, 225.0));
         let down = ThrottleKeys {
             down_pressed: true,
             ..ThrottleKeys::default()
         };
-        s.throttle(&mut key, down, 0.0, now);
+        s.throttle(&mut key, down, 0.0, now + 1.0);
+        ride(&mut s, 0.5, &mut now);
+        assert_eq!(s.client.power_w(), 200.0);
+        for i in 0..10 {
+            s.throttle(&mut key, down, 0.0, now + 2.0 + f64::from(i));
+        }
         ride(&mut s, 0.5, &mut now);
         assert_eq!((s.power_w(), s.client.power_w()), (0.0, 0.0));
-        assert!(s.client.braking());
-        assert!(s.status_line().contains("BRAKE"));
+        assert!(!s.client.braking());
+        assert!(!s.status_line().contains("BRAKE"));
+        for i in 0..50 {
+            s.throttle(&mut key, up, 0.0, now + 20.0 + f64::from(i));
+        }
+        assert_eq!(s.client.key_power_w(), 1000.0, "the cap");
     }
 
     #[test]

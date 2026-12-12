@@ -147,10 +147,9 @@ pub struct ThrottleKeys {
     pub up_pressed: bool,
     /// ↑ is down (a ramp).
     pub up_held: bool,
-    /// ↓ went down this frame: stop.
+    /// ↓ went down this frame (a step down).
     pub down_pressed: bool,
-    /// ↓ is down: with a trainer the brake holds while it is (pedalling
-    /// does not release it).
+    /// ↓ is down (a ramp down, to 0 W).
     pub down_held: bool,
     /// +10 W / −10 W: no key changes the power by 10 W since v5.18 (Page
     /// Up / Page Down were, spec 3.2.5); the touch − button did until
@@ -158,8 +157,7 @@ pub struct ThrottleKeys {
     pub plus_10: bool,
     pub minus_10: bool,
     /// A tap on the screen's bottom zone (spec 3.2.3 *Faster / slower
-    /// zones*): [`SLOWER_STEP_W`] less keyboard power; with none left it
-    /// stops (as ↓: the brake, power 0).
+    /// zones*): [`SLOWER_STEP_W`] less keyboard power, down to 0 W.
     pub slower_pressed: bool,
     /// A finger held on the bottom zone: the keyboard power ramps down
     /// (to 0, never the brake).
@@ -182,68 +180,69 @@ impl ThrottleKeys {
     }
 }
 
-/// Keyboard power (↑ / ↓; the touch zones' steps; the gamepad's triggers):
-/// added to the virtual trainer's power, or the power alone without a
-/// power device. With a trainer or power meter sending, its power counts
-/// alone and the keys only brake (↓, held: holds) and ride on (↑); pedalling
-/// rides on too (spec 3.2 *Power source and the power keys*,
-/// [`crate::power_source`]). The same rules in the desktop and the browser
-/// app.
+/// Keyboard power (↑ / ↓; the touch zones' steps; the gamepad's triggers),
+/// 0 – [`MAX_KEY_POWER_W`], always **added** to the device's power: a
+/// trainer's or power meter's (100 W pedalled + 100 W of keys = 200 W in
+/// the physics; the trainer's SIM / ERG control never sees the keys), or
+/// alone without one. ↑ adds [`POWER_STEP_W`] per press and ramps while
+/// held; ↓ takes the same steps and ramp off, down to 0 W – it never
+/// brakes (spec 3.2 *Power source and the power keys*, 2026-12-12). With
+/// no keyboard power left, ↓ lowers the virtual trainer's power (e.g. the
+/// show mode's 500 W; [`ClientCore::lower_virtual_power`]), so without a
+/// trainer ↓ always reaches 0 W. The same rules in the desktop and the
+/// browser app.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct KeyThrottle {
     pub watts: f64,
     pub last_sent_s: f64,
+    /// The client's [`ClientCore::key_power_epoch`] last seen.
+    pub epoch: u32,
 }
 
 impl KeyThrottle {
     /// Applies one frame's keys (`dt` s long, at game time `now`) to the
-    /// client: ↓ stops (no keyboard power, brake), ↑ releases the brake
-    /// and ramps the power. Returns the messages for the server and
-    /// whether ↓ was pressed (the app then also sets the virtual trainer's
-    /// power to 0).
+    /// client. Returns the messages for the server and the virtual
+    /// trainer's new power when ↓ lowered it (the app sets it).
     pub fn update(
         &mut self,
         client: &mut ClientCore,
         keys: ThrottleKeys,
         dt: f64,
         now: f64,
-    ) -> (Vec<Vec<u8>>, bool) {
+    ) -> (Vec<Vec<u8>>, Option<f64>) {
         let mut out = Vec::new();
-        client.hold_brake(keys.down_held || keys.down_pressed);
-        if client.measured_power() {
-            // A trainer's power counts alone: ↓ brakes, ↑ rides on, no
-            // keyboard power (any left from before ends).
-            self.watts = 0.0;
-            if keys.down_pressed {
-                out.extend(client.set_brake(true));
-            } else if keys.up_pressed {
-                out.extend(client.set_brake(false));
-            }
-            out.extend(client.set_key_power(0.0));
-            return (out, keys.down_pressed);
+        // The keys never brake (any brake left from before ends with ↑).
+        client.hold_brake(false);
+        if self.epoch != client.key_power_epoch() {
+            self.epoch = client.key_power_epoch();
+            self.watts = client.key_power_w();
         }
-        // The bottom zone's tap: a step down; with no keyboard power left
-        // it is ↓ (stop) – "slower" ends in a stop.
-        let mut stop = keys.down_pressed;
-        if keys.slower_pressed {
-            if self.watts > 0.0 {
-                self.watts = (self.watts - SLOWER_STEP_W).max(0.0);
-            } else if !keys.up_pressed && !client.braking() {
-                stop = true;
-            }
-        }
-        if keys.slower_held && !keys.up_held {
-            self.watts = (self.watts - POWER_RAMP_W_PER_S * dt).max(0.0);
-        }
-        if stop {
-            self.watts = 0.0;
-            out.extend(client.set_brake(true));
-        }
-        if keys.up_pressed {
+        if keys.up_pressed && client.braking() {
             out.extend(client.set_brake(false));
         }
         self.watts = ramp(self.watts, keys.up_pressed, keys.up_held, dt);
-        self.watts = (self.watts + power_delta(keys.plus_10, keys.minus_10)).clamp(0.0, 2500.0);
+        let step_down = if keys.down_pressed { POWER_STEP_W } else { 0.0 }
+            + if keys.slower_pressed {
+                SLOWER_STEP_W
+            } else {
+                0.0
+            };
+        let ramp_down = if (keys.down_held || keys.slower_held) && !keys.up_held {
+            POWER_RAMP_W_PER_S * dt
+        } else {
+            0.0
+        };
+        let wanted = self.watts - step_down - ramp_down + power_delta(keys.plus_10, keys.minus_10);
+        self.watts = wanted.clamp(0.0, MAX_KEY_POWER_W);
+        // What ↓ could not take off the keys comes off the virtual
+        // trainer's power (to 0 W).
+        let mut virtual_w = None;
+        if wanted < 0.0
+            && let Some((w, sample)) = client.lower_virtual_power(-wanted)
+        {
+            out.push(sample);
+            virtual_w = Some(w);
+        }
         // Send the rider's new power at most every KEY_SEND_INTERVAL_S
         // while it changes, and at once when it reached 0.
         let changed = (self.watts - client.key_power_w()).abs() > 1e-9;
@@ -251,7 +250,7 @@ impl KeyThrottle {
             self.last_sent_s = now;
             out.extend(client.set_key_power(self.watts));
         }
-        (out, stop)
+        (out, virtual_w)
     }
 }
 
@@ -391,22 +390,42 @@ mod tests {
         assert_eq!(ramp(1500.0, false, true, 1.0), 1500.0);
     }
 
-    #[test]
-    fn throttle_keys_add_power_and_down_stops() {
-        let mut client = ClientCore::new(
+    fn client() -> ClientCore {
+        ClientCore::new(
             ocw_world::Route::test_loop(),
             "K",
             ocw_core::RiderProfile::default(),
-        );
+        )
+    }
+
+    const UP: ThrottleKeys = ThrottleKeys {
+        up_pressed: true,
+        up_held: true,
+        down_pressed: false,
+        down_held: false,
+        plus_10: false,
+        minus_10: false,
+        slower_pressed: false,
+        slower_held: false,
+    };
+    const DOWN: ThrottleKeys = ThrottleKeys {
+        up_pressed: false,
+        up_held: false,
+        down_pressed: true,
+        down_held: true,
+        plus_10: false,
+        minus_10: false,
+        slower_pressed: false,
+        slower_held: false,
+    };
+
+    #[test]
+    fn throttle_keys_add_power_and_down_steps_down_without_braking() {
+        let mut client = client();
         let mut t = KeyThrottle::default();
-        let up = ThrottleKeys {
-            up_pressed: true,
-            up_held: true,
-            ..ThrottleKeys::default()
-        };
         // A tap: a step, sent at once.
-        let (msgs, stop) = t.update(&mut client, up, 0.0, 1.0);
-        assert!(!stop);
+        let (msgs, virtual_w) = t.update(&mut client, UP, 0.0, 1.0);
+        assert_eq!(virtual_w, None);
         assert_eq!(msgs.len(), 1);
         assert_eq!(client.key_power_w(), POWER_STEP_W);
         // Held: ramps, but sends at most every KEY_SEND_INTERVAL_S.
@@ -419,64 +438,64 @@ mod tests {
         assert!(t.watts > POWER_STEP_W);
         let (msgs, _) = t.update(&mut client, held, 0.1, 1.2);
         assert_eq!(msgs.len(), 1);
-        // Down: no keyboard power and the brake, at once.
-        let down = ThrottleKeys {
-            down_pressed: true,
+        // ↓: the same step off, never the brake (2026-12-12).
+        t.watts = 100.0;
+        client.set_key_power(100.0);
+        t.update(&mut client, DOWN, 0.0, 2.0);
+        assert_eq!(client.key_power_w(), 100.0 - POWER_STEP_W);
+        assert!(!client.braking());
+        // Held: 250 W/s off, down to 0 W and no lower – still no brake.
+        let down_held = ThrottleKeys {
+            down_held: true,
             ..ThrottleKeys::default()
         };
-        let (msgs, stop) = t.update(&mut client, down, 0.01, 1.21);
-        assert!(stop && client.braking());
+        t.update(&mut client, down_held, 0.2, 3.0);
+        assert_eq!(client.key_power_w(), 100.0 - POWER_STEP_W - 50.0);
+        t.update(&mut client, down_held, 2.0, 4.0);
         assert_eq!(client.key_power_w(), 0.0);
-        assert_eq!(msgs.len(), 2);
-        // The touch +10 W adds 10 W and up releases the brake.
+        let (msgs, _) = t.update(&mut client, DOWN, 0.0, 5.0);
+        assert!(msgs.is_empty(), "nothing below 0 W");
+        assert_eq!(client.key_power_w(), 0.0);
+        assert!(!client.braking());
+        // The touch +10 W adds 10 W.
         let page = ThrottleKeys {
             plus_10: true,
             ..ThrottleKeys::default()
         };
-        t.update(&mut client, page, 0.01, 2.0);
+        t.update(&mut client, page, 0.01, 6.0);
         assert_eq!(client.key_power_w(), 10.0);
-        t.update(&mut client, up, 0.0, 3.0);
-        assert!(!client.braking());
+    }
+
+    #[test]
+    fn up_stops_at_the_1000_w_cap() {
+        let mut client = client();
+        let mut t = KeyThrottle::default();
+        for i in 0..60 {
+            t.update(&mut client, UP, 0.0, f64::from(i));
+        }
+        assert_eq!(client.key_power_w(), MAX_KEY_POWER_W);
+        let (msgs, _) = t.update(&mut client, UP, 0.5, 100.0);
+        assert!(msgs.is_empty(), "Up does nothing more");
+        assert_eq!(client.key_power_w(), MAX_KEY_POWER_W);
     }
 
     /// The screen's bottom zone (spec 3.2.3): a tap takes 10 W of the
-    /// keyboard power, with none left it stops (brake, as ↓); held it
-    /// ramps down to 0 and never brakes; ↑ rides on.
+    /// keyboard power, down to 0 W; held it ramps down; never a brake.
     #[test]
-    fn slower_steps_down_then_stops_and_a_hold_ramps_down() {
-        let mut client = ClientCore::new(
-            ocw_world::Route::test_loop(),
-            "K",
-            ocw_core::RiderProfile::default(),
-        );
-        let mut t = KeyThrottle {
-            watts: 25.0,
-            ..KeyThrottle::default()
-        };
+    fn slower_steps_down_to_0_w_and_a_hold_ramps_down() {
+        let mut client = client();
+        let mut t = KeyThrottle::default();
+        client.set_key_power(25.0);
+        t.watts = 25.0;
         let slower = ThrottleKeys {
             slower_pressed: true,
             ..ThrottleKeys::default()
         };
-        for (i, want) in [15.0, 5.0, 0.0].into_iter().enumerate() {
-            let (_, stop) = t.update(&mut client, slower, 0.01, 1.0 + i as f64);
-            assert!(!stop && !client.braking());
+        for (i, want) in [15.0, 5.0, 0.0, 0.0].into_iter().enumerate() {
+            t.update(&mut client, slower, 0.01, 1.0 + i as f64);
+            assert!(!client.braking());
             assert_eq!(t.watts, want);
         }
-        // Nothing left: the next tap stops.
-        let (_, stop) = t.update(&mut client, slower, 0.01, 5.0);
-        assert!(stop && client.braking());
-        // Stopped already: another tap is nothing new.
-        let (msgs, stop) = t.update(&mut client, slower, 0.01, 6.0);
-        assert!(!stop && msgs.is_empty() && client.braking());
-        // ↑ (the top zone) rides on.
-        let up = ThrottleKeys {
-            up_pressed: true,
-            ..ThrottleKeys::default()
-        };
-        t.update(&mut client, up, 0.0, 7.0);
-        assert!(!client.braking());
-        assert_eq!(t.watts, POWER_STEP_W);
-        // Held: 250 W/s down, to 0 and no further – no brake.
         t.watts = 300.0;
         let held = ThrottleKeys {
             slower_held: true,
@@ -484,8 +503,8 @@ mod tests {
         };
         t.update(&mut client, held, 0.4, 8.0);
         assert_eq!(t.watts, 200.0);
-        let (_, stop) = t.update(&mut client, held, 2.0, 9.0);
-        assert!(!stop && !client.braking());
+        t.update(&mut client, held, 2.0, 9.0);
+        assert!(!client.braking());
         assert_eq!(t.watts, 0.0);
         assert_eq!(client.key_power_w(), 0.0);
     }

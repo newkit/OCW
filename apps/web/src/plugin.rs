@@ -1703,9 +1703,13 @@ mod tests {
         tap_at(&mut app, 650.0);
         assert_eq!(client(&app), (0.0, false));
         tap_at(&mut app, 650.0);
-        assert_eq!(client(&app), (0.0, true), "no power left: a stop");
+        assert_eq!(
+            client(&app),
+            (0.0, false),
+            "no extra power left: still no brake (2026-12-12)"
+        );
         tap_at(&mut app, 100.0);
-        assert_eq!(client(&app), (25.0, false), "the top rides on");
+        assert_eq!(client(&app), (25.0, false), "the top adds again");
         assert!(
             (line(&app) - (tapped - 2.0 * by_touch)).abs() < 1e-6,
             "no zone steered"

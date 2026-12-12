@@ -37,6 +37,8 @@ pub fn fill(
     view.game_s = client.server_time_s(now);
     // The climbing next to the distance (spec 3.2).
     view.climbing_m = client.rider_id().map(|_| client.climbing_m());
+    // The keys' part on top of a trainer (spec 3.2, 2026-12-12).
+    view.key_power_w = client.key_power_on_trainer_w();
     // Interpolate between the last two 50 Hz prediction steps.
     view.riders = client.view(now, overstep);
     // The own Echo rider (spec 7 *Echo bot*): its label and map dot.

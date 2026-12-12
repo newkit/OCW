@@ -235,17 +235,23 @@ fn row(a: Action, via: Via) {
         Action::Stop => {
             r.frames(30);
             assert!(r.on_server().power_w > 0.0);
+            let before = r.on_server().power_w;
             r.press(a, via, 1);
-            // The touch zone takes power away in steps; with none left it
-            // is a stop.
-            for _ in 0..60 {
-                if via != Via::Touch || r.client().clone_power().1 {
+            r.frames(30);
+            // A step down (spec 3.2 *Power source and the power keys*,
+            // 2026-12-12): never the brake.
+            assert!(!r.client().braking(), "no brake");
+            let after = r.on_server().power_w;
+            assert!(after < before - 5.0, "server power {before} → {after}");
+            // More steps reach 0 W and no lower, still without a brake.
+            for _ in 0..200 {
+                if r.client().power_w() == 0.0 {
                     break;
                 }
                 r.frames(8);
                 r.press(a, via, 1);
             }
-            assert_eq!(r.client().clone_power(), (0.0, true), "power 0, the brake");
+            assert_eq!(r.client().clone_power(), (0.0, false), "0 W, no brake");
             assert!(
                 r.until(100, |r| r.on_server().power_w == 0.0),
                 "the server's power: {}",
@@ -649,4 +655,57 @@ fn no_pad_row_is_ignored() {
         ie::ignored_pad_rows(include_str!("input_effect.rs")),
         Vec::<String>::new()
     );
+}
+
+/// The same rule as the desktop's (spec 3.2 *Power source and the power
+/// keys*, 2026-12-12) through the browser's glue: a trainer's 100 W and
+/// four ↑ ride at 200 W on the server, the virtual trainer is not mixed
+/// in, ↓ steps back to 100 W without a brake.
+#[test]
+fn up_adds_to_a_trainers_power_on_the_server() {
+    let mut r = Rig::new(Fixture::Route);
+    let mut t = 0.0;
+    let mut ride = |r: &mut Rig, watts: f64, frames: usize| {
+        for _ in 0..frames / 12 {
+            let sample = {
+                let mut c = r.client_mut();
+                c.set_virtual_device(false);
+                c.on_device_event(ocw_devices::DeviceEvent::Power {
+                    watts,
+                    cadence_rpm: Some(85.0),
+                    timestamp: Duration::from_secs_f64(t),
+                })
+            };
+            if let Some(s) = sample {
+                r.app.world_mut().resource_mut::<Session>().0.send(&s);
+            }
+            t += 0.25;
+            r.frames(12);
+        }
+    };
+    ride(&mut r, 100.0, 120);
+    assert_eq!(r.client().power_w(), 100.0, "the legs alone");
+    assert!(r.until(200, |r| (r.on_server().power_w - 100.0).abs() < 0.5));
+    for _ in 0..4 {
+        r.press(Action::Faster, Via::Key, 1);
+        r.frames(8);
+    }
+    ride(&mut r, 100.0, 60);
+    // Four presses: 25 W each and the ramp of the frame each was held.
+    let keys = r.client().key_power_w();
+    assert!((100.0..=130.0).contains(&keys), "{keys}");
+    assert_eq!(r.client().power_w(), 100.0 + keys, "the legs + the keys");
+    assert!(
+        r.until(200, |r| (r.on_server().power_w - (100.0 + keys)).abs()
+            < 0.5),
+        "the server rides {}",
+        r.on_server().power_w
+    );
+    for _ in 0..6 {
+        r.press(Action::Stop, Via::Key, 1);
+        r.frames(8);
+        assert!(!r.client().braking(), "↓ never brakes");
+    }
+    ride(&mut r, 100.0, 60);
+    assert_eq!(r.client().power_w(), 100.0);
 }

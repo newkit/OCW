@@ -1257,12 +1257,12 @@ pub const SETTINGS: &[SettingDef] = &[
         PAD_CHOICES,
         "Gamepad button: Faster (power +)"
     ),
-    keys_binding!("keys.stop", "Down", "Key: Stop (power 0, brake)"),
+    keys_binding!("keys.stop", "Down", "Key: Slower (power −)"),
     binding!(
         "pad.stop",
         "none",
         PAD_CHOICES,
-        "Gamepad button: Stop (power 0, brake)"
+        "Gamepad button: Slower (power −)"
     ),
     keys_binding!("keys.steer_left", "Left", "Key: Steer left"),
     binding!(

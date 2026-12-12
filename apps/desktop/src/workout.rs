@@ -131,7 +131,9 @@ fn drive_workout(
     if client.0.rider_id().is_some() {
         let lines = workouts.0.update(
             time.delta_secs_f64(),
-            client.0.power_w(),
+            // The legs' power with a trainer (the keys' part only adds
+            // speed, spec 3.2 *Power source and the power keys*).
+            client.0.own_power_w(),
             ftp,
             &mut trainer.0,
         );

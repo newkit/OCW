@@ -403,13 +403,14 @@ def main():
                 tap(pg, *bottom)
             pg.wait_for_timeout(300)
             p3, st3 = watts(), steer(pg)
-            check(f"{label}: slower with no power left stops: the brake on", p3 == 0.0 and st3.get("braking"),
+            check(f"{label}: slower with no extra power left: 0 W of keys, never the brake (2026-12-12)",
+                  p3 == 0.0 and not st3.get("braking"),
                   f"{p2} → {p3} W, braking {st3.get('braking')}, {st3.get('power_flash')}")
-            pg.screenshot(path=f"{base}-{label}-stopped.png")
+            pg.screenshot(path=f"{base}-{label}-slower.png")
             tap(pg, *top)
             pg.wait_for_timeout(300)
             st4 = steer(pg)
-            check(f"{label}: the top rides on after the stop", watts() > 0 and not st4.get("braking"), st4)
+            check(f"{label}: the top adds again", watts() > 0 and not st4.get("braking"), st4)
             pg.wait_for_timeout(3000)
             pg.screenshot(path=f"{base}-{label}-riding.png")
 
