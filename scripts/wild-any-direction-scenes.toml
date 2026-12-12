@@ -11,7 +11,7 @@ name = "wild-u-turn"
 description = "Route ride Vaduz - Malbun, wild mode on, the simulated steering plate steers right to turn round against the route (chase camera)"
 world = true
 args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "260"]
-at = ["0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "0.5=ride.collisions off", "0.6=dev.steer 0", "1=teleport 0.35", "2=rider.wild on", "5=dev.steer 14", "11.5=dev.steer 0", "5=rider.state", "9=rider.state", "13=rider.state", "17=rider.state", "21=rider.state"]
+at = ["0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "0.5=ride.collisions off", "0.6=dev.steer 0", "1=teleport 0.35", "2=rider.wild on", "5=dev.steer 14", "9.2=dev.steer 0", "5=rider.state", "9=rider.state", "13=rider.state", "17=rider.state", "21=rider.state"]
 warmup = 3
 video = 20
 riders = """
