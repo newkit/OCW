@@ -47,21 +47,27 @@ fn scan_filter() -> ScanFilter {
     ScanFilter {
         services: Profile::all()
             .into_iter()
-            .map(|p| sig_uuid(p.service()))
+            .map(|p| service_uuid(p.service()))
             .collect(),
     }
+}
+
+/// A service's UUID: the SIG one, or a stand-in's own (the Sterzo's).
+fn service_uuid(short: u16) -> Uuid {
+    Uuid::parse_str(&uuids::full(short)).unwrap_or_else(|_| sig_uuid(short))
 }
 
 async fn describe(p: &Peripheral) -> Option<FoundDevice> {
     let props = p.properties().await.ok()??;
     let services: Vec<u16> = props.services.iter().filter_map(short_uuid).collect();
-    let profiles = Profile::from_services(&services);
+    let name = props.local_name.or(props.advertisement_name);
+    let profiles = Profile::of_device(name.as_deref(), &services);
     if profiles.is_empty() {
         return None;
     }
     Some(FoundDevice {
         id: p.id().to_string(),
-        name: props.local_name.or(props.advertisement_name),
+        name,
         profiles,
         rssi: props.rssi,
         heart_rate: None,
@@ -291,7 +297,9 @@ mod tests {
     }
 
     #[test]
-    fn scan_filter_has_the_four_profiles() {
-        assert_eq!(scan_filter().services.len(), 4);
+    fn scan_filter_has_the_five_profiles() {
+        let f = scan_filter().services;
+        assert_eq!(f.len(), 5);
+        assert!(f.contains(&Uuid::parse_str(crate::gatt::sterzo::SERVICE_UUID).unwrap()));
     }
 }

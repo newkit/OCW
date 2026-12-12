@@ -86,6 +86,7 @@ pub mod settings;
 // The start cover: nothing of a scene before it is ready (3.2 *Start*).
 pub mod start_cover;
 pub mod status;
+pub mod steering;
 pub mod timemachine;
 pub mod touch;
 pub mod traffic;

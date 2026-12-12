@@ -1,5 +1,6 @@
 //! Bluetooth LE backends (spec §3.4, §5.3): FTMS smart trainers, Wahoo
-//! KICKRs, Cycling Power meters, cadence and heart-rate sensors.
+//! KICKRs, Cycling Power meters, cadence and heart-rate sensors, and the
+//! Elite Sterzo Smart steering plate (spec 3.4.3, [`sterzo`]).
 //!
 //! Layers, shared by the desktop and the browser app (spec §14 Phase 10
 //! B4: one protocol, no second implementation):
@@ -15,6 +16,7 @@
 
 pub mod protocol;
 pub mod runner;
+pub mod sterzo;
 pub mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,25 +40,45 @@ pub enum Profile {
     CyclingPower,
     SpeedCadence,
     HeartRate,
+    /// A steering plate (the Elite Sterzo Smart's private service, spec
+    /// 3.4.3).
+    Steering,
 }
 
 impl Profile {
+    /// The service's number ([`uuids::short_of`]: a stand-in for the
+    /// Sterzo's 128-bit service; [`uuids::full`] gives the UUID).
     pub fn service(self) -> u16 {
         match self {
             Self::FitnessMachine => uuids::FITNESS_MACHINE_SERVICE,
             Self::CyclingPower => uuids::CYCLING_POWER_SERVICE,
             Self::SpeedCadence => uuids::CYCLING_SPEED_CADENCE_SERVICE,
             Self::HeartRate => uuids::HEART_RATE_SERVICE,
+            Self::Steering => uuids::STERZO_SERVICE,
         }
     }
 
-    pub fn all() -> [Self; 4] {
+    pub fn all() -> [Self; 5] {
         [
             Self::FitnessMachine,
             Self::CyclingPower,
             Self::SpeedCadence,
             Self::HeartRate,
+            Self::Steering,
         ]
+    }
+
+    /// Profiles of a device from its advertised services and its name: a
+    /// plate that does not advertise the Sterzo service is known by its
+    /// name ("STERZO …").
+    pub fn of_device(name: Option<&str>, services: &[u16]) -> Vec<Self> {
+        let mut p = Self::from_services(services);
+        if !p.contains(&Self::Steering)
+            && name.is_some_and(|n| n.to_ascii_uppercase().contains("STERZO"))
+        {
+            p.push(Self::Steering);
+        }
+        p
     }
 
     /// Profiles among advertised service numbers.
@@ -145,5 +167,14 @@ mod tests {
             vec![Profile::FitnessMachine, Profile::HeartRate]
         );
         assert!(Profile::from_services(&[0x180F]).is_empty());
+        assert_eq!(
+            Profile::from_services(&[uuids::STERZO_SERVICE, 0x180F]),
+            vec![Profile::Steering]
+        );
+        assert_eq!(
+            Profile::of_device(Some("STERZO 1234"), &[0x180F]),
+            vec![Profile::Steering]
+        );
+        assert!(Profile::of_device(Some("KICKR"), &[]).is_empty());
     }
 }

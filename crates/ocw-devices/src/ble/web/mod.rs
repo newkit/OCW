@@ -60,17 +60,26 @@ pub enum DeviceKind {
     /// A power meter (Cycling Power) or a speed / cadence sensor (CSC).
     PowerMeter,
     HeartRate,
+    /// A steering plate (the Elite Sterzo Smart, spec 3.4.3).
+    Steering,
 }
 
 impl DeviceKind {
-    pub const ALL: [Self; 3] = [Self::Trainer, Self::PowerMeter, Self::HeartRate];
+    pub const ALL: [Self; 4] = [
+        Self::Trainer,
+        Self::PowerMeter,
+        Self::HeartRate,
+        Self::Steering,
+    ];
 
-    /// The page's and the console's name: `trainer`, `power`, `hr`.
+    /// The page's and the console's name: `trainer`, `power`, `hr`,
+    /// `steering`.
     pub fn key(self) -> &'static str {
         match self {
             Self::Trainer => "trainer",
             Self::PowerMeter => "power",
             Self::HeartRate => "hr",
+            Self::Steering => "steering",
         }
     }
 
@@ -79,6 +88,7 @@ impl DeviceKind {
             "trainer" => Some(Self::Trainer),
             "power" | "power-meter" | "cadence" => Some(Self::PowerMeter),
             "hr" | "heart-rate" | "heartrate" => Some(Self::HeartRate),
+            "steering" | "sterzo" => Some(Self::Steering),
             _ => None,
         }
     }
@@ -89,6 +99,7 @@ impl DeviceKind {
             Self::Trainer => "trainer",
             Self::PowerMeter => "power meter",
             Self::HeartRate => "heart rate",
+            Self::Steering => "steering plate",
         }
     }
 
@@ -101,6 +112,7 @@ impl DeviceKind {
                 uuids::CYCLING_SPEED_CADENCE_SERVICE,
             ],
             Self::HeartRate => vec![uuids::HEART_RATE_SERVICE],
+            Self::Steering => vec![uuids::STERZO_SERVICE],
         }
     }
 
@@ -114,10 +126,13 @@ impl DeviceKind {
         let mut filters: Vec<String> = self
             .filter_services()
             .into_iter()
-            .map(|s| format!(r#"{{"services":["{}"]}}"#, uuids::to_uuid128(s)))
+            .map(|s| format!(r#"{{"services":["{}"]}}"#, uuids::full(s)))
             .collect();
         if self == Self::Trainer {
             filters.push(r#"{"namePrefix":"KICKR"}"#.into());
+        }
+        if self == Self::Steering {
+            filters.push(r#"{"namePrefix":"STERZO"}"#.into());
         }
         let optional: Vec<String> = optional_services()
             .into_iter()
@@ -131,12 +146,19 @@ impl DeviceKind {
     }
 }
 
-/// Every service OCW reads: the four fitness profiles and Wahoo's.
+/// Every service OCW reads: the four fitness profiles, the Sterzo's
+/// (spec 3.4.3), Wahoo's, and Battery and Device Information (the
+/// Sterzo's battery and serial number).
 pub fn optional_services() -> Vec<String> {
     Profile::all()
         .into_iter()
-        .map(|p| uuids::to_uuid128(p.service()))
+        .map(|p| uuids::full(p.service()))
         .chain(WAHOO_SERVICES.iter().map(|s| s.to_string()))
+        .chain(
+            [uuids::BATTERY_SERVICE, uuids::DEVICE_INFORMATION_SERVICE]
+                .into_iter()
+                .map(uuids::to_uuid128),
+        )
         .collect()
 }
 
@@ -684,9 +706,18 @@ mod tests {
                 r#"{"services":["00001818-0000-1000-8000-00805f9b34fb"]},{"namePrefix":"KICKR"}],"#,
                 r#""optionalServices":["00001826-0000-1000-8000-00805f9b34fb","#,
                 r#""00001818-0000-1000-8000-00805f9b34fb","00001816-0000-1000-8000-00805f9b34fb","#,
-                r#""0000180d-0000-1000-8000-00805f9b34fb","a026ee01-0a7d-4ab3-97fa-f1500f9feb8b","#,
-                r#""a026ee0b-0a7d-4ab3-97fa-f1500f9feb8b"]}"#
+                r#""0000180d-0000-1000-8000-00805f9b34fb","347b0001-7635-408b-8918-8ff3949ce592","#,
+                r#""a026ee01-0a7d-4ab3-97fa-f1500f9feb8b","a026ee0b-0a7d-4ab3-97fa-f1500f9feb8b","#,
+                r#""0000180f-0000-1000-8000-00805f9b34fb","0000180a-0000-1000-8000-00805f9b34fb"]}"#
             )
+        );
+        let st = DeviceKind::Steering.request_options();
+        assert!(
+            st.starts_with(concat!(
+                r#"{"filters":[{"services":["347b0001-7635-408b-8918-8ff3949ce592"]},"#,
+                r#"{"namePrefix":"STERZO"}],"#
+            )),
+            "{st}"
         );
         let hr = DeviceKind::HeartRate.request_options();
         assert!(

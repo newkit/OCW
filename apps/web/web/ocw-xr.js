@@ -32,9 +32,10 @@
 // before the frame (window.ocw.xrPads); the app maps them like the desktop
 // VR mode's Touch controllers. The layer's render scale and foveation come
 // from the app's quality level for this headset (window.ocw.xrLayer: the
-// `quest1` level on a Quest 1, 14I W3; the `standalone` level on the other
+// `quest1` level on a Quest 1, 14I W3; the `headset` level on the other
 // standalone headsets, with 72 Hz asked for); ?xrscale= / ?xrfoveation= /
-// ?xrrate= win.
+// ?xrrate= win. Enter VR waits for the app's warm-up ("Preparing the
+// headset view …", gate(); ?xrwarm=0 skips it).
 //
 // The reference space (14I Q8 (a)): local-floor, so the real floor is the
 // road; `local` when the browser has no floor (the app puts the head at the
@@ -122,6 +123,9 @@
     // binding, fbos}; the ways tried; the size the app draws.
     out: null, tried: [], size: null, statusTimer: null,
     health: newHealth(),
+    // "Preparing the headset view …" (see gate()): its timer, whether it
+    // holds the button, and how long it held it (s).
+    gateTimer: null, preparing: false, preparedS: null,
   };
 
   function newHealth() {
@@ -238,7 +242,7 @@
       '<label for="ocw-xr-code">Trainer from the desktop app</label>' +
       '<div class="row"><input id="ocw-xr-code" autocomplete="off" autocapitalize="characters" spellcheck="false"' +
       ' placeholder="code, e.g. 7K2M-Q9XP-4DA" maxlength="20"><button type="submit">Pair</button></div>' +
-      '<div id="ocw-xr-pair-state">Desktop: Settings → Trainer → Devices → Share with a browser shows the code.</div>';
+      '<div id="ocw-xr-pair-state">Desktop: Settings → Devices → Trainer → Share with a browser shows the code.</div>';
     p.onsubmit = (e) => { e.preventDefault(); pair(doc.getElementById("ocw-xr-code").value); };
     doc.body.appendChild(p);
     return p;
@@ -319,6 +323,7 @@
     st.why = why || (ok ? "" : st.why || "No VR headset found by this browser (immersive-vr not supported): riding in the flat view.");
     event("supported", ok ? "true" : "false");
     button.hidden = !ok;
+    if (ok) gate();
     // The pairing panel: with a headset (and in the test's emulator).
     const panel = pairPanel();
     panel.hidden = !ok;
@@ -328,6 +333,44 @@
     if (!ok) setTimeout(() => note("", false), 15000);
     console.log(`ocw-xr: immersive-vr ${ok ? "supported" : "not supported"}${ok ? "" : " – " + st.why}`);
     return ok;
+  }
+
+  // Enter VR waits until the app has prepared what the eyes draw (spec 14I
+  // *The headset level*): the warm-up eye turned once around with nothing
+  // left to compile or to build (`warm_ready` of window.ocw.xr()). On the
+  // Quest 3 a pipeline compiles in about a second, and the 2026-12-11 ride
+  // compiled some 45 inside the headset: 30 s at 0.2 – 1 fps. Meanwhile
+  // the button says "Preparing the headset view …" with what is left.
+  // ?xrwarm=0 skips it; after GATE_MAX_MS it offers VR anyway.
+  const GATE_MAX_MS = 180000;
+  function gate() {
+    if (st.gateTimer || st.preparedS !== null) return;
+    const {button} = ui();
+    if (query.get("xrwarm") === "0") { st.preparedS = 0; return; }
+    const t0 = performance.now();
+    const tick = () => {
+      if (st.session) return;
+      let x = {};
+      try { x = JSON.parse((st.app && st.app.xr && st.app.xr()) || "{}") || {}; } catch (e) { x = {}; }
+      const secs = (performance.now() - t0) / 1000;
+      if (x.warm_ready || secs * 1000 > GATE_MAX_MS) {
+        clearInterval(st.gateTimer);
+        st.gateTimer = null;
+        st.preparing = false;
+        st.preparedS = Math.round(secs * 10) / 10;
+        button.disabled = false;
+        button.textContent = "Enter VR";
+        if (x.warm_ready) console.log(`ocw-xr: the headset view is prepared after ${st.preparedS} s`);
+        else console.warn(`ocw-xr: the headset view is not prepared after ${st.preparedS} s – Enter VR anyway (${x.pipelines_pending || 0} pipelines, ${x.tiles_in_flight || 0} tiles left)`);
+        return;
+      }
+      st.preparing = true;
+      button.disabled = true;
+      const left = (x.pipelines_pending || 0) + (x.tiles_in_flight || 0);
+      button.textContent = "Preparing the headset view …" + (left ? ` (${left})` : "");
+    };
+    st.gateTimer = setInterval(tick, 500);
+    tick();
   }
 
   async function enter() {
@@ -1175,6 +1218,7 @@
       canvas: (() => { const c = doc.getElementById("ocw-canvas"); return c ? [c.width, c.height] : null; })(),
       shots: {sent: st.shots.sent, error: st.shots.error, bytes: st.shots.bytes},
       health: Object.assign({}, st.health), failed: st.failed,
+      preparing: st.preparing, prepared_s: st.preparedS,
       draw: query.get("xrdraw") === "blit" ? "blit" : "draw",
     };
   }

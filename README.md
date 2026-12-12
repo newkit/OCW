@@ -587,8 +587,8 @@ remembers its devices (`localStorage`). Where Chromium keeps the permission
 the chooser. Console: `devices.list`, `devices.connect trainer|power|hr`,
 `devices.forget <name|all>`.
 
-**A heart-rate sensor in the browser** (Settings → *Trainer, heart rate* →
-**Heart-rate sensor**, spec 3.4.2): *Discover sensors* → **Choose a Bluetooth strap** opens the
+**A heart-rate sensor in the browser** (Settings → *Devices* →
+**Heart rate**, spec 3.4.2): *Discover sensors* → **Choose a Bluetooth strap** opens the
 browser's Bluetooth list (the key press or tap is the gesture Web Bluetooth
 needs); the strap you pick is paired, its heart rate shows on the page and
 the site keeps it (`localStorage` `ocw.hr`). With an ANT+ stick added
@@ -603,8 +603,8 @@ on|off`, `hr.status`.
 **ANT+ sensors in the browser (WebUSB, spec 14 Phase 17 A5):** in Chrome,
 Edge and the other Chromium browsers on the desktop and on Android, an
 **ANT USB stick** (ANT USB-m `0fcf:1009`, ANT USB2 `0fcf:1008`, and the
-clones with these ids) works in the browser too. Settings → Trainer →
-Devices → **Add an ANT+ stick** (or the panel's **+ ANT+ stick**) opens the
+clones with these ids) works in the browser too. Settings → Devices →
+Search for devices → **Add an ANT+ stick** (or the panel's **+ ANT+ stick**) opens the
 browser's list of USB devices; pick the stick. Then *ANT+ (USB stick)* →
 *Enter the network key* (as on the desktop: the field shows `*` only, Enter
 keeps it), and **Find ANT+ sensors** (10 s) lists the heart-rate straps and
@@ -652,13 +652,13 @@ browser on the same network** – the Quest browser in VR, an iPad or iPhone
 (iOS 26.4 or later), Firefox, any browser with WebTransport (spec 14
 Phase 10, 10D.2). No account, no server:
 
-1. **Desktop:** Settings → Trainer → Devices → **Share with a browser** →
+1. **Desktop:** Settings → Devices → Trainer → **Share with a browser** →
    *on*. The page shows an 11-character **pairing code** (e.g.
    `7K2M-Q9XP-4DA`), the address and a **QR code** of the preview link with
    the code (`bridge.share on|off|new-code`, `bridge.status`,
    `--share-bridge`).
-2. **Browser** (<https://ocw.newk.it:44433/ride/>): Settings → Trainer →
-   Devices → **Use a trainer from another device** → *Enter the pairing
+2. **Browser** (<https://ocw.newk.it:44433/ride/>): Settings → Devices →
+   Trainer → **Use a trainer from another device** → *Enter the pairing
    code* (the system keyboard opens), or scan the QR code with the tablet's
    camera (`?bridge=CODE`; console `bridge.pair CODE`, `bridge.stop`,
    `bridge.status`). On the Quest, pair on the flat page, then *Enter VR*.
@@ -683,8 +683,8 @@ at **https://ocw.newk.it:44433/ride/xr/** (mirror:
 browser. For the first run (14I W4, about 10 minutes):
 
 1. **The desktop app** on a computer on the same network as the headset,
-   with the trainer connected (the Wahoo KICKR): Settings → Trainer →
-   Devices → *Share with a browser* shows a pairing code like
+   with the trainer connected (the Wahoo KICKR): Settings → Devices →
+   Trainer → *Share with a browser* shows a pairing code like
    `7K2M-Q9XP-4DA` (allow UDP 47810–47813 in its firewall).
 2. **In the headset**, open the Quest browser at
    `ocw.newk.it:44433/ride/xr/` and pick *Liechtenstein* on the start
@@ -2669,7 +2669,7 @@ package is installed only when all its files match the manifest.
   `scripts/test-devices-menu.sh [shot|shot-wayland] DIR` walks this page
   headless with the real Bluetooth stack (own config dir; screenshots in DIR).
 - **Pairing a heart-rate sensor (ANT+ or Bluetooth)** – Esc → *Settings* →
-  *Trainer, heart rate* → **Heart-rate sensor** (spec 3.4.2; console `menu hr`):
+  *Devices* → **Heart rate** (spec 3.4.2; console `menu hr`):
   1. **Discover sensors** searches **ANT+ and Bluetooth at the same time**
      for 10 s (`hr.scan`). Wear the strap and wet its electrodes so it
      wakes up. Each strap appears as it is found, with its transport: an
@@ -2712,7 +2712,7 @@ package is installed only when all its files match the manifest.
 - **ANT+ speed / cadence sensors** (combined, cadence-only, speed-only):
   a cadence sensor gives the ride's cadence; the speed is shown on the
   sensor's page (information only – the ride's speed is the physics'),
-  measured with the wheel of `trainer.wheel_mm` (Settings → Trainer →
+  measured with the wheel of `trainer.wheel_mm` (Settings → Devices → Trainer →
   *Wheel circumference*: `bike` = the bike's tyre, road 2105 mm, gravel
   2200 mm, MTB 2288 mm, or a tyre size). With a cadence sensor next to a
   trainer or power meter only one cadence is used, the first that sends;
@@ -2816,7 +2816,7 @@ macOS, and the browser app)
    copy it from there yourself. Spaces, commas, colons and `0x` before each
    byte, as Garmin's page shows them, are fine.
 2. **In the desktop app (Windows, Linux, macOS) – the easy way:** plug in
-   the ANT USB stick, then **Menu → Settings → Trainer → Devices → ANT+ (USB
+   the ANT USB stick, then **Menu → Settings → Devices → ANT+ (USB
    stick) → Enter the network key**. The field shows `*` only; type the key
    or paste it with **Ctrl+V** (**Cmd+V** on a Mac) or *Paste the key*;
    **Enter** (or *Save the key*) saves it, Esc / *Cancel* drops it. The page
@@ -2859,8 +2859,8 @@ macOS, and the browser app)
    counts at once). Never share the file or put it into a repository;
    `ocw.toml` and the logs never hold the key.
 4. **In the browser app** (Chrome, Edge and the other Chromium browsers on
-   the desktop and on Android – they have WebUSB): **Settings → Trainer →
-   Devices → Add an ANT+ stick** (or the Devices panel's **+ ANT+ stick**),
+   the desktop and on Android – they have WebUSB): **Settings → Devices →
+   Search for devices → Add an ANT+ stick** (or the Devices panel's **+ ANT+ stick**),
    pick the stick in the browser's list, then **ANT+ (USB stick) → Enter the
    network key** as above (masked field, Ctrl+V / Cmd+V pastes, Enter
    saves). The key is kept **only in this browser's storage for the page**

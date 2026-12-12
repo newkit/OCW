@@ -54,7 +54,7 @@ network_key = \"$KEY\"
 
 # A: Eli Rouleur – medium build, grey hair, road bike in teal, stripes kit.
 at=(
-  --at "6=menu devices"
+  --at "6=menu device-search"
   --at "8=screenshot $out/A-1-devices-list.png"
   --at "8.5=devices.calibrate ant:11:4005:5"
   --at "9=menu close"
@@ -103,7 +103,7 @@ transport = \"ant\"
 
 # B: Fay Climber – slim, dark skin, long black hair, MTB in orange.
 at=(
-  --at "2=menu devices"
+  --at "2=menu device-search"
   --at "2.5=devices.scan 6"
   --at "6=screenshot $out/B-1-scan.png"
   --at "9=devices.connect ant:121:2222:1"

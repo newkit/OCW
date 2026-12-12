@@ -203,6 +203,9 @@ impl RoadContext<'_> {
 pub struct RoadMeshes {
     pub roads: MeshArrays,
     pub overlays: MeshArrays,
+    /// The roads as drawn from afar ([`far_road_mesh`]; only the tiles'
+    /// meshes have them, `package::tile_road_meshes`).
+    pub far: MeshArrays,
 }
 
 pub use ocw_world::junction::MAX_MITRE;
@@ -497,6 +500,117 @@ fn vertex(
     m.colors.push([colour[0], colour[1], colour[2], half]);
     m.uvs.push(uv);
     m.uvs_b.push(b);
+}
+
+/// The far roads' simplification (spec 14I, the `headset` quality): a
+/// strip's points are kept where the road leaves a straight line between
+/// the kept ones by more than this (m, across or up).
+pub const FAR_ROAD_TOLERANCE_M: f32 = 2.0;
+/// … and at least every this many metres (the shading of long straights).
+pub const FAR_ROAD_MAX_STEP_M: f32 = 150.0;
+/// The far roads lie this far above the drawn surface's height: between
+/// the kept points the simplified line may dip under the terrain (it is
+/// settled only 5 cm below the road), at 1 km or more nobody sees the lift.
+pub const FAR_ROAD_LIFT_M: f32 = 0.3;
+
+/// The points of a line kept within `tol` (Douglas–Peucker in 3D) and at
+/// most `max_step` apart: indices, the first and the last always.
+pub fn simplified(p: &[Vec3], tol: f32, max_step: f32) -> Vec<usize> {
+    let n = p.len();
+    if n <= 2 {
+        return (0..n).collect();
+    }
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[n - 1] = true;
+    let mut stack = vec![(0usize, n - 1)];
+    while let Some((a, b)) = stack.pop() {
+        if b <= a + 1 {
+            continue;
+        }
+        let (pa, pb) = (p[a], p[b]);
+        let d = pb - pa;
+        let len2 = d.length_squared();
+        let mut worst = (0.0f32, a);
+        for (i, q) in p.iter().enumerate().take(b).skip(a + 1) {
+            let t = if len2 > 0.0 {
+                ((*q - pa).dot(d) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let e = (*q - (pa + d * t)).length();
+            if e > worst.0 {
+                worst = (e, i);
+            }
+        }
+        if worst.0 > tol || len2 > max_step * max_step {
+            let m = if worst.0 > 0.0 { worst.1 } else { (a + b) / 2 };
+            keep[m] = true;
+            stack.push((a, m));
+            stack.push((m, b));
+        }
+    }
+    (0..n).filter(|&i| keep[i]).collect()
+}
+
+/// The roads of a tile as drawn from afar (spec 14I, the `headset`
+/// quality's road level of detail, `quality::QualityPreset::road_near_m`):
+/// the carriageway alone – no shoulders, kerbs, walls, skirts or
+/// overlays – along the strips' points simplified within
+/// [`FAR_ROAD_TOLERANCE_M`], with the same vertex data as the near mesh
+/// (the road material draws both). A few per cent of the near mesh's
+/// triangles.
+pub fn far_road_mesh(strips: &[RoadStrip], ctx: &RoadContext<'_>) -> MeshArrays {
+    let mut m = MeshArrays::default();
+    let lift = Vec3::Y * (crate::ROAD_SURFACE_LIFT_M + FAR_ROAD_LIFT_M);
+    for s in strips {
+        if s.points.len() < 2 {
+            continue;
+        }
+        let all: Vec<Vec3> = s.points.iter().map(|q| Vec3::from(*q) + lift).collect();
+        let kept = simplified(&all, FAR_ROAD_TOLERANCE_M, FAR_ROAD_MAX_STEP_M);
+        let p: Vec<Vec3> = kept.iter().map(|&i| all[i]).collect();
+        let half = s.width_m / 2.0;
+        let layer = s.surface.code();
+        let code = MarkCode::of(&s.dress, s.class, s.surface, &s.condition);
+        let b = [
+            code_b(layer, Kind::Surface, code.extra_code()),
+            code.lines_code() as f32,
+        ];
+        let far = ctx.colour(layer, {
+            let c = crate::package::road_colour(s.class, s.surface);
+            [c[0], c[1], c[2]]
+        });
+        let base = m.positions.len() as u32;
+        let mut along = s.dress.start_m;
+        for i in 0..p.len() {
+            if i > 0 {
+                along += (p[i] - p[i - 1]).length();
+            }
+            let (r, mitre) = mitred_right(&p, i);
+            for side in [-half, half] {
+                vertex(
+                    &mut m,
+                    p[i] + r * side * mitre,
+                    Vec3::Y,
+                    far,
+                    half,
+                    [side, along],
+                    b,
+                );
+            }
+        }
+        for i in 0..p.len() as u32 - 1 {
+            let (l0, r0, l1, r1) = (
+                base + 2 * i,
+                base + 2 * i + 1,
+                base + 2 * i + 2,
+                base + 2 * i + 3,
+            );
+            m.indices.extend([l0, r0, l1, r0, r1, l1]);
+        }
+    }
+    m
 }
 
 /// Quads between two vertex rows of `n` vertices each, starting at `a` and
@@ -1761,5 +1875,82 @@ mod tests {
             half: Half::Both,
         }];
         assert!(meshes(&[cobbles], &flat(-1.0)).overlays.indices.is_empty());
+    }
+
+    /// The headset quality's far roads (spec 14I): a winding road on a
+    /// slope keeps within the tolerance of its points, the straight ends
+    /// at most a step apart, and the far mesh is the carriageway alone –
+    /// a small share of the near mesh's triangles, its vertices coded as
+    /// road surface.
+    #[test]
+    fn far_roads_are_the_simplified_carriageway() {
+        // A straight line: the ends and a point every step.
+        let line: Vec<Vec3> = (0..=100)
+            .map(|i| Vec3::new(i as f32 * 5.0, 0.0, 0.0))
+            .collect();
+        let kept = simplified(&line, FAR_ROAD_TOLERANCE_M, FAR_ROAD_MAX_STEP_M);
+        assert_eq!(kept.first(), Some(&0));
+        assert_eq!(kept.last(), Some(&100));
+        assert!(
+            kept.windows(2)
+                .all(|w| line[w[1]].distance(line[w[0]]) <= FAR_ROAD_MAX_STEP_M)
+        );
+        assert!(kept.len() <= 6, "{kept:?}");
+        // A hairpin road climbing a slope: every dropped point lies within
+        // the tolerance of the kept line.
+        let pts: Vec<[f32; 3]> = (0..400)
+            .map(|i| {
+                let a = i as f32 * 0.05;
+                [a.cos() * 60.0 + i as f32, i as f32 * 0.1, a.sin() * 60.0]
+            })
+            .collect();
+        let v: Vec<Vec3> = pts.iter().map(|q| Vec3::from(*q)).collect();
+        let kept = simplified(&v, FAR_ROAD_TOLERANCE_M, FAR_ROAD_MAX_STEP_M);
+        assert!(kept.len() < v.len() / 3, "{} of {}", kept.len(), v.len());
+        for w in kept.windows(2) {
+            let (a, b) = (v[w[0]], v[w[1]]);
+            for q in &v[w[0]..=w[1]] {
+                let d = b - a;
+                let t = ((*q - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
+                assert!((*q - (a + d * t)).length() <= FAR_ROAD_TOLERANCE_M + 1e-3);
+            }
+        }
+        let mut s = strip(RoadClass::Secondary, 6.0, 100.0, RoadDress::default());
+        s.points = pts;
+        let st = style();
+        let ground = flat(90.0);
+        let ctx = RoadContext {
+            colours: None,
+            ground: &ground,
+            deck: &|_| false,
+            style: &st,
+        };
+        let near = road_meshes(std::slice::from_ref(&s), &ctx).roads;
+        let far = far_road_mesh(std::slice::from_ref(&s), &ctx);
+        assert_eq!(
+            far.indices.len() / 6,
+            kept.len() - 1,
+            "two triangles a segment"
+        );
+        assert!(
+            far.indices.len() * 20 < near.indices.len(),
+            "far {} near {}",
+            far.indices.len() / 3,
+            near.indices.len() / 3
+        );
+        assert!(
+            far.uvs_b
+                .iter()
+                .all(|b| decode_b(b[0]).1 == Kind::Surface as u8)
+        );
+        assert_eq!(far.positions.len(), far.colors.len());
+        assert_eq!(far.positions.len(), far.uvs.len());
+        // Lifted above the strip's points.
+        let lowest = far
+            .positions
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min);
+        assert!(lowest >= FAR_ROAD_LIFT_M - 1e-3, "{lowest}");
     }
 }
