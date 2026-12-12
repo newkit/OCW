@@ -120,6 +120,26 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("-p") + 1], "2222")
         self.assertEqual(argv[-1], "ocwdeploy@pub.test")
 
+    def test_ssh_via_another_machine(self):
+        """ssh_via: through the other machine's SSH to its loopback (no
+        forward for this one's port); the other one's own ssh unchanged."""
+        text = TOML + '\n[[machine]]\nname = "pub-box"\nos = "linux"\nroles = ["deploy"]\nhost = "pub.test"\n' \
+            'port = 2223\nuser = "root"\nidentity_file = "k"\nssh_via = "pub"\n'
+        ms = {m.name: m for m in d.link_via(machines(text))}
+        box, pub = ms["pub-box"], ms["pub"]
+        self.assertIs(box.via, pub)
+        argv = d.ssh_argv(box, None)
+        self.assertEqual(argv[argv.index("-p") + 1], "2223")
+        self.assertEqual(argv[-1], "root@pub.test")
+        proxy = [a for a in argv if a.startswith("ProxyCommand=")]
+        self.assertEqual(len(proxy), 1)
+        self.assertIn("-p 2222", proxy[0])
+        self.assertIn("-W 127.0.0.1:%p ocwdeploy@pub.test", proxy[0])
+        self.assertFalse(any(a.startswith("ProxyCommand=") for a in d.ssh_argv(pub, None)))
+        # An unknown via or a chain is not followed.
+        bad = {m.name: m for m in d.link_via(machines(text.replace('ssh_via = "pub"', 'ssh_via = "nope"')))}
+        self.assertIsNone(bad["pub-box"].via)
+
     def test_placeholders(self):
         for host in ("TODO.invalid", "deploy.example.org", "x.invalid", "192.0.2.4", ""):
             self.assertIsNotNone(dsv.setup_issue({"host": host}), host)
