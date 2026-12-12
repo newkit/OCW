@@ -25,7 +25,6 @@
 #           public key and the launcher `ocw-grid-pilot.sh`.
 # serve     serves $P/site in the foreground (what the unit runs).
 # status    the unit, `latest` and what the site answers.
-# launcher  prints the launcher that install writes (for the tests).
 #
 # The pilot's desktop build goes beside the kiosk's, not over it (the kiosk
 # keeps its own build and world and is never started by this):
@@ -120,38 +119,6 @@ summary() { # VERSION_DIR
   du -sh "$d" "$d/tiles" "$d/blocks" "$d/lod" 2>/dev/null || true
 }
 
-# The launcher that install writes to $SHARE/ocw-grid-pilot.sh (printed;
-# checked by ocw-desktop's test grid_pilot_launcher_rides_the_virtual_trainer).
-launcher() {
-  cat <<EOF
-#!/bin/sh
-# Starts the installed OCW test build with the streaming pilot (spec 4.7.4
-# *Streaming pilot*): "$NAME" in World -> Change world, streamed from
-# $URL (the service $UNIT of the build account).
-#   ocw-grid-pilot.sh          starts on the Liechtenstein package; switch in the World menu
-#   ocw-grid-pilot.sh ride     rides the pilot at once (route $ROUTE)
-#   ocw-grid-pilot.sh ARGS...  more ocw-desktop arguments after these
-# The test root's key is trusted only for this run (--trust-root); the
-# kiosk's argument file is not read (--no-args-file).
-# Power: the virtual trainer, whose power Up / Down change (--virtual), even
-# when the desktop user's devices.toml remembers a trainer: with a trainer
-# that sends power, Up only ends the brake (spec 3.2 *Power source and the
-# power keys*). OCW_GRID_PILOT_DEVICES=remembered rides on the remembered
-# devices (trainer, power meter, heart rate) instead.
-DESKTOP=\${OCW_DESKTOP:-$DESKTOP}
-PILOT="$NAME|$URL|$ROUTE"
-POWER=--virtual
-[ "\${OCW_GRID_PILOT_DEVICES:-virtual}" = remembered ] && POWER=
-if [ "\${1:-}" = ride ]; then
-  shift
-  exec "\$DESKTOP" --no-args-file --trust-root "$SHARE/pilot-root.pub.json" --streamed-world "\$PILOT" \\
-    \$POWER --world "$URL" --route "$ROUTE" "\$@"
-fi
-exec "\$DESKTOP" --no-args-file --trust-root "$SHARE/pilot-root.pub.json" --streamed-world "\$PILOT" \\
-  \$POWER --world /var/tmp/ocw/liechtenstein.ocwpkg --route "$ROUTE" "\$@"
-EOF
-}
-
 install() {
   wb
   [ -f "$P/site/grid/latest" ] || { echo "no grid version in $P/site/grid (run: $0 build)" >&2; exit 1; }
@@ -176,7 +143,27 @@ EOF
   loginctl enable-linger "$(id -un)" 2>/dev/null ||
     echo "warning: could not switch on linger for $(id -un): the service stops when the account's last session ends" >&2
   cp "$P/keys/root.pub.json" "$SHARE/pilot-root.pub.json.new" && mv -f "$SHARE/pilot-root.pub.json.new" "$SHARE/pilot-root.pub.json"
-  launcher > "$SHARE/ocw-grid-pilot.sh.new"
+  cat > "$SHARE/ocw-grid-pilot.sh.new" <<EOF
+#!/bin/sh
+# Starts the installed OCW test build with the streaming pilot (spec 4.7.4
+# *Streaming pilot*): "$NAME" in World -> Change world, streamed from
+# $URL (the service $UNIT of the build account).
+#   ocw-grid-pilot.sh          starts on the Liechtenstein package; switch in the World menu
+#   ocw-grid-pilot.sh ride     rides the pilot at once (route $ROUTE)
+#   ocw-grid-pilot.sh ARGS...  more ocw-desktop arguments after these
+# The test root's key is trusted only for this run (--trust-root); the
+# kiosk's argument file is not read (--no-args-file).
+DESKTOP=\${OCW_DESKTOP:-$DESKTOP}
+PILOT="$NAME|$URL|$ROUTE"
+set -- "\$@"
+if [ "\${1:-}" = ride ]; then
+  shift
+  exec "\$DESKTOP" --no-args-file --trust-root "$SHARE/pilot-root.pub.json" --streamed-world "\$PILOT" \\
+    --world "$URL" --route "$ROUTE" "\$@"
+fi
+exec "\$DESKTOP" --no-args-file --trust-root "$SHARE/pilot-root.pub.json" --streamed-world "\$PILOT" \\
+  --world /var/tmp/ocw/liechtenstein.ocwpkg --route "$ROUTE" "\$@"
+EOF
   chmod 755 "$SHARE/ocw-grid-pilot.sh.new"
   mv -f "$SHARE/ocw-grid-pilot.sh.new" "$SHARE/ocw-grid-pilot.sh"
   chmod 755 "$SHARE"
@@ -196,10 +183,9 @@ build) build ;;
 install) install ;;
 serve) exec "$P/bin/world-builder" serve "$P/site" --bind "127.0.0.1:$PORT" ;;
 status) status ;;
-launcher) launcher ;;
 summary) summary "$P/site/grid/$(cat "$P/site/grid/latest")" ;;
 *)
-  echo "usage: $0 build|install|serve|status|summary|launcher" >&2
+  echo "usage: $0 build|install|serve|status|summary" >&2
   exit 2
   ;;
 esac
