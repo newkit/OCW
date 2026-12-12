@@ -114,7 +114,7 @@ pub fn catalogue_url() -> String {
 /// The files site as a region source (`None`: the trust store cannot be
 /// read – then only this computer's packages).
 fn files_site(args: &Args) -> Option<HttpRegionSource> {
-    use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
+    use ocw_worldstore::http::{HttpConfig, HttpRangeFetch};
     let opts = crate::worlds::load_options(args)
         .map_err(|e| bevy::log::warn!("region downloads: no files site ({e})"))
         .ok()?;

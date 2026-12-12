@@ -192,7 +192,7 @@ pub fn session_version_spec(spec: &str, version: &str) -> Option<String> {
 
 /// Opens the package at `url` on a files site (spec 4.7.4 S-2).
 pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> {
-    use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
+    use ocw_worldstore::http::{HttpConfig, HttpRangeFetch};
     use ocw_worldstore::stream::disk::{RegionChunks, STREAM_DIR, budget_of_gb};
     let opts = crate::worlds::load_options(args)?;
     let hosts = ocw_client::public::world_hosts(&args.world_extra_hosts);

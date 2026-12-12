@@ -260,7 +260,7 @@ pub fn handle_cli(args: &Args) {
 /// `--keep-region URL`: *Keep for offline* of a region of a world on a
 /// files site (spec 4.7.4 S-2).
 fn keep_region(args: &Args, url: &str) {
-    use ocw_worldstore::http::{HostList, HttpConfig, HttpRangeFetch};
+    use ocw_worldstore::http::{HttpConfig, HttpRangeFetch};
     use ocw_worldstore::region_http::{HttpRegionSource, keep_area};
     let opts = load_options(args).unwrap_or_else(|e| fail(e));
     let hosts = ocw_client::public::world_hosts(&args.world_extra_hosts);
