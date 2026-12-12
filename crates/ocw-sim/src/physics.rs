@@ -64,6 +64,13 @@ pub const MAX_HEADING: f64 = 0.3;
 /// and away from it, never back along it (the band is a frame along the
 /// road; a free ride leaves it for the terrain there, [`band_holds`]).
 pub const WILD_MAX_HEADING: f64 = 1.45;
+/// Largest angle to the road in wild mode on a road-graph path (rad, 90°,
+/// spec 5.2.1 *Wild mode rides in any direction*): square across it; a
+/// rider turning on beyond turns round – the path is rebuilt the other
+/// way along the road ([`crate::wild::turn_round`]), so the route does not
+/// bind a wild rider's direction. A plain route (no road graph) keeps
+/// [`WILD_MAX_HEADING`].
+pub const WILD_TURN_HEADING: f64 = std::f64::consts::FRAC_PI_2;
 /// Wild mode's band frame: the share `1 − κ·y` of the road's length at a
 /// rider `y` metres beside a curve is never taken below this (near the
 /// curve's centre the frame no longer says where the rider is; a free
@@ -134,8 +141,45 @@ pub fn apply_steering(
     wild: bool,
     dt: f64,
 ) -> bool {
+    steer_band(state, steering, road_curvature, limit, wild, false, dt)
+}
+
+/// [`apply_steering`] in wild mode on a track a rider may turn round on
+/// (a road-graph path, [`ocw_world::Track::turns_round`]): the heading
+/// turns freely up to [`WILD_TURN_HEADING`] (square across the road, no
+/// fading before it), where [`crate::wild::turn_round`] takes over.
+pub fn apply_wild_steering_round(
+    state: &mut RiderState,
+    steering: Steering,
+    road_curvature: f64,
+    dt: f64,
+) -> bool {
+    steer_band(
+        state,
+        steering,
+        road_curvature,
+        WILD_LIMIT_M,
+        true,
+        true,
+        dt,
+    )
+}
+
+fn steer_band(
+    state: &mut RiderState,
+    steering: Steering,
+    road_curvature: f64,
+    limit: f64,
+    wild: bool,
+    round: bool,
+    dt: f64,
+) -> bool {
     let v = state.speed;
-    let max_heading = if wild { WILD_MAX_HEADING } else { MAX_HEADING };
+    let max_heading = match (wild, round) {
+        (true, true) => WILD_TURN_HEADING,
+        (true, false) => WILD_MAX_HEADING,
+        (false, _) => MAX_HEADING,
+    };
     let k = match steering {
         Steering::Auto(target) => {
             let error = target.clamp(-limit, limit) - state.lateral_offset;
@@ -166,7 +210,7 @@ pub fn apply_steering(
         road_curvature
     };
     let mut turn = v * (k - road_turn) * dt;
-    if turn * before > 0.0 {
+    if turn * before > 0.0 && !round {
         // Turning further away from the road: the turn fades out towards
         // the largest angle, so the rider (and the avatar's lean) settles
         // there smoothly instead of stopping to turn from one tick to the

@@ -335,6 +335,42 @@ impl RidePath {
         self.plan.as_ref()
     }
 
+    /// The path turned round at distance `d` (spec 5.2.1 *Wild mode rides
+    /// in any direction*): a new path from where `d` lies on its edge,
+    /// along the same edge the other way (also against a one-way road:
+    /// wild mode rides anywhere), starting at distance `d` with the next
+    /// step index, and extended with the default exits. The route goes
+    /// on from where the rider was on it: riding it backwards is off the
+    /// route (lap and the step left at kept), riding on to a later route
+    /// edge in its direction rejoins it. `None` in a U-turn loop.
+    pub fn turned_round(&self, d: f64) -> Option<RidePath> {
+        let (edge, forward, offset) = self.locate(d)?;
+        let k = self.step_index_at(d);
+        let before = if k > 0 {
+            Some(self.steps[k - 1].route)
+        } else {
+            None
+        };
+        let mut path = RidePath::start(
+            self.net.clone(),
+            edge,
+            offset,
+            !forward,
+            d,
+            self.next_index(),
+        );
+        path.plan = self.plan.clone();
+        let mut state = before;
+        for i in 0..path.steps.len() {
+            let (st, idx) = path.route_after(state, &path.steps[i].seg);
+            path.steps[i].route = st;
+            path.steps[i].plan_index = idx;
+            state = Some(st);
+        }
+        path.extend(d, &mut |j| j.default);
+        Some(path)
+    }
+
     /// Route state at the end of the known path (`None` without a route).
     pub fn route_state(&self) -> Option<RouteState> {
         self.plan.as_ref()?;
@@ -1387,6 +1423,10 @@ impl RidePath {
 impl Track for RidePath {
     fn sample(&self, distance: f64) -> RoutePoint {
         self.route.sample(distance - self.begin_m())
+    }
+
+    fn turns_round(&self) -> bool {
+        true
     }
 
     fn road_feel(&self) -> Option<&crate::road_feel::RoadFeelMap> {

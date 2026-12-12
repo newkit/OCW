@@ -2178,6 +2178,19 @@ impl Session {
                 rider.state.lateral_offset = 0.0;
                 rider.state.heading = 0.0;
                 rider.off_road = Some(t);
+            } else if rider.wild
+                && rider.crash.is_none()
+                && let Some(path) = &rider.path
+                && let Some((next, st)) = crate::wild::turn_round(path, &rider.state, steering)
+            {
+                // Wild mode rides in any direction (spec 5.2.1): square
+                // across the road and leaning on, the path turns round –
+                // against the route too; the rider where they were.
+                rider.path = Some(next);
+                rider.state = st;
+                rider.path_reset = true;
+                rider.path_changed = None;
+                rider.turns.clear();
             }
             if damage_on
                 && let Some(reason) =

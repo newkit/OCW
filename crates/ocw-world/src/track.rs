@@ -41,6 +41,12 @@ pub trait Track {
     fn assisted(&self, _distance: f64) -> bool {
         false
     }
+    /// Whether a wild rider may turn round on this track (spec 5.2.1 *Wild
+    /// mode rides in any direction*): a road-graph path is rebuilt the
+    /// other way along the road; a plain route (the default) cannot be.
+    fn turns_round(&self) -> bool {
+        false
+    }
     /// Whether the road at `distance` is sheltered from the weather (a
     /// tunnel): no wind, a dry road (spec §14 Phase 9, S6).
     fn sheltered(&self, _distance: f64) -> bool {

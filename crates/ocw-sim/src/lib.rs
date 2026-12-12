@@ -31,6 +31,7 @@ pub mod traffic;
 pub mod trainer;
 pub mod ufo;
 pub mod weather;
+pub mod wild;
 pub mod workout;
 
 pub use build::{Build, PartTable, PhysicsMode};
