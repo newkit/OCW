@@ -1,0 +1,28 @@
+# Wild mode rides in any direction (spec 5.2.1, v9.51; before: origin/main,
+# after: branch wild-any-direction): a route ride on Vaduz - Malbun, wild mode
+# on, the simulated steering plate (dev.steer, the Elite Sterzo's path) steers
+# the rider round to ride against the route. Before: held at ~83 degrees to the
+# road; after: turns round and rides back, "Off the route" on the HUD.
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1600x900", "--no-vsync"]
+
+[[scene]]
+name = "wild-u-turn"
+description = "Route ride Vaduz - Malbun, wild mode on, the simulated steering plate steers right to turn round against the route (chase camera)"
+world = true
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "260"]
+at = ["0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "0.5=ride.collisions off", "0.6=dev.steer 0", "1=teleport 0.35", "2=rider.wild on", "5=dev.steer 14", "11.5=dev.steer 0", "5=rider.state", "9=rider.state", "13=rider.state", "17=rider.state", "21=rider.state"]
+warmup = 3
+video = 20
+riders = """
+active = "Bea Climber"
+[[rider]]
+name = "Bea Climber"
+weight_kg = 66.0
+height_cm = 174.0
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#1E88E5"
+helmet_color = "#212121"
+kit = "chevrons"
+"""

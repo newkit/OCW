@@ -1462,6 +1462,14 @@ impl ClientCore {
             None
         };
         let pending = own_before.as_ref().and_then(|p| p.next_junction());
+        // A new own path (a reset): in wild mode the server may have
+        // turned it round (spec 5.2.1 *Wild mode rides in any direction*).
+        let own_reset = if Some(rider) == own_id && u.reset {
+            current.clone()
+        } else {
+            None
+        };
+        let mut turned: Option<(Arc<RidePath>, Arc<RidePath>)> = None;
         let mut swapped: Option<(Arc<RidePath>, Arc<RidePath>)> = None;
         let updated = match current {
             Some(mut p) if !u.reset && u.first_index > p.first_index() => {
@@ -1498,6 +1506,7 @@ impl ClientCore {
                     fr.locked = Some((j, at, i));
                 }
                 swapped = own_before.map(|old| (old, p.clone()));
+                turned = own_reset.map(|old| (old, p.clone()));
                 fr.own = Some(p);
             } else if jump {
                 fr.jumps.insert(rider, p);
@@ -1509,11 +1518,40 @@ impl ClientCore {
             let now = self.clock_s;
             self.own_path_swapped(&old, &new, now);
         }
+        if let Some((old, new)) = turned {
+            self.own_path_turned(&old, &new);
+        }
         // A new path that came after the snapshot of the jump: the places
         // on the old one are not interpolated on the new one.
         if u.reset && Some(rider) != own_id && !jump {
             self.others.forget_history(rider);
             self.others_offset.remove(&rider);
+        }
+    }
+
+    /// The server gave the own rider a new path (a reset) while in wild
+    /// mode on the road: when it passes where the rider is – the road
+    /// turned round (spec 5.2.1 *Wild mode rides in any direction*,
+    /// [`ocw_sim::wild::turn_round`]) – the prediction's lateral offset
+    /// and heading are taken over into it at once, so the rider stays
+    /// where they are, riding the same way, until the server's next state.
+    /// A new path elsewhere (a teleport) is left to that state.
+    fn own_path_turned(&mut self, old: &RidePath, new: &RidePath) {
+        if !self.wild || self.predictor.off_road().is_some() {
+            return;
+        }
+        let st = self.predictor.state();
+        let Some(next) = ocw_sim::wild::reframe_near(old, new, &st, 20.0) else {
+            return;
+        };
+        self.predictor.set_state(next);
+        self.prev_state = ocw_sim::wild::reframe(old, new, &self.prev_state);
+        self.sync.own_offset.clear();
+        // The server drops the junction choices with the old path.
+        if let Some(fr) = &mut self.free {
+            fr.choice = None;
+            fr.turn_sent = None;
+            fr.locked = None;
         }
     }
 
@@ -6940,6 +6978,112 @@ mod tests {
         let bp = h.server.session().path(bot).unwrap();
         assert!(bp.on_route_at(bd) || bp.route_progress(bd).unwrap().finished);
         assert_eq!(h.client.stats().malformed, 0);
+    }
+
+    /// The direction a rider travels in the world (x, z): the track's
+    /// direction turned by the heading (positive = right).
+    fn travel(track: &dyn Track, st: &RiderState) -> [f64; 2] {
+        let p = track.sample(st.distance);
+        let (s, c) = st.heading.sin_cos();
+        [
+            p.direction[0] * c - p.direction[1] * s,
+            p.direction[0] * s + p.direction[1] * c,
+        ]
+    }
+
+    /// Regression (the user's Sterzo test rides, 2026-12-12: "in wild mode
+    /// … it's still not letting me go counterclockwise … against the
+    /// original loaded route"; spec 5.2.1 *Wild mode rides in any
+    /// direction*): with a route loaded and wild mode on, leaning round
+    /// held the rider at ~83° to the road. Now the lean (the Sterzo's bar
+    /// angle, keys and pads all send it) turns the rider round on the
+    /// server and in the prediction: they ride against the route and keep
+    /// going, and the route's "Off the route" notice shows meanwhile.
+    #[test]
+    fn wild_mode_turns_round_against_the_route() {
+        let mut h = Harness::route_ride(0);
+        h.ride(250.0, 4.0);
+        let own = h.client.rider_id().unwrap();
+        assert_eq!(h.client.on_route(), Some(true));
+        let east = travel(h.client.track(), &h.client.state());
+        assert!(east[0] > 0.99, "the route starts east: {east:?}");
+        h.client.set_wild(true);
+        h.client.set_lean(0.5);
+        let msg = h.client.steer_message(h.time_s).expect("wild lean intent");
+        h.send(&msg);
+        // Lean right until riding west (east → south → west).
+        let mut turned = false;
+        for _ in 0..200 {
+            h.ride(250.0, 0.05);
+            let dir = travel(h.client.track(), &h.client.state());
+            if dir[0] < -0.95 {
+                turned = true;
+                break;
+            }
+        }
+        assert!(turned, "turned round: {:?}", h.client.state());
+        // Straight on west.
+        h.client.set_lean(0.0);
+        let msg = h
+            .client
+            .steer_message(h.time_s + 1.0)
+            .expect("upright intent");
+        h.send(&msg);
+        h.ride(250.0, 1.0);
+        let server = h.server.session().rider_state(own).unwrap();
+        let at = |track: &dyn Track, st: &RiderState| {
+            track.sample(st.distance).offset_position(st.lateral_offset)
+        };
+        let x0 = at(h.server.session().track(own), &server)[0];
+        let dir = travel(h.server.session().track(own), &server);
+        assert!(dir[0] < -0.95, "the server rides west: {dir:?} {server:?}");
+        let mine = travel(h.client.track(), &h.client.state());
+        assert!(mine[0] < -0.95, "the prediction rides west: {mine:?}");
+        // Off the route: the notice stays while the route is loaded.
+        assert_eq!(h.client.on_route(), Some(false));
+        let notice = h.client.notice().unwrap_or_default();
+        assert!(notice.starts_with("Off the route"), "{notice}");
+        assert!(h.client.route_status().unwrap().contains("off the route"));
+        // And keeps going west: nothing turns it back or holds it.
+        h.ride(250.0, 10.0);
+        let server = h.server.session().rider_state(own).unwrap();
+        let x1 = at(h.server.session().track(own), &server)[0];
+        assert!(x1 < x0 - 50.0, "rode on west: {x0} -> {x1}");
+        assert!(server.speed > 5.0, "{server:?}");
+        let dir = travel(h.server.session().track(own), &server);
+        assert!(dir[0] < -0.95, "{dir:?}");
+        let (c, s) = (
+            at(h.client.track(), &h.client.state()),
+            at(h.server.session().track(own), &server),
+        );
+        assert!(
+            close(c, s, 1.5),
+            "prediction and server agree: {c:?} vs {s:?}"
+        );
+        assert!(
+            h.client
+                .notice()
+                .unwrap_or_default()
+                .starts_with("Off the route")
+        );
+    }
+
+    /// Without wild mode the route keeps its direction: the same lean
+    /// steers within the road and the rider stays on the route.
+    #[test]
+    fn without_wild_mode_a_lean_does_not_turn_round_on_the_route() {
+        let mut h = Harness::route_ride(0);
+        h.ride(250.0, 4.0);
+        h.client.set_autodrive(false);
+        h.client.set_lean(0.5);
+        let msg = h.client.steer_message(h.time_s).expect("lean intent");
+        h.send(&msg);
+        h.ride(250.0, 5.0);
+        let own = h.client.rider_id().unwrap();
+        let server = h.server.session().rider_state(own).unwrap();
+        assert!(server.heading.abs() <= ocw_sim::physics::MAX_HEADING + 1e-9);
+        assert!(travel(h.server.session().track(own), &server)[0] > 0.9);
+        assert_eq!(h.client.on_route(), Some(true));
     }
 
     /// Package version check (spec §6.5): a client with another build of the
