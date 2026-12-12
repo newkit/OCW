@@ -11,8 +11,11 @@
 //! one lattice, so a sample has a global index and bilinear sampling
 //! crosses tile edges seamlessly.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::crs::Crs;
 use crate::dem::DemError;
@@ -534,6 +537,9 @@ pub struct GridLayer {
     /// cells closer than `feather`; others in a tile count as `feather`.
     edge: HashMap<(i64, i64), u8>,
     finished: bool,
+    /// The heights parked on disk (see [`GridLayer::spill_to`]); the tiles
+    /// keep only their place then.
+    spill: Option<Arc<Spill>>,
 }
 
 impl GridLayer {
@@ -580,6 +586,9 @@ impl GridLayer {
         if !self.accepts(&t) {
             return Err(format("tile does not belong to this layer"));
         }
+        if self.spill.is_some() {
+            return Err(format("tile added to a layer that is parked on disk"));
+        }
         let (gi, gj) = self.origin_index(&t).ok_or_else(|| {
             format(format!(
                 "tile at {},{} is not on the {} m lattice",
@@ -601,8 +610,86 @@ impl GridLayer {
     /// The sample with global index (gi, gj).
     pub fn value(&self, gi: i64, gj: i64) -> Option<f32> {
         let (nx, ny) = (self.nx as i64, self.ny as i64);
-        let t = self.tiles.get(&(gi.div_euclid(nx), gj.div_euclid(ny)))?;
-        t.get(gi.rem_euclid(nx) as usize, gj.rem_euclid(ny) as usize)
+        let key = (gi.div_euclid(nx), gj.div_euclid(ny));
+        let t = self.tiles.get(&key)?;
+        let (i, j) = (gi.rem_euclid(nx) as usize, gj.rem_euclid(ny) as usize);
+        match &self.spill {
+            None => t.get(i, j),
+            Some(s) => {
+                let v = s.with_tile(key, |d| d[j * self.nx + i]);
+                (!v.is_nan()).then_some(v)
+            }
+        }
+    }
+
+    /// Bytes of the heights, in memory or parked on disk.
+    pub fn bytes(&self) -> usize {
+        self.tiles.len() * self.nx * self.ny * 4
+    }
+
+    /// Parks the heights in a scratch file in `dir` and keeps at most
+    /// `cache_tiles` tiles (at least 4) in memory, the least recently
+    /// used dropped first (spec 4.7 *Build memory*). The heights read back
+    /// are the same bits, so every sample stays the same. Call after
+    /// [`GridLayer::finish`]; tiles cannot be added afterwards. The file
+    /// is deleted when the layer goes (on Unix at once: it has no name).
+    pub fn spill_to(&mut self, dir: &Path, cache_tiles: usize) -> std::io::Result<()> {
+        use std::io::Write;
+        if self.spill.is_some() || self.tiles.is_empty() {
+            return Ok(());
+        }
+        let uid = SPILL_UID.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(".ocw-dem-spill-{}-{uid}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        // Unix: no name from here on, the space is freed with the handle.
+        #[cfg(unix)]
+        let path = std::fs::remove_file(&path).map_or(Some(path), |()| None);
+        #[cfg(not(unix))]
+        let path = Some(path);
+        let samples = self.nx * self.ny;
+        let mut keys: Vec<(i64, i64)> = self.tiles.keys().copied().collect();
+        keys.sort_unstable();
+        let mut offsets = HashMap::with_capacity(keys.len());
+        let mut w = std::io::BufWriter::with_capacity(1 << 20, &file);
+        let mut bytes = Vec::with_capacity(samples * 4);
+        for (n, k) in keys.iter().enumerate() {
+            let t = &self.tiles[k];
+            bytes.clear();
+            bytes.extend(t.data.iter().flat_map(|v| v.to_bits().to_le_bytes()));
+            w.write_all(&bytes)?;
+            offsets.insert(*k, (n * samples * 4) as u64);
+        }
+        w.flush()?;
+        drop(w);
+        for t in self.tiles.values_mut() {
+            t.data = Vec::new();
+        }
+        self.spill = Some(Arc::new(Spill {
+            file: Some(file),
+            path,
+            offsets,
+            samples,
+            budget: cache_tiles.max(4),
+            uid,
+            cache: Mutex::default(),
+        }));
+        Ok(())
+    }
+
+    /// Whether the heights are parked on disk.
+    pub fn is_spilled(&self) -> bool {
+        self.spill.is_some()
+    }
+
+    /// Tiles read back from the scratch file so far (0 when in memory).
+    pub fn spill_reads(&self) -> u64 {
+        self.spill.as_ref().map_or(0, |s| {
+            s.cache.lock().unwrap_or_else(|e| e.into_inner()).reads
+        })
     }
 
     /// Bilinear height at (x, y); voids are left out (their weight goes to
@@ -649,6 +736,7 @@ impl GridLayer {
     /// Computes the coverage distances: coarse cells (about 50 m) with a
     /// void, or next to a missing tile, are the edge.
     pub fn finish(&mut self, feather_m: f64) {
+        assert!(self.spill.is_none(), "finish a layer before spilling it");
         self.block = ((COVERAGE_CELL_M / self.cell).round() as i64).max(1);
         self.feather = ((feather_m / (self.block as f64 * self.cell)).ceil() as u8).max(1);
         self.edge.clear();
@@ -748,6 +836,155 @@ impl GridLayer {
         let t = (d / f64::from(self.feather)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
+}
+
+/// Numbers the spill files, so the threads' recent tiles of one never
+/// answer for another.
+static SPILL_UID: AtomicU64 = AtomicU64::new(0);
+
+/// Tiles each thread keeps at hand without taking the cache's lock (a
+/// sample's four corners can lie in four tiles).
+const RECENT: usize = 4;
+
+type RecentTile = Option<(u64, (i64, i64), Arc<[f32]>)>;
+
+thread_local! {
+    static RECENT_TILES: RefCell<(usize, [RecentTile; RECENT])> =
+        const { RefCell::new((0, [None, None, None, None])) };
+}
+
+/// The heights of a [`GridLayer`] in a scratch file, with a bounded cache
+/// of the tiles read back (least recently used dropped first).
+#[derive(Debug)]
+struct Spill {
+    file: Option<std::fs::File>,
+    /// The file's name while it has one (not on Unix), deleted on drop.
+    path: Option<PathBuf>,
+    offsets: HashMap<(i64, i64), u64>,
+    samples: usize,
+    budget: usize,
+    uid: u64,
+    cache: Mutex<SpillCache>,
+}
+
+/// A tile's heights read back, and when it was last used.
+type CachedTile = (Arc<[f32]>, u64);
+
+#[derive(Debug, Default)]
+struct SpillCache {
+    /// Tile → (heights, last use).
+    tiles: HashMap<(i64, i64), CachedTile>,
+    clock: u64,
+    reads: u64,
+}
+
+impl Spill {
+    /// `f` on the heights of tile `key` (which must be in the file).
+    fn with_tile<R>(&self, key: (i64, i64), f: impl FnOnce(&[f32]) -> R) -> R {
+        let recent = RECENT_TILES.with(|r| {
+            r.borrow()
+                .1
+                .iter()
+                .flatten()
+                .find(|(u, k, _)| *u == self.uid && *k == key)
+                .map(|(_, _, d)| Arc::clone(d))
+        });
+        let data = recent.unwrap_or_else(|| {
+            let d = self.tile(key);
+            RECENT_TILES.with(|r| {
+                let mut r = r.borrow_mut();
+                let n = r.0;
+                r.1[n] = Some((self.uid, key, Arc::clone(&d)));
+                r.0 = (n + 1) % RECENT;
+            });
+            d
+        });
+        f(&data)
+    }
+
+    /// The heights of tile `key`: from the cache, else read from the file.
+    fn tile(&self, key: (i64, i64)) -> Arc<[f32]> {
+        let lock = || self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut c = lock();
+            c.clock += 1;
+            let now = c.clock;
+            if let Some((d, used)) = c.tiles.get_mut(&key) {
+                *used = now;
+                return Arc::clone(d);
+            }
+        }
+        let mut bytes = vec![0u8; self.samples * 4];
+        read_at(
+            self.file.as_ref().expect("open"),
+            &mut bytes,
+            self.offsets[&key],
+        )
+        .expect("DEM spill file: read back");
+        let data: Arc<[f32]> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_bits(u32::from_le_bytes(*b)))
+            .collect();
+        let mut c = lock();
+        c.reads += 1;
+        c.clock += 1;
+        let now = c.clock;
+        if let Some((d, used)) = c.tiles.get_mut(&key) {
+            // Another thread read it meanwhile.
+            *used = now;
+            return Arc::clone(d);
+        }
+        while c.tiles.len() >= self.budget {
+            let oldest = c
+                .tiles
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| *k)
+                .expect("a full cache");
+            c.tiles.remove(&oldest);
+        }
+        c.tiles.insert(key, (Arc::clone(&data), now));
+        data
+    }
+}
+
+impl Drop for Spill {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if let Some(p) = &self.path {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+#[cfg(windows)]
+fn read_at(file: &std::fs::File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset)? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            n => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    use std::io::{Read, Seek};
+    let mut f = file;
+    f.seek(std::io::SeekFrom::Start(offset))?;
+    f.read_exact(buf)
 }
 
 #[cfg(test)]
@@ -979,5 +1216,99 @@ mod tests {
         let (a, b) = (l.weight(30.0, -500.0), l.weight(130.0, -500.0));
         assert!(0.0 < a && a < b && b <= 1.0, "{a} {b}");
         assert_eq!(l.weight(-50.0, -500.0), 0.0);
+    }
+
+    /// A layer of 6 × 5 tiles of 50 m (cell 5 m) with distinct heights
+    /// and a few voids, finished.
+    fn spill_layer() -> GridLayer {
+        let mut l = GridLayer::new(&plane(0.0, 0.0, 5.0, 10, 0.0));
+        for ti in 0..6i32 {
+            for tj in 0..5i32 {
+                let mut t = plane(f64::from(ti) * 50.0, -f64::from(tj) * 50.0, 5.0, 10, 0.0);
+                for (k, v) in t.data.iter_mut().enumerate() {
+                    *v += (k as f32 * 0.37 + (ti * 7 + tj) as f32).sin() * 3.1;
+                }
+                if (ti + tj) % 4 == 0 {
+                    t.data[((ti * 13 + tj) % 100) as usize] = f32::NAN;
+                }
+                l.insert(t).unwrap();
+            }
+        }
+        l.finish(20.0);
+        l
+    }
+
+    /// Sample points over the layer and a bit beyond, in a scattered order.
+    fn spill_points() -> Vec<(f64, f64)> {
+        (0..4000u64)
+            .map(|k| {
+                let h = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let x = (h % 3200) as f64 * 0.1 - 10.0;
+                let y = -(((h >> 20) % 2700) as f64 * 0.1 - 10.0);
+                (x, y)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spilled_layers_sample_the_same_bits_with_a_small_cache() {
+        let mut l = spill_layer();
+        let pts = spill_points();
+        let want: Vec<(Option<u64>, u64)> = pts
+            .iter()
+            .map(|&(x, y)| (l.sample(x, y).map(f64::to_bits), l.weight(x, y).to_bits()))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        // A cache of 4 of the 30 tiles: tiles are dropped and read again.
+        l.spill_to(dir.path(), 4).unwrap();
+        assert!(l.is_spilled());
+        assert!(
+            l.tiles.values().all(|t| t.data.is_empty()),
+            "heights left memory"
+        );
+        let got: Vec<(Option<u64>, u64)> = pts
+            .iter()
+            .map(|&(x, y)| (l.sample(x, y).map(f64::to_bits), l.weight(x, y).to_bits()))
+            .collect();
+        assert_eq!(got, want);
+        let reads = l.spill_reads();
+        assert!(reads > 30, "tiles were evicted and read again: {reads}");
+        {
+            let c = l.spill.as_ref().unwrap().cache.lock().unwrap();
+            assert!(c.tiles.len() <= 4, "the cache stays in its budget");
+        }
+        // From several threads at once: the same answers.
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let (l, pts, want) = (&l, &pts, &want);
+                s.spawn(move || {
+                    for (k, &(x, y)) in pts.iter().enumerate().skip(t).step_by(3) {
+                        assert_eq!(l.sample(x, y).map(f64::to_bits), want[k].0);
+                    }
+                });
+            }
+        });
+        // No tiles can be added to a parked layer.
+        assert!(l.insert(plane(300.0, 0.0, 5.0, 10, 0.0)).is_err());
+        // The scratch file has no name on Unix and is gone with the layer.
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        drop(l);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_dem_parks_its_grids_only_above_the_cache_size() {
+        use crate::dem::Dem;
+        let mut dem = Dem::default();
+        dem.grids.push(spill_layer());
+        let bytes = dem.grid_bytes();
+        assert_eq!(bytes, 30 * 100 * 4);
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!dem.spill_grids(dir.path(), bytes).unwrap(), "fits: stays");
+        assert!(!dem.grids[0].is_spilled());
+        assert!(dem.spill_grids(dir.path(), bytes / 3).unwrap());
+        assert!(dem.grids[0].is_spilled());
+        assert_eq!(dem.grids[0].spill.as_ref().unwrap().budget, 10);
     }
 }
