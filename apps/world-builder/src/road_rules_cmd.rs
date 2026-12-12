@@ -355,10 +355,11 @@ pub fn run(
 mod tests {
     use super::*;
 
-    /// A place of each detector is a pending safety finding with its
-    /// class, size and place: reported, not failing a default build.
+    /// A place of each detector is a safety finding with its class, size
+    /// and place: an open rule (a road on a road) is reported, a gate (an
+    /// open island, W2c (7)) fails a default build.
     #[test]
-    fn places_are_pending_findings() {
+    fn places_are_safety_findings() {
         let pkg = WorldPackage {
             name: "Test land".into(),
             origin: (47.0, 9.0),
@@ -420,6 +421,19 @@ mod tests {
         assert_eq!(records[0].class, "road_overlap");
         assert_eq!(records[0].invariant, "I18");
         assert_eq!(records[1].class, "island_open");
+        let c = ocw_worldgen::findings::check_report(
+            "quality",
+            &pkg,
+            &r,
+            ocw_worldgen::findings::Mode::Fail,
+        );
+        assert_eq!(
+            c.failure.as_ref().map(|f| f.0.as_str()),
+            Some("island_open"),
+            "{c:?}"
+        );
+        // Without the island: only the open rule, reported.
+        r.found.retain(|f| f.key == "road.overlap");
         let c = ocw_worldgen::findings::check_report(
             "quality",
             &pkg,
