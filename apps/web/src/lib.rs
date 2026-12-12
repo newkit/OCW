@@ -354,6 +354,12 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
                 Some(q) => config.quality = Some(q.name().into()),
                 None => bad(),
             },
+            // The level in VR whatever else (14I *The headset level*: a
+            // comparison, e.g. `xrquality=low`).
+            ("xrquality", _) => match ocw_render::quality::QualityLevel::parse(value) {
+                Some(l) => config.xr_quality = Some(l),
+                None => bad(),
+            },
             // The page's choice of build (index.html, B7), and its mark of
             // a ride reloaded on WebGL 2 after WebGPU failed (ocw-gpu.js).
             ("gpu", _) if matches!(value.as_str(), "webgpu" | "webgl2") => {}
@@ -657,6 +663,7 @@ pub fn app_with_settings(
             device: device_info(),
             // An immersive session sets it (14I W3, `webxr`).
             xr: None,
+            xr_level: config.xr_quality,
         });
     let record = config.record;
     let route = config.route.clone();

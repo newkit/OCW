@@ -348,6 +348,44 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::NextStart,
         apply: Apply::Arg("power"),
     },
+    // A steering plate (spec 3.4.3, the Elite Sterzo Smart): read by
+    // `ocw_ui::steering` whenever the settings change.
+    SettingDef {
+        key: crate::steering::SETTING_SENSITIVITY,
+        kind: Kind::Int {
+            min: crate::steering::SENSITIVITY_MIN,
+            max: crate::steering::SENSITIVITY_MAX,
+            step: 10,
+        },
+        default: "100",
+        description: "Steering plate sensitivity in percent (50-200): 100 = realistic, the bar angle is the front wheel's; more turns tighter for the same bar angle (spec 3.4.3)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: crate::steering::SETTING_DEAD_ZONE,
+        kind: Kind::Choice(&crate::steering::DEAD_ZONE_CHOICES),
+        default: "2.5",
+        description: "Steering plate dead zone in degrees (0-6 in 0.5 steps): bar angles this close to the centre steer straight; beyond it the steering rises smoothly from zero (spec 3.4.3)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: crate::steering::SETTING_INVERT,
+        kind: Kind::Bool,
+        default: "off",
+        description: "Invert the steering plate: turning the bars left steers right (spec 3.4.3)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: crate::steering::SETTING_CALIBRATIONS,
+        kind: Kind::Text,
+        default: "none",
+        description: "Steering plate calibrations, written by Devices -> Steering -> Calibrate (steer.calibrate): SERIAL=centre/full left/full right in degrees per plate, separated by ';', or none (spec 3.4.3)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     SettingDef {
         key: "display.hud",
         kind: Kind::Bool,

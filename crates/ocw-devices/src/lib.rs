@@ -67,6 +67,79 @@ pub enum DeviceEvent {
     /// versions, battery): sent once connected and again when it changes
     /// (the FIT file's `device_info`, spec 14 Phase 17 A6).
     Info(SensorInfo),
+    /// A steering plate's bar angle (spec 3.4.3: the Elite Sterzo Smart),
+    /// raw as the plate sends it: degrees, negative = left, before the
+    /// rider's calibration (`ocw_client::steering`).
+    Steering { angle_deg: f64, timestamp: Duration },
+    /// What a steering plate says about itself: sent once connected, after
+    /// the handshake and when its battery changes.
+    Steerer(SteererInfo),
+}
+
+/// A steering plate's state (spec 3.4.3), for the Devices page and the
+/// calibration store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SteererInfo {
+    /// The serial number (Device Information 0x2A25): the calibration is
+    /// stored per plate by it.
+    pub serial: Option<SerialNo>,
+    /// Battery level in percent (Battery Service 0x180F).
+    pub battery_pct: Option<u8>,
+    /// The handshake was accepted (the fast angle stream is on).
+    pub unlocked: bool,
+}
+
+/// A short serial-number string (at most [`SerialNo::MAX`] bytes, longer
+/// ones are cut), `Copy` so it fits in a [`DeviceEvent`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SerialNo {
+    bytes: [u8; SerialNo::MAX],
+    len: u8,
+}
+
+impl SerialNo {
+    pub const MAX: usize = 32;
+
+    /// From the characteristic's bytes (UTF-8; trailing NULs and spaces
+    /// dropped); `None` if nothing is left.
+    pub fn from_bytes(raw: &[u8]) -> Option<Self> {
+        let text = String::from_utf8_lossy(raw);
+        Self::new(text.trim_end_matches(['\0', ' ']).trim())
+    }
+
+    /// `None` for an empty text.
+    pub fn new(text: &str) -> Option<Self> {
+        let mut end = text.len().min(Self::MAX);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let t = &text[..end];
+        if t.is_empty() {
+            return None;
+        }
+        let mut bytes = [0; Self::MAX];
+        bytes[..t.len()].copy_from_slice(t.as_bytes());
+        Some(Self {
+            bytes,
+            len: t.len() as u8,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Debug for SerialNo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.as_str())
+    }
+}
+
+impl std::fmt::Display for SerialNo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// The wheel's speed (m/s) from its revolutions per second.
@@ -195,6 +268,10 @@ pub enum FailReason {
     /// ANT+: the stick is there but no driver we can use is bound to it
     /// (Windows: neither Garmin's libusb-win32 driver nor WinUSB).
     NoDriver,
+    /// A steering plate refused the handshake (spec 3.4.3).
+    HandshakeRefused,
+    /// A steering plate did not answer the handshake.
+    HandshakeSilent,
 }
 
 impl FailReason {
@@ -211,6 +288,8 @@ impl FailReason {
             DeviceError::StickBusy => Self::StickBusy,
             DeviceError::NoNetworkKey => Self::NoKey,
             DeviceError::StickDriver(_) => Self::NoDriver,
+            DeviceError::HandshakeRefused => Self::HandshakeRefused,
+            DeviceError::HandshakeSilent => Self::HandshakeSilent,
         }
     }
 
@@ -225,6 +304,8 @@ impl FailReason {
             Self::StickBusy => "the ANT stick is busy with another app",
             Self::NoKey => "the ANT+ network key is needed (Devices -> ANT+)",
             Self::NoDriver => "the ANT stick needs a driver (Devices -> ANT+)",
+            Self::HandshakeRefused => "the steering plate refused the handshake",
+            Self::HandshakeSilent => "the steering plate did not answer the handshake",
         }
     }
 }
@@ -314,6 +395,10 @@ pub enum DeviceError {
     /// (the details for the log).
     #[error("the ANT stick has no usable driver: {0}")]
     StickDriver(String),
+    #[error("the steering plate refused the handshake")]
+    HandshakeRefused,
+    #[error("the steering plate did not answer the handshake")]
+    HandshakeSilent,
 }
 
 /// A source of trainer / sensor data.

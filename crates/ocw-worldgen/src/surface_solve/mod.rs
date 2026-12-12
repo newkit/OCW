@@ -299,8 +299,9 @@ pub struct Options {
     /// from the graph's own south-west corner (packages on the local rule).
     pub anchor: Option<[f64; 2]>,
     pub qp: qp::Settings,
-    /// Threads for the blocks (0: all cores; 1: one block after the
-    /// other). The result is the same bits for every count.
+    /// Threads for the blocks (1, the default: one block after the other in
+    /// the fixed order; 0: all cores). The result is the same bits for every
+    /// count; more threads hold 1 - 4 GB more while blocks overlap.
     pub threads: usize,
 }
 
@@ -318,7 +319,7 @@ impl Default for Options {
             ring_m: 1_000.0,
             anchor: None,
             qp: qp::Settings::default(),
-            threads: 0,
+            threads: 1,
         }
     }
 }

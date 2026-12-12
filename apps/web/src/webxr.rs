@@ -57,9 +57,12 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::transform::TransformSystems;
 use bevy::window::PrimaryWindow;
-use ocw_client::quality::{DeviceInfo, GpuApi, QualitySetting, XrHeadset, XrLayer, resolve_xr};
+use ocw_client::quality::{
+    DeviceInfo, GpuApi, QualitySetting, XrHeadset, XrLayer, resolve_session,
+};
 use ocw_render::camera::{FollowCamera, RiderHead};
 use ocw_render::menu::MenuView;
+use ocw_render::quality::QualityLevel;
 use ocw_render::riders::{Avatar, AvatarRig};
 use ocw_render::vr::{EyeProjection, VR_LAYER, VrSession};
 use ocw_ui::vr_log::{LogTail, VrLog, VrLogPanel, VrLogPlugin, VrLogSource};
@@ -86,8 +89,10 @@ static JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// What `auto` quality decides by, for the page's layer options before a
 /// session exists (`window.ocw.xrLayer`).
-static QUALITY: std::sync::Mutex<Option<(QualitySetting, GpuApi, DeviceInfo)>> =
-    std::sync::Mutex::new(None);
+#[allow(clippy::type_complexity)]
+static QUALITY: std::sync::Mutex<
+    Option<(QualitySetting, GpuApi, DeviceInfo, Option<QualityLevel>)>,
+> = std::sync::Mutex::new(None);
 
 /// The page's frame data (`window.ocw.xrFrame(Float32Array)`).
 pub fn page_frame(data: &[f32]) {
@@ -133,13 +138,15 @@ pub fn headset_of(user_agent: &str, mobile: bool) -> XrHeadset {
 /// `{"level": "quest1", "scale": 0.8, "foveation": 1.0, "frame_rate": 72,
 /// "headset": …}`.
 pub fn page_layer(user_agent: &str) -> String {
-    let (setting, api, device) = QUALITY.lock().expect("not poisoned").clone().unwrap_or((
-        QualitySetting::Auto,
-        GpuApi::WebGl2,
-        DeviceInfo::default(),
-    ));
+    let (setting, api, device, xr_level) =
+        QUALITY.lock().expect("not poisoned").clone().unwrap_or((
+            QualitySetting::Auto,
+            GpuApi::WebGl2,
+            DeviceInfo::default(),
+            None,
+        ));
     let headset = headset_of(user_agent, device.mobile);
-    let (level, reason) = resolve_xr(setting, api, &device, Some(headset));
+    let (level, reason) = resolve_session(setting, xr_level, api, &device, Some(headset));
     let layer = XrLayer::of(level);
     serde_json::json!({
         "level": level.name(),
@@ -167,7 +174,7 @@ fn page_mobile() -> bool {
         .lock()
         .expect("not poisoned")
         .as_ref()
-        .is_some_and(|(_, _, d)| d.mobile)
+        .is_some_and(|(_, _, d, _)| d.mobile)
 }
 
 /// The session as the app sees it.
@@ -218,6 +225,14 @@ pub struct WebXr {
     /// and when it drew last (s of the app's time).
     pub warm_frames: u32,
     pub warm_last_s: f32,
+    /// Warm-up frames in a row drawn with nothing left to compile or to
+    /// build ([`warm_step`]), and whether that reached
+    /// [`WARM_CLEAR_FRAMES`] once: the page offers Enter VR only then
+    /// ("Preparing the headset view …", spec 14I *The headset level*).
+    pub warm_clear: u32,
+    pub warm_ready: bool,
+    /// Pipelines waiting and tiles in flight, as the warm-up saw them last.
+    pub warm_pending: (usize, usize),
     /// Pipelines compiled since the app started, when the session started
     /// (the check that the warm-up left nothing to compile at Enter VR).
     pub compiled_at_start: Option<u64>,
@@ -240,10 +255,79 @@ pub struct XrEyeCamera(pub usize);
 #[derive(Component, Debug)]
 pub struct XrWarmCamera;
 
-/// How often the warm-up eye draws (s).
+/// How often the warm-up eye draws (s) …
 pub const WARM_EVERY_S: f32 = 4.0;
+/// … and until the view is ready the first time (one turn of the warm-up
+/// eye in [`WARM_TURN`] steps every second).
+pub const WARM_FIRST_EVERY_S: f32 = 1.0;
 /// Its picture (px).
 const WARM_PX: [u32; 2] = [64, 36];
+/// The warm-up eye turns a quarter at each frame: what lies beside and
+/// behind the chase camera (a river behind, the houses beside) gets its
+/// pipelines too – an eye in the headset looks everywhere.
+pub const WARM_TURN: u32 = 4;
+/// The view is ready for the headset after this many warm-up frames in a
+/// row with nothing to compile or build: a full turn.
+pub const WARM_CLEAR_FRAMES: u32 = WARM_TURN;
+
+/// One warm-up frame's verdict (spec 14I *The headset level*): `clear`
+/// frames in a row so far, `pending` pipelines waiting, `tiles` being built
+/// or uploaded, `world_waiting` the world package not there yet → the new
+/// count (0 while anything is still to come).
+pub fn warm_step(clear: u32, pending: usize, tiles: usize, world_waiting: bool) -> u32 {
+    if pending == 0 && tiles == 0 && !world_waiting {
+        clear.saturating_add(1)
+    } else {
+        0
+    }
+}
+
+/// A root of the flat UI (the HUD, the menu) put away for the session
+/// ([`park_flat_ui`]) with its display before.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct XrParkedUi(pub Display);
+
+/// Whether the flat UI is put away: in a session with the menu closed.
+/// Nobody sees it then (its camera draws only while the menu is open),
+/// but its 600 nodes were laid out every frame (the Quest 3 of 2026-12-11:
+/// "transforms + visibility + UI layout" 56 ms a frame; spec 14I *The
+/// headset level*).
+pub fn flat_ui_parked(in_session: bool, menu_open: bool) -> bool {
+    in_session && !menu_open
+}
+
+/// Puts the flat UI's roots away for the session ([`flat_ui_parked`]):
+/// `Display::None`, so the layout skips them, their display kept in
+/// [`XrParkedUi`] and given back when the menu opens or the session ends.
+/// The panels with a camera of their own (the bike computer, the log) are
+/// not the flat UI and stay.
+#[allow(clippy::type_complexity)] // a Bevy system
+fn park_flat_ui(
+    mut commands: Commands,
+    xr: Res<WebXr>,
+    menu: Option<Res<MenuView>>,
+    mut roots: Query<
+        (Entity, &mut Node, Option<&XrParkedUi>),
+        (Without<ChildOf>, Without<bevy::ui::UiTargetCamera>),
+    >,
+) {
+    let park = flat_ui_parked(xr.state.in_session(), menu.is_some_and(|m| m.open));
+    for (e, mut node, parked) in &mut roots {
+        match (park, parked) {
+            (true, None) => {
+                commands.entity(e).insert(XrParkedUi(node.display));
+                node.display = Display::None;
+            }
+            // Shown again by its owner meanwhile: away again.
+            (true, Some(_)) if node.display != Display::None => node.display = Display::None,
+            (false, Some(p)) => {
+                node.display = p.0;
+                commands.entity(e).remove::<XrParkedUi>();
+            }
+            _ => {}
+        }
+    }
+}
 
 /// The default UI camera during the session: the flat UI (the HUD, the
 /// menu) draws into its picture, never into the canvas the eyes share; on
@@ -318,7 +402,14 @@ impl Plugin for WebXrPlugin {
             .add_systems(First, take_inbox)
             .add_systems(
                 Update,
-                (vr_session, xr_canvas, xr_update_mode, xr_quality).chain(),
+                (
+                    vr_session,
+                    xr_canvas,
+                    xr_update_mode,
+                    xr_quality,
+                    park_flat_ui,
+                )
+                    .chain(),
             )
             .add_systems(
                 PostUpdate,
@@ -563,7 +654,7 @@ fn xr_quality(world: &mut World) {
         .map_or(QualitySetting::Auto, |c| c.setting);
     {
         let mut q = QUALITY.lock().expect("not poisoned");
-        let want = (setting, ctx.api, ctx.device.clone());
+        let want = (setting, ctx.api, ctx.device.clone(), ctx.xr_level);
         if q.as_ref() != Some(&want) {
             *q = Some(want);
         }
@@ -713,7 +804,18 @@ fn warm_eye_pipelines(
         (Entity, &mut Camera, &mut Transform, &mut GlobalTransform),
         With<XrWarmCamera>,
     >,
+    stream: Option<Res<crate::world::WorldStream>>,
 ) {
+    // Anything still to compile or to build puts the count back to 0.
+    let pending = (
+        ocw_render::switches::pipelines_pending(),
+        ocw_render::package::tiles_in_flight(),
+    );
+    let world_waiting = stream.as_deref().is_some_and(|s| !s.started);
+    xr.warm_pending = pending;
+    if pending != (0, 0) || world_waiting {
+        xr.warm_clear = 0;
+    }
     let wanted = matches!(xr.state, XrState::Offered | XrState::Ended);
     let at = follow.iter().next().copied();
     let (Some(at), true) = (at, wanted) else {
@@ -740,7 +842,7 @@ fn warm_eye_pipelines(
             // Not the eyes' asymmetric frusta, but the same kind of
             // projection: that decides the pipeline variant.
             Projection::custom(EyeProjection::from_tangents(
-                [-1.0, 1.0, -0.6, 0.6],
+                [-1.2, 1.2, -0.7, 0.7],
                 xr::EYE_NEAR_M,
             )),
             at.compute_transform(),
@@ -753,15 +855,33 @@ fn warm_eye_pipelines(
         return;
     }
     let now = time.elapsed_secs();
+    let every = if xr.warm_ready {
+        WARM_EVERY_S
+    } else {
+        WARM_FIRST_EVERY_S
+    };
     for (_, mut cam, mut t, mut g) in &mut warm {
-        *t = at.compute_transform();
-        *g = at;
+        // A quarter turn more at each frame (about the chase camera's
+        // vertical axis).
+        let mut look = at.compute_transform();
+        look.rotate_y(std::f32::consts::FRAC_PI_2 * (xr.warm_frames % WARM_TURN) as f32);
+        *t = look;
+        *g = GlobalTransform::from(look);
         if cam.is_active {
             cam.is_active = false;
-        } else if xr.warm_frames == 0 || now - xr.warm_last_s >= WARM_EVERY_S {
+        } else if xr.warm_frames == 0 || now - xr.warm_last_s >= every {
             cam.is_active = true;
             xr.warm_frames += 1;
             xr.warm_last_s = now;
+            xr.warm_clear = warm_step(xr.warm_clear, pending.0, pending.1, world_waiting);
+            if xr.warm_clear >= WARM_CLEAR_FRAMES && !xr.warm_ready {
+                xr.warm_ready = true;
+                info!(
+                    "xr: the headset view is prepared ({} warm-up frames, {} pipelines compiled)",
+                    xr.warm_frames,
+                    ocw_render::switches::compiled_total()
+                );
+            }
         }
     }
 }
@@ -1058,7 +1178,7 @@ fn place_controllers(
 }
 
 /// `window.ocw.xr()`'s JSON.
-#[allow(clippy::type_complexity)] // a Bevy system query
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
 fn publish(
     xr: Res<WebXr>,
     vr: Res<VrSession>,
@@ -1163,6 +1283,17 @@ fn publish(
         "error": xr.last_error,
         "failed": xr.failed,
     });
+    // The warm-up before VR (14I *The headset level*; added apart: one
+    // `json!` this long reaches the macro's recursion limit).
+    let mut json = json;
+    for (k, v) in [
+        ("warm_ready", serde_json::json!(xr.warm_ready)),
+        ("warm_clear", serde_json::json!(xr.warm_clear)),
+        ("pipelines_pending", serde_json::json!(xr.warm_pending.0)),
+        ("tiles_in_flight", serde_json::json!(xr.warm_pending.1)),
+    ] {
+        json[k] = v;
+    }
     *JSON.lock().expect("not poisoned") = json.to_string();
 }
 
@@ -1295,6 +1426,22 @@ mod tests {
         assert_eq!(app.world().resource::<WebXr>().warm_frames, 1);
         app.update();
         assert_eq!(warm(&mut app), [(false, true, true)], "it rests");
+        // A HUD root of the flat UI and the bike computer's (a camera of
+        // its own): in the session the HUD is put away (no layout for
+        // nobody, 14I *The headset level*), the computer stays.
+        let hud = app
+            .world_mut()
+            .spawn(Node {
+                display: Display::Grid,
+                ..default()
+            })
+            .id();
+        let own_cam = app.world_mut().spawn_empty().id();
+        let panel = app
+            .world_mut()
+            .spawn((Node::default(), bevy::ui::UiTargetCamera(own_cam)))
+            .id();
+        let display = |app: &App, e: Entity| app.world().get::<Node>(e).unwrap().display;
         page_event(
             "device",
             "Mozilla/5.0 (X11; Linux x86_64; Quest) AppleWebKit/537.36 OculusBrowser/27.1 Chrome/114.0 VR Safari/537.36",
@@ -1365,7 +1512,10 @@ mod tests {
         assert!(matches!(ui[0].1, RenderTarget::Image(_)));
         assert!(!ui[0].0.is_active);
         assert!(page_json().contains("\"flat_ui\":false"), "{}", page_json());
-        // The menu open: the UI draws into the panel, which is shown.
+        assert_eq!(display(&app, hud), Display::None, "the HUD put away");
+        assert_eq!(display(&app, panel), Display::Flex, "the computer stays");
+        // The menu open: the UI draws into the panel, which is shown – the
+        // HUD as it was.
         app.insert_resource(MenuView {
             open: true,
             ..default()
@@ -1377,7 +1527,11 @@ mod tests {
             "{}",
             page_json()
         );
+        assert_eq!(display(&app, hud), Display::Grid);
         app.insert_resource(MenuView::default());
+        page_frame(&frame(2));
+        app.update();
+        assert_eq!(display(&app, hud), Display::None);
         // The right controller is drawn at its grip (in the rig like the
         // eyes: its grip 0.2 m right of and 0.5 m below the head).
         let mut parts = app
@@ -1421,6 +1575,8 @@ mod tests {
             0,
             "the flat UI back on screen"
         );
+        assert_eq!(display(&app, hud), Display::Grid, "the HUD as before");
+        assert!(app.world().get::<XrParkedUi>(hud).is_none());
         assert!(
             page_json().contains("\"state\":\"ended\""),
             "{}",
@@ -1515,6 +1671,27 @@ mod tests {
         assert_eq!(headset_of(pc, true), XrHeadset::Standalone);
     }
 
+    /// Enter VR waits for the warm-up (14I *The headset level*): a full
+    /// turn of the warm-up eye with nothing to compile or build and the
+    /// world there; anything left starts the count again.
+    #[test]
+    fn the_headset_view_is_ready_after_a_clear_turn() {
+        let mut c = 0;
+        for _ in 0..WARM_CLEAR_FRAMES {
+            assert!(c < WARM_CLEAR_FRAMES);
+            c = warm_step(c, 0, 0, false);
+        }
+        assert_eq!(c, WARM_CLEAR_FRAMES);
+        assert_eq!(warm_step(3, 1, 0, false), 0, "a pipeline left");
+        assert_eq!(warm_step(3, 0, 2, false), 0, "tiles being built");
+        assert_eq!(warm_step(3, 0, 0, true), 0, "the world not there yet");
+        assert_eq!(WARM_CLEAR_FRAMES, WARM_TURN, "one full turn");
+        // The flat UI: away in a session with the menu closed only.
+        assert!(flat_ui_parked(true, false));
+        assert!(!flat_ui_parked(true, true));
+        assert!(!flat_ui_parked(false, false));
+    }
+
     /// The Quest 3 of 2026-12-09 (OculusBrowser 157: about 5 fps on Low):
     /// `auto` gives it the `standalone` level – a smaller layer, the highest
     /// foveation, 72 Hz.
@@ -1522,7 +1699,7 @@ mod tests {
     fn the_quest_3_gets_the_standalone_layer() {
         let quest3 = "Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) OculusBrowser/157.0.0.0 Chrome/140.0.0.0 VR Safari/537.36";
         let v: serde_json::Value = serde_json::from_str(&page_layer(quest3)).unwrap();
-        assert_eq!(v["level"], "standalone", "{v}");
+        assert_eq!(v["level"], "headset", "{v}");
         assert_eq!(v["headset"], "standalone");
         assert!((v["scale"].as_f64().unwrap() - 0.6).abs() < 1e-6);
         assert_eq!(v["foveation"], 1.0);

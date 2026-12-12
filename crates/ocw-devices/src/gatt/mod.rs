@@ -10,12 +10,14 @@
 //! - [`heart_rate`]: Heart Rate Measurement
 //! - [`cadence`]: cadence from cumulative crank revolutions
 //! - [`wahoo`]: Wahoo's proprietary trainer control (KICKRs without FTMS)
+//! - [`sterzo`]: the Elite Sterzo Smart steering plate (angle, handshake)
 
 pub mod cadence;
 pub mod csc;
 pub mod cycling_power;
 pub mod ftms;
 pub mod heart_rate;
+pub mod sterzo;
 pub mod wahoo;
 
 /// Bluetooth SIG assigned numbers (16-bit UUIDs) used by OCW.
@@ -38,6 +40,34 @@ pub mod uuids {
     /// Private stand-in number for Wahoo's 128-bit trainer control point
     /// ([`super::wahoo::CONTROL_POINT_UUID`]); not a Bluetooth SIG number.
     pub const WAHOO_TRAINER_CONTROL: u16 = 0xE005;
+    /// Private stand-in numbers for the Elite Sterzo's 128-bit service and
+    /// characteristics ([`super::sterzo`]); not Bluetooth SIG numbers.
+    pub const STERZO_SERVICE: u16 = 0xE301;
+    pub const STERZO_ANGLE: u16 = 0xE330;
+    pub const STERZO_COMMAND: u16 = 0xE331;
+    pub const STERZO_REPLY: u16 = 0xE332;
+    pub const BATTERY_SERVICE: u16 = 0x180F;
+    pub const BATTERY_LEVEL: u16 = 0x2A19;
+    pub const DEVICE_INFORMATION_SERVICE: u16 = 0x180A;
+    pub const SERIAL_NUMBER: u16 = 0x2A25;
+
+    /// The 128-bit UUIDs OCW addresses by a private stand-in number.
+    const STAND_INS: [(&str, u16); 5] = [
+        (super::wahoo::CONTROL_POINT_UUID, WAHOO_TRAINER_CONTROL),
+        (super::sterzo::SERVICE_UUID, STERZO_SERVICE),
+        (super::sterzo::ANGLE_UUID, STERZO_ANGLE),
+        (super::sterzo::COMMAND_UUID, STERZO_COMMAND),
+        (super::sterzo::REPLY_UUID, STERZO_REPLY),
+    ];
+
+    /// The full UUID of a number [`short_of`] gives: a stand-in's own
+    /// 128-bit UUID, else the SIG base UUID ([`to_uuid128`]).
+    pub fn full(short: u16) -> String {
+        STAND_INS
+            .iter()
+            .find(|(_, n)| *n == short)
+            .map_or_else(|| to_uuid128(short), |(u, _)| (*u).to_owned())
+    }
 
     /// The full 128-bit UUID of a 16-bit assigned number, as a string
     /// (`0000xxxx-0000-1000-8000-00805f9b34fb`).
@@ -55,12 +85,13 @@ pub mod uuids {
         u16::from_str_radix(&head[4..], 16).ok()
     }
 
-    /// The number OCW addresses a characteristic by: its SIG number, or
-    /// [`WAHOO_TRAINER_CONTROL`] for Wahoo's 128-bit control point (any
-    /// case); `None` for everything else.
+    /// The number OCW addresses a characteristic (or service) by: its SIG
+    /// number, or a private stand-in for the 128-bit UUIDs it uses
+    /// ([`WAHOO_TRAINER_CONTROL`], the Sterzo's `STERZO_*`; any case);
+    /// `None` for everything else.
     pub fn short_of(uuid: &str) -> Option<u16> {
-        if uuid.eq_ignore_ascii_case(super::wahoo::CONTROL_POINT_UUID) {
-            return Some(WAHOO_TRAINER_CONTROL);
+        if let Some((_, n)) = STAND_INS.iter().find(|(u, _)| uuid.eq_ignore_ascii_case(u)) {
+            return Some(*n);
         }
         from_uuid128(uuid)
     }
@@ -165,6 +196,21 @@ mod tests {
             Some(uuids::WAHOO_TRAINER_CONTROL)
         );
         assert_eq!(uuids::short_of(&s), Some(0x2AD2));
+        assert_eq!(
+            uuids::short_of("347B0030-7635-408B-8918-8FF3949CE592"),
+            Some(uuids::STERZO_ANGLE)
+        );
+        for n in [
+            uuids::STERZO_SERVICE,
+            uuids::STERZO_ANGLE,
+            uuids::STERZO_COMMAND,
+            uuids::STERZO_REPLY,
+            uuids::WAHOO_TRAINER_CONTROL,
+            uuids::BATTERY_LEVEL,
+        ] {
+            assert_eq!(uuids::short_of(&uuids::full(n)), Some(n));
+        }
+        assert_eq!(uuids::full(uuids::STERZO_SERVICE), sterzo::SERVICE_UUID);
         assert_eq!(
             uuids::short_of("a026ee0b-0a7d-4ab3-97fa-f1500f9feb8b"),
             None

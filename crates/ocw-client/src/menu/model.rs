@@ -448,13 +448,10 @@ const SETTINGS_ITEMS: &[Item] = &[
         "Controls, input mapping",
         ItemKind::Open(Page::Sub(sub::Page::Controls)),
     ),
-    // The heart-rate sensor is a row of the Trainer page (Trainer, heart
-    // rate → Heart-rate sensor; console `menu hr`; spec 3.4.2 Q1: with the
-    // trainer and the other devices).
-    item(
-        "Trainer, heart rate",
-        ItemKind::Open(Page::Sub(sub::Page::Trainer)),
-    ),
+    // One Devices page (decision of 2026-12-11; spec 3.2.1 *Devices*):
+    // Trainer, Heart rate, Steering, ANT+ and Search for devices (console
+    // `menu devices`, `menu trainer`, `menu hr`, `menu steering`).
+    item("Devices", ItemKind::Open(Page::Sub(sub::Page::Devices))),
     // Voice chat is on the Audio page now (Audio, voice → Voice; console
     // `menu voice`; the ten-foot maximum of seven items).
     item("Audio, voice", ItemKind::Open(Page::Sub(sub::Page::Audio))),
@@ -2100,9 +2097,8 @@ mod tests {
         // Back (the item) returns to Settings.
         assert_eq!(act(&mut m, Action::Confirm, &s, &r), Effect::None);
         assert_eq!(m.page(), Some(Page::Settings));
-        // Trainer: a page row opens its page (Devices; its rows come
-        // from the app, `menu::devices`).
-        act(&mut m, Action::Click(2), &s, &r);
+        // Devices: one page for every device (decision of 2026-12-11; its
+        // rows come from the app, `menu::devices`).
         let devices = m.labels().iter().position(|l| l == "Devices").unwrap();
         assert_eq!(act(&mut m, Action::Click(devices), &s, &r), Effect::None);
         assert_eq!(m.page(), Some(Page::Sub(sub::Page::Devices)));
@@ -2191,12 +2187,12 @@ mod tests {
             seen,
             [
                 sub::Page::Controls,
-                sub::Page::Trainer,
+                sub::Page::Devices,
                 sub::Page::Audio,
                 sub::Page::Display,
                 sub::Page::Workshop,
                 sub::Page::Controls,
-                sub::Page::Trainer,
+                sub::Page::Devices,
             ]
             .map(|p| Some(Page::Sub(p)))
         );
@@ -2280,7 +2276,13 @@ mod tests {
             .into_iter()
             .chain([sub::Page::Rider(0), sub::Page::Bike(0)])
         {
-            let rows = sub::rows(p, &s, &r);
+            // Settings → Devices: its rows from the app's devices (none
+            // here; one Devices menu, 2026-12-11).
+            let rows = if p.is_devices_page() {
+                super::super::devices::page_rows(p, &Default::default(), &s)
+            } else {
+                sub::rows(p, &s, &r)
+            };
             assert!(!rows.is_empty() && rows.len() < 7, "{p:?}");
             for row in &rows {
                 assert!(row_label(row).is_ascii(), "{p:?}: {row:?}");
@@ -2413,7 +2415,7 @@ mod tests {
             [
                 "Account",
                 "Controls, input mapping",
-                "Trainer, heart rate",
+                "Devices",
                 "Audio, voice",
                 "Display",
                 "Back"

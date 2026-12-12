@@ -1,0 +1,20 @@
+# Third-party data compiled into ocw-devices (spec 3.4.3, 13). Every file
+# here needs an entry (a test checks it, with the SHA-256).
+
+[[file]]
+path = "sterzo-challenge-codes.dat"
+source = "pycycling (https://github.com/zacharyedwardbull/pycycling), file pycycling/data/sterzo-challenge-codes.dat, added 2021-01-23 in commit db7cae68e07b86c027433c556c2660e234960add; fetched 2026-12-11 from master 7d80ae287db520a7bcc5bbfc32f7f6ce9fed3868"
+licence = "MIT"
+licence_text = "LICENSE-pycycling"
+copyright = "Copyright (c) 2020 Zachary Bull"
+attribution = "Elite Sterzo answer table from pycycling by Zachary Bull (MIT)"
+size = 131072
+sha256 = "b31d56e06619e908bd853a2ab4397903f87595949d10636866f021c384d9a954"
+changes = "none (the file as published)"
+used_by = "crates/ocw-devices/src/gatt/sterzo.rs (include_bytes!: the answers of the Sterzo's challenge handshake)"
+
+[[file]]
+path = "LICENSE-pycycling"
+source = "https://github.com/zacharyedwardbull/pycycling/blob/master/LICENSE"
+licence = "MIT"
+attribution = "pycycling's licence text, kept with the table it covers"

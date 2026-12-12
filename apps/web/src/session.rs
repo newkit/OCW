@@ -69,6 +69,10 @@ pub struct SessionConfig {
     /// The quality preset for this visit (page option `quality`, B7: a
     /// temporary `display.quality`, not saved).
     pub quality: Option<String>,
+    /// The level in an immersive session whatever `quality` and the
+    /// headset say (page option `xrquality`, spec 14I *The headset level*:
+    /// for comparisons, e.g. `xrquality=low` against the `headset` level).
+    pub xr_quality: Option<ocw_render::quality::QualityLevel>,
     /// Touch steering for this visit (page option `touch=auto|on|off`,
     /// spec §3.2.3: a temporary `controls.touch_steer`).
     pub touch: Option<String>,
@@ -116,6 +120,7 @@ impl Default for SessionConfig {
             record: true,
             autodrive: true,
             quality: None,
+            xr_quality: None,
             touch: None,
             memory: None,
             access_token: None,
