@@ -8,6 +8,7 @@ pub mod access;
 pub mod aids_hud;
 pub mod aircraft;
 pub mod autoshot;
+pub mod barrier_cut;
 pub mod bridges;
 pub mod building_material;
 pub mod camera;

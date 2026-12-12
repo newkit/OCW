@@ -58,6 +58,24 @@ const CORNER_SPAN_M: f64 = 1.0;
 pub const KINK_DEG: f64 = 10.0;
 /// Two mouths closer than this along the outline (m) are one mouth row.
 pub const MOUTH_JOIN_M: f64 = 1.0;
+/// Before meshing, outline corners off the mouth rows turning more than
+/// this are rounded (W2c (3), R8; °) …
+pub const ROUND_DEG: f64 = 40.0;
+/// … each arc step turning at most this (°) …
+const ROUND_STEP_DEG: f64 = 15.0;
+/// … with at least this radius where the pieces beside it allow (m; the
+/// turn over a metre then stays under [`SHARP_DEG`]) …
+const ROUND_MIN_M: f64 = 1.0;
+/// … and at most this for a corner turning more than [`SPIKE_CUT_DEG`]
+/// (a gore's tip: rounded, not paved over; m).
+const ROUND_TIGHT_M: f64 = 1.0;
+/// A point turning more than this whose triangle with its neighbours is
+/// under [`SPIKE_CUT_M2`] is a spike and cut off (°, m²).
+pub const SPIKE_CUT_DEG: f64 = 120.0;
+const SPIKE_CUT_M2: f64 = 0.5;
+/// At most this much surface is added or taken per ring by cutting spikes
+/// (m²).
+const SPIKE_CUT_TOTAL_M2: f64 = 2.0;
 /// A hub's arms run on this far past their fillets' tangent points before
 /// their mouth rows (m; 1 m in 2b-2: the outline then left the row through
 /// the fillet's arc, a kink – more than [`CORNER_SPAN_M`] + the closing).
@@ -135,6 +153,12 @@ pub struct OutlineChecks {
     pub joined_mouths: usize,
     /// Hub corners filleted.
     pub fillets: usize,
+    /// Corners rounded before meshing (W2c (3), R8): turning more than
+    /// [`ROUND_DEG`] off the mouth rows.
+    pub rounded: usize,
+    /// Spikes cut off before meshing (W2c (3), R8): thin points turning
+    /// more than [`SPIKE_CUT_DEG`].
+    pub spikes_cut: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -733,7 +757,7 @@ fn outline_with(
         ));
     }
     checks.lost_mouths = found.iter().filter(|&&x| !x).count();
-    let holes: Vec<Ring> = holes
+    let mut holes: Vec<Ring> = holes
         .into_iter()
         .map(|p| {
             let n = p.len();
@@ -743,6 +767,19 @@ fn outline_with(
             }
         })
         .collect();
+    // Clean outlines before meshing (W2c (3), R8): spikes cut, corners
+    // rounded with the place's kerb radius (J5 – J9).
+    let radius = place
+        .members
+        .iter()
+        .map(|m| corner_radius(g.edges[m.edge as usize].class))
+        .fold(f64::INFINITY, f64::min);
+    let radius = if radius.is_finite() { radius } else { 3.0 };
+    for r in rings.iter_mut().chain(holes.iter_mut()) {
+        let (cut, rounded) = clean_ring(r, radius);
+        checks.spikes_cut += cut;
+        checks.rounded += rounded;
+    }
     // Sharp corners (R8) away from mouths and roads' ends.
     let road_ends: Vec<P2> = place
         .members
@@ -1110,6 +1147,163 @@ fn tag_outer(
     Ring { pts: p, tags }
 }
 
+/// Cleans a ring before meshing (W2c (3), R8): (1) spikes cut – a point
+/// off the mouth rows turning more than [`SPIKE_CUT_DEG`] whose triangle
+/// with its neighbours is under [`SPIKE_CUT_M2`] (a needle of the traced
+/// grid) is dropped, again until none is left; (2) every other corner off
+/// the mouth rows turning more than [`ROUND_DEG`] becomes an arc of
+/// `radius` (the J5 – J9 kerb radius; [`ROUND_TIGHT_M`] for one turning
+/// more than [`SPIKE_CUT_DEG`]), each step turning at most
+/// [`ROUND_STEP_DEG`], its tangent points at most 45 % along the pieces
+/// beside it (the radius shrinks to fit), the incoming piece's tag on its
+/// first half and the outgoing one's on its second; an arc that would come
+/// within 5 cm of another piece of the ring is left out. The mouth rows'
+/// corners stay. Returns (spikes cut, corners rounded).
+pub(crate) fn clean_ring(r: &mut Ring, radius: f64) -> (usize, usize) {
+    let fixed = |tags: &[Tag], k: usize| {
+        let n = tags.len();
+        matches!(tags[k], Tag::Mouth(_)) || matches!(tags[(k + n - 1) % n], Tag::Mouth(_))
+    };
+    let turn_at = |p: &[P2], k: usize| -> f64 {
+        let n = p.len();
+        let (a, b, c) = (p[(k + n - 1) % n], p[k], p[(k + 1) % n]);
+        let (u, v) = (sub(b, a), sub(c, b));
+        cross(u, v).atan2(dot(u, v)).to_degrees()
+    };
+    // (1) Spikes, and points on top of each other (at most 2 m² of
+    // surface changed per ring: a narrow gore stays a gore).
+    let mut changed = 0.0;
+    let mut cut = cut_spikes(r, &mut changed);
+    // (2) Rounded corners.
+    let n = r.pts.len();
+    if n < 3 {
+        return (cut, 0);
+    }
+    let p = r.pts.clone();
+    let seg = |k: usize| norm(sub(p[(k + 1) % n], p[k]));
+    let mut pts: Vec<P2> = Vec::with_capacity(n);
+    let mut tags: Vec<Tag> = Vec::with_capacity(n);
+    let mut rounded = 0;
+    // Whether the arc's points keep clear of the ring's other pieces.
+    let clear = |arc: &[P2], k: usize| {
+        let kp = (k + n - 1) % n;
+        arc.iter().all(|&q| {
+            (0..n)
+                .filter(|&j| j != kp && j != k)
+                .all(|j| seg_dist(q, p[j], p[(j + 1) % n]) > 0.05)
+        })
+    };
+    for k in 0..n {
+        let prev_tag = r.tags[(k + n - 1) % n];
+        let turn = turn_at(&p, k);
+        let th = turn.abs().to_radians();
+        let arc: Option<Vec<P2>> = (!fixed(&r.tags, k) && turn.abs() > ROUND_DEG)
+            .then(|| {
+                let (a, b) = (p[(k + n - 1) % n], p[k]);
+                let want = if turn.abs() > SPIKE_CUT_DEG {
+                    ROUND_TIGHT_M
+                } else {
+                    radius.max(ROUND_MIN_M)
+                };
+                let half = th / 2.0;
+                let room = 0.45 * seg((k + n - 1) % n).min(seg(k));
+                let t = (want * half.tan()).min(room);
+                let rad = t / half.tan();
+                if rad < 0.05 {
+                    return None;
+                }
+                let u = unit(sub(b, a));
+                let t1 = sub(b, mul(u, t));
+                // The centre: from t1 square to u, towards the turn.
+                let nrm = if turn > 0.0 {
+                    left(u)
+                } else {
+                    mul(left(u), -1.0)
+                };
+                let o = add(t1, mul(nrm, rad));
+                let a0 = sub(t1, o);
+                // The radius turns with the tangent: by the corner's own
+                // turn (atan2 of the two radii picks the wrong way round
+                // near 180° and drew a needle).
+                let sweep = turn.to_radians();
+                let steps = (sweep.abs().to_degrees() / ROUND_STEP_DEG).ceil().max(1.0) as usize;
+                let start = a0[1].atan2(a0[0]);
+                Some(
+                    (0..=steps)
+                        .map(|s| {
+                            let ang = start + sweep * s as f64 / steps as f64;
+                            add(o, [rad * ang.cos(), rad * ang.sin()])
+                        })
+                        .collect(),
+                )
+            })
+            .flatten()
+            .filter(|arc: &Vec<P2>| clear(arc, k));
+        match arc {
+            Some(arc) => {
+                rounded += 1;
+                let m = arc.len();
+                for (i, q) in arc.into_iter().enumerate() {
+                    pts.push(q);
+                    // The piece from this point on.
+                    tags.push(if 2 * (i + 1) > m { r.tags[k] } else { prev_tag });
+                }
+            }
+            None => {
+                pts.push(p[k]);
+                tags.push(r.tags[k]);
+            }
+        }
+    }
+    r.pts = pts;
+    r.tags = tags;
+    // (3) What the arcs left too close together or doubled back.
+    cut += cut_spikes(r, &mut changed);
+    (cut, rounded)
+}
+
+/// Removes spikes (turns over [`SPIKE_CUT_DEG`] enclosing less than
+/// [`SPIKE_CUT_M2`], at most [`SPIKE_CUT_TOTAL_M2`] in all with `changed`)
+/// and points within 2 cm of the one before; mouth corners stay. Returns
+/// the spikes cut.
+fn cut_spikes(r: &mut Ring, changed: &mut f64) -> usize {
+    let fixed = |tags: &[Tag], k: usize| {
+        let n = tags.len();
+        matches!(tags[k], Tag::Mouth(_)) || matches!(tags[(k + n - 1) % n], Tag::Mouth(_))
+    };
+    let mut cut = 0;
+    loop {
+        let n = r.pts.len();
+        if n <= 4 {
+            break;
+        }
+        let drop = (0..n).find(|&k| {
+            if fixed(&r.tags, k) {
+                return false;
+            }
+            let (a, b, c) = (r.pts[(k + n - 1) % n], r.pts[k], r.pts[(k + 1) % n]);
+            if norm(sub(b, a)) < 0.02 {
+                return true;
+            }
+            let (u, v) = (sub(b, a), sub(c, b));
+            let turn = cross(u, v).atan2(dot(u, v)).to_degrees();
+            let tri = (cross(sub(b, a), sub(c, a)) / 2.0).abs();
+            turn.abs() > SPIKE_CUT_DEG && tri < SPIKE_CUT_M2 && *changed + tri <= SPIKE_CUT_TOTAL_M2
+        });
+        let Some(k) = drop else { break };
+        let (a, b, c) = (r.pts[(k + n - 1) % n], r.pts[k], r.pts[(k + 1) % n]);
+        let near = norm(sub(b, a)) < 0.02;
+        if !near {
+            *changed += (cross(sub(b, a), sub(c, a)) / 2.0).abs();
+            cut += 1;
+        }
+        r.pts.remove(k);
+        // The piece before it now reaches the next point.
+        r.tags.remove(k);
+    }
+    cut
+}
+
 /// The point `span` metres along the loop from `p[k]` (forwards for
 /// `dir` 1, backwards for -1).
 fn walk(p: &[P2], k: usize, dir: i64, span: f64) -> P2 {
@@ -1148,7 +1342,10 @@ fn side_tag(
     }
     let (_, i, pc) = best?;
     let edge = place.members[i].edge;
-    let left_side = cross(sub(pc.b, pc.a), sub(q, pc.a)) > 0.0;
+    // Left seen along the edge's points, x east and z south (the
+    // renderer's and OSM's left; W2c (3): this was the right side before,
+    // so a one-sided sidewalk was drawn on the place's other side).
+    let left_side = cross(sub(pc.b, pc.a), sub(q, pc.a)) < 0.0;
     let d = dress(edge as usize);
     Some(Tag::Side {
         edge,
