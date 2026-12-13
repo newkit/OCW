@@ -518,6 +518,13 @@ pub fn result_message(ok: bool, message: impl Into<String>) -> Vec<u8> {
 /// room joins it.
 pub const MAIN_ROOM: &str = "main";
 
+/// Largest route text a Welcome carries (bytes; a frame holds 1 MiB).
+pub const ROUTE_TEXT_MAX_BYTES: usize = 600_000;
+
+/// Why an app without `Hello.route_tracks` may not join a session whose
+/// route has off-road parts (spec 2.2.1 *Off-road parts of a route*).
+pub const ROUTE_TRACKS_REFUSED: &str = "this ride's route has off-road parts, which this version of the app cannot ride: please update the app to join it";
+
 /// The room a client's first message asks for (spec 6.2 *Rooms*): a
 /// Hello's `room`, [`MAIN_ROOM`] when it names none, and also for any
 /// other message (the room's server then asks for a Hello first).
@@ -1008,6 +1015,39 @@ impl GameServer {
     /// The session's weather (spec §14 Phase 9, S4).
     pub fn weather(&self) -> &ocw_weather::SessionWeather {
         &self.weather
+    }
+
+    /// The session's route as text when it has off-road parts
+    /// (`Welcome.graph_route_text`, spec 2.2.1); empty otherwise.
+    fn graph_route_text(&self) -> String {
+        match (self.session.plan(), self.session.network()) {
+            (Some(plan), Some(net)) if !plan.tracks.is_empty() => {
+                ocw_world::GraphRoute::from_plan(plan, net).to_text(None)
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// A route ride without a world as `ocw-route 1` text
+    /// (`Welcome.route_file_text`); empty for world rides, the test routes
+    /// and routes too large for one message.
+    fn route_file_text(&self) -> String {
+        if self.session.network().is_some() {
+            return String::new();
+        }
+        let route = self.session.route();
+        if matches!(route.id(), "test-loop" | "test-hills") || route.geo_projection().is_none() {
+            return String::new();
+        }
+        let text = ocw_world::RouteFile::of_route(route).to_text();
+        if text.len() > ROUTE_TEXT_MAX_BYTES {
+            tracing::warn!(
+                bytes = text.len(),
+                "route too large for the Welcome: clients need the file"
+            );
+            return String::new();
+        }
+        text
     }
 
     fn weather_message(&self) -> v1::SessionWeather {
@@ -1804,6 +1844,15 @@ impl GameServer {
                 name_taken: false,
             });
         }
+        // A route with off-road parts (spec 2.2.1, M7): older apps cannot
+        // ride it and are told to update instead of failing on the path.
+        if !hello.route_tracks && self.session.plan().is_some_and(|p| !p.tracks.is_empty()) {
+            return S::Reject(v1::Reject {
+                reason: ROUTE_TRACKS_REFUSED.to_owned(),
+                auth: false,
+                name_taken: false,
+            });
+        }
         // Sign-in (spec §9.1): a signed-in rider rides under the
         // account's name; a bad token is refused, no token is anonymous.
         let account = match self.account_of(&hello) {
@@ -1973,6 +2022,8 @@ impl GameServer {
                 .plan()
                 .map(|p| p.name.clone())
                 .unwrap_or_default(),
+            graph_route_text: self.graph_route_text(),
+            route_file_text: self.route_file_text(),
             voice: self.config.voice.is_some(),
             clock,
             world_access: ocw_protocol::access_to_wire(self.config.world_access),
@@ -3369,6 +3420,7 @@ mod tests {
             rejoin_token: None,
             compact_snapshots: false,
             room: None,
+            route_tracks: true,
         })))
     }
 
@@ -3391,6 +3443,7 @@ mod tests {
                 rejoin_token: None,
                 compact_snapshots: false,
                 room: None,
+                route_tracks: true,
             }))),
         );
         match decode_server(&reply[0]).unwrap() {
@@ -3801,6 +3854,94 @@ mod tests {
             panic!("expected welcome")
         };
         assert_eq!(w.world, None);
+    }
+
+    /// Spec 2.2.1 *Off-road parts of a route*: the Welcome carries the
+    /// route with its off-road part (the client rides that line), the
+    /// paths send the part as `PathStep.track`, and an older app (no
+    /// `Hello.route_tracks`) is refused with a message to update.
+    #[test]
+    fn routes_with_off_road_parts_are_sent_and_older_apps_refused() {
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+        let edge = |id: u64, a: u32, b: u32, z: f64| Edge {
+            id: EdgeId(id),
+            from: VertexId(a),
+            to: VertexId(b),
+            points: vec![[0.0, z], [400.0, z]],
+            class: RoadClass::Tertiary,
+            name: None,
+            width_m: 6.0,
+            bridge: false,
+            tunnel: false,
+            dead_end_m: None,
+            boundary: false,
+            oneway: Oneway::No,
+            osm_way: id as i64,
+            profile: Vec::new(),
+        };
+        // Two parallel roads 200 m apart; the route crosses the field.
+        let net = Arc::new(
+            RoadNetwork::new(RoadGraph {
+                vertices: vec![[0.0, 0.0], [400.0, 0.0], [0.0, 200.0], [400.0, 200.0]],
+                edges: vec![edge(9, 0, 1, 0.0), edge(10, 2, 3, 200.0)],
+                boundary_vertices: Default::default(),
+            })
+            .with_package_name("Fieldland"),
+        );
+        let text = "ocw-graph-route 1\nname Field\nedge 9 0 150\ntrack from 9 150 to 10 250\npoint 170 60 - grass\npoint 230 140 - grass\nedge 10 250 400\n";
+        let (route, _) = ocw_world::GraphRoute::parse(text).unwrap();
+        let plan = route.resolve(&net).unwrap();
+        let mut server = GameServer::new(
+            Course::RouteRide {
+                net: net.clone(),
+                plan: Arc::new(plan.clone()),
+            },
+            ServerConfig::default(),
+        );
+        // An older app: refused, plainly.
+        let conn = server.connect();
+        let old = encode(&client_message(C::Hello(v1::Hello {
+            route_tracks: false,
+            ..decode_hello(&hello(PROTOCOL_VERSION))
+        })));
+        let S::Reject(r) = decode_server(&server.handle(conn, &old)[0]).unwrap() else {
+            panic!("expected reject")
+        };
+        assert_eq!(r.reason, ROUTE_TRACKS_REFUSED);
+        assert!(r.reason.contains("update the app"));
+        // A current one: the route with its part in the Welcome.
+        let conn = server.connect();
+        let replies = server.handle(conn, &hello(PROTOCOL_VERSION));
+        let S::Welcome(w) = decode_server(&replies[0]).unwrap() else {
+            panic!("expected welcome")
+        };
+        assert_eq!(w.graph_route, "Field");
+        assert!(
+            w.graph_route_text
+                .contains("\ntrack from 9 150.00 to 10 250.00\n"),
+            "{}",
+            w.graph_route_text
+        );
+        assert!(w.route_file_text.is_empty());
+        let (back, _) = ocw_world::GraphRoute::parse(&w.graph_route_text).unwrap();
+        assert_eq!(back.resolve(&net).unwrap(), plan);
+        // The rider's path reaches the part: sent as PathStep.track.
+        let mut out: Vec<Vec<u8>> = replies;
+        for _ in 0..25 {
+            out.extend(server.tick());
+        }
+        let sent_track = out.iter().any(
+            |b| matches!(decode_server(b), Ok(S::Path(u)) if u.steps.iter().any(|s| s.track == 1)),
+        );
+        assert!(sent_track, "the path's off-road step went out");
+    }
+
+    /// A Hello's fields back from its bytes.
+    fn decode_hello(bytes: &[u8]) -> v1::Hello {
+        match ocw_protocol::decode_client(bytes).unwrap() {
+            C::Hello(h) => h,
+            _ => panic!("not a hello"),
+        }
     }
 
     #[test]
@@ -5779,6 +5920,7 @@ mod tests {
                 rejoin_token: None,
                 compact_snapshots: false,
                 room: None,
+                route_tracks: true,
             };
             let conn = server.connect();
             let reply = server.handle(conn, &encode(&client_message(C::Hello(hello))));

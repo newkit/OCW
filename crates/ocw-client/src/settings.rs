@@ -1313,6 +1313,32 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::App,
     },
+    // The GPX import's off-road rule (spec 2.7 Q3 (d)): read by Navi →
+    // GPX import and `ride.import-gpx`, stored with each imported route.
+    SettingDef {
+        key: "route.offroad_min_m",
+        kind: Kind::Int {
+            min: 20,
+            max: 500,
+            step: 10,
+        },
+        default: "80",
+        description: "GPX import: the shortest stretch away from the roads, in m of GPS track (20 - 500), that becomes an off-road part of the route ridden through the terrain; shorter ones follow the roads. Stored with each imported route (spec 2.7 Q3)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: "route.offroad_away_m",
+        kind: Kind::Int {
+            min: 10,
+            max: 100,
+            step: 5,
+        },
+        default: "30",
+        description: "GPX import: how far from every road, in m (10 - 100), the GPS points of such a stretch must all be; closer ones follow the roads (GPS drift, a lay-by). Stored with each imported route (spec 2.7 Q3)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     // Key and button bindings (spec §3.2.1 M9, `bindings`): one key and
     // one gamepad button per ride action; read by the apps' input.
     keys_binding!("keys.faster", "Up", "Key: Faster (power +)"),
@@ -1700,6 +1726,23 @@ impl SettingDef {
     fn file_key(&self) -> (&'static str, &'static str) {
         self.key.split_once('.').expect("keys are section.name")
     }
+}
+
+/// The GPX import's off-road rule settings (spec 2.7 Q3 (d)).
+pub const OFF_ROAD_MIN: &str = "route.offroad_min_m";
+pub const OFF_ROAD_AWAY: &str = "route.offroad_away_m";
+
+/// The off-road rule the GPX import matches with (`route.offroad_min_m`,
+/// `route.offroad_away_m`; spec 2.7 Q3 (d)).
+pub fn off_road_rule(settings: &Settings) -> ocw_world::OffRoadRule {
+    let get = |key: &str, default: f64| match settings.get(key) {
+        Ok(Value::Int(v)) => v as f64,
+        _ => default,
+    };
+    ocw_world::OffRoadRule::new(
+        get(OFF_ROAD_MIN, ocw_world::graph_route::OFF_ROAD_MIN_M),
+        get(OFF_ROAD_AWAY, ocw_world::graph_route::OFF_ROAD_AWAY_M),
+    )
 }
 
 /// Settings that no longer exist; a file that still has them is read

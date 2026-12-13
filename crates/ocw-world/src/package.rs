@@ -2787,8 +2787,15 @@ const ROUTES_VERSION: u32 = 1;
 /// ```text
 /// layout version: u32 (1)
 /// route count: u32, then per route:
-///   name: u16 length + UTF-8   flags: u8 (1 loop)   step count: u32
-///   per step: kind u8 (0 edge, 1 U-turn); edges: stable id u64, from, to: f64
+///   name: u16 length + UTF-8   flags: u8 (1 loop, 2 off-road rule)
+///   [off-road rule (flag 2, only when not 80 m / 30 m; 2.7 Q3): min, away f64]
+///   step count: u32
+///   per step: kind u8 (0 edge, 1 U-turn, 2 off-road part); edges: stable
+///   id u64, from, to: f64; off-road parts (spec 2.2.1, M7; older readers
+///   refuse the section): anchors u8 (1 from, 2 to, 4 trees follow), each
+///   anchor stable id u64 + metres f64, point count u32, per point x, z, y
+///   f64 (y NaN: not known), surface u8 (index in `Surface::ALL`, 255: not
+///   known); with bit 4 a tree count u32, per tree x, z, radius f64 (2.7 Q2)
 /// ```
 pub fn write_routes(routes: &[GraphRoute], b: &mut Vec<u8>) {
     b.extend(ROUTES_VERSION.to_le_bytes());
@@ -2800,7 +2807,12 @@ pub fn write_routes(routes: &[GraphRoute], b: &mut Vec<u8>) {
         }
         b.extend((end as u16).to_le_bytes());
         b.extend(&r.name.as_bytes()[..end]);
-        b.push(u8::from(r.is_loop));
+        let rule = !r.off_road.is_default();
+        b.push(u8::from(r.is_loop) | (u8::from(rule) << 1));
+        if rule {
+            b.extend(r.off_road.min_m.to_le_bytes());
+            b.extend(r.off_road.away_m.to_le_bytes());
+        }
         b.extend((r.steps.len() as u32).to_le_bytes());
         for s in &r.steps {
             match *s {
@@ -2811,6 +2823,38 @@ pub fn write_routes(routes: &[GraphRoute], b: &mut Vec<u8>) {
                     b.extend(to_m.to_le_bytes());
                 }
                 RouteStep::Turnaround => b.push(1),
+                RouteStep::Track(ref t) => {
+                    b.push(2);
+                    b.push(
+                        u8::from(t.from_edge.is_some())
+                            | (u8::from(t.to_edge.is_some()) << 1)
+                            | (u8::from(!t.trunks.is_empty()) << 2),
+                    );
+                    for (id, m) in [t.from_edge, t.to_edge].into_iter().flatten() {
+                        b.extend(id.0.to_le_bytes());
+                        b.extend(m.to_le_bytes());
+                    }
+                    b.extend((t.points.len() as u32).to_le_bytes());
+                    for p in &t.points {
+                        b.extend(p.x.to_le_bytes());
+                        b.extend(p.z.to_le_bytes());
+                        b.extend(p.y.unwrap_or(f64::NAN).to_le_bytes());
+                        b.push(p.surface.map_or(255, |f| {
+                            crate::surface::Surface::ALL
+                                .iter()
+                                .position(|&s| s == f)
+                                .unwrap_or(0) as u8
+                        }));
+                    }
+                    if !t.trunks.is_empty() {
+                        b.extend((t.trunks.len() as u32).to_le_bytes());
+                        for k in &t.trunks {
+                            b.extend(k.x.to_le_bytes());
+                            b.extend(k.z.to_le_bytes());
+                            b.extend(k.r.to_le_bytes());
+                        }
+                    }
+                }
             }
         }
     }
@@ -2828,7 +2872,13 @@ pub fn read_routes(bytes: &[u8]) -> Result<Vec<GraphRoute>, String> {
     for _ in 0..n {
         let len = u16::from_le_bytes(r.arr()?) as usize;
         let name = String::from_utf8(r.take(len)?.to_vec()).map_err(|e| e.to_string())?;
-        let is_loop = r.u8()? & 1 != 0;
+        let flags = r.u8()?;
+        let is_loop = flags & 1 != 0;
+        let off_road = if flags & 2 != 0 {
+            crate::graph_route::OffRoadRule::new(r.f64()?, r.f64()?)
+        } else {
+            crate::graph_route::OffRoadRule::default()
+        };
         let count = r.u32()?;
         let mut steps = Vec::new();
         for _ in 0..count {
@@ -2839,6 +2889,45 @@ pub fn read_routes(bytes: &[u8]) -> Result<Vec<GraphRoute>, String> {
                     to_m: r.f64()?,
                 },
                 1 => RouteStep::Turnaround,
+                2 => {
+                    let anchors = r.u8()?;
+                    let mut anchor = |bit: u8| -> Result<Option<(EdgeId, f64)>, String> {
+                        Ok(if anchors & bit != 0 {
+                            Some((EdgeId(r.u64()?), r.f64()?))
+                        } else {
+                            None
+                        })
+                    };
+                    let from_edge = anchor(1)?;
+                    let to_edge = anchor(2)?;
+                    let n = r.u32()?;
+                    let mut points = Vec::new();
+                    for _ in 0..n {
+                        let (x, z, y) = (r.f64()?, r.f64()?, r.f64()?);
+                        let surface = crate::surface::Surface::ALL
+                            .get(usize::from(r.u8()?))
+                            .copied();
+                        points.push(crate::graph_route::TrackPoint {
+                            x,
+                            z,
+                            y: (!y.is_nan()).then_some(y),
+                            surface,
+                        });
+                    }
+                    let mut trunks = Vec::new();
+                    if anchors & 4 != 0 {
+                        for _ in 0..r.u32()? {
+                            let (x, z, rad) = (r.f64()?, r.f64()?, r.f64()?);
+                            trunks.push(crate::graph_route::StoredTrunk { x, z, r: rad });
+                        }
+                    }
+                    RouteStep::Track(crate::graph_route::TrackStep {
+                        points,
+                        from_edge,
+                        to_edge,
+                        trunks,
+                    })
+                }
                 k => return Err(format!("unknown route step kind {k}")),
             });
         }
@@ -2846,6 +2935,7 @@ pub fn read_routes(bytes: &[u8]) -> Result<Vec<GraphRoute>, String> {
             name,
             steps,
             is_loop,
+            off_road,
         });
     }
     if r.pos != bytes.len() {
@@ -3502,6 +3592,7 @@ mod tests {
                 },
             ],
             is_loop: true,
+            off_road: Default::default(),
         };
         let mut p = WorldPackage {
             graph: Some(graph().into()),

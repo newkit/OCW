@@ -392,6 +392,7 @@ fn package() -> WorldPackage {
                 },
             ],
             is_loop: false,
+            off_road: Default::default(),
         },
         GraphRoute {
             name: "Diagonal back".into(),
@@ -401,6 +402,7 @@ fn package() -> WorldPackage {
                 to_m: 100.0,
             }],
             is_loop: false,
+            off_road: Default::default(),
         },
     ];
     let mut p = WorldPackage {

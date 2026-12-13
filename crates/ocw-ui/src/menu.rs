@@ -207,6 +207,7 @@ impl Plugin for MenuPlugin {
                                 "echo-test",
                                 "folders",
                                 "bots",
+                                "gpx-import",
                             ])
                             .default_value("toggle"),
                     )
@@ -290,6 +291,8 @@ impl Plugin for MenuPlugin {
                         Some("echo-test") => Action::OpenSub(sub::Page::EchoTest),
                         // Settings → Account → Folders (desktop; spec 3.2.4a).
                         Some("folders") => Action::OpenSub(sub::Page::Folders),
+                        // Navi → GPX import (spec 2.7; scenes).
+                        Some("gpx-import") => Action::OpenSub(sub::Page::GpxImport),
                         _ if open => Action::Close,
                         _ => Action::Open,
                     };

@@ -58,7 +58,7 @@ WORLDS = {
 DEFAULT_WORLD = "liechtenstein"
 SCENE_KEYS = {
     "name", "description", "world", "args", "cmds", "at", "shot", "video",
-    "warmup", "riders", "history", "photos", "max_video_mb", "pick",
+    "warmup", "riders", "history", "photos", "max_video_mb", "pick", "routes",
 }
 
 
@@ -192,6 +192,13 @@ def run_scene(scene: dict, world: Path | None, out: Path, mode: str) -> bool:
             # The ride photographer's photos with their sidecars (a folder of
             # <ride>/photos/photo-N.{jpg,toml}; the workshop's photo wall, 4P).
             shutil.copytree(Path(ROOT, scene["photos"]), Path(env["OCW_DATA_DIR"], "rides"), dirs_exist_ok=True)
+        if scene.get("routes"):
+            # Route and GPX files of the user (`<data>/routes`: Navi →
+            # Routes, Navi → GPX import; spec 2.7).
+            routes = Path(env["OCW_DATA_DIR"], "routes")
+            routes.mkdir(parents=True, exist_ok=True)
+            for f in scene["routes"]:
+                shutil.copy(Path(ROOT, f), routes / Path(f).name)
         if scene.get("history"):
             # The default rider's training history (spec §14 Phase 7).
             hist = Path(env["OCW_DATA_DIR"], "history")

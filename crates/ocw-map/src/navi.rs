@@ -368,6 +368,10 @@ pub struct RouteLines {
     pub behind: Vec<[f64; 2]>,
     /// The next junction's other exits (a short way into each).
     pub exits: Vec<Vec<[f64; 2]>>,
+    /// The route's off-road parts (spec 2.2.1 *Off-road parts of a
+    /// route*), ahead and behind: drawn over the route in their own
+    /// colour.
+    pub off_road: Vec<Vec<[f64; 2]>>,
 }
 
 /// The route's line width (map points; bold, as on a bike computer).
@@ -407,6 +411,15 @@ impl RouteLines {
                 colour: p.route,
                 casing: Some((2.5, p.route_casing)),
                 layer: 2,
+            });
+        }
+        for o in self.off_road.iter().filter(|o| o.len() >= 2) {
+            out.push(MapLine {
+                points: o.clone(),
+                width: ROUTE_WIDTH - 1.5,
+                colour: p.route_off_road,
+                casing: None,
+                layer: 3,
             });
         }
         out
@@ -539,6 +552,7 @@ mod tests {
             ahead,
             behind,
             exits: vec![vec![[0.0, 0.0], [10.0, 0.0]]],
+            off_road: Vec::new(),
         };
         let pal = Palette::of(Shade::Day);
         let l = lines.lines(&pal);
@@ -550,6 +564,17 @@ mod tests {
         let exit = l.iter().min_by_key(|l| l.layer).unwrap();
         assert!(exit.width < top.width && exit.colour == pal.exit);
         assert!(l.iter().any(|l| l.colour == pal.route_behind));
+        // Off-road parts go over the route in their own colour (spec 2.2.1).
+        let with_off_road = RouteLines {
+            off_road: vec![vec![[0.0, 0.0], [5.0, 5.0]], vec![[1.0, 1.0]]],
+            ..lines.clone()
+        };
+        let l = with_off_road.lines(&pal);
+        assert_eq!(l.len(), 4, "the one-point part is not drawn");
+        let top = l.iter().max_by_key(|l| l.layer).unwrap();
+        assert_eq!(top.colour, pal.route_off_road);
+        assert!(top.width < ROUTE_WIDTH);
+        assert_ne!(pal.route_off_road, pal.route);
         // A straight line keeps only its ends.
         let straight: Vec<[f64; 2]> = (0..20).map(|i| [f64::from(i), 2.0]).collect();
         assert_eq!(thin(&straight, 0.1), vec![[0.0, 2.0], [19.0, 2.0]]);

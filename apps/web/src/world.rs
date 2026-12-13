@@ -370,8 +370,8 @@ pub fn world_ride(
                 .resolve(&net)
                 .map_err(|e| format!("route {:?} does not fit the road graph: {e}", route.name))?,
         );
-        let (edge, offset, _) = plan.start();
-        let p = net.geometry(edge).point_at(offset);
+        // On the terrain for a route that starts off the road (2.7 Q1 (b)).
+        let p = plan.start_point(&net);
         let description = format!(
             "route {} of {}: {:.1} km",
             route.name,
@@ -484,8 +484,14 @@ fn route_points(
         .collect();
     let mut out: Vec<[f64; 2]> = Vec::new();
     for s in &route.steps {
-        let ocw_world::RouteStep::Edge { id, from_m, to_m } = *s else {
-            continue;
+        let (id, from_m, to_m) = match s {
+            ocw_world::RouteStep::Edge { id, from_m, to_m } => (*id, *from_m, *to_m),
+            // An off-road part (spec 2.7): its stored points.
+            ocw_world::RouteStep::Track(t) => {
+                out.extend(t.points.iter().map(|p| [p.x, p.z]));
+                continue;
+            }
+            ocw_world::RouteStep::Turnaround => continue,
         };
         let g = ocw_world::network::EdgeGeometry::new(&graph.edges[*by_id.get(&id)?]);
         let (from_m, to_m) = (from_m.clamp(0.0, g.length()), to_m.clamp(0.0, g.length()));
@@ -1166,6 +1172,7 @@ pub(crate) mod tests {
             routes: vec![GraphRoute {
                 name: "Vaduz–Malbun".into(),
                 is_loop: false,
+                off_road: Default::default(),
                 steps: vec![RouteStep::Edge {
                     id: EdgeId(7),
                     from_m: 0.0,

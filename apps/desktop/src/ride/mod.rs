@@ -981,15 +981,30 @@ fn apply_switch_with(world: &mut World, mut args: Args, setup: RideSetup, keep_l
     refresh_catalog(world);
 }
 
-/// `ride.import-gpx FILE [--ride]`: matches the GPX file onto the loaded
-/// package's road graph (spec §2.7) and saves it as an `ocw-graph-route`
-/// file of the user (`<data dir>/ocw/routes/`), listed under Navi →
-/// Routes; `--ride` rides it at once.
+/// The off-road rule of the GPX import (spec 2.7 Q3 (d)): the settings
+/// `route.offroad_min_m` / `route.offroad_away_m` (Navi → GPX import).
+pub fn import_rule(world: &World) -> ocw_world::OffRoadRule {
+    world
+        .get_resource::<ocw_ui::settings::UserSettings>()
+        .map(|s| ocw_client::settings::off_road_rule(&s.settings))
+        .unwrap_or_default()
+}
+
+/// `ride.import-gpx FILE [--ride] [--offroad-min M] [--offroad-away M]`:
+/// matches the GPX file onto the loaded package's road graph (spec §2.7)
+/// with the off-road rule `rule` (2.7 Q3 (d); the import dialog's,
+/// [`import_rule`]) and saves it as an `ocw-graph-route` file of the user
+/// (`<data dir>/ocw/routes/`, the rule stored in it), listed under Navi →
+/// Routes; `--ride` rides it at once. Its off-road parts get the world's
+/// heights and the trees beside them (the line bends round them, 2.7 Q2
+/// (c)); the report lists an off-road start or end and the trees it
+/// cannot clear.
 pub fn import_gpx(
     world: &mut World,
     file: &Path,
     dir: &Path,
     ride: bool,
+    rule: ocw_world::OffRoadRule,
 ) -> Result<String, String> {
     let cur = world.resource::<CurrentRide>();
     let w = cur.world.as_ref().ok_or(
@@ -999,7 +1014,9 @@ pub fn import_gpx(
         .net
         .as_ref()
         .ok_or("this world package has no road graph (format OCWPKG02 needed)")?;
-    let report = setup::match_gpx_file(file, net, w.projection)?;
+    let params = ocw_world::matching::MatchParams::default().with_rule(rule);
+    let mut report = setup::match_gpx_file(file, net, w.projection, &params)?;
+    report.plan = report.plan.clone().with_ground(net);
     let route = ocw_world::GraphRoute::from_plan(&report.plan, net);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = catalog::route_file_name(dir, &route.name);
@@ -1081,11 +1098,28 @@ fn register_commands(app: &mut App) {
                     .long("ride")
                     .action(ArgAction::SetTrue)
                     .help("Ride it at once"),
+            )
+            .arg(
+                Arg::new("offroad-min")
+                    .long("offroad-min")
+                    .value_parser(value_parser!(f64))
+                    .help("Shortest stretch away from the roads that becomes an off-road part, m (default: route.offroad_min_m)"),
+            )
+            .arg(
+                Arg::new("offroad-away")
+                    .long("offroad-away")
+                    .value_parser(value_parser!(f64))
+                    .help("How far from every road such a stretch must be, m (default: route.offroad_away_m)"),
             ),
         |world, m| {
             let file = m.get_one::<PathBuf>("file").expect("required").clone();
             let dir = routes_dir().ok_or("no data directory for routes")?;
-            import_gpx(world, &file, &dir, m.get_flag("ride"))
+            let set = import_rule(world);
+            let rule = ocw_world::OffRoadRule::new(
+                m.get_one::<f64>("offroad-min").copied().unwrap_or(set.min_m),
+                m.get_one::<f64>("offroad-away").copied().unwrap_or(set.away_m),
+            );
+            import_gpx(world, &file, &dir, m.get_flag("ride"), rule)
         },
     ));
 }
@@ -1693,7 +1727,7 @@ mod tests {
             free_ride: true,
             graph_route: String::new(),
             route_id: String::new(),
-            grid: None,
+            ..Default::default()
         };
         // A probe as `join` makes it, with a link naming a manifest URL.
         let link = ocw_protocol::join::JoinLink::parse(
@@ -1727,7 +1761,7 @@ mod tests {
             free_ride: false,
             graph_route: String::new(),
             route_id: Route::test_hills().id().to_owned(),
-            grid: None,
+            ..Default::default()
         };
         assert_eq!(
             join::course_choice_for(app.world_mut(), &link, &course).unwrap(),
@@ -2478,6 +2512,7 @@ mod tests {
                 zone: "32N".into(),
                 blocks: Vec::new(),
             }),
+            ..Default::default()
         };
         app.insert_resource(settings_with(&[(ocw_client::public::STREAMING, "off")]));
         let link = ocw_protocol::join::JoinLink::parse("ocw://localhost?world=grid/32n").unwrap();
@@ -2834,7 +2869,9 @@ mod tests {
         let file = rides.join("track.gpx");
         std::fs::write(&file, gpx).unwrap();
         let dir = rides.join("routes");
-        let out = import_gpx(app.world_mut(), &file, &dir, false).unwrap();
+        let rule = import_rule(app.world());
+        assert_eq!(rule, ocw_world::OffRoadRule::default());
+        let out = import_gpx(app.world_mut(), &file, &dir, false, rule).unwrap();
         assert!(out.contains("Along the road"), "{out}");
         let routes = catalog::user_routes(&dir, "Example Land");
         assert_eq!(routes.len(), 1, "{out}");
@@ -2846,9 +2883,74 @@ mod tests {
         // Listed under Navi → Routes as one of yours.
         refresh_catalog(app.world_mut());
         // --ride starts the switch to it.
-        let out = import_gpx(app.world_mut(), &file, &dir, true).unwrap();
+        let out = import_gpx(app.world_mut(), &file, &dir, true, rule).unwrap();
         assert!(out.contains("loading example, route"), "{out}");
         assert!(app.world().resource::<Loading>().0.is_some());
+    }
+
+    /// Navi → GPX import with the off-road rule set in the dialog (spec
+    /// 2.7 Q3 (d)) and a GPX that starts in a car park off the road (Q1
+    /// (b)): the saved route keeps the rule and starts on the terrain; the
+    /// report says so; a stricter rule turns the same car park into road.
+    #[test]
+    fn gpx_import_keeps_the_dialogs_off_road_rule_and_an_off_road_start() {
+        let (mut app, rides) = app("gpx-offroad");
+        let origin = (47.1, 9.5);
+        app.world_mut().resource_mut::<CurrentRide>().world = Some(CurrentWorld {
+            spec: "example.ocwpkg".into(),
+            file: None,
+            name: "Example Land".into(),
+            routes: Vec::new(),
+            net: Some(line_network()),
+            projection: ocw_world::geo::Projection::local(origin.0, origin.1),
+            details: world::WorldDetails::default(),
+        });
+        // A car park 45 m south of the road at x = 60, then along it.
+        let proj = ocw_world::geo::Projection::local(origin.0, origin.1);
+        let mut pts: Vec<[f64; 2]> = (0..4).map(|i| [60.0, 45.0 - f64::from(i) * 4.0]).collect();
+        pts.extend((0..=30).map(|i| [60.0 + f64::from(i) * 10.0, 1.0]));
+        let mut gpx = String::from("<gpx><trk><trkseg>");
+        for p in &pts {
+            let (lat, lon) = proj.unproject(*p);
+            gpx.push_str(&format!("<trkpt lat=\"{lat:.7}\" lon=\"{lon:.7}\"/>"));
+        }
+        gpx.push_str("</trkseg></trk></gpx>");
+        std::fs::create_dir_all(&rides).unwrap();
+        let file = rides.join("car-park.gpx");
+        std::fs::write(&file, gpx).unwrap();
+        // The dialog's rows set the settings (as their left / right do).
+        let mut us = ocw_ui::settings::UserSettings::default();
+        us.settings.set("route.offroad_min_m", "120").unwrap();
+        us.settings.set("route.offroad_away_m", "25").unwrap();
+        app.insert_resource(us);
+        let rule = import_rule(app.world());
+        assert_eq!(rule, ocw_world::OffRoadRule::new(120.0, 25.0));
+        let dir = rides.join("routes");
+        let out = import_gpx(app.world_mut(), &file, &dir, false, rule).unwrap();
+        assert!(out.contains("off-road start 1"), "{out}");
+        assert!(
+            out.contains("off-road from 120 m, 25 m from the roads"),
+            "{out}"
+        );
+        let routes = catalog::user_routes(&dir, "Example Land");
+        let text = std::fs::read_to_string(&routes[0].path).unwrap();
+        assert!(text.contains("offroad 120.0 25.0"), "{text}");
+        assert!(text.contains("track to 100 "), "{text}");
+        let plan =
+            setup::read_graph_route(&routes[0].path, &line_network(), "Example Land").unwrap();
+        assert_eq!(plan.off_road, rule);
+        assert!(plan.starts_off_road());
+        // 50 m from the roads: the car park is "on the road" and the route
+        // starts at the road.
+        let strict = ocw_world::OffRoadRule::new(120.0, 50.0);
+        let dir2 = rides.join("routes-strict");
+        let out = import_gpx(app.world_mut(), &file, &dir2, false, strict).unwrap();
+        assert!(!out.contains("off-road start"), "{out}");
+        let routes = catalog::user_routes(&dir2, "Example Land");
+        let plan =
+            setup::read_graph_route(&routes[0].path, &line_network(), "Example Land").unwrap();
+        assert!(!plan.starts_off_road());
+        assert_eq!(plan.off_road, strict);
     }
 
     /// A graph route on `line_network` for package `pkg` (`None`: no
@@ -2869,6 +2971,7 @@ mod tests {
                 },
             ],
             is_loop: false,
+            off_road: Default::default(),
         }
         .to_text(pkg.map(|p| (p, 0x1234)))
     }

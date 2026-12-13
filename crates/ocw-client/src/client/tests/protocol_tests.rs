@@ -601,7 +601,7 @@ fn exit_of(path: &RidePath, index: u64) -> Option<(usize, bool)> {
     }
     match path.segments_from(index).first()? {
         ocw_world::Segment::Edge { edge, from_m, to_m } => Some((*edge, to_m >= from_m)),
-        ocw_world::Segment::Turnaround(_) => None,
+        ocw_world::Segment::Turnaround(_) | ocw_world::Segment::Track(_) => None,
     }
 }
 

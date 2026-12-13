@@ -338,6 +338,13 @@ pub(super) fn course_choice_for(
             .find(|r| super::setup::test_route(r).is_some_and(|t| t.id() == course.route_id));
         return match test {
             Some(r) => Ok(RideChoice::TestRoute((*r).to_owned())),
+            // The server sent the route (a GPX outside every world, spec
+            // 2.2.1 *Off-road parts of a route*): ridden from its text.
+            None if !course.route_file_text.is_empty() => {
+                save_joined_route(&course.route_id, &course.route_file_text)
+                    .map(RideChoice::RouteFile)
+                    .map_err(JoinFailure::Load)
+            }
             None => Err(JoinFailure::WorldMissing(format!(
                 "the server rides the route file {:?}, which this app cannot fetch; start with the same file: ocw-desktop --route-file FILE --join LINK",
                 course.route_id
@@ -348,7 +355,7 @@ pub(super) fn course_choice_for(
     // to look up – the grid loaded here if it is the server's version,
     // else streamed from its files site.
     if let Some(grid) = &course.grid {
-        return grid_choice(world, link, name, grid, found_stream, course_mode(course));
+        return grid_choice(world, link, name, grid, found_stream, course_mode(course)?);
     }
     super::refresh_catalog(world);
     let worlds = world.resource::<RideCatalog>().0.worlds.clone();
@@ -365,7 +372,7 @@ pub(super) fn course_choice_for(
         .find(|e| wanted.is_some_and(|(id, v)| e.id == id && v.is_none_or(|v| e.version == v)))
         .or(candidates.first())
         .copied();
-    let mode = course_mode(course);
+    let mode = course_mode(course)?;
     // Not installed: streamed from its manifest (spec 4.7.4 Q4 (a)) – the
     // one the public join found, else the link's `world=` URL.
     if entry.is_none()
@@ -397,12 +404,18 @@ pub(super) fn course_choice_for(
 }
 
 /// The server's course as a ride on a world: its route, or a free ride.
-fn course_mode(course: &ServerCourse) -> WorldMode {
-    if course.graph_route.is_empty() {
+fn course_mode(course: &ServerCourse) -> Result<WorldMode, JoinFailure> {
+    Ok(if course.graph_route.is_empty() {
         WorldMode::FreeRide { start: None }
+    } else if !course.graph_route_text.is_empty() {
+        // The server's route as it rides it (with its off-road parts, spec
+        // 2.2.1): not looked up by name in the package.
+        let path = save_joined_route(&course.graph_route, &course.graph_route_text)
+            .map_err(JoinFailure::Load)?;
+        WorldMode::Route(path.display().to_string())
     } else {
         WorldMode::Route(course.graph_route.clone())
-    }
+    })
 }
 
 /// `grid/32n, version V (root 8abbcc2e…)`: a grid version for people.
@@ -495,6 +508,46 @@ fn grid_choice(
     Err(JoinFailure::WorldMissing(format!(
         "the server rides the grid world {name} ({label}), which is not loaded here{here}: {how}"
     )))
+}
+
+/// Saves a route a server sent (`Welcome.graph_route_text` /
+/// `route_file_text`) as `<Routes>/joined/NAME.ocw-graph-route` (or
+/// `.ocwroute` for a route file) – the ride loads it from there; the next
+/// join of the same route replaces it.
+fn save_joined_route(name: &str, text: &str) -> Result<std::path::PathBuf, String> {
+    let dir = super::routes_dir()
+        .ok_or("no data directory to keep the server's route in")?
+        .join("joined");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(joined_route_file_name(name, text));
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// The file name a joined route is kept under.
+fn joined_route_file_name(name: &str, text: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let stem = if stem.is_empty() {
+        "route".to_owned()
+    } else {
+        stem
+    };
+    let ext = if text.starts_with("ocw-route") {
+        "ocwroute"
+    } else {
+        "ocw-graph-route"
+    };
+    format!("{stem}.{ext}")
 }
 
 /// The trust dialog first for a world signed by an unknown user key

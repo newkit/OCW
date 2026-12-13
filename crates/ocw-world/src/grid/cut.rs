@@ -608,7 +608,7 @@ pub fn cut_package_on(
                 let e = &g.edges[*by_id.get(id)?];
                 Some(at(point_along(e, *from_m)))
             }
-            RouteStep::Turnaround => None,
+            RouteStep::Turnaround | RouteStep::Track(_) => None,
         })
     };
     // The bus network and the aerodromes whole, with the block most of

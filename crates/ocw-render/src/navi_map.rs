@@ -896,6 +896,17 @@ fn route_lines(view: &RideView, ahead: &LookAhead) -> Option<(u64, RouteLines)> 
         }
         let track = ahead.track(view, local.id);
         lines.ahead = track_line(track, d - 1.0, from + 2400.0, 8.0);
+        // A route's off-road parts in their own colour (spec 2.2.1).
+        let mut at = from - 1600.0;
+        while let Some((s, len)) = path.off_road_ahead(at) {
+            if s > from + 2400.0 {
+                break;
+            }
+            lines
+                .off_road
+                .push(track_line(path.as_ref(), s, s + len, 4.0));
+            at = s + len + 0.1;
+        }
     } else {
         // A route: the whole route around the rider.
         let from = bucket as f64 * 400.0;
@@ -1481,7 +1492,44 @@ pub fn make_banner(view: &RideView, imperial: bool) -> Banner {
             let e = j.exits.get(j.selected)?;
             Some((j.distance_m, e.angle_deg, e.name.as_str()))
         });
+    if let Some(b) = off_road_banner(view, next.map(|n| n.0), imperial) {
+        return b;
+    }
     banner(next, &street_now, imperial)
+}
+
+/// The banner for a route's off-road part (spec 2.2.1 *Off-road parts of
+/// a route*) under the rider ("off-road 120 m": what is left of it) or
+/// ahead of them within 1 km and before the next junction ("↑ 250 m
+/// off-road 340 m"); `None` otherwise.
+pub fn off_road_banner(view: &RideView, junction_m: Option<f64>, imperial: bool) -> Option<Banner> {
+    let local = view.local()?;
+    let path = view.paths.get(&local.id)?;
+    let d = local.state.distance;
+    let (start, len) = path.off_road_ahead(d)?;
+    let label = |m: f64| {
+        format!(
+            "{} {}",
+            ocw_world::path::OFF_ROAD_NAME,
+            ocw_map::navi::banner_distance(m.max(0.0), imperial)
+        )
+    };
+    if start <= d {
+        return Some(Banner {
+            angle_deg: None,
+            distance: None,
+            street: label(start + len - d),
+        });
+    }
+    let ahead = start - d;
+    if ahead > 1000.0 || junction_m.is_some_and(|j| j < ahead) {
+        return None;
+    }
+    Some(Banner {
+        angle_deg: Some(0.0),
+        distance: Some(ocw_map::navi::banner_distance(ahead, imperial)),
+        street: label(len),
+    })
 }
 
 #[cfg(test)]
@@ -1747,6 +1795,86 @@ mod tests {
         assert_eq!(route_lines(&view, &ahead).unwrap().0, k1);
         view.riders[0].state.distance = 900.0;
         assert_ne!(route_lines(&view, &ahead).unwrap().0, k1);
+    }
+
+    /// Spec 2.2.1 *Off-road parts of a route*: the banner names the part
+    /// ahead ("↑ 50 m off-road 130 m") and what is left of it while on it;
+    /// the map draws it in its own colour.
+    #[test]
+    fn off_road_parts_show_in_the_banner_and_on_the_map() {
+        use ocw_world::graph::EdgeId;
+        use ocw_world::{GraphRoute, RidePath, RouteStep, TrackPoint, TrackStep};
+        let net = Arc::new(ocw_world::plan::test_grid());
+        let id = |a: u32, b: u32| {
+            let e = (0..net.graph().edges.len())
+                .find(|&e| net.edge(e).from.0 == a && net.edge(e).to.0 == b)
+                .expect("a grid edge");
+            net.edge(e).id
+        };
+        let (e01, e45): (EdgeId, EdgeId) = (id(0, 1), id(4, 5));
+        let pt = |x, z| TrackPoint {
+            x,
+            z,
+            y: None,
+            surface: None,
+        };
+        // Along row 0 to 100 m, across the block to row 1, on along it.
+        let route = GraphRoute {
+            name: "Across".into(),
+            steps: vec![
+                RouteStep::Edge {
+                    id: e01,
+                    from_m: 0.0,
+                    to_m: 100.0,
+                },
+                RouteStep::Track(TrackStep {
+                    points: vec![pt(100.0, 60.0), pt(100.0, 140.0)],
+                    from_edge: Some((e01, 100.0)),
+                    to_edge: Some((e45, 100.0)),
+                    trunks: Vec::new(),
+                }),
+                RouteStep::Edge {
+                    id: e45,
+                    from_m: 100.0,
+                    to_m: 200.0,
+                },
+            ],
+            is_loop: false,
+            off_road: Default::default(),
+        };
+        let plan = Arc::new(route.resolve(&net).unwrap());
+        let mut path = RidePath::on_route(net.clone(), plan, 0.0, 0);
+        path.extend(0.0, &mut |j| j.default);
+        let (start, len) = path.off_road_ahead(0.0).unwrap();
+        let mut view = RideView::new(Route::test_loop());
+        view.riders.push(local_rider(start - 50.0));
+        view.paths.insert(ocw_core::RiderId(1), Arc::new(path));
+        let b = make_banner(&view, false);
+        assert_eq!(b.distance.as_deref(), Some("50 m"));
+        assert!(b.street.starts_with("off-road "), "{b:?}");
+        assert!(b.text().contains("off-road"));
+        // On it: what is left.
+        view.riders[0].state.distance = start + len - 40.0;
+        let b = make_banner(&view, false);
+        assert_eq!(b.distance, None);
+        assert_eq!(b.street, "off-road 40 m");
+        // Far before it: the street.
+        view.riders[0].state.distance = 0.0;
+        assert!(off_road_banner(&view, None, false).is_some(), "within 1 km");
+        assert!(
+            off_road_banner(&view, Some(10.0), false).is_none(),
+            "a junction first"
+        );
+        // The map's route layer has it.
+        let (_, lines) = route_lines(&view, &LookAhead::default()).unwrap();
+        assert_eq!(lines.off_road.len(), 1);
+        // Across the field (the straight line is thinned to its ends).
+        let l = &lines.off_road[0];
+        assert!(l.iter().all(|p| (p[0] - 100.0).abs() < 25.0), "{l:?}");
+        assert!(
+            l.iter().any(|p| p[1] < 60.0) && l.iter().any(|p| p[1] > 140.0),
+            "{l:?}"
+        );
     }
 
     /// The tile cache writes tiles into their slots and clears stale ones.

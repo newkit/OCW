@@ -463,6 +463,27 @@ pub fn tile_plants(
     season: Option<&SeasonDay>,
     ground: &TileGround,
 ) -> TilePlants {
+    tile_plants_with(pkg, key, classed, keep, season, ground, &[])
+}
+
+/// Half the lane the fields' stands leave free along a ride's off-road
+/// part (m, from its line; 2.7): the 3 m track and a little room. A stand
+/// cell nearer than this (to any point of the cell) is not drawn, and the
+/// stand around it ends there as at any other edge (a low one comes down
+/// to the ground, a tall one in a side).
+pub const LANE_CLEAR_M: f64 = 2.0;
+
+/// [`tile_plants`] with the `lanes` (package metres x, z) of the ride's
+/// off-road parts kept free of the fields' stands ([`LANE_CLEAR_M`]).
+pub fn tile_plants_with(
+    pkg: &WorldPackage,
+    key: TileKey,
+    classed: &[(TreeSite, Option<LandClass>)],
+    keep: Keep,
+    season: Option<&SeasonDay>,
+    ground: &TileGround,
+    lanes: &[Vec<[f64; 2]>],
+) -> TilePlants {
     let size = pkg.tile_size_m;
     let o = key.origin(f64::from(size));
     // The species of the trees: the same rules as the trunks off the road
@@ -642,7 +663,16 @@ pub fn tile_plants(
         }
     }
     // The fields' stands.
-    stands(pkg, key, &mut chunks, &chunk_of, keep, season, ground);
+    stands(
+        pkg,
+        key,
+        &mut chunks,
+        &chunk_of,
+        keep,
+        season,
+        ground,
+        lanes,
+    );
     chunks.retain(|c| !c.near.is_empty() || !c.far.indices.is_empty());
     details.retain(|c| !c.near.is_empty());
     for c in chunks.iter_mut().chain(details.iter_mut()) {
@@ -656,11 +686,58 @@ pub fn tile_plants(
     }
 }
 
+/// Whether the stand cell of side `cs` centred at (x, z) comes within
+/// [`LANE_CLEAR_M`] of one of the `lanes` (polylines, x / z).
+pub fn in_lane(lanes: &[Vec<[f64; 2]>], x: f64, z: f64, cs: f64) -> bool {
+    let h = cs / 2.0;
+    let reach = LANE_CLEAR_M;
+    lanes.iter().any(|line| {
+        line.windows(2).any(|w| {
+            let (a, b) = (w[0], w[1]);
+            // Quick reject by the boxes.
+            if a[0].min(b[0]) > x + h + reach
+                || a[0].max(b[0]) < x - h - reach
+                || a[1].min(b[1]) > z + h + reach
+                || a[1].max(b[1]) < z - h - reach
+            {
+                return false;
+            }
+            segment_box_distance(a, b, [x - h, z - h], [x + h, z + h]) < reach
+        })
+    })
+}
+
+/// Distance (m) from the segment a–b to the box `lo`–`hi` (0 if they
+/// touch): the least over the segment's points, sampled finely enough
+/// for a few-metre box.
+fn segment_box_distance(a: [f64; 2], b: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> f64 {
+    let box_d = |p: [f64; 2]| {
+        let dx = (lo[0] - p[0]).max(p[0] - hi[0]).max(0.0);
+        let dz = (lo[1] - p[1]).max(p[1] - hi[1]).max(0.0);
+        dx.hypot(dz)
+    };
+    // The distance to a convex box along a segment is convex in t: a
+    // ternary search finds its least.
+    let at = |t: f64| box_d([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    let (mut l, mut r) = (0.0, 1.0);
+    for _ in 0..40 {
+        let (m1, m2) = (l + (r - l) / 3.0, r - (r - l) / 3.0);
+        if at(m1) <= at(m2) {
+            r = m2;
+        } else {
+            l = m1;
+        }
+    }
+    at((l + r) / 2.0).min(at(0.0)).min(at(1.0))
+}
+
 /// The stands of maize, cereals, sunflowers, rapeseed and potatoes: a
 /// canopy per cell of section `VEGE` (near chunks only) on the drawn
 /// `ground` at its corners and its centre; where the neighbour has not the
 /// same stand, a tall stand ends in a side, a low one comes down to the
-/// ground ([`TAPER_BELOW_M`]).
+/// ground ([`TAPER_BELOW_M`]). Cells in a ride's `lanes` ([`in_lane`])
+/// are left out like the cells along a road.
+#[allow(clippy::too_many_arguments)]
 fn stands(
     pkg: &WorldPackage,
     key: TileKey,
@@ -669,6 +746,7 @@ fn stands(
     keep: Keep,
     season: Option<&SeasonDay>,
     ground: &TileGround,
+    lanes: &[Vec<[f64; 2]>],
 ) {
     let Some(veg) = pkg.look.vegetation.as_ref() else {
         return;
@@ -714,7 +792,10 @@ fn stands(
                 )
             })?;
             let (x, z) = ((gc as f64 + 0.5) * cs, (gr as f64 + 0.5) * cs);
-            if keep.is_some_and(|f| !f([x, z])) || !plantings::stand_clear(pkg, &roads, x, z, cs) {
+            if keep.is_some_and(|f| !f([x, z]))
+                || !plantings::stand_clear(pkg, &roads, x, z, cs)
+                || in_lane(lanes, x, z, cs)
+            {
                 return None;
             }
             let band = (ground.height(x, z).unwrap_or(0.0) / 100.0).round() as i64;
@@ -1118,6 +1199,68 @@ mod tests {
             }
         }
         (shares, cells)
+    }
+
+    /// The car-park start's video (2026-12-13, spec 2.7): the off-road
+    /// part crossed a cereal field, and the rider rode under its 0.9 m
+    /// canopy – cut at the hips, the camera seeing the ground below only
+    /// where the canopy fades out near it. A ride's off-road lines keep a
+    /// lane free of the fields' stands; the stand around it ends there,
+    /// and away from the lane it is unchanged.
+    #[test]
+    fn the_stands_leave_a_lane_free_along_an_off_road_part() {
+        let pkg = field_tile(|_, _| 300.0);
+        let key = TileKey { x: 0, z: 0 };
+        let lane = vec![[120.0, 80.0], [480.0, 560.0], [500.0, 900.0]];
+        let cells_of = |look: &crate::package::TileLook| {
+            let m = crate::package::build_tile_meshes_with(&pkg, key, None, look, None).unwrap();
+            m.plants
+                .chunks
+                .iter()
+                .flat_map(|ch| {
+                    let o = Vec3::from(ch.origin);
+                    ch.near.stands.iter().map(move |c| (c.centre + o, c.size))
+                })
+                .collect::<Vec<_>>()
+        };
+        let all = cells_of(&Default::default());
+        let kept = cells_of(&crate::package::TileLook::default().with_lanes(vec![lane.clone()]));
+        assert!(!all.is_empty() && kept.len() < all.len());
+        // No stand cell reaches within the lane.
+        let line_d = |p: [f64; 2]| {
+            lane.windows(2)
+                .map(|w| {
+                    let (a, b) = (w[0], w[1]);
+                    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz))
+                        .clamp(0.0, 1.0);
+                    (p[0] - a[0] - dx * t).hypot(p[1] - a[1] - dz * t)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        for (c, size) in &kept {
+            let h = f64::from(*size) / 2.0;
+            for (dx, dz) in [(-h, -h), (h, -h), (-h, h), (h, h), (0.0, 0.0)] {
+                let d = line_d([f64::from(c.x) + dx, f64::from(c.z) + dz]);
+                assert!(
+                    d >= LANE_CLEAR_M - 1e-6,
+                    "a stand cell at {c} reaches {d:.2} m from the line"
+                );
+            }
+        }
+        // The lane is narrow: the cells taken out are those near the line
+        // (a lane of 4 m: at most three cells across, a few more at the bend).
+        let taken = all.len() - kept.len();
+        let (length, cell) = (600.0 + 340.6, f64::from(all[0].1));
+        assert!(
+            (taken as f64) < length / cell * 3.5 && (taken as f64) > length / cell,
+            "{taken} cells of {cell} m taken out along {length} m"
+        );
+        // Without lanes the tile is as before.
+        assert_eq!(
+            cells_of(&crate::package::TileLook::default().with_lanes(Vec::new())),
+            all
+        );
     }
 
     /// Regression (2026-11-17, Tenerife: green slabs floating over the

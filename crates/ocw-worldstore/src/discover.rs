@@ -278,6 +278,7 @@ impl StreamedWorld {
                     name: r.clone(),
                     steps: Vec::new(),
                     is_loop: false,
+                    off_road: Default::default(),
                 })
                 .collect(),
             ..PackageSummary::default()
@@ -732,6 +733,7 @@ mod tests {
                     name: (*r).into(),
                     steps: Vec::new(),
                     is_loop: false,
+                    off_road: Default::default(),
                 })
                 .collect(),
             region: region.map(|[s, w, n, e]| PackageRegion::bbox(s, w, n, e)),

@@ -547,16 +547,18 @@ pub fn to_segments(net: &RoadNetwork, steps: &[Step]) -> Result<Vec<Segment>, u6
         .collect()
 }
 
-/// The stored steps of segments on `net`.
+/// The stored steps of segments on `net`. Off-road parts (spec 2.7) are
+/// left out: the planner's legs run on the roads and never contain one.
 pub fn to_steps(net: &RoadNetwork, segs: &[Segment]) -> Vec<Step> {
     segs.iter()
-        .map(|s| match *s {
-            Segment::Edge { edge, from_m, to_m } => Step::Edge {
+        .filter_map(|s| match *s {
+            Segment::Edge { edge, from_m, to_m } => Some(Step::Edge {
                 id: net.edge(edge).id.0,
                 from_m,
                 to_m,
-            },
-            Segment::Turnaround(_) => Step::Turn,
+            }),
+            Segment::Turnaround(_) => Some(Step::Turn),
+            Segment::Track(_) => None,
         })
         .collect()
 }
@@ -621,7 +623,7 @@ pub fn geometry_along(net: &RoadNetwork, steps: &[Segment], every_m: f64) -> Geo
         .iter()
         .map(|s| match *s {
             Segment::Edge { from_m, to_m, .. } => (to_m - from_m).abs(),
-            Segment::Turnaround(_) => 0.0,
+            Segment::Turnaround(_) | Segment::Track(_) => 0.0,
         })
         .sum();
     let n = (length / every_m.max(1.0)).ceil().max(1.0) as usize;
@@ -827,7 +829,7 @@ impl Editor<'_> {
                     Segment::Edge { edge, from_m, to_m } => {
                         !self.costs.allows(edge, to_m >= from_m)
                     }
-                    Segment::Turnaround(_) => false,
+                    Segment::Turnaround(_) | Segment::Track(_) => false,
                 }),
             };
             if wrong {
@@ -1449,11 +1451,11 @@ pub fn check_continuity(net: &RoadNetwork, d: &RouteDoc) -> Vec<Finding> {
                 let ends = |segs: &[Segment]| {
                     let first = segs.iter().find_map(|s| match *s {
                         Segment::Edge { edge, from_m, .. } => Some((edge, from_m)),
-                        Segment::Turnaround(_) => None,
+                        Segment::Turnaround(_) | Segment::Track(_) => None,
                     });
                     let last = segs.iter().rev().find_map(|s| match *s {
                         Segment::Edge { edge, to_m, .. } => Some((edge, to_m)),
-                        Segment::Turnaround(_) => None,
+                        Segment::Turnaround(_) | Segment::Track(_) => None,
                     });
                     (first, last)
                 };

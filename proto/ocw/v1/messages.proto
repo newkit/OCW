@@ -618,6 +618,12 @@ message Hello {
   // and may run more (a hosted ride each). Absent or empty: `main` (and
   // every older client); an unknown room is refused.
   optional string room = 14;
+  // The client rides routes with off-road parts (track steps, spec 2.2.1
+  // *Off-road parts of a route*): it reads Welcome.graph_route_text and
+  // PathStep.track. A server whose route has such parts refuses a client
+  // without it with a Reject that says to update the app; absent (every
+  // older client): refused there, joins every other room as before.
+  bool route_tracks = 15;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1435,6 +1441,10 @@ message PathStep {
   // 3 manual (spec §2.2.2), 4 the edge of the cached area while the
   // world is offline (spec 4.7.4).
   uint32 turnaround = 4;
+  // Instead of an edge, off-road part N − 1 of the session's route
+  // (Welcome.graph_route_text, spec 2.2.1 *Off-road parts of a route*);
+  // 0: not one. Only sent to clients with Hello.route_tracks.
+  uint32 track = 5;
 }
 
 message Welcome {
@@ -1526,6 +1536,19 @@ message Welcome {
   // A grid world: the version, signed root and graph blocks the session
   // rides (spec 4.7.4 S-3c). Absent for a package and from older servers.
   WorldGridId world_grid = 32;
+  // The session's route as `ocw-graph-route 1` text when it has off-road
+  // parts (spec 2.2.1 *Off-road parts of a route*): their points with the
+  // heights and surfaces the server rides, so the client rides the same
+  // line. Empty: no route, or one of the package's routes without such
+  // parts (the client finds it by graph_route's name). Only sent to
+  // clients with Hello.route_tracks (others are refused).
+  string graph_route_text = 33;
+  // A route ride without a world package (a route file, or a GPX that lies
+  // outside every world, spec 2.2.1 *Off-road parts of a route*): the
+  // route as `ocw-route 1` text, so a client that does not have the file
+  // rides the same route. Empty for world rides, test routes and from
+  // older servers.
+  string route_file_text = 34;
 }
 
 enum ClockMode {

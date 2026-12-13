@@ -103,7 +103,14 @@ fn desktop_rows(world: &World, page: settings_pages::Page) -> Option<Vec<setting
         return Some(rows);
     }
     if page.is_ride_page() {
-        return Some(crate::ride::pages::rows(page, catalog));
+        let mut rows = crate::ride::pages::rows(page, catalog);
+        // The import dialog's off-road rule above the files (2.7 Q3 (d)).
+        if page == settings_pages::Page::GpxImport
+            && let Some(us) = world.get_resource::<ocw_ui::settings::UserSettings>()
+        {
+            rows.splice(0..0, crate::ride::pages::off_road_rows(&us.settings));
+        }
+        return Some(rows);
     }
     None
 }
@@ -646,6 +653,41 @@ mod tests {
         )));
         c.0.on_server_message(&bytes, now);
         assert!(c.0.results_showing(now));
+    }
+
+    /// Navi → GPX import, the import dialog: the off-road rule's two rows
+    /// above the files (spec 2.7 Q3 (d)), stepped with → / ← like any
+    /// setting; the import then matches with the new values.
+    #[test]
+    fn the_gpx_import_dialog_sets_the_off_road_rule() {
+        let mut app = app_with(|a| {
+            if !a.is_plugin_added::<ocw_ui::settings::SettingsPlugin>() {
+                a.add_plugins(ocw_ui::settings::SettingsPlugin);
+            }
+        });
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue("menu gpx-import");
+        app.update();
+        app.update();
+        let v = view(&app);
+        assert_eq!(v.title, "GPX import");
+        assert!(v.items[0].starts_with("Off-road from"), "{:?}", v.items);
+        assert!(v.items[0].contains("80 m of track"), "{:?}", v.items);
+        assert!(v.items[1].starts_with("Away from roads"), "{:?}", v.items);
+        assert!(v.items[1].contains("30 m"), "{:?}", v.items);
+        assert_eq!(v.focused, 0);
+        tap(&mut app, KeyCode::ArrowRight);
+        tap(&mut app, KeyCode::ArrowRight);
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::ArrowLeft);
+        let v = view(&app);
+        assert!(v.items[0].contains("100 m of track"), "{:?}", v.items);
+        assert!(v.items[1].contains("25 m"), "{:?}", v.items);
+        assert_eq!(
+            crate::ride::import_rule(app.world()),
+            ocw_world::OffRoadRule::new(100.0, 25.0)
+        );
     }
 
     #[test]

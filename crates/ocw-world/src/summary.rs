@@ -265,6 +265,7 @@ mod tests {
                 to_m: 100.0,
             }],
             is_loop: false,
+            off_road: Default::default(),
         };
         WorldPackage {
             name: "Example Land".into(),

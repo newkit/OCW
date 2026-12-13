@@ -73,6 +73,19 @@ fn ask(label: impl Into<String>, value: impl Into<String>, line: String) -> Row 
     }
 }
 
+/// Navi → GPX import's off-road rule (spec 2.7 Q3 (d)): two rows above
+/// the files, ← / → step `route.offroad_min_m` and `route.offroad_away_m`
+/// (the import matches with them and stores them with the route).
+pub fn off_road_rows(settings: &ocw_client::settings::Settings) -> Vec<Row> {
+    use ocw_client::menu::pages::setting_row;
+    use ocw_client::settings::{OFF_ROAD_AWAY, OFF_ROAD_MIN};
+    let mut min = setting_row(settings, OFF_ROAD_MIN, "Off-road from");
+    min.value = min.value.map(|v| format!("{v} m of track"));
+    let mut away = setting_row(settings, OFF_ROAD_AWAY, "Away from roads");
+    away.value = away.value.map(|v| format!("{v} m"));
+    vec![min, away]
+}
+
 /// A row label of at most this many characters fits in two lines.
 #[cfg(test)]
 pub use ocw_client::menu::pages::MAX_ROW_CHARS;
