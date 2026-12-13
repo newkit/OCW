@@ -36,6 +36,9 @@ pub mod netsim;
 // Real weather (spec §14 Phase 9, S7): the session's feed (pure) and the
 // HTTP requests (native only, `realweather::http`).
 pub mod realweather;
+// A room's scheduled event: started at its time, locked, its results
+// (spec 6.2 *Rooms*); pure, shared with the room code.
+pub mod scheduled;
 // QUIC (spec §6.2) and world packages from disk: native only; the browser
 // app (spec §14 Phase 10) runs the server in its frame loop.
 #[cfg(not(target_arch = "wasm32"))]
@@ -483,6 +486,13 @@ pub struct GameServer {
     /// Compact and split snapshots, `RiderInfo` and the inputs' ack
     /// (spec 6.2.1 T1, T2, O1, O2).
     compact: compact::Compact,
+    /// A room's scheduled event and what became of it (spec 6.2 *Rooms*,
+    /// [`GameServer::set_scheduled_event`]).
+    scheduled: Option<scheduled::Scheduled>,
+    /// The organiser's account (`sub`) of a room (spec 6.2 *Rooms*): its
+    /// rider is the session's host and may start and cancel events
+    /// ([`GameServer::set_organiser`]).
+    organiser: Option<String>,
 }
 
 /// A world switch the host asked for (spec §3.2.1), checked and waiting
@@ -741,6 +751,8 @@ impl GameServer {
             not_hearing_you: BTreeMap::new(),
             directed: Vec::new(),
             compact: compact::Compact::default(),
+            scheduled: None,
+            organiser: None,
         }
     }
 
@@ -1255,8 +1267,13 @@ impl GameServer {
     }
 
     /// The host of a shared session: the rider connected longest (lowest
-    /// connection id); `None` while nobody is connected.
+    /// connection id); `None` while nobody is connected. In a room with an
+    /// organiser (spec 6.2 *Rooms*) only the organiser's rider is the host
+    /// (`None` while the organiser is away).
     pub fn host(&self) -> Option<RiderId> {
+        if self.organiser.is_some() {
+            return self.organiser_rider();
+        }
         self.riders.values().next().copied()
     }
 
@@ -1592,7 +1609,7 @@ impl GameServer {
                 None
             }
             (C::Dev(cmd), Some(rider)) => Some(self.dev_command(rider, cmd)),
-            (C::Event(req), Some(_)) => Some(self.event_request(req)),
+            (C::Event(req), Some(rider)) => Some(self.event_request(rider, req)),
             (C::Clock(req), Some(rider)) => Some(self.clock_request(rider, &req)),
             (C::Weather(req), Some(rider)) => Some(self.weather_request(rider, &req)),
             (C::World(req), Some(rider)) => Some(self.world_request(conn, rider, req)),
@@ -2667,10 +2684,11 @@ impl GameServer {
         std::mem::take(&mut self.directed)
     }
 
-    /// Starts or cancels an event (spec §2.3; local server only).
-    fn event_request(&mut self, req: v1::EventRequest) -> S {
+    /// Starts or cancels an event (spec §2.3): the local server's single
+    /// player, a room's organiser (spec 6.2 *Rooms*).
+    fn event_request(&mut self, rider: RiderId, req: v1::EventRequest) -> S {
         let result = |ok: bool, message: String| S::DevResult(v1::DevCommandResult { ok, message });
-        if !self.config.allow_local_events {
+        if !self.config.allow_local_events && !self.is_organiser(rider) {
             return result(
                 false,
                 "events on this server are scheduled by the organizer".into(),
@@ -2685,84 +2703,94 @@ impl GameServer {
                 None => result(false, "no event to cancel".into()),
             },
             Some(v1::event_request::Req::Start(start)) => {
-                let Some(spec) = ocw_protocol::event_spec(&start) else {
-                    return result(false, "unknown event kind".into());
-                };
-                if self.session.course_length().is_none() {
-                    return result(
-                        false,
-                        "events need a route (free ride has no fixed course)".into(),
-                    );
-                }
-                // The field: a time trial is ridden alone; races and group
-                // rides get the bots asked for (or keep the current ones).
-                let bots = match spec {
-                    EventSpec::TimeTrial { .. } => Some(0),
-                    _ => start.bots.map(|b| b.min(MAX_EVENT_BOTS)),
-                };
-                if let Some(n) = bots {
-                    for id in self.session.bots() {
-                        self.session.remove_rider(id);
-                    }
-                    for i in 0..n {
-                        add_numbered_bot(&mut self.session, i);
-                    }
-                }
-                // The organiser's rules (spec §14 Phase 12 K6): collisions,
-                // race mode, weather physics, damage, the riding aids,
-                // chaotic bots, the time limit; riders cannot change them
-                // until the event is over.
-                let rules = ocw_protocol::event_rules(&start);
-                let weather = ocw_protocol::event_weather(&start);
-                // The organiser's road traffic (spec 14 Phase 18, Q2;
-                // absent: none, races included).
-                let road = ocw_protocol::traffic::event_traffic(&start);
-                let started = self.session.start_event(spec).map(|e| e.id);
-                if let Ok(id) = started {
-                    self.session.set_event_rules(&rules);
-                    self.set_event_weather(id, weather);
-                    self.set_event_traffic(id, road);
-                }
-                match started.map(|_| self.session.event().expect("just started")) {
-                    Ok(ev) => {
-                        let what = match ev.kind {
-                            EventKind::GroupRide { target_w } => {
-                                format!("group ride at {target_w:.0} W")
-                            }
-                            EventKind::Race { length_m, laps } => {
-                                format!("race over {}", distance_label(length_m, laps))
-                            }
-                            EventKind::TimeTrial { length_m, laps } => {
-                                format!("time trial over {}", distance_label(length_m, laps))
-                            }
-                        };
-                        let mut weather = self
-                            .event_weather()
-                            .map(|w| format!(", weather: {}", w.label()))
-                            .unwrap_or_default();
-                        if ev.weather_physics {
-                            weather.push_str(", weather physics on");
-                        }
-                        weather.push_str(&organiser_summary(ev));
-                        if let Some(r) = self.event_traffic().filter(|r| r.level.is_on()) {
-                            weather.push_str(&format!(", road traffic {}", r.summary()));
-                        }
-                        result(
-                            true,
-                            format!(
-                                "{what}, {} rider{}, {} mode ({}){weather}: start in {:.0} s",
-                                ev.entrants.len(),
-                                if ev.entrants.len() == 1 { "" } else { "s" },
-                                ev.physics.name(),
-                                ev.physics.describe(),
-                                ocw_sim::event::COUNTDOWN_S
-                            ),
-                        )
-                    }
-                    Err(e) => result(false, e),
-                }
+                let (ok, message) = self.begin_event(&start);
+                result(ok, message)
             }
             None => result(false, "empty event request".into()),
+        }
+    }
+
+    /// Starts the event `start` asks for with its organiser's rules (spec
+    /// §2.3, 14 Phase 12 K6): a rider's request on the local server or
+    /// from a room's organiser, a room's scheduled event at its time (spec
+    /// 6.2 *Rooms*). The answer's text either way.
+    fn begin_event(&mut self, start: &v1::EventStart) -> (bool, String) {
+        let result = |ok: bool, message: String| (ok, message);
+        let Some(spec) = ocw_protocol::event_spec(start) else {
+            return result(false, "unknown event kind".into());
+        };
+        if self.session.course_length().is_none() {
+            return result(
+                false,
+                "events need a route (free ride has no fixed course)".into(),
+            );
+        }
+        // The field: a time trial is ridden alone; races and group
+        // rides get the bots asked for (or keep the current ones).
+        let bots = match spec {
+            EventSpec::TimeTrial { .. } => Some(0),
+            _ => start.bots.map(|b| b.min(MAX_EVENT_BOTS)),
+        };
+        if let Some(n) = bots {
+            for id in self.session.bots() {
+                self.session.remove_rider(id);
+            }
+            for i in 0..n {
+                add_numbered_bot(&mut self.session, i);
+            }
+        }
+        // The organiser's rules (spec §14 Phase 12 K6): collisions,
+        // race mode, weather physics, damage, the riding aids,
+        // chaotic bots, the time limit; riders cannot change them
+        // until the event is over.
+        let rules = ocw_protocol::event_rules(start);
+        let weather = ocw_protocol::event_weather(start);
+        // The organiser's road traffic (spec 14 Phase 18, Q2;
+        // absent: none, races included).
+        let road = ocw_protocol::traffic::event_traffic(start);
+        let started = self.session.start_event(spec).map(|e| e.id);
+        if let Ok(id) = started {
+            self.session.set_event_rules(&rules);
+            self.set_event_weather(id, weather);
+            self.set_event_traffic(id, road);
+        }
+        match started.map(|_| self.session.event().expect("just started")) {
+            Ok(ev) => {
+                let what = match ev.kind {
+                    EventKind::GroupRide { target_w } => {
+                        format!("group ride at {target_w:.0} W")
+                    }
+                    EventKind::Race { length_m, laps } => {
+                        format!("race over {}", distance_label(length_m, laps))
+                    }
+                    EventKind::TimeTrial { length_m, laps } => {
+                        format!("time trial over {}", distance_label(length_m, laps))
+                    }
+                };
+                let mut weather = self
+                    .event_weather()
+                    .map(|w| format!(", weather: {}", w.label()))
+                    .unwrap_or_default();
+                if ev.weather_physics {
+                    weather.push_str(", weather physics on");
+                }
+                weather.push_str(&organiser_summary(ev));
+                if let Some(r) = self.event_traffic().filter(|r| r.level.is_on()) {
+                    weather.push_str(&format!(", road traffic {}", r.summary()));
+                }
+                result(
+                    true,
+                    format!(
+                        "{what}, {} rider{}, {} mode ({}){weather}: start in {:.0} s",
+                        ev.entrants.len(),
+                        if ev.entrants.len() == 1 { "" } else { "s" },
+                        ev.physics.name(),
+                        ev.physics.describe(),
+                        ocw_sim::event::COUNTDOWN_S
+                    ),
+                )
+            }
+            Err(e) => result(false, e),
         }
     }
 

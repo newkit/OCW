@@ -657,13 +657,20 @@ fn room_statuses(rooms: &[Room], loads: &[RoomLoad]) -> Vec<ocw_server::rooms::R
             world: Some(r.world.clone()),
             riders: r.server.connections().count(),
             mean_tick: r.took / SIM_TICK_HZ,
+            event: r.server.scheduled_event_status(),
         })
-        .chain(loads.iter().map(|(spec, _)| RoomStatus {
-            spec: spec.clone(),
-            state: RoomState::Loading,
-            world: None,
-            riders: 0,
-            mean_tick: Duration::ZERO,
+        .chain(loads.iter().map(|(spec, _)| {
+            RoomStatus {
+                spec: spec.clone(),
+                state: RoomState::Loading,
+                world: None,
+                riders: 0,
+                mean_tick: Duration::ZERO,
+                event: spec
+                    .event
+                    .as_ref()
+                    .map(|e| ocw_server::rooms::RoomEventStatus::scheduled(e.start_unix_s)),
+            }
         }))
         .collect()
 }
@@ -679,8 +686,13 @@ fn join_room(args: &Args, s: &ocw_server::rooms::RoomStatus) -> ocw_server::net:
         title: s.spec.title.clone(),
         world: s.world.as_ref().and_then(|w| w.id.clone()),
         world_version: s.world.as_ref().and_then(|w| w.version),
-        route: s.spec.route.clone(),
-        starts_at_unix_s: s.spec.starts_at_unix_s,
+        // A route text names its route once the world loaded.
+        route: s
+            .spec
+            .route
+            .clone()
+            .or_else(|| s.world.as_ref().and_then(|w| w.route.clone())),
+        starts_at_unix_s: s.spec.starts_at(),
         state: s.state.word().to_owned(),
         riders: s.riders,
     }
@@ -697,7 +709,13 @@ fn apply_room_order(
     use ocw_server::rooms::{RoomOrder, check_id};
     match order {
         RoomOrder::Open(spec) => {
-            let refused = check_id(&spec.id).err().or_else(|| {
+            // A room that is not valid (its route text, its event's rules,
+            // its time of day) does not open (spec 6.2 *Rooms*).
+            let (spec, invalid) = match spec.clone().checked() {
+                Ok(s) => (s, None),
+                Err(e) => (spec, Some(e)),
+            };
+            let refused = invalid.or_else(|| check_id(&spec.id).err()).or_else(|| {
                 if rooms.iter().any(|r| r.spec.id == spec.id)
                     || loads.iter().any(|(s, _)| s.id == spec.id)
                 {
@@ -718,17 +736,25 @@ fn apply_room_order(
             let started = load_options(args).and_then(|opts| {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (world, route) = (spec.world.clone(), spec.route.clone());
+                let route_text = spec.route_text.clone();
                 let (neighbours, seed) = (!args.no_neighbours, args.seed);
                 thread::Builder::new()
                     .name("ocw-room-load".into())
                     .spawn(move || {
-                        let r = ocw_server::worlds::load_course_at(
-                            &world,
-                            route.as_deref(),
-                            &opts,
-                            neighbours,
-                            seed,
-                        );
+                        let r = match &route_text {
+                            // A route text made for this world (spec 6.2
+                            // *Rooms*): refused when it names another.
+                            Some(text) => ocw_server::worlds::load_course_text(
+                                &world, text, &opts, neighbours, seed,
+                            ),
+                            None => ocw_server::worlds::load_course_at(
+                                &world,
+                                route.as_deref(),
+                                &opts,
+                                neighbours,
+                                seed,
+                            ),
+                        };
                         let _ = tx.send(r);
                     })
                     .map_err(|e| e.to_string())?;
@@ -761,6 +787,7 @@ fn apply_room_order(
 fn finish_room_loads(
     loads: &mut Vec<RoomLoad>,
     base: &ServerConfig,
+    weather_provider: ocw_weather::real::Choice,
     opened: &mut u64,
 ) -> Vec<Room> {
     let mut done = Vec::new();
@@ -788,7 +815,27 @@ fn finish_room_loads(
                 config.bots = spec.bots.unwrap_or(base.bots);
                 config.geo_origin = Some(origin.origin());
                 config.geo_projection = Some(origin);
+                // An event in the real weather (spec 6.2 *Rooms*): the
+                // place's, from the opening, and nobody changes it.
+                if spec.event.as_ref().is_some_and(|e| e.real_weather()) {
+                    config.real_weather = Some(base.real_weather.unwrap_or(weather_provider));
+                    config.weather = None;
+                    config.weather_access = ocw_server::ClockAccess::Nobody;
+                }
                 let mut server = GameServer::new(course, config);
+                // The organiser, the scheduled event and the time of day.
+                server.set_organiser(spec.organiser.clone());
+                if let Some(ev) = &spec.event {
+                    match ev.scheduled() {
+                        Ok(s) => server.set_scheduled_event(Some(s)),
+                        Err(e) => tracing::warn!(room = %spec.id, %e, "room event left out"),
+                    }
+                }
+                if let Some(h) = spec.time_of_day
+                    && let Err(e) = server.set_time_of_day(h)
+                {
+                    tracing::warn!(room = %spec.id, %e, "room time of day left out");
+                }
                 server.set_connection_base(ocw_server::rooms::connection_base(*opened));
                 server.set_world_grid(change.grid.clone());
                 server.set_weather_fetcher(Box::new(
@@ -1062,6 +1109,8 @@ pub fn run(args: &Args, extras: Extras) {
                     &ocw_server::result_message(false, "a ride's room keeps its world"),
                 );
             }
+            // Its scheduled event by the wall clock (spec 6.2 *Rooms*).
+            room.server.poll_scheduled_event(ocw_server::unix_now_ms());
             let broadcast = room.server.tick();
             let directed = room.server.take_directed();
             if let Some(net) = &mut net {
@@ -1111,7 +1160,12 @@ pub fn run(args: &Args, extras: Extras) {
             for order in room_orders.drain(..) {
                 apply_room_order(&args, order, &mut rooms, &mut room_loads, net.as_mut());
             }
-            for room in finish_room_loads(&mut room_loads, &base_config, &mut rooms_opened) {
+            for room in finish_room_loads(
+                &mut room_loads,
+                &base_config,
+                args.weather_provider,
+                &mut rooms_opened,
+            ) {
                 tracing::info!(room = %room.spec.id, title = %room.spec.title, world = ?room.world.id, "room open");
                 rooms.push(room);
             }
@@ -1959,5 +2013,160 @@ mod tests {
         assert!(
             Args::try_parse_from(["ocw-server", "--voice-public-url", "wss://x.example"]).is_err()
         );
+    }
+
+    /// Spec 6.2 *Rooms*: a room with an organiser's race a few seconds
+    /// ahead, opened as the game loop opens it (`finish_room_loads`):
+    /// the countdown starts 5 s before GO, GO is at the start time, the
+    /// field is locked (a rider can neither start nor cancel an event),
+    /// the organiser's account – only it – is the host, and once the race
+    /// is over its results are in the room's status with the accounts.
+    /// The wall clock is the test's.
+    #[test]
+    fn a_rooms_scheduled_race_counts_down_runs_locked_and_reports_results() {
+        use crate::rooms::{RoomEventState, RoomSpec};
+        use crate::scheduled::test_riders::{ask, join, verifier};
+        use ocw_protocol::v1::event_request::Req;
+        const T0_MS: i64 = 1_800_000_000_000;
+        let start_s = T0_MS / 1000 + 8;
+        let spec: RoomSpec = serde_json::from_value(serde_json::json!({
+            "id": "evening-race",
+            "title": "Evening race",
+            "world": "testland",
+            "route": "Test Loop",
+            "organiser": "acc-ada-rider",
+            "time_of_day": 19.0,
+            "event": {
+                "kind": "race",
+                "start_unix_s": start_s,
+                "length_m": 150,
+                "bots": 2,
+                "time_limit_s": 30,
+                "collisions": "off"
+            }
+        }))
+        .unwrap();
+        let spec = spec.checked().unwrap();
+        let base = ServerConfig {
+            auth: Some(verifier()),
+            ..Default::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok((
+            Course::Route(Route::test_loop()),
+            ocw_protocol::v1::WorldChange::default(),
+            ocw_world::geo::Projection::local(47.141, 9.521),
+        )))
+        .unwrap();
+        let mut loads: Vec<RoomLoad> = vec![(spec, rx)];
+        let mut opened = 0;
+        let mut rooms = finish_room_loads(
+            &mut loads,
+            &base,
+            ocw_weather::real::Choice::default(),
+            &mut opened,
+        );
+        assert_eq!(rooms.len(), 1);
+        let status = |rooms: &[Room]| room_statuses(rooms, &[]).remove(0).event.unwrap();
+        assert_eq!(status(&rooms).state, RoomEventState::Scheduled);
+        assert_eq!(status(&rooms).start_unix_s, start_s);
+        let s = &mut rooms[0].server;
+        let (bea, bea_id) = join(s, "Bea Climber", Some("acc-bea-climber"));
+        let (ada, ada_id) = join(s, "Ada Rider", Some("acc-ada-rider"));
+        let (cy, _) = join(s, "Cy Sprinter", None);
+        assert_eq!(s.host(), Some(ada_id), "the organiser, not the first rider");
+        assert_ne!(s.host(), Some(bea_id));
+        // The room's time of day: 19:00 at the place.
+        let zone = ocw_sky::zone::Zone::get(&ocw_sky::zone::zone_for(47.141, 9.521)).unwrap();
+        let hour = zone.local(s.clock.now(s.session_time_s())).seconds_of_day() / 3600;
+        assert_eq!(hour, 19);
+        let race = ocw_protocol::event_start(
+            &ocw_sim::EventSpec::Race {
+                laps: None,
+                length_m: Some(400.0),
+            },
+            None,
+        );
+        let (ok, msg) = ask(s, bea, Req::Start(race.clone()));
+        assert!(!ok && msg.contains("organizer"), "before: {msg}");
+        let mut now = T0_MS;
+        let (mut countdown_at, mut go_at) = (None, None);
+        let mut checked_lock = false;
+        for _ in 0..20_000 {
+            rooms[0].server.poll_scheduled_event(now);
+            rooms[0].server.tick();
+            let st = status(&rooms);
+            match st.state {
+                RoomEventState::Countdown if countdown_at.is_none() => countdown_at = Some(now),
+                RoomEventState::Running if go_at.is_none() => go_at = Some(now),
+                RoomEventState::Finished => break,
+                _ => {}
+            }
+            if countdown_at.is_some() && !checked_lock {
+                checked_lock = true;
+                let s = &mut rooms[0].server;
+                for c in [bea, cy] {
+                    let (ok, msg) = ask(s, c, Req::Start(race.clone()));
+                    assert!(!ok && msg.contains("organizer"), "{msg}");
+                    let (ok, msg) = ask(s, c, Req::Cancel(true));
+                    assert!(!ok && msg.contains("organizer"), "{msg}");
+                }
+            }
+            now += 20;
+        }
+        let (countdown_at, go_at) = (countdown_at.unwrap(), go_at.unwrap());
+        assert_eq!(
+            countdown_at,
+            start_s * 1000 - 5_000,
+            "the countdown: 5 s before"
+        );
+        assert!(
+            (go_at - start_s * 1000).abs() <= 40,
+            "GO at the start time: {} ms off",
+            go_at - start_s * 1000
+        );
+        let st = status(&rooms);
+        assert_eq!(st.state, RoomEventState::Finished, "{st:?}");
+        assert_eq!(st.finished_at_unix_s, Some(now / 1000));
+        let r = &st.results;
+        eprintln!(
+            "countdown at GO-{} ms, GO {} ms off, finished {} s after GO, results: {:?}",
+            start_s * 1000 - countdown_at,
+            go_at - start_s * 1000,
+            (now - start_s * 1000) / 1000,
+            r.iter()
+                .map(|x| (x.place, x.name.as_str(), x.sub.as_deref(), x.time_s, x.dnf))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(r.len(), 5, "three riders and two bots");
+        assert_eq!(
+            r.iter().map(|x| x.place).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        let ada_r = r.iter().find(|x| x.name == "Ada Rider").unwrap();
+        assert_eq!(ada_r.sub.as_deref(), Some("acc-ada-rider"));
+        assert!(!ada_r.bot);
+        let bea_r = r.iter().find(|x| x.name == "Bea Climber").unwrap();
+        assert_eq!(bea_r.sub.as_deref(), Some("acc-bea-climber"));
+        let cy_r = r.iter().find(|x| x.name == "Cy Sprinter").unwrap();
+        assert_eq!(cy_r.sub, None, "anonymous");
+        // The bots rode it; the riders who did not pedal are over the
+        // time limit.
+        let bots: Vec<_> = r.iter().filter(|x| x.bot).collect();
+        assert_eq!(bots.len(), 2);
+        assert!(
+            bots.iter()
+                .all(|b| b.time_s.is_some() && !b.dnf && b.place <= 2)
+        );
+        for x in [ada_r, bea_r, cy_r] {
+            assert!(x.dnf && x.time_s.is_none(), "{x:?}");
+            assert_eq!(x.dnf_reason.as_deref(), Some("over the time limit"));
+        }
+        // The organiser may start another event afterwards; the results stay.
+        let (ok, msg) = ask(&mut rooms[0].server, ada, Req::Start(race));
+        assert!(ok, "{msg}");
+        rooms[0].server.poll_scheduled_event(now + 1000);
+        assert_eq!(status(&rooms).results.len(), 5);
+        assert_eq!(status(&rooms).state, RoomEventState::Finished);
     }
 }
