@@ -27,7 +27,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::mesh::{Indices, PrimitiveTopology};
-use bevy::picking::events::{PointerClick, PointerOver};
+use bevy::picking::events::{PointerClick, PointerOut, PointerOver};
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::text::FontSize;
@@ -91,6 +91,11 @@ pub struct PickerRowView {
     pub gain: String,
     pub weight: String,
     pub capped: bool,
+    /// The row is what the rider has now (spec 4R: a ✓ and a solid frame).
+    pub chosen: bool,
+    /// The row is only previewed (focus, hover, ← / →; spec 4R): a lighter
+    /// outline and the word *preview*; a press chooses it.
+    pub previewed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -137,6 +142,9 @@ pub struct SwatchRowView {
     /// The swatch of the standard colour (the model's own), marked "std"
     /// – it may look like a palette colour.
     pub standard: Option<usize>,
+    /// The swatch the rider has now (spec 4R: solid frame and ✓); the
+    /// selected one is only a preview while it differs.
+    pub chosen: usize,
 }
 
 /// The tile grid as shown.
@@ -285,6 +293,9 @@ impl Default for WorkshopView {
 pub enum WorkshopPointerEvent {
     Row(usize),
     RowClick(usize),
+    /// The pointer left a row (spec 4R: the saved choice comes back
+    /// unless the pointer is over another row soon).
+    RowLeave,
     /// Over / clicked swatch `i` of the swatch row (4N Q30 (a)).
     Swatch(usize),
     SwatchClick(usize),
@@ -2898,6 +2909,9 @@ fn place_mirror(
 }
 
 const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
+/// The mark of the chosen tile or swatch (spec 4R): the UI font has no ✓
+/// (U+2713), its square root sign (U+221A) is the closest check.
+const CHECK: &str = "√";
 
 fn spawn_picker(
     commands: &mut Commands,
@@ -3068,6 +3082,9 @@ fn spawn_picker(
                     ptr.0.push(WorkshopPointerEvent::Row(i));
                 },
             )
+            .observe(|_: On<PointerOut>, mut ptr: ResMut<WorkshopPointer>| {
+                ptr.0.push(WorkshopPointerEvent::RowLeave);
+            })
             .insert(TapTarget(format!("row:{i}")))
             .observe(
                 move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
@@ -3345,9 +3362,13 @@ fn spawn_swatches(c: &mut ChildSpawnerCommands, s: &SwatchRowView, inner_w: f32)
                     padding: UiRect::all(vh(SWATCH_OUTLINE * 0.6)),
                     ..default()
                 },
-                BorderColor::all(match (selected, s.focused) {
-                    (true, true) => FOCUS,
-                    (true, false) => Color::WHITE,
+                // The chosen swatch has the solid frame; the selected one,
+                // while it is another, a lighter outline (a preview, 4R).
+                BorderColor::all(match (selected, s.focused, i == s.chosen) {
+                    (true, true, true) => FOCUS,
+                    (true, true, false) => FOCUS.with_alpha(0.55),
+                    (_, _, true) => Color::WHITE,
+                    (true, false, false) => Color::srgba(1.0, 1.0, 1.0, 0.55),
                     _ => Color::srgba(1.0, 1.0, 1.0, 0.18),
                 }),
                 BackgroundColor(Color::NONE),
@@ -3364,6 +3385,25 @@ fn spawn_swatches(c: &mut ChildSpawnerCommands, s: &SwatchRowView, inner_w: f32)
                     },
                     BackgroundColor(Color::srgb_u8(r, g, b)),
                 ));
+                // The chosen colour's ✓ (the standard one's "std" stays).
+                if i == s.chosen && s.standard != Some(i) {
+                    let [lr, lg, lb] = [r, g, b].map(f32::from);
+                    let light = 0.299 * lr + 0.587 * lg + 0.114 * lb < 128.0;
+                    inner.with_children(|m| {
+                        m.spawn((
+                            Text::new(CHECK),
+                            TextFont {
+                                font_size: FontSize::VMin(size * 0.45),
+                                ..default()
+                            },
+                            TextColor(if light {
+                                Color::srgb(0.9, 0.9, 0.9)
+                            } else {
+                                Color::srgb(0.15, 0.15, 0.17)
+                            }),
+                        ));
+                    });
+                }
                 // The standard colour's mark, light on dark colours.
                 if s.standard == Some(i) {
                     let [lr, lg, lb] = [r, g, b].map(f32::from);
@@ -3455,7 +3495,16 @@ fn spawn_tiles(
                 } else {
                     Color::srgba(1.0, 1.0, 1.0, 0.06)
                 }),
-                BorderColor::all(if focused { FOCUS } else { Color::NONE }),
+                // The chosen tile: a solid frame (white; the focus colour
+                // while focused); a previewed one: a lighter outline
+                // (spec 4R).
+                BorderColor::all(match (focused, r.chosen) {
+                    (true, true) => FOCUS,
+                    (true, false) if r.previewed => FOCUS.with_alpha(0.55),
+                    (true, false) => FOCUS,
+                    (false, true) => Color::WHITE,
+                    (false, false) => Color::NONE,
+                }),
             ))
             .with_children(|tile| {
                 let mut pic = tile.spawn((
@@ -3477,10 +3526,21 @@ fn spawn_tiles(
                     pic.insert(BackgroundColor(Color::srgb_u8(red, g, b)));
                 }
                 tile.spawn((
-                    Text::new(r.left.clone()),
+                    Text::new(if r.chosen {
+                        format!("{CHECK} {}", r.left)
+                    } else {
+                        r.left.clone()
+                    }),
                     font(1.75),
                     TextColor(Color::WHITE),
                 ));
+                if r.previewed {
+                    tile.spawn((
+                        Text::new("preview"),
+                        font(1.5),
+                        TextColor(Color::srgb(0.75, 0.9, 0.8)),
+                    ));
+                }
                 if !r.gain.is_empty() {
                     tile.spawn((Text::new(r.gain.clone()), font(1.5), TextColor(gain_colour)));
                 }
@@ -3506,6 +3566,9 @@ fn spawn_tiles(
                     ptr.0.push(WorkshopPointerEvent::Row(i));
                 },
             )
+            .observe(|_: On<PointerOut>, mut ptr: ResMut<WorkshopPointer>| {
+                ptr.0.push(WorkshopPointerEvent::RowLeave);
+            })
             .insert(TapTarget(format!("row:{i}")))
             .observe(
                 move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
@@ -3946,6 +4009,7 @@ mod tests {
             selected: 0,
             focused: true,
             standard: Some(0),
+            chosen: 0,
         });
         let (after, inner_h, inner_w) = panel_room(&v, 16.0 / 9.0);
         let (size, _) = swatch_layout(13, inner_w);

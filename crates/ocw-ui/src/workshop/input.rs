@@ -58,6 +58,9 @@ pub enum Act {
     /// The pointer is over picker row `i` / clicked it (the panel's UI).
     Row(usize),
     RowClick(usize),
+    /// The pointer left the rows (spec 4R: a preview ends, the saved
+    /// choice is shown again).
+    RowLeave,
     /// The pointer is over swatch `i` of a kit picker's colour row /
     /// clicked or tapped it (4N Q30 (a)).
     Swatch(usize),
@@ -577,20 +580,21 @@ pub fn hint(device: ActiveInput, ctx: HintCtx, own_back: bool) -> String {
         (Keyboard, Stand) => vec!["WASD: turn", "Arrows: choose", "Enter: open"],
         (Keyboard, Dress) => vec!["WASD: turn", "Arrows, Enter: open", "Esc: workshop"],
         (Keyboard, Picker) => vec!["Arrows: choose", "Enter: select", "Esc: back"],
-        (Keyboard, DressPicker) => vec!["Arrows: choose", "Q E / Tab: items", "Esc: back"],
+        (Keyboard, DressPicker) => vec!["Arrows: preview", "Enter: choose", "Esc: back"],
         (Keyboard, Dialog) => vec!["Enter: select", "Esc: back"],
         (Keyboard, TryOn) => vec!["WASD: turn", "Esc: back"],
         (Mouse, Room | Corner) => vec!["Drag: turn", "Click: go there"],
         (Mouse, Stand) => vec!["Drag: turn", "Click a marker"],
         (Mouse, Dress) => vec!["Click a marker", "Right click: workshop"],
-        (Mouse, Picker | DressPicker) => vec!["Click: choose", "Right click: back"],
+        (Mouse, Picker) => vec!["Click: choose", "Right click: back"],
+        (Mouse, DressPicker) => vec!["Hover: preview", "Click: choose", "Right click: back"],
         (Mouse, Dialog) => vec!["Click: choose"],
         (Mouse, TryOn) => vec!["Drag: turn", "Right click: back"],
         (Gamepad, Room | Corner) => vec!["R-stick: turn", "L-stick: choose", "Ⓐ go"],
         (Gamepad, Stand) => vec!["R-stick: turn", "L-stick: choose", "Ⓐ open"],
         (Gamepad, Dress) => vec!["R-stick: turn", "L-stick, Ⓐ: open", "Ⓑ workshop"],
         (Gamepad, Picker) => vec!["L-stick: choose", "Ⓐ select", "Ⓑ back"],
-        (Gamepad, DressPicker) => vec!["L-stick: choose", "LB RB / LT RT: items", "Ⓑ back"],
+        (Gamepad, DressPicker) => vec!["L-stick: preview", "Ⓐ choose", "Ⓑ back"],
         (Gamepad, Dialog) => vec!["Ⓐ select", "Ⓑ back"],
         (Gamepad, TryOn) => vec!["R-stick: turn", "Ⓑ back"],
     };

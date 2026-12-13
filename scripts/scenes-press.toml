@@ -1,0 +1,97 @@
+# Scenes of spec 14 Phase 4, 4R P1 (press to choose): before / after pictures of
+# the kit, face and body pages – each feature once with a PREVIEW (a step
+# onto another tile, nothing pressed) and once CHOSEN (the press after it).
+# Render: scripts/render-scenes.sh --scenes scripts/scenes-press.toml
+# Riders are made up and vary in body, kit and look.
+
+[defaults]
+args = ["--virtual", "--window", "2560x1440"]
+
+[[scene]]
+name = "press-socks-preview"
+description = "4R P1: the socks tiles of Bea Climber (a red striped kit) – the focused tile only previewed (marked preview, the hint, the saved one with a check mark)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 58.0\nheight_cm = 165.0\n"
+at = ["0.5=time pause", "1.5=character --skin 3 --hair long --hair-colour auburn --glasses 1", "1.6=kit.design --pattern stripes --jersey #C62828 --socks #1E88E5", "2=workshop open", "2.6=workshop.dress feet socks", "7.2=workshop right", "8.0=workshop right"]
+shot = 36
+
+[[scene]]
+name = "press-socks-chosen"
+description = "4R P1: the socks tiles of Bea Climber (a red striped kit) – the pressed tile chosen (check mark, solid frame)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 58.0\nheight_cm = 165.0\n"
+at = ["0.5=time pause", "1.5=character --skin 3 --hair long --hair-colour auburn --glasses 1", "1.6=kit.design --pattern stripes --jersey #C62828 --socks #1E88E5", "2=workshop open", "2.6=workshop.dress feet socks", "7.2=workshop right", "8.0=workshop right", "8.8=workshop select"]
+shot = 37
+
+[[scene]]
+name = "press-jersey-preview"
+description = "4R P1: the jersey designs of Cleo Sprint (a green jersey) – the focused tile only previewed (marked preview, the hint, the saved one with a check mark)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Cleo Sprint\"\n[[rider]]\nname = \"Cleo Sprint\"\nweight_kg = 84.0\nheight_cm = 183.0\n"
+at = ["0.5=time pause", "1.5=character --skin 9 --hair short --hair-colour black --beard full", "1.6=kit.design --pattern plain --jersey #2E7D32", "2=workshop open", "2.6=workshop.dress torso jersey-designs", "7.2=workshop right", "8.0=workshop right", "8.8=workshop right"]
+shot = 36
+
+[[scene]]
+name = "press-jersey-chosen"
+description = "4R P1: the jersey designs of Cleo Sprint (a green jersey) – the pressed tile chosen (check mark, solid frame)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Cleo Sprint\"\n[[rider]]\nname = \"Cleo Sprint\"\nweight_kg = 84.0\nheight_cm = 183.0\n"
+at = ["0.5=time pause", "1.5=character --skin 9 --hair short --hair-colour black --beard full", "1.6=kit.design --pattern plain --jersey #2E7D32", "2=workshop open", "2.6=workshop.dress torso jersey-designs", "7.2=workshop right", "8.0=workshop right", "8.8=workshop right", "9.600000000000001=workshop select"]
+shot = 37
+
+[[scene]]
+name = "press-bib-preview"
+description = "4R P1: the shorts (bib) tiles of Dana Roller (a yellow chevron kit) – the focused tile only previewed (marked preview, the hint, the saved one with a check mark)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Dana Roller\"\n[[rider]]\nname = \"Dana Roller\"\nweight_kg = 71.0\nheight_cm = 174.0\n"
+at = ["0.5=time pause", "1.5=character --skin 6 --hair long --hair-colour blond", "1.6=kit.design --pattern chevrons --jersey #F9A825 --shorts #1E88E5", "2=workshop open", "2.6=workshop.dress legs shorts", "7.2=workshop right", "8.0=workshop right"]
+shot = 36
+
+[[scene]]
+name = "press-bib-chosen"
+description = "4R P1: the shorts (bib) tiles of Dana Roller (a yellow chevron kit) – the pressed tile chosen (check mark, solid frame)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Dana Roller\"\n[[rider]]\nname = \"Dana Roller\"\nweight_kg = 71.0\nheight_cm = 174.0\n"
+at = ["0.5=time pause", "1.5=character --skin 6 --hair long --hair-colour blond", "1.6=kit.design --pattern chevrons --jersey #F9A825 --shorts #1E88E5", "2=workshop open", "2.6=workshop.dress legs shorts", "7.2=workshop right", "8.0=workshop right", "8.8=workshop select"]
+shot = 37
+
+[[scene]]
+name = "press-beard-preview"
+description = "4R P1: the beard tiles of Cleo Sprint (purple stripes) – the focused tile only previewed (marked preview, the hint, the saved one with a check mark)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Cleo Sprint\"\n[[rider]]\nname = \"Cleo Sprint\"\nweight_kg = 84.0\nheight_cm = 183.0\n"
+at = ["0.5=time pause", "1.5=character --skin 9 --hair short --hair-colour black --beard none", "1.6=kit.design --pattern stripes --jersey #6A1B9A", "2=workshop open", "2.6=workshop.dress character beard", "7.2=workshop right", "8.0=workshop right"]
+shot = 36
+
+[[scene]]
+name = "press-beard-chosen"
+description = "4R P1: the beard tiles of Cleo Sprint (purple stripes) – the pressed tile chosen (check mark, solid frame)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Cleo Sprint\"\n[[rider]]\nname = \"Cleo Sprint\"\nweight_kg = 84.0\nheight_cm = 183.0\n"
+at = ["0.5=time pause", "1.5=character --skin 9 --hair short --hair-colour black --beard none", "1.6=kit.design --pattern stripes --jersey #6A1B9A", "2=workshop open", "2.6=workshop.dress character beard", "7.2=workshop right", "8.0=workshop right", "8.8=workshop select"]
+shot = 37
+
+[[scene]]
+name = "press-shape-preview"
+description = "4R P1: the body shapes of Bea Climber (a teal jersey) – the focused tile only previewed (marked preview, the hint, the saved one with a check mark)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 58.0\nheight_cm = 165.0\n"
+at = ["0.5=time pause", "1.5=character --skin 3 --hair long --hair-colour auburn", "1.6=kit.design --pattern plain --jersey #00838F", "2=workshop open", "2.6=workshop.dress character body-shape", "7.2=workshop right", "8.0=workshop right"]
+shot = 36
+
+[[scene]]
+name = "press-shape-chosen"
+description = "4R P1: the body shapes of Bea Climber (a teal jersey) – the pressed tile chosen (check mark, solid frame)"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 58.0\nheight_cm = 165.0\n"
+at = ["0.5=time pause", "1.5=character --skin 3 --hair long --hair-colour auburn", "1.6=kit.design --pattern plain --jersey #00838F", "2=workshop open", "2.6=workshop.dress character body-shape", "7.2=workshop right", "8.0=workshop right", "8.8=workshop select"]
+shot = 37
+
+[[scene]]
+name = "press-socks-video"
+description = "4R P1 video: stepping over the socks tiles (preview, nothing saved), then a press chooses, then another step and Back restores"
+args = ["--route", "hills", "--bots", "0"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 58.0\nheight_cm = 165.0\n"
+at = ["0.5=time pause", "1.5=character --skin 3 --hair long --hair-colour auburn --glasses 1", "1.6=kit.design --pattern stripes --jersey #C62828 --socks #1E88E5", "2=workshop open", "2.6=workshop.dress feet socks", "4.5=workshop right", "6=workshop right", "7.5=workshop right", "9=workshop left", "10.5=workshop select", "12.5=workshop right", "14=workshop back"]
+warmup = 2
+video = 14

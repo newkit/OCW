@@ -927,6 +927,183 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
     assert!(view(&app).picker.unwrap().title.starts_with("Eye colour"));
 }
 
+/// Spec 4R, P1 (the user, 2026-12-13): a bike or body choice is only
+/// chosen by a press. The beard tiles of the Character tab, through the
+/// real input: the keyboard's arrows, the pointer's hover and its leaving,
+/// the gamepad's pad and A, the mouse click – a focus or a hover shows the
+/// preview on the rider (marked, with the hint) and saves nothing, leaving
+/// the tile puts the saved beard back, Enter / A / a click choose it.
+#[test]
+fn a_beard_is_chosen_only_by_a_press_with_every_device() {
+    use bevy::input::gamepad::{Gamepad, GamepadButton};
+    let mut app = app();
+    to_mirror(&mut app);
+    let pad = app.world_mut().spawn(Gamepad::default()).id();
+    let press = |app: &mut App, b: GamepadButton| {
+        app.world_mut()
+            .get_mut::<Gamepad>(pad)
+            .unwrap()
+            .digital_mut()
+            .press(b);
+        app.update();
+        let mut g = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
+        g.digital_mut().release(b);
+        g.digital_mut().clear();
+        app.update();
+    };
+    // The Character tab, its beard.
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Section(0));
+    frames(&mut app, 2);
+    let tabs = view(&app).tabs.unwrap();
+    let beard = tabs.slots.iter().position(|s| s == "Beard").unwrap();
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Tab(beard));
+    frames(&mut app, 45);
+    let beard_now = |app: &App| {
+        app.world()
+            .resource::<RiderProfiles>()
+            .riding
+            .character()
+            .beard
+    };
+    let shown = |app: &App| view(app).rider.expect("the rider").look.character.beard;
+    let p = view(&app).picker.expect("the beard tiles");
+    assert!(p.title.starts_with("Beard"), "{}", p.title);
+    let saved = beard_now(&app);
+    let home = p.focus;
+    assert!(
+        p.rows[home].chosen && !p.rows[home].previewed,
+        "✓ on the saved"
+    );
+    assert_eq!(p.subtitle, None, "no hint before a preview");
+    // Keyboard: → previews the next beard on the rider, saves nothing.
+    tap(&mut app, KeyCode::ArrowRight);
+    let p = view(&app).picker.unwrap();
+    assert_ne!(p.focus, home);
+    assert!(p.rows[p.focus].previewed && !p.rows[p.focus].chosen);
+    assert!(p.rows[home].chosen, "the saved one keeps its ✓");
+    assert_eq!(p.subtitle.as_deref(), Some(ocw_ui::workshop::CHOOSE_HINT));
+    assert_eq!(shown(&app) as usize, p.focus, "the rider shows the preview");
+    assert_eq!(beard_now(&app), saved, "nothing saved by a focus");
+    // The pointer: over another tile, then away – the saved one is back.
+    let other = (home + 3) % p.rows.len();
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Row(other));
+    frames(&mut app, 2);
+    assert_eq!(shown(&app) as usize, other, "hover previews");
+    assert_eq!(beard_now(&app), saved, "nothing saved by a hover");
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::RowLeave);
+    frames(&mut app, 3);
+    assert_eq!(
+        shown(&app) as usize,
+        other,
+        "not yet: the gap between tiles"
+    );
+    frames(&mut app, 12);
+    let p = view(&app).picker.unwrap();
+    assert_eq!(p.focus, home, "leaving puts the saved choice back");
+    assert_eq!(shown(&app), saved);
+    assert_eq!(beard_now(&app), saved);
+    assert_eq!(p.subtitle, None);
+    // A click chooses.
+    app.world_mut().resource_mut::<WorkshopPointer>().0.extend([
+        WorkshopPointerEvent::Row(other),
+        WorkshopPointerEvent::RowClick(other),
+    ]);
+    frames(&mut app, 3);
+    assert_eq!(beard_now(&app) as usize, other, "the click chose it");
+    let p = view(&app).picker.unwrap();
+    assert!(p.rows[other].chosen, "✓ moves to it once saved");
+    // The gamepad: the pad's right previews, A chooses.
+    press(&mut app, GamepadButton::DPadRight);
+    let next = view(&app).picker.unwrap().focus;
+    assert_ne!(next, other);
+    assert_eq!(beard_now(&app) as usize, other, "the pad only previews");
+    assert_eq!(shown(&app) as usize, next);
+    press(&mut app, GamepadButton::South);
+    frames(&mut app, 3);
+    assert_eq!(beard_now(&app) as usize, next, "A chose it");
+    // The keyboard: → and Enter.
+    tap(&mut app, KeyCode::ArrowRight);
+    let after = view(&app).picker.unwrap().focus;
+    assert_eq!(beard_now(&app) as usize, next);
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    assert_eq!(beard_now(&app) as usize, after, "Enter chose it");
+    // Back with a preview: the saved beard shows again.
+    tap(&mut app, KeyCode::ArrowRight);
+    assert_ne!(shown(&app) as usize, after);
+    tap(&mut app, KeyCode::Escape);
+    frames(&mut app, 3);
+    assert_eq!(shown(&app) as usize, after, "Back restores");
+    assert_eq!(beard_now(&app) as usize, after);
+}
+
+/// Spec 4R, P1: the jersey designer in the app – a click on a row selects
+/// it and no longer steps its value, → previews (marked), Enter chooses.
+#[test]
+fn the_jersey_designer_needs_a_press_in_the_app() {
+    let mut app = app();
+    to_mirror(&mut app);
+    // The torso's tab: the second slot is the jersey designs; the
+    // designer's own page is the "Jersey designer" slot of the tab.
+    let tabs = view(&app).tabs.unwrap();
+    let designer = tabs
+        .slots
+        .iter()
+        .position(|s| s.contains("designer"))
+        .expect("the torso's jersey designer");
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Tab(designer));
+    frames(&mut app, 45);
+    let p = view(&app).picker.expect("the designer");
+    let number_of = |app: &App| {
+        app.world()
+            .resource::<RiderProfiles>()
+            .riding
+            .look()
+            .design
+            .number
+    };
+    let number = p
+        .rows
+        .iter()
+        .position(|r| r.left == "Race number")
+        .expect("the race number field");
+    let saved = number_of(&app);
+    // A click selects the row, its value stays.
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::RowClick(number));
+    frames(&mut app, 3);
+    let p = view(&app).picker.unwrap();
+    assert_eq!(p.focus, number);
+    assert!(!p.rows[number].previewed, "a click does not step");
+    // → previews the next number, marked; nothing saved.
+    tap(&mut app, KeyCode::ArrowRight);
+    let p = view(&app).picker.unwrap();
+    assert!(p.rows[number].previewed, "{:?}", p.rows[number]);
+    assert!(p.rows[number].right.contains("preview"));
+    assert_eq!(number_of(&app), saved);
+    // Enter chooses it.
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    assert_eq!(number_of(&app), saved + 1, "Enter applied the design");
+}
+
 /// `character` sets the free choices; `workshop.mirror off` gives the
 /// direct front view (low graphics quality).
 #[test]

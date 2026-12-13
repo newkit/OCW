@@ -1683,9 +1683,12 @@ impl Workshop {
                     _ => None,
                 };
                 let apply = |w: &mut Self| {
-                    let p = w.picker.as_ref()?;
-                    let draft = p.draft_look()?;
+                    let p = w.picker.as_mut()?;
+                    // The colour only (the focused tile is a preview).
+                    let draft = p.design.map(|(_, l)| l)?;
                     let field = p.swatches.as_ref()?.field;
+                    // The press makes the colour the rider's (spec 4R).
+                    p.swatch_chosen();
                     w.caption =
                         Some("Colour applied – free, looks only, and seen by everyone.".into());
                     w.line(field.apply_line(&draft))
@@ -1715,6 +1718,16 @@ impl Workshop {
             // The jersey designer: ← / → change the focused field.
             if let Some((_, draft)) = p.design.filter(|_| p.swatches.is_none()) {
                 let on_field = p.design_field().is_some();
+                // ← / → only preview (spec 4R): the field goes back to the
+                // saved look when the focus moves on or the pointer leaves.
+                let moves = match a {
+                    Act::Up | Act::Down | Act::RowLeave => true,
+                    Act::Row(i) | Act::RowClick(i) => i != p.focus,
+                    _ => false,
+                };
+                if moves && p.is_designer() {
+                    p.restore_saved();
+                }
                 match a {
                     Act::Left if on_field => {
                         p.step_design(-1);
@@ -1724,14 +1737,16 @@ impl Workshop {
                         p.step_design(1);
                         return None;
                     }
+                    // A click selects the row; it no longer steps its value
+                    // (spec 4R: stepping is ← / →, as a preview).
                     Act::RowClick(i)
                         if i < p.rows.len() && matches!(p.rows[i].kind, Kind::Design(_)) =>
                     {
                         p.focus = i;
-                        p.step_design(1);
                         return None;
                     }
                     Act::Confirm | Act::Action if on_field => {
+                        p.saved_look = Some(draft);
                         self.caption = Some(if p.slot.is_kit() {
                             "Colour applied – free, looks only, and seen by everyone.".into()
                         } else {
@@ -1783,6 +1798,16 @@ impl Workshop {
                     self.open_dialog(ctx)
                 }
                 Act::Compare => p.toggle_pin(),
+                // The pointer left the tiles: the previews end and the
+                // rider's own choice is shown again (spec 4R).
+                Act::RowLeave => {
+                    p.restore_saved();
+                    if !p.on_swatches()
+                        && let Some(i) = p.chosen_row(&ctx.look)
+                    {
+                        p.focus_tile(i);
+                    }
+                }
                 Act::SlotPrev | Act::SlotNext if self.dressing() => {
                     let d = if a == Act::SlotNext { 1 } else { -1 };
                     self.dress.step(d);
@@ -3594,14 +3619,15 @@ pub(crate) mod tests {
         assert_eq!(gloves(&w), Some(PALETTE[1]));
         world.step(&mut w, &[Act::Left]);
         assert_eq!(gloves(&w), Some(PALETTE[0]));
-        // ↓ back to the same item tile, the colour kept on the draft.
+        // ↓ back to the same item tile: the colour was only a preview, the
+        // saved one (the standard) is back (spec 4R).
         world.step(&mut w, &[Act::Down]);
         let p = w.picker.as_ref().unwrap();
         assert!(!p.on_swatches());
         assert_eq!(p.focus, 1);
-        assert_eq!(gloves(&w), Some(PALETTE[0]));
+        assert_eq!(gloves(&w), None);
         // Confirm on the swatch row applies the colour.
-        world.step(&mut w, &[Act::Up, Act::Right]);
+        world.step(&mut w, &[Act::Up, Act::Right, Act::Right]);
         let out = world.step(&mut w, &[Act::Confirm]);
         let [Out::Line(l)] = out.as_slice() else {
             panic!("{out:?}")
@@ -3985,6 +4011,165 @@ pub(crate) mod tests {
             .collect();
         assert!(kits.len() > 1);
         assert!(kits.windows(2).any(|k| k[0] != k[1]), "{kits:?}");
+    }
+
+    /// Spec 4R, P1: a focus, a hover or ← / → only previews; a press
+    /// chooses; leaving the item (the pointer away, the focus on) and Back
+    /// bring the saved choice back. The hair tiles stand for every free
+    /// character choice (body shapes, beards, skin …).
+    #[test]
+    fn a_tile_is_only_previewed_until_it_is_pressed() {
+        let world = World::new();
+        let mut w = world.open();
+        world.step(&mut w, &[Act::Station(4)]);
+        world.step(&mut w, &[Act::Confirm]);
+        world.settle(&mut w);
+        assert!(w.dress.set(None, MirrorSlot::Char(picker::CharSlot::Hair)));
+        world.step(&mut w, &[Act::Confirm]);
+        let look = ocw_core::RiderLook::default();
+        let saved = ocw_core::Character::default().hair as usize;
+        let shown = |w: &Workshop| world.with_ctx(w, |w, ctx| w.rider_look(ctx).0.hair);
+        let p = w.picker.as_ref().unwrap();
+        assert_eq!(
+            p.chosen_row(&look),
+            Some(saved),
+            "the saved style is chosen"
+        );
+        assert!(!p.previewing(&look), "nothing previewed on opening");
+        // ← / → and the hover move the focus: no line, a preview.
+        let mut lines = Vec::new();
+        for a in [Act::Right, Act::Right, Act::Row(9), Act::Left, Act::Down] {
+            lines.extend(world.step(&mut w, &[a]));
+        }
+        assert!(lines.is_empty(), "no press, no change: {lines:?}");
+        let p = w.picker.as_ref().unwrap();
+        assert_ne!(p.focus, saved);
+        assert!(p.is_previewed(p.focus, &look) && p.previewing(&look));
+        assert!(p.is_chosen(saved, &look) && !p.is_chosen(p.focus, &look));
+        assert_eq!(shown(&w) as usize, p.focus, "the rider shows the preview");
+        // The pointer leaves: the saved choice is shown again.
+        let out = world.step(&mut w, &[Act::Row(9), Act::RowLeave]);
+        assert!(out.is_empty());
+        let p = w.picker.as_ref().unwrap();
+        assert_eq!(p.focus, saved);
+        assert!(!p.previewing(&look));
+        assert_eq!(shown(&w) as usize, saved);
+        // A press chooses: one `character` line, nothing before it.
+        let out = world.step(&mut w, &[Act::Row(5), Act::Confirm]);
+        assert!(
+            matches!(&out[..], [Out::Line(l)] if l.starts_with("character --hair")),
+            "{out:?}"
+        );
+        // Back: the preview of another tile is gone with the picker.
+        world.step(&mut w, &[Act::Right, Act::Back]);
+        assert!(w.picker.is_none());
+        assert_eq!(shown(&w) as usize, saved, "Back restores");
+    }
+
+    /// Spec 4R, P1: the jersey designer's ← / → preview a field; a click
+    /// selects a row and no longer steps its value; the focus moving on
+    /// puts the field back; a press applies the whole design line.
+    #[test]
+    fn the_designer_previews_with_the_arrows_and_a_click_only_selects() {
+        use super::super::designer::{DesignPage, Field};
+        let world = World::new();
+        let mut w = world.open();
+        world.step(&mut w, &[Act::Station(4)]);
+        world.step(&mut w, &[Act::Confirm]);
+        world.settle(&mut w);
+        assert!(w.dress.set(None, MirrorSlot::Design(DesignPage::Kit)));
+        world.step(&mut w, &[Act::Confirm]);
+        let p = w.picker.as_ref().unwrap();
+        assert!(p.is_designer());
+        let saved = ocw_core::RiderLook::default();
+        let socks = p
+            .rows
+            .iter()
+            .position(|r| r.kind == Kind::Design(Field::Socks))
+            .unwrap();
+        // A click selects the row; its value stays.
+        let out = world.step(&mut w, &[Act::RowClick(socks)]);
+        let p = w.picker.as_ref().unwrap();
+        assert!(out.is_empty());
+        assert_eq!(p.focus, socks);
+        assert_eq!(p.design.unwrap().1, saved, "a click does not step");
+        assert!(!p.field_previewed());
+        // → previews the next colour: the draft, no line.
+        let out = world.step(&mut w, &[Act::Right]);
+        let p = w.picker.as_ref().unwrap();
+        assert!(out.is_empty());
+        assert_ne!(p.design.unwrap().1.design.socks, saved.design.socks);
+        assert!(p.field_previewed() && p.previewing(&saved));
+        // A second click on the same row neither steps nor restores.
+        let before = p.design.unwrap().1;
+        world.step(&mut w, &[Act::RowClick(socks)]);
+        assert_eq!(w.picker.as_ref().unwrap().design.unwrap().1, before);
+        // The focus moves on: the field is back to the saved one.
+        world.step(&mut w, &[Act::Down]);
+        let p = w.picker.as_ref().unwrap();
+        assert_eq!(p.design.unwrap().1, saved);
+        assert!(!p.previewing(&saved));
+        // Preview again, the pointer leaves: restored too.
+        world.step(&mut w, &[Act::Up, Act::Right]);
+        assert!(w.picker.as_ref().unwrap().field_previewed());
+        world.step(&mut w, &[Act::RowLeave]);
+        assert_eq!(w.picker.as_ref().unwrap().design.unwrap().1, saved);
+        // A press applies the design with the previewed socks.
+        let out = world.step(&mut w, &[Act::Right, Act::Confirm]);
+        assert!(
+            matches!(&out[..], [Out::Line(l)] if l.starts_with("kit.design ") && l.contains("--socks #")),
+            "{out:?}"
+        );
+        assert!(
+            !w.picker.as_ref().unwrap().field_previewed(),
+            "now the saved one"
+        );
+        // Back with a new preview: nothing is applied, the picker is gone.
+        let out = world.step(&mut w, &[Act::Right, Act::Back]);
+        assert!(out.iter().all(|o| !matches!(o, Out::Line(_))), "{out:?}");
+        assert!(w.picker.is_none());
+    }
+
+    /// Spec 4R, P1: the swatch row of a kit picker (socks): ← / → and the
+    /// hover preview a colour, leaving the row puts the saved colour back,
+    /// only a press (Confirm, a click) chooses it.
+    #[test]
+    fn a_colour_swatch_is_only_previewed_until_it_is_pressed() {
+        let world = World::new();
+        let mut w = world.open();
+        world.step(&mut w, &[Act::Station(4)]);
+        world.step(&mut w, &[Act::Confirm]);
+        world.settle(&mut w);
+        assert!(w.dress.set(None, MirrorSlot::Kit(Slot::Socks)));
+        world.step(&mut w, &[Act::Confirm]);
+        let saved = ocw_core::RiderLook::default();
+        let p = w.picker.as_ref().unwrap();
+        let s = p.swatches.as_ref().expect("the socks' colour row");
+        assert_eq!(s.saved, s.focus.swatch);
+        let home = s.saved;
+        // The hover previews, no line.
+        let out = world.step(&mut w, &[Act::Swatch(4)]);
+        assert!(out.is_empty());
+        let p = w.picker.as_ref().unwrap();
+        assert!(p.swatch_previewed() && p.previewing(&saved));
+        assert_eq!(
+            p.design.unwrap().1.design.socks,
+            Some(ocw_core::bike::PALETTE[3])
+        );
+        // Hovering a tile (leaving the row) puts the colour back.
+        world.step(&mut w, &[Act::Row(0)]);
+        let p = w.picker.as_ref().unwrap();
+        assert_eq!(p.swatches.as_ref().unwrap().focus.swatch, home);
+        assert_eq!(p.design.unwrap().1, saved);
+        // A press on a swatch chooses it: the line, and it is the saved one.
+        let out = world.step(&mut w, &[Act::SwatchClick(4)]);
+        assert!(
+            matches!(&out[..], [Out::Line(l)] if l.contains("--socks")),
+            "{out:?}"
+        );
+        let p = w.picker.as_ref().unwrap();
+        assert_eq!(p.swatches.as_ref().unwrap().saved, 4);
+        assert!(!p.swatch_previewed());
     }
 
     /// "Dressing room ›" at the right edge of the stand and the room (the

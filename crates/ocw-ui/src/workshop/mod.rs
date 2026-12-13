@@ -75,6 +75,9 @@ pub struct PageNavigation(pub Option<String>);
 
 pub struct WorkshopPlugin;
 
+/// A pointer that left a row is "away" after this long (s).
+pub const LEAVE_DELAY_S: f64 = 0.15;
+
 /// The workshop's state in the app.
 #[derive(Resource)]
 pub struct WorkshopState {
@@ -89,6 +92,10 @@ pub struct WorkshopState {
     gestures: Gestures,
     pub active: ActiveInput,
     last_touch_s: f64,
+    /// The pointer left a row at this time (spec 4R): the preview ends
+    /// after [`LEAVE_DELAY_S`] unless it is over another row by then (the
+    /// gap between two tiles is no leaving).
+    leave_at: Option<f64>,
     /// Hearts of this session already booked, and the session they belong to.
     credited: u32,
     session: f64,
@@ -142,6 +149,7 @@ impl WorkshopState {
             gestures: Gestures::default(),
             active: ActiveInput::Keyboard,
             last_touch_s: f64::NEG_INFINITY,
+            leave_at: None,
             credited: 0,
             session: f64::NAN,
             last_distance: None,
@@ -2077,29 +2085,52 @@ fn workshop_input(
         if pointer_events.iter().any(|e| {
             !matches!(
                 e,
-                WorkshopPointerEvent::Row(_) | WorkshopPointerEvent::Swatch(_)
+                WorkshopPointerEvent::Row(_)
+                    | WorkshopPointerEvent::RowLeave
+                    | WorkshopPointerEvent::Swatch(_)
             )
         }) {
             acts.retain(|a| !matches!(a, Act::Activate(_)));
         }
-        acts.extend(pointer_events.into_iter().map(|e| match e {
-            WorkshopPointerEvent::Row(i) => Act::Row(i),
-            WorkshopPointerEvent::RowClick(i) => Act::RowClick(i),
-            WorkshopPointerEvent::Swatch(i) => Act::Swatch(i),
-            WorkshopPointerEvent::SwatchClick(i) => Act::SwatchClick(i),
-            WorkshopPointerEvent::Button(i) => Act::Button(i),
-            WorkshopPointerEvent::Back => Act::BackButton,
-            WorkshopPointerEvent::Section(i) => Act::Section(i),
-            WorkshopPointerEvent::Tab(i) => Act::Tab(i),
-            WorkshopPointerEvent::SlotPrev => Act::SlotPrev,
-            WorkshopPointerEvent::SlotNext => Act::SlotNext,
-            // The dressing room's "‹ Workshop": the room's overview.
-            WorkshopPointerEvent::ToWorkshop => Act::Station(0),
-            // The stand's and the room's "Dressing room ›".
-            WorkshopPointerEvent::ToDressing => Act::ToDressing,
-            // The garage door's "Go Ride! 🚴🏻".
-            WorkshopPointerEvent::GoRide => Act::GoRide,
-        }));
+        // A row left: the preview ends a moment later, unless the pointer
+        // is over a row again (spec 4R).
+        for e in &pointer_events {
+            match e {
+                WorkshopPointerEvent::RowLeave => st.leave_at = Some(now + LEAVE_DELAY_S),
+                WorkshopPointerEvent::Row(_) | WorkshopPointerEvent::RowClick(_) => {
+                    st.leave_at = None;
+                }
+                _ => {}
+            }
+        }
+        if st.leave_at.is_some_and(|t| now >= t) {
+            st.leave_at = None;
+            acts.push(Act::RowLeave);
+        }
+        acts.extend(
+            pointer_events
+                .into_iter()
+                .filter(|e| *e != WorkshopPointerEvent::RowLeave)
+                .map(|e| match e {
+                    WorkshopPointerEvent::Row(i) => Act::Row(i),
+                    WorkshopPointerEvent::RowClick(i) => Act::RowClick(i),
+                    WorkshopPointerEvent::RowLeave => unreachable!("filtered"),
+                    WorkshopPointerEvent::Swatch(i) => Act::Swatch(i),
+                    WorkshopPointerEvent::SwatchClick(i) => Act::SwatchClick(i),
+                    WorkshopPointerEvent::Button(i) => Act::Button(i),
+                    WorkshopPointerEvent::Back => Act::BackButton,
+                    WorkshopPointerEvent::Section(i) => Act::Section(i),
+                    WorkshopPointerEvent::Tab(i) => Act::Tab(i),
+                    WorkshopPointerEvent::SlotPrev => Act::SlotPrev,
+                    WorkshopPointerEvent::SlotNext => Act::SlotNext,
+                    // The dressing room's "‹ Workshop": the room's overview.
+                    WorkshopPointerEvent::ToWorkshop => Act::Station(0),
+                    // The stand's and the room's "Dressing room ›".
+                    WorkshopPointerEvent::ToDressing => Act::ToDressing,
+                    // The garage door's "Go Ride! 🚴🏻".
+                    WorkshopPointerEvent::GoRide => Act::GoRide,
+                }),
+        );
     }
     let name = riders.as_ref().map_or_else(
         || ocw_client::riders::Rider::default().name,
@@ -2392,6 +2423,7 @@ fn write_view(
         } else if p.tiles() {
             fill_tiles(&mut v, p, g, scene, mode, rider_look.frame);
         }
+        mark_choice(&mut v, p, &ctx.look);
         v
     });
     // The rider in the changing corner (W4): standing at the mirror, or on
@@ -2951,6 +2983,29 @@ fn fill_rider_tiles(v: &mut PickerView, p: &picker::Picker, scene: &Workshop, ct
     v.swatches = p.swatches.as_ref().map(swatch_row_view);
 }
 
+/// What a press chooses and what is only a preview (spec 14 Phase 4, 4R):
+/// the rider's own tile gets ✓ and a solid frame, the focused other one the
+/// word *preview* and a lighter outline, and a hint says how to choose.
+pub const CHOOSE_HINT: &str = "Preview – press A / Enter / click to choose";
+
+fn mark_choice(v: &mut PickerView, p: &picker::Picker, look: &ocw_core::RiderLook) {
+    if p.tiles() {
+        for (i, row) in v.rows.iter_mut().enumerate() {
+            row.chosen = p.is_chosen(i, look);
+            row.previewed = p.is_previewed(i, look);
+        }
+    } else if p.field_previewed() {
+        // The jersey designer's field: the draft differs from the saved one.
+        if let Some(row) = v.rows.get_mut(p.focus) {
+            row.previewed = true;
+            row.right.push_str("  (preview)");
+        }
+    }
+    if p.previewing(look) && v.subtitle.is_none() {
+        v.subtitle = Some(CHOOSE_HINT.to_string());
+    }
+}
+
 /// A kit picker's swatch row as shown (spec §14 Phase 4, 4N Q30 (a)):
 /// every colour (the standard one as the model's own), the selected one
 /// outlined, the label naming it.
@@ -2966,6 +3021,7 @@ pub fn swatch_row_view(s: &picker::Swatches) -> ocw_render::workshop::SwatchRowV
         ),
         colours: (0..s.colours.len()).map(|i| s.shown(i)).collect(),
         selected: s.focus.swatch,
+        chosen: s.saved,
         focused: s.focus.on_swatches,
         standard: s.colours.iter().position(Option::is_none),
     }
