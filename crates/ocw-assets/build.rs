@@ -5,6 +5,14 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+#[path = "build_rule.rs"]
+mod build_rule;
+
+// A release build (or `OCW_REQUIRE_MODELS=1`) fails when an embedded model is
+// a Git LFS pointer: a cargo git dependency checkout never fetches LFS
+// objects, and the shipped server then panicked at the first use of a model.
+// `OCW_REQUIRE_MODELS=0` keeps the warning only.
+
 fn main() {
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir"))
         .join("../../artwork/3dmodels");
@@ -24,6 +32,8 @@ fn main() {
             Some(v.to_owned())
         })
         .collect();
+    println!("cargo:rerun-if-env-changed=OCW_REQUIRE_MODELS");
+    let mut pointers: Vec<String> = Vec::new();
     files.sort();
     files.dedup();
     let mut out = String::from(
@@ -46,8 +56,9 @@ fn main() {
         let full = path;
         if std::fs::read(&full).is_ok_and(|b| b.starts_with(b"version https://git-lfs")) {
             println!(
-                "cargo:warning={f} is a Git LFS pointer, not the model: run `git lfs pull` (spec §14 Phase 15, Q2)"
+                "cargo:warning={f} is a Git LFS pointer, not the model: run `git lfs pull` (spec 14 Phase 15, Q2)"
             );
+            pointers.push(f.clone());
         }
         writeln!(
             out,
@@ -57,6 +68,18 @@ fn main() {
         .expect("write");
     }
     out.push_str("];\n");
+    let profile = std::env::var("PROFILE").ok();
+    let require = std::env::var("OCW_REQUIRE_MODELS").ok();
+    if !pointers.is_empty() && build_rule::require_models(profile.as_deref(), require.as_deref()) {
+        panic!(
+            "ocw-assets: {} embedded model file(s) are Git LFS pointers, not models \
+             (a build from a cargo git dependency checkout never fetches LFS objects):\n  {}\n\
+             Run `git lfs pull` (or fetch the LFS objects) in the checkout and build again. \
+             OCW_REQUIRE_MODELS=0 allows the pointers (warning only; the models then panic when used).",
+            pointers.len(),
+            pointers.join("\n  ")
+        );
+    }
     let dest = PathBuf::from(std::env::var("OUT_DIR").expect("out dir")).join("models.rs");
     std::fs::write(&dest, out).unwrap_or_else(|e| panic!("{}: {e}", dest.display()));
 }
