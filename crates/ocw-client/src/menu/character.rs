@@ -178,29 +178,15 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     ),
                 ),
                 open("Facial hair", Page::CharacterFacialHair, facial),
-                // The eye colour and the make-up (4S F3).
-                open(
-                    "Eyes and make-up",
-                    Page::CharacterMakeup,
-                    format!(
-                        "{}, {}",
-                        ocw_core::character::EYES[c.eyes as usize].to_lowercase(),
-                        match (c.lip_makeup, c.eyeliner) {
-                            (0, 0) => "no make-up".to_string(),
-                            (l, 0) =>
-                                format!("{} lips", makeup_name(&ch::LIP_MAKEUP, l).to_lowercase()),
-                            (0, e) => format!(
-                                "{} eyeliner",
-                                makeup_name(&ch::EYELINERS, e).to_lowercase()
-                            ),
-                            (l, e) => format!(
-                                "{} lips, {} eyeliner",
-                                makeup_name(&ch::LIP_MAKEUP, l).to_lowercase(),
-                                makeup_name(&ch::EYELINERS, e).to_lowercase()
-                            ),
-                        }
-                    ),
-                ),
+                // The eyes, the glasses and the make-up (4S F3): no value,
+                // so the row stays one line in the side panel.
+                Row {
+                    label: "Eyes and make-up".into(),
+                    value: None,
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::Open(Page::CharacterMakeup)),
+                },
             ]
         }
         Page::CharacterBody => {
@@ -274,13 +260,6 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     c.skin as usize,
                     SKIN_TONES.len(),
                     |i| format!("--skin {}", i + 1),
-                ),
-                stepper(
-                    "Glasses",
-                    GLASSES[c.glasses as usize].into(),
-                    c.glasses as usize,
-                    GLASSES.len(),
-                    |i| format!("--glasses {}", i + 1),
                 ),
             ]
         }
@@ -377,6 +356,14 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                         ocw_core::character::list_id(&ocw_core::character::EYES, i as u8)
                     )
                 },
+            ),
+            // The glasses beside the eyes (moved from the face page, 4S F3).
+            stepper(
+                "Glasses",
+                GLASSES[c.glasses as usize].into(),
+                c.glasses as usize,
+                GLASSES.len(),
+                |i| format!("--glasses {}", i + 1),
             ),
             // The make-up (4S F3): none, then its colours.
             stepper(
@@ -483,12 +470,10 @@ impl Attr {
     pub fn page(self) -> Page {
         match self {
             Attr::Base | Attr::Shape => Page::CharacterBody,
-            Attr::FaceShape | Attr::FaceSlider | Attr::Age | Attr::Skin | Attr::Glasses => {
-                Page::CharacterFace
-            }
+            Attr::FaceShape | Attr::FaceSlider | Attr::Age | Attr::Skin => Page::CharacterFace,
             Attr::HairStyle | Attr::HairColour => Page::CharacterHair,
             Attr::Moustache | Attr::Beard | Attr::FacialColour => Page::CharacterFacialHair,
-            Attr::LipColour | Attr::Eyeliner => Page::CharacterMakeup,
+            Attr::Glasses | Attr::LipColour | Attr::Eyeliner => Page::CharacterMakeup,
         }
     }
 
@@ -1084,6 +1069,15 @@ mod tests {
         // The make-up (4S F3): none by default, ← / → through the colours.
         let makeup = rows(Page::CharacterMakeup, &r);
         assert_eq!(row(&makeup, "Eye colour").value.as_deref(), Some("Brown"));
+        // The glasses beside the eyes (from the face page, so both pages
+        // fit the side panel at 16:9).
+        assert_eq!(
+            row(&makeup, "Glasses").confirm,
+            Some(Activate::Open(Page::CharacterPick(Attr::Glasses)))
+        );
+        assert_eq!(Attr::Glasses.page(), Page::CharacterMakeup);
+        assert!(face.iter().all(|r| r.label != "Glasses"));
+        assert_eq!(top[4].value, None);
         let lips = row(&makeup, "Lip colour");
         assert_eq!(lips.value.as_deref(), Some("None"));
         assert_eq!(lips.right.as_deref(), Some("character --lips nude"));

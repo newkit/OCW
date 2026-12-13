@@ -5310,10 +5310,10 @@ pick = false
 
 [[scene]]
 name = "char2-face-glasses-front"
-description = "Character editor face close-up (4N step 2): Face and age -> Glasses tiles, the face straight from the front, round glasses focused"
+description = "Character editor face close-up (4N step 2): Eyes and make-up -> Glasses tiles, the face straight from the front, round glasses focused"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 50s --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.8=menu down", "5.0=menu down", "5.2=menu down", "5.6=menu down", "6.0=menu select", "6.6=menu right", "7.0=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 50s --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.2=menu down", "4.4=menu down", "4.6=menu down", "4.8=menu select", "5.2=menu down", "6.0=menu select", "6.6=menu right", "7.0=menu right"]
 shot = 30
 pick = false
 

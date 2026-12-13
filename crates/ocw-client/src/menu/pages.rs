@@ -658,9 +658,7 @@ impl Page {
             Self::Riders => &[
                 "Your local riders (kept in ocw.toml): weight, height, FTP. Ride locally rides the one chosen in the Workshop.",
             ],
-            Self::Character => &[
-                "Who you are on the road: free, for everyone, and never physics (the weight stays the profile's).",
-            ],
+            Self::Character => &["Who you are on the road: a look only, never physics."],
             Self::CharacterBody => {
                 &["Any shape; Match my weight picks the one your weight and height suggest."]
             }
